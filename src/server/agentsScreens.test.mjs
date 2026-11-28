@@ -837,7 +837,7 @@ test("fleetTasks (agents:tasks): in-progress and paused tasks, today's ended one
   }
 });
 
-test("fleetTasks with the box's session tree: a running chat is the row, the specialist job started from it is in its subs, the line comes from the reader", async () => {
+test("fleetTasks with the box's session tree: a running chat is a row, the specialist job started from it is its own row, each line comes from the reader", async () => {
   const tree = [
     {
       key: "ses_chat",
@@ -864,11 +864,13 @@ test("fleetTasks with the box's session tree: a running chat is the row, the spe
     await f.engine.init();
     f.w.jobs = [job({ id: "run", status: "running", finishedAt: null, childSessionID: "ses_run", parentSessionID: "ses_chat", title: "Build the Fleet fixes" })];
     const t = await f.engine.fleetTasks();
-    assert.equal(t.running.length, 1);
-    const [row] = t.running;
+    assert.equal(t.running.length, 2);
+    const row = t.running.find((r) => r.kind === "chat");
     assert.deepEqual([row.kind, row.key, row.title, row.oneLiner, row.agentSlug, row.projectName], ["chat", "ses_chat", "Fleet: one row per session", "doing ses_chat", "manta", "Site"]);
-    assert.deepEqual(row.subs.map((s) => [s.jobId, s.title, s.status]), [["run", "Build the Fleet fixes", "in-progress"]]);
-    assert.deepEqual(asked, [["ses_chat"]], "the lines are read once, for the rows that exist");
+    assert.deepEqual(row.subs, [], "the job is a row of its own, not a sub");
+    const task = t.running.find((r) => r.kind === "task");
+    assert.deepEqual([task.jobId, task.title, task.oneLiner, task.sessionId, task.status], ["run", "Build the Fleet fixes", "doing ses_run", "ses_run", "in-progress"]);
+    assert.deepEqual(asked, [["ses_chat", "ses_run"]], "the lines are read once, for the rows that exist");
   } finally {
     await f.cleanup();
   }
