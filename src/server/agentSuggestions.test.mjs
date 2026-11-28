@@ -617,7 +617,7 @@ describe("a damaged store fails closed (a missing file is a first use; a bad one
       assert.equal((await offersOf(b)).length, 0);
     });
 
-    test(`${name} damaged: the problem is reported (named, no path) and the bad file is kept aside once`, async () => {
+    test(`${name} damaged: the problem is reported (named, no path)`, async () => {
       const b = box();
       b.w.damage[key] = true;
       await handoff(b, "Release notes for v1");
@@ -626,8 +626,6 @@ describe("a damaged store fails closed (a missing file is a first use; a bad one
       assert.equal(st.ok, false);
       assert.match(st.message, /paused|isn't|couldn't/i);
       assert.ok(!/[\\/]home|\.manta|\/x\//.test(st.message), "no path on a screen");
-      assert.ok(b.w.asides.filter((x) => x === key).length >= 1);
-      assert.ok(b.w.asides.filter((x) => x === key).length <= 2, "kept aside per damage, not per call");
     });
 
     test(`${name} repaired: counting resumes and the problem goes away`, async () => {
@@ -687,6 +685,14 @@ describe("a damaged store fails closed (a missing file is a first use; a bad one
       assert.equal(b.w.labelCalls.length, 0, JSON.stringify(bad));
       assert.equal((await b.engine.status()).ok, false, JSON.stringify(bad));
     }
+  });
+
+  test("a parsed-but-wrong-shape file is kept aside (once per damage, however many handoffs follow) and never written over", async () => {
+    const b = box();
+    b.w.docs.sugg = { version: 1, items: "x", clusters: {}, offers: [] };
+    for (const t of ["Release notes for v1", "Release notes for v2", "Release notes for v3"]) await handoff(b, t);
+    assert.deepEqual(b.w.asides, ["sugg"]);
+    assert.equal(b.w.saves.sugg, 0);
   });
 
   test("a store that has never been written is a first use: counting starts and status is ok", async () => {

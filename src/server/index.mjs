@@ -2733,8 +2733,8 @@ const agentTrials = createAgentTrials({
 // cheap one-shot call (the Summary model, else the asking conversation's own: the same writer auto-rename uses) in the background; three of a
 // kind become a durable offer. State lives in two files beside the agents; the setting is `agentSuggestions` in the box config (default on).
 const agentSuggestions = createAgentSuggestions({
-  store: createSuggestionStore({ path: statePath("agents", ".suggestions.json") }),
-  suppressStore: createSuggestionStore({ path: statePath("agents", ".suggestion-suppressions.json") }),
+  store: createSuggestionStore({ path: statePath("agents", ".suggestions.json") }, "offers"),
+  suppressStore: createSuggestionStore({ path: statePath("agents", ".suggestion-suppressions.json") }, "dismissals"),
   generate: async ({ instruction, sessionId }) => {
     const writer = await summaryModel.resolveCheapWriter(sessionId);
     if (!writer) return "";
