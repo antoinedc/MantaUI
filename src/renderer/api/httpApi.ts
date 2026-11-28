@@ -1407,6 +1407,9 @@ export const httpApi: Api = {
   agentsSuggestions: (input) => rpc("agents:suggestions", input),
   agentsSuggestionSeen: (input) => rpc("agents:suggestion-seen", input),
   agentsSuggestionAct: (input) => rpc("agents:suggestion-act", input),
+  researchSourcesList: () => rpc("research:sources-list"),
+  researchSourcesSave: (input) => rpc("research:sources-save", input),
+  researchSourcesTest: (input) => rpc("research:sources-test", input),
   onAgentSuggestion: (cb) => {
     const offs = [on<AgentSuggestionEvent>("agentSuggestion", cb), on<AgentSuggestionEvent>("agentSuggestion.resolved", cb)];
     return () => offs.forEach((off) => off());

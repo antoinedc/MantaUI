@@ -946,6 +946,9 @@ describe("httpApi agent-screens channels", () => {
     { name: "agentsSuggestions", call: () => httpApi.agentsSuggestions({ sessionId: "ses_1" }), channel: "agents:suggestions", args: [{ sessionId: "ses_1" }] },
     { name: "agentsSuggestionSeen", call: () => httpApi.agentsSuggestionSeen({ id: "o_1", sessionId: "ses_1" }), channel: "agents:suggestion-seen", args: [{ id: "o_1", sessionId: "ses_1" }] },
     { name: "agentsSuggestionAct", call: () => httpApi.agentsSuggestionAct({ id: "o_1", action: "later" }), channel: "agents:suggestion-act", args: [{ id: "o_1", action: "later" }] },
+    { name: "researchSourcesList", call: () => httpApi.researchSourcesList(), channel: "research:sources-list", args: [] },
+    { name: "researchSourcesSave", call: () => httpApi.researchSourcesSave({ sources: [{ id: "web", enabled: false }] }), channel: "research:sources-save", args: [{ sources: [{ id: "web", enabled: false }] }] },
+    { name: "researchSourcesTest", call: () => httpApi.researchSourcesTest({ id: "hn", query: "agents" }), channel: "research:sources-test", args: [{ id: "hn", query: "agents" }] },
   ];
 
   channelTable(calls, (c) => ({ marker: c.name }), "Already sending your answer");

@@ -4564,6 +4564,54 @@ export interface AgentSuggestionEvent {
   sessionId: string;
   id: string;
 }
+// ---- Settings → Research sources (docs/superpowers/specs/2026-11-28-research-layer.md §6.6) ----
+/** One row of `research:sources-list`: the box-wide ordered list agents search (array order = priority). Built-ins carry only code-owned fields. */
+export interface ResearchSource {
+  id: string;
+  builtin: boolean;
+  enabled: boolean;
+  /** Private: may receive project details (agents never quote or name it). Otherwise it is an outside source. */
+  private: boolean;
+  name: string;
+  description: string;
+  kind: "builtin" | "command" | "url";
+  command?: string[];
+  url?: string;
+  env?: Record<string, string>;
+  headers?: Record<string, string>;
+  /** Names of the secrets the source references (`{secret:NAME}`), never values. */
+  secretRefs: string[];
+  /** The referenced secrets Secrets doesn't have. */
+  missingSecrets: string[];
+  addedBy: string;
+}
+export interface ResearchSourcesList {
+  sources: ResearchSource[];
+  /** The Architect migration's notes, until the next save. */
+  notices: string[];
+  /** Set (with no sources) when the store can't be read; a safe sentence. */
+  error?: string;
+}
+/** What the page sends back: the whole ordered list. A built-in is `{ id, enabled }`; a user source is its fields plus `enabled`. */
+export interface ResearchSourceInput {
+  id: string;
+  enabled: boolean;
+  name?: string;
+  description?: string;
+  private?: boolean;
+  command?: string[];
+  url?: string;
+  env?: Record<string, string>;
+  headers?: Record<string, string>;
+}
+export type ResearchSourcesSaveResult = { ok: true } | { ok: false; error: string; id?: string };
+export type ResearchSourcesTestResult = { ok: true; ms: number; count: number; first?: { title: string; url?: string }; sample?: string } | { ok: false; error: string };
+/** The profile's Research tab line (`agents:profile` → `researchLine`): what every agent on the box searches, and the library's size. */
+export interface AgentResearchLine {
+  sources: { id: string; name: string; private: boolean }[];
+  /** null when the library couldn't be read. */
+  library: { entries: number; savedByAgent: number } | null;
+}
 export interface AgentSeat {
   project: string;
   projectName: string;
@@ -4596,6 +4644,8 @@ export interface AgentProfile {
   /** The body of the agent's file, for the Overview. Absent on an older box. */
   instructions?: string;
   research: AgentResearchEntry[];
+  /** The sources every agent searches, in order, and the library's size (the Research tab's line). Absent on an older box and when the sources can't be read. */
+  researchLine?: AgentResearchLine;
   /** Architect v2 §3.4: the agent's trial runs, newest first (≤ 20). Absent on an older box. */
   trials?: AgentTrial[];
   /** Architect v2 §4: the skills the agent has, with where each came from. Absent on an older box. */
