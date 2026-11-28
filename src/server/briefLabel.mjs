@@ -1,3 +1,5 @@
+import { COMMON, VERBS } from "./briefLabelWords.mjs";
+
 // What KIND of work does a handoff ask for? (spec 2026-11-28-research-layer.md §6.5)
 //
 // The counter behind "you've asked for this three times — want a dedicated agent?" has to tell "the same kind of work, about something
@@ -11,7 +13,7 @@
 // briefLabel.test.mjs replays them. Change the prompt and the test fails until the labels are re-recorded (LABEL_PROMPT_VERSION).
 
 /** Bump with ANY change to the prompt text, the parser or the matching rule: the recorded labels must be re-made. */
-export const LABEL_PROMPT_VERSION = 3;
+export const LABEL_PROMPT_VERSION = 3; // the prompt, the parser and the matching rule; the validation below is replayed by the test against the same recording
 
 export const BRIEF_CHARS = 1200; // how much of a brief the classifier reads
 export const EXISTING_LABELS_MAX = 60; // the box's own labels offered for reuse
@@ -105,6 +107,88 @@ export const sameKind = (a, b) => {
   return x !== "" && x === labelKey(b);
 };
 
-// STUB (test-first commit): the real validation comes in the next commit.
-export const validateLabel = (label) => ({ ok: true, label });
-export const sanitizeWhy = (why) => String(why ?? "");
+// ---- what a label may be made of (AC-4.9: a label is stored and shown, and must carry no private brief text) ----
+
+const WORD_RE = /^(?:e2e|[a-z]+(?:-[a-z]+)*)$/; // plain lowercase words, hyphens inside a word only: no digit, address, path, symbol
+const WORD_MAX = 24;
+/** A listed word and its regular forms (-s, -ing, -ed, with a dropped final e or a doubled consonant), each stemmed: "archive" covers "archiving". */
+const stemsOf = (w) => {
+  const out = new Set([stem(w), stem(`${w}s`), stem(`${w}ing`), stem(`${w}ed`)]);
+  if (w.endsWith("e")) {
+    out.add(stem(`${w.slice(0, -1)}ing`));
+    out.add(stem(`${w.slice(0, -1)}ed`));
+  } else if (/[^aeiou][aeiou][^aeiouwxy]$/.test(w)) {
+    out.add(stem(`${w}${w.at(-1)}ing`));
+    out.add(stem(`${w}${w.at(-1)}ed`));
+  }
+  return out;
+};
+const COMMON_STEMS = new Set([...COMMON].flatMap((w) => [...stemsOf(w)]));
+const VERB_STEMS = new Set(VERBS.flatMap((w) => [...stemsOf(w)]));
+
+/** The letter-only words of some texts, lowercased and without accents, stemmed: what "appears in the brief" means. */
+function briefStems(texts) {
+  const out = new Set();
+  for (const t of Array.isArray(texts) ? texts : []) {
+    for (const w of String(t ?? "").normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().match(/[a-z]{2,}/g) ?? []) out.add(stem(w));
+  }
+  return out;
+}
+
+const bad = (reason) => ({ ok: false, reason });
+
+/**
+ * Whether a label may be stored and shown. Only generic words may reach a store or a screen, because the model that wrote the label has read
+ * the whole brief (a customer's name, a codename, an injected instruction):
+ *   - plain lowercase words only: no digit, `@`, `/`, `.`, `_` or other symbol, so an e-mail address, a path or a host name can't be spelled;
+ *   - `handoff` (the label of one task): a verb plus a kind, 2–4 words, the first a known verb of work;
+ *   - a word that also appears in the task's own title or brief must be a COMMON word (briefLabelWords.mjs): a name from the brief is rejected;
+ *   - `offer` (the label shown to the user, ≤ 6 words, any shape): every word is a common word or a word of one of the cluster's own validated
+ *     `allowedLabels`, so a model that was told to write "Secret customer Acme contract" can't.
+ * `{ ok: true, label }` (lowercased, single-spaced) or `{ ok: false, reason }` (a short code; never the text).
+ *
+ * @param {string} label
+ * @param {{ kind: "handoff"|"offer", texts?: string[], allowedLabels?: string[] }} o
+ */
+export function validateLabel(label, { kind, texts = [], allowedLabels = [] } = { kind: "handoff" }) {
+  const text = wsNorm(label).toLowerCase();
+  if (!text) return bad("empty");
+  const words = text.split(" ");
+  if (words.some((w) => w.length > WORD_MAX || !WORD_RE.test(w))) return bad("not-plain-words");
+  const parts = words.flatMap((w) => w.split("-"));
+  if (kind === "offer") {
+    if (words.length < 1 || words.length > 6) return bad("length");
+    const allowed = new Set(COMMON_STEMS);
+    for (const l of allowedLabels) for (const w of wsNorm(l).toLowerCase().split(/[\s-]+/)) if (/^[a-z0-9]+$/.test(w)) allowed.add(stem(w));
+    if (parts.some((w) => !allowed.has(stem(w)))) return bad("unknown-word");
+    return { ok: true, label: text };
+  }
+  if (words.length < LABEL_WORDS_MIN || words.length > 4) return bad("length");
+  if (!VERB_STEMS.has(stem(words[0]))) return bad("no-verb");
+  const inBrief = briefStems(texts);
+  for (const w of parts) {
+    const s = stem(w);
+    if (inBrief.has(s) && !COMMON_STEMS.has(s)) return bad("brief-word");
+  }
+  return { ok: true, label: text };
+}
+
+/**
+ * The one-line reason of an offer, or "" when it can't be shown safely: an address, a path, a host, a link, or any word of the cluster's own
+ * briefs that isn't a common word. The offer is still made without it (the card simply shows no reason line).
+ *
+ * @param {string} why
+ * @param {{ texts?: string[] }} o
+ */
+export function sanitizeWhy(why, { texts = [] } = {}) {
+  const t = wsNorm(why).slice(0, 200);
+  if (!t) return "";
+  if (/[@/\\<>`]|https?:|www\./i.test(t)) return "";
+  if (/\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:lan|local|internal|corp|home|arpa|com|net|org|io|dev|app|ai|co|no|uk|de|fr|example)\b/i.test(t)) return "";
+  const inBrief = briefStems(texts);
+  for (const w of t.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().match(/[a-z]{2,}/g) ?? []) {
+    const s = stem(w);
+    if (inBrief.has(s) && !COMMON_STEMS.has(s)) return "";
+  }
+  return t;
+}

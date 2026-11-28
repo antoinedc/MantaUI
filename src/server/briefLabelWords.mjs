@@ -47,6 +47,7 @@ string structure style subscriber subscription summary support survey syntax sys
 text theme thread ticket time timeout timestamp title toggle token tool topic tracking traffic transaction transcript translation tutorial
 type unit update upload usage user utility validation value variable vendor version video view visual warning webhook website widget window
 workflow worker workspace
+end fail failing landing modal dialog popup round compact contribute trace tracing
 accurate additional all alternative automatic available basic better broken clean clear common complete consistent correct current custom
 daily dark data-driven default deprecated detailed different duplicate early easy empty existing external fast final first flaky frequent
 full general generic global good hard high important incorrect initial internal large last late legacy light local long low main manual
