@@ -994,6 +994,60 @@ test("profile: who built it, when it last changed, and the research its applied 
   }
 });
 
+test("profile researchLine: the enabled sources in priority order (private marked) and the library size with what this agent saved; every agent gets the same sources", async () => {
+  const rows = [
+    { id: "bookface", name: "Bookface (YC) search", private: true, enabled: true },
+    { id: "web", name: "Web", private: false, enabled: true },
+    { id: "github", name: "GitHub", private: false, enabled: false },
+    { id: "hn", name: "Hacker News", private: false, enabled: true },
+  ];
+  const stats = [];
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    const engine = f.make({
+      researchSources: { enabledRows: async () => rows.filter((r) => r.enabled) },
+      library: { lookup: async () => [], usedBy: async () => [], stats: async (slug) => (stats.push(slug), { entries: 214, savedByAgent: slug === "dev" ? 12 : 0 }) },
+    });
+    const dev = await engine.profile("dev");
+    assert.deepEqual(dev.researchLine, {
+      sources: [{ id: "bookface", name: "Bookface (YC) search", private: true }, { id: "web", name: "Web", private: false }, { id: "hn", name: "Hacker News", private: false }],
+      library: { entries: 214, savedByAgent: 12 },
+    });
+    assert.deepEqual((await engine.profile("architect")).researchLine.sources, dev.researchLine.sources, "the Architect gets the line too");
+    assert.deepEqual((await engine.profile("architect")).researchLine.library, { entries: 214, savedByAgent: 0 });
+    assert.deepEqual(stats, ["dev", "architect", "architect"], "the library is asked about the profile's own agent");
+    // web turned off: its row is not enabled, so it isn't listed (AC-5.3)
+    rows.find((r) => r.id === "web").enabled = false;
+    assert.deepEqual((await engine.profile("dev")).researchLine.sources.map((s) => s.id), ["bookface", "hn"]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("profile researchLine: left out when the sources can't be read, and the library half is null when the library can't (the profile still loads)", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    const unreadable = f.make({
+      researchSources: { enabledRows: async () => { throw new Error("damaged"); } },
+      library: { lookup: async () => [], usedBy: async () => [], stats: async () => ({ entries: 1, savedByAgent: 0 }) },
+    });
+    const p = await unreadable.profile("dev");
+    assert.equal(p.researchLine, undefined);
+    assert.equal(p.info.slug, "dev");
+    const noLibrary = f.make({
+      researchSources: { enabledRows: async () => [{ id: "web", name: "Web", private: false, enabled: true }] },
+      library: { lookup: async () => [], usedBy: async () => [], stats: async () => { throw new Error("unreadable"); } },
+    });
+    assert.deepEqual((await noLibrary.profile("dev")).researchLine, { sources: [{ id: "web", name: "Web", private: false }], library: null });
+    // an engine with no sources store (an older wiring) has no line
+    assert.equal((await f.engine.profile("dev")).researchLine, undefined);
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("profile research (Research tab): each entry lists its public sources — a publisher or the site, with a safe link — counts the private ones, and names the other agents relying on it", async () => {
   const f = await fixture();
   try {

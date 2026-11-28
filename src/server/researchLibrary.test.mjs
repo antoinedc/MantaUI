@@ -765,3 +765,31 @@ test("used: the sweep drops records older than 30 days and keeps the rest", asyn
     await f.cleanup();
   }
 });
+
+test("stats: how many entries the library holds and how many an agent saved (counted by who checked them, across every scope)", async () => {
+  const f = await fixture({ sources: { [`ses_a:${SRC.id}`]: SRC } });
+  try {
+    assert.deepEqual(await f.lib.stats("seo"), { entries: 0, savedByAgent: 0 }, "no file yet is an empty library");
+    assert.equal((await save(f, { topic: "Pricing page layout" })).ok, true);
+    assert.equal((await save(f, { topic: "Checkout friction", scope: "project" })).ok, true);
+    f.state.caller = { child: "ses_b", project: "proj-1", agent: "dev" };
+    f.state.sources[`ses_b:${SRC.id}`] = SRC;
+    assert.equal((await save(f, { topic: "Postgres queues" })).ok, true);
+    assert.deepEqual(await f.lib.stats("seo"), { entries: 3, savedByAgent: 2 });
+    assert.deepEqual(await f.lib.stats("dev"), { entries: 3, savedByAgent: 1 });
+    assert.deepEqual(await f.lib.stats("nobody"), { entries: 3, savedByAgent: 0 });
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("stats: an unreadable library throws (never reads as empty)", async () => {
+  const f = await fixture();
+  try {
+    await mkdir(join(f.file, ".."), { recursive: true });
+    await writeFile(f.file, "{ not json");
+    await assert.rejects(f.lib.stats("seo"), /library/i);
+  } finally {
+    await f.cleanup();
+  }
+});
