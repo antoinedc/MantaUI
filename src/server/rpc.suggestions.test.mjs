@@ -45,10 +45,3 @@ test("config:update accepts agentSuggestions true/false and refuses anything els
   assert.deepEqual(writes, [{ agentSuggestions: false }]);
   await assert.rejects(dispatch(handlers, "config:update", [{ agentSuggestions: "no" }]), (e) => e.rpcStatus === 400);
 });
-
-test("agents:suggestions-status passes the engine's answer through (ok, or the sentence naming what can't be read)", async () => {
-  const { handlers } = rig({ suggestions: { status: async () => ({ ok: false, message: "Agent suggestions are paused: …" }) } });
-  assert.deepEqual(await dispatch(handlers, "agents:suggestions-status", []), { ok: false, message: "Agent suggestions are paused: …" });
-  const good = rig({ suggestions: { status: async () => ({ ok: true }) } });
-  assert.deepEqual(await dispatch(good.handlers, "agents:suggestions-status", []), { ok: true });
-});

@@ -2950,8 +2950,6 @@ export function buildHandlers({
     "agents:projects": () => agentsCall("projects", (a) => a.projects()),
     // The "this might deserve an agent" card: read on chat open and every reconnect, acknowledged once rendered, answered once
     "agents:suggestions": (input) => suggestionsCall("suggestions", (s) => s.list({ sessionId: typeof input?.sessionId === "string" ? input.sessionId : "" })),
-    // Settings → Sessions: why suggestions are paused (a saved file that can't be read), or ok
-    "agents:suggestions-status": () => suggestionsCall("suggestions-status", (s) => s.status()),
     "agents:suggestion-seen": (input) => suggestionsCall("suggestion-seen", (s) => s.seen({ id: input?.id, sessionId: input?.sessionId })),
     "agents:suggestion-act": (input) => suggestionsCall("suggestion-act", (s) => s.act({ id: input?.id, action: input?.action })),
     // Architect v2 Stage 1: a trial run of a drafted agent (cases and what they did) and one case's transcript, a window at a time

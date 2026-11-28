@@ -32,7 +32,6 @@ import { SummaryModelCard } from "./SummaryModelCard";
 import { KnowledgeCard } from "./settings/KnowledgeCard";
 import { BackgroundWorkCard } from "./settings/BackgroundWorkCard";
 import { AutonomyCard } from "./settings/AutonomyCard";
-import { SuggestionsProblem } from "./settings/SuggestionsProblem";
 import { openBackgroundWorkSettings } from "./useBackgroundStatus";
 import { AddPhonePanel } from "./AddPhonePanel";
 import { ReclaimRow } from "./ReclaimRow";
@@ -1300,14 +1299,7 @@ export function Settings({
         </GroupCard>
       );
     }
-    if (section === "sessions") {
-      return (
-        <>
-          <SuggestionsProblem />
-          <AutonomyCard />
-        </>
-      );
-    }
+    if (section === "sessions") return <AutonomyCard />;
     if (section === "extensions") {
       return (
         <>

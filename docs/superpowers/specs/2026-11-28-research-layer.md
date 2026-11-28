@@ -256,11 +256,8 @@ do it better; I can say yes, later, or never for that kind of work.*
   labels (a verb and a kind, never the brief), counts and states. Enforced on the server, not trusted to the model: a label (and an
   offer's label and reason) is validated before it is stored or shown (§6.5 "What a label may be made of"); an injected answer such as
   "Secret customer Acme contract" is rejected, the handoff isn't counted or the offer isn't made, and no private word reaches a store.
-- AC-4.10 Given either saved file (the offers and counter file, the suppression file) exists but can't be trusted (cut short, empty,
-  unreadable, not a suggestions document), Then the feature fails closed: no counting (not even a labelling call), no offers, no
-  answers that write, nothing is written over the file; the bad file is kept aside once as `<file>.corrupt-<ms>`; the reads show no
-  offers; Settings → Sessions says which file can't be read (no path) and suggestions resume when the file reads fine again. A file
-  that was never written is a first use, not damage. (A damaged suppression file read as empty would offer every dismissed kind again.)
+- AC-4.10 Given either saved suggestions file (the offers and counter file, the dismissals file) can't be read or parsed, Then the suggestion feature
+  does nothing (no labelling, no offers, no actions) and logs one line; a file that was never written is a first use.
 
 ### US5 (P2) — The profile says what the agent searches
 - AC-5.1 Given any agent's profile, Then one read-only line shows the enabled sources in priority order (private ones marked) and
@@ -360,12 +357,8 @@ other store):
 //   "attempts": 0, "nextAttemptAt": "…", "postedAt": null, "lastError": null }
 ```
 
-**A saved file is read three ways, never two** (AC-4.10): never written (first use: start empty), good, or damaged (cut short, empty,
-unreadable, or not this document: version 1 with an `items` array, a `clusters` object and an `offers` array; the suppression file: version
-1 with an `entries` array). A damaged file is never read as an empty one. The engine pauses — for a damaged file of EITHER store, through one gate every entry point reads
-through (no counting, no label call, no offers, `list` returns none, no acknowledgement, answer, withdrawal, sweep, recovery or post), the file is copied aside once as `<file>.corrupt-<ms>` (never over an earlier copy) and left in
-place, `save` refuses until a read finds it good, and `agents:suggestions-status` (`{ ok: true }` | `{ ok: false, message }`, no path) is what
-Settings → Sessions shows. Repairing or removing the file resumes suggestions (removing the suppression file forgets what was dismissed).
+**An unreadable saved file** (can't be read or parsed) is never read as an empty one (AC-4.10): every entry point goes through one check of both files and the
+feature does nothing while either fails.
 
 Caps: 500 items (oldest dropped); clusters with no item in 90 days dropped; offers kept until answered/withdrawn, then 30 days
 (they back the resolved card). Neither cap touches the suppression set.
@@ -648,7 +641,6 @@ the kind of work passes it. Equal labels mean the same kind of work; the topic i
 | `agents:suggestions` | `{ sessionId }` | `{ offers: [{ id, anchorMessageId, label, verdict, why, count, state: "pending"\|"answered", answer?, accept?: { state: "posting"\|"posted"\|"failed", messageId }, seenAt?, createdAt }] }` (the read also triggers due accept recovery for that chat) — every non-withdrawn offer of that chat, oldest first; empty list when none |
 | `agents:suggestion-seen` | `{ id, sessionId }` | `{ ok: true, seenAt }` (first call stores it; later calls return the stored value) or `{ ok: false, error }` (unknown id / other chat) |
 | `agents:suggestion-act` | `{ id: offerId, action: "agent"\|"skill"\|"later"\|"never" }` | First answer: `{ ok: true, posted?: messageId, sending?: true }` (`sending` when the post is still pending). Repeat call (any action): `{ ok: true, already: "<first answer>", posted?: messageId, sending?: true, failed?: true }`, which also resumes a `posting`/`failed` accept. `{ ok: false, error }` for an unknown offer. |
-| `agents:suggestions-status` | `{}` | `{ ok: true }` or `{ ok: false, message }` (which saved file can't be read; no path) |
 | `config:update` (existing) | `{ agentSuggestions: boolean }` | — (default true) |
 
 **Bus** (hints only; clients always re-read): `research.sources.updated`; `agentSuggestion { sessionId, id }` when an offer is
@@ -808,8 +800,7 @@ The Architect then writes the rule wording and runs the evaluation (AC-3.4/3.5/2
   (one offer per chat per day, three per box per week) and "Don't ask again" bound the nagging, and a failed call only loses a count.
   A different Summary model may label differently: re-record with `scripts/research/label-fixture.mjs --model <p>/<m>` and re-run
   the test before trusting a new default writer.
-- **A damaged saved file** would, if read as empty, bring dismissed kinds back (measured) or post an accept twice: the engine pauses instead
-  (AC-4.10) and Settings says why. The cost of a false alarm is a paused feature until the file is repaired or removed.
+- **An unreadable saved file** would, if read as empty, bring dismissed kinds back (measured): the feature does nothing instead (AC-4.10).
 - **A label that leaks** (an injected or careless answer naming a customer) is stopped by the server-side validation, not by the prompt
   (AC-4.9); the vocabulary is a short allow-list, so an unusual but harmless word in a brief makes that one handoff uncounted.
 - **A model call per handoff to Dev** costs a little on every handoff, also with the setting off (counting continues so turning it on

@@ -2058,8 +2058,6 @@ export interface Api {
   agentsLearnedUndo(input: { slug: string; id: string }): Promise<AgentChange>;
   /** The offers stored for one chat (pending and answered, oldest first). Read on chat open and on every reconnect; the bus kinds are only hints. */
   agentsSuggestions(input: { sessionId: string }): Promise<{ offers: AgentSuggestion[] }>;
-  /** Whether suggestions work: `{ ok: true }`, or the sentence saying which saved file can't be read (Settings → Sessions shows it). */
-  agentsSuggestionsStatus(): Promise<{ ok: true } | { ok: false; message: string }>;
   /** The card is on screen: stored once (first call wins). */
   agentsSuggestionSeen(input: { id: string; sessionId: string }): Promise<{ ok: true; seenAt: string } | { ok: false; error: string }>;
   /** The user's answer. First answer wins; a repeat returns `already`. */

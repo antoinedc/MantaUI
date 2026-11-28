@@ -13,8 +13,7 @@
 // Everything outside (the store files, the model, opencode, the clock, the setting) is injected; the tests use fakes.
 
 import { randomBytes } from "node:crypto";
-import { copyFile, readFile } from "node:fs/promises";
-import { basename } from "node:path";
+import { readFile } from "node:fs/promises";
 import { createMutex, writeJsonAtomic } from "./jsonStore.mjs";
 import { buildLabelPrompt, parseLabel, labelKey, validateLabel, sanitizeWhy, EXISTING_LABELS_MAX } from "./briefLabel.mjs";
 import { mintPromptId } from "./commandOrigins.mjs";
@@ -47,78 +46,23 @@ export const SAFE_SEND_ERROR = "Couldn't reach the chat to send it";
 export const NO_SUCH_OFFER = "That suggestion isn't available any more";
 export const BAD_ACTION = "Choose Make an agent, Make a skill, Not now or Don't ask again";
 
-export const STORE_DAMAGED = "STORE_DAMAGED";
-export const PAUSED_ERROR = "Agent suggestions are paused until Manta's saved suggestion files can be read again; see Settings → Sessions";
-
-/** A saved file exists but can't be trusted (cut short, unreadable, not a suggestions document). Never carries a path. */
-export class StoreDamaged extends Error {
-  /** @param {"offers"|"dismissals"} which */
-  constructor(which) {
-    super(`the ${which} file can't be read`);
-    this.code = STORE_DAMAGED;
-    this.which = which;
-  }
-}
-
 /**
- * A JSON document on disk, written atomically. THREE answers on a read, never two: a file that was never written is `null` (a first use);
- * a good one is its document; one that exists but can't be trusted (cut short, empty, `null`, unreadable) THROWS `StoreDamaged` — reading it as
- * empty would forget every "Don't ask again" and offer the dismissed kinds again. The bad bytes are copied aside once as `<file>.corrupt-<ms>`
- * (never over an earlier copy), the original is left exactly as it is, and `save` refuses until a read finds it good again.
- * `keepAside()` lets the engine do the same for a file that parses but has the wrong shape.
- *
- * @param {{ path: string, now?: ()=>number, log?: { warn?: Function } }} a
- * @param {"offers"|"dismissals"} [which]
+ * A JSON document on disk, written atomically. A file that was never written is `null` (a first use); one that exists but can't be read or
+ * parsed THROWS — it must not read as empty, which would forget every "Don't ask again". The engine then does nothing (see `loadBoth`).
  */
-export function createSuggestionStore({ path, now = Date.now, log = console }, which = "offers") {
-  let damaged = false;
-  let keptAside = false;
-  const keepAside = async () => {
-    damaged = true;
-    if (keptAside) return null;
-    keptAside = true;
-    const aside = `${path}.corrupt-${now()}`;
-    try {
-      await copyFile(path, aside, 1 /* COPYFILE_EXCL: never over an earlier copy */);
-      return basename(aside);
-    } catch (e) {
-      log.warn?.(`[agent-suggestions] couldn't keep the damaged ${which} file aside: ${e?.code ?? "error"}`);
-      return null;
-    }
-  };
+export function createSuggestionStore({ path }) {
   return {
     load: async () => {
       let text;
       try {
         text = await readFile(path, "utf-8");
       } catch (e) {
-        if (e?.code === "ENOENT") {
-          damaged = false;
-          keptAside = false;
-          return null;
-        }
-        damaged = true;
-        throw new StoreDamaged(which);
+        if (e?.code === "ENOENT") return null;
+        throw e;
       }
-      let parsed;
-      try {
-        parsed = JSON.parse(text);
-      } catch {
-        parsed = null;
-      }
-      if (parsed === null || parsed === undefined) {
-        await keepAside();
-        throw new StoreDamaged(which);
-      }
-      damaged = false;
-      keptAside = false;
-      return parsed;
+      return JSON.parse(text);
     },
-    save: async (doc) => {
-      if (damaged) throw new StoreDamaged(which);
-      await writeJsonAtomic(path, `${JSON.stringify(doc)}\n`);
-    },
-    keepAside,
+    save: (doc) => writeJsonAtomic(path, `${JSON.stringify(doc)}\n`),
   };
 }
 
@@ -151,12 +95,15 @@ export function parseOffer(text) {
   return { label, verdict, why };
 }
 
-const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
-/** A stored offers/counter document: version 1, `items` and `offers` arrays, `clusters` an object. Anything else can't be trusted. */
-const validDoc = (d) => isObj(d) && d.version === 1 && Array.isArray(d.items) && isObj(d.clusters) && Array.isArray(d.offers);
-const validSupp = (d) => isObj(d) && d.version === 1 && Array.isArray(d.entries);
 const emptyDoc = () => ({ version: 1, items: [], clusters: {}, offers: [] });
-const emptySupp = () => ({ version: 1, entries: [] });
+const normDoc = (d) => ({
+  version: 1,
+  items: Array.isArray(d?.items) ? d.items : [],
+  clusters: d?.clusters && typeof d.clusters === "object" && !Array.isArray(d.clusters) ? d.clusters : {},
+  offers: Array.isArray(d?.offers) ? d.offers : [],
+});
+const normSupp = (d) => ({ version: 1, entries: Array.isArray(d?.entries) ? d.entries : [] });
+const UNREADABLE = "STORE_UNREADABLE";
 
 /** What a client may see of an offer (the contract of `agents:suggestions`). */
 export function offerWire(o) {
@@ -209,63 +156,28 @@ export function createAgentSuggestions(deps) {
   const queue = createMutex(); // counting is one handoff at a time: the labels offered to the model are then always current
   const inFlight = new Set(); // offer ids being posted in THIS process
 
-  // A store that can't be trusted pauses the whole feature (no counting, no offers, no answers that write) until it reads fine again. Each
-  // damage episode is logged once and the bad file kept aside once; `problems` is what Settings shows.
-  const problems = { offers: false, dismissals: false };
-  const asided = { offers: false, dismissals: false };
-  const MESSAGES = {
-    offers: "Agent suggestions are paused: Manta couldn't read its saved record of repeated requests and offers. The damaged file was kept aside in Manta's agents folder and nothing was changed. Repair or remove it to start again.",
-    dismissals: "Agent suggestions are paused: Manta couldn't read its saved list of kinds you chose not to be asked about again. The damaged file was kept aside in Manta's agents folder and nothing was changed. Repair or remove it to start again (kinds you dismissed would be forgotten).",
-  };
-  async function readStore(which, st, valid, empty) {
-    let raw;
-    try {
-      raw = await st.load();
-    } catch {
-      return damagedStore(which, st, false);
-    }
-    if (raw === null || raw === undefined) {
-      problems[which] = false;
-      asided[which] = false;
-      return empty();
-    }
-    if (!valid(raw)) return damagedStore(which, st, true);
-    problems[which] = false;
-    asided[which] = false;
-    return raw;
-  }
-  async function damagedStore(which, st, needsAside) {
-    if (!problems[which]) {
-      problems[which] = true;
-      log.warn?.(`[agent-suggestions] the ${which} file can't be trusted; suggestions are paused until it reads fine again`);
-    }
-    if (needsAside && !asided[which]) {
-      asided[which] = true;
-      await Promise.resolve(st.keepAside?.()).catch(() => {});
-    }
-    throw new StoreDamaged(which);
-  }
-  const loadDoc = () => readStore("offers", store, validDoc, emptyDoc);
-  const loadSupp = () => readStore("dismissals", suppressStore, validSupp, emptySupp);
-  const isDamaged = (e) => e?.code === STORE_DAMAGED;
+  const loadDoc = async () => normDoc(await store.load());
+  const loadSupp = async () => normSupp(await suppressStore.load());
+  const isUnreadable = (e) => e?.code === UNREADABLE;
+  let loggedUnreadable = false;
   /**
-   * THE gate. Suggestions work only while BOTH saved files read fine: a damaged dismissals file must pause offers that already exist as much as a
-   * damaged offers file must (an accept, an acknowledgement or a withdrawal on a box that has forgotten what was dismissed is not safe). Every entry
-   * point that reads or writes a store — list, seen, act, recovery, sweep, a post attempt, counting — reads through here, so a new path can't skip
-   * one of the two. Reads both (so both problems are recorded), then throws `StoreDamaged` for the first that is damaged.
+   * THE gate, the one rule: suggestions work only while BOTH saved files can be read and parsed. If either can't, the feature does nothing (no
+   * labelling, no offers, no actions, no sweep, no post) and logs one line. Every entry point reads through here, so a new path can't skip a
+   * store. (A dismissed kind is remembered only in the dismissals file: reading a bad one as empty would offer it again.)
    * @returns {Promise<{ doc: object, supp: object }>}
    */
   async function loadBoth() {
-    const [d, p] = await Promise.allSettled([loadDoc(), loadSupp()]);
-    if (d.status === "rejected") throw d.reason;
-    if (p.status === "rejected") throw p.reason;
-    return { doc: d.value, supp: p.value };
-  }
-  /** `{ ok: true }`, or `{ ok: false, message }` naming what can't be read (no path). Reads both files now. */
-  async function status() {
-    await Promise.all([loadDoc().catch(() => {}), loadSupp().catch(() => {})]);
-    const bad = ["offers", "dismissals"].filter((k) => problems[k]).map((k) => MESSAGES[k]);
-    return bad.length ? { ok: false, message: bad.join(" ") } : { ok: true };
+    try {
+      const [doc, supp] = await Promise.all([loadDoc(), loadSupp()]);
+      loggedUnreadable = false;
+      return { doc, supp };
+    } catch {
+      if (!loggedUnreadable) {
+        loggedUnreadable = true;
+        log.warn?.("[agent-suggestions] a saved suggestions file can't be read or parsed; suggestions do nothing until it can");
+      }
+      throw Object.assign(new Error("the suggestion files can't be read"), { code: UNREADABLE });
+    }
   }
   const isOn = async () => {
     try {
@@ -322,7 +234,7 @@ export function createAgentSuggestions(deps) {
    */
   function noteHandoff(input) {
     const pending = queue.runExclusive(() => processHandoff(input)).catch((e) => {
-      if (!isDamaged(e)) log.warn?.(`[agent-suggestions] counting a handoff failed: ${e?.message ?? e}`); // a damaged file was logged where it was found
+      if (!isUnreadable(e)) log.warn?.(`[agent-suggestions] counting a handoff failed: ${e?.message ?? e}`); // an unreadable file was logged by the gate
     });
     return { pending };
   }
@@ -425,13 +337,13 @@ export function createAgentSuggestions(deps) {
   async function list({ sessionId } = {}) {
     if (!isStr(sessionId)) return { offers: [] };
     await recover({ sessionId }).catch((e) => {
-      if (!isDamaged(e)) log.warn?.(`[agent-suggestions] recovery on read failed: ${e?.message ?? e}`);
+      if (!isUnreadable(e)) log.warn?.(`[agent-suggestions] recovery on read failed: ${e?.message ?? e}`);
     });
     let doc;
     try {
       ({ doc } = await loadBoth());
     } catch (e) {
-      if (isDamaged(e)) return { offers: [] }; // never guess what was offered
+      if (isUnreadable(e)) return { offers: [] }; // never guess what was offered
       throw e;
     }
     const offers = doc.offers
@@ -457,7 +369,7 @@ export function createAgentSuggestions(deps) {
         seenAt = o.seenAt;
       });
     } catch (e) {
-      if (isDamaged(e)) return { ok: false, error: PAUSED_ERROR };
+      if (isUnreadable(e)) return { ok: false, error: NO_SUCH_OFFER };
       throw e;
     }
     return ok ? { ok: true, seenAt } : { ok: false, error: NO_SUCH_OFFER };
@@ -527,7 +439,7 @@ export function createAgentSuggestions(deps) {
       outcome = { first: true, offer: o, claimed: !!o.accept };
       });
     } catch (e) {
-      if (isDamaged(e)) return { ok: false, error: PAUSED_ERROR }; // nothing was written: the offer is still unanswered
+      if (isUnreadable(e)) return { ok: false, error: NO_SUCH_OFFER }; // nothing was written: the offer is still unanswered
       throw e;
     }
     if (!outcome) return { ok: false, error: NO_SUCH_OFFER };
@@ -537,7 +449,7 @@ export function createAgentSuggestions(deps) {
     let accept = offer.accept;
     if (accept && accept.state === "posting") {
       const after = await attemptPost(offer.id, { claimed: outcome.claimed }).catch((e) => {
-        if (isDamaged(e)) return null; // still `posting` on disk; recovery posts it once the file reads again
+        if (isUnreadable(e)) return null; // still `posting` on disk; recovery posts it once the file reads again
         throw e;
       });
       accept = after?.accept ?? accept;
@@ -616,7 +528,7 @@ export function createAgentSuggestions(deps) {
     try {
       ({ doc } = await loadBoth());
     } catch (e) {
-      if (isDamaged(e)) return; // nothing can be posted from a record that can't be read
+      if (isUnreadable(e)) return; // nothing can be posted from a record that can't be read
       throw e;
     }
     const at = now();
@@ -646,7 +558,7 @@ export function createAgentSuggestions(deps) {
       await store.save(doc);
       });
     } catch (e) {
-      if (!isDamaged(e)) throw e;
+      if (!isUnreadable(e)) throw e;
       return; // paused: nothing is withdrawn, pruned or posted
     }
     for (const o of withdrawn) publish({ kind: "agentSuggestion.resolved", payload: { sessionId: o.chat, id: o.id } });
@@ -656,5 +568,5 @@ export function createAgentSuggestions(deps) {
   /** Resolves when every handoff noted so far has been counted (tests, and a clean shutdown). */
   const idle = () => queue.runExclusive(async () => {});
 
-  return { noteHandoff, list, seen, act, recover, sweep, idle, status };
+  return { noteHandoff, list, seen, act, recover, sweep, idle };
 }

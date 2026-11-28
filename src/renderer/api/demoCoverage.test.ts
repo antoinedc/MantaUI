@@ -86,7 +86,6 @@ export const DEMO_UNIMPLEMENTED = [
   "agentsSuggestionAct",
   "agentsSuggestionSeen",
   "agentsSuggestions",
-  "agentsSuggestionsStatus",
   "agentsTaskResearch",
   "agentsTasks",
   "agentsTrial",
