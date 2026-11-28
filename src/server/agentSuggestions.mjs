@@ -133,13 +133,14 @@ export function offerWire(o) {
  * @param {(a:{instruction:string, sessionId?:string})=>Promise<string>} deps.generate  one cheap one-shot call; "" on any failure
  * @param {(text:string, sessionId?:string)=>Promise<boolean>} [deps.screen]  the outside-query check on a label (secrets, paths, e-mails, hosts): false or a throw rejects it
  * @param {(ids:string[])=>Promise<Record<string,{title?:string,prompt?:string}>>} deps.readJobs  the job records (their raw brief leads the prompt)
- * @param {{readMessageStrict, sendPrompt, listActiveSessionIds}} deps.oc
+ * @param {{readMessageStrict, listActiveSessionIds}} deps.oc
+ * @param {(args:{sessionId:string, text:string, messageID:string, delivery?:string})=>Promise<unknown>} deps.sendPrompt  the handoff admission seam (`handoffEngine.admitPrompt`): a chat can be handed off to a fresh session, so a raw post could land in the replaced one
  * @param {()=>Promise<boolean>} deps.enabled     the "Suggest agents for repeated work" setting
  * @param {()=>Promise<unknown>} [deps.disable]   turns that setting off (the suppression set's sanity ceiling)
  * @param {(event:{kind:string,payload:object})=>void} [deps.publish]
  */
 export function createAgentSuggestions(deps) {
-  const { store, suppressStore, generate, readJobs, oc, enabled } = deps;
+  const { store, suppressStore, generate, readJobs, oc, enabled, sendPrompt } = deps;
   const screen = deps.screen ?? (async () => true);
   /** The outside check on a piece of model-written text; unavailable = rejected (fail closed). */
   const screened = async (text, sessionId) => {
@@ -490,7 +491,7 @@ export function createAgentSuggestions(deps) {
           } catch {
             busy = false;
           }
-          await oc.sendPrompt({ sessionId: o.chat, text: o.accept.text, messageID: o.accept.messageId, ...(busy ? { delivery: "queue" } : {}) });
+          await sendPrompt({ sessionId: o.chat, text: o.accept.text, messageID: o.accept.messageId, ...(busy ? { delivery: "queue" } : {}) });
           ok = true;
         } else log.warn?.("[agent-suggestions] couldn't tell whether the accept message is in the chat");
       } catch (e) {

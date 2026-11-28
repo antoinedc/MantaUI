@@ -70,18 +70,18 @@ function box(over = {}) {
       return w.failOffer ? "" : w.offerAnswer;
     },
     readJobs: async (ids) => Object.fromEntries(ids.filter((id) => w.jobs[id]).map((id) => [id, w.jobs[id]])),
+    sendPrompt: async (a) => {
+      if (w.sendHangs) return NEVER;
+      if (w.sendFails > 0) {
+        w.sendFails--;
+        throw new Error("opencode is down at /secret/path");
+      }
+      w.posted.push(a);
+      (w.messages.get(a.sessionId) ?? w.messages.set(a.sessionId, new Set()).get(a.sessionId)).add(a.messageID);
+      return { ok: true };
+    },
     oc: {
       readMessageStrict: async (sid, mid) => ({ state: w.messages.get(sid)?.has(mid) ? "found" : w.readState }),
-      sendPrompt: async (a) => {
-        if (w.sendHangs) return NEVER;
-        if (w.sendFails > 0) {
-          w.sendFails--;
-          throw new Error("opencode is down at /secret/path");
-        }
-        w.posted.push(a);
-        (w.messages.get(a.sessionId) ?? w.messages.set(a.sessionId, new Set()).get(a.sessionId)).add(a.messageID);
-        return { ok: true };
-      },
       listActiveSessionIds: async () => (w.busy ? [CHAT] : []),
     },
     enabled: async () => w.enabled,
@@ -703,6 +703,7 @@ describe("wiring on the box (existing boxes converge with no manual step)", () =
     assert.match(index, /createAgentsEngine\(\{\s*suggestions: agentSuggestions,/);
     assert.match(index, /buildHandlers\(\{\s*usageCalibration,\s*agents: agentsEngine,\s*suggestions: agentSuggestions,/);
     assert.match(index, /screen: async \(text, sessionId\) => \(await researchEngine\.outsideCheck\(/, "labels are screened by the research layer's outside-query check");
+    assert.match(index, /createAgentSuggestions\(\{[\s\S]*?sendPrompt: \(args\) => handoffEngine\.admitPrompt\(args\),/, "the accept message goes through the handoff admission seam");
     assert.match(index, /agentSuggestions\.recover\(\{ boot: true \}\)/);
     assert.match(index, /startPoller\(\(\) => agentSuggestions\.sweep\(\), \{ intervalMs: 60_000/);
   });

@@ -2747,6 +2747,8 @@ const agentSuggestions = createAgentSuggestions({
     return Object.fromEntries(records.filter((j) => wanted.has(j.id)).map((j) => [j.id, { title: j.title ?? j.request ?? "", prompt: j.prompt ?? "" }]));
   },
   oc,
+  // the accepted offer's message goes through the handoff admission seam (a chat can be handed off to a fresh session), keeping its pre-minted id and queue-if-busy
+  sendPrompt: (args) => handoffEngine.admitPrompt(args),
   // a label or reason written by the model is screened by the same outside-query check every research request passes (secrets, paths, e-mails, hosts)
   screen: async (text, sessionId) => (await researchEngine.outsideCheck({ sessionID: sessionId, tool: "research_search", input: { query: text } }))?.ok === true,
   enabled: async () => (await local.configGet())?.agentSuggestions !== false,

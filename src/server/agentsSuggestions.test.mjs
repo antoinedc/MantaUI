@@ -40,7 +40,8 @@ async function world({ labelGate = null, suggestions = "real" } = {}) {
       return JSON.stringify({ label: "weekly release notes", verdict: "agent", why: "Own tone." });
     },
     readJobs: async (ids) => Object.fromEntries(ids.filter((id) => w.jobs[id]).map((id) => [id, w.jobs[id]])),
-    oc: { readMessageStrict: async () => ({ state: "missing" }), sendPrompt: async () => ({ ok: true }), listActiveSessionIds: async () => [] },
+    sendPrompt: async () => ({ ok: true }),
+    oc: { readMessageStrict: async () => ({ state: "missing" }), listActiveSessionIds: async () => [] },
     enabled: async () => true,
     publish: (e) => w.pubs.push(e),
     now: () => w.clock,
