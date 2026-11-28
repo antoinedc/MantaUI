@@ -1405,6 +1405,7 @@ export const httpApi: Api = {
   agentsLearnedUndo: (input) => rpc("agents:learned-undo", input),
   // The box publishes `taskQuestion` ({id, parentSessionID, rootJobId, state}) and `agentFleet` ({}): hints, refetch.
   agentsSuggestions: (input) => rpc("agents:suggestions", input),
+  agentsSuggestionsStatus: () => rpc("agents:suggestions-status"),
   agentsSuggestionSeen: (input) => rpc("agents:suggestion-seen", input),
   agentsSuggestionAct: (input) => rpc("agents:suggestion-act", input),
   onAgentSuggestion: (cb) => {

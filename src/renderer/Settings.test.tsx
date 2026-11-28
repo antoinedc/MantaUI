@@ -740,6 +740,44 @@ describe("Settings — Suggest agents for repeated work (Sessions)", () => {
     expect(box()!.checked).toBe(false);
   });
 
+  const stubWithStatus = (agentsSuggestionsStatus: () => Promise<unknown>) =>
+    installMockApi({
+      configGet: () => Promise.resolve({}),
+      getClientVersion: () => Promise.resolve({ version: "0.0.0-test" }),
+      getServerVersion: () => Promise.resolve({ version: "0.0.0-test" }),
+      launchersList: () => Promise.resolve([]),
+      configUpdate: () => Promise.resolve({}),
+      agentsSuggestionsStatus,
+    });
+  const note = () => h!.container.querySelector('[data-testid="suggestions-problem"]');
+
+  it("when a saved suggestions file can't be read, the Sessions tab says so right by the setting (an alert naming it, no path)", async () => {
+    const message = "Agent suggestions are paused: Manta couldn't read its saved list of kinds you chose not to be asked about again. The damaged file was kept aside in Manta's agents folder and nothing was changed. Repair or remove it to start again (kinds you dismissed would be forgotten).";
+    const { api } = stubWithStatus(() => Promise.resolve({ ok: false, message }));
+    h = mount(<Settings onClose={() => {}} initialSection="sessions" />);
+    await h.flush();
+    expect(api.calls.agentsSuggestionsStatus?.length).toBeGreaterThanOrEqual(1);
+    expect(note()).not.toBeNull();
+    expect(note()!.getAttribute("role")).toBe("alert");
+    expect(note()!.textContent).toContain("Agent suggestions are paused");
+    // it sits with the Agents settings, before the autonomy card
+    const all = [...h.container.querySelectorAll('[data-testid="suggestions-problem"], [data-testid="autonomy-card"], input[aria-label="Suggest agents for repeated work"]')].map((e) => e.getAttribute("data-testid") ?? "toggle");
+    expect(all.indexOf("suggestions-problem")).toBeGreaterThan(all.indexOf("toggle"));
+  });
+
+  it("when everything reads fine, an older box (no such channel) or a failing call, no note is drawn", async () => {
+    stubWithStatus(() => Promise.resolve({ ok: true }));
+    h = mount(<Settings onClose={() => {}} initialSection="sessions" />);
+    await h.flush();
+    expect(note()).toBeNull();
+    h.unmount();
+    stubWithStatus(() => Promise.reject(new Error("unknown rpc channel: agents:suggestions-status")));
+    h = mount(<Settings onClose={() => {}} initialSection="sessions" />);
+    await h.flush();
+    expect(note()).toBeNull();
+    expect(h.container.querySelector('input[aria-label="Suggest agents for repeated work"]')).not.toBeNull();
+  });
+
   it("a refused save puts it back and says so", async () => {
     installMockApi({
       configGet: () => Promise.resolve({}),
