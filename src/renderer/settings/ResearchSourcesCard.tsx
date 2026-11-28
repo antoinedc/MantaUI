@@ -42,7 +42,8 @@ const isUnsupported = (e: unknown): boolean => /unknown rpc channel/i.test(errTe
 
 type Load = { kind: "loading" } | { kind: "unsupported" } | { kind: "error"; message: string } | { kind: "ok" };
 type Saved = { tone: "ok" | "error"; text: string } | null;
-type TestState = { id: string; query: string; phase: "run" } | { id: string; query: string; phase: "done"; result: ReturnType<typeof summarizeTest> | { tone: "error"; text: string; secret?: string } };
+type TestResult = ReturnType<typeof summarizeTest> & { secret?: string };
+type TestState = { id: string; query: string; phase: "run" } | { id: string; query: string; phase: "done"; result: TestResult };
 
 // "Manage secrets" leaves this page for Secrets; the form's text waits here (not in a store: it is only for that round trip) and the
 // dialog reopens on it when the page is back.
@@ -208,7 +209,7 @@ export function ResearchSourcesCard({ onOpenSecrets }: {
   const runTest = async (s: ResearchSource, query: string) => {
     const seq = ++testSeq.current;
     setTest({ id: s.id, query, phase: "run" });
-    let result: TestState & { phase: "done" } extends infer T ? (T extends { result: infer R } ? R : never) : never;
+    let result: TestResult;
     try {
       const r: ResearchSourcesTestResult = await window.api.researchSourcesTest({ id: s.id, query });
       result = r ? summarizeTest(r, s.private) : { tone: "error", text: "The test couldn't run: the box didn't answer." };
@@ -217,7 +218,8 @@ export function ResearchSourcesCard({ onOpenSecrets }: {
     }
     if (seq !== testSeq.current) return;
     const missing = result.tone === "error" ? s.missingSecrets.find((n) => result.text.includes(n)) : undefined;
-    setTest({ id: s.id, query, phase: "done", result: missing ? { ...result, secret: missing } : result });
+    const shown: TestResult = missing ? { ...result, secret: missing } : result;
+    setTest({ id: s.id, query, phase: "done", result: shown });
     setAnnounce(result.tone === "ok" ? `Test worked: ${s.name}` : `Test failed: ${s.name}`);
   };
 

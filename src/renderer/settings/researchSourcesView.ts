@@ -69,7 +69,7 @@ export const saveFailure = (what: string, reason: string | undefined): string =>
 
 // ---------- Test ----------
 
-export type TestSummary = { tone: "ok"; text: string; sample?: string } | { tone: "error"; text: string };
+export type TestSummary = { tone: "ok"; text: string; sample?: string } | { tone: "error"; text: string; sample?: undefined };
 
 /** A test's answer (decisions §9). A sample exists only for a private source, cut to 200 characters. */
 export function summarizeTest(r: ResearchSourcesTestResult, isPrivate: boolean): TestSummary {

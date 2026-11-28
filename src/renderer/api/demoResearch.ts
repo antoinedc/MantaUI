@@ -119,7 +119,7 @@ export function createDemoResearchApi(variant: string | null | undefined) {
     async researchSourcesTest(input: { id?: string; source?: ResearchSourceInput; query?: string }): Promise<ResearchSourcesTestResult> {
       const found = input.source ?? state.sources.find((s) => s.id === input.id);
       if (!found) return { ok: false, error: `Unknown source "${String(input.id ?? "").slice(0, 40)}"` };
-      const missing = "missingSecrets" in found ? found.missingSecrets : [];
+      const missing = ("missingSecrets" in found ? found.missingSecrets : []) as string[];
       if (missing.length > 0) return delay({ ok: false as const, error: `The source's secret ${missing[0]} is missing` });
       const isPrivate = "builtin" in found ? !found.builtin && found.private : found.private !== false;
       const outside = "builtin" in found && found.builtin;

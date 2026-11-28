@@ -10,7 +10,7 @@ import { Plus, X } from "lucide-react";
 import type { ResearchSource, ResearchSourceInput } from "../../shared/types";
 import { Button } from "../Button";
 import { Checkbox } from "../Checkbox";
-import { INPUT_BASE, LABEL_CLS } from "../Field";
+import { INPUT_BASE } from "../Field";
 import { IconButton } from "../IconButton";
 import { MantaLoader } from "../MantaLoader";
 import { Segmented } from "../Segmented";
