@@ -43,14 +43,14 @@ const TITLE_BTN =
 /** A group heading ("Ended today", a project, an agent): a small section label, a step below the row titles under it. */
 const SECTION_LABEL = "m-0 flex items-center gap-2 break-words text-meta font-semibold uppercase tracking-wider text-text-muted [overflow-wrap:anywhere]";
 
-/** The dot of a status, or — while something is in progress — the app's own running spinner. */
-export const StatusLead = ({ tone }: { tone: "ok" | "idle" | "bad" }) =>
+/** The dot of a status, or — while something is in progress — the app's own running spinner. `centered`: the caller centres it on its line. */
+export const StatusLead = ({ tone, centered = false }: { tone: "ok" | "idle" | "bad"; centered?: boolean }) =>
   tone === "ok" ? (
-    <span aria-hidden="true" className="mt-[3px] inline-flex shrink-0">
+    <span aria-hidden="true" className={`${centered ? "" : "mt-[4px]"} inline-flex shrink-0`}>
       <Spinner />
     </span>
   ) : (
-    <span aria-hidden="true" className={`mt-[5px] h-2 w-2 shrink-0 rounded-full ${tone === "bad" ? "bg-danger" : "bg-text-faint"}`} />
+    <span aria-hidden="true" className={`${centered ? "" : "mt-[5px]"} mx-px h-2 w-2 shrink-0 rounded-full ${tone === "bad" ? "bg-danger" : "bg-text-faint"}`} />
   );
 
 const BADGE_TONE: Record<BadgeTone, string> = {

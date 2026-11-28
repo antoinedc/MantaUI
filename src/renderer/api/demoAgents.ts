@@ -196,9 +196,9 @@ export function demoFleetTasks(now: number): FleetTasks {
   return {
     asOf: now,
     running: [
-      run({ jobId: "job-dev1", title: "Let Manta hand work to agents more than once per request", agentSlug: "dev", project: "manta-0a1b2c3d4e", projectName: "Manta", askedBy: { by: "manta", sessionId: null }, branch: "agent/dev/handoff-limit" }),
-      run({ jobId: "job-seo1", title: "Pricing + vs-* audit", agentSlug: "seo", project: "manta-0a1b2c3d4e", projectName: "Manta" }),
-      run({ jobId: "job-sal1", title: "Lead research", agentSlug: "sales", project: "tenanture-2c3d4e5f6a", projectName: "Tenanture" }),
+      run({ jobId: "job-dev1", title: "Let Manta hand work to agents more than once per request", agentSlug: "dev", project: "manta-0a1b2c3d4e", projectName: "Manta", askedBy: { by: "manta", sessionId: null }, branch: "agent/dev/handoff-limit", oneLiner: "Removing the one-handoff cap and running the delegate tests", subs: [{ key: "sub-1", title: "Audit the handoff wording", status: "in-progress", jobId: "job-sub1", agentSlug: "seo" }, { key: "sub-2", title: "Check the cap in the tool description", status: "finished", jobId: "job-sub2", agentSlug: "dev" }] }),
+      run({ jobId: "job-seo1", title: "Pricing + vs-* audit", agentSlug: "seo", project: "manta-0a1b2c3d4e", projectName: "Manta", oneLiner: "Comparing the vs-* pages with the pricing page" }),
+      run({ jobId: "job-sal1", title: "Lead research", agentSlug: "sales", project: "tenanture-2c3d4e5f6a", projectName: "Tenanture", oneLiner: "Reading the last ten replies from property managers" }),
       run({ jobId: "job-dev3", title: "Add speaker names to transcript exports", agentSlug: "dev", project: "capo-3d4e5f6a7b", projectName: "Capo", status: "paused-by-you", pausedAt: now - 3 * HOUR }),
     ],
     ended: [

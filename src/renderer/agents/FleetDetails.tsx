@@ -194,8 +194,8 @@ export function FleetDetails({
       {header}
       <div className={BODY}>
         <section data-testid="fleet-details-status">
-          <div className="flex items-start gap-2 text-body font-medium text-text">
-            <StatusLead tone={status.tone} />
+          <div className="flex items-center gap-2 text-body font-medium text-text">
+            <StatusLead tone={status.tone} centered />
             <span>
               {status.label}
               {status.sub && <span className="font-normal text-text-muted"> · {status.sub}</span>}

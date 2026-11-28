@@ -547,6 +547,7 @@ Markdown, images/video, optional tree, quick open, expand). Design sources:
   `data-animating` is on the split (programmatic open / close / Expanded only,
   never a drag); its content holds a fixed width during the slide and unmounts
   after a close. `Segmented`'s active highlight is one `layoutId` pill.
+- **SlidePanel.** Fleet's Details slides on the same timing through `SlidePanel.tsx` (a width transition on `--motion-base` / `--ease-out`, `.manta-slide-panel` in `index.css` beside the Explorer's `data-animating` rule; no motion under reduced-motion; content held, `inert`, until the slide ends). Use it for any right-hand panel outside a resizable split; don't hand-roll another slide.
 - **Demo seam.** The `explorer` demo state (`?demo&desktop&state=explorer`) serves
   a "manta" workspace (`api/demoExplorer.ts`) over a pretend filesystem
   (`api/demoExplorerFs.ts`, names/sizes equal to the mockup's); the viewer's file
