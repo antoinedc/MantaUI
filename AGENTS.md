@@ -4466,6 +4466,28 @@ page + profile line (slice 3) and the repeated-work suggestions (slice 4) are se
   a refusal, not a wait); one 10-minute answer cache for identical built-in queries. **Per-turn caps** (§10): at most 30 `research_search` and 40
   `research_fetch` calls (counted apart) per task round / chat turn; the binding names the turn (`turnKey` = session + job + the user message the call
   answers for a task, session + user message for a chat; `scope` round|turn), counters live in memory, a binding without a turn isn't capped.
+- **The page and the profile line (slice 3, renderer).** Settings → **Research sources** (section `research`, AGENT group, right after Knowledge, wide) is
+  `src/renderer/settings/ResearchSourcesCard.tsx` + `ResearchSourceDialog.tsx` over the pure `researchSourcesView.ts`; design `docs/screens/research/`
+  (sources.html, decisions.md). It reads `research:sources-list` and every change (switch, ↑/↓, Add, Edit, Remove) sends the WHOLE ordered list through
+  `research:sources-save`; a refusal puts the list back and says why. Rules worth keeping:
+  - **No drag handle.** Reordering is the ↑/↓ buttons only (a grip with no drag behind it would be a dead control); the position is a plain number.
+    Rows are keyed so the existing nodes move; one `role="status"` line announces a move; focus stays on the pressed arrow (or the other one at an end).
+  - **The list is applied locally after a save, not refetched** (the box clears the migration notices on every save, so local notices become `[]`);
+    a source just saved gets its missing secrets from the shared secret NAMES (`secretsList`), never values.
+  - **Migration notices are the box's own sentences**, shown verbatim as list items under a lead line built from the rows with `addedBy:"migration"`.
+    Hiding the note is per device (`localStorage` `manta:researchNoticeHidden` holds the notes text, so changed notes show again).
+  - **The form** (native `<dialog>`, `Segmented` for program/address, `Checkbox` for Private) checks at the field after interaction (`validateDraft`, mirrors
+    `validateSource`); a credential-looking value is marked at the value only for credential-named headers/variables, the scanner's refusal shows in the footer.
+    "Manage secrets" / "Add it in Secrets" leave for Settings → Secrets (`SecretsSettings` takes `addKey` to open its add form on that name); the half-typed
+    form is kept in module memory and the dialog reopens on it when the page is back.
+  - **`agents:profile` carries `researchLine`** (`{sources, library|null}`; NOT `research`, which is the library-entries array). `researchLibrary.stats(slug)`
+    counts entries and what `checkedBy` that agent. `AgentResearch` draws it at the top of the Research tab (read-only, link = `manta-open-settings` with
+    `{section:"research"}`); an older box (no field) draws nothing.
+  - **Demo**: `?demo&desktop&state=research[&variant=migrated|renamed|fresh|loading|error|unsupported|missing|weboff|limit|savefail]` opens Settings on the page
+    over `api/demoResearch.ts` (a small in-memory box; saves persist for the page session). The profile line shows in `?demo&desktop&state=agents&researchLine`
+    (opt-in so the committed agents baselines don't move).
+  - Tests: `ResearchSourcesCard.test.tsx` (every AC of the page), `researchSourcesView.test.ts`, the Research block in `Settings.test.tsx`,
+    `AgentResearch.test.tsx` (the line), `demoResearch.test.ts`, server `researchLibrary.test.mjs` (stats) and `agentsScreens.test.mjs` (researchLine).
 - **Tests**: `outsideQuery.test.mjs`, `researchSources.test.mjs`, `research.test.mjs`, `researchBlock.test.mjs`, `agentsResearch.test.mjs`
   (bindings, base block, migration halves, first-boot convergence), `scripts/opencode-v2/web-guard.test.mjs` (the hook, pure) and the
   `web-guard.e2e.mjs` probe (binary).
