@@ -4385,7 +4385,7 @@ When the same KIND of work keeps being handed to Dev, Manta offers once — a ca
   written, the document when good, and THROWS `StoreDamaged` (code `STORE_DAMAGED`) for one that is cut short / empty / unreadable (the engine adds the
   wrong-shape cases): the bad file is copied aside ONCE as `<file>.corrupt-<ms>` (never over an earlier copy), the original stays, `save` refuses until a
   read is good again. While either file is damaged: no counting (no label call either), no offers, `list` returns none, `act`/`seen` answer a sentence,
-  sweep/recover do nothing. `agents:suggestions-status` feeds the alert `SuggestionsProblem` draws in Settings → Sessions. Reading a damaged
+  sweep/recover do nothing — for a damaged file of EITHER store: every entry point reads through the one gate `loadBoth()` (never `loadDoc`/`loadSupp` alone), so a new path can't skip one of the two. `agents:suggestions-status` feeds the alert `SuggestionsProblem` draws in Settings → Sessions. Reading a damaged
   "don't ask again" file as empty was measured to bring dismissed kinds back — do not add a `.catch(() => null)` to a load.
 - **A label can only carry generic words (AC-4.9).** `validateLabel` / `sanitizeWhy` (`briefLabel.mjs`, vocabulary `briefLabelWords.mjs`) run on the server
   before a handoff label, an offer label or a reason is stored or shown: plain lowercase words only; a handoff label is a known verb + a kind (2–4 words);

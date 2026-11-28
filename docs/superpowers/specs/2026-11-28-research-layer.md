@@ -362,8 +362,8 @@ other store):
 
 **A saved file is read three ways, never two** (AC-4.10): never written (first use: start empty), good, or damaged (cut short, empty,
 unreadable, or not this document: version 1 with an `items` array, a `clusters` object and an `offers` array; the suppression file: version
-1 with an `entries` array). A damaged file is never read as an empty one. The engine pauses (no counting, no label call, no offers, no
-answers that write, no sweep or recovery), the file is copied aside once as `<file>.corrupt-<ms>` (never over an earlier copy) and left in
+1 with an `entries` array). A damaged file is never read as an empty one. The engine pauses — for a damaged file of EITHER store, through one gate every entry point reads
+through (no counting, no label call, no offers, `list` returns none, no acknowledgement, answer, withdrawal, sweep, recovery or post), the file is copied aside once as `<file>.corrupt-<ms>` (never over an earlier copy) and left in
 place, `save` refuses until a read finds it good, and `agents:suggestions-status` (`{ ok: true }` | `{ ok: false, message }`, no path) is what
 Settings → Sessions shows. Repairing or removing the file resumes suggestions (removing the suppression file forgets what was dismissed).
 

@@ -805,7 +805,8 @@ describe("a damaged store fails closed (a missing file is a first use; a bad one
       const writesP = { ...sPending.w.saves };
 
       assert.deepEqual(await offersOf(b), [], "list returns none while paused");
-      assert.deepEqual(await offersOf(sPending), [], "also the one with a message to post");
+      const boot = sPending.make(); // a restarted process: the first one is still stuck inside its (hung) post
+      assert.deepEqual((await boot.list({ sessionId: CHAT })).offers, [], "also the one with a message to post");
       const act = await b.engine.act({ id: o.id, action: "agent" });
       assert.equal(act.ok, false);
       assert.equal(act.error, PAUSED_ERROR);
@@ -815,8 +816,8 @@ describe("a damaged store fails closed (a missing file is a first use; a bad one
       assert.deepEqual({ ok: seen.ok, error: seen.error }, { ok: false, error: PAUSED_ERROR });
       await b.engine.recover({ boot: true });
       await b.engine.sweep();
-      await sPending.engine.recover({ boot: true });
-      await sPending.engine.sweep();
+      await boot.recover({ boot: true });
+      await boot.sweep();
       assert.equal(sPending.w.posted.length, 0, "recovery posts nothing");
       assert.deepEqual(b.w.saves, writes, "nothing written (no acknowledgement, no answer, no withdrawal)");
       assert.deepEqual(sPending.w.saves, writesP);
@@ -827,7 +828,7 @@ describe("a damaged store fails closed (a missing file is a first use; a bad one
       // repaired: everything resumes where it was, and the pending accept is posted exactly once
       for (const x of [b, sPending]) x.w.damage[key] = false;
       assert.equal((await offersOf(b)).length, 1);
-      await sPending.engine.recover({ boot: true });
+      await boot.recover({ boot: true });
       assert.equal(sPending.w.posted.length, 1);
     });
   }

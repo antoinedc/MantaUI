@@ -248,6 +248,19 @@ export function createAgentSuggestions(deps) {
   const loadDoc = () => readStore("offers", store, validDoc, emptyDoc);
   const loadSupp = () => readStore("dismissals", suppressStore, validSupp, emptySupp);
   const isDamaged = (e) => e?.code === STORE_DAMAGED;
+  /**
+   * THE gate. Suggestions work only while BOTH saved files read fine: a damaged dismissals file must pause offers that already exist as much as a
+   * damaged offers file must (an accept, an acknowledgement or a withdrawal on a box that has forgotten what was dismissed is not safe). Every entry
+   * point that reads or writes a store — list, seen, act, recovery, sweep, a post attempt, counting — reads through here, so a new path can't skip
+   * one of the two. Reads both (so both problems are recorded), then throws `StoreDamaged` for the first that is damaged.
+   * @returns {Promise<{ doc: object, supp: object }>}
+   */
+  async function loadBoth() {
+    const [d, p] = await Promise.allSettled([loadDoc(), loadSupp()]);
+    if (d.status === "rejected") throw d.reason;
+    if (p.status === "rejected") throw p.reason;
+    return { doc: d.value, supp: p.value };
+  }
   /** `{ ok: true }`, or `{ ok: false, message }` naming what can't be read (no path). Reads both files now. */
   async function status() {
     await Promise.all([loadDoc().catch(() => {}), loadSupp().catch(() => {})]);
@@ -316,7 +329,7 @@ export function createAgentSuggestions(deps) {
 
   async function processHandoff(input) {
     if (!isStr(input?.jobId) || !isStr(input?.title) || !isStr(input?.brief) || !isStr(input?.chat)) return;
-    const [doc0, supp0] = await Promise.all([loadDoc(), loadSupp()]);
+    const { doc: doc0, supp: supp0 } = await loadBoth();
     const text = await generate({ instruction: buildLabelPrompt({ title: input.title, brief: input.brief, existing: existingLabels(doc0, supp0) }), sessionId: input.chat });
     const parsed = parseLabel(text);
     // A label is stored and shown, so it may carry only generic words (never a name or a detail of the brief): validated here, then screened by
@@ -333,9 +346,8 @@ export function createAgentSuggestions(deps) {
     let due = false;
     let count = 0;
     await lock.runExclusive(async () => {
-      const supp = await loadSupp();
+      const { doc, supp } = await loadBoth();
       if (supp.entries.some((e) => e.key === key)) return; // "don't ask again": recorded nowhere
-      const doc = await loadDoc();
       if (doc.items.some((i) => i.jobId === input.jobId)) return; // a replayed note
       doc.items.push({ jobId: input.jobId, at: iso(at), project: String(input.project ?? ""), chat: input.chat, key, label });
       const c = (doc.clusters[key] ??= { label, count: 0, firstAt: iso(at), lastAt: iso(at), state: "open", laterCount: 0 });
@@ -355,7 +367,7 @@ export function createAgentSuggestions(deps) {
 
   /** The one check call, then the durable offer. A failed call leaves the cluster `due`, so the next similar handoff tries again. */
   async function makeOffer(key, input, count) {
-    const doc0 = await loadDoc();
+    const { doc: doc0 } = await loadBoth();
     const c0 = doc0.clusters[key];
     if (!c0) return;
     const recent = doc0.items.filter((i) => i.key === key).slice(-EXCERPT_BRIEFS);
@@ -384,8 +396,7 @@ export function createAgentSuggestions(deps) {
     const answer = { label: okLabel.label, verdict: answer0.verdict, why };
     let created = null;
     await lock.runExclusive(async () => {
-      const supp = await loadSupp(); // a kind dismissed meanwhile, or a dismissals file that can't be read, makes no offer
-      const doc = await loadDoc();
+      const { doc, supp } = await loadBoth(); // a kind dismissed meanwhile, or a file that can't be read, makes no offer
       const c = doc.clusters[key];
       if (!c || c.state !== "due") return;
       if (supp.entries.some((e) => e.key === key)) return;
@@ -418,7 +429,7 @@ export function createAgentSuggestions(deps) {
     });
     let doc;
     try {
-      doc = await loadDoc();
+      ({ doc } = await loadBoth());
     } catch (e) {
       if (isDamaged(e)) return { offers: [] }; // never guess what was offered
       throw e;
@@ -435,7 +446,7 @@ export function createAgentSuggestions(deps) {
     let ok = false;
     try {
       await lock.runExclusive(async () => {
-        const doc = await loadDoc();
+        const { doc } = await loadBoth();
         const o = doc.offers.find((x) => x.id === id && x.chat === sessionId && x.state !== "withdrawn");
         if (!o) return;
         ok = true;
@@ -474,7 +485,7 @@ export function createAgentSuggestions(deps) {
     let ceiling = false;
     try {
       await lock.runExclusive(async () => {
-      const doc = await loadDoc();
+      const { doc, supp } = await loadBoth();
       const o = doc.offers.find((x) => x.id === id && x.state !== "withdrawn");
       if (!o) return;
       if (o.state === "answered") {
@@ -499,14 +510,14 @@ export function createAgentSuggestions(deps) {
       } else if (action === "never") {
         if (c) {
           c.state = "dismissed";
-          ceiling = await addSuppression(await loadSupp(), c);
+          ceiling = await addSuppression(supp, c);
         }
       } else if (c) {
         c.laterCount = (c.laterCount ?? 0) + 1;
         if (c.laterCount >= 2) {
           o.final = true; // the card says it won't be offered again
           c.state = "dismissed";
-          ceiling = await addSuppression(await loadSupp(), c);
+          ceiling = await addSuppression(supp, c);
         } else {
           c.state = "snoozed";
           c.snoozedAt = iso(now());
@@ -553,7 +564,7 @@ export function createAgentSuggestions(deps) {
       inFlight.add(id);
     }
     try {
-      const doc = await loadDoc();
+      const { doc } = await loadBoth();
       const o = doc.offers.find((x) => x.id === id);
       if (!o || o.accept?.state !== "posting") return o ?? null;
       let ok = false;
@@ -575,7 +586,7 @@ export function createAgentSuggestions(deps) {
       }
       let result = null;
       await lock.runExclusive(async () => {
-        const fresh = await loadDoc();
+        const { doc: fresh } = await loadBoth();
         const f = fresh.offers.find((x) => x.id === id);
         if (!f || f.accept?.state !== "posting") return void (result = f ?? null);
         if (ok) {
@@ -603,7 +614,7 @@ export function createAgentSuggestions(deps) {
   async function recover({ sessionId } = {}) {
     let doc;
     try {
-      doc = await loadDoc();
+      ({ doc } = await loadBoth());
     } catch (e) {
       if (isDamaged(e)) return; // nothing can be posted from a record that can't be read
       throw e;
@@ -620,7 +631,7 @@ export function createAgentSuggestions(deps) {
     const withdrawn = [];
     try {
       await lock.runExclusive(async () => {
-      const doc = await loadDoc();
+      const { doc } = await loadBoth();
       const at = now();
       for (const o of doc.offers) {
         if (o.state === "pending" && !o.seenAt && at - ms(o.createdAt) >= WITHDRAW_AFTER_MS) {
