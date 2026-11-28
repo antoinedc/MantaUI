@@ -116,7 +116,8 @@ const TONE_DOT: Record<ResultTone, string> = {
   warn: "bg-warn",
 };
 
-function Spinner() {
+/** The app's running-task spinner (background cards, Fleet): a ring that stops turning under reduced motion. */
+export function Spinner() {
   return (
     <span
       aria-hidden="true"

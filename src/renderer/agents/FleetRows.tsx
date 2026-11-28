@@ -11,6 +11,7 @@ import { ChevronRight } from "lucide-react";
 import type { ReactNode } from "react";
 import type { AgentInfo, FleetEnded, FleetTask } from "../../shared/types";
 import { AgentBadge } from "../AgentBadge";
+import { Spinner } from "../BackgroundCards";
 import { relativeAgo } from "../jobProgress";
 import { endedBadge, fallbackAgentName, groupSummary, isTaskRow, rowKey, statusView, UNREACHABLE_TITLE, type BadgeTone, type FleetBy, type TaskGroup } from "./fleetView";
 
@@ -38,6 +39,19 @@ export const SECONDARY_BTN =
 
 const TITLE_BTN =
   "m-0 flex min-h-6 max-w-full items-center rounded-xs border-0 bg-transparent p-0 text-left text-body font-medium text-text hover:underline hover:decoration-border-strong hover:underline-offset-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent";
+
+/** A group heading ("Ended today", a project, an agent): a small section label, a step below the row titles under it. */
+const SECTION_LABEL = "m-0 flex items-center gap-2 break-words text-meta font-semibold uppercase tracking-wider text-text-muted [overflow-wrap:anywhere]";
+
+/** The dot of a status, or — while something is in progress — the app's own running spinner. */
+export const StatusLead = ({ tone }: { tone: "ok" | "idle" | "bad" }) =>
+  tone === "ok" ? (
+    <span aria-hidden="true" className="mt-[3px] inline-flex shrink-0">
+      <Spinner />
+    </span>
+  ) : (
+    <span aria-hidden="true" className={`mt-[5px] h-2 w-2 shrink-0 rounded-full ${tone === "bad" ? "bg-danger" : "bg-text-faint"}`} />
+  );
 
 const BADGE_TONE: Record<BadgeTone, string> = {
   ok: "bg-ok-bg text-ok shadow-[inset_0_0_0_1px_var(--ok)]",
@@ -119,7 +133,7 @@ export function TaskRow({
         {by === "projects" ? <AgentWho info={info} slug={task.agentSlug} /> : <span className="truncate">{task.projectName ?? "No project"}</span>}
       </div>
       <div className="mt-1 flex min-w-0 items-start gap-2 text-label [grid-area:stat] [@container(min-width:560px)]:mt-[2px]" data-testid="fleet-task-status">
-        <span aria-hidden="true" className={`mt-[5px] h-2 w-2 shrink-0 rounded-full ${status.tone === "ok" ? "bg-ok" : "bg-text-faint"}`} />
+        <StatusLead tone={status.tone} />
         <span className="min-w-0">
           <span className="block text-text">{status.label}</span>
           {status.sub && <span className="block text-meta text-text-muted">{status.sub}</span>}
@@ -218,12 +232,12 @@ export function EndedRow({
 /** One project's (or agent's) running rows under their heading and summary. */
 export function TaskGroupView({ group, id, heading, children }: { group: TaskGroup; id: string; heading: ReactNode; children: ReactNode }) {
   return (
-    <section aria-labelledby={id} data-testid="fleet-group" data-group={group.key} className="[&+&]:mt-8">
-      <div className="mb-2 flex min-w-0 flex-wrap items-baseline gap-x-[10px] gap-y-[2px]">
-        <h2 id={id} className="m-0 flex items-center gap-2 break-words text-body font-semibold tracking-[-0.01em] text-text [overflow-wrap:anywhere]">
+    <section aria-labelledby={id} data-testid="fleet-group" data-group={group.key} className="[&+&]:mt-10">
+      <div className="mb-3 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-[2px]">
+        <h2 id={id} className={SECTION_LABEL}>
           {heading}
         </h2>
-        <span className="text-label text-text-muted">{groupSummary(group.tasks)}</span>
+        <span className="text-meta text-text-muted">{groupSummary(group.tasks)}</span>
       </div>
       <ul className="m-0 list-none border-t border-border-subtle p-0">{children}</ul>
     </section>
@@ -236,12 +250,12 @@ export function EndedSection({ ended, shown = 4, renderRow }: { ended: ReadonlyA
   const first = ended.slice(0, shown);
   const rest = ended.slice(shown);
   return (
-    <section aria-labelledby="fleet-ended-h" data-testid="fleet-ended" className="mt-10">
-      <div className="mb-2 flex flex-wrap items-baseline gap-x-[10px]">
-        <h2 id="fleet-ended-h" className="m-0 text-body font-semibold tracking-[-0.01em] text-text">
+    <section aria-labelledby="fleet-ended-h" data-testid="fleet-ended" className="mt-12">
+      <div className="mb-3 flex flex-wrap items-center gap-x-3">
+        <h2 id="fleet-ended-h" className={SECTION_LABEL}>
           Ended today
         </h2>
-        <span className="text-label text-text-muted">
+        <span className="text-meta text-text-muted">
           {ended.length} {ended.length === 1 ? "task" : "tasks"}
         </span>
       </div>

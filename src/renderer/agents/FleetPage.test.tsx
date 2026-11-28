@@ -437,10 +437,11 @@ describe("FleetPage", () => {
     expect(modelRow()).toBeNull();
   });
 
-  it("Details without a checklist says the agent hasn't written one", async () => {
+  it("Details of a task with nothing recorded about its step show the status alone — no empty line, no checklist placeholder", async () => {
     await open();
     await click(byLabel("Details: Upgrade the file tree"));
-    expect(q('[data-testid="fleet-details"]')?.textContent).toContain("hasn’t written its checklist yet");
+    expect(q('[data-testid="fleet-details-now"]')).toBeNull();
+    expect(q('[data-testid="fleet-details"]')?.textContent).not.toContain("checklist");
   });
 
   it("an ended task's Details: its outcome, the sentence and the facts (never the branch)", async () => {
