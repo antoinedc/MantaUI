@@ -4,7 +4,7 @@
 // so a capture reads the same whenever it is taken.
 
 import { nowMs } from "../clock.js";
-import type { AgentChange, AgentFleet, AgentInfo, AgentProfile, FleetEnded, FleetTask, FleetTasks, NeedsYou, TaskQuestion } from "../../shared/types.js";
+import type { AgentChange, AgentFleet, AgentResearchLine, AgentInfo, AgentProfile, FleetEnded, FleetTask, FleetTasks, NeedsYou, TaskQuestion } from "../../shared/types.js";
 
 const HOUR = 3_600_000;
 const MIN = 60_000;
@@ -243,7 +243,27 @@ const memoryOf = (projectName: string) => [
   { label: "Other projects' memory", access: "none" as const, note: "only if they share" },
 ];
 
-export function demoProfile(slug: string): AgentProfile {
+/**
+ * The Research tab's sources line (research layer US5): what every agent on the box searches, and the library's size. Served only on
+ * `?demo&desktop&state=agents&researchLine`, so the committed agents-* baselines (which draw the Research tab) don't move.
+ */
+export const demoResearchLine: AgentResearchLine = {
+  sources: [
+    { id: "bookface", name: "Bookface (YC) search", private: true },
+    { id: "bookface-posts", name: "Bookface posts", private: true },
+    { id: "web", name: "Web search", private: false },
+    { id: "github", name: "GitHub", private: false },
+    { id: "packages", name: "Packages (deps.dev)", private: false },
+    { id: "stackoverflow", name: "Stack Overflow", private: false },
+    { id: "hn", name: "Hacker News", private: false },
+    { id: "reddit", name: "Reddit", private: false },
+    { id: "arxiv", name: "arXiv", private: false },
+    { id: "x", name: "X", private: false },
+  ],
+  library: { entries: 214, savedByAgent: 12 },
+};
+
+export function demoProfile(slug: string, withResearchLine = false): AgentProfile {
   const info = demoAgentList.find((a) => a.slug === slug) ?? demoAgentList[2];
   return {
     info,
@@ -255,6 +275,7 @@ export function demoProfile(slug: string): AgentProfile {
     builtBy: "architect",
     refresh: { enabled: true, routineId: "rt_demo", day: 12 },
     instructions: SEO_INSTRUCTIONS,
+    ...(withResearchLine ? { researchLine: demoResearchLine } : {}),
     research: [
       {
         id: "r1",
@@ -354,7 +375,7 @@ export const demoAgentsApi = {
   delegateResume: () => Promise.reject(new Error("Not available in the demo.")),
   agentsFleet: () => Promise.resolve(demoFleet(nowMs())),
   agentsFleetSeen: ok({ ok: true as const }),
-  agentsProfile: (input: { slug: string }) => Promise.resolve(demoProfile(input?.slug ?? "seo")),
+  agentsProfile: (input: { slug: string }) => Promise.resolve(demoProfile(input?.slug ?? "seo", typeof window !== "undefined" && new URLSearchParams(window.location.search).has("researchLine"))),
   agentsHistory: () => Promise.resolve(demoHistory(nowMs())),
   agentsProjects: ok([
     { slug: "manta-0a1b2c3d4e", name: "Manta" },
