@@ -4381,6 +4381,17 @@ When the same KIND of work keeps being handed to Dev, Manta offers once — a ca
   keeps reusing the exact label). Both hold job ids and short labels, never brief text. A cluster of 3 within 30 days (3 since a "Not now"),
   one offer per chat per day, three per box per week; a second "Not now" is for good; the setting is `agentSuggestions` in the box config
   (absent = on; written by the generic `config:update`, validated boolean).
+- **A damaged saved file PAUSES the feature; it is never read as "empty" (AC-4.10).** `createSuggestionStore` answers `null` for a file never
+  written, the document when good, and THROWS `StoreDamaged` (code `STORE_DAMAGED`) for one that is cut short / empty / unreadable (the engine adds the
+  wrong-shape cases): the bad file is copied aside ONCE as `<file>.corrupt-<ms>` (never over an earlier copy), the original stays, `save` refuses until a
+  read is good again. While either file is damaged: no counting (no label call either), no offers, `list` returns none, `act`/`seen` answer a sentence,
+  sweep/recover do nothing. `agents:suggestions-status` feeds the alert `SuggestionsProblem` draws in Settings → Sessions. Reading a damaged
+  "don't ask again" file as empty was measured to bring dismissed kinds back — do not add a `.catch(() => null)` to a load.
+- **A label can only carry generic words (AC-4.9).** `validateLabel` / `sanitizeWhy` (`briefLabel.mjs`, vocabulary `briefLabelWords.mjs`) run on the server
+  before a handoff label, an offer label or a reason is stored or shown: plain lowercase words only; a handoff label is a known verb + a kind (2–4 words);
+  a word that is also in the task's brief must be a COMMON word (a name from the brief is rejected); an offer label uses only common words or words of
+  the cluster's own validated labels; then `screen` (index.mjs → `researchEngine.outsideCheck`) must pass. Rejected = not counted / no offer / reason
+  dropped. The replay test runs the validation over the recording (0 of 960 rejected). A new generic word the list lacks is added to `briefLabelWords.mjs`.
 - **Offers are durable.** Created after ONE check call (agent or skill? + a plain label); the renderer READS `agents:suggestions {sessionId}`
   on chat open, when the chat becomes active, on every `resync` and on the `agentSuggestion*` bus hints — never only the event.
   `agents:suggestion-seen` is sent when the card is ≥ 50 % on screen (IntersectionObserver; the transcript is virtualised); an offer never
@@ -4393,7 +4404,7 @@ When the same KIND of work keeps being handed to Dev, Manta offers once — a ca
   places each card under its `anchorMessageId` (an undrawn anchor falls back to the last row). The setting is a Sessions toggle
   (`settingsSchema.ts` `agentSuggestions`, group "Agents"). Existing boxes need nothing: the stores are created on first use and the engine
   starts with the server.
-- Tests: `briefLabel.test.mjs`, `agentSuggestions.test.mjs`, `agentsSuggestions.test.mjs` (the handoff seam, AC-4.2b), `rpc.suggestions.test.mjs`,
+- Tests: `briefLabel.test.mjs`, `agentSuggestions.test.mjs`, `agentSuggestionsStore.test.mjs` (real files: missing / truncated / unreadable), `agentsSuggestions.test.mjs` (the handoff seam, AC-4.2b), `rpc.suggestions.test.mjs`,
   `ChatPanel.suggestion.test.tsx`, `agentSuggestion.test.ts`, the Settings toggle in `Settings.test.tsx`.
 
 ## Research layer — sources in Settings, one outside-query check, the base block (slices 1–2)

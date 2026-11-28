@@ -253,7 +253,14 @@ do it better; I can say yes, later, or never for that kind of work.*
   (the same writer) is made when an offer is created: the label for the user and the agent-or-skill check. If it fails, no
   suggestion is shown and the cluster stays `due` for the next similar handoff.
 - AC-4.9 Given the suggestions store and the suppression set, Then they hold no brief text: only job ids, the short kind-of-work
-  labels (a verb and a kind, never the brief), counts and states.
+  labels (a verb and a kind, never the brief), counts and states. Enforced on the server, not trusted to the model: a label (and an
+  offer's label and reason) is validated before it is stored or shown (§6.5 "What a label may be made of"); an injected answer such as
+  "Secret customer Acme contract" is rejected, the handoff isn't counted or the offer isn't made, and no private word reaches a store.
+- AC-4.10 Given either saved file (the offers and counter file, the suppression file) exists but can't be trusted (cut short, empty,
+  unreadable, not a suggestions document), Then the feature fails closed: no counting (not even a labelling call), no offers, no
+  answers that write, nothing is written over the file; the bad file is kept aside once as `<file>.corrupt-<ms>`; the reads show no
+  offers; Settings → Sessions says which file can't be read (no path) and suggestions resume when the file reads fine again. A file
+  that was never written is a first use, not damage. (A damaged suppression file read as empty would offer every dismissed kind again.)
 
 ### US5 (P2) — The profile says what the agent searches
 - AC-5.1 Given any agent's profile, Then one read-only line shows the enabled sources in priority order (private ones marked) and
@@ -352,6 +359,13 @@ other store):
 // { "state": "posting|posted|failed", "messageId": "msg_…", "text": "Yes — build a dedicated agent for …",
 //   "attempts": 0, "nextAttemptAt": "…", "postedAt": null, "lastError": null }
 ```
+
+**A saved file is read three ways, never two** (AC-4.10): never written (first use: start empty), good, or damaged (cut short, empty,
+unreadable, or not this document: version 1 with an `items` array, a `clusters` object and an `offers` array; the suppression file: version
+1 with an `entries` array). A damaged file is never read as an empty one. The engine pauses (no counting, no label call, no offers, no
+answers that write, no sweep or recovery), the file is copied aside once as `<file>.corrupt-<ms>` (never over an earlier copy) and left in
+place, `save` refuses until a read finds it good, and `agents:suggestions-status` (`{ ok: true }` | `{ ok: false, message }`, no path) is what
+Settings → Sessions shows. Repairing or removing the file resumes suggestions (removing the suppression file forgets what was dismissed).
 
 Caps: 500 items (oldest dropped); clusters with no item in 90 days dropped; offers kept until answered/withdrawn, then 30 days
 (they back the resolved card). Neither cap touches the suppression set.
@@ -576,6 +590,20 @@ the kind of work passes it. Equal labels mean the same kind of work; the topic i
   Why the first two families fail: they measure *topic*, not *kind of work*. In the fixture the hard negatives share a topic and a
   template ("add logging to the webhook" / "write a test for the webhook": MiniLM cosine 0.75) and score as high as the paraphrase
   positives (median 0.62). Quantisation is not the cause (fp32 gives the same numbers).
+- **What a label may be made of (AC-4.9).** The model that writes a label has read the whole brief, which may hold a customer's name, a
+  codename or an injected instruction; so the server validates every label before it is stored or shown (`validateLabel` in
+  `briefLabel.mjs`, vocabulary in `briefLabelWords.mjs`): plain lowercase words only (no digit, `@`, `/`, `.`, `_` or other symbol, so
+  an address, a path or a host can't be spelled); a handoff label is a verb plus a kind, 2–4 words, the first a known verb of work; a
+  label word that also appears in the task's own title or brief must be a COMMON word (a short vocabulary of plain software-work words:
+  verbs, kinds of thing, descriptions, time words — never a name or a product), so a name taken from the brief is rejected; an OFFER
+  label (≤ 6 words, any shape) may use only common words or words of the cluster's own already-validated labels. Then the label goes
+  through the research layer's outside-query check (`researchEngine.outsideCheck`: stored secrets and the secret scanner, paths,
+  e-mails, hosts); a throw or an unavailable check rejects it. An offer's reason line is dropped (the offer is still made without it)
+  when it carries an address, a path or a host, or any word of the cluster's briefs that isn't a common word. A rejected handoff label
+  means the handoff isn't counted; a rejected offer label means no offer now and the cluster stays due. Replayed on the recording: 0 of
+  960 recorded labels are rejected, so the AC-4.2 numbers above stand with validation on. The vocabulary was written as generic work
+  vocabulary and extended, after the replay, with the handful of plain words it was missing (end, fail, landing, modal, round, compact,
+  trace, contribute…); a real brief whose label needs a word the list lacks loses only that handoff's count.
 - Check call (one, at offer time, the same writer): input = the cluster's titles and the first 300 characters of up to 5 briefs
   (read from the job records), plus the question "does this work need its own rules, tools or independence (its own model,
   isolation, permissions, separate context)? If not, a skill is enough." Output JSON `{label, verdict: "agent"|"skill", why}`
@@ -620,6 +648,7 @@ the kind of work passes it. Equal labels mean the same kind of work; the topic i
 | `agents:suggestions` | `{ sessionId }` | `{ offers: [{ id, anchorMessageId, label, verdict, why, count, state: "pending"\|"answered", answer?, accept?: { state: "posting"\|"posted"\|"failed", messageId }, seenAt?, createdAt }] }` (the read also triggers due accept recovery for that chat) — every non-withdrawn offer of that chat, oldest first; empty list when none |
 | `agents:suggestion-seen` | `{ id, sessionId }` | `{ ok: true, seenAt }` (first call stores it; later calls return the stored value) or `{ ok: false, error }` (unknown id / other chat) |
 | `agents:suggestion-act` | `{ id: offerId, action: "agent"\|"skill"\|"later"\|"never" }` | First answer: `{ ok: true, posted?: messageId, sending?: true }` (`sending` when the post is still pending). Repeat call (any action): `{ ok: true, already: "<first answer>", posted?: messageId, sending?: true, failed?: true }`, which also resumes a `posting`/`failed` accept. `{ ok: false, error }` for an unknown offer. |
+| `agents:suggestions-status` | `{}` | `{ ok: true }` or `{ ok: false, message }` (which saved file can't be read; no path) |
 | `config:update` (existing) | `{ agentSuggestions: boolean }` | — (default true) |
 
 **Bus** (hints only; clients always re-read): `research.sources.updated`; `agentSuggestion { sessionId, id }` when an offer is
@@ -779,6 +808,10 @@ The Architect then writes the rule wording and runs the evaluation (AC-3.4/3.5/2
   (one offer per chat per day, three per box per week) and "Don't ask again" bound the nagging, and a failed call only loses a count.
   A different Summary model may label differently: re-record with `scripts/research/label-fixture.mjs --model <p>/<m>` and re-run
   the test before trusting a new default writer.
+- **A damaged saved file** would, if read as empty, bring dismissed kinds back (measured) or post an accept twice: the engine pauses instead
+  (AC-4.10) and Settings says why. The cost of a false alarm is a paused feature until the file is repaired or removed.
+- **A label that leaks** (an injected or careless answer naming a customer) is stopped by the server-side validation, not by the prompt
+  (AC-4.9); the vocabulary is a short allow-list, so an unusual but harmless word in a brief makes that one handoff uncounted.
 - **A model call per handoff to Dev** costs a little on every handoff, also with the setting off (counting continues so turning it on
   later works) — one short prompt and a few output tokens on the cheapest connected model, in the background.
 - **The outside-query check can't catch everything** (a paraphrased codename isn't mechanically detectable). It blocks the clear
