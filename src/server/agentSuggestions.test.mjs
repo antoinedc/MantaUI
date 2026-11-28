@@ -15,6 +15,9 @@ function box(over = {}) {
   const w = {
     clock: Date.parse("2026-11-28T10:00:00Z"),
     docs: { sugg: null, supp: null },
+    damage: { sugg: false, supp: false }, // the file exists but can't be trusted (truncated, unreadable, wrong shape)
+    saves: { sugg: 0, supp: 0 },
+    asides: [],
     labels: {}, // title → the label the model gives (default: "write release notes")
     labelCalls: [],
     offerCalls: [],
@@ -33,8 +36,28 @@ function box(over = {}) {
   };
   const clone = (x) => (x == null ? x : JSON.parse(JSON.stringify(x)));
   const deps = () => ({
-    store: { load: async () => clone(w.docs.sugg), save: async (d) => void (w.docs.sugg = clone(d)) },
-    suppressStore: { load: async () => clone(w.docs.supp), save: async (d) => void (w.docs.supp = clone(d)) },
+    store: {
+      load: async () => {
+        if (w.damage.sugg) throw Object.assign(new Error("unreadable: /home/x/.manta/agents/.suggestions.json"), { code: "STORE_DAMAGED" });
+        return clone(w.docs.sugg);
+      },
+      save: async (d) => {
+        w.saves.sugg++;
+        w.docs.sugg = clone(d);
+      },
+      keepAside: async () => (w.asides.push("sugg"), ".suggestions.json.corrupt-1795900000000"),
+    },
+    suppressStore: {
+      load: async () => {
+        if (w.damage.supp) throw Object.assign(new Error("unreadable: /home/x/.manta/agents/.suggestion-suppressions.json"), { code: "STORE_DAMAGED" });
+        return clone(w.docs.supp);
+      },
+      save: async (d) => {
+        w.saves.supp++;
+        w.docs.supp = clone(d);
+      },
+      keepAside: async () => (w.asides.push("supp"), ".suggestion-suppressions.json.corrupt-1795900000000"),
+    },
     generate: async ({ instruction }) => {
       if (/Answer with the label only/.test(instruction)) {
         w.labelCalls.push(instruction);
@@ -551,6 +574,126 @@ describe("limits (AC-4.5, AC-4.6)", () => {
     await handoff(b, "Release notes for v4");
     assert.equal((await offersOf(b)).length, 1);
     assert.equal(b.w.docs.sugg.offers[0].count, 4);
+  });
+});
+
+describe("a damaged store fails closed (a missing file is a first use; a bad one is NOT an empty one)", () => {
+  const DAMAGE = [
+    ["the suppression file", "supp"],
+    ["the offers and counter file", "sugg"],
+  ];
+
+  test("the measured bug: a kind the user dismissed is not offered again when the suppression file is truncated afterwards", async () => {
+    const b = box();
+    await three(b);
+    const [o] = await offersOf(b);
+    await b.engine.act({ id: o.id, action: "never" });
+    assert.equal(b.w.docs.supp.entries.length, 1);
+    for (let i = 0; i < 600; i++) {
+      b.w.labels[`U${i}`] = `do unrelated thing ${i}`;
+      b.w.clock += 4 * 60_000;
+      await handoff(b, `U${i}`);
+    }
+    b.w.clock += 100 * DAY;
+    await b.engine.sweep();
+    assert.ok(!b.w.docs.sugg.clusters["write release note"], "the dismissed cluster itself has aged out: only the suppression set still remembers it");
+    b.w.damage.supp = true; // the file is cut short; reading it used to mean "nothing was ever dismissed"
+    const offerCalls = b.w.offerCalls.length;
+    for (const t of ["Release notes for z1", "Changelog for z2", "Release notes for z3"]) await handoff(b, t);
+    b.w.damage.supp = false;
+    assert.equal(b.w.offerCalls.length, offerCalls, "no new check call");
+    assert.equal((await offersOf(b)).filter((x) => x.state === "pending").length, 0, "no new offer");
+  });
+
+  for (const [name, key] of DAMAGE) {
+    test(`${name} damaged: nothing is counted, no label call is made, no offer, nothing is written`, async () => {
+      const b = box();
+      b.w.damage[key] = true;
+      await three(b);
+      assert.equal(b.w.labelCalls.length, 0, "not even a labelling call");
+      assert.equal(b.w.offerCalls.length, 0);
+      assert.deepEqual(b.w.saves, { sugg: 0, supp: 0 }, "a damaged file is never written over");
+      b.w.damage[key] = false;
+      assert.equal((await offersOf(b)).length, 0);
+    });
+
+    test(`${name} damaged: the problem is reported (named, no path) and the bad file is kept aside once`, async () => {
+      const b = box();
+      b.w.damage[key] = true;
+      await handoff(b, "Release notes for v1");
+      await handoff(b, "Release notes for v2");
+      const st = await b.engine.status();
+      assert.equal(st.ok, false);
+      assert.match(st.message, /paused|isn't|couldn't/i);
+      assert.ok(!/[\\/]home|\.manta|\/x\//.test(st.message), "no path on a screen");
+      assert.ok(b.w.asides.filter((x) => x === key).length >= 1);
+      assert.ok(b.w.asides.filter((x) => x === key).length <= 2, "kept aside per damage, not per call");
+    });
+
+    test(`${name} repaired: counting resumes and the problem goes away`, async () => {
+      const b = box();
+      b.w.damage[key] = true;
+      await handoff(b, "Release notes for v1");
+      assert.equal((await b.engine.status()).ok, false);
+      b.w.damage[key] = false;
+      assert.deepEqual(await b.engine.status(), { ok: true });
+      await three(b);
+      assert.equal((await offersOf(b)).length, 1);
+    });
+  }
+
+  test("the offers file damaged: the read shows no offers (never guesses), answering and seeing are refused with a sentence, nothing is posted twice", async () => {
+    const b = box();
+    await three(b);
+    const [o] = await offersOf(b);
+    const saved = b.w.saves.sugg;
+    b.w.damage.sugg = true;
+    assert.deepEqual(await offersOf(b), []);
+    const act = await b.engine.act({ id: o.id, action: "agent" });
+    assert.equal(act.ok, false);
+    assert.match(act.error, /\S/);
+    assert.equal((await b.engine.seen({ id: o.id, sessionId: CHAT })).ok, false);
+    await b.engine.sweep();
+    await b.engine.recover({ boot: true });
+    assert.equal(b.w.posted.length, 0);
+    assert.equal(b.w.saves.sugg, saved, "nothing was written over the damaged file");
+  });
+
+  test("the suppression file damaged: Don't ask again (and a second Not now) is refused rather than reported as kept; the offer stays unanswered", async () => {
+    const b = box();
+    await three(b);
+    const [o] = await offersOf(b);
+    b.w.damage.supp = true;
+    const r = await b.engine.act({ id: o.id, action: "never" });
+    assert.equal(r.ok, false);
+    b.w.damage.supp = false;
+    assert.equal((await offersOf(b))[0].state, "pending");
+    assert.equal(b.w.docs.supp, null, "nothing was written");
+  });
+
+  test("a file that is not a suggestions document (wrong shape, wrong version) is damaged too, not empty", async () => {
+    for (const bad of [[], "text", 7, { version: 1, items: "x", clusters: {}, offers: [] }, { version: 1, items: [], clusters: [], offers: [] }, { version: 2, items: [], clusters: {}, offers: [] }, {}]) {
+      const b = box();
+      b.w.docs.sugg = bad;
+      await three(b);
+      assert.equal(b.w.labelCalls.length, 0, JSON.stringify(bad));
+      assert.equal((await b.engine.status()).ok, false, JSON.stringify(bad));
+      assert.equal(b.w.saves.sugg, 0, JSON.stringify(bad));
+    }
+    for (const bad of [[], "text", { version: 1, entries: "x" }, { version: 3, entries: [] }]) {
+      const b = box();
+      b.w.docs.supp = bad;
+      await three(b);
+      assert.equal(b.w.labelCalls.length, 0, JSON.stringify(bad));
+      assert.equal((await b.engine.status()).ok, false, JSON.stringify(bad));
+    }
+  });
+
+  test("a store that has never been written is a first use: counting starts and status is ok", async () => {
+    const b = box();
+    assert.deepEqual(await b.engine.status(), { ok: true });
+    await three(b);
+    assert.equal((await offersOf(b)).length, 1);
   });
 });
 
