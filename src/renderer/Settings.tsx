@@ -7,6 +7,7 @@ import {
   KeyRound,
   Key,
   BookOpen,
+  Library,
   Sparkles,
   Gauge,
   GitBranch,
@@ -30,6 +31,7 @@ import { ModelLedgerCard } from "./ModelLedgerCard";
 import { OptimizerCard } from "./OptimizerCard";
 import { SummaryModelCard } from "./SummaryModelCard";
 import { KnowledgeCard } from "./settings/KnowledgeCard";
+import { ResearchSourcesCard } from "./settings/ResearchSourcesCard";
 import { BackgroundWorkCard } from "./settings/BackgroundWorkCard";
 import { AutonomyCard } from "./settings/AutonomyCard";
 import { openBackgroundWorkSettings } from "./useBackgroundStatus";
@@ -252,6 +254,7 @@ const SECTION_ICONS: Record<SettingSectionId, typeof SettingsIcon> = {
   background: Gauge,
   sessions: GitBranch,
   knowledge: BookOpen,
+  research: Library,
   files: Folder,
   extensions: Plug,
   secrets: Key,
@@ -527,6 +530,8 @@ export function Settings({
 
   // Active tab + search — declared early so the plugins effect below can read
   // activeTab without a TDZ violation.
+  // Research sources → "Add it in Secrets": the secret name Secrets opens its add form on (cleared once used)
+  const [secretsAddKey, setSecretsAddKey] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<SettingSectionId>(
     initialSection && VOICE_SECTIONS.some((s) => s.id === initialSection) ? initialSection : "general",
   );
@@ -1066,6 +1071,14 @@ export function Settings({
         </SettingsRow>
       );
     }
+    if (entry.id === "researchSourcesCard") {
+      // Search hit for the Research sources section (a `custom` entry): jump to it.
+      return (
+        <SettingsRow name={entry.label} help={entry.help}>
+          <Button tone="default" onClick={() => { setQuery(""); setActiveTab("research"); }}>Open Research sources</Button>
+        </SettingsRow>
+      );
+    }
     if (entry.id === "backgroundWorkCard") {
       // Search hit for the Background work section (a `custom` entry): jump to it.
       return (
@@ -1513,7 +1526,14 @@ export function Settings({
         </GroupCard>
       );
     }
-    if (section === "secrets") return <SecretsSettings onNavigated={onClose} />;
+    if (section === "research") {
+      return (
+        <GroupCard title="Research sources">
+          <ResearchSourcesCard onOpenSecrets={(name) => { setSecretsAddKey(name ?? null); setActiveTab("secrets"); }} />
+        </GroupCard>
+      );
+    }
+    if (section === "secrets") return <SecretsSettings onNavigated={onClose} addKey={secretsAddKey ?? undefined} onAddKeyUsed={() => setSecretsAddKey(null)} />;
     return null;
   };
 
