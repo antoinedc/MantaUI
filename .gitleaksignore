@@ -26,3 +26,8 @@ ec59fcb90deb3b76d4552f7550ea42a6cdf3ab61:src/server/knowledge/secretScan.test.mj
 6695517c89809bf6ea1cdb4cebbb92a817559aea:src/server/research/outsideQuery.test.mjs:generic-api-key:8
 421c7947f2e76adcd7c31a4b6356969cc64ee557:src/server/researchSources.test.mjs:github-pat:275
 4260fb51291a89e220b5a3a6147074c531d3e9a7:scripts/opencode-v2/web-guard.e2e.mjs:generic-api-key:46
+bf09c5cf913f81f9357c0f59b3b106dae31ecfb0:scripts/opencode-v2/web-guard.e2e.mjs:generic-api-key:49
+bf09c5cf913f81f9357c0f59b3b106dae31ecfb0:src/server/researchSources.test.mjs:github-pat:275
+bf09c5cf913f81f9357c0f59b3b106dae31ecfb0:src/server/research/outsideQuery.test.mjs:generic-api-key:8
+bf09c5cf913f81f9357c0f59b3b106dae31ecfb0:src/server/research/outsideQuery.test.mjs:github-pat:53
+bf09c5cf913f81f9357c0f59b3b106dae31ecfb0:src/server/research/outsideQuery.test.mjs:github-pat:55
