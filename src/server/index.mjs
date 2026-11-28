@@ -2747,6 +2747,8 @@ const agentSuggestions = createAgentSuggestions({
     return Object.fromEntries(records.filter((j) => wanted.has(j.id)).map((j) => [j.id, { title: j.title ?? j.request ?? "", prompt: j.prompt ?? "" }]));
   },
   oc,
+  // a label or reason written by the model is screened by the same outside-query check every research request passes (secrets, paths, e-mails, hosts)
+  screen: async (text, sessionId) => (await researchEngine.outsideCheck({ sessionID: sessionId, tool: "research_search", input: { query: text } }))?.ok === true,
   enabled: async () => (await local.configGet())?.agentSuggestions !== false,
   disable: () => local.configUpdate({ agentSuggestions: false }),
   publish: (evt) => bus.publish(evt),

@@ -805,6 +805,9 @@ describe("wiring on the box (existing boxes converge with no manual step)", () =
     assert.match(index, /summaryModel\.resolveCheapWriter\(sessionId\)/);
     assert.match(index, /createAgentsEngine\(\{\s*suggestions: agentSuggestions,/);
     assert.match(index, /buildHandlers\(\{\s*usageCalibration,\s*agents: agentsEngine,\s*suggestions: agentSuggestions,/);
+    assert.match(index, /screen: async \(text, sessionId\) => \(await researchEngine\.outsideCheck\(/, "labels are screened by the research layer's outside-query check");
+    assert.match(index, /createSuggestionStore\([^)]*"offers"\)/);
+    assert.match(index, /createSuggestionStore\([^)]*"dismissals"\)/);
     assert.match(index, /agentSuggestions\.recover\(\{ boot: true \}\)/);
     assert.match(index, /startPoller\(\(\) => agentSuggestions\.sweep\(\), \{ intervalMs: 60_000/);
   });

@@ -16,7 +16,7 @@ import { randomBytes } from "node:crypto";
 import { copyFile, readFile } from "node:fs/promises";
 import { basename } from "node:path";
 import { createMutex, writeJsonAtomic } from "./jsonStore.mjs";
-import { buildLabelPrompt, parseLabel, labelKey, EXISTING_LABELS_MAX } from "./briefLabel.mjs";
+import { buildLabelPrompt, parseLabel, labelKey, validateLabel, sanitizeWhy, EXISTING_LABELS_MAX } from "./briefLabel.mjs";
 import { mintPromptId } from "./commandOrigins.mjs";
 import { extractJson } from "./knowledge/capture.mjs";
 
@@ -184,6 +184,7 @@ export function offerWire(o) {
  * @param {{load:()=>Promise<object|null>, save:(doc:object)=>Promise<void>}} deps.store            ~/.manta/agents/.suggestions.json
  * @param {{load:()=>Promise<object|null>, save:(doc:object)=>Promise<void>}} deps.suppressStore    ~/.manta/agents/.suggestion-suppressions.json (never pruned)
  * @param {(a:{instruction:string, sessionId?:string})=>Promise<string>} deps.generate  one cheap one-shot call; "" on any failure
+ * @param {(text:string, sessionId?:string)=>Promise<boolean>} [deps.screen]  the outside-query check on a label (secrets, paths, e-mails, hosts): false or a throw rejects it
  * @param {(ids:string[])=>Promise<Record<string,{title?:string,prompt?:string}>>} deps.readJobs  the job records (their raw brief leads the prompt)
  * @param {{readMessageStrict, sendPrompt, listActiveSessionIds}} deps.oc
  * @param {()=>Promise<boolean>} deps.enabled     the "Suggest agents for repeated work" setting
@@ -192,6 +193,15 @@ export function offerWire(o) {
  */
 export function createAgentSuggestions(deps) {
   const { store, suppressStore, generate, readJobs, oc, enabled } = deps;
+  const screen = deps.screen ?? (async () => true);
+  /** The outside check on a piece of model-written text; unavailable = rejected (fail closed). */
+  const screened = async (text, sessionId) => {
+    try {
+      return (await screen(text, sessionId)) === true;
+    } catch {
+      return false;
+    }
+  };
   const publish = deps.publish ?? (() => {});
   const now = deps.now ?? Date.now;
   const log = deps.log ?? console;
@@ -308,10 +318,15 @@ export function createAgentSuggestions(deps) {
     if (!isStr(input?.jobId) || !isStr(input?.title) || !isStr(input?.brief) || !isStr(input?.chat)) return;
     const [doc0, supp0] = await Promise.all([loadDoc(), loadSupp()]);
     const text = await generate({ instruction: buildLabelPrompt({ title: input.title, brief: input.brief, existing: existingLabels(doc0, supp0) }), sessionId: input.chat });
-    const label = parseLabel(text);
+    const parsed = parseLabel(text);
+    // A label is stored and shown, so it may carry only generic words (never a name or a detail of the brief): validated here, then screened by
+    // the outside-query check. A rejected label means this handoff isn't counted.
+    const valid = parsed ? validateLabel(parsed, { kind: "handoff", texts: [input.title, input.brief] }) : { ok: false, reason: "unparseable" };
+    if (valid.ok && !(await screened(valid.label, input.chat))) valid.ok = false;
+    const label = valid.ok ? valid.label : null;
     const key = label ? labelKey(label) : "";
     if (!label || !key) {
-      log.warn?.("[agent-suggestions] a handoff couldn't be labelled; it isn't counted");
+      log.warn?.(`[agent-suggestions] a handoff's label was ${valid.ok ? "empty" : `rejected (${valid.reason ?? "screened"})`}; it isn't counted`);
       return;
     }
     const at = now();
@@ -351,11 +366,22 @@ export function createAgentSuggestions(deps) {
       log.warn?.(`[agent-suggestions] couldn't read the job records: ${e?.message ?? e}`);
     }
     const items = recent.map((i) => ({ title: jobs[i.jobId]?.title ?? c0.label, excerpt: excerptOf(jobs[i.jobId]?.prompt) }));
-    const answer = parseOffer(await generate({ instruction: buildOfferPrompt({ label: c0.label, items }), sessionId: input.chat }));
-    if (!answer) {
+    const answer0 = parseOffer(await generate({ instruction: buildOfferPrompt({ label: c0.label, items }), sessionId: input.chat }));
+    if (!answer0) {
       log.warn?.("[agent-suggestions] the agent-or-skill check failed; no offer this time");
       return;
     }
+    // The label shown to the user may use only generic words (the cluster's own validated labels, or common ones); the reason line is dropped when
+    // it carries anything of the briefs. Both are screened by the outside-query check. A rejected label makes no offer; the cluster stays due.
+    const briefTexts = recent.flatMap((i) => [jobs[i.jobId]?.title ?? "", String(jobs[i.jobId]?.prompt ?? "").split(/\n\s*---\s*\n/)[0]]);
+    const okLabel = validateLabel(answer0.label, { kind: "offer", texts: briefTexts, allowedLabels: [c0.label, ...doc0.items.filter((i) => i.key === key).map((i) => i.label)] });
+    if (!okLabel.ok || !(await screened(okLabel.label, input.chat))) {
+      log.warn?.(`[agent-suggestions] the offer's label was rejected (${okLabel.ok ? "screened" : okLabel.reason}); no offer this time`);
+      return;
+    }
+    let why = sanitizeWhy(answer0.why, { texts: briefTexts });
+    if (why && !(await screened(why, input.chat))) why = "";
+    const answer = { label: okLabel.label, verdict: answer0.verdict, why };
     let created = null;
     await lock.runExclusive(async () => {
       const supp = await loadSupp(); // a kind dismissed meanwhile, or a dismissals file that can't be read, makes no offer
