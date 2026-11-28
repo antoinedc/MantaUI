@@ -4,7 +4,7 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { createAgentSuggestions } from "./agentSuggestions.mjs";
+import { createAgentSuggestions, PAUSED_ERROR } from "./agentSuggestions.mjs";
 
 const DAY = 86_400_000;
 const CHAT = "ses_manta_1";
@@ -780,6 +780,57 @@ describe("a damaged store fails closed (a missing file is a first use; a bad one
       assert.equal((await b.engine.status()).ok, false, JSON.stringify(bad));
     }
   });
+
+  // Paused means paused for EVERY entry point, whichever of the two files is the damaged one.
+  for (const [name, key] of DAMAGE) {
+    test(`an offer already exists and ${name} becomes damaged: list shows none, act posts nothing, seen writes nothing, recovery and sweep do nothing`, async () => {
+      const b = box();
+      await three(b);
+      const [o] = await offersOf(b);
+      const sPending = box({ sendHangs: true }); // an accepted offer whose message is still to be posted (crash before the post)
+      await three(sPending);
+      const [p] = await offersOf(sPending);
+      void sPending.engine.act({ id: p.id, action: "agent" });
+      await new Promise((r) => setTimeout(r, 5));
+      sPending.w.sendHangs = false;
+      assert.equal(sPending.w.docs.sugg.offers[0].accept.state, "posting");
+
+      for (const x of [b, sPending]) {
+        x.w.damage[key] = true;
+        x.w.clock += 7 * DAY + 1000; // past the withdrawal age and every back-off: a sweep WOULD act on a healthy box
+      }
+      const before = JSON.stringify(b.w.docs.sugg);
+      const beforeP = JSON.stringify(sPending.w.docs.sugg);
+      const writes = { ...b.w.saves };
+      const writesP = { ...sPending.w.saves };
+
+      assert.deepEqual(await offersOf(b), [], "list returns none while paused");
+      assert.deepEqual(await offersOf(sPending), [], "also the one with a message to post");
+      const act = await b.engine.act({ id: o.id, action: "agent" });
+      assert.equal(act.ok, false);
+      assert.equal(act.error, PAUSED_ERROR);
+      assert.equal(b.w.posted.length, 0, "act posts nothing");
+      assert.equal((await b.engine.act({ id: o.id, action: "later" })).error, PAUSED_ERROR);
+      const seen = await b.engine.seen({ id: o.id, sessionId: CHAT });
+      assert.deepEqual({ ok: seen.ok, error: seen.error }, { ok: false, error: PAUSED_ERROR });
+      await b.engine.recover({ boot: true });
+      await b.engine.sweep();
+      await sPending.engine.recover({ boot: true });
+      await sPending.engine.sweep();
+      assert.equal(sPending.w.posted.length, 0, "recovery posts nothing");
+      assert.deepEqual(b.w.saves, writes, "nothing written (no acknowledgement, no answer, no withdrawal)");
+      assert.deepEqual(sPending.w.saves, writesP);
+      assert.equal(b.w.docs.sugg && JSON.stringify(b.w.docs.sugg), before);
+      assert.equal(JSON.stringify(sPending.w.docs.sugg), beforeP);
+      assert.equal(b.w.pubs.filter((e) => e.kind === "agentSuggestion.resolved").length, 0, "no withdrawal announced");
+
+      // repaired: everything resumes where it was, and the pending accept is posted exactly once
+      for (const x of [b, sPending]) x.w.damage[key] = false;
+      assert.equal((await offersOf(b)).length, 1);
+      await sPending.engine.recover({ boot: true });
+      assert.equal(sPending.w.posted.length, 1);
+    });
+  }
 
   test("a parsed-but-wrong-shape file is kept aside (once per damage, however many handoffs follow) and never written over", async () => {
     const b = box();
