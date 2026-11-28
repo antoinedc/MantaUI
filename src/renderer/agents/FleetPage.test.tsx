@@ -507,6 +507,15 @@ describe("FleetPage", () => {
       expect(q('[data-row="ses_chat"] [data-testid="fleet-task-who"]')?.textContent).toContain("Manta");
     });
 
+    it("clicking the line under the title opens Details too — the label a user sees is the whole text block, not only the title", async () => {
+      await open({ tasks: read(tasksData({ running: [chat(), task({ oneLiner: "Wiring the sources page" })], ended: [] })) });
+      expect(q('[data-testid="fleet-details"]')).toBeNull();
+      await click(q('[data-row="ses_chat"] [data-testid="fleet-task-line"]'));
+      expect(q('[data-testid="fleet-details"] h2')?.textContent).toBe("Fleet: one row per session");
+      await click(q('[data-row="j1"] [data-testid="fleet-task-line"]'));
+      expect(q('[data-testid="fleet-details"] h2')?.textContent).toBe("Let Manta hand work to agents more than once per request");
+    });
+
     it("a row without a one-liner draws none", async () => {
       await open({ tasks: read(tasksData({ running: [chat({ oneLiner: "" })], ended: [] })) });
       expect(q('[data-testid="fleet-task-line"]')).toBeNull();
