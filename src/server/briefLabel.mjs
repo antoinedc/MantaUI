@@ -104,3 +104,7 @@ export const sameKind = (a, b) => {
   const x = labelKey(a);
   return x !== "" && x === labelKey(b);
 };
+
+// STUB (test-first commit): the real validation comes in the next commit.
+export const validateLabel = (label) => ({ ok: true, label });
+export const sanitizeWhy = (why) => String(why ?? "");

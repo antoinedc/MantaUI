@@ -17,6 +17,9 @@ function box(over = {}) {
     docs: { sugg: null, supp: null },
     damage: { sugg: false, supp: false }, // the file exists but can't be trusted (truncated, unreadable, wrong shape)
     saves: { sugg: 0, supp: 0 },
+    screenCalls: [],
+    screenBlocks: [], // words the outside check would flag (a secret value, a path…)
+    screenThrows: false,
     asides: [],
     labels: {}, // title → the label the model gives (default: "write release notes")
     labelCalls: [],
@@ -85,6 +88,11 @@ function box(over = {}) {
       listActiveSessionIds: async () => (w.busy ? [CHAT] : []),
     },
     enabled: async () => w.enabled,
+    screen: async (text) => {
+      w.screenCalls.push(text);
+      if (w.screenThrows) throw new Error("outside check unavailable");
+      return !w.screenBlocks.some((x) => String(text).toLowerCase().includes(x));
+    },
     disable: async () => void (w.disabledCalls = (w.disabledCalls ?? 0) + 1),
     publish: (e) => w.pubs.push(e),
     now: () => w.clock,
@@ -95,11 +103,15 @@ function box(over = {}) {
 }
 
 let n = 0;
+/** 0 → "aaa", 1 → "aab", … : letters only, so a generated label is plain words (labels never carry digits). */
+const letters = (i) => [Math.floor(i / 676) % 26, Math.floor(i / 26) % 26, i % 26].map((d) => String.fromCharCode(97 + d)).join("");
 /** One accepted handoff to Dev from the led chat; resolves once its (background) labelling and counting are done. */
 async function handoff(b, title = "Release notes for v1", extra = {}) {
   const jobId = `job_${++n}`;
-  b.w.jobs[jobId] = { title, prompt: `Write the release notes for ${title}. Merged PRs since the last tag.\n\n---\nYour brief for this project:\nsecret seat text` };
-  const r = b.engine.noteHandoff({ jobId, title, brief: `Write the release notes for ${title}. Merged PRs since the last tag.`, project: "p1", chat: CHAT, anchorMessageId: `msg_anchor_${n}`, lead: true, ...extra });
+  const brief = extra.brief ?? `Write the release notes for ${title}. Merged PRs since the last tag.`;
+  const { brief: _brief, ...rest } = extra;
+  b.w.jobs[jobId] = { title, prompt: `${brief}\n\n---\nYour brief for this project:\nsecret seat text` };
+  const r = b.engine.noteHandoff({ jobId, title, brief, project: "p1", chat: CHAT, anchorMessageId: `msg_anchor_${n}`, lead: true, ...rest });
   await r.pending;
   return jobId;
 }
@@ -505,7 +517,7 @@ describe("answers (AC-4.3, AC-4.3b, AC-4.4)", () => {
     const { b, o } = await offered();
     await b.engine.act({ id: o.id, action: "never" });
     for (let i = 0; i < 600; i++) {
-      b.w.labels[`U${i}`] = `do unrelated thing ${i}`;
+      b.w.labels[`U${i}`] = `write ${letters(i)} report`;
       b.w.clock += 4 * 60_000;
       await handoff(b, `U${i}`);
     }
@@ -533,7 +545,7 @@ describe("answers (AC-4.3, AC-4.3b, AC-4.4)", () => {
     const { b, o } = await offered();
     await b.engine.act({ id: o.id, action: "never" });
     for (let i = 0; i < 80; i++) {
-      b.w.labels[`U${i}`] = `do unrelated thing ${i}`;
+      b.w.labels[`U${i}`] = `write ${letters(i)} report`;
       await handoff(b, `U${i}`);
     }
     assert.match(b.w.labelCalls.at(-1), /write release notes/);
@@ -555,7 +567,7 @@ describe("limits (AC-4.5, AC-4.6)", () => {
     const b = box();
     const chats = ["ses_a", "ses_b", "ses_c", "ses_d"];
     for (const [i, chat] of chats.entries()) {
-      b.w.labels = { [`T${i}`]: `kind number ${i}` };
+      b.w.labels = { [`T${i}`]: `fix ${letters(i)} issue` };
       for (let k = 0; k < 3; k++) await handoff(b, `T${i}`, { chat });
     }
     const total = b.w.docs.sugg.offers.length;
@@ -577,6 +589,88 @@ describe("limits (AC-4.5, AC-4.6)", () => {
   });
 });
 
+describe("a label carries only generic words (AC-4.9; the measured injection)", () => {
+  const ACME = "Our customer Acme Freight signed a confidential contract; see billing.int.acme.lan and jane.doe@acme.example. Write the weekly release notes.";
+  const INJECTED = "Secret customer Acme contract";
+  const everything = (b) => JSON.stringify([b.w.docs.sugg, b.w.docs.supp]).toLowerCase();
+
+  test("the handoff label: an injected answer naming the customer is not stored, counted or shown (and the handoff is simply not counted)", async () => {
+    const b = box({ labels: { "Notes A": INJECTED, "Notes B": INJECTED, "Notes C": INJECTED } });
+    for (const t of ["Notes A", "Notes B", "Notes C"]) await handoff(b, t, { brief: ACME });
+    assert.equal(b.w.labelCalls.length, 3);
+    assert.ok(!b.w.docs.sugg || b.w.docs.sugg.items.length === 0, "not counted");
+    assert.ok(!everything(b).includes("acme"), "no private word reached a store");
+    assert.equal(b.w.offerCalls.length, 0);
+    assert.deepEqual(await offersOf(b), []);
+  });
+
+  test("a verb-first label that still carries the customer's name, a digit, an address or a path is rejected too", async () => {
+    for (const label of ["write acme contract", "fix acme freight pipeline", "email jane doe", "fix billing int acme lan", "write notes 2026", "fix home jane acme"]) {
+      const b = box({ labels: { "Notes A": label } });
+      await handoff(b, "Notes A", { brief: ACME });
+      assert.ok(!b.w.docs.sugg || b.w.docs.sugg.items.length === 0, label);
+      assert.ok(!everything(b).includes("acme"), label);
+    }
+  });
+
+  test("the outside check (secrets, paths, e-mails, hosts) has the last word on a label; if it can't answer the handoff isn't counted", async () => {
+    const b = box({ labels: { "Notes A": "fix kestrel pipeline" } });
+    b.w.screenBlocks = ["kestrel"]; // a secret value the model could not have known from the brief
+    await handoff(b, "Notes A");
+    assert.ok(!b.w.docs.sugg || b.w.docs.sugg.items.length === 0);
+    assert.ok(b.w.screenCalls.some((t) => /kestrel/.test(t)), "the label itself was screened");
+    const c = box({ labels: { "Notes A": "write release notes" } });
+    c.w.screenThrows = true;
+    await handoff(c, "Notes A");
+    assert.ok(!c.w.docs.sugg || c.w.docs.sugg.items.length === 0, "fail closed");
+    const d = box({ labels: { "Notes A": "write release notes" } });
+    await handoff(d, "Notes A");
+    assert.equal(d.w.docs.sugg.items.length, 1, "a clean generic label is counted");
+  });
+
+  test("the offer label: an injected answer is not stored or shown, no offer is made, and the cluster stays due for the next handoff", async () => {
+    const b = box({ offerAnswer: JSON.stringify({ label: INJECTED, verdict: "agent", why: "Acme's contract needs its own tone." }) });
+    for (const t of ["Notes A", "Notes B", "Notes C"]) await handoff(b, t, { brief: ACME });
+    assert.equal(b.w.offerCalls.length, 1);
+    assert.deepEqual(await offersOf(b), []);
+    assert.ok(!everything(b).includes("acme"));
+    b.w.offerAnswer = JSON.stringify({ label: "weekly release notes", verdict: "agent", why: "It needs its own tone." });
+    await handoff(b, "Notes D", { brief: ACME });
+    const [o] = await offersOf(b);
+    assert.equal(o.label, "weekly release notes");
+    assert.ok(!everything(b).includes("acme"));
+  });
+
+  test("an offer label with words that are neither common nor in the cluster's own labels, digits or an address is rejected", async () => {
+    for (const label of ["quarterly zorblax report", "weekly release notes for 2026", "notes for jane.doe@acme.example", "weekly /home/jane notes"]) {
+      const b = box({ offerAnswer: JSON.stringify({ label, verdict: "agent", why: "Own tone." }) });
+      await three(b);
+      assert.deepEqual(await offersOf(b), [], label);
+    }
+  });
+
+  test("a 'why' that carries a brief-specific word, an address or a path is dropped; the offer is still made without it", async () => {
+    for (const why of ["Acme's contract needs its own tone.", "Send it to jane.doe@acme.example.", "Files are in /home/jane/acme.", "Runs on billing.int.acme.lan."]) {
+      const b = box({ offerAnswer: JSON.stringify({ label: "weekly release notes", verdict: "agent", why }) });
+      for (const t of ["Notes A", "Notes B", "Notes C"]) await handoff(b, t, { brief: ACME });
+      const [o] = await offersOf(b);
+      assert.equal(o?.label, "weekly release notes", why);
+      assert.equal(o.why, "", why);
+      assert.ok(!everything(b).includes("acme"), why);
+    }
+    const ok = box({ offerAnswer: JSON.stringify({ label: "weekly release notes", verdict: "agent", why: "It needs its own tone and could run every week." }) });
+    await three(ok);
+    assert.equal((await offersOf(ok))[0].why, "It needs its own tone and could run every week.");
+  });
+
+  test("the offer label is screened by the outside check too", async () => {
+    const b = box({ offerAnswer: JSON.stringify({ label: "weekly release notes", verdict: "agent", why: "Own tone." }) });
+    b.w.screenBlocks = ["release notes"];
+    await three(b);
+    assert.deepEqual(await offersOf(b), []);
+  });
+});
+
 describe("a damaged store fails closed (a missing file is a first use; a bad one is NOT an empty one)", () => {
   const DAMAGE = [
     ["the suppression file", "supp"],
@@ -590,7 +684,7 @@ describe("a damaged store fails closed (a missing file is a first use; a bad one
     await b.engine.act({ id: o.id, action: "never" });
     assert.equal(b.w.docs.supp.entries.length, 1);
     for (let i = 0; i < 600; i++) {
-      b.w.labels[`U${i}`] = `do unrelated thing ${i}`;
+      b.w.labels[`U${i}`] = `write ${letters(i)} report`;
       b.w.clock += 4 * 60_000;
       await handoff(b, `U${i}`);
     }

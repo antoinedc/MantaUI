@@ -3,12 +3,15 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, existsSync } from "node:fs";
-import { buildLabelPrompt, parseLabel, labelKey, sameKind, LABEL_PROMPT_VERSION } from "./briefLabel.mjs";
+import { buildLabelPrompt, parseLabel, labelKey, sameKind, validateLabel, sanitizeWhy, LABEL_PROMPT_VERSION } from "./briefLabel.mjs";
 
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/briefSimilarity.json", import.meta.url), "utf-8"));
 const LABELS_URL = new URL("./fixtures/briefLabels.json", import.meta.url);
 const recorded = existsSync(LABELS_URL) ? JSON.parse(readFileSync(LABELS_URL, "utf-8")) : null;
 const LABEL_KINDS = ["paraphrase", "templated", "hard-negative", "negative"];
+
+/** The label as the box stores it: only when the server-side validation accepts it for THAT brief. */
+const acceptedLabel = (label, raw) => (typeof label === "string" && validateLabel(label, { kind: "handoff", texts: [raw.title, raw.brief] }).ok ? label : null);
 
 /** Precision / recall of "same label ⇒ same kind of work" over the fixture's pairs, for one recorded pass. */
 function measure(pass) {
@@ -16,8 +19,9 @@ function measure(pass) {
   const by = Object.fromEntries(LABEL_KINDS.map((l) => [l, { hit: 0, n: 0 }]));
   const predicted = {};
   for (const p of fixture.pairs) {
-    const a = pass.labels[`${p.id}.a`];
-    const b = pass.labels[`${p.id}.b`];
+    // a label the server would reject is not counted at all, so such a pair can't match
+    const a = acceptedLabel(pass.labels[`${p.id}.a`], p.a);
+    const b = acceptedLabel(pass.labels[`${p.id}.b`], p.b);
     const yes = a != null && b != null && sameKind(a, b);
     predicted[p.id] = yes;
     by[p.label].n++;
@@ -81,6 +85,82 @@ describe("the recorded labels (AC-4.2)", () => {
       }
     }
     assert.ok(agree / all >= 0.9, `${agree}/${all} pair judgements agree between passes`);
+  });
+});
+
+describe("the server accepts the recorded labels (validation must not cost the targets)", () => {
+  test("at least 95 % of the recorded labels pass the handoff validation for their own brief", () => {
+    assert.ok(recorded, "no recording");
+    let ok = 0;
+    let all = 0;
+    const rejected = new Map();
+    for (const pass of recorded.passes) {
+      for (const p of fixture.pairs) {
+        for (const side of ["a", "b"]) {
+          const label = pass.labels[`${p.id}.${side}`];
+          const v = validateLabel(label, { kind: "handoff", texts: [p[side].title, p[side].brief] });
+          all++;
+          if (v.ok) ok++;
+          else rejected.set(label, v.reason);
+        }
+      }
+    }
+    assert.ok(ok / all >= 0.95, `${ok}/${all} accepted; rejected: ${[...rejected].slice(0, 12).map(([l, r]) => `${l} (${r})`).join(", ")}`);
+  });
+});
+
+describe("a label can only carry generic words (AC-4.9: no private brief text in a label)", () => {
+  const brief = {
+    title: "Draft the Acme contract summary",
+    brief: "Our customer Acme Freight signed a confidential contract. Contact jane.doe@acme.example about billing.int.acme.lan, see /home/jane/acme/contract.pdf and write the release notes for Project Kestrel v2.",
+  };
+  const handoff = (label, b = brief) => validateLabel(label, { kind: "handoff", texts: [b.title, b.brief] });
+
+  test("generic verb + kind labels pass, also when the brief says the same generic words", () => {
+    for (const l of ["write release notes", "draft contract summary", "fix flaky test", "bump dependency", "set up monitoring alert", "write end-to-end test", "review pull request"]) {
+      assert.equal(handoff(l).ok, true, l);
+    }
+  });
+
+  test("the injected answer from the measurement is rejected: a proper name from the brief (and no verb)", () => {
+    const v = handoff("Secret customer Acme contract");
+    assert.equal(v.ok, false);
+    assert.equal(handoff("write acme contract").ok, false, "verb-first but carries the customer's name");
+    assert.equal(handoff("review kestrel notes").ok, false);
+    assert.equal(handoff("write freight summary").ok, false, "a word of the brief that isn't a common one");
+  });
+
+  test("anything that isn't plain words is rejected: digits, e-mail, paths, hosts, symbols", () => {
+    for (const l of ["fix 10.0.0.5 server", "email jane.doe@acme.example", "write /home/jane notes", "fix billing.int.acme.lan", "write 2026 notes", "write notes_final", "fix <script> tag", "write kestrel v2 notes"]) {
+      assert.equal(handoff(l).ok, false, l);
+    }
+  });
+
+  test("a handoff label is a verb plus a kind of 2–4 words", () => {
+    assert.equal(handoff("write").ok, false);
+    assert.equal(handoff("write the very long release notes summary").ok, false);
+    assert.equal(handoff("release notes writing").ok, false, "not verb-first");
+    assert.equal(handoff("secret customer contract").ok, false, "not verb-first, and not generic words");
+  });
+
+  test("an offer label may use only common words or words of the cluster's own validated labels", () => {
+    const o = (label, allowed = ["write release notes"]) => validateLabel(label, { kind: "offer", texts: [brief.title, brief.brief], allowedLabels: allowed });
+    assert.equal(o("weekly release notes").ok, true);
+    assert.equal(o("release notes").ok, true);
+    assert.equal(o("Secret customer Acme contract").ok, false);
+    assert.equal(o("quarterly zorblax report").ok, false, "a word that is neither common nor in a validated label");
+    assert.equal(o("zorblax report", ["write zorblax report"]).ok, true, "a word a validated label already carries");
+    assert.equal(o("weekly release notes for 2026").ok, false);
+    assert.equal(o("one two three four five six seven").ok, false, "more than 6 words");
+  });
+
+  test("the 'why' sentence is kept when it is plain and dropped when it carries a brief-specific word", () => {
+    const texts = [brief.title, brief.brief];
+    assert.equal(sanitizeWhy("It needs its own tone and could run every week.", { texts }), "It needs its own tone and could run every week.");
+    assert.equal(sanitizeWhy("Acme's contract needs its own tone.", { texts }), "");
+    assert.equal(sanitizeWhy("Send it to jane.doe@acme.example.", { texts }), "");
+    assert.equal(sanitizeWhy("The files live in /home/jane/acme.", { texts }), "");
+    assert.equal(sanitizeWhy("", { texts }), "");
   });
 });
 
