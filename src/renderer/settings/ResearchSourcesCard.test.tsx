@@ -76,7 +76,7 @@ describe("Settings → Research sources", () => {
     });
   }
   const dialog = () => q<HTMLDialogElement>('dialog[data-testid="source-dialog"]');
-  const field = (label: string) => dialog()!.querySelector<HTMLInputElement & HTMLTextAreaElement>(`[aria-label="${label}"], #${CSS.escape(label)}`);
+  const field = (name: string) => dialog()!.querySelector<HTMLInputElement & HTMLTextAreaElement>(`[data-field="${name}"]`);
   const status = () => text(q('[data-testid="research-saved"]'));
   const announce = () => text(q('[data-testid="research-announce"]'));
 
@@ -306,19 +306,19 @@ describe("Settings → Research sources", () => {
 
   describe("Add", () => {
     const fillUrlSource = () => {
-      type(field("f-name"), "Team wiki");
-      type(field("f-desc"), "Our internal docs.");
+      type(field("name"), "Team wiki");
+      type(field("desc"), "Our internal docs.");
       act(() => [...dialog()!.querySelectorAll<HTMLButtonElement>("button[aria-pressed]")].find((b) => text(b) === "Web address")!.click());
-      type(field("f-url"), "https://wiki.example/api?q={query}");
+      type(field("url"), "https://wiki.example/api?q={query}");
     };
 
     it("adds at the top of the user's sources, sending the whole ordered list; the dialog says so", async () => {
       await open();
-      await click(q('[data-testid="research-add"]'));
+      await click(q('.manta-research-add'));
       expect(dialog()!.hasAttribute("open")).toBe(true);
       expect(text(dialog())).toContain("It’s added at the top of your own sources");
       fillUrlSource();
-      expect((field("f-id") as HTMLInputElement).value).toBe("team-wiki");
+      expect((field("id") as HTMLInputElement).value).toBe("team-wiki");
       await click(q<HTMLButtonElement>('button[type="submit"]', dialog()!));
       const sent = saveCalls();
       expect(sent).toHaveLength(1);
@@ -330,11 +330,11 @@ describe("Settings → Research sources", () => {
 
     it("a built-in id is refused at the Id field after interaction and nothing is sent (AC-1.13)", async () => {
       await open();
-      await click(q('[data-testid="research-add"]'));
+      await click(q('.manta-research-add'));
       fillUrlSource();
-      type(field("f-id"), "packages");
+      type(field("id"), "packages");
       expect(text(dialog())).toContain("“packages” is a built-in source id. Pick another, e.g. packages-mine.");
-      expect(field("f-id")!.getAttribute("aria-invalid")).toBe("true");
+      expect(field("id")!.getAttribute("aria-invalid")).toBe("true");
       await click(q<HTMLButtonElement>('button[type="submit"]', dialog()!));
       expect(saveCalls()).toHaveLength(0);
       expect(text(q('[data-testid="source-form-error"]'))).toBe("Not added. Fix the field marked in red.");
@@ -343,7 +343,7 @@ describe("Settings → Research sources", () => {
 
     it("an untouched empty form shows no errors until it is submitted; submitting names every field (AC-1.8's hint at the value)", async () => {
       await open();
-      await click(q('[data-testid="research-add"]'));
+      await click(q('.manta-research-add'));
       expect(dialog()!.querySelectorAll('[aria-invalid="true"]')).toHaveLength(0);
       fillUrlSource();
       type(dialog()!.querySelector<HTMLInputElement>('[aria-label="Header 1 name"]'), "Authorization");
@@ -356,27 +356,27 @@ describe("Settings → Research sources", () => {
 
     it("the box's own refusal is shown in the footer with what was typed kept", async () => {
       await open(migrated(), { researchSourcesSave: () => Promise.resolve({ ok: false, error: "The source \"team-wiki\" seems to hold a credential. Put this value in Secrets and use {secret:NAME} in a header or env value", id: "team-wiki" }) });
-      await click(q('[data-testid="research-add"]'));
+      await click(q('.manta-research-add'));
       fillUrlSource();
       await click(q<HTMLButtonElement>('button[type="submit"]', dialog()!));
       expect(text(q('[data-testid="source-form-error"]'))).toContain("seems to hold a credential");
       expect(dialog()!.hasAttribute("open")).toBe(true);
-      expect((field("f-name") as HTMLInputElement).value).toBe("Team wiki");
+      expect((field("name") as HTMLInputElement).value).toBe("Team wiki");
       expect(ids()).toEqual(["bookface", "bookface-posts", ...BUILTIN_IDS]);
     });
 
     it("at 20 of your own, Add source is disabled and the reason is under it (AC-1.12)", async () => {
       await open({ sources: [bookface(), posts(), ...Array.from({ length: 18 }, (_, i) => wiki(i + 1)), ...defaults()], notices: [] });
-      const add = q<HTMLButtonElement>('[data-testid="research-add"]')!;
+      const add = q<HTMLButtonElement>('.manta-research-add')!;
       expect(add.disabled).toBe(true);
       expect(text(document.body)).toContain("20 of 20 of your own");
       expect(text(document.body)).toContain("At most 20 sources of your own. Remove one to add another.");
-      expect(add.getAttribute("aria-describedby")).toBeTruthy();
+      expect(add.title).toBe("At most 20 sources of your own. Remove one to add another.");
     });
 
     it("Insert a secret lists the shared secrets' NAMES and puts a reference in the focused value", async () => {
       await open();
-      await click(q('[data-testid="research-add"]'));
+      await click(q('.manta-research-add'));
       const select = dialog()!.querySelector<HTMLSelectElement>('select[aria-label="Insert a secret into the focused value"]')!;
       expect([...select.options].map((o) => o.value)).toEqual(["", "YC_TOKEN", "GITHUB_TOKEN"]);
       const value = dialog()!.querySelector<HTMLInputElement>('[aria-label="Variable 1 value"]')!;
@@ -390,9 +390,9 @@ describe("Settings → Research sources", () => {
 
     it("Test in the form runs the unsaved source with the box's channel and says how it went", async () => {
       await open();
-      await click(q('[data-testid="research-add"]'));
+      await click(q('.manta-research-add'));
       fillUrlSource();
-      await click(q('[data-testid="source-form-test"]'));
+      await click(q('.manta-source-form-test'));
       const call = (api.calls.researchSourcesTest ?? [])[0][0] as { source: { id: string; url: string }; query: string };
       expect(call.query).toBe("test");
       expect(call.source).toMatchObject({ id: "team-wiki", url: "https://wiki.example/api?q={query}" });
@@ -401,7 +401,7 @@ describe("Settings → Research sources", () => {
 
     it("Manage secrets leaves for Secrets; the form's text is kept for when you come back", async () => {
       await open();
-      await click(q('[data-testid="research-add"]'));
+      await click(q('.manta-research-add'));
       fillUrlSource();
       await click([...dialog()!.querySelectorAll("button")].find((b) => text(b) === "Manage secrets"));
       expect(secretsOpened).toEqual([undefined]);
@@ -409,7 +409,7 @@ describe("Settings → Research sources", () => {
       h!.unmount();
       await open();
       expect(dialog()!.hasAttribute("open")).toBe(true);
-      expect((field("f-name") as HTMLInputElement).value).toBe("Team wiki");
+      expect((field("name") as HTMLInputElement).value).toBe("Team wiki");
     });
   });
 
@@ -431,10 +431,10 @@ describe("Settings → Research sources", () => {
       await open();
       await menu("bookface", "Edit…");
       expect(dialog()!.hasAttribute("open")).toBe(true);
-      expect((field("f-id") as HTMLInputElement).readOnly).toBe(true);
-      expect((field("f-id") as HTMLInputElement).value).toBe("bookface");
-      expect((field("f-name") as HTMLInputElement).value).toBe("Bookface (YC) search");
-      expect((field("f-cmd") as HTMLTextAreaElement).value).toBe("/home/dev/.yc/bin/yc\nsearch\n{query}");
+      expect((field("id") as HTMLInputElement).readOnly).toBe(true);
+      expect((field("id") as HTMLInputElement).value).toBe("bookface");
+      expect((field("name") as HTMLInputElement).value).toBe("Bookface (YC) search");
+      expect((field("cmd") as HTMLTextAreaElement).value).toBe("/home/dev/.yc/bin/yc\nsearch\n{query}");
       expect(q('[data-testid="source-consequence"]', dialog()!)).toBeNull();
       const priv = dialog()!.querySelector<HTMLInputElement>('input[type="checkbox"][aria-label="Private"]')!;
       expect(priv.checked).toBe(true);
