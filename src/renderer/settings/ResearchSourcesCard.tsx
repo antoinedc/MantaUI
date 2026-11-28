@@ -159,8 +159,8 @@ export function ResearchSourcesCard({ onOpenSecrets }: {
     if (!r) return;
     refocus.current = null;
     const li = rowEl(r.id);
-    const same = li?.querySelector<HTMLButtonElement>(`[data-move="${r.dir}"]`);
-    const other = li?.querySelector<HTMLButtonElement>(`[data-move="${r.dir === "up" ? "down" : "up"}"]`);
+    const same = li?.querySelector<HTMLButtonElement>(`.manta-research-move-${r.dir}`);
+    const other = li?.querySelector<HTMLButtonElement>(`.manta-research-move-${r.dir === "up" ? "down" : "up"}`);
     (same && !same.disabled ? same : other)?.focus({ preventScroll: true });
     li?.scrollIntoView?.({ block: "nearest" });
   }, [list]);
@@ -497,7 +497,7 @@ export function ResearchSourcesCard({ onOpenSecrets }: {
                       ariaExpanded={menuId === s.id}
                       hook="manta-research-menu-trigger"
                       onClick={() => {
-                        menuAnchor.current = document.activeElement as HTMLElement;
+                        menuAnchor.current = rowEl(s.id)?.querySelector<HTMLElement>(".manta-research-menu-trigger") ?? null;
                         setMenuId((cur) => (cur === s.id ? null : s.id));
                       }}
                     />
