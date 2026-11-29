@@ -339,7 +339,7 @@ describe("FleetPage", () => {
     expect(q('[data-testid="fleet-details-panel"]')?.hasAttribute("data-open")).toBe(false);
   });
 
-  it("Details are simpler: no branch, no start time, no checklist — whatever the row already says is not repeated", async () => {
+  it("Details are simpler: no branch, no start time — whatever the row already says is not repeated", async () => {
     resetStore({ jobs: { ses_child1: storeJob() }, jobSkew: {}, connectionState: { state: "connected" } } as never);
     await open();
     await click(byLabel("Details: Let Manta hand work to agents more than once per request"));
@@ -347,8 +347,7 @@ describe("FleetPage", () => {
     expect(d.textContent).not.toContain("agent/dev/handoff-limit");
     expect(d.textContent).not.toMatch(/branch/i);
     expect(d.textContent).not.toContain("Started");
-    expect(d.textContent).not.toContain("Checklist");
-    expect(d.querySelector('[data-testid="fleet-details-checklist"]')).toBeNull();
+    expect(d.textContent).not.toContain("Technical record");
     // an ended task's record has no branch either, but keeps the facts that aren't the branch
     await click(byLabel("Details: Give skill trials more disk space"));
     const e = q('[data-testid="fleet-details"]')!;
@@ -356,6 +355,42 @@ describe("FleetPage", () => {
     expect(e.textContent).not.toMatch(/branch/i);
     expect(e.textContent).toContain("6 files changed");
     expect(e.textContent).toContain("Its changes are in the project.");
+  });
+
+  it("Details of a running task bring back its checklist: right under the status and current sentence, done items checked, the current one spinning; an ended task has none", async () => {
+    resetStore({ jobs: { ses_child1: storeJob() }, jobSkew: {}, connectionState: { state: "connected" } } as never);
+    await open();
+    await click(byLabel("Details: Let Manta hand work to agents more than once per request"));
+    const d = q('[data-testid="fleet-details"]')!;
+    const list = d.querySelector('[data-testid="fleet-details-checklist"]')!;
+    expect(list).toBeTruthy();
+    expect(d.textContent).toContain("Checklist · 1 of 3 done");
+    const items = [...list.querySelectorAll("li")];
+    expect(items.map((li) => li.textContent)).toEqual([
+      expect.stringContaining("Find where the limit is enforced"),
+      expect.stringContaining("Remove the cap"),
+      expect.stringContaining("Run the tests"),
+    ]);
+    expect(items[0].textContent).toContain("✓");
+    expect(items[0].textContent).toContain("(done)");
+    expect(items[1].querySelector(".animate-spin")).toBeTruthy();
+    expect(items[1].textContent).toContain("(current step)");
+    expect(items[2].querySelector(".animate-spin")).toBeNull();
+    expect(items[2].textContent).toContain("(to do)");
+    // placed after the status + sentence, before the Agent / Project fields
+    const status = d.querySelector('[data-testid="fleet-details-status"]')!;
+    const who = d.querySelector("dl")!;
+    const order = (a: Element, b: Element) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(order(status, list)).toBe(true);
+    expect(order(list, who)).toBe(true);
+    // the rest of the simplified panel is unchanged
+    expect(d.textContent).not.toMatch(/branch/i);
+    expect(d.textContent).not.toContain("Technical record");
+    // an ended task: no checklist
+    await click(byLabel("Details: Give skill trials more disk space"));
+    const e = q('[data-testid="fleet-details"]')!;
+    expect(e.querySelector('[data-testid="fleet-details-checklist"]')).toBeNull();
+    expect(e.textContent).not.toContain("Checklist");
   });
 
   it("an in-progress task spins: the app's own spinner on its row and in Details; a paused one shows a still dot", async () => {
