@@ -26,6 +26,7 @@ function fixture(over = {}) {
     tasks: tasksOf([row()], [proj("eth", "Ethernal")]),
     needs: needsOf(),
     calls: [],
+    logs: [],
     published: 0,
     answer: () => GOOD(),
     writer: { providerID: "anthropic", modelID: "haiku" },
@@ -47,7 +48,7 @@ function fixture(over = {}) {
     },
     publish: () => (f.published += 1),
     now: () => f.now,
-    log: () => {},
+    log: (...a) => f.logs.push(a.map(String).join(" ")),
   });
   return f;
 }
@@ -236,6 +237,53 @@ test("a failure reason never carries a credential-looking value", async () => {
   await f.api.check();
   assert.doesNotMatch(f.doc.projects.eth.failure, /sk-ant/);
   assert.ok(f.doc.projects.eth.failure.length <= 200);
+});
+
+// A provider can echo the request back in its refusal. Neither the stored reason nor the server log may carry the credential.
+const SECRETS = [
+  ["Basic auth header", "Authorization: Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"],
+  ["Bearer token", "Bearer abc123def", "abc123def"],
+  ["api_key=", "bad request api_key=hunter2xyz rejected", "hunter2xyz"],
+  ["token: ", "invalid token: s3cr3tval here", "s3cr3tval"],
+  ["x-api-key header", "x-api-key: k9k9k9 was refused", "k9k9k9"],
+  ["quoted password", 'password="p4ssw0rd!" wrong', "p4ssw0rd"],
+];
+const noLeak = (f, secret) => {
+  assert.ok(f.doc.projects.eth.failure, "a reason is stored");
+  assert.ok(!f.doc.projects.eth.failure.includes(secret), `stored reason leaks ${secret}: ${f.doc.projects.eth.failure}`);
+  assert.ok(f.logs.length > 0, "the failure is logged");
+  for (const line of f.logs) assert.ok(!line.includes(secret), `log leaks ${secret}: ${line}`);
+};
+
+for (const [name, text, secret] of SECRETS) {
+  test(`a refusal echoing ${name} never reaches the stored reason or the log (JSON body, plain body, no status)`, async () => {
+    for (const make of [
+      () => refusal(401, text),
+      () => Object.assign(new Error(`opencode generate 401: ${text}`), { status: 401 }),
+      () => new Error(`fetch failed: ${text}`),
+    ]) {
+      const f = fixture({ answer: () => { throw make(); } });
+      await f.api.check();
+      noLeak(f, secret);
+    }
+  });
+
+  test(`${name}: also redacted when the fallback model's refusal carries it`, async () => {
+    const f = fixture({
+      writerFor: (sid, opts) => (opts?.sessionOnly ? SESSION_WRITER : SUMMARY_WRITER),
+      answer: (a) => { throw a.model.modelID === "claude-opus-5" ? refusal(401, text) : refusal(503, "down"); },
+    });
+    await f.api.check();
+    noLeak(f, secret);
+    assert.match(f.doc.projects.eth.failure, /down/, "the first reason is still said");
+  });
+}
+
+test("redaction keeps the readable part of the reason", async () => {
+  const f = fixture({ answer: () => { throw refusal(401, "Invalid Authorization: Basic dXNlcjpwYXNz for this account"); } });
+  await f.api.check();
+  assert.match(f.doc.projects.eth.failure, /^the model refused: Invalid /);
+  assert.match(f.doc.projects.eth.failure, /for this account/);
 });
 
 test("when the Summary model is refused, the newest running session's own model writes the summary instead", async () => {

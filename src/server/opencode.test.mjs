@@ -1849,12 +1849,12 @@ test("generateSessionTitle uses POST /api/experimental/generate on the GIVEN mod
   const calls = await withV2(
     { ...PROVIDER_ROUTES(), "POST /api/experimental/generate": { data: { text: "Fix login bug" } } },
     async () => {
-      assert.equal(await generateSessionTitle({ directory: "/w", instruction: "title this", model: { providerID: "openai", modelID: "gpt-5-mini" } }), "Fix login bug");
+      assert.equal(await generateSessionTitle({ directory: "/w", instruction: "title this", model: { providerID: "google", modelID: "gemini-flash" } }), "Fix login bug");
     },
   );
   const gen = only(calls, "POST", "/api/experimental/generate")[0];
   assert.equal(gen.body.prompt, "title this");
-  assert.deepEqual(gen.body.model, { providerID: "openai", id: "gpt-5-mini" });
+  assert.deepEqual(gen.body.model, { providerID: "google", id: "gemini-flash" });
   assert.equal(calls.some((c) => c.path === "/api/session"), false);
   assert.equal("format" in gen.body, false, "never a structured-output field");
 });
@@ -1881,6 +1881,22 @@ test("generateTextStrict on an Anthropic model runs through a hidden tool-less s
   assert.deepEqual(create.permissions, [{ action: "*", resource: "*", effect: "deny" }], "tool-less");
   assert.equal(only(calls, "POST", "/api/session/ses_one/generate")[0].body.prompt, "say pong");
   assert.deepEqual(calls.map((c) => `${c.method} ${c.path}`), ["POST /api/session", "POST /api/session/ses_one/generate", "DELETE /api/session/ses_one"], "the hidden session is deleted");
+});
+
+test("generateTextStrict on an OpenAI model goes through the hidden session too — the Claude plugin hooks openai as well, so no session-less call", async () => {
+  const calls = await withV2(
+    {
+      "POST /api/session": () => ({ data: SESSION({ id: "ses_oa" }) }),
+      "POST /api/session/ses_oa/generate": () => ({ data: { text: "pong" } }),
+      "DELETE /api/session/ses_oa": null,
+    },
+    async () => {
+      assert.equal(await generateTextStrict({ instruction: "say pong", model: { providerID: "openai", modelID: "gpt-5-mini" } }), "pong");
+    },
+  );
+  assert.equal(only(calls, "POST", "/api/experimental/generate").length, 0);
+  assert.deepEqual(only(calls, "POST", "/api/session")[0].body.model, { providerID: "openai", id: "gpt-5-mini" });
+  assert.deepEqual(calls.map((c) => `${c.method} ${c.path}`), ["POST /api/session", "POST /api/session/ses_oa/generate", "DELETE /api/session/ses_oa"]);
 });
 
 test("generateTextStrict via a session: a refusal throws with its status and the hidden session is still deleted; generateText turns it into ''", async () => {
