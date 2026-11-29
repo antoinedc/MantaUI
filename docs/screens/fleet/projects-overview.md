@@ -147,78 +147,48 @@ In the mockup, the **Summary option** switch shows A / B / C on the same three p
     inputs show".
   - They drift long and follow length limits imperfectly (Yuan et al. 2024). The box therefore enforces the limits by trimming.
 
-### The three options
+### Options considered (not chosen)
+A-full (state headline + bullets), B-full (outcome headline + Done / Now / Next) and C (ask-or-risk headline + Progress / Plans
+/ Problems), as described in this round's first version, are **not chosen**. The user picked "B's title with A's bullets" (round 8).
 
-**A · State headline + one sentence + outcome bullets**
-- **Title:** starts with a one- or two-word state, then the main fact. For example: "Moving well: two features ready to release",
-  "On hold: the audio check needs your decision". At most 60 characters.
-- **Short summary:** 1 sentence, at most 140 characters.
-- **More details:** 3–5 bullets with no headings, most important first. Each is one sentence of at most 120 characters.
-- **Writing rules:** pick the state word from what's true (moving well / nearly there / on hold / steady). Put decisions first in
-  the bullets. Merge related work into one outcome.
-- **For:** the purest BLUF / inverted pyramid. Shortest to read, and it trims cleanly from the end.
-- **Against:** state words repeat across projects and echo the status label next to them (NN/g: don't start every title with the
-  same word). With no headings, the reader has to work out what's done and what's next.
+## Round 8 (2026-11-29): final design, chosen by the user, for the spec
 
-**B · Outcome headline + 1–2 sentences + Done / Now / Next (recommended)**
-- **Title:** the single most important outcome or change, in plain words. For example: "Two agent features ready to ship; next one
-  nearly done", "Speaker names done; audio check waits on you". At most 60 characters.
+The mockup shows only this design; the option switch is gone. Everything else is unchanged from round 7: the statuses (Waiting on
+you / In progress / Quiet), routines and scheduled tasks as context only, and the trimming rule.
+
+- **Title:** B's outcome headline. It names the single most important outcome or change in plain words, never the project's name.
+  At most 60 characters. Examples: "Two agent features ready to ship; next one nearly done", "Speaker names done; audio check waits
+  on you".
 - **Short summary:** 1–2 sentences, at most 200 characters. It adds the next most important point and doesn't repeat the title.
-- **More details:** up to three groups, in this order:
-  - **Done:** finished recently, with "not released yet" when that's true.
-  - **Now:** what's moving, each with a stage word: just started / about halfway / nearly done / stopped.
-  - **Next:** your decision first, then planned work, then upcoming scheduled runs.
+- **More details:** A's bullets, behind a native `<details>`.
+  - 3–5 bullets with no headings, most important first.
+  - Decisions waiting for you come first when there are any.
+  - Each bullet is one sentence of at most 120 characters.
 
-  At most 3 bullets per group, each at most 120 characters. A group with nothing true in it is left out; it is never filled.
-- **Writing rules:** decisions waiting for you go first in Next and are named in the summary. Routines and scheduled tasks appear
-  only where they say something (the last result, or what runs next).
-- **For:** it answers your original question directly (what's finished, what's being done, what's left). It mirrors Atlassian's
-  wins / focus, and the headings make the list scannable.
-- **Against:** headings invite filler when there's little to say (the length-drift finding). The "leave empty groups out" rule
-  handles that. Slightly longer than A.
-
-**C · Ask-or-risk headline + Atlassian-length summary + Progress / Plans / Problems**
-- **Title:** leads with what needs you or what could go wrong, or "Nothing needs you" when that's true. For example: "Needs you:
-  more time for the audio check, or drop it?". At most 60 characters.
-- **Short summary:** up to 2 sentences, at most 280 characters (Atlassian's limit).
-- **More details:** three PPP groups. Problems is always shown and says "None." when empty. At most 3 bullets per group, each at
-  most 120 characters.
-- **Writing rules:** a problem must be a fact from the inputs: a failed or stopped run, or a waiting decision. Never a guess about
-  risk.
-- **For:** the classic reporting-up format. A risk-first title makes blockers impossible to miss.
-- **Against:**
-  - A problems-first habit invites the model to invent risks (circumstantial inference).
-  - "Nothing needs you" titles repeat across projects.
-  - 280 characters is about 3 lines at 900 px, which isn't really "1–2 lines".
-
-### Recommendation: B
-It is the closest match to what you first asked for, a director's view of what's finished, what's being done and what's left. The
-outcome headline gives each project a distinct, specific line, where A's state words repeat. Its limits (60 / 200 characters, 3
-bullets per group) keep the short part to about 2 lines at 900 px. A real-user check is the only way to settle A against B: whether
-readers miss the Done / Now / Next headings when they're gone.
-
-### For the spec (option B; the other options differ only in the limits above)
+### For the spec
 - **Output shape** (one model call per refresh, JSON):
 
-  `{"title": string, "summary": string, "details": [{"group": "Done"|"Now"|"Next", "items": [string]}]}`
+  `{"title": string, "summary": string, "details": [string]}`
 
-  Groups appear in that order, and an empty group is omitted.
 - **Limits:**
   - title: 60 characters;
   - summary: 2 sentences and 200 characters;
-  - details: 3 groups, 3 items per group, 120 characters per item;
+  - details: 3–5 items of 120 characters each;
   - every sentence at most 25 words.
-- **Trimming rule (the box):** never reject an answer for its length, and never retry because of length.
-  - An over-long **summary** is cut at the last sentence end that fits. With no sentence end, it is cut at a word boundary with "…".
-  - An over-long **title** is cut at a word boundary with "…".
-  - Extra **bullets** are dropped from the end of their group, and an over-long bullet is cut at a word boundary with "…".
-  - An empty or unparseable answer keeps the previous summary. With none, the factual line (unchanged rule) shows.
 - **Writing rules given to the model:**
   - outcome words only: no file names, endpoints, branches, code or tool names;
   - only what the inputs show;
   - "not released yet" when work is merged but not released;
-  - name routines and scheduled tasks plainly ("the daily release check", "a scheduled task in the Release prep chat");
+  - put waiting decisions first in the details and name them in the summary;
+  - merge related work into one outcome;
+  - name routines and scheduled tasks plainly, and only where they say something (the last result, or what runs next);
   - never say nothing is going on while a routine or scheduled task is set to run.
+- **Trimming (the box):** never reject an answer and never retry because of length.
+  - An over-long summary is cut at the last sentence end that fits, else at a word boundary with "…".
+  - An over-long title is cut at a word boundary with "…".
+  - Bullets past 5 are dropped from the end, and an over-long bullet is cut at a word boundary with "…".
+  - Fewer than 3 bullets is accepted as is.
+  - An empty or unparseable answer keeps the previous summary. With none, the factual line shows.
 - **Inputs:** unchanged from rounds 5–6.
 - **Refresh:** unchanged. Title, summary and details are written together and share one "updated N min ago".
 - **States:**
@@ -238,13 +208,15 @@ readers miss the Done / Now / Next headings when they're gone.
   - The title is a styled paragraph, not a heading: the project name stays the section's heading.
   - Targets are at least 28 px; contrast uses the existing tokens.
 
-**Removed in this round:**
+**Removed in round 7:**
 - round 5's 3-line clamp and the Read more / Read less button (with its overflow measuring);
 - the mockup's "A routine is running" state: Leasebot now shows that case in Ideal;
 - Ethernal as a mockup example: the three requested projects replace it, and the open-question line is unchanged;
 - Leasebot's Quiet line in the mockup, since Leasebot is now an active example.
 
 Nothing built is affected.
+
+**Removed in round 8:** the A / B / C summary-option switch in the mockup, and option B's Done / Now / Next headings.
 
 ## Problem
 
