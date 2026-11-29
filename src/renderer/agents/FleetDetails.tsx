@@ -1,7 +1,7 @@
 // ===== Fleet's Details (the task side panel, trimmed — mockup v10) =====
 //
 // One task, one click from its row, kept short: its status with what it is doing now (live: it comes from the chat store's job,
-// which the box's updates keep current; an in-progress task spins), who and where (agent, project, who asked, the model), the jobs
+// which the box's updates keep current; an in-progress task spins), a running task's checklist, who and where (agent, project, who asked, the model), the jobs
 // beneath it, and the actions that belong to the task: Open session, and Stop (behind a confirmation) or Resume. An ended task shows
 // its outcome, its one sentence and the facts the sentence leaves out. What the row already says (when it started or ended) and the
 // branch are not repeated. Esc closes it; below 720 px of page body it takes the list's place. It sits in a SlidePanel.
@@ -12,6 +12,7 @@ import type { AgentInfo, DelegateJob, FleetEnded, FleetSub, FleetTask } from "..
 import { AgentBadge } from "../AgentBadge";
 import { Button } from "../Button";
 import { IconButton } from "../IconButton";
+import { Spinner } from "../BackgroundCards";
 import { useTaskModelLabel } from "../taskModel";
 import { SECONDARY_BTN, StatusLead } from "./FleetRows";
 import { askedByWho, endedBadge, factsWithoutBranch, fallbackAgentName, isTaskRow, statusView, subStatusLabel, UNREACHABLE_TITLE } from "./fleetView";
@@ -123,6 +124,7 @@ export function FleetDetails({
   const off = offline ? UNREACHABLE_TITLE : undefined;
   const view = storeJob?.view;
   const modelLabel = useTaskModelLabel(task.model ?? storeJob?.modelUsed);
+  const steps = view?.steps ?? null;
 
   const header = (
     <div className="flex items-start gap-3 px-5 pb-3 pt-5">
@@ -207,6 +209,36 @@ export function FleetDetails({
             </p>
           )}
         </section>
+        {isTask && steps && steps.items.length > 0 && (
+          <section>
+            <h3 className={H3}>Checklist{steps.total > 0 ? ` · ${steps.done} of ${steps.total} done` : ""}</h3>
+            <ol className="m-0 flex list-none flex-col gap-2 p-0" data-testid="fleet-details-checklist">
+              {steps.items.map((s, i) => {
+                const current = s.status === "current" && !paused;
+                return (
+                  <li key={i} className="flex items-start gap-3">
+                    {current ? (
+                      <span aria-hidden="true" className="mt-[3px] inline-grid h-4 w-4 shrink-0 place-items-center">
+                        <Spinner />
+                      </span>
+                    ) : (
+                      <span
+                        aria-hidden="true"
+                        className={`mt-[3px] inline-grid h-4 w-4 shrink-0 place-items-center rounded-full text-[10px] ${s.status === "done" ? "bg-accent-solid text-on-accent" : "shadow-[inset_0_0_0_1px_var(--border-strong)]"}`}
+                      >
+                        {s.status === "done" ? "✓" : ""}
+                      </span>
+                    )}
+                    <span className={`min-w-0 flex-1 break-words [overflow-wrap:anywhere] ${current ? "font-semibold" : ""}`}>
+                      {s.text}
+                      <span className="sr-only">{s.status === "done" ? " (done)" : current ? " (current step)" : " (to do)"}</span>
+                    </span>
+                  </li>
+                );
+              })}
+            </ol>
+          </section>
+        )}
         {who}
         <Subs subs={t.subs ?? []} agentName={nameOf} offline={offline} resumeBlocked={resumeBlocked} busyJob={busyJobId} errors={errors} onResume={onResume} />
         {error && (
