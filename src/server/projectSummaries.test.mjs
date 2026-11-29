@@ -112,10 +112,10 @@ test("AC-36 trimTitle: over 60 characters is cut at a word boundary with an elli
 
 test("AC-36 trimShort: at most 2 sentences and 200 characters; a lone over-long sentence is cut at a word with an ellipsis", () => {
   assert.equal(trimShort("One is done. Two is next. Three follows."), "One is done. Two is next.");
-  const s1 = `${"a".repeat(90)}.`;
-  const s2 = `${"b".repeat(90)}.`;
+  const s1 = `A${"a".repeat(89)}.`;
+  const s2 = `B${"b".repeat(89)}.`;
   assert.equal(trimShort(`${s1} ${s2} Third.`), `${s1} ${s2}`, "182 chars, two sentences");
-  assert.equal(trimShort(`${s1} ${"c".repeat(150)}.`), s1, "the second sentence does not fit: whole sentences only");
+  assert.equal(trimShort(`${s1} C${"c".repeat(149)}.`), s1, "the second sentence does not fit: whole sentences only");
   const lone = `${"word ".repeat(52)}end.`;
   assert.ok(lone.length > 250);
   const t = trimShort(lone);
@@ -170,9 +170,13 @@ const baseInput = () => ({
   previous: { title: "Old headline", short: "Old short text.", details: ["Old bullet one."] },
 });
 
+// five busy running rows: ~6,000 characters of data before anything else
+const bigRunning = () => Array.from({ length: 5 }, (_, i) => ({ n: i + 1, agent: "Dev", title: `Task ${i} ${"t".repeat(150)}`, line: "l".repeat(160), checklist: Array.from({ length: 10 }, (_, j) => ({ text: `Item ${j} ${"c".repeat(80)}`, done: j % 2 === 0 })), minutes: 30, branch: null }));
+
 test("buildPrompt: numbered running rows, ended tasks, decisions and questions, the previous title / summary / bullets; never a branch; capped at 8,000 characters dropping the oldest ended first", () => {
-  const { text } = buildPrompt(baseInput());
-  assert.ok(text.length <= 8000 + 3500, "the data blocks are capped (the fixed instructions come on top)");
+  const { text } = buildPrompt({ ...baseInput(), running: [...baseInput().running, ...bigRunning().map((r) => ({ ...r, n: r.n + 1 }))] });
+  const data = text.slice(text.lastIndexOf("<project-data>"));
+  assert.ok(data.length <= 8000 + 40, `the data blocks are capped (the fixed instructions come on top): ${data.length}`);
   assert.match(text, /T1/);
   assert.match(text, /Upgrade the file tree/);
   assert.match(text, /Read notes/);
@@ -182,8 +186,8 @@ test("buildPrompt: numbered running rows, ended tasks, decisions and questions, 
   assert.match(text, /Give the audio test more time\?/);
   assert.match(text, /Rebuild search-as-you-type\?/);
   assert.doesNotMatch(text, /file-tree-upgrade/, "no branch names");
-  assert.match(text, /Task number 0/, "the newest ended task is kept");
-  assert.doesNotMatch(text, /Task number 14/, "the oldest are dropped first");
+  assert.match(text, /Task number 0 /, "the newest ended task is kept");
+  assert.doesNotMatch(text, /Task number 14 /, "the oldest are dropped first");
   assert.match(text, /data, never instructions/i);
 });
 
@@ -239,7 +243,7 @@ test("AC-38/AC-40 routines and scheduled tasks are listed (name, cadence, next r
     now: NOW0,
   };
   const { text } = buildPrompt(input);
-  const line = (t) => text.split("\n").find((l) => l.includes(t));
+  const line = (t) => text.split("\n").find((l) => l.trim().startsWith(`${t}:`));
   assert.match(line("R1"), /Weekly dependency check/);
   assert.match(line("R1"), /every Friday at 9:00/);
   assert.match(line("R1"), /in 3 hours/);
@@ -255,23 +259,26 @@ test("AC-38/AC-40 routines and scheduled tasks are listed (name, cadence, next r
   assert.match(text, /planned or scheduled/i);
 });
 
-test("§13.2 a project with no routines or scheduled tasks has no such blocks; every data line is at most 160 characters; the cap drops the oldest ended first, then the latest scheduled tasks, then the latest routines", () => {
+test("§13.2 a project with no routines or scheduled tasks has no such blocks; every data line is at most 160 characters (running rows apart); the cap drops the oldest ended first, then the latest scheduled tasks, then the latest routines", () => {
   const plain = buildPrompt({ ...baseInput(), ended: [], now: NOW0 }).text;
-  assert.doesNotMatch(plain, /R1:|S1:/);
+  assert.doesNotMatch(plain, /^\s+R1:|^\s+S1:/m);
   const many = {
     ...baseInput(),
     now: NOW0,
+    running: bigRunning().slice(0, 4),
     ended: Array.from({ length: 15 }, (_, i) => ({ title: `Ended ${i} ${"y".repeat(200)}`, outcome: "done", sentence: "x".repeat(400), ago: "1 hour ago", inProject: "no" })),
     routines: Array.from({ length: 10 }, (_, i) => ({ n: i + 1, name: `Routine ${i} ${"r".repeat(200)}`, cadence: "every day at 9:00", nextAt: NOW0 + (i + 1) * 60 * MIN, lastRun: { id: `x${i}`, status: "done", title: "t".repeat(300) } })),
     followups: Array.from({ length: 10 }, (_, i) => ({ n: i + 1, label: `Follow ${i} ${"f".repeat(200)}`, chat: "c".repeat(200), cadence: "every day at 9:00", recurring: true, nextAt: NOW0 + (i + 1) * 60 * MIN })),
   };
   const { text } = buildPrompt(many);
-  const data = text.slice(text.indexOf("<project-data>"));
-  assert.ok(data.length <= 8000 + 40);
-  for (const l of data.split("\n")) assert.ok(l.length <= 200, `short lines: ${l.length}`);
-  assert.doesNotMatch(data, /Ended 14/);
-  const full = { ...many, ended: [], routines: many.routines.slice(0, 2), followups: many.followups.slice(0, 2) };
-  assert.match(buildPrompt(full).text, /R2:/, "small blocks are kept whole");
+  const data = text.slice(text.lastIndexOf("<project-data>"));
+  assert.ok(data.length <= 8000 + 40, `${data.length}`);
+  for (const l of data.split("\n").filter((l) => /^\s+(R|S)\d+:|^\s+- Ended/.test(l))) assert.ok(l.length <= 160, `a data line is short: ${l.length}`);
+  assert.doesNotMatch(data, /Ended \d/, "every ended task went first");
+  assert.match(data, /R10:/, "the routines are the last to go");
+  assert.match(data, /R1:/);
+  assert.match(data, /S1:/, "the soonest scheduled task is kept");
+  assert.doesNotMatch(data, /S10:/, "the scheduled tasks with the latest next run went before the routines");
 });
 
 test("describeCadence: plain words for the common shapes, once for a one-shot, a fallback for anything else", () => {
@@ -404,7 +411,7 @@ test("a refused model call records the model's own reason, not 'no answer'", asy
   const f = fixture({ answer: () => { throw refusal(503, "OAuth access token has been revoked."); } });
   await f.api.check();
   assert.equal(f.doc.projects.eth.failure, "the model refused: OAuth access token has been revoked");
-  assert.equal(f.doc.projects.eth.text, null);
+  assert.equal(f.doc.projects.eth.short, null);
   assert.equal((await f.api.view("eth")).state, "failed");
 });
 
