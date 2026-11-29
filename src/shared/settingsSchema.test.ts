@@ -255,6 +255,20 @@ describe("searchSettings", () => {
     expect(searchSettings(ALL, "background work", "mobile").some((e) => e.id === "backgroundWorkCard")).toBe(false);
   });
 
+  it.each(["research", "sources", "bookface", "priority"])("finds the Research sources section by %j", (term) => {
+    expect(searchSettings(ALL, term, "desktop").some((e) => e.id === "researchSourcesCard" && e.section === "research")).toBe(true);
+  });
+
+  it("the Research sources section sits right after Knowledge in the AGENT group, wide, desktop only", () => {
+    const ids = SETTING_SECTIONS.map((s) => s.id);
+    expect(ids[ids.indexOf("knowledge") + 1]).toBe("research");
+    expect(SETTING_SECTIONS.find((s) => s.id === "research")).toMatchObject({ label: "Research sources", group: "AGENT", wide: true });
+    const entry = ALL.find((e) => e.id === "researchSourcesCard")!;
+    expect(entry.control).toBe("custom");
+    expect(entry.configKey).toBeNull();
+    expect(searchSettings(ALL, "research sources", "mobile").some((e) => e.id === "researchSourcesCard")).toBe(false);
+  });
+
   it("returns nothing for cto fields once the cto section is filtered out (BET-1191 flag off)", () => {
     // Settings hides the CTO section behind the VITE_MANTA_VOICE build flag by
     // filtering the section out of the entries it searches (`VOICE_SETTINGS`).

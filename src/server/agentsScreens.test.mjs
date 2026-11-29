@@ -288,26 +288,18 @@ test("restore: refusals are sentences and create no record — Never, already at
   }
 });
 
-test("restore: an Architect version holding a credential in its sources is refused (fail-closed), and a YAML alias refuses the file", async () => {
+test("restore: an Architect version with YAML anchors or aliases is refused; one that still has a `sources:` block restores as written (the key is no longer read: research sources live in Settings)", async () => {
   const f = await fixture();
   try {
     await f.engine.init();
     const archPath = join(f.root, "architect", "agent.md");
     const current = await readFile(archPath, "utf-8");
     const withSource = (url) => current.replace("isolation: none\n", `isolation: none\nsources:\n  - id: forum\n    name: Forum\n    description: A forum.\n    url: ${url}\n`);
-    const leaky = withSource("https://example.com/search?q={query}\n    headers:\n      X-Note: hunter2secret");
-    assert.notEqual(leaky, current);
-    await f.putChanges([change({ id: "leak", slug: "architect", agentName: "Architect", before: leaky, after: current })]);
-    await assert.rejects(f.engine.restore("leak"), /seems to hold a credential/);
-    f.w.scan = () => false; // a scanner that can't be trusted: still refused
-    await assert.rejects(f.engine.restore("leak"), /credential|Couldn't check/);
-    f.w.scan = () => true;
     const aliased = current.replace("color:", "color: &c ").replace(/^use_when:/m, "use_when: *c\nxx:");
     await f.putChanges([change({ id: "alias", slug: "architect", agentName: "Architect", before: aliased, after: current })]);
     await assert.rejects(f.engine.restore("alias"), /anchors or aliases|can't be read/);
     assert.equal((await f.store()).changes.length, 1);
     assert.equal(await readFile(archPath, "utf-8"), current);
-    // a clean earlier Architect version restores (the user is restoring their own file)
     const clean = withSource("https://example.com/search?q={query}\n    headers:\n      X-Note: fine");
     await f.putChanges([change({ id: "clean", slug: "architect", agentName: "Architect", before: clean, after: current })]);
     const rec = await f.engine.restore("clean");
@@ -837,7 +829,7 @@ test("fleetTasks (agents:tasks): in-progress and paused tasks, today's ended one
   }
 });
 
-test("fleetTasks with the box's session tree: a running chat is the row, the specialist job started from it is in its subs, the line comes from the reader", async () => {
+test("fleetTasks with the box's session tree: a running chat is a row, the specialist job started from it is its own row, each line comes from the reader", async () => {
   const tree = [
     {
       key: "ses_chat",
@@ -864,11 +856,13 @@ test("fleetTasks with the box's session tree: a running chat is the row, the spe
     await f.engine.init();
     f.w.jobs = [job({ id: "run", status: "running", finishedAt: null, childSessionID: "ses_run", parentSessionID: "ses_chat", title: "Build the Fleet fixes" })];
     const t = await f.engine.fleetTasks();
-    assert.equal(t.running.length, 1);
-    const [row] = t.running;
+    assert.equal(t.running.length, 2);
+    const row = t.running.find((r) => r.kind === "chat");
     assert.deepEqual([row.kind, row.key, row.title, row.oneLiner, row.agentSlug, row.projectName], ["chat", "ses_chat", "Fleet: one row per session", "doing ses_chat", "manta", "Site"]);
-    assert.deepEqual(row.subs.map((s) => [s.jobId, s.title, s.status]), [["run", "Build the Fleet fixes", "in-progress"]]);
-    assert.deepEqual(asked, [["ses_chat"]], "the lines are read once, for the rows that exist");
+    assert.deepEqual(row.subs, [], "the job is a row of its own, not a sub");
+    const task = t.running.find((r) => r.kind === "task");
+    assert.deepEqual([task.jobId, task.title, task.oneLiner, task.sessionId, task.status], ["run", "Build the Fleet fixes", "doing ses_run", "ses_run", "in-progress"]);
+    assert.deepEqual(asked, [["ses_chat", "ses_run"]], "the lines are read once, for the rows that exist");
   } finally {
     await f.cleanup();
   }
@@ -997,6 +991,60 @@ test("profile: who built it, when it last changed, and the research its applied 
     assert.equal((await f.engine.profile("scout")).builtBy, "architect");
     assert.equal((await f.engine.profile("chatty")).builtBy, "manta");
     assert.equal((await f.engine.profile("handmade")).builtBy, "user");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("profile researchLine: the enabled sources in priority order (private marked) and the library size with what this agent saved; every agent gets the same sources", async () => {
+  const rows = [
+    { id: "bookface", name: "Bookface (YC) search", private: true, enabled: true },
+    { id: "web", name: "Web", private: false, enabled: true },
+    { id: "github", name: "GitHub", private: false, enabled: false },
+    { id: "hn", name: "Hacker News", private: false, enabled: true },
+  ];
+  const stats = [];
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    const engine = f.make({
+      researchSources: { enabledRows: async () => rows.filter((r) => r.enabled) },
+      library: { lookup: async () => [], usedBy: async () => [], stats: async (slug) => (stats.push(slug), { entries: 214, savedByAgent: slug === "dev" ? 12 : 0 }) },
+    });
+    const dev = await engine.profile("dev");
+    assert.deepEqual(dev.researchLine, {
+      sources: [{ id: "bookface", name: "Bookface (YC) search", private: true }, { id: "web", name: "Web", private: false }, { id: "hn", name: "Hacker News", private: false }],
+      library: { entries: 214, savedByAgent: 12 },
+    });
+    assert.deepEqual((await engine.profile("architect")).researchLine.sources, dev.researchLine.sources, "the Architect gets the line too");
+    assert.deepEqual((await engine.profile("architect")).researchLine.library, { entries: 214, savedByAgent: 0 });
+    assert.deepEqual(stats, ["dev", "architect", "architect"], "the library is asked about the profile's own agent");
+    // web turned off: its row is not enabled, so it isn't listed (AC-5.3)
+    rows.find((r) => r.id === "web").enabled = false;
+    assert.deepEqual((await engine.profile("dev")).researchLine.sources.map((s) => s.id), ["bookface", "hn"]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("profile researchLine: left out when the sources can't be read, and the library half is null when the library can't (the profile still loads)", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    const unreadable = f.make({
+      researchSources: { enabledRows: async () => { throw new Error("damaged"); } },
+      library: { lookup: async () => [], usedBy: async () => [], stats: async () => ({ entries: 1, savedByAgent: 0 }) },
+    });
+    const p = await unreadable.profile("dev");
+    assert.equal(p.researchLine, undefined);
+    assert.equal(p.info.slug, "dev");
+    const noLibrary = f.make({
+      researchSources: { enabledRows: async () => [{ id: "web", name: "Web", private: false, enabled: true }] },
+      library: { lookup: async () => [], usedBy: async () => [], stats: async () => { throw new Error("unreadable"); } },
+    });
+    assert.deepEqual((await noLibrary.profile("dev")).researchLine, { sources: [{ id: "web", name: "Web", private: false }], library: null });
+    // an engine with no sources store (an older wiring) has no line
+    assert.equal((await f.engine.profile("dev")).researchLine, undefined);
   } finally {
     await f.cleanup();
   }
@@ -1160,7 +1208,7 @@ test("agents.refresh: starts the Architect's task for @slug under the run's head
     assert.deepEqual(input.architect, { mode: "routine" }, "a refresh is a routine round: its change quotes the brief, one shape is enough");
     assert.equal(input.specialist, true);
     assert.match(input.prompt, /Refresh @dev: check the research it rests on and propose only changes your research supports\./);
-    assert.match(input.prompt, /Research library/, "the research guidance every task gets");
+    assert.doesNotMatch(input.prompt, /Research library/, "the research guidance lives once, in the agent's base block, not in the task");
     assert.match(input.prompt, /Current file of @dev/, "the Architect's context names the agent");
     assert.equal(input.isolation, "none");
     await f.engine.refresh("dev", { runId: "run2", runSessionId: "ses_run2" });

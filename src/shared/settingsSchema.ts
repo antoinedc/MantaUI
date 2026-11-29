@@ -55,6 +55,7 @@ export type SettingSectionId =
   | "background"
   | "sessions"
   | "knowledge"
+  | "research"
   | "files"
   | "extensions"
   | "secrets"
@@ -108,6 +109,8 @@ export const SETTING_SECTIONS: SettingSection[] = [
   { id: "background", label: "Background work", group: "SETUP" },
   { id: "sessions", label: "Sessions", group: "AGENT" },
   { id: "knowledge", label: "Knowledge", group: "AGENT" },
+  // Wide: each source is a row with its description, meta line and a row of controls.
+  { id: "research", label: "Research sources", group: "AGENT", wide: true },
   { id: "files", label: "Files", group: "AGENT" },
   { id: "extensions", label: "Extensions", group: "AGENT" },
   // Wide: the grouped tables (name · hint · updated · actions) need the room.
@@ -331,6 +334,17 @@ export const SETTINGS: SettingEntry[] = [
     group: "Naming",
   },
   {
+    id: "agentSuggestions",
+    section: "sessions",
+    label: "Suggest agents for repeated work",
+    help: "When you ask Manta for the same kind of work 3 times, it offers once to make a dedicated agent or a skill for it. At most one offer a day in a chat. Turning this off keeps counting, so turning it back on works on recent requests.",
+    control: "toggle",
+    configKey: "agentSuggestions",
+    platform: "desktop",
+    default: true,
+    group: "Agents",
+  },
+  {
     id: "worktreePerSession",
     section: "sessions",
     label: "Create git worktree for new sessions",
@@ -373,6 +387,20 @@ export const SETTINGS: SettingEntry[] = [
     section: "knowledge",
     label: "Shared knowledge",
     help: "Notes Manta keeps from your sessions and shares between them and between projects: the on/off switch, background budget status, repo rules (box only, pull request, direct), sharing (share and read, read only, private), the per-project list, and recent changes you can undo.",
+    control: "custom",
+    configKey: null,
+    platform: "desktop",
+    default: null,
+  },
+
+  // ----- research sources (research layer, docs/superpowers/specs/2026-11-28-research-layer.md US1) -----
+  // One custom anchor: ResearchSourcesCard draws the real page (the one ordered list agents search, with
+  // on/off, order, Test, Add / Edit / Remove). It exists so settings search lists the section by what is in it.
+  {
+    id: "researchSourcesCard",
+    section: "research",
+    label: "Research sources",
+    help: "The sources agents search, in priority order: Bookface and any forum, wiki or internal search you add, plus the built-in web, GitHub, packages, Stack Overflow, Hacker News, Reddit, arXiv and X. Turn each on or off, move it up or down, test it, and see which are private.",
     control: "custom",
     configKey: null,
     platform: "desktop",

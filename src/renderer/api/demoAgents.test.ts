@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from "vitest";
 import { changeAuthor, changedLineCount, diffRows } from "../agentChange.js";
-import { demoFleet, demoHistory, demoNeedsYou, demoProfile } from "./demoAgents.js";
+import { demoFleet, demoHistory, demoNeedsYou, demoProfile, demoResearchLine } from "./demoAgents.js";
 
 const NOW = Date.UTC(2025, 9, 20, 12);
 
@@ -70,5 +70,11 @@ describe("demoAgents", () => {
   it("each seat's access map names its own project's memory", () => {
     const seats = demoProfile("seo").seats;
     for (const s of seats) expect(s.memory.map((m) => m.label)).toContain(`${s.projectName} memory`);
+  });
+
+  it("the profile's sources line is served only when asked for (`&researchLine`), so the committed Research-tab baseline doesn't move", () => {
+    expect(demoProfile("seo")).not.toHaveProperty("researchLine");
+    expect(demoProfile("seo", true).researchLine).toBe(demoResearchLine);
+    expect(demoResearchLine.sources.filter((x) => x.private).map((x) => x.id)).toEqual(["bookface", "bookface-posts"]);
   });
 });

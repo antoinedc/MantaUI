@@ -124,6 +124,9 @@ export type AppConfig = {
   // set by hand — so it's OFF by default and opt-in via Settings. See the
   // "Auto-rename" notes in AGENTS.md.
   autoRenameSessions?: boolean;
+  // "Suggest agents for repeated work" (Settings → Sessions): when the same kind of work has been handed to Dev 3 times, Manta offers once to
+  // make an agent or a skill for it. Absent = on; `false` stops the offers (counting continues). Written through the generic configUpdate path.
+  agentSuggestions?: boolean;
   // BET-738: show the composer's usage dial even when every window is under
   // the dial's normal 70% threshold. Off by default — the dial's whole point
   // is to be absent unless it matters; this is the opt-out for someone who
@@ -3098,7 +3101,9 @@ export type AgentChangeOrigin =
   /** Architect v2 Stage 3: a rule Manta learned from the user's corrections was written (or taken back); see `AgentChange.learned`. */
   | { kind: "learned" }
   /** The user saved one field of the agent from its profile's Settings tab (`agents:settings-set`). */
-  | { kind: "settings"; field: string };
+  | { kind: "settings"; field: string }
+  /** Research layer: the Architect's `sources:` moved out of its agent.md into Settings → Research sources, once, at boot. */
+  | { kind: "migration" };
 export interface AgentChangeEvidence {
   claim: string;
   /** null for a private source. */
@@ -4531,6 +4536,82 @@ export interface TaskQuestionEvent {
   rootJobId: string;
   state: TaskQuestionState;
 }
+/** What the user can answer to Manta's "this might deserve an agent" offer. */
+export type AgentSuggestionAction = "agent" | "skill" | "later" | "never";
+/**
+ * One stored offer, as `agents:suggestions` returns it (docs/superpowers/specs/2026-11-28-research-layer.md §6.6). `final`: this "Not now"
+ * was the second, so Manta won't suggest it again. `accept` exists only for an answered agent/skill offer.
+ */
+export interface AgentSuggestion {
+  id: string;
+  anchorMessageId: string;
+  label: string;
+  verdict: "agent" | "skill";
+  why: string;
+  count: number;
+  state: "pending" | "answered";
+  answer?: AgentSuggestionAction;
+  final?: boolean;
+  accept?: { state: "posting" | "posted" | "failed"; messageId: string };
+  seenAt: string | null;
+  createdAt: string;
+}
+export type AgentSuggestionActResult =
+  | { ok: true; posted?: string; sending?: true; failed?: true; already?: AgentSuggestionAction; disabled?: true }
+  | { ok: false; error: string };
+/** Bus kinds `agentSuggestion` (an offer was created) and `agentSuggestion.resolved` (answered or withdrawn): hints, re-read. */
+export interface AgentSuggestionEvent {
+  sessionId: string;
+  id: string;
+}
+// ---- Settings → Research sources (docs/superpowers/specs/2026-11-28-research-layer.md §6.6) ----
+/** One row of `research:sources-list`: the box-wide ordered list agents search (array order = priority). Built-ins carry only code-owned fields. */
+export interface ResearchSource {
+  id: string;
+  builtin: boolean;
+  enabled: boolean;
+  /** Private: may receive project details (agents never quote or name it). Otherwise it is an outside source. */
+  private: boolean;
+  name: string;
+  description: string;
+  kind: "builtin" | "command" | "url";
+  command?: string[];
+  url?: string;
+  env?: Record<string, string>;
+  headers?: Record<string, string>;
+  /** Names of the secrets the source references (`{secret:NAME}`), never values. */
+  secretRefs: string[];
+  /** The referenced secrets Secrets doesn't have. */
+  missingSecrets: string[];
+  addedBy: string;
+}
+export interface ResearchSourcesList {
+  sources: ResearchSource[];
+  /** The Architect migration's notes, until the next save. */
+  notices: string[];
+  /** Set (with no sources) when the store can't be read; a safe sentence. */
+  error?: string;
+}
+/** What the page sends back: the whole ordered list. A built-in is `{ id, enabled }`; a user source is its fields plus `enabled`. */
+export interface ResearchSourceInput {
+  id: string;
+  enabled: boolean;
+  name?: string;
+  description?: string;
+  private?: boolean;
+  command?: string[];
+  url?: string;
+  env?: Record<string, string>;
+  headers?: Record<string, string>;
+}
+export type ResearchSourcesSaveResult = { ok: true } | { ok: false; error: string; id?: string };
+export type ResearchSourcesTestResult = { ok: true; ms: number; count: number; first?: { title: string; url?: string }; sample?: string } | { ok: false; error: string };
+/** The profile's Research tab line (`agents:profile` → `researchLine`): what every agent on the box searches, and the library's size. */
+export interface AgentResearchLine {
+  sources: { id: string; name: string; private: boolean }[];
+  /** null when the library couldn't be read. */
+  library: { entries: number; savedByAgent: number } | null;
+}
 export interface AgentSeat {
   project: string;
   projectName: string;
@@ -4563,6 +4644,8 @@ export interface AgentProfile {
   /** The body of the agent's file, for the Overview. Absent on an older box. */
   instructions?: string;
   research: AgentResearchEntry[];
+  /** The sources every agent searches, in order, and the library's size (the Research tab's line). Absent on an older box and when the sources can't be read. */
+  researchLine?: AgentResearchLine;
   /** Architect v2 §3.4: the agent's trial runs, newest first (≤ 20). Absent on an older box. */
   trials?: AgentTrial[];
   /** Architect v2 §4: the skills the agent has, with where each came from. Absent on an older box. */

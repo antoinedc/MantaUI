@@ -128,8 +128,9 @@ export function TaskRow({
   const paused = task.status === "paused-by-you" && isTaskRow(task);
   return (
     <li data-testid="fleet-task-row" data-row={key} data-job={task.jobId} data-status={task.status} data-selected={selected ? "" : undefined} className={`${TASK_ROW} ${selected ? SELECTED : ""}`}>
-      <div className="min-w-0 [grid-area:tt]">
-        <button type="button" onClick={() => onDetails(key)} title={task.title} aria-label={`Details: ${task.title}`} aria-current={selected ? "true" : undefined} className={TITLE_BTN}>
+      {/* the whole text block opens Details (the line under the title is what a user reads and presses); the title button stays the keyboard / screen-reader control */}
+      <div className="min-w-0 cursor-pointer [grid-area:tt]" onClick={() => onDetails(key)}>
+        <button type="button" title={task.title} aria-label={`Details: ${task.title}`} aria-current={selected ? "true" : undefined} className={TITLE_BTN}>
           <span className="line-clamp-2 overflow-hidden break-words">{task.title}</span>
         </button>
         {task.oneLiner ? (

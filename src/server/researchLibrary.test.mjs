@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, mkdir, rm, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createResearchLibrary, RESEARCH_GUIDANCE, withResearchGuidance, LIBRARY_MAX_ENTRIES, independentSources, THIN_SOURCE_MIN } from "./researchLibrary.mjs";
+import { createResearchLibrary, RESEARCH_GUIDANCE, LIBRARY_MAX_ENTRIES, independentSources, THIN_SOURCE_MIN } from "./researchLibrary.mjs";
 
 const DAY = 24 * 60 * 60 * 1000;
 const T0 = Date.parse("2026-11-24T12:00:00Z");
@@ -620,13 +620,6 @@ test("the guidance has one generic line on thin entries: a lead; add independent
   assert.match(thinLines[0], /`keep`/);
 });
 
-test("withResearchGuidance appends the block once, after the task text", () => {
-  const out = withResearchGuidance("Do the thing.");
-  assert.ok(out.startsWith("Do the thing.\n\n---\n"));
-  assert.ok(out.endsWith(`${RESEARCH_GUIDANCE.trim()}\n`) || out.includes(RESEARCH_GUIDANCE.trim()));
-  assert.equal(withResearchGuidance(out), out, "idempotent");
-});
-
 // ---- lookup: the server-side read the Architect's fit check is checked against ----
 
 test("lookup resolves each reference by entry id or by exact topic (case and spacing ignored), in the caller's scope, with age, status and source count", async () => {
@@ -768,6 +761,34 @@ test("used: the sweep drops records older than 30 days and keeps the rest", asyn
     assert.equal(await f.lib.sweepUsed(), 1);
     assert.deepEqual(await f.lib.usedBy(ROOT), []);
     assert.equal((await f.lib.usedBy("job_root_2")).length, 1);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("stats: how many entries the library holds and how many an agent saved (counted by who checked them, across every scope)", async () => {
+  const f = await fixture({ sources: { [`ses_a:${SRC.id}`]: SRC } });
+  try {
+    assert.deepEqual(await f.lib.stats("seo"), { entries: 0, savedByAgent: 0 }, "no file yet is an empty library");
+    assert.equal((await save(f, { topic: "Pricing page layout" })).ok, true);
+    assert.equal((await save(f, { topic: "Checkout friction", scope: "project" })).ok, true);
+    f.state.caller = { child: "ses_b", project: "proj-1", agent: "dev" };
+    f.state.sources[`ses_b:${SRC.id}`] = SRC;
+    assert.equal((await save(f, { topic: "Postgres queues" })).ok, true);
+    assert.deepEqual(await f.lib.stats("seo"), { entries: 3, savedByAgent: 2 });
+    assert.deepEqual(await f.lib.stats("dev"), { entries: 3, savedByAgent: 1 });
+    assert.deepEqual(await f.lib.stats("nobody"), { entries: 3, savedByAgent: 0 });
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("stats: an unreadable library throws (never reads as empty)", async () => {
+  const f = await fixture();
+  try {
+    await mkdir(join(f.file, ".."), { recursive: true });
+    await writeFile(f.file, "{ not json");
+    await assert.rejects(f.lib.stats("seo"), /library/i);
   } finally {
     await f.cleanup();
   }
