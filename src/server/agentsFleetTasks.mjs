@@ -307,3 +307,52 @@ export function shapeFleetTasks({ rounds, now, slugOfJob, projectOf, verdictOf, 
 
   return { asOf: now, running, ended, cap, full: boxRunning >= cap };
 }
+
+const PROJECT_RECENT_MS = 7 * 86_400_000;
+
+/**
+ * The Projects overview's `projects` list (spec 2026-11-29-fleet-projects-overview.md §6.6): every project with a running or paused
+ * row, a task started or ended in the last 7 days, or a decision waiting (`decisionProjects`: slug → name). The renderer works the
+ * status, order and sections out from it; the summary text comes from `summaryOf` (the writer's store — never waited for).
+ * @param {object} a
+ * @param {object[]} a.rounds the newest round of every task
+ * @param {object[]} a.running the `running` rows of `shapeFleetTasks`
+ * @param {(job) => {slug: string, name: string}|null} a.projectOf
+ * @param {Map<string, string>} a.decisionProjects
+ * @param {(slug: string) => object|null} a.summaryOf
+ */
+export function shapeFleetProjects({ rounds, now, running, projectOf, verdictOf, proposalWaiting, stillNeedsYou, decisionProjects, summaryOf }) {
+  const since = now - PROJECT_RECENT_MS;
+  const found = new Map(); // slug → { name, activeWithin7d, last: job|null }
+  const entry = (slug, name) => {
+    const e = found.get(slug) ?? { name, activeWithin7d: false, last: null };
+    if (name && (!e.name || e.name === slug)) e.name = name;
+    found.set(slug, e);
+    return e;
+  };
+  for (const row of running ?? []) if (row.project) entry(row.project, row.projectName ?? row.project);
+  for (const [slug, name] of decisionProjects ?? []) entry(slug, name);
+  for (const job of (rounds ?? []).filter((j) => j?.specialist === true)) {
+    const project = projectOf(job);
+    if (!project?.slug) continue;
+    const ended = isEnded(job);
+    const recentStart = startedOf(job) >= since;
+    const recentEnd = ended && (job.finishedAt ?? 0) >= since;
+    const live = job.status === "running" || job.status === "paused";
+    if (!live && !recentStart && !recentEnd && !found.has(project.slug)) continue;
+    const e = entry(project.slug, project.name);
+    if (recentStart || recentEnd) e.activeWithin7d = true;
+    if (recentEnd && (!e.last || (job.finishedAt ?? 0) > (e.last.finishedAt ?? 0))) e.last = job;
+  }
+  return [...found.entries()]
+    .map(([slug, e]) => ({
+      slug,
+      name: e.name || slug,
+      summary: summaryOf?.(slug) ?? null,
+      lastEnded: e.last
+        ? { title: displayTitle(e.last), sentence: endedOutcome(e.last, { verdict: verdictOf?.(e.last) ?? null, proposalWaiting: proposalWaiting?.(e.last) ?? false, stillNeedsYou: stillNeedsYou?.(e.last) ?? false }).sentence, endedAt: e.last.finishedAt ?? 0 }
+        : null,
+      activeWithin7d: e.activeWithin7d,
+    }))
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+}

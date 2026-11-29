@@ -2,7 +2,7 @@
 // user, and what ended today with one plain sentence each. Pure shaping over task records; no stores, no git.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { askedByOf, endedOutcome, localMidnight, shapeFleetTasks, FLEET_ENDED_MAX } from "./agentsFleetTasks.mjs";
+import { askedByOf, endedOutcome, localMidnight, shapeFleetProjects, shapeFleetTasks, FLEET_ENDED_MAX } from "./agentsFleetTasks.mjs";
 
 const NOW = new Date(2026, 10, 28, 15, 30).getTime(); // a Saturday afternoon, box-local
 const MIN = 60_000;
@@ -189,4 +189,53 @@ test("the chat cards and Fleet share ONE outcome mapping: outcomeOfJob agrees wi
     { status: "stopped", error: "paused for over 7 days" },
   ];
   for (const j of table) assert.equal(outcomeOfJob(job(j)), endedOutcome(job(j)).outcome, JSON.stringify(j));
+});
+
+// ---- Projects overview: the `projects` list of agents:tasks (docs/superpowers/specs/2026-11-29-fleet-projects-overview.md §6.6) ----
+const DAY = 24 * HOUR;
+const projectsOf = (jobs, over = {}) => {
+  const projectOf = over.projectOf ?? ((j) => (j.parentDirectory === "/repo/api" ? { slug: "api-bbbbbbbbbb", name: "API" } : { slug: "site-aaaaaaaaaa", name: "Site" }));
+  const out = shape(jobs, { projectOf });
+  return shapeFleetProjects({
+    rounds: jobs,
+    now: NOW,
+    running: out.running,
+    projectOf,
+    verdictOf: () => null,
+    proposalWaiting: () => false,
+    stillNeedsYou: () => false,
+    decisionProjects: new Map(),
+    summaryOf: () => null,
+    ...over,
+  });
+};
+
+test("shapeFleetProjects: lists a project with a running or paused row, a task started or ended in the last 7 days, or a decision; not one with only older work", () => {
+  const list = projectsOf([
+    job({ id: "r", status: "running", finishedAt: null, startedAt: NOW - 10 * MIN }),
+    job({ id: "p", status: "paused", finishedAt: null, pausedAt: NOW - HOUR, parentDirectory: "/repo/api" }),
+    job({ id: "recent", parentDirectory: "/repo/web", finishedAt: NOW - 3 * DAY, startedAt: NOW - 3 * DAY - HOUR }),
+    job({ id: "old", parentDirectory: "/repo/old", finishedAt: NOW - 9 * DAY, startedAt: NOW - 9 * DAY - HOUR }),
+  ], {
+    projectOf: (j) => ({ "/repo/site": { slug: "site", name: "Site" }, "/repo/api": { slug: "api", name: "API" }, "/repo/web": { slug: "web", name: "Web" }, "/repo/old": { slug: "old", name: "Old" } })[j.parentDirectory] ?? null,
+    decisionProjects: new Map([["capo", "Capo"]]),
+  });
+  assert.deepEqual(list.map((p) => [p.slug, p.name, p.activeWithin7d]), [["api", "API", true], ["capo", "Capo", false], ["site", "Site", true], ["web", "Web", true]]);
+});
+
+test("shapeFleetProjects: lastEnded is the newest task that ended in the last 7 days, with its outcome sentence", () => {
+  const [p] = projectsOf([
+    job({ id: "a", title: "Older one", finishedAt: NOW - 4 * DAY, startedAt: NOW - 4 * DAY - HOUR }),
+    job({ id: "b", title: "Newest one", finishedAt: NOW - 2 * DAY, startedAt: NOW - 2 * DAY - HOUR }),
+    job({ id: "c", title: "Too old", finishedAt: NOW - 8 * DAY, startedAt: NOW - 8 * DAY - HOUR }),
+  ]);
+  assert.deepEqual(p.lastEnded, { title: "Newest one", sentence: "Its report is in the chat that asked.", endedAt: NOW - 2 * DAY });
+});
+
+test("shapeFleetProjects: a project that only has older work is absent; one with no ended task has lastEnded null; the summary is passed through", () => {
+  assert.deepEqual(projectsOf([job({ id: "old", finishedAt: NOW - 9 * DAY, startedAt: NOW - 9 * DAY - HOUR })]), []);
+  const summary = { state: "ready", text: "Doing fine.", writtenAt: NOW - MIN, phrases: {} };
+  const [p] = projectsOf([job({ id: "r", status: "running", finishedAt: null, startedAt: NOW - MIN })], { summaryOf: (slug) => (slug === "site-aaaaaaaaaa" ? summary : null) });
+  assert.equal(p.lastEnded, null);
+  assert.deepEqual(p.summary, summary);
 });
