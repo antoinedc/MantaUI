@@ -199,6 +199,7 @@ export function FleetPage({
       by={by}
       info={infoOf(t.agentSlug)}
       now={now}
+      selected={detailKey === rowKey(t)}
       offline={offline}
       resumeBlocked={resumeBlocked}
       openBusy={busyId === rowKey(t)}
@@ -212,7 +213,7 @@ export function FleetPage({
     />
   );
   const endedRow = (e: FleetEnded) => (
-    <EndedRow key={rowKey(e)} task={e} info={infoOf(e.agentSlug)} now={now} offline={offline} openBusy={busyId === rowKey(e)} canOpen={canOpen(e)} onDetails={setDetailId} onOpen={(row) => void openRow(row)} />
+    <EndedRow key={rowKey(e)} task={e} info={infoOf(e.agentSlug)} now={now} selected={detailKey === rowKey(e)} offline={offline} openBusy={busyId === rowKey(e)} canOpen={canOpen(e)} onDetails={setDetailId} onOpen={(row) => void openRow(row)} />
   );
 
   return (
