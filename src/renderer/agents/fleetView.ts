@@ -231,4 +231,5 @@ export const UNREACHABLE_TITLE = "Unavailable until the box is reachable";
 
 // ---- Projects overview (spec 2026-11-29-fleet-projects-overview.md): the pure builder is shared with the box ----
 export const buildProjectsOverview = buildOverview;
+export type ProjectsOverviewView = NonNullable<ReturnType<typeof buildOverview>>;
 export const projectFactualLine = factualLine;
