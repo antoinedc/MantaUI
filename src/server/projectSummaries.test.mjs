@@ -40,7 +40,7 @@ function fixture(over = {}) {
     recentEnded: async () => f.ended,
     checklistOf: () => [],
     readOverview: async () => f.overview ?? "",
-    resolveWriter: async (sid) => (f.writerFor ? f.writerFor(sid) : f.writer),
+    resolveWriter: async (sid, opts) => (f.writerFor ? f.writerFor(sid, opts) : f.writer),
     generate: async (a) => {
       f.calls.push(a);
       return typeof f.answer === "function" ? f.answer(a, f.calls.length) : f.answer;
@@ -203,6 +203,86 @@ test("AC-18: after a success the next write waits 15 minutes and needs a changed
   f.answer = () => GOOD();
   await f.api.check();
   assert.equal(f.calls.length, 4);
+});
+
+// ---- why a write failed, and the fallback when the Summary model can't be used ----
+// The error text OpenCode's client throws for a refused call: `opencode generate <status>: <body>`.
+const refusal = (status, message) => Object.assign(new Error(`opencode generate ${status}: ${JSON.stringify({ _tag: "ServiceUnavailableError", message, service: "anthropic" })}`), { status });
+const SUMMARY_WRITER = { providerID: "anthropic", modelID: "claude-haiku-4-5", from: "summary" };
+const SESSION_WRITER = { providerID: "anthropic", modelID: "claude-opus-5", from: "session" };
+
+test("a refused model call records the model's own reason, not 'no answer'", async () => {
+  const f = fixture({ answer: () => { throw refusal(503, "OAuth access token has been revoked."); } });
+  await f.api.check();
+  assert.equal(f.doc.projects.eth.failure, "the model refused: OAuth access token has been revoked");
+  assert.equal(f.doc.projects.eth.text, null);
+  assert.equal((await f.api.view("eth")).state, "failed");
+});
+
+test("a refusal with no readable body, a network error and an empty reply each say what happened", async () => {
+  const f = fixture({ answer: () => { throw Object.assign(new Error("opencode generate 429: slow down"), { status: 429 }); } });
+  await f.api.check();
+  assert.equal(f.doc.projects.eth.failure, "the model refused: slow down (429)");
+  const g = fixture({ answer: () => { throw new Error("fetch failed"); } });
+  await g.api.check();
+  assert.equal(g.doc.projects.eth.failure, "the model couldn't be reached: fetch failed");
+  const h = fixture({ answer: () => "" });
+  await h.api.check();
+  assert.equal(h.doc.projects.eth.failure, "the model returned nothing");
+});
+
+test("a failure reason never carries a credential-looking value", async () => {
+  const f = fixture({ answer: () => { throw refusal(401, "bad token sk-ant-oat01-AAAABBBBCCCCDDDDEEEEFFFF1234567890 sent"); } });
+  await f.api.check();
+  assert.doesNotMatch(f.doc.projects.eth.failure, /sk-ant/);
+  assert.ok(f.doc.projects.eth.failure.length <= 200);
+});
+
+test("when the Summary model is refused, the newest running session's own model writes the summary instead", async () => {
+  const f = fixture({
+    writerFor: (sid, opts) => (opts?.sessionOnly ? SESSION_WRITER : SUMMARY_WRITER),
+    answer: (a) => { if (a.model.modelID === "claude-haiku-4-5") throw refusal(503, "OAuth access token has been revoked."); return GOOD(); },
+  });
+  await f.api.check();
+  assert.deepEqual(f.calls.map((c) => c.model.modelID), ["claude-haiku-4-5", "claude-opus-5"]);
+  assert.equal(f.doc.projects.eth.failure, null);
+  assert.match(f.doc.projects.eth.text, /file browser/);
+  assert.equal((await f.api.view("eth")).state, "ready");
+});
+
+test("the fallback is asked for the newest running task's session, and only for a refusal (an unusable answer isn't retried on another model)", async () => {
+  const asked = [];
+  const f = fixture({ writerFor: (sid, opts) => (asked.push([sid, opts?.sessionOnly === true]), opts?.sessionOnly ? SESSION_WRITER : SUMMARY_WRITER), answer: () => "not json" });
+  await f.api.check();
+  assert.deepEqual(asked, [["ses_1", false]]);
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.doc.projects.eth.failure, "not json");
+});
+
+test("when the fallback model fails too, both reasons are recorded and nothing is tried a third time", async () => {
+  const f = fixture({
+    writerFor: (sid, opts) => (opts?.sessionOnly ? SESSION_WRITER : SUMMARY_WRITER),
+    answer: (a) => { throw refusal(503, a.model.modelID === "claude-opus-5" ? "Overloaded" : "OAuth access token has been revoked."); },
+  });
+  await f.api.check();
+  assert.equal(f.calls.length, 2);
+  const why = f.doc.projects.eth.failure;
+  assert.match(why, /OAuth access token has been revoked/);
+  assert.match(why, /Overloaded/);
+  assert.ok(why.length <= 200);
+});
+
+test("no fallback when the writer already is the session's model, when there is no other model, or when the session's model is the one that failed", async () => {
+  for (const writerFor of [
+    () => SESSION_WRITER,
+    (sid, opts) => (opts?.sessionOnly ? null : SUMMARY_WRITER),
+    (sid, opts) => (opts?.sessionOnly ? { ...SUMMARY_WRITER, from: "session" } : SUMMARY_WRITER),
+  ]) {
+    const f = fixture({ writerFor, answer: () => { throw refusal(503, "down"); } });
+    await f.api.check();
+    assert.equal(f.calls.length, 1);
+    assert.equal(f.doc.projects.eth.failure, "the model refused: down");
+  }
 });
 
 test("AC-18: a project with nothing stored is exempt from the 15-minute rule (but a failure still waits 5 minutes)", async () => {
