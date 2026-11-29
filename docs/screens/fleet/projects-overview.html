@@ -697,7 +697,23 @@ dialog form{display:flex;justify-content:flex-end;gap:8px;margin-top:16px;flex-w
 .pst.urgent{background:var(--danger);color:var(--canvas);font-weight:600;font-size:12px;border-radius:var(--r-xs);padding:2px 8px;gap:6px}
 .pst.urgent .ic{width:13px;height:13px}
 .psum{margin:14px 0 0;font-size:15px;line-height:1.55;color:var(--tx1);max-width:72ch;text-wrap:pretty}
+/* round 7: title + short summary + More details (native <details>) */
+.ptitle{margin:14px 0 0;font-size:17px;font-weight:600;line-height:1.35;letter-spacing:-0.01em;color:var(--tx1);max-width:60ch;text-wrap:balance}
+.ptitle+.psum{margin-top:4px;color:var(--tx2)}
+details.pmore{margin-top:8px}
+details.pmore>summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;gap:6px;min-height:28px;font-size:13px;font-weight:500;color:var(--accent-tx);border-radius:var(--r-xs)}
+details.pmore>summary::-webkit-details-marker{display:none}
+details.pmore>summary:hover{text-decoration:underline;text-underline-offset:2px}
+details.pmore[open]>summary .chev{transform:rotate(90deg)}
+.pdet{margin:6px 0 4px;padding:12px 16px;border-radius:var(--r-md);background:var(--fill);max-width:72ch}
+.pdet h4{margin:12px 0 4px;font-size:12px;font-weight:600;color:var(--tx2)}
+.pdet h4:first-child{margin-top:0}
+.pdet ul{margin:0;padding-left:18px}
+.pdet li{font-size:14px;line-height:1.5;color:var(--tx1);padding:2px 0}
+.pdet li::marker{color:var(--tx3)}
+.pdet .none{color:var(--tx2)}
 .psum-by{display:block;margin-top:4px;font-size:12px;color:var(--tx2)}
+.pbrief .psum-by{margin-top:6px}
 .psum.pending{color:var(--tx2)}
 .psum .sk{display:inline-block;vertical-align:middle;height:10px}
 /* needs line inside a project: the existing needcard, scoped to the project */
@@ -754,6 +770,7 @@ dialog form{display:flex;justify-content:flex-end;gap:8px;margin-top:16px;flex-w
 
 /* quiet projects: one line each */
 .quiet{margin-top:var(--sp-10)}
+
 .qrow{display:grid;grid-template-columns:minmax(0,1fr);gap:2px 16px;padding:10px 0;border-bottom:1px solid var(--border-subtle)}
 @container col (min-width:560px){.qrow{grid-template-columns:180px minmax(0,1fr) auto;align-items:baseline}}
 .qrow .qn{font-size:14px;font-weight:600}
@@ -803,7 +820,7 @@ dialog form{display:flex;justify-content:flex-end;gap:8px;margin-top:16px;flex-w
   <h3>How to use it</h3>
   <ul>
     <li>Switchers: <b>Version</b> (what we'd build first vs. where it's heading), State, width, theme. URL: <code>?x=v1|dir&amp;s=&lt;state&gt;&amp;w=fit|900|1280&amp;t=light|dark</code>.</li>
-    <li>Mock behaviour: a task line in "Working now" opens Details (Esc or × closes) and its Open session would open the session; "Review →" / "Answer →" would open Needs you (here they only announce it); the Agents tab shows a note, since that view doesn't change. Nothing talks to a box.</li>
+    <li>Mock behaviour: a task line in "Working now" opens Details (Esc or × closes) and its Open session would open the session; "Review →" / "Answer →" would open Needs you (here they only announce it); "More details" opens the longer summary in place (a native disclosure; MantaUI starts open in Ideal so both states show); the Agents tab shows a note, since that view doesn't change. Nothing talks to a box.</li>
     <li>All summaries, phrases, stages and estimates are examples of what a model would write from the project's tasks. Design note: <code>docs/screens/fleet/projects-overview.md</code>.</li>
   </ul>
 </details>
@@ -811,41 +828,36 @@ dialog form{display:flex;justify-content:flex-end;gap:8px;margin-top:16px;flex-w
 <script>
 const AG={dev:{n:'Dev',c:'#4F7BEF'},pd:{n:'Product Designer',c:'#9A5BD6'},arch:{n:'Architect',c:'#C98A1E'},manta:{n:'Manta',c:'#0E8F7E'}};
 // ===== mock data: per project, what a model would write + the facts the box already has =====
+// Final design (round 8): title = outcome headline (≤60), sum = 1–2 sentences (≤200), det = 3–5 bullets, no headings, decisions first.
+const BRIEF={"mantaui": {"title": "Two agent features ready to ship; next one nearly done", "sum": "Most of the new agent management is built. Two finished features are waiting for a release, with a reminder set for 17:00 today.", "det": [{"h": null, "items": ["Ready to release: agents starting work from their own chat, and picking the AI model for each job.", "Running several jobs at once is nearly done; the simpler agent profile page is about halfway.", "A crash when the phone app reopens is being fixed.", "The daily release check found no new errors; a reminder to push the release goes off at 17:00.", "Next up: a project overview in Fleet."]}]}, "capo": {"title": "Speaker names done; audio check waits on you", "sum": "Speaker names in exports are finished. The check on real recordings ran out of time and needs your decision before work continues.", "det": [{"h": null, "items": ["Your call: give the check on real recordings more time, or drop it.", "Speaker names in transcript exports are finished, not released yet.", "The check ran out of time partway, so nobody is working until you decide.", "An hourly check keeps the transcription queue clear; last run found it empty.", "After your decision: exporting to Word documents."]}]}, "leasebot": {"title": "Routine checks only; listings in sync", "sum": "No new work is planned. This week’s check for outdated software is running now, and the rent reminders go out again on Friday.", "det": [{"h": null, "items": ["The weekly check for outdated software is running now; last week it found two updates, nothing urgent.", "The daily listing check runs at 6:00 and last found every listing in sync.", "Rent reminders go out again on Friday at 10:00, from a scheduled task in the Tenant emails chat.", "No decisions are waiting for you."]}]}};
 const P=[
  {id:'capo',name:'Capo',status:'urgent',updated:'2 h ago',
-  summary:'Transcripts can now be exported with speaker names. The last check on real recordings ran out of time, so the work is on hold until you decide whether to give it more time.',
   fallback:'It’s waiting on your decision.',
   need:{h:'1 decision is waiting for you',s:'Give the audio test more time, or drop it?',age:'2 h'},
   working:[],
   prog:{fin:['Speaker names in transcript exports'],now:[['Checking exports on real recordings','waiting on you','wait']],left:['Export to Word documents'],
    est:{txt:'about 1 day of work',conf:'Low confidence',why:'Based on 2 similar tasks. Doesn’t count the time it waits for your decision.'}}},
  {id:'mantaui',name:'MantaUI',status:'ok',updated:'12 min ago',
-  summary:'The team is finishing the new way of managing agents. Agents can already start their own work from their chat; now they’re making it possible to hand several jobs to agents at once, and simplifying each agent’s profile page. A crash in the phone app is being fixed alongside.',
   fallback:'3 agents are working on 4 tasks in this project. 2 tasks finished today.',
   working:[{agent:'dev',what:'Fixing a phone-app crash on reopen',for:'9 min',task:'t5'},{agent:'dev',what:'Letting agents take on several jobs at once',for:'18 min',task:'t1'},{agent:'pd',what:'A simpler agent profile page',for:'22 min',task:'t2'},{agent:'arch',what:'Keeping Dev’s testing know-how current',for:'41 min',task:'t4'}],
-  
   prog:{fin:['Agents start work from their own chat','Choosing which AI model does a job','The redesigned Fleet page'],
    now:[['Handing several jobs to agents at once','nearly done','near'],['Phone app crash on reopen','just started',''],['Simpler agent profile page','about halfway',''],['Agents’ know-how on testing tools','just started','']],
    left:['A project overview in Fleet (this page)','Agents learning from your corrections'],
    est:{txt:'about 3–5 days of work',conf:'Low confidence',why:'Based on how long 14 similar tasks took. Two of the remaining items don’t have a plan yet, so this may move.'}}},
- {id:'ethernal',name:'Ethernal',status:'ok',updated:'6 min ago',
-  summary:'The file browser is being upgraded to a newer, faster version. Dev has an open question about keeping search-as-you-type, but carries on with the recommended choice if no one answers.',
+ // Mostly scheduled work: a routine run is an ordinary task row, so the project is In progress while it runs (as built).
+ {id:'leasebot',name:'Leasebot',status:'ok',updated:'6 min ago',
   fallback:'1 agent is working on this project.',
-  question:{t:'Should Dev rebuild search-as-you-type in the file browser?',age:'6 min'},
-  working:[{agent:'dev',what:'Upgrading the file browser',for:'34 min',task:'t3'}],
-  prog:{fin:['Page numbers on the block list'],now:[['File browser upgrade','about a third','']],left:[],
-   est:{noplan:true}}},
+  working:[{agent:'dev',what:'Weekly check for outdated software',for:'6 min',task:'t6'}]},
 ];
 const QUIET=[
  {name:'Ronda',line:'Nothing running. Last work: the pricing page wording was reviewed.',ago:'8 h ago'},
- {name:'Leasebot',line:'Nothing running. A weekly check for outdated software runs on Mondays.',ago:'2 days ago'},
  {name:'Polymarket-mm',line:'Paused by you: splitting trading settings by market.',ago:'yesterday'},
 ];
 const T={
  t1:{agent:'dev',project:'MantaUI',title:'Let Manta hand work to agents more than once per request',now:'running the delegate tests',started:'10:58',elapsed:'18 min',plan:['Find where the limit is enforced','Remove the cap and its counter','Update the delegate tests','Run the delegate tests','Summarise the change'],done:3},
  t2:{agent:'pd',project:'MantaUI',title:'Mock up a simpler agent profile page',now:'drawing the Overview tab',started:'10:54',elapsed:'22 min',plan:['Read the current profile screens','Draft the simpler layout','Draw the Overview tab','Check it at 420, 900 and 1280 px'],done:2},
- t3:{agent:'dev',project:'Ethernal',title:'Upgrade the file tree in the explorer',now:'updating keyboard handling',started:'10:42',elapsed:'34 min',plan:['Read the v2 migration notes','Swap the tree adapter','Update keyboard handling','Run the explorer tests','Fix failing tests','Summarise the change'],done:2},
  t5:{agent:'dev',project:'MantaUI',title:'Fix the crash when the iOS app returns from the background',now:'reading the crash reports',started:'11:07',elapsed:'9 min',plan:['Read the crash reports','Find the cause','Fix it','Run the iOS tests','Summarise the change'],done:0},
+ t6:{agent:'dev',project:'Leasebot',title:'Weekly check for outdated software',now:'comparing installed versions with the latest ones',started:'09:00',elapsed:'6 min',plan:['List what is installed','Check for newer versions','Check the security advisories','Write the report'],done:1},
  t4:{agent:'arch',project:'MantaUI',title:"Update Dev's notes on testing tools",now:'reading the Vitest 4 release notes',started:'10:35',elapsed:'41 min',plan:['Check what the library already has','Search for changes since October','Read the Vitest 4 release notes','Read the Node test-runner changes','Save the findings','Propose a change to Dev if needed'],done:2},
 };
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -870,8 +882,12 @@ const live=m=>{const l=document.getElementById('live');l.textContent='';setTimeo
 const off=()=>state==='unreachable'?' disabled title="Unavailable until the box is reachable"':'';
 
 function projects(){return state==='empty'?[]:P}
-function tasksRunning(){return projects().reduce((n,p)=>n+p.working.length,0)}
-function agentsWorking(){return new Set(projects().flatMap(p=>p.working.map(w=>w.agent))).size}
+// More details open/closed per project; MantaUI starts open in Ideal so both states show. Resets on state change.
+let openSum=new Set();
+const initOpen=()=>{openSum=new Set(state==='ideal'?['mantaui']:[])};
+const active=()=>projects();
+function tasksRunning(){return active().reduce((n,p)=>n+p.working.length,0)}
+function agentsWorking(){return new Set(active().flatMap(p=>p.working.map(w=>w.agent))).size}
 
 function statusHtml(p){
   if(p.status==='urgent')return `<span class="pst urgent">${I.hand}Waiting on you</span>`;
@@ -879,9 +895,13 @@ function statusHtml(p){
   return `<span class="pst idle"><span class="dot idle" aria-hidden="true"></span>Quiet</span>`;
 }
 function summaryHtml(p){
+  const by=`<p class="psum-by" title="Written by Manta from this project’s sessions, tasks, routines and scheduled tasks">Summary by Manta · updated ${p.updated}</p>`;
   if(state==='writing'&&p.id==='mantaui')return `<p class="psum pending">${esc(p.fallback)}<span class="psum-by"><span class="sk" style="width:120px"></span> Writing a fresh summary…</span></p>`;
   if(state==='sumfail'&&p.id==='mantaui')return `<p class="psum pending">${esc(p.fallback)}<span class="psum-by">Couldn’t write a summary just now. Manta tries again in a few minutes.</span></p>`;
-  return `<p class="psum">${esc(p.summary)}<span class="psum-by" title="Written by Manta from this project’s sessions and tasks">Summary by Manta · updated ${p.updated}</span></p>`;
+  const b=BRIEF[p.id];
+  const det=b.det.map(g=>`${g.h?`<h4>${esc(g.h)}</h4>`:''}<ul>${g.items.map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`).join('');
+  return `<div class="pbrief"><p class="ptitle">${esc(b.title)}</p><p class="psum">${esc(b.sum)}</p>${by}
+    <details class="pmore" data-pid="${p.id}"${openSum.has(p.id)?' open':''}><summary>${I.chev}More details</summary><div class="pdet">${det}</div></details></div>`;
 }
 // One entry per AGENT; each of its running tasks is its own line (phrase → Details, time, Open session).
 // Two Dev tasks at once read as one Dev with two jobs, not two people called Dev.
@@ -892,6 +912,7 @@ function whoHtml(p){
     <ul class="jobs${jobs.length>1?' multi':''}">${jobs.map(w=>`<li><button class="ph" data-detail="${w.task}" aria-label="Details: ${esc(w.what)} (${AG[k].n})">${esc(w.what)}</button><span class="jm"><span>${w.for}</span><button class="act go" aria-label="Open session: ${esc(w.what)}"${off()}>Open session</button></span></li>`).join('')}</ul></div></li>`).join('')}</ul>`;
 }
 function progHtml(p){
+  if(!p.prog)return '<div></div>';
   const g=p.prog,li=(a)=>a.length?a.map(x=>Array.isArray(x)?`<li>${esc(x[0])}<span class="stg ${x[2]}">${esc(x[1])}</span></li>`:`<li>${esc(x)}</li>`).join(''):'<li class="none">Nothing yet</li>';
   const est=g.est.noplan?`<p class="est noplan">No plan is written down for what’s left, so there’s no time estimate. Ask Manta to write one in a chat.</p>`
     :`<div class="est"><span>Time left for what’s planned: <b>${esc(g.est.txt)}</b></span><span class="conf">${esc(g.est.conf)}</span><span class="why">${esc(g.est.why)}</span></div>`;
@@ -923,6 +944,7 @@ function banner(){
 }
 function needsTop(){
   const d=projects().filter(p=>p.need);
+  if(!active().length)return '';
   // Projects view: no page-top card. A project waiting on you is listed first, with its own decision card.
   if(d.length)return '';
   return projects().length?`<p class="calm first"><span class="dot ok" aria-hidden="true"></span><span>Nothing needs you right now.</span></p><div class="gap-top"></div>`:'';
@@ -931,8 +953,8 @@ function render(){
   const el=document.getElementById('main');
   document.getElementById('side-fleet').textContent=state==='loading'?'':(tasksRunning()||'');
   document.getElementById('side-needs').innerHTML=state==='loading'||!projects().some(p=>p.need)?'':`<span class="badge-urgent">1<span class="sr"> waiting for you</span></span>`;
-  const active=projects().length;
-  document.getElementById('fleetr').textContent=state==='loading'||fview==='agents'?'':active?`${plural(active,'active project','active projects')} · ${plural(agentsWorking(),'agent','agents')} on ${plural(tasksRunning(),'task','tasks')}`:'';
+  const nActive=active().length;
+  document.getElementById('fleetr').textContent=state==='loading'||fview==='agents'?'':nActive?`${plural(nActive,'active project','active projects')} · ${plural(agentsWorking(),'agent','agents')} on ${plural(tasksRunning(),'task','tasks')}`:'';
   if(fview==='agents'){el.innerHTML=`<div class="agnote"><b style="color:var(--tx1)">Agents view: unchanged.</b> It keeps today's rows grouped by agent, as in <code>mockup-v10.html</code>.</div>`;return}
   if(state==='loading'){el.innerHTML=`<div aria-busy="true"><p class="loadtxt">Loading…</p>${[1,2].map(()=>`<span class="sk" style="width:160px;height:18px;margin-top:28px"></span><div class="skrow"><span class="sk" style="width:80%"></span><span class="sk" style="width:64%"></span><span class="sk" style="width:30%;margin-top:12px"></span></div>`).join('')}</div>`;return}
   let h=banner();
@@ -962,7 +984,7 @@ function show(){press('dver','x',ver);press('fview','v',fview);document.getEleme
 document.getElementById('team').outerHTML=['manta','arch','dev','pd'].map(k=>`<a href="#">${av(k,true)}${AG[k].n}</a>`).join('');
 document.querySelectorAll('#dver button').forEach(b=>b.onclick=()=>{ver=b.dataset.x;show()});
 document.querySelectorAll('#fview button').forEach(b=>b.onclick=()=>{fview=b.dataset.v;detailId=null;show()});
-document.getElementById('dstate').onchange=e=>{state=e.target.value;detailId=null;show()};
+document.getElementById('dstate').onchange=e=>{state=e.target.value;detailId=null;initOpen();show()};
 document.querySelectorAll('#dtheme button').forEach(b=>b.onclick=()=>{press('dtheme','t',b.dataset.t);document.documentElement.dataset.theme=b.dataset.t});
 document.querySelectorAll('#dwidth button').forEach(b=>b.onclick=()=>{press('dwidth','w',b.dataset.w);document.body.dataset.w=b.dataset.w});
 document.addEventListener('click',e=>{
@@ -971,10 +993,12 @@ document.addEventListener('click',e=>{
   const n=e.target.closest('[data-needs]');if(n){e.preventDefault();live('Would open Needs you (mock).');n.blur&&0;return}
   const a=e.target.closest('a[href="#"]');if(a)e.preventDefault();
 });
+document.addEventListener('toggle',e=>{const d=e.target;if(d.matches&&d.matches('details.pmore')){d.open?openSum.add(d.dataset.pid):openSum.delete(d.dataset.pid)}},true);
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&detailId){detailId=null;renderDetail()}});
 const th=q.get('t')||'light';press('dtheme','t',th);document.documentElement.dataset.theme=th;
 const w=q.get('w')||'fit';press('dwidth','w',w);document.body.dataset.w=w;
 if(q.get('d'))detailId=q.get('d');
+initOpen();
 show();
 </script>
 </body></html>
