@@ -714,21 +714,22 @@ dialog form{display:flex;justify-content:flex-end;gap:8px;margin-top:16px;flex-w
 @container col (min-width:760px){.pgrid.two{grid-template-columns:minmax(0,1fr) 280px;gap:var(--sp-8)}}
 .sub-h{margin:0 0 8px;font-size:12px;font-weight:600;color:var(--tx2)}
 .who{list-style:none;margin:0;padding:0}
-.who li+li{border-top:1px solid var(--border-subtle)}
-.who button{display:flex;align-items:flex-start;gap:10px;width:100%;border:0;background:none;padding:8px 6px;margin:0 -6px;border-radius:var(--r-sm);text-align:left;font-size:13px;line-height:1.4;color:var(--tx1);width:calc(100% + 12px)}
-.who button:hover{background:var(--fill-hover)}
+.who-none{margin:0;font-size:13px;line-height:1.45;color:var(--tx2)}
+.who>li{display:flex;align-items:flex-start;gap:10px;padding:10px 0}
+.who>li+li{border-top:1px solid var(--border-subtle)}
 .who .av{margin-top:1px}
 .who .wt{flex:1;min-width:0}
-.who .nm{font-weight:600}
-.who .wh{display:block;color:var(--tx2)}
-.who .tm{font-size:12px;color:var(--tx2);white-space:nowrap;font-variant-numeric:tabular-nums;padding-top:1px}
-.who-none{margin:0;font-size:13px;line-height:1.45;color:var(--tx2)}
-/* v1: the working agents sit in one line of chips under the summary (no progress column yet) */
-.whoinline{display:flex;flex-wrap:wrap;gap:8px;margin:0;padding:0;list-style:none}
-.whoinline button{display:inline-flex;align-items:center;gap:8px;max-width:100%;min-height:32px;padding:4px 12px 4px 6px;border:1px solid var(--border);border-radius:var(--r-full);background:var(--card);font-size:13px;color:var(--tx1);box-shadow:var(--shadow-sm);text-align:left}
-.whoinline button:hover{border-color:var(--border-strong)}
-.whoinline .nm{font-weight:600;white-space:nowrap}
-.whoinline .wh{color:var(--tx2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.who .nm{font-size:13px;font-weight:600;line-height:24px}
+.who .nm .cnt{font-weight:400;color:var(--tx2)}
+.who .jobs{list-style:none;margin:0;padding:0}
+.who .jobs li+li{margin-top:6px}
+.who .ph{display:block;max-width:100%;border:0;background:none;padding:0;margin:0;text-align:left;font-size:13px;line-height:1.4;color:var(--tx1);border-radius:var(--r-xs);overflow-wrap:anywhere}
+.who .ph:hover{text-decoration:underline;text-decoration-color:var(--border-strong);text-underline-offset:2px}
+.who .jm{display:flex;align-items:center;gap:2px 8px;flex-wrap:wrap;font-size:12px;color:var(--tx2);font-variant-numeric:tabular-nums}
+.who .jm .act{min-height:24px;padding:0 6px;margin-left:-6px;font-size:12px}
+.who .jobs.multi>li{position:relative;padding-left:12px}
+.who .jobs.multi>li::before{content:"";position:absolute;left:0;top:7px;width:5px;height:5px;border-radius:50%;background:var(--tx3)}
+@container col (min-width:560px){.pgrid:not(.two) .who .jobs>li{display:flex;align-items:baseline;gap:4px 16px}.pgrid:not(.two) .who .ph{flex:1;min-width:0}.pgrid:not(.two) .who .jm{flex:none}}
 
 /* direction: finished / in progress / left to do, in outcome words */
 .prog{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--sp-5)}
@@ -807,7 +808,7 @@ details.ptasks .rows{margin-top:6px}
   <h3>How to use it</h3>
   <ul>
     <li>Switchers: <b>Version</b> (what we'd build first vs. where it's heading), State, width, theme. URL: <code>?x=v1|dir&amp;s=&lt;state&gt;&amp;w=fit|900|1280&amp;t=light|dark</code>.</li>
-    <li>Mock behaviour: an agent in "Working now" or a task title opens Details (Esc or × closes); "Show N tasks" opens today's rows (the current Fleet rows, unchanged); "Review →" / "Answer →" would open Needs you (here they only announce it); the Agents tab shows a note, since that view doesn't change. Nothing talks to a box.</li>
+    <li>Mock behaviour: a task line in "Working now" opens Details (Esc or × closes) and its Open session would open the session; "Ended today · N" opens today's ended rows (unchanged); "Review →" / "Answer →" would open Needs you (here they only announce it); the Agents tab shows a note, since that view doesn't change. Nothing talks to a box.</li>
     <li>All summaries, phrases, stages and estimates are examples of what a model would write from the project's tasks. Design note: <code>docs/screens/fleet/projects-overview.md</code>.</li>
   </ul>
 </details>
@@ -821,18 +822,17 @@ const P=[
   fallback:'Nothing is running. 1 task ended today without finishing, and a decision is waiting for you.',
   need:{h:'1 decision is waiting for you',s:'Give the audio test more time, or drop it?',age:'2 h'},
   working:[],
-  tasks:[],
   ended:[{id:'e7',agent:'dev',title:'Test transcript exports with real audio',ago:'2 h',badge:['bad','Didn’t finish'],outcome:'It ran out of time. Manta needs your decision.'}],
   prog:{fin:['Speaker names in transcript exports'],now:[['Checking exports on real recordings','waiting on you','wait']],left:['Export to Word documents'],
    est:{txt:'about 1 day of work',conf:'Low confidence',why:'Based on 2 similar tasks. Doesn’t count the time it waits for your decision.'}}},
  {id:'mantaui',name:'MantaUI',status:'ok',updated:'12 min ago',
-  summary:'The team is finishing the new way of managing agents. Agents can already start their own work from their chat; now they’re making it possible to hand several jobs to agents at once, and simplifying each agent’s profile page.',
-  fallback:'3 agents are working on this project. 2 tasks finished today.',
-  working:[{agent:'dev',what:'Letting agents take on several jobs at once',for:'18 min',task:'t1'},{agent:'pd',what:'A simpler agent profile page',for:'22 min',task:'t2'},{agent:'arch',what:'Keeping Dev’s testing know-how current',for:'41 min',task:'t4'}],
-  tasks:['t1','t2','t4'],
+  summary:'The team is finishing the new way of managing agents. Agents can already start their own work from their chat; now they’re making it possible to hand several jobs to agents at once, and simplifying each agent’s profile page. A crash in the phone app is being fixed alongside.',
+  fallback:'3 agents are working on 4 tasks in this project. 2 tasks finished today.',
+  working:[{agent:'dev',what:'Letting agents take on several jobs at once',for:'18 min',task:'t1'},{agent:'dev',what:'Fixing a phone-app crash on reopen',for:'9 min',task:'t5'},{agent:'pd',what:'A simpler agent profile page',for:'22 min',task:'t2'},{agent:'arch',what:'Keeping Dev’s testing know-how current',for:'41 min',task:'t4'}],
+  
   ended:[{id:'e1',agent:'dev',title:'Give skill trials more disk space',ago:'40 min',badge:['ok','Done'],outcome:'Manta checked it and added it to the project.'},{id:'e4',agent:'dev',title:'Let the Architect add skills from the box',ago:'3 h',badge:['ok','Done'],outcome:'Manta checked it and added it to the project.'}],
   prog:{fin:['Agents start work from their own chat','Choosing which AI model does a job','The redesigned Fleet page'],
-   now:[['Handing several jobs to agents at once','nearly done','near'],['Simpler agent profile page','about halfway',''],['Agents’ know-how on testing tools','just started','']],
+   now:[['Handing several jobs to agents at once','nearly done','near'],['Phone app crash on reopen','just started',''],['Simpler agent profile page','about halfway',''],['Agents’ know-how on testing tools','just started','']],
    left:['A project overview in Fleet (this page)','Agents learning from your corrections'],
    est:{txt:'about 3–5 days of work',conf:'Low confidence',why:'Based on how long 14 similar tasks took. Two of the remaining items don’t have a plan yet, so this may move.'}}},
  {id:'ethernal',name:'Ethernal',status:'ok',updated:'6 min ago',
@@ -840,7 +840,7 @@ const P=[
   fallback:'1 agent is working on this project.',
   question:{t:'Should Dev rebuild search-as-you-type in the file browser?',age:'6 min'},
   working:[{agent:'dev',what:'Upgrading the file browser',for:'34 min',task:'t3'}],
-  tasks:['t3'],ended:[{id:'e8',agent:'dev',title:'Fix page numbers on the block list',ago:'5 h',badge:['ok','Done'],outcome:'You added it to the project.'}],
+  ended:[{id:'e8',agent:'dev',title:'Fix page numbers on the block list',ago:'5 h',badge:['ok','Done'],outcome:'You added it to the project.'}],
   prog:{fin:['Page numbers on the block list'],now:[['File browser upgrade','about a third','']],left:[],
    est:{noplan:true}}},
 ];
@@ -853,6 +853,7 @@ const T={
  t1:{agent:'dev',project:'MantaUI',title:'Let Manta hand work to agents more than once per request',now:'running the delegate tests',started:'10:58',elapsed:'18 min',plan:['Find where the limit is enforced','Remove the cap and its counter','Update the delegate tests','Run the delegate tests','Summarise the change'],done:3},
  t2:{agent:'pd',project:'MantaUI',title:'Mock up a simpler agent profile page',now:'drawing the Overview tab',started:'10:54',elapsed:'22 min',plan:['Read the current profile screens','Draft the simpler layout','Draw the Overview tab','Check it at 420, 900 and 1280 px'],done:2},
  t3:{agent:'dev',project:'Ethernal',title:'Upgrade the file tree in the explorer',now:'updating keyboard handling',started:'10:42',elapsed:'34 min',plan:['Read the v2 migration notes','Swap the tree adapter','Update keyboard handling','Run the explorer tests','Fix failing tests','Summarise the change'],done:2},
+ t5:{agent:'dev',project:'MantaUI',title:'Fix the crash when the iOS app returns from the background',now:'reading the crash reports',started:'11:07',elapsed:'9 min',plan:['Read the crash reports','Find the cause','Fix it','Run the iOS tests','Summarise the change'],done:0},
  t4:{agent:'arch',project:'MantaUI',title:"Update Dev's notes on testing tools",now:'reading the Vitest 4 release notes',started:'10:35',elapsed:'41 min',plan:['Check what the library already has','Search for changes since October','Read the Vitest 4 release notes','Read the Node test-runner changes','Save the findings','Propose a change to Dev if needed'],done:2},
 };
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -877,7 +878,8 @@ const live=m=>{const l=document.getElementById('live');l.textContent='';setTimeo
 const off=()=>state==='unreachable'?' disabled title="Unavailable until the box is reachable"':'';
 
 function projects(){return state==='empty'?[]:P}
-function agentsWorking(){return projects().reduce((n,p)=>n+p.working.length,0)}
+function tasksRunning(){return projects().reduce((n,p)=>n+p.working.length,0)}
+function agentsWorking(){return new Set(projects().flatMap(p=>p.working.map(w=>w.agent))).size}
 
 function statusHtml(p){
   if(p.status==='urgent')return `<span class="pst urgent">${I.hand}Waiting on you</span>`;
@@ -889,10 +891,13 @@ function summaryHtml(p){
   if(state==='sumfail'&&p.id==='mantaui')return `<p class="psum pending">${esc(p.fallback)}<span class="psum-by">Couldn’t write a summary just now. Manta tries again in a few minutes.</span></p>`;
   return `<p class="psum">${esc(p.summary)}<span class="psum-by" title="Written by Manta from this project’s sessions and tasks">Summary by Manta · updated ${p.updated}</span></p>`;
 }
-function whoHtml(p,inline){
+// One entry per AGENT; each of its running tasks is its own line (phrase → Details, time, Open session).
+// Two Dev tasks at once read as one Dev with two jobs, not two people called Dev.
+function whoHtml(p){
   if(!p.working.length)return `<p class="who-none">${p.status==='urgent'?'No one is working on it until you decide.':'No one is working on it right now.'}</p>`;
-  if(inline)return `<ul class="whoinline">${p.working.map(w=>`<li><button data-detail="${w.task}" aria-label="${AG[w.agent].n}: ${esc(w.what)}. Open details">${av(w.agent,true)}<span class="nm">${AG[w.agent].n}</span><span class="wh">${esc(w.what)}</span></button></li>`).join('')}</ul>`;
-  return `<ul class="who">${p.working.map(w=>`<li><button data-detail="${w.task}" aria-label="${AG[w.agent].n}: ${esc(w.what)}. Open details">${av(w.agent)}<span class="wt"><span class="nm">${AG[w.agent].n}</span><span class="wh">${esc(w.what)}</span></span><span class="tm">${w.for}</span></button></li>`).join('')}</ul>`;
+  const by=new Map();p.working.forEach(w=>{if(!by.has(w.agent))by.set(w.agent,[]);by.get(w.agent).push(w)});
+  return `<ul class="who">${[...by].map(([k,jobs])=>`<li>${av(k)}<div class="wt"><div class="nm">${AG[k].n}${jobs.length>1?` <span class="cnt">· ${jobs.length} tasks at once</span>`:''}</div>
+    <ul class="jobs${jobs.length>1?' multi':''}">${jobs.map(w=>`<li><button class="ph" data-detail="${w.task}" aria-label="Details: ${esc(w.what)} (${AG[k].n})">${esc(w.what)}</button><span class="jm"><span>${w.for}</span><button class="act go" aria-label="Open session: ${esc(w.what)}"${off()}>Open session</button></span></li>`).join('')}</ul></div></li>`).join('')}</ul>`;
 }
 function progHtml(p){
   const g=p.prog,li=(a)=>a.length?a.map(x=>Array.isArray(x)?`<li>${esc(x[0])}<span class="stg ${x[2]}">${esc(x[1])}</span></li>`:`<li>${esc(x)}</li>`).join(''):'<li class="none">Nothing yet</li>';
@@ -904,13 +909,6 @@ function progHtml(p){
     <div><h3 class="sub-h">Left to do</h3><ul>${g.left.length?li(g.left):'<li class="none">Nothing planned yet</li>'}</ul></div>
   </div>${est}</div>`;
 }
-function taskRow(id){
-  const t=T[id],a=AG[t.agent],o=off();
-  return `<li class="trow"><div class="tt"><button class="title" data-detail="${id}" aria-label="Details: ${esc(t.title)}"><span>${esc(t.title)}</span></button></div>
-   <div class="twho">${av(t.agent,true)}<span>${a.n}</span></div>
-   <div class="tstat ok"><span class="dot ok" aria-hidden="true"></span><span><span class="lbl">In progress</span></span></div>
-   <div class="acts"><button class="act go" aria-label="Open session: ${esc(t.title)}"${o}>Open session</button></div></li>`;
-}
 function endedRow(e){
   return `<li class="erow2"><div class="ebody"><span class="title"><span>${esc(e.title)}</span></span>
     <div class="meta"><span class="who" style="display:inline-flex;gap:6px;align-items:center;color:var(--tx1);font-weight:500">${av(e.agent,true)}${AG[e.agent].n}</span><span> · ${e.ago} ago</span></div>
@@ -918,20 +916,18 @@ function endedRow(e){
     <div class="ebadge"><span class="obadge ${e.badge[0]}">${e.badge[1]}</span></div>
     <div class="acts"><button class="act go"${off()}>Open session</button></div></li>`;
 }
+// Running tasks live in Working now only; this holds what ended today (and any task paused by you).
 function tasksHtml(p){
-  const n=p.tasks.length+p.ended.length;if(!n)return '';
-  const lab=[p.tasks.length?plural(p.tasks.length,'task','tasks')+' in progress':'',p.ended.length?p.ended.length+' ended today':''].filter(Boolean).join(' · ');
-  return `<details class="ptasks"><summary>${I.chev}Show tasks · ${lab}</summary>
-    ${p.tasks.length?`<ul class="rows">${p.tasks.map(taskRow).join('')}</ul>`:''}
-    ${p.ended.length?`<p class="endlab">Ended today</p><ul class="rows">${p.ended.map(endedRow).join('')}</ul>`:''}</details>`;
+  if(!p.ended.length)return '';
+  return `<details class="ptasks"><summary>${I.chev}Ended today · ${p.ended.length}</summary><ul class="rows">${p.ended.map(endedRow).join('')}</ul></details>`;
 }
 function projectHtml(p){
   const dir=ver==='dir';
   const need=p.need?`<div class="pneed"><a class="needcard" href="#" data-needs><div class="t"><div class="h">${esc(p.need.s)}</div><div class="s">Dev is waiting for your decision · ${p.need.age} ago</div></div><span class="go">Review →</span></a></div>`:'';
   const qn=p.question?`<p class="pq"><span class="dot q" aria-hidden="true"></span><span>Open question, work carries on: ${esc(p.question.t)} <a href="#" data-needs>Answer →</a></span></p>`:'';
   const body=dir
-    ?`<div class="pgrid two">${progHtml(p)}<div><h3 class="sub-h">Working now</h3>${whoHtml(p,false)}</div></div>`
-    :`<div class="pgrid"><div><h3 class="sub-h">Working now</h3>${whoHtml(p,true)}</div></div>`;
+    ?`<div class="pgrid two">${progHtml(p)}<div><h3 class="sub-h">Working now</h3>${whoHtml(p)}</div></div>`
+    :`<div class="pgrid"><div><h3 class="sub-h">Working now</h3>${whoHtml(p)}</div></div>`;
   return `<section class="prj" aria-labelledby="p-${p.id}">
     <div class="prj-h"><h2 id="p-${p.id}">${esc(p.name)}</h2>${statusHtml(p)}</div>
     ${summaryHtml(p)}${need}${qn}${body}${tasksHtml(p)}</section>`;
@@ -953,10 +949,10 @@ function needsTop(){
 }
 function render(){
   const el=document.getElementById('main');
-  document.getElementById('side-fleet').textContent=state==='loading'?'':(agentsWorking()||'');
+  document.getElementById('side-fleet').textContent=state==='loading'?'':(tasksRunning()||'');
   document.getElementById('side-needs').innerHTML=state==='loading'||!projects().some(p=>p.need)?'':`<span class="badge-urgent">1<span class="sr"> waiting for you</span></span>`;
   const active=projects().length;
-  document.getElementById('fleetr').textContent=state==='loading'||fview==='agents'?'':active?`${plural(active,'active project','active projects')} · ${plural(agentsWorking(),'agent','agents')} working`:'';
+  document.getElementById('fleetr').textContent=state==='loading'||fview==='agents'?'':active?`${plural(active,'active project','active projects')} · ${plural(agentsWorking(),'agent','agents')} on ${plural(tasksRunning(),'task','tasks')}`:'';
   if(fview==='agents'){el.innerHTML=`<div class="agnote"><b style="color:var(--tx1)">Agents view: unchanged.</b> It keeps today's rows grouped by agent, as in <code>mockup-v10.html</code>.</div>`;return}
   if(state==='loading'){el.innerHTML=`<div aria-busy="true"><p class="loadtxt">Loading…</p>${[1,2].map(()=>`<span class="sk" style="width:160px;height:18px;margin-top:28px"></span><div class="skrow"><span class="sk" style="width:80%"></span><span class="sk" style="width:64%"></span><span class="sk" style="width:30%;margin-top:12px"></span></div>`).join('')}</div>`;return}
   let h=banner();
