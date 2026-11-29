@@ -16,7 +16,9 @@ test("the block carries the versioned marker, the ordered source list, the searc
   assert.equal(BASE_MARKER, "<!-- manta:base v1 -->");
   assert.ok(block.includes(RESEARCH_GUIDANCE.trim()), "the library rules (today's guidance) are part of it");
   assert.match(block, /research_library_find/);
-  assert.match(block, /judgement call/i, "the rule says what to do for taste");
+  assert.match(block, /Don't search for opinion or taste either, and say so in your answer: start it with "Judgement call:", so the user knows no fact was checked\./, "taste answers start with the fixed words");
+  assert.match(block, /3\. Don't search for facts already in the project \(read the code and docs instead\) or for stable, widely known knowledge\./);
+  assert.doesNotMatch(block, /say plainly it is a judgement call/);
   assert.match(block, /Never put confidential or project-specific material/i);
   const order = ["bookface", "web", "github", "packages", "stackoverflow", "hn", "reddit", "arxiv", "x"].map((id) => block.indexOf(`- ${id} `));
   assert.ok(order.every((i) => i >= 0), JSON.stringify(order));
