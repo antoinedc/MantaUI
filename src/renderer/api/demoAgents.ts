@@ -4,7 +4,7 @@
 // so a capture reads the same whenever it is taken.
 
 import { nowMs } from "../clock.js";
-import type { AgentChange, AgentFleet, AgentInfo, AgentProfile, FleetEnded, FleetTask, FleetTasks, NeedsYou, TaskQuestion } from "../../shared/types.js";
+import type { AgentChange, AgentFleet, AgentInfo, AgentProfile, FleetEnded, FleetProject, FleetTask, FleetTasks, NeedsYou, TaskQuestion } from "../../shared/types.js";
 
 const HOUR = 3_600_000;
 const MIN = 60_000;
