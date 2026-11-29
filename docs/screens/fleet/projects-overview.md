@@ -114,6 +114,53 @@ The Routines page still lists them. Routines tied only to an agent and to no pro
   technical than the summary's. We show it trimmed, as it is, rather than rewriting it.
 - Follow-ups have no result to show, so they only say when they run.
 
+## Round 5 (2026-11-29): one fuller summary with Read more, for the spec
+
+User: *"We can also have a read more/less mechanism"* and *"I'd rather have one summary that covers all context rather than splitting
+it."* This round changes the summary only; **nothing is removed**. Mockup:
+- **Ideal:** Capo is collapsed with "Read more"; MantaUI starts expanded with "Read less"; Ethernal's summary is short enough to fit,
+  so it has no link.
+- **A scheduled check is running:** Leasebot's summary is collapsed.
+
+**One summary per project, covering the whole picture.** It is not a short-and-long pair. In this order, and only the parts that
+apply:
+1. What's being worked on now, and by whom.
+2. What finished recently.
+3. What's merged but not released yet.
+4. Scheduled work: routines, and follow-ups in the project's chats.
+5. Decisions waiting for you.
+6. What's next.
+
+**Length:** at most 5 sentences and 600 characters. That replaces the old cap of 2 sentences and 240 characters. The mockup examples
+run 370 to 525 characters.
+
+**On the page:**
+- The summary is clamped to 3 lines.
+- When the text overflows, a **Read more** link sits at the start of the "Summary by Manta · updated N min ago" line. It expands the
+  summary in place, and the link becomes **Read less**, which collapses it again.
+- When the text fits in 3 lines at the current width, there is no link. This is measured after layout and again whenever the width
+  changes.
+- The page starts collapsed. Expanded or collapsed is per project, kept while the page stays open, and not saved.
+
+**Keyboard and screen reader:**
+- The toggle is a native `<button>` with `aria-expanded` (true or false) and `aria-controls` pointing to the summary paragraph.
+- Enter and Space toggle it. Focus stays on the button, and its label changes from "Read more" to "Read less".
+- Nothing moves focus and nothing is announced beyond the state change.
+- The collapsed text is clamped visually only, so a screen reader reads the full summary either way.
+- The button is a normal tab stop after the summary and before the decision card. Its target is at least 24 px tall.
+
+**Writing it:** inputs as before, plus:
+- merged-but-unreleased work, from the project's merged and not yet released items;
+- a short "what's next" hint, from queued tasks and the plan source once one exists (with neither, it says nothing about next);
+- the scheduled work from round 4.
+
+The rule is still outcome words only, now in the fixed order above. The writing rules, the refresh rules and the factual fallback
+line are unchanged.
+
+**For the spec: trim, don't reject.** When the model's answer runs over 5 sentences or 600 characters, the box keeps it and cuts it
+at the last sentence end that fits. If there is no sentence end in the first 600 characters, it cuts at the last word boundary and
+adds "…". An over-long answer is never discarded for its length, and never triggers a retry.
+
 ## Problem
 
 Today the Projects and Agents views list the same task rows, just grouped differently. When the user (acting as a director)
@@ -131,7 +178,7 @@ stands. They open Agents or a task only when they want the detail.
 | Header right: "3 active projects · 3 agents on 5 tasks" | Counts only. | The box, counted from running tasks. |
 | Calm line "Nothing needs you right now." | Shown only when no decision is waiting. | Same as today. |
 | **Project heading + one status** | **Waiting on you** (red label): a decision for this project is in Needs you. **In progress** (green dot): at least one task is running. **On a schedule** (clock, round 4): only scheduled work. Otherwise the project moves to Quiet. | **Worked out by the box from facts, not written by a model** (see "Status" below). |
-| **Summary** (1–2 sentences) + "Summary by Manta · updated 12 min ago" | What the project is doing now and what just landed, in outcome words. | Written by a model (see "The summary"). |
+| **Summary** (one, ≤ 5 sentences / 600 characters, clamped to 3 lines with Read more / Read less, round 5) + "Summary by Manta · updated 12 min ago" | The whole picture in outcome words: work now, finished, merged but not released, scheduled work, decisions waiting, what's next. | Written by a model (see "The summary"). |
 | Decision card (Waiting on you only) | The existing needs card, limited to this project. Review → opens Needs you. | The Needs you read (one card per decision; the first card names the question). |
 | Open-question line (blue dot) | "Open question, work carries on: … Answer →". Questions never change the status, the same rule as v10. | The Needs you read. |
 | **Working now** | The only place a running task appears. One entry per agent: avatar and name only, then **one line per running task**: a short outcome phrase ("Upgrading the file browser"), how long it has been running, and **Open session**. The phrase opens that task's Details. | Name, time: the box. Phrase: written by the same model call, ≤ 6 words, one per task. Until a phrase exists, the task's own title is shown. |
@@ -162,7 +209,7 @@ and history to compare against, so it belongs with time estimates, and only if t
   outcome sentences; the project's open decisions and questions; and the previous summary, so the wording stays stable rather
   than rewritten from scratch every time. Later direction adds the plan source (below) and how long past tasks took.
 - **Never as input:** diffs, file contents or full transcripts. That keeps the cost down and the words at outcome level.
-- **Output:** a summary (≤ 2 sentences, ≤ 240 characters) and one phrase per running task (≤ 6 words).
+- **Output:** one summary (≤ 5 sentences, ≤ 600 characters; the box trims an over-long answer at a sentence end, round 5) and one phrase per running task (≤ 6 words).
 - **Writing rules for the model:** outcomes, not mechanics: no file names, endpoints, branches, code names or tool names. Say
   "waiting on you" when that's the truth. Never claim something is finished unless a task ended Done. If unsure, say less.
 - **When it refreshes:** when a task in the project starts, ends, or posts a progress update, or a decision appears or is
@@ -223,6 +270,6 @@ and history to compare against, so it belongs with time estimates, and only if t
 - Keyboard order per project: heading → decision card → Answer link → for each task in Working now, its phrase then its Open session.
   Focus rings come from the existing tokens, and every target is at least 24 px.
 - Status is never colour alone: it is always shown as words ("Waiting on you", "In progress", "On a schedule").
-- Keyboard: after Working now, each Scheduled name is one button, then "and N more".
+- Keyboard: Read more / Read less is one button right after the summary (round 5). After Working now, each Scheduled name is one button, then "and N more".
 - Container queries on the list width, as in v10. From 760 px the later direction puts Working now in a 280 px right column;
   below that everything stacks. Checked at 900 and 1280, light and dark: no sideways scroll, no script errors.
