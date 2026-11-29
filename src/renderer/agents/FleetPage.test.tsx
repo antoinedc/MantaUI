@@ -322,19 +322,192 @@ describe("FleetPage", () => {
     expect(q('[data-testid="fleet-open-error"]')?.getAttribute("role")).toBe("alert");
   });
 
-  it("Details: the technical record — who asked, now, started, branch, a live checklist — and Esc closes it", async () => {
+  it("Details: who and where (agent, project, asked by), the status with the current step — and Esc closes it", async () => {
     resetStore({ jobs: { ses_child1: storeJob() }, jobSkew: {}, connectionState: { state: "connected" }, projects: [{ tmuxSession: "m", defaultCwd: "/m", windows: [{ index: 0, name: "Limits cleanup", opencodeSessionId: "ses_chat" }] }] } as never);
     await open();
     await click(byLabel("Details: Let Manta hand work to agents more than once per request"));
     const d = q('[data-testid="fleet-details"]')!;
     expect(d.textContent).toContain("Manta in Limits cleanup");
-    expect(d.textContent).toContain("running the delegate tests");
-    expect(d.textContent).toContain("agent/dev/handoff-limit");
-    expect(d.textContent).toContain("Checklist · 1 of 3 done");
-    expect([...d.querySelectorAll("li")].map((li) => li.textContent?.replace(/ \((done|current step|to do)\)/, "").replace(/^✓/, ""))).toEqual(["Find where the limit is enforced", "Remove the cap", "Run the tests"]);
+    expect(d.textContent).toContain("Dev");
+    expect(d.textContent).toContain("mantaui");
+    expect(d.querySelector('[data-testid="fleet-details-status"]')?.textContent).toContain("In progress");
+    expect(d.querySelector('[data-testid="fleet-details-now"]')?.textContent).toBe("running the delegate tests");
     expect(d.getAttribute("aria-labelledby")).toBe("fleet-details-title");
     await act(async () => {
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(q('[data-testid="fleet-details-panel"]')?.hasAttribute("data-open")).toBe(false);
+  });
+
+  it("Details are simpler: no branch, no start time — whatever the row already says is not repeated", async () => {
+    resetStore({ jobs: { ses_child1: storeJob() }, jobSkew: {}, connectionState: { state: "connected" } } as never);
+    await open();
+    await click(byLabel("Details: Let Manta hand work to agents more than once per request"));
+    const d = q('[data-testid="fleet-details"]')!;
+    expect(d.textContent).not.toContain("agent/dev/handoff-limit");
+    expect(d.textContent).not.toMatch(/branch/i);
+    expect(d.textContent).not.toContain("Started");
+    expect(d.textContent).not.toContain("Technical record");
+    // an ended task's record has no branch either, but keeps the facts that aren't the branch
+    await click(byLabel("Details: Give skill trials more disk space"));
+    const e = q('[data-testid="fleet-details"]')!;
+    expect(e.textContent).not.toContain("agent/dev/trial-volume");
+    expect(e.textContent).not.toMatch(/branch/i);
+    expect(e.textContent).toContain("6 files changed");
+    expect(e.textContent).toContain("Its changes are in the project.");
+  });
+
+  it("Details of a running task bring back its checklist: right under the status and current sentence, done items checked, the current one spinning; an ended task has none", async () => {
+    resetStore({ jobs: { ses_child1: storeJob() }, jobSkew: {}, connectionState: { state: "connected" } } as never);
+    await open();
+    await click(byLabel("Details: Let Manta hand work to agents more than once per request"));
+    const d = q('[data-testid="fleet-details"]')!;
+    const list = d.querySelector('[data-testid="fleet-details-checklist"]')!;
+    expect(list).toBeTruthy();
+    expect(d.textContent).toContain("Checklist · 1 of 3 done");
+    const items = [...list.querySelectorAll("li")];
+    expect(items.map((li) => li.textContent)).toEqual([
+      expect.stringContaining("Find where the limit is enforced"),
+      expect.stringContaining("Remove the cap"),
+      expect.stringContaining("Run the tests"),
+    ]);
+    expect(items[0].textContent).toContain("✓");
+    expect(items[0].textContent).toContain("(done)");
+    expect(items[1].querySelector(".animate-spin")).toBeTruthy();
+    expect(items[1].textContent).toContain("(current step)");
+    expect(items[2].querySelector(".animate-spin")).toBeNull();
+    expect(items[2].textContent).toContain("(to do)");
+    // placed after the status + sentence, before the Agent / Project fields
+    const status = d.querySelector('[data-testid="fleet-details-status"]')!;
+    const who = d.querySelector("dl")!;
+    const order = (a: Element, b: Element) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(order(status, list)).toBe(true);
+    expect(order(list, who)).toBe(true);
+    // the rest of the simplified panel is unchanged
+    expect(d.textContent).not.toMatch(/branch/i);
+    expect(d.textContent).not.toContain("Technical record");
+    // an ended task: no checklist
+    await click(byLabel("Details: Give skill trials more disk space"));
+    const e = q('[data-testid="fleet-details"]')!;
+    expect(e.querySelector('[data-testid="fleet-details-checklist"]')).toBeNull();
+    expect(e.textContent).not.toContain("Checklist");
+  });
+
+  it("an in-progress task spins: the app's own spinner on its row and in Details; a paused one shows a still dot", async () => {
+    await open();
+    const spin = (sel: string) => q(`${sel} .animate-spin`);
+    expect(spin('[data-job="j1"] [data-testid="fleet-task-status"]')).toBeTruthy();
+    expect(spin('[data-job="j1"] [data-testid="fleet-task-status"]')?.className).toContain("motion-reduce:animate-none");
+    expect(spin('[data-job="j4"] [data-testid="fleet-task-status"]')).toBeNull();
+    await click(byLabel("Details: Let Manta hand work to agents more than once per request"));
+    expect(spin('[data-testid="fleet-details-status"]')).toBeTruthy();
+    await click(byLabel("Details: Add speaker names to transcript exports"));
+    expect(spin('[data-testid="fleet-details-status"]')).toBeNull();
+    // an ended task is over: nothing spins
+    await click(byLabel("Details: Write the release notes"));
+    expect(q('[data-testid="fleet-details"] .animate-spin')).toBeNull();
+  });
+
+  it("a subagent that is in progress spins in Details too", async () => {
+    const withSubs = task({ subs: [{ key: "s1", title: "Audit the pricing page", status: "in-progress", agentSlug: "pd", jobId: "s1" }, { key: "s2", title: "Fix the footer", status: "didnt-finish", agentSlug: "dev", jobId: "s2" }] as never });
+    await open({ tasks: read(tasksData({ running: [withSubs] })) });
+    await click(byLabel("Details: Let Manta hand work to agents more than once per request"));
+    const subs = qa('[data-testid="fleet-details-sub"]');
+    expect(subs[0].querySelector(".animate-spin")).toBeTruthy();
+    expect(subs[1].querySelector(".animate-spin")).toBeNull();
+  });
+
+  it("text hierarchy: a group heading is a small uppercase section label, a row title is body text — they never share a style", async () => {
+    await open({ tasks: read(tasksData({ running: [task({ oneLiner: "Running the tests" })] })) });
+    const heading = q('[data-testid="fleet-group"] h2')!;
+    const title = q('[data-job="j1"] button')!;
+    expect(heading.className).toContain("uppercase");
+    expect(heading.className).toContain("text-meta");
+    expect(title.className).not.toContain("uppercase");
+    expect(title.className).toContain("text-body");
+    // the one-liner is the quiet second level
+    expect(q('[data-job="j1"] [data-testid="fleet-task-line"]')?.className).toContain("text-text-muted");
+    const ended = q('[data-testid="fleet-ended"] h2')!;
+    expect(ended.className).toBe(heading.className);
+  });
+
+  it("the row whose Details are open is marked (aria-current + the active fill, 12px past the row); closing the panel clears it", async () => {
+    await open();
+    const current = () => qa('[aria-current="true"]');
+    expect(current()).toHaveLength(0);
+    await click(byLabel("Details: Upgrade the file tree"));
+    expect(current()).toHaveLength(1);
+    expect(current()[0].getAttribute("aria-label")).toBe("Details: Upgrade the file tree");
+    const li = current()[0].closest("li")!;
+    expect(li.dataset.selected).toBe("");
+    expect(li.className).toContain("bg-fill-active");
+    expect(li.className).toContain("12px_0_0_var(--fill-active)");
+    expect(q('[data-job="j1"]')!.hasAttribute("data-selected")).toBe(false);
+    // another row (an Ended one) moves the mark: still exactly one
+    await click(byLabel("Details: Write the release notes"));
+    expect(current()).toHaveLength(1);
+    expect(current()[0].closest("li")!.dataset.testid ?? current()[0].closest("li")!.getAttribute("data-testid")).toBe("fleet-ended-row");
+    expect(current()[0].closest("li")!.className).toContain("bg-fill-active");
+    await click(byLabel("Close details"));
+    expect(current()).toHaveLength(0);
+    expect(qa("[data-selected]")).toHaveLength(0);
+  });
+
+  it("a 560–849 px list is two columns: the title takes the rest, a 184px right column holds the status and, under it, the actions", async () => {
+    await open();
+    const row = q('[data-job="j4"]')!;
+    const band = "[@container(min-width:560px)]";
+    expect(row.className).toContain(`${band}:[grid-template-columns:minmax(0,1fr)_184px]`);
+    expect(row.className).toContain(`${band}:[grid-template-areas:'tt_stat'_'who_acts']`);
+    // 620px list − 184px − 16px gap leaves the title 420px (≥ 360); Resume + Open session fit in 184px
+    expect(620 - 184 - 16).toBeGreaterThanOrEqual(360);
+    const acts = row.querySelector<HTMLElement>("[data-testid='fleet-task-acts']")!;
+    expect(acts.className).toContain("_and_(max-width:849px)]:justify-start");
+    expect(acts.className).toContain("_and_(max-width:849px)]:-ml-2");
+    // narrower (stacked) and wider (four columns) layouts are unchanged
+    expect(row.className).toContain("[grid-template-areas:'tt_tt'_'who_who'_'stat_acts']");
+    expect(row.className).toContain("[@container(min-width:850px)]:[grid-template-columns:minmax(0,1fr)_160px_230px_200px]");
+    const ended = q('[data-testid="fleet-ended-row"]')!;
+    expect(ended.className).toContain(`${band}:[grid-template-columns:minmax(0,1fr)_184px]`);
+    expect(ended.className).toContain(`${band}:[grid-template-areas:'body_badge'_'body_acts']`);
+    expect(ended.className).toContain("[@container(min-width:850px)]:[grid-template-columns:minmax(0,1fr)_160px_230px_200px]");
+    expect(ended.querySelector("[data-testid='fleet-ended-acts']")!.className).toContain("_and_(max-width:849px)]:justify-start");
+  });
+
+  it("an Ended row reads like a running one: title, the muted sentence, then a smaller all-muted meta line with the agent name in regular weight", async () => {
+    await open();
+    const body = q('[data-testid="fleet-ended-row"] [data-testid="fleet-ended-body"]')!;
+    const kids = [...body.children] as HTMLElement[];
+    expect(kids[0].tagName).toBe("BUTTON");
+    expect(kids[1].textContent).toBe("Its changes are in the project.");
+    expect(kids[1].className).toContain("text-label");
+    expect(kids[1].className).toContain("text-text-muted");
+    expect(kids[2].textContent).toContain("Dev");
+    expect(kids[2].textContent).toContain("mantaui · 40m ago");
+    expect(kids[2].className).toContain("text-meta");
+    expect(kids[2].className).toContain("text-text-muted");
+    const name = kids[2].firstElementChild as HTMLElement;
+    expect(name.className).toContain("font-normal");
+    expect(name.className).not.toContain("font-medium");
+    expect(name.className).not.toContain("text-text ");
+  });
+
+  it("the details panel is the shared slide panel: it opens and closes on the Explorer's slide, and is held until the slide has finished", async () => {
+    await open();
+    const panel = () => q('[data-testid="fleet-details-panel"]')!;
+    expect(panel().classList.contains("manta-slide-panel")).toBe(true);
+    expect(panel().hasAttribute("data-open")).toBe(false);
+    expect(q('[data-testid="fleet-details"]')).toBeNull();
+    await click(byLabel("Details: Upgrade the file tree"));
+    expect(panel().hasAttribute("data-open")).toBe(true);
+    expect(q('[data-testid="fleet-details"]')).toBeTruthy();
+    await click(byLabel("Close details"));
+    // closing: the slide is running, so the content is still there (and not reachable) …
+    expect(panel().hasAttribute("data-open")).toBe(false);
+    expect(q('[data-testid="fleet-details"]')?.closest("[inert]")).toBeTruthy();
+    // … and gone once it ended (no `transitionend` in jsdom: the fallback timer)
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 400));
     });
     expect(q('[data-testid="fleet-details"]')).toBeNull();
   });
@@ -360,21 +533,30 @@ describe("FleetPage", () => {
     expect(modelRow()).toBeNull();
   });
 
-  it("Details without a checklist says the agent hasn't written one", async () => {
+  it("Details of a task with nothing recorded about its step show the status alone — no empty line, no checklist placeholder", async () => {
     await open();
     await click(byLabel("Details: Upgrade the file tree"));
-    expect(q('[data-testid="fleet-details"]')?.textContent).toContain("hasn’t written its checklist yet");
+    expect(q('[data-testid="fleet-details-now"]')).toBeNull();
+    expect(q('[data-testid="fleet-details"]')?.textContent).not.toContain("checklist");
   });
 
-  it("an ended task's Details: its outcome, the sentence and the technical record", async () => {
+  it("an ended task's Details: its outcome, the sentence and the facts (never the branch)", async () => {
     await open();
     await click(byLabel("Details: Write the release notes"));
     const d = q('[data-testid="fleet-details"]')!;
     expect(d.dataset.kind).toBe("ended");
     expect(d.textContent).toContain("Didn’t finish.");
     expect(d.textContent).toContain("It ran out of time.");
-    expect(d.textContent).toContain("Technical record");
     expect(d.textContent).toContain("6 files changed");
+    expect(d.textContent).not.toMatch(/branch/i);
+  });
+
+  it("an ended task whose only fact is the branch shows no facts line", async () => {
+    await open({ tasks: read(tasksData({ ended: [ended({ facts: "branch agent/dev/x" })] })) });
+    await click(byLabel("Details: Give skill trials more disk space"));
+    const d = q('[data-testid="fleet-details"]')!;
+    expect(d.textContent).not.toMatch(/branch/i);
+    expect(d.querySelector('[data-testid="fleet-details-facts"]')).toBeNull();
   });
 
   it("Stop asks first, in a native dialog with 'Keep running' focused; keeping leaves the task alone", async () => {
@@ -505,6 +687,15 @@ describe("FleetPage", () => {
       expect(row.textContent).toContain("Fleet: one row per session");
       expect(q('[data-row="ses_chat"] [data-testid="fleet-task-line"]')?.textContent).toBe("Writing the failing tests for the one-liner");
       expect(q('[data-row="ses_chat"] [data-testid="fleet-task-who"]')?.textContent).toContain("Manta");
+    });
+
+    it("clicking the line under the title opens Details too — the label a user sees is the whole text block, not only the title", async () => {
+      await open({ tasks: read(tasksData({ running: [chat(), task({ oneLiner: "Wiring the sources page" })], ended: [] })) });
+      expect(q('[data-testid="fleet-details"]')).toBeNull();
+      await click(q('[data-row="ses_chat"] [data-testid="fleet-task-line"]'));
+      expect(q('[data-testid="fleet-details"] h2')?.textContent).toBe("Fleet: one row per session");
+      await click(q('[data-row="j1"] [data-testid="fleet-task-line"]'));
+      expect(q('[data-testid="fleet-details"] h2')?.textContent).toBe("Let Manta hand work to agents more than once per request");
     });
 
     it("a row without a one-liner draws none", async () => {

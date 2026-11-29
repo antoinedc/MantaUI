@@ -4,7 +4,7 @@
 // so a capture reads the same whenever it is taken.
 
 import { nowMs } from "../clock.js";
-import type { AgentChange, AgentFleet, AgentInfo, AgentProfile, FleetEnded, FleetProject, FleetTask, FleetTasks, NeedsYou, TaskQuestion } from "../../shared/types.js";
+import type { AgentChange, AgentFleet, AgentResearchLine, AgentInfo, AgentProfile, FleetEnded, FleetProject, FleetTask, FleetTasks, NeedsYou, TaskQuestion } from "../../shared/types.js";
 
 const HOUR = 3_600_000;
 const MIN = 60_000;
@@ -196,9 +196,9 @@ export function demoFleetTasks(now: number): FleetTasks {
   return {
     asOf: now,
     running: [
-      run({ jobId: "job-dev1", title: "Let Manta hand work to agents more than once per request", agentSlug: "dev", project: "manta-0a1b2c3d4e", projectName: "Manta", askedBy: { by: "manta", sessionId: null }, branch: "agent/dev/handoff-limit" }),
-      run({ jobId: "job-seo1", title: "Pricing + vs-* audit", agentSlug: "seo", project: "manta-0a1b2c3d4e", projectName: "Manta" }),
-      run({ jobId: "job-sal1", title: "Lead research", agentSlug: "sales", project: "tenanture-2c3d4e5f6a", projectName: "Tenanture" }),
+      run({ jobId: "job-dev1", title: "Let Manta hand work to agents more than once per request", agentSlug: "dev", project: "manta-0a1b2c3d4e", projectName: "Manta", askedBy: { by: "manta", sessionId: null }, branch: "agent/dev/handoff-limit", oneLiner: "Removing the one-handoff cap and running the delegate tests", subs: [{ key: "sub-1", title: "Audit the handoff wording", status: "in-progress", jobId: "job-sub1", agentSlug: "seo" }, { key: "sub-2", title: "Check the cap in the tool description", status: "finished", jobId: "job-sub2", agentSlug: "dev" }] }),
+      run({ jobId: "job-seo1", title: "Pricing + vs-* audit", agentSlug: "seo", project: "manta-0a1b2c3d4e", projectName: "Manta", oneLiner: "Comparing the vs-* pages with the pricing page" }),
+      run({ jobId: "job-sal1", title: "Lead research", agentSlug: "sales", project: "tenanture-2c3d4e5f6a", projectName: "Tenanture", oneLiner: "Reading the last ten replies from property managers" }),
       run({ jobId: "job-dev3", title: "Add speaker names to transcript exports", agentSlug: "dev", project: "capo-3d4e5f6a7b", projectName: "Capo", status: "paused-by-you", pausedAt: now - 3 * HOUR }),
     ],
     ended: [
@@ -243,7 +243,27 @@ const memoryOf = (projectName: string) => [
   { label: "Other projects' memory", access: "none" as const, note: "only if they share" },
 ];
 
-export function demoProfile(slug: string): AgentProfile {
+/**
+ * The Research tab's sources line (research layer US5): what every agent on the box searches, and the library's size. Served only on
+ * `?demo&desktop&state=agents&researchLine`, so the committed agents-* baselines (which draw the Research tab) don't move.
+ */
+export const demoResearchLine: AgentResearchLine = {
+  sources: [
+    { id: "bookface", name: "Bookface (YC) search", private: true },
+    { id: "bookface-posts", name: "Bookface posts", private: true },
+    { id: "web", name: "Web search", private: false },
+    { id: "github", name: "GitHub", private: false },
+    { id: "packages", name: "Packages (deps.dev)", private: false },
+    { id: "stackoverflow", name: "Stack Overflow", private: false },
+    { id: "hn", name: "Hacker News", private: false },
+    { id: "reddit", name: "Reddit", private: false },
+    { id: "arxiv", name: "arXiv", private: false },
+    { id: "x", name: "X", private: false },
+  ],
+  library: { entries: 214, savedByAgent: 12 },
+};
+
+export function demoProfile(slug: string, withResearchLine = false): AgentProfile {
   const info = demoAgentList.find((a) => a.slug === slug) ?? demoAgentList[2];
   return {
     info,
@@ -255,6 +275,7 @@ export function demoProfile(slug: string): AgentProfile {
     builtBy: "architect",
     refresh: { enabled: true, routineId: "rt_demo", day: 12 },
     instructions: SEO_INSTRUCTIONS,
+    ...(withResearchLine ? { researchLine: demoResearchLine } : {}),
     research: [
       {
         id: "r1",
@@ -422,7 +443,7 @@ export const demoAgentsApi = {
   delegateResume: () => Promise.reject(new Error("Not available in the demo.")),
   agentsFleet: () => Promise.resolve(demoFleet(nowMs())),
   agentsFleetSeen: ok({ ok: true as const }),
-  agentsProfile: (input: { slug: string }) => Promise.resolve(demoProfile(input?.slug ?? "seo")),
+  agentsProfile: (input: { slug: string }) => Promise.resolve(demoProfile(input?.slug ?? "seo", typeof window !== "undefined" && new URLSearchParams(window.location.search).has("researchLine"))),
   agentsHistory: () => Promise.resolve(demoHistory(nowMs())),
   agentsProjects: ok([
     { slug: "manta-0a1b2c3d4e", name: "Manta" },

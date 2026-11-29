@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { changeAuthor, changedLineCount, diffRows } from "../agentChange.js";
 import { buildProjectsOverview } from "../agents/fleetView.js";
-import { demoFleet, demoHistory, demoNeedsYou, demoProfile, demoProjectsNeeds, demoProjectsTasks } from "./demoAgents.js";
+import { demoFleet, demoHistory, demoNeedsYou, demoProfile, demoProjectsNeeds, demoProjectsTasks, demoResearchLine } from "./demoAgents.js";
 
 const NOW = Date.UTC(2025, 9, 20, 12);
 
@@ -86,5 +86,11 @@ describe("demoAgents", () => {
     const quiet = build("quiet");
     expect(quiet.empty).toBe(true);
     expect(quiet.quiet.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it("the profile's sources line is served only when asked for (`&researchLine`), so the committed Research-tab baseline doesn't move", () => {
+    expect(demoProfile("seo")).not.toHaveProperty("researchLine");
+    expect(demoProfile("seo", true).researchLine).toBe(demoResearchLine);
+    expect(demoResearchLine.sources.filter((x) => x.private).map((x) => x.id)).toEqual(["bookface", "bookface-posts"]);
   });
 });

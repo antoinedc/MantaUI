@@ -59,6 +59,7 @@ import {
 } from "./demoExplorer.js";
 import { demoBackgroundJobs } from "./demoBackground.js";
 import { demoAgentsApi } from "./demoAgents.js";
+import { createDemoResearchApi } from "./demoResearch.js";
 import {
   ROUTINES_ACTIVE_SESSION,
   analyticsChatMessages,
@@ -96,6 +97,9 @@ const IS_BACKGROUND = DEMO_STATE === "background";
 
 // The agent pages fixture state (docs/screens/agents): only this state answers the agent channels.
 const IS_AGENTS = DEMO_STATE === "agents";
+
+// Settings → Research sources (docs/screens/research): its own in-memory box, `&variant=` picks the page's state.
+const IS_RESEARCH = DEMO_STATE === "research";
 
 // "reconnecting" — the real transport (httpApi) reports the events-WebSocket
 // connection state into the store via `setConnectionState`; demo mode has no
@@ -744,6 +748,7 @@ export const explicitMethods = {
   ...(IS_ROUTINES ? { scheduleList: routinesStore.scheduleList } : {}),
   ...(IS_BACKGROUND ? { delegateList: () => Promise.resolve(demoBackgroundJobs) } : {}),
   ...(IS_AGENTS ? demoAgentsApi : {}),
+  ...(IS_RESEARCH ? createDemoResearchApi(typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("variant")) : {}),
 } as const;
 
 // ===========================================================================
@@ -773,7 +778,7 @@ const demoApiProxy = new Proxy(proxyTarget, {
     // The Routines, explorer and reconnecting states keep the always-mounted CTO pane quiet: its three overview
     // reads would otherwise resolve to null and raise "Couldn't refresh …" toasts over the screen under review
     // (racing the capture).
-    if ((IS_ROUTINES || IS_EXPLORER || IS_AGENTS || DEMO_STATE === "reconnecting") && prop in routinesQuietReads) return routinesQuietReads[prop];
+    if ((IS_ROUTINES || IS_EXPLORER || IS_AGENTS || IS_RESEARCH || DEMO_STATE === "reconnecting") && prop in routinesQuietReads) return routinesQuietReads[prop];
     // Subscription methods: calling the returned function with a callback
     // hands back a no-op unsubscribe so the renderer's cleanup logic stays
     // happy. Non-subscription methods: call returns a Promise<null>.

@@ -10,6 +10,7 @@ import {
   changeTodo,
   decisionReviews,
   endedBadge,
+  factsWithoutBranch,
   fleetHeaderCounts,
   groupNeedsByProject,
   groupSummary,
@@ -492,5 +493,17 @@ describe("projectFactualLine (§6.5)", () => {
     expect(projectFactualLine({ agents: 3, waiting: true, doneToday: 2 })).toBe("3 agents are working on this project. It’s waiting on your decision. 2 tasks finished today.");
     expect(projectFactualLine({ agents: 0, waiting: true, doneToday: 1 })).toBe("It’s waiting on your decision. 1 task finished today.");
     expect(projectFactualLine({ agents: 0, waiting: false, doneToday: 0 })).toBe("Nothing is running right now.");
+  });
+});
+
+describe("factsWithoutBranch", () => {
+  it("drops the branch clause and keeps the other facts, in order", () => {
+    expect(factsWithoutBranch("Hit its time limit · 1 file changed · branch agent/dev/x (in the project)")).toBe("Hit its time limit · 1 file changed");
+    expect(factsWithoutBranch("6 files changed · branch agent/dev/x (not in the project yet)")).toBe("6 files changed");
+    expect(factsWithoutBranch("Stopped by you")).toBe("Stopped by you");
+  });
+  it("is empty when the branch was all there was, or nothing was recorded", () => {
+    expect(factsWithoutBranch("branch agent/dev/x")).toBe("");
+    expect(factsWithoutBranch("No details recorded")).toBe("");
   });
 });

@@ -13,6 +13,7 @@ import { useEffect, useRef, useState } from "react";
 import type { FleetEnded, FleetTask, FleetTasks, NeedsYou } from "../../shared/types";
 import { AgentsHeader } from "./AgentsParts";
 import { Segmented } from "../Segmented";
+import { SlidePanel } from "../SlidePanel";
 import { AGE_TICK_MS, nowMs, useClockTick } from "../clock";
 import { findJobById } from "../jobProgress";
 import { usePackageAgents } from "../packageAgents";
@@ -89,7 +90,6 @@ export function FleetPage({
   const { agents } = usePackageAgents();
   const offline = useBoxOffline();
   const jobs = useStore((s) => s.jobs);
-  const skews = useStore((s) => s.jobSkew);
   const projects = useStore((s) => s.projects);
   useClockTick(AGE_TICK_MS);
   const now = nowMs();
@@ -202,6 +202,7 @@ export function FleetPage({
       by={by}
       info={infoOf(t.agentSlug)}
       now={now}
+      selected={detailKey === rowKey(t)}
       offline={offline}
       resumeBlocked={resumeBlocked}
       openBusy={busyId === rowKey(t)}
@@ -215,7 +216,7 @@ export function FleetPage({
     />
   );
   const endedRow = (e: FleetEnded) => (
-    <EndedRow key={rowKey(e)} task={e} info={infoOf(e.agentSlug)} now={now} offline={offline} openBusy={busyId === rowKey(e)} canOpen={canOpen(e)} onDetails={setDetailId} onOpen={(row) => void openRow(row)} />
+    <EndedRow key={rowKey(e)} task={e} info={infoOf(e.agentSlug)} now={now} selected={detailKey === rowKey(e)} offline={offline} openBusy={busyId === rowKey(e)} canOpen={canOpen(e)} onDetails={setDetailId} onOpen={(row) => void openRow(row)} />
   );
 
   return (
@@ -299,7 +300,7 @@ export function FleetPage({
                           heading={
                             by === "agents" ? (
                               <>
-                                <AgentBadge size="md" agent={{ name: g.label, slug: g.key, color: infoOf(g.key)?.color ?? null }} />
+                                <AgentBadge size="sm" agent={{ name: g.label, slug: g.key, color: infoOf(g.key)?.color ?? null }} />
                                 {g.label}
                               </>
                             ) : (
@@ -325,31 +326,32 @@ export function FleetPage({
             ) : null}
           </div>
         </div>
-        {detail && (
-          <div ref={detailRef} className="w-[400px] shrink-0 overflow-y-auto [@container(max-width:719px)]:w-full">
-            <FleetDetails
-              item={detail}
-              info={infoOf(detail.task.agentSlug)}
-              storeJob={isTaskRow(detail.task) ? findJobById(jobs, detail.task.jobId) : undefined}
-              skew={skews[detail.task.jobId] ?? skewOf(skews, jobs, detail.task.jobId)}
-              now={now}
-              chatName={chatNameOf(detail.task.askedBy.by === "manta" ? detail.task.askedBy.sessionId : null)}
-              offline={offline}
-              resumeBlocked={resumeBlocked}
-              openBusy={busyId === rowKey(detail.task)}
-              canOpen={canOpen(detail.task)}
-              actionBusy={actionBusy === detail.task.jobId}
-              busyJobId={actionBusy}
-              error={errors[detail.task.jobId] ?? null}
-              errors={errors}
-              agentName={agentName}
-              onClose={() => setDetailId(null)}
-              onOpen={(row) => void openRow(row)}
-              onStop={setStopTarget}
-              onResume={(t) => void resume(t)}
-            />
-          </div>
-        )}
+        <SlidePanel open={detail != null} testId="fleet-details-panel">
+          {detail && (
+            <div ref={detailRef} className="h-full overflow-y-auto">
+              <FleetDetails
+                item={detail}
+                info={infoOf(detail.task.agentSlug)}
+                storeJob={isTaskRow(detail.task) ? findJobById(jobs, detail.task.jobId) : undefined}
+                now={now}
+                chatName={chatNameOf(detail.task.askedBy.by === "manta" ? detail.task.askedBy.sessionId : null)}
+                offline={offline}
+                resumeBlocked={resumeBlocked}
+                openBusy={busyId === rowKey(detail.task)}
+                canOpen={canOpen(detail.task)}
+                actionBusy={actionBusy === detail.task.jobId}
+                busyJobId={actionBusy}
+                error={errors[detail.task.jobId] ?? null}
+                errors={errors}
+                agentName={agentName}
+                onClose={() => setDetailId(null)}
+                onOpen={(row) => void openRow(row)}
+                onStop={setStopTarget}
+                onResume={(t) => void resume(t)}
+              />
+            </div>
+          )}
+        </SlidePanel>
       </div>
 
       <StopTaskDialog
@@ -366,12 +368,6 @@ export function FleetPage({
       </div>
     </div>
   );
-}
-
-/** The store keys a job's clock skew by its child session id (see `jobSkew`); the page knows the job id. */
-function skewOf(skews: Record<string, number>, jobs: Record<string, { id: string; childSessionID: string | null }>, jobId: string): number | undefined {
-  const job = Object.values(jobs).find((j) => j.id === jobId);
-  return job?.childSessionID ? skews[job.childSessionID] : undefined;
 }
 
 export { AgentWho };

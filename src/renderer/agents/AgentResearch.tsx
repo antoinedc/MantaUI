@@ -7,8 +7,8 @@
 // entries, and holds the refresh control.
 
 import { useState } from "react";
-import { BookOpen, ChevronRight } from "lucide-react";
-import type { AgentProfile, AgentResearchEntry } from "../../shared/types";
+import { BookOpen, ChevronRight, Lock } from "lucide-react";
+import type { AgentProfile, AgentResearchEntry, AgentResearchLine } from "../../shared/types";
 import { Pill } from "../Pill";
 import { researchMeta } from "../ResearchRows";
 import { BlockTitle } from "./AgentsParts";
@@ -93,6 +93,64 @@ function EntryRow({ entry, defaultOpen }: { entry: AgentResearchEntry; defaultOp
   );
 }
 
+/**
+ * What this agent searches (research layer US5): the box's enabled sources in priority order, private ones marked, and the library's size.
+ * The same for every agent, so it is read-only and points at Settings. A source the web turned off is simply absent, and the line says why.
+ */
+function SourcesLine({ line, name }: { line: AgentResearchLine; name: string }) {
+  const webOff = !line.sources.some((s) => s.id === "web");
+  const lib = line.library;
+  return (
+    <section data-testid="profile-sources" aria-labelledby="profile-sources-h">
+      <h2 id="profile-sources-h" className="sr-only">
+        What {name} searches
+      </h2>
+      <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-label max-[520px]:grid-cols-1 max-[520px]:gap-y-1">
+        <dt className="text-text-faint">Searches, in order</dt>
+        <dd className="m-0 min-w-0 text-text max-[520px]:mb-2">
+          <ol className="m-0 inline list-none p-0">
+            {line.sources.map((s, i) => (
+              <li key={s.id} className="inline">
+                {s.name}
+                {s.private && (
+                  <span className="ml-1 inline-flex align-[-2px] text-accent-tx" title="Private: may receive project details; never quoted or named">
+                    <Lock size={12} aria-hidden="true" />
+                    <span className="sr-only">(private)</span>
+                  </span>
+                )}
+                {i < line.sources.length - 1 && (
+                  <span aria-hidden="true" className="text-text-faint">
+                    {" · "}
+                  </span>
+                )}
+              </li>
+            ))}
+          </ol>
+          {webOff && <span className="text-text-faint"> · Web is off</span>}
+        </dd>
+        {lib && (
+          <>
+            <dt className="text-text-faint">Library</dt>
+            <dd className="m-0 text-text">
+              {lib.entries} {lib.entries === 1 ? "entry" : "entries"} · {lib.savedByAgent > 0 ? `${lib.savedByAgent} saved by ${name}` : `none saved by ${name} yet`}
+            </dd>
+          </>
+        )}
+      </dl>
+      <p className="m-0 mt-2 flex flex-wrap gap-x-3 gap-y-1 border-b border-border-subtle pb-4 text-meta text-text-faint">
+        <span>The same for every agent on this box.</span>
+        <button
+          type="button"
+          className="font-medium text-accent-tx hover:underline"
+          onClick={() => window.dispatchEvent(new CustomEvent("manta-open-settings", { detail: { section: "research" } }))}
+        >
+          Change in Settings → Research sources
+        </button>
+      </p>
+    </section>
+  );
+}
+
 export function AgentResearch({ profile, onChanged }: { profile: AgentProfile; onChanged: () => void }) {
   const entries = profile.research;
   const health = researchHealth(entries);
@@ -100,6 +158,8 @@ export function AgentResearch({ profile, onChanged }: { profile: AgentProfile; o
   return (
     <TwoColumn
       main={
+        <>
+        {profile.researchLine && <SourcesLine line={profile.researchLine} name={profile.info.name} />}
         <section data-testid="research-main">
           <BlockTitle>Research it relies on</BlockTitle>
           {entries.length === 0 ? (
@@ -114,6 +174,7 @@ export function AgentResearch({ profile, onChanged }: { profile: AgentProfile; o
             </ul>
           )}
         </section>
+        </>
       }
       pane={
         <Pane label="Research">

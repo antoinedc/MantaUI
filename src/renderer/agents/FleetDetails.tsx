@@ -1,52 +1,57 @@
 // ===== Fleet's Details (the task side panel, trimmed — mockup v10) =====
 //
-// The technical record of one task, one click from its row: status, agent, project, who asked, what it is doing now, when it
-// started, its branch, its checklist (live: it comes from the chat store's job, which the box's updates keep current), and the
-// two actions that belong to the task: Open session, and Stop (behind a confirmation) or Resume. An ended task shows its outcome,
-// its one sentence and the technical record. Esc closes it; below 720 px of page body it takes the list's place.
+// One task, one click from its row, kept short: its status with what it is doing now (live: it comes from the chat store's job,
+// which the box's updates keep current; an in-progress task spins), a running task's checklist, who and where (agent, project, who asked, the model), the jobs
+// beneath it, and the actions that belong to the task: Open session, and Stop (behind a confirmation) or Resume. An ended task shows
+// its outcome, its one sentence and the facts the sentence leaves out. What the row already says (when it started or ended) and the
+// branch are not repeated. Esc closes it; below 720 px of page body it takes the list's place. It sits in a SlidePanel.
 
 import { X } from "lucide-react";
+import type { ReactNode } from "react";
 import type { AgentInfo, DelegateJob, FleetEnded, FleetSub, FleetTask } from "../../shared/types";
 import { AgentBadge } from "../AgentBadge";
 import { Button } from "../Button";
-import { formatClockTime } from "../chatUtils";
 import { IconButton } from "../IconButton";
-import { boxNow, relativeAgo } from "../jobProgress";
+import { Spinner } from "../BackgroundCards";
 import { useTaskModelLabel } from "../taskModel";
-import { SECONDARY_BTN } from "./FleetRows";
-import { askedByWho, endedBadge, fallbackAgentName, isTaskRow, statusView, subStatusLabel, UNREACHABLE_TITLE } from "./fleetView";
+import { SECONDARY_BTN, StatusLead } from "./FleetRows";
+import { askedByWho, endedBadge, factsWithoutBranch, fallbackAgentName, isTaskRow, statusView, subStatusLabel, UNREACHABLE_TITLE } from "./fleetView";
 
-const DL = "mt-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-label";
-const H3 = "m-0 mb-[6px] mt-5 text-meta font-semibold text-text-muted";
+const DL = "m-0 grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-5 gap-y-3 text-label";
+const H3 = "m-0 mb-3 text-meta font-semibold text-text-muted";
+/** The panel's body: sections a clear step apart, with room at the edges. */
+const BODY = "flex flex-col gap-6 px-5 pb-8 pt-2 text-label leading-normal";
 
-function Row({ k, children, mono = false }: { k: string; children: React.ReactNode; mono?: boolean }) {
+function Row({ k, children }: { k: string; children: ReactNode }) {
   return (
     <>
       <dt className="text-text-muted">{k}</dt>
-      <dd className={`m-0 break-words [overflow-wrap:anywhere] ${mono ? "font-mono text-meta" : ""}`}>{children}</dd>
+      <dd className="m-0 break-words [overflow-wrap:anywhere]">{children}</dd>
     </>
   );
 }
 
 export type DetailsItem = { kind: "running"; task: FleetTask } | { kind: "ended"; task: FleetEnded };
 
+type ActionErrors = Record<string, { kind: "stop" | "resume"; text: string }>;
+
 /**
  * What runs beneath a session row (spec §5b): each subagent / helper job as title + status (and its agent). A paused job has its own
  * Resume; nothing here is a row of the Fleet list.
  */
-function Subs({ subs, agentName, offline, resumeBlocked, busyJob, errors, onResume }: { subs: ReadonlyArray<FleetSub>; agentName: (slug: string) => string; offline: boolean; resumeBlocked: string | null; busyJob: string | null; errors: Record<string, { kind: "stop" | "resume"; text: string }>; onResume: (job: { jobId: string; title: string }) => void }) {
+function Subs({ subs, agentName, offline, resumeBlocked, busyJob, errors, onResume }: { subs: ReadonlyArray<FleetSub>; agentName: (slug: string) => string; offline: boolean; resumeBlocked: string | null; busyJob: string | null; errors: ActionErrors; onResume: (job: { jobId: string; title: string }) => void }) {
   if (subs.length === 0) return null;
   const off = offline ? UNREACHABLE_TITLE : undefined;
   return (
-    <>
+    <section>
       <h3 className={H3}>Subagents and jobs · {subs.length}</h3>
-      <ul className="m-0 list-none p-0" data-testid="fleet-details-subs">
+      <ul className="m-0 flex list-none flex-col gap-4 p-0" data-testid="fleet-details-subs">
         {subs.map((s) => {
           const st = subStatusLabel(s.status);
           const err = s.jobId ? errors[s.jobId] : undefined;
           return (
-            <li key={s.key} data-testid="fleet-details-sub" data-status={s.status} className="flex flex-wrap items-start gap-x-2 gap-y-1 border-b border-border-subtle py-[6px]">
-              <span aria-hidden="true" className={`mt-[5px] h-2 w-2 shrink-0 rounded-full ${st.tone === "ok" ? "bg-ok" : st.tone === "bad" ? "bg-danger" : "bg-text-faint"}`} />
+            <li key={s.key} data-testid="fleet-details-sub" data-status={s.status} className="flex flex-wrap items-start gap-x-3 gap-y-1">
+              <StatusLead tone={st.tone} />
               <span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
                 <span className="block text-text">{s.title}</span>
                 <span className="block text-meta text-text-muted">
@@ -68,7 +73,7 @@ function Subs({ subs, agentName, offline, resumeBlocked, busyJob, errors, onResu
           );
         })}
       </ul>
-    </>
+    </section>
   );
 }
 
@@ -76,7 +81,6 @@ export function FleetDetails({
   item,
   info,
   storeJob,
-  skew,
   now,
   chatName,
   offline,
@@ -95,9 +99,8 @@ export function FleetDetails({
 }: {
   item: DetailsItem;
   info: AgentInfo | undefined;
-  /** The chat store's record of the same task: the live checklist and "now". */
+  /** The chat store's record of the same task: its live "now" line. */
   storeJob: DelegateJob | undefined;
-  skew: number | undefined;
   now: number;
   chatName: string | null;
   offline: boolean;
@@ -109,7 +112,7 @@ export function FleetDetails({
   busyJobId: string | null;
   error: { kind: "stop" | "resume"; text: string } | null;
   /** Every failed Resume by job id (the jobs beneath a row have their own). */
-  errors: Record<string, { kind: "stop" | "resume"; text: string }>;
+  errors: ActionErrors;
   agentName: (slug: string) => string;
   onClose: () => void;
   onOpen: (task: FleetTask | FleetEnded) => void;
@@ -122,10 +125,9 @@ export function FleetDetails({
   const view = storeJob?.view;
   const modelLabel = useTaskModelLabel(task.model ?? storeJob?.modelUsed);
   const steps = view?.steps ?? null;
-  const box = boxNow(now, skew);
 
   const header = (
-    <div className="flex items-start gap-2 px-4 pb-[10px] pt-[14px]">
+    <div className="flex items-start gap-3 px-5 pb-3 pt-5">
       <h2 id="fleet-details-title" className="m-0 min-w-0 flex-1 break-words text-prose font-semibold leading-snug [overflow-wrap:anywhere]">
         {task.title}
       </h2>
@@ -133,8 +135,8 @@ export function FleetDetails({
     </div>
   );
 
-  const common = (
-    <>
+  const who = (
+    <dl className={DL}>
       <Row k="Agent">
         <span className="inline-flex items-center gap-2">
           <AgentBadge size="sm" agent={{ name: agentName, slug: task.agentSlug, color: info?.color ?? null }} />
@@ -148,35 +150,31 @@ export function FleetDetails({
           <span data-testid="fleet-details-model">{modelLabel}</span>
         </Row>
       )}
-    </>
+    </dl>
   );
 
   if (item.kind === "ended") {
     const e = item.task;
     const badge = endedBadge(e.outcome);
+    const facts = factsWithoutBranch(e.facts);
     return (
       <aside aria-labelledby="fleet-details-title" data-testid="fleet-details" data-kind="ended" className="flex min-h-full min-w-0 flex-col border-l border-border bg-bg-elev">
         {header}
-        <div className="px-4 pb-5 text-label leading-normal">
-          <p className="m-0 text-text">
-            <b className="font-semibold">{badge.label}.</b> {e.sentence}
-          </p>
-          <dl className={DL}>
-            {common}
-            <Row k="Ended">{relativeAgo(now - e.endedAt)}</Row>
-          </dl>
-          <h3 className={H3}>Technical record</h3>
-          <p className="m-0 break-words text-text-muted">{e.facts}</p>
-          {e.branch && (
-            <dl className={DL}>
-              <Row k="Branch" mono>
-                {e.branch}
-              </Row>
-            </dl>
-          )}
+        <div className={BODY}>
+          <section>
+            <p className="m-0 text-body text-text">
+              <b className="font-semibold">{badge.label}.</b> {e.sentence}
+            </p>
+            {facts && (
+              <p data-testid="fleet-details-facts" className="m-0 mt-2 break-words text-text-muted">
+                {facts}
+              </p>
+            )}
+          </section>
+          {who}
           <Subs subs={e.subs ?? []} agentName={nameOf} offline={offline} resumeBlocked={resumeBlocked} busyJob={null} errors={errors} onResume={onResume} />
           {canOpen && (
-            <div className="mt-5 flex flex-wrap gap-2">
+            <div className="flex flex-wrap gap-2">
               <Button tone="primary" onClick={() => onOpen(e)} disabled={offline || openBusy} title={off}>
                 {openBusy ? "Opening…" : "Open session"}
               </Button>
@@ -192,64 +190,63 @@ export function FleetDetails({
   const isTask = isTaskRow(t);
   const paused = t.status === "paused-by-you" && isTask;
   // the box's own line, unless the live job record has a fresher one
-  const nowLine = (isTask ? view?.headline : null) || t.oneLiner || (isTask ? "" : (view?.headline ?? ""));
+  const nowLine = t.status === "paused-by-you" ? "" : (isTask ? view?.headline : null) || t.oneLiner || (isTask ? "" : (view?.headline ?? ""));
   return (
     <aside aria-labelledby="fleet-details-title" data-testid="fleet-details" data-kind="running" className="flex min-h-full min-w-0 flex-col border-l border-border bg-bg-elev">
       {header}
-      <div className="px-4 pb-5 text-label leading-normal">
-        <div className="flex items-start gap-2">
-          <span aria-hidden="true" className={`mt-[5px] h-2 w-2 shrink-0 rounded-full ${status.tone === "ok" ? "bg-ok" : "bg-text-faint"}`} />
-          <span>
-            {status.label}
-            {status.sub && <span className="text-text-muted"> · {status.sub}</span>}
-          </span>
-        </div>
-        <dl className={DL}>
-          {common}
-          {t.status !== "paused-by-you" && nowLine && <Row k="Now">{nowLine}</Row>}
-          {t.status !== "paused-by-you" && t.startedAt > 0 && (
-            <Row k="Started">
-              {formatClockTime(t.startedAt)} · {relativeAgo(box - t.startedAt)}
-            </Row>
+      <div className={BODY}>
+        <section data-testid="fleet-details-status">
+          <div className="flex items-center gap-2 text-body font-medium text-text">
+            <StatusLead tone={status.tone} centered />
+            <span>
+              {status.label}
+              {status.sub && <span className="font-normal text-text-muted"> · {status.sub}</span>}
+            </span>
+          </div>
+          {nowLine && (
+            <p data-testid="fleet-details-now" className="m-0 mt-2 break-words pl-[18px] text-text-muted">
+              {nowLine}
+            </p>
           )}
-          {isTask && (
-            <Row k="Branch" mono>
-              {t.branch ?? "—"}
-            </Row>
-          )}
-        </dl>
-        {isTask && (
-          <>
-            <h3 className={H3}>Checklist{steps && steps.total > 0 ? ` · ${steps.done} of ${steps.total} done` : ""}</h3>
-            {steps && steps.items.length > 0 ? (
-              <ol className="m-0 list-none p-0" data-testid="fleet-details-checklist">
-                {steps.items.map((s, i) => (
-                  <li key={i} className="flex items-start gap-2 border-b border-border-subtle py-[5px]">
-                    <span
-                      aria-hidden="true"
-                      className={`mt-[2px] inline-grid h-4 w-4 shrink-0 place-items-center rounded-full text-[10px] ${s.status === "done" ? "bg-accent-solid text-on-accent" : s.status === "current" && !paused ? "shadow-[inset_0_0_0_2px_var(--accent)]" : "shadow-[inset_0_0_0_1px_var(--border-strong)]"}`}
-                    >
-                      {s.status === "done" ? "✓" : ""}
-                    </span>
-                    <span className={`min-w-0 flex-1 ${s.status === "current" && !paused ? "font-semibold" : ""}`}>
+        </section>
+        {isTask && steps && steps.items.length > 0 && (
+          <section>
+            <h3 className={H3}>Checklist{steps.total > 0 ? ` · ${steps.done} of ${steps.total} done` : ""}</h3>
+            <ol className="m-0 flex list-none flex-col gap-2 p-0" data-testid="fleet-details-checklist">
+              {steps.items.map((s, i) => {
+                const current = s.status === "current" && !paused;
+                return (
+                  <li key={i} className="flex items-start gap-3">
+                    {current ? (
+                      <span aria-hidden="true" className="mt-[3px] inline-grid h-4 w-4 shrink-0 place-items-center">
+                        <Spinner />
+                      </span>
+                    ) : (
+                      <span
+                        aria-hidden="true"
+                        className={`mt-[3px] inline-grid h-4 w-4 shrink-0 place-items-center rounded-full text-[10px] ${s.status === "done" ? "bg-accent-solid text-on-accent" : "shadow-[inset_0_0_0_1px_var(--border-strong)]"}`}
+                      >
+                        {s.status === "done" ? "✓" : ""}
+                      </span>
+                    )}
+                    <span className={`min-w-0 flex-1 break-words [overflow-wrap:anywhere] ${current ? "font-semibold" : ""}`}>
                       {s.text}
-                      <span className="sr-only">{s.status === "done" ? " (done)" : s.status === "current" && !paused ? " (current step)" : " (to do)"}</span>
+                      <span className="sr-only">{s.status === "done" ? " (done)" : current ? " (current step)" : " (to do)"}</span>
                     </span>
                   </li>
-                ))}
-              </ol>
-            ) : (
-              <p className="m-0 text-text-muted">The agent hasn’t written its checklist yet.</p>
-            )}
-          </>
+                );
+              })}
+            </ol>
+          </section>
         )}
+        {who}
         <Subs subs={t.subs ?? []} agentName={nameOf} offline={offline} resumeBlocked={resumeBlocked} busyJob={busyJobId} errors={errors} onResume={onResume} />
         {error && (
-          <p role="alert" data-testid="fleet-details-error" className="m-0 mt-[10px] break-words rounded-sm bg-danger-bg px-[10px] py-2">
+          <p role="alert" data-testid="fleet-details-error" className="m-0 break-words rounded-sm bg-danger-bg px-3 py-2">
             <b className="font-semibold text-danger">{error.kind === "stop" ? "Couldn’t stop it." : "Couldn’t resume it."}</b> {error.text}
           </p>
         )}
-        <div className="mt-5 flex flex-wrap gap-2">
+        <div className="flex flex-wrap gap-2">
           {canOpen && (
             <Button tone="primary" onClick={() => onOpen(t)} disabled={offline || openBusy} title={off}>
               {openBusy ? "Opening…" : "Open session"}

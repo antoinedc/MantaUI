@@ -125,31 +125,36 @@ export function shapeFleetTasks({ rounds, now, slugOfJob, projectOf, verdictOf, 
   rounds = rounds.filter((j) => j?.specialist === true);
   const jobById = new Map(rounds.map((j) => [j.id, j]));
   const statusOf = (sid) => (sid ? (sessions?.statusOf?.(sid) ?? {}) : {});
-  // a task an agent started from its own conversation: its own row, so the conversation's row never lists it (nor anything beneath it)
-  const isChatNode = (n) => !!n?.job && isChatTask(jobById.get(n.job.id));
-  const chatNodes = new Map(); // chat task job id → its tree node (its subagents are that row's subs)
-  const collectChatNodes = (n) => {
+  // An agent's task that is running or paused (a handoff from the lead, a task from an agent's own conversation) is its OWN row — the
+  // agent doing the work — so the row of the session that started it never lists it (nor anything beneath it). A finished one is not
+  // lifted: it stays a "finished" item in its parent's subs.
+  const isLiveJobNode = (n) => {
+    const j = n?.job ? jobById.get(n.job.id) : null;
+    return !!j && (j.status === "running" || j.status === "paused");
+  };
+  const isLiftedNode = (n) => !!n?.job && (isChatTask(jobById.get(n.job.id)) || isLiveJobNode(n));
+  const jobNodes = new Map(); // job id → its tree node (its subagents are that row's subs)
+  const collectJobNodes = (n) => {
     for (const c of n.children ?? []) {
-      if (isChatNode(c)) chatNodes.set(c.job.id, c);
-      collectChatNodes(c);
+      if (isLiftedNode(c)) jobNodes.set(c.job.id, c);
+      collectJobNodes(c);
     }
   };
   /** The project a row shows: the task's own (an agent-chat task names it), else the one owning its folder. */
   const projectFor = (j) => (isChatTask(j) && j.project?.slug && j.project?.name ? { slug: j.project.slug, name: j.project.name } : projectOf(j));
 
   // ---- the session tree: every root with what is beneath it ----
-  const entries = []; // { key, project, root, subs: [{node|job}], jobIds }
+  const entries = []; // { key, project, root, below: [node], lifted: Set<job id> }
   const rootOf = new Map(); // session id → entry
   for (const p of sessions?.projects ?? []) {
     for (const root of p.tree ?? []) {
       if (!root?.sessionId) continue; // a terminal window has no session: never a row
-      collectChatNodes(root);
-      const below = descendantsOf(root, isChatNode);
-      const entry = { key: root.sessionId, project: p, root, below, extra: [], jobIds: new Set(root.job ? [root.job.id] : []) };
-      for (const n of [root, ...below]) {
-        if (n.sessionId) rootOf.set(n.sessionId, entry);
-        if (n.job) entry.jobIds.add(n.job.id);
-      }
+      collectJobNodes(root);
+      const below = descendantsOf(root, isLiftedNode);
+      // agent tasks lifted out beneath this root: whatever busy it reports is theirs, not the root's own work
+      const lifted = new Set(descendantsOf(root).filter(isLiveJobNode).map((n) => n.job.id));
+      const entry = { key: root.sessionId, project: p, root, below, lifted };
+      for (const n of [root, ...below]) if (n.sessionId) rootOf.set(n.sessionId, entry);
       entries.push(entry);
     }
   }
@@ -196,24 +201,14 @@ export function shapeFleetTasks({ rounds, now, slugOfJob, projectOf, verdictOf, 
     };
   };
 
-  // ---- jobs the tree doesn't show: folded under their parent session's root when it has one, else a row of their own ----
+  // ---- every running or paused agent task is a row: its own tree root, else a row of its own (never folded under the session that started it) ----
   const orphans = [];
   const live = rounds.filter((j) => j.status === "running" || j.status === "paused");
   for (const j of live) {
-    // an agent-chat task is never folded under its conversation: its own tree root is its row, else it is a row of its own
-    if (isChatTask(j)) {
-      if (!ownRootJobIds.has(j.id)) orphans.push(j);
-      continue;
-    }
-    const entry = entryOfJob(j);
-    if (entry && entry.root.job?.id !== j.id) {
-      if (!entry.jobIds.has(j.id)) {
-        entry.jobIds.add(j.id);
-        entry.extra.push(j);
-      }
-    } else if (!entry) {
-      orphans.push(j);
-    }
+    if (ownRootJobIds.has(j.id)) continue;
+    orphans.push(j);
+    const parent = entryOfJob(j);
+    if (parent) parent.lifted.add(j.id);
   }
 
   const running = [];
@@ -221,9 +216,10 @@ export function shapeFleetTasks({ rounds, now, slugOfJob, projectOf, verdictOf, 
     const { root, project: p } = entry;
     const rootJob = root.job ? (jobById.get(root.job.id) ?? null) : null;
     const rootJobStatus = root.job?.status ?? rootJob?.status ?? null;
-    const subs = [...entry.below.map(subOfNode), ...entry.extra.map(subOfJob)];
+    const subs = entry.below.map(subOfNode);
     const own = statusOf(root.sessionId);
-    const anyRunning = own.busy === true || own.running === true || rootJobStatus === "running" || subs.some((s) => s.status === "in-progress");
+    // `busy` also counts what runs beneath: when that is agent tasks, they are rows of their own and the root is not working
+    const anyRunning = own.running === true || (own.busy === true && entry.lifted.size === 0) || rootJobStatus === "running" || subs.some((s) => s.status === "in-progress");
     const anyPaused = rootJobStatus === "paused" || subs.some((s) => s.status === "paused-by-you");
     if (!anyRunning && !anyPaused) continue;
     const paused = !anyRunning;
@@ -231,7 +227,7 @@ export function shapeFleetTasks({ rounds, now, slugOfJob, projectOf, verdictOf, 
     const dir = rootDirectory(p, root, rootJob);
     const proj = (rootJob ? projectFor(rootJob) : null) ?? sessions.projectOfDir?.(dir) ?? null;
     // when it was paused: the row's own job, else the newest pause among the jobs beneath it
-    const pausedBeneath = [...entry.extra, ...entry.below.map((n) => (n.job ? jobById.get(n.job.id) : null))].filter((j) => j?.status === "paused");
+    const pausedBeneath = entry.below.map((n) => (n.job ? jobById.get(n.job.id) : null)).filter((j) => j?.status === "paused");
     const pausedAt = paused ? (rootJob?.pausedAt ?? pausedBeneath.map((j) => j.pausedAt ?? 0).sort((a, b) => b - a)[0] ?? null) : null;
     running.push({
       key: isTask ? root.job.id : root.sessionId,
@@ -264,7 +260,7 @@ export function shapeFleetTasks({ rounds, now, slugOfJob, projectOf, verdictOf, 
       oneLiner: lineOf({ sessionId: j.childSessionID ?? null, jobProgress: j.jobProgress ?? null, job: j }) || "",
       status: j.status === "paused" ? "paused-by-you" : "in-progress",
       pausedAt: j.status === "paused" ? (j.pausedAt ?? null) : null,
-      subs: chatNodes.has(j.id) ? descendantsOf(chatNodes.get(j.id)).map(subOfNode) : [],
+      subs: jobNodes.has(j.id) ? descendantsOf(jobNodes.get(j.id), isLiftedNode).map(subOfNode) : [],
     });
   }
   running.sort((a, b) => (a.status === b.status ? b.startedAt - a.startedAt : a.status === "in-progress" ? -1 : 1));
