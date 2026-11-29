@@ -759,26 +759,6 @@ dialog form{display:flex;justify-content:flex-end;gap:8px;margin-top:16px;flex-w
 
 /* quiet projects: one line each */
 .quiet{margin-top:var(--sp-10)}
-/* scheduled work: a third status + a compact list (box facts, no model) */
-.pst.sched{color:var(--tx1)}
-.pst.sched .ic{width:14px;height:14px;color:var(--info)}
-.sched{list-style:none;margin:0;padding:0}
-.sched li{display:grid;grid-template-columns:minmax(0,1fr);gap:0 16px;padding:7px 0;border-top:1px solid var(--border-subtle);font-size:13px;line-height:1.45}
-.sched li:last-child{border-bottom:1px solid var(--border-subtle)}
-@container col (min-width:560px){.pgrid:not(.two) .sched li,.prj.onsched .sched li{grid-template-columns:minmax(0,1fr) auto;align-items:baseline}}
-.sched .sn{border:0;background:none;padding:0;margin:0;text-align:left;font-size:13px;font-weight:500;color:var(--tx1);border-radius:var(--r-xs);overflow-wrap:anywhere;min-height:24px}
-.sched .sn:hover{text-decoration:underline;text-decoration-color:var(--border-strong);text-underline-offset:2px}
-.sched .sc{color:var(--tx2);font-variant-numeric:tabular-nums}
-.sched .sl{grid-column:1/-1;color:var(--tx2);overflow-wrap:anywhere}
-.sched .sl b{font-weight:500;color:var(--tx1)}
-.sched .sl.bad b{color:var(--danger)}
-details.smore>summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;gap:6px;min-height:28px;margin-top:4px;font-size:13px;font-weight:500;color:var(--tx2);border-radius:var(--r-xs)}
-details.smore>summary::-webkit-details-marker{display:none}
-details.smore>summary:hover{color:var(--tx1)}
-details.smore[open]>summary{display:none}
-.sub-h.sp{margin-top:var(--sp-6)}
-.prj.onsched .sched{margin-top:4px}
-.prj.onsched .sched>li:first-child{border-top:0}
 
 .qrow{display:grid;grid-template-columns:minmax(0,1fr);gap:2px 16px;padding:10px 0;border-bottom:1px solid var(--border-subtle)}
 @container col (min-width:560px){.qrow{grid-template-columns:180px minmax(0,1fr) auto;align-items:baseline}}
@@ -829,7 +809,7 @@ details.smore[open]>summary{display:none}
   <h3>How to use it</h3>
   <ul>
     <li>Switchers: <b>Version</b> (what we'd build first vs. where it's heading), State, width, theme. URL: <code>?x=v1|dir&amp;s=&lt;state&gt;&amp;w=fit|900|1280&amp;t=light|dark</code>.</li>
-    <li>Mock behaviour: a task line in "Working now" opens Details (Esc or × closes) and its Open session would open the session; "Review →" / "Answer →" would open Needs you (here they only announce it); "Read more" / "Read less" expands or collapses a summary in place (MantaUI starts expanded in Ideal to show both cases); a Scheduled name would open the routine on the Routines page, or the chat a follow-up runs in (here it only announces it); the Agents tab shows a note, since that view doesn't change. Nothing talks to a box.</li>
+    <li>Mock behaviour: a task line in "Working now" opens Details (Esc or × closes) and its Open session would open the session; "Review →" / "Answer →" would open Needs you (here they only announce it); "Read more" / "Read less" expands or collapses a summary in place (MantaUI starts expanded in Ideal to show both cases); the Agents tab shows a note, since that view doesn't change. Nothing talks to a box.</li>
     <li>All summaries, phrases, stages and estimates are examples of what a model would write from the project's tasks. Design note: <code>docs/screens/fleet/projects-overview.md</code>.</li>
   </ul>
 </details>
@@ -843,19 +823,12 @@ const P=[
   fallback:'It’s waiting on your decision.',
   need:{h:'1 decision is waiting for you',s:'Give the audio test more time, or drop it?',age:'2 h'},
   working:[],
-  sched:[{name:'Transcription queue check',kind:'routine',cad:'every hour',next:'in 20 min',last:'queue empty'}],
   prog:{fin:['Speaker names in transcript exports'],now:[['Checking exports on real recordings','waiting on you','wait']],left:['Export to Word documents'],
    est:{txt:'about 1 day of work',conf:'Low confidence',why:'Based on 2 similar tasks. Doesn’t count the time it waits for your decision.'}}},
  {id:'mantaui',name:'MantaUI',status:'ok',updated:'12 min ago',
   summary:'The team is finishing the new way of managing agents. Dev is letting agents take on several jobs at once and fixing a phone-app crash; Product Designer is simplifying each agent’s profile page, and the Architect is refreshing Dev’s know-how on testing tools. Starting work from an agent’s own chat and choosing the AI model per job are finished and merged, not released yet. The daily release health check has found no new errors, and a reminder to push the release is set for 17:00. Next up is the project overview in Fleet.',
   fallback:'3 agents are working on 4 tasks in this project. 2 tasks finished today.',
   working:[{agent:'dev',what:'Fixing a phone-app crash on reopen',for:'9 min',task:'t5'},{agent:'dev',what:'Letting agents take on several jobs at once',for:'18 min',task:'t1'},{agent:'pd',what:'A simpler agent profile page',for:'22 min',task:'t2'},{agent:'arch',what:'Keeping Dev’s testing know-how current',for:'41 min',task:'t4'}],
-  sched:[
-   {name:'Release health check',kind:'routine',cad:'daily until 5 Dec',next:'tomorrow 9:00',last:'no new errors'},
-   {name:'Remind me to push the release',kind:'follow-up',cad:'once',next:'today 17:00',last:null},
-   {name:'Open pull requests summary',kind:'routine',cad:'every weekday',next:'tomorrow 9:30',last:'3 waiting for review'},
-   {name:'Dependency audit',kind:'routine',cad:'every Monday',next:'Mon 8:00',last:'all clear'},
-   {name:'Docs link check',kind:'routine',cad:'every Sunday',next:'Sun 22:00',last:'didn’t finish',bad:true}],
   prog:{fin:['Agents start work from their own chat','Choosing which AI model does a job','The redesigned Fleet page'],
    now:[['Handing several jobs to agents at once','nearly done','near'],['Phone app crash on reopen','just started',''],['Simpler agent profile page','about halfway',''],['Agents’ know-how on testing tools','just started','']],
    left:['A project overview in Fleet (this page)','Agents learning from your corrections'],
@@ -867,14 +840,10 @@ const P=[
   working:[{agent:'dev',what:'Upgrading the file browser',for:'34 min',task:'t3'}],
   prog:{fin:['Page numbers on the block list'],now:[['File browser upgrade','about a third','']],left:[],
    est:{noplan:true}}},
- // Only scheduled work: its own status, a compact section with the schedule, no summary, no Working now.
- {id:'leasebot',name:'Leasebot',status:'sched',
-  sched:[{name:'Weekly check for outdated software',kind:'routine',cad:'every Monday',next:'Mon 9:00',last:'2 updates found, nothing urgent'},
-         {name:'Listing sync check',kind:'routine',cad:'daily',next:'tomorrow 6:00',last:'all listings in sync'}],
-  working:[]},
 ];
 const QUIET=[
  {name:'Ronda',line:'Nothing running. Last work: the pricing page wording was reviewed.',ago:'8 h ago'},
+ {name:'Leasebot',line:'Weekly check for outdated software: found two updates, nothing urgent.',ago:'2 days ago'},
  {name:'Polymarket-mm',line:'Paused by you: splitting trading settings by market.',ago:'yesterday'},
 ];
 const T={
@@ -882,7 +851,7 @@ const T={
  t2:{agent:'pd',project:'MantaUI',title:'Mock up a simpler agent profile page',now:'drawing the Overview tab',started:'10:54',elapsed:'22 min',plan:['Read the current profile screens','Draft the simpler layout','Draw the Overview tab','Check it at 420, 900 and 1280 px'],done:2},
  t3:{agent:'dev',project:'Ethernal',title:'Upgrade the file tree in the explorer',now:'updating keyboard handling',started:'10:42',elapsed:'34 min',plan:['Read the v2 migration notes','Swap the tree adapter','Update keyboard handling','Run the explorer tests','Fix failing tests','Summarise the change'],done:2},
  t5:{agent:'dev',project:'MantaUI',title:'Fix the crash when the iOS app returns from the background',now:'reading the crash reports',started:'11:07',elapsed:'9 min',plan:['Read the crash reports','Find the cause','Fix it','Run the iOS tests','Summarise the change'],done:0},
- t6:{agent:'dev',project:'Leasebot',title:'Weekly check for outdated software',now:'comparing installed versions with the latest ones',started:'09:00',elapsed:'6 min',plan:['List what is installed','Check for newer versions','Check the security advisories','Write the report'],done:1,routine:'Weekly check for outdated software'},
+ t6:{agent:'dev',project:'Leasebot',title:'Weekly check for outdated software',now:'comparing installed versions with the latest ones',started:'09:00',elapsed:'6 min',plan:['List what is installed','Check for newer versions','Check the security advisories','Write the report'],done:1},
  t4:{agent:'arch',project:'MantaUI',title:"Update Dev's notes on testing tools",now:'reading the Vitest 4 release notes',started:'10:35',elapsed:'41 min',plan:['Check what the library already has','Search for changes since October','Read the Vitest 4 release notes','Read the Node test-runner changes','Save the findings','Propose a change to Dev if needed'],done:2},
 };
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -892,7 +861,6 @@ const I={
  x:'<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
  hand:'<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8 4.6v4M8 11v.3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
  err:'<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 4.8v3.8M8 10.8v.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>',
- clock:'<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 4.8V8l2.3 1.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
  chev:'<svg class="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M4 2l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>',
 };
 const lum=h=>{const c=[1,3,5].map(i=>parseInt(h.slice(i,i+2),16)/255).map(v=>v<=0.03928?v/12.92:Math.pow((v+0.055)/1.055,2.4));return .2126*c[0]+.7152*c[1]+.0722*c[2]};
@@ -903,30 +871,29 @@ const plural=(n,one,many)=>`${n} ${n===1?one:many}`;
 
 const q=new URLSearchParams(location.search);
 let ver=q.get('x')||'v1', state=q.get('s')||'ideal', fview='projects', detailId=null;
-const STATES=[['ideal','Ideal'],['schedrun','A scheduled check is running'],['onlysched','Only scheduled work'],['writing','Summary being written'],['sumfail','Summary couldn’t be written'],['empty','Nothing active'],['loading','Loading'],['unreachable','Box unreachable']];
+const STATES=[['ideal','Ideal'],['schedrun','A routine is running'],['writing','Summary being written'],['sumfail','Summary couldn’t be written'],['empty','Nothing active'],['loading','Loading'],['unreachable','Box unreachable']];
 const live=m=>{const l=document.getElementById('live');l.textContent='';setTimeout(()=>l.textContent=m,50)};
 const off=()=>state==='unreachable'?' disabled title="Unavailable until the box is reachable"':'';
 
-// Scheduled-only projects get a section but are not "active" (header count, empty state rule).
 function projects(){
   if(state==='empty')return [];
-  if(state==='onlysched')return P.filter(p=>p.status==='sched');
-  if(state==='schedrun')return P.map(p=>p.id!=='leasebot'?p:{...p,status:'ok',updated:'6 min ago',
-    summary:'Nothing is being built right now; Leasebot is only looked after by its scheduled checks. The weekly check for outdated software is running now; last week it found two updates, nothing urgent. The daily listing sync check has kept every listing in sync all week. No decisions are waiting for you, nothing is merged and waiting for a release, and nothing else is planned.',
-    working:[{agent:'dev',what:'Weekly check for outdated software',for:'6 min',task:'t6',routine:true}],
-    sched:p.sched.map(x=>x.name.startsWith('Weekly')?{...x,running:true}:x)});
+  // A routine run is an ordinary task row, so Leasebot is In progress while it runs (as built).
+  if(state==='schedrun')return [...P,{id:'leasebot',name:'Leasebot',status:'ok',updated:'6 min ago',
+    summary:'Nothing is being built right now. The weekly routine that checks for outdated software is running; last week it found two updates, nothing urgent. The daily listing sync routine has kept every listing in sync all week, and a follow-up in the Tenant emails chat resends the rent reminders on Friday. No decisions are waiting for you.',
+    fallback:'1 agent is working on this project.',
+    working:[{agent:'dev',what:'Weekly check for outdated software',for:'6 min',task:'t6'}]}];
   return P;
 }
+const QUIET_NOW=()=>state==='schedrun'?QUIET.filter(x=>x.name!=='Leasebot'):QUIET;
 // Read more state, per project; resets when the state switcher changes.
 let openSum=new Set();
 const initOpen=()=>{openSum=new Set(state==='ideal'?['mantaui']:[])};
-const active=()=>projects().filter(p=>p.status!=='sched');
+const active=()=>projects();
 function tasksRunning(){return active().reduce((n,p)=>n+p.working.length,0)}
 function agentsWorking(){return new Set(active().flatMap(p=>p.working.map(w=>w.agent))).size}
 
 function statusHtml(p){
   if(p.status==='urgent')return `<span class="pst urgent">${I.hand}Waiting on you</span>`;
-  if(p.status==='sched')return `<span class="pst sched">${I.clock}On a schedule</span>`;
   if(p.status==='ok')return `<span class="pst ok"><span class="dot ok" aria-hidden="true"></span>In progress</span>`;
   return `<span class="pst idle"><span class="dot idle" aria-hidden="true"></span>Quiet</span>`;
 }
@@ -942,18 +909,7 @@ function whoHtml(p){
   if(!p.working.length)return `<p class="who-none">${p.status==='urgent'?`Nobody is working on ${esc(p.name)} right now — it’s waiting on your decision.`:`Nobody is working on ${esc(p.name)} right now.`}</p>`;
   const by=new Map();p.working.forEach(w=>{if(!by.has(w.agent))by.set(w.agent,[]);by.get(w.agent).push(w)});
   return `<ul class="who">${[...by].map(([k,jobs])=>`<li>${av(k)}<div class="wt"><div class="nm">${AG[k].n}</div>
-    <ul class="jobs${jobs.length>1?' multi':''}">${jobs.map(w=>`<li><button class="ph" data-detail="${w.task}" aria-label="Details: ${esc(w.what)} (${AG[k].n})">${esc(w.what)}</button><span class="jm">${w.routine?'<span>scheduled ·</span>':''}<span>${w.for}</span><button class="act go" aria-label="Open session: ${esc(w.what)}"${off()}>Open session</button></span></li>`).join('')}</ul></div></li>`).join('')}</ul>`;
-}
-// Scheduled: what runs, how often, next run, last result. Box facts only. At most 3, then "and N more" (native details).
-function schedLine(x){
-  const last=x.last==null?(x.kind==='follow-up'?'':'not run yet'):x.last;
-  const what=x.kind==='follow-up'?'Follow-up in its chat':'Routine';
-  return `<li><button class="sn" data-sched="${esc(x.name)}" data-kind="${x.kind}" aria-label="${what}: ${esc(x.name)}. Open">${esc(x.name)}</button><span class="sc">${esc(x.cad)} · ${x.running?'running now':'next '+esc(x.next)}</span>${last?`<span class="sl${x.bad?' bad':''}">Last: <b>${esc(last)}</b></span>`:''}</li>`;
-}
-function schedHtml(p,head){
-  if(!p.sched||!p.sched.length)return '';
-  const first=p.sched.slice(0,3),rest=p.sched.slice(3);
-  return `${head?`<h3 class="sub-h sp">Scheduled</h3>`:''}<ul class="sched">${first.map(schedLine).join('')}</ul>${rest.length?`<details class="smore"><summary>${I.chev}and ${rest.length} more</summary><ul class="sched">${rest.map(schedLine).join('')}</ul></details>`:''}`;
+    <ul class="jobs${jobs.length>1?' multi':''}">${jobs.map(w=>`<li><button class="ph" data-detail="${w.task}" aria-label="Details: ${esc(w.what)} (${AG[k].n})">${esc(w.what)}</button><span class="jm"><span>${w.for}</span><button class="act go" aria-label="Open session: ${esc(w.what)}"${off()}>Open session</button></span></li>`).join('')}</ul></div></li>`).join('')}</ul>`;
 }
 function progHtml(p){
   if(!p.prog)return '<div></div>';
@@ -970,19 +926,17 @@ function projectHtml(p){
   const dir=ver==='dir';
   const need=p.need?`<div class="pneed"><a class="needcard" href="#" data-needs><div class="t"><div class="h">${esc(p.need.s)}</div><div class="s">Dev is waiting for your decision · ${p.need.age} ago</div></div><span class="go">Review →</span></a></div>`:'';
   const qn=p.question?`<p class="pq"><span class="dot q" aria-hidden="true"></span><span>Open question, work carries on: ${esc(p.question.t)} <a href="#" data-needs>Answer →</a></span></p>`:'';
-  if(p.status==='sched')return `<section class="prj onsched" aria-labelledby="p-${p.id}">
-    <div class="prj-h"><h2 id="p-${p.id}">${esc(p.name)}</h2>${statusHtml(p)}</div>${schedHtml(p,false)}</section>`;
   const body=dir
-    ?`<div class="pgrid two">${progHtml(p)}<div><h3 class="sub-h">Working now</h3>${whoHtml(p)}${schedHtml(p,true)}</div></div>`
-    :`<div class="pgrid"><div><h3 class="sub-h">Working now</h3>${whoHtml(p)}${schedHtml(p,true)}</div></div>`;
+    ?`<div class="pgrid two">${progHtml(p)}<div><h3 class="sub-h">Working now</h3>${whoHtml(p)}</div></div>`
+    :`<div class="pgrid"><div><h3 class="sub-h">Working now</h3>${whoHtml(p)}</div></div>`;
   return `<section class="prj" aria-labelledby="p-${p.id}">
     <div class="prj-h"><h2 id="p-${p.id}">${esc(p.name)}</h2>${statusHtml(p)}</div>
     ${summaryHtml(p)}${need}${qn}${body}</section>`;
 }
 function quietHtml(){
-  if(!QUIET.length)return '';
+  if(!QUIET_NOW().length)return '';
   return `<section class="quiet" aria-labelledby="h-quiet"><div class="grp-h"><h2 id="h-quiet">Quiet</h2></div>
-   <ul class="rows">${QUIET.map(x=>`<li class="qrow"><span class="qn">${esc(x.name)}</span><span class="ql">${esc(x.line)}</span><span class="qa">${esc(x.ago)}</span></li>`).join('')}</ul></section>`;
+   <ul class="rows">${QUIET_NOW().map(x=>`<li class="qrow"><span class="qn">${esc(x.name)}</span><span class="ql">${esc(x.line)}</span><span class="qa">${esc(x.ago)}</span></li>`).join('')}</ul></section>`;
 }
 function banner(){
   if(state==='unreachable')return `<div class="banner warn" role="status">${I.warn}<div class="t"><b>Can't reach your box right now.</b> This is the last update, from 14:02. It will reconnect on its own.</div><button class="btn">Try now</button></div>`;
@@ -1028,7 +982,7 @@ function renderDetail(){
   const plan=t.plan.map((x,i)=>{const c=i<t.done?'d':i===t.done?'c':'';return `<li class="${c}"><span class="mk2">${i<t.done?I.ok:''}</span><span class="nm">${esc(x)}</span></li>`}).join('');
   el.innerHTML=`<div class="dhead"><h2 id="d-title">${esc(t.title)}</h2><button class="xbtn" id="dclose" aria-label="Close details">${I.x}</button></div><div class="dbody">
    <div class="tstat ok"><span class="dot ok" aria-hidden="true"></span><span><span class="lbl">In progress</span></span></div>
-   <dl class="dl"><dt>Agent</dt><dd>${a.n}</dd><dt>Project</dt><dd>${esc(t.project)}</dd><dt>Now</dt><dd>${esc(t.now)}</dd><dt>Started</dt><dd>${t.started} · ${t.elapsed} ago</dd>${t.routine?`<dt>From</dt><dd>Routine: ${esc(t.routine)}</dd>`:''}</dl>
+   <dl class="dl"><dt>Agent</dt><dd>${a.n}</dd><dt>Project</dt><dd>${esc(t.project)}</dd><dt>Now</dt><dd>${esc(t.now)}</dd><dt>Started</dt><dd>${t.started} · ${t.elapsed} ago</dd></dl>
    <h3>Checklist · ${t.done} of ${t.plan.length} done</h3><ol class="plan">${plan}</ol>
    <div class="dacts"><button class="btn primary"${off()}>Open session</button><button class="btn danger"${off()}>Stop task</button></div>
    <p class="dnote">This is today's Details panel, unchanged.</p></div>`;
@@ -1047,7 +1001,6 @@ document.addEventListener('click',e=>{
   if(e.target.closest('#dclose')){detailId=null;renderDetail();return}
   const mo=e.target.closest('[data-more]');if(mo){const id=mo.dataset.more,open=!openSum.has(id);open?openSum.add(id):openSum.delete(id);
     const p=document.getElementById('sum-'+id);p.classList.toggle('clamp',!open);mo.setAttribute('aria-expanded',String(open));mo.textContent=open?'Read less':'Read more';fitSummaries();return}
-  const sc=e.target.closest('[data-sched]');if(sc){live(sc.dataset.kind==='follow-up'?'Would open the chat this follow-up runs in (mock).':'Would open this routine on the Routines page (mock).');return}
   const n=e.target.closest('[data-needs]');if(n){e.preventDefault();live('Would open Needs you (mock).');n.blur&&0;return}
   const a=e.target.closest('a[href="#"]');if(a)e.preventDefault();
 });

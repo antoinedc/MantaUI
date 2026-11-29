@@ -36,100 +36,17 @@ These override everything below and the earlier rounds.
 4. **Clearer waiting-on-you wording** when nobody is running: "Nobody is working on <Project> right now — it's waiting on your
    decision." (with the project's name). Without a decision: "Nobody is working on <Project> right now."
 
-## Round 4 (2026-11-29): scheduled work, for the spec
-
-User: *"Can scheduled tasks be included too? Sometimes the project can look inactive if it's just running scheduled tasks at a
-regular interval. They can give a good idea of what is ongoing."* This round **adds**; it removes nothing. Mockup states:
-**Ideal** (Capo, MantaUI and Leasebot show schedules), **A scheduled check is running**, **Only scheduled work**.
-
-"Scheduled work" means the two things the box already schedules for a project:
-- **Routines**: a name, a schedule, the next run and the last run's report title. A routine counts for a project when its folder is
-  that project.
-- **Follow-ups**: a prompt that runs later, once or repeating, in one of the project's chats. It has a label and a next run, but no
-  report of its own.
-
-Only **enabled** ones count. Disabled or paused items, and a routine that was moved into a chat whose follow-up has gone, don't show.
-
-### 1. Decision: a fourth status, "On a schedule", with its own small section
-A project whose only activity is scheduled work no longer drops into Quiet. It gets its own small section:
-- the heading, then the status **On a schedule** (clock icon + words);
-- then its Scheduled list (see 2);
-- no summary and no Working now, since nobody is working on it.
-
-*Why:* "Quiet" is the very word the user said makes these projects look dead. A status word says the project is being looked
-after automatically, and the list shows what's checked and what the last check found, without promoting it into the busy group.
-
-The status stays deterministic: it comes from box facts, never from a model. In order of precedence:
-1. **Waiting on you:** a decision is waiting.
-2. **In progress:** a task is running. A routine run in progress counts, because it is a task row.
-3. **On a schedule:** at least one enabled routine or follow-up belongs to the project.
-4. **Quiet:** none of the above.
-
-Other rules:
-- **Order:** On a schedule sections come after the In progress ones and before Quiet. Among themselves, the one with the soonest
-  next run comes first.
-- **Which projects appear:** add "has an enabled routine or follow-up" to the existing rule.
-- **Header count:** unchanged. "N active projects · A agents on T tasks" counts only Waiting on you and In progress.
-- **Empty state:** "No project is active…" shows only when there is no section of any kind. With only scheduled projects, their
-  sections show with an empty header and no calm line (state **Only scheduled work**).
-
-### 2. "Scheduled" inside an active project
-In a Waiting on you or In progress project, a **Scheduled** list sits under Working now. In the later direction it is in the right
-column under Working now.
-
-Each line has three parts:
-- **Name.** It is a button: it opens the routine on the Routines page, or opens the chat a follow-up runs in.
-- **"<how often> · next <when>"**, for example "daily until 5 Dec · next tomorrow 9:00", or "running now" while a run is going on.
-- **"Last: <result>"**, for example "Last: no new errors".
-
-Where those words come from (all box facts):
-- **How often:** the existing cron-to-words helper. A follow-up that runs once reads "once".
-- **Next run:** the box's own schedule.
-- **Last result:** the routine's last report title, trimmed to about 60 characters. When the last run failed or ended with no
-  report, it reads "didn't finish" in red. A routine that hasn't run yet reads "not run yet". A follow-up shows no Last line.
-
-At most 3 lines show, soonest next run first; the rest go behind **"and N more"**, a native `<details>`. A project with nothing
-scheduled shows no Scheduled heading at all.
-
-A routine run that is happening now also appears in Working now, as the agent's task line marked "scheduled". It opens Details like
-any other task, and Details shows "From: Routine: <name>".
-
-### 3. The summary may mention scheduled work
-New inputs per enabled routine or follow-up of the project: its name, how often it runs, the next run, and for routines the last
-report title, when it ran and whether it finished.
-
-The rule: mention scheduled work only when it tells the director something, for example "The daily release health check has found
-no new errors", or a check that keeps failing. Don't list schedules: the Scheduled list already does.
-
-A scheduled run ending counts as a change for the 15-minute refresh. An On a schedule project gets no summary, same as Quiet, since
-its lines are enough.
-
-### 4. Manta housekeeping is not shown
-Agent refresh routines ("Refresh @x") and the weekly team check-up are Manta's own internal routine kinds. They are about the team,
-not a project, so they never appear in a project section, never count towards "On a schedule", and never feed a project summary.
-The Routines page still lists them. Routines tied only to an agent and to no project folder aren't shown on this page either.
-
-### Honest limits
-- The last result is whatever title the routine's own run wrote. Its wording comes from the user's routine prompt, so it can be more
-  technical than the summary's. We show it trimmed, as it is, rather than rewriting it.
-- Follow-ups have no result to show, so they only say when they run.
-
 ## Round 5 (2026-11-29): one fuller summary with Read more, for the spec
 
 User: *"We can also have a read more/less mechanism"* and *"I'd rather have one summary that covers all context rather than splitting
 it."* This round changes the summary only; **nothing is removed**. Mockup:
 - **Ideal:** Capo is collapsed with "Read more"; MantaUI starts expanded with "Read less"; Ethernal's summary is short enough to fit,
   so it has no link.
-- **A scheduled check is running:** Leasebot's summary is collapsed.
+- **A routine is running:** Leasebot's summary is collapsed.
 
-**One summary per project, covering the whole picture.** It is not a short-and-long pair. In this order, and only the parts that
-apply:
-1. What's being worked on now, and by whom.
-2. What finished recently.
-3. What's merged but not released yet.
-4. Scheduled work: routines, and follow-ups in the project's chats.
-5. Decisions waiting for you.
-6. What's next.
+**One summary per project, covering the whole picture.** It is not a short-and-long pair. The model writes one full, relevant
+summary from the whole context (see "Writing it" and round 6). It decides what's worth saying; there is no required order or
+wording.
 
 **Length:** at most 5 sentences and 600 characters. That replaces the old cap of 2 sentences and 240 characters. The mockup examples
 run 370 to 525 characters.
@@ -152,14 +69,43 @@ run 370 to 525 characters.
 **Writing it:** inputs as before, plus:
 - merged-but-unreleased work, from the project's merged and not yet released items;
 - a short "what's next" hint, from queued tasks and the plan source once one exists (with neither, it says nothing about next);
-- the scheduled work from round 4.
+- the project's routines and scheduled tasks (round 6).
 
-The rule is still outcome words only, now in the fixed order above. The writing rules, the refresh rules and the factual fallback
+The rule is still outcome words only. The writing rules, the refresh rules and the factual fallback
 line are unchanged.
 
 **For the spec: trim, don't reject.** When the model's answer runs over 5 sentences or 600 characters, the box keeps it and cuts it
 at the last sentence end that fits. If there is no sentence end in the first 600 characters, it cuts at the last word boundary and
 adds "…". An over-long answer is never discarded for its length, and never triggers a retry.
+
+## Round 6 (2026-11-29): routines and scheduled tasks are summary context only, for the spec
+
+User: the model that writes each project's one summary gets the whole context, including the project's routines and its scheduled
+tasks, and writes one full, relevant summary from it. There is no separate scheduled-work UI, no prescribed wording, and no rule that
+the summary must list them or keep them apart.
+
+**What the summary writer gets, in addition to its other inputs:**
+- **The project's routines** (recurring work that starts its own session, whose folder is this project): name, how often it runs,
+  next run, the last report's title, and whether that last run finished.
+- **The project's scheduled tasks** (follow-ups: a prompt that runs later in one of the project's chats, once or repeating): label,
+  which chat, next run.
+
+Only enabled items are given to the writer. Manta's own housekeeping routines (agent refreshes, the weekly team check-up) belong to no
+project and are not given.
+
+**The model decides what's worth mentioning.** The scheduled items are in the context every time the summary is written. So a summary
+written between runs still knows what is set to run and when, and doesn't claim nothing is going on. A routine run ending counts as a
+change for the existing refresh rule. Nothing else about the refresh changes.
+
+**Statuses are unchanged from what's built:** Waiting on you / In progress / Quiet. A routine run in progress is an ordinary task row,
+so its project is In progress while it runs (mockup state **A routine is running**). Projects with nothing running stay under Quiet,
+as built.
+
+**Removed in this round** (they were only ever in round 4 of this mockup and note; nothing that's built is affected):
+- the "Scheduled" list in project sections, with its "and N more";
+- the "On a schedule" status and its section, and the "Only scheduled work" state;
+- the "scheduled ·" marker on a routine run's line in Working now, and "From: Routine" in Details;
+- the round 4 section of this note.
 
 ## Problem
 
@@ -177,17 +123,16 @@ stands. They open Agents or a task only when they want the detail.
 |---|---|---|
 | Header right: "3 active projects · 3 agents on 5 tasks" | Counts only. | The box, counted from running tasks. |
 | Calm line "Nothing needs you right now." | Shown only when no decision is waiting. | Same as today. |
-| **Project heading + one status** | **Waiting on you** (red label): a decision for this project is in Needs you. **In progress** (green dot): at least one task is running. **On a schedule** (clock, round 4): only scheduled work. Otherwise the project moves to Quiet. | **Worked out by the box from facts, not written by a model** (see "Status" below). |
+| **Project heading + one status** | **Waiting on you** (red label): a decision for this project is in Needs you. **In progress** (green dot): at least one task is running. Projects with nothing running move to Quiet. | **Worked out by the box from facts, not written by a model** (see "Status" below). |
 | **Summary** (one, ≤ 5 sentences / 600 characters, clamped to 3 lines with Read more / Read less, round 5) + "Summary by Manta · updated 12 min ago" | The whole picture in outcome words: work now, finished, merged but not released, scheduled work, decisions waiting, what's next. | Written by a model (see "The summary"). |
 | Decision card (Waiting on you only) | The existing needs card, limited to this project. Review → opens Needs you. | The Needs you read (one card per decision; the first card names the question). |
 | Open-question line (blue dot) | "Open question, work carries on: … Answer →". Questions never change the status, the same rule as v10. | The Needs you read. |
 | **Working now** | The only place a running task appears. One entry per agent: avatar and name only, then **one line per running task**: a short outcome phrase ("Upgrading the file browser"), how long it has been running, and **Open session**. The phrase opens that task's Details. | Name, time: the box. Phrase: written by the same model call, ≤ 6 words, one per task. Until a phrase exists, the task's own title is shown. |
-| **Scheduled** (round 4) | Up to 3 routines / follow-ups of the project, then "and N more": name · how often · next run · last result. An **On a schedule** project shows only this list. | Box facts (cron words, next run, the routine's last report title). |
 | **Quiet** (one line per project) | Projects with nothing running: what happened last, or "Paused by you: …", plus how long ago. | Line: the last summary, or the last ended task's outcome sentence. Time: the box. |
 | *Later:* **Finished this week / In progress / Left to do** | Three short lists of outcomes. Each in-progress item has a stage word: *just started, about a third, about halfway, nearly done, waiting on you*. | Model-written (see below). |
 | *Later:* **Time left for what's planned** | A range plus a confidence label and a one-line reason ("Based on how long 14 similar tasks took…"). | Model-written from history, with rules (see "Honest limits"). |
 
-**Order:** projects waiting on you come first, then projects in progress (most agents working first), then On a schedule, then Quiet.
+**Order:** projects waiting on you come first, then projects in progress (most agents working first), then Quiet.
 **Which projects appear:** only those with a running or paused task, a waiting decision, or activity in the last 7 days.
 
 **Mock behaviour in the HTML:** the Review / Answer links only announce what they would do. "Updated N min ago", the phrases,
@@ -197,8 +142,7 @@ stages and estimates are examples of what a model would write.
 The box sets the status from facts it records, the same rule as v10 ("only statuses the box records"):
 - **Waiting on you:** this project has a decision (not a question) in Needs you.
 - **In progress:** at least one task is running.
-- **On a schedule:** neither, but an enabled routine or follow-up belongs to the project (round 4).
-- **Quiet:** none of these. Shown as a line in Quiet, not as a full section.
+- **Quiet:** neither. Shown as a line in Quiet, not as a full section.
 
 A model-judged health ("On track / Slipping") is deliberately **not** proposed for v1. To be honest it needs a written plan
 and history to compare against, so it belongs with time estimates, and only if the user still wants it then.
@@ -206,7 +150,7 @@ and history to compare against, so it belongs with time estimates, and only if t
 ### The summary (model-written), for the spec
 - **Inputs, per project, all of which the box already has:** the project's name and its knowledge brief; for each running task,
   its title, latest progress label, checklist and how long it has run; tasks that ended in the last 7 days, with their titles and
-  outcome sentences; the project's open decisions and questions; and the previous summary, so the wording stays stable rather
+  outcome sentences; the project's open decisions and questions; its enabled routines (name, cadence, next run, last report title, finished or not) and scheduled tasks (label, chat, next run) — round 6; and the previous summary, so the wording stays stable rather
   than rewritten from scratch every time. Later direction adds the plan source (below) and how long past tasks took.
 - **Never as input:** diffs, file contents or full transcripts. That keeps the cost down and the words at outcome level.
 - **Output:** one summary (≤ 5 sentences, ≤ 600 characters; the box trims an over-long answer at a sentence end, round 5) and one phrase per running task (≤ 6 words).
@@ -269,7 +213,7 @@ and history to compare against, so it belongs with time estimates, and only if t
 ## Accessibility and widths
 - Keyboard order per project: heading → decision card → Answer link → for each task in Working now, its phrase then its Open session.
   Focus rings come from the existing tokens, and every target is at least 24 px.
-- Status is never colour alone: it is always shown as words ("Waiting on you", "In progress", "On a schedule").
-- Keyboard: Read more / Read less is one button right after the summary (round 5). After Working now, each Scheduled name is one button, then "and N more".
+- Status is never colour alone: it is always shown as words ("Waiting on you", "In progress").
+- Keyboard: Read more / Read less is one button right after the summary (round 5).
 - Container queries on the list width, as in v10. From 760 px the later direction puts Working now in a 280 px right column;
   below that everything stacks. Checked at 900 and 1280, light and dark: no sideways scroll, no script errors.
