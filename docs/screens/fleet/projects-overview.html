@@ -822,7 +822,7 @@ const P=[
  {id:'mantaui',name:'MantaUI',status:'ok',updated:'12 min ago',
   summary:'The team is finishing the new way of managing agents. Agents can already start their own work from their chat; now they’re making it possible to hand several jobs to agents at once, and simplifying each agent’s profile page. A crash in the phone app is being fixed alongside.',
   fallback:'3 agents are working on 4 tasks in this project. 2 tasks finished today.',
-  working:[{agent:'dev',what:'Letting agents take on several jobs at once',for:'18 min',task:'t1'},{agent:'dev',what:'Fixing a phone-app crash on reopen',for:'9 min',task:'t5'},{agent:'pd',what:'A simpler agent profile page',for:'22 min',task:'t2'},{agent:'arch',what:'Keeping Dev’s testing know-how current',for:'41 min',task:'t4'}],
+  working:[{agent:'dev',what:'Fixing a phone-app crash on reopen',for:'9 min',task:'t5'},{agent:'dev',what:'Letting agents take on several jobs at once',for:'18 min',task:'t1'},{agent:'pd',what:'A simpler agent profile page',for:'22 min',task:'t2'},{agent:'arch',what:'Keeping Dev’s testing know-how current',for:'41 min',task:'t4'}],
   
   prog:{fin:['Agents start work from their own chat','Choosing which AI model does a job','The redesigned Fleet page'],
    now:[['Handing several jobs to agents at once','nearly done','near'],['Phone app crash on reopen','just started',''],['Simpler agent profile page','about halfway',''],['Agents’ know-how on testing tools','just started','']],
@@ -886,7 +886,7 @@ function summaryHtml(p){
 // One entry per AGENT; each of its running tasks is its own line (phrase → Details, time, Open session).
 // Two Dev tasks at once read as one Dev with two jobs, not two people called Dev.
 function whoHtml(p){
-  if(!p.working.length)return `<p class="who-none">${p.status==='urgent'?'Nobody is working on ${esc(p.name)} right now — it’s waiting on your decision.':`Nobody is working on ${esc(p.name)} right now.`}</p>`;
+  if(!p.working.length)return `<p class="who-none">${p.status==='urgent'?`Nobody is working on ${esc(p.name)} right now — it’s waiting on your decision.`:`Nobody is working on ${esc(p.name)} right now.`}</p>`;
   const by=new Map();p.working.forEach(w=>{if(!by.has(w.agent))by.set(w.agent,[]);by.get(w.agent).push(w)});
   return `<ul class="who">${[...by].map(([k,jobs])=>`<li>${av(k)}<div class="wt"><div class="nm">${AG[k].n}</div>
     <ul class="jobs${jobs.length>1?' multi':''}">${jobs.map(w=>`<li><button class="ph" data-detail="${w.task}" aria-label="Details: ${esc(w.what)} (${AG[k].n})">${esc(w.what)}</button><span class="jm"><span>${w.for}</span><button class="act go" aria-label="Open session: ${esc(w.what)}"${off()}>Open session</button></span></li>`).join('')}</ul></div></li>`).join('')}</ul>`;
@@ -937,7 +937,7 @@ function render(){
   if(state==='loading'){el.innerHTML=`<div aria-busy="true"><p class="loadtxt">Loading…</p>${[1,2].map(()=>`<span class="sk" style="width:160px;height:18px;margin-top:28px"></span><div class="skrow"><span class="sk" style="width:80%"></span><span class="sk" style="width:64%"></span><span class="sk" style="width:30%;margin-top:12px"></span></div>`).join('')}</div>`;return}
   let h=banner();
   if(!projects().length){
-    h+=`<div class="empty"><h2>No project is active</h2><p>Nothing is running and nothing is waiting for you. Ask Manta for something in a chat, or mention an agent with @. Projects show up here while work is going on.</p><a class="btn primary" href="#">New chat</a></div>`+quietHtml();
+    h+=`<div class="empty"><h2>No project is active</h2><p>Nothing is running and nothing is waiting for you. Ask Manta for something in a chat, or mention an agent with @. Projects show up here while work is going on.</p></div>`+quietHtml();
     el.innerHTML=h;return;
   }
   h+=needsTop()+`<div class="prjs">${projects().map(projectHtml).join('')}</div>`+quietHtml();
