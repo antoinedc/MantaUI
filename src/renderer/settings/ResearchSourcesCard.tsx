@@ -99,6 +99,19 @@ export function ResearchSourcesCard({ onOpenSecrets }: {
   const [secretNames, setSecretNames] = useState<string[]>([]);
 
   const saving = useRef(false);
+  // A save is in flight: every control that changes the list is disabled (a second change would otherwise be lost, since the contract is
+  // one whole list per save). `focusBack` is what had focus when it started: a disabled control drops it, so it is handed back after.
+  const [busy, setBusy] = useState(false);
+  const focusBack = useRef<HTMLElement | null>(null);
+  const startSave = () => {
+    saving.current = true;
+    focusBack.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setBusy(true);
+  };
+  const endSave = () => {
+    saving.current = false;
+    setBusy(false);
+  };
   const testSeq = useRef(0);
   const listRef = useRef(list);
   listRef.current = list;
@@ -156,20 +169,24 @@ export function ResearchSourcesCard({ onOpenSecrets }: {
 
   // after a move, a control that went disabled (the list's end) must not strand focus: hand it to the other arrow
   useLayoutEffect(() => {
+    if (busy) return; // disabled controls can't take focus yet
+    const back = focusBack.current;
+    focusBack.current = null;
     const r = refocus.current;
-    if (!r) return;
     refocus.current = null;
-    const li = rowEl(r.id);
-    const same = li?.querySelector<HTMLButtonElement>(`.manta-research-move-${r.dir}`);
-    const other = li?.querySelector<HTMLButtonElement>(`.manta-research-move-${r.dir === "up" ? "down" : "up"}`);
-    (same && !same.disabled ? same : other)?.focus({ preventScroll: true });
-    li?.scrollIntoView?.({ block: "nearest" });
-  }, [list]);
+    if (r) {
+      const li = rowEl(r.id);
+      const same = li?.querySelector<HTMLButtonElement>(`.manta-research-move-${r.dir}`);
+      const other = li?.querySelector<HTMLButtonElement>(`.manta-research-move-${r.dir === "up" ? "down" : "up"}`);
+      (same && !same.disabled ? same : other)?.focus({ preventScroll: true });
+      li?.scrollIntoView?.({ block: "nearest" });
+    } else if (back?.isConnected && back !== document.activeElement && !back.hasAttribute("disabled")) back.focus({ preventScroll: true });
+  }, [list, busy]);
 
   /** Send the whole list. On a refusal the list goes back; the user is told either way. */
   async function commit(next: ResearchSource[], what: string, ok: { announce: string }, after?: () => void): Promise<boolean> {
     if (saving.current) return false;
-    saving.current = true;
+    startSave();
     const before = listRef.current;
     const beforeNotices = notices;
     setList(next);
@@ -192,7 +209,7 @@ export function ResearchSourcesCard({ onOpenSecrets }: {
       setSaved({ tone: "error", text: saveFailure(what, undefined) });
       return false;
     } finally {
-      saving.current = false;
+      endSave();
     }
   }
 
@@ -255,6 +272,7 @@ export function ResearchSourcesCard({ onOpenSecrets }: {
     // an edit keeps the row's place; an add goes to the top of the user's own sources
     const next = old ? list.map((s) => (s.id === input.id ? row : s)) : [row, ...list];
     saving.current = true;
+    setBusy(true); // the dialog's own save: the page behind it waits too (focus returns to the dialog's opener when it closes)
     try {
       const r = await window.api.researchSourcesSave({ sources: next.map(toInput) });
       if (r?.ok) {
@@ -268,7 +286,7 @@ export function ResearchSourcesCard({ onOpenSecrets }: {
     } catch {
       return { ok: false, error: "Couldn't save: the box didn't answer. What you typed is still here; try again." };
     } finally {
-      saving.current = false;
+      endSave();
     }
   };
   const testDraft = async (input: ResearchSourceInput) => {
@@ -412,7 +430,7 @@ export function ResearchSourcesCard({ onOpenSecrets }: {
         </span>
         {mine.length > 0 && (
           <span className="ml-auto">
-            <Button tone="default" hook="manta-research-add" disabled={full} onClick={openAdd} title={full ? `At most ${SOURCES_LIMIT} sources of your own. Remove one to add another.` : undefined}>
+            <Button tone="default" hook="manta-research-add" disabled={full || busy} onClick={openAdd} title={full ? `At most ${SOURCES_LIMIT} sources of your own. Remove one to add another.` : undefined}>
               <Plus size={14} aria-hidden="true" />
               Add source
             </Button>
@@ -444,7 +462,7 @@ export function ResearchSourcesCard({ onOpenSecrets }: {
       <p role="status" data-testid="research-announce" className="sr-only">
         {announce}
       </p>
-      <ol ref={listEl} aria-labelledby="research-list-h" className="m-0 list-none border-t border-border-subtle p-0">
+      <ol ref={listEl} aria-labelledby="research-list-h" data-testid="research-list-busy" aria-busy={busy || undefined} className="m-0 list-none border-t border-border-subtle p-0 [&_button:disabled]:cursor-not-allowed [&_button:disabled]:opacity-50">
         {list.map((s, i) => {
           const parts = metaLine(s);
           const t = test?.id === s.id ? test : null;
@@ -484,10 +502,10 @@ export function ResearchSourcesCard({ onOpenSecrets }: {
                     Test
                   </Button>
                   <span data-move="up-wrap">
-                    <IconButton label={`Move ${s.name} up`} icon={<ArrowUp />} disabled={edge === "up"} onClick={() => void move(s, -1)} hook="manta-research-move-up" />
+                    <IconButton label={`Move ${s.name} up`} icon={<ArrowUp />} disabled={busy || edge === "up"} onClick={() => void move(s, -1)} hook="manta-research-move-up" />
                   </span>
                   <span data-move="down-wrap">
-                    <IconButton label={`Move ${s.name} down`} icon={<ArrowDown />} disabled={edge === "down"} onClick={() => void move(s, 1)} hook="manta-research-move-down" />
+                    <IconButton label={`Move ${s.name} down`} icon={<ArrowDown />} disabled={busy || edge === "down"} onClick={() => void move(s, 1)} hook="manta-research-move-down" />
                   </span>
                   {s.builtin ? (
                     <span data-testid="source-menu-slot" aria-hidden="true" className="inline-block w-8" />
@@ -496,6 +514,7 @@ export function ResearchSourcesCard({ onOpenSecrets }: {
                       label={`More for ${s.name}`}
                       icon={<MoreHorizontal />}
                       ariaHaspopup="menu"
+                      disabled={busy}
                       ariaExpanded={menuId === s.id}
                       hook="manta-research-menu-trigger"
                       onClick={() => {
@@ -504,7 +523,7 @@ export function ResearchSourcesCard({ onOpenSecrets }: {
                       }}
                     />
                   )}
-                  <Toggle checked={s.enabled} ariaLabel={`Search ${s.name}`} onChange={() => void toggle(s)} />
+                  <Toggle checked={s.enabled} disabled={busy} ariaLabel={`Search ${s.name}`} onChange={() => void toggle(s)} />
                 </div>
                 {t && (
                   <div data-testid="source-test" className="col-span-full col-start-2 mt-2 flex flex-wrap items-center gap-2 rounded-md bg-bg-soft px-3 py-2 text-label max-[600px]:col-start-2">

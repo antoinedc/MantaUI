@@ -248,6 +248,48 @@ describe("Settings → Research sources", () => {
     });
   });
 
+  describe("one save at a time", () => {
+    it("while a save is pending every change control is disabled (so a second press can't be lost); when it answers, the second change goes through with the first kept", async () => {
+      const pending: ((r: { ok: true }) => void)[] = [];
+      await open(migrated(), { researchSourcesSave: () => new Promise((r) => pending.push(r as (r: { ok: true }) => void)) });
+      await click(byLabel(row("github"), "Search GitHub"));
+      expect(pending).toHaveLength(1);
+      const controls = () => [
+        byLabel<HTMLButtonElement>(row("hn"), "Search Hacker News")!,
+        byLabel<HTMLButtonElement>(row("hn"), "Move Hacker News up")!,
+        byLabel<HTMLButtonElement>(row("hn"), "Move Hacker News down")!,
+        byLabel<HTMLButtonElement>(row("bookface"), "More for Bookface (YC) search")!,
+        q<HTMLButtonElement>(".manta-research-add")!,
+      ];
+      expect(controls().map((c) => c.disabled)).toEqual([true, true, true, true, true]);
+      expect(q('[data-testid="research-list-busy"]')?.getAttribute("aria-busy")).toBe("true");
+      await click(byLabel(row("hn"), "Search Hacker News")); // a press on a disabled control does nothing, and nothing pretends it did
+      expect(saveCalls()).toHaveLength(1);
+      await act(async () => pending[0]({ ok: true }));
+      await h!.flush();
+      expect(controls().map((c) => c.disabled)).toEqual([false, false, false, false, false]);
+      expect(q('[data-testid="research-list-busy"]')?.getAttribute("aria-busy")).not.toBe("true");
+      await click(byLabel(row("hn"), "Search Hacker News"));
+      await act(async () => pending[1]({ ok: true }));
+      await h!.flush();
+      expect(saveCalls()).toHaveLength(2);
+      const last = saveCalls()[1];
+      expect(last.find((x) => x.id === "github")!.enabled).toBe(false);
+      expect(last.find((x) => x.id === "hn")!.enabled).toBe(false);
+    });
+
+    it("focus comes back to the control that was pressed once the save answers", async () => {
+      let resolve!: (r: { ok: true }) => void;
+      await open(migrated(), { researchSourcesSave: () => new Promise((r) => (resolve = r as typeof resolve)) });
+      const sw = byLabel<HTMLButtonElement>(row("github"), "Search GitHub")!;
+      sw.focus();
+      await click(sw);
+      await act(async () => resolve({ ok: true }));
+      await h!.flush();
+      expect(document.activeElement).toBe(byLabel(row("github"), "Search GitHub"));
+    });
+  });
+
   describe("Test", () => {
     it("runs at once with the query 'test': a running line, then 'Works — N results in X s' and the first title (AC-1.10)", async () => {
       let resolve!: (r: unknown) => void;
