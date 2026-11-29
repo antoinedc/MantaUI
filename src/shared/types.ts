@@ -4669,6 +4669,29 @@ export interface FleetEnded extends FleetRowSession {
   /** The technical record, shown in Details. */
   facts: string;
 }
+/**
+ * Fleet → Projects overview (docs/superpowers/specs/2026-11-29-fleet-projects-overview.md §6.6): what the box wrote about one project.
+ * `ready`: text stored and no attempt running or failed since; `writing` / `failed`: a newer attempt is running / failed (the stored text,
+ * when there is one, keeps showing).
+ */
+export interface FleetProjectSummary {
+  state: "ready" | "writing" | "failed";
+  /** null: never written */
+  text: string | null;
+  writtenAt: number | null;
+  /** running row key → phrase (≤ 6 words) */
+  phrases: Record<string, string>;
+}
+export interface FleetProject {
+  slug: string;
+  name: string;
+  /** null: nothing stored and no attempt yet */
+  summary: FleetProjectSummary | null;
+  /** The newest task that ended in the last 7 days. */
+  lastEnded: { title: string; sentence: string; endedAt: number } | null;
+  /** A task started or ended in the last 7 days. */
+  activeWithin7d: boolean;
+}
 export interface FleetTasks {
   asOf: number;
   running: FleetTask[];
@@ -4677,6 +4700,8 @@ export interface FleetTasks {
   /** The box-wide running-jobs cap, and whether it is reached (a resume would be refused). */
   cap: number;
   full: boolean;
+  /** Projects overview: every project with something to show (absent on an older box: Projects then lists today's grouped rows). */
+  projects?: FleetProject[];
 }
 /** A question an agent asked in its own conversation (the `question` tool): nothing starts until the user answers it there. */
 export interface ChatQuestion {

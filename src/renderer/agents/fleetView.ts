@@ -6,6 +6,7 @@
 import type { AgentChange, FleetAskedBy, FleetOutcome, FleetSub, FleetTask, NeedsYou, NeedsYouReview, TaskQuestion } from "../../shared/types";
 import { formatClockTime } from "../chatUtils";
 import { relativeAgo } from "../jobProgress";
+import { buildProjectsOverview as buildOverview, projectFactualLine as factualLine } from "../../shared/fleetProjects.mjs";
 
 // ---- which view ----
 
@@ -229,3 +230,7 @@ export function readBanner(
 }
 
 export const UNREACHABLE_TITLE = "Unavailable until the box is reachable";
+
+// ---- Projects overview (spec 2026-11-29-fleet-projects-overview.md): the pure builder is shared with the box ----
+export const buildProjectsOverview = buildOverview;
+export const projectFactualLine = factualLine;
