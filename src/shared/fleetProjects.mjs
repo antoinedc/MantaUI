@@ -16,7 +16,7 @@
 /** @typedef {{ key: string, text: string, startedAt: number, task: FleetTask }} WorkingLine */
 /** @typedef {{ agentSlug: string, name: string, lines: WorkingLine[] }} WorkingAgent */
 /** @typedef {{ slug: string, name: string, status: "waiting" | "in-progress", running: FleetTask[], working: WorkingAgent[], decision: DecisionCard | null, question: { text: string } | null, project: FleetProject | null, summary: import("./types").FleetProjectSummary | null, finishedToday: number }} ProjectSection */
-/** @typedef {{ slug: string, name: string, kind: "paused" | "summary" | "ended" | "none", text: string, at: number | null }} QuietLine */
+/** @typedef {{ slug: string, name: string, kind: "paused" | "summary" | "ended" | "none", text: string, at: number | null, sortAt: number | null }} QuietLine */
 /** @typedef {{ sections: ProjectSection[], unassigned: { working: WorkingAgent[], running: FleetTask[] } | null, loose: DecisionCard | null, quiet: QuietLine[], counts: { projects: number, agents: number, tasks: number }, header: string, anyDecision: boolean, empty: boolean }} ProjectsOverview */
 
 /** The title of a change item: what the user is asked to approve. */
@@ -64,6 +64,9 @@ function workingOf(running, phrases, agentName) {
   }
   return [...byAgent.values()];
 }
+
+/** The box's fixed outcome sentences ("It …", "Its …") read as one sentence after "<title>: ". */
+const lowerFirst = (text) => (text ? text[0].toLowerCase() + text.slice(1) : text);
 
 const byNameThen = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -135,22 +138,27 @@ export function buildProjectsOverview({ tasks, needs, agentName }) {
     }
     const paused = [...(pausedBy.get(slug) ?? [])].sort((a, b) => (b.pausedAt ?? 0) - (a.pausedAt ?? 0))[0];
     if (paused) {
-      quiet.push({ slug, name: nameOf(slug), kind: "paused", text: `Paused by you: ${paused.title}`, at: paused.pausedAt ?? null });
+      // the line says when it was paused, but the project sorts by its latest activity (a completion after the pause counts)
+      const latest = Math.max(paused.pausedAt ?? 0, project?.lastEnded?.endedAt ?? 0, project?.summary?.writtenAt ?? 0);
+      quiet.push({ slug, name: nameOf(slug), kind: "paused", text: `Paused by you: ${paused.title}`, at: paused.pausedAt ?? null, sortAt: latest || null });
       continue;
     }
     if (!project?.activeWithin7d) continue; // nothing running, paused, waiting or recent: not shown at all
     const stored = project.summary?.text && project.summary.writtenAt != null ? { text: project.summary.text, at: project.summary.writtenAt } : null;
-    const ended = project.lastEnded ? { text: `${project.lastEnded.title}: ${project.lastEnded.sentence}`, at: project.lastEnded.endedAt } : null;
-    if (stored && (!ended || stored.at >= ended.at)) quiet.push({ slug, name: nameOf(slug), kind: "summary", ...stored });
-    else if (ended) quiet.push({ slug, name: nameOf(slug), kind: "ended", ...ended });
-    else quiet.push({ slug, name: nameOf(slug), kind: "none", text: "Nothing is running.", at: null });
+    // a Quiet project has no decision waiting: a task that stopped on one must not read as if something still needs the user
+    const last = project.lastEnded;
+    const ended = last ? { text: last.endedOnDecision ? `Last work: ${last.title}` : `${last.title}: ${lowerFirst(last.sentence)}`, at: last.endedAt } : null;
+    if (stored && (!ended || stored.at >= ended.at)) quiet.push({ slug, name: nameOf(slug), kind: "summary", ...stored, sortAt: stored.at });
+    else if (ended) quiet.push({ slug, name: nameOf(slug), kind: "ended", ...ended, sortAt: ended.at });
+    else quiet.push({ slug, name: nameOf(slug), kind: "none", text: "Nothing is running.", at: null, sortAt: null });
   }
   const rank = { waiting: 0, "in-progress": 1 };
   sections.sort((a, b) => rank[a.status] - rank[b.status] || b.running.length - a.running.length || byNameThen(a.name, b.name));
-  quiet.sort((a, b) => (b.at ?? -Infinity) - (a.at ?? -Infinity) || byNameThen(a.name, b.name));
+  quiet.sort((a, b) => (b.sortAt ?? -Infinity) - (a.sortAt ?? -Infinity) || byNameThen(a.name, b.name));
 
   const unassigned = unassignedRunning.length > 0 ? { running: unassignedRunning, working: workingOf(unassignedRunning, null, agentName) } : null;
-  const allRunning = [...sections.flatMap((s) => s.running), ...unassignedRunning];
+  // the header counts projects, so every number comes from project sections only (the unassigned group is listed, not counted)
+  const allRunning = sections.flatMap((s) => s.running);
   const counts = { projects: sections.length, agents: new Set(allRunning.map((t) => t.agentSlug)).size, tasks: allRunning.length };
   const header = [counts.projects > 0 ? plural(counts.projects, "active project", "active projects") : "", counts.tasks > 0 ? `${plural(counts.agents, "agent", "agents")} on ${plural(counts.tasks, "task", "tasks")}` : ""].filter(Boolean).join(" · ");
   const loose = cardOf(unTied);

@@ -4688,7 +4688,7 @@ export interface FleetProject {
   /** null: nothing stored and no attempt yet */
   summary: FleetProjectSummary | null;
   /** The newest task that ended in the last 7 days. */
-  lastEnded: { title: string; sentence: string; endedAt: number } | null;
+  lastEnded: { title: string; sentence: string; endedAt: number; /** It stopped on a decision for the user (absent on an older box). */ endedOnDecision?: boolean } | null;
   /** A task started or ended in the last 7 days. */
   activeWithin7d: boolean;
 }

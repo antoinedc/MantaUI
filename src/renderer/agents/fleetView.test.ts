@@ -452,8 +452,8 @@ describe("buildProjectsOverview", () => {
   it("fix 2 (AC-5): Quiet sorts by the project's latest activity — a pause does not hide a newer completion; the paused wording stays", () => {
     const paused = run({ project: "pa", projectName: "Pa", status: "paused-by-you", pausedAt: NOW - 2 * DAY, title: "Split settings" });
     const o = build(tasks([paused], [
-      proj("pa", "Pa", { activeWithin7d: true, lastEnded: { title: "Finished today", sentence: "Its report is in the chat that asked.", endedAt: NOW - 60 * MIN } }),
-      proj("pb", "Pb", { activeWithin7d: true, lastEnded: { title: "Older", sentence: "Its report is in the chat that asked.", endedAt: NOW - 1.5 * DAY } }),
+      proj("pa", { activeWithin7d: true, lastEnded: { title: "Finished today", sentence: "Its report is in the chat that asked.", endedAt: NOW - 60 * MIN } }),
+      proj("pb", { activeWithin7d: true, lastEnded: { title: "Older", sentence: "Its report is in the chat that asked.", endedAt: NOW - 1.5 * DAY } }),
     ]));
     expect(o.quiet.map((q) => q.slug)).toEqual(["pa", "pb"]);
     expect(o.quiet[0]).toMatchObject({ kind: "paused", text: "Paused by you: Split settings", at: NOW - 2 * DAY });
@@ -461,14 +461,14 @@ describe("buildProjectsOverview", () => {
 
   it("fix 3: a Quiet line whose last task stopped on a decision (none waits now) says 'Last work: <title>', not the outcome sentence", () => {
     const stopped = { title: "Test transcript exports with real audio", sentence: "It stopped to ask for a decision.", endedAt: NOW - 2 * 60 * MIN, endedOnDecision: true };
-    const o = build(tasks([], [proj("capo", "Capo", { activeWithin7d: true, lastEnded: stopped }), proj("other", "Other", { activeWithin7d: true, lastEnded: { ...stopped, endedOnDecision: false, sentence: "It ran out of time." } })]));
+    const o = build(tasks([], [proj("capo", { activeWithin7d: true, lastEnded: stopped }), proj("other", { activeWithin7d: true, lastEnded: { ...stopped, endedOnDecision: false, sentence: "It ran out of time." } })]));
     const by = Object.fromEntries(o.quiet.map((q) => [q.slug, q.text]));
     expect(by.capo).toBe("Last work: Test transcript exports with real audio");
     expect(by.other).toBe("Test transcript exports with real audio: it ran out of time.");
   });
 
   it("fix 4: the box's fixed outcome sentence starts lower-case after the colon; a task title is left as it is", () => {
-    const o = build(tasks([], [proj("a", "A", { activeWithin7d: true, lastEnded: { title: "Review the Pricing page", sentence: "Its report is in the chat that asked.", endedAt: NOW - MIN } })]));
+    const o = build(tasks([], [proj("a", { activeWithin7d: true, lastEnded: { title: "Review the Pricing page", sentence: "Its report is in the chat that asked.", endedAt: NOW - MIN } })]));
     expect(o.quiet[0].text).toBe("Review the Pricing page: its report is in the chat that asked.");
   });
 

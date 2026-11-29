@@ -229,7 +229,7 @@ test("shapeFleetProjects: lastEnded is the newest task that ended in the last 7 
     job({ id: "b", title: "Newest one", finishedAt: NOW - 2 * DAY, startedAt: NOW - 2 * DAY - HOUR }),
     job({ id: "c", title: "Too old", finishedAt: NOW - 8 * DAY, startedAt: NOW - 8 * DAY - HOUR }),
   ]);
-  assert.deepEqual(p.lastEnded, { title: "Newest one", sentence: "Its report is in the chat that asked.", endedAt: NOW - 2 * DAY });
+  assert.deepEqual(p.lastEnded, { title: "Newest one", sentence: "Its report is in the chat that asked.", endedAt: NOW - 2 * DAY, endedOnDecision: false });
 });
 
 test("shapeFleetProjects: a project that only has older work is absent; one with no ended task has lastEnded null; the summary is passed through", () => {

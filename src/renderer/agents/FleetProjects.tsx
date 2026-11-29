@@ -9,7 +9,7 @@
 // Every class is written out in full: Tailwind only generates what it can read. Layout comes from the list's own width (container
 // queries on the page column), never from the window.
 
-import { Hand } from "lucide-react";
+import { AlertCircle } from "lucide-react";
 import type { AgentInfo, FleetTask } from "../../shared/types";
 import { AgentBadge } from "../AgentBadge";
 import { formatTimerDuration } from "../chatUtils";
@@ -40,7 +40,7 @@ function Status({ waiting }: { waiting: boolean }) {
   if (waiting) {
     return (
       <span data-testid="fleet-project-status" className="inline-flex min-h-6 items-center gap-[6px] whitespace-nowrap rounded-xs bg-danger px-2 py-[2px] text-meta font-semibold text-on-accent">
-        <Hand size={13} aria-hidden="true" className="shrink-0" />
+        <AlertCircle size={13} aria-hidden="true" className="shrink-0" />
         Waiting on you
       </span>
     );
@@ -97,8 +97,16 @@ function Working({ working, emptyText, now, offline, infoOf, canOpen, busyId, on
                   <ul className="m-0 list-none p-0">
                     {a.lines.map((l) => {
                       const key = l.key;
+                      // several tasks by one agent: a small dot before each line and the text indented 12 px (the mockup's `.jobs.multi`)
+                      const several = a.lines.length > 1;
                       return (
-                        <li key={key} data-testid="fleet-working-line" data-row={key} className="mt-[6px] flex flex-wrap items-center gap-x-4 gap-y-[2px] first:mt-0 [@container(min-width:560px)]:flex-nowrap">
+                        <li
+                          key={key}
+                          data-testid="fleet-working-line"
+                          data-row={key}
+                          data-marker={several ? "dot" : undefined}
+                          className={`mt-[6px] flex flex-wrap items-center gap-x-4 gap-y-[2px] first:mt-0 [@container(min-width:560px)]:flex-nowrap${several ? " relative pl-3 before:absolute before:left-0 before:top-[7px] before:h-[5px] before:w-[5px] before:rounded-full before:bg-text-faint before:content-['']" : ""}`}
+                        >
                           <button
                             type="button"
                             onClick={() => onDetails(key)}

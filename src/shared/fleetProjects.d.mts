@@ -15,7 +15,7 @@ export type ProjectSection = {
   summary: FleetProjectSummary | null;
   finishedToday: number;
 };
-export type QuietLine = { slug: string; name: string; kind: "paused" | "summary" | "ended" | "none"; text: string; at: number | null };
+export type QuietLine = { slug: string; name: string; kind: "paused" | "summary" | "ended" | "none"; text: string; at: number | null; sortAt: number | null };
 export type ProjectsOverview = {
   sections: ProjectSection[];
   unassigned: { working: WorkingAgent[]; running: FleetTask[] } | null;

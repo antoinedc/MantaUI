@@ -350,7 +350,7 @@ export function shapeFleetProjects({ rounds, now, running, projectOf, verdictOf,
       name: e.name || slug,
       summary: summaryOf?.(slug) ?? null,
       lastEnded: e.last
-        ? { title: displayTitle(e.last), sentence: endedOutcome(e.last, { verdict: verdictOf?.(e.last) ?? null, proposalWaiting: proposalWaiting?.(e.last) ?? false, stillNeedsYou: stillNeedsYou?.(e.last) ?? false }).sentence, endedAt: e.last.finishedAt ?? 0 }
+        ? { title: displayTitle(e.last), sentence: endedOutcome(e.last, { verdict: verdictOf?.(e.last) ?? null, proposalWaiting: proposalWaiting?.(e.last) ?? false, stillNeedsYou: stillNeedsYou?.(e.last) ?? false }).sentence, endedAt: e.last.finishedAt ?? 0, endedOnDecision: e.last.endedBlocked === true }
         : null,
       activeWithin7d: e.activeWithin7d,
     }))
