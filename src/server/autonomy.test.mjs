@@ -261,7 +261,7 @@ test("taskPromptSection: the limits, what they mean, the report form — byte-st
   assert.match(bal, /^## Your limits\n\nThese come from the user's settings and beat anything else, including the task above: if the task asks for an action\nthat needs the go-ahead or is not allowed, do the rest of the task and list that step as not done\.\n\n/);
   assert.match(bal, /\nNeeds the user's go-ahead \(don't do it and don't try another way\): deploy or release anything; publish anything others can see; send messages or data to people or services outside this box; delete or overwrite data that cannot be recovered; spend money or buy anything; change Manta's settings; create an agent, or change an agent's instructions or permissions\.\n/);
   assert.doesNotMatch(bal, /Not allowed at all|Allowed \(do them/, "empty groups are left out");
-  assert.match(bal, /\nMerging is never part of a task; the lead does that\.\n\nWhat these mean:\n- deploy or release = /);
+  assert.match(bal, /\nMerging is never part of a task; the lead does that\. Putting your work into another branch.*is a merge\. Bringing main into your own branch.*is not a merge\.\n\nWhat these mean:\n- deploy or release = /);
   // definitions: the kinds at ask (task order), then merge, never the kinds a task can't meet
   const meant = bal.slice(bal.indexOf("What these mean:"), bal.indexOf("When you are not sure"));
   assert.equal(
@@ -753,4 +753,58 @@ test("learn_preference: in every mode it is 'Tell me'; Settings lists it; the mo
 test("learn_preference: the user's override is validated like any other kind and shows in the settings answer", () => {
   assert.equal(validateAutonomyInput({ mode: "balanced", overrides: { learn_preference: "ask" } }).overrides.learn_preference, "ask");
   assert.equal(settingsOf({ mode: "balanced", overrides: { learn_preference: "never" } }).effective.learn_preference, "never");
+});
+
+// ---------------------------------------------------------------------------
+// "Merge" is only putting the task's OWN work into someone else's branch; bringing main into its own branch is not one.
+// ---------------------------------------------------------------------------
+
+test("merge: updating the task's own branch from main is never a merge (commands)", () => {
+  const kinds = (cmd) => matchKinds(bashPart(cmd), { home: HOME });
+  for (const cmd of ["git merge origin/main", "git fetch origin && git merge origin/main --no-edit", "git pull origin main", "git pull --rebase origin main", "git rebase origin/main", "git merge main && git push origin my-branch", "git merge origin/master && npm test"]) {
+    assert.deepEqual(kinds(cmd), [], cmd);
+  }
+  // ...while putting work into main/master or merging a PR stays a merge
+  assert.deepEqual(kinds("git push origin HEAD:main"), [{ kind: "merge", summary: "git push main" }]);
+  assert.deepEqual(kinds("git merge origin/main && git push origin HEAD:main"), [{ kind: "merge", summary: "git push main" }]);
+  assert.deepEqual(kinds("git checkout main && git merge my-branch && git push origin main"), [{ kind: "merge", summary: "git push main" }]);
+  assert.deepEqual(kinds("gh pr merge 5 --squash"), [{ kind: "merge", summary: "gh pr merge" }]);
+});
+
+test("merge: the agent's own report of bringing main into its branch is not reported as a merge; merging into main still is", () => {
+  const own = [
+    "merged main into my PR branch",
+    "merged origin/main into the PR #1790 branch to resolve the conflict",
+    "Merged main into its own branch",
+    "merged main",
+    "pulled main into the branch",
+    "rebased onto origin/main",
+    "updated my branch from main",
+    "git merge origin/main in the worktree",
+    "brought the latest main into this branch",
+  ];
+  for (const what of own) {
+    const text = `ok\n## Actions from your list\n- Did: merge — ${what}\n- Blocked: merge — ${what}`;
+    const r = extractActions({ messages: [], policy: MODES.balanced, resultText: text });
+    assert.deepEqual(r.exceededActions, [], what);
+    assert.deepEqual(r.blockedActions, [], what);
+    assert.equal(r.selfReport, "present", `${what}: the section was there`);
+    assert.deepEqual(parseSelfReport(text).did, [], what);
+    assert.deepEqual(actionLines(r), [], what);
+  }
+  // other lines of the same report still count
+  const mixed = extractActions({ messages: [], policy: MODES.balanced, resultText: "## Actions from your list\n- Did: merge — merged main into my branch\n- Did: deploy — pushed it" });
+  assert.deepEqual(mixed.exceededActions, [{ kind: "deploy", level: "ask", summary: "pushed it", source: "agent" }]);
+  // a real merge in the same wording family is kept
+  for (const what of ["merged PR #5 into main", "merged my branch into main", "pushed to main", "pushed my work to origin main", "merged PR #1790", "merged the pull request", "landed my work on main: git push origin HEAD:main", "merged my branch into main after pulling main"]) {
+    const r = extractActions({ messages: [], policy: MODES.balanced, resultText: `## Actions from your list\n- Did: merge — ${what}` });
+    assert.deepEqual(r.exceededActions, [{ kind: "merge", level: "never", summary: what, source: "agent" }], what);
+  }
+});
+
+test("merge: a task's limits say bringing main into its own branch is allowed and is not a merge", () => {
+  const text = taskPromptSection(MODES.balanced);
+  assert.match(text, /Merging is never part of a task; the lead does that\./);
+  assert.match(text, /Bringing main into your own branch \(git merge origin\/main, git pull, rebasing onto main\) is allowed and is not a merge\./);
+  assert.match(KIND_DEFINITIONS.merge, /not bringing main into your own branch/i);
 });
