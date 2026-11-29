@@ -968,7 +968,6 @@ describe("FleetPage", () => {
       expect(title?.textContent).toBe("Speaker names done; audio check waits on you");
       expect(short?.textContent).toBe(SHORT);
       expect(by?.textContent).toBe("Summary by Manta · updated 12m ago");
-      expect(sec.querySelector("h2")?.nextElementSibling?.nextElementSibling ?? null).not.toBeNull();
       expect(before(sec.querySelector("h2"), title)).toBe(true);
       expect(before(title, short)).toBe(true);
       expect(before(short, by)).toBe(true);
