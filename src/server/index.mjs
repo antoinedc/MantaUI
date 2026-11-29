@@ -203,6 +203,9 @@ import {
 import { publishPlanBundle } from "./planRender.mjs";
 import { listPeers, inspectPeer, sendPeerMessage, resolveWorkspace, summarizeTranscript } from "./peers.mjs";
 import { createSessionLines } from "./sessionLine.mjs";
+import { createProjectSummaries, createSummaryStore } from "./projectSummaries.mjs";
+import { normalizeChecklist } from "./jobProgressView.mjs";
+import { getSection } from "./knowledge/pages.mjs";
 import { createFleetHint } from "./fleetHints.mjs";
 import { upsertStopped, markStoppedRan, bumpStoppedAttempts, listStopped, removeStopped } from "./stoppedStore.mjs";
 import { createStoppedReconciler } from "./stoppedReconcile.mjs";
@@ -2709,7 +2712,10 @@ const agentTrials = createAgentTrials({
   // "Trial running · case 2 of 3" on the Architect's task card while a case runs; cleared when the trial ends
   progress: (jobId, label) => delegateEngine.setJobLabel(jobId, label, { clearPrefix: TRIAL_PROGRESS_PREFIX }),
 });
+// Fleet → Projects: the summary writer is built after the engine it reads (the engine only asks it for what is stored)
+let projectSummariesWriter = null;
 const agentsEngine = createAgentsEngine({
+  projectSummaries: { viewAll: async () => (projectSummariesWriter ? projectSummariesWriter.viewAll() : {}) },
   trials: agentTrials,
   research: researchEngine,
   library: researchLibrary, // the Architect's fit check is checked against the entries it names
@@ -2779,6 +2785,37 @@ const agentsEngine = createAgentsEngine({
   },
 });
 void agentsEngine.init().catch((e) => console.error("[agents] boot install/sync failed:", e?.message ?? e));
+// Fleet → Projects overview (docs/superpowers/specs/2026-11-29-fleet-projects-overview.md): one cheap model call per busy project writes
+// its summary and the phrases of its running tasks, at most every 15 minutes and only when something changed. The page never waits on it.
+let agentNames = new Map();
+projectSummariesWriter = createProjectSummaries({
+  store: createSummaryStore({ path: join(statePath("agents"), ".project-summaries.json") }),
+  readTasks: async () => {
+    // the writer's code is synchronous about names: refresh them before every pass
+    try {
+      agentNames = new Map((await agentsEngine.scan()).entries.map((e) => [e.slug, e.info?.name || e.slug]));
+    } catch (e) {
+      console.warn("[project-summaries] couldn't read the team:", e?.message ?? e);
+    }
+    return agentsEngine.fleetTasks();
+  },
+  readNeeds: () => agentsEngine.needsYou(),
+  agentName: (slug) => agentNames.get(slug) || (slug === "manta" ? "Manta" : slug),
+  recentEnded: (slug) => agentsEngine.projectRecentEnded(slug),
+  checklistOf: (row) => (row.sessionId ? (normalizeChecklist(streamInterp.getState(row.sessionId)?.todos) ?? []) : []).map((c) => ({ text: c.text, done: c.status === "completed" })),
+  // the knowledge layer's own `## Briefing` of the project, when it has opened its store
+  readOverview: async (slug) => {
+    const src = await knowledgeEngine.store?.read(`projects/${slug}/overview.md`);
+    return src ? (getSection(src, "Briefing") ?? "") : "";
+  },
+  resolveWriter: (sessionId) => summaryModel.resolveCheapWriter(sessionId),
+  generate: ({ instruction, model }) => oc.generateText({ instruction, model }),
+  publish: () => bus.publish({ kind: "agentFleet", payload: {} }),
+});
+bus.subscribe((evt) => {
+  if (evt?.kind === "agentFleet") projectSummariesWriter.observe();
+});
+projectSummariesWriter.start();
 architectJobEndedSink = async (job) => {
   // the round is over (finished, failed or stopped): its trial cases that are still queued or running are aborted and cleaned up
   await agentTrials.abortForJob(job.id).catch((e) => console.warn("[agent-trials] abort at the end of a round failed:", e?.message ?? e));
