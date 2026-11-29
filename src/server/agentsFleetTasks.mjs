@@ -356,3 +356,22 @@ export function shapeFleetProjects({ rounds, now, running, projectOf, verdictOf,
     }))
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }
+
+/**
+ * One project's tasks that ended in the last 7 days, newest first (the summary writer's "what landed" input): id, title, outcome and
+ * the one outcome sentence of each.
+ * @param {object} a
+ * @param {string} a.slug
+ * @param {number} [a.limit]
+ */
+export function recentEndedOf({ rounds, now, slug, projectOf, verdictOf, proposalWaiting, stillNeedsYou, limit = 15 }) {
+  const since = now - PROJECT_RECENT_MS;
+  return (rounds ?? [])
+    .filter((j) => j?.specialist === true && isEnded(j) && (j.finishedAt ?? 0) >= since && projectOf(j)?.slug === slug)
+    .sort((a, b) => (b.finishedAt ?? 0) - (a.finishedAt ?? 0))
+    .slice(0, limit)
+    .map((job) => {
+      const o = endedOutcome(job, { verdict: verdictOf?.(job) ?? null, proposalWaiting: proposalWaiting?.(job) ?? false, stillNeedsYou: stillNeedsYou?.(job) ?? false });
+      return { id: job.id, title: displayTitle(job), outcome: o.outcome, sentence: o.sentence, endedAt: job.finishedAt ?? 0 };
+    });
+}
