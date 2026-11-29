@@ -308,7 +308,7 @@ describe("buildProjectsOverview", () => {
   const proj = (slug: string, over: Partial<FleetProject> = {}): FleetProject => ({ slug, name: slug[0].toUpperCase() + slug.slice(1), summary: null, lastEnded: null, activeWithin7d: false, ...over });
   const tasks = (running: FleetTask[], projects: FleetProject[], ended: FleetEnded[] = []): FleetTasks => ({ asOf: NOW, running, ended, cap: 10, full: false, projects });
   const needsOf = (over: Partial<NeedsYou> = {}): NeedsYou => ({ questions: [], changes: [], reviews: [], count: 0, ...over });
-  const build = (t: FleetTasks, n: NeedsYou | null = needsOf()) => buildProjectsOverview({ tasks: t, needs: n, agentName: name });
+  const build = (t: FleetTasks, n: NeedsYou | null = needsOf()) => buildProjectsOverview({ tasks: t, needs: n, agentName: name })!;
   const endedRow = (over: Partial<FleetEnded> = {}): FleetEnded => ({
     jobId: "e1", rootJobId: "e1", title: "Done thing", agentSlug: "dev", project: "mantaui", projectName: "MantaUI", startedAt: 1, branch: null, askedBy: { by: "you" },
     endedAt: NOW - MIN, outcome: "done", sentence: "Its report is in the chat that asked.", facts: "", ...over,
