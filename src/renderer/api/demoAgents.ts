@@ -411,7 +411,7 @@ export function demoProjectsTasks(now: number, scenario: ProjectsScenario): Flee
     tenanture: stored(
       "Spring campaign research under way; one question open",
       "Lead research for the spring campaign is running. Work carries on with the recommended choice if nobody answers.",
-      ["Open question: which regions the research should cover. It doesn’t block anything.", "The winter campaign research finished yesterday and its report is in the chat that asked.", "Nothing else is planned or scheduled for this project."],
+      ["Open question: landlords with under 10 units first, or property managers? Work carries on.", "The winter campaign research finished yesterday and its report is in the chat that asked.", "Nothing else is planned or scheduled for this project."],
       6,
       { "job-p4": "Researching leads for the spring campaign" },
     ),
@@ -436,7 +436,7 @@ export function demoProjectsTasks(now: number, scenario: ProjectsScenario): Flee
   const projects: FleetProject[] = [
     { slug: MANTA.project, name: "Manta", summary: scenario === "quiet" ? null : summaries.manta, lastEnded: { title: "Give skill trials more disk space", sentence: "Its changes are in the project.", endedAt: now - 40 * MIN }, activeWithin7d: true },
     { slug: TENANTURE.project, name: "Tenanture", summary: scenario === "busy" ? summaries.tenanture : null, lastEnded: { title: "Lead research for the winter campaign", sentence: "Its report is in the chat that asked.", endedAt: now - 30 * HOUR }, activeWithin7d: true },
-    { slug: CAPO.project, name: "Capo", summary: scenario === "waiting" ? summaries.capo : null, lastEnded: { title: "Test transcript exports with real audio", sentence: "It stopped to ask for a decision.", endedAt: now - 2 * HOUR }, activeWithin7d: true },
+    { slug: CAPO.project, name: "Capo", summary: scenario === "waiting" ? summaries.capo : null, lastEnded: { title: "Test transcript exports with real audio", sentence: "It stopped to ask for a decision.", endedAt: now - 2 * HOUR, endedOnDecision: true }, activeWithin7d: true },
     { slug: RONDA.project, name: "Ronda", summary: null, lastEnded: { title: "Review the pricing page wording", sentence: "Its report is in the chat that asked.", endedAt: now - 8 * HOUR }, activeWithin7d: true },
     // nothing running or recent, but a routine and a scheduled task are set: Quiet, with the written title (spec §13.4)
     { slug: LEASEBOT.project, name: "Leasebot", summary: summaries.leasebot, lastEnded: null, activeWithin7d: false, scheduled: true },

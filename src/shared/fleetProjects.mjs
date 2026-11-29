@@ -154,7 +154,7 @@ export function buildProjectsOverview({ tasks, needs, agentName }) {
     const ended = last ? { text: last.endedOnDecision ? `Last work: ${last.title}` : `${last.title}: ${lowerFirst(last.sentence)}`, at: last.endedAt } : null;
     if (stored && (!ended || stored.at >= ended.at)) quiet.push({ slug, name: nameOf(slug), kind: "summary", ...stored, sortAt: stored.at });
     else if (ended) quiet.push({ slug, name: nameOf(slug), kind: "ended", ...ended, sortAt: ended.at });
-    else quiet.push({ slug, name: nameOf(slug), kind: "none", text: "Nothing is running.", at: null, sortAt: null });
+    else quiet.push({ slug, name: nameOf(slug), kind: "none", text: project?.scheduled ? "Scheduled work is set up for this project." : "Nothing is running.", at: null, sortAt: null });
   }
   const rank = { waiting: 0, "in-progress": 1 };
   sections.sort((a, b) => rank[a.status] - rank[b.status] || b.running.length - a.running.length || byNameThen(a.name, b.name));

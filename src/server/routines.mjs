@@ -990,7 +990,7 @@ export function createRoutinesEngine(deps) {
           cron: r.cron,
           directory: r.directory ?? "",
           nextAt: r.nextRunAt ?? null,
-          lastRun: last ? { id: last.id, status: last.status, title: last.report?.title ?? last.error ?? null } : null,
+          lastRun: last ? { id: last.id, status: last.status, title: last.report?.title ?? null } : null, // a REPORT's title only: a run's raw error text goes to a model nowhere
         };
       });
     const live = (jobs ?? []).filter((j) => !j.disabled);

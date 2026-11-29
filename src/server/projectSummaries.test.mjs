@@ -259,7 +259,7 @@ test("AC-38/AC-40 routines and scheduled tasks are listed (name, cadence, next r
   assert.match(text, /planned or scheduled/i);
 });
 
-test("§13.2 a project with no routines or scheduled tasks has no such blocks; every data line is at most 160 characters (running rows apart); the cap drops the oldest ended first, then the latest scheduled tasks, then the latest routines", () => {
+test("§13.2 a project with no routines or scheduled tasks has no such blocks; every data line is at most 160 characters; the cap drops the oldest ended first and the scheduled-work digest is never the thing that goes", () => {
   const plain = buildPrompt({ ...baseInput(), ended: [], now: NOW0 }).text;
   assert.doesNotMatch(plain, /^\s+R1:|^\s+S1:/m);
   const many = {
@@ -275,10 +275,51 @@ test("§13.2 a project with no routines or scheduled tasks has no such blocks; e
   assert.ok(data.length <= 8000 + 40, `${data.length}`);
   for (const l of data.split("\n").filter((l) => /^\s+(R|S)\d+:|^\s+- Ended/.test(l))) assert.ok(l.length <= 160, `a data line is short: ${l.length}`);
   assert.doesNotMatch(data, /Ended \d/, "every ended task went first");
-  assert.match(data, /R10:/, "the routines are the last to go");
-  assert.match(data, /R1:/);
-  assert.match(data, /S1:/, "the soonest scheduled task is kept");
-  assert.doesNotMatch(data, /S10:/, "the scheduled tasks with the latest next run went before the routines");
+  for (let i = 1; i <= 10; i++) {
+    assert.match(data, new RegExp(`R${i}:`), `routine ${i} is kept`);
+    assert.match(data, new RegExp(`S${i}:`), `scheduled task ${i} is kept`);
+  }
+});
+
+test("§13.2 budget boundary: with 20 long running rows the routines and scheduled tasks are still in the prompt, inside the 8,000-character cap; the running content is what gives way", () => {
+  const rows = Array.from({ length: 20 }, (_, i) => ({ n: i + 1, agent: "Dev", title: `Task ${i} ${"t".repeat(150)}`, line: "l".repeat(160), checklist: Array.from({ length: 10 }, (_, j) => ({ text: `Item ${j} ${"c".repeat(80)}`, done: false })), minutes: 5, branch: null }));
+  const input = {
+    ...baseInput(),
+    now: NOW0,
+    running: rows,
+    routines: [{ n: 1, name: "Weekly dependency check", cadence: "every Friday at 9:00", nextAt: NOW0 + 3 * 60 * MIN, lastRun: { id: "r", status: "done", title: "Two packages are out of date" } }],
+    followups: [{ n: 1, label: "Check the audio test", chat: "Capo audio", cadence: "once, at 17:00", recurring: false, nextAt: NOW0 + 2 * 60 * MIN }],
+  };
+  const { text } = buildPrompt(input);
+  const data = text.slice(text.lastIndexOf("<project-data>"));
+  assert.ok(data.length <= 8000 + 40, `${data.length}`);
+  assert.match(data, /R1: Weekly dependency check/);
+  assert.match(data, /S1: Check the audio test/);
+  assert.match(data, /T1:/, "the newest running task is still there");
+  assert.match(data, /Give the audio test more time\?/, "decisions are kept too");
+});
+
+test("§13.2 the scheduled-work digest is itself bounded: 10 + 10 long lines still leave most of the budget to the rest", () => {
+  const big = {
+    ...baseInput(),
+    now: NOW0,
+    routines: Array.from({ length: 10 }, (_, i) => ({ n: i + 1, name: "r".repeat(300), cadence: "every day at 9:00", nextAt: NOW0 + i * MIN, lastRun: { id: `x${i}`, status: "done", title: "t".repeat(300) } })),
+    followups: Array.from({ length: 10 }, (_, i) => ({ n: i + 1, label: "f".repeat(300), chat: "c".repeat(300), cadence: "every day at 9:00", recurring: true, nextAt: NOW0 + i * MIN })),
+  };
+  const data = buildPrompt(big).text;
+  const sched = data.slice(data.indexOf("Routines of this project"), data.indexOf("Decisions waiting"));
+  assert.ok(sched.length <= 3700, `${sched.length}`);
+});
+
+test("a failed routine run's raw error never reaches the model: only its status is said, and a title only when it is a report title", async () => {
+  const leak = "Authorization: Bearer sk-ant-oat01-SECRETSECRETSECRET";
+  const f = fixture({ scheduled: { eth: { routines: [routineIn({ lastRun: { id: "run9", status: "failed", title: null, error: leak } })], followups: [] } } });
+  await f.api.check();
+  assert.equal(f.calls.length, 1);
+  const prompt = f.calls[0].instruction;
+  assert.doesNotMatch(prompt, /Bearer|sk-ant|SECRET/);
+  assert.match(prompt, /R1:[^\n]*did not finish \(failed\)/);
+  assert.doesNotMatch(prompt.split("\n").find((l) => l.trim().startsWith("R1:")), /—/, "no title, no dash");
 });
 
 test("a routine with no known next run says 'unknown', never 'not scheduled' (that would read as nothing set to run)", () => {

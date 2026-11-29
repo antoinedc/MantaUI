@@ -285,54 +285,78 @@ function lineOf(head, tail) {
   return tail && room >= 20 ? `${head} · ${clip(tail, room)}` : clip(head, max);
 }
 
+/** The room the scheduled-work digest may take (10 routines + 10 scheduled tasks at ≤ 160 characters each fit whole). */
+const SCHEDULED_BUDGET = 3600;
+
 /**
- * The prompt for one project. The data blocks are capped at 8,000 characters (the oldest ended tasks go first, then the scheduled tasks with
- * the latest next run, then the routines likewise); the fixed rules come on top. Every data line is at most 160 characters. Never a diff,
- * file content, branch name, transcript or result text.
+ * The prompt for one project. The data blocks are capped at 8,000 characters. The scheduled-work digest (routines, scheduled tasks — at most
+ * 10 of each, one line each) is built FIRST and kept whole: the user wants scheduled work always in the writer's context, so what gives way
+ * under a big input is the rest — the oldest ended tasks first, then the running tasks' checklists, then the oldest running rows. Every
+ * data line is at most 160 characters. Never a diff, file content, branch name, transcript or result text.
  */
 export function buildPrompt(input) {
   const now = input.now ?? Date.now();
   const ended = [...(input.ended ?? [])].slice(0, ENDED_MAX);
   const routines = [...(input.routines ?? [])].sort(byNextRun).slice(0, SCHEDULED_MAX);
   const followups = [...(input.followups ?? [])].sort(byNextRun).slice(0, SCHEDULED_MAX);
-  const blocks = (e, f, r) => {
+  const runningAll = input.running ?? [];
+
+  // the scheduled-work digest (bounded by its own count and line caps; only a pathological input is trimmed, latest next run first)
+  const schedText = (f, r) => {
+    const parts = [];
+    if (r > 0) parts.push(`Routines of this project (they run again on their own):\n${routines.slice(0, r).map((x) => `  R${x.n}: ${lineOf(`${clip(x.name, 60)} · runs ${x.cadence} · next run ${inText(x.nextAt, now)} · last run: ${lastRunWords(x.lastRun)}`, "")}`).join("\n")}`);
+    if (f > 0) parts.push(`Scheduled tasks in this project's chats:\n${followups.slice(0, f).map((x) => `  S${x.n}: ${lineOf(`${clip(x.label, 60)} · in chat “${clip(x.chat, 40)}” · ${x.recurring ? "repeats" : "runs"} ${x.cadence} · next run ${inText(x.nextAt, now)}`, "")}`).join("\n")}`);
+    return parts.join("\n\n");
+  };
+  let f = followups.length;
+  let r = routines.length;
+  let sched = schedText(f, r);
+  while (sched.length > SCHEDULED_BUDGET && (f > 0 || r > 0)) {
+    if (f > 0) f -= 1;
+    else r -= 1;
+    sched = schedText(f, r);
+  }
+
+  const tailParts = [];
+  if ((input.decisions ?? []).length > 0) tailParts.push(`Decisions waiting for the owner:\n${input.decisions.map((d) => `  - ${clip(d, 160)}`).join("\n")}`);
+  if ((input.questions ?? []).length > 0) tailParts.push(`Open questions (work carries on):\n${input.questions.map((q) => `  - ${clip(q, 120)}`).join("\n")}`);
+  const prev = input.previous;
+  if (prev && (prev.short || prev.title)) {
+    const lines = [prev.title ? `  Title: ${clip(prev.title, TITLE_MAX_CHARS + 20)}` : "", prev.short ? `  Summary: ${clip(prev.short, SHORT_MAX_CHARS + 40)}` : "", ...((prev.details ?? []).length > 0 ? ["  More details:", ...prev.details.map((b) => `    - ${clip(b, BULLET_MAX_CHARS + 20)}`)] : [])].filter(Boolean);
+    tailParts.push(`Previous text (keep its wording where it is still true):\n${lines.join("\n")}`);
+  }
+  const tail = tailParts.join("\n\n");
+
+  const head = (e, items, rows) => {
     const parts = [`Project: ${clip(input.name, 120)}`];
     if (input.overview) parts.push(`About the project:\n${clip(input.overview, OVERVIEW_MAX)}`);
-    const running = (input.running ?? []).map((t) => {
-      const items = (t.checklist ?? []).slice(0, CHECKLIST_MAX).map((c) => `    - [${c.done ? "x" : " "}] ${clip(c.text, 80)}`);
-      return [`  T${t.n}: ${clip(t.agent, 60)} · ${clip(t.title, 160)} · running ${t.minutes} min`, t.line ? `    now: ${clip(t.line, 160)}` : "", ...items].filter(Boolean).join("\n");
+    const running = runningAll.slice(0, rows).map((t) => {
+      const list = (t.checklist ?? []).slice(0, items).map((c) => `    - [${c.done ? "x" : " "}] ${clip(c.text, 80)}`);
+      return [`  T${t.n}: ${clip(t.agent, 60)} · ${clip(t.title, 160)} · running ${t.minutes} min`, t.line ? `    now: ${clip(t.line, 160)}` : "", ...list].filter(Boolean).join("\n");
     });
-    parts.push(running.length > 0 ? `Running tasks:\n${running.join("\n")}` : "Running tasks: none");
+    const more = runningAll.length - rows;
+    parts.push(running.length > 0 ? `Running tasks:\n${running.join("\n")}${more > 0 ? `\n  (${more} more running, not listed)` : ""}` : "Running tasks: none");
     const endedLines = ended.slice(0, e).map((x) => {
       const inProject = WORDS_IN_PROJECT.has(x.inProject) ? x.inProject : "unknown";
       return `  - ${lineOf(`${clip(x.title, 70)} · ${x.outcome} · in the project: ${inProject} · ${x.ago}`, x.sentence)}`;
     });
     parts.push(endedLines.length > 0 ? `Tasks that ended in the last 7 days (newest first):\n${endedLines.join("\n")}` : "Tasks that ended in the last 7 days: none");
-    if (r.length > 0) {
-      parts.push(`Routines of this project (they run again on their own):\n${r.map((x) => `  R${x.n}: ${lineOf(`${clip(x.name, 60)} · runs ${x.cadence} · next run ${inText(x.nextAt, now)} · last run: ${lastRunWords(x.lastRun)}`, "")}`).join("\n")}`);
-    }
-    if (f.length > 0) {
-      parts.push(`Scheduled tasks in this project's chats:\n${f.map((x) => `  S${x.n}: ${lineOf(`${clip(x.label, 60)} · in chat “${clip(x.chat, 40)}” · ${x.recurring ? "repeats" : "runs"} ${x.cadence} · next run ${inText(x.nextAt, now)}`, "")}`).join("\n")}`);
-    }
-    if ((input.decisions ?? []).length > 0) parts.push(`Decisions waiting for the owner:\n${input.decisions.map((d) => `  - ${clip(d, 160)}`).join("\n")}`);
-    if ((input.questions ?? []).length > 0) parts.push(`Open questions (work carries on):\n${input.questions.map((q) => `  - ${clip(q, 120)}`).join("\n")}`);
-    const prev = input.previous;
-    if (prev && (prev.short || prev.title)) {
-      const lines = [prev.title ? `  Title: ${clip(prev.title, TITLE_MAX_CHARS + 20)}` : "", prev.short ? `  Summary: ${clip(prev.short, SHORT_MAX_CHARS + 40)}` : "", ...(prev.details ?? []).length > 0 ? ["  More details:", ...prev.details.map((b) => `    - ${clip(b, BULLET_MAX_CHARS + 20)}`)] : []].filter(Boolean);
-      parts.push(`Previous text (keep its wording where it is still true):\n${lines.join("\n")}`);
-    }
     return parts.join("\n\n");
   };
-  let counts = { e: ended.length, f: followups.length, r: routines.length };
-  const build = () => blocks(counts.e, followups.slice(0, counts.f), routines.slice(0, counts.r));
-  let data = build();
-  while (data.length > DATA_MAX_CHARS && (counts.e > 0 || counts.f > 0 || counts.r > 0)) {
-    if (counts.e > 0) counts = { ...counts, e: counts.e - 1 };
-    else if (counts.f > 0) counts = { ...counts, f: counts.f - 1 };
-    else counts = { ...counts, r: counts.r - 1 };
-    data = build();
+  const room = DATA_MAX_CHARS - [sched, tail].filter(Boolean).reduce((n, t) => n + t.length + 2, 0);
+  let state = { e: ended.length, items: CHECKLIST_MAX, rows: runningAll.length };
+  let top = head(state.e, state.items, state.rows);
+  // give way in this order: the oldest ended tasks, the checklists (10 → 3 → 0 items), then the oldest running rows (the newest is kept)
+  while (top.length > room) {
+    if (state.e > 0) state = { ...state, e: state.e - 1 };
+    else if (state.items > 3) state = { ...state, items: 3 };
+    else if (state.items > 0) state = { ...state, items: 0 };
+    else if (state.rows > 1) state = { ...state, rows: state.rows - 1 };
+    else break;
+    top = head(state.e, state.items, state.rows);
   }
-  if (data.length > DATA_MAX_CHARS) data = data.slice(0, DATA_MAX_CHARS);
+  if (top.length > room) top = top.slice(0, Math.max(0, room));
+  const data = [top, sched, tail].filter(Boolean).join("\n\n");
   return { text: `${RULES}\n\n<project-data>\n${data}\n</project-data>` };
 }
 

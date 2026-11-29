@@ -466,7 +466,10 @@ describe("buildProjectsOverview", () => {
     expect(o.sections).toEqual([]);
     expect(o.quiet.map((q) => q.slug).sort()).toEqual(["sched", "sched2"]);
     expect(o.quiet.find((q) => q.slug === "sched")).toMatchObject({ kind: "summary", text: "A check runs tonight" });
-    expect(o.quiet.find((q) => q.slug === "sched2")).toMatchObject({ kind: "none" });
+    expect(o.quiet.find((q) => q.slug === "sched2")).toMatchObject({ kind: "none", text: "Scheduled work is set up for this project." });
+    // no scheduled work and nothing else to say keeps the old words
+    const idle = build(tasks([], [proj("idle2", { activeWithin7d: true })]));
+    expect(idle.quiet[0]).toMatchObject({ kind: "none", text: "Nothing is running." });
     expect(o.empty).toBe(true);
   });
 

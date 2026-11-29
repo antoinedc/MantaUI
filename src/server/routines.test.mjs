@@ -2460,3 +2460,19 @@ test("scheduledWork: enabled ordinary routines with their last run, the enabled 
   assert.equal(last.status, "done");
   assert.equal(last.title, "Two packages are out of date");
 });
+
+test("scheduledWork: a run that failed without a report carries its status but never its raw error text as a title", async () => {
+  const w = makeWorld();
+  const r = await w.make({ name: "Nightly audit", cron: "0 9 * * *" });
+  await w.tickAt(at(9, 0, 10));
+  const run = w.runs(r.id)[0];
+  await w.settle(run.sessionID, "failed", "401 Authorization: Bearer sk-ant-oat01-SECRETSECRETSECRET was refused");
+  const stored = w.runs(r.id)[0];
+  assert.match(String(stored.error ?? ""), /Bearer/, "the run did record the raw error (the fixture is meaningful)");
+  assert.equal(stored.report ?? null, null, "and no report");
+  const last = (await w.engine.scheduledWork()).routines.find((x) => x.id === r.id).lastRun;
+  assert.equal(last.id, run.id);
+  assert.notEqual(last.status, "done");
+  assert.equal(last.title, null);
+  assert.doesNotMatch(JSON.stringify(last), /Bearer|SECRET/);
+});

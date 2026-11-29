@@ -80,6 +80,13 @@ describe("demoAgents", () => {
     expect(busy.sections[0].working.map((a) => [a.agentSlug, a.lines.length])).toEqual([["dev", 2], ["design", 1]]);
     expect(busy.sections[1].question).not.toBeNull();
     expect(busy.quiet.map((q) => q.name)).toEqual(expect.arrayContaining(["Ronda", "Capo"]));
+    // Capo's last task stopped on a decision that is no longer waiting: its Quiet line says "Last work", not "it stopped to ask for a decision"
+    expect(busy.quiet.find((q) => q.name === "Capo")?.text).toBe("Last work: Test transcript exports with real audio");
+    // Tenanture's bullets name the same open question as the question line under them
+    const ten = busy.sections[1];
+    expect(ten.question?.text).toMatch(/landlords with under 10 units, or property managers/);
+    expect(ten.summary?.details?.[0]).toMatch(/landlords with under 10 units/);
+    expect(ten.summary?.details?.[0]).toMatch(/property managers/);
     const waiting = build("waiting");
     expect(waiting.sections.map((s) => [s.name, s.status])).toEqual([["Capo", "waiting"], ["Manta", "in-progress"]]);
     expect(waiting.sections[0].working).toEqual([]);
