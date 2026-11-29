@@ -1355,12 +1355,56 @@ export async function generateTextStrict({ instruction, model, signal } = {}) {
   const ref = generateModelRef(model);
   if (!ref) throw Object.assign(new Error("no model given"), { status: 400 });
   const timeout = AbortSignal.timeout(60_000);
+  const bounded = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  if (SESSION_SIGNED_PROVIDERS.has(ref.providerID)) return generateInHiddenSession({ instruction: /** @type {string} */ (instruction), ref, signal: bounded });
   const data = await ocCall(
     "generate",
     (c, o) => c.generate.text({ prompt: /** @type {string} */ (instruction), model: ref }, o),
-    { signal: signal ? AbortSignal.any([signal, timeout]) : timeout },
+    { signal: bounded },
   );
   return typeof data?.text === "string" ? data.text : "";
+}
+
+/**
+ * Providers whose requests are signed by the `manta-claude-max` plugin's `http.request` hook (seat routing, the Claude Code identity).
+ * That hook only runs for requests OpenCode makes ON BEHALF OF A SESSION; `POST /api/experimental/generate` calls the model client
+ * directly, so the plugin never sees it and OpenCode signs with its OWN stored Anthropic credential — on a seat box a stale, revoked
+ * one ("OAuth access token has been revoked", measured on the live box while chat turns on the same model worked). Anthropic
+ * one-shots therefore go through a session.
+ */
+const SESSION_SIGNED_PROVIDERS = new Set(["anthropic"]);
+
+/**
+ * A one-shot on a hidden, empty, tool-less session pinned to `ref`, answered by `POST /api/session/{id}/generate` (transient text, adds
+ * nothing to the history), then deleted. The request goes through the same hooks as a chat turn, so the plugin picks the seat and signs
+ * it. Marked internal (no job / window adopts it) and recorded as an internal session like every other helper session. THROWS like
+ * generateTextStrict (`err.status` on a refusal); the hidden session is deleted either way.
+ *
+ * @param {{ instruction: string, ref: { providerID: string, id: string }, signal: AbortSignal }} a
+ */
+async function generateInHiddenSession({ instruction, ref, signal }) {
+  const finishCreation = beginInternalSession();
+  let sid = null;
+  try {
+    try {
+      const created = await createSession({
+        directory: "~",
+        title: "manta-oneshot",
+        metadata: withInternalMarker(),
+        permissions: [...DENY_ALL_TOOLS],
+        model: { providerID: ref.providerID, modelID: ref.id },
+        signal,
+      });
+      sid = created?.id ?? null;
+    } finally {
+      // releases the provenance barrier even when the create failed (sid null = nothing to record)
+      await finishCreation(sid).catch(() => {});
+    }
+    if (!sid) throw Object.assign(new Error("opencode createSession returned no session"), { status: 502 });
+    return await generateInSession(sid, instruction, { signal });
+  } finally {
+    if (sid) await deleteSessionRaw(sid).catch(() => {});
+  }
 }
 
 /**

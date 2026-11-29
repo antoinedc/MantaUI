@@ -66,6 +66,34 @@ export function validatePhrase(raw, { branches = [] } = {}) {
   return { ok: true, text };
 }
 
+const FAILURE_MAX_CHARS = 200;
+
+/** Anything that looks like a credential, so a refusal's text can be stored and shown without one. */
+const redact = (text) => text.replace(/\bBearer\s+\S+/gi, "Bearer …").replace(/[A-Za-z0-9_\-]{24,}/g, "…");
+
+/**
+ * Why a model call failed, in a sentence the page can show: what the model said ("the model refused: OAuth access token has been
+ * revoked"), that it couldn't be reached, or that it took too long. OpenCode's client throws `opencode <call> <status>: <body>` with
+ * `err.status` on a refusal; the body is usually `{message}` JSON. Never longer than 200 characters, never a credential-looking value.
+ */
+export function describeModelFailure(e) {
+  const message = String(e?.message ?? e ?? "");
+  if (e?.name === "TimeoutError" || e?.name === "AbortError") return "the model took too long";
+  const m = /^opencode \S+ (\d{3}): ([\s\S]*)$/.exec(message);
+  const status = Number.isInteger(e?.status) ? e.status : m ? Number(m[1]) : null;
+  if (status == null) return clip(redact(`the model couldn't be reached: ${message || "unknown error"}`), FAILURE_MAX_CHARS);
+  const body = (m ? m[2] : message).trim();
+  let said = "";
+  try {
+    const parsed = JSON.parse(body);
+    said = typeof parsed?.message === "string" ? parsed.message : typeof parsed?.error?.message === "string" ? parsed.error.message : "";
+  } catch {
+    /* a plain-text body */
+  }
+  if (said) return clip(redact(`the model refused: ${said.trim().replace(/\.+$/, "")}`), FAILURE_MAX_CHARS);
+  return clip(redact(`the model refused: ${body.split("\n")[0] || "no reason given"} (${status})`), FAILURE_MAX_CHARS);
+}
+
 /** The model's JSON (a code fence is stripped); anything else is null — a failed attempt. */
 export function parseAnswer(raw) {
   let text = String(raw ?? "").trim();
@@ -181,8 +209,10 @@ const agoText = (ms) => {
  * @param {(slug: string) => Promise<Array<{id: string, title: string, outcome: string, sentence: string, endedAt: number}>>} deps.recentEnded newest first
  * @param {(row: object) => Array<{text: string, status?: string, done?: boolean}>} [deps.checklistOf]
  * @param {(slug: string) => Promise<string>} [deps.readOverview] the knowledge layer's `## Briefing` text, when a cheap read exists
- * @param {(sessionId: string|null) => Promise<{providerID: string, modelID: string}|null>} deps.resolveWriter
- * @param {(a: {instruction: string, model: {providerID: string, modelID: string}}) => Promise<string>} deps.generate "" on any failure
+ * @param {(sessionId: string|null, opts?: {sessionOnly?: boolean}) => Promise<{providerID: string, modelID: string, from?: string}|null>} deps.resolveWriter
+ *   `from: "summary"` marks the Summary model — the only writer that has a fallback (`sessionOnly`: the session's own model)
+ * @param {(a: {instruction: string, model: {providerID: string, modelID: string}}) => Promise<string>} deps.generate THROWS on a refusal
+ *   (so the stored failure says why); "" = the model answered with nothing
  * @param {() => void} deps.publish the `agentFleet` hint
  */
 export function createProjectSummaries(deps) {
@@ -344,15 +374,28 @@ export function createProjectSummaries(deps) {
         questions: inputs.questions.map((q) => q.text),
         previous,
       });
+      const call = (w) => generate({ instruction: prompt.text, model: { providerID: w.providerID, modelID: w.modelID } });
       let raw = "";
+      let noAnswer = "the model returned nothing";
       try {
-        raw = await generate({ instruction: prompt.text, model: { providerID: writer.providerID, modelID: writer.modelID } });
+        raw = await call(writer);
       } catch (e) {
         log("[project-summaries] the model call failed:", e?.message ?? e);
+        noAnswer = describeModelFailure(e);
+        // The Summary model can't be used (refused, unreachable): the newest running session's own model writes it instead.
+        const other = writer.from === "summary" && newest?.sessionId ? await pickSessionWriter(newest.sessionId, writer) : null;
+        if (other) {
+          try {
+            raw = await call(other);
+          } catch (e2) {
+            log("[project-summaries] the conversation's own model failed too:", e2?.message ?? e2);
+            noAnswer = clip(`${noAnswer}; the conversation's own model also failed: ${describeModelFailure(e2)}`, FAILURE_MAX_CHARS);
+          }
+        }
       }
       const answer = raw ? parseAnswer(raw) : null;
       const branches = inputs.running.map((r) => r.branch).filter(Boolean);
-      const summary = answer ? validateSummary(answer.summary, { branches }) : { ok: false, reason: raw ? "not json" : "no answer" };
+      const summary = answer ? validateSummary(answer.summary, { branches }) : { ok: false, reason: raw ? "not json" : noAnswer };
       if (!summary.ok) {
         writing.delete(slug);
         await recordFailure(slug, summary.reason);
@@ -374,6 +417,18 @@ export function createProjectSummaries(deps) {
     } finally {
       writing.delete(slug);
       claimed.delete(slug);
+    }
+  }
+
+  /** The session's own model, when it is a different one from the writer that just failed; null otherwise (nothing to fall back to). */
+  async function pickSessionWriter(sessionId, failed) {
+    try {
+      const w = await resolveWriter(sessionId, { sessionOnly: true });
+      if (!w || (w.providerID === failed.providerID && w.modelID === failed.modelID)) return null;
+      return w;
+    } catch (e) {
+      log("[project-summaries] couldn't pick the conversation's own model:", e?.message ?? e);
+      return null;
     }
   }
 
