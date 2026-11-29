@@ -603,12 +603,13 @@ describe("FleetPage", () => {
 
     it("AC-25 (round 3): no Ended today section, no paused or ended row is listed, no <details> on the page", async () => {
       await open({ tasks: read(overview()), needs: read(decision) });
-      expect(text()).not.toContain("Ended today");
-      expect(text()).not.toContain("Ended earlier today");
+      const column = q('[data-testid="fleet-column"]')!.textContent!; // (the closed Stop dialog's own text mentions Ended today)
+      expect(column).not.toContain("Ended today");
+      expect(column).not.toContain("Ended earlier today");
       expect(qa("details")).toHaveLength(0);
       expect(qa('[data-testid="fleet-ended-row"]')).toHaveLength(0);
       expect(qa('[data-testid="fleet-task-row"]')).toHaveLength(0);
-      expect(text()).not.toMatch(/Resume/);
+      expect(column).not.toMatch(/Resume/);
     });
 
     it("AC-7/8: the header counts projects, agents and tasks; the calm line shows only when no decision waits", async () => {
