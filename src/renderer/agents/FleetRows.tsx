@@ -11,6 +11,7 @@ import { ChevronRight } from "lucide-react";
 import type { ReactNode } from "react";
 import type { AgentInfo, FleetEnded, FleetTask } from "../../shared/types";
 import { AgentBadge } from "../AgentBadge";
+import { Spinner } from "../BackgroundCards";
 import { relativeAgo } from "../jobProgress";
 import { endedBadge, fallbackAgentName, groupSummary, isTaskRow, rowKey, statusView, UNREACHABLE_TITLE, type BadgeTone, type FleetBy, type TaskGroup } from "./fleetView";
 
@@ -19,7 +20,7 @@ const TASK_ROW =
   "grid items-center gap-x-3 gap-y-1 border-b border-border-subtle py-3 " +
   "[grid-template-columns:minmax(0,1fr)_auto] [grid-template-areas:'tt_tt'_'who_who'_'stat_acts'] " +
   "[@container(min-width:560px)]:items-start [@container(min-width:560px)]:gap-x-4 " +
-  "[@container(min-width:560px)]:[grid-template-columns:minmax(0,1fr)_190px_200px] [@container(min-width:560px)]:[grid-template-areas:'tt_stat_acts'_'who_stat_acts'] " +
+  "[@container(min-width:560px)]:[grid-template-columns:minmax(0,1fr)_184px] [@container(min-width:560px)]:[grid-template-areas:'tt_stat'_'who_acts'] " +
   "[@container(min-width:850px)]:gap-x-5 " +
   "[@container(min-width:850px)]:[grid-template-columns:minmax(0,1fr)_160px_230px_200px] [@container(min-width:850px)]:[grid-template-areas:'tt_who_stat_acts']";
 
@@ -28,9 +29,15 @@ const ENDED_ROW =
   "grid items-center gap-x-3 gap-y-1 border-b border-border-subtle py-3 " +
   "[grid-template-columns:minmax(0,1fr)_auto] [grid-template-areas:'body_body'_'badge_acts'] " +
   "[@container(min-width:560px)]:items-start [@container(min-width:560px)]:gap-x-4 " +
-  "[@container(min-width:560px)]:[grid-template-columns:minmax(0,1fr)_190px_200px] [@container(min-width:560px)]:[grid-template-areas:'body_badge_acts'] " +
+  "[@container(min-width:560px)]:[grid-template-columns:minmax(0,1fr)_184px] [@container(min-width:560px)]:[grid-template-areas:'body_badge'_'body_acts'] " +
   "[@container(min-width:850px)]:gap-x-5 " +
   "[@container(min-width:850px)]:[grid-template-columns:minmax(0,1fr)_160px_230px_200px] [@container(min-width:850px)]:[grid-template-areas:'body_body_badge_acts']";
+
+/** The row whose Details are open: the active fill, running 12px past the row on each side (the text does not move). */
+const SELECTED = "bg-fill-active shadow-[-12px_0_0_var(--fill-active),12px_0_0_var(--fill-active)]";
+
+/** The actions: right-aligned, except in the 560–849 px band where they sit under the status, lined up with its text. */
+const ACTS = "flex flex-nowrap items-center justify-end [@container(min-width:560px)_and_(max-width:849px)]:justify-start [@container(min-width:560px)_and_(max-width:849px)]:-ml-2";
 
 /** The bordered secondary button of a row (Resume). */
 export const SECONDARY_BTN =
@@ -38,6 +45,19 @@ export const SECONDARY_BTN =
 
 const TITLE_BTN =
   "m-0 flex min-h-6 max-w-full items-center rounded-xs border-0 bg-transparent p-0 text-left text-body font-medium text-text hover:underline hover:decoration-border-strong hover:underline-offset-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent";
+
+/** A group heading ("Ended today", a project, an agent): a small section label, a step below the row titles under it. */
+const SECTION_LABEL = "m-0 flex items-center gap-2 break-words text-meta font-semibold uppercase tracking-wider text-text-muted [overflow-wrap:anywhere]";
+
+/** The dot of a status, or — while something is in progress — the app's own running spinner. `centered`: the caller centres it on its line. */
+export const StatusLead = ({ tone, centered = false }: { tone: "ok" | "idle" | "bad"; centered?: boolean }) =>
+  tone === "ok" ? (
+    <span aria-hidden="true" className={`${centered ? "" : "mt-[4px]"} inline-flex shrink-0`}>
+      <Spinner />
+    </span>
+  ) : (
+    <span aria-hidden="true" className={`${centered ? "" : "mt-[5px]"} mx-px h-2 w-2 shrink-0 rounded-full ${tone === "bad" ? "bg-danger" : "bg-text-faint"}`} />
+  );
 
 const BADGE_TONE: Record<BadgeTone, string> = {
   ok: "bg-ok-bg text-ok shadow-[inset_0_0_0_1px_var(--ok)]",
@@ -72,6 +92,7 @@ export function TaskRow({
   by,
   info,
   now,
+  selected,
   offline,
   resumeBlocked,
   openBusy,
@@ -87,6 +108,8 @@ export function TaskRow({
   by: FleetBy;
   info: AgentInfo | undefined;
   now: number;
+  /** Its Details are open. */
+  selected: boolean;
   offline: boolean;
   resumeBlocked: string | null;
   openBusy: boolean;
@@ -104,10 +127,10 @@ export function TaskRow({
   // a row that is a job is resumed itself; a chat row's paused jobs carry their own Resume in Details
   const paused = task.status === "paused-by-you" && isTaskRow(task);
   return (
-    <li data-testid="fleet-task-row" data-row={key} data-job={task.jobId} data-status={task.status} className={TASK_ROW}>
+    <li data-testid="fleet-task-row" data-row={key} data-job={task.jobId} data-status={task.status} data-selected={selected ? "" : undefined} className={`${TASK_ROW} ${selected ? SELECTED : ""}`}>
       {/* the whole text block opens Details (the line under the title is what a user reads and presses); the title button stays the keyboard / screen-reader control */}
       <div className="min-w-0 cursor-pointer [grid-area:tt]" onClick={() => onDetails(key)}>
-        <button type="button" title={task.title} aria-label={`Details: ${task.title}`} className={TITLE_BTN}>
+        <button type="button" title={task.title} aria-label={`Details: ${task.title}`} aria-current={selected ? "true" : undefined} className={TITLE_BTN}>
           <span className="line-clamp-2 overflow-hidden break-words">{task.title}</span>
         </button>
         {task.oneLiner ? (
@@ -120,13 +143,13 @@ export function TaskRow({
         {by === "projects" ? <AgentWho info={info} slug={task.agentSlug} /> : <span className="truncate">{task.projectName ?? "No project"}</span>}
       </div>
       <div className="mt-1 flex min-w-0 items-start gap-2 text-label [grid-area:stat] [@container(min-width:560px)]:mt-[2px]" data-testid="fleet-task-status">
-        <span aria-hidden="true" className={`mt-[5px] h-2 w-2 shrink-0 rounded-full ${status.tone === "ok" ? "bg-ok" : "bg-text-faint"}`} />
+        <StatusLead tone={status.tone} />
         <span className="min-w-0">
           <span className="block text-text">{status.label}</span>
           {status.sub && <span className="block text-meta text-text-muted">{status.sub}</span>}
         </span>
       </div>
-      <div className="flex flex-nowrap items-center justify-end gap-[2px] [grid-area:acts]">
+      <div data-testid="fleet-task-acts" className={`${ACTS} gap-[2px] [grid-area:acts]`}>
         {paused && (
           <button
             type="button"
@@ -165,6 +188,7 @@ export function EndedRow({
   task,
   info,
   now,
+  selected,
   offline,
   openBusy,
   canOpen,
@@ -174,6 +198,8 @@ export function EndedRow({
   task: FleetEnded;
   info: AgentInfo | undefined;
   now: number;
+  /** Its Details are open. */
+  selected: boolean;
   offline: boolean;
   openBusy: boolean;
   canOpen: boolean;
@@ -183,13 +209,14 @@ export function EndedRow({
   const badge = endedBadge(task.outcome);
   const off = offline ? UNREACHABLE_TITLE : undefined;
   return (
-    <li data-testid="fleet-ended-row" data-row={rowKey(task)} data-job={task.jobId} data-outcome={task.outcome} className={ENDED_ROW}>
-      <div className="min-w-0 [grid-area:body]">
-        <button type="button" onClick={() => onDetails(rowKey(task))} title={task.title} aria-label={`Details: ${task.title}`} className={TITLE_BTN}>
+    <li data-testid="fleet-ended-row" data-row={rowKey(task)} data-job={task.jobId} data-outcome={task.outcome} data-selected={selected ? "" : undefined} className={`${ENDED_ROW} ${selected ? SELECTED : ""}`}>
+      <div data-testid="fleet-ended-body" className="min-w-0 [grid-area:body]">
+        <button type="button" onClick={() => onDetails(rowKey(task))} title={task.title} aria-label={`Details: ${task.title}`} aria-current={selected ? "true" : undefined} className={TITLE_BTN}>
           <span className="line-clamp-2 overflow-hidden break-words">{task.title}</span>
         </button>
-        <div className="mt-[2px] break-words text-meta leading-[1.6] text-text-muted">
-          <span className="inline-flex items-center gap-2 align-middle font-medium text-text">
+        <div className="m-0 mt-[2px] text-label leading-snug text-text-muted">{task.sentence}</div>
+        <div className="mt-1 break-words text-meta leading-[1.6] text-text-muted">
+          <span className="inline-flex items-center gap-2 align-middle font-normal">
             <AgentBadge size="sm" agent={{ name: info?.name || fallbackAgentName(task.agentSlug), slug: task.agentSlug, color: info?.color ?? null }} />
             {info?.name || fallbackAgentName(task.agentSlug)}
           </span>
@@ -198,14 +225,13 @@ export function EndedRow({
             · {task.projectName ?? "No project"} · {relativeAgo(now - task.endedAt)}
           </span>
         </div>
-        <div className="mt-[2px] text-label leading-normal text-text-muted">{task.sentence}</div>
       </div>
       <div className="[grid-area:badge]">
         <span data-testid="fleet-ended-badge" className={`inline-flex min-h-[22px] items-center whitespace-nowrap rounded-full px-2 py-px text-meta font-semibold ${BADGE_TONE[badge.tone]}`}>
           {badge.label}
         </span>
       </div>
-      <div className="flex flex-nowrap items-center justify-end [grid-area:acts]">
+      <div data-testid="fleet-ended-acts" className={`${ACTS} [grid-area:acts]`}>
         {canOpen && (
           <ActionButton label={`Open session: ${task.title}`} onClick={() => onOpen(task)} disabled={offline || openBusy} title={off}>
             {openBusy ? "Opening…" : "Open session"}
@@ -219,12 +245,12 @@ export function EndedRow({
 /** One project's (or agent's) running rows under their heading and summary. */
 export function TaskGroupView({ group, id, heading, children }: { group: TaskGroup; id: string; heading: ReactNode; children: ReactNode }) {
   return (
-    <section aria-labelledby={id} data-testid="fleet-group" data-group={group.key} className="[&+&]:mt-8">
-      <div className="mb-2 flex min-w-0 flex-wrap items-baseline gap-x-[10px] gap-y-[2px]">
-        <h2 id={id} className="m-0 flex items-center gap-2 break-words text-body font-semibold tracking-[-0.01em] text-text [overflow-wrap:anywhere]">
+    <section aria-labelledby={id} data-testid="fleet-group" data-group={group.key} className="[&+&]:mt-10">
+      <div className="mb-3 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-[2px]">
+        <h2 id={id} className={SECTION_LABEL}>
           {heading}
         </h2>
-        <span className="text-label text-text-muted">{groupSummary(group.tasks)}</span>
+        <span className="text-meta text-text-muted">{groupSummary(group.tasks)}</span>
       </div>
       <ul className="m-0 list-none border-t border-border-subtle p-0">{children}</ul>
     </section>
@@ -237,12 +263,12 @@ export function EndedSection({ ended, shown = 4, renderRow }: { ended: ReadonlyA
   const first = ended.slice(0, shown);
   const rest = ended.slice(shown);
   return (
-    <section aria-labelledby="fleet-ended-h" data-testid="fleet-ended" className="mt-10">
-      <div className="mb-2 flex flex-wrap items-baseline gap-x-[10px]">
-        <h2 id="fleet-ended-h" className="m-0 text-body font-semibold tracking-[-0.01em] text-text">
+    <section aria-labelledby="fleet-ended-h" data-testid="fleet-ended" className="mt-12">
+      <div className="mb-3 flex flex-wrap items-center gap-x-3">
+        <h2 id="fleet-ended-h" className={SECTION_LABEL}>
           Ended today
         </h2>
-        <span className="text-label text-text-muted">
+        <span className="text-meta text-text-muted">
           {ended.length} {ended.length === 1 ? "task" : "tasks"}
         </span>
       </div>

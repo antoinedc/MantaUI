@@ -8,6 +8,7 @@ import {
   changeTodo,
   decisionReviews,
   endedBadge,
+  factsWithoutBranch,
   fleetHeaderCounts,
   groupNeedsByProject,
   groupSummary,
@@ -292,5 +293,17 @@ describe("an agent's own conversation asked for the task (agent chat tasks)", ()
     expect(sidebarNeeds(data)).toEqual({ decisions: 1, questionDot: false });
     expect(needsTop(data, (s) => s)).toEqual({ heading: "1 decision is waiting for you", detail: "Dev is waiting for your answer" });
     expect(needsCounts({ questions: [], changes: [], reviews: [], count: 0 } as never)).toEqual({ decisions: 0, questions: 0 });
+  });
+});
+
+describe("factsWithoutBranch", () => {
+  it("drops the branch clause and keeps the other facts, in order", () => {
+    expect(factsWithoutBranch("Hit its time limit · 1 file changed · branch agent/dev/x (in the project)")).toBe("Hit its time limit · 1 file changed");
+    expect(factsWithoutBranch("6 files changed · branch agent/dev/x (not in the project yet)")).toBe("6 files changed");
+    expect(factsWithoutBranch("Stopped by you")).toBe("Stopped by you");
+  });
+  it("is empty when the branch was all there was, or nothing was recorded", () => {
+    expect(factsWithoutBranch("branch agent/dev/x")).toBe("");
+    expect(factsWithoutBranch("No details recorded")).toBe("");
   });
 });

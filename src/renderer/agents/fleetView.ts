@@ -111,6 +111,17 @@ export function endedBadge(outcome: FleetOutcome): { label: string; tone: BadgeT
   }
 }
 
+/**
+ * An ended task's facts ("Hit its time limit · 1 file changed · branch agent/dev/x (in the project)") without the branch, which
+ * Details no longer shows. The box always writes the branch last. "" when nothing else was recorded.
+ */
+export function factsWithoutBranch(facts: string): string {
+  return facts
+    .split(" · ")
+    .filter((part) => !part.startsWith("branch ") && part !== "No details recorded")
+    .join(" · ");
+}
+
 /** Why Resume can't be pressed right now (null: it can). */
 export function resumeBlockedReason(full: boolean, cap: number): string | null {
   return full ? `Can’t resume yet: ${cap} tasks are already running. It can start when one finishes.` : null;
