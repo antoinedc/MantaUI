@@ -485,5 +485,14 @@ export function createResearchLibrary({ bind, getSource, root = statePath("resea
     });
   }
 
-  return { find, save, lookup, usedBy, sweepUsed, file };
+  /**
+   * The profile's library line: how many entries the library holds and how many `agent` (a slug) saved. The library is box-wide, so the
+   * total counts every scope. An unreadable library THROWS (never "0 entries").
+   */
+  async function stats(agent) {
+    const entries = await load();
+    return { entries: entries.length, savedByAgent: entries.filter((e) => e?.checkedBy === agent).length };
+  }
+
+  return { find, save, lookup, usedBy, sweepUsed, stats, file };
 }

@@ -59,6 +59,10 @@ import type {
   AgentSuggestionAction,
   AgentSuggestionActResult,
   AgentSuggestionEvent,
+  ResearchSourceInput,
+  ResearchSourcesList,
+  ResearchSourcesSaveResult,
+  ResearchSourcesTestResult,
   AgentDispatchInput,
   DelegateApprovalTool,
   DesktopNotifyPayload,
@@ -2064,6 +2068,12 @@ export interface Api {
   agentsSuggestionAct(input: { id: string; action: AgentSuggestionAction }): Promise<AgentSuggestionActResult>;
   /** Bus kinds `agentSuggestion` and `agentSuggestion.resolved` (hints: re-read the chat's offers). */
   onAgentSuggestion(cb: (p: AgentSuggestionEvent) => void): () => void;
+  /** Settings → Research sources: the box-wide ordered list (built-ins and the user's own) and the migration's notices. */
+  researchSourcesList(): Promise<ResearchSourcesList>;
+  /** Save the WHOLE ordered list. A refusal is returned (`{ ok:false, error, id? }`), never thrown. */
+  researchSourcesSave(input: { sources: ResearchSourceInput[] }): Promise<ResearchSourcesSaveResult>;
+  /** Try a saved source (`id`) or the add form's unsaved one (`source`) with `query` (default "test"). Nothing is stored. */
+  researchSourcesTest(input: { id?: string; source?: ResearchSourceInput; query?: string }): Promise<ResearchSourcesTestResult>;
   /** Bus kind `taskQuestion`: a question was asked, answered, dismissed or lost (a hint: refetch). */
   onTaskQuestion(cb: (p: TaskQuestionEvent) => void): () => void;
   /** Bus kind `agentFleet`: jobs, changes, seats or questions changed (a hint: refetch, debounced). */

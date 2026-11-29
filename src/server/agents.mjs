@@ -6741,6 +6741,29 @@ export function createAgentsEngine({
     return snap ? (parseAgentMd(snap.text).body ?? "") : "";
   }
 
+  /**
+   * The Research tab's line (research layer US5): the enabled sources in priority order, private ones marked, and the library's size
+   * with what this agent saved. `undefined` when there is no sources store or it can't be read (the tab is drawn as before);
+   * `library` is null when the library can't be read.
+   */
+  async function researchLineOf(slug) {
+    if (!researchSources) return undefined;
+    let rows;
+    try {
+      rows = await researchSources.enabledRows();
+    } catch (e) {
+      log.warn?.(`[agents] couldn't read the research sources for a profile: ${e?.message ?? e}`);
+      return undefined;
+    }
+    let lib = null;
+    try {
+      lib = (await library?.stats?.(slug)) ?? null;
+    } catch (e) {
+      log.warn?.(`[agents] couldn't read the research library size for a profile: ${e?.message ?? e}`);
+    }
+    return { sources: rows.map((r) => ({ id: r.id, name: r.name, private: r.private === true })), library: lib };
+  }
+
   async function profile(slug) {
     const entry = await find(typeof slug === "string" ? slug : "");
     if (!entry) throw new AgentError(`No agent named @${slug}`);
@@ -6762,6 +6785,8 @@ export function createAgentsEngine({
       // the agent file's body, for the Overview (the profile used to read it from the history's last snapshot, which a built-in with no changes lacks)
       instructions: await instructionsOf(entry.slug),
       research: await withUsedBy(research, entry.slug, allChanges),
+      // research layer US5: the sources it searches and the library's size (absent when the sources can't be read)
+      researchLine: await researchLineOf(entry.slug),
       // Architect v2 §3.4: the Tests tab — this agent's trial runs, newest first (≤ 20)
       trials: (trials?.list?.(entry.slug) ?? []).filter(Boolean),
       // Architect v2 §4: the skills it has, with where they came from
