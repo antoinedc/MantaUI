@@ -2860,8 +2860,9 @@ projectSummariesWriter = createProjectSummaries({
     const src = await knowledgeEngine.store?.read(`projects/${slug}/overview.md`);
     return src ? (getSection(src, "Briefing") ?? "") : "";
   },
-  resolveWriter: (sessionId) => summaryModel.resolveCheapWriter(sessionId),
-  generate: ({ instruction, model }) => oc.generateText({ instruction, model }),
+  resolveWriter: (sessionId, opts) => summaryModel.resolveCheapWriter(sessionId, opts),
+  // strict: a refusal throws, so a failed write records the model's own reason (and can fall back to the session's model)
+  generate: ({ instruction, model }) => oc.generateTextStrict({ instruction, model }),
   publish: () => bus.publish({ kind: "agentFleet", payload: {} }),
 });
 bus.subscribe((evt) => {

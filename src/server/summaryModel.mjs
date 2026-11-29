@@ -263,14 +263,19 @@ export function createSummaryModel(d) {
    * A.5: who writes a small one-shot job for this session — the Summary model
    * when `ok`, else the session's own last-used model, else null (the caller
    * skips; opencode is never left to choose).
+   * `sessionOnly` skips the Summary model: the caller's way to move on after the Summary model was refused.
+   * @param {string|null} [sessionId]
+   * @param {{ sessionOnly?: boolean }} [opts]
    * @returns {Promise<{ providerID: string, modelID: string, from: "summary"|"session" }|null>}
    */
-  async function resolveCheapWriter(sessionId) {
-    try {
-      const m = await activeModel();
-      if (m) return { providerID: m.providerID, modelID: m.modelID, from: "summary" };
-    } catch (e) {
-      warn("[summary-model] summary model unreadable, trying the session's own:", e);
+  async function resolveCheapWriter(sessionId, { sessionOnly = false } = {}) {
+    if (!sessionOnly) {
+      try {
+        const m = await activeModel();
+        if (m) return { providerID: m.providerID, modelID: m.modelID, from: "summary" };
+      } catch (e) {
+        warn("[summary-model] summary model unreadable, trying the session's own:", e);
+      }
     }
     if (isStr(sessionId) && d.lastUsedModel) {
       const used = await d.lastUsedModel(sessionId).catch(() => null);

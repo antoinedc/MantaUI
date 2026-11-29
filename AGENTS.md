@@ -724,6 +724,18 @@ longer exists, so the model is picked explicitly: `summaryModel.resolveCheapWrit
 default is the free tier, which refuses calls from outside opencode). It returns "" on any failure/timeout so the caller skips rather
 than errors. `sanitizeGeneratedTitle` stays as a safety net on both paths.
 
+**EXCEPTION — an ANTHROPIC or OPENAI one-shot (both are hooked by the plugin) runs on a hidden session, not `/api/experimental/generate`
+(`generateTextStrict`, `SESSION_SIGNED_PROVIDERS`).** The session-less endpoint calls OpenCode's model client
+directly, so the `manta-claude-max` plugin's `http.request` hook (seat routing + Claude Code identity) never
+sees it and OpenCode signs with its OWN stored Anthropic credential, which on a seat box is a revoked one
+(`503 … OAuth access token has been revoked` while chat turns on the same model worked; every title, handoff
+label, learned-preference call and Fleet project summary failed silently). The session-scoped
+`POST /api/session/{id}/generate` goes through the same hooks as a chat turn, so Anthropic one-shots create an
+empty, tool-less, internal-marked session on the model, generate, and delete it. Do not move them back.
+The Fleet summary writer calls the strict form, records the model's own refusal as the failure reason, and when
+the Summary model is refused tries the newest running session's own model once (`resolveCheapWriter(sid,
+{sessionOnly:true})`).
+
 Do not change `AUTO_RENAME_EVERY_N_TURNS` (cadence is a separate concern); the
 session title is first-name-only and never updates, which is why re-titles are
 generated rather than read.

@@ -264,3 +264,12 @@ test("resolveCheapWriter: the Summary model when ok, else the session's own last
   const u = world({ cfg: { summaryModel: { providerID: "openai", modelID: "gone", source: "user", pickedAt: 1 } }, lastUsed: { providerID: "anthropic", modelID: "claude-opus-5" } });
   assert.equal((await u.api.resolveCheapWriter("ses_1")).from, "session");
 });
+
+test("resolveCheapWriter({ sessionOnly }): skips a working Summary model — it is how a caller moves on after the Summary model was refused", async () => {
+  const w = world({ lastUsed: { providerID: "anthropic", modelID: "claude-opus-5" } });
+  assert.equal((await w.api.resolveCheapWriter("ses_1")).from, "summary");
+  assert.deepEqual(await w.api.resolveCheapWriter("ses_1", { sessionOnly: true }), { providerID: "anthropic", modelID: "claude-opus-5", from: "session" });
+  assert.equal(await w.api.resolveCheapWriter("", { sessionOnly: true }), null, "no session → nothing");
+  w.lastUsed = null;
+  assert.equal(await w.api.resolveCheapWriter("ses_1", { sessionOnly: true }), null);
+});
