@@ -343,13 +343,81 @@ export function demoHistory(now: number): AgentChange[] {
   ];
 }
 
+
+// ---- Fleet → Projects overview (docs/screens/fleet/projects-overview.html): `?demo&state=agents&scenario=busy|waiting|quiet` ----
+// The plain `agents` state keeps the older rows view (its visual baseline is v10); a `scenario` switches Fleet to the Projects overview's data.
+export type ProjectsScenario = "busy" | "waiting" | "quiet";
+export function demoProjectsScenario(): ProjectsScenario | null {
+  if (typeof window === "undefined") return null;
+  const v = new URLSearchParams(window.location.search).get("scenario");
+  return v === "busy" || v === "waiting" || v === "quiet" ? v : null;
+}
+
+const MANTA = { project: "manta-0a1b2c3d4e", projectName: "Manta" };
+const RONDA = { project: "ronda-1b2c3d4e5f", projectName: "Ronda" };
+const TENANTURE = { project: "tenanture-2c3d4e5f6a", projectName: "Tenanture" };
+const CAPO = { project: "capo-3d4e5f6a7b", projectName: "Capo" };
+
+export function demoProjectsTasks(now: number, scenario: ProjectsScenario): FleetTasks {
+  const base = demoFleetTasks(now);
+  const run = (over: Partial<FleetTask> & Pick<FleetTask, "jobId" | "title" | "agentSlug" | "project" | "projectName">): FleetTask => ({
+    rootJobId: over.jobId,
+    kind: "task",
+    startedAt: now - 20 * MIN,
+    branch: null,
+    askedBy: { by: "you" },
+    status: "in-progress",
+    pausedAt: null,
+    ...over,
+  });
+  const stored = (text: string, minutes: number, phrases: Record<string, string> = {}) => ({ state: "ready" as const, text, writtenAt: now - minutes * MIN, phrases });
+  const summaries = {
+    manta: stored("The team is finishing the new way of managing agents. Agents can already start their own work from their chat; now they’re handing several jobs to agents at once, and simplifying each agent’s profile page.", 12, {
+      "job-p1": "Letting agents take on several jobs at once",
+      "job-p2": "Fixing a phone-app crash on reopen",
+      "job-p3": "A simpler agent profile page",
+    }),
+    tenanture: stored("Lead research for the spring campaign is under way. One open question about which regions to cover; work carries on with the recommended choice if nobody answers.", 6, { "job-p4": "Researching leads for the spring campaign" }),
+    capo: stored("Transcripts can now be exported with speaker names. The last check on real recordings ran out of time, so the work is on hold until you decide whether to give it more time.", 120),
+  };
+  const projects: FleetProject[] = [
+    { slug: MANTA.project, name: "Manta", summary: scenario === "quiet" ? null : summaries.manta, lastEnded: { title: "Give skill trials more disk space", sentence: "Its changes are in the project.", endedAt: now - 40 * MIN }, activeWithin7d: true },
+    { slug: TENANTURE.project, name: "Tenanture", summary: scenario === "busy" ? summaries.tenanture : null, lastEnded: { title: "Lead research for the winter campaign", sentence: "Its report is in the chat that asked.", endedAt: now - 30 * HOUR }, activeWithin7d: true },
+    { slug: CAPO.project, name: "Capo", summary: scenario === "waiting" ? summaries.capo : null, lastEnded: { title: "Test transcript exports with real audio", sentence: "It stopped to ask for a decision.", endedAt: now - 2 * HOUR }, activeWithin7d: true },
+    { slug: RONDA.project, name: "Ronda", summary: null, lastEnded: { title: "Review the pricing page wording", sentence: "Its report is in the chat that asked.", endedAt: now - 8 * HOUR }, activeWithin7d: true },
+  ];
+  const manta = [
+    run({ jobId: "job-p1", title: "Let Manta hand work to agents more than once per request", agentSlug: "dev", ...MANTA, startedAt: now - 18 * MIN }),
+    run({ jobId: "job-p2", title: "Fix the crash when the iOS app returns from the background", agentSlug: "dev", ...MANTA, startedAt: now - 9 * MIN }),
+    run({ jobId: "job-p3", title: "Mock up a simpler agent profile page", agentSlug: "design", ...MANTA, startedAt: now - 22 * MIN }),
+  ];
+  const tenanture = [run({ jobId: "job-p4", title: "Lead research", agentSlug: "sales", ...TENANTURE, startedAt: now - 34 * MIN })];
+  const pausedRonda = run({ jobId: "job-p5", title: "Split trading settings by market", agentSlug: "dev", ...RONDA, status: "paused-by-you", pausedAt: now - 26 * HOUR });
+  const running = scenario === "busy" ? [...manta, ...tenanture, pausedRonda] : scenario === "waiting" ? [...manta.slice(0, 2)] : [pausedRonda];
+  return { ...base, running, ended: base.ended.slice(0, 2).map((e) => ({ ...e, ...MANTA })), projects: scenario === "waiting" || scenario === "busy" ? projects : projects.filter((p) => p.slug !== CAPO.project || scenario === "quiet") };
+}
+
+export function demoProjectsNeeds(now: number, scenario: ProjectsScenario): NeedsYou {
+  const needs = demoNeedsYou(now);
+  const question: TaskQuestion = { ...question(now), project: TENANTURE.project };
+  if (scenario === "waiting") return { ...needs, questions: [], changes: [], changeProjects: {}, count: 1 };
+  if (scenario === "busy") return { questions: [question], changes: [], changeProjects: {}, reviews: [], count: 1 };
+  return { questions: [], changes: [], changeProjects: {}, reviews: [], count: 0 };
+}
+
 const ok = <T>(v: T) => () => Promise.resolve(v);
 
 /** The methods the "agents" state answers; every other agent channel keeps the Proxy fallback (null). */
 export const demoAgentsApi = {
   agentsList: ok(demoAgentList),
-  agentsNeedsYou: () => Promise.resolve(demoNeedsYou(nowMs())),
-  agentsTasks: () => Promise.resolve(demoFleetTasks(nowMs())),
+  agentsNeedsYou: () => {
+    const scenario = demoProjectsScenario();
+    return Promise.resolve(scenario ? demoProjectsNeeds(nowMs(), scenario) : demoNeedsYou(nowMs()));
+  },
+  agentsTasks: () => {
+    const scenario = demoProjectsScenario();
+    return Promise.resolve(scenario ? demoProjectsTasks(nowMs(), scenario) : demoFleetTasks(nowMs()));
+  },
   delegateStop: () => Promise.reject(new Error("Not available in the demo.")),
   delegateResume: () => Promise.reject(new Error("Not available in the demo.")),
   agentsFleet: () => Promise.resolve(demoFleet(nowMs())),

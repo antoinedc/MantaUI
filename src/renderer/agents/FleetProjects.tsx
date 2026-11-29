@@ -103,7 +103,7 @@ function Working({ working, emptyText, now, offline, infoOf, canOpen, busyId, on
                             type="button"
                             onClick={() => onDetails(key)}
                             aria-label={`Details: ${l.text}`}
-                            className="m-0 min-h-6 min-w-0 max-w-full flex-1 rounded-xs border-0 bg-transparent p-0 text-left text-label leading-snug text-text [overflow-wrap:anywhere] hover:underline hover:decoration-border-strong hover:underline-offset-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                            className="m-0 flex min-h-7 min-w-0 max-w-full flex-1 items-center rounded-xs border-0 bg-transparent p-0 text-left text-label leading-snug text-text [overflow-wrap:anywhere] hover:underline hover:decoration-border-strong hover:underline-offset-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
                           >
                             {l.text}
                           </button>
@@ -200,7 +200,7 @@ export function ProjectsView(props: ProjectsViewProps) {
                     <span aria-hidden="true" className="mt-[6px] h-2 w-2 shrink-0 rounded-full bg-accent" />
                     <span>
                       Open question, work carries on: {s.question.text}{" "}
-                      <button type="button" onClick={onOpenNeeds} className="m-0 min-h-6 whitespace-nowrap rounded-xs border-0 bg-transparent p-0 text-label font-medium text-accent-tx hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
+                      <button type="button" onClick={onOpenNeeds} className="m-0 inline-flex min-h-7 items-center whitespace-nowrap rounded-xs border-0 bg-transparent p-0 text-label font-medium text-accent-tx hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
                         Answer →
                       </button>
                     </span>
