@@ -448,6 +448,8 @@ const WIRE = [
     },
     () => oc.getProviders(),
     [["GET", "/api/provider"], ["GET", "/api/integration"], ["GET", "/api/model"], ["GET", "/api/model/default"]],
+    // the four reads go out together (Promise.all in fetchProviders): the code promises no order between them
+    { unordered: true },
   ],
   ["listProviderAuthMethods", { "GET /api/integration": { data: [{ id: "openai", methods: [{ type: "key" }] }] } }, () => oc.listProviderAuthMethods(), [["GET", "/api/integration"]]],
   [
