@@ -88,21 +88,20 @@ and history to compare against, so it belongs with time estimates, and only if t
 2. **v2:** Finished this week / In progress (with stage words). Left to do only where a plan source exists.
 3. **v3:** time estimates (range + confidence), after v2 has run long enough to check stage words against reality.
 
-## Removed from today's Projects view (confirm with the user)
+## Removed from today's Projects view (confirmed by the user, 2026-11-29)
 1. **Task rows shown by default.** They move behind "Show tasks" in each project; the Agents view still shows them open.
 2. **Each project's count line** ("3 in progress · 1 paused"). The status and Working now replace it.
 3. **The page-wide "Ended today" section at the bottom.** Each project's ended tasks move into its own Show tasks, and the
    summary mentions what landed. It stays as it is in the Agents view.
 4. **The page-top "N decisions are waiting for you" card.** In Projects it's replaced by the decision card inside the waiting
-   project, which is always listed first. The sidebar's red count is unchanged. *(Open decision 1.)*
+   project, which is always listed first. The sidebar's red count is unchanged. 
 5. **Full sections for projects with nothing running.** A project whose only task is paused by you becomes one line in Quiet.
-   Its Resume button stays in the Agents view. *(Open decision 3.)*
+   Its Resume button stays in the Agents view. 
 
-## Open decisions (for the user)
-1. **Page-top decisions card in Projects:** drop it, since the waiting project comes first with its own card (recommended), or keep
-   both.
-2. **Ended today in Projects:** fold it into each project's Show tasks (recommended), or keep the page-wide section at the bottom.
-3. **A project that only has a paused task:** one line in Quiet (recommended), or a full section with a "Paused by you" status.
+## Decided (user, 2026-11-29)
+1. **Page-top decisions card:** dropped in Projects. The waiting project is listed first with its own card.
+2. **Ended today:** moved into each project's Show tasks. The Agents view keeps its own section.
+3. **A project that only has a paused task:** one line in Quiet. Resume stays in the Agents view.
 
 ## Must keep
 - Agents view, Details panel, Needs you page and the sidebar counts: unchanged.
