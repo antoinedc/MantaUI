@@ -27,7 +27,7 @@ function fixture(over = {}) {
     needs: needsOf(),
     calls: [],
     published: 0,
-    answer: GOOD,
+    answer: () => GOOD(),
     writer: { providerID: "anthropic", modelID: "haiku" },
     ended: [],
     ...over,
@@ -92,7 +92,7 @@ test("buildPrompt: numbered running rows, ended tasks, decisions and questions, 
     name: "Ethernal",
     overview: "A block explorer.",
     running: [{ n: 1, agent: "Dev", title: "Upgrade the file tree", line: "swapping the adapter", checklist: [{ text: "Read notes", done: true }, { text: "Swap adapter", done: false }], minutes: 30, branch: "agent/dev/file-tree-upgrade" }],
-    ended: Array.from({ length: 15 }, (_, i) => ({ title: `Task number ${i}`, outcome: "done", sentence: "x".repeat(400), ago: `${i + 1} hours ago` })),
+    ended: Array.from({ length: 15 }, (_, i) => ({ title: `Task number ${i} ${"y".repeat(200)}`, outcome: "done", sentence: "x".repeat(400), ago: `${i + 1} hours ago` })),
     decisions: ["Give the audio test more time?"],
     questions: ["Rebuild search-as-you-type?"],
     previous: "Old summary text.",
@@ -200,7 +200,7 @@ test("AC-18: after a success the next write waits 15 minutes and needs a changed
   await f.api.check();
   assert.equal(f.calls.length, 3);
   f.now += 2 * MIN;
-  f.answer = GOOD;
+  f.answer = () => GOOD();
   await f.api.check();
   assert.equal(f.calls.length, 4);
 });
@@ -210,7 +210,7 @@ test("AC-18: a project with nothing stored is exempt from the 15-minute rule (bu
   await f.api.check();
   assert.equal(f.calls.length, 1);
   f.now += 6 * MIN;
-  f.answer = GOOD;
+  f.answer = () => GOOD();
   await f.api.check();
   assert.equal(f.calls.length, 2);
   assert.ok(f.doc.projects.eth.text);
