@@ -5,6 +5,8 @@
 // lines, and the header counts. The renderer builds the page from it; the box's writer (src/server/projectSummaries.mjs) reads the same
 // answer to know which projects to summarise, so the two can never disagree. No DOM, no I/O.
 //
+// Round 7 (spec §13.4): a project whose only activity is an enabled routine or scheduled task is a Quiet line (its status never changes).
+//
 // Round 3 (user): the page is only about what is current — no ended or paused rows are listed anywhere; a paused task only ever shows
 // as a project's Quiet line.
 
@@ -143,8 +145,10 @@ export function buildProjectsOverview({ tasks, needs, agentName }) {
       quiet.push({ slug, name: nameOf(slug), kind: "paused", text: `Paused by you: ${paused.title}`, at: paused.pausedAt ?? null, sortAt: latest || null });
       continue;
     }
-    if (!project?.activeWithin7d) continue; // nothing running, paused, waiting or recent: not shown at all
-    const stored = project.summary?.text && project.summary.writtenAt != null ? { text: project.summary.text, at: project.summary.writtenAt } : null;
+    if (!project?.activeWithin7d && !project?.scheduled) continue; // nothing running, paused, waiting, recent or scheduled: not shown at all
+    // a version 2 summary's Quiet line is its TITLE; one written by version 1 (no title) shows its text (spec §13.4)
+    const line = project.summary?.title || project.summary?.text;
+    const stored = line && project.summary?.writtenAt != null ? { text: line, at: project.summary.writtenAt } : null;
     // a Quiet project has no decision waiting: a task that stopped on one must not read as if something still needs the user
     const last = project.lastEnded;
     const ended = last ? { text: last.endedOnDecision ? `Last work: ${last.title}` : `${last.title}: ${lowerFirst(last.sentence)}`, at: last.endedAt } : null;

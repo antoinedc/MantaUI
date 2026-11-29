@@ -4761,8 +4761,14 @@ export interface FleetEnded extends FleetRowSession {
  */
 export interface FleetProjectSummary {
   state: "ready" | "writing" | "failed";
-  /** null: never written */
+  /** null: never written. Equals `short` (kept so an older renderer still shows one line). */
   text: string | null;
+  /** Round 7 (spec §13.5): the outcome headline (≤ 60 characters). Absent on an older box; null: written by version 1, or never written. */
+  title?: string | null;
+  /** The short summary (1–2 sentences, ≤ 200 characters). */
+  short?: string | null;
+  /** More details: 0–5 bullets, no headings. */
+  details?: string[];
   writtenAt: number | null;
   /** running row key → phrase (≤ 6 words) */
   phrases: Record<string, string>;
@@ -4776,6 +4782,8 @@ export interface FleetProject {
   lastEnded: { title: string; sentence: string; endedAt: number; /** It stopped on a decision for the user (absent on an older box). */ endedOnDecision?: boolean } | null;
   /** A task started or ended in the last 7 days. */
   activeWithin7d: boolean;
+  /** The project has an enabled routine or scheduled task (spec §13.4): listed, shown under Quiet when nothing else is going on. Absent on an older box. */
+  scheduled?: boolean;
 }
 export interface FleetTasks {
   asOf: number;
