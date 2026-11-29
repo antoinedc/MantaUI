@@ -1142,7 +1142,7 @@ test("AC-E6 two calls in the same turn for two projects start two tasks, each wi
 test("AC-10.2 Needs you's review of a chat task carries the task's own project (not the folder lookup)", async () => {
   const f = await fixture();
   try {
-    f.world.records.push({ id: "jr", status: "done", specialist: true, agent: "agent-dev", launchState: "running", endedBlocked: true, finishedAt: 5, createdAt: 1, parentDirectory: "/not/identifiable", parentSessionID: SES, startedFrom: "agent-chat", project: { slug: RONDA, name: "Ronda" }, title: "Fix it", result: "Which one?" });
+    f.world.records.push({ id: "jr", status: "done", specialist: true, agent: "agent-dev", launchState: "running", endedBlocked: true, decision: { at: 5, questions: [{ question: "Which one?", options: [], multiple: false }] }, finishedAt: 5, createdAt: 1, parentDirectory: "/not/identifiable", parentSessionID: SES, startedFrom: "agent-chat", project: { slug: RONDA, name: "Ronda" }, title: "Fix it", result: "Which one?" });
     const n = await f.engine.needsYou();
     assert.equal(n.reviews.length, 1);
     assert.equal(n.reviews[0].project, RONDA);
