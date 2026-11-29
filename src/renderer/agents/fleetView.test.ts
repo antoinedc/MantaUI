@@ -420,7 +420,7 @@ describe("buildProjectsOverview", () => {
   });
 
   it("AC-27: decisions with no project become one 'Not tied to a project' card", () => {
-    const change = { id: "c2", kind: "update", slug: "dev", agentName: "Dev", createdAt: NOW - MIN, origin: { kind: "chat" } } as unknown as AgentChange;
+    const change = { id: "c2", kind: "update", slug: "dev", agentName: "Dev", createdAt: NOW - 10 * MIN, origin: { kind: "chat" } } as unknown as AgentChange;
     const ask = { id: "q", slug: "pd", agentName: "Product Designer", sessionId: "s", question: "Which colour?", options: [], askedAt: NOW - 3 * MIN };
     const o = build(tasks([], []), needsOf({ changes: [change], changeProjects: { c2: null }, chatQuestions: [ask] }));
     expect(o.loose).toEqual({ title: "Which colour?", who: "Product Designer", at: NOW - 3 * MIN, more: 1 });

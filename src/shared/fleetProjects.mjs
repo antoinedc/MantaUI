@@ -1,7 +1,176 @@
-// stub — replaced in the next commit
-export function buildProjectsOverview() {
-  return { sections: [], unassigned: null, loose: null, quiet: [], counts: { projects: 0, agents: 0, tasks: 0 }, header: "", anyDecision: false, empty: true };
+// ===== Fleet → Projects overview — the pure builder (docs/superpowers/specs/2026-11-29-fleet-projects-overview.md §5 FR-005) =====
+//
+// ONE function decides everything the page and the box's summary writer must agree on: which projects have a section, their status
+// (Waiting on you / In progress — from facts, never a model), what "Working now" lists, the decision card, the question line, the Quiet
+// lines, and the header counts. The renderer builds the page from it; the box's writer (src/server/projectSummaries.mjs) reads the same
+// answer to know which projects to summarise, so the two can never disagree. No DOM, no I/O.
+//
+// Round 3 (user): the page is only about what is current — no ended or paused rows are listed anywhere; a paused task only ever shows
+// as a project's Quiet line.
+
+/** @typedef {import("./types").FleetTask} FleetTask */
+/** @typedef {import("./types").FleetTasks} FleetTasks */
+/** @typedef {import("./types").FleetProject} FleetProject */
+/** @typedef {import("./types").NeedsYou} NeedsYou */
+/** @typedef {{ title: string, who: string, at: number, more: number }} DecisionCard */
+/** @typedef {{ key: string, text: string, startedAt: number, task: FleetTask }} WorkingLine */
+/** @typedef {{ agentSlug: string, name: string, lines: WorkingLine[] }} WorkingAgent */
+/** @typedef {{ slug: string, name: string, status: "waiting" | "in-progress", running: FleetTask[], working: WorkingAgent[], decision: DecisionCard | null, question: { text: string } | null, project: FleetProject | null, summary: import("./types").FleetProjectSummary | null, finishedToday: number }} ProjectSection */
+/** @typedef {{ slug: string, name: string, kind: "paused" | "summary" | "ended" | "none", text: string, at: number | null }} QuietLine */
+/** @typedef {{ sections: ProjectSection[], unassigned: { working: WorkingAgent[], running: FleetTask[] } | null, loose: DecisionCard | null, quiet: QuietLine[], counts: { projects: number, agents: number, tasks: number }, header: string, anyDecision: boolean, empty: boolean }} ProjectsOverview */
+
+/** The title of a change item: what the user is asked to approve. */
+export function changeTodo(change) {
+  if (change.origin?.kind === "template-update") return `Approve the built-in update to ${change.agentName}?`;
+  if (change.origin?.kind === "learned") return `Approve what ${change.agentName} learned?`;
+  return change.kind === "create" ? `Approve creating ${change.agentName}?` : `Approve the change to ${change.agentName}?`;
 }
-export function projectFactualLine() {
-  return "";
+
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+const isRunning = (t) => t.status !== "paused-by-you";
+const rowKeyOf = (t) => t.key || t.jobId;
+
+/**
+ * The decisions waiting for the user, each with the project it belongs to (null: none): a change waiting for a click, a task that
+ * ended on a decision and was not reviewed yet, an agent asking in its own conversation. Counted exactly as the sidebar does
+ * (`needsCounts`); a task's open questions are never decisions.
+ * @returns {Array<{ project: string | null, title: string, who: string, at: number }>}
+ */
+export function decisionsOf(needs, agentName) {
+  if (!needs) return [];
+  const out = [];
+  for (const c of needs.changes ?? []) out.push({ project: needs.changeProjects?.[c.id] ?? null, title: changeTodo(c), who: c.agentName || agentName(c.slug ?? ""), at: c.createdAt ?? 0 });
+  for (const r of needs.reviews ?? []) if (r.endedBlocked === true) out.push({ project: r.project ?? null, title: r.name, who: agentName(r.agentSlug), at: r.finishedAt ?? 0 });
+  for (const q of needs.chatQuestions ?? []) out.push({ project: null, title: q.question, who: q.agentName || agentName(q.slug), at: q.askedAt ?? 0 });
+  return out;
+}
+
+/** The newest decision, who waits, and how many more there are. */
+function cardOf(list) {
+  if (list.length === 0) return null;
+  const sorted = [...list].sort((a, b) => b.at - a.at);
+  return { title: sorted[0].title, who: sorted[0].who, at: sorted[0].at, more: sorted.length - 1 };
+}
+
+/** Working now: each agent once (the one with the newest task first), then one line per running row, newest first. */
+function workingOf(running, phrases, agentName) {
+  const byAgent = new Map();
+  for (const t of [...running].sort((a, b) => b.startedAt - a.startedAt)) {
+    const slug = t.agentSlug;
+    const entry = byAgent.get(slug) ?? { agentSlug: slug, name: agentName(slug), lines: [] };
+    const key = rowKeyOf(t);
+    entry.lines.push({ key, text: phrases?.[key] || t.title, startedAt: t.startedAt, task: t });
+    byAgent.set(slug, entry);
+  }
+  return [...byAgent.values()];
+}
+
+const byNameThen = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
+/**
+ * @param {{ tasks: FleetTasks, needs: NeedsYou | null | undefined, agentName: (slug: string) => string }} input
+ * @returns {ProjectsOverview | null} null: an older box (the read has no `projects`) — the page shows today's grouped rows
+ */
+export function buildProjectsOverview({ tasks, needs, agentName }) {
+  if (!tasks || !Array.isArray(tasks.projects)) return null;
+  const listed = new Map(tasks.projects.map((p) => [p.slug, p]));
+  const decisions = decisionsOf(needs, agentName);
+
+  const runningBy = new Map(); // slug → in-progress rows
+  const pausedBy = new Map(); // slug → paused rows
+  const unassignedRunning = [];
+  const names = new Map();
+  for (const t of tasks.running ?? []) {
+    if (!t.project) {
+      if (isRunning(t)) unassignedRunning.push(t);
+      continue;
+    }
+    if (t.projectName && !names.has(t.project)) names.set(t.project, t.projectName);
+    const into = isRunning(t) ? runningBy : pausedBy;
+    into.set(t.project, [...(into.get(t.project) ?? []), t]);
+  }
+  const decisionsBy = new Map();
+  const unTied = [];
+  for (const d of decisions) {
+    if (!d.project) unTied.push(d);
+    else decisionsBy.set(d.project, [...(decisionsBy.get(d.project) ?? []), d]);
+  }
+  const questionsBy = new Map();
+  for (const q of needs?.questions ?? []) {
+    if (!q.project || q.state !== "open") continue;
+    questionsBy.set(q.project, [...(questionsBy.get(q.project) ?? []), q]);
+  }
+  const doneToday = new Map();
+  for (const e of tasks.ended ?? []) if (e.project && e.outcome === "done") doneToday.set(e.project, (doneToday.get(e.project) ?? 0) + 1);
+
+  // every project that can show up: listed by the box, or seen in a row or a decision (defensive: the box lists them all)
+  const slugs = new Set([...listed.keys(), ...runningBy.keys(), ...pausedBy.keys(), ...decisionsBy.keys()]);
+  const nameOf = (slug) => listed.get(slug)?.name ?? names.get(slug) ?? slug;
+
+  /** @type {ProjectSection[]} */
+  const sections = [];
+  /** @type {QuietLine[]} */
+  const quiet = [];
+  for (const slug of slugs) {
+    const project = listed.get(slug) ?? null;
+    const running = runningBy.get(slug) ?? [];
+    const decisionList = decisionsBy.get(slug) ?? [];
+    if (decisionList.length > 0 || running.length > 0) {
+      const summary = project?.summary ?? null;
+      const qs = [...(questionsBy.get(slug) ?? [])].sort((a, b) => (b.askedAt ?? 0) - (a.askedAt ?? 0));
+      const first = qs[0]?.questions?.[0]?.question;
+      sections.push({
+        slug,
+        name: nameOf(slug),
+        status: decisionList.length > 0 ? "waiting" : "in-progress",
+        running,
+        working: workingOf(running, summary?.phrases, agentName),
+        decision: cardOf(decisionList),
+        question: first ? { text: first } : null,
+        project,
+        summary,
+        finishedToday: doneToday.get(slug) ?? 0,
+      });
+      continue;
+    }
+    const paused = [...(pausedBy.get(slug) ?? [])].sort((a, b) => (b.pausedAt ?? 0) - (a.pausedAt ?? 0))[0];
+    if (paused) {
+      quiet.push({ slug, name: nameOf(slug), kind: "paused", text: `Paused by you: ${paused.title}`, at: paused.pausedAt ?? null });
+      continue;
+    }
+    if (!project?.activeWithin7d) continue; // nothing running, paused, waiting or recent: not shown at all
+    const stored = project.summary?.text && project.summary.writtenAt != null ? { text: project.summary.text, at: project.summary.writtenAt } : null;
+    const ended = project.lastEnded ? { text: `${project.lastEnded.title}: ${project.lastEnded.sentence}`, at: project.lastEnded.endedAt } : null;
+    if (stored && (!ended || stored.at >= ended.at)) quiet.push({ slug, name: nameOf(slug), kind: "summary", ...stored });
+    else if (ended) quiet.push({ slug, name: nameOf(slug), kind: "ended", ...ended });
+    else quiet.push({ slug, name: nameOf(slug), kind: "none", text: "Nothing is running.", at: null });
+  }
+  const rank = { waiting: 0, "in-progress": 1 };
+  sections.sort((a, b) => rank[a.status] - rank[b.status] || b.running.length - a.running.length || byNameThen(a.name, b.name));
+  quiet.sort((a, b) => (b.at ?? -Infinity) - (a.at ?? -Infinity) || byNameThen(a.name, b.name));
+
+  const unassigned = unassignedRunning.length > 0 ? { running: unassignedRunning, working: workingOf(unassignedRunning, null, agentName) } : null;
+  const allRunning = [...sections.flatMap((s) => s.running), ...unassignedRunning];
+  const counts = { projects: sections.length, agents: new Set(allRunning.map((t) => t.agentSlug)).size, tasks: allRunning.length };
+  const header = [counts.projects > 0 ? plural(counts.projects, "active project", "active projects") : "", counts.tasks > 0 ? `${plural(counts.agents, "agent", "agents")} on ${plural(counts.tasks, "task", "tasks")}` : ""].filter(Boolean).join(" · ");
+  const loose = cardOf(unTied);
+  return {
+    sections,
+    unassigned,
+    loose,
+    quiet,
+    counts,
+    header,
+    anyDecision: decisions.length > 0,
+    empty: sections.length === 0 && !unassigned && !loose,
+  };
+}
+
+/** The factual line shown until a summary exists (§6.5): zero parts are left out; all zero reads "Nothing is running right now." */
+export function projectFactualLine({ agents, waiting, doneToday }) {
+  const parts = [];
+  if (agents > 0) parts.push(agents === 1 ? "1 agent is working on this project." : `${agents} agents are working on this project.`);
+  if (waiting) parts.push("It’s waiting on your decision.");
+  if (doneToday > 0) parts.push(doneToday === 1 ? "1 task finished today." : `${doneToday} tasks finished today.`);
+  return parts.length > 0 ? parts.join(" ") : "Nothing is running right now.";
 }

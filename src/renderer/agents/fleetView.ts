@@ -6,7 +6,7 @@
 import type { AgentChange, FleetAskedBy, FleetOutcome, FleetSub, FleetTask, NeedsYou, NeedsYouReview, TaskQuestion } from "../../shared/types";
 import { formatClockTime } from "../chatUtils";
 import { relativeAgo } from "../jobProgress";
-import { buildProjectsOverview as buildOverview, projectFactualLine as factualLine } from "../../shared/fleetProjects.mjs";
+import { buildProjectsOverview as buildOverview, changeTodo as sharedChangeTodo, projectFactualLine as factualLine } from "../../shared/fleetProjects.mjs";
 
 // ---- which view ----
 
@@ -166,9 +166,7 @@ export function needsTop(data: NeedsYou | null | undefined, agentName: (slug: st
 
 /** The title of a change item: what the user is asked to approve. */
 export function changeTodo(change: Pick<AgentChange, "kind" | "agentName" | "origin">): string {
-  if (change.origin?.kind === "template-update") return `Approve the built-in update to ${change.agentName}?`;
-  if (change.origin?.kind === "learned") return `Approve what ${change.agentName} learned?`;
-  return change.kind === "create" ? `Approve creating ${change.agentName}?` : `Approve the change to ${change.agentName}?`;
+  return sharedChangeTodo(change);
 }
 
 /** The line under a question's options. Claimed only when there is a recommended single-select option to go with. */
