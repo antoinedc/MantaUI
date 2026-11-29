@@ -36,7 +36,7 @@ These override everything below and the earlier rounds.
 4. **Clearer waiting-on-you wording** when nobody is running: "Nobody is working on <Project> right now — it's waiting on your
    decision." (with the project's name). Without a decision: "Nobody is working on <Project> right now."
 
-## Round 5 (2026-11-29): one fuller summary with Read more, for the spec
+## Round 5 (2026-11-29): one fuller summary with Read more, for the spec — superseded by round 7 (title / short summary / More details)
 
 User: *"We can also have a read more/less mechanism"* and *"I'd rather have one summary that covers all context rather than splitting
 it."* This round changes the summary only; **nothing is removed**. Mockup:
@@ -107,6 +107,145 @@ as built.
 - the "scheduled ·" marker on a routine run's line in Working now, and "From: Routine" in Details;
 - the round 4 section of this note.
 
+## Round 7 (2026-11-29): title, short summary and "More details", three options, for the spec
+
+User: *"Can we have a title, short summary with limited chars that's 1-2 lines / sentences. And "more details" that's a readable
+longer still not technical summary. Like with bullet points. You can do research on how to write those properly and give me a few
+options."*
+
+This round **replaces round 5's single clamped summary and its Read more / Read less**. Everything else stays as built:
+- the statuses (Waiting on you / In progress / Quiet);
+- Working now, the decision card and the Quiet list;
+- scheduled work as context only (round 6).
+
+**Per project, the model writes three things** from the whole context (running work, finished work, merged but not released,
+routines and scheduled tasks, decisions waiting, what's next):
+1. **A title:** a headline of where the project stands, never the project's name (that is already the section heading).
+2. **A short summary** of 1–2 sentences, with a character limit.
+3. **"More details":** a longer, still non-technical summary in bullet points, behind a native `<details>` disclosure. It is
+   collapsed by default, and open or closed is per project and kept while the page is open.
+
+In the mockup, the **Summary option** switch shows A / B / C on the same three projects:
+- MantaUI: busy;
+- Capo: waiting on you;
+- Leasebot: mostly scheduled work, a routine running.
+
+### What the research says
+(Library entry "Writing executive project status updates…", saved today.)
+- **Bottom line first (BLUF, inverted pyramid).** Lead with the conclusion, so a reader who stops after one line still has the point.
+  It also means text can be cut from the end without losing what matters.
+- **Atlassian's own project updates use this exact layering.** The main update has a 280-character limit, "to encourage you to edit
+  and prioritize". One optional detailed note shows collapsed. Their playbook asks for "a tight headline and 1-3 sentences", then
+  labelled detail. Its basics are wins, needs input, and focus (what's next).
+- **PPP (Progress, Plans, Problems)** is the classic recurring report: 3–7 items, and Problems are the stuck items that need help.
+- **Plain-language limits (GOV.UK):** titles under 65 characters, specific and front-loaded. Summaries under 140 characters, in full
+  sentences, expanding on the title without repeating it. Sentences of at most 25 words.
+- **Headlines (NN/g):** they must make sense out of context, be specific, and front-load the key words. No cute wording.
+- **LLM-written summaries:**
+  - Judged on par with freelance writers' summaries (Zhang et al. 2023).
+  - They make plausible but unsupported "circumstantial inferences" (Ramprasad et al. 2024). The rule is therefore "only what the
+    inputs show".
+  - They drift long and follow length limits imperfectly (Yuan et al. 2024). The box therefore enforces the limits by trimming.
+
+### The three options
+
+**A · State headline + one sentence + outcome bullets**
+- **Title:** starts with a one- or two-word state, then the main fact. For example: "Moving well: two features ready to release",
+  "On hold: the audio check needs your decision". At most 60 characters.
+- **Short summary:** 1 sentence, at most 140 characters.
+- **More details:** 3–5 bullets with no headings, most important first. Each is one sentence of at most 120 characters.
+- **Writing rules:** pick the state word from what's true (moving well / nearly there / on hold / steady). Put decisions first in
+  the bullets. Merge related work into one outcome.
+- **For:** the purest BLUF / inverted pyramid. Shortest to read, and it trims cleanly from the end.
+- **Against:** state words repeat across projects and echo the status label next to them (NN/g: don't start every title with the
+  same word). With no headings, the reader has to work out what's done and what's next.
+
+**B · Outcome headline + 1–2 sentences + Done / Now / Next (recommended)**
+- **Title:** the single most important outcome or change, in plain words. For example: "Two agent features ready to ship; next one
+  nearly done", "Speaker names done; audio check waits on you". At most 60 characters.
+- **Short summary:** 1–2 sentences, at most 200 characters. It adds the next most important point and doesn't repeat the title.
+- **More details:** up to three groups, in this order:
+  - **Done:** finished recently, with "not released yet" when that's true.
+  - **Now:** what's moving, each with a stage word: just started / about halfway / nearly done / stopped.
+  - **Next:** your decision first, then planned work, then upcoming scheduled runs.
+
+  At most 3 bullets per group, each at most 120 characters. A group with nothing true in it is left out; it is never filled.
+- **Writing rules:** decisions waiting for you go first in Next and are named in the summary. Routines and scheduled tasks appear
+  only where they say something (the last result, or what runs next).
+- **For:** it answers your original question directly (what's finished, what's being done, what's left). It mirrors Atlassian's
+  wins / focus, and the headings make the list scannable.
+- **Against:** headings invite filler when there's little to say (the length-drift finding). The "leave empty groups out" rule
+  handles that. Slightly longer than A.
+
+**C · Ask-or-risk headline + Atlassian-length summary + Progress / Plans / Problems**
+- **Title:** leads with what needs you or what could go wrong, or "Nothing needs you" when that's true. For example: "Needs you:
+  more time for the audio check, or drop it?". At most 60 characters.
+- **Short summary:** up to 2 sentences, at most 280 characters (Atlassian's limit).
+- **More details:** three PPP groups. Problems is always shown and says "None." when empty. At most 3 bullets per group, each at
+  most 120 characters.
+- **Writing rules:** a problem must be a fact from the inputs: a failed or stopped run, or a waiting decision. Never a guess about
+  risk.
+- **For:** the classic reporting-up format. A risk-first title makes blockers impossible to miss.
+- **Against:**
+  - A problems-first habit invites the model to invent risks (circumstantial inference).
+  - "Nothing needs you" titles repeat across projects.
+  - 280 characters is about 3 lines at 900 px, which isn't really "1–2 lines".
+
+### Recommendation: B
+It is the closest match to what you first asked for, a director's view of what's finished, what's being done and what's left. The
+outcome headline gives each project a distinct, specific line, where A's state words repeat. Its limits (60 / 200 characters, 3
+bullets per group) keep the short part to about 2 lines at 900 px. A real-user check is the only way to settle A against B: whether
+readers miss the Done / Now / Next headings when they're gone.
+
+### For the spec (option B; the other options differ only in the limits above)
+- **Output shape** (one model call per refresh, JSON):
+
+  `{"title": string, "summary": string, "details": [{"group": "Done"|"Now"|"Next", "items": [string]}]}`
+
+  Groups appear in that order, and an empty group is omitted.
+- **Limits:**
+  - title: 60 characters;
+  - summary: 2 sentences and 200 characters;
+  - details: 3 groups, 3 items per group, 120 characters per item;
+  - every sentence at most 25 words.
+- **Trimming rule (the box):** never reject an answer for its length, and never retry because of length.
+  - An over-long **summary** is cut at the last sentence end that fits. With no sentence end, it is cut at a word boundary with "…".
+  - An over-long **title** is cut at a word boundary with "…".
+  - Extra **bullets** are dropped from the end of their group, and an over-long bullet is cut at a word boundary with "…".
+  - An empty or unparseable answer keeps the previous summary. With none, the factual line (unchanged rule) shows.
+- **Writing rules given to the model:**
+  - outcome words only: no file names, endpoints, branches, code or tool names;
+  - only what the inputs show;
+  - "not released yet" when work is merged but not released;
+  - name routines and scheduled tasks plainly ("the daily release check", "a scheduled task in the Release prep chat");
+  - never say nothing is going on while a routine or scheduled task is set to run.
+- **Inputs:** unchanged from rounds 5–6.
+- **Refresh:** unchanged. Title, summary and details are written together and share one "updated N min ago".
+- **States:**
+  - Writing for the first time, or failed: the factual line, as today; no title and no More details.
+  - Loading and box unreachable: as built.
+- **Page order per project:**
+  1. heading + status;
+  2. title;
+  3. short summary;
+  4. "Summary by Manta · updated N min ago";
+  5. More details;
+  6. decision card / question line;
+  7. Working now.
+- **Accessibility:**
+  - "More details" is the `<summary>` of a native `<details>`: one tab stop, Enter or Space toggles it, and its open state is
+    announced. The chevron is decorative.
+  - The title is a styled paragraph, not a heading: the project name stays the section's heading.
+  - Targets are at least 28 px; contrast uses the existing tokens.
+
+**Removed in this round:**
+- round 5's 3-line clamp and the Read more / Read less button (with its overflow measuring);
+- the mockup's "A routine is running" state: Leasebot now shows that case in Ideal;
+- Ethernal as a mockup example: the three requested projects replace it, and the open-question line is unchanged;
+- Leasebot's Quiet line in the mockup, since Leasebot is now an active example.
+
+Nothing built is affected.
+
 ## Problem
 
 Today the Projects and Agents views list the same task rows, just grouped differently. When the user (acting as a director)
@@ -124,7 +263,7 @@ stands. They open Agents or a task only when they want the detail.
 | Header right: "3 active projects · 3 agents on 5 tasks" | Counts only. | The box, counted from running tasks. |
 | Calm line "Nothing needs you right now." | Shown only when no decision is waiting. | Same as today. |
 | **Project heading + one status** | **Waiting on you** (red label): a decision for this project is in Needs you. **In progress** (green dot): at least one task is running. Projects with nothing running move to Quiet. | **Worked out by the box from facts, not written by a model** (see "Status" below). |
-| **Summary** (one, ≤ 5 sentences / 600 characters, clamped to 3 lines with Read more / Read less, round 5) + "Summary by Manta · updated 12 min ago" | The whole picture in outcome words: work now, finished, merged but not released, scheduled work, decisions waiting, what's next. | Written by a model (see "The summary"). |
+| **Title + short summary + More details** (round 7; supersedes round 5's clamped summary) + "Summary by Manta · updated 12 min ago" | The whole picture in outcome words: work now, finished, merged but not released, scheduled work, decisions waiting, what's next. | Written by a model (see "The summary"). |
 | Decision card (Waiting on you only) | The existing needs card, limited to this project. Review → opens Needs you. | The Needs you read (one card per decision; the first card names the question). |
 | Open-question line (blue dot) | "Open question, work carries on: … Answer →". Questions never change the status, the same rule as v10. | The Needs you read. |
 | **Working now** | The only place a running task appears. One entry per agent: avatar and name only, then **one line per running task**: a short outcome phrase ("Upgrading the file browser"), how long it has been running, and **Open session**. The phrase opens that task's Details. | Name, time: the box. Phrase: written by the same model call, ≤ 6 words, one per task. Until a phrase exists, the task's own title is shown. |
@@ -214,6 +353,6 @@ and history to compare against, so it belongs with time estimates, and only if t
 - Keyboard order per project: heading → decision card → Answer link → for each task in Working now, its phrase then its Open session.
   Focus rings come from the existing tokens, and every target is at least 24 px.
 - Status is never colour alone: it is always shown as words ("Waiting on you", "In progress").
-- Keyboard: Read more / Read less is one button right after the summary (round 5).
+- Keyboard: "More details" is one native disclosure right after the summary (round 7).
 - Container queries on the list width, as in v10. From 760 px the later direction puts Working now in a 280 px right column;
   below that everything stacks. Checked at 900 and 1280, light and dark: no sideways scroll, no script errors.

@@ -697,14 +697,25 @@ dialog form{display:flex;justify-content:flex-end;gap:8px;margin-top:16px;flex-w
 .pst.urgent{background:var(--danger);color:var(--canvas);font-weight:600;font-size:12px;border-radius:var(--r-xs);padding:2px 8px;gap:6px}
 .pst.urgent .ic{width:13px;height:13px}
 .psum{margin:14px 0 0;font-size:15px;line-height:1.55;color:var(--tx1);max-width:72ch;text-wrap:pretty}
+/* round 7: title + short summary + More details (native <details>) */
+.ptitle{margin:14px 0 0;font-size:17px;font-weight:600;line-height:1.35;letter-spacing:-0.01em;color:var(--tx1);max-width:60ch;text-wrap:balance}
+.ptitle+.psum{margin-top:4px;color:var(--tx2)}
+details.pmore{margin-top:8px}
+details.pmore>summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;gap:6px;min-height:28px;font-size:13px;font-weight:500;color:var(--accent-tx);border-radius:var(--r-xs)}
+details.pmore>summary::-webkit-details-marker{display:none}
+details.pmore>summary:hover{text-decoration:underline;text-underline-offset:2px}
+details.pmore[open]>summary .chev{transform:rotate(90deg)}
+.pdet{margin:6px 0 4px;padding:12px 16px;border-radius:var(--r-md);background:var(--fill);max-width:72ch}
+.pdet h4{margin:12px 0 4px;font-size:12px;font-weight:600;color:var(--tx2)}
+.pdet h4:first-child{margin-top:0}
+.pdet ul{margin:0;padding-left:18px}
+.pdet li{font-size:14px;line-height:1.5;color:var(--tx1);padding:2px 0}
+.pdet li::marker{color:var(--tx3)}
+.pdet .none{color:var(--tx2)}
 .psum-by{display:block;margin-top:4px;font-size:12px;color:var(--tx2)}
+.pbrief .psum-by{margin-top:6px}
 .psum.pending{color:var(--tx2)}
 .psum .sk{display:inline-block;vertical-align:middle;height:10px}
-/* one summary, clamped to 3 lines; Read more / Read less expands it in place (no link when it fits) */
-.psum.clamp{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
-.psum-by .more{border:0;background:none;padding:0 2px;margin:0 0 0 -2px;min-height:24px;font-size:12px;font-weight:500;color:var(--accent-tx);border-radius:var(--r-xs);cursor:pointer}
-.psum-by .more:hover{text-decoration:underline;text-underline-offset:2px}
-.psum-by .sep{margin:0 6px}
 /* needs line inside a project: the existing needcard, scoped to the project */
 .pneed{margin-top:14px}
 .pneed .needcard{padding:10px 14px}
@@ -772,6 +783,7 @@ dialog form{display:flex;justify-content:flex-end;gap:8px;margin-top:16px;flex-w
 
 <div class="demo" role="region" aria-label="Mockup controls">
   <b>Fleet · Projects overview</b><span class="tag">throwaway mockup</span>
+  <span class="dseg" id="dopt" role="group" aria-label="Summary option"><button data-o="A" title="State headline, one sentence, outcome bullets">A · Bullets</button><button data-o="B" title="Outcome headline, 1–2 sentences, Done / Now / Next (recommended)">B · Done/Now/Next ★</button><button data-o="C" title="Ask-or-risk headline, Atlassian-length summary, Progress / Plans / Problems">C · Progress/Plans/Problems</button></span>
   <span class="dseg" id="dver" role="group" aria-label="Version"><button data-x="v1">First version</button><button data-x="dir">Later direction</button></span>
   <label>State <select id="dstate"></select></label>
   <span class="grow"></span>
@@ -808,8 +820,8 @@ dialog form{display:flex;justify-content:flex-end;gap:8px;margin-top:16px;flex-w
   <summary>Mockup notes (throwaway)</summary>
   <h3>How to use it</h3>
   <ul>
-    <li>Switchers: <b>Version</b> (what we'd build first vs. where it's heading), State, width, theme. URL: <code>?x=v1|dir&amp;s=&lt;state&gt;&amp;w=fit|900|1280&amp;t=light|dark</code>.</li>
-    <li>Mock behaviour: a task line in "Working now" opens Details (Esc or × closes) and its Open session would open the session; "Review →" / "Answer →" would open Needs you (here they only announce it); "Read more" / "Read less" expands or collapses a summary in place (MantaUI starts expanded in Ideal to show both cases); the Agents tab shows a note, since that view doesn't change. Nothing talks to a box.</li>
+    <li>Switchers: <b>Summary option</b> A / B / C (★ = recommended; <code>?o=A|B|C</code>), <b>Version</b> (what we'd build first vs. where it's heading), State, width, theme. URL: <code>?x=v1|dir&amp;s=&lt;state&gt;&amp;w=fit|900|1280&amp;t=light|dark</code>.</li>
+    <li>Mock behaviour: a task line in "Working now" opens Details (Esc or × closes) and its Open session would open the session; "Review →" / "Answer →" would open Needs you (here they only announce it); "More details" opens the longer summary in place (a native disclosure; MantaUI starts open in Ideal so both states show); the Agents tab shows a note, since that view doesn't change. Nothing talks to a box.</li>
     <li>All summaries, phrases, stages and estimates are examples of what a model would write from the project's tasks. Design note: <code>docs/screens/fleet/projects-overview.md</code>.</li>
   </ul>
 </details>
@@ -817,39 +829,34 @@ dialog form{display:flex;justify-content:flex-end;gap:8px;margin-top:16px;flex-w
 <script>
 const AG={dev:{n:'Dev',c:'#4F7BEF'},pd:{n:'Product Designer',c:'#9A5BD6'},arch:{n:'Architect',c:'#C98A1E'},manta:{n:'Manta',c:'#0E8F7E'}};
 // ===== mock data: per project, what a model would write + the facts the box already has =====
+// Per option: title (headline), sum (short summary), det (More details: groups of bullets; h=null means no heading).
+const BRIEF={"mantaui": {"A": {"title": "Moving well: two features ready to release", "sum": "Two finished features are ready to ship while the team wraps up running several jobs at once.", "det": [{"h": null, "items": ["Ready to release: agents starting work from their own chat, and picking the AI model for each job.", "Running several jobs at once is nearly done; the simpler agent profile page is about halfway.", "A crash when the phone app reopens is being fixed.", "The daily release check found no new errors; a reminder to push the release goes off at 17:00.", "Next up: a project overview in Fleet."]}]}, "B": {"title": "Two agent features ready to ship; next one nearly done", "sum": "Most of the new agent management is built. Two finished features are waiting for a release, with a reminder set for 17:00 today.", "det": [{"h": "Done", "items": ["Agents can start work from their own chat (not released yet)", "You can pick the AI model for each job (not released yet)"]}, {"h": "Now", "items": ["Running several jobs at once: nearly done", "A simpler agent profile page: about halfway", "Fixing a crash when the phone app reopens: just started"]}, {"h": "Next", "items": ["Push the release: reminder at 17:00 today", "A project overview in Fleet", "The daily release check keeps running; last found no errors"]}]}, "C": {"title": "Nothing needs you; release reminder at 17:00", "sum": "Four pieces of work are moving and none is stuck. The one thing to watch: two finished features haven’t been released yet, and a reminder to push them goes off at 17:00.", "det": [{"h": "Progress", "items": ["Agents can start work from their own chat; not released yet", "Picking the AI model for each job; not released yet", "Running several jobs at once is nearly done"]}, {"h": "Plans", "items": ["Push the release today (reminder at 17:00)", "Finish the simpler agent profile page and the phone-app crash fix", "Then: a project overview in Fleet"]}, {"h": "Problems", "items": ["Nothing is blocked. Finished work is waiting for a release."]}]}}, "capo": {"A": {"title": "On hold: the audio check needs your decision", "sum": "Speaker names in exports are done; work stops until you decide whether the check on real recordings gets more time.", "det": [{"h": null, "items": ["Your call: give the check on real recordings more time, or drop it.", "Speaker names in transcript exports are finished, not released yet.", "The check ran out of time partway, so nobody is working until you decide.", "An hourly check keeps the transcription queue clear; last run found it empty.", "After your decision: exporting to Word documents."]}]}, "B": {"title": "Speaker names done; audio check waits on you", "sum": "Speaker names in exports are finished. The check on real recordings ran out of time and needs your decision before work continues.", "det": [{"h": "Done", "items": ["Speaker names in transcript exports (not released yet)"]}, {"h": "Now", "items": ["Nothing running: the check on real recordings stopped when it ran out of time", "The hourly queue check keeps running; last found the queue empty"]}, {"h": "Next", "items": ["Your decision: more time for the check, or drop it", "Then: export to Word documents"]}]}, "C": {"title": "Needs you: more time for the audio check, or drop it?", "sum": "Work is on hold until you decide. Speaker names in exports are finished but not released; the check on real recordings ran out of time before it could confirm they work.", "det": [{"h": "Progress", "items": ["Speaker names in transcript exports are finished; not released yet"]}, {"h": "Plans", "items": ["After your decision: export to Word documents", "An hourly check keeps watching the transcription queue (last: empty)"]}, {"h": "Problems", "items": ["The check on real recordings ran out of time. It needs your call: more time, or drop it."]}]}}, "leasebot": {"A": {"title": "Steady: only routine checks running", "sum": "No new work is planned; this week’s software check is running now and found nothing urgent last time.", "det": [{"h": null, "items": ["The weekly check for outdated software is running now; last week it found two updates, nothing urgent.", "The daily listing check runs at 6:00 and last found every listing in sync.", "Rent reminders go out again on Friday at 10:00, from a scheduled task in the Tenant emails chat.", "No decisions are waiting for you."]}]}, "B": {"title": "Routine checks only; listings in sync", "sum": "No new work is planned. This week’s check for outdated software is running now, and the rent reminders go out again on Friday.", "det": [{"h": "Done", "items": ["Listings checked this morning: all in sync"]}, {"h": "Now", "items": ["Weekly check for outdated software: running; last week found 2 non-urgent updates"]}, {"h": "Next", "items": ["Rent reminders resent Friday at 10:00 (scheduled task in the Tenant emails chat)", "Next listing check tomorrow at 6:00"]}]}, "C": {"title": "Nothing needs you; routine checks running", "sum": "Leasebot is only being looked after by its regular checks. The weekly software check is running now, and every listing was in sync this morning.", "det": [{"h": "Progress", "items": ["Listings checked this morning: all in sync"]}, {"h": "Plans", "items": ["Rent reminders go out Friday at 10:00 (scheduled task in the Tenant emails chat)", "The weekly software check finishes today; last week it found 2 non-urgent updates"]}, {"h": "Problems", "items": ["None."]}]}}};
 const P=[
  {id:'capo',name:'Capo',status:'urgent',updated:'2 h ago',
-  summary:'Transcripts can now be exported with speaker names; that work is finished and merged, but not in a release yet. The last check on real recordings ran out of time, so the work is on hold until you decide whether to give it more time or drop it. An hourly check keeps an eye on the transcription queue, which has stayed empty. Next, once you decide, comes exporting to Word documents.',
   fallback:'It’s waiting on your decision.',
   need:{h:'1 decision is waiting for you',s:'Give the audio test more time, or drop it?',age:'2 h'},
   working:[],
   prog:{fin:['Speaker names in transcript exports'],now:[['Checking exports on real recordings','waiting on you','wait']],left:['Export to Word documents'],
    est:{txt:'about 1 day of work',conf:'Low confidence',why:'Based on 2 similar tasks. Doesn’t count the time it waits for your decision.'}}},
  {id:'mantaui',name:'MantaUI',status:'ok',updated:'12 min ago',
-  summary:'The team is finishing the new way of managing agents. Dev is letting agents take on several jobs at once and fixing a phone-app crash; Product Designer is simplifying each agent’s profile page, and the Architect is refreshing Dev’s know-how on testing tools. Starting work from an agent’s own chat and choosing the AI model per job are finished and merged, not released yet. The daily release health check has found no new errors, and a reminder to push the release is set for 17:00. Next up is the project overview in Fleet.',
   fallback:'3 agents are working on 4 tasks in this project. 2 tasks finished today.',
   working:[{agent:'dev',what:'Fixing a phone-app crash on reopen',for:'9 min',task:'t5'},{agent:'dev',what:'Letting agents take on several jobs at once',for:'18 min',task:'t1'},{agent:'pd',what:'A simpler agent profile page',for:'22 min',task:'t2'},{agent:'arch',what:'Keeping Dev’s testing know-how current',for:'41 min',task:'t4'}],
   prog:{fin:['Agents start work from their own chat','Choosing which AI model does a job','The redesigned Fleet page'],
    now:[['Handing several jobs to agents at once','nearly done','near'],['Phone app crash on reopen','just started',''],['Simpler agent profile page','about halfway',''],['Agents’ know-how on testing tools','just started','']],
    left:['A project overview in Fleet (this page)','Agents learning from your corrections'],
    est:{txt:'about 3–5 days of work',conf:'Low confidence',why:'Based on how long 14 similar tasks took. Two of the remaining items don’t have a plan yet, so this may move.'}}},
- {id:'ethernal',name:'Ethernal',status:'ok',updated:'6 min ago',
-  summary:'The file browser is being upgraded to a newer, faster version. Dev has an open question about keeping search-as-you-type, but carries on with the recommended choice if no one answers.',
+ // Mostly scheduled work: a routine run is an ordinary task row, so the project is In progress while it runs (as built).
+ {id:'leasebot',name:'Leasebot',status:'ok',updated:'6 min ago',
   fallback:'1 agent is working on this project.',
-  question:{t:'Should Dev rebuild search-as-you-type in the file browser?',age:'6 min'},
-  working:[{agent:'dev',what:'Upgrading the file browser',for:'34 min',task:'t3'}],
-  prog:{fin:['Page numbers on the block list'],now:[['File browser upgrade','about a third','']],left:[],
-   est:{noplan:true}}},
+  working:[{agent:'dev',what:'Weekly check for outdated software',for:'6 min',task:'t6'}]},
 ];
 const QUIET=[
  {name:'Ronda',line:'Nothing running. Last work: the pricing page wording was reviewed.',ago:'8 h ago'},
- {name:'Leasebot',line:'Weekly check for outdated software: found two updates, nothing urgent.',ago:'2 days ago'},
  {name:'Polymarket-mm',line:'Paused by you: splitting trading settings by market.',ago:'yesterday'},
 ];
 const T={
  t1:{agent:'dev',project:'MantaUI',title:'Let Manta hand work to agents more than once per request',now:'running the delegate tests',started:'10:58',elapsed:'18 min',plan:['Find where the limit is enforced','Remove the cap and its counter','Update the delegate tests','Run the delegate tests','Summarise the change'],done:3},
  t2:{agent:'pd',project:'MantaUI',title:'Mock up a simpler agent profile page',now:'drawing the Overview tab',started:'10:54',elapsed:'22 min',plan:['Read the current profile screens','Draft the simpler layout','Draw the Overview tab','Check it at 420, 900 and 1280 px'],done:2},
- t3:{agent:'dev',project:'Ethernal',title:'Upgrade the file tree in the explorer',now:'updating keyboard handling',started:'10:42',elapsed:'34 min',plan:['Read the v2 migration notes','Swap the tree adapter','Update keyboard handling','Run the explorer tests','Fix failing tests','Summarise the change'],done:2},
  t5:{agent:'dev',project:'MantaUI',title:'Fix the crash when the iOS app returns from the background',now:'reading the crash reports',started:'11:07',elapsed:'9 min',plan:['Read the crash reports','Find the cause','Fix it','Run the iOS tests','Summarise the change'],done:0},
  t6:{agent:'dev',project:'Leasebot',title:'Weekly check for outdated software',now:'comparing installed versions with the latest ones',started:'09:00',elapsed:'6 min',plan:['List what is installed','Check for newer versions','Check the security advisories','Write the report'],done:1},
  t4:{agent:'arch',project:'MantaUI',title:"Update Dev's notes on testing tools",now:'reading the Vitest 4 release notes',started:'10:35',elapsed:'41 min',plan:['Check what the library already has','Search for changes since October','Read the Vitest 4 release notes','Read the Node test-runner changes','Save the findings','Propose a change to Dev if needed'],done:2},
@@ -870,22 +877,13 @@ const av=(k,sm)=>`<span class="av${sm?' sm':''}" aria-hidden="true" style="backg
 const plural=(n,one,many)=>`${n} ${n===1?one:many}`;
 
 const q=new URLSearchParams(location.search);
-let ver=q.get('x')||'v1', state=q.get('s')||'ideal', fview='projects', detailId=null;
-const STATES=[['ideal','Ideal'],['schedrun','A routine is running'],['writing','Summary being written'],['sumfail','Summary couldn’t be written'],['empty','Nothing active'],['loading','Loading'],['unreachable','Box unreachable']];
+let ver=q.get('x')||'v1', opt=q.get('o')||'B', state=q.get('s')||'ideal', fview='projects', detailId=null;
+const STATES=[['ideal','Ideal'],['writing','Summary being written'],['sumfail','Summary couldn’t be written'],['empty','Nothing active'],['loading','Loading'],['unreachable','Box unreachable']];
 const live=m=>{const l=document.getElementById('live');l.textContent='';setTimeout(()=>l.textContent=m,50)};
 const off=()=>state==='unreachable'?' disabled title="Unavailable until the box is reachable"':'';
 
-function projects(){
-  if(state==='empty')return [];
-  // A routine run is an ordinary task row, so Leasebot is In progress while it runs (as built).
-  if(state==='schedrun')return [...P,{id:'leasebot',name:'Leasebot',status:'ok',updated:'6 min ago',
-    summary:'Nothing is being built right now. The weekly routine that checks for outdated software is running; last week it found two updates, nothing urgent. The daily listing sync routine has kept every listing in sync all week, and a follow-up in the Tenant emails chat resends the rent reminders on Friday. No decisions are waiting for you.',
-    fallback:'1 agent is working on this project.',
-    working:[{agent:'dev',what:'Weekly check for outdated software',for:'6 min',task:'t6'}]}];
-  return P;
-}
-const QUIET_NOW=()=>state==='schedrun'?QUIET.filter(x=>x.name!=='Leasebot'):QUIET;
-// Read more state, per project; resets when the state switcher changes.
+function projects(){return state==='empty'?[]:P}
+// More details open/closed per project; MantaUI starts open in Ideal so both states show. Resets on state change.
 let openSum=new Set();
 const initOpen=()=>{openSum=new Set(state==='ideal'?['mantaui']:[])};
 const active=()=>projects();
@@ -898,10 +896,13 @@ function statusHtml(p){
   return `<span class="pst idle"><span class="dot idle" aria-hidden="true"></span>Quiet</span>`;
 }
 function summaryHtml(p){
+  const by=`<p class="psum-by" title="Written by Manta from this project’s sessions, tasks, routines and scheduled tasks">Summary by Manta · updated ${p.updated}</p>`;
   if(state==='writing'&&p.id==='mantaui')return `<p class="psum pending">${esc(p.fallback)}<span class="psum-by"><span class="sk" style="width:120px"></span> Writing a fresh summary…</span></p>`;
   if(state==='sumfail'&&p.id==='mantaui')return `<p class="psum pending">${esc(p.fallback)}<span class="psum-by">Couldn’t write a summary just now. Manta tries again in a few minutes.</span></p>`;
-  const open=openSum.has(p.id);
-  return `<div class="psumw"><p class="psum${open?'':' clamp'}" id="sum-${p.id}">${esc(p.summary)}</p><span class="psum-by"><button class="more" data-more="${p.id}" aria-expanded="${open}" aria-controls="sum-${p.id}">${open?'Read less':'Read more'}</button><span class="sep" aria-hidden="true">·</span><span title="Written by Manta from this project’s sessions and tasks">Summary by Manta · updated ${p.updated}</span></span></div>`;
+  const b=BRIEF[p.id][opt];
+  const det=b.det.map(g=>`${g.h?`<h4>${esc(g.h)}</h4>`:''}<ul>${g.items.map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`).join('');
+  return `<div class="pbrief"><p class="ptitle">${esc(b.title)}</p><p class="psum">${esc(b.sum)}</p>${by}
+    <details class="pmore" data-pid="${p.id}"${openSum.has(p.id)?' open':''}><summary>${I.chev}More details</summary><div class="pdet">${det}</div></details></div>`;
 }
 // One entry per AGENT; each of its running tasks is its own line (phrase → Details, time, Open session).
 // Two Dev tasks at once read as one Dev with two jobs, not two people called Dev.
@@ -934,9 +935,9 @@ function projectHtml(p){
     ${summaryHtml(p)}${need}${qn}${body}</section>`;
 }
 function quietHtml(){
-  if(!QUIET_NOW().length)return '';
+  if(!QUIET.length)return '';
   return `<section class="quiet" aria-labelledby="h-quiet"><div class="grp-h"><h2 id="h-quiet">Quiet</h2></div>
-   <ul class="rows">${QUIET_NOW().map(x=>`<li class="qrow"><span class="qn">${esc(x.name)}</span><span class="ql">${esc(x.line)}</span><span class="qa">${esc(x.ago)}</span></li>`).join('')}</ul></section>`;
+   <ul class="rows">${QUIET.map(x=>`<li class="qrow"><span class="qn">${esc(x.name)}</span><span class="ql">${esc(x.line)}</span><span class="qa">${esc(x.ago)}</span></li>`).join('')}</ul></section>`;
 }
 function banner(){
   if(state==='unreachable')return `<div class="banner warn" role="status">${I.warn}<div class="t"><b>Can't reach your box right now.</b> This is the last update, from 14:02. It will reconnect on its own.</div><button class="btn">Try now</button></div>`;
@@ -963,17 +964,8 @@ function render(){
     el.innerHTML=h;return;
   }
   h+=needsTop()+`<div class="prjs">${projects().map(projectHtml).join('')}</div>`+quietHtml();
-  el.innerHTML=h;fitSummaries();
+  el.innerHTML=h;
 }
-// The link only exists when the clamped summary actually overflows (measured after layout, again on width change).
-function fitSummaries(){
-  document.querySelectorAll('.psumw').forEach(w=>{
-    const p=w.querySelector('.psum'),b=w.querySelector('.more'),sep=w.querySelector('.sep');if(!b)return;
-    if(b.getAttribute('aria-expanded')==='true'){b.hidden=false;sep.hidden=false;return}
-    const over=p.scrollHeight>p.clientHeight+1;b.hidden=!over;sep.hidden=!over;
-  });
-}
-new ResizeObserver(()=>fitSummaries()).observe(document.getElementById('main'));
 function renderDetail(){
   const pane=document.getElementById('pane'),el=document.getElementById('detail'),t=detailId&&T[detailId];
   pane.classList.toggle('has-detail',!!t);
@@ -989,9 +981,10 @@ function renderDetail(){
   document.getElementById('dclose').focus();
 }
 const press=(id,attr,v)=>document.querySelectorAll('#'+id+' button').forEach(x=>x.setAttribute('aria-pressed',String(x.dataset[attr]===v)));
-function show(){press('dver','x',ver);press('fview','v',fview);document.getElementById('dstate').innerHTML=STATES.map(s=>`<option value="${s[0]}"${s[0]===state?' selected':''}>${s[1]}</option>`).join('');render();renderDetail()}
+function show(){press('dopt','o',opt);press('dver','x',ver);press('fview','v',fview);document.getElementById('dstate').innerHTML=STATES.map(s=>`<option value="${s[0]}"${s[0]===state?' selected':''}>${s[1]}</option>`).join('');render();renderDetail()}
 document.getElementById('team').outerHTML=['manta','arch','dev','pd'].map(k=>`<a href="#">${av(k,true)}${AG[k].n}</a>`).join('');
 document.querySelectorAll('#dver button').forEach(b=>b.onclick=()=>{ver=b.dataset.x;show()});
+document.querySelectorAll('#dopt button').forEach(b=>b.onclick=()=>{opt=b.dataset.o;show()});
 document.querySelectorAll('#fview button').forEach(b=>b.onclick=()=>{fview=b.dataset.v;detailId=null;show()});
 document.getElementById('dstate').onchange=e=>{state=e.target.value;detailId=null;initOpen();show()};
 document.querySelectorAll('#dtheme button').forEach(b=>b.onclick=()=>{press('dtheme','t',b.dataset.t);document.documentElement.dataset.theme=b.dataset.t});
@@ -999,11 +992,10 @@ document.querySelectorAll('#dwidth button').forEach(b=>b.onclick=()=>{press('dwi
 document.addEventListener('click',e=>{
   const d=e.target.closest('[data-detail]');if(d){detailId=d.dataset.detail;renderDetail();return}
   if(e.target.closest('#dclose')){detailId=null;renderDetail();return}
-  const mo=e.target.closest('[data-more]');if(mo){const id=mo.dataset.more,open=!openSum.has(id);open?openSum.add(id):openSum.delete(id);
-    const p=document.getElementById('sum-'+id);p.classList.toggle('clamp',!open);mo.setAttribute('aria-expanded',String(open));mo.textContent=open?'Read less':'Read more';fitSummaries();return}
   const n=e.target.closest('[data-needs]');if(n){e.preventDefault();live('Would open Needs you (mock).');n.blur&&0;return}
   const a=e.target.closest('a[href="#"]');if(a)e.preventDefault();
 });
+document.addEventListener('toggle',e=>{const d=e.target;if(d.matches&&d.matches('details.pmore')){d.open?openSum.add(d.dataset.pid):openSum.delete(d.dataset.pid)}},true);
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&detailId){detailId=null;renderDetail()}});
 const th=q.get('t')||'light';press('dtheme','t',th);document.documentElement.dataset.theme=th;
 const w=q.get('w')||'fit';press('dwidth','w',w);document.body.dataset.w=w;
