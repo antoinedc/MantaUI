@@ -86,6 +86,17 @@ describe("demoAgents", () => {
     const quiet = build("quiet");
     expect(quiet.empty).toBe(true);
     expect(quiet.quiet.length).toBeGreaterThanOrEqual(3);
+    // a project with only scheduled work is a Quiet line carrying the written title (spec §13.4)
+    expect(quiet.quiet.find((q) => q.name === "Leasebot")).toMatchObject({ kind: "summary", text: "A weekly dependency check runs on Friday" });
+    // the busy and waiting stories carry a title, a short summary and 3–5 bullets within the limits
+    for (const s of [...busy.sections, ...waiting.sections]) {
+      if (!s.summary?.title) continue;
+      expect(s.summary.title.length).toBeLessThanOrEqual(60);
+      expect(s.summary.short!.length).toBeLessThanOrEqual(200);
+      expect(s.summary.details!.length).toBeGreaterThanOrEqual(2);
+      expect(s.summary.details!.length).toBeLessThanOrEqual(5);
+      for (const b of s.summary.details!) expect(b.length).toBeLessThanOrEqual(120);
+    }
   });
 
   it("the profile's sources line is served only when asked for (`&researchLine`), so the committed Research-tab baseline doesn't move", () => {

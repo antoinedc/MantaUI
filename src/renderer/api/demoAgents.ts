@@ -378,6 +378,7 @@ const MANTA = { project: "manta-0a1b2c3d4e", projectName: "Manta" };
 const RONDA = { project: "ronda-1b2c3d4e5f", projectName: "Ronda" };
 const TENANTURE = { project: "tenanture-2c3d4e5f6a", projectName: "Tenanture" };
 const CAPO = { project: "capo-3d4e5f6a7b", projectName: "Capo" };
+const LEASEBOT = { project: "leasebot-4e5f6a7b8c", projectName: "Leasebot" };
 
 export function demoProjectsTasks(now: number, scenario: ProjectsScenario): FleetTasks {
   const base = demoFleetTasks(now);
@@ -391,21 +392,54 @@ export function demoProjectsTasks(now: number, scenario: ProjectsScenario): Flee
     pausedAt: null,
     ...over,
   });
-  const stored = (text: string, minutes: number, phrases: Record<string, string> = {}) => ({ state: "ready" as const, text, writtenAt: now - minutes * MIN, phrases });
+  // what the writer stores (spec §13.1): a title, a short summary and 3–5 bullets
+  const stored = (title: string, short: string, details: string[], minutes: number, phrases: Record<string, string> = {}) => ({ state: "ready" as const, text: short, title, short, details, writtenAt: now - minutes * MIN, phrases });
   const summaries = {
-    manta: stored("The team is finishing the new way of managing agents. Agents can already start their own work from their chat; now they’re handing several jobs to agents at once, and simplifying each agent’s profile page.", 12, {
-      "job-p1": "Letting agents take on several jobs at once",
-      "job-p2": "Fixing a phone-app crash on reopen",
-      "job-p3": "A simpler agent profile page",
-    }),
-    tenanture: stored("Lead research for the spring campaign is under way. One open question about which regions to cover; work carries on with the recommended choice if nobody answers.", 6, { "job-p4": "Researching leads for the spring campaign" }),
-    capo: stored("Transcripts can now be exported with speaker names. The last check on real recordings ran out of time, so the work is on hold until you decide whether to give it more time.", 120),
+    manta: stored(
+      "Two agent features ready to release; next one nearly done",
+      "Agents can already start their own work from a chat. Handing several jobs to agents at once is nearly done.",
+      [
+        "Ready to release: agents starting work from their own chat, and choosing the AI model for each job.",
+        "Handing several jobs to agents at once is nearly done; the last checks are running now.",
+        "A simpler agent profile page is being drawn, about halfway.",
+        "A phone-app crash on reopening is being looked into.",
+        "A weekly dependency check runs on Friday at 9:00; its last run found nothing urgent.",
+      ],
+      12,
+      { "job-p1": "Letting agents take on several jobs at once", "job-p2": "Fixing a phone-app crash on reopen", "job-p3": "A simpler agent profile page" },
+    ),
+    tenanture: stored(
+      "Spring campaign research under way; one question open",
+      "Lead research for the spring campaign is running. Work carries on with the recommended choice if nobody answers.",
+      ["Open question: which regions the research should cover. It doesn’t block anything.", "The winter campaign research finished yesterday and its report is in the chat that asked.", "Nothing else is planned or scheduled for this project."],
+      6,
+      { "job-p4": "Researching leads for the spring campaign" },
+    ),
+    capo: stored(
+      "Speaker names done; audio check waits on you",
+      "Transcripts export with speaker names now. The check on real recordings ran out of time.",
+      [
+        "Decision waiting: give the audio check more time, or drop it?",
+        "Speaker names now appear in every transcript export.",
+        "Nobody is working on this project until you decide.",
+        "An export to Word documents is next, once the audio check is settled.",
+      ],
+      120,
+    ),
+    leasebot: stored(
+      "A weekly dependency check runs on Friday",
+      "Nothing is being worked on right now. The weekly check is set for Friday at 9:00.",
+      ["The last check found two packages that are out of date; neither is urgent.", "A reminder to review the lease template is set for tomorrow at 17:00."],
+      9,
+    ),
   };
   const projects: FleetProject[] = [
     { slug: MANTA.project, name: "Manta", summary: scenario === "quiet" ? null : summaries.manta, lastEnded: { title: "Give skill trials more disk space", sentence: "Its changes are in the project.", endedAt: now - 40 * MIN }, activeWithin7d: true },
     { slug: TENANTURE.project, name: "Tenanture", summary: scenario === "busy" ? summaries.tenanture : null, lastEnded: { title: "Lead research for the winter campaign", sentence: "Its report is in the chat that asked.", endedAt: now - 30 * HOUR }, activeWithin7d: true },
     { slug: CAPO.project, name: "Capo", summary: scenario === "waiting" ? summaries.capo : null, lastEnded: { title: "Test transcript exports with real audio", sentence: "It stopped to ask for a decision.", endedAt: now - 2 * HOUR }, activeWithin7d: true },
     { slug: RONDA.project, name: "Ronda", summary: null, lastEnded: { title: "Review the pricing page wording", sentence: "Its report is in the chat that asked.", endedAt: now - 8 * HOUR }, activeWithin7d: true },
+    // nothing running or recent, but a routine and a scheduled task are set: Quiet, with the written title (spec §13.4)
+    { slug: LEASEBOT.project, name: "Leasebot", summary: summaries.leasebot, lastEnded: null, activeWithin7d: false, scheduled: true },
   ];
   const manta = [
     run({ jobId: "job-p1", title: "Let Manta hand work to agents more than once per request", agentSlug: "dev", ...MANTA, startedAt: now - 18 * MIN }),
