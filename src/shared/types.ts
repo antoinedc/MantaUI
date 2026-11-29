@@ -4605,6 +4605,8 @@ export interface NeedsYouReview {
   resultText: string;
   reason: string; // "Needs a decision" (a branch nobody merged is not an item any more; an older box may still send one, `endedBlocked: false`)
   endedBlocked?: boolean; // the decision case (absent on an older box)
+  /** The question the task ended on, as it asked it (absent on an older box): what the user is asked to decide. */
+  decision?: { questions: Array<{ question: string; options: Array<{ label: string; description: string }>; multiple: boolean }> };
 }
 // Fleet redesign (docs/superpowers/specs/2026-11-28-fleet-redesign.md §2.2): the Fleet page's read.
 export type FleetAskedBy =

@@ -5960,11 +5960,19 @@ export function createAgentsEngine({
     return verdict;
   }
 
+  /** The questions a task ended on (the stored decision), or `[]`: only these are something for the user to decide. */
+  const decisionQuestionsOf = (job) => (Array.isArray(job?.decision?.questions) ? job.decision.questions.filter((q) => q && typeof q.question === "string" && q.question.trim() !== "") : []);
+  /**
+   * Is this finished task a real, open decision for the user? It ended "needs a decision" WITH the question it put (a task that only
+   * reported "blocked" — a refused action, a verdict its parent already received — asks nothing), and no later round superseded it:
+   * the latest round speaks for the task, and a superseded one was handled by whoever continued it (its successor's record may even
+   * be pruned, so `newestRounds` alone can't be trusted to drop it).
+   */
+  const isOpenDecision = (job, reviewed) => isFinished(job) && !reviewed.has(job.id) && !job.supersededBy && job.endedBlocked === true && decisionQuestionsOf(job).length > 0;
+
   /** `null` (nothing is waiting on the user) or `{ reason, endedBlocked }` for a finished task. */
   async function attentionOf(job, reviewed) { // async: kept for its callers; it no longer asks git
-    if (!isFinished(job) || reviewed.has(job.id)) return null;
-    if (job.endedBlocked === true) return { reason: "Needs a decision", endedBlocked: true };
-    return null;
+    return isOpenDecision(job, reviewed) ? { reason: "Needs a decision", endedBlocked: true } : null;
   }
   const WEEK_MS = 7 * 86_400_000;
   const ago = (ms) => {
@@ -6130,7 +6138,7 @@ export function createAgentsEngine({
       projectOf: (job) => projectByJob.get(job.id) ?? null,
       verdictOf: (job) => verdicts.get(job.id) ?? null,
       proposalWaiting: (job) => proposals.has(rootJobOf(job)),
-      stillNeedsYou: (job) => job.endedBlocked === true && !reviewed.has(job.id),
+      stillNeedsYou: (job) => isOpenDecision(job, reviewed),
       boxRunning,
       cap: MAX_RUNNING_JOBS,
     };
@@ -6215,6 +6223,14 @@ export function createAgentsEngine({
         resultText: typeof job.result === "string" ? job.result.slice(0, 2000) : "",
         reason: attention.reason,
         endedBlocked: attention.endedBlocked,
+        // the question itself: the card shows what the user is asked, not only the task's report
+        decision: {
+          questions: decisionQuestionsOf(job).map((q) => ({
+            question: q.question,
+            options: (Array.isArray(q.options) ? q.options : []).map((o) => ({ label: String(o?.label ?? ""), description: String(o?.description ?? "") })).filter((o) => o.label),
+            multiple: q.multiple === true,
+          })),
+        },
       });
     }
     reviews.sort((a, b) => b.finishedAt - a.finishedAt);
