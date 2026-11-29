@@ -439,6 +439,37 @@ describe("buildProjectsOverview", () => {
     expect(by.b).toMatchObject({ kind: "summary", text: "Nothing is moving.", at: NOW - DAY });
   });
 
+  it("AC-42: a v2 summary's Quiet line is its TITLE (time: written); the newer of that and the last ended task wins; a v1 entry (no title) still shows its text", () => {
+    const v2 = { state: "ready" as const, text: "Short summary.", title: "Audio check waits for a slot", short: "Short summary.", details: ["A bullet."], writtenAt: NOW - DAY, phrases: {} };
+    const v1 = { state: "ready" as const, text: "Nothing is moving.", writtenAt: NOW - DAY, phrases: {} };
+    const ended = { title: "Pricing page", sentence: "Its report is in the chat that asked.", endedAt: NOW - 2 * DAY };
+    const o = build(tasks([], [
+      proj("a", { summary: v2, lastEnded: ended, activeWithin7d: true }),
+      proj("b", { summary: { ...v2, writtenAt: NOW - 3 * DAY }, lastEnded: ended, activeWithin7d: true }),
+      proj("c", { summary: v1, lastEnded: null, activeWithin7d: true }),
+      proj("d", { summary: { ...v2, title: null }, lastEnded: null, activeWithin7d: true }),
+    ]));
+    const by = Object.fromEntries(o.quiet.map((q) => [q.slug, q]));
+    expect(by.a).toMatchObject({ kind: "summary", text: "Audio check waits for a slot", at: NOW - DAY });
+    expect(by.b).toMatchObject({ kind: "ended", text: "Pricing page: its report is in the chat that asked." });
+    expect(by.c).toMatchObject({ kind: "summary", text: "Nothing is moving." });
+    expect(by.d).toMatchObject({ kind: "summary", text: "Short summary." });
+  });
+
+  it("AC-41: a project with an enabled routine or scheduled task and no other activity is shown under Quiet (never a section); one without is not shown", () => {
+    const v2 = { state: "ready" as const, text: "s", title: "A check runs tonight", short: "s", details: [], writtenAt: NOW - 5 * MIN, phrases: {} };
+    const o = build(tasks([], [
+      proj("sched", { activeWithin7d: false, scheduled: true, summary: v2 }),
+      proj("sched2", { activeWithin7d: false, scheduled: true }),
+      proj("idle", { activeWithin7d: false }),
+    ]));
+    expect(o.sections).toEqual([]);
+    expect(o.quiet.map((q) => q.slug).sort()).toEqual(["sched", "sched2"]);
+    expect(o.quiet.find((q) => q.slug === "sched")).toMatchObject({ kind: "summary", text: "A check runs tonight" });
+    expect(o.quiet.find((q) => q.slug === "sched2")).toMatchObject({ kind: "none" });
+    expect(o.empty).toBe(true);
+  });
+
   it("fix 1 (AC-7): the header counts come from project sections only — unassigned running tasks are not counted", () => {
     const loose = run({ jobId: "l1", project: null, projectName: null, agentSlug: "pd" });
     const only = build(tasks([loose], []));
