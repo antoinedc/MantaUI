@@ -396,10 +396,10 @@ export function demoProjectsTasks(now: number, scenario: ProjectsScenario): Flee
   const stored = (title: string, short: string, details: string[], minutes: number, phrases: Record<string, string> = {}) => ({ state: "ready" as const, text: short, title, short, details, writtenAt: now - minutes * MIN, phrases });
   const summaries = {
     manta: stored(
-      "Two agent features ready to release; next one nearly done",
+      "Two agent features finished; the next one is nearly done",
       "Agents can already start their own work from a chat. Handing several jobs to agents at once is nearly done.",
       [
-        "Ready to release: agents starting work from their own chat, and choosing the AI model for each job.",
+        "Finished: agents starting work from their own chat, and choosing the AI model for each job.",
         "Handing several jobs to agents at once is nearly done; the last checks are running now.",
         "A simpler agent profile page is being drawn, about halfway.",
         "A phone-app crash on reopening is being looked into.",
