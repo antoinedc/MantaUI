@@ -34,14 +34,14 @@ const rowKeyOf = (t) => t.key || t.jobId;
  * The decisions waiting for the user, each with the project it belongs to (null: none): a change waiting for a click, a task that
  * ended on a decision and was not reviewed yet, an agent asking in its own conversation. Counted exactly as the sidebar does
  * (`needsCounts`); a task's open questions are never decisions.
- * @returns {Array<{ project: string | null, title: string, who: string, at: number }>}
+ * @returns {Array<{ id: string, project: string | null, title: string, who: string, at: number }>}
  */
 export function decisionsOf(needs, agentName) {
   if (!needs) return [];
   const out = [];
-  for (const c of needs.changes ?? []) out.push({ project: needs.changeProjects?.[c.id] ?? null, title: changeTodo(c), who: c.agentName || agentName(c.slug ?? ""), at: c.createdAt ?? 0 });
-  for (const r of needs.reviews ?? []) if (r.endedBlocked === true) out.push({ project: r.project ?? null, title: r.name, who: agentName(r.agentSlug), at: r.finishedAt ?? 0 });
-  for (const q of needs.chatQuestions ?? []) out.push({ project: null, title: q.question, who: q.agentName || agentName(q.slug), at: q.askedAt ?? 0 });
+  for (const c of needs.changes ?? []) out.push({ id: c.id, project: needs.changeProjects?.[c.id] ?? null, title: changeTodo(c), who: c.agentName || agentName(c.slug ?? ""), at: c.createdAt ?? 0 });
+  for (const r of needs.reviews ?? []) if (r.endedBlocked === true) out.push({ id: r.jobId, project: r.project ?? null, title: r.name, who: agentName(r.agentSlug), at: r.finishedAt ?? 0 });
+  for (const q of needs.chatQuestions ?? []) out.push({ id: q.id, project: null, title: q.question, who: q.agentName || agentName(q.slug), at: q.askedAt ?? 0 });
   return out;
 }
 
