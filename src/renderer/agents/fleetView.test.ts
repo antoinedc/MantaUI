@@ -434,8 +434,42 @@ describe("buildProjectsOverview", () => {
     const o = build(tasks([paused], [proj("poly"), proj("a", { summary: stored, lastEnded: ended, activeWithin7d: true }), proj("b", { summary: { ...stored, writtenAt: NOW - DAY }, lastEnded: ended, activeWithin7d: true })]));
     const by = Object.fromEntries(o.quiet.map((q) => [q.slug, q]));
     expect(by.poly).toMatchObject({ kind: "paused", text: "Paused by you: Split trading settings", at: NOW - DAY });
-    expect(by.a).toMatchObject({ kind: "ended", text: "Pricing page: Its report is in the chat that asked.", at: NOW - 2 * DAY });
+    expect(by.a).toMatchObject({ kind: "ended", text: "Pricing page: its report is in the chat that asked.", at: NOW - 2 * DAY });
     expect(by.b).toMatchObject({ kind: "summary", text: "Nothing is moving.", at: NOW - DAY });
+  });
+
+  it("fix 1 (AC-7): the header counts come from project sections only — unassigned running tasks are not counted", () => {
+    const loose = run({ jobId: "l1", project: null, projectName: null, agentSlug: "pd" });
+    const only = build(tasks([loose], []));
+    expect(only.counts).toEqual({ projects: 0, agents: 0, tasks: 0 });
+    expect(only.header).toBe("");
+    expect(only.unassigned).not.toBeNull(); // still listed on the page
+    const mixed = build(tasks([run({ jobId: "a", agentSlug: "dev" }), loose], [proj("mantaui")]));
+    expect(mixed.counts).toEqual({ projects: 1, agents: 1, tasks: 1 });
+    expect(mixed.header).toBe("1 active project · 1 agent on 1 task");
+  });
+
+  it("fix 2 (AC-5): Quiet sorts by the project's latest activity — a pause does not hide a newer completion; the paused wording stays", () => {
+    const paused = run({ project: "pa", projectName: "Pa", status: "paused-by-you", pausedAt: NOW - 2 * DAY, title: "Split settings" });
+    const o = build(tasks([paused], [
+      proj("pa", "Pa", { activeWithin7d: true, lastEnded: { title: "Finished today", sentence: "Its report is in the chat that asked.", endedAt: NOW - 60 * MIN } }),
+      proj("pb", "Pb", { activeWithin7d: true, lastEnded: { title: "Older", sentence: "Its report is in the chat that asked.", endedAt: NOW - 1.5 * DAY } }),
+    ]));
+    expect(o.quiet.map((q) => q.slug)).toEqual(["pa", "pb"]);
+    expect(o.quiet[0]).toMatchObject({ kind: "paused", text: "Paused by you: Split settings", at: NOW - 2 * DAY });
+  });
+
+  it("fix 3: a Quiet line whose last task stopped on a decision (none waits now) says 'Last work: <title>', not the outcome sentence", () => {
+    const stopped = { title: "Test transcript exports with real audio", sentence: "It stopped to ask for a decision.", endedAt: NOW - 2 * 60 * MIN, endedOnDecision: true };
+    const o = build(tasks([], [proj("capo", "Capo", { activeWithin7d: true, lastEnded: stopped }), proj("other", "Other", { activeWithin7d: true, lastEnded: { ...stopped, endedOnDecision: false, sentence: "It ran out of time." } })]));
+    const by = Object.fromEntries(o.quiet.map((q) => [q.slug, q.text]));
+    expect(by.capo).toBe("Last work: Test transcript exports with real audio");
+    expect(by.other).toBe("Test transcript exports with real audio: it ran out of time.");
+  });
+
+  it("fix 4: the box's fixed outcome sentence starts lower-case after the colon; a task title is left as it is", () => {
+    const o = build(tasks([], [proj("a", "A", { activeWithin7d: true, lastEnded: { title: "Review the Pricing page", sentence: "Its report is in the chat that asked.", endedAt: NOW - MIN } })]));
+    expect(o.quiet[0].text).toBe("Review the Pricing page: its report is in the chat that asked.");
   });
 
   it("round 3: no ended or paused rows anywhere in a section (no Ended today)", () => {

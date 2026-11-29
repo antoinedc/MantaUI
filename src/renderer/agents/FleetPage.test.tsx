@@ -590,7 +590,7 @@ describe("FleetPage", () => {
       const quiet = qa('[data-testid="fleet-quiet-row"]');
       expect(quiet.map((r) => r.dataset.project).sort()).toEqual(["poly", "ronda"]);
       expect(q('[data-testid="fleet-quiet-row"][data-project="poly"]')?.textContent).toContain("Paused by you: Split trading settings by market");
-      expect(q('[data-testid="fleet-quiet-row"][data-project="ronda"]')?.textContent).toContain("Pricing page wording: Its report is in the chat that asked.");
+      expect(q('[data-testid="fleet-quiet-row"][data-project="ronda"]')?.textContent).toContain("Pricing page wording: its report is in the chat that asked.");
     });
 
     it("the Quiet heading is just 'Quiet', and no count text sits beside it", async () => {
@@ -748,6 +748,35 @@ describe("FleetPage", () => {
       const b = byLabel("Open session: Fix the crash on reopen")!;
       expect(b.disabled).toBe(true);
       expect(b.title).toBe("Unavailable until the box is reachable");
+    });
+
+    it("fix 5: with several tasks under one agent each line carries the small dot and a 12 px indent; a single task has neither", async () => {
+      await open({ tasks: read(overview()), needs: read(decision) });
+      const dev = [...section("mantaui").querySelectorAll<HTMLElement>('[data-testid="fleet-working-agent"]')][0];
+      const multi = [...dev.querySelectorAll<HTMLElement>('[data-testid="fleet-working-line"]')];
+      expect(multi).toHaveLength(2);
+      for (const li of multi) {
+        expect(li.dataset.marker).toBe("dot");
+        expect(li.className).toContain("pl-3");
+        expect(li.className).toContain("before:h-[5px]");
+        expect(li.className).toContain("before:w-[5px]");
+        expect(li.className).toContain("before:rounded-full");
+        expect(li.className).toContain("before:bg-text-faint");
+        expect(li.className).toContain("before:top-[7px]");
+      }
+      const single = q('[data-project="mantaui"] [data-testid="fleet-working-agent"]:nth-of-type(2) [data-testid="fleet-working-line"]')!;
+      expect(single.dataset.marker).toBeUndefined();
+      expect(single.className).not.toContain("pl-3");
+      expect(single.className).not.toContain("before:rounded-full");
+    });
+
+    it("fix 6: the Waiting on you label uses the circle-with-! icon Needs you uses (lucide alert-circle, size 13)", async () => {
+      await open({ tasks: read(overview()), needs: read(decision) });
+      const svg = q('[data-project="capo"] [data-testid="fleet-project-status"] svg')!;
+      expect(svg.getAttribute("class")).toContain("lucide-circle-alert");
+      expect(svg.getAttribute("width")).toBe("13");
+      expect(svg.getAttribute("height")).toBe("13");
+      expect(svg.getAttribute("class")).not.toContain("lucide-hand");
     });
 
     it("AC-32: keyboard order inside a project is heading → decision card → phrase → Open session", async () => {

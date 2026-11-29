@@ -239,3 +239,10 @@ test("shapeFleetProjects: a project that only has older work is absent; one with
   assert.equal(p.lastEnded, null);
   assert.deepEqual(p.summary, summary);
 });
+
+test("shapeFleetProjects (fix 3): lastEnded says when the task ended on a decision", () => {
+  const [p] = projectsOf([job({ id: "b", title: "Blocked one", endedBlocked: true, finishedAt: NOW - HOUR, startedAt: NOW - 2 * HOUR })]);
+  assert.equal(p.lastEnded.endedOnDecision, true);
+  const [q] = projectsOf([job({ id: "c", title: "Plain one", finishedAt: NOW - HOUR, startedAt: NOW - 2 * HOUR })]);
+  assert.equal(q.lastEnded.endedOnDecision, false);
+});
