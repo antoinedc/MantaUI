@@ -1,15 +1,18 @@
 // ===== Fleet → Projects overview (docs/superpowers/specs/2026-11-29-fleet-projects-overview.md, mockup projects-overview.html "First version") =====
 //
-// Per project: one status (words, from facts), a summary the box wrote (or a factual line with a state note), the decision card, the
+// Per project: one status (words, from facts), what the box wrote — a TITLE (an outcome headline), a SHORT SUMMARY and, behind a native
+// "More details" disclosure, 3–5 bullets (round 7/8, spec §13); or, for a summary with no title (an older box, an entry written by
+// version 1), its one line of text exactly as before; or a factual line with a state note — the decision card, the
 // open-question line, and "Working now" — the only place a running task appears: each agent's NAME once, then one line per task (its
 // phrase, how long it has run, Open session). Idle projects are one line under "Quiet". The page is only about what is current: no ended
-// or paused rows are listed here (round 3), so there is no Ended today, no Resume and no <details>.
+// or paused rows are listed here (round 3), so there is no Ended today and no Resume (the one <details> is a project's "More details").
 //
 // The decisions (status, order, lines, counts) are the shared pure builder's (`buildProjectsOverview`); this file only draws them.
 // Every class is written out in full: Tailwind only generates what it can read. Layout comes from the list's own width (container
 // queries on the page column), never from the window.
 
-import { AlertCircle } from "lucide-react";
+import { useState } from "react";
+import { AlertCircle, ChevronRight } from "lucide-react";
 import type { AgentInfo, FleetTask } from "../../shared/types";
 import { AgentBadge } from "../AgentBadge";
 import { formatTimerDuration } from "../chatUtils";
@@ -144,16 +147,61 @@ function Working({ working, emptyText, now, offline, infoOf, canOpen, busyId, on
   );
 }
 
-function SummaryBlock({ section, now }: { section: Section; now: number }) {
+const BY_TITLE = "Written by Manta from this project’s sessions, tasks, routines and scheduled tasks";
+
+/**
+ * The text Manta wrote for a project. A stored entry with a title (spec §13): the title (a styled paragraph — the project's name stays the
+ * section's heading), the short summary, "Summary by Manta · updated …", then More details (a native <details>, collapsed unless the user
+ * opened it; left out with no bullets). A stored entry with no title (an older box, or written by version 1): its `text`, as v1 drew it.
+ * Nothing stored: the factual line with the state note.
+ */
+function SummaryBlock({ section, now, moreOpen, onMoreToggle }: { section: Section; now: number; moreOpen: boolean; onMoreToggle: (open: boolean) => void }) {
   const summary = section.summary;
   const agents = new Set(section.running.map((t) => t.agentSlug)).size;
   const fallback = projectFactualLine({ agents, waiting: section.status === "waiting", doneToday: section.finishedToday });
-  if (summary?.text && summary.writtenAt != null) {
+  const by = summary?.writtenAt != null ? `Summary by Manta · updated ${relativeAgo(now - summary.writtenAt)}` : null;
+  if (summary?.title && by) {
+    const short = summary.short ?? summary.text ?? "";
+    const bullets = (summary.details ?? []).filter((b) => b.trim() !== "");
+    return (
+      <div data-testid="fleet-summary" className="mt-[14px]">
+        <p data-testid="fleet-title" className="m-0 max-w-[60ch] text-[17px] font-semibold leading-[1.35] tracking-[-0.01em] text-text [text-wrap:balance]">
+          {summary.title}
+        </p>
+        {short && (
+          <p data-testid="fleet-short" className="m-0 mt-1 max-w-[72ch] text-prose leading-[1.55] text-text-muted [text-wrap:pretty]">
+            {short}
+          </p>
+        )}
+        <p data-testid="fleet-summary-by" className="m-0 mt-[6px] text-meta text-text-muted" title={BY_TITLE}>
+          {by}
+        </p>
+        {bullets.length > 0 && (
+          <details data-testid="fleet-more" open={moreOpen} onToggle={(e) => onMoreToggle(e.currentTarget.open)} className="group mt-2">
+            <summary className="inline-flex min-h-7 cursor-pointer list-none items-center gap-[6px] rounded-xs text-label font-medium text-accent-tx hover:underline hover:underline-offset-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
+              <ChevronRight size={12} aria-hidden="true" className="shrink-0 transition-transform group-open:rotate-90 motion-reduce:transition-none" />
+              More details
+            </summary>
+            <div className="mb-1 mt-[6px] max-w-[72ch] rounded-md bg-fill px-4 py-3">
+              <ul className="m-0 list-disc pl-[18px] marker:text-text-faint">
+                {bullets.map((b, i) => (
+                  <li key={i} className="py-[2px] text-body leading-[1.5] text-text">
+                    {b}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </details>
+        )}
+      </div>
+    );
+  }
+  if (summary?.text && by) {
     return (
       <p data-testid="fleet-summary" className="m-0 mt-[14px] max-w-[72ch] text-prose leading-[1.55] text-text [text-wrap:pretty]">
         {summary.text}
-        <span className="mt-1 block text-meta text-text-muted" title="Written by Manta from this project’s sessions and tasks">
-          Summary by Manta · updated {relativeAgo(now - summary.writtenAt)}
+        <span className="mt-1 block text-meta text-text-muted" title={BY_TITLE}>
+          {by}
         </span>
       </p>
     );
@@ -172,6 +220,16 @@ const heading = "m-0 break-words text-title font-semibold tracking-[-0.015em] te
 
 export function ProjectsView(props: ProjectsViewProps) {
   const { overview, now, onOpenNeeds } = props;
+  // which projects have More details open: kept while the page is open (re-reads don't reset it), never saved
+  const [openMore, setOpenMore] = useState<ReadonlySet<string>>(() => new Set());
+  const setMore = (slug: string, open: boolean) =>
+    setOpenMore((prev) => {
+      if (prev.has(slug) === open) return prev;
+      const next = new Set(prev);
+      if (open) next.add(slug);
+      else next.delete(slug);
+      return next;
+    });
   const working = { now, offline: props.offline, infoOf: props.infoOf, canOpen: props.canOpen, busyId: props.busyId, onDetails: props.onDetails, onOpen: props.onOpen };
   return (
     <>
@@ -201,7 +259,7 @@ export function ProjectsView(props: ProjectsViewProps) {
                   </h2>
                   <Status waiting={s.status === "waiting"} />
                 </div>
-                <SummaryBlock section={s} now={now} />
+                <SummaryBlock section={s} now={now} moreOpen={openMore.has(s.slug)} onMoreToggle={(open) => setMore(s.slug, open)} />
                 {s.decision && <DecisionCard decision={s.decision} now={now} onOpenNeeds={onOpenNeeds} />}
                 {s.question && (
                   <p data-testid="fleet-question" className="m-0 mt-3 flex items-start gap-2 text-label leading-[1.45] text-text-muted">
