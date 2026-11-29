@@ -396,6 +396,67 @@ describe("FleetPage", () => {
     expect(ended.className).toBe(heading.className);
   });
 
+  it("the row whose Details are open is marked (aria-current + the active fill, 12px past the row); closing the panel clears it", async () => {
+    await open();
+    const current = () => qa('[aria-current="true"]');
+    expect(current()).toHaveLength(0);
+    await click(byLabel("Details: Upgrade the file tree"));
+    expect(current()).toHaveLength(1);
+    expect(current()[0].getAttribute("aria-label")).toBe("Details: Upgrade the file tree");
+    const li = current()[0].closest("li")!;
+    expect(li.dataset.selected).toBe("");
+    expect(li.className).toContain("bg-fill-active");
+    expect(li.className).toContain("12px_0_0_var(--fill-active)");
+    expect(q('[data-job="j1"]')!.hasAttribute("data-selected")).toBe(false);
+    // another row (an Ended one) moves the mark: still exactly one
+    await click(byLabel("Details: Write the release notes"));
+    expect(current()).toHaveLength(1);
+    expect(current()[0].closest("li")!.dataset.testid ?? current()[0].closest("li")!.getAttribute("data-testid")).toBe("fleet-ended-row");
+    expect(current()[0].closest("li")!.className).toContain("bg-fill-active");
+    await click(byLabel("Close details"));
+    expect(current()).toHaveLength(0);
+    expect(qa("[data-selected]")).toHaveLength(0);
+  });
+
+  it("a 560–849 px list is two columns: the title takes the rest, a 184px right column holds the status and, under it, the actions", async () => {
+    await open();
+    const row = q('[data-job="j4"]')!;
+    const band = "[@container(min-width:560px)]";
+    expect(row.className).toContain(`${band}:[grid-template-columns:minmax(0,1fr)_184px]`);
+    expect(row.className).toContain(`${band}:[grid-template-areas:'tt_stat'_'who_acts']`);
+    // 620px list − 184px − 16px gap leaves the title 420px (≥ 360); Resume + Open session fit in 184px
+    expect(620 - 184 - 16).toBeGreaterThanOrEqual(360);
+    const acts = row.querySelector<HTMLElement>("[data-testid='fleet-task-acts']")!;
+    expect(acts.className).toContain("_and_(max-width:849px)]:justify-start");
+    expect(acts.className).toContain("_and_(max-width:849px)]:-ml-2");
+    // narrower (stacked) and wider (four columns) layouts are unchanged
+    expect(row.className).toContain("[grid-template-areas:'tt_tt'_'who_who'_'stat_acts']");
+    expect(row.className).toContain("[@container(min-width:850px)]:[grid-template-columns:minmax(0,1fr)_160px_230px_200px]");
+    const ended = q('[data-testid="fleet-ended-row"]')!;
+    expect(ended.className).toContain(`${band}:[grid-template-columns:minmax(0,1fr)_184px]`);
+    expect(ended.className).toContain(`${band}:[grid-template-areas:'body_badge'_'body_acts']`);
+    expect(ended.className).toContain("[@container(min-width:850px)]:[grid-template-columns:minmax(0,1fr)_160px_230px_200px]");
+    expect(ended.querySelector("[data-testid='fleet-ended-acts']")!.className).toContain("_and_(max-width:849px)]:justify-start");
+  });
+
+  it("an Ended row reads like a running one: title, the muted sentence, then a smaller all-muted meta line with the agent name in regular weight", async () => {
+    await open();
+    const body = q('[data-testid="fleet-ended-row"] [data-testid="fleet-ended-body"]')!;
+    const kids = [...body.children] as HTMLElement[];
+    expect(kids[0].tagName).toBe("BUTTON");
+    expect(kids[1].textContent).toBe("Its changes are in the project.");
+    expect(kids[1].className).toContain("text-label");
+    expect(kids[1].className).toContain("text-text-muted");
+    expect(kids[2].textContent).toContain("Dev");
+    expect(kids[2].textContent).toContain("mantaui · 40m ago");
+    expect(kids[2].className).toContain("text-meta");
+    expect(kids[2].className).toContain("text-text-muted");
+    const name = kids[2].firstElementChild as HTMLElement;
+    expect(name.className).toContain("font-normal");
+    expect(name.className).not.toContain("font-medium");
+    expect(name.className).not.toContain("text-text ");
+  });
+
   it("the details panel is the shared slide panel: it opens and closes on the Explorer's slide, and is held until the slide has finished", async () => {
     await open();
     const panel = () => q('[data-testid="fleet-details-panel"]')!;
