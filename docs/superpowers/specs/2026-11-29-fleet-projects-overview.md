@@ -1,6 +1,6 @@
 # Fleet · Projects overview, first version
 
-Status: ready to build · 2026-11-29 · design agreed with the user
+Status: ready to build · 2026-11-29 · design agreed with the user (round 2 applied: see the note's "Changed in round 2")
 Design: `docs/screens/fleet/projects-overview.md` (note, decisions, removals) and `docs/screens/fleet/projects-overview.html`
 (mockup, switch **First version**). The mockup wins on looks; this spec wins on behaviour and data.
 Builds on: `docs/superpowers/specs/2026-11-28-fleet-redesign.md` (Fleet rows, Ended today, Details, Needs you).
@@ -26,9 +26,11 @@ note's "later direction").
 ## 3. Scope
 
 **In (v1, "First version" in the mockup):** per project: a status worked out from facts (Waiting on you / In progress / Quiet); a
-model-written summary (≤ 2 sentences) with "updated N min ago" and a factual fallback; **Working now** (agent + ≤ 6-word phrase, the
-task title until a phrase exists); the project's decision card and open-question line; a collapsed **Show tasks** (today's rows +
-ended today); the **Quiet** list; the page header counts; the order and selection rules below.
+model-written summary (≤ 2 sentences) with "updated N min ago" and a factual fallback; **Working now**, the only place a running
+task appears (each agent once, then one line per task: ≤ 6-word phrase or the task title until a phrase exists, how long it has run,
+Open session); the project's decision card and open-question line; a collapsed **Ended today · N** (ended rows plus paused rows, with
+Resume); the **Quiet** list; the page header counts; the order and selection rules below. The First version and the later direction
+share the same Working now list (no pills).
 
 **Out (no-gos):** everything in the note's "later direction"; any change to the Agents view, the Details panel, the Needs you page
 or the sidebar counts; summaries for Quiet projects; any new setting; showing summaries anywhere but Fleet → Projects; feeding the
@@ -48,13 +50,14 @@ with nothing running (a paused-only project becomes one Quiet line, Resume stays
   appears as one line under **Quiet**.
 - **AC-4** Given a project with an open task question but no decision, then its status is not Waiting on you (questions never change
   the status), and the line "Open question, work carries on: <question> Answer →" shows in its section, or nowhere if it has no section.
-- **AC-5** Ordering: Waiting on you projects first, then In progress; inside each group the most Working now entries first, then by
+- **AC-5** Ordering: Waiting on you projects first, then In progress; inside each group the most running tasks first, then by
   name. Quiet lines are newest activity first.
 - **AC-6** A project appears only if it has a running or paused row, a waiting decision, or a task that started or ended in the last
   7 days. A registered project with none of these is not shown at all.
-- **AC-7** The header reads "N active projects · M agents working": N = projects with a section (Waiting on you + In progress), M =
-  distinct agents with a running row in any project section. Zero sections: header empty and the existing empty state ("No project is
-  active…", mockup) shows, followed by Quiet if it has lines.
+- **AC-7** The header reads "N active projects · A agents on T tasks": N = projects with a section (Waiting on you + In progress),
+  A = distinct agents with a running row in any project section, T = running rows in those sections. Zero sections: header empty and
+  the existing empty state ("No project is active…", mockup) shows, followed by Quiet if it has lines. The sidebar's Fleet number is
+  unchanged (running tasks, as today).
 - **AC-8** "Nothing needs you right now." shows above the projects only when no decision is waiting anywhere.
 - **AC-9** Status is always words, never colour alone (test: the rendered status has its text label).
 
@@ -83,17 +86,18 @@ with nothing running (a paused-only project becomes one Quiet line, Resume stays
   shows the AC-12 state.
 
 ### P2 · Who is working, and the details one click away
-- **AC-23** Working now lists one entry per agent with a running row in the project: avatar, name, and the phrase of that agent's
-  newest running row, else that row's title. When the agent has more than one running row in the project, the entry adds
-  "· and N more". Clicking it opens the existing Details panel for that newest row. No running row: "No one is working on it until
-  you decide." (Waiting on you) / "No one is working on it right now." (otherwise).
+- **AC-23** Working now is the only place a running row appears. It lists each agent with a running row in the project once: avatar,
+  name, and "· N tasks at once" when it has several. Under the name, one line per running row of that agent (newest first): the row's
+  phrase, else its title (click → the existing Details panel for that row); how long it has run; and an **Open session** button that
+  does what Open session does on today's rows. The agent's name is not repeated per line. No running row: "No one is working on it
+  until you decide." (Waiting on you) / "No one is working on it right now." (otherwise).
 - **AC-24** The decision card shows, for a Waiting on you project, the newest decision's title, "<who> is waiting for your decision ·
   <age>" and, when there are several, "· and N more"; **Review →** opens the Needs you page. **Answer →** on the question line opens
   it too.
-- **AC-25** **Show tasks · N in progress · M ended today** is a native `<details>`, closed by default, and lists the project's running
-  and paused rows and its ended-today rows using today's row components unchanged (Open session, Resume, Details). Parts with zero are
-  left out of the label; with no rows at all the control is not rendered.
-- **AC-26** Rows with no project are grouped under **Not in a project** after the project sections: same Working now, Show tasks and
+- **AC-25** **Ended today · N** is a native `<details>`, closed by default, listing the project's ended-today rows, then its paused
+  rows, using today's row components unchanged (Open session, Resume, Details). With paused rows the label reads "Ended today · N ·
+  Paused by you · P" (a zero part is left out); with neither, the control is not rendered. Running rows never appear here.
+- **AC-26** Rows with no project are grouped under **Not in a project** after the project sections: same Working now, Ended today and
   factual line, no summary, no Quiet line.
 - **AC-27** Decisions with no project (a change made in a chat, an agent asking in its own conversation) show one decision card
   titled "Not tied to a project" at the top of the page, above the projects (see Assumptions).
@@ -104,7 +108,7 @@ with nothing running (a paused-only project becomes one Quiet line, Resume stays
 - **AC-30** Older box (the read has no `projects` field): Projects renders today's grouped rows exactly as now.
 - **AC-31** Box unreachable / loading: the existing read banner and loading skeleton (mockup states) show; controls that need the box
   are disabled with the existing "Unavailable until the box is reachable" title.
-- **AC-32** Keyboard order per project: heading → decision card → Answer link → Working now entries → Show tasks; focus rings from
+- **AC-32** Keyboard order per project: heading → decision card → Answer link → each Working now task line (phrase, then Open session) → Ended today; focus rings from
   existing tokens; targets ≥ 28 px; no sideways scroll at 900 and 1280 px, light and dark (visual check against the mockup).
 
 ## 5. Requirements
@@ -118,8 +122,8 @@ with nothing running (a paused-only project becomes one Quiet line, Resume stays
 - **FR-005** The renderer builds the page from `agents:tasks` (with its new `projects` field) and `agents:needs-you`; status, order,
   header counts and Quiet selection are one pure, tested function.
 - **FR-006** The page never shows a blank where a summary should be: stored text, or the factual line with a state note.
-- **FR-007** Every control does something (repo rule): Review / Answer open Needs you, a Working now entry opens Details, Show tasks
-  opens and closes.
+- **FR-007** Every control does something (repo rule): Review / Answer open Needs you, a Working now phrase opens Details and its Open session opens the
+  session, Ended today opens and closes.
 
 ## 6. Technical approach (high level)
 
@@ -215,7 +219,9 @@ interface FleetTasks { /* existing fields */ projects?: FleetProject[] }
 change attributed to it, or a task that ended on a decision not yet reviewed (so the renderer can name decision-only projects). Status,
 order, Working now, the decision card and the question line are worked out in the renderer from `running`, `ended`, this list and
 `agents:needs-you` (decisions = pending changes, reviews with `endedBlocked`, chat questions; questions = task questions), with the
-same counting as `needsCounts` today.
+same counting as `needsCounts` today. Working now needs no new row fields: each line uses the running row's `key` (phrase lookup and
+Details), `startedAt` (time running), `agentSlug`, and `window` / `sessionId` (Open session, exactly as today's rows). Ended today
+uses the existing `ended` rows plus the project's `running` rows with status `paused-by-you`.
 
 ## 7. Libraries considered (numbers fetched 2026-11-29 from the npm registry, npm downloads API and GitHub API)
 
@@ -228,7 +234,7 @@ same counting as `needsCounts` today.
 | Persistence | Atomic JSON file like `.fleet.json`, serialised with `async-mutex` (already a dependency: 0.5.0, 16.9M/wk, 1.4k★, MIT, last push 2025-07-19) | `lowdb` 7.0.1, last release 2023-12-26, 2.1M/wk, 22.6k★, MIT: adds nothing over the box's existing atomic-write pattern. SQLite: the box opens opencode's DB read-only only; a new DB for a few KB of text is overkill. |
 | Fingerprint | `node:crypto` sha256 | none needed |
 | Relative time | Existing `relativeAgo` / Fleet helper | `date-fns` 4.4.0, 2026-05-29, 113M/wk, 36.7k★, MIT: the app already has a helper; adding a date library for one label isn't justified. |
-| Collapsible "Show tasks" | Native `<details>`/`<summary>` (guides `html`, `search-hidden-content`) | An accordion component or library: native element covers it, with find-in-page and keyboard for free. |
+| Collapsible "Ended today" | Native `<details>`/`<summary>` (guides `html`, `search-hidden-content`) | An accordion component or library: native element covers it, with find-in-page and keyboard for free. |
 | Layout by width | CSS container queries, as in the v10 Fleet (guides `size-aware-styling`, `responsive-design`) | Media queries: the list width, not the window, decides. |
 | Rows, Details, needs card | Existing Fleet components, unchanged | none |
 | Test fixtures | Existing node:test (server) and Vitest + jsdom (renderer) | none |
@@ -252,8 +258,7 @@ ideal, summary being written, summary failed, nothing active, loading, box unrea
 1. **Decisions with no project** (a change made in a chat, an agent asking in its own conversation) get one "Not tied to a project"
    decision card at the top. Without it they'd vanish from Projects now the page-top card is gone; the sidebar count alone would point
    at nothing on the page.
-2. **Working now is one entry per agent** (as the note says), showing that agent's newest running row and "· and N more"; the header
-   counts distinct agents.
+2. **Working now shows each agent once with one line per task** (design round 2); the header counts agents and tasks separately.
 3. **One decision card per project** (newest decision named, "and N more"), matching the mockup's single card.
 4. **Rows with no project** go under "Not in a project", with no summary, rather than being dropped.
 5. **A failed attempt is retried after 5 minutes,** which is what "tries again in a few minutes" promises; successful writes keep the
@@ -266,7 +271,8 @@ None blocking. Assumption 1 is the one the user may want to revisit; the build d
 
 **Goal:** replace Fleet → Projects with a director-level overview: per project, one status from facts, a ≤ 2-sentence summary written
 by the cheap Summary model (refreshed at most every 15 minutes, only on change, stored on the box), who is working now, its decision
-card / question line, and its rows behind a collapsed "Show tasks"; idle projects become one Quiet line.
+card / question line, where Working now is the only place running tasks appear (agent once, one line per task with time and Open session); ended and paused
+rows sit behind a collapsed "Ended today"; idle projects become one Quiet line.
 
 **Spec:** `docs/superpowers/specs/2026-11-29-fleet-projects-overview.md`. Mockup (looks): `docs/screens/fleet/projects-overview.html`,
 switch "First version". Note: `docs/screens/fleet/projects-overview.md`.
