@@ -1370,9 +1370,9 @@ export async function generateTextStrict({ instruction, model, signal } = {}) {
  * That hook only runs for requests OpenCode makes ON BEHALF OF A SESSION; `POST /api/experimental/generate` calls the model client
  * directly, so the plugin never sees it and OpenCode signs with its OWN stored Anthropic credential — on a seat box a stale, revoked
  * one ("OAuth access token has been revoked", measured on the live box while chat turns on the same model worked). Anthropic
- * one-shots therefore go through a session.
+ * one-shots of the hooked providers (Anthropic, OpenAI) therefore go through a session.
  */
-const SESSION_SIGNED_PROVIDERS = new Set(["anthropic"]);
+const SESSION_SIGNED_PROVIDERS = new Set(["anthropic", "openai"]);
 
 /**
  * A one-shot on a hidden, empty, tool-less session pinned to `ref`, answered by `POST /api/session/{id}/generate` (transient text, adds

@@ -724,7 +724,7 @@ longer exists, so the model is picked explicitly: `summaryModel.resolveCheapWrit
 default is the free tier, which refuses calls from outside opencode). It returns "" on any failure/timeout so the caller skips rather
 than errors. `sanitizeGeneratedTitle` stays as a safety net on both paths.
 
-**EXCEPTION — an ANTHROPIC one-shot runs on a hidden session, not `/api/experimental/generate`
+**EXCEPTION — an ANTHROPIC or OPENAI one-shot (both are hooked by the plugin) runs on a hidden session, not `/api/experimental/generate`
 (`generateTextStrict`, `SESSION_SIGNED_PROVIDERS`).** The session-less endpoint calls OpenCode's model client
 directly, so the `manta-claude-max` plugin's `http.request` hook (seat routing + Claude Code identity) never
 sees it and OpenCode signs with its OWN stored Anthropic credential, which on a seat box is a revoked one

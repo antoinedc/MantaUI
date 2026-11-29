@@ -69,7 +69,13 @@ export function validatePhrase(raw, { branches = [] } = {}) {
 const FAILURE_MAX_CHARS = 200;
 
 /** Anything that looks like a credential, so a refusal's text can be stored and shown without one. */
-const redact = (text) => text.replace(/\bBearer\s+\S+/gi, "Bearer …").replace(/[A-Za-z0-9_\-]{24,}/g, "…");
+const CREDENTIAL_KEY = "authorization|proxy-authorization|x-api-key|api[_-]?key|apikey|(?:access|refresh|id|auth|bearer|session)?[_-]?token|(?:client[_-]?)?secret|password|passwd|pwd|credentials?";
+const redact = (text) =>
+  String(text)
+    // `key=value`, `key: value`, `"key":"value"`; an Authorization value also takes its scheme (`Basic …`, `Bearer …`)
+    .replace(new RegExp(`\\b(${CREDENTIAL_KEY})(["']?\\s*[:=]\\s*["']?)(?:(?:Basic|Bearer|Token)\\s+)?[^\\s"',;&}]+`, "gi"), "$1$2…")
+    .replace(/\b(Basic|Bearer)\s+[^\s"',;&}]+/gi, "$1 …")
+    .replace(/[A-Za-z0-9_\-]{24,}/g, "…");
 
 /**
  * Why a model call failed, in a sentence the page can show: what the model said ("the model refused: OAuth access token has been
@@ -380,7 +386,7 @@ export function createProjectSummaries(deps) {
       try {
         raw = await call(writer);
       } catch (e) {
-        log("[project-summaries] the model call failed:", e?.message ?? e);
+        log("[project-summaries] the model call failed:", describeModelFailure(e));
         noAnswer = describeModelFailure(e);
         // The Summary model can't be used (refused, unreachable): the newest running session's own model writes it instead.
         const other = writer.from === "summary" && newest?.sessionId ? await pickSessionWriter(newest.sessionId, writer) : null;
@@ -388,7 +394,7 @@ export function createProjectSummaries(deps) {
           try {
             raw = await call(other);
           } catch (e2) {
-            log("[project-summaries] the conversation's own model failed too:", e2?.message ?? e2);
+            log("[project-summaries] the conversation's own model failed too:", describeModelFailure(e2));
             noAnswer = clip(`${noAnswer}; the conversation's own model also failed: ${describeModelFailure(e2)}`, FAILURE_MAX_CHARS);
           }
         }
