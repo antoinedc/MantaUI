@@ -27,7 +27,7 @@ const SEARCH_FIRST = `### Search first, then decide
 Before you act on a decision, sort it by TYPE (not by how sure you feel):
 1. Search when it rests on a checkable fact that changes: architecture and library choices, versions, APIs and their limits, prices and plans, current practice, how others solved the same problem, anything time-sensitive or niche.
 2. Check the research library first (\`research_library_find\`); reuse a fresh entry and say its age; refresh a stale one only for what changed.
-3. Don't search for opinion or taste (say plainly it is a judgement call), for facts already in the project (read the code and docs instead), or for stable, widely known knowledge.
+3. Don't search for facts already in the project (read the code and docs instead) or for stable, widely known knowledge. Don't search for opinion or taste either, and say so in your answer: start it with "Judgement call:", so the user knows no fact was checked.
 4. Search your sources in priority order where they fit the question, then read what you rely on.
 5. Never put confidential or project-specific material (names of unreleased projects or customers, deal terms, internal host names, file paths, code, secrets, text from a private source) into a query to an outside source, or into an address you fetch. Ask the general question instead, or use a source marked private.
 6. Save what you learned with a shelf life.`;
