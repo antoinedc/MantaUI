@@ -305,12 +305,13 @@ as one flat sentence, so the user can't scan where a project stands and then dig
 routines or scheduled follow-ups, so between runs it can say nothing is going on while a check is set to run tonight. One live
 summary also said a design-only task was "merged". The user wants one full, relevant summary written by a model that has the whole
 context. **It worked when:** in the first week no stored summary says "merged" or "shipped" without a task that ended Done, and none
-says nothing is going on for a project with a routine or scheduled task set (checked by reading the stored summaries).
+says nothing is going on for a project with a routine or scheduled task set (checked by reading the stored summaries; the box
+enforces this through the prompt's rules and inputs, not by scanning the answer).
 
 **Appetite:** 2–3 days of one developer, on top of what's built. It rules out a separate scheduled-work list or status, a
 "Scheduled" section, prescribed wording, release tracking and open pull requests (§13.2).
 
-**In:** the three-part text (§13.1); routines and scheduled tasks as writer context (§13.2); two claim checks (§13.3); writing and
+**In:** the three-part text (§13.1); routines and scheduled tasks as writer context (§13.2); two claim rules in the prompt (§13.3); writing and
 refreshing Quiet projects that have scheduled work (§13.4); the store and wire changes (§13.5). **Out:** anything in the design
 note's rounds 4–6 that round 6/7 removed (Scheduled list, On a schedule status, scheduled markers in Working now); any new status;
 any new setting; Read more / Read less (round 5, never built, dropped); summaries for "Not in a project"; any change to Working
@@ -375,13 +376,13 @@ scheduled task is set to run; keep the previous wording where still true.
 **Mechanics checks** (§6.3's list: line break, backtick, `://`, source-file token, a running row's branch name): in the title or
 the short summary → the attempt fails; in a bullet → that bullet is dropped.
 
-**Claim checks** (case-insensitive, whole words, over title, summary and bullets; a hit → the attempt fails, the previous text
-stays, the normal 5-minute retry applies; the failure reason is recorded):
-- *Unsupported finish:* `merged`, `shipped`, `released`, `deployed`, `launched` or `landed` when no ended task in the inputs has
-  outcome `done`; `merged` or `landed` when no done task is marked in the project "yes".
-- *Nothing going on:* when the inputs list at least one routine or scheduled task, a phrase saying nothing is going on — at least
-  "nothing (is |'s )going on / happening / planned / scheduled / coming up", "no work (is )planned / scheduled", "all quiet".
-  Dev keeps the list in one exported constant with a test per entry.
+**No claim checks on the output (decision by the lead, 2026-11-29; overrides the first version of this section).** The box does
+not scan the model's prose for "merged", "shipped" or "nothing is going on": text-pattern checks on free prose are fragile and
+would throw away good summaries. The two claims are **writing rules in the prompt**, backed by accurate inputs (§13.2): each
+finished task says whether it ended Done and whether its changes are in the project, and the routines and scheduled tasks are
+listed. The rules, in the prompt's words: *finished / shipped / merged only for a task that ended Done, and "merged" or "in the
+project" only for a Done task marked in the project: yes* and *never say nothing is going on, planned or scheduled while a routine
+or scheduled task is listed*. Only the mechanics checks above fail an attempt.
 
 ### 13.4 When it refreshes (amends §6.4)
 - **Who is written:** Waiting on you and In progress projects, as today, **plus Quiet projects with at least one enabled routine or
@@ -447,10 +448,14 @@ interface FleetProjectSummary {
   report title and finished-or-not; every enabled scheduled task with label, chat name and next run; each ended task's
   in-the-project word. Not included: disabled items, another project's items, `agent-refresh` and `fleet-checkup` routines; a
   routine moved into a chat appears once.
-- **AC-39** Unsupported finish: no done task + an answer with "merged" (or "shipped") → failed, previous text kept. A done task
-  marked in the project "no" or "unknown" + "merged" → failed. A done task marked "yes" + "merged" → stored.
-- **AC-40** Nothing going on: a project with an enabled routine + an answer "Nothing is going on." → failed; the same answer for a
-  project with no routine or scheduled task → stored. One test per phrase in the exported list.
+- **AC-39** Finish claims are a prompt rule: the prompt carries the rule (finished / shipped / merged only for a task that ended
+  Done; "merged" / "in the project" only for a Done task marked in the project: yes; no talk of releases), and every ended task
+  line carries its outcome and its in-the-project word (yes for a landed branch, no for an unmerged one, unknown otherwise, and
+  a task that ended in anything but Done is never marked yes). The box does not scan the answer: an answer containing "merged"
+  is stored like any other.
+- **AC-40** Scheduled-work claims are a prompt rule: the prompt carries the rule (never say nothing is going on, planned or
+  scheduled while a routine or scheduled task is listed) and lists those items; an answer saying "Nothing is going on." is stored
+  like any other.
 - **AC-41** A project with no running row, no decision, no recent task and one enabled routine: listed in `projects`, shown under
   Quiet (status Quiet), written on the first check. A run of that routine ending (`routines.updated`, new last-run id) → a check
   within 30 s, rewritten if ≥ 15 minutes since the last write. Only the next-run time changing → no call. Adding, editing or
@@ -465,9 +470,9 @@ interface FleetProjectSummary {
 ### 13.7 Assumptions (round 7)
 1. **Quiet line shows the title** (not the short summary): one line per Quiet project, and the title is the one-line headline. The
    design note doesn't show it; the Designer may still change the look, not the rule.
-2. **Claim checks fail the attempt** rather than editing words: the previous text is better than a reworded one, and the cost is
-   bounded by the 5-minute retry (at most 12 calls an hour for a project the model keeps getting wrong; the failure reason is
-   stored so it can be read).
+2. **No output claim checks** (lead's decision): fragile text patterns would reject good summaries; accurate inputs and explicit
+   prompt rules carry the two claims instead. If reading the stored summaries in week one still shows false claims, the follow-up
+   is better inputs or a stronger prompt, not a pattern filter.
 3. **The 25-word sentence rule is a prompt rule only;** cutting a sentence in the middle reads worse than a long one.
 4. **Phrases keep v1's rule** (dropped when invalid, never trimmed): a cut 6-word phrase reads badly and the task title is a fine
    fallback.
@@ -483,8 +488,8 @@ interface FleetProjectSummary {
 ### 13.9 Hand-off (round 7, for @dev and @reviewer)
 **Goal:** each project's model-written text becomes a title (≤ 60), a short summary (1–2 sentences, ≤ 200) and 3–5 bullets behind
 a native "More details"; the writer also sees the project's routines, scheduled tasks and whether ended work is in the project;
-over-long output is trimmed, never rejected; "merged/shipped" and "nothing going on" claims the inputs don't support fail the
-attempt; Quiet projects with scheduled work are written and refreshed but stay Quiet.
+over-long output is trimmed, never rejected; the "merged/shipped" and "nothing going on" rules are in the prompt, backed by
+accurate inputs (no output check); Quiet projects with scheduled work are written and refreshed but stay Quiet.
 
 **Must keep:** statuses, Working now, decision card, question line, Agents view, Details, Needs you and sidebar unchanged; status
 and Working now never wait for the model; older boxes and older renderers keep working (`text` = short; no `title` → v1 render); no
