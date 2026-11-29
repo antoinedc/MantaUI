@@ -1,3 +1,70 @@
+# Fleet · Projects overview — design check of the summary build v2 (PR #1793)
+
+Build: branch `build-projects-overview-summary`, head `f3d929bd`. Compared against `projects-overview.html` (round 8, the only design
+left in it) and `projects-overview.md` § "Round 8".
+
+**Evidence:** I compared Dev's 20 captures in `projects-overview-captures/round8/`:
+- scenarios busy / waiting / quiet;
+- More details closed and open;
+- 1280 and 900 px;
+- light and dark.
+
+I also read `src/shared/fleetProjects.mjs` (the Quiet line and the factual line) and the demo fixture `src/renderer/api/demoAgents.ts`.
+
+I took no new captures, because the 20 cover everything asked. Not checked: keyboard focus order (the DOM order matches the note) and
+the summary-being-written / failed states (not in the captures; their copy in the code matches round 7).
+
+## Verdict
+
+**Close. One wording change in the product and two demo-data fixes; the layout matches.**
+
+1. **Order, type hierarchy and spacing match the mockup.** Each section reads, in order:
+   - heading + status;
+   - title (the largest semibold line);
+   - short summary (body size, muted);
+   - "Summary by Manta · updated N ago" (small);
+   - **More details**, with a chevron that turns when open;
+   - the bullets on a soft panel, no headings, at the mockup's 72-character width;
+   - then the decision card, the question line and Working now.
+
+   Decisions come first in Capo's bullets ("Decision waiting: …"). Light and dark both read well, and 900 px wraps cleanly. The
+   underline on one "More details" in the open captures is the hover state from the click, not a defect.
+2. **Dev's choice — a Quiet line shows the summary's title — accepted.** The title is written to stand on its own in at most 60
+   characters, so it fits the one-line Quiet row, where the 200-character summary would wrap to two or three. It doesn't end with a full
+   stop while the other Quiet lines do. That's right for a headline, so I'm leaving it.
+3. **The "Nothing is running." fallback needs changing** (change 1 below).
+
+## Changes for @dev
+
+1. **P2 — a scheduled-only project reads as if nothing is going on until its summary is written.**
+   - *Where:* the Quiet line of a project whose only activity is an enabled routine or scheduled task, before any summary or ended task
+     exists (`fleetProjects.mjs`, the `kind: "none"` line).
+   - *Expected:* the user asked that a project never read as if nothing is going on just because it sits between scheduled runs (round 6).
+     The fallback must be a fact the box knows: scheduled work is set up.
+   - *Built:* "Nothing is running." for every such project.
+   - *Change:* when the project has scheduled work (`project.scheduled`), the line reads **"Scheduled work is set up for this project."**
+     with no time (as today). Keep "Nothing is running." only for a project without scheduled work. This needs no new data: it is the
+     existing `scheduled` flag.
+2. **P3 — the demo makes Capo's Quiet line in the busy scenario still sound like a decision is waiting.**
+   - *Where:* busy scenario, Quiet, Capo: "Test transcript exports with real audio: it stopped to ask for a decision." It appears under
+     "Nothing needs you right now."
+   - *Expected:* "Last work: Test transcript exports with real audio". That's what the build already writes when the ended task stopped
+     on a decision, and the server sets that flag.
+   - *Built:* the demo fixture's `lastEnded` for Capo has no `endedOnDecision: true`, so the demo, the captures and any visual baseline
+     show the old wording.
+   - *Change:* add `endedOnDecision: true` to Capo's `lastEnded` in `src/renderer/api/demoAgents.ts`, then re-take the busy and quiet
+     captures.
+3. **P3 — Tenanture's bullets contradict its own question line in the demo.**
+   - *Where:* busy scenario, Tenanture, More details.
+   - *Expected:* the bullet names the same open question as the line under it: "Which segment first for outbound: landlords with under
+     10 units, or property managers?"
+   - *Built:* the bullet says "Open question: which regions the research should cover."
+   - *Change:* in `demoAgents.ts`, change that bullet to "Open question: which segment to reach first. It doesn't block anything."
+
+After 1–3, it matches. Nothing else to change.
+
+---
+
 # Fleet · Projects overview — design check of the build (PR #1790)
 
 Build: branch `build-fleet-projects-overview-v1`, head `d8a41438`. Compared against `projects-overview.html` (First version) and

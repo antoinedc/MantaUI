@@ -934,8 +934,90 @@ test("projectRecentEnded: the project's tasks that ended in the last 7 days, new
     const list = await f.engine.projectRecentEnded("site-aaaaaaaaaa");
     assert.equal(list.length, 15);
     assert.deepEqual(list.slice(0, 2).map((e) => e.id), ["e0", "e1"]);
-    assert.deepEqual(Object.keys(list[0]).sort(), ["endedAt", "id", "outcome", "sentence", "title"]);
+    assert.deepEqual(Object.keys(list[0]).sort(), ["endedAt", "id", "inProject", "outcome", "sentence", "title"]);
     assert.equal(list[0].outcome, "done");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("projectRecentEnded (§13.2): each ended task says whether its changes are in the project — yes for a landed branch of a done task, no for an unmerged one, unknown otherwise (no branch work, anything not done)", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    f.w.branches = { "b/landed": "landed", "b/unknown": "unknown" };
+    const at = (i) => ({ finishedAt: T0 - (i + 1) * 3_600_000, createdAt: T0 - (i + 2) * 3_600_000 });
+    f.w.jobs = [
+      job({ id: "landed", filesChanged: 2, branch: "b/landed", ...at(0) }),
+      job({ id: "unmerged", filesChanged: 2, branch: "b/unmerged", ...at(1) }),
+      job({ id: "unclear", filesChanged: 2, branch: "b/unknown", ...at(2) }),
+      job({ id: "report", filesChanged: 0, ...at(3) }),
+      job({ id: "failed", status: "failed", error: "x", filesChanged: 2, branch: "b/landed", ...at(4) }),
+    ];
+    const by = Object.fromEntries((await f.engine.projectRecentEnded("site-aaaaaaaaaa")).map((e) => [e.id, e.inProject]));
+    assert.deepEqual(by, { landed: "yes", unmerged: "no", unclear: "unknown", report: "unknown", failed: "unknown" });
+  } finally {
+    await f.cleanup();
+  }
+});
+
+// ---- scheduled work as the writer's context (§13.2, §13.4) ----
+const sched = (over = {}) => ({
+  routines: [
+    { id: "rt1", name: "Weekly dependency check", cron: "0 9 * * 5", directory: "/repo/site", nextAt: T0 + 3_600_000, lastRun: { id: "run1", status: "done", title: "Two packages are out of date" } },
+    { id: "rt2", name: "API audit", cron: "0 2 * * *", directory: "/repo/api", nextAt: T0 + 7_200_000, lastRun: null },
+    { id: "rt3", name: "Somewhere else", cron: "0 2 * * *", directory: "/elsewhere", nextAt: null, lastRun: null },
+  ],
+  followups: [{ id: "fu1", label: "Check the audio test", chat: "Site chat", cron: "0 17 * * *", recurring: false, sessionID: "ses_a", directory: "/repo/site", nextAt: T0 + 1_800_000 }],
+  ...over,
+});
+
+test("scheduledByProject: the enabled routines and scheduled tasks by the project owning their folder; a folder in no project is left out; a failing read is nothing, never an error", async () => {
+  const f = await fixture({ extra: { scheduledWork: async () => sched() } });
+  try {
+    await f.engine.init();
+    const by = await f.engine.scheduledByProject();
+    assert.deepEqual(Object.keys(by).sort(), ["api-bbbbbbbbbb", "site-aaaaaaaaaa"]);
+    assert.equal(by["site-aaaaaaaaaa"].name, "Site");
+    assert.deepEqual(by["site-aaaaaaaaaa"].routines.map((r) => r.id), ["rt1"]);
+    assert.deepEqual(by["site-aaaaaaaaaa"].followups.map((x) => [x.id, x.chat, x.recurring]), [["fu1", "Site chat", false]]);
+    assert.deepEqual(by["api-bbbbbbbbbb"].routines.map((r) => r.id), ["rt2"]);
+    assert.deepEqual(by["api-bbbbbbbbbb"].followups, []);
+    assert.equal("directory" in by["site-aaaaaaaaaa"].routines[0], false, "the writer is told no folders");
+  } finally {
+    await f.cleanup();
+  }
+  const broken = await fixture({ extra: { scheduledWork: async () => { throw new Error("routines are down"); } } });
+  try {
+    await broken.engine.init();
+    assert.deepEqual(await broken.engine.scheduledByProject(), {});
+  } finally {
+    await broken.cleanup();
+  }
+  const none = await fixture();
+  try {
+    await none.engine.init();
+    assert.deepEqual(await none.engine.scheduledByProject(), {}, "an engine built without the reader");
+  } finally {
+    await none.cleanup();
+  }
+});
+
+test("fleetTasks (AC-41): a project whose only activity is an enabled routine or scheduled task is listed with `scheduled: true` and activeWithin7d false; one with none is not listed; a running project with scheduled work carries the flag too", async () => {
+  const work = { current: sched() };
+  const f = await fixture({ extra: { scheduledWork: async () => work.current } });
+  try {
+    await f.engine.init();
+    f.w.jobs = [job({ id: "run", status: "running", finishedAt: null, startedAt: T0 - 600_000, parentDirectory: "/repo/api" })];
+    const by = Object.fromEntries((await f.engine.fleetTasks()).projects.map((p) => [p.slug, p]));
+    assert.deepEqual(Object.keys(by).sort(), ["api-bbbbbbbbbb", "site-aaaaaaaaaa"]);
+    assert.deepEqual({ scheduled: by["site-aaaaaaaaaa"].scheduled, active: by["site-aaaaaaaaaa"].activeWithin7d, name: by["site-aaaaaaaaaa"].name }, { scheduled: true, active: false, name: "Site" });
+    assert.equal(by["api-bbbbbbbbbb"].scheduled, true, "running and scheduled");
+    // every routine and task disabled or gone: the project with only that is no longer listed, and the other has no flag
+    work.current = { routines: [], followups: [] };
+    const after = Object.fromEntries((await f.engine.fleetTasks()).projects.map((p) => [p.slug, p]));
+    assert.deepEqual(Object.keys(after), ["api-bbbbbbbbbb"]);
+    assert.equal(after["api-bbbbbbbbbb"].scheduled, false);
   } finally {
     await f.cleanup();
   }

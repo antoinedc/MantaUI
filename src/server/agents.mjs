@@ -1170,6 +1170,7 @@ export function createAgentsEngine({
   suggestions = null, // the agent-suggestion counter (agentSuggestions.mjs): `noteHandoff` is told of every accepted new task for Dev; its work is in the background
   fleetSessions = null, // () → { projects, statusOf(sessionId) } | null: the box's session tree (each project's `tree`) and per-session status — Fleet rows are working sessions
   sessionLines = null, // { read(targets) → Promise<{ [sessionId]: line }> }: the one line each Fleet row shows about what its session is doing
+  scheduledWork = null, // Projects overview (§13.2): async () → { routines: [{id, name, cron, directory, nextAt, lastRun}], followups: [{id, label, chat, cron, recurring, directory, nextAt}] } — the ENABLED ones only, read-only
   projectSummaries = null, // Projects overview: { viewAll() → { [projectSlug]: {state, text, writtenAt, phrases} } } — what the summary writer stored; never awaited on a model
   createScanner = createSecretScanner,
   researchSources = null, // the research sources store (researchSources.mjs): `enabledRows()` feeds the base block of every compiled prompt; null → no block
@@ -6257,8 +6258,37 @@ export function createAgentsEngine({
     } catch (e) {
       log.warn?.(`[agents] couldn't read the project summaries: ${e?.message ?? e}`);
     }
-    const projects = shapeFleetProjects({ ...input, running: shaped.running, decisionProjects, summaryOf: (slug) => summaries[slug] ?? null });
+    const scheduled = await scheduledByProject();
+    const scheduledProjects = new Map(Object.entries(scheduled).map(([slug, e]) => [slug, e.name]));
+    const projects = shapeFleetProjects({ ...input, running: shaped.running, decisionProjects, scheduledProjects, summaryOf: (slug) => summaries[slug] ?? null });
     return { ...shaped, projects };
+  }
+
+  /**
+   * The enabled routines and scheduled tasks of every project, by slug (the Projects overview: listed, and the summary writer's context —
+   * §13.2). A routine's or scheduled task's folder is mapped to its project with the same lookup the Fleet read uses; a folder in no project
+   * is left out; folders are not passed on. A failing read is "none" — it never breaks the page or a writer pass.
+   * @returns {Promise<Record<string, {name: string, routines: object[], followups: object[]}>>}
+   */
+  async function scheduledByProject() {
+    if (!scheduledWork) return {};
+    const out = {};
+    try {
+      const raw = await scheduledWork();
+      const names = await projectNames();
+      const projectOf = projectCache();
+      const slot = async (directory) => {
+        const slug = await projectOf(directory);
+        if (!slug) return null;
+        return (out[slug] ??= { name: names.get(slug) ?? slug, routines: [], followups: [] });
+      };
+      for (const { directory, ...r } of raw?.routines ?? []) (await slot(directory))?.routines.push(r);
+      for (const { directory, sessionID: _session, ...f } of raw?.followups ?? []) (await slot(directory))?.followups.push(f);
+    } catch (e) {
+      log.warn?.(`[agents] couldn't read the routines and scheduled tasks: ${e?.message ?? e}`);
+      return {};
+    }
+    return out;
   }
 
   /** The tasks of one project that ended in the last 7 days, newest first (≤ 15): what the summary writer is told landed. */
@@ -6268,11 +6298,13 @@ export function createAgentsEngine({
     const projectOf = projectCache();
     const reviewed = new Set((await readFleet()).reviewed);
     const slugOf = new Map();
+    const verdicts = new Map(); // "is it in the project?" is asked of git (cached) only for this project's done tasks with branch work
     for (const job of rounds) {
       const s = job.project?.slug && PROJECT_RE.test(job.project.slug) ? job.project.slug : await projectOf(job.parentDirectory);
       slugOf.set(job.id, s ? { slug: s, name: names.get(s) ?? s } : null);
+      if (s === slug && job.status === "done" && hasBranchWork(job) && (job.finishedAt ?? 0) >= now() - 7 * 86_400_000) verdicts.set(job.id, await branchVerdict(job));
     }
-    return recentEndedOf({ rounds, now: now(), slug, projectOf: (job) => slugOf.get(job.id) ?? null, stillNeedsYou: (job) => isOpenDecision(job, reviewed) });
+    return recentEndedOf({ rounds, now: now(), slug, projectOf: (job) => slugOf.get(job.id) ?? null, verdictOf: (job) => verdicts.get(job.id) ?? null, stillNeedsYou: (job) => isOpenDecision(job, reviewed) });
   }
 
   /**
@@ -7371,6 +7403,7 @@ export function createAgentsEngine({
     needsYou,
     fleetTasks,
     projectRecentEnded,
+    scheduledByProject,
     reviewDone,
     openedTask,
     questions,

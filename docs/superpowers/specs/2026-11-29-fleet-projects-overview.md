@@ -1,8 +1,10 @@
-# Fleet · Projects overview, first version
+# Fleet · Projects overview, first version (+ round 7: title, short summary, More details)
 
-Status: ready to build · 2026-11-29 · design agreed with the user (rounds 2 and 3 applied: see the note's "Changed in round 2" and "Final changes (round 3)")
-Design: `docs/screens/fleet/projects-overview.md` (note, decisions, removals) and `docs/screens/fleet/projects-overview.html`
-(mockup, switch **First version**). The mockup wins on looks; this spec wins on behaviour and data.
+Status: v1 built and live (PRs #1790, #1792). **§13 built on branch `build-projects-overview-summary`** (not merged) · 2026-11-29 · agreed with the user: §13 is the
+change; it amends §3–§12 where it says so, and wins over them where they disagree.
+Design: `docs/screens/fleet/projects-overview.md` (note, decisions, removals; rounds 4–7) and `docs/screens/fleet/projects-overview.html`
+(mockup, switch **First version**; round 7 files on branch `design-fleet-projects-scheduled`, Dev takes them from there). The
+mockup wins on looks; this spec wins on behaviour and data. **Round 7 option chosen by the user: B's title with A's bullets** (§13.1).
 Builds on: `docs/superpowers/specs/2026-11-28-fleet-redesign.md` (Fleet rows, Ended today, Details, Needs you).
 
 ## 1. Problem
@@ -55,7 +57,7 @@ nothing running" text beside the Quiet heading (round 3); the "· N tasks at onc
   the status), and the line "Open question, work carries on: <question> Answer →" shows in its section, or nowhere if it has no section.
 - **AC-5** Ordering: Waiting on you projects first, then In progress; inside each group the most running tasks first, then by
   name. Quiet lines are newest activity first.
-- **AC-6** A project appears only if it has a running or paused row, a waiting decision, or a task that started or ended in the last
+- **AC-6** *(amended §13: also a project with an enabled routine or scheduled task, AC-41)* A project appears only if it has a running or paused row, a waiting decision, or a task that started or ended in the last
   7 days. A registered project with none of these is not shown at all.
 - **AC-7** The header reads "N active projects · A agents on T tasks": N = projects with a section (Waiting on you + In progress),
   A = distinct agents with a running row in any project section, T = running rows in those sections. Zero sections: header empty and
@@ -65,7 +67,7 @@ nothing running" text beside the Quiet heading (round 3); the "· N tasks at onc
 - **AC-9** Status is always words, never colour alone (test: the rendered status has its text label).
 
 ### P1 · A summary in outcome words, always with a fallback
-- **AC-10** Given a project with a stored summary, then its text shows with "Summary by Manta · updated <relative time>".
+- **AC-10** *(amended §13: title, short summary, More details, AC-33)* Given a project with a stored summary, then its text shows with "Summary by Manta · updated <relative time>".
 - **AC-11** Given a project with no stored summary while one is being written, then the factual line (§6.5) shows with "Writing a
   fresh summary…".
 - **AC-12** Given the last attempt failed and there is no stored summary, then the factual line shows with "Couldn't write a summary
@@ -73,16 +75,16 @@ nothing running" text beside the Quiet heading (round 3); the "· N tasks at onc
 - **AC-13** Given a stored summary and a newer attempt that is writing or failed, then the stored summary and its time keep showing.
 - **AC-14** The status, the decision card, the question line and Working now render from the live read and never wait for the model
   (test: with the writer stubbed to hang, all four show).
-- **AC-15** A model answer that breaks the output rules (§6.3) is not stored: the attempt counts as failed (summary) or the phrase is
+- **AC-15** *(amended §13: length is trimmed, never a failure, AC-36)* A model answer that breaks the output rules (§6.3) is not stored: the attempt counts as failed (summary) or the phrase is
   dropped (phrase). Unit tests cover each rule.
 - **AC-16** The box restarts: stored summaries and phrases still show, and no model call is made for a project whose inputs have not
   changed.
 
 ### P1 · Refresh rules that keep cost down
-- **AC-17** A project's first summary is written on the first check after it becomes Waiting on you or In progress.
+- **AC-17** *(amended §13: also Quiet projects with scheduled work, AC-41)* A project's first summary is written on the first check after it becomes Waiting on you or In progress.
 - **AC-18** After a successful write, the next write for that project happens no sooner than 15 minutes later, and only if its
   inputs fingerprint (§6.4) changed. A failed attempt is retried no sooner than 5 minutes later.
-- **AC-19** Quiet projects and the "Not in a project" group are never summarised.
+- **AC-19** *(amended §13: except Quiet projects with an enabled routine or scheduled task, AC-41)* Quiet projects and the "Not in a project" group are never summarised.
 - **AC-20** At most one attempt per project in flight and at most 2 attempts box-wide at once.
 - **AC-21** When a summary is stored, the box sends the existing `agentFleet` hint, so an open Fleet page shows it without a reload.
 - **AC-22** With no usable writer (no Summary model and no running session with a model of its own), no call is made and the project
@@ -104,7 +106,7 @@ nothing running" text beside the Quiet heading (round 3); the "· N tasks at onc
   factual line, no summary, no Quiet line.
 - **AC-27** Decisions with no project (a change made in a chat, an agent asking in its own conversation) show one decision card
   titled "Not tied to a project" at the top of the page, above the projects (see Assumptions).
-- **AC-28** The Quiet heading reads just "Quiet" (no count or other text beside it). The Quiet line is "Paused by you: <title>" when the project has a paused row (time: when it was paused); otherwise the
+- **AC-28** *(amended §13: the summary branch shows the title, AC-42)* The Quiet heading reads just "Quiet" (no count or other text beside it). The Quiet line is "Paused by you: <title>" when the project has a paused row (time: when it was paused); otherwise the
   newer of the stored summary (time: written) and the newest task that ended in the last 7 days, shown as "<title>: <its outcome
   sentence>" (time: ended).
 - **AC-29** Agents view, Details, Needs you page and sidebar counts are unchanged (existing tests stay green, untouched).
@@ -140,7 +142,7 @@ nothing running" text beside the Quiet heading (round 3); the "· N tasks at onc
   layout (new small components as needed); existing `FleetRows`, `FleetDetails`, needs card and `useOpenTask` are reused.
 - **Changed** `src/shared/types.ts`: the types in §6.6.
 
-### 6.2 Summary inputs (per project, all already on the box)
+### 6.2 Summary inputs (per project, all already on the box) — *amended by §13.2*
 Sent as plain data blocks, marked as data, capped at 6,000 characters total (oldest ended tasks dropped first):
 1. Project name.
 2. Optional: the project's knowledge overview text (the `## Briefing` section the knowledge layer already keeps per project), first
@@ -155,7 +157,7 @@ Sent as plain data blocks, marked as data, capped at 6,000 characters total (old
 
 **Never:** diffs, file contents, branch names, transcripts, result texts.
 
-### 6.3 Output and writing rules
+### 6.3 Output and writing rules — *replaced by §13.3*
 The model is asked for JSON only: `{"summary": string, "phrases": {"T1": string, …}}`. Instructions (pinned wording is Dev's, these
 rules are not):
 - Outcomes, not mechanics: no file names, endpoints, branches, code names, tool or model names.
@@ -170,7 +172,7 @@ fails, nothing stored) when: empty after trim; over 240 characters; more than 2 
 instead) on the same checks with limits 1–6 words and 60 characters; a trailing full stop is removed first. Phrases for unknown
 `T` numbers are ignored.
 
-### 6.4 When it refreshes
+### 6.4 When it refreshes — *amended by §13.4*
 - **Check passes:** on each `agentFleet` hint (trailing debounce 30 s) and a 5-minute backstop sweep (it catches throttles expiring).
   A pass reads `fleetTasks` and `needsYou` once for all projects.
 - **Fingerprint:** a hash (`node:crypto` sha256) of: sorted running row keys with their title, `oneLiner` and checklist done/total;
@@ -190,7 +192,7 @@ waiting on your decision." (Waiting on you only); "1 task finished today." / "N 
 `done`). All parts zero: "Nothing is running right now." Relative times reuse the existing helper (`relativeAgo` or the Fleet
 equivalent), no new formatter.
 
-### 6.6 Storage and wire contract
+### 6.6 Storage and wire contract — *amended by §13.5*
 **Store:** `~/.manta/agents/.project-summaries.json` (under the agents root, beside `.fleet.json`; atomic temp-file + rename; writes
 serialised with the existing `async-mutex`). Shape:
 ```json
@@ -268,7 +270,7 @@ ideal, summary being written, summary failed, nothing active, loading, box unrea
    15-minute limit.
 
 ## 11. Open questions
-None blocking. Assumption 1 is the one the user may want to revisit; the build doesn't depend on the answer.
+None blocking. Assumption 1 is the one the user may want to revisit; the build doesn't depend on the answer. Round 7: none blocking (assumptions in §13.7).
 
 ## 12. Hand-off (for @dev and @reviewer)
 
@@ -295,3 +297,214 @@ tests) and `FleetPage.tsx` (+ `FleetPage.test.tsx`). Front-end work follows the 
 `npx vitest run src/renderer/agents/fleetView.test.ts src/renderer/agents/FleetPage.test.tsx`. Full check once at the end on a
 Freestyle VM, not this box: `npm run typecheck && npm test` (e.g. `~/.local/bin/fs-run.sh manta <worktree> 'npm ci && npm run
 typecheck && npm test'`). Visual: compare the built page with the mockup's First version at 900 and 1280 px, light and dark.
+
+## 13. Round 7 change: title, short summary, More details, full context (ready to build)
+
+**Problem.** The live v1 summary is one ≤ 2-sentence line written only from running and ended tasks. Two things go wrong. It reads
+as one flat sentence, so the user can't scan where a project stands and then dig in. And the writer doesn't see the project's
+routines or scheduled follow-ups, so between runs it can say nothing is going on while a check is set to run tonight. One live
+summary also said a design-only task was "merged". The user wants one full, relevant summary written by a model that has the whole
+context. **It worked when:** in the first week no stored summary says "merged" or "shipped" without a task that ended Done, and none
+says nothing is going on for a project with a routine or scheduled task set (checked by reading the stored summaries; the box
+enforces this through the prompt's rules and inputs, not by scanning the answer).
+
+**Appetite:** 2–3 days of one developer, on top of what's built. It rules out a separate scheduled-work list or status, a
+"Scheduled" section, prescribed wording, release tracking and open pull requests (§13.2).
+
+**In:** the three-part text (§13.1); routines and scheduled tasks as writer context (§13.2); two claim rules in the prompt (§13.3); writing and
+refreshing Quiet projects that have scheduled work (§13.4); the store and wire changes (§13.5). **Out:** anything in the design
+note's rounds 4–6 that round 6/7 removed (Scheduled list, On a schedule status, scheduled markers in Working now); any new status;
+any new setting; Read more / Read less (round 5, never built, dropped); summaries for "Not in a project"; any change to Working
+now, the decision card, the question line, the Agents view, Details, Needs you or the sidebar.
+
+### 13.1 What the model writes (option chosen: B's title, A's bullets)
+Per project, one call writes, as before together with the Working now phrases:
+1. **Title:** an outcome headline of where the project stands, never the project's name (the heading already says it). At most 60
+   characters. Example: "Speaker names done; audio check waits on you".
+2. **Short summary:** 1–2 sentences, at most 200 characters, adding the next most important point without repeating the title.
+3. **More details:** 3–5 bullets, no headings, most important first, decisions waiting for the user first. A longer, readable,
+   non-technical picture: work now, finished, what's set to run, what's next. One sentence per bullet, at most 120 characters.
+
+Every sentence at most 25 words (a prompt rule; the box does not count words). Title, short summary and details share one
+"Summary by Manta · updated N min ago".
+
+**Page, per project section** (round 7 note, "Page order"): heading + status → title → short summary → "Summary by Manta · updated
+N min ago" → **More details** (a native `<details>`; collapsed by default; open/closed kept per project while the page is open,
+not saved; left out when there are no bullets) → decision card / question line → Working now. The title is a styled paragraph, not
+a heading. Writing or failed with nothing stored: the factual line and its state note as today (AC-11/12), no title, no More
+details.
+
+### 13.2 What the writer gets (adds to §6.2)
+Everything in §6.2 stays (name, briefing, running rows, ended tasks, decisions, questions, previous text). Added, as data blocks:
+1. **The project's routines** (enabled only; folder → project with the same `projectOfDir` the Fleet read uses), numbered `R1…`, ≤ 10:
+   name, cadence in plain words, next run (relative), the last run's report title and whether that run finished (done) or not
+   (failed / timed out / needs input / running). Manta housekeeping routines (kinds `agent-refresh`, `fleet-checkup`) and routines
+   whose folder maps to no project are never given.
+2. **The project's scheduled tasks** (follow-ups, `schedule.mjs` jobs; enabled only), numbered `S1…`, ≤ 10: label, the chat's
+   name, next run (relative), once or repeating. Project = the chat's folder (its session's directory, through the existing cached
+   session→directory lookup) → `projectOfDir`. A routine moved into a chat is a scheduled task and is listed once, as that.
+3. **Per ended task, "in the project: yes / no / unknown"** — the branch verdict the Fleet already computes for the ended rows'
+   outcome sentence (`landed` / `unmerged` / anything else). This is the only "merged" fact given.
+4. The previous **title, short summary and bullets** (instead of the previous single text), to keep wording that is still true.
+
+Each line ≤ 160 characters. Total data cap raised to 8,000 characters; oldest ended tasks are dropped first, then scheduled tasks
+from the latest next run, then routines likewise.
+
+**Out of scope, on purpose:** "released / not released" and open pull requests. The box has no general notion of a release, and
+pull requests need the forge's API per repository, with credentials and network calls on every pass — not a cheap read. The prompt
+tells the model not to talk about releases. A later spec can add pull requests where `gh` is signed in.
+
+### 13.3 Output, trimming and checks (replaces §6.3)
+JSON only: `{"title": string, "summary": string, "details": [string, …], "phrases": {"T1": string, …}}`. Instructions (wording is
+Dev's, these rules are not): §13.1's shapes and limits; outcome words only (no file names, endpoints, branches, code, tool or model
+names); only what the inputs show; say "waiting on you" when a decision is open; never say something is finished, shipped or merged
+unless a task ended `done` — and "merged" / "in the project" only for a done task marked in the project; don't talk about releases;
+mention routines and scheduled tasks plainly and only where they say something; never say nothing is going on while a routine or
+scheduled task is set to run; keep the previous wording where still true.
+
+**Parse:** strip a code fence; not JSON, or `title` / `summary` missing or empty after trim → the attempt fails (nothing stored).
+`details` not an array → no bullets; a non-string or empty bullet is dropped; a leading `-`, `•` or `*` is removed.
+
+**Trim, never reject for length, never retry for length** (sentences and words with `Intl.Segmenter`):
+- Title over 60 characters → cut at the last word boundary that fits with "…"; a trailing full stop is removed.
+- Short summary → keep whole sentences from the start while ≤ 2 sentences and ≤ 200 characters; if the first sentence alone is over
+  200, cut it at the last word boundary with "…".
+- More than 5 bullets → keep the first 5. A bullet over 120 characters → its first sentence if that fits, else cut at the last word
+  boundary with "…". Fewer than 3 bullets are kept as they are.
+- Phrases: unchanged (§6.3 rule: an invalid phrase is dropped and the task title shows).
+
+**Mechanics checks** (§6.3's list: line break, backtick, `://`, source-file token, a running row's branch name): in the title or
+the short summary → the attempt fails; in a bullet → that bullet is dropped.
+
+**No claim checks on the output (decision by the lead, 2026-11-29; overrides the first version of this section).** The box does
+not scan the model's prose for "merged", "shipped" or "nothing is going on": text-pattern checks on free prose are fragile and
+would throw away good summaries. The two claims are **writing rules in the prompt**, backed by accurate inputs (§13.2): each
+finished task says whether it ended Done and whether its changes are in the project, and the routines and scheduled tasks are
+listed. The rules, in the prompt's words: *finished / shipped / merged only for a task that ended Done, and "merged" or "in the
+project" only for a Done task marked in the project: yes* and *never say nothing is going on, planned or scheduled while a routine
+or scheduled task is listed*. Only the mechanics checks above fail an attempt.
+
+### 13.4 When it refreshes (amends §6.4)
+- **Who is written:** Waiting on you and In progress projects, as today, **plus Quiet projects with at least one enabled routine or
+  scheduled task** (given to the writer). Their status stays **Quiet**. Projects with neither, and "Not in a project", are never
+  written.
+- **Fingerprint** adds: each routine's id, cadence, enabled, and its last run's id and status; each scheduled task's id, cadence
+  and label; each ended task's in-project verdict. Next-run times are not in it (they move after every run and would force a
+  rewrite each time).
+- **Triggers:** the existing `agentFleet` hint, plus the existing bus events `routines.updated` and `schedule.updated`, all into the
+  same 30 s debounce; the 5-minute sweep stays. A pass reads routines and scheduled tasks once for all projects.
+- **Throttle:** unchanged — first write on the first check, then at most once per 15 minutes and only on a changed fingerprint;
+  failures retried after 5 minutes; ≤ 1 in flight per project, ≤ 2 box-wide. A stored entry without a title (written by v1) is due
+  on the next check even with an equal fingerprint, still under the 15-minute rule, so each project is rewritten once after the
+  upgrade.
+- **Writer for a Quiet project:** no running session → `resolveCheapWriter(null)` (the Summary model only); none → no call,
+  recorded as a failure (AC-22).
+
+**Quiet line** (amends AC-28; the design note has no Quiet line with a title, so this is an assumption, §13.7): "Paused by you: …"
+still wins; otherwise the newer of the stored **title** (time: written) and the newest task ended in the last 7 days. An entry
+written by v1 shows its text, as today. The short summary and More details don't show under Quiet.
+
+### 13.5 Store and wire (amends §6.6)
+**Store** `~/.manta/agents/.project-summaries.json` becomes `version: 2`:
+```json
+{ "version": 2,
+  "projects": { "<slug>": { "title": "…", "short": "…", "details": ["…"], "writtenAt": 0, "phrases": { "<row key>": "…" },
+                            "fingerprint": "…", "failedAt": null, "failure": null } } }
+```
+A v1 file is read as is: an entry's `text` reads as `short`, with `title: null` and `details: []`; every write saves the v2 shape.
+Nothing to run by hand; an existing box converges on its own (repo rule: upgrades are automatic). Missing or unreadable file:
+empty, as today.
+
+**Wire** `FleetProjectSummary` gains optional fields; `text` stays:
+```ts
+interface FleetProjectSummary {
+  state: "ready" | "writing" | "failed";
+  text: string | null;        // = short; kept so an older renderer still shows one line
+  title?: string | null;      // absent on an older box; null: written by v1, or never written
+  short?: string | null;
+  details?: string[];         // 0–5 bullets
+  writtenAt: number | null;
+  phrases: Record<string, string>;
+}
+```
+**Renderer fallback:** no `title` (absent or null) → render `text` exactly as v1 (no title, no More details). `FleetProject`'s list
+(§6.6) also includes a project with an enabled routine or scheduled task, flagged with one optional boolean, `scheduled?: boolean`
+(built clarification: without it the page cannot tell such a project from one with nothing to show, since `activeWithin7d` is
+about tasks). No other wire change.
+
+### 13.6 Acceptance criteria (round 7; fake the model in every test, never live opencode)
+- **AC-33** A stored v2 entry renders, in order: title, short summary, "Summary by Manta · updated …", a collapsed native
+  `<details>` "More details" holding the bullets as a list, then the decision card / question line and Working now. Toggling one
+  project keeps its state across a re-render (a new `agents:tasks` read) and doesn't change another project's. No bullets → no
+  More details.
+- **AC-34** Compatibility: a summary without `title` (older box) renders `text` as v1 with no title and no More details; the box's
+  wire for a v2 entry carries `text` equal to `short`.
+- **AC-35** Nothing stored and writing / failed → the factual line and its note, no title, no More details. A stored v2 entry with a
+  newer attempt writing or failed → the stored title, summary, bullets and time keep showing.
+- **AC-36** Trimming (unit tests): an 80-character title → ≤ 60, ends "…", cut at a word boundary; a 3-sentence summary → its first
+  2; a single 260-character sentence → ≤ 200 with "…"; 7 bullets → 5; a 150-character bullet → ≤ 120. Each case is stored, counts
+  as a success, and the fake model is called exactly once.
+- **AC-37** Not JSON, missing or empty title or summary → failed, nothing stored. A file name in the title or summary → failed; a
+  file name in one bullet → only that bullet is dropped.
+- **AC-38** Inputs (assert on the prompt the fake receives): every enabled routine of the project with name, cadence, next run, last
+  report title and finished-or-not; every enabled scheduled task with label, chat name and next run; each ended task's
+  in-the-project word. Not included: disabled items, another project's items, `agent-refresh` and `fleet-checkup` routines; a
+  routine moved into a chat appears once.
+- **AC-39** Finish claims are a prompt rule: the prompt carries the rule (finished / shipped / merged only for a task that ended
+  Done; "merged" / "in the project" only for a Done task marked in the project: yes; no talk of releases), and every ended task
+  line carries its outcome and its in-the-project word (yes for a landed branch, no for an unmerged one, unknown otherwise, and
+  a task that ended in anything but Done is never marked yes). The box does not scan the answer: an answer containing "merged"
+  is stored like any other.
+- **AC-40** Scheduled-work claims are a prompt rule: the prompt carries the rule (never say nothing is going on, planned or
+  scheduled while a routine or scheduled task is listed) and lists those items; an answer saying "Nothing is going on." is stored
+  like any other.
+- **AC-41** A project with no running row, no decision, no recent task and one enabled routine: listed in `projects`, shown under
+  Quiet (status Quiet), written on the first check. A run of that routine ending (`routines.updated`, new last-run id) → a check
+  within 30 s, rewritten if ≥ 15 minutes since the last write. Only the next-run time changing → no call. Adding, editing or
+  removing a scheduled task (`schedule.updated`) → a changed fingerprint. A project whose routines are all disabled and that has no
+  other activity → not listed, never written.
+- **AC-42** Quiet line: paused row → "Paused by you: …"; else the newer of the stored title (time: written) and the newest ended
+  task; an entry from v1 shows its text.
+- **AC-43** A v1 store file: its texts show after the upgrade; each project is rewritten once on a later check (15-minute rule
+  respected), and the file is saved as `version: 2`.
+- **AC-44** AC-1 … AC-32 still hold except where §13 amends them (existing tests updated only where §13 changes the expected text).
+
+### 13.7 Assumptions (round 7)
+1. **Quiet line shows the title** (not the short summary): one line per Quiet project, and the title is the one-line headline. The
+   design note doesn't show it; the Designer may still change the look, not the rule.
+2. **No output claim checks** (lead's decision): fragile text patterns would reject good summaries; accurate inputs and explicit
+   prompt rules carry the two claims instead. If reading the stored summaries in week one still shows false claims, the follow-up
+   is better inputs or a stronger prompt, not a pattern filter.
+3. **The 25-word sentence rule is a prompt rule only;** cutting a sentence in the middle reads worse than a long one.
+4. **Phrases keep v1's rule** (dropped when invalid, never trimmed): a cut 6-word phrase reads badly and the task title is a fine
+   fallback.
+
+### 13.8 Libraries considered (round 7; numbers fetched 2026-11-29 from the npm registry and downloads API)
+| Need | Chosen | Considered and why not |
+|---|---|---|
+| Trimming at a sentence / word end | `Intl.Segmenter` (built into Node and Chromium; already used for counting) | A regex: wrong on abbreviations and decimals. |
+| "More details" disclosure | Native `<details>` / `<summary>` (guides `search-hidden-content`, `html`, `accordion`) | `@radix-ui/react-collapsible` 1.2.1, 2026-10-12, 61.8M/wk, MIT, 8 deps: not in the project, and the native element already gives one tab stop, Enter/Space and the announced open state. |
+| Reading routines and scheduled tasks | Existing routines engine list and `schedule.mjs` store, existing `projectOfDir` and session→directory lookup | none needed |
+| Everything else | As §7 (model call, store, fingerprint, scheduling) | No new dependency. |
+
+### 13.9 Hand-off (round 7, for @dev and @reviewer)
+**Goal:** each project's model-written text becomes a title (≤ 60), a short summary (1–2 sentences, ≤ 200) and 3–5 bullets behind
+a native "More details"; the writer also sees the project's routines, scheduled tasks and whether ended work is in the project;
+over-long output is trimmed, never rejected; the "merged/shipped" and "nothing going on" rules are in the prompt, backed by
+accurate inputs (no output check); Quiet projects with scheduled work are written and refreshed but stay Quiet.
+
+**Must keep:** statuses, Working now, decision card, question line, Agents view, Details, Needs you and sidebar unchanged; status
+and Working now never wait for the model; older boxes and older renderers keep working (`text` = short; no `title` → v1 render); no
+new dependency; no scheduled-work section, status or prescribed wording; existing boxes upgrade with no manual step.
+
+**Acceptance criteria:** AC-33 … AC-44 (§13.6), plus §1/§13 success measures (manual: read the stored summaries in week one).
+
+**Where:** `src/server/projectSummaries.mjs` (+ test), `index.mjs` (new `readScheduled` dependency, the two bus triggers),
+`agentsFleetTasks.mjs` / `agents.mjs` (ended-task verdict into `recentEnded`; projects with scheduled work in `projects`),
+`src/shared/types.ts`, `src/shared/fleetProjects.mjs` (Quiet line), `src/renderer/agents/FleetProjects.tsx` (+ tests). Design files:
+take them from branch `design-fleet-projects-scheduled` (don't recreate). Front-end follows modern-web-guidance (`html`,
+`search-hidden-content`, `accessibility`).
+
+**How to check:** targeted while iterating: `node --import ./scripts/testSandbox.mjs --test src/server/projectSummaries.test.mjs`,
+`npx vitest run src/renderer/agents/fleetView.test.ts src/renderer/agents/FleetPage.test.tsx`. Full check once at the end on a
+Freestyle VM (`npm run typecheck && npm test`), not this box. Visual: the mockup's round 7 at 900 and 1280 px, light and dark.

@@ -315,19 +315,22 @@ const PROJECT_RECENT_MS = 7 * 86_400_000;
  * @param {object[]} a.running the `running` rows of `shapeFleetTasks`
  * @param {(job) => {slug: string, name: string}|null} a.projectOf
  * @param {Map<string, string>} a.decisionProjects
+ * @param {Map<string, string>} [a.scheduledProjects] slug → name of every project with an enabled routine or scheduled task (§13.4): listed,
+ *   flagged `scheduled`, so the page can show it under Quiet and the writer can write it
  * @param {(slug: string) => object|null} a.summaryOf
  */
-export function shapeFleetProjects({ rounds, now, running, projectOf, verdictOf, proposalWaiting, stillNeedsYou, decisionProjects, summaryOf }) {
+export function shapeFleetProjects({ rounds, now, running, projectOf, verdictOf, proposalWaiting, stillNeedsYou, decisionProjects, scheduledProjects, summaryOf }) {
   const since = now - PROJECT_RECENT_MS;
-  const found = new Map(); // slug → { name, activeWithin7d, last: job|null }
+  const found = new Map(); // slug → { name, activeWithin7d, scheduled, last: job|null }
   const entry = (slug, name) => {
-    const e = found.get(slug) ?? { name, activeWithin7d: false, last: null };
+    const e = found.get(slug) ?? { name, activeWithin7d: false, scheduled: false, last: null };
     if (name && (!e.name || e.name === slug)) e.name = name;
     found.set(slug, e);
     return e;
   };
   for (const row of running ?? []) if (row.project) entry(row.project, row.projectName ?? row.project);
   for (const [slug, name] of decisionProjects ?? []) entry(slug, name);
+  for (const [slug, name] of scheduledProjects ?? []) entry(slug, name).scheduled = true;
   for (const job of (rounds ?? []).filter((j) => j?.specialist === true)) {
     const project = projectOf(job);
     if (!project?.slug) continue;
@@ -349,13 +352,16 @@ export function shapeFleetProjects({ rounds, now, running, projectOf, verdictOf,
         ? { title: displayTitle(e.last), sentence: endedOutcome(e.last, { verdict: verdictOf?.(e.last) ?? null, proposalWaiting: proposalWaiting?.(e.last) ?? false, stillNeedsYou: stillNeedsYou?.(e.last) ?? false }).sentence, endedAt: e.last.finishedAt ?? 0, endedOnDecision: e.last.endedBlocked === true }
         : null,
       activeWithin7d: e.activeWithin7d,
+      scheduled: e.scheduled,
     }))
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }
 
 /**
- * One project's tasks that ended in the last 7 days, newest first (the summary writer's "what landed" input): id, title, outcome and
- * the one outcome sentence of each.
+ * One project's tasks that ended in the last 7 days, newest first (the summary writer's "what landed" input): id, title, outcome, the one
+ * outcome sentence of each, and `inProject` (§13.2) — whether its changes are in the project: "yes" for a task that ended Done whose branch
+ * has landed, "no" for a branch still waiting, "unknown" for anything else (no branch work, not Done, git couldn't say). The only "merged"
+ * fact the writer is given.
  * @param {object} a
  * @param {string} a.slug
  * @param {number} [a.limit]
@@ -367,7 +373,9 @@ export function recentEndedOf({ rounds, now, slug, projectOf, verdictOf, proposa
     .sort((a, b) => (b.finishedAt ?? 0) - (a.finishedAt ?? 0))
     .slice(0, limit)
     .map((job) => {
-      const o = endedOutcome(job, { verdict: verdictOf?.(job) ?? null, proposalWaiting: proposalWaiting?.(job) ?? false, stillNeedsYou: stillNeedsYou?.(job) ?? false });
-      return { id: job.id, title: displayTitle(job), outcome: o.outcome, sentence: o.sentence, endedAt: job.finishedAt ?? 0 };
+      const verdict = verdictOf?.(job) ?? null;
+      const o = endedOutcome(job, { verdict, proposalWaiting: proposalWaiting?.(job) ?? false, stillNeedsYou: stillNeedsYou?.(job) ?? false });
+      const inProject = o.outcome === "done" && verdict === "landed" ? "yes" : verdict === "unmerged" ? "no" : "unknown";
+      return { id: job.id, title: displayTitle(job), outcome: o.outcome, sentence: o.sentence, endedAt: job.finishedAt ?? 0, inProject };
     });
 }

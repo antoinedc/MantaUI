@@ -941,6 +941,110 @@ describe("FleetPage", () => {
       expect(b.title).toBe("Unavailable until the box is reachable");
     });
 
+    // ----- round 7/8: title, short summary, More details (spec §13) -----
+    const SHORT = "Exports now carry speaker names. The audio test is waiting for your call.";
+    const BULLETS = ["Decision waiting: more time for the audio check, or drop it?", "Speaker names now appear in every export.", "A weekly dependency check runs on Friday at 9:00."];
+    const v2 = (over: Partial<NonNullable<FleetProject["summary"]>> = {}): NonNullable<FleetProject["summary"]> => ({ state: "ready", text: SHORT, title: "Speaker names done; audio check waits on you", short: SHORT, details: BULLETS, writtenAt: NOW - 12 * MIN, phrases: {}, ...over });
+    const v2overview = (over: Partial<FleetTasks> = {}) => overview({ projects: [proj("mantaui", "MantaUI", { summary: v2({ title: "Two agent features ready to ship" }) }), proj("ethernal", "Ethernal"), proj("capo", "Capo", { summary: v2() }), proj("poly", "Polymarket-mm"), proj("ronda", "Ronda")], ...over });
+    const before = (a: Element | null, b: Element | null) => !!a && !!b && !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    const more = (slug: string) => q(`[data-project="${slug}"] details[data-testid="fleet-more"]`) as HTMLDetailsElement | null;
+    const toggle = async (d: HTMLDetailsElement, open: boolean) => {
+      await act(async () => {
+        d.open = open;
+        d.dispatchEvent(new Event("toggle"));
+      });
+      await h!.flush();
+    };
+
+    it("AC-33: a stored v2 entry shows, in order: title, short summary, 'Summary by Manta · updated …', a collapsed native More details with the bullets as a list, then the decision card and Working now", async () => {
+      await open({ tasks: read(v2overview()), needs: read(decision) });
+      const sec = section("capo");
+      const title = sec.querySelector('[data-testid="fleet-title"]');
+      const short = sec.querySelector('[data-testid="fleet-short"]');
+      const by = sec.querySelector('[data-testid="fleet-summary-by"]');
+      const d = more("capo")!;
+      const card = sec.querySelector('[data-testid="fleet-decision"]');
+      const working = sec.querySelector('[data-testid="fleet-working"]');
+      expect(title?.textContent).toBe("Speaker names done; audio check waits on you");
+      expect(short?.textContent).toBe(SHORT);
+      expect(by?.textContent).toBe("Summary by Manta · updated 12m ago");
+      expect(before(sec.querySelector("h2"), title)).toBe(true);
+      expect(before(title, short)).toBe(true);
+      expect(before(short, by)).toBe(true);
+      expect(before(by, d)).toBe(true);
+      expect(before(d, card)).toBe(true);
+      expect(before(card, working)).toBe(true);
+      // native disclosure: <details> / <summary>, collapsed, "More details", the bullets as a list, no headings inside
+      expect(d.tagName).toBe("DETAILS");
+      expect(d.open).toBe(false);
+      expect(d.querySelector(":scope > summary")?.textContent?.trim()).toBe("More details");
+      expect([...d.querySelectorAll("ul > li")].map((li) => li.textContent)).toEqual(BULLETS);
+      expect(d.querySelector("h1,h2,h3,h4,h5,h6")).toBeNull();
+      // the title is a styled paragraph, not a heading: the project's name stays the section's heading
+      expect(title?.tagName).toBe("P");
+      expect([...sec.querySelectorAll("h1,h2,h3,h4")].map((e) => e.textContent)).not.toContain("Speaker names done; audio check waits on you");
+    });
+
+    it("AC-33: More details keeps its state across a re-render (a new read) and one project's toggle never changes another's", async () => {
+      await open({ tasks: read(v2overview()), needs: read(decision) });
+      await toggle(more("mantaui")!, true);
+      expect(more("mantaui")!.open).toBe(true);
+      expect(more("capo")!.open).toBe(false);
+      h!.rerender(<FleetPage tasks={read(v2overview({ asOf: NOW + 1 }))} needs={read(decision)} onOpenNeeds={onOpenNeeds} />);
+      await h!.flush();
+      expect(more("mantaui")!.open).toBe(true);
+      expect(more("capo")!.open).toBe(false);
+      await toggle(more("mantaui")!, false);
+      h!.rerender(<FleetPage tasks={read(v2overview({ asOf: NOW + 2 }))} needs={read(decision)} onOpenNeeds={onOpenNeeds} />);
+      await h!.flush();
+      expect(more("mantaui")!.open).toBe(false);
+    });
+
+    it("AC-33: no bullets → no More details; the title and short summary still show", async () => {
+      await open({ tasks: read(overview({ projects: [proj("mantaui", "MantaUI", { summary: v2({ details: [] }) }), proj("ethernal", "Ethernal")] })), needs: read(needs()) });
+      expect(q('[data-project="mantaui"] [data-testid="fleet-title"]')?.textContent).toBeTruthy();
+      expect(more("mantaui")).toBeNull();
+      expect(qa("details")).toHaveLength(0);
+    });
+
+    it("AC-34: a summary with no title (an older box, or written by version 1) renders `text` exactly as before: no title, no More details", async () => {
+      await open({ tasks: read(overview({ projects: [proj("mantaui", "MantaUI", { summary: { state: "ready", text: "The file browser upgrade is about a third done.", writtenAt: NOW - 12 * MIN, phrases: {} } }), proj("ethernal", "Ethernal", { summary: v2({ title: null, details: ["Ignored without a title."] }) })] })), needs: read(needs()) });
+      for (const slug of ["mantaui", "ethernal"]) {
+        expect(q(`[data-project="${slug}"] [data-testid="fleet-title"]`)).toBeNull();
+        expect(more(slug)).toBeNull();
+      }
+      expect(q('[data-project="mantaui"] [data-testid="fleet-summary"]')?.textContent).toBe("The file browser upgrade is about a third done.Summary by Manta · updated 12m ago");
+      expect(q('[data-project="ethernal"] [data-testid="fleet-summary"]')?.textContent).toContain(SHORT);
+    });
+
+    it("AC-35: nothing stored and writing / failed → the factual line and its note, no title, no More details; a stored v2 entry keeps showing under a newer attempt", async () => {
+      await open({ tasks: read(overview({ projects: [proj("mantaui", "MantaUI", { summary: { state: "writing", text: null, title: null, short: null, details: [], writtenAt: null, phrases: {} } }), proj("ethernal", "Ethernal", { summary: { state: "failed", text: null, title: null, short: null, details: [], writtenAt: null, phrases: {} } })] })), needs: read(needs()) });
+      expect(q('[data-project="mantaui"] [data-testid="fleet-summary"]')?.textContent).toContain("Writing a fresh summary…");
+      expect(q('[data-project="ethernal"] [data-testid="fleet-summary"]')?.textContent).toContain("Couldn’t write a summary just now.");
+      expect(qa('[data-testid="fleet-title"]')).toHaveLength(0);
+      expect(qa("details")).toHaveLength(0);
+      for (const state of ["writing", "failed"] as const) {
+        h!.unmount();
+        await open({ tasks: read(overview({ projects: [proj("mantaui", "MantaUI", { summary: v2({ state }) })] })), needs: read(needs()) });
+        expect(q('[data-project="mantaui"] [data-testid="fleet-title"]')?.textContent).toBe("Speaker names done; audio check waits on you");
+        expect(q('[data-project="mantaui"] [data-testid="fleet-short"]')?.textContent).toBe(SHORT);
+        expect([...more("mantaui")!.querySelectorAll("li")]).toHaveLength(3);
+        expect(q('[data-project="mantaui"] [data-testid="fleet-summary-by"]')?.textContent).toContain("updated 12m ago");
+      }
+    });
+
+    it("AC-42/AC-41: a Quiet project's line is its title (not the short summary or the bullets); a project with only scheduled work is listed under Quiet and never gets a section", async () => {
+      await open({ tasks: read(overview({ running: [], projects: [proj("lease", "Leasebot", { activeWithin7d: false, scheduled: true, summary: v2({ title: "A dependency check runs on Friday", writtenAt: NOW - 3 * MIN }) }), proj("idle", "Idle", { activeWithin7d: false })] })), needs: read(needs()) });
+      expect(qa('[data-testid="fleet-project"]')).toHaveLength(0);
+      const row = q('[data-testid="fleet-quiet-row"][data-project="lease"]')!;
+      expect(row.textContent).toContain("Leasebot");
+      expect(row.textContent).toContain("A dependency check runs on Friday");
+      expect(row.textContent).not.toContain(SHORT);
+      expect(row.textContent).not.toContain(BULLETS[0]);
+      expect(row.querySelector("details")).toBeNull();
+      expect(q('[data-testid="fleet-quiet-row"][data-project="idle"]')).toBeNull();
+    });
+
     it("fix 5: with several tasks under one agent each line carries the small dot and a 12 px indent; a single task has neither", async () => {
       await open({ tasks: read(overview()), needs: read(decision) });
       const dev = [...section("mantaui").querySelectorAll<HTMLElement>('[data-testid="fleet-working-agent"]')][0];
