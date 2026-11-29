@@ -22,7 +22,8 @@ import { errText } from "./agentsView";
 import { FleetDetails, type DetailsItem } from "./FleetDetails";
 import { AgentWho, EndedRow, EndedSection, TaskGroupView, TaskRow } from "./FleetRows";
 import { StopTaskDialog } from "./StopTaskDialog";
-import { fallbackAgentName, fleetHeaderCounts, groupTasks, isTaskRow, needsTop, readBanner, readFleetBy, resumeBlockedReason, rowKey, saveFleetBy, type FleetBy } from "./fleetView";
+import { ProjectsView } from "./FleetProjects";
+import { buildProjectsOverview, fallbackAgentName, fleetHeaderCounts, groupTasks, isTaskRow, needsTop, readBanner, readFleetBy, resumeBlockedReason, rowKey, saveFleetBy, type FleetBy } from "./fleetView";
 import { useAfter, type AgentsRead } from "./useAgentsRead";
 import { useOpenTask } from "./useOpenTask";
 import { AgentBadge } from "../AgentBadge";
@@ -188,9 +189,11 @@ export function FleetPage({
 
   const banner = readBanner({ connected: !offline, hasData: !!data, error: tasks.error, refreshError: tasks.refreshError, updatedAt: tasks.updatedAt }, "Fleet");
   const resumeBlocked = data ? resumeBlockedReason(data.full, data.cap) : null;
-  const top = needsTop(needs.data, agentName);
-  const groups = data ? groupTasks(data.running, by, agentName) : [];
-  const counts = data ? fleetHeaderCounts(data.running) : "";
+  // Projects, on a box that sends `projects`: the director's overview (FleetProjects.tsx). An older box, and the Agents view, keep today's rows.
+  const overview = data && by === "projects" ? buildProjectsOverview({ tasks: data, needs: needs.data, agentName }) : null;
+  const top = overview ? null : needsTop(needs.data, agentName);
+  const groups = data && !overview ? groupTasks(data.running, by, agentName) : [];
+  const counts = data ? (overview ? overview.header : fleetHeaderCounts(data.running)) : "";
 
   const rowFor = (t: FleetTask) => (
     <TaskRow
@@ -269,7 +272,7 @@ export function FleetPage({
                     </span>
                     <span className="whitespace-nowrap text-label font-medium text-accent-tx">Review →</span>
                   </button>
-                ) : data.running.length > 0 ? (
+                ) : (overview ? !overview.anyDecision && !overview.empty : data.running.length > 0) ? (
                   <p data-testid="fleet-calm" className="m-0 mb-8 flex items-start gap-2 text-label leading-snug text-text-muted">
                     <span aria-hidden="true" className="mt-[6px] h-2 w-2 shrink-0 rounded-full bg-ok" />
                     <span>Nothing needs you right now.</span>
@@ -282,37 +285,43 @@ export function FleetPage({
                   </p>
                 )}
 
-                {data.running.length > 0 ? (
-                  groups.map((g) => {
-                    const id = `fleet-g-${g.key || "none"}`;
-                    return (
-                      <TaskGroupView
-                        key={g.key}
-                        group={g}
-                        id={id}
-                        heading={
-                          by === "agents" ? (
-                            <>
-                              <AgentBadge size="sm" agent={{ name: g.label, slug: g.key, color: infoOf(g.key)?.color ?? null }} />
-                              {g.label}
-                            </>
-                          ) : (
-                            g.label
-                          )
-                        }
-                      >
-                        {g.tasks.map(rowFor)}
-                      </TaskGroupView>
-                    );
-                  })
+                {overview ? (
+                  <ProjectsView overview={overview} now={now} offline={offline} infoOf={infoOf} canOpen={canOpen} busyId={busyId} onDetails={setDetailId} onOpen={(row) => void openRow(row)} onOpenNeeds={onOpenNeeds} />
                 ) : (
-                  <div data-testid="fleet-empty" className="max-w-[540px] pb-2 pt-4">
-                    <h2 className="m-0 mb-1 text-body font-semibold tracking-[-0.01em] text-text">Nothing is being worked on</h2>
-                    <p className="m-0 text-body leading-normal text-text-muted">Ask Manta for something in a chat, or mention an agent with @. Work shows up here while it’s in progress.</p>
-                  </div>
-                )}
+                  <>
+                  {data.running.length > 0 ? (
+                    groups.map((g) => {
+                      const id = `fleet-g-${g.key || "none"}`;
+                      return (
+                        <TaskGroupView
+                          key={g.key}
+                          group={g}
+                          id={id}
+                          heading={
+                            by === "agents" ? (
+                              <>
+                                <AgentBadge size="sm" agent={{ name: g.label, slug: g.key, color: infoOf(g.key)?.color ?? null }} />
+                                {g.label}
+                              </>
+                            ) : (
+                              g.label
+                            )
+                          }
+                        >
+                          {g.tasks.map(rowFor)}
+                        </TaskGroupView>
+                      );
+                    })
+                  ) : (
+                    <div data-testid="fleet-empty" className="max-w-[540px] pb-2 pt-4">
+                      <h2 className="m-0 mb-1 text-body font-semibold tracking-[-0.01em] text-text">Nothing is being worked on</h2>
+                      <p className="m-0 text-body leading-normal text-text-muted">Ask Manta for something in a chat, or mention an agent with @. Work shows up here while it’s in progress.</p>
+                    </div>
+                  )}
 
-                <EndedSection ended={data.ended} renderRow={endedRow} />
+                  <EndedSection ended={data.ended} renderRow={endedRow} />
+                  </>
+                )}
               </>
             ) : null}
           </div>

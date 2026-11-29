@@ -35,7 +35,7 @@ import { buildResearchBlock, appendResearchBlock } from "./researchBlock.mjs";
 import { createMutex, writeJsonAtomic } from "./jsonStore.mjs";
 import { isMarkedInternal } from "./internalSessionMarker.mjs";
 import { WORKTREE_AGENT_GRANTS, CAP_ERROR, rootJobOf, countsTowardCap, MAX_RUNNING_JOBS } from "./delegate.mjs";
-import { shapeFleetTasks } from "./agentsFleetTasks.mjs";
+import { recentEndedOf, shapeFleetProjects, shapeFleetTasks } from "./agentsFleetTasks.mjs";
 import { stepsOf } from "./jobProgressView.mjs";
 import { displayTitle } from "./jobTitle.mjs";
 import { readsCommons, modeOrPrivate } from "./knowledge/sharing.mjs";
@@ -1170,6 +1170,7 @@ export function createAgentsEngine({
   suggestions = null, // the agent-suggestion counter (agentSuggestions.mjs): `noteHandoff` is told of every accepted new task for Dev; its work is in the background
   fleetSessions = null, // () → { projects, statusOf(sessionId) } | null: the box's session tree (each project's `tree`) and per-session status — Fleet rows are working sessions
   sessionLines = null, // { read(targets) → Promise<{ [sessionId]: line }> }: the one line each Fleet row shows about what its session is doing
+  projectSummaries = null, // Projects overview: { viewAll() → { [projectSlug]: {state, text, writtenAt, phrases} } } — what the summary writer stored; never awaited on a model
   createScanner = createSecretScanner,
   researchSources = null, // the research sources store (researchSources.mjs): `enabledRows()` feeds the base block of every compiled prompt; null → no block
   loadSecretsStrict: loadSecretsStrictDep = loadSecretsStrict,
@@ -6202,7 +6203,20 @@ export function createAgentsEngine({
       if (endedToday && job.status === "done" && hasBranchWork(job)) verdicts.set(job.id, await branchVerdict(job));
     }
     const proposals = new Set();
-    for (const r of await readChanges()) if (r.state === "pending" && !isExpiredAt(r, t) && r.origin?.kind === "job" && r.origin.rootJobId) proposals.add(r.origin.rootJobId);
+    const decisionProjects = new Map(); // Projects overview: the projects with a decision still waiting (a pending change, a task that ended on one)
+    const noteDecision = (project) => {
+      if (project?.slug) decisionProjects.set(project.slug, project.name ?? project.slug);
+    };
+    for (const r of await readChanges()) {
+      if (r.state !== "pending" || isExpiredAt(r, t) || r.origin?.kind !== "job" || !r.origin.rootJobId) continue;
+      proposals.add(r.origin.rootJobId);
+      const owner = jobs.find((j) => j.id === r.origin.jobId || rootJobOf(j) === r.origin.rootJobId);
+      if (owner) {
+        const slug = owner.project?.slug && PROJECT_RE.test(owner.project.slug) ? owner.project.slug : await projectOf(owner.parentDirectory);
+        if (slug) noteDecision({ slug, name: names.get(slug) ?? slug });
+      }
+    }
+    for (const job of rounds) if (isOpenDecision(job, reviewed)) noteDecision(projectByJob.get(job.id));
     let boxRunning = 0;
     try {
       const all = (await (delegate.loadRecords ?? delegate.loadRecordsStrict)?.()) ?? [];
@@ -6222,17 +6236,43 @@ export function createAgentsEngine({
       boxRunning,
       cap: MAX_RUNNING_JOBS,
     };
-    if (!sessionLines) return shapeFleetTasks({ ...input, sessions });
-    // the lines are read for the rows that exist: shape once to find them, read, shape again with the lines
-    const targets = [];
-    shapeFleetTasks({ ...input, sessions, lineOf: (target) => (target.sessionId ? (targets.push(target), "") : "") });
-    let lines = {};
-    try {
-      lines = (await sessionLines.read(targets)) ?? {};
-    } catch (e) {
-      log.warn?.(`[agents] couldn't read what the sessions are doing: ${e?.message ?? e}`);
+    let shaped;
+    if (!sessionLines) shaped = shapeFleetTasks({ ...input, sessions });
+    else {
+      // the lines are read for the rows that exist: shape once to find them, read, shape again with the lines
+      const targets = [];
+      shapeFleetTasks({ ...input, sessions, lineOf: (target) => (target.sessionId ? (targets.push(target), "") : "") });
+      let lines = {};
+      try {
+        lines = (await sessionLines.read(targets)) ?? {};
+      } catch (e) {
+        log.warn?.(`[agents] couldn't read what the sessions are doing: ${e?.message ?? e}`);
+      }
+      shaped = shapeFleetTasks({ ...input, sessions, lineOf: (target) => (target.sessionId ? (lines[target.sessionId] ?? "") : "") });
     }
-    return shapeFleetTasks({ ...input, sessions, lineOf: (target) => (target.sessionId ? (lines[target.sessionId] ?? "") : "") });
+    // the stored summaries are read as they are: a missing, slow-to-write or broken writer never holds the rows back
+    let summaries = {};
+    try {
+      summaries = (await projectSummaries?.viewAll?.()) ?? {};
+    } catch (e) {
+      log.warn?.(`[agents] couldn't read the project summaries: ${e?.message ?? e}`);
+    }
+    const projects = shapeFleetProjects({ ...input, running: shaped.running, decisionProjects, summaryOf: (slug) => summaries[slug] ?? null });
+    return { ...shaped, projects };
+  }
+
+  /** The tasks of one project that ended in the last 7 days, newest first (≤ 15): what the summary writer is told landed. */
+  async function projectRecentEnded(slug) {
+    const rounds = newestRounds(await readSpecialistJobs());
+    const names = await projectNames();
+    const projectOf = projectCache();
+    const reviewed = new Set((await readFleet()).reviewed);
+    const slugOf = new Map();
+    for (const job of rounds) {
+      const s = job.project?.slug && PROJECT_RE.test(job.project.slug) ? job.project.slug : await projectOf(job.parentDirectory);
+      slugOf.set(job.id, s ? { slug: s, name: names.get(s) ?? s } : null);
+    }
+    return recentEndedOf({ rounds, now: now(), slug, projectOf: (job) => slugOf.get(job.id) ?? null, stillNeedsYou: (job) => isOpenDecision(job, reviewed) });
   }
 
   /**
@@ -7330,6 +7370,7 @@ export function createAgentsEngine({
     fleetSeen,
     needsYou,
     fleetTasks,
+    projectRecentEnded,
     reviewDone,
     openedTask,
     questions,

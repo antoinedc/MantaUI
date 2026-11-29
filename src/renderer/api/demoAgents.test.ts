@@ -2,7 +2,8 @@
 
 import { describe, expect, it } from "vitest";
 import { changeAuthor, changedLineCount, diffRows } from "../agentChange.js";
-import { demoFleet, demoHistory, demoNeedsYou, demoProfile, demoResearchLine } from "./demoAgents.js";
+import { buildProjectsOverview } from "../agents/fleetView.js";
+import { demoFleet, demoHistory, demoNeedsYou, demoProfile, demoProjectsNeeds, demoProjectsTasks, demoResearchLine } from "./demoAgents.js";
 
 const NOW = Date.UTC(2025, 9, 20, 12);
 
@@ -70,6 +71,21 @@ describe("demoAgents", () => {
   it("each seat's access map names its own project's memory", () => {
     const seats = demoProfile("seo").seats;
     for (const s of seats) expect(s.memory.map((m) => m.label)).toContain(`${s.projectName} memory`);
+  });
+
+  it("the Projects overview scenarios tell three stories: busy, waiting on you, quiet", () => {
+    const build = (scenario: "busy" | "waiting" | "quiet") => buildProjectsOverview({ tasks: demoProjectsTasks(NOW, scenario), needs: demoProjectsNeeds(NOW, scenario), agentName: (s) => s })!;
+    const busy = build("busy");
+    expect(busy.sections.map((s) => [s.name, s.status])).toEqual([["Manta", "in-progress"], ["Tenanture", "in-progress"]]);
+    expect(busy.sections[0].working.map((a) => [a.agentSlug, a.lines.length])).toEqual([["dev", 2], ["design", 1]]);
+    expect(busy.sections[1].question).not.toBeNull();
+    expect(busy.quiet.map((q) => q.name)).toEqual(expect.arrayContaining(["Ronda", "Capo"]));
+    const waiting = build("waiting");
+    expect(waiting.sections.map((s) => [s.name, s.status])).toEqual([["Capo", "waiting"], ["Manta", "in-progress"]]);
+    expect(waiting.sections[0].working).toEqual([]);
+    const quiet = build("quiet");
+    expect(quiet.empty).toBe(true);
+    expect(quiet.quiet.length).toBeGreaterThanOrEqual(3);
   });
 
   it("the profile's sources line is served only when asked for (`&researchLine`), so the committed Research-tab baseline doesn't move", () => {

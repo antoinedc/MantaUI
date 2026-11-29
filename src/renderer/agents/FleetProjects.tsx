@@ -1,0 +1,261 @@
+// ===== Fleet → Projects overview (docs/superpowers/specs/2026-11-29-fleet-projects-overview.md, mockup projects-overview.html "First version") =====
+//
+// Per project: one status (words, from facts), a summary the box wrote (or a factual line with a state note), the decision card, the
+// open-question line, and "Working now" — the only place a running task appears: each agent's NAME once, then one line per task (its
+// phrase, how long it has run, Open session). Idle projects are one line under "Quiet". The page is only about what is current: no ended
+// or paused rows are listed here (round 3), so there is no Ended today, no Resume and no <details>.
+//
+// The decisions (status, order, lines, counts) are the shared pure builder's (`buildProjectsOverview`); this file only draws them.
+// Every class is written out in full: Tailwind only generates what it can read. Layout comes from the list's own width (container
+// queries on the page column), never from the window.
+
+import { AlertCircle } from "lucide-react";
+import type { AgentInfo, FleetTask } from "../../shared/types";
+import { AgentBadge } from "../AgentBadge";
+import { formatTimerDuration } from "../chatUtils";
+import { relativeAgo } from "../jobProgress";
+import { fallbackAgentName, projectFactualLine, UNREACHABLE_TITLE, type ProjectsOverviewView } from "./fleetView";
+
+type Section = ProjectsOverviewView["sections"][number];
+type WorkingAgent = Section["working"][number];
+type Decision = NonNullable<Section["decision"]>;
+
+const ACTION_BTN =
+  "inline-flex min-h-7 items-center whitespace-nowrap rounded-sm border-0 bg-transparent px-2 text-label font-medium text-accent-tx hover:bg-fill-hover focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-50";
+
+export type ProjectsViewProps = {
+  overview: ProjectsOverviewView;
+  now: number;
+  offline: boolean;
+  infoOf: (slug: string) => AgentInfo | undefined;
+  canOpen: (row: FleetTask) => boolean;
+  busyId: string | null;
+  onDetails: (key: string) => void;
+  onOpen: (row: FleetTask) => void;
+  onOpenNeeds: () => void;
+};
+
+/** One project's status: always words, never colour alone. A decision is the solid red label. */
+function Status({ waiting }: { waiting: boolean }) {
+  if (waiting) {
+    return (
+      <span data-testid="fleet-project-status" className="inline-flex min-h-6 items-center gap-[6px] whitespace-nowrap rounded-xs bg-danger px-2 py-[2px] text-meta font-semibold text-on-accent">
+        <AlertCircle size={13} aria-hidden="true" className="shrink-0" />
+        Waiting on you
+      </span>
+    );
+  }
+  return (
+    <span data-testid="fleet-project-status" className="inline-flex min-h-6 items-center gap-[6px] whitespace-nowrap text-label font-medium text-text">
+      <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full bg-ok" />
+      In progress
+    </span>
+  );
+}
+
+function DecisionCard({ decision, now, onOpenNeeds }: { decision: Decision; now: number; onOpenNeeds: () => void }) {
+  const sub = `${decision.who} is waiting for your decision · ${relativeAgo(now - decision.at)}${decision.more > 0 ? ` · and ${decision.more} more` : ""}`;
+  return (
+    <button
+      type="button"
+      data-testid="fleet-decision"
+      onClick={onOpenNeeds}
+      className="mt-[14px] flex w-full flex-wrap items-center gap-x-4 gap-y-2 rounded-md border border-border bg-bg-soft px-[14px] py-[10px] text-left text-text shadow-sm [border-left:var(--need-edge-w)_solid_var(--danger)] hover:border-border-strong hover:[border-left-color:var(--danger)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+    >
+      <span className="min-w-[15rem] flex-1">
+        <span className="block break-words text-body font-semibold leading-snug">{decision.title}</span>
+        <span className="mt-[2px] block break-words text-label text-text-muted">{sub}</span>
+      </span>
+      <span className="whitespace-nowrap text-label font-medium text-accent-tx">Review →</span>
+    </button>
+  );
+}
+
+function Working({ working, emptyText, now, offline, infoOf, canOpen, busyId, onDetails, onOpen }: { working: WorkingAgent[]; emptyText: string } & Pick<ProjectsViewProps, "now" | "offline" | "infoOf" | "canOpen" | "busyId" | "onDetails" | "onOpen">) {
+  const off = offline ? UNREACHABLE_TITLE : undefined;
+  return (
+    <div data-testid="fleet-working" className="mt-6">
+      <h3 className="m-0 mb-2 text-meta font-semibold text-text-muted">Working now</h3>
+      {working.length === 0 ? (
+        <p data-testid="fleet-working-none" className="m-0 text-label leading-[1.45] text-text-muted">
+          {emptyText}
+        </p>
+      ) : (
+        <ul className="m-0 list-none p-0">
+          {working.map((a) => {
+            const info = infoOf(a.agentSlug);
+            const name = info?.name || a.name || fallbackAgentName(a.agentSlug);
+            return (
+              <li key={a.agentSlug} data-testid="fleet-working-agent" className="flex items-start gap-[10px] py-[10px] [&+&]:border-t [&+&]:border-border-subtle">
+                <span className="mt-px">
+                  <AgentBadge size="md" agent={{ name, slug: a.agentSlug, color: info?.color ?? null }} />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div data-testid="fleet-working-name" className="text-label font-semibold leading-6 text-text">
+                    {name}
+                  </div>
+                  <ul className="m-0 list-none p-0">
+                    {a.lines.map((l) => {
+                      const key = l.key;
+                      // several tasks by one agent: a small dot before each line and the text indented 12 px (the mockup's `.jobs.multi`)
+                      const several = a.lines.length > 1;
+                      return (
+                        <li
+                          key={key}
+                          data-testid="fleet-working-line"
+                          data-row={key}
+                          data-marker={several ? "dot" : undefined}
+                          className={`mt-[6px] flex flex-wrap items-center gap-x-4 gap-y-[2px] first:mt-0 [@container(min-width:560px)]:flex-nowrap${several ? " relative pl-3 before:absolute before:left-0 before:top-[7px] before:h-[5px] before:w-[5px] before:rounded-full before:bg-text-faint before:content-['']" : ""}`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => onDetails(key)}
+                            aria-label={`Details: ${l.text}`}
+                            className="m-0 flex min-h-7 min-w-0 max-w-full flex-1 items-center rounded-xs border-0 bg-transparent p-0 text-left text-label leading-snug text-text [overflow-wrap:anywhere] hover:underline hover:decoration-border-strong hover:underline-offset-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                          >
+                            {l.text}
+                          </button>
+                          <span className="inline-flex items-center gap-2 text-meta tabular-nums text-text-muted">
+                            <span>{formatTimerDuration(now - l.startedAt)}</span>
+                            {canOpen(l.task) && (
+                              <button
+                                type="button"
+                                onClick={() => onOpen(l.task)}
+                                disabled={offline || busyId === key}
+                                title={off}
+                                aria-label={`Open session: ${l.text}`}
+                                className={`${ACTION_BTN} -ml-1`}
+                              >
+                                {busyId === key ? "Opening…" : "Open session"}
+                              </button>
+                            )}
+                          </span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function SummaryBlock({ section, now }: { section: Section; now: number }) {
+  const summary = section.summary;
+  const agents = new Set(section.running.map((t) => t.agentSlug)).size;
+  const fallback = projectFactualLine({ agents, waiting: section.status === "waiting", doneToday: section.finishedToday });
+  if (summary?.text && summary.writtenAt != null) {
+    return (
+      <p data-testid="fleet-summary" className="m-0 mt-[14px] max-w-[72ch] text-prose leading-[1.55] text-text [text-wrap:pretty]">
+        {summary.text}
+        <span className="mt-1 block text-meta text-text-muted" title="Written by Manta from this project’s sessions and tasks">
+          Summary by Manta · updated {relativeAgo(now - summary.writtenAt)}
+        </span>
+      </p>
+    );
+  }
+  const note = summary?.state === "writing" ? "Writing a fresh summary…" : summary?.state === "failed" ? "Couldn’t write a summary just now. Manta tries again in a few minutes." : null;
+  return (
+    <p data-testid="fleet-summary" className="m-0 mt-[14px] max-w-[72ch] text-prose leading-[1.55] text-text-muted [text-wrap:pretty]">
+      {fallback}
+      {note && <span className="mt-1 block text-meta text-text-muted">{note}</span>}
+    </p>
+  );
+}
+
+const sectionWrap = "min-w-0";
+const heading = "m-0 break-words text-title font-semibold tracking-[-0.015em] text-text [overflow-wrap:anywhere]";
+
+export function ProjectsView(props: ProjectsViewProps) {
+  const { overview, now, onOpenNeeds } = props;
+  const working = { now, offline: props.offline, infoOf: props.infoOf, canOpen: props.canOpen, busyId: props.busyId, onDetails: props.onDetails, onOpen: props.onOpen };
+  return (
+    <>
+      {overview.loose && (
+        <section data-testid="fleet-untied" aria-labelledby="fleet-untied-h" className="mb-8">
+          <h2 id="fleet-untied-h" className={heading}>
+            Not tied to a project
+          </h2>
+          <DecisionCard decision={overview.loose} now={now} onOpenNeeds={onOpenNeeds} />
+        </section>
+      )}
+
+      {overview.empty ? (
+        <div data-testid="fleet-empty" className="max-w-[540px] pb-2 pt-4">
+          <h2 className="m-0 mb-1 text-body font-semibold tracking-[-0.01em] text-text">No project is active</h2>
+          <p className="m-0 text-body leading-normal text-text-muted">Nothing is running and nothing is waiting for you. Ask Manta for something in a chat, or mention an agent with @. Projects show up here while work is going on.</p>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-10">
+          {overview.sections.map((s) => {
+            const id = `fleet-p-${s.slug}`;
+            return (
+              <section key={s.slug} data-testid="fleet-project" data-project={s.slug} aria-labelledby={id} className={sectionWrap}>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-[6px] border-b border-border-subtle pb-[10px]">
+                  <h2 id={id} className={heading}>
+                    {s.name}
+                  </h2>
+                  <Status waiting={s.status === "waiting"} />
+                </div>
+                <SummaryBlock section={s} now={now} />
+                {s.decision && <DecisionCard decision={s.decision} now={now} onOpenNeeds={onOpenNeeds} />}
+                {s.question && (
+                  <p data-testid="fleet-question" className="m-0 mt-3 flex items-start gap-2 text-label leading-[1.45] text-text-muted">
+                    <span aria-hidden="true" className="mt-[6px] h-2 w-2 shrink-0 rounded-full bg-accent" />
+                    <span>
+                      Open question, work carries on: {s.question.text}{" "}
+                      <button type="button" onClick={onOpenNeeds} className="m-0 inline-flex min-h-7 items-center whitespace-nowrap rounded-xs border-0 bg-transparent p-0 text-label font-medium text-accent-tx hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
+                        Answer →
+                      </button>
+                    </span>
+                  </p>
+                )}
+                <Working
+                  working={s.working}
+                  emptyText={s.status === "waiting" ? `Nobody is working on ${s.name} right now — it’s waiting on your decision.` : `Nobody is working on ${s.name} right now.`}
+                  {...working}
+                />
+              </section>
+            );
+          })}
+          {overview.unassigned && (
+            <section data-testid="fleet-project-none" aria-labelledby="fleet-p-none" className={sectionWrap}>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-[6px] border-b border-border-subtle pb-[10px]">
+                <h2 id="fleet-p-none" className={heading}>
+                  Not in a project
+                </h2>
+              </div>
+              <p data-testid="fleet-factual" className="m-0 mt-[14px] max-w-[72ch] text-prose leading-[1.55] text-text-muted">
+                {projectFactualLine({ agents: new Set(overview.unassigned.running.map((t) => t.agentSlug)).size, waiting: false, doneToday: 0 })}
+              </p>
+              <Working working={overview.unassigned.working} emptyText="" {...working} />
+            </section>
+          )}
+        </div>
+      )}
+
+      {overview.quiet.length > 0 && (
+        <section data-testid="fleet-quiet" aria-labelledby="fleet-quiet-h" className="mt-10">
+          <div className="mb-2 flex flex-wrap items-baseline gap-x-[10px]">
+            <h2 id="fleet-quiet-h" className="m-0 text-body font-semibold tracking-[-0.01em] text-text">
+              Quiet
+            </h2>
+          </div>
+          <ul className="m-0 list-none border-t border-border-subtle p-0">
+            {overview.quiet.map((r) => (
+              <li key={r.slug} data-testid="fleet-quiet-row" data-project={r.slug} className="grid gap-x-4 gap-y-[2px] border-b border-border-subtle py-[10px] [grid-template-columns:minmax(0,1fr)] [@container(min-width:560px)]:items-baseline [@container(min-width:560px)]:[grid-template-columns:180px_minmax(0,1fr)_auto]">
+                <span className="break-words text-body font-semibold text-text">{r.name}</span>
+                <span className="text-label leading-[1.45] text-text-muted">{r.text}</span>
+                {r.at != null && <span className="whitespace-nowrap text-meta text-text-muted">{relativeAgo(now - r.at)}</span>}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+    </>
+  );
+}

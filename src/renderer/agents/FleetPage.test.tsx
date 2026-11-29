@@ -6,7 +6,7 @@
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
-import type { AgentInfo, DelegateJob, FleetEnded, FleetTask, FleetTasks, NeedsYou } from "../../shared/types";
+import type { AgentInfo, DelegateJob, FleetEnded, FleetProject, FleetTask, FleetTasks, NeedsYou } from "../../shared/types";
 import { refreshModelCatalog } from "../modelCatalog";
 import { resetPackageAgentsForTest } from "../packageAgents";
 import { installMockApi, mount, resetStore, type Harness, type MockApi } from "../testHarness";
@@ -741,6 +741,240 @@ describe("FleetPage", () => {
       await click(byLabel("Details: Fleet: one row per session"));
       expect(qa('[data-testid="fleet-details-sub"]').map((s) => s.textContent)).toEqual([expect.stringContaining("Fix the footer"), expect.stringContaining("Audit the pricing page")]);
       expect(qa('[data-testid="fleet-details-sub"]')[0].textContent).toContain("Didn’t finish");
+    });
+  });
+  // ===== Fleet → Projects overview (docs/superpowers/specs/2026-11-29-fleet-projects-overview.md) =====
+  describe("Projects overview", () => {
+    const DAY = 86_400_000;
+    const proj = (slug: string, name: string, over: Partial<FleetProject> = {}): FleetProject => ({ slug, name, summary: null, lastEnded: null, activeWithin7d: true, ...over });
+    const run = (over: Partial<FleetTask> = {}) => task({ project: "mantaui", projectName: "MantaUI", ...over });
+    const stored = { state: "ready" as const, text: "The file browser upgrade is about a third done.", writtenAt: NOW - 12 * MIN, phrases: {} as Record<string, string> };
+    const overview = (over: Partial<FleetTasks> = {}): FleetTasks => ({
+      asOf: NOW,
+      running: [
+        run({ jobId: "a1", title: "Let Manta hand work to agents more than once per request", startedAt: NOW - 18 * MIN }),
+        run({ jobId: "a2", title: "Fix the crash on reopen", startedAt: NOW - 9 * MIN }),
+        run({ jobId: "b1", title: "Mock up a simpler agent profile page", agentSlug: "pd", startedAt: NOW - 22 * MIN }),
+        run({ jobId: "e1", title: "Upgrade the file tree", project: "ethernal", projectName: "Ethernal", startedAt: NOW - 34 * MIN }),
+        run({ jobId: "p1", title: "Split trading settings by market", project: "poly", projectName: "Polymarket-mm", status: "paused-by-you", pausedAt: NOW - DAY }),
+      ],
+      ended: [ended({ jobId: "x1", title: "Ended earlier today", project: "mantaui", projectName: "MantaUI" })],
+      cap: 10,
+      full: false,
+      projects: [
+        proj("mantaui", "MantaUI", { summary: { ...stored, phrases: { a1: "Letting agents take on several jobs at once" } } }),
+        proj("ethernal", "Ethernal"),
+        proj("capo", "Capo", { summary: { ...stored, text: "Exports now carry speaker names. The last check ran out of time." } }),
+        proj("poly", "Polymarket-mm"),
+        proj("ronda", "Ronda", { lastEnded: { title: "Pricing page wording", sentence: "Its report is in the chat that asked.", endedAt: NOW - 8 * 3_600_000 } }),
+      ],
+      ...over,
+    });
+    const decision = needs({ reviews: [{ jobId: "r1", agentSlug: "dev", project: "capo", name: "Give the audio test more time, or drop it?", finishedAt: NOW - 2 * 3_600_000, filesChanged: 0, branch: null, resultText: "", reason: "Needs a decision", endedBlocked: true }] });
+    const sections = () => qa('[data-testid="fleet-project"]');
+    const section = (slug: string) => q(`[data-testid="fleet-project"][data-project="${slug}"]`)!;
+    const statusOf = (slug: string) => q(`[data-project="${slug}"] [data-testid="fleet-project-status"]`)?.textContent;
+
+    it("AC-1/2/3/5/9: Waiting on you first, then In progress (most running first); every status is a word; idle ones are Quiet lines", async () => {
+      await open({ tasks: read(overview()), needs: read(decision) });
+      expect(sections().map((s) => [s.dataset.project, statusOf(s.dataset.project!)])).toEqual([["capo", "Waiting on you"], ["mantaui", "In progress"], ["ethernal", "In progress"]]);
+      const quiet = qa('[data-testid="fleet-quiet-row"]');
+      expect(quiet.map((r) => r.dataset.project).sort()).toEqual(["poly", "ronda"]);
+      expect(q('[data-testid="fleet-quiet-row"][data-project="poly"]')?.textContent).toContain("Paused by you: Split trading settings by market");
+      expect(q('[data-testid="fleet-quiet-row"][data-project="ronda"]')?.textContent).toContain("Pricing page wording: its report is in the chat that asked.");
+    });
+
+    it("the Quiet heading is just 'Quiet', and no count text sits beside it", async () => {
+      await open({ tasks: read(overview()), needs: read(decision) });
+      const h = q('[data-testid="fleet-quiet"] h2')!;
+      expect(h.textContent).toBe("Quiet");
+      expect(h.parentElement!.textContent).toBe("Quiet");
+      expect(text()).not.toMatch(/nothing running/i);
+    });
+
+    it("AC-25 (round 3): no Ended today section, no paused or ended row is listed, no <details> on the page", async () => {
+      await open({ tasks: read(overview()), needs: read(decision) });
+      const column = q('[data-testid="fleet-column"]')!.textContent!; // (the closed Stop dialog's own text mentions Ended today)
+      expect(column).not.toContain("Ended today");
+      expect(column).not.toContain("Ended earlier today");
+      expect(qa("details")).toHaveLength(0);
+      expect(qa('[data-testid="fleet-ended-row"]')).toHaveLength(0);
+      expect(qa('[data-testid="fleet-task-row"]')).toHaveLength(0);
+      expect(column).not.toMatch(/Resume/);
+    });
+
+    it("AC-7/8: the header counts projects, agents and tasks; the calm line shows only when no decision waits", async () => {
+      await open({ tasks: read(overview()), needs: read(decision) });
+      expect(q('[data-testid="fleet-header-counts"]')?.textContent).toBe("3 active projects · 2 agents on 4 tasks");
+      expect(q('[data-testid="fleet-calm"]')).toBeNull();
+      expect(q('[data-testid="fleet-needs-card"]')).toBeNull(); // the page-top decisions card is gone in Projects
+      h!.unmount();
+      await open({ tasks: read(overview()), needs: read(needs()) });
+      expect(q('[data-testid="fleet-calm"]')?.textContent).toBe("Nothing needs you right now.");
+    });
+
+    it("AC-10/11/12/13: the summary with its time, or the factual line with a state note; a stored summary keeps showing under a newer attempt", async () => {
+      const t = overview();
+      await open({ tasks: read(t), needs: read(decision) });
+      expect(q('[data-project="mantaui"] [data-testid="fleet-summary"]')?.textContent).toContain("The file browser upgrade is about a third done.");
+      expect(q('[data-project="mantaui"] [data-testid="fleet-summary"]')?.textContent).toContain("Summary by Manta · updated 12m ago");
+      // nothing stored, being written
+      h!.unmount();
+      await open({ tasks: read(overview({ projects: [proj("mantaui", "MantaUI", { summary: { state: "writing", text: null, writtenAt: null, phrases: {} } }), proj("ethernal", "Ethernal")] })), needs: read(needs()) });
+      expect(q('[data-project="mantaui"] [data-testid="fleet-summary"]')?.textContent).toContain("2 agents are working on this project. 1 task finished today.");
+      expect(q('[data-project="mantaui"] [data-testid="fleet-summary"]')?.textContent).toContain("Writing a fresh summary…");
+      // no summary yet at all: the factual line, no state note
+      expect(q('[data-project="ethernal"] [data-testid="fleet-summary"]')?.textContent).toBe("1 agent is working on this project.");
+      // failed, nothing stored
+      h!.unmount();
+      await open({ tasks: read(overview({ projects: [proj("mantaui", "MantaUI", { summary: { state: "failed", text: null, writtenAt: null, phrases: {} } })] })), needs: read(needs()) });
+      expect(q('[data-project="mantaui"] [data-testid="fleet-summary"]')?.textContent).toContain("Couldn’t write a summary just now. Manta tries again in a few minutes.");
+      // stored + a newer attempt failed or writing: the stored text and time keep showing
+      for (const state of ["writing", "failed"] as const) {
+        h!.unmount();
+        await open({ tasks: read(overview({ projects: [proj("mantaui", "MantaUI", { summary: { ...stored, state } })] })), needs: read(needs()) });
+        expect(q('[data-project="mantaui"] [data-testid="fleet-summary"]')?.textContent).toContain("The file browser upgrade is about a third done.");
+        expect(q('[data-project="mantaui"] [data-testid="fleet-summary"]')?.textContent).toContain("updated 12m ago");
+      }
+    });
+
+    it("AC-14: status, decision card and Working now show whatever the summary state is", async () => {
+      await open({ tasks: read(overview({ projects: [proj("mantaui", "MantaUI", { summary: { state: "writing", text: null, writtenAt: null, phrases: {} } }), proj("capo", "Capo", { summary: { state: "failed", text: null, writtenAt: null, phrases: {} } })] })), needs: read(decision) });
+      expect(statusOf("capo")).toBe("Waiting on you");
+      expect(section("capo").textContent).toContain("Give the audio test more time, or drop it?");
+      expect(section("mantaui").textContent).toContain("Dev");
+      expect(section("mantaui").textContent).toContain("Let Manta hand work to agents more than once per request");
+    });
+
+    it("AC-23: Working now lists the agent once (name only), then one line per task — phrase else title, how long, Open session; no 'tasks at once' text", async () => {
+      await open({ tasks: read(overview()), needs: read(decision) });
+      const w = section("mantaui").querySelector<HTMLElement>('[data-testid="fleet-working"]')!;
+      const agents = [...w.querySelectorAll<HTMLElement>('[data-testid="fleet-working-agent"]')];
+      expect(agents.map((a) => a.querySelector('[data-testid="fleet-working-name"]')?.textContent)).toEqual(["Dev", "Product Designer"]);
+      const lines = [...agents[0].querySelectorAll<HTMLElement>('[data-testid="fleet-working-line"]')];
+      expect(lines.map((l) => l.querySelector("button")?.textContent)).toEqual(["Fix the crash on reopen", "Letting agents take on several jobs at once"]);
+      expect(lines[0].textContent).toContain("9m");
+      expect(text()).not.toMatch(/tasks at once/i);
+      expect(w.textContent!.match(/Dev/g)).toHaveLength(1);
+    });
+
+    it("AC-23: a phrase opens that task's Details; Open session opens its session", async () => {
+      await open({ tasks: read(overview()), needs: read(decision) });
+      await click(byLabel("Details: Fix the crash on reopen"));
+      expect(q('[data-testid="fleet-details"]')?.textContent).toContain("Fix the crash on reopen");
+      await click(byLabel("Open session: Fix the crash on reopen"));
+      expect(api.calls.delegateOpenSession).toEqual([[{ jobId: "a2" }]]);
+    });
+
+    it("AC-23: with nothing running the project names itself in the sentence (the user's wording)", async () => {
+      await open({ tasks: read(overview()), needs: read(decision) });
+      expect(section("capo").textContent).toContain("Nobody is working on Capo right now — it’s waiting on your decision.");
+      expect(text()).not.toContain("No one is working");
+      h!.unmount();
+      await open({ tasks: read(overview({ running: [], projects: [proj("mantaui", "MantaUI")] })), needs: read(needs({ reviews: [{ ...decision.reviews[0], project: "mantaui" }] })) });
+      expect(section("mantaui").textContent).toContain("Nobody is working on MantaUI right now — it’s waiting on your decision.");
+    });
+
+    it("AC-24: the decision card names the newest decision, who waits and 'and N more'; Review → opens Needs you", async () => {
+      const second = { ...decision.reviews[0], jobId: "r2", name: "Older ask", finishedAt: NOW - 5 * 3_600_000 };
+      await open({ tasks: read(overview()), needs: read(needs({ reviews: [decision.reviews[0], second] })) });
+      const card = q('[data-project="capo"] [data-testid="fleet-decision"]')!;
+      expect(card.textContent).toContain("Give the audio test more time, or drop it?");
+      expect(card.textContent).toContain("Dev is waiting for your decision · 2h ago · and 1 more");
+      await click(card);
+      expect(onOpenNeeds).toHaveBeenCalledTimes(1);
+    });
+
+    it("AC-4: an open question never changes the status; its line has Answer → to Needs you; none for a project without a section", async () => {
+      const question = { id: "tq1", project: "ethernal", state: "open", askedAt: NOW - 6 * MIN, questions: [{ question: "Should Dev rebuild search-as-you-type?", options: [], multiple: false }] } as never;
+      await open({ tasks: read(overview()), needs: read(needs({ questions: [question] })) });
+      expect(statusOf("ethernal")).toBe("In progress");
+      const line = q('[data-project="ethernal"] [data-testid="fleet-question"]')!;
+      expect(line.textContent).toContain("Open question, work carries on: Should Dev rebuild search-as-you-type?");
+      await click(byText("Answer →"));
+      expect(onOpenNeeds).toHaveBeenCalledTimes(1);
+      h!.unmount();
+      const forQuiet = { id: "tq2", project: "ronda", state: "open", askedAt: NOW, questions: [{ question: "Hidden question?", options: [], multiple: false }] } as never;
+      await open({ tasks: read(overview()), needs: read(needs({ questions: [forQuiet] })) });
+      expect(text()).not.toContain("Hidden question?");
+    });
+
+    it("AC-26/27: rows with no project sit under 'Not in a project' (no summary); decisions with no project show one 'Not tied to a project' card on top", async () => {
+      const loose = task({ jobId: "l1", title: "Loose task", project: null, projectName: null });
+      const ask = { id: "cq", slug: "pd", agentName: "Product Designer", sessionId: "s", question: "Which colour?", options: [], askedAt: NOW - 3 * MIN };
+      await open({ tasks: read(overview({ running: [loose] , projects: [] })), needs: read(needs({ chatQuestions: [ask] })) });
+      const top = q('[data-testid="fleet-untied"]')!;
+      expect(top.textContent).toContain("Not tied to a project");
+      expect(top.textContent).toContain("Which colour?");
+      expect(top.compareDocumentPosition(q('[data-testid="fleet-project-none"]')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(q('[data-testid="fleet-project-none"]')?.textContent).toContain("Not in a project");
+      expect(q('[data-testid="fleet-project-none"]')?.textContent).toContain("Loose task");
+      expect(q('[data-testid="fleet-project-none"] [data-testid="fleet-summary"]')).toBeNull();
+      expect(q('[data-testid="fleet-empty"]')).toBeNull();
+    });
+
+    it("zero sections: the empty state, then Quiet; header empty", async () => {
+      await open({ tasks: read(overview({ running: [], projects: [proj("ronda", "Ronda", { lastEnded: { title: "Pricing page wording", sentence: "Its report is in the chat that asked.", endedAt: NOW - 8 * 3_600_000 } })] })), needs: read(needs()) });
+      expect(q('[data-testid="fleet-empty"]')?.textContent).toContain("No project is active");
+      expect(q('[data-testid="fleet-header-counts"]')).toBeNull();
+      expect(q('[data-testid="fleet-quiet-row"]')?.textContent).toContain("Ronda");
+    });
+
+    it("AC-30: an older box (no `projects`) shows today's grouped rows exactly as before", async () => {
+      await open({ tasks: read(tasksData()) });
+      expect(qa('[data-testid="fleet-group"]').map((g) => g.dataset.group)).toEqual(["mantaui", "ethernal", "capo"]);
+      expect(qa('[data-testid="fleet-project"]')).toHaveLength(0);
+    });
+
+    it("the Agents view is unchanged even on a box that sends `projects`", async () => {
+      await open({ tasks: read(overview()), needs: read(decision) });
+      await click(byText("Agents"));
+      expect(qa('[data-testid="fleet-group"]').map((g) => g.dataset.group)).toEqual(["dev", "pd"]);
+      expect(text()).toContain("Ended today");
+    });
+
+    it("AC-31: with the box unreachable, Open session is disabled with the reason as its title", async () => {
+      resetStore({ usage: [], jobs: {}, jobSkew: {}, drafts: [], connectionState: { state: "disconnected" } } as never);
+      await open({ tasks: read(overview()), needs: read(decision) });
+      const b = byLabel("Open session: Fix the crash on reopen")!;
+      expect(b.disabled).toBe(true);
+      expect(b.title).toBe("Unavailable until the box is reachable");
+    });
+
+    it("fix 5: with several tasks under one agent each line carries the small dot and a 12 px indent; a single task has neither", async () => {
+      await open({ tasks: read(overview()), needs: read(decision) });
+      const dev = [...section("mantaui").querySelectorAll<HTMLElement>('[data-testid="fleet-working-agent"]')][0];
+      const multi = [...dev.querySelectorAll<HTMLElement>('[data-testid="fleet-working-line"]')];
+      expect(multi).toHaveLength(2);
+      for (const li of multi) {
+        expect(li.dataset.marker).toBe("dot");
+        expect(li.className).toContain("pl-3");
+        expect(li.className).toContain("before:h-[5px]");
+        expect(li.className).toContain("before:w-[5px]");
+        expect(li.className).toContain("before:rounded-full");
+        expect(li.className).toContain("before:bg-text-faint");
+        expect(li.className).toContain("before:top-[7px]");
+      }
+      const single = q('[data-project="mantaui"] [data-testid="fleet-working-agent"]:nth-of-type(2) [data-testid="fleet-working-line"]')!;
+      expect(single.dataset.marker).toBeUndefined();
+      expect(single.className).not.toContain("pl-3");
+      expect(single.className).not.toContain("before:rounded-full");
+    });
+
+    it("fix 6: the Waiting on you label uses the circle-with-! icon Needs you uses (lucide alert-circle, size 13)", async () => {
+      await open({ tasks: read(overview()), needs: read(decision) });
+      const svg = q('[data-project="capo"] [data-testid="fleet-project-status"] svg')!;
+      expect(svg.getAttribute("class")).toContain("lucide-circle-alert");
+      expect(svg.getAttribute("width")).toBe("13");
+      expect(svg.getAttribute("height")).toBe("13");
+      expect(svg.getAttribute("class")).not.toContain("lucide-hand");
+    });
+
+    it("AC-32: keyboard order inside a project is heading → decision card → phrase → Open session", async () => {
+      await open({ tasks: read(overview()), needs: read(decision) });
+      const label = (e: Element) => (e.tagName === "H2" ? "h2" : (e.getAttribute("data-testid") === "fleet-decision" ? "decision" : e.getAttribute("aria-label")));
+      expect([...section("capo").querySelectorAll("h2, button")].map(label)).toEqual(["h2", "decision"]);
+      expect([...section("mantaui").querySelectorAll("h2, button")].map(label).slice(0, 3)).toEqual(["h2", "Details: Fix the crash on reopen", "Open session: Fix the crash on reopen"]);
     });
   });
 });

@@ -880,6 +880,67 @@ test("fleetTasks (agents:tasks): in-progress and paused tasks, today's ended one
   }
 });
 
+test("fleetTasks (Projects overview): `projects` lists the projects with something to show, with the stored summary state and the last ended task; a decision-only project is listed; a hung or broken writer changes nothing", async () => {
+  const summary = { state: "ready", text: "The site is moving.", writtenAt: T0 - 60_000, phrases: { run: "Doing a thing" } };
+  const f = await fixture({ extra: { projectSummaries: { viewAll: async () => ({ "site-aaaaaaaaaa": summary }) } } });
+  try {
+    await f.engine.init();
+    const DAYS = 86_400_000;
+    f.w.jobs = [
+      job({ id: "run", status: "running", finishedAt: null, startedAt: T0 - 600_000 }),
+      job({ id: "recent", title: "Fix page numbers", parentDirectory: "/repo/site", createdAt: T0 - 3 * DAYS - 3600_000, startedAt: T0 - 3 * DAYS - 3600_000, finishedAt: T0 - 3 * DAYS }),
+      job({ id: "blocked", parentDirectory: "/repo/api", endedBlocked: true, decision: DECISION, createdAt: T0 - 10 * DAYS - 3600_000, startedAt: T0 - 10 * DAYS - 3600_000, finishedAt: T0 - 10 * DAYS }),
+    ];
+    const t = await f.engine.fleetTasks();
+    const byslug = Object.fromEntries(t.projects.map((p) => [p.slug, p]));
+    assert.deepEqual(Object.keys(byslug).sort(), ["api-bbbbbbbbbb", "site-aaaaaaaaaa"]);
+    assert.deepEqual(byslug["site-aaaaaaaaaa"].summary, summary);
+    assert.equal(byslug["site-aaaaaaaaaa"].activeWithin7d, true);
+    assert.equal(byslug["site-aaaaaaaaaa"].lastEnded.endedAt, T0 - 3 * DAYS);
+    assert.equal(byslug["api-bbbbbbbbbb"].summary, null);
+    assert.equal(byslug["api-bbbbbbbbbb"].activeWithin7d, false, "listed only because its decision is still open");
+    assert.equal(byslug["api-bbbbbbbbbb"].lastEnded, null);
+    // once the decision is reviewed the project has nothing to show any more
+    await f.engine.reviewDone("blocked");
+    assert.deepEqual((await f.engine.fleetTasks()).projects.map((p) => p.slug), ["site-aaaaaaaaaa"]);
+    // a task that only reported "blocked" (no question put to the user) is not a decision, so it does not list its project either
+    f.w.jobs.push(job({ id: "bare", parentDirectory: "/repo/api", endedBlocked: true, createdAt: T0 - 10 * DAYS - 3600_000, startedAt: T0 - 10 * DAYS - 3600_000, finishedAt: T0 - 10 * DAYS }));
+    assert.deepEqual((await f.engine.fleetTasks()).projects.map((p) => p.slug), ["site-aaaaaaaaaa"]);
+  } finally {
+    await f.cleanup();
+  }
+  const broken = await fixture({ extra: { projectSummaries: { viewAll: async () => { throw new Error("disk"); } } } });
+  try {
+    await broken.engine.init();
+    broken.w.jobs = [job({ id: "run", status: "running", finishedAt: null, startedAt: T0 - 600_000 })];
+    const t = await broken.engine.fleetTasks();
+    assert.equal(t.projects[0].summary, null);
+    assert.equal(t.running.length, 1, "the rows never wait on the writer");
+  } finally {
+    await broken.cleanup();
+  }
+});
+
+test("projectRecentEnded: the project's tasks that ended in the last 7 days, newest first, at most 15, each with its outcome and sentence", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    const DAYS = 86_400_000;
+    f.w.jobs = [
+      ...Array.from({ length: 17 }, (_, i) => job({ id: `e${i}`, finishedAt: T0 - (i + 1) * 3_600_000, createdAt: T0 - (i + 2) * 3_600_000 })),
+      job({ id: "old", finishedAt: T0 - 8 * DAYS, createdAt: T0 - 8 * DAYS - 3600_000 }),
+      job({ id: "other", parentDirectory: "/repo/api", finishedAt: T0 - 3_600_000 }),
+    ];
+    const list = await f.engine.projectRecentEnded("site-aaaaaaaaaa");
+    assert.equal(list.length, 15);
+    assert.deepEqual(list.slice(0, 2).map((e) => e.id), ["e0", "e1"]);
+    assert.deepEqual(Object.keys(list[0]).sort(), ["endedAt", "id", "outcome", "sentence", "title"]);
+    assert.equal(list[0].outcome, "done");
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("fleetTasks with the box's session tree: a running chat is a row, the specialist job started from it is its own row, each line comes from the reader", async () => {
   const tree = [
     {
