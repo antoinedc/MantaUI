@@ -1,6 +1,6 @@
 # Fleet · Projects overview, first version (+ round 7: title, short summary, More details)
 
-Status: v1 built and live (PRs #1790, #1792). **Round 7 change ready to build** · 2026-11-29 · agreed with the user: §13 is the
+Status: v1 built and live (PRs #1790, #1792). **§13 built on branch `build-projects-overview-summary`** (not merged) · 2026-11-29 · agreed with the user: §13 is the
 change; it amends §3–§12 where it says so, and wins over them where they disagree.
 Design: `docs/screens/fleet/projects-overview.md` (note, decisions, removals; rounds 4–7) and `docs/screens/fleet/projects-overview.html`
 (mockup, switch **First version**; round 7 files on branch `design-fleet-projects-scheduled`, Dev takes them from there). The
@@ -428,7 +428,9 @@ interface FleetProjectSummary {
 }
 ```
 **Renderer fallback:** no `title` (absent or null) → render `text` exactly as v1 (no title, no More details). `FleetProject`'s list
-(§6.6) also includes a project with an enabled routine or scheduled task. No other wire change.
+(§6.6) also includes a project with an enabled routine or scheduled task, flagged with one optional boolean, `scheduled?: boolean`
+(built clarification: without it the page cannot tell such a project from one with nothing to show, since `activeWithin7d` is
+about tasks). No other wire change.
 
 ### 13.6 Acceptance criteria (round 7; fake the model in every test, never live opencode)
 - **AC-33** A stored v2 entry renders, in order: title, short summary, "Summary by Manta · updated …", a collapsed native
