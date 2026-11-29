@@ -281,6 +281,14 @@ test("§13.2 a project with no routines or scheduled tasks has no such blocks; e
   assert.doesNotMatch(data, /S10:/, "the scheduled tasks with the latest next run went before the routines");
 });
 
+test("a routine with no known next run says 'unknown', never 'not scheduled' (that would read as nothing set to run)", () => {
+  const { text } = buildPrompt({ ...baseInput(), ended: [], now: NOW0, routines: [{ n: 1, name: "Odd one", cadence: "on a custom schedule", nextAt: null, lastRun: null }] });
+  const line = text.split("\n").find((l) => l.trim().startsWith("R1:"));
+  assert.match(line, /next run unknown/);
+  assert.match(line, /last run: none yet/);
+  assert.doesNotMatch(text, /not scheduled/);
+});
+
 test("describeCadence: plain words for the common shapes, once for a one-shot, a fallback for anything else", () => {
   assert.equal(describeCadence("0 9 * * 5"), "every Friday at 9:00");
   assert.equal(describeCadence("0 9 * * 1-5"), "every weekday at 9:00");

@@ -237,9 +237,9 @@ export function describeCadence(cron, recurring = true) {
   return custom;
 };
 
-/** "in 3 hours", "in 25 minutes", "in 2 days"; null → "not scheduled". */
+/** "in 3 hours", "in 25 minutes", "in 2 days"; no time known → "unknown" (never "not scheduled": that would read as nothing set to run). */
 function inText(at, now) {
-  if (!Number.isFinite(at)) return "not scheduled";
+  if (!Number.isFinite(at)) return "unknown";
   const min = Math.round((at - now) / 60_000);
   if (min <= 1) return "any moment now";
   if (min < 60) return `in ${min} minutes`;
