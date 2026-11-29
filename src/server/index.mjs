@@ -203,7 +203,7 @@ import {
 import { publishPlanBundle } from "./planRender.mjs";
 import { listPeers, inspectPeer, sendPeerMessage, resolveWorkspace, summarizeTranscript } from "./peers.mjs";
 import { createSessionLines } from "./sessionLine.mjs";
-import { createProjectSummaries, createSummaryStore } from "./projectSummaries.mjs";
+import { createProjectSummaries, createSummaryStore, shouldObserve } from "./projectSummaries.mjs";
 import { normalizeChecklist } from "./jobProgressView.mjs";
 import { getSection } from "./knowledge/pages.mjs";
 import { createFleetHint } from "./fleetHints.mjs";
@@ -2783,6 +2783,11 @@ const agentsEngine = createAgentsEngine({
   },
   taskQuestions,
   routines: routinesEngine, // the monthly refresh routines (agent screens §5.4)
+  // Fleet → Projects (§13.2): the enabled routines and scheduled tasks, each with its folder — a scheduled task's is its chat's (the cached session→directory lookup)
+  scheduledWork: async () => {
+    const work = await routinesEngine.scheduledWork();
+    return { routines: work.routines, followups: work.followups.map((f) => ({ ...f, directory: oc.cachedSessionDirectory(f.sessionID) || f.directory })) };
+  },
   // a seat's memory scope follows its project's sharing mode (read at call time; unknown → private)
   sharingOf: async (slug) => (await knowledgeEngine.settings?.effective?.(slug))?.sharing ?? "private",
   // knowledge pages of a project (a count only): one indexed query, no page text; the engine gives up after 500 ms
@@ -2837,8 +2842,9 @@ void agentsEngine
   .init()
   .catch((e) => console.error("[agents] boot install/sync failed:", e?.message ?? e))
   .then(() => researchSources.migrate());
-// Fleet → Projects overview (docs/superpowers/specs/2026-11-29-fleet-projects-overview.md): one cheap model call per busy project writes
-// its summary and the phrases of its running tasks, at most every 15 minutes and only when something changed. The page never waits on it.
+// Fleet → Projects overview (docs/superpowers/specs/2026-11-29-fleet-projects-overview.md §13): one cheap model call per busy project (and per
+// Quiet project with scheduled work) writes its title, short summary, More details and the phrases of its running tasks, at most every
+// 15 minutes and only when something changed. The page never waits on it.
 let agentNames = new Map();
 projectSummariesWriter = createProjectSummaries({
   store: createSummaryStore({ path: join(statePath("agents"), ".project-summaries.json") }),
@@ -2854,6 +2860,8 @@ projectSummariesWriter = createProjectSummaries({
   readNeeds: () => agentsEngine.needsYou(),
   agentName: (slug) => agentNames.get(slug) || (slug === "manta" ? "Manta" : slug),
   recentEnded: (slug) => agentsEngine.projectRecentEnded(slug),
+  // the enabled routines and scheduled tasks of every project, read once per pass (housekeeping routines never in it)
+  readScheduled: () => agentsEngine.scheduledByProject(),
   checklistOf: (row) => (row.sessionId ? (normalizeChecklist(streamInterp.getState(row.sessionId)?.todos) ?? []) : []).map((c) => ({ text: c.text, done: c.status === "completed" })),
   // the knowledge layer's own `## Briefing` of the project, when it has opened its store
   readOverview: async (slug) => {
@@ -2865,8 +2873,9 @@ projectSummariesWriter = createProjectSummaries({
   generate: ({ instruction, model }) => oc.generateTextStrict({ instruction, model }),
   publish: () => bus.publish({ kind: "agentFleet", payload: {} }),
 });
+// the Fleet hint, a routine changing or finishing a run, a scheduled task changing: all one 30 s debounce (§13.4)
 bus.subscribe((evt) => {
-  if (evt?.kind === "agentFleet") projectSummariesWriter.observe();
+  if (shouldObserve(evt)) projectSummariesWriter.observe();
 });
 projectSummariesWriter.start();
 architectJobEndedSink = async (job) => {
