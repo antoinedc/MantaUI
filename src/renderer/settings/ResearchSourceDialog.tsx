@@ -313,7 +313,7 @@ function SourceForm({
         </Row>
         <div className="flex flex-col gap-1">
           <span className="text-label font-medium text-text">How Manta reaches it</span>
-          <div>
+          <div className="flex">
             <Segmented
               label="How Manta reaches it"
               options={KIND_OPTIONS}

@@ -501,14 +501,14 @@ export function ResearchSourcesCard({ onOpenSecrets }: {
                   <Button tone="default" ariaLabel={`Test ${s.name}`} onClick={() => void runTest(s, t?.query ?? "test")}>
                     Test
                   </Button>
-                  <span data-move="up-wrap">
+                  <span data-move="up-wrap" className="[&_button:disabled]:opacity-40">
                     <IconButton label={`Move ${s.name} up`} icon={<ArrowUp />} disabled={busy || edge === "up"} onClick={() => void move(s, -1)} hook="manta-research-move-up" />
                   </span>
-                  <span data-move="down-wrap">
+                  <span data-move="down-wrap" className="[&_button:disabled]:opacity-40">
                     <IconButton label={`Move ${s.name} down`} icon={<ArrowDown />} disabled={busy || edge === "down"} onClick={() => void move(s, 1)} hook="manta-research-move-down" />
                   </span>
                   {s.builtin ? (
-                    <span data-testid="source-menu-slot" aria-hidden="true" className="inline-block w-8" />
+                    <span data-testid="source-menu-slot" aria-hidden="true" className="inline-block w-6" />
                   ) : (
                     <IconButton
                       label={`More for ${s.name}`}
@@ -526,7 +526,7 @@ export function ResearchSourcesCard({ onOpenSecrets }: {
                   <Toggle checked={s.enabled} disabled={busy} ariaLabel={`Search ${s.name}`} onChange={() => void toggle(s)} />
                 </div>
                 {t && (
-                  <div data-testid="source-test" className="col-span-full col-start-2 mt-2 flex flex-wrap items-center gap-2 rounded-md bg-bg-soft px-3 py-2 text-label max-[600px]:col-start-2">
+                  <div data-testid="source-test" className="col-span-full col-start-2 mt-2 flex flex-wrap items-center gap-2 rounded-md bg-bg-elev px-3 py-2 text-label max-[600px]:col-start-2">
                     <label htmlFor={`tq-${s.id}`} className="text-text-faint">
                       Query
                     </label>

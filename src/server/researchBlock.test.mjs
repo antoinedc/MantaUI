@@ -77,3 +77,11 @@ test("review: when the sources can't be read the block says so and tells the age
   assert.ok(!/websearch is turned off/.test(block), "not claiming a setting the user never made");
   assert.ok(block.includes(RESEARCH_GUIDANCE.trim()));
 });
+
+test("the web source's description carries no tool instructions, and agents still see both tool names: `web (use websearch)` on its line, `research_fetch` in the header", () => {
+  const web = BUILTIN_SOURCES.find((s) => s.id === "web");
+  assert.doesNotMatch(web.description, /\(use the websearch tool|research_fetch/);
+  const block = buildResearchBlock({ rows: builtinRows });
+  assert.match(block, /^- web \(use websearch\) — /m);
+  assert.match(block, /read every page you rely on with `research_fetch`/);
+});

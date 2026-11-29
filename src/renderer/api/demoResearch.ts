@@ -10,7 +10,7 @@ export type DemoResearchVariant = (typeof DEMO_RESEARCH_VARIANTS)[number];
 
 const BUILTIN_IDS = ["web", "github", "packages", "stackoverflow", "hn", "reddit", "arxiv", "x"];
 const BUILTIN: Record<string, { name: string; description: string }> = {
-  web: { name: "Web search", description: "Anything; discovery; official docs with site: (use the websearch tool; read pages with research_fetch)" },
+  web: { name: "Web search", description: "Anything; discovery; official docs with site:" },
   github: { name: "GitHub", description: "Libraries in use: stars, last push, licence, description" },
   packages: { name: "Packages (deps.dev)", description: "Versions, publish dates, licences, deprecation and advisories for npm, PyPI, Go, Maven, Cargo, NuGet and RubyGems" },
   stackoverflow: { name: "Stack Overflow", description: "How others solved a concrete error or pattern: accepted answers, scores, dates" },
@@ -45,7 +45,7 @@ function fixture(variant: DemoResearchVariant): ResearchSourcesList {
         ],
         notices: [
           "Renamed because a built-in source took the id: packages → packages-mine, stackoverflow → stackoverflow-mine",
-          "source \"yc-jobs\": the url must contain {query} as one query value",
+          "Skipped a source: source \"yc-jobs\": {query} must appear exactly once in the url",
           MOVED,
         ],
       };

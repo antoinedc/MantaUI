@@ -5,7 +5,7 @@
 
 export const BUILTIN_SOURCES = Object.freeze(
   [
-    { id: "web", name: "Web search", description: "Anything; discovery; official docs with site: (use the websearch tool; read pages with research_fetch)", via: "websearch" },
+    { id: "web", name: "Web search", description: "Anything; discovery; official docs with site:", via: "websearch" },
     { id: "github", name: "GitHub", description: "Libraries in use: stars, last push, licence, description" },
     { id: "packages", name: "Packages (deps.dev)", description: "Versions, publish dates, licences, deprecation and advisories for npm, PyPI, Go, Maven, Cargo, NuGet and RubyGems; query `npm:react`, `pypi:requests`, or a bare word for npm" },
     { id: "stackoverflow", name: "Stack Overflow", description: "How others solved a concrete error or pattern: accepted answers, scores, dates" },
