@@ -399,9 +399,9 @@ export function demoProjectsTasks(now: number, scenario: ProjectsScenario): Flee
 
 export function demoProjectsNeeds(now: number, scenario: ProjectsScenario): NeedsYou {
   const needs = demoNeedsYou(now);
-  const question: TaskQuestion = { ...question(now), project: TENANTURE.project };
+  const asked: TaskQuestion = { ...question(now), project: TENANTURE.project };
   if (scenario === "waiting") return { ...needs, questions: [], changes: [], changeProjects: {}, count: 1 };
-  if (scenario === "busy") return { questions: [question], changes: [], changeProjects: {}, reviews: [], count: 1 };
+  if (scenario === "busy") return { questions: [asked], changes: [], changeProjects: {}, reviews: [], count: 1 };
   return { questions: [], changes: [], changeProjects: {}, reviews: [], count: 0 };
 }
 
