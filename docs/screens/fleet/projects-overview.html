@@ -750,11 +750,6 @@ dialog form{display:flex;justify-content:flex-end;gap:8px;margin-top:16px;flex-w
 .est.noplan{background:none;padding:0;color:var(--tx2)}
 
 /* the detailed rows stay one click away */
-details.ptasks{margin-top:var(--sp-5)}
-details.ptasks>summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;gap:6px;min-height:28px;font-size:13px;font-weight:500;color:var(--tx2);border-radius:var(--r-xs)}
-details.ptasks>summary::-webkit-details-marker{display:none}
-details.ptasks>summary:hover{color:var(--tx1)}
-details.ptasks .rows{margin-top:6px}
 .endlab{margin:14px 0 0;font-size:12px;font-weight:600;color:var(--tx2)}
 
 /* quiet projects: one line each */
@@ -808,7 +803,7 @@ details.ptasks .rows{margin-top:6px}
   <h3>How to use it</h3>
   <ul>
     <li>Switchers: <b>Version</b> (what we'd build first vs. where it's heading), State, width, theme. URL: <code>?x=v1|dir&amp;s=&lt;state&gt;&amp;w=fit|900|1280&amp;t=light|dark</code>.</li>
-    <li>Mock behaviour: a task line in "Working now" opens Details (Esc or × closes) and its Open session would open the session; "Ended today · N" opens today's ended rows (unchanged); "Review →" / "Answer →" would open Needs you (here they only announce it); the Agents tab shows a note, since that view doesn't change. Nothing talks to a box.</li>
+    <li>Mock behaviour: a task line in "Working now" opens Details (Esc or × closes) and its Open session would open the session; "Review →" / "Answer →" would open Needs you (here they only announce it); the Agents tab shows a note, since that view doesn't change. Nothing talks to a box.</li>
     <li>All summaries, phrases, stages and estimates are examples of what a model would write from the project's tasks. Design note: <code>docs/screens/fleet/projects-overview.md</code>.</li>
   </ul>
 </details>
@@ -819,10 +814,9 @@ const AG={dev:{n:'Dev',c:'#4F7BEF'},pd:{n:'Product Designer',c:'#9A5BD6'},arch:{
 const P=[
  {id:'capo',name:'Capo',status:'urgent',updated:'2 h ago',
   summary:'Transcripts can now be exported with speaker names. The last check on real recordings ran out of time, so the work is on hold until you decide whether to give it more time.',
-  fallback:'Nothing is running. 1 task ended today without finishing, and a decision is waiting for you.',
+  fallback:'It’s waiting on your decision.',
   need:{h:'1 decision is waiting for you',s:'Give the audio test more time, or drop it?',age:'2 h'},
   working:[],
-  ended:[{id:'e7',agent:'dev',title:'Test transcript exports with real audio',ago:'2 h',badge:['bad','Didn’t finish'],outcome:'It ran out of time. Manta needs your decision.'}],
   prog:{fin:['Speaker names in transcript exports'],now:[['Checking exports on real recordings','waiting on you','wait']],left:['Export to Word documents'],
    est:{txt:'about 1 day of work',conf:'Low confidence',why:'Based on 2 similar tasks. Doesn’t count the time it waits for your decision.'}}},
  {id:'mantaui',name:'MantaUI',status:'ok',updated:'12 min ago',
@@ -830,7 +824,6 @@ const P=[
   fallback:'3 agents are working on 4 tasks in this project. 2 tasks finished today.',
   working:[{agent:'dev',what:'Letting agents take on several jobs at once',for:'18 min',task:'t1'},{agent:'dev',what:'Fixing a phone-app crash on reopen',for:'9 min',task:'t5'},{agent:'pd',what:'A simpler agent profile page',for:'22 min',task:'t2'},{agent:'arch',what:'Keeping Dev’s testing know-how current',for:'41 min',task:'t4'}],
   
-  ended:[{id:'e1',agent:'dev',title:'Give skill trials more disk space',ago:'40 min',badge:['ok','Done'],outcome:'Manta checked it and added it to the project.'},{id:'e4',agent:'dev',title:'Let the Architect add skills from the box',ago:'3 h',badge:['ok','Done'],outcome:'Manta checked it and added it to the project.'}],
   prog:{fin:['Agents start work from their own chat','Choosing which AI model does a job','The redesigned Fleet page'],
    now:[['Handing several jobs to agents at once','nearly done','near'],['Phone app crash on reopen','just started',''],['Simpler agent profile page','about halfway',''],['Agents’ know-how on testing tools','just started','']],
    left:['A project overview in Fleet (this page)','Agents learning from your corrections'],
@@ -840,7 +833,6 @@ const P=[
   fallback:'1 agent is working on this project.',
   question:{t:'Should Dev rebuild search-as-you-type in the file browser?',age:'6 min'},
   working:[{agent:'dev',what:'Upgrading the file browser',for:'34 min',task:'t3'}],
-  ended:[{id:'e8',agent:'dev',title:'Fix page numbers on the block list',ago:'5 h',badge:['ok','Done'],outcome:'You added it to the project.'}],
   prog:{fin:['Page numbers on the block list'],now:[['File browser upgrade','about a third','']],left:[],
    est:{noplan:true}}},
 ];
@@ -894,9 +886,9 @@ function summaryHtml(p){
 // One entry per AGENT; each of its running tasks is its own line (phrase → Details, time, Open session).
 // Two Dev tasks at once read as one Dev with two jobs, not two people called Dev.
 function whoHtml(p){
-  if(!p.working.length)return `<p class="who-none">${p.status==='urgent'?'No one is working on it until you decide.':'No one is working on it right now.'}</p>`;
+  if(!p.working.length)return `<p class="who-none">${p.status==='urgent'?'Nobody is working on ${esc(p.name)} right now — it’s waiting on your decision.':`Nobody is working on ${esc(p.name)} right now.`}</p>`;
   const by=new Map();p.working.forEach(w=>{if(!by.has(w.agent))by.set(w.agent,[]);by.get(w.agent).push(w)});
-  return `<ul class="who">${[...by].map(([k,jobs])=>`<li>${av(k)}<div class="wt"><div class="nm">${AG[k].n}${jobs.length>1?` <span class="cnt">· ${jobs.length} tasks at once</span>`:''}</div>
+  return `<ul class="who">${[...by].map(([k,jobs])=>`<li>${av(k)}<div class="wt"><div class="nm">${AG[k].n}</div>
     <ul class="jobs${jobs.length>1?' multi':''}">${jobs.map(w=>`<li><button class="ph" data-detail="${w.task}" aria-label="Details: ${esc(w.what)} (${AG[k].n})">${esc(w.what)}</button><span class="jm"><span>${w.for}</span><button class="act go" aria-label="Open session: ${esc(w.what)}"${off()}>Open session</button></span></li>`).join('')}</ul></div></li>`).join('')}</ul>`;
 }
 function progHtml(p){
@@ -909,18 +901,6 @@ function progHtml(p){
     <div><h3 class="sub-h">Left to do</h3><ul>${g.left.length?li(g.left):'<li class="none">Nothing planned yet</li>'}</ul></div>
   </div>${est}</div>`;
 }
-function endedRow(e){
-  return `<li class="erow2"><div class="ebody"><span class="title"><span>${esc(e.title)}</span></span>
-    <div class="meta"><span class="who" style="display:inline-flex;gap:6px;align-items:center;color:var(--tx1);font-weight:500">${av(e.agent,true)}${AG[e.agent].n}</span><span> · ${e.ago} ago</span></div>
-    <div class="outcome">${esc(e.outcome)}</div></div>
-    <div class="ebadge"><span class="obadge ${e.badge[0]}">${e.badge[1]}</span></div>
-    <div class="acts"><button class="act go"${off()}>Open session</button></div></li>`;
-}
-// Running tasks live in Working now only; this holds what ended today (and any task paused by you).
-function tasksHtml(p){
-  if(!p.ended.length)return '';
-  return `<details class="ptasks"><summary>${I.chev}Ended today · ${p.ended.length}</summary><ul class="rows">${p.ended.map(endedRow).join('')}</ul></details>`;
-}
 function projectHtml(p){
   const dir=ver==='dir';
   const need=p.need?`<div class="pneed"><a class="needcard" href="#" data-needs><div class="t"><div class="h">${esc(p.need.s)}</div><div class="s">Dev is waiting for your decision · ${p.need.age} ago</div></div><span class="go">Review →</span></a></div>`:'';
@@ -930,11 +910,11 @@ function projectHtml(p){
     :`<div class="pgrid"><div><h3 class="sub-h">Working now</h3>${whoHtml(p)}</div></div>`;
   return `<section class="prj" aria-labelledby="p-${p.id}">
     <div class="prj-h"><h2 id="p-${p.id}">${esc(p.name)}</h2>${statusHtml(p)}</div>
-    ${summaryHtml(p)}${need}${qn}${body}${tasksHtml(p)}</section>`;
+    ${summaryHtml(p)}${need}${qn}${body}</section>`;
 }
 function quietHtml(){
   if(!QUIET.length)return '';
-  return `<section class="quiet" aria-labelledby="h-quiet"><div class="grp-h"><h2 id="h-quiet">Quiet</h2><span class="sum">${plural(QUIET.length,'project','projects')} with nothing running</span></div>
+  return `<section class="quiet" aria-labelledby="h-quiet"><div class="grp-h"><h2 id="h-quiet">Quiet</h2></div>
    <ul class="rows">${QUIET.map(x=>`<li class="qrow"><span class="qn">${esc(x.name)}</span><span class="ql">${esc(x.line)}</span><span class="qa">${esc(x.ago)}</span></li>`).join('')}</ul></section>`;
 }
 function banner(){
@@ -996,6 +976,5 @@ const th=q.get('t')||'light';press('dtheme','t',th);document.documentElement.dat
 const w=q.get('w')||'fit';press('dwidth','w',w);document.body.dataset.w=w;
 if(q.get('d'))detailId=q.get('d');
 show();
-if(q.get('open'))document.querySelectorAll('details.ptasks').forEach(d=>d.open=true);
 </script>
 </body></html>

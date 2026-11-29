@@ -11,7 +11,7 @@ needs card, task rows, Ended rows and Details panel. **The Agents view does not 
    its phrase opens Details and an **Open session** link sits next to it, along with how long it has been running. The collapsed
    section is now **"Ended today · N"** and holds only ended rows, plus any task paused by you in that project (labelled
    "Ended today · 2 · Paused by you · 1"; Resume works there, as today).
-2. **Several tasks by the same agent are shown as one agent with one line per task.** For example: "Dev · 2 tasks at once",
+2. **Several tasks by the same agent are shown as one agent with one line per task.** For example: "Dev",
    then two phrase lines, each with its own time and Open session. The agent's name is not repeated. *Why:* a director reads
    Working now as "who's on it". Two rows both called "Dev" read like two people, or like a duplicate. One name with two jobs
    says what's actually happening, and each job can still be opened on its own.
@@ -22,6 +22,19 @@ needs card, task rows, Ended rows and Details panel. **The Agents view does not 
 
 **Removed in this round:** the running-task rows in the collapsed section, which duplicated Working now; their "In progress"
 status column (each project's status already says it); and the v1 pill design.
+
+## Final changes (round 3, 2026-11-29, user)
+
+These override everything below and the earlier rounds.
+
+1. **No "Ended today" section** anywhere on the page, not per project and not page-wide. The page is only about what's current.
+   Paused tasks of an active project are no longer listed here (the Agents view keeps them). A project whose only task is paused still
+   shows its one line under Quiet.
+2. **Quiet stays, but its heading is just "Quiet"**: the "N projects with nothing running" text is gone.
+3. **Working now shows the agent's name only**: the "· N tasks at once" text is gone. Several tasks by one agent are still one name with
+   one line per task under it.
+4. **Clearer waiting-on-you wording** when nobody is running: "Nobody is working on <Project> right now — it's waiting on your
+   decision." (with the project's name). Without a decision: "Nobody is working on <Project> right now."
 
 ## Problem
 
@@ -43,8 +56,7 @@ stands. They open Agents or a task only when they want the detail.
 | **Summary** (1–2 sentences) + "Summary by Manta · updated 12 min ago" | What the project is doing now and what just landed, in outcome words. | Written by a model (see "The summary"). |
 | Decision card (Waiting on you only) | The existing needs card, limited to this project. Review → opens Needs you. | The Needs you read (one card per decision; the first card names the question). |
 | Open-question line (blue dot) | "Open question, work carries on: … Answer →". Questions never change the status, the same rule as v10. | The Needs you read. |
-| **Working now** | The only place a running task appears. One entry per agent: avatar and name ("· 2 tasks at once" when it has several), then **one line per running task**: a short outcome phrase ("Upgrading the file browser"), how long it has been running, and **Open session**. The phrase opens that task's Details. | Name, time: the box. Phrase: written by the same model call, ≤ 6 words, one per task. Until a phrase exists, the task's own title is shown. |
-| **Ended today · N** (collapsed) | This project's Ended today rows, unchanged (outcome badge, Open session), plus any task paused by you (with Resume). Hidden when there are none. | Today's read. |
+| **Working now** | The only place a running task appears. One entry per agent: avatar and name only, then **one line per running task**: a short outcome phrase ("Upgrading the file browser"), how long it has been running, and **Open session**. The phrase opens that task's Details. | Name, time: the box. Phrase: written by the same model call, ≤ 6 words, one per task. Until a phrase exists, the task's own title is shown. |
 | **Quiet** (one line per project) | Projects with nothing running: what happened last, or "Paused by you: …", plus how long ago. | Line: the last summary, or the last ended task's outcome sentence. Time: the box. |
 | *Later:* **Finished this week / In progress / Left to do** | Three short lists of outcomes. Each in-progress item has a stage word: *just started, about a third, about halfway, nearly done, waiting on you*. | Model-written (see below). |
 | *Later:* **Time left for what's planned** | A range plus a confidence label and a one-line reason ("Based on how long 14 similar tasks took…"). | Model-written from history, with rules (see "Honest limits"). |
@@ -103,15 +115,14 @@ and history to compare against, so it belongs with time estimates, and only if t
 
 ## Proposed cut
 1. **v1:** a status per project, the summary, Working now (agent, then one line per task with phrase, time and Open session),
-   the project's decision card and question line, **Ended today · N** (collapsed), and Quiet. No plan, no estimate. This is the "First version" in the mockup.
+   the project's decision card and question line, and Quiet. No plan, no estimate. This is the "First version" in the mockup.
 2. **v2:** Finished this week / In progress (with stage words). Left to do only where a plan source exists.
 3. **v3:** time estimates (range + confidence), after v2 has run long enough to check stage words against reality.
 
 ## Removed from today's Projects view (confirmed by the user, 2026-11-29)
-1. **Running-task rows.** Working now replaces them in Projects, with the same Details and Open session. Ended and paused rows sit in each project's collapsed "Ended today". The Agents view still shows every row. *(Round 2: the collapsed section no longer repeats running tasks.)*
+1. **Running-task rows.** Working now replaces them in Projects, with the same Details and Open session. The Agents view still shows every row. *(Round 3: ended and paused rows are not on this page at all.)*
 2. **Each project's count line** ("3 in progress · 1 paused"). The status and Working now replace it.
-3. **The page-wide "Ended today" section at the bottom.** Each project's ended tasks move into its own collapsed "Ended today", and the
-   summary mentions what landed. It stays as it is in the Agents view.
+3. **The page-wide "Ended today" section at the bottom**, and (round 3) any per-project one. The summary mentions what landed. It stays as it is in the Agents view.
 4. **The page-top "N decisions are waiting for you" card.** In Projects it's replaced by the decision card inside the waiting
    project, which is always listed first. The sidebar's red count is unchanged. 
 5. **Full sections for projects with nothing running.** A project whose only task is paused by you becomes one line in Quiet.
@@ -119,17 +130,17 @@ and history to compare against, so it belongs with time estimates, and only if t
 
 ## Decided (user, 2026-11-29)
 1. **Page-top decisions card:** dropped in Projects. The waiting project is listed first with its own card.
-2. **Ended today:** moved into each project's collapsed "Ended today · N". The Agents view keeps its own section.
+2. **Ended today:** removed from Projects entirely (round 3). The Agents view keeps its own section.
 3. **A project that only has a paused task:** one line in Quiet. Resume stays in the Agents view.
 
 ## Must keep
 - Agents view, Details panel, Needs you page and the sidebar counts: unchanged.
-- Every control does something. Review / Answer open Needs you. In Working now, a task's phrase opens its Details and its Open session link opens the session. Ended today is a native `<details>`.
+- Every control does something. Review / Answer open Needs you. In Working now, a task's phrase opens its Details and its Open session link opens the session.
 - No technical words in the summary, phrases, lists or estimates.
 - A summary that is being written or failed never hides the status, the decision card or Working now.
 
 ## Accessibility and widths
-- Keyboard order per project: heading → decision card → Answer link → for each task in Working now, its phrase then its Open session → Ended today.
+- Keyboard order per project: heading → decision card → Answer link → for each task in Working now, its phrase then its Open session.
   Focus rings come from the existing tokens, and every target is at least 24 px.
 - Status is never colour alone: it is always shown as words ("Waiting on you", "In progress").
 - Container queries on the list width, as in v10. From 760 px the later direction puts Working now in a 280 px right column;
