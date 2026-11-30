@@ -1577,6 +1577,21 @@ for sessions it has no state for and must never queue a full-store write per eve
 `scripts/opencode-v2/session-churn.mjs` (real opencode + real manta-server in a sandbox, hidden-session churn, `--seed-handoffs 534`)
 reports the PEAK heap during the run as well as the retained one — a queue that drains afterwards still kills the process.
 
+**Memory on a live box, measured (2026-11-30 follow-up).** manta-server's RSS ramps to 1.5–2.5 GB within ~5 minutes of every start and then
+sawtooths between ~2 and ~3 GB for hours (one 11 h process stayed at 1.8–2.0 GB; the 4.2 GB peaks were the eval storm): a working set
+plus garbage the 4 GB heap limit lets pile up, not a leak. The main thread is ~65–75% busy from boot, and a large part of the garbage is
+three big JSON stores parsed over and over (`delegate-jobs.json` ~25×/min at 7 MB, `routines.json` ~9×/min at 3.6 MB — counted by
+`scripts/opencode-v2/session-churn.mjs --idle-seconds N` with `CHURN_TRACE_READS=<file>`, which also names the call sites). The
+journal now carries one `[mem]` line a minute (`memoryGauge.mjs`: heap used / limit, native memory, contexts, event-loop delay) — read
+that before guessing. Two things that DO retain per session were fixed: an ended tool no longer keeps its input in the stream
+interpreter (`releaseEndedTool`), and the internal-session ids are bounded (below).
+
+**The internal-session ids are tombstones with a retirement rule (`internalSessions.mjs`).** An id means "this session is Manta's own,
+never reinterpret a late event as human activity". It is dropped only when opencode confirms the session is gone (`readSession` →
+`missing`, never `unknown`) on two checks at least 6 h apart; a session found again resets the clock and an existing session is never
+forgotten. A 30 s poller checks 100 ids a pass, deletions seen on the event stream are checked first, and registrations that overlap a
+running write share one write (group commit) instead of rewriting the list each. Test: `internalSessions.prune.test.mjs`.
+
 **Heavy history reads never run on the main thread (post-cutover perf pass).**
 manta-server's event loop is shared by every client (desktop, iOS, push), and
 `node:sqlite` is synchronous, so a slow query IS a frozen server (the
