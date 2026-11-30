@@ -110,11 +110,14 @@ const skillsSchema = (): Record<string, unknown> =>
     ),
     "Skill changes for the agent. Copied files need provenance, unless the skill is installed on this box (installed); adding a skill needs skillSearch on the proposal.",
   );
-const draftSchema = (withSources = true, withSkills = false): Record<string, unknown> =>
+// The agent's brief for the project the Architect's task was started in (never a project of the model's choosing: the server picks it).
+const briefSchema = (): Record<string, unknown> =>
+  str("Optional. The agent's brief for the project this task is in: what is true only there (the product, where its files and sources are, project-only rules). 1 to 4,000 characters. The agent's instructions and skills are written for any project and hold none of it. Part of the same change: shown on the card, undone with it. Refused when the task isn't in a project; you never name the project.");
+const draftSchema = (withSources = true, withSkills = false, withBrief = false): Record<string, unknown> =>
   obj(
-    { ...draftProps(), ...(withSources ? { sources: sourcesSchema() } : {}), ...(withSkills ? { skills: skillsSchema() } : {}) },
+    { ...draftProps(), ...(withSources ? { sources: sourcesSchema() } : {}), ...(withSkills ? { skills: skillsSchema() } : {}), ...(withBrief ? { brief: briefSchema() } : {}) },
     [],
-    "The agent's fields. Create: name, description, isolation and instructions are required. Update: only the fields that change (a draft may change only skills).",
+    "The agent's fields. Create: name, description, isolation and instructions are required. Update: only the fields that change (a draft may change only skills, or only the brief).",
   );
 
 export const tools: ToolDef[] = [
@@ -258,7 +261,7 @@ export const tools: ToolDef[] = [
     name: "agent_change",
     description: [
       "Create a new agent or change one of your team's agents (including yourself) — only in a chat you lead.",
-      "For a new agent (even one the user fully specified) or a substantial rework, write the charter yourself from the request (job, trigger, never-do; agents work on their own branch and can edit files by default (isolation `worktree`), so they can deliver finished work such as mockups, docs, specs and code; read-only (isolation `none`) only when the job is purely advisory and the user asked for that) and hand it straight to @architect, telling the user in one line what you assumed. The charter states what the user asked; it doesn't decide the design (scope, overlap, extend vs create); that's the Architect's call from its research, and it asks the user if needed. The charter quotes the user's request word for word under \"The user's words\" and states the problem it solves; a role name the user used is part of their words, not a decision. Never ask the user to review a charter; only if something essential is genuinely unclear, ask targeted questions, all at once in one question call.",
+      "For a new agent (even one the user fully specified) or a substantial rework, write the charter yourself from the request (job, trigger, never-do; agents work on their own branch and can edit files by default (isolation `worktree`), so they can deliver finished work such as mockups, docs, specs and code; read-only (isolation `none`) only when the job is purely advisory and the user asked for that) and hand it straight to @architect, telling the user in one line what you assumed. The charter states what the user asked; it doesn't decide the design (scope, overlap, extend vs create); that's the Architect's call from its research, and it asks the user if needed. The charter quotes the user's request word for word under \"The user's words\" and states the problem it solves; a role name the user used is part of their words, not a decision. State the role in general terms, as an agent that works in any project, and list the facts of the current project separately under a heading For this project (the product, its paths and sources, project-only rules, offer): the Architect puts those in a brief for that project, never in the agent's instructions. Never ask the user to review a charter; only if something essential is genuinely unclear, ask targeted questions, all at once in one question call.",
       "Use agent_change yourself only for small edits the user dictates, or when @architect is not on the team. If a handoff to @architect was refused, fix the cause and hand it off again instead of calling this; tell the user plainly only if it stays blocked for a reason only they can remove.",
       "Call it directly; don't ask first in words: the user approves on a card when their settings require it.",
       "Create needs a complete draft (name, description, isolation, instructions); update takes only the fields that change.",
@@ -308,6 +311,7 @@ export const tools: ToolDef[] = [
       "Every proposal needs a summary, at least one quote copied exactly from a source you fetched with research_fetch, your admission table (each candidate rule General, Scoped or Excluded) and your fit check (what your research says about this kind of request, whether the request matches it, why, and the library entries it rests on).",
       "At most 3 per task. The proposal is held until your task ends; then the user's settings decide whether it is applied or waits for their click. Never say it is applied.",
       "An update needs the baseHash of the file you read (from your brief).",
+      "An agent's instructions and skills are written for any project. What is true only for the project this task is in goes in draft.brief (the agent's brief for that project; the server picks the project and refuses a brief when the task has none). It is part of the same change (applied, shown and undone with it), the trial must run with the same brief, and a brief the user already wrote for that project is shown beside the new one.",
       "Every proposal also carries the problem it answers: the user's own words quoted from the request any round of your task was given, the problem in one statement, the shapes you considered, the one you chose and why.",
       "A new agent, or an update of its instructions, skills, isolation or model, also carries the trial you ran on this exact draft (agent_trial): one verdict per case with a quote from what the agent did in that case (its messages and tool calls in the transcript, not the task text); it is refused if the trial ran on a different draft, belongs to another task, has a case that didn't finish, or has a verdict that isn't a pass.",
       "An admission item may carry replaces (a sentence of the current instructions that must be gone from the new text, or the id lr_… of one of the agent's learned preferences, which the server then retires with your change) or revises (a sentence of the current instructions that was reworded).",
@@ -317,7 +321,7 @@ export const tools: ToolDef[] = [
     input: input(
       {
         action: oneOf(["create", "update"], "create a new agent, or update an existing one."),
-        draft: draftSchema(false, true),
+        draft: draftSchema(false, true, true),
         summary: str("1 to 600 characters: what you propose and why, for the person who reads the card."),
         evidence: arr(
           obj(
@@ -452,6 +456,7 @@ export const tools: ToolDef[] = [
     description: [
       "Run a drafted agent on 1 to 3 sample tasks in a private copy of the project before you propose it — only inside a task Manta handed you (you are the Architect).",
       "The draft is what you would pass to agent_propose (a create needs name, description, isolation and instructions; an update takes the fields that change, with the baseHash of the file you read).",
+      "A draft's brief (the agent's brief for the project this task is in) is part of what runs: a case in that project is given it as a real task would be, and the proposal must carry the same brief.",
       "Returns a trialId and the draft's hash at once; the cases run in the background, at most 2 at a time on the box (agent_trial_wait waits for them, agent_trial_read reads each transcript).",
       "At most 3 cases per trial; run as many trials as you need. Each case runs in a private copy of the project, with no shell, no secrets, no publishing or sending, and file access limited to that copy, for at most 15 minutes, with no user: a question it asks is answered with a fixed sentence and noted. An agent that needs commands gets a partial test: a refused command shows in the case record.",
       "A case has a name, a task, whether the agent should do it or decline it, what to check, and optionally a project (its id) to copy, one of the agent's own projects or the project this task is in; without one, the agent's first project, else an empty folder.",
@@ -461,7 +466,7 @@ export const tools: ToolDef[] = [
     input: input(
       {
         action: oneOf(["create", "update"], "create a new agent, or update an existing one."),
-        draft: draftSchema(false, true),
+        draft: draftSchema(false, true, true),
         cases: arr(
           obj(
             {

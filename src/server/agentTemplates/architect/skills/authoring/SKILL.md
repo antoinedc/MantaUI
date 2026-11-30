@@ -10,6 +10,7 @@ Mark every candidate rule:
 - **General** — supported by good evidence across contexts.
 - **Scoped** — true only in a named situation; write it with its condition ("When X, do Y").
 - **Excluded** — weak, single-source or contradicted.
+A Scoped rule whose situation is "in the project this request came from" goes into the project brief (below), not the instructions.
 Write only General and Scoped rules. Put every candidate in the admission table you pass to `agent_propose`, with a
 one-line why, so the user sees what you left out.
 
@@ -25,6 +26,20 @@ What the file is made of; how to write it well is for your research to decide.
 - **Isolation:** agents work on their own branch and can edit files by default (`worktree`), so they can deliver
   finished work such as mockups, docs, specs and code. Use `none` (read-only) only when the job is purely advisory and
   the user asked for that; a hard limit is better as isolation than as prose.
+
+## Any project, and the project brief
+
+An agent's instructions and skills are written for any project. They hold no product name, repo path, price or offer, confidentiality
+rule that is only about one project, or teammate that doesn't exist yet; routing lines name only agents in the roster or created in
+this task. Method goes into the instructions or skills; the facts of the project the request came from go into `draft.brief`.
+- `draft.brief` is text (1 to 4,000 characters) on a create or an update; an update may carry nothing else. It is that agent's brief for
+  the project this task was started in, written as the agent will read it ("Your brief for this project"): what the product is, where its
+  files and sources of truth are, project-only rules, what to avoid there. You never name the project: the server uses the task's own,
+  and refuses a brief when the task isn't in a project (then leave it out).
+- The brief is part of the change: applied, held, shown on the card (beside the old brief when one exists, which the user may have
+  written) and undone with it. Trial cases that run in that project (`project` on the case) are given it. The trial must run with the
+  brief you propose; change it and you run the trial again.
+- Exception: a role that makes no sense outside one project is written for that project; say so in the problem's `why`. Rare.
 
 ## Skills
 
@@ -80,7 +95,7 @@ Read its current file (in your brief) and its recent failures if given, then pas
 ## `agent_propose` fields
 
 - `action`: "create" or "update"; `agent` and `baseHash` (from the roster) for an update.
-- `draft`: the fields you change (for create: name, description, isolation, instructions, and the routing lines), and `skills`.
+- `draft`: the fields you change (for create: name, description, isolation, instructions, and the routing lines), `skills` and `brief`.
   Instructions are the body only, without frontmatter. A draft may change only its skills.
 - `summary` (≤ 600): what this changes and why, in plain words for the user.
 - `evidence` (1–12): `{sourceId, quote, claim}` — the quote copied exactly from the fetched text.

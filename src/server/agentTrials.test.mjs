@@ -107,9 +107,14 @@ async function rig(over = {}) {
           const [jobId, rootJobId] = w.sessions[b.sessionID] ?? ["job1", "job1"];
           return w.refused ? { refused: w.refused } : { job: { id: jobId, childSessionID: b.sessionID, parentDirectory: "/repo/shop" }, stamp: { rootJobId }, childSessionID: b.sessionID, tool };
         },
+        dispatchPrompt: ({ text, seat }) => `${text}\n\n---\nYour brief for this project:\n${seat}`,
         trialPlan: async (input, { dir }) => (w.planDir = dir, w.planError ? { error: w.planError } : input.action !== "create" && input.action !== "update" ? { error: 'action must be "create" or "update"' } : { ...w.plan, dir }),
         // what a real task of the agent in that project is given: the agent's own seat brief and learned rules around the task text
-        trialDispatch: async (a) => (w.dispatches.push(a), { prompt: `${a.task}\n\n---\nYour brief for this project:\nSEAT`, parts: [{ kind: "seat-brief", bytes: 4 }, { kind: "learned-preferences", bytes: 10 }] }),
+        trialDispatch: async (a) => {
+          w.dispatches.push(a);
+          const seat = a.seat ?? "SEAT"; // a draft's own brief replaces the saved seat, as the real engine does
+          return { prompt: `${a.task}\n\n---\nYour brief for this project:\n${seat}`, parts: [{ kind: "seat-brief", bytes: Buffer.byteLength(seat) }, { kind: "learned-preferences", bytes: 10 }] };
+        },
       }),
       knowledge: {
         assign: async (a) => (w.seq.push(`assign:${a.sessionID}`), w.assigned.push(a), { ok: true }),
@@ -1324,6 +1329,60 @@ test("a progress label that can't be set never stops a case", async () => {
     const r = await settle(t, trialId);
     assert.equal(r.state, "done");
     assert.equal(r.cases[0].state, "done");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("a case that runs in the project the draft's brief is for is given that brief, as a real dispatch gives a seat's brief; a case elsewhere is not", async () => {
+  const f = await rig();
+  try {
+    f.w.plan = planFor({ brief: { project: "shop", projectName: "Shop", text: "The offer lives in shop/content.mjs." }, seats: ["shop", "other"] });
+    const { trialId } = await f.t.create(f.input({ cases: [f.caseOf("in", { project: "shop" }), f.caseOf("out", { project: "other" }), f.caseOf("none")] }));
+    const r = await settle(f.t, trialId);
+    assert.equal(r.state, "done");
+    const text = (name) => f.w.prompts.find((p) => p.text.startsWith(`Do the ${name} thing.`)).text;
+    assert.match(text("in"), /^Do the in thing\.\n\n---\nYour brief for this project:\nThe offer lives in shop\/content\.mjs\./);
+    assert.doesNotMatch(text("in"), /SEAT/, "the draft's brief replaces the saved seat");
+    assert.match(text("out"), /^Do the out thing\.\n\n---\nYour brief for this project:\nSEAT/, "another project: the saved seat, not the draft's brief");
+    assert.doesNotMatch(text("out"), /shop\/content/);
+    assert.match(text("none"), /Your brief for this project:\nThe offer lives in shop\/content\.mjs\./, "no project of its own: the first seat, which is the brief's project");
+    assert.deepEqual(f.t.get(trialId).brief, { project: "shop", text: "The offer lives in shop/content.mjs." }, "kept on the trial, so the proposal can be checked against it");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("a draft brief replaces the saved seat inside the full trial context, and the case's report counts the brief that was sent", async () => {
+  const f = await rig();
+  try {
+    const brief = "The offer lives in shop/content.mjs, and the build is pnpm only.";
+    f.w.plan = planFor({ brief: { project: "shop", projectName: "Shop", text: brief }, seats: ["shop", "other"] });
+    const { trialId } = await f.t.create(f.input({ agent: "seo-reviewer", cases: [f.caseOf("in", { project: "shop" }), f.caseOf("out", { project: "other" })] }));
+    await settle(f.t, trialId);
+    const sent = (name) => f.w.prompts.find((p) => p.text.startsWith(`Do the ${name} thing.`)).text;
+    // the same full context as a real task: the job wrapper and the briefing pin, with the proposed brief in the seat's place
+    assert.match(sent("in"), /You are running as a background job/);
+    assert.match(sent("in"), new RegExp(`Your brief for this project:\\n${brief.replace(/[.]/g, "\\.")}`));
+    assert.doesNotMatch(sent("in"), /SEAT/);
+    assert.deepEqual(f.w.dispatches.map((d) => [d.project, d.seat]), [["shop", brief], ["other", undefined]]);
+    assert.equal(f.w.assigned.length, 2, "both cases are pinned to their project's briefing");
+    const saved = JSON.parse(await readFile(join(f.trialsRoot(), trialId, "result.json"), "utf-8")).cases;
+    const seatBytes = (n) => saved.find((c) => c.name === n).contextReport.sources.find((s) => s.kind === "seat-brief").bytes;
+    assert.equal(seatBytes("in"), Buffer.byteLength(brief), "the report counts the draft's brief, not the saved seat");
+    assert.equal(seatBytes("out"), 4, "another project: the saved seat");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("a draft with no brief runs every case with its task as it is", async () => {
+  const f = await rig();
+  try {
+    const { trialId } = await f.t.create(f.input({ cases: [f.caseOf("main", { project: "shop" })] }));
+    await settle(f.t, trialId);
+    assert.match(f.w.prompts[0].text, /^Do the main thing\.\n\n---\nYour brief for this project:\nSEAT/, "no draft brief: the saved seat");
+    assert.equal(f.t.get(trialId).brief, null);
   } finally {
     await f.cleanup();
   }

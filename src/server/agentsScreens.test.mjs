@@ -492,6 +492,11 @@ test("trialDispatch: the prompt of a trial case is the one a real task of that a
     assert.doesNotMatch(bare.prompt, /Your brief for this project/);
     const nobody = await f.engine.trialDispatch({ agentSlug: "nobody", project: SITE, task: "t" });
     assert.equal(nobody.prompt, "t");
+    // a draft's own brief replaces the saved seat in the prompt and in the parts
+    const drafted = await f.engine.trialDispatch({ agentSlug: "dev", project: SITE, task: "fix the build", seat: "Proposed brief." });
+    assert.match(drafted.prompt, /Your brief for this project:\nProposed brief\./);
+    assert.doesNotMatch(drafted.prompt, /Use pnpm/);
+    assert.equal(drafted.parts.find((p) => p.kind === "seat-brief").bytes, Buffer.byteLength("Proposed brief."));
     const odd = await f.engine.trialDispatch({ agentSlug: "dev", project: "../x", task: "t" });
     assert.doesNotMatch(odd.prompt, /Your brief/);
   } finally {

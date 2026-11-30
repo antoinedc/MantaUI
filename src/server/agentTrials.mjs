@@ -254,7 +254,7 @@ export function readCase(messages) {
  *   home            the box user's home (for the rulesets)
  *   scratchRoot     the private base (0700, the box user's own) where each case's folder is made with mkdtemp (default: `trialScratchRoot()` — MANTA_TRIAL_DIR, then config `trialDir`, then the OS temp folder)
  *   diskFree(dir), gitBytes(checkout)  free space where copies go / a checkout's git data size: a copy needs max(2 GiB, 3× that)
- *   agents()        the agents engine, read at call time: { bindArchitect(b, tool), trialPlan(input, {dir}) }
+ *   agents()        the agents engine, read at call time: { bindArchitect(b, tool), trialPlan(input, {dir}), dispatchPrompt({text, seat}) }
  *   oc              { createSession, sendPrompt, abortSession, deleteSessionRaw, listMessages, replyQuestion }
  *   gitRun(args, {timeoutMs?})  git through the box's own runner (src/server/gitExec.mjs; not tmux's 10 s helper) → { stdout }
  *   editConfig      the opencode config writer (an agent block per trial)
@@ -475,13 +475,15 @@ export function createAgentTrials({
    * context report. The wrapper's project-specific command list is not repeated here. A failure to compose falls back to the bare task.
    */
   async function caseOpening(t, c, { slug, dir, policy: pol }) {
+    // a case that runs in the project the draft's brief is for is given that brief IN PLACE of the saved seat (what a task would get once the change is applied)
+    const draftSeat = t.brief && slug && t.brief.project === slug ? t.brief.text : "";
     let composed = null;
     try {
-      composed = (await agents().trialDispatch?.({ agentSlug: t.agentSlug ?? null, project: slug ?? null, task: c.task })) ?? null;
+      composed = (await agents().trialDispatch?.({ agentSlug: t.agentSlug ?? null, project: slug ?? null, task: c.task, ...(draftSeat ? { seat: draftSeat } : {}) })) ?? null;
     } catch (e) {
       log.warn?.(`[agent-trials] couldn't compose a case's prompt: ${e?.message ?? e}`);
     }
-    const prompt = typeof composed?.prompt === "string" && composed.prompt ? composed.prompt : c.task;
+    const prompt = typeof composed?.prompt === "string" && composed.prompt ? composed.prompt : draftSeat ? agents().dispatchPrompt({ text: c.task, seat: draftSeat }) : c.task;
     const readOnly = t.plan.meta?.isolation !== "worktree";
     const text = buildJobPrompt({ prompt, worktree: readOnly ? null : dir, branch: readOnly ? null : "trial", ceilingMs: caseTimeoutMs, readOnly, allowPr: false, autonomy: taskPromptSection(pol), specialist: true });
     let files = [];
@@ -787,6 +789,7 @@ export function createAgentTrials({
       createdAt: now(),
       plan: { meta: plan.meta },
       seat: seats.length > 0 ? seats[0] : null,
+      brief: plan.brief ? { project: plan.brief.project, text: plan.brief.text } : null, // the project brief the draft carries (checked again when it is proposed)
       aborted: false,
       settled: false,
       done,
