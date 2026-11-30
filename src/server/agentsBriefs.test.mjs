@@ -29,6 +29,7 @@ async function fixture({ level = "auto", parentDirectory = "/repo/site", extra =
   await mkdir(templatesDir, { recursive: true });
   for (const t of ["dev", "manta", "architect"]) await cp(join(REAL_TEMPLATES, t), join(templatesDir, t), { recursive: true });
   const config = { cfg: { agent: {} }, edits: [], reloads: 0 };
+  const fakeConfig = fakeConfigWriter(config);
   const w = {
     level,
     clock: 1_700_000_000_000,
@@ -49,7 +50,11 @@ async function fixture({ level = "auto", parentDirectory = "/repo/site", extra =
     templatesDir,
     home: "/h",
     isGitRepo: async () => true,
-    editConfig: fakeConfigWriter(config),
+    // `w.failConfig`: the writer applies a real change but its reload fails, as in a half-applied change
+    editConfig: async (fn) => {
+      const r = await fakeConfig(fn);
+      return w.failConfig && r.changed ? { ok: false, changed: true, error: "config reload failed (503)" } : r;
+    },
     reload: async () => w.reload,
     log: { warn: () => {} },
     retryDelayMs: 0,
@@ -122,6 +127,7 @@ const transcript = (b) => {
 };
 /** `over.trial`: undefined = make a passing trial when the change needs one (a create, or new instructions); null = none. */
 async function propose(f, over = {}) {
+  f.w.jobs = [{ ...f.w.jobs[0], status: "running" }]; // a new proposal comes from a running round
   const b = body(over);
   if (b.action === "update" && b.baseHash === undefined) b.baseHash = (await f.engine.readAgentSnapshot(b.agent)).hash;
   const needs = b.action === "create" || Object.hasOwn(b.draft, "instructions");
@@ -375,7 +381,7 @@ test("Undo refuses, changing nothing, when the brief was edited after the change
 test("a new agent whose activation fails leaves no folder and no seat", async () => {
   const f = await fixture();
   try {
-    f.w.reload = { ok: false, error: "opencode is down" };
+    f.w.failConfig = true;
     const r = await propose(f, { draft: { ...CREATE, brief: BRIEF } });
     const done = await released(f, r);
     assert.equal(done.state, "failed", done.error);
