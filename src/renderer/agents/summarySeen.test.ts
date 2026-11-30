@@ -335,8 +335,8 @@ describe("review fix #3: a transport failure keeps the report pending and retrie
     expect(send).toHaveBeenCalledTimes(1);
     await tick(10 * SEC);
     expect(sentItems(send as never)).toEqual([[{ slug: "a", writtenAt: 7, via: "view" }], [{ slug: "a", writtenAt: 7, via: "view" }]]);
-    await tick(10 * MIN);
-    expect(send).toHaveBeenCalledTimes(2); // delivered: not sent again
+    await tick(4 * MIN); // delivered: not sent again (the same version is re-reported only after 5 minutes)
+    expect(send).toHaveBeenCalledTimes(2);
     reporter.dispose();
   });
 
@@ -398,7 +398,7 @@ describe("review fix #3: a transport failure keeps the report pending and retrie
     reporter.dispose();
   });
 
-  it("closing the view after a failed call does not throw and does not retry", async () => {
+  it("closing the view after a failed call hands the still-pending report over one last time, silently — no throw, no retry loop afterwards", async () => {
     const send = vi.fn(async (_items: SeenReport[]): Promise<unknown> => {
       throw new Error("offline");
     });
@@ -406,8 +406,9 @@ describe("review fix #3: a transport failure keeps the report pending and retrie
     reporter.setBlocks([block("a", 1)]);
     reporter.setVisible("a", true);
     await tick(12 * SEC);
+    expect(send).toHaveBeenCalledTimes(1);
     reporter.dispose();
     await tick(10 * MIN);
-    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledTimes(2);
   });
 });
