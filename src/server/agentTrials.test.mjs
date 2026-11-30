@@ -342,6 +342,20 @@ test("context report: each case records the instruction files of ITS folder and 
   }
 });
 
+test("a case without a project of its own is saved with the project it really ran in", async () => {
+  const f = await rig();
+  try {
+    f.w.plan = planFor({ seats: ["shop", "other"] }); // the agent's first seat is the default project of a case
+    const { trialId } = await f.t.create(f.input({ agent: "seo-reviewer", cases: [f.caseOf("own", { project: "other" }), f.caseOf("default")] }));
+    await settle(f.t, trialId);
+    const saved = JSON.parse(await readFile(join(f.trialsRoot(), trialId, "result.json"), "utf-8")).cases;
+    assert.equal(saved.find((c) => c.name === "own").project, "other");
+    assert.equal(saved.find((c) => c.name === "default").project, "shop", "the default (the agent's first seat), not null");
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("noteContextPart: adds a late source to the case that owns the session while it runs; unknown sessions are ignored", async () => {
   const f = await rig();
   try {

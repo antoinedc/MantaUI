@@ -22,8 +22,8 @@ async function box() {
       ],
     }),
   );
-  await writeFile(join(state, "routines.json"), JSON.stringify({ version: 1, routines: [{ id: "rt", name: "Check" }], runs: [{ id: "run1", routineId: "rt", queuedAt: 250, status: "done", contextReport: rep([{ kind: "run-prompt", bytes: 900 }]) }] }));
-  await writeFile(join(state, "agents", ".trials", "tr_1", "result.json"), JSON.stringify({ id: "tr_1", agentSlug: "dev", finishedAt: 400, cases: [{ name: "main", contextReport: rep([{ kind: "agents-md", bytes: 5_000 }]) }] }));
+  await writeFile(join(state, "routines.json"), JSON.stringify({ version: 1, routines: [{ id: "rt", name: "Check", agent: "dev", directory: "/p/manta" }, { id: "rt2", name: "Other", agent: "seo", directory: "/p/other" }], runs: [{ id: "run1", routineId: "rt", agentKey: "agent-dev", queuedAt: 250, status: "done", contextReport: rep([{ kind: "run-prompt", bytes: 900 }]) }] }));
+  await writeFile(join(state, "agents", ".trials", "tr_1", "result.json"), JSON.stringify({ id: "tr_1", agentSlug: "dev", finishedAt: 400, cases: [{ name: "main", project: "manta-abc", contextReport: rep([{ kind: "agents-md", bytes: 5_000 }]) }] }));
   return { home, state, cleanup: () => rm(home, { recursive: true, force: true }) };
 }
 
@@ -50,9 +50,24 @@ test("selectRecords: by kind, agent, project, since, ids and --last N (newest fi
     assert.deepEqual(selectRecords(rows, { kind: "task" }).map((r) => r.id), ["j1", "j2", "j3"]);
     assert.deepEqual(selectRecords(rows, { kind: "task", last: 2 }).map((r) => r.id), ["j1", "j2"]);
     assert.deepEqual(selectRecords(rows, { ids: ["j2", "run1"] }).map((r) => r.id).sort(), ["j2", "run1"]);
-    assert.deepEqual(selectRecords(rows, { agent: "dev" }).map((r) => r.id).sort(), ["j1", "j2", "tr_1/main"]);
-    assert.deepEqual(selectRecords(rows, { project: "manta" }).map((r) => r.id), ["j1"]);
+    assert.deepEqual(selectRecords(rows, { agent: "dev" }).map((r) => r.id).sort(), ["j1", "j2", "run1", "tr_1/main"]);
+    assert.deepEqual(selectRecords(rows, { project: "manta" }).map((r) => r.id).sort(), ["j1", "run1", "tr_1/main"]);
     assert.deepEqual(selectRecords(rows, { since: 260 }).map((r) => r.id).sort(), ["j1", "tr_1/main"]);
+  } finally {
+    await b.cleanup();
+  }
+});
+
+test("selectRecords: routine runs and trial cases filter by agent and project (matching and non-matching)", async () => {
+  const b = await box();
+  try {
+    const rows = await collectRecords({ stateDir: b.state });
+    assert.deepEqual(selectRecords(rows, { kind: "routine", agent: "dev" }).map((r) => r.id), ["run1"]);
+    assert.deepEqual(selectRecords(rows, { kind: "routine", agent: "seo" }).map((r) => r.id), []);
+    assert.deepEqual(selectRecords(rows, { kind: "routine", project: "manta" }).map((r) => r.id), ["run1"]);
+    assert.deepEqual(selectRecords(rows, { kind: "routine", project: "other" }).map((r) => r.id), []);
+    assert.deepEqual(selectRecords(rows, { kind: "trial", project: "manta" }).map((r) => r.id), ["tr_1/main"]);
+    assert.deepEqual(selectRecords(rows, { kind: "trial", project: "shop" }).map((r) => r.id), []);
   } finally {
     await b.cleanup();
   }

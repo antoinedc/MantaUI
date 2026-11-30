@@ -543,6 +543,7 @@ export function createAgentTrials({
         return await finish("failed", { error: "Not run: the autonomy settings couldn't be read" });
       }
       const slug = c.project ?? t.seat ?? null;
+      c.project = slug; // the project this case really ran in (its own, else the task's): saved with the result, so readers can filter by it
       const checkout = slug ? await projectDirectory(slug) : null;
       let patterns = [];
       if (checkout) {

@@ -43,14 +43,15 @@ export async function collectRecords({ stateDir = statePath() } = {}) {
     });
   }
   const routines = await readJson(join(stateDir, "routines.json"));
-  const names = new Map((routines?.routines ?? []).map((r) => [r.id, r.name]));
+  const byId = new Map((routines?.routines ?? []).map((r) => [r.id, r]));
   for (const r of Array.isArray(routines?.runs) ? routines.runs : []) {
     rows.push({
       id: r.id,
       kind: "routine",
-      label: names.get(r.routineId) ?? r.routineId ?? "routine",
-      agent: "",
-      project: "",
+      label: byId.get(r.routineId)?.name ?? r.routineId ?? "routine",
+      // the run knows its agent's key; the routine knows its agent and the folder (the project) it runs in
+      agent: String(r.agentKey ?? "").replace(/^agent-/, "") || (byId.get(r.routineId)?.agent ?? ""),
+      project: byId.get(r.routineId)?.directory ?? "",
       at: Number(r.queuedAt ?? r.startedAt) || 0,
       contextReport: r.contextReport,
     });
