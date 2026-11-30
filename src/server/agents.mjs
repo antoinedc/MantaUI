@@ -2319,7 +2319,13 @@ export function createAgentsEngine({
     if (!agent || agent.info.role === "lead") return null;
     // the Architect works through tasks only in 5A: a routine naming it is refused with this sentence, never rerouted
     if (isArchitect(agent)) return { refused: ARCHITECT_ROUTINE_REFUSAL };
-    return { key: agentKey(agent.slug), seat: directory ? await seatFor(agent, directory) : "" };
+    let instructionsBytes = 0;
+    try {
+      instructionsBytes = (await fs.stat(join(agent.dir, COMPILED_FILE))).size;
+    } catch {
+      instructionsBytes = 0;
+    }
+    return { key: agentKey(agent.slug), seat: directory ? await seatFor(agent, directory) : "", instructionsBytes };
   }
 
   /** The valid lead's scan entry, or null (no lead package, or a `manta` folder that is only a specialist). */
