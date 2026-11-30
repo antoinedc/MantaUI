@@ -37,7 +37,7 @@ import { planPageUrl } from "../shared/planMode.mjs";
 import { publicBaseUrl } from "./gatewayRegister.mjs";
 import * as tmux from "./tmux.mjs";
 import { readJsonSync, writeJsonAtomic } from "./jsonStore.mjs";
-import { loadJobs } from "./delegate.mjs";
+import { loadJobsShared as loadJobs } from "./delegate.mjs"; // read-only lookups: the shared snapshot
 import { createSeenIdFilter } from "./seenIds.mjs";
 import { isPlanExitQuestion } from "./questionsDecorator.mjs";
 

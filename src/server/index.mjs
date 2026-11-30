@@ -174,7 +174,7 @@ import {
   startCapSweeper,
 } from "./capabilities.mjs";
 import { notifyCapSession } from "./capNotifier.mjs";
-import { createDelegateEngine, buildPermissionRuleset as delegateBuildPermissionRuleset, resolveForgeOwner, resolveOwner, completionOwnerOf as delegateCompletionOwnerOf, loadJobs as loadDelegateJobs, pauseJob as delegatePauseJob, newestRecordFor as newestDelegateRecordFor } from "./delegate.mjs";
+import { createDelegateEngine, buildPermissionRuleset as delegateBuildPermissionRuleset, resolveForgeOwner, resolveOwner, completionOwnerOf as delegateCompletionOwnerOf, loadJobs as loadDelegateJobs, loadJobsShared as loadDelegateJobsShared, pauseJob as delegatePauseJob, newestRecordFor as newestDelegateRecordFor } from "./delegate.mjs";
 import { buildTitleInstruction, displayTitle } from "./jobTitle.mjs";
 import {
   reportProgress,
@@ -2305,7 +2305,7 @@ const knowledgeEngine = createKnowledgeEngine({
   },
   isCtoSession: (sessionID) => ctoConversation.isConversationSession(sessionID),
   // A child session of a Manta-owned background job carries its own directory: it never inherits its parent's project.
-  isManagedSession: createKnowledgeIsManagedSession({ loadJobs: loadDelegateJobs, completionOwnerOf: delegateCompletionOwnerOf }),
+  isManagedSession: createKnowledgeIsManagedSession({ loadJobs: loadDelegateJobsShared, completionOwnerOf: delegateCompletionOwnerOf }),
   readMessages: createKnowledgeMessageReader({ listMessages: forwardKnowledgeListMessages(oc) }),
   searchTranscripts: knowledgeTranscripts.searchTranscripts,
   promptOrigins,
@@ -3653,7 +3653,7 @@ const adaptiveCto = ctoEngine.createCtoEngine({
         }),
       jobRow: async (jobId) => {
         try {
-          const rows = await loadDelegateJobs();
+          const rows = await loadDelegateJobsShared();
           const j = (Array.isArray(rows) ? rows : []).find((r) => r?.id === jobId);
           if (!j) return null;
           return { running: j.status === "running", sessionId: j.childSessionID ?? null, status: j.status };
