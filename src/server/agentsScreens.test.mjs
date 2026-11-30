@@ -491,7 +491,7 @@ test("trialDispatch: the prompt of a trial case is the one a real task of that a
     const bare = await f.engine.trialDispatch({ agentSlug: "dev", project: API, task: "t" });
     assert.doesNotMatch(bare.prompt, /Your brief for this project/);
     const nobody = await f.engine.trialDispatch({ agentSlug: "nobody", project: SITE, task: "t" });
-    assert.match(nobody.prompt, /^t\n/);
+    assert.equal(nobody.prompt, "t");
     const odd = await f.engine.trialDispatch({ agentSlug: "dev", project: "../x", task: "t" });
     assert.doesNotMatch(odd.prompt, /Your brief/);
   } finally {
