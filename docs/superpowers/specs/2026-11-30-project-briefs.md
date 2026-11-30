@@ -1,5 +1,7 @@
 # Project briefs for team agents
 
+> **ON HOLD (2026-11-30):** pending `2026-11-30-project-context-architecture.md`. If its trial supports role notes, this spec is cut down to agent-written notes of at most 600 characters, with no first-brief model call.
+
 Status: draft for the user · 2026-11-30 · owner: @product-manager
 Touches: `src/server/agents.mjs` (seats, `buildDispatchPrompt`, `seatSet`, change records), `src/server/agentLearning.mjs`
 (job-end hook), `src/shared/autonomyShared.mjs` (one server kind), the Architect's weekly check-up fact sheet.
