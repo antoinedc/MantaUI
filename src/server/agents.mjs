@@ -1171,7 +1171,7 @@ export function createAgentsEngine({
   fleetSessions = null, // () → { projects, statusOf(sessionId) } | null: the box's session tree (each project's `tree`) and per-session status — Fleet rows are working sessions
   sessionLines = null, // { read(targets) → Promise<{ [sessionId]: line }> }: the one line each Fleet row shows about what its session is doing
   scheduledWork = null, // Projects overview (§13.2): async () → { routines: [{id, name, cron, directory, nextAt, lastRun}], followups: [{id, label, chat, cron, recurring, directory, nextAt}] } — the ENABLED ones only, read-only
-  projectSummaries = null, // Projects overview: { viewAll() → { [projectSlug]: {state, text, writtenAt, phrases} } } — what the summary writer stored; never awaited on a model
+  projectSummaries = null, // Projects overview: { viewAll() → { [projectSlug]: {state, text, writtenAt, phrases} } } — what the summary writer stored; never awaited on a model; refresh(slug) → {ok, error?} writes one now (the page's refresh icon)
   createScanner = createSecretScanner,
   researchSources = null, // the research sources store (researchSources.mjs): `enabledRows()` feeds the base block of every compiled prompt; null → no block
   loadSecretsStrict: loadSecretsStrictDep = loadSecretsStrict,
@@ -6261,7 +6261,21 @@ export function createAgentsEngine({
     const scheduled = await scheduledByProject();
     const scheduledProjects = new Map(Object.entries(scheduled).map(([slug, e]) => [slug, e.name]));
     const projects = shapeFleetProjects({ ...input, running: shaped.running, decisionProjects, scheduledProjects, summaryOf: (slug) => summaries[slug] ?? null });
-    return { ...shaped, projects };
+    // `summaryRefresh`: this box can rewrite one project's summary on request, so the page may offer the refresh icon (an older box has no such key)
+    return { ...shaped, projects, ...(typeof projectSummaries?.refresh === "function" ? { summaryRefresh: true } : {}) };
+  }
+
+  /**
+   * The Fleet page's refresh icon: rewrite one project's summary now (agents:project-summary-refresh). Resolves when the write has settled:
+   * `{ok:true}` (also `alreadyWriting:true` when one was already under way) or `{ok:false, error}` with a sentence. Never touches the model
+   * itself — the writer owns the throttle, the in-flight guards and the failure record.
+   * @param {{slug?: string}} input
+   */
+  async function refreshProjectSummary(input) {
+    const slug = typeof input?.slug === "string" ? input.slug : "";
+    if (!slug || !PROJECT_RE.test(slug)) throw new AgentError("Say which project to refresh");
+    if (typeof projectSummaries?.refresh !== "function") throw new AgentError("This box can't refresh summaries yet — update the box");
+    return projectSummaries.refresh(slug);
   }
 
   /**
@@ -7410,6 +7424,7 @@ export function createAgentsEngine({
     fleetSeen,
     needsYou,
     fleetTasks,
+    refreshProjectSummary,
     projectRecentEnded,
     scheduledByProject,
     reviewDone,

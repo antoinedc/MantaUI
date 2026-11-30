@@ -4796,7 +4796,11 @@ export interface FleetTasks {
   full: boolean;
   /** Projects overview: every project with something to show (absent on an older box: Projects then lists today's grouped rows). */
   projects?: FleetProject[];
+  /** The box can rewrite one project's summary on request (`agentsProjectSummaryRefresh`): the page may offer the refresh icon. Absent on an older box. */
+  summaryRefresh?: boolean;
 }
+/** What a manual summary refresh answers: written (or already being written), or a sentence saying why not. */
+export type ProjectSummaryRefreshResult = { ok: true; alreadyWriting?: boolean } | { ok: false; error: string };
 /** A question an agent asked in its own conversation (the `question` tool): nothing starts until the user answers it there. */
 export interface ChatQuestion {
   id: string;

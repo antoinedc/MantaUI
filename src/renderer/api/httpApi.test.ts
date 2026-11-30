@@ -903,6 +903,7 @@ describe("httpApi agent-screens channels", () => {
     { name: "agentsQuestionDismiss", call: () => httpApi.agentsQuestionDismiss({ id: "tq_1" }), channel: "agents:question-dismiss", args: [{ id: "tq_1" }] },
     { name: "agentsNeedsYou", call: () => httpApi.agentsNeedsYou(), channel: "agents:needs-you", args: [] },
     { name: "agentsTasks", call: () => httpApi.agentsTasks(), channel: "agents:tasks", args: [] },
+    { name: "agentsProjectSummaryRefresh", call: () => httpApi.agentsProjectSummaryRefresh({ slug: "ronda-d1ab1bd8bd" }), channel: "agents:project-summary-refresh", args: [{ slug: "ronda-d1ab1bd8bd" }] },
     { name: "agentsReviewDone", call: () => httpApi.agentsReviewDone({ jobId: "j1" }), channel: "agents:review-done", args: [{ jobId: "j1" }] },
     { name: "agentsFleet", call: () => httpApi.agentsFleet(), channel: "agents:fleet", args: [] },
     { name: "agentsFleetSeen", call: () => httpApi.agentsFleetSeen(), channel: "agents:fleet-seen", args: [] },

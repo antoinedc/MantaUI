@@ -4,7 +4,7 @@
 // so a capture reads the same whenever it is taken.
 
 import { nowMs } from "../clock.js";
-import type { AgentChange, AgentFleet, AgentResearchLine, AgentInfo, AgentProfile, FleetEnded, FleetProject, FleetTask, FleetTasks, NeedsYou, TaskQuestion } from "../../shared/types.js";
+import type { AgentChange, AgentFleet, AgentResearchLine, AgentInfo, AgentProfile, FleetEnded, FleetProject, FleetTask, FleetTasks, NeedsYou, ProjectSummaryRefreshResult, TaskQuestion } from "../../shared/types.js";
 
 const HOUR = 3_600_000;
 const MIN = 60_000;
@@ -380,6 +380,19 @@ const TENANTURE = { project: "tenanture-2c3d4e5f6a", projectName: "Tenanture" };
 const CAPO = { project: "capo-3d4e5f6a7b", projectName: "Capo" };
 const LEASEBOT = { project: "leasebot-4e5f6a7b8c", projectName: "Leasebot" };
 
+/**
+ * `&refresh[=<ms>|fail]` turns the Projects page's refresh icon on in the demo (opt-in so the committed Projects baselines don't move):
+ * a press "writes" for <ms> (default 1500; a very large number holds the writing state for a capture), `fail` answers with a reason.
+ */
+function demoRefreshMode(): { ms: number; fail: boolean } | null {
+  if (typeof window === "undefined") return null;
+  const v = new URLSearchParams(window.location.search).get("refresh");
+  if (v === null) return null;
+  if (v === "fail") return { ms: 800, fail: true };
+  const ms = Number(v);
+  return { ms: Number.isFinite(ms) && ms > 0 ? ms : 1500, fail: false };
+}
+
 export function demoProjectsTasks(now: number, scenario: ProjectsScenario): FleetTasks {
   const base = demoFleetTasks(now);
   const run = (over: Partial<FleetTask> & Pick<FleetTask, "jobId" | "title" | "agentSlug" | "project" | "projectName">): FleetTask => ({
@@ -449,7 +462,13 @@ export function demoProjectsTasks(now: number, scenario: ProjectsScenario): Flee
   const tenanture = [run({ jobId: "job-p4", title: "Lead research", agentSlug: "sales", ...TENANTURE, startedAt: now - 34 * MIN })];
   const pausedRonda = run({ jobId: "job-p5", title: "Split trading settings by market", agentSlug: "dev", ...RONDA, status: "paused-by-you", pausedAt: now - 26 * HOUR });
   const running = scenario === "busy" ? [...manta, ...tenanture, pausedRonda] : scenario === "waiting" ? [...manta.slice(0, 2)] : [pausedRonda];
-  return { ...base, running, ended: base.ended.slice(0, 2).map((e) => ({ ...e, ...MANTA })), projects: scenario === "waiting" || scenario === "busy" ? projects : projects.filter((p) => p.slug !== CAPO.project || scenario === "quiet") };
+  return {
+    ...base,
+    running,
+    ended: base.ended.slice(0, 2).map((e) => ({ ...e, ...MANTA })),
+    projects: scenario === "waiting" || scenario === "busy" ? projects : projects.filter((p) => p.slug !== CAPO.project || scenario === "quiet"),
+    ...(demoRefreshMode() ? { summaryRefresh: true } : {}),
+  };
 }
 
 export function demoProjectsNeeds(now: number, scenario: ProjectsScenario): NeedsYou {
@@ -472,6 +491,12 @@ export const demoAgentsApi = {
   agentsTasks: () => {
     const scenario = demoProjectsScenario();
     return Promise.resolve(scenario ? demoProjectsTasks(nowMs(), scenario) : demoFleetTasks(nowMs()));
+  },
+  agentsProjectSummaryRefresh: () => {
+    const mode = demoRefreshMode();
+    return new Promise<ProjectSummaryRefreshResult>((resolve) =>
+      setTimeout(() => resolve(mode?.fail ? { ok: false, error: "Couldn’t write the summary: the model refused: OAuth access token has been revoked." } : { ok: true }), mode?.ms ?? 1500),
+    );
   },
   delegateStop: () => Promise.reject(new Error("Not available in the demo.")),
   delegateResume: () => Promise.reject(new Error("Not available in the demo.")),

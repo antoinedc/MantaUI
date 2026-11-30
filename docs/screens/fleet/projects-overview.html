@@ -692,7 +692,18 @@ dialog form{display:flex;justify-content:flex-end;gap:8px;margin-top:16px;flex-w
 .prjs.bare>.prj:first-child{border-top:0}
 .prj-h{display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px}
 .prj-h h2{margin:0;font-size:17px;font-weight:600;line-height:1.3;letter-spacing:-0.015em;overflow-wrap:anywhere}
-.prj-h .upd{margin-left:auto;font-size:12px;color:var(--tx2);white-space:nowrap;font-variant-numeric:tabular-nums}
+.prj-h .upd{font-size:12px;color:var(--tx2);white-space:nowrap;font-variant-numeric:tabular-nums}
+.prj-h .updg{margin-left:auto;display:inline-flex;align-items:center;gap:4px}
+/* Refresh icon (2026-11-30): next to "Updated …", muted, 12px like that text, 20px hit area; spins while the summary is written (no spin under reduced motion: the word "Writing…" shows instead) */
+.rfsh{display:inline-flex;align-items:center;justify-content:center;padding:4px;border:0;border-radius:var(--r-xs,4px);background:transparent;color:var(--tx3);cursor:pointer}
+.rfsh:hover{color:var(--tx1);background:var(--fill-hover,rgba(127,127,127,.12))}
+.rfsh:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.rfsh:disabled{cursor:not-allowed;background:transparent;color:var(--tx3)}
+.rfsh svg{width:12px;height:12px;display:block}
+.rfsh-w{display:none;font-size:12px;color:var(--tx2);white-space:nowrap}
+.rfsh.busy svg{animation:rfspin 1s linear infinite}@keyframes rfspin{to{transform:rotate(1turn)}}
+@media (prefers-reduced-motion:reduce){.rfsh.busy svg{animation:none}.rfsh-w.on{display:inline}}
+.rfsh-err{margin:8px 0 0;font-size:12px;color:var(--danger,#C0392B)}
 /* one overall status per project: a dot + a word, or the solid red label when a decision waits */
 .pst{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:500;white-space:nowrap;min-height:24px}
 .pst .dot{margin-top:0}
@@ -831,6 +842,7 @@ details.pmore[open]>summary .chev{transform:rotate(90deg)}
     <li>Switchers: <b>Version</b> (what we'd build first vs. where it's heading), State, width, theme. URL: <code>?x=v1|dir&amp;s=&lt;state&gt;&amp;w=fit|900|1280&amp;t=light|dark</code>.</li>
     <li>Mock behaviour: a task line in "Working now" opens Details (Esc or × closes) and its Open session would open the session; "Review →" / "Answer →" would open Needs you (here they only announce it); "More details" opens the longer summary in place (a native disclosure; MantaUI starts open in Ideal so both states show); the Agents tab shows a note, since that view doesn't change. Nothing talks to a box.</li>
     <li>Round 9 (typography, 2026-11-30): one step down per role — project name 17/600, headline 15/500, summary 14/400 muted; the rule sits above each project instead of under its name; "Updated …" sits at the right of the heading row (the "Summary by Manta" line is gone). Cantina and Ronda carry real summaries from the box. Exact build changes: <code>docs/screens/fleet/projects-overview-qa.md</code>.</li>
+    <li>Refresh icon (2026-11-30): a small muted icon right after "Updated …" (12px like that text). Press it and the box rewrites that project's summary now, skipping the 15-minute wait: the icon turns and is disabled while it writes (under reduced motion it stays still and "Writing…" shows beside it), then "Updated just now"; if it can't, the reason shows under the heading row. Try it here; the "Summary being written" and "Summary couldn’t be written" states show the other two looks. An older box without the feature shows no icon.</li>
     <li>All summaries, phrases, stages and estimates are examples of what a model would write from the project's tasks. Design note: <code>docs/screens/fleet/projects-overview.md</code>.</li>
   </ul>
 </details>
@@ -886,6 +898,7 @@ const I={
  x:'<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
  hand:'<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8 4.6v4M8 11v.3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
  err:'<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 4.8v3.8M8 10.8v.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>',
+ rf:'<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>',
  chev:'<svg class="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M4 2l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>',
 };
 const lum=h=>{const c=[1,3,5].map(i=>parseInt(h.slice(i,i+2),16)/255).map(v=>v<=0.03928?v/12.92:Math.pow((v+0.055)/1.055,2.4));return .2126*c[0]+.7152*c[1]+.0722*c[2]};
@@ -940,6 +953,10 @@ function progHtml(p){
     <div><h3 class="sub-h">Left to do</h3><ul>${g.left.length?li(g.left):'<li class="none">Nothing planned yet</li>'}</ul></div>
   </div>${est}</div>`;
 }
+function refreshHtml(p){
+  const busy=state==='writing'&&p.id==='mantaui';
+  return `<span class="rfsh-w${busy?' on':''}">Writing…</span><button type="button" class="rfsh${busy?' busy':''}" data-refresh="${p.id}" aria-label="Refresh summary" title="${busy?'Writing a fresh summary…':'Refresh summary'}"${busy?' disabled':''}>${I.rf}</button>`;
+}
 function projectHtml(p){
   const dir=ver==='dir';
   const need=p.need?`<div class="pneed"><a class="needcard" href="#" data-needs><div class="t"><div class="h">${esc(p.need.s)}</div><div class="s">Dev is waiting for your decision · ${p.need.age} ago</div></div><span class="go">Review →</span></a></div>`:'';
@@ -948,7 +965,8 @@ function projectHtml(p){
     ?`<div class="pgrid two">${progHtml(p)}<div><h3 class="sub-h">Working now</h3>${whoHtml(p)}</div></div>`
     :`<div class="pgrid"><div><h3 class="sub-h">Working now</h3>${whoHtml(p)}</div></div>`;
   return `<section class="prj" aria-labelledby="p-${p.id}">
-    <div class="prj-h"><h2 id="p-${p.id}">${esc(p.name)}</h2>${statusHtml(p)}${(state==='writing'||state==='sumfail')&&p.id==='mantaui'?'':`<span class="upd" title="Summary written by Manta from this project’s sessions, tasks, routines and scheduled tasks">Updated ${p.updated}</span>`}</div>
+    <div class="prj-h"><h2 id="p-${p.id}">${esc(p.name)}</h2>${statusHtml(p)}<span class="updg">${(state==='writing'||state==='sumfail')&&p.id==='mantaui'?'':`<span class="upd" title="Summary written by Manta from this project’s sessions, tasks, routines and scheduled tasks">Updated ${p.updated}</span>`}${refreshHtml(p)}</span></div>
+    ${state==='sumfail'&&p.id==='mantaui'?`<p class="rfsh-err" role="alert">Couldn’t write the summary: the model refused: OAuth access token has been revoked.</p>`:''}
     ${summaryHtml(p)}${need}${qn}${body}</section>`;
 }
 function quietHtml(){
@@ -1006,6 +1024,7 @@ document.getElementById('dstate').onchange=e=>{state=e.target.value;detailId=nul
 document.querySelectorAll('#dtheme button').forEach(b=>b.onclick=()=>{press('dtheme','t',b.dataset.t);document.documentElement.dataset.theme=b.dataset.t});
 document.querySelectorAll('#dwidth button').forEach(b=>b.onclick=()=>{press('dwidth','w',b.dataset.w);document.body.dataset.w=b.dataset.w});
 document.addEventListener('click',e=>{
+  const rf=e.target.closest&&e.target.closest('[data-refresh]');if(rf&&!rf.disabled){rf.disabled=true;rf.classList.add('busy');rf.previousElementSibling.classList.add('on');rf.title='Writing a fresh summary…';live('Writing a fresh summary (mock).');setTimeout(()=>{rf.disabled=false;rf.classList.remove('busy');rf.previousElementSibling.classList.remove('on');rf.title='Refresh summary';const u=rf.closest('.updg').querySelector('.upd');if(u)u.textContent='Updated just now';live('Summary refreshed (mock).')},1600);return}
   const d=e.target.closest('[data-detail]');if(d){detailId=d.dataset.detail;renderDetail();return}
   if(e.target.closest('#dclose')){detailId=null;renderDetail();return}
   const n=e.target.closest('[data-needs]');if(n){e.preventDefault();live('Would open Needs you (mock).');n.blur&&0;return}

@@ -1026,10 +1026,11 @@ describe("FleetPage", () => {
       await open({ tasks: read(overview({ projects: [proj("mantaui", "MantaUI", { summary: stored }), proj("capo", "Capo", { summary: v2() }), proj("ethernal", "Ethernal", { summary: { state: "writing", text: null, writtenAt: null, phrases: {} } })] })), needs: read(decision) });
       for (const slug of ["mantaui", "capo"]) {
         const row = section(slug).querySelector("h2")!.parentElement!;
-        const by = row.lastElementChild as HTMLElement;
-        expect(by.dataset.testid).toBe("fleet-summary-by");
+        const by = row.querySelector<HTMLElement>('[data-testid="fleet-summary-by"]')!;
         expect(by.textContent).toBe("Updated 12 minutes ago");
-        expect(by.className).toContain("ml-auto");
+        // the label sits at the right end of the row (a box without the refresh icon: it is the last item itself; with it: inside the right-hand group)
+        expect((row.lastElementChild as HTMLElement).contains(by)).toBe(true);
+        expect((row.lastElementChild as HTMLElement).className).toContain("ml-auto");
         expect(by.className).toContain("text-meta");
         expect(by.className).toContain("text-text-muted");
         expect(by.title).toMatch(/Written by Manta/);
@@ -1204,6 +1205,136 @@ describe("FleetPage", () => {
       expect(svg.getAttribute("width")).toBe("13");
       expect(svg.getAttribute("height")).toBe("13");
       expect(svg.getAttribute("class")).not.toContain("lucide-hand");
+    });
+
+    describe("the refresh icon next to 'Updated …'", () => {
+      const withRefresh = (over: Partial<FleetTasks> = {}) => overview({ summaryRefresh: true, ...over });
+      const btn = (slug: string) => section(slug).querySelector<HTMLButtonElement>('button[aria-label="Refresh summary"]');
+      const deferred = <T,>() => {
+        let resolve!: (v: T) => void;
+        let reject!: (e: unknown) => void;
+        const promise = new Promise<T>((a, b) => ((resolve = a), (reject = b)));
+        return { promise, resolve, reject };
+      };
+
+      it("is offered once per project section on a box that can refresh — also with nothing stored yet — and not on Quiet lines or 'Not in a project'", async () => {
+        await open({ tasks: read(withRefresh()), needs: read(decision) }, { agentsProjectSummaryRefresh: () => Promise.resolve({ ok: true }) });
+        expect(qa('button[aria-label="Refresh summary"]')).toHaveLength(3);
+        for (const slug of ["capo", "mantaui", "ethernal"]) expect(btn(slug)).toBeTruthy();
+        expect(btn("ethernal")!.closest('[data-testid="fleet-project"]')!.querySelector('[data-testid="fleet-summary-by"]')).toBeNull();
+        expect(q('[data-testid="fleet-quiet"] button[aria-label="Refresh summary"]')).toBeNull();
+      });
+
+      it("sits on the heading row right after 'Updated …', muted, as small as that text, with a tooltip", async () => {
+        await open({ tasks: read(withRefresh()), needs: read(decision) }, { agentsProjectSummaryRefresh: () => Promise.resolve({ ok: true }) });
+        const b = btn("mantaui")!;
+        const row = section("mantaui").querySelector("h2")!.parentElement!;
+        const by = row.querySelector('[data-testid="fleet-summary-by"]')!;
+        expect(row.contains(b)).toBe(true);
+        expect(by.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(b.title).toBe("Refresh summary");
+        expect(b.className).toContain("text-text-faint");
+        expect(b.querySelector("svg")?.getAttribute("width")).toBe("12");
+      });
+
+      it("is not drawn on a box that can't refresh (older box), nor when the client has no such call", async () => {
+        await open({ tasks: read(overview()), needs: read(decision) }, { agentsProjectSummaryRefresh: () => Promise.resolve({ ok: true }) });
+        expect(qa('button[aria-label="Refresh summary"]')).toHaveLength(0);
+        h!.unmount();
+        await open({ tasks: read(withRefresh()), needs: read(decision) });
+        const { api: a2 } = installMockApi({ agentsList: () => Promise.resolve(AGENTS) }, { absent: ["agentsProjectSummaryRefresh"] });
+        void a2;
+        h!.unmount();
+        h = mount(<FleetPage tasks={read(withRefresh())} needs={read(decision)} onOpenNeeds={onOpenNeeds} />);
+        await h.flush();
+        await h.flush();
+        expect(qa('button[aria-label="Refresh summary"]')).toHaveLength(0);
+      });
+
+      it("a press asks the box for that project; while it writes the icon spins (not under reduced motion), says 'Writing…' for reduced motion, and the button is disabled", async () => {
+        const d = deferred<{ ok: true }>();
+        await open({ tasks: read(withRefresh(), { reload }), needs: read(decision) }, { agentsProjectSummaryRefresh: () => d.promise });
+        await click(btn("mantaui"));
+        expect(api.calls.agentsProjectSummaryRefresh).toEqual([[{ slug: "mantaui" }]]);
+        const b = btn("mantaui")!;
+        expect(b.disabled).toBe(true);
+        expect(b.querySelector("svg")?.getAttribute("class")).toContain("motion-safe:animate-spin");
+        expect(b.querySelector("svg")?.getAttribute("class")).not.toMatch(/(^|\s)animate-spin/);
+        const note = section("mantaui").querySelector<HTMLElement>('[data-testid="fleet-summary-writing"]')!;
+        expect(note.textContent).toBe("Writing…");
+        expect(note.className).toContain("motion-reduce:inline");
+        expect(note.className).toContain("hidden");
+        // another project's button is untouched
+        expect(btn("ethernal")!.disabled).toBe(false);
+        await act(async () => d.resolve({ ok: true }));
+        await h!.flush();
+        expect(btn("mantaui")!.disabled).toBe(false);
+        expect(section("mantaui").querySelector('[data-testid="fleet-summary-writing"]')).toBeNull();
+      });
+
+      it("a second press while it writes does nothing more", async () => {
+        const d = deferred<{ ok: true }>();
+        await open({ tasks: read(withRefresh(), { reload }), needs: read(decision) }, { agentsProjectSummaryRefresh: () => d.promise });
+        await click(btn("mantaui"));
+        await click(btn("mantaui"));
+        expect(api.calls.agentsProjectSummaryRefresh).toHaveLength(1);
+        await act(async () => d.resolve({ ok: true }));
+      });
+
+      it("success: the page reads the fleet again (so the new text and 'Updated just now' arrive) and says so politely", async () => {
+        await open({ tasks: read(withRefresh(), { reload }), needs: read(decision) }, { agentsProjectSummaryRefresh: () => Promise.resolve({ ok: true }) });
+        await click(btn("mantaui"));
+        expect(reload).toHaveBeenCalled();
+        expect(q('[role="status"].sr-only')?.textContent).toContain("Summary refreshed");
+        expect(qa('[role="alert"]')).toHaveLength(0);
+      });
+
+      it("failure: the box's reason is shown under the project's heading — never a silent no-op — and the button is usable again", async () => {
+        await open({ tasks: read(withRefresh(), { reload }), needs: read(decision) }, { agentsProjectSummaryRefresh: () => Promise.resolve({ ok: false, error: "Couldn’t write the summary: the model refused: OAuth access token has been revoked." }) });
+        await click(btn("mantaui"));
+        const alert = section("mantaui").querySelector<HTMLElement>('[data-testid="fleet-summary-refresh-error"]')!;
+        expect(alert.getAttribute("role")).toBe("alert");
+        expect(alert.textContent).toContain("OAuth access token has been revoked");
+        expect(btn("mantaui")!.disabled).toBe(false);
+        expect(section("ethernal").querySelector('[data-testid="fleet-summary-refresh-error"]')).toBeNull();
+        // pressing again clears the old reason while it tries
+        const d = deferred<{ ok: true }>();
+        api.calls.agentsProjectSummaryRefresh.length = 0;
+        void d;
+      });
+
+      it("failure by exception (box unreachable, a refusal sentence) is shown the same way", async () => {
+        await open({ tasks: read(withRefresh(), { reload }), needs: read(decision) }, { agentsProjectSummaryRefresh: () => Promise.reject(new Error("HTTP 502")) });
+        await click(btn("capo"));
+        expect(section("capo").querySelector('[data-testid="fleet-summary-refresh-error"]')?.textContent).toContain("HTTP 502");
+        expect(btn("capo")!.disabled).toBe(false);
+      });
+
+      it("a new press clears the previous reason", async () => {
+        let n = 0;
+        await open({ tasks: read(withRefresh(), { reload }), needs: read(decision) }, { agentsProjectSummaryRefresh: () => (++n === 1 ? Promise.resolve({ ok: false, error: "No model is available to write the summary just now." }) : Promise.resolve({ ok: true })) });
+        await click(btn("mantaui"));
+        expect(section("mantaui").querySelector('[data-testid="fleet-summary-refresh-error"]')).toBeTruthy();
+        await click(btn("mantaui"));
+        expect(section("mantaui").querySelector('[data-testid="fleet-summary-refresh-error"]')).toBeNull();
+      });
+
+      it("already being written (the box says so, or the stored state is 'writing'): the icon spins and is disabled until the read says it's done; no error", async () => {
+        await open({ tasks: read(withRefresh({ projects: [proj("mantaui", "MantaUI", { summary: { ...stored, state: "writing" } }), proj("ethernal", "Ethernal")] }), { reload }), needs: read(decision) }, { agentsProjectSummaryRefresh: () => Promise.resolve({ ok: true, alreadyWriting: true }) });
+        const b = btn("mantaui")!;
+        expect(b.disabled).toBe(true);
+        expect(b.querySelector("svg")?.getAttribute("class")).toContain("motion-safe:animate-spin");
+        expect(qa('[data-testid="fleet-summary-refresh-error"]')).toHaveLength(0);
+        expect(btn("ethernal")!.disabled).toBe(false);
+      });
+
+      it("the box is unreachable: the button is disabled with the reason as its title (and nothing is sent)", async () => {
+        resetStore({ usage: [], jobs: {}, jobSkew: {}, drafts: [], connectionState: { state: "disconnected" } } as never);
+        await open({ tasks: read(withRefresh()), needs: read(decision) }, { agentsProjectSummaryRefresh: () => Promise.resolve({ ok: true }) });
+        const b = btn("mantaui")!;
+        expect(b.disabled).toBe(true);
+        expect(b.title).toBe("Unavailable until the box is reachable");
+      });
     });
 
     it("AC-32: keyboard order inside a project is heading → decision card → phrase → Open session", async () => {

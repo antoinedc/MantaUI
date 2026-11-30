@@ -2762,7 +2762,10 @@ const agentSuggestions = createAgentSuggestions({
 });
 const agentsEngine = createAgentsEngine({
   suggestions: agentSuggestions,
-  projectSummaries: { viewAll: async () => (projectSummariesWriter ? projectSummariesWriter.viewAll() : {}) },
+  projectSummaries: {
+    viewAll: async () => (projectSummariesWriter ? projectSummariesWriter.viewAll() : {}),
+    refresh: async (slug) => (projectSummariesWriter ? projectSummariesWriter.refresh(slug) : { ok: false, error: "The summaries are still starting up — try again in a moment." }),
+  },
   trials: agentTrials,
   research: researchEngine,
   researchSources, // the base block of every compiled prompt: the sources, the search-first rule, the library rules
