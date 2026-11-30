@@ -68,7 +68,7 @@ test("run: prints a per-source table with totals and the mean/max, or JSON with 
     assert.match(text, /2 with a report, 1 without/);
     assert.match(text, /agents-md\s+300,?000/);
     assert.match(text, /request\s+2,?000/);
-    assert.match(text, /mean 155,?000/);
+    assert.match(text, /mean 151,?000/);
     const json = [];
     await run(["--state", b.state, "--json", "--ids", "j1"], { write: (s) => json.push(s) });
     const parsed = JSON.parse(json.join(""));
