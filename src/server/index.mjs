@@ -2653,6 +2653,15 @@ const stopTuner = startPoller(async () => {
 // eslint-disable-next-line no-unused-vars
 void stopTuner;
 
+// The internal-session provenance list is bounded: 100 ids per 30 s are checked against opencode, and an id is dropped only
+// once its session is confirmed gone twice, hours apart (internalSessions.mjs). `readSession` answers found / missing / unknown.
+// eslint-disable-next-line no-unused-vars
+const stopInternalSessionPruner = startPoller(
+  () => pruneInternalSessions({ exists: async (sid) => (await oc.readSession(sid)).state, batch: 100 }),
+  { intervalMs: 30_000, label: "internal-sessions-prune", immediate: false },
+);
+void stopInternalSessionPruner;
+
 // Agents, Phase 1 (src/server/agents.mjs): named agents you can @mention. Built-ins are installed and every valid agent
 // is compiled into opencode.jsonc at boot; a failure is logged and never blocks startup (`agents:list` retries).
 // Agents Phase 5A (src/server/research.mjs): the Architect's research tools. Every call is bound by the agents engine (the

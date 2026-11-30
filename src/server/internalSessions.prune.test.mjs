@@ -172,3 +172,11 @@ test("pruning one id never loses an id registered while the prune was running", 
   const ids = await inst.internalSessionIds();
   assert.ok(ids.has("ses_new"));
 });
+
+test("index.mjs: deletions are noted and the pruner runs on a poller with opencode's three-state session read", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const src = await readFile(new URL("./index.mjs", import.meta.url), "utf-8");
+  assert.match(src, /noteInternalSessionDeleted\(evt\.properties\?\.sessionID\)/);
+  assert.match(src, /pruneInternalSessions\(\{ exists: async \(sid\) => \(await oc\.readSession\(sid\)\)\.state/);
+  assert.match(src, /label: "internal-sessions-prune"/);
+});
