@@ -47,7 +47,8 @@ export function normalizeOrigin(origin) {
  * @param {(...a: any[]) => void} [deps.warn]
  * @returns {{
  *   available: boolean,
- *   record: (o: { messageID: string, sessionID: string, origin?: string }) => boolean,
+ *   record: (o: { messageID: string, sessionID: string, origin?: string, busy?: boolean|null }) => boolean,
+ *   activitySince: (sinceMs: number, o?: { limit?: number }) => { rows: Array<{ messageID: string, sessionID: string, origin: string, at: number, busy: boolean|null, first: boolean }> },
  *   get: (messageID: string) => string | null,
  *   isUserAuthored: (messageID: string) => boolean,
  *   prune: () => number,
@@ -77,7 +78,13 @@ export function createPromptOrigins(deps = {}) {
         origin TEXT NOT NULL,
         at INTEGER NOT NULL)`);
       d.exec("CREATE INDEX IF NOT EXISTS prompt_origin_at ON prompt_origin (at)");
-      stmts.insert = d.prepare("INSERT OR IGNORE INTO prompt_origin (message_id, session_id, origin, at) VALUES (?, ?, ?, ?)");
+      // `busy`: was the session running when the prompt was sent (1 / 0; NULL = not known, which is every row from before the column existed).
+      // Added in place on an older file; the project-summary writer reads it (spec 2026-11-30-project-summary-relevance §5.2).
+      if (!d.prepare("PRAGMA table_info(prompt_origin)").all().some((c) => c.name === "busy")) d.exec("ALTER TABLE prompt_origin ADD COLUMN busy INTEGER");
+      d.exec("CREATE INDEX IF NOT EXISTS prompt_origin_session ON prompt_origin (session_id, at)");
+      stmts.insert = d.prepare("INSERT OR IGNORE INTO prompt_origin (message_id, session_id, origin, at, busy) VALUES (?, ?, ?, ?, ?)");
+      stmts.since = d.prepare("SELECT message_id, session_id, origin, at, busy FROM prompt_origin WHERE at >= ? ORDER BY at DESC, rowid DESC LIMIT ?");
+      stmts.firstOf = d.prepare("SELECT message_id FROM prompt_origin WHERE session_id = ? ORDER BY at ASC, rowid ASC LIMIT 1");
       stmts.get = d.prepare("SELECT origin, session_id FROM prompt_origin WHERE message_id = ?");
       stmts.prune = d.prepare("DELETE FROM prompt_origin WHERE at < ?");
       db = d;
@@ -112,13 +119,13 @@ export function createPromptOrigins(deps = {}) {
      * The caller (opencode.mjs postPrompt) records only AFTER opencode accepted
      * the message and never for an id that already existed in that session.
      */
-    record({ messageID, sessionID, origin } = {}) {
+    record({ messageID, sessionID, origin, busy } = {}) {
       if (typeof messageID !== "string" || !messageID || typeof sessionID !== "string" || !sessionID) return false;
       const d = open();
       if (!d) return false;
       try {
         const t = now();
-        const r = stmts.insert.run(messageID, sessionID, normalizeOrigin(origin), t);
+        const r = stmts.insert.run(messageID, sessionID, normalizeOrigin(origin), t, busy === true ? 1 : busy === false ? 0 : null);
         if (t - lastPruneAt > PRUNE_EVERY_MS) prune();
         return Number(r?.changes ?? 0) > 0;
       } catch (e) {
@@ -151,6 +158,35 @@ export function createPromptOrigins(deps = {}) {
       } catch (e) {
         warn("[promptOrigins] getRecord failed:", e?.message ?? e);
         return null;
+      }
+    },
+
+    /**
+     * The prompts recorded since `sinceMs`, of every origin, newest first (at most `limit`, the newest kept): `{messageID, sessionID, origin, at,
+     * busy: true|false|null, first}`, where `first` says the row is the earliest ever recorded for its session (so a user row with `first` started the
+     * chat; a later one is a message into an existing session). One range read on the `at` index plus one indexed lookup per distinct session; never
+     * throws (an unavailable store answers no rows).
+     */
+    activitySince(sinceMs, { limit = 2000 } = {}) {
+      const d = open();
+      if (!d) return { rows: [] };
+      try {
+        const raw = stmts.since.all(Number.isFinite(sinceMs) ? sinceMs : 0, Math.max(1, Math.min(10_000, Math.floor(limit))));
+        const firsts = new Map();
+        for (const r of raw) if (!firsts.has(r.session_id)) firsts.set(r.session_id, stmts.firstOf.get(r.session_id)?.message_id ?? null);
+        return {
+          rows: raw.map((r) => ({
+            messageID: r.message_id,
+            sessionID: r.session_id,
+            origin: r.origin,
+            at: Number(r.at),
+            busy: r.busy === 1 ? true : r.busy === 0 ? false : null,
+            first: firsts.get(r.session_id) === r.message_id,
+          })),
+        };
+      } catch (e) {
+        warn("[promptOrigins] activitySince failed:", e?.message ?? e);
+        return { rows: [] };
       }
     },
 

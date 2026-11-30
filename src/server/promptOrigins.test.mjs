@@ -149,3 +149,65 @@ test("getRecord returns the origin AND the session it was recorded for", async (
     assert.equal(store.getRecord("msg_none"), null);
   });
 });
+
+// ---- project-summary relevance (docs/superpowers/specs/2026-11-30-project-summary-relevance.md §5.2, §11, FR-004) ----
+
+test("FR-004 busy: a recorded prompt keeps whether its session was running when it was sent (true / false / unknown)", async (t) => {
+  if (!hasSqlite) return t.skip("node:sqlite unavailable");
+  await withStore((s) => {
+    s.record({ messageID: "m_busy", sessionID: "ses_a", origin: "user", busy: true });
+    s.record({ messageID: "m_idle", sessionID: "ses_a", origin: "user", busy: false });
+    s.record({ messageID: "m_unk", sessionID: "ses_a", origin: "user" });
+    s.record({ messageID: "m_junk", sessionID: "ses_a", origin: "user", busy: "yes" });
+    const byId = Object.fromEntries(s.activitySince(0).rows.map((r) => [r.messageID, r.busy]));
+    assert.deepEqual(byId, { m_busy: true, m_idle: false, m_unk: null, m_junk: null });
+  });
+});
+
+test("FR-004 an older store (no busy column) is upgraded in place: its rows read as unknown, new rows carry busy", async (t) => {
+  if (!hasSqlite) return t.skip("node:sqlite unavailable");
+  const dir = mkdtempSync(join(tmpdir(), "manta-origins-old-"));
+  const file = join(dir, "state.sqlite");
+  try {
+    const old = new sqlite.DatabaseSync(file);
+    old.exec("CREATE TABLE prompt_origin (message_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, origin TEXT NOT NULL, at INTEGER NOT NULL)");
+    old.prepare("INSERT INTO prompt_origin VALUES (?, ?, ?, ?)").run("m_old", "ses_a", "user", 1_700_000_000_000);
+    old.close();
+    const s = createPromptOrigins({ path: file, now: () => 1_700_000_100_000, warn: () => {} });
+    try {
+      assert.equal(s.isUserAuthored("m_old"), true, "the old row is still read");
+      s.record({ messageID: "m_new", sessionID: "ses_a", origin: "user", busy: true });
+      const rows = s.activitySince(0).rows;
+      assert.deepEqual(rows.map((r) => [r.messageID, r.busy]), [["m_new", true], ["m_old", null]]);
+    } finally {
+      s.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("§11 activitySince: rows of every origin since a time, newest first; `first` marks the earliest row of each session; the limit keeps the newest", async (t) => {
+  if (!hasSqlite) return t.skip("node:sqlite unavailable");
+  await withStore((s, clock) => {
+    s.record({ messageID: "m1", sessionID: "ses_a", origin: "job" }); // ses_a started by an agent job
+    clock.advance(1000);
+    s.record({ messageID: "m2", sessionID: "ses_b", origin: "user" }); // ses_b started by the user
+    clock.advance(1000);
+    s.record({ messageID: "m3", sessionID: "ses_a", origin: "user", busy: true }); // the user wrote into ses_a
+    clock.advance(1000);
+    s.record({ messageID: "m4", sessionID: "ses_b", origin: "schedule" });
+    const { rows } = s.activitySince(0);
+    assert.deepEqual(rows.map((r) => r.messageID), ["m4", "m3", "m2", "m1"]);
+    assert.deepEqual(rows.map((r) => [r.messageID, r.origin, r.first]), [["m4", "schedule", false], ["m3", "user", false], ["m2", "user", true], ["m1", "job", true]]);
+    assert.deepEqual(s.activitySince(clock.now() - 1500).rows.map((r) => r.messageID), ["m4", "m3"], "since: only newer rows");
+    assert.deepEqual(s.activitySince(0, { limit: 2 }).rows.map((r) => r.messageID), ["m4", "m3"], "the limit keeps the newest");
+    // a session whose first row is older than the window is not `first` inside it
+    assert.equal(s.activitySince(clock.now() - 1500).rows.find((r) => r.messageID === "m3").first, false);
+  });
+});
+
+test("§11 activitySince: an inert store (no node:sqlite) answers no rows and never throws", () => {
+  const inert = createPromptOrigins({ sqliteModule: null, warn: () => {} });
+  assert.deepEqual(inert.activitySince(0), { rows: [] });
+});
