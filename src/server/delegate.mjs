@@ -95,6 +95,7 @@ import {
 } from "./autonomy.mjs";
 import { projectPatterns as buildProjectPatterns } from "./projectActions.mjs";
 import { displayTitle, firstSentence, sanitizeTitle } from "./jobTitle.mjs";
+import { buildReport, bytesOf, instructionFiles, withPart, OUTSIDE_PROMPT_KINDS } from "./contextReport.mjs";
 
 // ---------------------------------------------------------------------------
 // Constants (mirrors capabilities.mjs exactly — reuse, do not diverge)
@@ -4981,6 +4982,33 @@ async function loadStartPolicy(input, deps) {
 }
 
 /**
+ * The context report of a new task (contextReport.mjs): the AGENTS.md files opencode loads for the folder it runs in, the named parts
+ * of its prompt that the caller says it carries (`input.contextParts`: seat brief, learned preferences, research rules, chat excerpt…),
+ * the rest of the prompt as the request, and everything the launch wrapped around the prompt as the job boilerplate. Sizes only. A
+ * failure to read the files never blocks the launch: the report then carries what is known without them.
+ */
+async function taskContextReport({ input, prompt, launchText, directory, now, deps }) {
+  const given = (Array.isArray(input?.contextParts) ? input.contextParts : []).filter((p) => p && typeof p.kind === "string" && Number.isFinite(p.bytes) && p.bytes > 0);
+  const inPrompt = given.filter((p) => !OUTSIDE_PROMPT_KINDS.has(p.kind)).reduce((n, p) => n + p.bytes, 0);
+  const promptBytes = bytesOf(String(prompt ?? "").trim());
+  let files = [];
+  try {
+    files = await (deps.contextFiles ?? ((dir) => instructionFiles({ directory: dir, home: deps.home })))(directory);
+  } catch (e) {
+    console.warn("[delegate] couldn't measure the instruction files of a new task:", e?.message ?? e);
+  }
+  return buildReport({
+    now,
+    files,
+    parts: [
+      ...given.map(({ kind, bytes, name }) => ({ kind, bytes, name })),
+      { kind: "request", bytes: Math.max(0, promptBytes - inPrompt) },
+      { kind: "job-boilerplate", bytes: Math.max(0, bytesOf(launchText) - promptBytes) },
+    ],
+  });
+}
+
+/**
  * Register a delegate job and launch it (spec C1 steps 1–5).
  *
  * Everything before the first network call happens under the jobs lock: the nesting
@@ -5090,6 +5118,17 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
     const t = now();
     const launchModel = toDeliverModel(effectiveModel);
     const ceilingMs = initialCeilingMs({ sweepAllowanceMs: input?.sweepAllowanceMs, maxDurationMinutes: input?.maxDurationMinutes });
+    const launchText = buildJobPrompt({
+      prompt,
+      worktree,
+      branch,
+      ceilingMs,
+      readOnly,
+      allowPr: input?.allowPr !== false,
+      autonomy: specialist ? taskPromptSection(autonomyNow, project.promptEntries) : "",
+      specialist,
+    });
+    const contextReport = await taskContextReport({ input, prompt, launchText, directory: executionDirectory, now: t, deps });
     const jobId = genId();
     const job = {
       id: jobId,
@@ -5167,19 +5206,12 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       // what the launch sends, persisted so a reconcile can finish a launch this
       // process never got to (and a resume reuses the first attempt's model)
       launch: {
-        text: buildJobPrompt({
-          prompt,
-          worktree,
-          branch,
-          ceilingMs,
-          readOnly,
-          allowPr: input?.allowPr !== false,
-          autonomy: specialist ? taskPromptSection(autonomyNow, project.promptEntries) : "",
-          specialist,
-        }),
+        text: launchText,
         model: launchModel,
         messageId: mintMessageId(),
       },
+      // which instruction sources this task started with, and how big each is (spec 2026-11-30-project-context-architecture §4 step 1)
+      contextReport,
       ...livenessFieldsAtLaunch(ceilingMs),
     };
     inLaunch.add(job.id); // from the moment it exists: a sweep must never read it as cut off
@@ -5906,6 +5938,25 @@ async function handleQuestion(form, deps) {
 }
 
 /**
+ * Add a context source that is only known after launch to the report of the job whose current child session is `sessionID`.
+ * Idempotent (the same kind is replaced); `false` when no job owns the session or the part is empty. Never throws.
+ */
+export async function noteContextPart(sessionID, part, deps = {}) {
+  if (typeof sessionID !== "string" || !sessionID || !part || !(part.bytes > 0)) return false;
+  try {
+    const jobs = await (deps.load ?? loadJobs)();
+    const hit = jobs.find((j) => j.childSessionID === sessionID && j.supersededBy == null);
+    if (!hit) return false;
+    const same = (hit.contextReport?.sources ?? []).find((s) => s.kind === part.kind && (s.name ?? "") === (part.name ?? ""));
+    if (same && same.bytes === Math.floor(part.bytes)) return true;
+    return !!(await patchJob(hit.id, (live) => ({ contextReport: withPart(live.contextReport, part, (deps.now ?? Date.now)()) }), { ...deps, publish: undefined }));
+  } catch (e) {
+    console.warn("[delegate] couldn't note a context part:", e?.message ?? e);
+    return false;
+  }
+}
+
+/**
  * A server-set progress label on a RUNNING round (Architect v2 §3.4: "Trial running · case 2 of 3"), shown as the task card's
  * headline while fresh. `label: null` clears it, but only when the current label is still one that starts with `clearPrefix`
  * (a model's own report since then is kept).
@@ -6465,6 +6516,8 @@ export function createDelegateEngine(baseDeps) {
     addJobMilestone: (rootJobId, text) => addJobMilestone(rootJobId, text, deps),
     /** A server-set progress label on a running round (null clears one that starts with `clearPrefix`). */
     setJobLabel: (id, label, opts) => setJobLabel(id, label, opts, deps),
+    /** A part of a task's context that is known only after it started (the knowledge briefing), added to the report of the job that owns `sessionID`. `true` when it did. */
+    noteContextPart: (sessionID, part) => noteContextPart(sessionID, part, deps),
     /** The question store's engine is created AFTER this one (it needs this engine's functions): hand it over here. */
     setTaskQuestions: (taskQuestions) => {
       deps.taskQuestions = taskQuestions;

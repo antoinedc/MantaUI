@@ -19,6 +19,8 @@ import { dirname, join, resolve } from "node:path";
 
 export const REPORT_VERSION = 1;
 export const MAX_SOURCES = 24;
+/** Sources a task receives that are not part of its prompt text (the agent's own instructions are its system prompt). */
+export const OUTSIDE_PROMPT_KINDS = new Set(["agent-instructions"]);
 
 export const bytesOf = (text) => Buffer.byteLength(String(text ?? ""), "utf8");
 export const tokensOf = (bytes) => Math.ceil((Number.isFinite(bytes) && bytes > 0 ? bytes : 0) / 4);
