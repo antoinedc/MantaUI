@@ -1018,7 +1018,7 @@ describe("FleetPage", () => {
     });
 
     it("round 9: 'Updated …' is the last item of the project's heading row (right-aligned), for a titled and an untitled summary; with nothing stored there is none", async () => {
-      await open({ tasks: read(overview({ projects: [proj("mantaui", "MantaUI", { summary: stored }), proj("capo", "Capo", { summary: v2() }), proj("ethernal", "Ethernal", { summary: { state: "writing", text: null, writtenAt: null, phrases: {} } })] })), needs: read(needs()) });
+      await open({ tasks: read(overview({ projects: [proj("mantaui", "MantaUI", { summary: stored }), proj("capo", "Capo", { summary: v2() }), proj("ethernal", "Ethernal", { summary: { state: "writing", text: null, writtenAt: null, phrases: {} } })] })), needs: read(decision) });
       for (const slug of ["mantaui", "capo"]) {
         const row = section(slug).querySelector("h2")!.parentElement!;
         const by = row.lastElementChild as HTMLElement;
@@ -1041,9 +1041,11 @@ describe("FleetPage", () => {
       expect(sec.className).toContain("pt-5");
       expect(sec.querySelector("h2")!.parentElement!.className).not.toContain("border-b");
       expect(sec.querySelector("h2")!.className).toContain("text-title");
-      expect(cls('[data-testid="fleet-title"]')).toEqual(expect.stringContaining("text-prose font-medium"));
+      expect(cls('[data-testid="fleet-title"]')).toContain("text-prose");
+      expect(cls('[data-testid="fleet-title"]')).toContain("font-medium");
       expect(cls('[data-testid="fleet-title"]')).not.toMatch(/font-semibold|text-\[17px\]|tracking-/);
-      expect(cls('[data-testid="fleet-short"]')).toEqual(expect.stringContaining("text-body text-text-muted"));
+      expect(cls('[data-testid="fleet-short"]')).toContain("text-body");
+      expect(cls('[data-testid="fleet-short"]')).toContain("text-text-muted");
       expect(cls('[data-testid="fleet-short"]')).not.toContain("text-prose");
       const workingLabel = sec.querySelector('[data-testid="fleet-working"] h3')!.className;
       expect(workingLabel).toContain("font-medium");
