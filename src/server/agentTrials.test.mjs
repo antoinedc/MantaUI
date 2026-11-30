@@ -1365,7 +1365,8 @@ test("a draft brief replaces the saved seat inside the full trial context, and t
     assert.match(sent("in"), /You are running as a background job/);
     assert.match(sent("in"), new RegExp(`Your brief for this project:\\n${brief.replace(/[.]/g, "\\.")}`));
     assert.doesNotMatch(sent("in"), /SEAT/);
-    assert.deepEqual(f.w.dispatches.map((d) => [d.project, d.seat]), [["shop", brief], ["other", undefined]]);
+    // the two cases start side by side, so the order they dispatch in is not fixed
+    assert.deepEqual(f.w.dispatches.map((d) => [d.project, d.seat]).sort((x, y) => String(y[0]).localeCompare(String(x[0]))), [["shop", brief], ["other", undefined]]);
     assert.equal(f.w.assigned.length, 2, "both cases are pinned to their project's briefing");
     const saved = JSON.parse(await readFile(join(f.trialsRoot(), trialId, "result.json"), "utf-8")).cases;
     const seatBytes = (n) => saved.find((c) => c.name === n).contextReport.sources.find((s) => s.kind === "seat-brief").bytes;
