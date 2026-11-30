@@ -3826,6 +3826,33 @@ If a model starts failing this way again, check what the box actually claims
 anything else — and note the number in the error is the plugin's claim, never
 the CLI's real version.
 
+### Out-of-memory heap snapshot (2026-11-30) — automatic, every box
+
+manta-server crashed twice on 2026-11-30 with "JavaScript heap out of memory" and left only a stack trace. Node can write ONE heap
+snapshot just before it dies of that, so the server is started with `--heapsnapshot-near-heap-limit=1 --diagnostic-dir=<state
+home>/.manta/heap-snapshots`. No setting, no manual step; `--max-old-space-size` is deliberately NOT touched.
+
+- **Three supervisors agree** (same rule as `ANTHROPIC_CLI_VERSION`): `scripts/systemd/manta-server.service` and
+  `scripts/launchd/com.mantaui.server.plist` carry the flags with an `@@HEAP_SNAPSHOT_DIR@@` placeholder, install.sh substitutes it in the
+  systemd render AND in `install_launchd_agent` (`$(heap_snapshot_dir)`), and its nohup fallback passes the same flags. `heap_snapshot_dir` lives in
+  `scripts/lib/release.sh` and ships in install.sh's piped fallback (`HELPER_NAMES`); a drift-guard test in `release.test.mjs` pins all of it.
+- **Existing boxes converge through the update**, no extra restart: `restart_server` in self-update.sh calls `ensure_server_heap_snapshots`
+  (release.sh) right before the restart it already does. systemd: the `ExecStart` is patched in place (flags inserted before the script path, any
+  operator's own `--heapsnapshot-near-heap-limit` left alone), then `daemon-reload`. macOS: PlistBuddy inserts the two `ProgramArguments`, then
+  bootout+bootstrap (never kickstart: it would restart the STALE definition); that reload already restarts the agent, so it sets
+  `MANTA_SERVER_RESTARTED_BY_PATCH=1` and `restart_server` skips its kickstart. Idempotent, never fatal; self-update re-sources the lib after a
+  payload swap, and the call is guarded on the function existing.
+- **The snapshot is the process's memory — it may contain secrets, box tokens and conversation text.** Directory `~/.manta/heap-snapshots`
+  (0700, tightened if looser), files are never read, uploaded or sent anywhere by Manta; it is for a person on the box. Do not add a
+  diagnostics-upload path for it.
+- **Disk** (a snapshot is heap-sized, several GB; this box's root disk is tight): `src/server/heapSnapshots.mjs` runs at every server start
+  (`handleHeapSnapshotsAtBoot`, after the memory gauge): keeps the newest 1 snapshot, deletes any older than 14 days, touches only regular
+  `*.heapsnapshot` files (never follows symlinks), and logs ONE `[heap-snapshots] a heap snapshot from a previous crash is on this box: <path>
+  (<size>, written <time>)` line so it gets noticed. A process started WITHOUT the flag logs one warning saying a crash will leave nothing. Peak is
+  two snapshots, briefly (the old one is swept at the next start, after the new one was written).
+- Tests: `src/server/heapSnapshots.test.mjs` (spawns a child node with a tiny `--max-old-space-size` + the flags, runs it out of memory and asserts
+  a `.heapsnapshot` appears — and none without the flag; sweep and boot cases), and the heap cases in `scripts/lib/release.test.mjs`.
+
 ### Verifying a deploy actually landed
 
 Never trust "the workflow was green" alone for the FIRST run of a new pipeline —

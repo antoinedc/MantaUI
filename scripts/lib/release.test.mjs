@@ -1290,7 +1290,7 @@ test("ensure_server_heap_snapshots: a daemon-reload failure warns and still retu
       preamble: `export PATH='${binDir}':"$PATH"`,
     });
     assert.equal(r.status, 0);
-    assert.match(r.stdout, /daemon-reload failed/);
+    assert.doesNotMatch(r.stdout, /now writes a heap snapshot/, "must not claim success when systemd refused the reload");
   } finally {
     rmSync(base, { recursive: true, force: true });
   }

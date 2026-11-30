@@ -542,10 +542,27 @@ restart_server() {
     # way the FIRST upgrade to the fixed version already saves the user's
     # sessions instead of being the last update to destroy them.
     ensure_server_kill_policy
+    # Out-of-memory forensics: add the heap-snapshot flags to the installed
+    # unit (+ daemon-reload) so THIS restart starts the server with them. No
+    # restart of its own. Guarded on the helper existing (old script, new lib).
+    if declare -F ensure_server_heap_snapshots >/dev/null 2>&1; then
+      ensure_server_heap_snapshots
+    fi
     systemctl --user restart manta-server.service
   elif [ "$(uname -s)" = "Darwin" ]; then
-    echo "▸ self-update: kickstarting com.mantaui.server LaunchAgent"
-    launchctl kickstart -k "gui/$(id -u)/com.mantaui.server"
+    # Same patch for the LaunchAgent. launchd only re-reads a plist through
+    # bootout+bootstrap, which already restarts the server — so when the patch
+    # did that, kickstarting again would be a second restart.
+    MANTA_SERVER_RESTARTED_BY_PATCH=0
+    if declare -F ensure_server_heap_snapshots >/dev/null 2>&1; then
+      ensure_server_heap_snapshots
+    fi
+    if [ "$MANTA_SERVER_RESTARTED_BY_PATCH" = "1" ]; then
+      echo "▸ self-update: com.mantaui.server LaunchAgent reloaded with the updated definition (already restarted)"
+    else
+      echo "▸ self-update: kickstarting com.mantaui.server LaunchAgent"
+      launchctl kickstart -k "gui/$(id -u)/com.mantaui.server"
+    fi
   else
     echo "⚠ self-update: no systemctl/launchctl — restart manta-server manually"
   fi

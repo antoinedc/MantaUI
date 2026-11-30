@@ -24,7 +24,10 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=@@MANTA_HOME@@
-ExecStart=@@NODE_BIN@@ @@MANTA_HOME@@/src/server/index.mjs
+# Out-of-memory forensics (2026-11-30): V8 writes ONE heap snapshot just before the heap-limit crash into this
+# directory (0700, kept small by the server at start; may hold secrets, never uploaded). The heap LIMIT itself is
+# unchanged. Existing boxes are patched in place by ensure_server_heap_snapshots (scripts/lib/release.sh).
+ExecStart=@@NODE_BIN@@ --heapsnapshot-near-heap-limit=1 --diagnostic-dir=@@HEAP_SNAPSHOT_DIR@@ @@MANTA_HOME@@/src/server/index.mjs
 Environment=MANTA_MOBILE_HOST=127.0.0.1
 Environment=MANTA_MOBILE_PORT=@@MANTA_PORT@@
 # BET-392: the box's own long-lived server process reads MANTA_CHANNEL to
