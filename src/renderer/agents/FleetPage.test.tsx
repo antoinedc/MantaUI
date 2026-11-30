@@ -817,7 +817,7 @@ describe("FleetPage", () => {
       const t = overview();
       await open({ tasks: read(t), needs: read(decision) });
       expect(q('[data-project="mantaui"] [data-testid="fleet-summary"]')?.textContent).toContain("The file browser upgrade is about a third done.");
-      expect(q('[data-project="mantaui"] [data-testid="fleet-summary"]')?.textContent).toContain("Updated 12 minutes ago");
+      expect(q('[data-project="mantaui"] [data-testid="fleet-summary-by"]')?.textContent).toBe("Updated 12 minutes ago");
       // nothing stored, being written
       h!.unmount();
       await open({ tasks: read(overview({ projects: [proj("mantaui", "MantaUI", { summary: { state: "writing", text: null, writtenAt: null, phrases: {} } }), proj("ethernal", "Ethernal")] })), needs: read(needs()) });
@@ -834,7 +834,7 @@ describe("FleetPage", () => {
         h!.unmount();
         await open({ tasks: read(overview({ projects: [proj("mantaui", "MantaUI", { summary: { ...stored, state } })] })), needs: read(needs()) });
         expect(q('[data-project="mantaui"] [data-testid="fleet-summary"]')?.textContent).toContain("The file browser upgrade is about a third done.");
-        expect(q('[data-project="mantaui"] [data-testid="fleet-summary"]')?.textContent).toContain("Updated 12 minutes ago");
+        expect(q('[data-project="mantaui"] [data-testid="fleet-summary-by"]')?.textContent).toBe("Updated 12 minutes ago");
       }
     });
 
@@ -864,7 +864,7 @@ describe("FleetPage", () => {
     it("the line under the summary is 'Updated …' in full words, 'Updated just now' under a minute, with no 'Summary by Manta'", async () => {
       for (const [age, label] of [[20_000, "Updated just now"], [9 * MIN, "Updated 9 minutes ago"], [2 * 3_600_000, "Updated 2 hours ago"]] as const) {
         await open({ tasks: read(overview({ projects: [proj("mantaui", "MantaUI", { summary: { ...stored, writtenAt: NOW - age } })] })), needs: read(needs()) });
-        expect(q('[data-project="mantaui"] [data-testid="fleet-summary"]')?.textContent).toContain(label);
+        expect(q('[data-project="mantaui"] [data-testid="fleet-summary-by"]')?.textContent).toBe(label);
         expect(text()).not.toContain("Summary by Manta");
         h!.unmount();
       }
@@ -988,7 +988,7 @@ describe("FleetPage", () => {
       await h!.flush();
     };
 
-    it("AC-33: a stored v2 entry shows, in order: title, short summary, 'Updated … ago', a collapsed native More details with the bullets as a list, then the decision card and Working now", async () => {
+    it("AC-33: a stored v2 entry shows, in order: title, short summary, a collapsed native More details with the bullets as a list, then the decision card and Working now", async () => {
       await open({ tasks: read(v2overview()), needs: read(decision) });
       const sec = section("capo");
       const title = sec.querySelector('[data-testid="fleet-title"]');
@@ -1002,8 +1002,8 @@ describe("FleetPage", () => {
       expect(by?.textContent).toBe("Updated 12 minutes ago");
       expect(before(sec.querySelector("h2"), title)).toBe(true);
       expect(before(title, short)).toBe(true);
-      expect(before(short, by)).toBe(true);
-      expect(before(by, d)).toBe(true);
+      expect(sec.querySelector('[data-testid="fleet-summary"] [data-testid="fleet-summary-by"]')).toBeNull(); // nothing sits under the summary
+      expect(before(short, d)).toBe(true);
       expect(before(d, card)).toBe(true);
       expect(before(card, working)).toBe(true);
       // native disclosure: <details> / <summary>, collapsed, "More details", the bullets as a list, no headings inside
@@ -1015,6 +1015,47 @@ describe("FleetPage", () => {
       // the title is a styled paragraph, not a heading: the project's name stays the section's heading
       expect(title?.tagName).toBe("P");
       expect([...sec.querySelectorAll("h1,h2,h3,h4")].map((e) => e.textContent)).not.toContain("Speaker names done; audio check waits on you");
+    });
+
+    it("round 9: 'Updated …' is the last item of the project's heading row (right-aligned), for a titled and an untitled summary; with nothing stored there is none", async () => {
+      await open({ tasks: read(overview({ projects: [proj("mantaui", "MantaUI", { summary: stored }), proj("capo", "Capo", { summary: v2() }), proj("ethernal", "Ethernal", { summary: { state: "writing", text: null, writtenAt: null, phrases: {} } })] })), needs: read(needs()) });
+      for (const slug of ["mantaui", "capo"]) {
+        const row = section(slug).querySelector("h2")!.parentElement!;
+        const by = row.lastElementChild as HTMLElement;
+        expect(by.dataset.testid).toBe("fleet-summary-by");
+        expect(by.textContent).toBe("Updated 12 minutes ago");
+        expect(by.className).toContain("ml-auto");
+        expect(by.className).toContain("text-meta");
+        expect(by.className).toContain("text-text-muted");
+        expect(by.title).toMatch(/Written by Manta/);
+        expect(section(slug).querySelectorAll('[data-testid="fleet-summary-by"]')).toHaveLength(1);
+      }
+      expect(section("ethernal").querySelector('[data-testid="fleet-summary-by"]')).toBeNull();
+    });
+
+    it("round 9: the type hierarchy — name 17/600, headline 15/500, summary 14 muted, 'Working now' medium weight; the rule is above each project", async () => {
+      await open({ tasks: read(v2overview()), needs: read(decision) });
+      const sec = section("capo");
+      const cls = (sel: string) => sec.querySelector(sel)!.className;
+      expect(sec.className).toContain("border-t");
+      expect(sec.className).toContain("pt-5");
+      expect(sec.querySelector("h2")!.parentElement!.className).not.toContain("border-b");
+      expect(sec.querySelector("h2")!.className).toContain("text-title");
+      expect(cls('[data-testid="fleet-title"]')).toEqual(expect.stringContaining("text-prose font-medium"));
+      expect(cls('[data-testid="fleet-title"]')).not.toMatch(/font-semibold|text-\[17px\]|tracking-/);
+      expect(cls('[data-testid="fleet-short"]')).toEqual(expect.stringContaining("text-body text-text-muted"));
+      expect(cls('[data-testid="fleet-short"]')).not.toContain("text-prose");
+      const workingLabel = sec.querySelector('[data-testid="fleet-working"] h3')!.className;
+      expect(workingLabel).toContain("font-medium");
+      expect(workingLabel).not.toContain("font-semibold");
+      expect(workingLabel).toContain("mb-1");
+      expect(sec.parentElement!.className).toContain("gap-8");
+    });
+
+    it("round 9: a little more air above the open-question line (mt-4)", async () => {
+      const q9 = { id: "tq_1", project: "mantaui", state: "open", askedAt: NOW - 6 * MIN, questions: [{ question: "Should Dev rebuild search?", options: [], multiple: false }] } as never;
+      await open({ tasks: read(overview()), needs: read(needs({ questions: [q9] })) });
+      expect(q('[data-project="mantaui"] [data-testid="fleet-question"]')?.className).toContain("mt-4");
     });
 
     it("AC-33: More details keeps its state across a re-render (a new read) and one project's toggle never changes another's", async () => {
@@ -1045,7 +1086,8 @@ describe("FleetPage", () => {
         expect(q(`[data-project="${slug}"] [data-testid="fleet-title"]`)).toBeNull();
         expect(more(slug)).toBeNull();
       }
-      expect(q('[data-project="mantaui"] [data-testid="fleet-summary"]')?.textContent).toBe("The file browser upgrade is about a third done.Updated 12 minutes ago");
+      expect(q('[data-project="mantaui"] [data-testid="fleet-summary"]')?.textContent).toBe("The file browser upgrade is about a third done.");
+      expect(q('[data-project="mantaui"] [data-testid="fleet-summary-by"]')?.textContent).toBe("Updated 12 minutes ago");
       expect(q('[data-project="ethernal"] [data-testid="fleet-summary"]')?.textContent).toContain(SHORT);
     });
 
