@@ -20,6 +20,7 @@ import fsPromises from "node:fs/promises";
 import YAML from "yaml";
 import { diff3Merge } from "node-diff3";
 import { draftHash, differingFiles } from "./agentTrials.mjs";
+import { modelNamedIn } from "./agentModelNames.mjs";
 import { DAY as CHECKUP_DAY, taskCounts, median, repeatedSentences, brokenReferenceCandidates, agentNeedsLook, renderFactSheet, factHighlights } from "./agentCheckup.mjs";
 import { reviewScripts, reviewRoutineChange, pickReviewModel } from "./agentScriptReview.mjs";
 import { checkSkillOps, planSkills, existingSkillsOf, checkSkillSearch, checkSkillSearchFacts, parseSourceMd, SKILL_SEARCH_MISSING } from "./agentSkills.mjs";
@@ -1058,8 +1059,9 @@ const ARCHITECT_DATA_LINE =
  * charter names, a framing line marking all of it as data, one line of working rules and the list of usable sources.
  * `roster`: `{slug,name,description,useWhen,notFor,isolation,model,hash,lead?}[]`; `named`: `{slug,text,hash}[]`;
  * `routingNotes`: the server's `renderRoutingNotes` lines. The research sources are in the base block of its own prompt, not here.
+ * `project`: `{ slug, name }` of the project the task was started in (the server's own lookup), stated so a trial case can name it.
  */
-export function buildArchitectContext({ roster = [], named = [], routingNotes = [] } = {}) {
+export function buildArchitectContext({ roster = [], named = [], routingNotes = [], project = null } = {}) {
   const sorted = [...roster].sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
   const rows = sorted.map((r) => ({
     agent: `@${r.slug}`,
@@ -1087,6 +1089,10 @@ export function buildArchitectContext({ roster = [], named = [], routingNotes = 
     }
   }
   parts.push("END TEAM DATA");
+  if (project?.slug) {
+    const name = String(project.name ?? project.slug).replace(/[\u0000-\u001f\u007f\u2028\u2029`]/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
+    parts.push(`This task's project: ${name} (id \`${project.slug}\`). A trial case with no \`project\` runs in a copy of it; name its id as \`project\` to run a case there explicitly.`);
+  }
   if (routingNotes.length > 0) parts.push(`Routing facts checked by the server (facts, not opinions):\n${routingNotes.map((n) => `- ${n}`).join("\n")}`);
   // the research sources (the user's and the built-in ones, in priority order) are in the base block of this agent's own prompt
   parts.push("Read every page you rely on with research_fetch; quote only from fetched sources; propose with agent_propose (max 3).");
@@ -2208,7 +2214,7 @@ export function createAgentsEngine({
   });
 
   /** What the server adds to an Architect task: the roster with hashes, the named agents' text, the sources (§4.6). */
-  async function architectContextFor(charter) {
+  async function architectContextFor(charter, { directory = "" } = {}) {
     const { entries } = await scan();
     const roster = [];
     for (const e of entries) {
@@ -2224,7 +2230,9 @@ export function createAgentsEngine({
       const snap = await readAgentSnapshot(slug);
       if (snap) named.push({ slug, text: snap.text, hash: snap.hash, learned: await learnedRules(slug) });
     }
-    return `\n\n${buildArchitectContext({ roster, named, routingNotes: renderRoutingNotes(findDanglingReferences(entries)) })}`;
+    // the project the task is in (nothing for a task in the user's home, or in a folder no project owns)
+    const project = directory ? await briefProjectOf({ parentDirectory: directory }) : null;
+    return `\n\n${buildArchitectContext({ roster, named, routingNotes: renderRoutingNotes(findDanglingReferences(entries)), project })}`;
   }
 
   /** `dispatchContextParts` for a task of `agent`: reads the size of its compiled instructions (0 when it can't). */
@@ -2286,7 +2294,7 @@ export function createAgentsEngine({
     const excerpt = await excerptFor(sessionId);
     const learned = await learnedBlockFor(slug, taskDirectory);
     const architect = isArchitect(agent);
-    const archCtx = architect ? await architectContextFor(text) : "";
+    const archCtx = architect ? await architectContextFor(text, { directory: taskDirectory }) : "";
 
     const res = await delegate.startJob({
       prompt: buildDispatchPrompt({ text, seat, learned, excerpt }) + archCtx,
@@ -2598,7 +2606,7 @@ export function createAgentsEngine({
     const seat = target ? await seatForProject(agent, target.id) : await seatFor(agent, taskDirectory);
     const excerpt = await excerptFor(b.sessionID);
     const learned = target ? await learnedBlockForProject(slug, target.id) : await learnedBlockFor(slug, taskDirectory);
-    const archCtx = architect ? await architectContextFor(b.brief) : "";
+    const archCtx = architect ? await architectContextFor(b.brief, { directory: taskDirectory }) : "";
     const job = {
       prompt: buildDispatchPrompt({ text: b.brief.trim(), seat, learned, excerpt }) + archCtx,
       contextParts: await contextPartsFor(agent, { seat, learned, excerpt, extra: archCtx }),
@@ -3752,7 +3760,7 @@ export function createAgentsEngine({
    * What an `agent_change` / `agent_propose` call would write, or `{ error }`. The caller holds `syncLock`.
    * `via`: "change" (the lead's tool: sources only on an update of the Architect) or "propose" (never sources).
    */
-  async function planChange({ action, agent, draft, approved, via = "change", skillsOnly = false }) {
+  async function planChange({ action, agent, draft, approved, via = "change", skillsOnly = false, allowUnchanged = false }) {
     if (action === "create") {
       const checked = checkDraft(draft, { create: true, approved });
       if (checked.error) return checked;
@@ -3785,7 +3793,8 @@ export function createAgentsEngine({
     const before = snap.text;
     const edited = editAgentMd(before, checked.fields, target.entry.info.name);
     if (!edited.ok) return { error: edited.error };
-    if (edited.after === before) return { error: `Nothing would change: ${edited.meta.name} already looks like that` };
+    // a trial may run an agent as it is (`allowUnchanged`); a proposal or a change of nothing is still refused
+    if (edited.after === before && !allowUnchanged) return { error: `Nothing would change: ${edited.meta.name} already looks like that` };
     return {
       kind: "update",
       slug,
@@ -3948,6 +3957,7 @@ export function createAgentsEngine({
   const ARCHITECT_TOOL_KEYS = {
     agent_propose: ["action", "draft", "summary", "evidence", "admission", "fitCheck", "problem", "trial", "agent", "baseHash", "skillSearch"],
     skills_installed: [],
+    agent_read: ["agent"],
     agent_trial: ["action", "agent", "baseHash", "draft", "cases"],
     agent_trial_wait: ["trialId"],
     agent_trial_read: ["trialId", "case", "offset"],
@@ -4009,6 +4019,15 @@ export function createAgentsEngine({
     const verified = await verifyInvocation(b, spec);
     if (verified.refused) return { refused: verified.refused };
     const caller = verified.callerAgent;
+    // (0) a trial case of a drafted agent (the Architect's trial): the calling session is a case the trials module is running, and the caller is
+    // that trial's own temporary agent block. It researches like a real task does, with the same checks (the research tools run the
+    // outside-query check themselves); it may read the shared library for the case's project and never write to it.
+    if (TRIAL_BLOCK_RE.test(caller)) {
+      const info = trials?.sessionInfo?.(b.sessionID) ?? null;
+      if (!info || caller !== `agent-trial-${info.trialId}`) return { refused: NOT_RESEARCHER };
+      if (tool === "research_library_save") return { refused: "A trial can't save to the research library; it may search, fetch and look the library up" };
+      return { childSessionID: b.sessionID, agent: "trial", architect: false, rootJobId: null, scope: "round", turnKey: `${b.sessionID}:${verified.turnId}`, project: info.project ?? (await projectKeyOf(await sessionDirectory(b.sessionID))) };
+    }
     // (1) a task: the calling session is the child of that agent's RUNNING specialist job (the Architect also needs its capability stamp)
     if (caller.startsWith(AGENT_PACKAGE_PREFIX) && SLUG_RE.test(caller.slice(AGENT_PACKAGE_PREFIX.length))) {
       const jobs = await readJobsStrict();
@@ -4363,7 +4382,7 @@ export function createAgentsEngine({
    * `planChange` for a draft that may carry `skills`: `{ plan, skills }` (`skills`: `{ files, diff }` or null) or `{ error }`. A draft that only
    * changes skills leaves agent.md as it is. The caller holds `syncLock`; `ctx.children`: the task's child sessions (sources of copied files).
    */
-  async function planDraft({ action, agent, draft, approved, via, ctx = { children: [] }, ops = null, job = null }) {
+  async function planDraft({ action, agent, draft, approved, via, ctx = { children: [] }, ops = null, job = null, allowUnchanged = false }) {
     const isObject = !!draft && typeof draft === "object" && !Array.isArray(draft);
     const withSkills = isObject && Object.hasOwn(draft, "skills");
     // `brief` (a null one reads as none) is the project brief: not an agent field, planned apart and carried on the record
@@ -4381,7 +4400,10 @@ export function createAgentsEngine({
       }
     }
     const restEmpty = Object.keys(rest).length === 0;
-    const plan = await planChange({ action, agent, draft: rest, approved, via, skillsOnly: (withSkills || withBrief) && action === "update" && restEmpty });
+    // an agent is written for any model: what the Architect wrote as instructions never names one (the profile's `model` is the user's own setting)
+    const named = modelNamedIn({ instructions: isObject ? draft.instructions : undefined, brief: withBrief ? draft.brief : undefined, skills: skillOps ?? [] });
+    if (named) return { error: named };
+    const plan = await planChange({ action, agent, draft: rest, approved, via, skillsOnly: (withSkills || withBrief) && action === "update" && restEmpty, allowUnchanged });
     if (plan.error) return plan;
     let brief = null;
     if (withBrief) {
@@ -4419,7 +4441,7 @@ export function createAgentsEngine({
     if (models.error) return { error: models.error };
     return syncLock.runExclusive(async () => {
       const ctx = { children: callBound ? taskChildSessions(callBound.jobs, callBound.stamp?.rootJobId, callBound.childSessionID) : [] };
-      const drafted = await planDraft({ action, agent: input.agent, draft, approved: models.approved, via: "propose", ctx, job: callBound?.job ?? null });
+      const drafted = await planDraft({ action, agent: input.agent, draft, approved: models.approved, via: "propose", ctx, job: callBound?.job ?? null, allowUnchanged: action === "update" });
       if (drafted.error) return { error: drafted.error };
       const { plan } = drafted;
       if (plan.kind === "update") {
@@ -7067,6 +7089,46 @@ export function createAgentsEngine({
     }
   }
 
+  /**
+   * `agent_read`: the Architect reads one team agent's files — `agent.md`, every file under its `skills/`, and its brief for the project
+   * the Architect's own task is in. Bound to the Architect's live call like every Architect tool; read-only. It goes through the same safe
+   * snapshot as a change record (`readSpace`: no links, the usual size caps), so nothing else under the agents folder (the agent's own
+   * workspace, other projects' briefs, learned rules, change records, trial results) can be named or read through it.
+   * `{ ok, agent: { slug, name, hash, agentMd }, skills: [{ path, text }], skipped: [path], seat: { project, name, brief } | null }` or `{ ok: false, error }`.
+   */
+  async function agentRead(input) {
+    const str = (k) => (typeof input?.[k] === "string" ? input[k] : "");
+    const raw = {};
+    if (input && typeof input === "object" && Object.hasOwn(input, "agent")) raw.agent = input.agent;
+    const b = { sessionID: str("sessionID"), messageID: str("messageID"), callID: str("callID"), raw };
+    const refuse = (error) => ({ ok: false, error });
+    if (!b.sessionID || !b.messageID || !b.callID) return refuse(NOT_ARCHITECT);
+    const bound = await bindArchitect(b, "agent_read");
+    if (bound.refused) return refuse(bound.refused);
+    const slug = typeof raw.agent === "string" ? raw.agent.replace(/^@/, "").trim().toLowerCase() : "";
+    if (!SLUG_RE.test(slug)) return refuse('Name the agent by its slug (the roster in your brief lists them), e.g. "dev"');
+    try {
+      const entry = (await scan()).entries.find((e) => e.slug === slug);
+      if (!entry) return refuse(`No agent named @${slug}`);
+      const files = await readSpace(folderOf(slug));
+      const snap = await readAgentSnapshot(slug);
+      if (!files || !snap) return refuse(`@${slug}'s files can't be read safely (a link in its folder, a file that is too big, or too many files)`);
+      const skills = [];
+      const skipped = [];
+      for (const [rel, buf] of [...files].sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0))) {
+        if (!rel.startsWith("skills/")) continue;
+        if (buf.includes(0)) skipped.push(rel);
+        else skills.push({ path: rel, text: buf.toString("utf-8") });
+      }
+      const project = await briefProjectOf(bound.job);
+      const seat = project ? { project: project.slug, name: project.name, brief: await seatForProject({ dir: folderOf(slug) }, project.slug) } : null;
+      return { ok: true, agent: { slug, name: entry.info.name, hash: snap.hash, agentMd: snap.text }, skills, skipped, seat };
+    } catch (e) {
+      log.warn?.(`[agents] couldn't read @${slug} for the Architect: ${e?.message ?? e}`);
+      return refuse("Couldn't read that agent; try again");
+    }
+  }
+
   /** The profile's Skills section: `AgentSkillInfo[]` (name, description, files, bytes, provenance) for one agent folder. */
   async function skillInfosOf(dir) {
     const out = [];
@@ -7728,6 +7790,7 @@ export function createAgentsEngine({
     trialDispatch,
     dispatchPrompt: buildDispatchPrompt,
     skillsInstalled,
+    agentRead,
     skillUpdatesFor,
     skillUpdatesBrief,
     warmSkillUpdates,

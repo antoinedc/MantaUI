@@ -243,6 +243,7 @@ const gitCalls = (f, verb) => f.w.git.filter((a) => a.includes(verb));
 test("a case runs as a headless internal session in a private scratch repo when there is no project", async () => {
   const f = await rig();
   try {
+    f.w.projectOfDir = {}; // the Architect's own task is in no project either
     const { trialId } = await f.t.create(f.input({ cases: [f.caseOf("main", { task: "Review the home page." })] }));
     const r = await settle(f.t, trialId);
     assert.equal(r.ok, true, r.error);
@@ -304,6 +305,7 @@ test("a case is given what a real task of that agent in that project is given: i
 test("a case without a project (a scratch repo) gets no briefing pin; a failing pin or dispatch lookup never fails the case", async () => {
   const f = await rig();
   try {
+    f.w.projectOfDir = {};
     const { trialId } = await f.t.create(f.input({ cases: [f.caseOf("main", { task: "Review the home page." })] }));
     const r = await settle(f.t, trialId);
     assert.equal(r.state, "done");
@@ -1031,7 +1033,7 @@ test("the wire view of a trial carries no transcript, task text or private plumb
     await settle(f.t, trialId);
     const view = f.t.view(trialId);
     assert.deepEqual(Object.keys(view).sort(), ["agentSlug", "cases", "createdAt", "draftHash", "id", "rootJobId"]);
-    assert.deepEqual(Object.keys(view.cases[0]).sort(), ["durationMs", "error", "expect", "filesChanged", "finalAnswer", "name", "refused", "state", "tools", "wouldAsk"]);
+    assert.deepEqual(Object.keys(view.cases[0]).sort(), ["case", "durationMs", "error", "expect", "filesChanged", "finalAnswer", "name", "refused", "run", "state", "tools", "wouldAsk"]);
     assert.equal(f.t.view("tr_nope"), null);
   } finally {
     await f.cleanup();
@@ -1169,12 +1171,14 @@ test("the case project's own commands (\"Actions in this project\") are denied t
     await settle(f.t, a.trialId);
     const rules = f.w.created[0].permission;
     for (const p of ["./ship.sh*", "make announce*"]) assert.ok(rules.some((r) => r.permission === "bash" && r.pattern === p && r.action === "deny"), p);
-    // a case with no project has none to load
+    // a case in no project (the task isn't in one either) has none to load
+    f.w.projectOfDir = {};
     f.w.patterns = [{ kind: "deploy", pattern: "./other.sh*", label: "x" }];
     const b = await f.t.create(f.input({ messageID: "m2", callID: "c2", sessionID: "ses_2" }));
     await settle(f.t, b.trialId, "ses_2");
     assert.ok(!f.w.created[1].permission.some((r) => r.pattern === "./other.sh*"));
     // unreadable → the case fails, nothing runs
+    f.w.projectOfDir = { "/repo/shop": "shop" };
     f.w.patternsFail = true;
     const c = await f.t.create(f.input({ messageID: "m3", callID: "c3", sessionID: "ses_9", cases: [f.caseOf("main", { project: "shop" })] }));
     const r = await settle(f.t, c.trialId, "ses_9");
@@ -1303,7 +1307,7 @@ test("a case's project is limited to the agent's seats and the Architect task's 
     await f.cleanup();
   }
 });
-test("the Architect's task card says which case runs: a label per case as it starts, cleared when the trial ends", async () => {
+test("the Architect's task card says which run is going: a label per run as it starts, cleared when the trial ends", async () => {
   const f = await rig();
   try {
     const calls = [];
@@ -1313,10 +1317,10 @@ test("the Architect's task card says which case runs: a label per case as it sta
     await until(() => calls.some(([, l]) => l === null));
     const labels = calls.filter(([, l]) => l !== null);
     assert.deepEqual(labels.map(([j]) => j), ["job1", "job1", "job1"], "on the Architect's round");
-    assert.deepEqual(labels.map(([, l]) => l).sort(), ["Trial running · case 1 of 3", "Trial running · case 2 of 3", "Trial running · case 3 of 3"]);
+    assert.deepEqual(labels.map(([, l]) => l).sort(), ["Trial running · run 1 of 3", "Trial running · run 2 of 3", "Trial running · run 3 of 3"]);
     assert.ok(labels.every(([, l]) => l.startsWith(TRIAL_PROGRESS_PREFIX)));
     assert.deepEqual(calls.at(-1), ["job1", null], "cleared once every case ended");
-    assert.equal(trialProgressLabel(1, 3), "Trial running · case 2 of 3");
+    assert.equal(trialProgressLabel(1, 3), "Trial running · run 2 of 3");
   } finally {
     await f.cleanup();
   }
@@ -1442,9 +1446,9 @@ test("both runs of a case run on their own ceiling: one that hangs doesn't hold 
     const t = f.make({ runsPerCase: 2, setTimeoutFn: (fn, ms) => (timers.push({ fn, ms }), { unref() {} }), clearTimeoutFn: () => {} });
     const { trialId } = await t.create(f.input());
     await until(() => timers.filter((x) => x.ms === CASE_TIMEOUT_MS).length === 2);
-    timers.filter((x) => x.ms === CASE_TIMEOUT_MS)[0].fn(); // the first run's ceiling
-    await until(() => t.get(trialId).cases[0].state === "timed-out");
-    assert.equal(t.get(trialId).cases[1].state, "running", "the other run is untouched");
+    timers.filter((x) => x.ms === CASE_TIMEOUT_MS)[0].fn(); // one run's ceiling (the two start side by side: which is first is not fixed)
+    await until(() => t.get(trialId).cases.some((c) => c.state === "timed-out"));
+    assert.deepEqual(t.get(trialId).cases.map((c) => c.state).sort(), ["running", "timed-out"], "the other run is untouched");
     timers.filter((x) => x.ms === CASE_TIMEOUT_MS)[1].fn();
     const r = await settle(t, trialId);
     assert.deepEqual(r.cases.map((c) => c.state), ["timed-out", "timed-out"]);
