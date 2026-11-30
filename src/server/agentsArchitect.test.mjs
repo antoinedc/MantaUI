@@ -2928,3 +2928,43 @@ test("a model named as an instruction in instructions, a project brief or a skil
     await f.cleanup();
   }
 });
+
+test("a proposal needs a pass verdict, with its own quote, for BOTH runs of every case: one run is not evidence", async () => {
+  const f = await proposeFixture();
+  try {
+    const hash = (await f.engine.readAgentSnapshot("dev")).hash;
+    const b0 = { action: "update", agent: "dev", draft: { ...DRAFT_UPDATE }, baseHash: hash };
+    const RUN1 = "I changed the rules and ran the tests. All of them passed.";
+    const RUN2 = "I read the rules, changed one and ran the whole suite; green.";
+    const twoRuns = async () => {
+      const t = await trialFor(f, b0, { quote: RUN1 });
+      const id = t.trialId;
+      f.w.trials.get(id).cases = [
+        { name: "main (run 1)", case: "main", run: 1, expect: "does", state: "done" },
+        { name: "main (run 2)", case: "main", run: 2, expect: "does", state: "done" },
+      ];
+      delete f.w.trialText[`${id}:main`];
+      f.w.trialText[`${id}:main (run 1)`] = `Assistant: ${RUN1}`;
+      f.w.trialText[`${id}:main (run 2)`] = `Assistant: ${RUN2}`;
+      return id;
+    };
+    const verdict = (run, quote, pass = true) => ({ case: `main (run ${run})`, pass, quote, note: "ok" });
+    const id = await twoRuns();
+    // one run's verdict is not enough, whichever one it is
+    await refusedProposal(f, { trial: { trialId: id, verdicts: [verdict(1, RUN1)] } }, /missing: main \(run 2\)/);
+    await refusedProposal(f, { trial: { trialId: id, verdicts: [verdict(2, RUN2)] } }, /missing: main \(run 1\)/);
+    // each verdict quotes ITS run: run 1's words don't vouch for run 2
+    await refusedProposal(f, { trial: { trialId: id, verdicts: [verdict(1, RUN1), verdict(2, RUN1)] } }, /isn't in what the agent did.*main \(run 2\)|main \(run 2\)/s);
+    // both runs must pass: a run that failed is a failed trial
+    await refusedProposal(f, { trial: { trialId: id, verdicts: [verdict(1, RUN1), verdict(2, RUN2, false)] } }, /main \(run 2\) failed/);
+    // a run that didn't finish is not a run
+    f.w.trials.get(id).cases[1].state = "running";
+    await refusedProposal(f, { trial: { trialId: id, verdicts: [verdict(1, RUN1), verdict(2, RUN2)] } }, /main \(run 2\) didn't finish/);
+    f.w.trials.get(id).cases[1].state = "done";
+    const ok = await propose(f, { trial: { trialId: id, verdicts: [verdict(1, RUN1), verdict(2, RUN2)] } });
+    assert.equal(ok.ok, true, ok.error);
+    assert.deepEqual(ok.change.trial.verdicts.map((v) => v.case), ["main (run 1)", "main (run 2)"], "the record keeps a verdict and a quote per run");
+  } finally {
+    await f.cleanup();
+  }
+});
