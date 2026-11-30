@@ -169,7 +169,7 @@ external does "create a Manta project".
 
 ## 10. Open questions
 
-1. Default level for Balanced (the default mode): **Tell me** (recommended: creating an empty folder is cheap and Undo covers it) or Ask.
+None. Settled 2026-11-30: Balanced defaults to **Tell me** (the user's answer).
 
 Assumptions made: default parent `~/projects` (what the New session screen proposes); one empty chat window opened in the new workspace;
 seats on first task as today; no starter files; GitHub is the only private host in v1.
