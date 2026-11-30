@@ -203,7 +203,9 @@ import {
 import { publishPlanBundle } from "./planRender.mjs";
 import { listPeers, inspectPeer, sendPeerMessage, resolveWorkspace, summarizeTranscript } from "./peers.mjs";
 import { createSessionLines } from "./sessionLine.mjs";
-import { createProjectSummaries, createSummaryStore, shouldObserve } from "./projectSummaries.mjs";
+import { createProjectSummaries, createSummaryStore, shouldObserve, SUMMARY_HINT_KIND } from "./projectSummaries.mjs";
+import { buildSessionLookup, createProjectActivity } from "./projectActivity.mjs";
+import { createUserExcerptReader } from "./projectTimeline.mjs";
 import { normalizeChecklist } from "./jobProgressView.mjs";
 import { getSection } from "./knowledge/pages.mjs";
 import { createFleetHint } from "./fleetHints.mjs";
@@ -707,7 +709,19 @@ oc.setPromptOrigins({
     } catch {
       /* presence bookkeeping never fails a prompt */
     }
-    return promptOrigins.record(a);
+    const recorded = promptOrigins.record(a);
+    // The owner wrote something: the project's summary is due (inside its 15-minute throttle) — the Fleet summary writer's own debounce hears this hint
+    try {
+      if (recorded && a?.origin === "user") bus.publish({ kind: SUMMARY_HINT_KIND, payload: {} });
+    } catch {
+      /* a hint never fails a prompt */
+    }
+    return recorded;
+  },
+  // is the session running right now? (null: the interpreter has not seen it) — read before a user prompt is sent and recorded with it
+  isBusy: (sid) => {
+    const st = streamInterp.getState(sid);
+    return st ? st.running === true : null;
   },
 });
 const promptDelivery = createPromptDelivery({
@@ -2849,6 +2863,7 @@ void agentsEngine
 // Quiet project with scheduled work) writes its title, short summary, More details and the phrases of its running tasks, at most every
 // 15 minutes and only when something changed. The page never waits on it.
 let agentNames = new Map();
+let summarySessionLookup = null;
 projectSummariesWriter = createProjectSummaries({
   store: createSummaryStore({ path: join(statePath("agents"), ".project-summaries.json") }),
   readTasks: async () => {
@@ -2874,6 +2889,27 @@ projectSummariesWriter = createProjectSummaries({
   resolveWriter: (sessionId, opts) => summaryModel.resolveCheapWriter(sessionId, opts),
   // strict: a refusal throws, so a failed write records the model's own reason (and can fall back to the session's model)
   generate: ({ instruction, model }) => oc.generateTextStrict({ instruction, model }),
+  // what happened in every project over the last 14 days (relevance spec 2026-11-30): the tasks, routine runs, the owner's own messages and scheduled
+  // prompts — one pass, from the box's own records; titles, times and ids only
+  projectActivity: createProjectActivity({
+    promptRows: (since) => promptOrigins.activitySince(since, { limit: 2000 }),
+    jobEvents: (since) => agentsEngine.projectJobEvents(since),
+    routineRuns: (since) => routinesEngine.recentRuns(since),
+    sessionInfo: (sid) => {
+      // one lookup table per second of reads: the tree walk is cheap but a pass asks about hundreds of sessions
+      const t = Date.now();
+      if (!summarySessionLookup || t - summarySessionLookup.at > 1000) summarySessionLookup = { at: t, find: buildSessionLookup(syncState.snapshot().projects ?? [], (id) => oc.cachedSessionDirectory(id) || "") };
+      return summarySessionLookup.find(sid);
+    },
+    projectOfDirectory: (dir) => agentsEngine.learnedProjectOf(dir),
+  }),
+  // the owner's own message, read when a summary is written: first text part only, cleaned (≤ 140 characters, no pasted text, no secrets, no paths or
+  // addresses); only for a message the box recorded as the owner's own. Never stored.
+  userExcerpt: createUserExcerptReader({
+    getMessage: (sessionId, messageId) => oc.getMessage(sessionId, messageId),
+    isUserAuthored: createKnowledgeIsUserAuthored(promptOrigins),
+    scan: (text) => trialScanner.scan(text),
+  }),
   publish: () => bus.publish({ kind: "agentFleet", payload: {} }),
 });
 // the Fleet hint, a routine changing or finishing a run, a scheduled task changing: all one 30 s debounce (§13.4)
