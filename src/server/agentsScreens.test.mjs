@@ -464,6 +464,28 @@ test("seats: a dispatch appends the brief without its frontmatter; into a projec
   }
 });
 
+test("context report: a dispatch names the parts of its prompt (seat brief, research rules, chat excerpt, the agent's instructions) with their sizes", async () => {
+  const { RESEARCH_GUIDANCE } = await import("./researchLibrary.mjs");
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    await f.engine.seatAdd({ slug: "dev", project: SITE, brief: "Use pnpm." });
+    await f.engine.dispatch(dispatchInput());
+    const parts = Object.fromEntries(f.w.startJobs[0].contextParts.map((p) => [p.kind, p.bytes]));
+    assert.equal(parts["seat-brief"], Buffer.byteLength("Use pnpm."));
+    assert.equal(parts["research-rules"], Buffer.byteLength(RESEARCH_GUIDANCE.trim()));
+    const compiled = await readFile(join(f.root, "dev", ".compiled.md"), "utf-8");
+    assert.equal(parts["agent-instructions"], Buffer.byteLength(compiled), "the agent's compiled instructions (its own text and the skills index)");
+    assert.equal(parts["learned-preferences"], undefined, "nothing learned yet: no part");
+    assert.equal(parts["chat-excerpt"], undefined, "no conversation excerpt here");
+    // whatever the parts claim to be inside the prompt really fits in it
+    const inside = f.w.startJobs[0].contextParts.filter((p) => p.kind !== "agent-instructions").reduce((n, p) => n + p.bytes, 0);
+    assert.ok(inside < Buffer.byteLength(f.w.startJobs[0].prompt));
+  } finally {
+    await f.cleanup();
+  }
+});
+
 // ---------------------------------------------------------------------------
 // the fleet read model (§5.3), needs you (§2.1), the recap (§6.4)
 // ---------------------------------------------------------------------------
