@@ -200,6 +200,9 @@ export async function loadJobsStrict(path = STORE_PATH) {
   return parsed.jobs;
 }
 
+export const loadJobsShared = (path = STORE_PATH) => loadJobs(path); // STUB
+export const jobsSnapshotStats = () => ({ reads: 0 }); // STUB
+
 export async function saveJobs(jobs, path = STORE_PATH) {
   await writeJsonAtomic(path, JSON.stringify({ jobs }, null, 2));
   ownerIndexCache.delete(path); // every in-process write drops the index (an mtime can repeat within one clock tick)

@@ -65,7 +65,7 @@ test("a missing or unparseable file answers the fallback and is never cached", (
 });
 
 test("a mutation of the shared snapshot throws (frozen)", () => {
-  const { path, cache, dir } = setup({ jobs: [{ id: "a", nested: { n: 1 } }] });
+  const { path, cache, dir } = setup({ jobs: [{ id: "a", nested: { n: 1 } }, { id: "z" }] });
   const snap = cache.get(path, null);
   assert.throws(() => snap.jobs.push({}), TypeError);
   assert.throws(() => {
@@ -74,7 +74,7 @@ test("a mutation of the shared snapshot throws (frozen)", () => {
   assert.throws(() => {
     snap.jobs[0].nested.n = 2;
   }, TypeError);
-  assert.throws(() => snap.jobs.sort(), TypeError);
+  assert.throws(() => snap.jobs.reverse(), TypeError);
   rmSync(dir, { recursive: true });
 });
 
