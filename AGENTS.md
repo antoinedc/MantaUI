@@ -4376,6 +4376,17 @@ Spec `docs/superpowers/specs/2026-11-27-architect-v2.md` §5; deferred bits in `
   ignores it and `file://` would drop the history a trial agent may read). An installed skill taken by reference is NOT refused for a description over 300
   characters (the model wrote nothing; the file is copied untouched and the compiled index clips it) — the cap still holds for a SKILL.md the model sends.
 
+## Agents are written for any project; project facts go in a brief (`draft.brief`)
+
+An agent's instructions and skills are project-agnostic (Architect template + authoring skill). What holds only for the project the request came from is
+`draft.brief` on an `agent_propose` / `agent_trial` draft (create or update; an update may carry only the brief). The SERVER picks the project
+(`briefProjectOf`: the Architect job's `project`, else the registry project owning its `parentDirectory`; no project, e.g. the task runs in Manta's home, refuses the brief) and
+never reads one from the model. The brief is stored as that agent's seat file (`seats/<project>.md`, `added_by: architect`, `SEAT_BRIEF_MAX`) and is part of the SAME change
+record (`rec.brief`: text, project, and `previous` = the seat that was there, kept whole): written by `applyLocked` (create: inside `claimAndWriteLocked`; update: before the files move),
+taken back by Undo and by an activation rollback, recovered at boot like the files. The seat is outside the snapshot folder set on purpose; Undo refuses (`conflict`) when the seat was edited after
+the change. A brief that replaces an existing one is shown beside it on the card and follows the normal release levels. Trials: `trialPlan` returns `brief`; a case in that project is given it
+through `dispatchPrompt` (= `buildDispatchPrompt`), and `checkTrial` refuses a trial that ran with a different brief.
+
 ## Agent profile, Team section and the agent conversation (profile v5)
 
 Spec `docs/superpowers/specs/2026-11-28-agent-profile-redesign.md`; mockup `docs/screens/agents/profile-v5.html`.
