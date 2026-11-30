@@ -1131,3 +1131,260 @@ test("release_sha_matches: prefix either way, >=7 hex chars, nothing else", () =
   assert.equal(m("", full), "1");
   assert.equal(m("main", full), "1");
 });
+
+// ---------------------------------------------------------------------------
+// Heap snapshot on out-of-memory (2026-11-30): manta-server runs under
+// `node --heapsnapshot-near-heap-limit=1 --diagnostic-dir=<state>/.manta/heap-snapshots`
+// in ALL THREE supervisors (systemd unit, LaunchAgent, install.sh's nohup
+// fallback), and existing boxes get it by an in-place patch from self-update.
+// ---------------------------------------------------------------------------
+
+const HEAP_FLAG = "--heapsnapshot-near-heap-limit=1";
+
+test("heap_snapshot_dir: <state home>/.manta/heap-snapshots, honouring MANTA_STATE_HOME like self-update does", () => {
+  const home = sourceAndRun(`heap_snapshot_dir`, { preamble: `unset MANTA_STATE_HOME; HOME=/h/me` });
+  assert.equal(home.stdout.trim(), "/h/me/.manta/heap-snapshots");
+  const sandboxed = sourceAndRun(`heap_snapshot_dir`, { preamble: `MANTA_STATE_HOME=/sandbox; HOME=/h/me` });
+  assert.equal(sandboxed.stdout.trim(), "/sandbox/.manta/heap-snapshots");
+});
+
+/** Source release.sh and echo ensure_heap_snapshot_exec_text "$UNIT_TEXT" <dir>. */
+function heapExecText(text, dir = "/h/.manta/heap-snapshots") {
+  return execFileSync(
+    "bash",
+    ["-c", `log(){ :;}; ok(){ :;}; warn(){ :;}; die(){ echo "$*" >&2; exit 1; }\n. '${RELEASE_LIB}'\nensure_heap_snapshot_exec_text "$UNIT_TEXT" '${dir}'`],
+    { env: { ...process.env, UNIT_TEXT: text }, encoding: "utf-8" },
+  );
+}
+
+const SERVER_UNIT_TEXT = `[Unit]
+Description=manta box server
+[Service]
+Type=simple
+WorkingDirectory=/h/manta
+ExecStart=/h/manta/runtime/node/bin/node /h/manta/src/server/index.mjs
+Environment=MANTA_MOBILE_PORT=8787
+Restart=on-failure
+[Install]
+WantedBy=default.target
+`;
+
+test("ensure_heap_snapshot_exec_text: the server's ExecStart gains both flags between node and the script", () => {
+  const out = heapExecText(SERVER_UNIT_TEXT);
+  assert.match(
+    out,
+    /^ExecStart=\/h\/manta\/runtime\/node\/bin\/node --heapsnapshot-near-heap-limit=1 --diagnostic-dir=\/h\/\.manta\/heap-snapshots \/h\/manta\/src\/server\/index\.mjs$/m,
+  );
+  assert.equal((out.match(/^ExecStart=/gm) ?? []).length, 1);
+  assert.equal(out.replace(/^ExecStart=.*\n/m, ""), SERVER_UNIT_TEXT.replace(/^ExecStart=.*\n/m, ""), "nothing else changes");
+});
+
+test("ensure_heap_snapshot_exec_text: applying twice equals applying once (idempotent)", () => {
+  const once = heapExecText(SERVER_UNIT_TEXT);
+  assert.equal(heapExecText(once), once);
+});
+
+test("ensure_heap_snapshot_exec_text: a unit that already carries the flag (any value/dir) comes back byte-identical", () => {
+  const text = SERVER_UNIT_TEXT.replace("node /h/manta", "node --heapsnapshot-near-heap-limit=3 --diagnostic-dir=/elsewhere /h/manta");
+  assert.equal(heapExecText(text), text);
+});
+
+test("ensure_heap_snapshot_exec_text: other node arguments an operator added are kept", () => {
+  const text = SERVER_UNIT_TEXT.replace("bin/node /h/manta", "bin/node --max-old-space-size=6144 /h/manta");
+  const out = heapExecText(text);
+  assert.match(out, /^ExecStart=\S+ --max-old-space-size=6144 --heapsnapshot-near-heap-limit=1 --diagnostic-dir=\S+ \/h\/manta\/src\/server\/index\.mjs$/m);
+});
+
+test("ensure_heap_snapshot_exec_text: a unit whose ExecStart is not the manta server (opencode-serve) is left alone", () => {
+  const text = `[Service]\nExecStart=/usr/local/bin/opencode serve --port 4096\n`;
+  assert.equal(heapExecText(text), text);
+  const none = `[Unit]\nDescription=x\n`;
+  assert.equal(heapExecText(none), none);
+});
+
+function runEnsureServerHeap(unitPath, dir, extra = "") {
+  return runUnitPatcher(
+    (tmp) => `${extra}\nensure_server_heap_snapshots '${dir}' '${unitPath}' '${join(tmp, "absent.plist")}'`,
+  );
+}
+
+test("ensure_server_heap_snapshots: a missing unit returns 0 and creates nothing", () => {
+  const base = mkdtempSync(join(tmpdir(), "manta-heap-missing-"));
+  const dir = join(base, "heap-snapshots");
+  const missing = join(base, "nope.service");
+  try {
+    const r = runEnsureServerHeap(missing, dir);
+    assert.equal(r.status, 0);
+    assert.equal(existsSync(missing), false);
+    assert.equal(r.reloaded, false);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("ensure_server_heap_snapshots: patches the unit, creates the 0700 directory, and daemon-reloads", () => {
+  const base = mkdtempSync(join(tmpdir(), "manta-heap-"));
+  const unitPath = join(base, "manta-server.service");
+  const dir = join(base, "state", ".manta", "heap-snapshots");
+  writeFileSync(unitPath, SERVER_UNIT_TEXT);
+  try {
+    const r = runEnsureServerHeap(unitPath, dir);
+    assert.equal(r.status, 0);
+    const patched = readFileSync(unitPath, "utf8");
+    assert.ok(patched.includes(`${HEAP_FLAG} --diagnostic-dir=${dir} `), patched);
+    assert.equal(r.reloaded, true, "systemd must be told about the changed unit before the restart");
+    assert.equal(statSync(dir).mode & 0o777, 0o700);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("ensure_server_heap_snapshots: never restarts anything itself on systemd", () => {
+  const base = mkdtempSync(join(tmpdir(), "manta-heap-"));
+  const unitPath = join(base, "manta-server.service");
+  writeFileSync(unitPath, SERVER_UNIT_TEXT);
+  const binDir = join(base, "bin");
+  mkdirSync(binDir);
+  const calls = join(base, "calls");
+  for (const tool of ["systemctl", "launchctl"]) {
+    writeFileSync(join(binDir, tool), `#!/bin/sh\nprintf '${tool} %s\\n' "$*" >> '${calls}'\nexit 0\n`, { mode: 0o755 });
+  }
+  try {
+    const r = sourceAndRun(`ensure_server_heap_snapshots '${join(base, "h")}' '${unitPath}' '${join(base, "absent.plist")}'`, {
+      preamble: `export PATH='${binDir}':"$PATH"`,
+    });
+    assert.equal(r.status, 0);
+    const recorded = readFileSync(calls, "utf8");
+    assert.match(recorded, /daemon-reload/);
+    assert.doesNotMatch(recorded, /restart|stop|start|kickstart|bootout/);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("ensure_server_heap_snapshots: an already-patched unit is not rewritten and not reloaded", () => {
+  const base = mkdtempSync(join(tmpdir(), "manta-heap-"));
+  const unitPath = join(base, "manta-server.service");
+  const dir = join(base, "h");
+  writeFileSync(unitPath, heapExecText(SERVER_UNIT_TEXT, dir));
+  const before = readFileSync(unitPath, "utf8");
+  try {
+    const r = runEnsureServerHeap(unitPath, dir);
+    assert.equal(r.status, 0);
+    assert.equal(readFileSync(unitPath, "utf8"), before);
+    assert.equal(r.reloaded, false);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("ensure_server_heap_snapshots: a daemon-reload failure warns and still returns 0 (never fails an update)", () => {
+  const base = mkdtempSync(join(tmpdir(), "manta-heap-"));
+  const unitPath = join(base, "manta-server.service");
+  writeFileSync(unitPath, SERVER_UNIT_TEXT);
+  const binDir = join(base, "bin");
+  mkdirSync(binDir);
+  writeFileSync(join(binDir, "systemctl"), `#!/bin/sh\nexit 1\n`, { mode: 0o755 });
+  try {
+    const r = sourceAndRun(`ensure_server_heap_snapshots '${join(base, "h")}' '${unitPath}' '${join(base, "absent.plist")}'`, {
+      preamble: `export PATH='${binDir}':"$PATH"`,
+    });
+    assert.equal(r.status, 0);
+    assert.match(r.stdout, /daemon-reload failed/);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("ensure_server_heap_snapshots (macOS): inserts the two flags after the node binary, reloads by bootout+bootstrap, and says it restarted", () => {
+  const base = mkdtempSync(join(tmpdir(), "manta-heap-mac-"));
+  const plist = join(base, "com.mantaui.server.plist");
+  writeFileSync(plist, "stub\n");
+  const binDir = join(base, "bin");
+  mkdirSync(binDir);
+  const calls = join(base, "calls");
+  const argsFile = join(base, "args"); // the fake PlistBuddy's ProgramArguments
+  writeFileSync(argsFile, "/h/manta/runtime/node/bin/node\n/h/manta/src/server/index.mjs\n");
+  // Fake PlistBuddy: `Print :ProgramArguments` lists the array; `Add :ProgramArguments:<i> string <v>` inserts at <i>.
+  const fakeBuddy = join(binDir, "PlistBuddy");
+  writeFileSync(
+    fakeBuddy,
+    `#!/bin/bash
+cmd="$2"
+printf 'buddy %s\\n' "$cmd" >> '${calls}'
+case "$cmd" in
+  "Print :ProgramArguments") printf 'Array {\\n'; sed 's/^/    /' '${argsFile}'; printf '}\\n';;
+  "Add :ProgramArguments:"*) idx="\${cmd#Add :ProgramArguments:}"; idx="\${idx%% *}"; val="\${cmd#*string }";
+     awk -v i="$idx" -v v="$val" 'BEGIN{n=0} { if (n==i) print v; print; n++ } END { if (n<=i) print v }' '${argsFile}' > '${argsFile}.new' && mv '${argsFile}.new' '${argsFile}';;
+esac
+exit 0
+`,
+    { mode: 0o755 },
+  );
+  writeFileSync(join(binDir, "launchctl"), `#!/bin/sh\nprintf 'launchctl %s\\n' "$*" >> '${calls}'\n[ "$1" = print ] && exit 1\nexit 0\n`, { mode: 0o755 });
+  const run = () =>
+    sourceAndRun(
+      `ensure_server_heap_snapshots '/h/.manta/heap-snapshots' '${join(base, "absent.service")}' '${plist}' '${fakeBuddy}'\necho "RESTARTED=\${MANTA_SERVER_RESTARTED_BY_PATCH:-0}"`,
+      { preamble: `export PATH='${binDir}':"$PATH"` },
+    );
+  try {
+    const r = run();
+    assert.equal(r.status, 0, r.stdout);
+    assert.deepEqual(readFileSync(argsFile, "utf8").trim().split("\n"), [
+      "/h/manta/runtime/node/bin/node",
+      HEAP_FLAG,
+      "--diagnostic-dir=/h/.manta/heap-snapshots",
+      "/h/manta/src/server/index.mjs",
+    ]);
+    const recorded = readFileSync(calls, "utf8");
+    assert.match(recorded, /launchctl bootout .*com\.mantaui\.server/);
+    assert.match(recorded, /launchctl bootstrap .*com\.mantaui\.server\.plist/);
+    assert.doesNotMatch(recorded, /kickstart/);
+    assert.match(r.stdout, /RESTARTED=1/);
+    // second run: already there -> no further edits, no reload, flag not set
+    writeFileSync(calls, "");
+    const r2 = run();
+    assert.equal(r2.status, 0);
+    assert.doesNotMatch(readFileSync(calls, "utf8"), /Add|launchctl/);
+    assert.match(r2.stdout, /RESTARTED=0/);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("drift guard: all THREE supervisors start the server with the heap-snapshot flags, install.sh renders them, self-update patches before restarting", () => {
+  const tpl = readFileSync(join(__dirname, "../systemd/manta-server.service"), "utf8");
+  assert.match(
+    tpl,
+    /^ExecStart=@@NODE_BIN@@ --heapsnapshot-near-heap-limit=1 --diagnostic-dir=@@HEAP_SNAPSHOT_DIR@@ @@MANTA_HOME@@\/src\/server\/index\.mjs$/m,
+  );
+  assert.doesNotMatch(tpl, /max-old-space-size/, "the heap limit is deliberately left alone");
+  const plist = readFileSync(join(__dirname, "../launchd/com.mantaui.server.plist"), "utf8");
+  assert.match(
+    plist,
+    /<string>@@NODE_BIN@@<\/string>\s*<string>--heapsnapshot-near-heap-limit=1<\/string>\s*<string>--diagnostic-dir=@@HEAP_SNAPSHOT_DIR@@<\/string>\s*<string>@@MANTA_HOME@@\/src\/server\/index\.mjs<\/string>/,
+  );
+  assert.doesNotMatch(plist, /max-old-space-size/);
+  const installer = readFileSync(join(__dirname, "../install.sh"), "utf8");
+  // systemd sed + the shared launchd renderer both substitute the placeholder
+  const subs = installer.match(/s\|@@HEAP_SNAPSHOT_DIR@@\|\$\(heap_snapshot_dir\)\|g/g) ?? [];
+  assert.equal(subs.length, 2, "systemd render and install_launchd_agent must both substitute @@HEAP_SNAPSHOT_DIR@@");
+  // nohup fallback
+  assert.match(
+    installer,
+    /nohup "\$NODE" --heapsnapshot-near-heap-limit=1 --diagnostic-dir="\$\(heap_snapshot_dir\)" "\$MANTA_HOME\/src\/server\/index\.mjs"/,
+  );
+  // piped installs need the helper too
+  const syncSrc = readFileSync(join(__dirname, "../sync-release-fallback.mjs"), "utf8");
+  assert.match(syncSrc, /"heap_snapshot_dir"/);
+  // self-update patches right before the restart, and does not add a restart of its own
+  const su = readFileSync(join(__dirname, "../self-update.sh"), "utf8");
+  const restartFn = su.slice(su.indexOf("restart_server() {"), su.indexOf("wait_server_healthy() {"));
+  assert.match(restartFn, /ensure_server_heap_snapshots/);
+  assert.ok(
+    restartFn.indexOf("ensure_server_heap_snapshots") < restartFn.indexOf("systemctl --user restart manta-server.service"),
+    "patch + daemon-reload must come before the restart",
+  );
+  assert.match(restartFn, /MANTA_SERVER_RESTARTED_BY_PATCH/, "macOS: skip the kickstart when the reload already restarted the agent");
+  assert.equal((su.match(/systemctl --user restart manta-server/g) ?? []).length, 1, "no extra restart");
+});
