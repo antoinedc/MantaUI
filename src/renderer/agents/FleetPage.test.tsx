@@ -6,6 +6,8 @@
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { SessionRow } from "../SessionRow";
 import type { AgentInfo, DelegateJob, FleetEnded, FleetProject, FleetTask, FleetTasks, NeedsYou } from "../../shared/types";
 import { refreshModelCatalog } from "../modelCatalog";
 import { resetPackageAgentsForTest } from "../packageAgents";
@@ -277,12 +279,14 @@ describe("FleetPage", () => {
     expect(onOpenNeeds).toHaveBeenCalledTimes(1);
   });
 
-  it("with nothing to decide, a calm line — also when only optional questions are open", async () => {
+  it("with nothing to decide there is no calm line at all — also when only optional questions are open", async () => {
     await open();
-    expect(q('[data-testid="fleet-calm"]')?.textContent).toBe("Nothing needs you right now.");
+    expect(q('[data-testid="fleet-calm"]')).toBeNull();
+    expect(text()).not.toContain("Nothing needs you right now");
     h!.unmount();
     await open({ needs: read(needs({ questions: [{ id: "q", questions: [] } as never] })) });
-    expect(q('[data-testid="fleet-calm"]')?.textContent).toBe("Nothing needs you right now.");
+    expect(q('[data-testid="fleet-calm"]')).toBeNull();
+    expect(text()).not.toContain("Nothing needs you right now");
     expect(text()).not.toMatch(/question/i);
   });
 
@@ -803,14 +807,15 @@ describe("FleetPage", () => {
       expect(column).not.toMatch(/Resume/);
     });
 
-    it("AC-7/8: the header counts projects, agents and tasks; the calm line shows only when no decision waits", async () => {
+    it("AC-7/8: the header counts projects, agents and tasks; there is no calm line, with or without a decision", async () => {
       await open({ tasks: read(overview()), needs: read(decision) });
       expect(q('[data-testid="fleet-header-counts"]')?.textContent).toBe("3 active projects · 2 agents on 4 tasks");
       expect(q('[data-testid="fleet-calm"]')).toBeNull();
       expect(q('[data-testid="fleet-needs-card"]')).toBeNull(); // the page-top decisions card is gone in Projects
       h!.unmount();
       await open({ tasks: read(overview()), needs: read(needs()) });
-      expect(q('[data-testid="fleet-calm"]')?.textContent).toBe("Nothing needs you right now.");
+      expect(q('[data-testid="fleet-calm"]')).toBeNull();
+      expect(text()).not.toContain("Nothing needs you right now");
     });
 
     it("AC-10/11/12/13: the summary with its time, or the factual line with a state note; a stored summary keeps showing under a newer attempt", async () => {
@@ -1139,6 +1144,56 @@ describe("FleetPage", () => {
       expect(single.dataset.marker).toBeUndefined();
       expect(single.className).not.toContain("pl-3");
       expect(single.className).not.toContain("before:rounded-full");
+    });
+
+    it("review 2: no divider above the first project when nothing sits above it; later projects keep theirs; a card above (Not tied to a project) brings it back", async () => {
+      await open({ tasks: read(overview()), needs: read(needs()) });
+      const [first, ...rest] = sections();
+      expect(first.className).not.toContain("border-t");
+      expect(rest.length).toBeGreaterThan(0);
+      for (const sec of rest) expect(sec.className).toContain("border-t");
+      h!.unmount();
+      const ask = { id: "cq", slug: "pd", agentName: "Product Designer", sessionId: "s", question: "Which colour?", options: [], askedAt: NOW - 3 * MIN };
+      await open({ tasks: read(overview()), needs: read(needs({ chatQuestions: [ask] })) });
+      expect(q('[data-testid="fleet-untied"]')).not.toBeNull();
+      for (const sec of sections()) expect(sec.className).toContain("border-t");
+    });
+
+    it("review 4: In progress uses the sidebar's blue pulsing running dot (the shared SessionDot), not a green one", async () => {
+      await open({ tasks: read(overview()), needs: read(decision) });
+      const st = q('[data-project="mantaui"] [data-testid="fleet-project-status"]')!;
+      const dot = st.querySelector('[data-testid="session-dot"]') as HTMLElement;
+      expect(dot).not.toBeNull();
+      expect(dot.dataset.status).toBe("run");
+      for (const c of ["bg-accent", "animate-pulse", "ring-accent-bg"]) expect(dot.className).toContain(c);
+      expect(dot.className).not.toContain("bg-ok");
+      expect(st.textContent).toBe("In progress");
+      // the same markup the sidebar row draws
+      expect(renderToStaticMarkup(<SessionRow status="run" name="x" />)).toContain(`class="${dot.className}"`);
+    });
+
+    it("review 1: a task dot is centred on its line's first line (not near the top)", async () => {
+      await open({ tasks: read(overview()), needs: read(needs()) });
+      const several = q('[data-project="mantaui"] [data-testid="fleet-working-line"][data-marker="dot"]')!;
+      // the text's first line is centred 14px down (a 28px target, 5px padding + a 17.9px line); the dot's centre is 14px down too
+      const line = several.querySelector("button")!;
+      expect(line.className).toContain("items-start");
+      expect(line.className).toContain("py-[5px]");
+      expect(several.className).toContain("before:top-[14px]");
+      expect(several.className).toContain("before:-translate-y-1/2");
+      expect(several.className).toContain("pl-3");
+      expect(several.className).not.toContain("before:top-[7px]");
+    });
+
+    it("review 2: More details is one step smaller (text-meta, a 10px chevron) and sits 4px under the summary", async () => {
+      await open({ tasks: read(v2overview()), needs: read(decision) });
+      const d = more("capo")!;
+      const summary = d.querySelector(":scope > summary")!;
+      expect(d.className).toContain("mt-1");
+      expect(d.className).not.toContain("mt-2");
+      expect(summary.className).toContain("text-meta");
+      expect(summary.className).not.toContain("text-label");
+      expect(summary.querySelector("svg")!.getAttribute("width")).toBe("10");
     });
 
     it("fix 6: the Waiting on you label uses the circle-with-! icon Needs you uses (lucide alert-circle, size 13)", async () => {
