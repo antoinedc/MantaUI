@@ -13,7 +13,13 @@ const TEMPLATES = fileURLToPath(new URL("./agentTemplates", import.meta.url));
 const SKILL = "skills/research/SKILL.md";
 const NEW_SKILL = await readFile(join(TEMPLATES, "architect", SKILL), "utf-8");
 const history = JSON.parse(await readFile(join(TEMPLATES, "architect", ".history.json"), "utf-8"));
-const OLD_SKILL = await readFile(join(TEMPLATES, "architect", ".versions", history[SKILL].at(-2)), "utf-8");
+// every shipped version of the skill, oldest first (the last one is the file as it ships now)
+const VERSIONS = await Promise.all(history[SKILL].map((h, i, all) => readFile(join(TEMPLATES, "architect", i === all.length - 1 ? SKILL : join(".versions", h)), "utf-8")));
+// the release that changed the wording is pinned by its text, not by its place in the history (later releases add more versions)
+const CHANGED_AT = VERSIONS.findIndex((t, i) => /listed in your brief/.test(t) && i + 1 < VERSIONS.length && !/listed in your brief/.test(VERSIONS[i + 1]));
+assert.ok(CHANGED_AT >= 0, "the history holds the version before the wording change and the one after it");
+const OLD_SKILL = VERSIONS[CHANGED_AT];
+const WORDING_SKILL = VERSIONS[CHANGED_AT + 1];
 
 async function box(live) {
   const base = await mkdtemp(join(tmpdir(), "agents-rollout-"));
@@ -43,9 +49,12 @@ async function box(live) {
 }
 
 test("the wording changed in the shipped skill, and only there", () => {
-  assert.notEqual(NEW_SKILL, OLD_SKILL);
+  assert.notEqual(WORDING_SKILL, OLD_SKILL);
   assert.match(OLD_SKILL, /listed in your brief/);
-  assert.doesNotMatch(NEW_SKILL, /your brief/);
+  assert.doesNotMatch(WORDING_SKILL, /your brief/);
+  assert.match(WORDING_SKILL, /Your research sources/);
+  assert.match(WORDING_SKILL, /Settings → Research sources/);
+  // and it is still the wording of the skill as it ships now
   assert.match(NEW_SKILL, /Your research sources/);
   assert.match(NEW_SKILL, /Settings → Research sources/);
 });
