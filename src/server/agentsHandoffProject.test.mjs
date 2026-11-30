@@ -10,6 +10,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createAgentsEngine, HANDOFF_NEEDS_PROJECT, OWN_CHAT_ONLY } from "./agents.mjs";
+import { createDelegateEngine } from "./delegate.mjs";
+import { validateEntry, projectPatterns } from "./projectActions.mjs";
 import { MODES } from "../shared/autonomyShared.mjs";
 import { renderLearned } from "./agentLearning.mjs";
 import { fakeConfigWriter } from "./fixtures/agentConfigFake.mjs";
@@ -23,7 +25,7 @@ const RONDA = "ronda-0f9e8d7c6b";
 const MANTAUI = "mantaui-1a2b3c4d5e";
 const ATLAS = "atlas-2233445566";
 
-async function fixture() {
+async function fixture({ makeDelegate, isGitRepo } = {}) {
   const base = await mkdtemp(join(tmpdir(), "agents-handoff-project-"));
   const home = join(base, "home");
   const root = join(home, ".manta", "agents"); // where the box keeps them: inside Manta's own folders
@@ -65,7 +67,7 @@ async function fixture() {
     world.records.push(job);
     return { ok: true, job };
   };
-  const delegate = {
+  const delegate = makeDelegate?.({ home, folders, world }) ?? {
     startJob: async (i) => (calls.startJob.push(i), register(i)),
     startJobWithApproval: async (i) => (calls.startApproval.push(i), register(i)),
     continueJob: async (id, input) => {
@@ -85,7 +87,7 @@ async function fixture() {
     home,
     templatesDir,
     fs: recordingFs,
-    isGitRepo: async () => true,
+    isGitRepo: isGitRepo ?? (async () => true),
     editConfig: fakeConfigWriter(config),
     reload: async () => ({ ok: true, reloaded: true }),
     log: { warn: () => {} },
@@ -382,6 +384,180 @@ test("the lead's mechanics say: a task runs in this chat's project unless you na
     assert.match(brief.text, /runs in the project of this chat unless you name another with `project`/);
     assert.match(brief.text, /in your own conversation you must name one/);
     assert.match(brief.text, /agent_projects/);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Through the REAL delegate engine (injected fakes for opencode / git / tmux / the project page / the knowledge pin): what the delegate does
+// with the target project — the rules and the project page's commands, the knowledge pin, a folder that is not a git repository.
+// ---------------------------------------------------------------------------
+
+const pageEntry = (kind, command) => validateEntry({ kind, command, what: "x", file: null });
+const RONDA_PAGE = [pageEntry("deploy", "make ronda-release")];
+const MANTAUI_PAGE = [pageEntry("deploy", "make mantaui-ship")];
+const bashDenies = (rules) => rules.filter((r) => r.permission === "bash" && r.action === "deny").map((r) => r.pattern);
+
+/** A delegate engine over one in-memory world. `opts.git`: the folders that are git repositories; `opts.pin`: the knowledge pin. */
+function realDelegate({ home, folders, world }, opts) {
+  const jobs = [];
+  const sessions = new Map();
+  const leadHome = join(home, ".manta", "agents", "manta", "home");
+  const windows = [{ index: 0, opencodeSessionId: PROJ_SES, paneCurrentPath: folders[MANTAUI] }, { index: 1, opencodeSessionId: LEAD_SES, paneCurrentPath: leadHome }];
+  const rec = { addWorktree: [], rmWorktree: [], create: [], move: [], send: [], window: [], kill: [], del: [], asked: [], pin: [] };
+  const pages = new Map([[folders[RONDA], RONDA_PAGE], [folders[MANTAUI], MANTAUI_PAGE]]);
+  const deps = {
+    home,
+    getWindowOption: async () => "job",
+    sleep: async () => {},
+    load: async () => jobs.map((j) => structuredClone(j)),
+    save: async (next) => void jobs.splice(0, jobs.length, ...next.map((j) => structuredClone(j))),
+    publish: () => {},
+    now: () => 1_700_000_000_000,
+    listProjects: async () => [{ tmuxSession: "proj", defaultCwd: folders[MANTAUI], windows: windows.map((w) => ({ ...w })) }],
+    newWindow: async (i) => {
+      rec.window.push(i);
+      const index = 5 + rec.window.length;
+      windows.push({ index, opencodeSessionId: i.existingSessionId, paneCurrentPath: i.cwd });
+      return { sessionId: i.existingSessionId, windowIndex: index };
+    },
+    stampOwner: async () => {},
+    killWindow: async (i) => {
+      rec.kill.push(i);
+    },
+    gitAddWorktree: async ({ cwd, name }) => {
+      rec.addWorktree.push({ cwd, name });
+      if (!opts.git.has(cwd)) throw new Error("not a git repository");
+      return { path: `/wt/${name}`, branch: `job/${name}` };
+    },
+    gitRemoveWorktree: async (i) => (rec.rmWorktree.push(i), { removed: true }),
+    gitRun: async (args) => ({ stdout: args.includes("rev-parse") ? "abc123\n" : "" }),
+    readSession: async (sid) => (sessions.has(sid) ? { state: "found", session: structuredClone(sessions.get(sid)) } : { state: "missing" }),
+    listActiveIds: async () => [],
+    listChildSessions: async () => [],
+    listRawTimeline: async () => [],
+    listInbox: async () => [],
+    createChildSession: async (i) => {
+      rec.create.push(i);
+      sessions.set(i.id, { id: i.id, parentID: i.parentID, directory: folders[MANTAUI], agent: i.agent, permissions: i.permission });
+      return { id: i.id };
+    },
+    moveSession: async (sid, directory) => {
+      rec.move.push({ sid, directory });
+      Object.assign(sessions.get(sid), { directory, outcome: "succeeded", time: { idle: 1 } });
+    },
+    sendChildPrompt: async (i) => void rec.send.push(i),
+    deleteSession: async (sid) => (rec.del.push(sid), sessions.delete(sid)),
+    postSynthetic: async () => {},
+    deliver: async () => undefined,
+    isCtoConversationSession: async () => false,
+    listMessages: async () => [],
+    clearProgress: async () => {},
+    openCommandWindows: () => [],
+    abortSession: async () => {},
+    sessionExists: async (sid) => sessions.has(sid),
+    oc: {},
+    projectActions: {
+      forTask: async ({ directory }) => {
+        rec.asked.push(directory);
+        const entries = pages.get(directory) ?? [];
+        return { entries, promptEntries: entries };
+      },
+    },
+    pinKnowledgeSession: async (a) => (rec.pin.push(a), opts.pin(a)),
+  };
+  sessions.set(PROJ_SES, { id: PROJ_SES, directory: folders[MANTAUI], agent: "build" });
+  sessions.set(LEAD_SES, { id: LEAD_SES, directory: leadHome, agent: "build" });
+  const engine = createDelegateEngine(deps);
+  world.sessions[PROJ_SES] = sessions.get(PROJ_SES);
+  return Object.assign(engine, { _jobs: jobs, _rec: rec });
+}
+
+async function realFixture(opts) {
+  const holder = {};
+  const f = await fixture({
+    makeDelegate: (ctx) => {
+      const o = opts(ctx);
+      holder.git = o.git; // the agents engine and the delegate agree on which folders are repositories
+      return (holder.d = realDelegate(ctx, o));
+    },
+    isGitRepo: async (dir) => holder.git?.has(dir) ?? true,
+  });
+  return Object.assign(f, { d: holder.d });
+}
+
+test("through the real delegate: a cross-project handoff takes the TARGET project's action rules, folder, worktree and pin — never the asking chat's", async () => {
+  let git;
+  const f = await realFixture((ctx) => ({ git: (git = new Set([ctx.folders[RONDA], ctx.folders[MANTAUI]])), pin: async () => ({ slug: RONDA }) }));
+  try {
+    await writeMemory(f);
+    const r = await f.engine.handoff(hCall(f, { project: RONDA }, PROJ_SES));
+    assert.equal(r.ok, true, JSON.stringify(r));
+    const rec = f.d._rec;
+    const job = f.d._jobs[0];
+    // the project page is read for the TARGET folder only; its commands (not the asking project's) are denied and told to the task
+    assert.deepEqual(rec.asked, [f.folders[RONDA]]);
+    assert.deepEqual(job.projectPatterns, projectPatterns(RONDA_PAGE));
+    const denies = bashDenies(rec.create[0].permission);
+    assert.ok(denies.includes("make ronda-release"), "the target project's own deploy command is denied");
+    assert.ok(!denies.some((d) => d.includes("mantaui-ship")), "the asking project's commands are not the rules of this task");
+    assert.match(job.launch.text, /make ronda-release/);
+    assert.doesNotMatch(job.launch.text, /mantaui-ship|MANTAUI-BRIEF|MANTAUI-RULE/);
+    assert.match(job.launch.text, /RONDA-BRIEF/);
+    // the worktree is cut in the target's repository, the child runs there, the pin is the target's, the result goes to the asking chat
+    assert.equal(rec.addWorktree[0].cwd, f.folders[RONDA]);
+    assert.equal(rec.move[0].directory, `/wt/${rec.addWorktree[0].name}`);
+    assert.equal(job.parentDirectory, f.folders[RONDA]);
+    assert.equal(job.parentSessionID, PROJ_SES);
+    assert.deepEqual([job.project, job.startedFrom, job.knowledgeProject, job.isolation], [{ slug: RONDA, name: "Ronda" }, "lead-handoff", RONDA, "worktree"]);
+    assert.equal(rec.pin.length, 1);
+    assert.equal(rec.send.length, 1);
+    assert.ok(git.has(f.folders[RONDA]));
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("through the real delegate: a knowledge-pin refusal removes the record, child, window and worktree, takes back the seat it made, and returns the definite sentence", async () => {
+  for (const pin of [async () => ({ slug: MANTAUI }), async () => null, async () => { throw new Error("knowledge exploded"); }]) {
+    const f = await realFixture((ctx) => ({ git: new Set([ctx.folders[RONDA], ctx.folders[MANTAUI]]), pin }));
+    try {
+      const r = await f.engine.handoff(hCall(f, { project: RONDA }, PROJ_SES));
+      refused(r, "Couldn't attach Ronda's notes to the task; nothing was sent to it");
+      const rec = f.d._rec;
+      assert.equal(f.d._jobs.length, 0, "no job record is kept");
+      assert.equal(rec.send.length, 0, "nothing was sent to the task");
+      assert.deepEqual(rec.del, [rec.create[0].id], "the child session is deleted");
+      assert.equal(rec.kill.length, 1, "the window is closed");
+      assert.deepEqual(rec.rmWorktree.map((w) => w.path), [`/wt/${rec.addWorktree[0].name}`], "the worktree is removed");
+      assert.equal(await readFile(join(f.root, "dev", "seats", `${RONDA}.md`), "utf-8").catch(() => null), null, "the seat this launch made is taken back");
+      await assert.rejects(readFile(join(f.root, ".fleet.json"), "utf-8"), /ENOENT/, "no launch is counted");
+    } finally {
+      await f.cleanup();
+    }
+  }
+});
+
+test("through the real delegate: a target folder that is not a git repository runs read-only in that folder (no worktree, isolation none), as any non-git folder does", async () => {
+  const f = await realFixture((ctx) => ({ git: new Set([ctx.folders[MANTAUI]]), pin: async () => ({ slug: RONDA }) })); // Ronda is NOT a repository
+  try {
+    f.d._rec.asked.length = 0;
+    const r = await f.engine.handoff(hCall(f, { project: RONDA }, PROJ_SES));
+    assert.equal(r.ok, true, JSON.stringify(r));
+    const rec = f.d._rec;
+    const job = f.d._jobs[0];
+    assert.equal(job.isolation, "none");
+    assert.equal(job.worktree, null);
+    assert.equal(job.branch, null);
+    assert.equal(rec.addWorktree.length, 0, "no worktree is attempted for a folder that is not a repository");
+    assert.equal(job.parentDirectory, f.folders[RONDA]);
+    assert.deepEqual(rec.asked, [f.folders[RONDA]], "still the target's own page");
+    assert.deepEqual([job.project, job.knowledgeProject], [{ slug: RONDA, name: "Ronda" }, RONDA]);
+    // the same folder reached from the lead's own conversation behaves the same
+    const again = await f.engine.handoff(hCall(f, { project: RONDA }));
+    assert.equal(again.ok, true, JSON.stringify(again));
+    assert.equal(f.d._jobs.at(-1).isolation, "none");
   } finally {
     await f.cleanup();
   }
