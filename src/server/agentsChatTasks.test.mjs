@@ -235,8 +235,11 @@ test("AC-7.1 any other session — a project chat, Manta's chat, the CTO convers
     for (const sid of ["ses_project", "ses_manta", "ses_unknown"]) {
       const b = startCall(f, { sessionID: sid });
       refused(await f.engine.chatStart(b), OWN_CHAT_ONLY);
+      // the project LIST is also the lead's (its handoffs name the project): chats the lead leads may read it, a session nobody leads may not
       const p = projectsCall(f, { sessionID: sid });
-      refused(await f.engine.chatProjects(p), OWN_CHAT_ONLY);
+      const listed = await f.engine.chatProjects(p);
+      if (sid === "ses_unknown") refused(listed, OWN_CHAT_ONLY);
+      else assert.equal(listed.ok, true, sid);
     }
     nothingCreated(f);
     assert.equal(OWN_CHAT_ONLY, "Only an agent's own conversation can start tasks this way");

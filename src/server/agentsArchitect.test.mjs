@@ -15,6 +15,7 @@ import {
   buildArchitectContext,
   ARCHITECT_BLOCK_PERMISSION,
   describeProposalOutcome,
+  HANDOFF_NEEDS_PROJECT,
 } from "./agents.mjs";
 import { ARCHITECT_SLUG, isTeamAgent } from "../shared/agentsShared.mjs";
 import { draftHash, createAgentTrials } from "./agentTrials.mjs";
@@ -633,7 +634,7 @@ test("a handoff to the Architect from Manta's own chat (a folder under ~/.manta)
   }
 });
 
-test("a code-editing specialist handed work from Manta's own chat is still refused (its task would run under ~/.manta)", async () => {
+test("a code-editing specialist handed work from Manta's own chat without a project is refused with what to do (nothing runs under ~/.manta)", async () => {
   const calls = [];
   const world = { msgs: [], directory: MANTA_CHAT };
   const f = await handoffFixture(calls, world);
@@ -642,8 +643,8 @@ test("a code-editing specialist handed work from Manta's own chat is still refus
     const b = { sessionID: "ses_chat", messageID: "msg_h1", callID: "call_h1", agent: "dev", title: "Fix it", brief: "Fix the bug." };
     world.msgs = handoffTranscript(b, "build");
     const r = await f.engine.handoff(b);
-    assert.deepEqual(r, { ok: false, error: MANTA_FOLDER });
-    assert.equal(calls[0].parentDirectory, MANTA_CHAT, "the folder is passed unchanged, so the engine's guard refuses it");
+    assert.deepEqual(r, { ok: false, error: HANDOFF_NEEDS_PROJECT });
+    assert.equal(calls.length, 0, "the engine refuses before anything is started; the delegate's own MANTA_FOLDER guard stays behind it");
     assert.doesNotMatch(r.error, /Architect/, "the no-fallback sentence is the Architect's only");
   } finally {
     await f.cleanup();

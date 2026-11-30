@@ -242,6 +242,20 @@ for (const [label, tree] of [
   });
 }
 
+test("a lead handoff placed in a project (startedFrom lead-handoff): its own task row in THAT project, asked by Manta in the asking chat, once", () => {
+  const task = chatTask({ startedFrom: "lead-handoff", requestedBy: "manta", parentSessionID: "ses_conv" });
+  for (const tree of [[conv([taskNode()])], [conv([])]]) {
+    const out = chatShape({ rounds: [task], projects: [convProject(tree)] });
+    assert.equal(out.running.length, 1);
+    const [row] = out.running;
+    assert.deepEqual([row.kind, row.jobId, row.project, row.projectName], ["task", "jc", RONDA.slug, "Ronda"]);
+    assert.deepEqual(row.askedBy, { by: "manta", sessionId: "ses_conv" });
+    assert.equal(timesShown(out, "jc"), 1);
+  }
+  const done = chatShape({ rounds: [chatTask({ startedFrom: "lead-handoff", requestedBy: "manta", status: "done", finishedAt: NOW - HOUR })], projects: [convProject([conv([])])] });
+  assert.deepEqual([done.ended[0].project, done.ended[0].askedBy.by], [RONDA.slug, "manta"]);
+});
+
 for (const [label, tree] of [
   ["AC-10.1c ended today, placed in the tree", () => [conv([node("ses_jc", { kind: "virtual", windowIndex: null, job: { id: "jc", status: "done", origin: "delegate" } })])]],
   ["AC-10.1d ended today, an orphan", () => [conv([])]],
