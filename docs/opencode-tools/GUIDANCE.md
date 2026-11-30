@@ -3,7 +3,7 @@
   user's global ~/.config/opencode/AGENTS.md so it's injected into every
   session. It tells the model when to reach for the manta-native tools.
 
-    cat <repo>/docs/opencode-tools/AGENTS.md >> ~/.config/opencode/AGENTS.md
+    cat <repo>/docs/opencode-tools/GUIDANCE.md >> ~/.config/opencode/AGENTS.md
 
   (Strip this HTML comment if you like; opencode reads the file as plain text.)
 -->
@@ -581,37 +581,6 @@ on this turn. Install: `cp <repo>/docs/opencode-tools/media.ts
 ~/.config/opencode/tools/manta-auth.ts` (the shared `./manta-auth` import),
 then restart `opencode-serve`.
 
-## manta on-call CTO reads
-
-The CTO role is an orchestrator: implementation, experiment setup, builds and
-repository edits run in explicit project workers, never inside the central
-CTO conversation. Use `cto {tool:"describe_tools", args:{prefix:"work_"}}`
-for the live work contracts (also `projects_` and `sessions_`). Resolve the
-project, create tracked work with a pinned spec or `specText`, then dispatch
-it with `work_dispatch`. Inspect existing work before creating another item.
-This role-specific path replaces ordinary `task`/`delegate` use for the CTO;
-ordinary project sessions keep those tools. The read operations below remain
-available for gathering context without waking a worker.
-
-You have a `cto` tool (global opencode custom tool, BET-1164) that runs
-deterministic, READ-ONLY diagnostics about this box:
-`cto {tool, args}` where `tool` is one of `list_sessions` / `list_projects` /
-`read_transcript` / `search_messages` / `git_status` / `git_branch` /
-`git_log` / `list_models` / `get_usage` / `usage_stopped` / `session_usage` /
-`context_state` / `session_plan_mode` / `get_config`.
-Nothing mutates anything; results are plain JSON. Reach for these to answer
-"What's running?", "what's our usage / any
-stopped conversations?", "is <session> in plan mode?", or "context state of
-<session>?". A quiet box (no sessions / empty board) is a valid answer — report
-the empty state, never fabricate. The `cto` opencode agent (selectable as a
-normal chat session) is pre-wired to use this belt. Install/update is a COPY,
-never a symlink: `cp <repo>/docs/opencode-tools/cto.ts
-~/.config/opencode/tools/cto.ts` and `cp
-<repo>/docs/opencode-tools/manta-auth.ts
-~/.config/opencode/tools/manta-auth.ts` (the shared `./manta-auth` import)
-then `systemctl --user restart
-opencode-serve`. The engine lives in `src/server/cto.mjs` (see there).
-
 ## manta cto_fact — Adaptive CTO blackboard (BET-1390)
 
 You have a `cto_fact` tool (global opencode custom tool) that proposes a
@@ -636,43 +605,6 @@ a proposal with no refs is rejected, so attach evidence to your claim.
 statements ≤ 200 characters. It is a thin registrar: the server owns the
 durable queue and the gatekeeper, and returns the gatekeeper verdict (or a
 "queued" note when the judge is still deciding — it resolves regardless).
-
-## manta on-call CTO inbound — `send_to_cto` + watchers (BET-1165)
-
-Two companion capabilities to the `cto` read belt, both global opencode tools.
-
-- **`send_to_cto({kind?, message, refs?, tag?, title?})`** (global tool,
-  `docs/opencode-tools/send-to-cto.ts`): report a note to the CTO inbox from
-  ANY session (spec §4.4). One verb, one routing rule: a bare `{message}` maps
-  to `kind: "blocker"` and fires the immediate blocking-tier notification (the
-  same router a waiting-question uses); every other kind (`fyi`/`finding`/
-  `handoff`/`anomaly`) is SILENT — it lands in the durable
-  `~/.manta/cto/inbox.json` store unread and surfaces only via `read_inbox`
-  (or the engine drain). Dedupe: notes sharing a `tag` coalesce into one entry
-  (refs union, timestamp refreshed). Give each note context and passing `refs`
-  so the CTO can jump to it. This supersedes all earlier send_to_cto spellings.
-  Thin registrar → `POST /api/cto/inbound`.
-- **`read_inbox({kind?, read?, tag?})`** (via the `cto` tool,
-  `docs/opencode-tools/cto.ts`): read the CTO inbox — the queue of notes any
-  session sent via send_to_cto — optionally filtered. READ-ONLY: it never
-  marks notes read (the engine drain does, at rollup-close breakpoints) and
-  never writes.
-- **`watch(surface, condition)`** + `unwatch` / `list_watches` (via the `cto` tool,
-  `docs/opencode-tools/cto.ts`): register a recurring probe against a surface
-  (`schedule`, `delegate`, ...). The box runs the watch's condition
-  against that surface's existing read and surfaces a notification when it matches
-  AND something new appeared. `watch` is a **confirm-mode** action: it needs the
-  user's go-ahead before it takes effect. When the `cto` tool returns
-  `needConfirmation: { id, preview }`, surface "I need your go-ahead: <preview>"
-  and re-dispatch the SAME tool+args with `approve: <id>` on "go ahead" (or abort
-  on "no").
-
-Install/update each tool as a COPY (`cp docs/opencode-tools/{send-to-cto,cto}.ts
-~/.config/opencode/tools/` **plus** `cp docs/opencode-tools/manta-auth.ts
-~/.config/opencode/tools/manta-auth.ts` — the shared `./manta-auth` import)
-then `systemctl --user restart opencode-serve`. The
-engine + routers live in `src/server/cto.mjs` (createCtoEngine / createCtoInbound /
-createWatcherPoller).
 
 ## MantaUI inline widgets
 
