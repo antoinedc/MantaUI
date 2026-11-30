@@ -10,7 +10,7 @@ const SLUG = "alpha-0123456789";
 const SID = "ses_abc123";
 const est = (t) => Math.ceil(String(t).length / 4);
 
-async function rig({ pages = {}, sessions = {}, mapped = { [SID]: SLUG }, cto = new Set(), active = true, stored, directoryProject = SLUG } = {}) {
+async function rig({ pages = {}, sessions = {}, mapped = { [SID]: SLUG }, cto = new Set(), active = true, stored, directoryProject = SLUG, onApplied } = {}) {
   const state = await memState();
   const dir = await tmpDir("knowledge-briefing-");
   let t = 1_000_000_000_000;
@@ -36,6 +36,7 @@ async function rig({ pages = {}, sessions = {}, mapped = { [SID]: SLUG }, cto = 
     },
     isCtoSession: async (id) => cto.has(id),
     isActive: () => flags.active,
+    onApplied,
     dir,
     now: () => t,
   });
@@ -222,4 +223,39 @@ test("missed-prefetch counter: issued but never acked within a minute; served co
   assert.deepEqual(r.b.weekStats(), { served: 1, missed: 1 });
   r.advance(31 * 24 * 3600 * 1000);
   assert.equal((await r.b.sweep()).pruned, 2);
+});
+
+test("onApplied: told once, at the first ack, with the session and the byte size of the text that was injected", async () => {
+  const applied = [];
+  const r = await rig({ pages: { [`projects/${SLUG}/overview.md`]: overview("Größe zählt.") }, onApplied: (a) => applied.push(a) });
+  await r.b.precompute(SLUG);
+  const first = await r.b.request({ sessionID: SID, assistantMessages: 0 });
+  assert.deepEqual(applied, [], "issued is not applied");
+  r.b.ack({ sessionID: SID, token: first.token });
+  r.b.ack({ sessionID: SID, token: first.token }); // idempotent: nothing more to tell
+  assert.deepEqual(applied, [{ sessionID: SID, bytes: Buffer.byteLength(first.text) }]);
+  // a callback that throws never fails the ack
+  const bad = await rig({ pages: { [`projects/${SLUG}/overview.md`]: overview("x") }, onApplied: () => { throw new Error("boom"); } });
+  await bad.b.precompute(SLUG);
+  const t = await bad.b.request({ sessionID: SID, assistantMessages: 0 });
+  assert.deepEqual(bad.b.ack({ sessionID: SID, token: t.token }), { ok: true });
+});
+
+test("assign: Manta can pin an otherwise excluded (internal) session to a project's briefing — only for sessions it names; cto stays excluded only if not assigned; forget undoes it", async () => {
+  const pages = { [`projects/${SLUG}/overview.md`]: overview("Trial notes.") };
+  const sessions = { ses_trial1: { directory: "/tmp/clone", metadata: { manta: { internal: true, agentTrial: "t1" } } }, ses_other1: { directory: "/tmp/clone", metadata: { manta: { internal: true } } } };
+  const r = await rig({ pages, sessions, mapped: {}, directoryProject: null });
+  await r.b.precompute(SLUG);
+  assert.deepEqual(await r.b.request({ sessionID: "ses_trial1", directory: "/tmp/clone", assistantMessages: 0 }), { text: "", token: null }, "not assigned: excluded as before");
+  assert.deepEqual(r.b.assign({ sessionID: "ses_trial1", slug: SLUG }), { ok: true });
+  const got = await r.b.request({ sessionID: "ses_trial1", directory: "/tmp/clone", assistantMessages: 0 });
+  assert.match(got.text, /Trial notes\./);
+  assert.deepEqual(await r.b.request({ sessionID: "ses_other1", directory: "/tmp/clone", assistantMessages: 0 }), { text: "", token: null }, "another internal session is still excluded");
+  assert.deepEqual(r.b.assign({ sessionID: "../x", slug: SLUG }), { ok: false });
+  assert.deepEqual(r.b.assign({ sessionID: "ses_trial2", slug: "Not A Slug!" }), { ok: false });
+  r.b.forget({ sessionID: "ses_trial1" });
+  assert.equal(await r.b.request({ sessionID: "ses_trial3", assistantMessages: 0 }).then((x) => x.text), "");
+  r.flags.active = false;
+  r.b.assign({ sessionID: "ses_trial4", slug: SLUG });
+  assert.deepEqual(await r.b.request({ sessionID: "ses_trial4", assistantMessages: 0 }), { text: "", token: null }, "switched off: nothing, assigned or not");
 });
