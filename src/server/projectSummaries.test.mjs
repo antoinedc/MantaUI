@@ -20,7 +20,11 @@ import {
 
 const NOW0 = new Date(2026, 10, 29, 12, 0).getTime();
 const MIN = 60_000;
+const HOUR = 60 * MIN;
 const DAY = 24 * 60 * MIN;
+// timeline events as buildPrompt takes them (spec 2026-11-30-project-summary-relevance §11)
+const endedEv = (n, over = {}) => ({ n, at: NOW0 - n * HOUR, kind: "task-ended", title: "A task", outcome: "done", inProject: "yes", sentence: "", stretch: "this", after: n - 1, ...over });
+const dataOf = (text) => text.slice(text.indexOf("<project-data>"), text.indexOf("</project-data>") + "</project-data>".length);
 
 const row = (over = {}) => ({
   key: "j1", kind: "task", jobId: "j1", rootJobId: "j1", title: "Upgrade the file tree", agentSlug: "dev", project: "eth", projectName: "Ethernal",
@@ -162,7 +166,10 @@ const baseInput = () => ({
   name: "Ethernal",
   overview: "A block explorer.",
   running: [{ n: 1, agent: "Dev", title: "Upgrade the file tree", line: "swapping the adapter", checklist: [{ text: "Read notes", done: true }, { text: "Swap adapter", done: false }], minutes: 30, branch: "agent/dev/file-tree-upgrade" }],
-  ended: Array.from({ length: 15 }, (_, i) => ({ title: `Task number ${i} ${"y".repeat(200)}`, outcome: "done", sentence: "x".repeat(400), ago: `${i + 1} hours ago`, inProject: "yes" })),
+  timeline: Array.from({ length: 15 }, (_, i) => endedEv(i + 1, { title: `Task number ${i} ${"y".repeat(200)}`, sentence: "x".repeat(400), at: NOW0 - (i + 1) * HOUR })),
+  rhythm: { activeDays: 5, activeHoursPerDay: 6, stretchStartedAt: NOW0 - 20 * HOUR, previousStretchEndedAt: null },
+  seenState: "unknown",
+  now: NOW0,
   decisions: ["Give the audio test more time?"],
   questions: ["Rebuild search-as-you-type?"],
   routines: [],
@@ -173,9 +180,9 @@ const baseInput = () => ({
 // five busy running rows: ~6,000 characters of data before anything else
 const bigRunning = () => Array.from({ length: 5 }, (_, i) => ({ n: i + 1, agent: "Dev", title: `Task ${i} ${"t".repeat(150)}`, line: "l".repeat(160), checklist: Array.from({ length: 10 }, (_, j) => ({ text: `Item ${j} ${"c".repeat(80)}`, done: j % 2 === 0 })), minutes: 30, branch: null }));
 
-test("buildPrompt: numbered running rows, ended tasks, decisions and questions, the previous title / summary / bullets; never a branch; capped at 8,000 characters dropping the oldest ended first", () => {
+test("buildPrompt: numbered running rows, the timeline of ended tasks, decisions and questions, the previous title / summary / bullets; never a branch; capped at 8,000 characters dropping the oldest timeline events first", () => {
   const { text } = buildPrompt({ ...baseInput(), running: [...baseInput().running, ...bigRunning().map((r) => ({ ...r, n: r.n + 1 }))] });
-  const data = text.slice(text.lastIndexOf("<project-data>"));
+  const data = dataOf(text);
   assert.ok(data.length <= 8000 + 40, `the data blocks are capped (the fixed instructions come on top): ${data.length}`);
   assert.match(text, /T1/);
   assert.match(text, /Upgrade the file tree/);
@@ -215,11 +222,11 @@ test("AC-39 the finish rule is in the prompt: finished / shipped / merged only f
 });
 
 test("AC-39 every ended task line carries its outcome and its in-the-project word", () => {
-  const input = { ...baseInput(), ended: [
-    { title: "Landed work", outcome: "done", sentence: "Its changes are in the project.", ago: "1 hour ago", inProject: "yes" },
-    { title: "Branch work", outcome: "done", sentence: "Its changes are on a branch.", ago: "2 hours ago", inProject: "no" },
-    { title: "Report only", outcome: "done", sentence: "Its report is in the chat.", ago: "3 hours ago", inProject: "unknown" },
-    { title: "Broken work", outcome: "didnt-finish", sentence: "It hit a problem and stopped.", ago: "4 hours ago", inProject: "unknown" },
+  const input = { ...baseInput(), timeline: [
+    endedEv(1, { title: "Landed work", sentence: "Its changes are in the project.", inProject: "yes" }),
+    endedEv(2, { title: "Branch work", sentence: "Its changes are on a branch.", inProject: "no" }),
+    endedEv(3, { title: "Report only", sentence: "Its report is in the chat.", inProject: "unknown" }),
+    endedEv(4, { title: "Broken work", outcome: "didnt-finish", sentence: "It hit a problem and stopped.", inProject: "unknown" }),
   ] };
   const lines = buildPrompt(input).text.split("\n");
   const line = (t) => lines.find((l) => l.includes(t));
@@ -234,7 +241,7 @@ test("AC-39 every ended task line carries its outcome and its in-the-project wor
 test("AC-38/AC-40 routines and scheduled tasks are listed (name, cadence, next run, last report, finished or not; label, chat, next run) and the nothing-is-going-on rule is in the prompt", () => {
   const input = {
     ...baseInput(),
-    ended: [],
+    timeline: [],
     routines: [
       { n: 1, name: "Weekly dependency check", cadence: describeCadence("0 9 * * 5"), nextAt: NOW0 + 3 * 60 * MIN, lastRun: { id: "r", status: "done", title: "Two packages are out of date" } },
       { n: 2, name: "Nightly audit", cadence: describeCadence("30 2 * * *"), nextAt: NOW0 + 14 * 60 * MIN, lastRun: { id: "r2", status: "failed", title: "The run hit a problem" } },
@@ -260,21 +267,21 @@ test("AC-38/AC-40 routines and scheduled tasks are listed (name, cadence, next r
 });
 
 test("§13.2 a project with no routines or scheduled tasks has no such blocks; every data line is at most 160 characters; the cap drops the oldest ended first and the scheduled-work digest is never the thing that goes", () => {
-  const plain = buildPrompt({ ...baseInput(), ended: [], now: NOW0 }).text;
+  const plain = buildPrompt({ ...baseInput(), timeline: [], now: NOW0 }).text;
   assert.doesNotMatch(plain, /^\s+R1:|^\s+S1:/m);
   const many = {
     ...baseInput(),
     now: NOW0,
     running: bigRunning().slice(0, 4),
-    ended: Array.from({ length: 15 }, (_, i) => ({ title: `Ended ${i} ${"y".repeat(200)}`, outcome: "done", sentence: "x".repeat(400), ago: "1 hour ago", inProject: "no" })),
+    timeline: Array.from({ length: 15 }, (_, i) => endedEv(i + 1, { title: `Ended ${i} ${"y".repeat(200)}`, sentence: "x".repeat(400), inProject: "no" })),
     routines: Array.from({ length: 10 }, (_, i) => ({ n: i + 1, name: `Routine ${i} ${"r".repeat(200)}`, cadence: "every day at 9:00", nextAt: NOW0 + (i + 1) * 60 * MIN, lastRun: { id: `x${i}`, status: "done", title: "t".repeat(300) } })),
     followups: Array.from({ length: 10 }, (_, i) => ({ n: i + 1, label: `Follow ${i} ${"f".repeat(200)}`, chat: "c".repeat(200), cadence: "every day at 9:00", recurring: true, nextAt: NOW0 + (i + 1) * 60 * MIN })),
   };
   const { text } = buildPrompt(many);
-  const data = text.slice(text.lastIndexOf("<project-data>"));
+  const data = dataOf(text);
   assert.ok(data.length <= 8000 + 40, `${data.length}`);
-  for (const l of data.split("\n").filter((l) => /^\s+(R|S)\d+:|^\s+- Ended/.test(l))) assert.ok(l.length <= 160, `a data line is short: ${l.length}`);
-  assert.doesNotMatch(data, /Ended \d/, "every ended task went first");
+  for (const l of data.split("\n").filter((l) => /^\s+(R|S)\d+:/.test(l))) assert.ok(l.length <= 160, `a data line is short: ${l.length}`);
+  assert.doesNotMatch(data, /Ended \d/, "every timeline event went first");
   for (let i = 1; i <= 10; i++) {
     assert.match(data, new RegExp(`R${i}:`), `routine ${i} is kept`);
     assert.match(data, new RegExp(`S${i}:`), `scheduled task ${i} is kept`);
@@ -291,7 +298,7 @@ test("§13.2 budget boundary: with 20 long running rows the routines and schedul
     followups: [{ n: 1, label: "Check the audio test", chat: "Capo audio", cadence: "once, at 17:00", recurring: false, nextAt: NOW0 + 2 * 60 * MIN }],
   };
   const { text } = buildPrompt(input);
-  const data = text.slice(text.lastIndexOf("<project-data>"));
+  const data = dataOf(text);
   assert.ok(data.length <= 8000 + 40, `${data.length}`);
   assert.match(data, /R1: Weekly dependency check/);
   assert.match(data, /S1: Check the audio test/);
@@ -307,7 +314,7 @@ test("§13.2 the scheduled-work digest is itself bounded: 10 + 10 long lines sti
     followups: Array.from({ length: 10 }, (_, i) => ({ n: i + 1, label: "f".repeat(300), chat: "c".repeat(300), cadence: "every day at 9:00", recurring: true, nextAt: NOW0 + i * MIN })),
   };
   const data = buildPrompt(big).text;
-  const sched = data.slice(data.indexOf("Routines of this project"), data.indexOf("Decisions waiting"));
+  const sched = data.slice(data.indexOf("Routines of this project"), data.indexOf("What the owner already saw"));
   assert.ok(sched.length <= 3700, `${sched.length}`);
 });
 
@@ -323,7 +330,7 @@ test("a failed routine run's raw error never reaches the model: only its status 
 });
 
 test("a routine with no known next run says 'unknown', never 'not scheduled' (that would read as nothing set to run)", () => {
-  const { text } = buildPrompt({ ...baseInput(), ended: [], now: NOW0, routines: [{ n: 1, name: "Odd one", cadence: "on a custom schedule", nextAt: null, lastRun: null }] });
+  const { text } = buildPrompt({ ...baseInput(), timeline: [], now: NOW0, routines: [{ n: 1, name: "Odd one", cadence: "on a custom schedule", nextAt: null, lastRun: null }] });
   const line = text.split("\n").find((l) => l.trim().startsWith("R1:"));
   assert.match(line, /next run unknown/);
   assert.match(line, /last run: none yet/);
