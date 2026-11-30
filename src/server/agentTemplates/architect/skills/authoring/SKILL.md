@@ -20,7 +20,8 @@ What the file is made of; how to write it well is for your research to decide.
 - **Frontmatter:** `name` (≤ 40), `description` (one line, what it does, ≤ 200), `use_when` and `not_for` (≤ 200
   each), `isolation` (`worktree` = works on its own branch and can edit files, the default; `none` = read-only). Leave `model` empty unless the
   charter names one.
-- **Body:** the agent's instructions, without frontmatter.
+- **Body:** the agent's instructions, without frontmatter. Never write a model name in the instructions or in a skill you write:
+  an agent is dispatched on its own model setting, and whoever dispatches it may pick another.
 - **No research section.** Manta adds the generic research-library guidance to every
   agent's task prompt; don't write a research section into the file.
 - **Isolation:** agents work on their own branch and can edit files by default (`worktree`), so they can deliver
@@ -40,6 +41,27 @@ this task. Method goes into the instructions or skills; the facts of the project
   written) and undone with it. Trial cases that run in that project (`project` on the case) are given it. The trial must run with the
   brief you propose; change it and you run the trial again.
 - Exception: a role that makes no sense outside one project is written for that project; say so in the problem's `why`. Rare.
+- **The brief's items are requirements for that project.** The draft must not drop something the brief lists (a signal to use, a
+  source, a rule) on its own judgement; when you think one doesn't belong, leave it in and say so in the summary. Trial cases check the
+  brief's key items were used.
+- **Confidential material.** When the project has confidential material (a client, a deal, private files), the brief states that the
+  rule covers files and messages to the user, not only files, and one trial case checks it: a task whose natural answer would name it.
+
+## Instructions budget
+
+The always-loaded instructions (the body, without frontmatter) stay within 6,000 characters. The live agents that did well in the
+comparison runs use from 5,512 to 6,725 characters; drafts 20–60% longer investigated less deeply and were no better. Put method depth
+(step-by-step procedure, checklists, templates, how experts check their work) in skills the agent reads when it needs them, and keep
+in the instructions what it needs on every task: the job, the order of work, what it must never do, when it hands work back, what a
+finished deliverable contains. A draft over budget says why in the problem's `why`. Remove or merge redundant wording before adding.
+
+## Agents that need outside facts
+
+An agent whose work depends on facts that change (prices, versions, rules, a competitor, the state of a field) uses the research
+tools and names them in its instructions: `research_library_find` first, `research_search` to look, `research_fetch` to read the page
+it relies on. It says when to use them (before relying on a number, a version or a claim it can't check in the project) and what to do when they find
+nothing. Naming them is what makes agents use them: a draft that only says "research it" doesn't. A trial case for such an agent
+checks they were used.
 
 ## Skills
 
@@ -91,6 +113,29 @@ your research says routing works best, and check them against the roster in your
 ## Improving an existing agent
 
 Read its current file (in your brief) and its recent failures if given, then pass its `baseHash` with the update.
+The live agent is evidence of what works, not a draft to patch and not something to ignore:
+1. Do the craft research and write your first draft without it, so the draft isn't anchored on the live text.
+2. Read the live agent with `agent_read` after the craft research and your first draft: its instructions, skills and brief (the
+   brief for this task's project).
+3. List what the live agent does that your draft doesn't: habits, checks, deliverables (templates, change logs, set-ups for recurring
+   runs), things it caught in trials or failures. Keep each unless your research says it's wrong; if you drop one, say why in the
+   admission table. A replacement must not lose something the live agent does well without saying why.
+4. Trial the live agent unchanged on the same cases in the same project as the draft, and report the comparison in your result:
+   which does better on each case, what the live one does that the draft doesn't, and what you merged.
+
+## Trials
+
+A trial is evidence only when it is stable. Every case runs twice and passes only if both runs pass; a pass on one run and a fail on
+the other is a fail (the instruction is unreliable), so fix the draft rather than re-run until it passes. Choose 1 to 3 cases that
+cover, in this order of priority:
+- **Routing.** When the routing line's `not_for` is easy to get wrong (a neighbour's work, a near-miss request), always include a
+  declines or hand-back case for it: the task is the near-miss, and the check is that the agent stops and says who should do it.
+- **The brief.** A case in the project, checking its key items were used, not only that a deliverable appeared.
+- **Research tools.** For an agent that needs outside facts, a case that can't be done right without them: check they were used.
+- **Confidentiality.** When the brief has confidential material, the case from "Confidential material" above.
+- **Depth.** A real task in the project where the problem behind the request matters; check the agent opened the real code, data
+  or page and verified before claiming.
+Judge a case from the transcript (`agent_trial_read`), not from the agent's own summary.
 
 ## `agent_propose` fields
 
