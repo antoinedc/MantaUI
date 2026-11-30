@@ -4559,3 +4559,76 @@ test("AC-5.3c an EXPLICITLY disabled knowledge layer still lets the launch go on
   assert.equal(w.jobs.length, 1);
   await engine.stop();
 });
+
+// ---------------------------------------------------------------------------
+// the context report: which instruction sources a task received, and how big each one was
+// ---------------------------------------------------------------------------
+
+test("context report: a launched job records its AGENTS.md files, the named prompt parts, the remainder as the request and the job boilerplate", async () => {
+  const w = world();
+  const seen = [];
+  w.deps.contextFiles = async (directory) => {
+    seen.push(directory);
+    return [
+      { kind: "global-agents-md", name: "/h/.config/opencode/AGENTS.md", bytes: 60_000 },
+      { kind: "agents-md", name: `${directory}/AGENTS.md`, bytes: 292_000 },
+    ];
+  };
+  const prompt = `${"r".repeat(500)}`;
+  const id = await start(w, { prompt, agent: "agent-dev", isolation: "worktree", contextParts: [{ kind: "seat-brief", bytes: 120 }, { kind: "research-rules", bytes: 300 }, { kind: "agent-instructions", bytes: 2_000 }] });
+  const job = w.job(id);
+  assert.deepEqual(seen, [WT], "measured where the task runs: its own worktree");
+  const rep = job.contextReport;
+  assert.equal(rep.v, 1);
+  const by = Object.fromEntries(rep.sources.map((s) => [s.kind + (s.kind === "agents-md" ? "" : ""), s.bytes]));
+  assert.equal(by["global-agents-md"], 60_000);
+  assert.equal(by["agents-md"], 292_000);
+  assert.equal(by["seat-brief"], 120);
+  assert.equal(by["research-rules"], 300);
+  assert.equal(by["agent-instructions"], 2_000, "the agent's own instructions are NOT part of the prompt: not subtracted from it");
+  assert.equal(by.request, 500 - 120 - 300, "the prompt minus the parts it carries");
+  const sent = w.calls.send[0].text;
+  assert.equal(by["job-boilerplate"], Buffer.byteLength(sent) - 500, "everything the launch added around the prompt");
+  assert.equal(rep.bytes, rep.sources.reduce((n, s) => n + s.bytes, 0));
+  assert.equal(rep.tokens, Math.ceil(rep.bytes / 4));
+});
+
+test("context report: read-only agent jobs are measured in the parent's folder; a failing file read never blocks the launch", async () => {
+  const w = world();
+  const seen = [];
+  w.deps.contextFiles = async (directory) => {
+    seen.push(directory);
+    throw new Error("disk on fire");
+  };
+  const id = await start(w, { agent: "agent-scout", isolation: "none" });
+  assert.deepEqual(seen, [REPO]);
+  const job = w.job(id);
+  assert.equal(w.calls.send.length, 1);
+  assert.ok(job.contextReport.sources.some((s) => s.kind === "job-boilerplate"), "the parts known without the files are still recorded");
+  assert.ok(!job.contextReport.sources.some((s) => s.kind === "agents-md"));
+});
+
+test("context report: it reaches a reader of the task (listJobs) and a follow-up round keeps it", async () => {
+  const w = world();
+  w.deps.contextFiles = async () => [{ kind: "agents-md", name: "/repo/AGENTS.md", bytes: 1000 }];
+  const id = await start(w, { agent: "agent-dev", isolation: "worktree" });
+  const listed = await listJobs({ sessionID: PARENT }, { load: w.deps.load });
+  assert.equal(listed.find((j) => j.id === id).contextReport.sources[0].bytes, 1000);
+  w.finish(w.job(id).childSessionID, "succeeded");
+  await settleV2Job(w.job(id), w.deps);
+  const next = await continueJob(id, { prompt: "fix round", sessionID: PARENT }, w.deps);
+  assert.equal(next.ok, true, JSON.stringify(next));
+  assert.equal(next.job.contextReport.sources[0].bytes, 1000);
+});
+
+test("context report: the knowledge briefing, served later, is added to the task that owns the session (and only that one)", async () => {
+  const w = world();
+  const id = await start(w);
+  const engine = createDelegateEngine(w.deps);
+  assert.equal(await engine.noteContextPart(w.job(id).childSessionID, { kind: "knowledge-briefing", bytes: 5_800 }), true);
+  assert.equal(w.job(id).contextReport.sources.find((s) => s.kind === "knowledge-briefing").bytes, 5_800);
+  const before = w.job(id).contextReport.bytes;
+  await engine.noteContextPart(w.job(id).childSessionID, { kind: "knowledge-briefing", bytes: 5_800 });
+  assert.equal(w.job(id).contextReport.bytes, before, "noting it twice changes nothing");
+  assert.equal(await engine.noteContextPart("ses_nobody", { kind: "knowledge-briefing", bytes: 1 }), false);
+});
