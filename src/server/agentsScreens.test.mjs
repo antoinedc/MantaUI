@@ -456,8 +456,7 @@ test("seats: a dispatch appends the brief without its frontmatter; into a projec
   }
 });
 
-test("context report: a dispatch names the parts of its prompt (seat brief, research rules, chat excerpt, the agent's instructions) with their sizes", async () => {
-  const { RESEARCH_GUIDANCE } = await import("./researchLibrary.mjs");
+test("context report: a dispatch names the parts of its prompt (seat brief, chat excerpt) and the agent's instructions, with their sizes", async () => {
   const f = await fixture();
   try {
     await f.engine.init();
@@ -465,7 +464,6 @@ test("context report: a dispatch names the parts of its prompt (seat brief, rese
     await f.engine.dispatch(dispatchInput());
     const parts = Object.fromEntries(f.w.startJobs[0].contextParts.map((p) => [p.kind, p.bytes]));
     assert.equal(parts["seat-brief"], Buffer.byteLength("Use pnpm."));
-    assert.equal(parts["research-rules"], Buffer.byteLength(RESEARCH_GUIDANCE.trim()));
     const compiled = await readFile(join(f.root, "dev", ".compiled.md"), "utf-8");
     assert.equal(parts["agent-instructions"], Buffer.byteLength(compiled), "the agent's compiled instructions (its own text and the skills index)");
     assert.equal(parts["learned-preferences"], undefined, "nothing learned yet: no part");
@@ -478,7 +476,7 @@ test("context report: a dispatch names the parts of its prompt (seat brief, rese
   }
 });
 
-test("trialDispatch: the prompt of a trial case is the one a real task of that agent in that project gets (same seat brief, same research rules), parts included", async () => {
+test("trialDispatch: the prompt of a trial case is the one a real task of that agent in that project gets (same seat brief and learned rules), parts included", async () => {
   const f = await fixture();
   try {
     await f.engine.init();
@@ -488,7 +486,7 @@ test("trialDispatch: the prompt of a trial case is the one a real task of that a
     const trial = await f.engine.trialDispatch({ agentSlug: "dev", project: SITE, task: "fix the build" });
     assert.equal(trial.prompt, real);
     const kinds = trial.parts.map((p) => p.kind).sort();
-    assert.deepEqual(kinds, ["research-rules", "seat-brief"]);
+    assert.deepEqual(kinds, ["seat-brief"]);
     // a project the agent has no seat in, an unknown agent, a malformed project: just the task and the rules, never a throw
     const bare = await f.engine.trialDispatch({ agentSlug: "dev", project: API, task: "t" });
     assert.doesNotMatch(bare.prompt, /Your brief for this project/);

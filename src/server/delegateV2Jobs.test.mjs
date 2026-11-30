@@ -4575,7 +4575,7 @@ test("context report: a launched job records its AGENTS.md files, the named prom
     ];
   };
   const prompt = `${"r".repeat(500)}`;
-  const id = await start(w, { prompt, agent: "agent-dev", isolation: "worktree", contextParts: [{ kind: "seat-brief", bytes: 120 }, { kind: "research-rules", bytes: 300 }, { kind: "agent-instructions", bytes: 2_000 }] });
+  const id = await start(w, { prompt, agent: "agent-dev", isolation: "worktree", contextParts: [{ kind: "seat-brief", bytes: 120 }, { kind: "learned-preferences", bytes: 300 }, { kind: "agent-instructions", bytes: 2_000 }] });
   const job = w.job(id);
   assert.deepEqual(seen, [WT], "measured where the task runs: its own worktree");
   const rep = job.contextReport;
@@ -4584,7 +4584,7 @@ test("context report: a launched job records its AGENTS.md files, the named prom
   assert.equal(by["global-agents-md"], 60_000);
   assert.equal(by["agents-md"], 292_000);
   assert.equal(by["seat-brief"], 120);
-  assert.equal(by["research-rules"], 300);
+  assert.equal(by["learned-preferences"], 300);
   assert.equal(by["agent-instructions"], 2_000, "the agent's own instructions are NOT part of the prompt: not subtracted from it");
   assert.equal(by.request, 500 - 120 - 300, "the prompt minus the parts it carries");
   const sent = w.calls.send[0].text;

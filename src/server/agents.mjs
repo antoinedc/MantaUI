@@ -2240,7 +2240,7 @@ export function createAgentsEngine({
 
   /**
    * The opening prompt of a TRIAL case of `agentSlug` in `project` (a knowledge project id): exactly the text a real task of that agent in that
-   * project is composed from — its seat brief there, its learned rules for it, the research rules — without the parts only a real chat has (a
+   * project is composed from — its seat brief there and its learned rules for it (the research rules are in the agent's compiled prompt) — without the parts only a real chat has (a
    * conversation excerpt). `{ prompt, parts }`; an unknown agent, a project it has no seat in or a malformed id leaves those parts out.
    */
   async function trialDispatch({ agentSlug, project, task } = {}) {
@@ -2255,7 +2255,7 @@ export function createAgentsEngine({
     } catch (e) {
       log.warn?.(`[agents] couldn't compose a trial case's brief: ${e?.message ?? e}`);
     }
-    return { prompt: withResearchGuidance(buildDispatchPrompt({ text: String(task ?? ""), seat, learned })), parts: dispatchContextParts({ seat, learned }) };
+    return { prompt: buildDispatchPrompt({ text: String(task ?? ""), seat, learned }), parts: dispatchContextParts({ seat, learned }) };
   }
 
   async function dispatch(input) {

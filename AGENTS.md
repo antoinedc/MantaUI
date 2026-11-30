@@ -4440,7 +4440,7 @@ tokenizer is a dependency for a number only used to compare).
 - **Shape** `{ v:1, at, bytes, tokens, sources:[{ kind, bytes, name? }] }` (≤ 24 sources; the smallest fold into `other`). Kinds: `global-agents-md`, `agents-md`
   (name = the file; the ones opencode loads at start for the task's folder: its own and every parent up to home, plus the global one; nested files that load later
   when an agent reads another folder are not counted), `agent-instructions` (the agent's compiled prompt + skills index), `seat-brief`, `learned-preferences`,
-  `research-rules`, `request`, `chat-excerpt`, `architect-context`, `job-boilerplate`, `run-prompt`, `knowledge-briefing`.
+  `request`, `chat-excerpt`, `architect-context`, `job-boilerplate`, `run-prompt`, `knowledge-briefing`.
 - **Where.** A delegate job: `job.contextReport` (built in `startJobV2` by `taskContextReport`: the files of the task's execution folder, `input.contextParts` from the
   caller, the rest of the prompt as `request`, everything the launch wrapped around it as `job-boilerplate`); it rides the existing wire (`delegate:list`) and a
   follow-up round inherits it. A routine run: `run.contextReport`. A trial case: `cases[].contextReport` in the trial's `result.json` (kept out of the model-facing
@@ -4449,7 +4449,7 @@ tokenizer is a dependency for a number only used to compare).
   it to `delegateEngine.noteContextPart` / `agentTrials.noteContextPart` (idempotent, same kind replaced).
 - **Pull the numbers**: `node scripts/context-report.mjs [--state ~/.manta] [--kind task|routine|trial] [--agent dev] [--project manta] [--since <ms>] [--ids a,b] [--last N] [--json]`
   (read-only; per-source totals, mean, max; records from before the report existed are counted apart).
-- **A trial case is given what a real task of that agent in that project is given**: `agents.trialDispatch` composes the same seat brief / learned rules / research rules,
+- **A trial case is given what a real task of that agent in that project is given**: `agents.trialDispatch` composes the same seat brief and learned rules,
   the trial wraps it as a task is wrapped (limits, progress, final report), and the case's session is pinned to the PROJECT's briefing through `briefing.assign` (a
   trial is an internal session, which gets none otherwise; the pin is memory-only and released with the case). Not repeated in a trial: the project's own "Actions in
   this project" prompt list. Routine runs still get no briefing (shared-knowledge spec §7.1 excludes them; lifting that is a policy change, not a fix).

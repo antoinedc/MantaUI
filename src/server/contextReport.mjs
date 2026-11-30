@@ -6,7 +6,7 @@
 //
 // A report is small and stored with the task's record:
 //   { v: 1, at, bytes, tokens, sources: [{ kind, bytes, name? }] }
-// Kinds: global-agents-md · agents-md (name = the file) · agent-instructions · seat-brief · learned-preferences · research-rules ·
+// Kinds: global-agents-md · agents-md (name = the file) · agent-instructions · seat-brief · learned-preferences ·
 // request · chat-excerpt · architect-context · job-boilerplate · run-prompt · knowledge-briefing · other (the smallest ones folded
 // together when a report would list more than MAX_SOURCES).
 //

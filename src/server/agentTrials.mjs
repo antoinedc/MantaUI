@@ -28,7 +28,6 @@ import { withInternalMarker } from "./internalSessionMarker.mjs";
 <<<<<<< HEAD
 import { jobRules, DENIAL_TEXT_RE, isInsideMantaFolders, taskPromptSection } from "./autonomy.mjs";
 import { buildJobPrompt, buildReadOnlyAgentRuleset, buildWorktreeAgentRuleset, normalizeJobRuleset, withResearchToolAllows } from "./delegate.mjs";
-import { withResearchGuidance } from "./researchLibrary.mjs";
 import { buildReport, bytesOf, instructionFiles, withPart } from "./contextReport.mjs";
 =======
 import { jobRules, DENIAL_TEXT_RE, isInsideMantaFolders } from "./autonomy.mjs";
@@ -487,7 +486,7 @@ export function createAgentTrials({
     } catch (e) {
       log.warn?.(`[agent-trials] couldn't compose a case's prompt: ${e?.message ?? e}`);
     }
-    const prompt = typeof composed?.prompt === "string" && composed.prompt ? composed.prompt : withResearchGuidance(c.task);
+    const prompt = typeof composed?.prompt === "string" && composed.prompt ? composed.prompt : c.task;
     const readOnly = t.plan.meta?.isolation !== "worktree";
     const text = buildJobPrompt({ prompt, worktree: readOnly ? null : dir, branch: readOnly ? null : "trial", ceilingMs: caseTimeoutMs, readOnly, allowPr: false, autonomy: taskPromptSection(pol), specialist: true });
     let files = [];

@@ -109,7 +109,7 @@ async function rig(over = {}) {
         },
         trialPlan: async (input, { dir }) => (w.planDir = dir, w.planError ? { error: w.planError } : input.action !== "create" && input.action !== "update" ? { error: 'action must be "create" or "update"' } : { ...w.plan, dir }),
         // what a real task of the agent in that project is given: the agent's own seat brief and learned rules around the task text
-        trialDispatch: async (a) => (w.dispatches.push(a), { prompt: `${a.task}\n\n---\nYour brief for this project:\nSEAT`, parts: [{ kind: "seat-brief", bytes: 4 }, { kind: "research-rules", bytes: 10 }] }),
+        trialDispatch: async (a) => (w.dispatches.push(a), { prompt: `${a.task}\n\n---\nYour brief for this project:\nSEAT`, parts: [{ kind: "seat-brief", bytes: 4 }, { kind: "learned-preferences", bytes: 10 }] }),
       }),
       knowledge: {
         assign: async (a) => (w.seq.push(`assign:${a.sessionID}`), w.assigned.push(a), { ok: true }),
@@ -332,7 +332,7 @@ test("context report: each case records the instruction files of ITS folder and 
     const by = Object.fromEntries(rep.sources.map((x) => [x.kind, x.bytes]));
     assert.equal(by["agents-md"], 292_000);
     assert.equal(by["seat-brief"], 4);
-    assert.equal(by["research-rules"], 10);
+    assert.equal(by["learned-preferences"], 10);
     assert.ok(by["job-boilerplate"] > 0);
     assert.ok(by.request > 0);
     assert.equal(rep.bytes, rep.sources.reduce((n, x) => n + x.bytes, 0));
