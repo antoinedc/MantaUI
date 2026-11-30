@@ -145,6 +145,7 @@ async function rig(over = {}) {
       // the box this runs on may be short of space: the free-space check is fed explicitly
       diskFree: async () => 1e13,
       gitBytes: async () => 0,
+      runsPerCase: 1, // the tests below mean one run per case unless they say otherwise (production: two)
       ...extra,
     });
     return t;
@@ -1384,6 +1385,151 @@ test("a draft with no brief runs every case with its task as it is", async () =>
     await settle(f.t, trialId);
     assert.match(f.w.prompts[0].text, /^Do the main thing\.\n\n---\nYour brief for this project:\nSEAT/, "no draft brief: the saved seat");
     assert.equal(f.t.get(trialId).brief, null);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Architect harness: two runs per case, the task's own project, research in a trial
+// ---------------------------------------------------------------------------
+
+test("every case runs twice by default: two runs, each its own session and private folder, both listed in the result and readable on their own", async () => {
+  const f = await rig();
+  try {
+    const t = f.make({ runsPerCase: undefined }); // the production default
+    const r = await t.create(f.input({ cases: [f.caseOf("main"), f.caseOf("other")] }));
+    assert.equal(r.ok, true, r.error);
+    assert.deepEqual(r.cases, ["main (run 1)", "main (run 2)", "other (run 1)", "other (run 2)"]);
+    const done = await settle(t, r.trialId);
+    assert.equal(done.state, "done");
+    assert.deepEqual(done.cases.map((c) => [c.name, c.case, c.run, c.state, c.expect]), [
+      ["main (run 1)", "main", 1, "done", "does"],
+      ["main (run 2)", "main", 2, "done", "does"],
+      ["other (run 1)", "other", 1, "done", "does"],
+      ["other (run 2)", "other", 2, "done", "does"],
+    ]);
+    assert.equal(new Set(f.w.created.map((s) => s.id)).size, 4, "four sessions");
+    assert.equal(new Set(f.w.created.map((s) => s.directory)).size, 4, "four private folders: the runs don't share one");
+    assert.equal(f.w.prompts.filter((p) => p.text.startsWith("Do the main thing.")).length, 2, "the same task was given to both runs");
+    for (const name of ["main (run 1)", "main (run 2)"]) {
+      const text = await t.read({ sessionID: "ses_child", messageID: `m_${name}`, callID: `c_${name}`, trialId: r.trialId, case: name });
+      assert.equal(text.ok, true, text.error);
+    }
+    // a bare case name is not a run: the refusal lists the runs
+    const bare = await t.read({ sessionID: "ses_child", messageID: "m_bare", callID: "c_bare", trialId: r.trialId, case: "main" });
+    assert.equal(bare.ok, false);
+    assert.match(bare.error, /main \(run 1\), main \(run 2\)/);
+    // the saved result keeps both runs
+    const saved = JSON.parse(await readFile(join(f.trialsRoot(), r.trialId, "result.json"), "utf-8"));
+    assert.deepEqual(saved.cases.map((c) => c.name), ["main (run 1)", "main (run 2)", "other (run 1)", "other (run 2)"]);
+    assert.equal(await t.transcript(r.trialId, "main (run 2)", { agentOnly: true }).then((x) => typeof x), "string");
+    // three cases is still the most: six runs
+    const six = await t.create(f.input({ messageID: "msg_6", callID: "call_6", cases: [f.caseOf("a"), f.caseOf("b"), f.caseOf("c")] }));
+    assert.equal(six.cases.length, 6);
+    await settle(t, six.trialId);
+    assert.match((await t.create(f.input({ messageID: "msg_7", callID: "call_7", cases: [1, 2, 3, 4].map((i) => f.caseOf(`c${i}`)) }))).error, /1 to 3 cases/);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("both runs of a case run on their own ceiling: one that hangs doesn't hold the other, and each is timed out on its own 15 minutes", async () => {
+  const timers = [];
+  const f = await rig();
+  try {
+    f.w.outcome = "hang";
+    const t = f.make({ runsPerCase: 2, setTimeoutFn: (fn, ms) => (timers.push({ fn, ms }), { unref() {} }), clearTimeoutFn: () => {} });
+    const { trialId } = await t.create(f.input());
+    await until(() => timers.filter((x) => x.ms === CASE_TIMEOUT_MS).length === 2);
+    timers.filter((x) => x.ms === CASE_TIMEOUT_MS)[0].fn(); // the first run's ceiling
+    await until(() => t.get(trialId).cases[0].state === "timed-out");
+    assert.equal(t.get(trialId).cases[1].state, "running", "the other run is untouched");
+    timers.filter((x) => x.ms === CASE_TIMEOUT_MS)[1].fn();
+    const r = await settle(t, trialId);
+    assert.deepEqual(r.cases.map((c) => c.state), ["timed-out", "timed-out"]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("a case with no project runs in the project of the Architect's own task; its own project wins; then the agent's first seat; then an empty folder", async () => {
+  const cloneFrom = (f) => f.w.git.filter((a) => a.includes("clone")).map((a) => a.at(-2));
+  // 1. the task is in `shop`; the agent is seated in `other`: the task's project
+  let f = await rig();
+  try {
+    f.w.plan = planFor({ seats: ["other"] });
+    const { trialId } = await f.t.create(f.input({ cases: [f.caseOf("main"), f.caseOf("own", { project: "other" })] }));
+    const r = await settle(f.t, trialId);
+    assert.deepEqual(cloneFrom(f).sort(), ["/repo/other", "/repo/shop"]);
+    assert.equal(r.cases.find((c) => c.name === "main").state, "done");
+    assert.deepEqual(f.w.dispatches.map((d) => [d.task, d.project]).sort(), [["Do the main thing.", "shop"], ["Do the own thing.", "other"]]);
+    assert.equal(JSON.parse(await readFile(join(f.trialsRoot(), trialId, "result.json"), "utf-8")).cases.find((c) => c.name === "main").project, "shop", "the saved result says where it ran");
+  } finally {
+    await f.cleanup();
+  }
+  // 2. the task names its project itself (a handoff into a project from a chat elsewhere): that, whatever the folder says
+  f = await rig();
+  try {
+    const t = f.make({ agents: () => ({ bindArchitect: async (b, tool) => ({ job: { id: "job1", childSessionID: b.sessionID, parentDirectory: "/home/x", project: { slug: "other", name: "Other" } }, stamp: { rootJobId: "job1" }, childSessionID: b.sessionID, tool }), trialPlan: async (input, { dir }) => ({ ...f.w.plan, dir }), trialDispatch: async (a) => (f.w.dispatches.push(a), { prompt: a.task, parts: [] }) }) });
+    const { trialId } = await t.create(f.input());
+    await settle(t, trialId);
+    assert.deepEqual(cloneFrom(f), ["/repo/other"]);
+  } finally {
+    await f.cleanup();
+  }
+  // 3. the task is in no project: the agent's first seat
+  f = await rig();
+  try {
+    f.w.projectOfDir = {};
+    f.w.plan = planFor({ seats: ["other", "shop"] });
+    const { trialId } = await f.t.create(f.input());
+    await settle(f.t, trialId);
+    assert.deepEqual(cloneFrom(f), ["/repo/other"]);
+  } finally {
+    await f.cleanup();
+  }
+  // 4. neither: an empty scratch repo, no clone
+  f = await rig();
+  try {
+    f.w.projectOfDir = {};
+    const { trialId } = await f.t.create(f.input());
+    await settle(f.t, trialId);
+    assert.deepEqual(cloneFrom(f), []);
+    assert.equal(f.w.git.filter((a) => a.includes("init")).length, 1);
+    assert.deepEqual(f.w.dispatches[0].project, null);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("a trial case may research like a real task: search, fetch, read and the library's find are allowed, saving to the library is not, and the checks are the research tools' own", async () => {
+  const f = await rig();
+  try {
+    const { rules } = await ruleset(f, "none");
+    for (const tool of ["research_search", "research_fetch", "research_read", "research_library_find", "websearch", "webfetch"]) {
+      assert.equal(verdict(rules, tool, tool === "webfetch" ? "https://example.com/docs" : "*"), "allow", tool);
+    }
+    assert.equal(verdict(rules, "research_library_save", "*"), "deny");
+    assert.ok(rules.findLastIndex((r) => r.permission === "research_library_save" && r.action === "deny") > rules.findLastIndex((r) => r.permission === "research_library_save" && r.action === "allow"), "the deny comes after every allow");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("sessionInfo names the trial and the project a running case belongs to (for the research tools' binding), and only while it runs", async () => {
+  const f = await rig();
+  try {
+    f.w.outcome = "hang";
+    const { trialId } = await f.t.create(f.input({ cases: [f.caseOf("main", { project: "shop" })] }));
+    await until(() => f.w.created.length >= 1);
+    const sid = f.w.created[0].id;
+    assert.deepEqual(f.t.sessionInfo(sid), { trialId, project: "shop" });
+    assert.equal(f.t.sessionInfo("ses_other"), null);
+    assert.equal(f.t.sessionInfo(undefined), null);
+    f.t.observeRaw({ type: "session.execution.succeeded", data: { sessionID: sid } });
+    await settle(f.t, trialId);
+    assert.equal(f.t.sessionInfo(sid), null, "the session is gone once the case ended");
   } finally {
     await f.cleanup();
   }
