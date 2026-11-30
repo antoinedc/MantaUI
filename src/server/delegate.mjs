@@ -5142,7 +5142,8 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       // a task an agent started from its own conversation (agent chat tasks): the project it runs in, where it started, the project its
       // knowledge pin must be (the launch is refused otherwise) and the seat it owes once its launch is confirmed
       ...(seatAddedOf(input?.project, "slug", "name") ? { project: seatAddedOf(input.project, "slug", "name") } : {}),
-      ...(input?.startedFrom === "agent-chat" ? { startedFrom: "agent-chat" } : {}),
+      // "lead-handoff": the lead handed it to a project other than its chat's (agents `handoff` with `project`)
+      ...(input?.startedFrom === "agent-chat" || input?.startedFrom === "lead-handoff" ? { startedFrom: input.startedFrom } : {}),
       ...(typeof input?.knowledgeProject === "string" && input.knowledgeProject ? { knowledgeProject: input.knowledgeProject } : {}),
       ...(seatAddedOf(input?.seatOwed) ? { seatOwed: seatAddedOf(input.seatOwed) } : {}),
       // never post this job's result (a refresh task runs under a headless session nobody reads); inherited by every round

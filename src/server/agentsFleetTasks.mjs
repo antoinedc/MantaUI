@@ -21,6 +21,8 @@ export function localMidnight(ms) {
 
 /** A task an agent started from its own conversation (agent chat tasks): it is its own row, in its own project. */
 const isChatTask = (job) => job?.startedFrom === "agent-chat";
+/** A task placed in its own project, away from the chat that asked (an agent's own start, or the lead's handoff naming a project): its own row there. */
+const hasOwnPlace = (job) => isChatTask(job) || job?.startedFrom === "lead-handoff";
 
 /** Who asked: a refresh / check-up task is a routine, an agent's own conversation asked for its task, a handoff is Manta (with its chat), anything else is the user. */
 export function askedByOf(job) {
@@ -136,7 +138,7 @@ export function shapeFleetTasks({ rounds, now, slugOfJob, projectOf, verdictOf, 
     const j = n?.job ? jobById.get(n.job.id) : null;
     return !!j && (j.status === "running" || j.status === "paused");
   };
-  const isLiftedNode = (n) => !!n?.job && (isChatTask(jobById.get(n.job.id)) || isLiveJobNode(n));
+  const isLiftedNode = (n) => !!n?.job && (hasOwnPlace(jobById.get(n.job.id)) || isLiveJobNode(n));
   const jobNodes = new Map(); // job id → its tree node (its subagents are that row's subs)
   const collectJobNodes = (n) => {
     for (const c of n.children ?? []) {
@@ -145,7 +147,7 @@ export function shapeFleetTasks({ rounds, now, slugOfJob, projectOf, verdictOf, 
     }
   };
   /** The project a row shows: the task's own (an agent-chat task names it), else the one owning its folder. */
-  const projectFor = (j) => (isChatTask(j) && j.project?.slug && j.project?.name ? { slug: j.project.slug, name: j.project.name } : projectOf(j));
+  const projectFor = (j) => (hasOwnPlace(j) && j.project?.slug && j.project?.name ? { slug: j.project.slug, name: j.project.name } : projectOf(j));
 
   // ---- the session tree: every root with what is beneath it ----
   const entries = []; // { key, project, root, below: [node], lifted: Set<job id> }
@@ -277,7 +279,7 @@ export function shapeFleetTasks({ rounds, now, slugOfJob, projectOf, verdictOf, 
   const groups = new Map(); // group key → { entry|null, jobs: newest first }
   for (const j of endedJobs) {
     const entry = entryOfJob(j);
-    const own = entry && !isChatTask(j) && entry.root.job?.id !== j.id ? entry : null;
+    const own = entry && !hasOwnPlace(j) && entry.root.job?.id !== j.id ? entry : null;
     const key = own ? `s:${own.key}` : `j:${j.id}`;
     const g = groups.get(key) ?? { entry: own, jobs: [] };
     g.jobs.push(j);
