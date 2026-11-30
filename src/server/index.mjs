@@ -2259,6 +2259,11 @@ const knowledgeRunner = createKnowledgeRunner({
 });
 const knowledgePathsOnBox = knowledgePaths();
 const knowledgeEngine = createKnowledgeEngine({
+  // the knowledge briefing a task actually received (its size) goes to the context report of whichever task owns the session
+  onBriefingApplied: ({ sessionID, bytes }) => {
+    const part = { kind: "knowledge-briefing", bytes };
+    void delegateEngine.noteContextPart(sessionID, part).then((hit) => (hit ? true : agentTrials.noteContextPart(sessionID, part)));
+  },
   config: {
     get: () => local.configGet(),
     // Also pushed into syncState like every other config write: the knowledge settings write the shared
@@ -2697,6 +2702,8 @@ const agentTrials = createAgentTrials({
   },
   // the project that owns a folder (the Architect task's own project, which a case may run in)
   projectOf: async (directory) => (await knowledgeEngine.registry?.identify?.(directory))?.slug ?? null,
+  // a case's session gets its project's shared-knowledge briefing, like a real task of that agent there (context report: spec 2026-11-30-project-context-architecture)
+  knowledge: { assign: (a) => knowledgeEngine.briefingAssign(a), forget: (a) => knowledgeEngine.briefingForget(a) },
   // the project's own "Actions in this project" commands, read like a specialist task's; unreadable → throws, the case fails
   projectPatterns: async (directory) => {
     const found = await projectActions.forTask({ directory });

@@ -2253,6 +2253,26 @@ export function createAgentsEngine({
     return dispatchContextParts({ ...parts, instructionsBytes });
   }
 
+  /**
+   * The opening prompt of a TRIAL case of `agentSlug` in `project` (a knowledge project id): exactly the text a real task of that agent in that
+   * project is composed from — its seat brief there, its learned rules for it, the research rules — without the parts only a real chat has (a
+   * conversation excerpt). `{ prompt, parts }`; an unknown agent, a project it has no seat in or a malformed id leaves those parts out.
+   */
+  async function trialDispatch({ agentSlug, project, task } = {}) {
+    let seat = "";
+    let learned = "";
+    try {
+      const agent = typeof agentSlug === "string" && agentSlug ? await find(agentSlug) : null;
+      if (agent && typeof project === "string" && PROJECT_RE.test(project)) {
+        seat = await seatForProject(agent, project);
+        learned = await learnedBlockForProject(agent.slug, project);
+      }
+    } catch (e) {
+      log.warn?.(`[agents] couldn't compose a trial case's brief: ${e?.message ?? e}`);
+    }
+    return { prompt: withResearchGuidance(buildDispatchPrompt({ text: String(task ?? ""), seat, learned })), parts: dispatchContextParts({ seat, learned }) };
+  }
+
   async function dispatch(input) {
     const sessionId = typeof input?.sessionId === "string" ? input.sessionId : "";
     const directory = typeof input?.directory === "string" ? input.directory : "";
@@ -7220,6 +7240,7 @@ export function createAgentsEngine({
     outcomeLinesForJob,
     propose,
     trialPlan,
+    trialDispatch,
     skillsInstalled,
     skillUpdatesFor,
     skillUpdatesBrief,

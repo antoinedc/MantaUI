@@ -70,6 +70,7 @@ async function rig(over = {}) {
     config: { cfg: { agent: {} }, edits: [], reloads: 0 },
     scanLeak: false,
     dispatches: [],
+    seq: [],
     assigned: [],
     forgotten: [],
     contextDirs: [],
@@ -84,7 +85,7 @@ async function rig(over = {}) {
     const oc = {
       createSession: async (i) => (w.created.push(i), { id: i.id }),
       sendPrompt: async (i) => {
-        w.order.push(`prompt:${i.sessionId}`);
+        w.seq.push(`prompt:${i.sessionId}`);
         w.prompts.push(i);
         if (w.outcome !== "hang") queueMicrotask(() => t.observeRaw({ type: `session.execution.${w.outcome}`, data: { sessionID: i.sessionId } }));
       },
@@ -108,10 +109,10 @@ async function rig(over = {}) {
         },
         trialPlan: async (input, { dir }) => (w.planDir = dir, w.planError ? { error: w.planError } : input.action !== "create" && input.action !== "update" ? { error: 'action must be "create" or "update"' } : { ...w.plan, dir }),
         // what a real task of the agent in that project is given: the agent's own seat brief and learned rules around the task text
-        trialDispatch: async (a) => (w.dispatches.push(a), { prompt: `${a.task}\n\n---\nYour brief for this project:\nSEAT`, parts: [{ kind: "seat-brief", bytes: 4 }, { kind: "research-rules", bytes: 1621 }] }),
+        trialDispatch: async (a) => (w.dispatches.push(a), { prompt: `${a.task}\n\n---\nYour brief for this project:\nSEAT`, parts: [{ kind: "seat-brief", bytes: 4 }, { kind: "research-rules", bytes: 10 }] }),
       }),
       knowledge: {
-        assign: async (a) => (w.order.push(`assign:${a.sessionID}`), w.assigned.push(a), { ok: true }),
+        assign: async (a) => (w.seq.push(`assign:${a.sessionID}`), w.assigned.push(a), { ok: true }),
         forget: async (a) => w.forgotten.push(a),
       },
       contextFiles: async (dir) => (w.contextDirs.push(dir), [{ kind: "agents-md", name: `${dir}/AGENTS.md`, bytes: 292_000 }]),
@@ -287,7 +288,7 @@ test("a case is given what a real task of that agent in that project is given: i
     // the briefing: pinned to the case's PROJECT (not its throwaway copy) before the first prompt, released at the end
     const sid = f.w.created[0].id;
     assert.deepEqual(f.w.assigned, [{ sessionID: sid, slug: "shop" }]);
-    assert.ok(f.w.order.indexOf(`assign:${sid}`) < f.w.order.indexOf(`prompt:${sid}`), "assigned before the agent is prompted");
+    assert.ok(f.w.seq.indexOf(`assign:${sid}`) < f.w.seq.indexOf(`prompt:${sid}`), "assigned before the agent is prompted");
     assert.deepEqual(f.w.forgotten, [{ sessionID: sid }]);
   } finally {
     await f.cleanup();
@@ -324,13 +325,14 @@ test("context report: each case records the instruction files of ITS folder and 
   try {
     const { trialId } = await f.t.create(f.input({ agent: "seo-reviewer", cases: [f.caseOf("main", { task: "Review the home page.", project: "shop" })] }));
     const r = await settle(f.t, trialId);
-    const rep = r.cases[0].contextReport;
+    const rep = JSON.parse(await readFile(join(f.trialsRoot(), trialId, "result.json"), "utf-8")).cases[0].contextReport;
+    assert.equal(Object.hasOwn(r.cases[0], "contextReport"), false, "the model-facing view stays free of it");
     const sid = f.w.created[0].id;
     assert.deepEqual(f.w.contextDirs, [f.w.created[0].directory]);
     const by = Object.fromEntries(rep.sources.map((x) => [x.kind, x.bytes]));
     assert.equal(by["agents-md"], 292_000);
     assert.equal(by["seat-brief"], 4);
-    assert.equal(by["research-rules"], 1621);
+    assert.equal(by["research-rules"], 10);
     assert.ok(by["job-boilerplate"] > 0);
     assert.ok(by.request > 0);
     assert.equal(rep.bytes, rep.sources.reduce((n, x) => n + x.bytes, 0));
@@ -349,9 +351,10 @@ test("noteContextPart: adds a late source to the case that owns the session whil
     const sid = f.w.created[0].id;
     assert.equal(await f.t.noteContextPart(sid, { kind: "knowledge-briefing", bytes: 5800 }), true);
     assert.equal(await f.t.noteContextPart("ses_nobody", { kind: "knowledge-briefing", bytes: 5800 }), false);
-    const v = f.t.view(trialId).cases[0].contextReport;
+    await f.t.abortForJob("job1");
+    await settle(f.t, trialId);
+    const v = JSON.parse(await readFile(join(f.trialsRoot(), trialId, "result.json"), "utf-8")).cases[0].contextReport;
     assert.equal(v.sources.find((x) => x.kind === "knowledge-briefing").bytes, 5800);
-    await f.t.abortForJob?.("job1");
   } finally {
     await f.cleanup();
   }
