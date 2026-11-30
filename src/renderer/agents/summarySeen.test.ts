@@ -289,10 +289,12 @@ describe("AC-22 batching: at most one call per 10 s, every pending report, the n
   });
 });
 
-describe("AC-25 an older box: the call fails quietly once and reporting stops", () => {
-  it("a rejected call stops every later report; nothing throws", async () => {
+describe("AC-25 an older box: the call fails quietly once and reporting stops — but only for an unsupported channel", () => {
+  const UNSUPPORTED = new Error("unknown rpc channel: agents:project-summary-seen");
+
+  it("an older box (no such channel) stops every later report; nothing throws", async () => {
     const send = vi.fn(async () => {
-      throw new Error("HTTP 404");
+      throw UNSUPPORTED;
     });
     const reporter = new SummarySeenReporter({ send, foreground: () => true, visible: () => true });
     reporter.setBlocks([block("a", 1), block("b", 1)]);
@@ -316,5 +318,96 @@ describe("AC-25 an older box: the call fails quietly once and reporting stops", 
     await tick(12 * SEC);
     expect(send).toHaveBeenCalledTimes(2);
     reporter.dispose();
+  });
+});
+
+describe("review fix #3: a transport failure keeps the report pending and retries; it never ends reporting", () => {
+  it("one rejected call (a laptop waking from sleep, a dropped connection) → the SAME report goes out with the next batch, then nothing more", async () => {
+    let n = 0;
+    const send = vi.fn(async (_items: SeenReport[]): Promise<unknown> => {
+      if (++n === 1) throw new TypeError("Failed to fetch");
+      return { ok: true, recorded: 1, ignored: 0 };
+    });
+    const reporter = new SummarySeenReporter({ send, foreground: () => true, visible: () => true });
+    reporter.setBlocks([block("a", 7)]);
+    reporter.setVisible("a", true);
+    await tick(2 * SEC + 10 * SEC);
+    expect(send).toHaveBeenCalledTimes(1);
+    await tick(10 * SEC);
+    expect(sentItems(send as never)).toEqual([[{ slug: "a", writtenAt: 7, via: "view" }], [{ slug: "a", writtenAt: 7, via: "view" }]]);
+    await tick(10 * MIN);
+    expect(send).toHaveBeenCalledTimes(2); // delivered: not sent again
+    reporter.dispose();
+  });
+
+  it("reporting keeps working after the recovery: a new version is reported as usual", async () => {
+    let n = 0;
+    const send = vi.fn(async (_items: SeenReport[]): Promise<unknown> => {
+      if (++n === 1) throw new Error("HTTP 502");
+      return { ok: true, recorded: 1, ignored: 0 };
+    });
+    const reporter = new SummarySeenReporter({ send, foreground: () => true, visible: () => true });
+    reporter.setBlocks([block("a", 1)]);
+    reporter.setVisible("a", true);
+    await tick(12 * SEC);
+    await tick(10 * SEC);
+    reporter.setBlocks([block("a", 2)]);
+    await tick(2 * SEC + 10 * SEC);
+    expect(sentItems(send as never).at(-1)).toEqual([{ slug: "a", writtenAt: 2, via: "view" }]);
+    expect(send).toHaveBeenCalledTimes(3);
+    reporter.dispose();
+  });
+
+  it("a report that failed is replaced by a NEWER one for the same project (the newest per project), and merged with the others", async () => {
+    let n = 0;
+    const send = vi.fn(async (_items: SeenReport[]): Promise<unknown> => {
+      if (++n === 1) throw new Error("network down");
+      return { ok: true, recorded: 2, ignored: 0 };
+    });
+    const reporter = new SummarySeenReporter({ send, foreground: () => true, visible: () => true });
+    reporter.setBlocks([block("a", 1), block("b", 1)]);
+    reporter.setVisible("a", true);
+    await tick(12 * SEC); // a: sent, rejected, pending again
+    reporter.setBlocks([block("a", 2), block("b", 1)]);
+    reporter.setVisible("b", true);
+    await tick(2 * SEC); // b reported (queued); a's new version after its own 2 s
+    await tick(30 * SEC);
+    const second = sentItems(send as never)[1].slice().sort((x, y) => (x.slug < y.slug ? -1 : 1));
+    expect(second).toEqual([{ slug: "a", writtenAt: 2, via: "view" }, { slug: "b", writtenAt: 1, via: "view" }]);
+    reporter.dispose();
+  });
+
+  it("repeated failures back off (10 s, then 20 s, 40 s … at most 2 minutes) instead of hammering a box that is down", async () => {
+    const send = vi.fn(async (_items: SeenReport[]): Promise<unknown> => {
+      throw new Error("ECONNREFUSED");
+    });
+    const reporter = new SummarySeenReporter({ send, foreground: () => true, visible: () => true });
+    reporter.setBlocks([block("a", 1)]);
+    reporter.setVisible("a", true);
+    await tick(2 * SEC + 10 * SEC);
+    expect(send).toHaveBeenCalledTimes(1);
+    await tick(10 * SEC);
+    expect(send).toHaveBeenCalledTimes(2);
+    await tick(19 * SEC);
+    expect(send).toHaveBeenCalledTimes(2);
+    await tick(1 * SEC);
+    expect(send).toHaveBeenCalledTimes(3);
+    await tick(10 * MIN);
+    expect(send.mock.calls.length).toBeLessThanOrEqual(3 + 6); // capped at one try per 2 minutes
+    expect(send.mock.calls.length).toBeGreaterThan(5);
+    reporter.dispose();
+  });
+
+  it("closing the view after a failed call does not throw and does not retry", async () => {
+    const send = vi.fn(async (_items: SeenReport[]): Promise<unknown> => {
+      throw new Error("offline");
+    });
+    const reporter = new SummarySeenReporter({ send, foreground: () => true, visible: () => true });
+    reporter.setBlocks([block("a", 1)]);
+    reporter.setVisible("a", true);
+    await tick(12 * SEC);
+    reporter.dispose();
+    await tick(10 * MIN);
+    expect(send).toHaveBeenCalledTimes(1);
   });
 });

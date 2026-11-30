@@ -1508,6 +1508,18 @@ describe("FleetPage", () => {
         expect(qa('[role="alert"]')).toHaveLength(0);
       });
 
+      it("review fix #3: a network failure on the call does not end reporting — the report is sent again with the next batch", async () => {
+        let n = 0;
+        await open({ tasks: read(overview()), needs: read(decision) }, { agentsProjectSummarySeen: () => (++n === 1 ? Promise.reject(new TypeError("Failed to fetch")) : Promise.resolve({ ok: true as const, recorded: 1, ignored: 0 })) });
+        vi.useFakeTimers();
+        intersect("mantaui", 1);
+        await advance(2000 + 10_000);
+        expect(seenCalls()).toHaveLength(1);
+        await advance(10_000);
+        expect(seenCalls()).toHaveLength(2);
+        expect(seenCalls()[1]).toEqual(seenCalls()[0]);
+      });
+
       it("a client without the call (an older client) observes nothing and reports nothing", async () => {
         installMockApi({ agentsList: () => Promise.resolve(AGENTS) }, { absent: ["agentsProjectSummarySeen"] });
         h = mount(<FleetPage tasks={read(overview())} needs={read(decision)} onOpenNeeds={onOpenNeeds} />);

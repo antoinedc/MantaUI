@@ -7,7 +7,9 @@
 //
 // - One report per (project, version) — a version is the summary's `writtenAt` — and the same version again only after 5 minutes (it moves "when" forward).
 // - Reports are BATCHED: they wait up to 10 s and go out as ONE call carrying every pending report, the newest per project (≤ 50 per call).
-// - A call that throws (an older box with no such channel) stops reporting for the page session; a box that answers {ok:false} does not.
+// - A call that fails because the box has no such channel (an older box) stops reporting for the page session. Any other failure (a dropped connection,
+//   a laptop waking from sleep, a 5xx) keeps the reports pending and retries with the next batch, backing off from 10 s up to 2 minutes; a box that answers
+//   {ok:false} is not a failure.
 // - Seeing a summary changes nothing on screen and never asks for a rewrite.
 
 export type SeenReport = { slug: string; writtenAt: number; via: "view" | "refresh" };
@@ -21,6 +23,11 @@ export const SEEN_REPEAT_MS = 5 * 60_000;
 export const SEEN_BATCH_MS = 10_000;
 /** The box takes 1..50 reports per call. */
 export const SEEN_BATCH_MAX = 50;
+/** After a failed call the retry waits SEEN_BATCH_MS, then twice that, … at most this long. */
+export const SEEN_RETRY_MAX_MS = 2 * 60_000;
+
+/** An older box answers an unknown channel with this sentence (`rpc` in the box's `rpc.mjs`): it can never take a report, so reporting stops. */
+export const isUnsupportedChannel = (e: unknown): boolean => /unknown rpc channel/i.test(e instanceof Error ? e.message : String(e));
 
 type Options = {
   send: (items: SeenReport[]) => Promise<unknown>;
@@ -28,6 +35,8 @@ type Options = {
   foreground: () => boolean;
   /** The window is visible (Page Visibility only): a refresh shown while the window was hidden is not "seen". */
   visible: () => boolean;
+  /** Did the call fail because this box can never take it? Default: the box's "unknown rpc channel" answer. */
+  isUnsupported?: (e: unknown) => boolean;
 };
 
 export class SummarySeenReporter {
@@ -41,6 +50,7 @@ export class SummarySeenReporter {
   private pending = new Map<string, SeenReport>();
   private batchTimer: ReturnType<typeof setTimeout> | null = null;
   private dead = false;
+  private failures = 0;
 
   constructor(opts: Options) {
     this.opts = opts;
@@ -144,12 +154,12 @@ export class SummarySeenReporter {
     this.scheduleBatch();
   }
 
-  private scheduleBatch(): void {
+  private scheduleBatch(delay = SEEN_BATCH_MS): void {
     if (this.batchTimer || this.dead) return;
     this.batchTimer = setTimeout(() => {
       this.batchTimer = null;
       this.flush(true);
-    }, SEEN_BATCH_MS);
+    }, delay);
   }
 
   private flush(more: boolean): void {
@@ -163,8 +173,25 @@ export class SummarySeenReporter {
     } catch {
       result = Promise.reject(new Error("send failed"));
     }
-    // A background report, not a user action: a call that throws (an older box has no such channel) quietly ends reporting for this page session.
-    result.catch(() => this.stop());
+    // A background report, not a user action: nothing is shown either way.
+    result.then(
+      () => {
+        this.failures = 0;
+      },
+      (e) => this.failed(items, e),
+    );
+  }
+
+  /** The call failed. An older box can never take it: reporting ends. Anything else (transport) keeps the reports pending and retries, backing off. */
+  private failed(items: SeenReport[], e: unknown): void {
+    if (this.dead) return;
+    if ((this.opts.isUnsupported ?? isUnsupportedChannel)(e)) {
+      this.stop();
+      return;
+    }
+    this.failures += 1;
+    for (const it of items) if (!this.pending.has(it.slug)) this.pending.set(it.slug, it); // a newer report of the same project, queued meanwhile, wins
+    this.scheduleBatch(Math.min(SEEN_RETRY_MAX_MS, SEEN_BATCH_MS * 2 ** (this.failures - 1)));
   }
 
   private stop(): void {
