@@ -294,6 +294,9 @@ test("report: an unreliable judge voids the run, whatever the scenarios say; no 
   const bad = evaluateRuns([...SCENARIOS.flatMap((s) => Array.from({ length: 5 }, () => goodRun(s))), calRun(false)]);
   assert.equal(bad.passed, false);
   assert.match(formatReport(bad), /JUDGE UNRELIABLE[^\n]*S1\.not1/);
+  const errored = evaluateRuns([...SCENARIOS.flatMap((s) => Array.from({ length: 5 }, () => goodRun(s))), { scenario: "calibrate", output: null, error: "No writer model: set SUMMARY_EVAL_WRITER" }]);
+  assert.equal(errored.calibration.reliable, false);
+  assert.match(formatReport(errored), /JUDGE UNRELIABLE: the calibration did not run \(No writer model/);
   const none = evaluateRuns(SCENARIOS.flatMap((s) => Array.from({ length: 5 }, () => goodRun(s))));
   assert.equal(none.calibration.reliable, false);
   assert.match(formatReport(none), /no calibration run was recorded/);

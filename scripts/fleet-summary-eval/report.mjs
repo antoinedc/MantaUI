@@ -52,6 +52,7 @@ export function evaluateRuns(runs, { scenarios = SCENARIOS } = {}) {
     passes: passesRun,
     reliable: cal.length > 0 && cal.length === calibrationRuns.length && cal.every((c) => c.reliable === true && (c.passes ?? 0) >= MIN_CALIBRATION_PASSES),
     wrong: cal.flatMap((c) => (c.passResults ?? []).flatMap((p) => p.wrong ?? [])).slice(0, 12),
+    errors: calibrationRuns.filter((r) => !r.output?.calibration).map((r) => String(r.error ?? "no answer")).slice(0, 2),
   };
   let judgeTotal = 0;
   let judgeGood = 0;
@@ -88,7 +89,7 @@ export function evaluateRuns(runs, { scenarios = SCENARIOS } = {}) {
 export function formatReport(r, { expectBaseline = false } = {}) {
   const lines = [];
   lines.push(`Fleet project-summary evaluation (${r.modes.join(", ") || "no runs"})${r.models ? ` — writer ${r.models.writer}, judge ${r.models.judge}` : ""}`);
-  lines.push(r.calibration.reliable ? `Judge: reliable (${r.calibration.passes} calibration passes, every sample graded right)` : `JUDGE UNRELIABLE: ${r.calibration.runs === 0 ? "no calibration run was recorded" : `${r.calibration.passes} pass(es); wrong answers: ${JSON.stringify(r.calibration.wrong)}`} — this result does not count`);
+  lines.push(r.calibration.reliable ? `Judge: reliable (${r.calibration.passes} calibration passes, every sample graded right)` : `JUDGE UNRELIABLE: ${r.calibration.runs === 0 ? "no calibration run was recorded" : r.calibration.errors.length > 0 ? `the calibration did not run (${r.calibration.errors.join(" | ")})` : `${r.calibration.passes} pass(es); wrong answers: ${JSON.stringify(r.calibration.wrong)}`} — this result does not count`);
   for (const p of r.perScenario) {
     const bad = [...p.code.filter((c) => c.failures > 0).map((c) => `code:${c.id} failed in ${c.failures}/${p.runs} runs`), ...p.checks.filter((c) => !c.ok).map((c) => `${c.id} (${c.kind}) ${c.passed}/${c.runs}, needs ${c.need}`)];
     lines.push(`${p.ok ? "PASS" : "FAIL"} ${p.id} ${p.name}${p.runs === 0 ? " — NO RUNS" : ""}${bad.length ? `\n     ${bad.join("\n     ")}` : ""}${p.errors.length ? `\n     errors: ${p.errors.join(" | ")}` : ""}`);
