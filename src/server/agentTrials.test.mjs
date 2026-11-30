@@ -101,6 +101,7 @@ async function rig(over = {}) {
           const [jobId, rootJobId] = w.sessions[b.sessionID] ?? ["job1", "job1"];
           return w.refused ? { refused: w.refused } : { job: { id: jobId, childSessionID: b.sessionID, parentDirectory: "/repo/shop" }, stamp: { rootJobId }, childSessionID: b.sessionID, tool };
         },
+        dispatchPrompt: ({ text, seat }) => `${text}\n\n---\nYour brief for this project:\n${seat}`,
         trialPlan: async (input, { dir }) => (w.planDir = dir, w.planError ? { error: w.planError } : input.action !== "create" && input.action !== "update" ? { error: 'action must be "create" or "update"' } : { ...w.plan, dir }),
       }),
       oc,
@@ -1209,6 +1210,35 @@ test("a progress label that can't be set never stops a case", async () => {
     const r = await settle(t, trialId);
     assert.equal(r.state, "done");
     assert.equal(r.cases[0].state, "done");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("a case that runs in the project the draft's brief is for is given that brief, as a real dispatch gives a seat's brief; a case elsewhere is not", async () => {
+  const f = await rig();
+  try {
+    f.w.plan = planFor({ brief: { project: "shop", projectName: "Shop", text: "The offer lives in shop/content.mjs." }, seats: ["shop"] });
+    const { trialId } = await f.t.create(f.input({ cases: [f.caseOf("in", { project: "shop" }), f.caseOf("out", { project: "other" }), f.caseOf("none")] }));
+    const r = await settle(f.t, trialId);
+    assert.equal(r.state, "done");
+    const text = (name) => f.w.prompts.find((p) => p.text.startsWith(`Do the ${name} thing.`)).text;
+    assert.equal(text("in"), "Do the in thing.\n\n---\nYour brief for this project:\nThe offer lives in shop/content.mjs.");
+    assert.equal(text("out"), "Do the out thing.", "another project: no brief");
+    assert.match(text("none"), /Your brief for this project:\nThe offer lives in shop\/content\.mjs\./, "no project of its own: the first seat, which is the brief's project");
+    assert.deepEqual(f.t.get(trialId).brief, { project: "shop", text: "The offer lives in shop/content.mjs." }, "kept on the trial, so the proposal can be checked against it");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("a draft with no brief runs every case with its task as it is", async () => {
+  const f = await rig();
+  try {
+    const { trialId } = await f.t.create(f.input({ cases: [f.caseOf("main", { project: "shop" })] }));
+    await settle(f.t, trialId);
+    assert.equal(f.w.prompts[0].text, "Do the main thing.");
+    assert.equal(f.t.get(trialId).brief, null);
   } finally {
     await f.cleanup();
   }
