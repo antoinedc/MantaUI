@@ -495,7 +495,7 @@ export const demoAgentsApi = {
   agentsProjectSummaryRefresh: () => {
     const mode = demoRefreshMode();
     return new Promise<ProjectSummaryRefreshResult>((resolve) =>
-      setTimeout(() => resolve(mode?.fail ? { ok: false, error: "Couldn’t write the summary: the model refused: OAuth access token has been revoked." } : { ok: true }), mode?.ms ?? 1500),
+      setTimeout(() => resolve(mode?.fail ? { ok: false, error: "Couldn’t write a new summary. The model refused: OAuth access token has been revoked." } : { ok: true }), mode?.ms ?? 1500),
     );
   },
   delegateStop: () => Promise.reject(new Error("Not available in the demo.")),

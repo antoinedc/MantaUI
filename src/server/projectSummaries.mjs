@@ -708,9 +708,11 @@ export function createProjectSummaries(deps) {
     publish();
   }
 
+  const capitalise = (text) => (text ? text[0].toUpperCase() + text.slice(1) : text);
+
   /** A stored failure reason in a sentence the page can show under the refresh icon. */
   const refreshFailure = (reason) =>
-    reason === "no-writer" ? "No model is available to write the summary just now." : `Couldn’t write the summary: ${String(reason).replace(/\.+$/, "")}.`;
+    reason === "no-writer" ? "No model is available to write the summary just now." : `Couldn’t write a new summary. ${capitalise(String(reason).replace(/\.+$/, ""))}.`;
 
   /**
    * The refresh icon: write ONE project's summary now. Skips the 15-minute rule, the 5-minute failure wait and the unchanged-inputs skip,

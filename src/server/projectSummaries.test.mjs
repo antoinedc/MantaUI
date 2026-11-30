@@ -924,7 +924,7 @@ test("refresh: a failed write comes back as {ok:false, error} with the reason, a
   f.answer = () => { throw refusal(503, "OAuth access token has been revoked."); };
   const res = await f.api.refresh("eth");
   assert.equal(res.ok, false);
-  assert.match(res.error, /OAuth access token has been revoked/);
+  assert.equal(res.error, "Couldn’t write a new summary. The model refused: OAuth access token has been revoked.");
   assert.match(f.doc.projects.eth.failure, /revoked/);
   assert.equal((await f.api.view("eth")).state, "failed");
   assert.ok((await f.api.view("eth")).short, "the stored summary keeps showing");

@@ -1261,7 +1261,7 @@ describe("FleetPage", () => {
         expect(b.querySelector("svg")?.getAttribute("class")).toContain("motion-safe:animate-spin");
         expect(b.querySelector("svg")?.getAttribute("class")).not.toMatch(/(^|\s)animate-spin/);
         const note = section("mantaui").querySelector<HTMLElement>('[data-testid="fleet-summary-writing"]')!;
-        expect(note.textContent).toBe("Writing…");
+        expect(note.textContent).toBe("· Writing…"); // mantaui shows "Updated …": the word follows it after a dot
         expect(note.className).toContain("motion-reduce:inline");
         expect(note.className).toContain("hidden");
         // another project's button is untouched
@@ -1270,6 +1270,51 @@ describe("FleetPage", () => {
         await h!.flush();
         expect(btn("mantaui")!.disabled).toBe(false);
         expect(section("mantaui").querySelector('[data-testid="fleet-summary-writing"]')).toBeNull();
+      });
+
+      it("reduced-motion 'Writing…' reads as part of the date line ('Updated … · Writing…') when 'Updated …' is shown, and stands alone when there is none", async () => {
+        const d = deferred<{ ok: true }>();
+        await open({ tasks: read(withRefresh(), { reload }), needs: read(decision) }, { agentsProjectSummaryRefresh: () => d.promise });
+        await click(btn("mantaui"));
+        const row = section("mantaui").querySelector("h2")!.parentElement!;
+        expect(row.querySelector('[data-testid="fleet-summary-by"]')?.textContent).toBe("Updated 12 minutes ago");
+        expect(section("mantaui").querySelector('[data-testid="fleet-summary-writing"]')?.textContent).toBe("· Writing…");
+        // ethernal has no stored summary, so no "Updated …": no dot in front
+        await click(btn("ethernal"));
+        expect(section("ethernal").querySelector('[data-testid="fleet-summary-by"]')).toBeNull();
+        expect(section("ethernal").querySelector('[data-testid="fleet-summary-writing"]')?.textContent).toBe("Writing…");
+        await act(async () => d.resolve({ ok: true }));
+      });
+
+      it("a failure line goes away when the box next writes that project's summary itself (a newer 'Updated'), stays while the time is the same, and only for that project", async () => {
+        const failing = { agentsProjectSummaryRefresh: () => Promise.resolve({ ok: false as const, error: "Couldn’t write a new summary. The model refused: out of credit." }) };
+        const tasksFor = (mantaAt: number, capoAt: number) => withRefresh({ projects: [proj("mantaui", "MantaUI", { summary: { ...stored, writtenAt: mantaAt } }), proj("capo", "Capo", { summary: { ...stored, writtenAt: capoAt } }), proj("ethernal", "Ethernal")] });
+        await open({ tasks: read(tasksFor(NOW - 12 * MIN, NOW - 30 * MIN), { reload }), needs: read(decision) }, failing);
+        await click(btn("mantaui"));
+        await click(btn("capo"));
+        const err = (slug: string) => section(slug).querySelector('[data-testid="fleet-summary-refresh-error"]');
+        expect(err("mantaui")).toBeTruthy();
+        expect(err("capo")).toBeTruthy();
+        // a read with the very same times (the fleet moved on, nothing was written): the reasons stay
+        h!.rerender(<FleetPage tasks={read(tasksFor(NOW - 12 * MIN, NOW - 30 * MIN), { reload })} needs={read(decision)} onOpenNeeds={onOpenNeeds} />);
+        await h!.flush();
+        expect(err("mantaui")).toBeTruthy();
+        // the box wrote Manta's summary on its own: its reason goes, "Updated just now" is not left over a failure; Capo's stays
+        h!.rerender(<FleetPage tasks={read(tasksFor(NOW - 5_000, NOW - 30 * MIN), { reload })} needs={read(decision)} onOpenNeeds={onOpenNeeds} />);
+        await h!.flush();
+        expect(section("mantaui").querySelector('[data-testid="fleet-summary-by"]')?.textContent).toBe("Updated just now");
+        expect(err("mantaui")).toBeNull();
+        expect(err("capo")).toBeTruthy();
+      });
+
+      it("a failure on a project with nothing stored goes once the box has written a first summary", async () => {
+        const failing = { agentsProjectSummaryRefresh: () => Promise.resolve({ ok: false as const, error: "No model is available to write the summary just now." }) };
+        await open({ tasks: read(withRefresh(), { reload }), needs: read(decision) }, failing);
+        await click(btn("ethernal"));
+        expect(section("ethernal").querySelector('[data-testid="fleet-summary-refresh-error"]')).toBeTruthy();
+        h!.rerender(<FleetPage tasks={read(withRefresh({ projects: [proj("mantaui", "MantaUI", { summary: stored }), proj("ethernal", "Ethernal", { summary: { ...stored, writtenAt: NOW - 1_000 } })] }), { reload })} needs={read(decision)} onOpenNeeds={onOpenNeeds} />);
+        await h!.flush();
+        expect(section("ethernal").querySelector('[data-testid="fleet-summary-refresh-error"]')).toBeNull();
       });
 
       it("a second press while it writes does nothing more", async () => {
@@ -1290,7 +1335,7 @@ describe("FleetPage", () => {
       });
 
       it("failure: the box's reason is shown under the project's heading — never a silent no-op — and the button is usable again", async () => {
-        await open({ tasks: read(withRefresh(), { reload }), needs: read(decision) }, { agentsProjectSummaryRefresh: () => Promise.resolve({ ok: false, error: "Couldn’t write the summary: the model refused: OAuth access token has been revoked." }) });
+        await open({ tasks: read(withRefresh(), { reload }), needs: read(decision) }, { agentsProjectSummaryRefresh: () => Promise.resolve({ ok: false, error: "Couldn’t write a new summary. The model refused: OAuth access token has been revoked." }) });
         await click(btn("mantaui"));
         const alert = section("mantaui").querySelector<HTMLElement>('[data-testid="fleet-summary-refresh-error"]')!;
         expect(alert.getAttribute("role")).toBe("alert");

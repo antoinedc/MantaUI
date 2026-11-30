@@ -226,12 +226,12 @@ function SummaryBlock({ section, now, moreOpen, onMoreToggle }: { section: Secti
  * The refresh icon after "Updated …": small, muted, as big as that 12px text. While a write runs (this press, or one the box started itself)
  * the icon turns and the button is disabled; under reduced motion it does not turn and the "Writing…" word beside it says so instead.
  */
-function RefreshSummary({ busy, offline, onPress }: { busy: boolean; offline: boolean; onPress: () => void }) {
+function RefreshSummary({ busy, offline, withUpdated, onPress }: { busy: boolean; offline: boolean; /** "Updated …" is shown just before: the word follows it after a dot */ withUpdated: boolean; onPress: () => void }) {
   return (
     <span className="inline-flex items-center gap-1">
       {busy && (
         <span data-testid="fleet-summary-writing" className="hidden whitespace-nowrap text-meta text-text-muted motion-reduce:inline">
-          Writing…
+          {withUpdated ? "· Writing…" : "Writing…"}
         </span>
       )}
       <IconButton
@@ -268,7 +268,10 @@ export function ProjectsView(props: ProjectsViewProps) {
   // the refresh icon: which projects are being rewritten because of a press here, and the reason of the last refusal (until the next press)
   const { onRefreshSummary } = props;
   const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set());
-  const [refreshErrors, setRefreshErrors] = useState<Readonly<Record<string, string>>>({});
+  // `at`: the project's stored summary time when the reason was shown — a newer one (the box wrote it itself) means the reason is out of date
+  const [refreshErrors, setRefreshErrors] = useState<Readonly<Record<string, { text: string; at: number }>>>({});
+  const writtenAt = useRef<Record<string, number>>({});
+  writtenAt.current = Object.fromEntries(overview.sections.map((s) => [s.slug, s.summary?.writtenAt ?? 0]));
   const inFlight = useRef(new Set<string>());
   const refocus = useRef<string | null>(null);
   const pressRefresh = async (slug: string) => {
@@ -289,7 +292,7 @@ export function ProjectsView(props: ProjectsViewProps) {
       next.delete(slug);
       return next;
     });
-    if (!res.ok) setRefreshErrors((m) => ({ ...m, [slug]: res.error }));
+    if (!res.ok) setRefreshErrors((m) => ({ ...m, [slug]: { text: res.error, at: writtenAt.current[slug] ?? 0 } }));
   };
   // a disabled button drops the keyboard focus: give it back to the icon that was pressed once it can be pressed again
   useEffect(() => {
@@ -336,13 +339,13 @@ export function ProjectsView(props: ProjectsViewProps) {
                           {updated}
                         </span>
                       )}
-                      {onRefreshSummary && <RefreshSummary busy={pending.has(s.slug) || s.summary?.state === "writing"} offline={props.offline} onPress={() => void pressRefresh(s.slug)} />}
+                      {onRefreshSummary && <RefreshSummary busy={pending.has(s.slug) || s.summary?.state === "writing"} offline={props.offline} withUpdated={updated != null} onPress={() => void pressRefresh(s.slug)} />}
                     </span>
                   )}
                 </div>
-                {refreshErrors[s.slug] && (
+                {refreshErrors[s.slug] && (s.summary?.writtenAt ?? 0) <= refreshErrors[s.slug].at && (
                   <p role="alert" data-testid="fleet-summary-refresh-error" className="m-0 mt-2 break-words text-meta text-danger">
-                    {refreshErrors[s.slug]}
+                    {refreshErrors[s.slug].text}
                   </p>
                 )}
                 <SummaryBlock section={s} now={now} moreOpen={openMore.has(s.slug)} onMoreToggle={(open) => setMore(s.slug, open)} />
