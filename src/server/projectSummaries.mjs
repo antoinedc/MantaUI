@@ -567,6 +567,12 @@ export function createProjectSummaries(deps) {
   }
   const hasScheduled = (sched) => (sched?.routines?.length ?? 0) + (sched?.followups?.length ?? 0) > 0;
 
+  /** Waiting on you / In progress, plus the Quiet projects that have scheduled work (their status stays Quiet). */
+  const candidatesOf = (overview, scheduled) => [
+    ...overview.sections.map((s) => ({ slug: s.slug, name: s.name, running: s.running })),
+    ...overview.quiet.filter((q) => hasScheduled(scheduled[q.slug])).map((q) => ({ slug: q.slug, name: q.name, running: [] })),
+  ];
+
   /** A pass: which projects are due, and start their attempts. Resolves when the attempts it started have settled. */
   async function check() {
     if (stopped) return;
@@ -583,11 +589,7 @@ export function createProjectSummaries(deps) {
       const overview = buildProjectsOverview({ tasks, needs, agentName });
       if (!overview) return;
       const scheduled = await scheduledNow();
-      // Waiting on you / In progress, plus the Quiet projects that have scheduled work (their status stays Quiet)
-      const candidates = [
-        ...overview.sections.map((s) => ({ slug: s.slug, name: s.name, running: s.running })),
-        ...overview.quiet.filter((q) => hasScheduled(scheduled[q.slug])).map((q) => ({ slug: q.slug, name: q.name, running: [] })),
-      ];
+      const candidates = candidatesOf(overview, scheduled);
       const d = await load();
       for (const section of candidates) {
         if (claimed.has(section.slug) || claimed.size >= MAX_IN_FLIGHT) continue;
@@ -619,7 +621,7 @@ export function createProjectSummaries(deps) {
       }
       if (!writer) {
         await recordFailure(slug, "no-writer");
-        return;
+        return { ok: false, reason: "no-writer" };
       }
       writing.add(slug);
       publish();
@@ -661,8 +663,9 @@ export function createProjectSummaries(deps) {
       const short = title.ok && answer ? finishShort(answer.summary, { branches }) : title;
       if (!title.ok || !short.ok) {
         writing.delete(slug);
-        await recordFailure(slug, (!title.ok ? title : short).reason);
-        return;
+        const reason = (!title.ok ? title : short).reason;
+        await recordFailure(slug, reason);
+        return { ok: false, reason };
       }
       const details = finishBullets(answer.details, { branches });
       const phrases = {};
@@ -678,6 +681,7 @@ export function createProjectSummaries(deps) {
         d.projects[slug] = { title: title.text, short: short.text, details, writtenAt: now(), phrases, fingerprint: fp, failedAt: null, failure: null };
       });
       publish();
+      return { ok: true };
     } finally {
       writing.delete(slug);
       claimed.delete(slug);
@@ -702,6 +706,66 @@ export function createProjectSummaries(deps) {
       d.projects[slug] = { ...e, failedAt: now(), failure: reason };
     });
     publish();
+  }
+
+  const capitalise = (text) => (text ? text[0].toUpperCase() + text.slice(1) : text);
+
+  /** A stored failure reason in a sentence the page can show under the refresh icon. */
+  const refreshFailure = (reason) =>
+    reason === "no-writer" ? "No model is available to write the summary just now." : `Couldn’t write a new summary. ${capitalise(String(reason).replace(/\.+$/, ""))}.`;
+
+  /**
+   * The refresh icon: write ONE project's summary now. Skips the 15-minute rule, the 5-minute failure wait and the unchanged-inputs skip,
+   * but keeps the in-flight guards: a project already being written is reported (`alreadyWriting`), and the box-wide limit is a sentence.
+   * Resolves when the write has settled, with `{ok:true}` or `{ok:false, error}` — never silently.
+   * @param {string} slug
+   * @returns {Promise<{ok: true, alreadyWriting?: true} | {ok: false, error: string}>}
+   */
+  async function refresh(slug) {
+    if (stopped) return { ok: false, error: "The summaries are not running on the box right now." };
+    let started = null;
+    let refusal = null;
+    await passLock.runExclusive(async () => {
+      if (claimed.has(slug)) {
+        refusal = { ok: true, alreadyWriting: true };
+        return;
+      }
+      let tasks;
+      let needs;
+      try {
+        [tasks, needs] = await Promise.all([readTasks(), readNeeds()]);
+      } catch (e) {
+        log("[project-summaries] couldn't read the fleet for a refresh:", e?.message ?? e);
+        refusal = { ok: false, error: "Couldn’t read the fleet from the box just now — try again." };
+        return;
+      }
+      const overview = buildProjectsOverview({ tasks, needs, agentName });
+      const scheduled = await scheduledNow();
+      const section = overview ? candidatesOf(overview, scheduled).find((c) => c.slug === slug) : null;
+      if (!section) {
+        refusal = { ok: false, error: "That project has nothing running, waiting or scheduled to summarise right now." };
+        return;
+      }
+      if (claimed.size >= MAX_IN_FLIGHT) {
+        refusal = { ok: false, error: "Manta is busy writing other summaries — try again in a moment." };
+        return;
+      }
+      const d = await load();
+      const entry = d.projects[slug];
+      const stored = typeof entry?.short === "string" && entry.short !== "" && Number.isFinite(entry.writtenAt);
+      const inputs = await inputsOf(section, needs, scheduled[slug]);
+      const fp = fingerprintOf({ running: inputs.running, ended: inputs.ended, decisions: inputs.decisions.map((x) => x.id), questions: inputs.questions.map((q) => q.id), routines: inputs.routines, followups: inputs.followups });
+      claimed.add(slug);
+      started = attempt(section, inputs, fp, stored ? entry : null);
+    });
+    if (refusal) return refusal;
+    try {
+      const out = await started;
+      return out?.ok ? { ok: true } : { ok: false, error: refreshFailure(out?.reason ?? "no answer") };
+    } catch (e) {
+      log("[project-summaries] a refresh failed:", e?.message ?? e);
+      return { ok: false, error: "Couldn’t write the summary just now — try again." };
+    }
   }
 
   const run = () => check().catch((e) => log("[project-summaries] a check failed:", e?.message ?? e));
@@ -736,5 +800,5 @@ export function createProjectSummaries(deps) {
     sweep = null;
   }
 
-  return { view, viewAll, check, observe, start, stop };
+  return { view, viewAll, check, refresh, observe, start, stop };
 }

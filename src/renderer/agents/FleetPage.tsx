@@ -10,7 +10,7 @@
 // disabled with the reason as their title.
 
 import { useEffect, useRef, useState } from "react";
-import type { FleetEnded, FleetTask, FleetTasks, NeedsYou } from "../../shared/types";
+import type { FleetEnded, FleetTask, FleetTasks, NeedsYou, ProjectSummaryRefreshResult } from "../../shared/types";
 import { AgentsHeader } from "./AgentsParts";
 import { Segmented } from "../Segmented";
 import { SlidePanel } from "../SlidePanel";
@@ -187,6 +187,21 @@ export function FleetPage({
     }
   };
 
+  // The refresh icon needs both halves: a box that says it can (`summaryRefresh`) and a client with the call. The box answers when the write has settled.
+  const canRefreshSummary = data?.summaryRefresh === true && typeof window.api?.agentsProjectSummaryRefresh === "function";
+  const refreshSummary = async (slug: string): Promise<ProjectSummaryRefreshResult> => {
+    try {
+      const res = await window.api.agentsProjectSummaryRefresh({ slug });
+      if (!res?.ok) return { ok: false, error: res?.error || "The box didn’t say why it couldn’t refresh the summary." };
+      await tasks.reload();
+      if (!res.alreadyWriting) setAnnounce("Summary refreshed");
+      return res;
+    } catch (e) {
+      void tasks.reload();
+      return { ok: false, error: `Couldn’t refresh the summary: ${errText(e)}` };
+    }
+  };
+
   const banner = readBanner({ connected: !offline, hasData: !!data, error: tasks.error, refreshError: tasks.refreshError, updatedAt: tasks.updatedAt }, "Fleet");
   const resumeBlocked = data ? resumeBlockedReason(data.full, data.cap) : null;
   // Projects, on a box that sends `projects`: the director's overview (FleetProjects.tsx). An older box, and the Agents view, keep today's rows.
@@ -281,7 +296,7 @@ export function FleetPage({
                 )}
 
                 {overview ? (
-                  <ProjectsView overview={overview} now={now} offline={offline} infoOf={infoOf} canOpen={canOpen} busyId={busyId} onDetails={setDetailId} onOpen={(row) => void openRow(row)} onOpenNeeds={onOpenNeeds} />
+                  <ProjectsView overview={overview} now={now} offline={offline} infoOf={infoOf} canOpen={canOpen} busyId={busyId} onDetails={setDetailId} onOpen={(row) => void openRow(row)} onOpenNeeds={onOpenNeeds} onRefreshSummary={canRefreshSummary ? refreshSummary : undefined} />
                 ) : (
                   <>
                   {data.running.length > 0 ? (

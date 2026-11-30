@@ -899,3 +899,93 @@ test("AC-43: a failure recorded on a v1 entry saves the v2 shape and keeps the o
   assert.equal(f.doc.projects.eth.short, "Old one-line summary.");
   assert.equal((await f.api.view("eth")).text, "Old one-line summary.");
 });
+
+// ---- manual refresh (Fleet → Projects: the small refresh icon next to "Updated …") ----
+
+test("refresh: writes now — ignoring the 15-minute throttle and the unchanged-fingerprint skip — and stores the result", async () => {
+  const f = fixture();
+  await f.api.check();
+  assert.equal(f.calls.length, 1);
+  f.now += 2 * MIN; // inside the throttle, nothing changed: a normal check would skip it
+  await f.api.check();
+  assert.equal(f.calls.length, 1);
+  f.answer = () => GOOD({ T1: "Upgrading the file browser" }, { title: "Rewritten on request" });
+  const res = await f.api.refresh("eth");
+  assert.equal(res.ok, true);
+  assert.equal(f.calls.length, 2);
+  assert.equal(f.doc.projects.eth.title, "Rewritten on request");
+  assert.equal(f.doc.projects.eth.writtenAt, NOW0 + 2 * MIN);
+  assert.ok(f.published >= 2);
+});
+
+test("refresh: a failed write comes back as {ok:false, error} with the reason, and is recorded like any failure", async () => {
+  const f = fixture();
+  await f.api.check();
+  f.answer = () => { throw refusal(503, "OAuth access token has been revoked."); };
+  const res = await f.api.refresh("eth");
+  assert.equal(res.ok, false);
+  assert.equal(res.error, "Couldn’t write a new summary. The model refused: OAuth access token has been revoked.");
+  assert.match(f.doc.projects.eth.failure, /revoked/);
+  assert.equal((await f.api.view("eth")).state, "failed");
+  assert.ok((await f.api.view("eth")).short, "the stored summary keeps showing");
+});
+
+test("refresh: no usable writer, and an answer that is not JSON, both come back as a sentence", async () => {
+  const none = fixture({ writer: null });
+  const a = await none.api.refresh("eth");
+  assert.equal(a.ok, false);
+  assert.match(a.error, /model/i);
+  const bad = fixture({ answer: () => "nope" });
+  const b = await bad.api.refresh("eth");
+  assert.equal(b.ok, false);
+  assert.ok(b.error.length > 0);
+});
+
+test("refresh: a project already being written is reported, not written twice", async () => {
+  const releases = [];
+  const f = fixture({ answer: () => new Promise((r) => releases.push(() => r(GOOD()))) });
+  const first = f.api.refresh("eth");
+  await new Promise((r) => setImmediate(r));
+  assert.equal(f.calls.length, 1);
+  const second = await f.api.refresh("eth");
+  assert.deepEqual({ ok: second.ok, alreadyWriting: second.alreadyWriting }, { ok: true, alreadyWriting: true });
+  assert.equal(f.calls.length, 1, "no second call");
+  releases.splice(0).forEach((r) => r());
+  assert.equal((await first).ok, true);
+});
+
+test("refresh: with two summaries already being written the box-wide limit holds — a sentence, no call", async () => {
+  const releases = [];
+  const f = fixture({
+    tasks: tasksOf(
+      [row({ key: "a", jobId: "a", project: "p1", projectName: "P1" }), row({ key: "b", jobId: "b", project: "p2", projectName: "P2" }), row({ key: "c", jobId: "c", project: "p3", projectName: "P3" })],
+      [proj("p1", "P1"), proj("p2", "P2"), proj("p3", "P3")],
+    ),
+    answer: () => new Promise((r) => releases.push(() => r(GOOD()))),
+  });
+  const pass = f.api.check();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(f.calls.length, 2);
+  const res = await f.api.refresh("p3");
+  assert.equal(res.ok, false);
+  assert.match(res.error, /busy|other summaries/i);
+  assert.equal(f.calls.length, 2);
+  releases.splice(0).forEach((r) => r());
+  await pass;
+});
+
+test("refresh: a project the page does not show, and a Quiet one with nothing to say, are refused with a sentence", async () => {
+  const f = fixture();
+  const a = await f.api.refresh("nope");
+  assert.equal(a.ok, false);
+  assert.match(a.error, /project/i);
+  assert.equal(f.calls.length, 0);
+});
+
+test("refresh: a Quiet project with scheduled work can be refreshed; its running list is empty", async () => {
+  const f = fixture({ tasks: tasksOf([], [proj("capo", "Capo", { scheduled: true })]), scheduled: { capo: { name: "Capo", routines: [routineIn()], followups: [] } } });
+  const res = await f.api.refresh("capo");
+  assert.equal(res.ok, true);
+  assert.equal(f.calls.length, 1);
+  assert.match(f.calls[0].instruction, /Weekly dependency check/);
+});

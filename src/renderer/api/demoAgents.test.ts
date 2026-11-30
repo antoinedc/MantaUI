@@ -1,9 +1,10 @@
+// @vitest-environment jsdom
 // The "agents" demo state is what the agents-* pixel baselines draw, so its data has to tell one consistent story.
 
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { changeAuthor, changedLineCount, diffRows } from "../agentChange.js";
 import { buildProjectsOverview } from "../agents/fleetView.js";
-import { demoFleet, demoHistory, demoNeedsYou, demoProfile, demoProjectsNeeds, demoProjectsTasks, demoResearchLine } from "./demoAgents.js";
+import { demoAgentsApi, demoFleet, demoHistory, demoNeedsYou, demoProfile, demoProjectsNeeds, demoProjectsTasks, demoResearchLine } from "./demoAgents.js";
 
 const NOW = Date.UTC(2025, 9, 20, 12);
 
@@ -110,5 +111,21 @@ describe("demoAgents", () => {
     expect(demoProfile("seo")).not.toHaveProperty("researchLine");
     expect(demoProfile("seo", true).researchLine).toBe(demoResearchLine);
     expect(demoResearchLine.sources.filter((x) => x.private).map((x) => x.id)).toEqual(["bookface", "bookface-posts"]);
+  });
+
+  describe("the refresh icon's demo answer", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+      window.history.pushState({}, "", "/");
+    });
+
+    it("`&refresh=fail` fails with the same sentence the box writes: a full stop, then the model's reason with a capital — one colon only", async () => {
+      vi.useFakeTimers();
+      window.history.pushState({}, "", "/?demo&refresh=fail");
+      const p = demoAgentsApi.agentsProjectSummaryRefresh();
+      await vi.advanceTimersByTimeAsync(1000);
+      const res = await p;
+      expect(res).toEqual({ ok: false, error: "Couldn’t write a new summary. The model refused: OAuth access token has been revoked." });
+    });
   });
 });

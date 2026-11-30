@@ -11,10 +11,11 @@
 // Every class is written out in full: Tailwind only generates what it can read. Layout comes from the list's own width (container
 // queries on the page column), never from the window.
 
-import { useState } from "react";
-import { AlertCircle, ChevronRight } from "lucide-react";
-import type { AgentInfo, FleetTask } from "../../shared/types";
+import { useEffect, useRef, useState } from "react";
+import { AlertCircle, ChevronRight, RefreshCw } from "lucide-react";
+import type { AgentInfo, FleetTask, ProjectSummaryRefreshResult } from "../../shared/types";
 import { AgentBadge } from "../AgentBadge";
+import { IconButton } from "../IconButton";
 import { SessionDot } from "../SessionRow";
 import { relativeAgo } from "../jobProgress";
 import { fallbackAgentName, projectFactualLine, runningFor, UNREACHABLE_TITLE, updatedLabel, type ProjectsOverviewView } from "./fleetView";
@@ -36,6 +37,11 @@ export type ProjectsViewProps = {
   onDetails: (key: string) => void;
   onOpen: (row: FleetTask) => void;
   onOpenNeeds: () => void;
+  /**
+   * Rewrite one project's summary now (the refresh icon). Resolves when the box has settled it; never throws. Absent: the box (or this client)
+   * can't do it, so no icon is drawn.
+   */
+  onRefreshSummary?: (slug: string) => Promise<ProjectSummaryRefreshResult>;
 };
 
 /** One project's status: always words, never colour alone. A decision is the solid red label. */
@@ -216,6 +222,30 @@ function SummaryBlock({ section, now, moreOpen, onMoreToggle }: { section: Secti
   );
 }
 
+/**
+ * The refresh icon after "Updated …": small, muted, as big as that 12px text. While a write runs (this press, or one the box started itself)
+ * the icon turns and the button is disabled; under reduced motion it does not turn and the "Writing…" word beside it says so instead.
+ */
+function RefreshSummary({ busy, offline, withUpdated, onPress }: { busy: boolean; offline: boolean; /** "Updated …" is shown just before: the word follows it after a dot */ withUpdated: boolean; onPress: () => void }) {
+  return (
+    <span className="inline-flex items-center gap-1">
+      {busy && (
+        <span data-testid="fleet-summary-writing" className="hidden whitespace-nowrap text-meta text-text-muted motion-reduce:inline">
+          {withUpdated ? "· Writing…" : "Writing…"}
+        </span>
+      )}
+      <IconButton
+        size="sm"
+        label="Refresh summary"
+        title={offline ? UNREACHABLE_TITLE : busy ? "Writing a fresh summary…" : "Refresh summary"}
+        icon={<RefreshCw className={busy ? "motion-safe:animate-spin" : undefined} />}
+        disabled={busy || offline}
+        onClick={onPress}
+      />
+    </span>
+  );
+}
+
 const sectionWrap = "min-w-0";
 /** Round 9: the rule sits above each project, so its name, headline and summary read as one block. */
 const ruleAbove = "border-t border-border-subtle pt-5";
@@ -235,6 +265,44 @@ export function ProjectsView(props: ProjectsViewProps) {
       else next.delete(slug);
       return next;
     });
+  // the refresh icon: which projects are being rewritten because of a press here, and the reason of the last refusal (until the next press)
+  const { onRefreshSummary } = props;
+  const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set());
+  // `at`: the project's stored summary time when the reason was shown — a newer one (the box wrote it itself) means the reason is out of date
+  const [refreshErrors, setRefreshErrors] = useState<Readonly<Record<string, { text: string; at: number }>>>({});
+  const writtenAt = useRef<Record<string, number>>({});
+  writtenAt.current = Object.fromEntries(overview.sections.map((s) => [s.slug, s.summary?.writtenAt ?? 0]));
+  const inFlight = useRef(new Set<string>());
+  const refocus = useRef<string | null>(null);
+  const pressRefresh = async (slug: string) => {
+    if (!onRefreshSummary || inFlight.current.has(slug)) return;
+    inFlight.current.add(slug);
+    setPending((p) => new Set(p).add(slug));
+    setRefreshErrors(({ [slug]: _gone, ...rest }) => rest);
+    let res: ProjectSummaryRefreshResult;
+    try {
+      res = await onRefreshSummary(slug);
+    } catch (e) {
+      res = { ok: false, error: `Couldn’t refresh the summary: ${e instanceof Error ? e.message : String(e)}` };
+    }
+    inFlight.current.delete(slug);
+    refocus.current = slug;
+    setPending((p) => {
+      const next = new Set(p);
+      next.delete(slug);
+      return next;
+    });
+    if (!res.ok) setRefreshErrors((m) => ({ ...m, [slug]: { text: res.error, at: writtenAt.current[slug] ?? 0 } }));
+  };
+  // a disabled button drops the keyboard focus: give it back to the icon that was pressed once it can be pressed again
+  useEffect(() => {
+    const slug = refocus.current;
+    if (!slug || pending.has(slug)) return;
+    refocus.current = null;
+    if (document.activeElement && document.activeElement !== document.body) return;
+    const section = [...document.querySelectorAll<HTMLElement>('[data-testid="fleet-project"]')].find((el) => el.dataset.project === slug);
+    section?.querySelector<HTMLElement>('button[aria-label="Refresh summary"]:not(:disabled)')?.focus();
+  }, [pending]);
   const working = { now, offline: props.offline, infoOf: props.infoOf, canOpen: props.canOpen, busyId: props.busyId, onDetails: props.onDetails, onOpen: props.onOpen };
   return (
     <>
@@ -264,12 +332,22 @@ export function ProjectsView(props: ProjectsViewProps) {
                     {s.name}
                   </h2>
                   <Status waiting={s.status === "waiting"} />
-                  {updated && (
-                    <span data-testid="fleet-summary-by" className="ml-auto whitespace-nowrap text-meta tabular-nums text-text-muted" title={BY_TITLE}>
-                      {updated}
+                  {(updated || onRefreshSummary) && (
+                    <span className="ml-auto inline-flex items-center gap-1">
+                      {updated && (
+                        <span data-testid="fleet-summary-by" className="whitespace-nowrap text-meta tabular-nums text-text-muted" title={BY_TITLE}>
+                          {updated}
+                        </span>
+                      )}
+                      {onRefreshSummary && <RefreshSummary busy={pending.has(s.slug) || s.summary?.state === "writing"} offline={props.offline} withUpdated={updated != null} onPress={() => void pressRefresh(s.slug)} />}
                     </span>
                   )}
                 </div>
+                {refreshErrors[s.slug] && (s.summary?.writtenAt ?? 0) <= refreshErrors[s.slug].at && (
+                  <p role="alert" data-testid="fleet-summary-refresh-error" className="m-0 mt-2 break-words text-meta text-danger">
+                    {refreshErrors[s.slug].text}
+                  </p>
+                )}
                 <SummaryBlock section={s} now={now} moreOpen={openMore.has(s.slug)} onMoreToggle={(open) => setMore(s.slug, open)} />
                 {s.decision && <DecisionCard decision={s.decision} now={now} onOpenNeeds={onOpenNeeds} />}
                 {s.question && (

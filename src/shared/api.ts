@@ -49,6 +49,7 @@ import type {
   AgentChangeEvent,
   AgentFleet,
   FleetTasks,
+  ProjectSummaryRefreshResult,
   AgentProfile,
   AgentTrial,
   AgentSeat,
@@ -2037,6 +2038,8 @@ export interface Api {
   agentsNeedsYou(): Promise<NeedsYou>;
   /** The Fleet page: what is in progress or paused by the user, and what ended today (Fleet redesign 2026-11-28). */
   agentsTasks(): Promise<FleetTasks>;
+  /** The Projects page's refresh icon: rewrite one project's summary now (skips the 15-minute wait). Resolves when the write has settled. */
+  agentsProjectSummaryRefresh(input: { slug: string }): Promise<ProjectSummaryRefreshResult>;
   agentsReviewDone(input: { jobId: string }): Promise<{ ok: true }>;
   agentsFleet(): Promise<AgentFleet>;
   agentsFleetSeen(): Promise<{ ok: true }>;

@@ -1478,3 +1478,28 @@ test("profile: the Tests tab reads this agent's trials from the trials module; n
     await f.cleanup();
   }
 });
+
+test("fleetTasks says whether the box can refresh a project's summary (`summaryRefresh`); refreshProjectSummary hands the slug to the writer and returns its outcome", async () => {
+  const asked = [];
+  const f = await fixture({ extra: { projectSummaries: { viewAll: async () => ({}), refresh: async (slug) => (asked.push(slug), { ok: true }) } } });
+  try {
+    await f.engine.init();
+    assert.equal((await f.engine.fleetTasks()).summaryRefresh, true);
+    assert.deepEqual(await f.engine.refreshProjectSummary({ slug: "site-aaaaaaaaaa" }), { ok: true });
+    assert.deepEqual(asked, ["site-aaaaaaaaaa"]);
+    // a slug that is not a project id is refused before the writer hears of it
+    await assert.rejects(() => f.engine.refreshProjectSummary({ slug: "../x" }), /project/i);
+    await assert.rejects(() => f.engine.refreshProjectSummary({}), /project/i);
+    assert.equal(asked.length, 1);
+  } finally {
+    await f.cleanup();
+  }
+  const old = await fixture({ extra: { projectSummaries: { viewAll: async () => ({}) } } });
+  try {
+    await old.engine.init();
+    assert.equal((await old.engine.fleetTasks()).summaryRefresh, undefined, "no writer to ask: the page must not offer the button");
+    await assert.rejects(() => old.engine.refreshProjectSummary({ slug: "site-aaaaaaaaaa" }), /summar/i);
+  } finally {
+    await old.cleanup();
+  }
+});

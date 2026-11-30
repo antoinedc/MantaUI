@@ -2936,6 +2936,8 @@ export function buildHandlers({
     "agents:needs-you": () => agentsCall("needs-you", (a) => a.needsYou()),
     // Fleet redesign (2026-11-28): the Fleet page's one read — running / paused-by-you tasks and today's ended ones
     "agents:tasks": () => agentsCall("tasks", (a) => a.fleetTasks()),
+    // the Projects page's refresh icon: rewrite one project's summary now; resolves when the write has settled ({ok} or {ok:false, error})
+    "agents:project-summary-refresh": (input) => agentsCall("project-summary-refresh", (a) => a.refreshProjectSummary(input)),
     "agents:review-done": (input) => agentsCall("review-done", (a) => a.reviewDone(input && typeof input === "object" ? input.jobId : input)),
     "agents:fleet": () => agentsCall("fleet", (a) => a.fleet()),
     "agents:fleet-seen": () => agentsCall("fleet-seen", (a) => a.fleetSeen()),
