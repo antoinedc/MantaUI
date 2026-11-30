@@ -486,6 +486,29 @@ test("context report: a dispatch names the parts of its prompt (seat brief, rese
   }
 });
 
+test("trialDispatch: the prompt of a trial case is the one a real task of that agent in that project gets (same seat brief, same research rules), parts included", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    await f.engine.seatAdd({ slug: "dev", project: SITE, brief: "Use pnpm." });
+    await f.engine.dispatch(dispatchInput({ text: "fix the build" }));
+    const real = f.w.startJobs[0].prompt;
+    const trial = await f.engine.trialDispatch({ agentSlug: "dev", project: SITE, task: "fix the build" });
+    assert.equal(trial.prompt, real);
+    const kinds = trial.parts.map((p) => p.kind).sort();
+    assert.deepEqual(kinds, ["research-rules", "seat-brief"]);
+    // a project the agent has no seat in, an unknown agent, a malformed project: just the task and the rules, never a throw
+    const bare = await f.engine.trialDispatch({ agentSlug: "dev", project: API, task: "t" });
+    assert.doesNotMatch(bare.prompt, /Your brief for this project/);
+    const nobody = await f.engine.trialDispatch({ agentSlug: "nobody", project: SITE, task: "t" });
+    assert.match(nobody.prompt, /^t\n/);
+    const odd = await f.engine.trialDispatch({ agentSlug: "dev", project: "../x", task: "t" });
+    assert.doesNotMatch(odd.prompt, /Your brief/);
+  } finally {
+    await f.cleanup();
+  }
+});
+
 // ---------------------------------------------------------------------------
 // the fleet read model (§5.3), needs you (§2.1), the recap (§6.4)
 // ---------------------------------------------------------------------------

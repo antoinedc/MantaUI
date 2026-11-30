@@ -69,6 +69,10 @@ async function rig(over = {}) {
     status: " M a.txt\n?? b.txt\n",
     config: { cfg: { agent: {} }, edits: [], reloads: 0 },
     scanLeak: false,
+    dispatches: [],
+    assigned: [],
+    forgotten: [],
+    contextDirs: [],
     outcome: "succeeded", // how a session ends; "hang" never ends
     clock: 1_700_000_000_000,
     timers: [],
@@ -80,6 +84,7 @@ async function rig(over = {}) {
     const oc = {
       createSession: async (i) => (w.created.push(i), { id: i.id }),
       sendPrompt: async (i) => {
+        w.order.push(`prompt:${i.sessionId}`);
         w.prompts.push(i);
         if (w.outcome !== "hang") queueMicrotask(() => t.observeRaw({ type: `session.execution.${w.outcome}`, data: { sessionID: i.sessionId } }));
       },
@@ -102,7 +107,14 @@ async function rig(over = {}) {
           return w.refused ? { refused: w.refused } : { job: { id: jobId, childSessionID: b.sessionID, parentDirectory: "/repo/shop" }, stamp: { rootJobId }, childSessionID: b.sessionID, tool };
         },
         trialPlan: async (input, { dir }) => (w.planDir = dir, w.planError ? { error: w.planError } : input.action !== "create" && input.action !== "update" ? { error: 'action must be "create" or "update"' } : { ...w.plan, dir }),
+        // what a real task of the agent in that project is given: the agent's own seat brief and learned rules around the task text
+        trialDispatch: async (a) => (w.dispatches.push(a), { prompt: `${a.task}\n\n---\nYour brief for this project:\nSEAT`, parts: [{ kind: "seat-brief", bytes: 4 }, { kind: "research-rules", bytes: 1621 }] }),
       }),
+      knowledge: {
+        assign: async (a) => (w.order.push(`assign:${a.sessionID}`), w.assigned.push(a), { ok: true }),
+        forget: async (a) => w.forgotten.push(a),
+      },
+      contextFiles: async (dir) => (w.contextDirs.push(dir), [{ kind: "agents-md", name: `${dir}/AGENTS.md`, bytes: 292_000 }]),
       oc,
       gitRun: async (args) => {
         w.git.push(args);
@@ -254,6 +266,92 @@ test("a case runs as a headless internal session in a private scratch repo when 
     assert.equal(Object.hasOwn(c, "transcript"), false, "the transcript is read with agent_trial_read");
     // the status the server read went through the hook-safe flags too
     assert.deepEqual(gitCalls(f, "status")[0].slice(0, 4), GIT_SAFE);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("a case is given what a real task of that agent in that project is given: its dispatch text, the job wrapper with the limits, and the project's briefing", async () => {
+  const f = await rig();
+  try {
+    const { trialId } = await f.t.create(f.input({ agent: "seo-reviewer", cases: [f.caseOf("main", { task: "Review the home page.", project: "shop" })] }));
+    const r = await settle(f.t, trialId);
+    assert.equal(r.ok, true, r.error);
+    assert.deepEqual(f.w.dispatches, [{ agentSlug: "seo-reviewer", project: "shop", task: "Review the home page." }]);
+    const text = f.w.prompts[0].text;
+    assert.match(text, /^Review the home page\./);
+    assert.match(text, /Your brief for this project:\nSEAT/);
+    assert.match(text, /You are running as a background job/, "the same wrapper a real task has");
+    assert.match(text, /progress_report/);
+    assert.match(text, /You can read and search, but you cannot edit files or run commands/, "isolation none → read-only wrapper");
+    // the briefing: pinned to the case's PROJECT (not its throwaway copy) before the first prompt, released at the end
+    const sid = f.w.created[0].id;
+    assert.deepEqual(f.w.assigned, [{ sessionID: sid, slug: "shop" }]);
+    assert.ok(f.w.order.indexOf(`assign:${sid}`) < f.w.order.indexOf(`prompt:${sid}`), "assigned before the agent is prompted");
+    assert.deepEqual(f.w.forgotten, [{ sessionID: sid }]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("a case without a project (a scratch repo) gets no briefing pin; a failing pin or dispatch lookup never fails the case", async () => {
+  const f = await rig();
+  try {
+    const { trialId } = await f.t.create(f.input({ cases: [f.caseOf("main", { task: "Review the home page." })] }));
+    const r = await settle(f.t, trialId);
+    assert.equal(r.state, "done");
+    assert.deepEqual(f.w.assigned, []);
+  } finally {
+    await f.cleanup();
+  }
+  const g = await rig();
+  try {
+    const t = g.make({
+      knowledge: { assign: async () => { throw new Error("db down"); }, forget: async () => { throw new Error("db down"); } },
+      agents: () => ({ trialPlan: async (input, { dir }) => ({ ...g.w.plan, dir }), bindArchitect: async (b, tool) => ({ job: { id: "job1", childSessionID: b.sessionID, parentDirectory: "/repo/shop" }, stamp: { rootJobId: "job1" }, childSessionID: b.sessionID, tool }), trialDispatch: async () => { throw new Error("no engine"); } }),
+    });
+    const { trialId } = await t.create(g.input({ cases: [g.caseOf("main", { task: "Review the home page.", project: "shop" })] }));
+    const r = await settle(t, trialId);
+    assert.equal(r.state, "done", r.error);
+    assert.match(g.w.prompts[0].text, /^Review the home page\./, "the plain task, wrapped, when the engine can't compose it");
+  } finally {
+    await g.cleanup();
+  }
+});
+
+test("context report: each case records the instruction files of ITS folder and the parts it was given; the briefing is added when it is applied", async () => {
+  const f = await rig();
+  try {
+    const { trialId } = await f.t.create(f.input({ agent: "seo-reviewer", cases: [f.caseOf("main", { task: "Review the home page.", project: "shop" })] }));
+    const r = await settle(f.t, trialId);
+    const rep = r.cases[0].contextReport;
+    const sid = f.w.created[0].id;
+    assert.deepEqual(f.w.contextDirs, [f.w.created[0].directory]);
+    const by = Object.fromEntries(rep.sources.map((x) => [x.kind, x.bytes]));
+    assert.equal(by["agents-md"], 292_000);
+    assert.equal(by["seat-brief"], 4);
+    assert.equal(by["research-rules"], 1621);
+    assert.ok(by["job-boilerplate"] > 0);
+    assert.ok(by.request > 0);
+    assert.equal(rep.bytes, rep.sources.reduce((n, x) => n + x.bytes, 0));
+    assert.ok(sid);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("noteContextPart: adds a late source to the case that owns the session while it runs; unknown sessions are ignored", async () => {
+  const f = await rig();
+  try {
+    f.w.outcome = "hang";
+    const { trialId } = await f.t.create(f.input({ agent: "seo-reviewer", cases: [f.caseOf("main", { task: "Review the home page.", project: "shop" })] }));
+    await until(() => f.w.prompts.length === 1);
+    const sid = f.w.created[0].id;
+    assert.equal(await f.t.noteContextPart(sid, { kind: "knowledge-briefing", bytes: 5800 }), true);
+    assert.equal(await f.t.noteContextPart("ses_nobody", { kind: "knowledge-briefing", bytes: 5800 }), false);
+    const v = f.t.view(trialId).cases[0].contextReport;
+    assert.equal(v.sources.find((x) => x.kind === "knowledge-briefing").bytes, 5800);
+    await f.t.abortForJob?.("job1");
   } finally {
     await f.cleanup();
   }
