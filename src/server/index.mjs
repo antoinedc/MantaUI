@@ -8,6 +8,7 @@
 
 import { createServer } from "node:http";
 import { startMemoryGauge } from "./memoryGauge.mjs";
+import { handleHeapSnapshotsAtBoot } from "./heapSnapshots.mjs";
 import { resolvePipelineSession, isInternalSession, internalSessionIds, noteInternalSessionDeleted, pruneInternalSessions } from "./internalSessions.mjs";
 import { withInternalMarker } from "./internalSessionMarker.mjs";
 import { resolvePlanParent } from "./ctoAct.mjs";
@@ -2668,6 +2669,11 @@ void stopInternalSessionPruner;
 // eslint-disable-next-line no-unused-vars
 const stopMemoryGauge = startMemoryGauge();
 void stopMemoryGauge;
+
+// Out-of-memory forensics (src/server/heapSnapshots.mjs): sweep the snapshot directory (newest 1, 14 days), log the one a previous crash left,
+// and ask V8 for ONE snapshot near the heap limit — only when the disk has heap limit x 1.5 + 1 GB free (else one line says why).
+// The service starts node with --diagnostic-dir only. Private (0700), never uploaded. Never throws.
+void handleHeapSnapshotsAtBoot();
 
 // Agents, Phase 1 (src/server/agents.mjs): named agents you can @mention. Built-ins are installed and every valid agent
 // is compiled into opencode.jsonc at boot; a failure is logged and never blocks startup (`agents:list` retries).
