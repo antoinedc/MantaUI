@@ -7,7 +7,7 @@
 // one less auth surface.
 
 import { createServer } from "node:http";
-import { resolvePipelineSession, isInternalSession, internalSessionIds } from "./internalSessions.mjs";
+import { resolvePipelineSession, isInternalSession, internalSessionIds, noteInternalSessionDeleted, pruneInternalSessions } from "./internalSessions.mjs";
 import { withInternalMarker } from "./internalSessionMarker.mjs";
 import { resolvePlanParent } from "./ctoAct.mjs";
 import { readSegmentEvidence } from "./ctoSegmentEvidence.mjs";
@@ -4479,6 +4479,8 @@ const stopOpencodePump = oc.subscribeEvents((raw) => {
       boxTimeZone.poke(); // a timezone restart may be owed; this is the moment to re-check
     }
     if (evt.type === "session.deleted" && evt.properties?.sessionID) commandCorrelator.forgetSession(evt.properties.sessionID);
+    // A deleted session's provenance tombstone starts its (long) retirement clock: the pruner asks opencode about it next.
+    if (evt.type === "session.deleted") noteInternalSessionDeleted(evt.properties?.sessionID);
     // Shared knowledge: a deleted session's capture tracking is dropped (the adapted lifecycle event is the reliable signal).
     if (evt.type === "session.deleted") knowledgeEngine.observeRaw(evt);
     try {
