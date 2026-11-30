@@ -969,6 +969,58 @@ export function createRoutinesEngine(deps) {
       });
   }
 
+  /**
+   * What the Projects overview's summary writer is told about scheduled work (spec 2026-11-29-fleet-projects-overview.md §13.2): the ENABLED
+   * routines that run on their own (Manta's housekeeping kinds, disabled ones and a routine moved into a chat are not among them — a moved
+   * one is its follow-up) with their last run, and the ENABLED scheduled tasks (follow-ups) with the chat each runs in. The folder of each is
+   * returned as it is; mapping it to a project is the caller's (the same `projectOfDir` the Fleet read uses). Read-only.
+   * @returns {Promise<{routines: Array<{id: string, name: string, cron: string, directory: string, nextAt: number|null, lastRun: {id: string, status: string, title: string|null}|null}>,
+   *   followups: Array<{id: string, label: string, chat: string, cron: string, recurring: boolean, sessionID: string, directory: string, nextAt: number|null}>}>}
+   */
+  async function scheduledWork() {
+    const [store, projs, jobs] = await Promise.all([readStore(), projects(), followupJobs()]);
+    const routines = store.routines
+      .filter((r) => r.enabled !== false && !isInternalKind(r.kind) && r.destination?.type !== "session")
+      .map((r) => {
+        let last = null;
+        for (const run of store.runs) if (run.routineId === r.id && (!last || run.seq > last.seq)) last = run;
+        return {
+          id: r.id,
+          name: r.name,
+          cron: r.cron,
+          directory: r.directory ?? "",
+          nextAt: r.nextRunAt ?? null,
+          lastRun: last ? { id: last.id, status: last.status, title: last.report?.title ?? null } : null, // a REPORT's title only: a run's raw error text goes to a model nowhere
+        };
+      });
+    const live = (jobs ?? []).filter((j) => !j.disabled);
+    const directoryOf = new Map(live.map((j) => [j.id, j.directory ?? ""]));
+    const followups = (await followupRows(live, projs)).map((row) => ({
+      id: row.id,
+      label: row.label,
+      chat: row.sessionName ?? "a chat",
+      cron: row.cron,
+      recurring: row.recurring,
+      sessionID: row.sessionID,
+      directory: directoryOf.get(row.id) ?? "",
+      nextAt: row.nextFireAt,
+    }));
+    return { routines, followups };
+  }
+
+  /**
+   * The runs in flight (running or waiting on an answer) by their session id → the instant the run started (the run's own `startedAt`),
+   * for the Fleet page's "how long" of a row whose session is a routine run. Read-only; a run with no recorded start is left out.
+   * @returns {Promise<Record<string, number>>}
+   */
+  async function liveRunStarts() {
+    const out = {};
+    for (const run of (await readStore()).runs) {
+      if ((run.status === "running" || run.status === "needs_input") && run.sessionID && Number.isFinite(run.startedAt) && run.startedAt > 0) out[run.sessionID] = run.startedAt;
+    }
+    return out;
+  }
+
   // ---- CRUD ------------------------------------------------------------------
   /** A routine's agent: null (none) or the slug of a valid specialist; anything else is a sentence. */
   async function checkAgent(value) {
@@ -2134,6 +2186,8 @@ export function createRoutinesEngine(deps) {
     summary,
     get,
     list,
+    scheduledWork,
+    liveRunStarts,
     create,
     createInternal,
     update,

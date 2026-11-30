@@ -18,6 +18,28 @@ export function createInternalSessions({ store = internalSessionsStore, now = Da
   let snapshot, loading, projectsFlight;
   let lastReport = -Infinity;
 
+  // ---- durable registration: group commit -------------------------------------------------------------------------
+  // Every registration used to read and rewrite the WHOLE id list (287 KB at 7.5k ids). Registrations that arrive while
+  // a write is running now share the next one: it takes the pending ids when it STARTS, so each caller's promise
+  // resolves only after a write that contains its id (the read barrier below still waits on exactly that promise).
+  let pendingAdds = new Set();
+  let queuedWrite = null;
+  let writeTail = Promise.resolve();
+  function commitId(sid) {
+    pendingAdds.add(sid);
+    if (!queuedWrite) {
+      const run = writeTail.then(async () => {
+        queuedWrite = null;
+        const batch = pendingAdds;
+        pendingAdds = new Set();
+        await patchStore(store, (fresh) => ({ ids: [...new Set([...ids(fresh), ...batch])] }));
+      });
+      queuedWrite = run;
+      writeTail = run.catch(() => {});
+    }
+    return queuedWrite;
+  }
+
   async function bounded(promise) {
     let timer;
     try {
@@ -45,7 +67,7 @@ export function createInternalSessions({ store = internalSessionsStore, now = Da
         if (typeof sid === "string" && sid) {
           internal.add(sid);
           snapshot?.ids.add(sid);
-          await patchStore(store, (fresh) => ({ ids: [...new Set([...ids(fresh), sid])] }));
+          await commitId(sid);
         }
       } finally {
         generations.set(store, (generations.get(store) ?? 0) + 1);
@@ -143,7 +165,82 @@ export function createInternalSessions({ store = internalSessionsStore, now = Da
     return info;
   }
 
-  return { beginInternalSession, isInternalSession, resolvePipelineSession, internalSessionIds };
+  // ---- bounding the id list ---------------------------------------------------------------------------------------
+  // The ids are tombstones: "deleting a session is not permission to reinterpret a late event as human activity". A
+  // tombstone only has a job while its session can still produce something a reader would classify, so an id is dropped
+  // ONLY when opencode confirms the session is gone ("missing", never "unknown" or a failed read) on two checks at least
+  // `graceMs` apart — the first starts the clock (`gone[id]`, persisted beside the ids so a restart keeps it), and
+  // a session found again resets it. A session that still exists is never forgotten. Every reader was checked: they all
+  // ask about sessions that exist in opencode's store (V2 deletes a session's messages with it, so a scan can no longer
+  // meet one of its rows), and an event for a deleted session can only arrive moments after the deletion.
+  const deletedHints = new Set(); // ids seen deleted by the event stream: checked first
+  let cursor = 0;
+  function noteDeleted(sid) {
+    if (typeof sid !== "string" || !sid) return;
+    deletedHints.add(sid);
+    if (deletedHints.size > 1000) deletedHints.delete(deletedHints.values().next().value);
+  }
+
+  /**
+   * One bounded pass: ask `exists(sid)` ("found" | "missing" | "unknown") about up to `batch` ids (those just seen deleted
+   * first, then the rest in rotation) and apply the answers under the store lock, so a registration made meanwhile is
+   * never lost. Returns how many ids were checked and dropped.
+   * @param {{ exists: (sid: string) => Promise<"found"|"missing"|"unknown">, graceMs?: number, batch?: number }} a
+   */
+  async function pruneOnce({ exists, graceMs = 6 * 3_600_000, batch = 100 } = /** @type {any} */ ({})) {
+    const current = ids(await store.load());
+    if (current.length === 0) return { checked: 0, removed: 0 };
+    const inStore = new Set(current);
+    const pick = [];
+    for (const sid of deletedHints) {
+      if (pick.length >= batch) break;
+      if (inStore.has(sid)) pick.push(sid);
+    }
+    deletedHints.clear();
+    const chosen = new Set(pick);
+    if (cursor >= current.length) cursor = 0;
+    for (let n = 0; n < current.length && chosen.size < batch; n++) {
+      const sid = current[(cursor + n) % current.length];
+      chosen.add(sid);
+    }
+    cursor = (cursor + Math.max(0, chosen.size - pick.length)) % current.length;
+    const answers = new Map();
+    const queue = [...chosen];
+    await Promise.all(Array.from({ length: Math.min(5, queue.length) }, async () => {
+      for (let sid = queue.shift(); sid !== undefined; sid = queue.shift()) {
+        let answer = "unknown";
+        try { answer = await exists(sid); } catch { /* a failed read keeps the id */ }
+        answers.set(sid, answer === "found" || answer === "missing" ? answer : "unknown");
+      }
+    }));
+    const t = now();
+    const dropped = new Set();
+    await patchStore(store, (fresh) => {
+      const before = fresh.gone && typeof fresh.gone === "object" ? fresh.gone : {};
+      const gone = { ...before };
+      for (const [sid, answer] of answers) {
+        if (answer === "found") delete gone[sid];
+        else if (answer === "missing") {
+          if (gone[sid] === undefined) gone[sid] = t;
+          else if (t - gone[sid] >= graceMs) dropped.add(sid);
+        }
+      }
+      const kept = ids(fresh).filter((sid) => !dropped.has(sid));
+      const keptSet = new Set(kept); // a Set: with thousands of ids and as many bookkeeping entries, includes() made this pass quadratic
+      for (const sid of dropped) delete gone[sid];
+      for (const sid of Object.keys(gone)) if (!keptSet.has(sid)) delete gone[sid];
+      if (dropped.size === 0 && JSON.stringify(gone) === JSON.stringify(before)) return {};
+      return { ids: kept, gone: Object.keys(gone).length > 0 ? gone : undefined };
+    });
+    if (dropped.size > 0) {
+      for (const sid of dropped) internal.delete(sid);
+      generations.set(store, (generations.get(store) ?? 0) + 1);
+      snapshot = null;
+    }
+    return { checked: answers.size, removed: dropped.size };
+  }
+
+  return { beginInternalSession, isInternalSession, resolvePipelineSession, internalSessionIds, noteDeleted, pruneOnce };
 }
 
-export const { beginInternalSession, isInternalSession, resolvePipelineSession, internalSessionIds } = createInternalSessions();
+export const { beginInternalSession, isInternalSession, resolvePipelineSession, internalSessionIds, noteDeleted: noteInternalSessionDeleted, pruneOnce: pruneInternalSessions } = createInternalSessions();

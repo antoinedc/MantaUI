@@ -49,9 +49,12 @@ const SELECT =
 
 type Confirm = { title: string; body: ReactNode; confirmLabel: string; run: () => Promise<void> };
 
-export function SecretsSettings({ onNavigated }: {
+export function SecretsSettings({ onNavigated, addKey, onAddKeyUsed }: {
   /** Called after "Open chat" activates a window, so Settings can close. */
   onNavigated: () => void;
+  /** Open the add form on this name (Research sources' "Add it in Secrets"); `onAddKeyUsed` tells the caller it has been taken. */
+  addKey?: string;
+  onAddKeyUsed?: () => void;
 }) {
   const projects = useStore((s) => s.projects);
   const activateWindow = useStore((s) => s.activateWindow);
@@ -62,7 +65,11 @@ export function SecretsSettings({ onNavigated }: {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<ScopeFilter>("all");
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [addOpen, setAddOpen] = useState(false);
+  const [addOpen, setAddOpen] = useState(addKey != null);
+  const [addInitialKey, setAddInitialKey] = useState(addKey ?? "");
+  useEffect(() => {
+    if (addKey != null) onAddKeyUsed?.();
+  }, [addKey, onAddKeyUsed]);
   const [confirm, setConfirm] = useState<Confirm | null>(null);
   const [confirming, setConfirming] = useState(false);
   // Whether each windowless session still exists (see groupSecrets). Until it
@@ -282,7 +289,7 @@ export function SecretsSettings({ onNavigated }: {
           ]}
         />
         <span className="ml-auto">
-          <Button tone="primary" onClick={() => setAddOpen(true)}>+ Add secret</Button>
+          <Button tone="primary" onClick={() => { setAddInitialKey(""); setAddOpen(true); }}>+ Add secret</Button>
         </span>
       </div>
 
@@ -368,6 +375,7 @@ export function SecretsSettings({ onNavigated }: {
 
       {addOpen && (
         <AddSecretDialog
+          initialKey={addInitialKey}
           all={list}
           onClose={() => setAddOpen(false)}
           onAdded={() => { setAddOpen(false); setActionError(null); void refresh(); }}
@@ -386,8 +394,10 @@ export function SecretsSettings({ onNavigated }: {
   );
 }
 
-function AddSecretDialog({ all, onClose, onAdded }: {
+function AddSecretDialog({ all, initialKey = "", onClose, onAdded }: {
   all: SecretMeta[];
+  /** The name the form starts on (a missing secret's). */
+  initialKey?: string;
   onClose: () => void;
   onAdded: () => void;
 }) {
@@ -397,7 +407,7 @@ function AddSecretDialog({ all, onClose, onAdded }: {
     scope: "shared",
     project: projects[0]?.tmuxSession ?? "",
     sessionID: chats[0]?.sessionID ?? "",
-    key: "",
+    key: initialKey,
     value: "",
     hint: "",
   });

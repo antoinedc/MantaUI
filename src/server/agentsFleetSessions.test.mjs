@@ -53,12 +53,14 @@ const shape = ({ rounds = [], projects = [], status = STATUS, agentOfSession = (
     ...over,
   });
 
-test("a subagent's job is not a row: the chat that started it is, and the job is listed in that row's subs", () => {
+test("a handed-off agent task under a chat is its OWN task row; the chat that started it is a row too, and does not list it", () => {
   const j = job({ id: "j1", title: "Build the Fleet fixes" });
   const projects = [project([node("ses_chat", { children: [node("ses_j1", { kind: "virtual", windowIndex: null, title: "Session", job: { id: "j1", status: "running", origin: "delegate" } })] })])];
   const out = shape({ rounds: [j], projects });
-  assert.equal(out.running.length, 1);
-  const [row] = out.running;
+  assert.equal(out.running.length, 2);
+  const task = out.running.find((r) => r.kind === "task");
+  assert.deepEqual([task.key, task.jobId, task.title, task.agentSlug, task.sessionId, task.window], ["j1", "j1", "Build the Fleet fixes", "dev", "ses_j1", null]);
+  const row = out.running.find((r) => r.kind === "chat");
   assert.equal(row.kind, "chat");
   assert.equal(row.key, "ses_chat");
   assert.equal(row.sessionId, "ses_chat");
@@ -66,7 +68,7 @@ test("a subagent's job is not a row: the chat that started it is, and the job is
   assert.equal(row.title, "Fleet fix", "the session's own title, as the sidebar shows it");
   assert.equal(row.status, "in-progress");
   assert.deepEqual(row.window, { tmuxSession: "manta", index: 1 });
-  assert.deepEqual(row.subs, [{ key: "j1", title: "Build the Fleet fixes", status: "in-progress", jobId: "j1", agentSlug: "dev" }]);
+  assert.deepEqual(row.subs, [], "the task is a row, not a sub");
 });
 
 test("a chat that is running is a row, with the agent that runs it ('manta' for a plain chat) and the project's name", () => {
@@ -101,16 +103,16 @@ test("a terminal window (no session) is never a row", () => {
   assert.deepEqual(shape({ projects, status: { null: { running: true, busy: true } } }).running, []);
 });
 
-test("an idle chat whose only helper job was paused by the user is a 'paused by you' row; the job carries the Resume", () => {
+test("an idle chat whose only agent task was paused by the user has no row; the task is a 'paused by you' task row with its own Resume", () => {
   const j = job({ id: "jp", status: "paused", pausedAt: NOW - 2 * HOUR, finishedAt: null });
   const projects = [project([node("ses_idle", { windowIndex: 2, title: "Old chat", children: [node("ses_jp", { kind: "virtual", windowIndex: null, job: { id: "jp", status: "paused", origin: "delegate" } })] })])];
   const out = shape({ rounds: [j], projects });
   assert.equal(out.running.length, 1);
   const [row] = out.running;
   assert.equal(row.status, "paused-by-you");
-  assert.equal(row.kind, "chat");
-  assert.equal(row.jobId, "");
-  assert.deepEqual(row.subs, [{ key: "jp", title: "Build the Fleet fixes", status: "paused-by-you", jobId: "jp", agentSlug: "dev" }]);
+  assert.equal(row.kind, "task");
+  assert.equal(row.jobId, "jp");
+  assert.equal(row.pausedAt, NOW - 2 * HOUR);
 });
 
 test("a job that is itself a top-level session is a task row: its job title, its specialist, Stop and Resume apply to it", () => {
@@ -132,14 +134,14 @@ test("title fallbacks: a job's own title rules, the session title, then 'Untitle
   assert.equal(shape({ projects: [untitled] }).running[0].title, "Untitled session");
   const j = job({ id: "j2", title: undefined, name: "build-the-fleet-needs-you-redesign", request: "Build the Fleet / Needs you redesign" });
   const projects = [project([node("ses_chat", { children: [node("ses_j2", { kind: "virtual", windowIndex: null, title: "Session", job: { id: "j2", status: "running", origin: "delegate" } })] })])];
-  assert.equal(shape({ rounds: [j], projects }).running[0].subs[0].title, "Build the Fleet / Needs you redesign");
+  assert.equal(shape({ rounds: [j], projects }).running.find((r) => r.jobId === "j2").title, "Build the Fleet / Needs you redesign");
   // a subagent session that is not a job record: its own session title
   const sub = project([node("ses_chat", { children: [node("ses_sub", { kind: "virtual", windowIndex: null, title: "Find the pump code", job: null })] })]);
   const status = { ses_chat: { running: true, busy: true }, ses_sub: { running: true, busy: true } };
   assert.deepEqual(shape({ projects: [sub], status }).running[0].subs, [{ key: "ses_sub", title: "Find the pump code", status: "in-progress", jobId: null, agentSlug: null }]);
 });
 
-test("a running specialist job whose session isn't in any tree (a routine run) is a task row; with its parent chat in the tree it folds into that chat", () => {
+test("a running specialist job whose session isn't in any tree (a routine run) is a task row, whether or not its parent chat is in the tree", () => {
   const orphan = job({ id: "ro", parentSessionID: "ses_gone", deliverResult: false, name: "refresh-seo", title: "Refresh @seo" });
   const out = shape({ rounds: [orphan], projects: [project([node("ses_idle", { windowIndex: 2 })], { windows: [{ index: 2, name: "x", paneCurrentPath: "/repo/site", opencodeSessionId: "ses_idle" }] })] });
   assert.equal(out.running.length, 1);
@@ -147,9 +149,9 @@ test("a running specialist job whose session isn't in any tree (a routine run) i
   const folded = job({ id: "rf", parentSessionID: "ses_chat" });
   const projects = [project([node("ses_chat")])];
   const out2 = shape({ rounds: [folded], projects });
-  assert.equal(out2.running.length, 1);
-  assert.equal(out2.running[0].kind, "chat");
-  assert.deepEqual(out2.running[0].subs.map((s) => s.jobId), ["rf"]);
+  assert.equal(out2.running.length, 2);
+  assert.deepEqual(out2.running.map((r) => [r.kind, r.jobId]).sort(), [["chat", ""], ["task", "rf"]]);
+  assert.deepEqual(out2.running.find((r) => r.kind === "chat").subs, []);
 });
 
 test("the one-liner comes from the reader, per session, for chats and job rows alike; none means an empty string", () => {
@@ -285,4 +287,98 @@ test("a chat task whose own session is a tree root keeps ONE row; a chat task wi
   const flat = shape({ rounds: [chatTask()], sessions: null, projectOf: () => SITE });
   assert.equal(flat.running.length, 1);
   assert.equal(flat.running[0].projectName, "Ronda");
+});
+
+// ---------------------------------------------------------------------------
+// Manta hands work to Dev and the Architect (2026-11-28 report: "it's just showing Manta"): each handoff is the AGENT's row, with the
+// task's own title and line, under its project — never folded into Manta's chat row.
+// ---------------------------------------------------------------------------
+
+const handoff = (id, agent, title, over = {}) => job({ id, agent: `agent-${agent}`, title, requestedBy: "manta", parentSessionID: "ses_manta", childSessionID: `ses_${id}`, ...over });
+const virt = (id) => node(`ses_${id}`, { kind: "virtual", windowIndex: null, title: "Session", job: { id, status: "running", origin: "delegate" } });
+const mantaTree = (children) => [node("ses_manta", { title: "Fleet fixes", children })];
+const mantaProject = (tree) => project(tree, { windows: [{ index: 1, name: "Fleet fixes", paneCurrentPath: "/repo/site", opencodeSessionId: "ses_manta" }] });
+
+test("Manta's handoffs to Dev and the Architect are one row each, by their own agent and task title, with their own one-liner — never Manta's text", () => {
+  const dev = handoff("jd", "dev", "Research layer slice 3");
+  const arch = handoff("ja", "architect", "Rework Reviewer and Manta");
+  const projects = [mantaProject(mantaTree([virt("jd"), virt("ja")]))];
+  const lines = { ses_manta: "Handing that to Dev", ses_jd: "Wiring the sources page", ses_ja: "Testing sample reviews" };
+  const out = shape({ rounds: [dev, arch], projects, status: { ses_manta: { running: true, busy: true } }, lineOf: (t) => lines[t.sessionId] ?? "" });
+  assert.equal(out.running.length, 3);
+  const byJob = Object.fromEntries(out.running.filter((r) => r.kind === "task").map((r) => [r.jobId, r]));
+  assert.deepEqual([byJob.jd.agentSlug, byJob.jd.title, byJob.jd.oneLiner, byJob.jd.status], ["dev", "Research layer slice 3", "Wiring the sources page", "in-progress"]);
+  assert.deepEqual([byJob.ja.agentSlug, byJob.ja.title, byJob.ja.oneLiner], ["architect", "Rework Reviewer and Manta", "Testing sample reviews"]);
+  assert.deepEqual([byJob.jd.project, byJob.jd.projectName], ["site-aaaaaaaaaa", "Site"]);
+  assert.deepEqual(byJob.jd.askedBy, { by: "manta", sessionId: "ses_manta" });
+  const manta = out.running.find((r) => r.kind === "chat");
+  assert.deepEqual([manta.agentSlug, manta.subs], ["manta", []]);
+});
+
+test("Manta's own row is there only while Manta itself works: busy only because of a handoff beneath it is not Manta working", () => {
+  const dev = handoff("jd", "dev", "Research layer slice 3");
+  const projects = [mantaProject(mantaTree([virt("jd")]))];
+  const out = shape({ rounds: [dev], projects, status: { ses_manta: { running: false, busy: true }, ses_jd: { running: true, busy: true } } });
+  assert.deepEqual(out.running.map((r) => [r.kind, r.agentSlug, r.jobId]), [["task", "dev", "jd"]]);
+  // a subagent that is not an agent task still keeps its chat's row alive
+  const sub = mantaProject(mantaTree([node("ses_sub", { kind: "virtual", windowIndex: null, title: "Find the pump", job: null })]));
+  const out2 = shape({ rounds: [], projects: [sub], status: { ses_manta: { running: false, busy: true }, ses_sub: { running: true, busy: true } } });
+  assert.deepEqual(out2.running.map((r) => [r.kind, r.key]), [["chat", "ses_manta"]]);
+  assert.equal(out2.running[0].subs.length, 1);
+});
+
+test("a handoff's own subagents are the task row's subs, not rows and not the chat's subs", () => {
+  const dev = handoff("jd", "dev", "Research layer slice 3");
+  const child = node("ses_helper", { kind: "virtual", windowIndex: null, title: "Read the schema", job: null });
+  const tree = mantaTree([{ ...virt("jd"), children: [child] }]);
+  const out = shape({ rounds: [dev], projects: [mantaProject(tree)], status: { ses_manta: { running: true, busy: true }, ses_jd: { running: true, busy: true }, ses_helper: { running: true, busy: true } } });
+  const task = out.running.find((r) => r.jobId === "jd");
+  assert.deepEqual(task.subs.map((s) => [s.title, s.status]), [["Read the schema", "in-progress"]]);
+  assert.deepEqual(out.running.find((r) => r.kind === "chat").subs, []);
+});
+
+// ---- when a row's work started: a real time or none, never 0 / a future time (Fleet → Projects "Working now" timer) ----
+const startedOfRow = (status, over = {}) => {
+  const projects = [project([node("ses_chat")])];
+  const [row] = shape({ projects, status: { ses_chat: { running: true, busy: true, ...status } }, ...over }).running;
+  return row.startedAt;
+};
+
+test("a chat row's start is when the box says its running turn began", () => {
+  assert.equal(startedOfRow({ startedAt: NOW - 9 * MIN }), NOW - 9 * MIN);
+});
+
+test("a chat row the box has no start for (null / 0 / missing) says null — never 0, which the page showed as 498897h", () => {
+  assert.equal(startedOfRow({ startedAt: null }), null);
+  assert.equal(startedOfRow({ startedAt: 0 }), null);
+  assert.equal(startedOfRow({}), null);
+});
+
+test("a start in the future, or not a number, is not a start", () => {
+  assert.equal(startedOfRow({ startedAt: NOW + 5 * MIN }), null);
+  assert.equal(startedOfRow({ startedAt: Number.NaN }), null);
+});
+
+test("a row with no start of its own takes the one the box records elsewhere (a routine run's own start)", () => {
+  const sessions = { startedAtOf: (sid) => (sid === "ses_chat" ? NOW - 4 * MIN : null) };
+  const projects = [project([node("ses_chat")])];
+  const [row] = shapeFleetTasks({
+    rounds: [], now: NOW, slugOfJob: slugOf, projectOf: () => null, verdictOf: () => null, proposalWaiting: () => false, stillNeedsYou: () => false, boxRunning: 0, cap: 10,
+    sessions: { projects, statusOf: () => ({ running: true, busy: true }), agentOfSession: () => null, projectOfDir: () => null, lineOf: () => "", ...sessions },
+  }).running;
+  assert.equal(row.startedAt, NOW - 4 * MIN);
+});
+
+test("a row that is busy only through a subagent beneath it starts when that subagent's work did (the oldest running one)", () => {
+  const projects = [project([node("ses_chat", { children: [node("ses_a", { kind: "virtual", windowIndex: null }), node("ses_b", { kind: "virtual", windowIndex: null })] })])];
+  const status = { ses_chat: { running: false, busy: true }, ses_a: { running: true, busy: true, startedAt: NOW - 3 * MIN }, ses_b: { running: true, busy: true, startedAt: NOW - 20 * MIN } };
+  const [row] = shape({ projects, status }).running;
+  assert.equal(row.startedAt, NOW - 20 * MIN);
+});
+
+test("task rows keep their job's start", () => {
+  const j = job({ id: "jt", parentSessionID: "", startedAt: NOW - 2 * HOUR });
+  const projects = [project([node("ses_jt", { windowIndex: 4, job: { id: "jt", status: "running", origin: "delegate" } })], { windows: [{ index: 4, name: "x", paneCurrentPath: "/repo/site", opencodeSessionId: "ses_jt" }] })];
+  const [row] = shape({ rounds: [j], projects, status: { ses_jt: { running: true, busy: true } } }).running;
+  assert.equal(row.startedAt, NOW - 2 * HOUR);
 });

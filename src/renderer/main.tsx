@@ -96,6 +96,15 @@ async function bootDemo(): Promise<void> {
   ReactDOM.createRoot(document.getElementById("root")!).render(
     <React.StrictMode><App /></React.StrictMode>,
   );
+  // The "research" fixture state IS the Settings page (docs/screens/research): open Settings on it through the same bridge the
+  // composer menus use, retrying until App has mounted the listener (it mounts after the first reads settle).
+  if (demoParams.get("state") === "research") {
+    let tries = 0;
+    const open = window.setInterval(() => {
+      if (document.getElementById("settings-title") || ++tries > 50) return window.clearInterval(open);
+      window.dispatchEvent(new CustomEvent("manta-open-settings", { detail: { section: "research" } }));
+    }, 200);
+  }
 }
 
 async function chooseDesktopTransport(realPreload: PreloadApi): Promise<void> {

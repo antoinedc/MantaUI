@@ -264,13 +264,32 @@ export function createHandoffEngine(deps = {}) {
   };
 
   // ---- persistence ----------------------------------------------------------
+  // Saves run one at a time. Each save deep-clones the whole store (13 MB on a box that has been used for months), so the
+  // clones must not pile up: a save that has to wait behind another is shared — every persist() made while it waits joins
+  // it, and it clones the state only when it starts, so it covers all of those changes at once. (Before, every call queued
+  // its own clone; ~500 hidden one-shot sessions created and deleted in 30 minutes outran the writer and the queue grew
+  // to 4 GB.) When nothing is running the snapshot is still taken at call time, exactly as before.
   let saveTail = Promise.resolve();
+  let activeSaves = 0; // created and not finished (queued or running)
+  let queuedSave = null; // a save waiting behind another one, that later calls join
+  const cloneState = () => JSON.parse(JSON.stringify(state));
   function persist() {
-    const snapshot = JSON.parse(JSON.stringify(state));
     successorsBackfilled = false;
-    const p = saveTail.then(() => save(snapshot));
-    saveTail = p.catch(() => {});
-    return p;
+    if (queuedSave) return queuedSave.promise;
+    const eager = activeSaves === 0 ? cloneState() : null;
+    const entry = { promise: null };
+    activeSaves++;
+    if (activeSaves > 1) queuedSave = entry;
+    entry.promise = saveTail.then(async () => {
+      if (queuedSave === entry) queuedSave = null;
+      try {
+        return await save(eager ?? cloneState());
+      } finally {
+        activeSaves--;
+      }
+    });
+    saveTail = entry.promise.catch(() => {});
+    return entry.promise;
   }
   const replacedAt = (rec) => Boolean(state.links[rec?.fromSessionId]?.replacedBy);
   /** The ONLY way a record leaves the engine: the public view, with whether its source session was replaced. */
@@ -1171,17 +1190,23 @@ export function createHandoffEngine(deps = {}) {
     if (type === "session.deleted") {
       stepCtx.delete(sid);
       turns.delete(sid);
-      delete state.dismissedSessions[sid];
-      delete state.sessionModes[sid];
-      delete state.successors[sid];
-      delete state.arrivals[sid];
+      // Only a deletion that changes something is written: every session of every kind passes through here, and most
+      // (hidden one-shots, titles, routine runs) are none of the engine's business.
+      let changed = false;
+      for (const section of [state.dismissedSessions, state.sessionModes, state.successors, state.arrivals]) {
+        if (Object.hasOwn(section, sid)) {
+          delete section[sid];
+          changed = true;
+        }
+      }
       for (const r of recordsFor(sid)) {
         if (["requested", "generating", "ready"].includes(r.state)) {
           r.state = "cancelled";
           touch(r);
+          changed = true;
         }
       }
-      void persist().catch(() => {});
+      if (changed) void persist().catch(() => {});
       return;
     }
     if (type === "session.next.step.ended") {

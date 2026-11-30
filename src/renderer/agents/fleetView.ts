@@ -4,8 +4,9 @@
 // number the sidebar shows, what a banner says, what a card's recommendation line reads. The components stay thin.
 
 import type { AgentChange, FleetAskedBy, FleetOutcome, FleetSub, FleetTask, NeedsYou, NeedsYouReview, TaskQuestion } from "../../shared/types";
-import { formatClockTime } from "../chatUtils";
+import { formatClockTime, formatTimerDuration } from "../chatUtils";
 import { relativeAgo } from "../jobProgress";
+import { buildProjectsOverview as buildOverview, changeTodo as sharedChangeTodo, projectFactualLine as factualLine } from "../../shared/fleetProjects.mjs";
 
 // ---- which view ----
 
@@ -111,6 +112,17 @@ export function endedBadge(outcome: FleetOutcome): { label: string; tone: BadgeT
   }
 }
 
+/**
+ * An ended task's facts ("Hit its time limit · 1 file changed · branch agent/dev/x (in the project)") without the branch, which
+ * Details no longer shows. The box always writes the branch last. "" when nothing else was recorded.
+ */
+export function factsWithoutBranch(facts: string): string {
+  return facts
+    .split(" · ")
+    .filter((part) => !part.startsWith("branch ") && part !== "No details recorded")
+    .join(" · ");
+}
+
 /** Why Resume can't be pressed right now (null: it can). */
 export function resumeBlockedReason(full: boolean, cap: number): string | null {
   return full ? `Can’t resume yet: ${cap} tasks are already running. It can start when one finishes.` : null;
@@ -165,9 +177,7 @@ export function needsTop(data: NeedsYou | null | undefined, agentName: (slug: st
 
 /** The title of a change item: what the user is asked to approve. */
 export function changeTodo(change: Pick<AgentChange, "kind" | "agentName" | "origin">): string {
-  if (change.origin?.kind === "template-update") return `Approve the built-in update to ${change.agentName}?`;
-  if (change.origin?.kind === "learned") return `Approve what ${change.agentName} learned?`;
-  return change.kind === "create" ? `Approve creating ${change.agentName}?` : `Approve the change to ${change.agentName}?`;
+  return sharedChangeTodo(change);
 }
 
 /** The line under a question's options. Claimed only when there is a recommended single-select option to go with. */
@@ -229,3 +239,26 @@ export function readBanner(
 }
 
 export const UNREACHABLE_TITLE = "Unavailable until the box is reachable";
+
+// ---- Projects overview (spec 2026-11-29-fleet-projects-overview.md): the pure builder is shared with the box ----
+export const buildProjectsOverview = buildOverview;
+export type ProjectsOverviewView = NonNullable<ReturnType<typeof buildOverview>>;
+export const projectFactualLine = factualLine;
+
+/** How long a row has been working, from a real past start; null (no timer drawn) for a missing, zero, non-finite or future one. */
+export function runningFor(startedAt: number | null | undefined, now: number): string | null {
+  if (typeof startedAt !== "number" || !Number.isFinite(startedAt) || startedAt <= 0 || startedAt > now) return null;
+  return formatTimerDuration(now - startedAt);
+}
+
+/** "Updated just now" / "Updated 9 minutes ago" / "Updated 2 hours ago" / "Updated 3 days ago": the age of a project's summary, in full words. */
+export function updatedLabel(writtenAt: number, now: number): string {
+  const age = now - writtenAt;
+  if (!Number.isFinite(age) || age < 60_000) return "Updated just now";
+  const n = (value: number, unit: string) => `Updated ${value} ${unit}${value === 1 ? "" : "s"} ago`;
+  const minutes = Math.floor(age / 60_000);
+  if (minutes < 60) return n(minutes, "minute");
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return n(hours, "hour");
+  return n(Math.floor(hours / 24), "day");
+}

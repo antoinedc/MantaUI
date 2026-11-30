@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Fleet v10 — throwaway mockup</title>
+<html lang="en" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Fleet v10.1 — throwaway mockup</title>
 <style>
 /* Token values copied from src/renderer/tokens.css (origin/main). */
 :root {
@@ -682,8 +682,54 @@ dialog form{display:flex;justify-content:flex-end;gap:8px;margin-top:16px;flex-w
 .obadge.cut{background:var(--warn-bg);color:var(--warn);box-shadow:inset 0 0 0 1px var(--warn)}
 .obadge.neutral{background:var(--fill-active);color:var(--tx2);box-shadow:inset 0 0 0 1px var(--border-strong)}
 </style>
+<style>
+/* ---------- v10.1 polish (2026-11-29, docs/screens/agents/fleet-qa.md). Wins over the v10 rules above. ---------- */
+/* Group headings are section labels, a step BELOW the row titles (the sidebar's "Workspace" header), not title-sized. */
+.grp-h{align-items:center;gap:2px 12px;margin-bottom:12px}
+.grp-h h2,details.sect>summary h2{font-size:12px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--tx2);gap:8px}
+.grp-h h2 .av{width:16px;height:16px;font-size:10px}
+.grp-h .sum{font-size:12px}
+.grp+.grp,.sect{margin-top:40px}
+/* Row: title (14/500) → one muted line → who (13, muted). */
+.tline2{margin:2px 0 0;font-size:13px;line-height:1.4;color:var(--tx2);display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
+.trow>.twho{font-size:13px}
+/* 560–849 px list (Details open at 1280, or a ~900 px window): two columns, so the title keeps the width.
+   Right column: status, then the row's actions under it. */
+@container col (min-width:560px) and (max-width:849px){
+  .trow{grid-template-columns:minmax(0,1fr) 184px;grid-template-areas:"tt stat" "who acts";gap:4px 16px}
+  .trow>.acts,.erow2>.acts{justify-content:flex-start;margin-left:-8px}
+  .erow2{grid-template-columns:minmax(0,1fr) 184px;grid-template-areas:"body badge" "body acts";gap:4px 16px;align-items:start}
+  .erow2>.acts{align-self:start}
+}
+/* The row whose Details are open. */
+.trow[data-sel],.erow2[data-sel]{background:var(--fill-active);box-shadow:-12px 0 0 var(--fill-active),12px 0 0 var(--fill-active)}
+/* Ended today: title → outcome → who · project · when, all muted, same order as a running row. */
+.erow2 .meta{font-size:12px;color:var(--tx2)}
+.erow2 .meta .who{color:var(--tx2);font-weight:400}
+.erow2 .outcome{font-size:13px}
+/* In progress spins (the app's running spinner). */
+.spin{width:12px;height:12px;flex:none;margin-top:3px;border-radius:50%;border:1.5px solid var(--accent);border-right-color:transparent}
+@media (prefers-reduced-motion:no-preference){.spin{animation:spin 0.9s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}}
+/* Details: slides like the Explorer; roomier and shorter. */
+.detail{display:flex;width:0;overflow:hidden;border-left-width:0;transition:width var(--motion-base,200ms) var(--ease-out,ease-out)}
+.has-detail .detail{width:400px;border-left-width:1px}
+.detail>*{min-width:400px}
+@container body (max-width:719px){.has-detail .detail{width:100%}.detail>*{min-width:0}}
+@media (prefers-reduced-motion:reduce){.detail{transition:none}}
+.dhead{padding:20px 20px 12px}
+.dhead h2{font-size:15px}
+.dbody{padding:0 20px 24px}
+.dbody>.tstat{margin-bottom:0;font-weight:500}
+.dnow{margin:4px 0 0 20px;color:var(--tx2)}
+.dbody .dl{margin-top:24px;gap:8px 16px}
+.dbody h3{margin:24px 0 12px}
+.subs{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:16px}
+.subs li{display:flex;gap:10px;align-items:flex-start}
+.subs .sub2{display:block;font-size:12px;color:var(--tx2)}
+.dbody .dacts{margin-top:24px}
+</style>
 <div class="demo" role="region" aria-label="Mockup controls">
-  <b>Fleet v10</b><span class="tag">throwaway mockup</span>
+  <b>Fleet v10.1</b><span class="tag">throwaway mockup · polish 2026-11-29</span>
   <span class="dseg" id="dview" role="group" aria-label="View">
     <button data-v="projects">Fleet · Projects</button><button data-v="agents">Fleet · Agents</button><button data-v="details">Details</button><button data-v="needs">Needs you</button>
   </span>
@@ -747,7 +793,7 @@ const AG={dev:{n:'Dev',c:'#4F7BEF',runs:24,upper:'40 min'},pd:{n:'Product Design
 const CAP=5;
 const YOU={by:'you'},manta=c=>({by:'manta',chat:c}),routine=n=>({by:'routine',name:n});
 const base={
- t1:{id:'t1',agent:'dev',project:'mantaui',title:'Let Manta hand work to agents more than once per request',now:'running the delegate tests',from:manta('Limits cleanup'),elapsed:'18 min',started:'10:58',branch:'agent/dev/handoff-limit',
+ t1:{id:'t1',agent:'dev',project:'mantaui',title:'Let Manta hand work to agents more than once per request',now:'running the delegate tests',from:manta('Limits cleanup'),elapsed:'18 min',started:'10:58',branch:'agent/dev/handoff-limit',model:'Claude Sonnet 5.5',subs:[{t:'Audit the handoff wording',run:true,who:'SEO'},{t:'Check the cap in the tool description',run:false,who:'Dev'}],
    plan:['Find where the limit is enforced','Remove the cap and its counter','Update the delegate tests','Run the delegate tests','Summarise the change'],done:3,times:['3 min','6 min','5 min'],cur:'4 min'},
  t2:{id:'t2',agent:'pd',project:'mantaui',title:'Mock up a simpler agent profile page',now:'drawing the Overview tab',from:manta('Agent profile layout'),elapsed:'22 min',started:'10:54',branch:'agent/product-designer/profile-v2',
    plan:['Read the current profile screens','Draft the simpler layout','Draw the Overview tab','Check it at 420, 900 and 1280 px'],done:2,times:['7 min','9 min'],cur:'6 min'},
@@ -860,7 +906,7 @@ function status(t){
   if(t.paused)return {key:'paused',tone:'idle',label:'Paused by you',sub:`${t.paused.ago}`};
   return {key:'running',tone:'ok',label:'In progress',sub:''};
 }
-const statHtml=t=>{const s=status(t);return `<div class="tstat ${s.tone}"><span class="dot ${s.tone}" aria-hidden="true"></span><span><span class="lbl">${s.label}</span>${s.sub?`<span class="sub">${s.sub}</span>`:''}</span></div>`};
+const statHtml=t=>{const s=status(t);return `<div class="tstat ${s.tone}">${s.tone==='ok'?'<span class="spin" aria-hidden="true"></span>':`<span class="dot ${s.tone}" aria-hidden="true"></span>`}<span><span class="lbl">${s.label}</span>${s.sub?`<span class="sub">${s.sub}</span>`:''}</span></div>`};
 </script>
 <script>
 // ===== sidebar + headers =====
@@ -894,8 +940,9 @@ function row(t,by){
   const who=by==='project'?`${av(t.agent,true)}<span>${a.n}</span>`:`<span>${esc(t.project)}</span>`;
   const err=W.failStop===t.id?`<div class="line-err" role="alert">${I.err}<span><b>Couldn't stop it.</b> The box didn't answer, so it's still running.</span><button class="act" data-stop="${t.id}" aria-label="Try stopping again: ${esc(t.title)}"${o}>Try again</button></div>`:'';
   const resume=t.paused&&t.paused.by==='you'?`<button class="btn" data-resume="${t.id}" aria-label="Resume: ${esc(t.title)}"${isFull()?` disabled title="Can’t resume yet: 5 tasks are already running. It can start when one finishes."`:o}>Resume</button>`:'';
-  return `<li class="trow">
-    <div class="tt"><button class="title" data-detail="${t.id}" title="${esc(t.title)}" aria-label="Details: ${esc(t.title)}"><span>${esc(t.title)}</span></button></div>
+  const sel=detailId===t.id;
+  return `<li class="trow"${sel?' data-sel':''}>
+    <div class="tt"><button class="title" data-detail="${t.id}" title="${esc(t.title)}" aria-label="Details: ${esc(t.title)}"${sel?' aria-current="true"':''}><span>${esc(t.title)}</span></button>${t.now&&!t.paused?`<p class="tline2">${cap(t.now)}</p>`:''}</div>
     <div class="twho">${who}</div>
     ${statHtml(t)}
     <div class="acts">${resume}<button class="act go" aria-label="Open session: ${esc(t.title)}"${o}>Open session</button></div>${err}
@@ -921,10 +968,11 @@ function endedRow(e){
   const a=AG[e.agent],o=off();
   // Title first; the outcome badge sits in the running rows' status column, so badges line up with statuses above.
   const st={fin:['ok','Done'],fail:['bad','Didn’t finish'],cut:['cut','Interrupted'],stop:['neutral','Stopped by you']}[e.st];
-  return `<li class="erow2">
-    <div class="ebody"><button class="title" data-detail="${e.id}" title="${esc(e.title)}" aria-label="Details: ${esc(e.title)}"><span>${esc(e.title)}</span></button>
-      <div class="meta"><span class="who">${av(e.agent,true)}${a.n}</span><span> · ${esc(e.project)} · ${e.ago} ago</span></div>
-      <div class="outcome">${esc(e.outcome)}</div></div>
+  const sel=detailId===e.id;
+  return `<li class="erow2"${sel?' data-sel':''}>
+    <div class="ebody"><button class="title" data-detail="${e.id}" title="${esc(e.title)}" aria-label="Details: ${esc(e.title)}"${sel?' aria-current="true"':''}><span>${esc(e.title)}</span></button>
+      <div class="outcome">${esc(e.outcome)}</div>
+      <div class="meta"><span class="who">${av(e.agent,true)}${a.n}</span><span> · ${esc(e.project)} · ${e.ago} ago</span></div></div>
     <div class="ebadge"><span class="obadge ${st[0]}">${st[1]}</span></div>
     <div class="acts"><button class="act go" aria-label="Open session: ${esc(e.title)}"${o}>Open session</button></div></li>`;
 }
@@ -961,6 +1009,7 @@ function renderFleet(by){
 // ===== Details: the technical record, one click away =====
 function findAny(id){return W.tasks.find(t=>t.id===id)||W.ended.find(t=>t.id===id)}
 function renderDetail(){
+  document.querySelectorAll('.trow,.erow2').forEach(li=>{const b=li.querySelector('[data-detail]'),on=!!detailId&&b&&b.dataset.detail===detailId;li.toggleAttribute('data-sel',on);if(b){on?b.setAttribute('aria-current','true'):b.removeAttribute('aria-current')}});
   const pane=document.getElementById('pane'),el=document.getElementById('detail');
   const t=detailId&&view!=='needs'&&state!=='loading'?findAny(detailId):null;
   pane.classList.toggle('has-detail',!!t);
@@ -969,8 +1018,8 @@ function renderDetail(){
   if(t.st){
     el.innerHTML=`<div class="dhead"><h2 id="d-title">${esc(t.title)}</h2>${close}</div><div class="dbody">
       <p class="dstat" style="color:var(--tx1)"><b>${{fin:'Done',fail:'Didn’t finish',cut:'Interrupted',stop:'Stopped by you'}[t.st]}.</b> ${esc(t.outcome)}</p>
-      <dl class="dl"><dt>Agent</dt><dd>${a.n}</dd><dt>Project</dt><dd>${esc(t.project)}</dd><dt>From</dt><dd>${cap(fromText(t.from))}</dd><dt>Ended</dt><dd>${t.ago} ago</dd></dl>
-      <h3>Technical record</h3><p class="dstat">${esc(t.facts)}</p>
+      <p class="dstat" style="margin-top:8px">${esc(t.facts.split(' · ').filter(x=>!/branch|work kept on/.test(x)).join(' · '))}</p>
+      <dl class="dl"><dt>Agent</dt><dd>${a.n}</dd><dt>Project</dt><dd>${esc(t.project)}</dd><dt>Asked by</dt><dd>${cap(fromText(t.from).replace(/^asked by /,''))}</dd></dl>
       <div class="dacts"><button class="btn primary"${o}>Open session</button></div>
       <p class="dnote">${W.done['sham-'+t.id]?'Sent to Manta. Next time a task like this ends, it asks you first.':`<button class="act go" data-sham="${t.id}"${o}>Should have asked me</button> tells Manta to bring tasks like this to Needs you.`}</p></div>`;
     return;
@@ -984,9 +1033,9 @@ function renderDetail(){
   const err=W.failStop===t.id?`<p class="err" role="alert">${I.err}<span><b>Couldn't stop it.</b> The box didn't answer in 10 s, so it's still running. Try again.</span></p>`:'';
   const mainAct=pz?(t.paused.by==='you'?`<button class="btn" data-resume="${t.id}"${resumeOff}>Resume</button>`:''):`<button class="btn danger" data-stop="${t.id}"${o}>${W.failStop===t.id?'Try stopping again':'Stop task'}</button>`;
   el.innerHTML=`<div class="dhead"><h2 id="d-title">${esc(t.title)}</h2>${close}</div><div class="dbody">
-    ${statHtml(t)}
-    <dl class="dl"><dt>Agent</dt><dd>${a.n}</dd><dt>Project</dt><dd>${esc(t.project)}</dd><dt>From</dt><dd>${cap(fromText(t.from))}</dd>${pz?'':`<dt>Now</dt><dd>${esc(t.now)}</dd><dt>Started</dt><dd>${t.started} · ${t.elapsed} ago</dd>`}${t.tech?`<dt>Task</dt><dd>${esc(t.tech)}</dd>`:''}<dt>Branch</dt><dd class="mono">${esc(t.branch||'—')}</dd></dl>
-    <h3>Checklist${t.plan.length?` · ${t.done} of ${t.plan.length} done`:''}</h3>${bar}${t.plan.length?`<ol class="plan">${plan}</ol>`:"<p class=\"dstat\">The agent hasn't written its checklist yet.</p>"}
+    ${statHtml(t)}${t.now&&!pz?`<p class="dnow">${cap(t.now)}</p>`:''}
+    <dl class="dl"><dt>Agent</dt><dd>${av(t.agent,true)} ${a.n}</dd><dt>Project</dt><dd>${esc(t.project)}</dd><dt>Asked by</dt><dd>${cap(fromText(t.from).replace(/^asked by /,''))}</dd>${t.model?`<dt>Model</dt><dd>${esc(t.model)}</dd>`:''}</dl>
+    ${t.subs&&t.subs.length?`<h3>Subagents and jobs · ${t.subs.length}</h3><ul class="subs">${t.subs.map(x=>`<li>${x.run?'<span class="spin" aria-hidden="true"></span>':'<span class="dot idle" aria-hidden="true"></span>'}<span>${esc(x.t)}<span class="sub2">${x.run?'In progress':'Finished'} · ${esc(x.who)}</span></span></li>`).join('')}</ul>`:''}
     ${err}
     <div class="dacts"><button class="btn primary"${o}>Open session</button>${mainAct}</div></div>`;
 }

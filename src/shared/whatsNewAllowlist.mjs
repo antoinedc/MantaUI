@@ -33,6 +33,7 @@ export const WHATS_NEW_SETTINGS_SECTIONS = Object.freeze([
   "background",
   "sessions",
   "knowledge",
+  "research",
   "files",
   "extensions",
   "secrets",

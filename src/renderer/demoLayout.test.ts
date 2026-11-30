@@ -41,6 +41,7 @@ describe("pickDemoState — every member is a valid DemoState", () => {
       "explorer",
       "background",
       "agents",
+      "research",
     ]);
   });
 });

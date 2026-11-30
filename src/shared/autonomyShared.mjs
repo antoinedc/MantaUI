@@ -72,7 +72,7 @@ export const MODE_TITLES = Object.freeze({ cautious: "Cautious", balanced: "Bala
 export const KIND_DEFINITIONS = Object.freeze({
   edit_code: "change code = edit files in a project, on a branch other than the main one.",
   handoff: "hand off = give a piece of work to one of your team's agents.",
-  merge: "merge = anything that puts changes on the main/default branch: merging a pull request, pushing to main or master, fast-forwarding them.",
+  merge: "merge = anything that puts changes on the main/default branch: merging a pull request, pushing to main or master, fast-forwarding them. It is not bringing main into your own branch (git merge origin/main, git pull, a rebase onto main): that is just updating your branch.",
   deploy:
     "deploy or release = anything that changes what people see on a live site, app or service, or ships a version: deploy or release scripts (npm run deploy, make ship, ./scripts/deploy*.sh), hosting tools and their APIs (fly, vercel, wrangler, netlify, a curl to a hosting API), pushing a release tag or pushing to a branch that CI deploys from, uploading an app build, publishing a package.",
   publish:
