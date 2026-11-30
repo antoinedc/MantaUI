@@ -19,7 +19,7 @@ const REAL_TEMPLATES = fileURLToPath(new URL("./agentTemplates", import.meta.url
 const KEYS = { research_fetch: ["url"], research_read: ["sourceId", "offset"], research_search: ["source", "query"], research_library_find: ["query"], research_library_save: ["topic", "summary", "findings", "shelfLifeDays", "shelfLifeWhy", "shelfLifeVerified", "scope", "keep"] };
 
 let n = 0;
-async function world({ jobs, registry } = {}) {
+async function world({ jobs, registry, trials } = {}) {
   const base = await mkdtemp(join(tmpdir(), "agents-research-"));
   const w = { messages: [], jobs: jobs ?? [{ id: "job1", childSessionID: "ses_c", parentSessionID: "ses_chat", parentDirectory: "/repo/site", status: "running", specialist: true, agent: "agent-seo" }] };
   const engine = createAgentsEngine({
@@ -34,6 +34,7 @@ async function world({ jobs, registry } = {}) {
     delegate: { loadRecordsStrict: async () => w.jobs },
     tmux: { listProjects: async () => [] },
     ...(registry === undefined ? { registry: { identify: async (dir) => (dir === "/repo/site" ? { slug: "site" } : null) } } : { registry }),
+    ...(trials ? { trials } : {}),
   });
   return { w, engine, cleanup: () => rm(base, { recursive: true, force: true }) };
 }
@@ -131,6 +132,43 @@ test("refusals: a caller that is not an agent package, a job that is not running
     assert.match((await f.engine.bindResearcher(b, "research_fetch")).refused, /try again/i);
   } finally {
     await f.cleanup();
+  }
+});
+
+// Architect harness: a trial case's agent researches like a real task does (same checks: the research tools run the outside-query check
+// themselves), but a trial never writes to the shared library.
+test("a trial case's session may search, fetch, read and look up the library; it is the trial's own session; saving to the library is refused", async () => {
+  const trials = { sessionInfo: (sid) => (sid === "ses_c" ? { trialId: "tr_00aa", project: "site" } : null) };
+  const f = await world({ trials });
+  try {
+    const TRIAL = "agent-trial-tr_00aa";
+    for (const tool of ["research_fetch", "research_read", "research_search", "research_library_find"]) {
+      const r = await f.engine.bindResearcher(call(f.w, tool, sample[tool], { agent: TRIAL }), tool);
+      assert.equal(r.refused, undefined, `${tool}: ${r.refused}`);
+      assert.equal(r.childSessionID, "ses_c");
+      assert.equal(r.architect, false, "the Architect's extra sources stay the Architect's");
+      assert.equal(r.project, "site", "the library is read for the case's project");
+      assert.equal(r.scope, "round");
+      assert.ok(r.turnKey, "the per-turn caps count a trial's calls too");
+    }
+    const save = await f.engine.bindResearcher(call(f.w, "research_library_save", sample.research_library_save, { agent: TRIAL }), "research_library_save");
+    assert.match(save.refused, /trial can't save/i);
+    assert.equal(save.childSessionID, undefined);
+    // not another trial's block name, not a session the trials module doesn't own, not without a trials module
+    assert.ok((await f.engine.bindResearcher(call(f.w, "research_search", sample.research_search, { agent: "agent-trial-tr_00bb" }), "research_search")).refused);
+    assert.ok((await f.engine.bindResearcher(call(f.w, "research_search", sample.research_search, { agent: "agent-trial-tr_00aa", status: "completed" }), "research_search")).refused, "not the live call");
+    f.w.jobs = [];
+    const other = call(f.w, "research_search", sample.research_search, { agent: TRIAL });
+    other.sessionID = "ses_elsewhere";
+    assert.ok((await f.engine.bindResearcher(other, "research_search")).refused);
+  } finally {
+    await f.cleanup();
+  }
+  const g = await world();
+  try {
+    assert.ok((await g.engine.bindResearcher(call(g.w, "research_search", sample.research_search, { agent: "agent-trial-tr_00aa" }), "research_search")).refused);
+  } finally {
+    await g.cleanup();
   }
 });
 
