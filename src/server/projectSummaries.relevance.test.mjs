@@ -436,3 +436,26 @@ test("the activity is read once per pass for every project, and not at all when 
   await f.api.check();
   assert.equal(reads, 1);
 });
+
+test("§6.1 paused work is in the Now block with when it was paused; pausing or resuming it makes the summary due", async () => {
+  const paused = row({ key: "j9", jobId: "j9", title: "Split trading settings by market", status: "paused-by-you", pausedAt: NOW0 - 2 * HOUR, startedAt: NOW0 - DAY });
+  const f = fixture({ running: [row(), paused] });
+  await f.api.check();
+  const p = promptOf(f);
+  assert.match(p, /Paused by the owner:\n\s+- Dev · “Split trading settings by market” · paused 2 hours ago/);
+  assert.doesNotMatch(p.split("Running tasks:")[1].split("Paused by the owner")[0], /Split trading/, "a paused task is not a running one");
+  // resuming it (it leaves the paused list) is a change
+  f.running = [row()];
+  f.now += 16 * MIN;
+  await f.api.check();
+  assert.equal(f.calls.length, 2);
+  assert.doesNotMatch(promptOf(f, 1), /Paused by the owner/);
+});
+
+test("a project with only paused work and a routine is written with the paused task in its prompt", async () => {
+  const paused = row({ key: "j9", jobId: "j9", title: "Split trading settings", status: "paused-by-you", pausedAt: NOW0 - HOUR });
+  const f = fixture({ running: [paused], scheduled: { eth: { routines: [{ id: "rt1", name: "Weekly check", cron: "0 9 * * 5", nextAt: NOW0 + 3 * HOUR, lastRun: null }], followups: [] } } });
+  await f.api.check();
+  assert.equal(f.calls.length, 1);
+  assert.match(promptOf(f), /Paused by the owner:\n\s+- Dev · “Split trading settings” · paused 1 hour ago/);
+});

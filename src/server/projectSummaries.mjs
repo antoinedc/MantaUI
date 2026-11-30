@@ -40,6 +40,7 @@ const ENDED_MAX = 15;
 const SCHEDULED_MAX = 10;
 const CHECKLIST_MAX = 10;
 const OVERVIEW_MAX = 600;
+const PAUSED_MAX = 5;
 /** The seen-report batching the box applies: a report that only moves "when it was seen" forward by less than this stays in memory (relevance spec §11.1). */
 export const SEEN_DISK_MIN_MS = 5 * 60_000;
 export const SEEN_REPORTS_MAX = 50;
@@ -442,6 +443,8 @@ export function buildPrompt(input) {
     });
     const more = runningAll.length - rows;
     parts.push(running.length > 0 ? `Running tasks:\n${running.join("\n")}${more > 0 ? `\n  (${more} more running, not listed)` : ""}` : "Running tasks: none");
+    const paused = (input.paused ?? []).slice(0, PAUSED_MAX);
+    if (paused.length > 0) parts.push(`Paused by the owner:\n${paused.map((r) => `  - ${clip(r.agent, 40)} · “${clip(r.title, 100)}”${r.pausedAt ? ` · paused ${agoText(now - r.pausedAt)}` : " · paused"}`).join("\n")}`);
     return parts.join("\n\n");
   };
   const timelineBlock = (kept) =>
@@ -480,7 +483,7 @@ export function buildPrompt(input) {
  * id / cadence / label, and the ids of the owner's own messages in the window (relevance spec §7). Not the running minutes, the next-run times
  * (they move after every run), the ages and "after it" counts (they change every minute), what the owner has seen, and not the previous text.
  */
-export function fingerprintOf({ running = [], ended = [], decisions = [], questions = [], routines = [], followups = [], userPrompts = [] }) {
+export function fingerprintOf({ running = [], paused = [], ended = [], decisions = [], questions = [], routines = [], followups = [], userPrompts = [] }) {
   const byId = (a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
   const canon = {
     running: [...running]
@@ -494,6 +497,8 @@ export function fingerprintOf({ running = [], ended = [], decisions = [], questi
   };
   // the owner's own messages (new chats and messages into existing ones) make the summary due; an empty list leaves the hash as it was before
   if (userPrompts.length > 0) canon.userPrompts = [...userPrompts].sort();
+  // the tasks the owner paused (pausing or resuming one is a change); an empty list leaves the hash as it was
+  if (paused.length > 0) canon.paused = paused.map((r) => r.key).sort();
   return createHash("sha256").update(JSON.stringify(canon)).digest("hex");
 }
 
@@ -742,6 +747,7 @@ export function createProjectSummaries(deps) {
     } catch {
       overview = "";
     }
+    const paused = (section.paused ?? []).map((r) => ({ key: r.key || r.jobId, agent: agentName(r.agentSlug), title: r.title, pausedAt: Number.isFinite(r.pausedAt) && r.pausedAt > 0 ? r.pausedAt : null }));
     const decisions = decisionsOf(needs, agentName).filter((d) => d.project === section.slug);
     const questions = (needs?.questions ?? []).filter((q) => q.project === section.slug && q.state === "open").map((q) => ({ id: q.id, text: clip(q.questions?.[0]?.question ?? "", 120) }));
     // the soonest next runs first: the cap drops the latest ones
@@ -749,11 +755,11 @@ export function createProjectSummaries(deps) {
     const followups = [...(sched?.followups ?? [])].sort(byNextRun).slice(0, SCHEDULED_MAX).map((f, i) => ({ n: i + 1, id: f.id, label: f.label, chat: f.chat, cron: f.cron, recurring: f.recurring !== false, cadence: describeCadence(f.cron, f.recurring !== false), nextAt: f.nextAt ?? null }));
     // the ids of the owner's own messages in the window: new chats and steers make the summary due (§7); the excerpts themselves are read only at write time
     const userPromptIds = activity.events.filter((e) => OWNER_MESSAGE_KINDS.includes(e.kind) && e.messageId).map((e) => e.messageId);
-    return { running, ended, decisions, questions, overview, routines, followups, timeline, rhythm, userPromptIds };
+    return { running, paused, ended, decisions, questions, overview, routines, followups, timeline, rhythm, userPromptIds };
   }
 
   /** What `fingerprintOf` reads from an inputs object. */
-  const fingerprintInputs = (inputs) => ({ running: inputs.running, ended: inputs.ended, decisions: inputs.decisions.map((x) => x.id), questions: inputs.questions.map((q) => q.id), routines: inputs.routines, followups: inputs.followups, userPrompts: inputs.userPromptIds });
+  const fingerprintInputs = (inputs) => ({ running: inputs.running, paused: inputs.paused, ended: inputs.ended, decisions: inputs.decisions.map((x) => x.id), questions: inputs.questions.map((q) => q.id), routines: inputs.routines, followups: inputs.followups, userPrompts: inputs.userPromptIds });
 
   /** The enabled routines and scheduled tasks of every project, read once per pass; a failed read means "none given", never a stopped pass. */
   async function scheduledNow() {
@@ -768,10 +774,14 @@ export function createProjectSummaries(deps) {
   const hasScheduled = (sched) => (sched?.routines?.length ?? 0) + (sched?.followups?.length ?? 0) > 0;
 
   /** Waiting on you / In progress, plus the Quiet projects that have scheduled work (their status stays Quiet). */
-  const candidatesOf = (overview, scheduled) => [
-    ...overview.sections.map((s) => ({ slug: s.slug, name: s.name, running: s.running })),
-    ...overview.quiet.filter((q) => hasScheduled(scheduled[q.slug])).map((q) => ({ slug: q.slug, name: q.name, running: [] })),
-  ];
+  const candidatesOf = (overview, scheduled, tasks) => {
+    // the tasks the owner paused, by project: the page lists none of them, but the writer is told (relevance spec §6.1 "Now")
+    const pausedOf = (slug) => (tasks?.running ?? []).filter((r) => r?.project === slug && r.status === "paused-by-you");
+    return [
+      ...overview.sections.map((s) => ({ slug: s.slug, name: s.name, running: s.running, paused: pausedOf(s.slug) })),
+      ...overview.quiet.filter((q) => hasScheduled(scheduled[q.slug])).map((q) => ({ slug: q.slug, name: q.name, running: [], paused: pausedOf(q.slug) })),
+    ];
+  };
 
   /** A pass: which projects are due, and start their attempts. Resolves when the attempts it started have settled. */
   async function check() {
@@ -789,7 +799,7 @@ export function createProjectSummaries(deps) {
       const overview = buildProjectsOverview({ tasks, needs, agentName });
       if (!overview) return;
       const scheduled = await scheduledNow();
-      const candidates = candidatesOf(overview, scheduled);
+      const candidates = candidatesOf(overview, scheduled, tasks);
       const activityOf = activityReader();
       const d = await load();
       for (const section of candidates) {
@@ -835,6 +845,7 @@ export function createProjectSummaries(deps) {
         name: section.name,
         overview: inputs.overview,
         running: inputs.running,
+        paused: inputs.paused,
         timeline,
         rhythm: inputs.rhythm,
         seen,
@@ -1042,7 +1053,7 @@ export function createProjectSummaries(deps) {
       }
       const overview = buildProjectsOverview({ tasks, needs, agentName });
       const scheduled = await scheduledNow();
-      const section = overview ? candidatesOf(overview, scheduled).find((c) => c.slug === slug) : null;
+      const section = overview ? candidatesOf(overview, scheduled, tasks).find((c) => c.slug === slug) : null;
       if (!section) {
         refusal = { ok: false, error: "That project has nothing running, waiting or scheduled to summarise right now." };
         return;
