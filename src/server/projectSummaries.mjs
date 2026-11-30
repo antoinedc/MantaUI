@@ -380,7 +380,7 @@ function seenBlock({ seen, seenState, previous, newSince, timeline, now }) {
     const ids = (timeline ?? []).filter((e) => newSince.has(e.n)).map((e) => `E${e.n}`);
     return [
       "What the owner already saw:",
-      `  The owner last saw this summary ${agoText(now - seen.seenAt)} (it was written ${agoText(now - seen.writtenAt)}):`,
+      `  The owner last saw this summary ${agoText(now - seen.seenAt)} (written ${agoText(now - seen.writtenAt)}):`,
       textBlock(seen),
       ids.length > 0 ? `  New since the owner last saw it: ${ids.join(", ")}.` : "  Nothing new since the owner last saw it.",
     ].join("\n");
@@ -594,6 +594,11 @@ export function createProjectSummaries(deps) {
   const claimed = new Set(); // projects with an attempt started (concurrency)
   const writing = new Set(); // projects whose model call is in flight (what the page shows as "writing")
   let doc = null;
+  const seenOnDisk = new Map(); // slug → the `seenAt` the file holds (a report only moves it in memory until it is 5 minutes ahead)
+  const noteSaved = (d) => {
+    seenOnDisk.clear();
+    for (const [slug, e] of Object.entries(d.projects)) if (e?.seen) seenOnDisk.set(slug, e.seen.seenAt);
+  };
   let debounce = null;
   let sweep = null;
   let stopped = false;
@@ -611,6 +616,7 @@ export function createProjectSummaries(deps) {
       }
       // the stamp of the first "seen" report the box ever received: from then on a text nobody saw is never given as what the owner has (§5.4)
       if (Number.isFinite(raw?.seenReportsSince)) doc.seenReportsSince = raw.seenReportsSince;
+      noteSaved(doc);
     } catch (e) {
       log("[project-summaries] couldn't read the summaries, starting empty:", e?.message ?? e);
       doc = emptyDoc();
@@ -628,6 +634,7 @@ export function createProjectSummaries(deps) {
       }
       try {
         await store.save(d);
+        noteSaved(d);
       } catch (e) {
         log("[project-summaries] couldn't save the summaries:", e?.message ?? e);
       }
@@ -958,7 +965,7 @@ export function createProjectSummaries(deps) {
           continue;
         }
         if (e.seen && e.seen.writtenAt === writtenAt) {
-          if (at - e.seen.seenAt >= SEEN_DISK_MIN_MS || (via === "refresh" && e.seen.via !== "refresh")) persist = true;
+          if (at - (seenOnDisk.get(slug) ?? 0) >= SEEN_DISK_MIN_MS || (via === "refresh" && e.seen.via !== "refresh")) persist = true;
           e.seen = { ...e.seen, seenAt: at, via };
         } else {
           e.seen = { ...text, details: [...(text.details ?? [])], seenAt: at, via };
@@ -973,6 +980,7 @@ export function createProjectSummaries(deps) {
       if (persist) {
         try {
           await store.save(d);
+          noteSaved(d);
         } catch (e) {
           log("[project-summaries] couldn't save what the owner saw:", e?.message ?? e);
         }
