@@ -1134,12 +1134,13 @@ test("release_sha_matches: prefix either way, >=7 hex chars, nothing else", () =
 
 // ---------------------------------------------------------------------------
 // Heap snapshot on out-of-memory (2026-11-30): manta-server runs under
-// `node --heapsnapshot-near-heap-limit=1 --diagnostic-dir=<state>/.manta/heap-snapshots`
+// `node --diagnostic-dir=<state>/.manta/heap-snapshots` (the server itself turns the snapshot on at start,
+// only when the disk has room: src/server/heapSnapshots.mjs)
 // in ALL THREE supervisors (systemd unit, LaunchAgent, install.sh's nohup
 // fallback), and existing boxes get it by an in-place patch from self-update.
 // ---------------------------------------------------------------------------
 
-const HEAP_FLAG = "--heapsnapshot-near-heap-limit=1";
+const STATIC_FLAG = "--heapsnapshot-near-heap-limit";
 
 test("heap_snapshot_dir: <state home>/.manta/heap-snapshots, honouring MANTA_STATE_HOME like self-update does", () => {
   const home = sourceAndRun(`heap_snapshot_dir`, { preamble: `unset MANTA_STATE_HOME; HOME=/h/me` });
@@ -1169,11 +1170,11 @@ Restart=on-failure
 WantedBy=default.target
 `;
 
-test("ensure_heap_snapshot_exec_text: the server's ExecStart gains both flags between node and the script", () => {
+test("ensure_heap_snapshot_exec_text: the server's ExecStart gains --diagnostic-dir (only) between node and the script", () => {
   const out = heapExecText(SERVER_UNIT_TEXT);
   assert.match(
     out,
-    /^ExecStart=\/h\/manta\/runtime\/node\/bin\/node --heapsnapshot-near-heap-limit=1 --diagnostic-dir=\/h\/\.manta\/heap-snapshots \/h\/manta\/src\/server\/index\.mjs$/m,
+    /^ExecStart=\/h\/manta\/runtime\/node\/bin\/node --diagnostic-dir=\/h\/\.manta\/heap-snapshots \/h\/manta\/src\/server\/index\.mjs$/m,
   );
   assert.equal((out.match(/^ExecStart=/gm) ?? []).length, 1);
   assert.equal(out.replace(/^ExecStart=.*\n/m, ""), SERVER_UNIT_TEXT.replace(/^ExecStart=.*\n/m, ""), "nothing else changes");
@@ -1184,15 +1185,15 @@ test("ensure_heap_snapshot_exec_text: applying twice equals applying once (idemp
   assert.equal(heapExecText(once), once);
 });
 
-test("ensure_heap_snapshot_exec_text: a unit that already carries the flag (any value/dir) comes back byte-identical", () => {
-  const text = SERVER_UNIT_TEXT.replace("node /h/manta", "node --heapsnapshot-near-heap-limit=3 --diagnostic-dir=/elsewhere /h/manta");
+test("ensure_heap_snapshot_exec_text: a unit that already carries a --diagnostic-dir (any dir) comes back byte-identical", () => {
+  const text = SERVER_UNIT_TEXT.replace("node /h/manta", "node --diagnostic-dir=/elsewhere /h/manta");
   assert.equal(heapExecText(text), text);
 });
 
 test("ensure_heap_snapshot_exec_text: other node arguments an operator added are kept", () => {
   const text = SERVER_UNIT_TEXT.replace("bin/node /h/manta", "bin/node --max-old-space-size=6144 /h/manta");
   const out = heapExecText(text);
-  assert.match(out, /^ExecStart=\S+ --max-old-space-size=6144 --heapsnapshot-near-heap-limit=1 --diagnostic-dir=\S+ \/h\/manta\/src\/server\/index\.mjs$/m);
+  assert.match(out, /^ExecStart=\S+ --max-old-space-size=6144 --diagnostic-dir=\S+ \/h\/manta\/src\/server\/index\.mjs$/m);
 });
 
 test("ensure_heap_snapshot_exec_text: a unit whose ExecStart is not the manta server (opencode-serve) is left alone", () => {
@@ -1231,7 +1232,8 @@ test("ensure_server_heap_snapshots: patches the unit, creates the 0700 directory
     const r = runEnsureServerHeap(unitPath, dir);
     assert.equal(r.status, 0);
     const patched = readFileSync(unitPath, "utf8");
-    assert.ok(patched.includes(`${HEAP_FLAG} --diagnostic-dir=${dir} `), patched);
+    assert.ok(patched.includes(` --diagnostic-dir=${dir} `), patched);
+    assert.ok(!patched.includes(STATIC_FLAG), "the server decides at start whether to snapshot, not the unit");
     assert.equal(r.reloaded, true, "systemd must be told about the changed unit before the restart");
     assert.equal(statSync(dir).mode & 0o777, 0o700);
   } finally {
@@ -1332,7 +1334,6 @@ exit 0
     assert.equal(r.status, 0, r.stdout);
     assert.deepEqual(readFileSync(argsFile, "utf8").trim().split("\n"), [
       "/h/manta/runtime/node/bin/node",
-      HEAP_FLAG,
       "--diagnostic-dir=/h/.manta/heap-snapshots",
       "/h/manta/src/server/index.mjs",
     ]);
@@ -1356,15 +1357,17 @@ test("drift guard: all THREE supervisors start the server with the heap-snapshot
   const tpl = readFileSync(join(__dirname, "../systemd/manta-server.service"), "utf8");
   assert.match(
     tpl,
-    /^ExecStart=@@NODE_BIN@@ --heapsnapshot-near-heap-limit=1 --diagnostic-dir=@@HEAP_SNAPSHOT_DIR@@ @@MANTA_HOME@@\/src\/server\/index\.mjs$/m,
+    /^ExecStart=@@NODE_BIN@@ --diagnostic-dir=@@HEAP_SNAPSHOT_DIR@@ @@MANTA_HOME@@\/src\/server\/index\.mjs$/m,
   );
   assert.doesNotMatch(tpl, /max-old-space-size/, "the heap limit is deliberately left alone");
+  assert.doesNotMatch(tpl, /heapsnapshot-near-heap-limit/, "no static flag: the server enables the snapshot only when there is room");
   const plist = readFileSync(join(__dirname, "../launchd/com.mantaui.server.plist"), "utf8");
   assert.match(
     plist,
-    /<string>@@NODE_BIN@@<\/string>\s*<string>--heapsnapshot-near-heap-limit=1<\/string>\s*<string>--diagnostic-dir=@@HEAP_SNAPSHOT_DIR@@<\/string>\s*<string>@@MANTA_HOME@@\/src\/server\/index\.mjs<\/string>/,
+    /<string>@@NODE_BIN@@<\/string>\s*<string>--diagnostic-dir=@@HEAP_SNAPSHOT_DIR@@<\/string>\s*<string>@@MANTA_HOME@@\/src\/server\/index\.mjs<\/string>/,
   );
   assert.doesNotMatch(plist, /max-old-space-size/);
+  assert.doesNotMatch(plist, /heapsnapshot-near-heap-limit/);
   const installer = readFileSync(join(__dirname, "../install.sh"), "utf8");
   // systemd sed + the shared launchd renderer both substitute the placeholder
   const subs = installer.match(/s\|@@HEAP_SNAPSHOT_DIR@@\|\$\(heap_snapshot_dir\)\|g/g) ?? [];
@@ -1372,8 +1375,9 @@ test("drift guard: all THREE supervisors start the server with the heap-snapshot
   // nohup fallback
   assert.match(
     installer,
-    /nohup "\$NODE" --heapsnapshot-near-heap-limit=1 --diagnostic-dir="\$\(heap_snapshot_dir\)" "\$MANTA_HOME\/src\/server\/index\.mjs"/,
+    /nohup "\$NODE" --diagnostic-dir="\$\(heap_snapshot_dir\)" "\$MANTA_HOME\/src\/server\/index\.mjs"/,
   );
+  assert.doesNotMatch(installer, /heapsnapshot-near-heap-limit/, "install.sh never passes the static flag");
   // piped installs need the helper too
   const syncSrc = readFileSync(join(__dirname, "../sync-release-fallback.mjs"), "utf8");
   assert.match(syncSrc, /"heap_snapshot_dir"/);

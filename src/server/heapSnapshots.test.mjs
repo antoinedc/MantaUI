@@ -6,7 +6,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { statePath } from "../shared/paths.mjs";
 import {
-  HEAP_SNAPSHOT_FLAG,
   HEAP_SNAPSHOT_KEEP,
   HEAP_SNAPSHOT_MAX_AGE_MS,
   heapSnapshotDir,
@@ -14,7 +13,12 @@ import {
   sweepHeapSnapshots,
   formatHeapSnapshotNotice,
   handleHeapSnapshotsAtBoot,
+  heapSnapshotRoom,
+  snapshotRoomNeeded,
 } from "./heapSnapshots.mjs";
+
+const GiB = 1024 ** 3;
+const MODULE_URL = new URL("./heapSnapshots.mjs", import.meta.url).href;
 
 const DAY = 24 * 3600 * 1000;
 const tmp = () => mkdtempSync(join(tmpdir(), "manta-heapsnap-"));
@@ -26,23 +30,28 @@ function snap(dir, name, { ageMs = 0, now, bytes = 10 } = {}) {
   return p;
 }
 
-// --- the flag really makes V8 leave a snapshot behind (AC: "verify the flag really works") ----------------------------
+// --- V8 really writes the snapshot into --diagnostic-dir, via the runtime API the server calls at start -----------------
 
-test("node with --heapsnapshot-near-heap-limit=1 + --diagnostic-dir leaves a .heapsnapshot when it runs out of memory", () => {
+const ALLOCATE = "const keep = []; for (;;) keep.push(new Array(50_000).fill({ a: Math.random() }));";
+
+test("a child that runs handleHeapSnapshotsAtBoot (real statfs, real v8) and then runs out of memory leaves ONE .heapsnapshot in --diagnostic-dir", () => {
   const dir = tmp();
   try {
     const r = spawnSync(
       process.execPath,
       [
         "--max-old-space-size=48",
-        `${HEAP_SNAPSHOT_FLAG}=1`,
         `--diagnostic-dir=${dir}`,
+        "--input-type=module",
         "-e",
-        "const keep = []; for (;;) keep.push(new Array(50_000).fill({ a: Math.random() }));",
+        `import { handleHeapSnapshotsAtBoot } from ${JSON.stringify(MODULE_URL)};
+         const r = await handleHeapSnapshotsAtBoot({ log: () => {}, warn: (l) => console.error(l) });
+         if (!r.enabled) { console.error("NOT ENABLED " + JSON.stringify(r)); process.exit(3); }
+         ${ALLOCATE}`,
       ],
       { encoding: "utf8", timeout: 120_000 },
     );
-    assert.notEqual(r.status, 0, `the child must have died (stderr: ${String(r.stderr).slice(-300)})`);
+    assert.notEqual(r.status, 3, `boot decided against the snapshot: ${r.stderr}`);
     assert.match(String(r.stderr), /heap out of memory/i, "it must have died of the heap limit, not something else");
     const files = readdirSync(dir).filter((f) => f.endsWith(".heapsnapshot"));
     assert.equal(files.length, 1, `exactly one snapshot expected, got ${JSON.stringify(readdirSync(dir))}`);
@@ -52,19 +61,72 @@ test("node with --heapsnapshot-near-heap-limit=1 + --diagnostic-dir leaves a .he
   }
 });
 
-test("the same child WITHOUT the flag leaves nothing (the test above proves the flag, not a side effect)", () => {
+test("a child whose boot finds no room (injected statfs) logs it and leaves NOTHING when it runs out of memory", () => {
   const dir = tmp();
   try {
     const r = spawnSync(
       process.execPath,
-      ["--max-old-space-size=48", `--diagnostic-dir=${dir}`, "-e", "const keep = []; for (;;) keep.push(new Array(50_000).fill({ a: Math.random() }));"],
+      [
+        "--max-old-space-size=48",
+        `--diagnostic-dir=${dir}`,
+        "--input-type=module",
+        "-e",
+        `import { handleHeapSnapshotsAtBoot } from ${JSON.stringify(MODULE_URL)};
+         await handleHeapSnapshotsAtBoot({ statfs: async () => ({ bavail: 10, bsize: 4096 }), log: console.error, warn: console.error });
+         ${ALLOCATE}`,
+      ],
       { encoding: "utf8", timeout: 120_000 },
     );
+    assert.notEqual(r.status, 0);
+    assert.match(String(r.stderr), /heap-snapshots\] .*DISABLED/);
+    assert.deepEqual(readdirSync(dir), []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("control: the same child that never enables the snapshot leaves nothing (the first test proves the runtime call, not a side effect)", () => {
+  const dir = tmp();
+  try {
+    const r = spawnSync(process.execPath, ["--max-old-space-size=48", `--diagnostic-dir=${dir}`, "-e", ALLOCATE], { encoding: "utf8", timeout: 120_000 });
     assert.notEqual(r.status, 0);
     assert.deepEqual(readdirSync(dir), []);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// --- is there room? ------------------------------------------------------------------------------------------------------
+
+test("needed room = heap limit x 1.5 + 1 GiB", () => {
+  assert.equal(snapshotRoomNeeded(4 * GiB), 7 * GiB);
+  assert.equal(snapshotRoomNeeded(0), GiB);
+});
+
+test("heapSnapshotRoom: enabled exactly when free (bavail x bsize) >= needed, with the numbers", async () => {
+  const limit = 4 * GiB; // needs 7 GiB
+  const at = (freeBytes) => async () => ({ bavail: freeBytes / 4096, bsize: 4096 });
+  const enough = await heapSnapshotRoom({ dir: "/x", heapLimit: limit, statfs: at(7 * GiB) });
+  assert.deepEqual(enough, { enabled: true, free: 7 * GiB, needed: 7 * GiB });
+  const short = await heapSnapshotRoom({ dir: "/x", heapLimit: limit, statfs: at(7 * GiB - 4096) });
+  assert.equal(short.enabled, false);
+  assert.equal(short.free, 7 * GiB - 4096);
+  assert.equal(short.needed, 7 * GiB);
+  // uses bavail (what an unprivileged process may use), not bfree
+  const r = await heapSnapshotRoom({ dir: "/x", heapLimit: limit, statfs: async () => ({ bavail: 1, bfree: 10 ** 9, bsize: 4096 }) });
+  assert.equal(r.enabled, false);
+});
+
+test("heapSnapshotRoom: a statfs that fails means no room can be proven -> disabled, never thrown", async () => {
+  const r = await heapSnapshotRoom({
+    dir: "/x",
+    heapLimit: 4 * GiB,
+    statfs: async () => {
+      throw new Error("ENOSYS");
+    },
+  });
+  assert.equal(r.enabled, false);
+  assert.match(r.error, /ENOSYS/);
 });
 
 // --- where the snapshots land -------------------------------------------------------------------------------------------
@@ -195,7 +257,9 @@ test("formatHeapSnapshotNotice names path, size and time", () => {
   assert.match(line, /previous (crash|run)/i);
 });
 
-test("boot: prepares the dir, sweeps, and logs ONE line for the surviving snapshot", async () => {
+const roomy = async () => ({ bavail: 100 * GiB / 4096, bsize: 4096 });
+
+test("boot: prepares the dir, sweeps, enables the snapshot, and logs ONE line for the surviving snapshot", async () => {
   const base = tmp();
   const dir = join(base, "heap-snapshots");
   const now = Date.now();
@@ -204,39 +268,141 @@ test("boot: prepares the dir, sweeps, and logs ONE line for the surviving snapsh
     snap(dir, "Heap.old.heapsnapshot", { ageMs: 3 * DAY, now });
     snap(dir, "Heap.new.heapsnapshot", { ageMs: 1 * DAY, now, bytes: 2048 });
     const logs = [];
-    await handleHeapSnapshotsAtBoot({ dir, now, execArgv: [`${HEAP_SNAPSHOT_FLAG}=1`, `--diagnostic-dir=${dir}`], log: (l) => logs.push(l), warn: (l) => logs.push(`WARN ${l}`) });
+    const calls = [];
+    const r = await handleHeapSnapshotsAtBoot({
+      dir,
+      now,
+      execArgv: [`--diagnostic-dir=${dir}`],
+      statfs: roomy,
+      heapLimit: 4 * GiB,
+      setNearHeapLimit: (n) => calls.push(n),
+      log: (l) => logs.push(l),
+      warn: (l) => logs.push(`WARN ${l}`),
+    });
     assert.deepEqual(readdirSync(dir), ["Heap.new.heapsnapshot"]);
-    const notices = logs.filter((l) => l.includes("Heap.new.heapsnapshot"));
-    assert.equal(notices.length, 1, JSON.stringify(logs));
+    assert.equal(logs.filter((l) => l.includes("Heap.new.heapsnapshot")).length, 1, JSON.stringify(logs));
+    assert.equal(logs.filter((l) => /DISABLED/.test(l)).length, 0, "enabled: nothing to complain about");
     assert.equal(statSync(dir).mode & 0o777, 0o700);
+    assert.deepEqual(calls, [1], "V8 is told to write exactly one snapshot");
+    assert.equal(r.enabled, true);
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
 });
 
-test("boot: no snapshot, no notice; a process that was NOT started with the flag says so once", async () => {
+test("boot: free space is measured AFTER the sweep, so a deleted old snapshot's space counts", async () => {
+  const base = tmp();
+  const dir = join(base, "heap-snapshots");
+  const now = Date.now();
+  try {
+    mkdirSync(dir);
+    const old = snap(dir, "Heap.old.heapsnapshot", { ageMs: 20 * DAY, now });
+    let sawOldWhenMeasured = null;
+    await handleHeapSnapshotsAtBoot({
+      dir,
+      now,
+      execArgv: [`--diagnostic-dir=${dir}`],
+      heapLimit: 4 * GiB,
+      statfs: async () => {
+        sawOldWhenMeasured = existsSync(old);
+        return { bavail: 100 * GiB / 4096, bsize: 4096 };
+      },
+      setNearHeapLimit: () => {},
+      log: () => {},
+      warn: () => {},
+    });
+    assert.equal(sawOldWhenMeasured, false);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("boot: not enough room -> the snapshot is NOT enabled and ONE line says so with free and needed", async () => {
   const base = tmp();
   const dir = join(base, "heap-snapshots");
   try {
     const logs = [];
-    await handleHeapSnapshotsAtBoot({ dir, now: Date.now(), execArgv: [], log: (l) => logs.push(l), warn: (l) => logs.push(l) });
-    assert.equal(logs.filter((l) => /previous/i.test(l)).length, 0);
-    assert.equal(logs.filter((l) => l.includes(HEAP_SNAPSHOT_FLAG)).length, 1, JSON.stringify(logs));
-    const armed = [];
-    await handleHeapSnapshotsAtBoot({ dir, now: Date.now(), execArgv: [`${HEAP_SNAPSHOT_FLAG}=1`], log: (l) => armed.push(l), warn: (l) => armed.push(l) });
-    assert.equal(armed.filter((l) => l.includes("NOT")).length, 0, JSON.stringify(armed));
+    const calls = [];
+    const r = await handleHeapSnapshotsAtBoot({
+      dir,
+      execArgv: [`--diagnostic-dir=${dir}`],
+      heapLimit: 4 * GiB,
+      statfs: async () => ({ bavail: (4.1 * GiB) / 4096, bsize: 4096 }),
+      setNearHeapLimit: (n) => calls.push(n),
+      log: (l) => logs.push(l),
+      warn: (l) => logs.push(l),
+    });
+    assert.deepEqual(calls, [], "V8 is never told to take a snapshot");
+    assert.equal(r.enabled, false);
+    const lines = logs.filter((l) => /DISABLED/.test(l));
+    assert.equal(lines.length, 1, JSON.stringify(logs));
+    assert.match(lines[0], /^\[heap-snapshots\]/);
+    assert.match(lines[0], /free 4\.1 GB/);
+    assert.match(lines[0], /needs 7\.0 GB/);
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
 });
 
-test("boot never throws, even when the directory cannot be created", async () => {
+test("boot: a process not started with --diagnostic-dir never enables it (V8 would write into the working directory)", async () => {
+  const base = tmp();
+  const dir = join(base, "heap-snapshots");
+  try {
+    const logs = [];
+    const calls = [];
+    const r = await handleHeapSnapshotsAtBoot({
+      dir,
+      execArgv: [],
+      env: {},
+      heapLimit: 4 * GiB,
+      statfs: roomy,
+      setNearHeapLimit: (n) => calls.push(n),
+      log: (l) => logs.push(l),
+      warn: (l) => logs.push(l),
+    });
+    assert.deepEqual(calls, []);
+    assert.equal(r.enabled, false);
+    assert.equal(logs.filter((l) => /DISABLED/.test(l) && l.includes("--diagnostic-dir")).length, 1, JSON.stringify(logs));
+    // --diagnostic-dir given through NODE_OPTIONS counts
+    const viaEnv = [];
+    await handleHeapSnapshotsAtBoot({
+      dir,
+      execArgv: [],
+      env: { NODE_OPTIONS: `--diagnostic-dir=${dir}` },
+      heapLimit: 4 * GiB,
+      statfs: roomy,
+      setNearHeapLimit: (n) => viaEnv.push(n),
+      log: () => {},
+      warn: () => {},
+    });
+    assert.deepEqual(viaEnv, [1]);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("boot never throws, even when the directory cannot be created or the V8 call fails", async () => {
   const base = tmp();
   try {
     writeFileSync(join(base, "file"), "x");
     const logs = [];
-    await handleHeapSnapshotsAtBoot({ dir: join(base, "file", "heap"), now: Date.now(), execArgv: [], log: (l) => logs.push(l), warn: (l) => logs.push(l) });
+    await handleHeapSnapshotsAtBoot({ dir: join(base, "file", "heap"), execArgv: [], log: (l) => logs.push(l), warn: (l) => logs.push(l) });
     assert.ok(logs.some((l) => /heap-snapshots/.test(l)));
+    const dir = join(base, "ok");
+    const logs2 = [];
+    const r = await handleHeapSnapshotsAtBoot({
+      dir,
+      execArgv: [`--diagnostic-dir=${dir}`],
+      heapLimit: GiB,
+      statfs: roomy,
+      setNearHeapLimit: () => {
+        throw new Error("boom");
+      },
+      log: (l) => logs2.push(l),
+      warn: (l) => logs2.push(l),
+    });
+    assert.equal(r.enabled, false);
+    assert.ok(logs2.some((l) => /boom/.test(l)));
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
