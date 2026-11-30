@@ -811,7 +811,7 @@ the reusable "MantaUI tools" pattern (for future tools like `ping`) is in
   opencode auto-loads it for
   EVERY project/session/model. Multiple named exports → tools `schedule_create`,
   `schedule_list`, `schedule_cancel`. A guidance blurb appended to
-  `~/.config/opencode/AGENTS.md` (from `docs/opencode-tools/AGENTS.md`) tells the
+  `~/.config/opencode/AGENTS.md` (from `docs/opencode-tools/GUIDANCE.md`) tells the
   model when to reach for it. **DO NOT symlink the tool** — opencode resolves a
   tool's imports relative to the file's REAL path, so a symlink back into the
   repo (no `node_modules`) fails with `Cannot find module '@opencode-ai/plugin'`
@@ -871,7 +871,7 @@ generates on the box. Follows the same "MantaUI tools" pattern as the scheduler
   to `~/.config/opencode/tools/serve-page.ts`, **plus the shared `manta-auth.ts`
   module it imports** (`→ ~/.config/opencode/tools/manta-auth.ts`). Three named exports → tools
   `serve_page`, `stop_page`, `list_pages`. Guidance appended to
-  `~/.config/opencode/AGENTS.md` from `docs/opencode-tools/AGENTS.md`.
+  `~/.config/opencode/AGENTS.md` from `docs/opencode-tools/GUIDANCE.md`.
   **Install/update = `systemctl --user restart opencode-serve`.**
 - **Thin registrar** — `fetch`es manta-server `127.0.0.1:8787/api/serve-page`
   (same box, no SSH hop), returns the public URL immediately. No long-running
@@ -984,7 +984,7 @@ schedule/serve-page (`docs/manta-tools-scheduler.md`). Key facts:
   session "<name>" in workspace "<ws>"]` prefix — the cross-session origin is
   explicit and the receiver is told to reply via `peers_message`. The receiving
   side needs no code: the wrapped text arrives as an ordinary user turn through
-  the normal SSE path. Guidance in `docs/opencode-tools/AGENTS.md` tells every
+  the normal SSE path. Guidance in `docs/opencode-tools/GUIDANCE.md` tells every
   session it may receive such messages.
 - **No UI card, no durable store, no bus event** — purely a live AI-facing
   read + message tool (v1). No `peers:*` window.api channels; the desktop
@@ -1086,7 +1086,7 @@ peers/notify. Key facts:
   `~/.config/opencode/tools/secrets.ts`, **plus the shared `manta-auth.ts` module
   it imports** (`→ ~/.config/opencode/tools/manta-auth.ts`). Two exports → `secret_list`,
   `secret_provide`. Guidance appended to `~/.config/opencode/AGENTS.md` from
-  `docs/opencode-tools/AGENTS.md` (## MantaUI secrets). **Install/update =
+  `docs/opencode-tools/GUIDANCE.md` (## MantaUI secrets). **Install/update =
   `systemctl --user restart opencode-serve`.**
 - **Thin registrar** — `fetch`es manta-server (no SSH hop). `secret_list` GETs
   `/api/secrets?sessionID=`; `secret_provide` POSTs `/api/secrets/provide
@@ -1166,7 +1166,7 @@ and worktree all belong to it.
   `delegate_list`, `delegate_send`, `delegate_stop` (the V2 plugin twin,
   `docs/opencode-plugins-v2/manta/tools/delegate.ts`, carries the same four and
   is the installed one; keep the two in sync). Guidance appended to
-  `~/.config/opencode/AGENTS.md` from `docs/opencode-tools/AGENTS.md`
+  `~/.config/opencode/AGENTS.md` from `docs/opencode-tools/GUIDANCE.md`
   (## MantaUI background delegation). **Install/update =
   `systemctl --user restart opencode-serve`.**
 - **Thin registrar** — `fetch`es manta-server (no SSH hop). `delegate` POSTs
@@ -3138,7 +3138,7 @@ deploy is the tag push. If someone reports "issue X is done but not live", the
 fix is almost always "it was merged but no release tag was pushed" — check the
 live URL / TestFlight against `main`, then push the right tag.
 
-**Guidance sync (`sync_opencode_guidance`, install + self-update):** a box's `~/.config/opencode/AGENTS.md` section is replaced in place when it is an unedited version Manta shipped, kept (with a warning) when the user edited it, appended when missing; renamed sections follow `docs/opencode-tools/AGENTS.aliases`. **Whenever `docs/opencode-tools/AGENTS.md` changes, run `node scripts/release/guidance-history.mjs` and commit `AGENTS.history`** (a test fails until you do).
+**Guidance sync (`sync_opencode_guidance`, install + self-update):** a box's `~/.config/opencode/AGENTS.md` section is replaced in place when it is an unedited version Manta shipped, kept (with a warning) when the user edited it, appended when missing; renamed sections follow `docs/opencode-tools/GUIDANCE.aliases`, and a section Manta withdrew is removed when the box copy is a pristine Manta version (`docs/opencode-tools/GUIDANCE.retired`, one `## ` heading per line). **Whenever `docs/opencode-tools/GUIDANCE.md` changes, run `node scripts/release/guidance-history.mjs` and commit `GUIDANCE.history`** (a test fails until you do). **The shipped source is deliberately NOT named `AGENTS.md`** (it was, until 2026-11-30): opencode loads any `AGENTS.md` beside a file the agent reads, so the old name made the same 45 KB load a second time as nested instructions. An already-installed box runs its own old `self-update.sh` for the update that brings the rename and that script still names the old path; `sync_opencode_guidance` follows a call naming a missing `.../AGENTS.md` to the `GUIDANCE.md` beside it (self-update re-sources the new lib after the payload swap), so the box converges in that one update. Do not name anything else under `docs/` `AGENTS.md` unless it is meant to be loaded.
 
 **UPGRADES ARE ALWAYS AUTOMATIC — an existing user never runs a manual step.**
 Everything a release changes on a box (server code, the opencode binary, the
@@ -4357,6 +4357,29 @@ Spec `docs/superpowers/specs/2026-11-28-agent-chat-tasks.md`; design `docs/scree
 - **Seats are written after a confirmed launch only** (no rollback exists): the record carries `seatOwed`; `settleSeatOf` (right after the start, and `reconcileSeats` on boot / every 60 s sweep) creates `seats/<id>.md` (`added_by: chat`) only if missing under `syncLock`, then `delegate.settleSeat` swaps `seatOwed` for `seatAdded`. A write failure keeps `seatOwed`.
 - **Records and Fleet.** `project`, `startedFrom`, `knowledgeProject`, `seatOwed` on the job; the completion text starts `Project: <name>` and the result carries project/branch/isolation. Fleet shows such a task as its own `task` row in its project (Running and Ended today, in the tree or not: `shapeFleetTasks` keeps chat tasks out of every conversation row's subs), `askedBy` is `{by:"agent-chat"}` ("Dev, in your conversation"). Needs you has `chatQuestions` (open `question` forms of every Team conversation): a red "Waiting on you" item under "Team" whose Open conversation button selects the conversation.
 - **Renderer.** `ChatTaskCards.tsx` (+ `chatTask.ts`) is one card family: the running and result cards (`RunCard` / `BackgroundResultCard` hand over a job with `startedFrom`), the "starting" card and the quiet "Not started" row from the `agent_start_task` tool part (`ToolCall`), with plain-language refusals (`friendlyRefusal`; the agent's own sentence is the tooltip). The words are Fleet's (`endedBadge` over the one `outcomeOfJob` in `src/shared/fleetOutcome.mjs`). Clear conversation opens already refused (`ClearBlockedModal`, a native `<dialog>` via `showModal()` like `StopTaskDialog`; jsdom tests use `installDialogPolyfill`) from the job store, an in-flight start, or the box's own refusal.
+
+## Task context report (`src/server/contextReport.mjs`)
+
+Spec `docs/superpowers/specs/2026-11-30-project-context-architecture.md` §4 step 1. Every background task records which instruction sources it started with and how
+big each was, so before/after for a set of tasks is a number, not a guess. **No model call; sizes only** (UTF-8 bytes; a "token" is bytes / 4, on purpose: a
+tokenizer is a dependency for a number only used to compare).
+
+- **Shape** `{ v:1, at, bytes, tokens, sources:[{ kind, bytes, name? }] }` (≤ 24 sources; the smallest fold into `other`). Kinds: `global-agents-md`, `agents-md`
+  (name = the file; the ones opencode loads at start for the task's folder: its own and every parent up to home, plus the global one; nested files that load later
+  when an agent reads another folder are not counted), `agent-instructions` (the agent's compiled prompt + skills index), `seat-brief`, `learned-preferences`,
+  `research-rules`, `request`, `chat-excerpt`, `architect-context`, `job-boilerplate`, `run-prompt`, `knowledge-briefing`.
+- **Where.** A delegate job: `job.contextReport` (built in `startJobV2` by `taskContextReport`: the files of the task's execution folder, `input.contextParts` from the
+  caller, the rest of the prompt as `request`, everything the launch wrapped around it as `job-boilerplate`); it rides the existing wire (`delegate:list`) and a
+  follow-up round inherits it. A routine run: `run.contextReport`. A trial case: `cases[].contextReport` in the trial's `result.json` (kept out of the model-facing
+  trial view). Callers name the parts of their prompt through `dispatchContextParts` in `agents.mjs`.
+- **The knowledge briefing is added later**: the plugin fetches it after the launch, so `briefing.ack` calls `onApplied({sessionID, bytes})` and `index.mjs` hands
+  it to `delegateEngine.noteContextPart` / `agentTrials.noteContextPart` (idempotent, same kind replaced).
+- **Pull the numbers**: `node scripts/context-report.mjs [--state ~/.manta] [--kind task|routine|trial] [--agent dev] [--project manta] [--since <ms>] [--ids a,b] [--last N] [--json]`
+  (read-only; per-source totals, mean, max; records from before the report existed are counted apart).
+- **A trial case is given what a real task of that agent in that project is given**: `agents.trialDispatch` composes the same seat brief / learned rules / research rules,
+  the trial wraps it as a task is wrapped (limits, progress, final report), and the case's session is pinned to the PROJECT's briefing through `briefing.assign` (a
+  trial is an internal session, which gets none otherwise; the pin is memory-only and released with the case). Not repeated in a trial: the project's own "Actions in
+  this project" prompt list. Routine runs still get no briefing (shared-knowledge spec §7.1 excludes them; lifting that is a policy change, not a fix).
 
 ## Open work (as of 2026-05-18)
 

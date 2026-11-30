@@ -14,7 +14,7 @@
 //   cp <repo>/docs/opencode-tools/manta-auth.ts ~/.config/opencode/tools/manta-auth.ts
 // then `systemctl --user restart opencode-serve` so opencode re-scans tools/.
 //
-// This tool is a THIN registrar (see docs/opencode-tools/AGENTS.md): it
+// This tool is a THIN registrar (see docs/opencode-tools/GUIDANCE.md): it
 // validates the verdict shape client-side and POSTs it to manta-server
 // (127.0.0.1:8787, same box), which owns the verdict ledger and the §9.5
 // counter routing. execute() returns promptly with the recorded effects.

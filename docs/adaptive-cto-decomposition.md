@@ -221,7 +221,7 @@ manta-auth; client-side zero-refs rejection) → `POST /api/cto/facts`;
 `assembleContext` gains top-K facts (K≤15) for delegate jobs + ephemeral
 sessions; A7's rollup fact-sync switches from engine-internal writes to the
 B1 proposal queue (single writer path DELETED — one path). Docs blurb
-appended to `docs/opencode-tools/AGENTS.md`. Tests: registrar payload,
+appended to `docs/opencode-tools/GUIDANCE.md`. Tests: registrar payload,
 context assembly budget.
 Depends on: B1
 
