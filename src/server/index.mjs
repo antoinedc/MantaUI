@@ -8,6 +8,7 @@
 
 import { createServer } from "node:http";
 import { startMemoryGauge } from "./memoryGauge.mjs";
+import { handleHeapSnapshotsAtBoot } from "./heapSnapshots.mjs";
 import { resolvePipelineSession, isInternalSession, internalSessionIds, noteInternalSessionDeleted, pruneInternalSessions } from "./internalSessions.mjs";
 import { withInternalMarker } from "./internalSessionMarker.mjs";
 import { resolvePlanParent } from "./ctoAct.mjs";
@@ -2669,6 +2670,11 @@ void stopInternalSessionPruner;
 const stopMemoryGauge = startMemoryGauge();
 void stopMemoryGauge;
 
+// Out-of-memory forensics (src/server/heapSnapshots.mjs): sweep the snapshot directory (newest 1, 14 days), log the one a previous crash left,
+// and ask V8 for ONE snapshot near the heap limit — only when the disk has heap limit x 1.5 + 1 GB free (else one line says why).
+// The service starts node with --diagnostic-dir only. Private (0700), never uploaded. Never throws.
+void handleHeapSnapshotsAtBoot();
+
 // Agents, Phase 1 (src/server/agents.mjs): named agents you can @mention. Built-ins are installed and every valid agent
 // is compiled into opencode.jsonc at boot; a failure is logged and never blocks startup (`agents:list` retries).
 // Agents Phase 5A (src/server/research.mjs): the Architect's research tools. Every call is bound by the agents engine (the
@@ -5318,7 +5324,7 @@ const handleRequest = async (req, res) => {
   // ---------- Agents, Phase 2 (the lead) ----------
   // GET  /api/agents/lead-brief?sessionID=  → {text} (empty when the chat is not led / there is no lead); 503 {error}
   //                                           when the chat can't be classified right now (the plugin retries, caches nothing)
-  // POST /api/agents/handoff  body {sessionID, messageID, callID?, agent, title, brief, continueJob?, model?}
+  // POST /api/agents/handoff  body {sessionID, messageID, callID?, agent, title, brief, continueJob?, model?, project?}
   //                                         → {ok:true, jobId, agentName} | {ok:false, error} (a refusal is HTTP 200: the tool relays the sentence)
   // Consumer is the `manta` plugin (class-2 errors: raw bodies). Engine: src/server/agents.mjs.
   // POST /api/agents/change   body {sessionID, messageID, callID, action, agent?, draft}  (Phase 4: `agent_change`)

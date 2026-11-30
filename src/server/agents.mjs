@@ -672,7 +672,7 @@ const HANDOFF_VERIFY = {
   tool: "agent_handoff",
   couldnt: "Couldn't verify this handoff; try again",
   notLead: "Only the lead can hand off work",
-  matches: (given, b) => ["agent", "title", "brief", "continueJob", "model"].every((k) => same(given[k], b[k])),
+  matches: (given, b) => ["agent", "title", "brief", "continueJob", "model", "project"].every((k) => same(given[k], b[k])),
 };
 const CHANGE_VERIFY = {
   tool: "agent_change",
@@ -701,6 +701,8 @@ const CHAT_START_VERIFY = {
   matches: (given, b) => ["project", "title", "brief", "continueJob"].every((k) => same(given[k], b[k])),
 };
 const noProjectSentence = "No project with that id; call agent_projects and use an id from its list";
+/** A handoff from a chat that has no project folder of its own (Manta's own conversation) must name where the task runs. */
+export const HANDOFF_NEEDS_PROJECT = "Name the project: call agent_projects and pass its id as project";
 
 /** `.compiled.md`: the role prompt plus, when there are skills, an index the agent reads through the read tool. */
 const SKILL_LABEL_MAX = 300;
@@ -891,7 +893,8 @@ const MECHANICS = [
   "- When a result arrives: check it against \"done when\" (for code: tests run, commit present); quote facts, don't reword them; give a 2–4 line summary and the next step. A result that \"needs a decision\" → ask the user.",
   "- When a handoff fails for a reason that has since been fixed, send it again. Stop and ask the user only when the same failure repeats and there is no fix in sight.",
   "- For a teammate's work use `agent_handoff`. If a handoff is refused, fix the cause and hand it off again. Use the generic `delegate` tool only when no teammate fits, or when the handoff stays blocked for a reason only the user can remove, and say so.",
-  "- To send a fix round to a specialist's finished task (same branch), pass `continueJob: <jobId>`.",
+  "- To send a fix round to a specialist's finished task (same branch), pass `continueJob: <jobId>`; it stays in its task's project.",
+  "- A task runs in the project of this chat unless you name another with `project` (an id from `agent_projects`); in your own conversation you must name one. Call `agent_projects` first if you don't know the id. The task gets that project's folder, branch and notes, and its result comes back here.",
   "- By default leave `model` empty on `agent_handoff`: the agent's own model is used. Set it (an approved \"provider/model\") when the user asks for a model, when a different model family helps independence (for example a review of work a Claude model wrote), or when the agent's own model hits a usage limit. A fix round (`continueJob`) keeps the model the task last ran on unless you set a new one.",
   `- When a result carries a "${DECISION_MARKER}" block (written by the server), that task ended because it needs the user's decision. Put it to the user yourself in ONE question call, all the questions of that turn at once, with the recommended option first, using the block's options; if it says "Concern:", state that concern plainly. Never answer it on the user's behalf, and don't pick an option because you agree. Once the user answers, send the answer back to the same task with \`agent_handoff\` and \`continueJob: <jobId>\`.`,
   "- A teammate's question is shown to the user as a card in this chat; never ask it again or answer it. The server sends the answer to the task.",
@@ -2425,6 +2428,7 @@ export function createAgentsEngine({
       brief: typeof input?.brief === "string" ? input.brief : "",
       continueJob: typeof input?.continueJob === "string" ? input.continueJob : "",
       model: typeof input?.model === "string" ? input.model.trim() : "",
+      project: typeof input?.project === "string" ? input.project : "",
     };
     // a refusal of a handoff to the Architect carries the "don't fall back" sentence (set once the agent is known)
     let architectNote = false;
@@ -2465,8 +2469,21 @@ export function createAgentsEngine({
       }
     }
 
+    // Where the task runs is decoupled from where this chat lives: `project` (an id from agent_projects) names a project with a verified
+    // folder on this box; none → this chat's own folder (a chat inside Manta's own folders has none: see below). A continuation keeps its
+    // stored task's project, and a `project` that disagrees with it is refused.
+    let target = null; // { id, name, folder }
+    if (stored) {
+      if (b.project && (await storedProjectId(stored)) !== b.project) return refuse(`That task is in ${stored.project?.name || "another project"}; continue it there or start a new task`);
+    } else if (b.project && !(await isChatsOwnProject(directory, b.project))) {
+      const found = await chatProject(b.project); // verifies the folder before any seat, learned rule or note of the project is read
+      if (found.error) return refuse(found.error);
+      target = found;
+    }
+    const workDirectory = target ? target.folder : directory;
+
     // 4 (resolved early: the writer test needs the agent's isolation). Refusals keep the spec's order below.
-    const writerIfNew = agent && agent.info.role !== "lead" ? (await effectiveIsolation(agent, directory)) === "worktree" : false;
+    const writerIfNew = agent && agent.info.role !== "lead" ? (await effectiveIsolation(agent, workDirectory)) === "worktree" : false;
     const storedIsolation = stored ? (stored.isolation ?? (stored.worktree ? "worktree" : "none")) : null;
     const writer = stored ? storedIsolation === "worktree" : writerIfNew;
 
@@ -2476,6 +2493,10 @@ export function createAgentsEngine({
     // 4. the agent
     if (!agent) return refuse(`No agent named @${slug}`);
     if (agent.info.role === "lead") return refuse(LEAD_REFUSAL);
+
+    // a chat inside Manta's own folders (the lead's own conversation) has no project folder of its own: nothing may run there, so the
+    // handoff must name one. The Architect is read-only and starts in the neutral home folder, as before (`taskFolderFor`).
+    if (!stored && !target && !isArchitect(agent) && autonomy.isInsideMantaFolders(resolvePath(directory), home)) return refuse(HANDOFF_NEEDS_PROJECT);
 
     // 5. something to hand over
     if (!b.brief.trim() || !b.title.trim()) return refuse("Write a brief and a title");
@@ -2514,11 +2535,12 @@ export function createAgentsEngine({
       return { ok: true, jobId: res.job.id, agentName: agent.meta.name };
     }
 
-    const seated = await ensureSeat(agent, directory, "handoff");
-    const taskDirectory = taskFolderFor(agent, directory);
-    const seat = await seatFor(agent, taskDirectory);
+    // a named project: its context by id (never re-derived from a folder); else the chat's own folder, as before
+    const seated = target ? await ensureSeatInProject(agent, target.id, target.name, "handoff") : await ensureSeat(agent, directory, "handoff");
+    const taskDirectory = target ? target.folder : taskFolderFor(agent, directory);
+    const seat = target ? await seatForProject(agent, target.id) : await seatFor(agent, taskDirectory);
     const excerpt = await excerptFor(b.sessionID);
-    const learned = await learnedBlockFor(slug, taskDirectory);
+    const learned = target ? await learnedBlockForProject(slug, target.id) : await learnedBlockFor(slug, taskDirectory);
     const job = {
       prompt: buildDispatchPrompt({ text: b.brief.trim(), seat, learned, excerpt }) + (architect ? await architectContextFor(b.brief) : ""),
       parentSessionID: b.sessionID,
@@ -2536,6 +2558,8 @@ export function createAgentsEngine({
       allowPr: false,
       ...(architect ? { architect: { mode: roundMode } } : {}),
       ...seatStamp(seated),
+      // a task placed in another project than its chat: the record names it (Fleet shows it there) and its knowledge pin must be that project's
+      ...(target ? { project: { slug: target.id, name: target.name }, startedFrom: "lead-handoff", knowledgeProject: target.id } : {}),
       ...specialistAutonomy({ writer: writerIfNew, handoff: true }),
     };
     let res;
@@ -2560,17 +2584,40 @@ export function createAgentsEngine({
       await undoSeat(seated);
       return refuse(handoffError(res?.error, "The task couldn't be started"));
     }
-    await countLaunch(slug, directory);
+    if (target) await countLaunchForProject(slug, target.id);
+    else await countLaunch(slug, directory);
     if (slug === "dev") {
-      let project = "";
-      try {
-        project = (await registry?.identify(directory))?.slug ?? "";
-      } catch {
-        project = "";
+      let project = target ? target.id : "";
+      if (!target) {
+        try {
+          project = (await registry?.identify(directory))?.slug ?? "";
+        } catch {
+          project = "";
+        }
       }
       noteDevTask({ slug, jobId: res.job.id, title, brief: b.brief, project, chat: b.sessionID, anchorMessageId: b.messageID, lead: true });
     }
     return { ok: true, jobId: res.job.id, agentName: agent.meta.name };
+  }
+
+  /** The id of the project a stored task belongs to: its record's own, else the project owning the folder it ran in (null: unknown). */
+  async function storedProjectId(stored) {
+    if (typeof stored?.project?.slug === "string" && stored.project.slug) return stored.project.slug;
+    try {
+      return (await registry?.identify?.(stored?.parentDirectory))?.slug ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Is `project` the project this chat's own folder belongs to (so naming it changes nothing)? Never for a chat inside Manta's folders. */
+  async function isChatsOwnProject(directory, project) {
+    if (autonomy.isInsideMantaFolders(resolvePath(directory), home)) return false;
+    try {
+      return (await registry?.identify?.(directory))?.slug === project;
+    } catch {
+      return false;
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -2622,10 +2669,19 @@ export function createAgentsEngine({
   }
 
   /** The binding of both tools, in this order: the live call, the agent's own conversation, the calling message's agent key. */
-  async function bindChat(b, spec) {
+  async function bindChat(b, spec, { allowLead = false } = {}) {
     const verified = await verifyInvocation(b, spec);
     if (verified.refused) return { refused: verified.refused };
     const own = await ownChat(b.sessionID);
+    if (own.error === OWN_CHAT_ONLY && allowLead) {
+      // not a specialist's conversation: a chat the lead leads may read the project list (its handoffs name the project)
+      const lead = await leadEntry();
+      if (lead) {
+        const { kind } = await classify(b.sessionID, lead);
+        if (kind === "unknown") return { refused: CHAT_COULDNT_CHECK };
+        if (kind === "led") return { lead: true, agent: null, slug: null, model: verified.model };
+      }
+    }
     if (own.error) return { refused: own.error };
     if (verified.callerAgent !== agentKey(own.slug)) return { refused: OWN_CHAT_ONLY };
     return { ...own, model: verified.model };
@@ -2700,7 +2756,7 @@ export function createAgentsEngine({
         known.slice(i, i + 8).map(async (p) => {
           const folder = await usableFolder(p);
           if (!folder) return null;
-          const seat = await readSeatFile(agent.dir, p.slug);
+          const seat = agent ? await readSeatFile(agent.dir, p.slug) : null; // the lead has no seats
           return { id: p.slug, name: projectNameOf(p), seated: !!seat, brief: seat ? firstBriefLine(parseSeatText(seat.text, seat.mtimeMs).brief) : "", folder };
         }),
       );
@@ -2719,13 +2775,13 @@ export function createAgentsEngine({
       callID: typeof input?.callID === "string" ? input.callID : "",
       offset: raw === undefined || raw === null ? undefined : raw,
     };
-    const bound = await bindChat(b, CHAT_PROJECTS_VERIFY);
+    const bound = await bindChat(b, CHAT_PROJECTS_VERIFY, { allowLead: true });
     if (bound.refused) return { ok: false, error: bound.refused };
     if (b.offset !== undefined && !(Number.isInteger(b.offset) && b.offset >= 0)) return { ok: false, error: "offset must be a whole number from 0" };
     const offset = b.offset ?? 0;
     const list = await chatProjectList(bound.agent);
     const next = offset + CHAT_PROJECTS_PAGE;
-    return { ok: true, agent: bound.slug, projects: list.slice(offset, next), total: list.length, offset, nextOffset: next < list.length ? next : null };
+    return { ok: true, agent: bound.slug, ...(bound.lead ? { seats: false } : {}), projects: list.slice(offset, next), total: list.length, offset, nextOffset: next < list.length ? next : null };
   }
 
   /**
@@ -5498,9 +5554,20 @@ export function createAgentsEngine({
     try {
       const project = (await registry?.identify(directory))?.slug;
       if (!project || !PROJECT_RE.test(project)) return null;
+      return await ensureSeatInProject(agent, project, null, addedBy);
+    } catch (e) {
+      log.warn?.(`[agents] couldn't seat @${agent.slug}: ${e?.message ?? e}`);
+      return null;
+    }
+  }
+
+  /** `ensureSeat` for a project known by its id (a handoff that names its project): same result, same "never a reason to refuse". */
+  async function ensureSeatInProject(agent, project, knownName, addedBy) {
+    if (agent.info.role !== "specialist" || isArchitect(agent) || !PROJECT_RE.test(project)) return null;
+    try {
       return await syncLock.runExclusive(async () => {
         const t = await seatWriteTarget(agent, project, { create: true });
-        const name = (await projectNames()).get(project) ?? project;
+        const name = knownName ?? (await projectNames()).get(project) ?? project;
         if (t.exists) return { project, projectName: name, created: false, file: t.file };
         await writeSeat(t.file, { brief: "", addedAt: now(), addedBy });
         return { project, projectName: name, created: true, file: t.file };

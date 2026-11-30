@@ -2957,7 +2957,7 @@ export type DelegateJob = {
   // carries the project it runs in and where it started (`project` is the card's chip; Fleet shows it in that project). `seatOwed`
   // is the seat a launch not yet confirmed will get (never on the wire for long: it is settled into `seatAdded`).
   project?: { slug: string; name: string };
-  startedFrom?: "agent-chat";
+  startedFrom?: "agent-chat" | "lead-handoff"; // "lead-handoff": the lead handed it to a project other than its chat's
   seatOwed?: { project: string; projectName: string };
   // Whether the job runs on its own branch ("worktree") or read-only in the folder ("none").
   isolation?: "worktree" | "none";

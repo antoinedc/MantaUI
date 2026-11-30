@@ -3826,6 +3826,40 @@ If a model starts failing this way again, check what the box actually claims
 anything else — and note the number in the error is the plugin's claim, never
 the CLI's real version.
 
+### Out-of-memory heap snapshot (2026-11-30) — automatic, every box, only when the disk has room
+
+manta-server crashed twice on 2026-11-30 with "JavaScript heap out of memory" and left only a stack trace. V8 can write ONE heap
+snapshot just before it dies of that. No setting, no manual step; `--max-old-space-size` is deliberately NOT touched.
+
+- **The server arms it itself, per start** (`handleHeapSnapshotsAtBoot` in `src/server/heapSnapshots.mjs`, called from `index.mjs`): after the
+  retention sweep it reads the free space of the snapshot directory's filesystem (`fs.statfs`, `bavail × bsize`) and calls
+  `v8.setHeapSnapshotNearHeapLimit(1)` only if free ≥ heap limit × 1.5 + 1 GiB (a snapshot is about heap-sized, ~4.3 GB here, and a snapshot onto a
+  nearly full disk makes a crash worse). Otherwise it stays off and ONE `[heap-snapshots] out-of-memory snapshot DISABLED: free X … needs Y` line
+  says so. Decided once per start, not re-checked. A statfs failure counts as "no room". A static `--heapsnapshot-near-heap-limit` flag cannot
+  make that decision, which is why it is NOT used. Proven on node 22 and the box runtime (24): the runtime call writes into `--diagnostic-dir`.
+- **`--diagnostic-dir` is required** (argv or NODE_OPTIONS): without it V8 writes the snapshot into the working directory, so a process started
+  without one never arms it (and says so in one line).
+- **Three supervisors agree** (same rule as `ANTHROPIC_CLI_VERSION`): `scripts/systemd/manta-server.service` and
+  `scripts/launchd/com.mantaui.server.plist` carry `--diagnostic-dir=@@HEAP_SNAPSHOT_DIR@@`, install.sh substitutes it in the systemd render AND in
+  `install_launchd_agent` (`$(heap_snapshot_dir)`), and its nohup fallback passes the same flag. `heap_snapshot_dir` lives in
+  `scripts/lib/release.sh` and ships in install.sh's piped fallback (`HELPER_NAMES`); a drift-guard test in `release.test.mjs` pins all of it
+  (including that no static snapshot flag appears anywhere).
+- **Existing boxes converge through the update**, no extra restart: `restart_server` in self-update.sh calls `ensure_server_heap_snapshots`
+  (release.sh) right before the restart it already does. systemd: the `ExecStart` is patched in place (`--diagnostic-dir` inserted before the
+  script path; an operator's own `--diagnostic-dir` left alone), then `daemon-reload`. macOS: PlistBuddy inserts the `ProgramArguments` entry, then
+  bootout+bootstrap (never kickstart: it would restart the STALE definition); that reload already restarts the agent, so it sets
+  `MANTA_SERVER_RESTARTED_BY_PATCH=1` and `restart_server` skips its kickstart. Idempotent, never fatal; self-update re-sources the lib after a
+  payload swap, and the call is guarded on the function existing.
+- **The snapshot is the process's memory — it may contain secrets, box tokens and conversation text.** Directory `~/.manta/heap-snapshots`
+  (0700, tightened if looser), files are never read, uploaded or sent anywhere by Manta; it is for a person on the box. Do not add a
+  diagnostics-upload path for it.
+- **Retention** (runs at every start, before the room check): keeps the newest 1 snapshot, deletes any older than 14 days, touches only regular
+  `*.heapsnapshot` files (never follows symlinks), and logs ONE `[heap-snapshots] a heap snapshot from a previous crash is on this box: <path>
+  (<size>, written <time>)` line so it gets noticed.
+- Tests: `src/server/heapSnapshots.test.mjs` (child node with a tiny `--max-old-space-size` runs the real boot and then out of memory: a
+  `.heapsnapshot` appears in `--diagnostic-dir`; with no room, or without the boot call, none; the room rule with injected statfs and heap limit,
+  sweep and boot cases), and the heap cases in `scripts/lib/release.test.mjs`.
+
 ### Verifying a deploy actually landed
 
 Never trust "the workflow was green" alone for the FIRST run of a new pipeline —
@@ -4407,6 +4441,16 @@ Spec `docs/superpowers/specs/2026-11-28-agent-chat-tasks.md`; design `docs/scree
 - **Seats are written after a confirmed launch only** (no rollback exists): the record carries `seatOwed`; `settleSeatOf` (right after the start, and `reconcileSeats` on boot / every 60 s sweep) creates `seats/<id>.md` (`added_by: chat`) only if missing under `syncLock`, then `delegate.settleSeat` swaps `seatOwed` for `seatAdded`. A write failure keeps `seatOwed`.
 - **Records and Fleet.** `project`, `startedFrom`, `knowledgeProject`, `seatOwed` on the job; the completion text starts `Project: <name>` and the result carries project/branch/isolation. Fleet shows such a task as its own `task` row in its project (Running and Ended today, in the tree or not: `shapeFleetTasks` keeps chat tasks out of every conversation row's subs), `askedBy` is `{by:"agent-chat"}` ("Dev, in your conversation"). Needs you has `chatQuestions` (open `question` forms of every Team conversation): a red "Waiting on you" item under "Team" whose Open conversation button selects the conversation.
 - **Renderer.** `ChatTaskCards.tsx` (+ `chatTask.ts`) is one card family: the running and result cards (`RunCard` / `BackgroundResultCard` hand over a job with `startedFrom`), the "starting" card and the quiet "Not started" row from the `agent_start_task` tool part (`ToolCall`), with plain-language refusals (`friendlyRefusal`; the agent's own sentence is the tooltip). The words are Fleet's (`endedBadge` over the one `outcomeOfJob` in `src/shared/fleetOutcome.mjs`). Clear conversation opens already refused (`ClearBlockedModal`, a native `<dialog>` via `showModal()` like `StopTaskDialog`; jsdom tests use `installDialogPolyfill`) from the job store, an in-flight start, or the box's own refusal.
+
+## Where a handoff runs: `project` on `agent_handoff` (2026-11-30)
+
+The lead's own conversation lives in `~/.manta/agents/manta/home`, where nothing may run, so a handoff from it used to end in "Can't run a task inside Manta's own folders" (and Manta fell back to the generic `delegate`). Where a task RUNS is now decoupled from where the asking chat lives.
+
+- **`agent_handoff` takes an optional `project`** (an id from `agent_projects`), accepted from ANY chat the lead leads. Given → `chatProject` (the same verification as an agent's own start: `usableFolder` → registered path, realpath, existing directory, outside Manta's folders, read-only registry lookup naming that project) runs BEFORE any seat, learned rule or note of that project is read; the task runs in that folder with THAT project's seat (`ensureSeatInProject`), learned rules and knowledge pin (`knowledgeProject`, so the pin is awaited and a failure refuses the launch); the record carries `project` and `startedFrom: "lead-handoff"`; the result still returns to the asking chat (`parentSessionID`); worktree/branch are in the target's repo. Fleet (`hasOwnPlace`) shows it as its own row under the target project, "asked by Manta in <chat>" (`requestedBy: "manta"`).
+- **Omitted** in a project chat → unchanged (the chat's own folder/project, no `project`/`startedFrom`). A `project` naming the chat's OWN project is the same as omitted (the chat's folder, possibly a worktree, stays). Omitted in a chat inside Manta's own folders → `HANDOFF_NEEDS_PROJECT` ("Name the project: call agent_projects and pass its id as project"), except for the Architect (read-only; it still starts in the home folder).
+- **`continueJob`** keeps the stored task's project; no `project` needed, and one that disagrees is refused. Verified against the live call like every other argument (`project` is in `HANDOFF_VERIFY`).
+- **`agent_projects` also answers for the lead** (any chat it leads, `bindChat(..., {allowLead})`): ids and folders, no seats (`seats:false` on the wire). `agent_start_task` stays a specialist's own-conversation tool; the lead uses `agent_handoff`.
+- Limits kept: the target must be a project the box knows with a folder on this box; no arbitrary paths; never inside Manta's own folders; caller binding, lead-only, autonomy rules, plan mode and the Clear fence are untouched. Tests: `src/server/agentsHandoffProject.test.mjs`.
 
 ## Agent suggestions — repeated work becomes an offer (`src/server/agentSuggestions.mjs`)
 
