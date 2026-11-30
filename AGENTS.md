@@ -1567,6 +1567,16 @@ that step every history reader (search, ledger, optimizer, CTO) hit the untouche
 file, failed the V2-schema guard and answered `supported:false`. Every reader goes
 through `resolveDbPath()` — never locate the DB independently.
 
+**Per-event work must be proportional to what the event changed, not to the size of a store (2026-11-30 OOM).** A box that has
+been used for months carries big stores (`handoffs.json` 13 MB, `delegate-jobs.json` 7 MB). The handoff engine used to deep-clone its
+whole state and queue that clone behind a serial writer on EVERY `session.deleted` — hidden one-shot sessions included — so ~500
+one-shots in 30 minutes outran the writer and the queue of clones grew to the 4 GB heap limit (twice: crash, restart, crash).
+Rules now: a deletion persists only when it changed something, and saves that wait behind a running one share one lazily taken
+snapshot (`persist()` in `handoff/engine.mjs`, test `handoff/engine.persist.test.mjs`). Any new per-event observer must early-return
+for sessions it has no state for and must never queue a full-store write per event. The memory harness
+`scripts/opencode-v2/session-churn.mjs` (real opencode + real manta-server in a sandbox, hidden-session churn, `--seed-handoffs 534`)
+reports the PEAK heap during the run as well as the retained one — a queue that drains afterwards still kills the process.
+
 **Heavy history reads never run on the main thread (post-cutover perf pass).**
 manta-server's event loop is shared by every client (desktop, iOS, push), and
 `node:sqlite` is synchronous, so a slow query IS a frozen server (the

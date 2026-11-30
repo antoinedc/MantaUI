@@ -12,7 +12,12 @@
 //     directories and HOME inside the sandbox, auth gate off, free ports (never 4096 / 8787),
 // then runs N one-shots and prints the server's heap AFTER a forced GC every `--sessions/6` sessions. A server that
 // releases per-session state shows a flat line; the 2026-11-30 leak showed ~10-15 MB retained per session.
-// Exit code 1 when the retained heap grows by more than --max-kb-per-session (default 200) per session.
+// Exit code 1 when the heap after a forced GC grows by more than --max-kb-per-session (default 200) per session, or the
+// PEAK during the run (queued work not yet written/handled) by more than --max-peak-kb-per-session (default 1000).
+// `--seed-handoffs N` gives the server a realistic ~14 KB-per-record handoff store (the live box: 534 records, 13 MB); the
+// 2026-11-30 leak was a queue of full-store snapshots (one per deleted session) that only shows against a big store.
+// Measured 2026-11-30 on the pre-fix code, 240 sessions, 534 records: peak heap 1.5 GB (RSS 1.8 GB, never returned); fixed: 67 MB.
+// Needs the repo's `npm ci` and network for the pinned opencode binary; run it on a VM, not the dev box.
 
 import { spawn } from "node:child_process";
 import { mkdirSync, statSync, writeFileSync } from "node:fs";
@@ -31,6 +36,7 @@ const opt = (name, dflt) => {
 };
 const SESSIONS = Number(opt("sessions", 300));
 const CONCURRENCY = Number(opt("concurrency", 3));
+const MAX_PEAK_KB_PER_SESSION = Number(opt("max-peak-kb-per-session", 1000));
 const SNAP_DIR = opt("snapshots", "");
 const MAX_KB_PER_SESSION = Number(opt("max-kb-per-session", 200));
 // A box that has been used for months carries big stores (the live one: handoffs.json 13 MB, delegate-jobs.json 7 MB).
@@ -251,9 +257,11 @@ try {
     console.log(`[snapshot] ${file}`);
   }
   const perSessionKb = ((end.heapUsed - base.heapUsed) / 1024) / Math.max(1, done - failed);
-  console.log(`RETAINED ${perSessionKb.toFixed(0)} KB per session (limit ${MAX_KB_PER_SESSION})`);
+  const peakKb = ((peakHeap - base.heapUsed) / 1024) / Math.max(1, done - failed);
+  console.log(`RETAINED ${perSessionKb.toFixed(0)} KB per session after a forced GC (limit ${MAX_KB_PER_SESSION})`);
+  console.log(`PEAK ${peakKb.toFixed(0)} KB per session during the run, before any GC (limit ${MAX_PEAK_KB_PER_SESSION}) — a backlog of queued work shows here`);
   if (failed > done / 2) { console.log("FAIL: too many one-shots failed to be a meaningful run"); exitCode = 1; }
-  else if (perSessionKb > MAX_KB_PER_SESSION) exitCode = 1;
+  else if (perSessionKb > MAX_KB_PER_SESSION || peakKb > MAX_PEAK_KB_PER_SESSION) exitCode = 1;
 } catch (e) {
   console.log(`ERROR ${e?.stack ?? e}`);
   exitCode = 1;
