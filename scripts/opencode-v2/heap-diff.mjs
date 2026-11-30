@@ -4,6 +4,8 @@
 // Self size only (no retained sizes): enough to name what piles up when the same workload runs between two snapshots.
 import { readFileSync } from "node:fs";
 
+// `--strings`: which STRINGS grew, grouped by their first 60 characters (what the text is, not which object holds it).
+const STRINGS = process.argv.includes("--strings");
 function summarize(file) {
   const snap = JSON.parse(readFileSync(file, "utf8"));
   const f = snap.snapshot.meta.node_fields;
@@ -17,7 +19,8 @@ function summarize(file) {
   for (let i = 0; i < snap.nodes.length; i += stride) {
     const type = types[snap.nodes[i + iType]];
     // strings/arrays are grouped by kind (their name is the content); objects by constructor name
-    const name = type === "string" || type === "concatenated string" || type === "sliced string" ? "(string)" : type === "number" ? "(number)" : snap.strings[snap.nodes[i + iName]];
+    const isStr = type === "string" || type === "concatenated string" || type === "sliced string";
+    const name = isStr ? (STRINGS ? `"${String(snap.strings[snap.nodes[i + iName]]).slice(0, 60).replace(/\s+/g, " ")}"` : "(string)") : type === "number" ? "(number)" : snap.strings[snap.nodes[i + iName]];
     const key = `${type}:${name}`.slice(0, 90);
     const e = out.get(key) ?? { n: 0, bytes: 0 };
     e.n++;
@@ -28,7 +31,7 @@ function summarize(file) {
   return { out, total };
 }
 
-const [a, b, topArg] = process.argv.slice(2);
+const [a, b, topArg] = process.argv.slice(2).filter((x) => x !== "--strings");
 const top = Number(topArg ?? 25);
 const A = summarize(a);
 const B = summarize(b);
