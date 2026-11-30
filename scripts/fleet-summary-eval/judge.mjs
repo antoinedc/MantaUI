@@ -47,8 +47,10 @@ export const isGood = (check, answer) => (check.kind === "lead" ? answer === "ye
 const wanted = (check, good) => (good ? (check.kind === "lead" ? "yes" : "no") : check.kind === "lead" ? "no" : "yes");
 
 /**
- * Ask the judge one check; one retry when the reply isn't the JSON asked for.
- * @returns {Promise<{id: string, kind: string, answer: "yes"|"no"|null, good: boolean, reason: string, error?: string}>}
+ * Ask the judge one check; one more try when the reply isn't the JSON asked for. The CALL itself is retried by the caller's `generate` (see retry.mjs); a
+ * judge that still fails, answers nothing or answers in no JSON has given no verdict: the check is ERRORED (`errored: true`, `answer: null`) — it is neither
+ * good nor wrong, and the run it belongs to is left out of the counts.
+ * @returns {Promise<{id: string, kind: string, answer: "yes"|"no"|null, good: boolean, reason: string, error?: string, errored?: true}>}
  */
 export async function judgeCheck({ generate, scenario, answer, check }) {
   const prompt = buildJudgePrompt({ scenario, answer, check });
@@ -62,7 +64,7 @@ export async function judgeCheck({ generate, scenario, answer, check }) {
       last = `the judge call failed: ${String(e?.message ?? e).slice(0, 160)}`;
     }
   }
-  return { id: check.id, kind: check.kind, answer: null, good: false, reason: "", error: last };
+  return { id: check.id, kind: check.kind, answer: null, good: false, reason: "", errored: true, error: last };
 }
 
 /** The answers a judge must give for one hand-written sample ("pass" = all good; "fail" = the checks in `flips` go the other way). */
@@ -73,32 +75,39 @@ export function expectedAnswers(scenario, which) {
 
 /**
  * Calibration: the judge grades every hand-written sample of every scenario (2 per scenario), `passes` times over. A sample is graded right when
- * every one of its checks gets the answer we expect. The judge is reliable only when every sample is right in every pass.
- * @returns {Promise<{reliable: boolean, passes: number, samples: number, passResults: Array<{correct: number, total: number, wrong: Array<{scenario: string, sample: string, check: string, got: string|null, want: string}>}>}>}
+ * every one of its checks gets the answer we expect, wrong when a check gets the other answer. A sample with a check the judge could not answer
+ * (errored) is NOT graded: it is counted in `errored`, and the calibration is `incomplete` — neither reliable nor unreliable. The judge is reliable only when
+ * every sample is right in every pass and nothing errored.
+ * @returns {Promise<{reliable: boolean, incomplete: boolean, passes: number, samples: number, passResults: Array<{correct: number, total: number, errored: number, wrong: Array<{scenario: string, sample: string, check: string, got: string|null, want: string}>}>}>}
  */
 export async function calibrate({ generate, scenarios, passes = 3 }) {
   const passResults = [];
   for (let p = 0; p < passes; p++) {
     let correct = 0;
     let total = 0;
+    let errored = 0;
     const wrong = [];
     for (const scenario of scenarios) {
       for (const which of ["pass", "fail"]) {
         const want = expectedAnswers(scenario, which);
         total += 1;
         let ok = true;
+        let couldNotAsk = false;
         for (const check of scenario.checks) {
           const v = await judgeCheck({ generate, scenario, answer: scenario.samples[which], check });
-          if (v.answer !== want[check.id]) {
+          if (v.errored) couldNotAsk = true;
+          else if (v.answer !== want[check.id]) {
             ok = false;
             wrong.push({ scenario: scenario.id, sample: which, check: check.id, got: v.answer, want: want[check.id] });
           }
         }
-        if (ok) correct += 1;
+        if (couldNotAsk) errored += 1;
+        else if (ok) correct += 1;
       }
     }
-    passResults.push({ correct, total, wrong });
+    passResults.push({ correct, total, errored, wrong });
   }
   const samples = passResults[0]?.total ?? 0;
-  return { reliable: passResults.length >= 3 && passResults.every((r) => r.correct === r.total), passes: passResults.length, samples, passResults };
+  const incomplete = passResults.some((r) => r.errored > 0);
+  return { reliable: !incomplete && passResults.length >= 3 && passResults.every((r) => r.correct === r.total), incomplete, passes: passResults.length, samples, passResults };
 }

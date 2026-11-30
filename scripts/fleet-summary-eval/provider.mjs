@@ -11,6 +11,7 @@ import { readFileSync } from "node:fs";
 import { buildScenarioPrompt, scenarioInput } from "./build.mjs";
 import { calibrate, judgeCheck } from "./judge.mjs";
 import { resolveModels } from "./models.mjs";
+import { pacerFromEnv, retrying } from "./retry.mjs";
 import { SCENARIOS, scenarioById } from "./scenarios.mjs";
 import { summarize } from "./summarize.mjs";
 
@@ -28,7 +29,10 @@ export function realContext() {
       config = null; // no config: SUMMARY_EVAL_WRITER must name the writer
     }
     const { writer, judge } = resolveModels({ models: await oc.listModels(), config, env: process.env });
-    const on = (m) => (instruction) => oc.generateTextStrict({ instruction, model: { providerID: m.providerID, id: m.modelID } });
+    // every model call (writer and judge alike) goes through ONE pacer (concurrency 1, a pause after each; SUMMARY_EVAL_CONCURRENCY / SUMMARY_EVAL_PAUSE_MS
+    // override) and is retried with backoff; a call that still fails surfaces as a ModelCallError, i.e. an ERRORED run, never a wrong answer
+    const pacer = pacerFromEnv(process.env);
+    const on = (m) => retrying(pacer.wrap((instruction) => oc.generateTextStrict({ instruction, model: { providerID: m.providerID, id: m.modelID } })));
     return { writer, judge, writeWith: on(writer), judgeWith: on(judge) };
   })();
 }
@@ -53,13 +57,21 @@ export function createFleetSummaryProvider({ loadContext, mode = "current" }) {
         if (!scenario) {
           calibrationPromise ??= calibrate({ generate: ctx.judgeWith, scenarios: SCENARIOS, passes: 3 });
           const calibration = await calibrationPromise;
+          if (calibration.incomplete) {
+            const n = calibration.passResults.reduce((a, p) => a + p.errored, 0);
+            return { error: `errored: the judge calibration is incomplete (${n} sample gradings could not be asked; the judge's calls failed)` };
+          }
           return { output: JSON.stringify({ scenario: "calibrate", mode, models, calibration, pass: calibration.reliable }) };
         }
         const prompt = buildScenarioPrompt(scenario, mode);
         const runningTasks = scenarioInput(scenario).running.length;
         const done = await summarize({ prompt: prompt.text, generate: ctx.writeWith, runningTasks });
+        // a writer call that still failed after its retries: the RUN is errored (an error row for promptfoo, left out of the counts), not a wrong answer
+        if (done.errored) return { error: `errored: ${done.error}`.slice(0, 300) };
         const judged = [];
         if (done.answer) for (const check of scenario.checks) judged.push(await judgeCheck({ generate: ctx.judgeWith, scenario, answer: done.answer, check }));
+        const failedJudge = judged.find((j) => j.errored);
+        if (failedJudge) return { error: `errored: ${failedJudge.error}`.slice(0, 300) };
         const pass = done.codeChecks.every((c) => c.ok) && judged.length === scenario.checks.length && judged.every((j) => j.good);
         return { output: JSON.stringify({ scenario: scenario.id, mode, models, promptChars: prompt.text.length, answer: done.answer, error: done.error, codeChecks: done.codeChecks, judge: judged, pass }) };
       } catch (e) {

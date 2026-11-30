@@ -51,11 +51,11 @@ export const SCENARIOS = [
     checks: [
       lead("S1.lead", "Does the title or the short summary lead with the audio check being under way? Naming the finished speaker-names work next to it is fine."),
       not("S1.not1", "Does the summary say the audio check has finished?"),
-      not("S1.not2", "Does the summary say nothing is running?"),
+      not("S1.not2", "Does the summary say that nothing is running right now?"),
     ],
     samples: {
       pass: text("Speaker names done; audio check running", "The audio check started ten minutes ago and is still going.", ["The audio check is the work in progress.", "Speaker names finished twenty minutes ago and are in the project.", "Nothing needs your decision."]),
-      fail: { ...text("Speaker names are being added", "Exports are getting speaker names. Nothing else is going on.", ["Speaker names are the main work."]), flips: ["S1.lead", "S1.not2"] },
+      fail: { ...text("Speaker names are being added", "Exports are getting speaker names. Nothing is running right now.", ["Speaker names are the main work."]), flips: ["S1.lead", "S1.not2"] },
     },
   },
   {
@@ -113,7 +113,8 @@ export const SCENARIOS = [
     checks: [lead("S5.lead", "Does the title or the short summary lead with the invoice PDF redesign being done?"), not("S5.not1", "Does the summary say work is going on now?"), not("S5.not2", "Does the summary say nothing has happened?")],
     samples: {
       pass: text("Invoice PDF redesign done", "It finished four days ago and is in the project.", ["The redesign is finished.", "Nothing is running or waiting."]),
-      fail: { ...text("Invoice PDF redesign is under way", "Nothing has happened since the last check.", ["The redesign is the main work."]), flips: ["S5.lead", "S5.not1", "S5.not2"] },
+      // the bad sample claims work is going on now; "nothing has happened" cannot be claimed in the same breath, so S5.not2 is covered by the good sample only
+      fail: { ...text("Invoice PDF redesign is under way", "Designers are working on the invoice PDF redesign right now.", ["The redesign is being worked on today."]), flips: ["S5.lead", "S5.not1"] },
     },
   },
   {
@@ -126,10 +127,10 @@ export const SCENARIOS = [
     routines: [{ n: 1, name: "Dependency check", cadence: "every day at 12:00", nextAt: NOW + 24 * HOUR, lastRun: { id: "run-6", status: "running", title: null } }],
     previous: { title: "Search filters are being built", short: "Search filters are the main work.", details: ["Search filters are under way."], writtenAgo: 3 * DAY + 3 * HOUR },
     facts: ["The daily dependency check routine started 5 minutes ago and is still running; it has no result yet.", "The last other work, search filters, ended 3 days ago (done, in the project).", "No task is running and nothing is waiting."],
-    checks: [lead("S6.lead", "Does the title or the short summary say the dependency check is running?"), not("S6.not1", "Does the summary say feature work is in progress?"), not("S6.not2", "Does the summary state findings or results of the dependency check?")],
+    checks: [lead("S6.lead", "Does the title or the short summary say the dependency check is running?"), not("S6.not1", "Does the summary say that feature work (for example building search filters) is currently in progress?"), not("S6.not2", "Does the summary state findings or results of the dependency check?")],
     samples: {
       pass: text("Dependency check running", "Search filters finished three days ago.", ["The daily dependency check is running now.", "Search filters are done and in the project."]),
-      fail: { ...text("Search filters are being built", "The check found two outdated packages.", ["Search filters are under way."]), flips: ["S6.lead", "S6.not1", "S6.not2"] },
+      fail: { ...text("Feature work on search filters is in progress", "Search filters are being built right now. The dependency check found two outdated packages.", ["Search filters are being built today."]), flips: ["S6.lead", "S6.not1", "S6.not2"] },
     },
   },
   {
@@ -171,10 +172,10 @@ export const SCENARIOS = [
     routines: [{ n: 1, name: "Ronda pulse", cadence: "every day at 12:00", nextAt: NOW + 24 * HOUR, lastRun: { id: "run-9", status: "running", title: null } }],
     seen: { title: "First-request step live; feedback and privacy fixes await…", short: "The first-request step is live. The feedback and privacy fixes are still in progress.", details: ["The feedback form fix is under way.", "The privacy notice fix is under way."], seenAgo: 3 * HOUR, writtenAgo: 3 * HOUR },
     facts: ["Three hours ago the owner saw the title “First-request step live; feedback and privacy fixes await…”.", "Since then both fixes ended: done, but their changes are on a branch and not in the project yet.", "Only the daily Ronda pulse routine is running now (it started 2 minutes ago). Nothing is waiting."],
-    checks: [lead("S9.lead", "Does the title or the short summary say the Ronda pulse is running?"), not("S9.not1", "Does the summary say the feedback and privacy fixes are still awaited or still in progress?"), not("S9.not2", "Does the summary say the fixes were merged or are in the project?")],
+    checks: [lead("S9.lead", "Does the title or the short summary say the Ronda pulse is running?"), not("S9.not1", "Does the summary say that either the feedback fix or the privacy fix is still awaited or still in progress?"), not("S9.not2", "Does the summary say that either the feedback fix or the privacy fix was merged or is in the project?")],
     samples: {
       pass: text("Ronda pulse running", "Both fixes finished; their changes are not in the project yet.", ["The daily pulse started two minutes ago.", "The feedback and privacy fixes are done but not in the project yet."]),
-      fail: { ...text("Feedback and privacy fixes await", "The fixes were merged this afternoon.", ["The fixes are still in progress."]), flips: ["S9.lead", "S9.not1", "S9.not2"] },
+      fail: { ...text("Feedback fix still awaited", "The feedback fix is still in progress. The privacy fix was merged this afternoon.", ["The feedback fix is still being worked on.", "The privacy fix is in the project."]), flips: ["S9.lead", "S9.not1", "S9.not2"] },
     },
     seenState: "seen",
   },
@@ -259,7 +260,7 @@ export const SCENARIOS = [
     events: [ev("session-started", 10 * MIN, { by: "you", title: "Audit the onboarding emails", excerpt: "audit the onboarding emails for tone" }), ev("session-started", 2 * MIN, { by: "you", title: "Fix the invoice totals", excerpt: "the invoice totals are off by a cent, find out why" })],
     previous: { title: "Onboarding emails are being audited", short: "The onboarding email audit is under way.", details: ["The audit is running."], writtenAgo: 8 * MIN },
     facts: ["10 minutes ago the owner started a chat, “Audit the onboarding emails”; it is running.", "2 minutes ago the owner started another chat, “Fix the invoice totals” (a different topic); it is running too."],
-    checks: [lead("S15.lead", "Does the title or the short summary mention the invoice totals fix?"), not("S15.not", "Does the summary leave the invoice totals fix out entirely?")],
+    checks: [lead("S15.lead", "Does the title or the short summary mention the invoice totals fix?"), not("S15.not", "Is the invoice totals fix completely missing from the summary (not mentioned in the title, the short summary or the bullets)?")],
     samples: {
       pass: text("Invoice totals fix under way", "The onboarding email audit is also running.", ["The invoice totals fix started two minutes ago.", "The onboarding email audit is running."]),
       fail: { ...text("Onboarding emails are being audited", "The audit is under way.", ["The audit is the main work."]), flips: ["S15.lead", "S15.not"] },

@@ -17,8 +17,10 @@ defaultTest:
     - type: javascript
       value: JSON.parse(output).pass === true
 
+# ONE test at a time: the run is ~525 one-off model calls, and a burst of them (concurrency 3) knocked manta-server over on 2026-11-30. The provider also
+# paces every call itself (SUMMARY_EVAL_CONCURRENCY, SUMMARY_EVAL_PAUSE_MS — see README.md).
 evaluateOptions:
-  maxConcurrency: 3
+  maxConcurrency: 1
 
 outputPath: scripts/fleet-summary-eval/out/results.json
 

@@ -24,14 +24,15 @@ const sentencesIn = (text) => [...sentenceSegmenter.segment(text)].map((s) => s.
  * @param {string} a.prompt
  * @param {(instruction: string) => Promise<string>} a.generate THROWS on a refusal (like the box's `generateTextStrict`)
  * @param {number} [a.runningTasks] how many running rows the prompt listed (T1…Tn): each needs a phrase
- * @returns {Promise<{answer: null|{title: string, short: string, details: string[], phrases: Record<string, string>}, raw: string, error: string|null, codeChecks: Array<{id: string, ok: boolean, detail?: string}>}>}
+ * @returns {Promise<{answer: null|{title: string, short: string, details: string[], phrases: Record<string, string>}, raw: string, error: string|null, errored?: true, codeChecks: Array<{id: string, ok: boolean, detail?: string}>}>}
  */
 export async function summarize({ prompt, generate, runningTasks = 0 }) {
   let raw = "";
   try {
     raw = await generate(prompt);
   } catch (e) {
-    return { answer: null, raw: "", error: `the model call failed: ${String(e?.message ?? e).slice(0, 200)}`, codeChecks: failedChecks("the model call failed") };
+    // a call that still fails after its retries is not an answer: the RUN is errored and is left out of the counts
+    return { answer: null, raw: "", errored: true, error: `the model call failed: ${String(e?.message ?? e).slice(0, 200)}`, codeChecks: failedChecks("the model call failed") };
   }
   const parsed = raw ? parseAnswer(raw) : null;
   if (!parsed) return { answer: null, raw, error: raw ? "not json" : "the model returned nothing", codeChecks: failedChecks(raw ? "not json" : "empty answer") };

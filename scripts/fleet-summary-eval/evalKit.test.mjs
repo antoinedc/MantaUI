@@ -273,12 +273,14 @@ test("report: a code check failing in any run fails the scenario; a run with no 
   const r = evaluateRuns(runs);
   assert.equal(r.perScenario.find((p) => p.id === "S2").codeOk, false);
   assert.equal(r.passed, false);
-  const errored = allGood();
-  const j = errored.findIndex((x) => x.scenario === "S3");
-  errored[j] = { scenario: "S3", output: null, error: "the model call failed" };
-  const e = evaluateRuns(errored);
+  // a model that answered badly (not JSON: every code check failed, no judge) is a failed run, as before — a call that failed outright is ERRORED (evalResilience.test.mjs)
+  const unusable = allGood();
+  const j = unusable.findIndex((x) => x.scenario === "S3");
+  unusable[j] = { scenario: "S3", error: null, output: { scenario: "S3", mode: "current", models: { writer: "w/x", judge: "j/y" }, answer: null, error: "not json", codeChecks: ["parses", "limits", "no-mechanics", "phrases"].map((id) => ({ id, ok: false })), judge: [], pass: false } };
+  const e = evaluateRuns(unusable);
   assert.equal(e.perScenario.find((p) => p.id === "S3").ok, false);
-  assert.match(formatReport(e), /errors: the model call failed/);
+  assert.equal(e.status, "failed");
+  assert.match(formatReport(e), /errors: not json/);
 });
 
 test("report: overall at least 90% of the judge checks pass (one lead miss in each of the 17 scenarios is fine per scenario, 2+ per scenario is not)", () => {
@@ -296,11 +298,13 @@ test("report: an unreliable judge voids the run, whatever the scenarios say; no 
   assert.match(formatReport(bad), /JUDGE UNRELIABLE[^\n]*S1\.not1/);
   const errored = evaluateRuns([...SCENARIOS.flatMap((s) => Array.from({ length: 5 }, () => goodRun(s))), { scenario: "calibrate", output: null, error: "No writer model: set SUMMARY_EVAL_WRITER" }]);
   assert.equal(errored.calibration.reliable, false);
-  assert.match(formatReport(errored), /JUDGE UNRELIABLE: the calibration did not run \(No writer model/);
+  assert.equal(errored.status, "incomplete", "a calibration that could not run is incomplete, not 'unreliable'");
+  assert.match(formatReport(errored), /the calibration errored \(No writer model/);
   const none = evaluateRuns(SCENARIOS.flatMap((s) => Array.from({ length: 5 }, () => goodRun(s))));
   assert.equal(none.calibration.reliable, false);
   assert.match(formatReport(none), /no calibration run was recorded/);
   assert.equal(evaluateRuns([...SCENARIOS.flatMap((s) => Array.from({ length: 5 }, () => goodRun(s))), calRun(true, 2)]).calibration.reliable, false, "fewer than 3 passes");
+  assert.equal(evaluateRuns([...SCENARIOS.flatMap((s) => Array.from({ length: 5 }, () => goodRun(s))), calRun(true, 2)]).status, "judge-unreliable");
 });
 
 test("report: a scenario with no runs fails (nothing is silently skipped)", () => {
@@ -384,10 +388,9 @@ test("provider: the legacy mode builds the OLD prompt; an unknown scenario, a wr
   assert.match(ctx.calls.writer[0], /Keep the wording of the previous text/);
   assert.match((await legacy.callApi("x", { vars: { scenario: "S99" } })).error, /unknown scenario/);
   const failing = createFleetSummaryProvider({ loadContext: fakeContext({ write: () => { throw new Error("refused"); } }).load });
-  const failed = JSON.parse((await failing.callApi("S1", { vars: { scenario: "S1" } })).output);
-  assert.equal(failed.pass, false);
-  assert.equal(failed.judge.length, 0, "nothing to judge");
-  assert.match(failed.error, /model call failed/);
+  const failed = await failing.callApi("S1", { vars: { scenario: "S1" } });
+  assert.match(failed.error, /^errored: the model call failed: refused/, "a writer call that failed is an errored run, not a failed answer");
+  assert.equal(failed.output, undefined);
   const broken = createFleetSummaryProvider({ loadContext: async () => { throw new Error("No writer model: set SUMMARY_EVAL_WRITER"); } });
   assert.match((await broken.callApi("S1", { vars: { scenario: "S1" } })).error, /No writer model/);
 });

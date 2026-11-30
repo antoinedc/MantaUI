@@ -34,7 +34,7 @@ PROMPTFOO_DISABLE_TELEMETRY=1 PROMPTFOO_DISABLE_UPDATE=1 PROMPTFOO_DISABLE_SHARI
 node scripts/fleet-summary-eval/report.mjs scripts/fleet-summary-eval/out/results.json
 ```
 
-`report.mjs` exits 0 when it passed (with `--expect-baseline`: when the old prompt failed ≥ 3 of S1–S4), 1 when it failed, 2 on unreadable input. The results are written to
+`report.mjs` exits 0 when it passed (with `--expect-baseline`: when the old prompt failed ≥ 3 of S1–S4 and the judge was reliable), 1 when it failed or the judge was unreliable, 3 when it is incomplete, 2 on unreadable input. The results are written to
 `scripts/fleet-summary-eval/out/results.json` (git-ignored; promptfoo's own pass / fail per run is stricter than the thresholds — the verdict is the report's).
 Both reports go in the PR.
 
@@ -51,11 +51,30 @@ Both reports go in the PR.
 The run does not write to the box's state, creates no durable session (Anthropic / OpenAI one-shots use the same hidden, deleted session the box's summary writer uses), and sends no
 project data: the scenarios are invented.
 
-## Time and cost (estimates, not measured — nobody has run it yet)
+## A failed call is not a wrong answer
+
+Every model call (writer and judge) goes through one pacer and is **retried with backoff** (`retry.mjs`): an ordinary failure or an empty answer gets 5 tries over about
+2 minutes; Manta's "could not reach its seat service … retrying" 503 (the server restarting) gets 8 tries over about 5 minutes; a 400 / 404 / 422 is not retried. A run whose call
+still fails is **ERRORED**: promptfoo records it as an error row, it is left out of every count, and the report **refuses a verdict**:
+
+```
+Verdict: INCOMPLETE — 4 runs errored. No verdict is given: errored runs are not wrong answers. Run it again (after the box is healthy).
+```
+
+`report.mjs` exits **3** for incomplete (0 passed, 1 failed / judge unreliable, 2 unreadable). Same for the judge: a call that fails, or returns nothing or no JSON, is an errored check, and a calibration
+with any of them is "calibration errored", never "judge unreliable". Only a model that answers badly (not JSON, a file name in the title, the wrong claim) is a failed run.
+
+## Load: concurrency 1, a pause between calls
+
+The run is ~525 one-off calls; a burst of them knocked the box over once. Defaults: promptfoo runs **one test at a time** and the provider lets **one model call at a time** through, with a **1.5 s pause** after
+each. Override with `SUMMARY_EVAL_CONCURRENCY=<n>` and `SUMMARY_EVAL_PAUSE_MS=<ms>` (and `-j <n>` on the promptfoo command for its own concurrency). Don't raise them on a box that is also in use.
+
+## Time and cost (estimates, not measured on a healthy box)
 
 - **85 writer calls** (a ~5,000-character prompt each, ~250 tokens back) on the Summary model, plus **440 short judge calls** (200 for the scenario runs, 240 for the
   calibration: 3 passes × 80 checks) on the stronger model — about 0.45 million tokens in all, roughly 0.3 million of them on the judge.
-- About **15–20 minutes** at the default concurrency of 3 (the judge calls inside one run are sequential; the calibration runs once alongside the scenarios).
+- **About 45–75 minutes** per command at the defaults (525 calls × about 3–6 s each, plus the 1.5 s pause; more if the box has to be waited for). The earlier 13–17 minutes was concurrency 3 with most calls failing fast. Run the baseline and the new prompt
+  one after the other, not together.
 - At API list prices with an opus-class judge that is on the order of **$5**; on a subscription seat it counts against the plan's usage. Repeat runs cost the same (`--no-cache`).
 
 ## Files
@@ -70,7 +89,8 @@ project data: the scenarios are invented.
 | `summarize.mjs` | the production path from prompt to stored answer + the code checks |
 | `judge.mjs` | the judge's prompt, its reply parser, one check, the calibration |
 | `models.mjs` | writer / judge choice |
-| `report.mjs` | the verdict and its thresholds |
-| `evalKit.test.mjs` | everything above that needs no model, with fake models (runs in `npm test`) |
+| `report.mjs` | the verdict and its thresholds (errored runs → incomplete) |
+| `retry.mjs` | retry with backoff, the pacer (concurrency / pause) |
+| `evalKit.test.mjs`, `evalResilience.test.mjs` | everything above that needs no model, with fake models and a fake clock (run in `npm test`) |
 
 Changing a scenario's facts or a sample answer means the judge must be re-calibrated — which every run does anyway.
