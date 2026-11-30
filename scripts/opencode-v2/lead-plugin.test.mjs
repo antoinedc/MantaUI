@@ -515,7 +515,7 @@ describe("agent_propose tool (Phase 5A)", () => {
     assert.equal(tool.input.additionalProperties, false);
     const d = tool.input.properties.draft;
     assert.equal(d.additionalProperties, false);
-    assert.deepEqual(Object.keys(d.properties), ["name", "description", "isolation", "instructions", "useWhen", "notFor", "model", "color", "skills"]);
+    assert.deepEqual(Object.keys(d.properties), ["name", "description", "isolation", "instructions", "useWhen", "notFor", "model", "color", "skills", "brief"]);
     const ev = tool.input.properties.evidence.items;
     assert.deepEqual(Object.keys(ev.properties), ["sourceId", "quote", "claim"]);
     assert.deepEqual(ev.required, ["sourceId", "quote", "claim"]);
@@ -659,7 +659,7 @@ describe("trial tools (Architect v2 Stage 1)", () => {
     assert.deepEqual(c.required, ["name", "task", "expect", "checks"]);
     assert.deepEqual(c.properties.expect.enum, ["does", "declines"]);
     assert.equal(c.additionalProperties, false);
-    assert.deepEqual(Object.keys(trial.input.properties.draft.properties), ["name", "description", "isolation", "instructions", "useWhen", "notFor", "model", "color", "skills"], "no sources; skills come with the draft");
+    assert.deepEqual(Object.keys(trial.input.properties.draft.properties), ["name", "description", "isolation", "instructions", "useWhen", "notFor", "model", "color", "skills", "brief"], "no sources; skills and the project brief come with the draft");
     assert.deepEqual(Object.keys(wait.input.properties), ["trialId"]);
     assert.deepEqual(wait.input.required, ["trialId"]);
     assert.deepEqual(Object.keys(read.input.properties), ["trialId", "case", "offset"]);
