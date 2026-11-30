@@ -1218,7 +1218,7 @@ test("a progress label that can't be set never stops a case", async () => {
 test("a case that runs in the project the draft's brief is for is given that brief, as a real dispatch gives a seat's brief; a case elsewhere is not", async () => {
   const f = await rig();
   try {
-    f.w.plan = planFor({ brief: { project: "shop", projectName: "Shop", text: "The offer lives in shop/content.mjs." }, seats: ["shop"] });
+    f.w.plan = planFor({ brief: { project: "shop", projectName: "Shop", text: "The offer lives in shop/content.mjs." }, seats: ["shop", "other"] });
     const { trialId } = await f.t.create(f.input({ cases: [f.caseOf("in", { project: "shop" }), f.caseOf("out", { project: "other" }), f.caseOf("none")] }));
     const r = await settle(f.t, trialId);
     assert.equal(r.state, "done");
