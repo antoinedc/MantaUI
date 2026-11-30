@@ -858,3 +858,14 @@ test("a tool still running is never dropped by the bound", () => {
   assert.ok(interp.getState(SID).tools.has("long"));
   assert.equal(interp.getState(SID).tools.get("long").input.command, "sleep 9999");
 });
+
+test("a finished shell call retains no command text: not in its input and not in its presentation hint", () => {
+  const { interp, events } = make();
+  const command = "echo " + "c".repeat(50_000);
+  for (const e of called("sh1", "shell", { command })) interp.interpret(e);
+  assert.ok(subs(events, "toolStarted").some((e) => (e.payload.toolPresentationHint ?? "").length > 1000), "the card header carried the command while it ran");
+  interp.interpret(success("sh1", "done"));
+  const kept = JSON.stringify([...interp.getState(SID).tools.values()]);
+  assert.ok(!kept.includes("cccccccccc"), `command text kept: ${kept.length} characters`);
+  assert.ok(kept.length < 1000, `${kept.length} characters kept for one finished call`);
+});

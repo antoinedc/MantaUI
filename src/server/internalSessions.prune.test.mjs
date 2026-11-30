@@ -180,3 +180,27 @@ test("index.mjs: deletions are noted and the pruner runs on a poller with openco
   assert.match(src, /pruneInternalSessions\(\{ exists: async \(sid\) => \(await oc\.readSession\(sid\)\)\.state/);
   assert.match(src, /label: "internal-sessions-prune"/);
 });
+
+test("a backlog-sized pass (8,000 ids, 8,000 bookkeeping entries) does no repeated linear searches", async () => {
+  const mem = memoryStore();
+  const c = clock();
+  const idsList = Array.from({ length: 8000 }, (_, i) => `ses_backlog_${String(i).padStart(5, "0")}`);
+  mem.payload = { v: 1, ids: idsList, gone: Object.fromEntries(idsList.map((id) => [id, c.t])) };
+  const inst = createInternalSessions({ store: mem.store, now: c.now });
+  // count how many linear membership searches run over a big array while one pass is applied
+  const original = Array.prototype.includes;
+  let bigSearches = 0;
+  Array.prototype.includes = function (...args) {
+    if (this.length >= 1000) bigSearches += 1;
+    return original.apply(this, args);
+  };
+  const started = process.hrtime.bigint();
+  try {
+    await inst.pruneOnce({ exists: async () => "found", graceMs: 6 * HOUR, batch: 100 });
+  } finally {
+    Array.prototype.includes = original;
+  }
+  const ms = Number(process.hrtime.bigint() - started) / 1e6;
+  assert.ok(bigSearches < 20, `${bigSearches} linear searches over the id list in one pass`);
+  assert.ok(ms < 1000, `a pass took ${ms.toFixed(0)} ms`);
+});
