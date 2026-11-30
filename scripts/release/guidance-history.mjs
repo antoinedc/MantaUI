@@ -1,13 +1,14 @@
 #!/usr/bin/env node
-// guidance-history.mjs — regenerate docs/opencode-tools/AGENTS.history.
+// guidance-history.mjs — regenerate docs/opencode-tools/GUIDANCE.history.
 //
 //   node scripts/release/guidance-history.mjs
 //
-// AGENTS.history lists every (heading, canonical hash) that ANY committed
-// version of docs/opencode-tools/AGENTS.md ever had. The box-side
+// GUIDANCE.history lists every (heading, canonical hash) that ANY committed
+// version of docs/opencode-tools/GUIDANCE.md ever had. The box-side
 // `sync_opencode_guidance` (scripts/lib/release.sh) uses it to tell a section
 // the user never touched (safe to refresh) from one they edited (left alone).
-// Run this whenever docs/opencode-tools/AGENTS.md changes, and commit the result.
+// Run this whenever docs/opencode-tools/GUIDANCE.md changes, and commit the result. (The file was docs/opencode-tools/AGENTS.md until
+// 2026-11-30; `git log --follow` below walks the rename, so every older version is still read.)
 //
 // The parser below is the JS twin of `_guidance_split` in scripts/lib/release.sh
 // (spec: docs/superpowers/specs/2026-10-27-guidance-section-refresh.md §1). The two
@@ -16,7 +17,7 @@
 // The file is APPEND-ONLY: existing lines are merged with the walk's output and
 // never dropped. Refuses to run on a shallow clone (a shallow walk would miss
 // older versions). Prints headings that appear in history but not in the current
-// file — candidates for docs/opencode-tools/AGENTS.aliases (renames).
+// file — candidates for docs/opencode-tools/GUIDANCE.aliases (renames).
 
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -24,9 +25,9 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const SOURCE_REL = "docs/opencode-tools/AGENTS.md";
-const HISTORY_REL = "docs/opencode-tools/AGENTS.history";
-const ALIASES_REL = "docs/opencode-tools/AGENTS.aliases";
+const SOURCE_REL = "docs/opencode-tools/GUIDANCE.md";
+const HISTORY_REL = "docs/opencode-tools/GUIDANCE.history";
+const ALIASES_REL = "docs/opencode-tools/GUIDANCE.aliases";
 
 const BLANK = /^[ \t]*$/;
 
@@ -121,7 +122,7 @@ export function collectVersions(root) {
 export function generate({ root, write = true } = {}) {
   const repoRoot = root ?? resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
   if (git(repoRoot, ["rev-parse", "--is-shallow-repository"]).trim() === "true") {
-    throw new Error("shallow clone: AGENTS.history needs the full git history (run `git fetch --unshallow`)");
+    throw new Error("shallow clone: GUIDANCE.history needs the full git history (run `git fetch --unshallow`)");
   }
   const historyPath = join(repoRoot, HISTORY_REL);
   const existing = existsSync(historyPath) ? readFileSync(historyPath, "utf8").split("\n") : [];

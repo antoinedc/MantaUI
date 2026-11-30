@@ -26,6 +26,7 @@ import { readJsonSync, writeJsonAtomic, createMutex } from "./jsonStore.mjs";
 import { startPoller } from "./startPoller.mjs";
 import { withInternalMarker } from "./internalSessionMarker.mjs";
 import { permissionKeysFor, mintSessionId } from "./delegate.mjs";
+import { buildReport, bytesOf, instructionFiles } from "./contextReport.mjs";
 import { deriveProjectName, slugifyProjectName, uniqueSessionName } from "../shared/projectName.mjs";
 import { firstCronMatchAtOrAfter, validateCron as validateFollowupCron } from "./schedule.mjs";
 
@@ -665,6 +666,8 @@ export function createRoutinesEngine(deps) {
     config = async () => ({}),
     generateText = async () => "",
     agents = null,
+    // the AGENTS.md files opencode loads for a folder, with sizes (the context report of a run); a failure is only logged
+    contextFiles = (dir) => instructionFiles({ directory: dir, home }),
     getJob = async () => null,
     schedule = { listJobs: async () => [], createJob: async () => ({ ok: false, error: "follow-ups are unavailable" }), deleteJob: async () => ({ ok: true, deleted: false }) },
     log = (...a) => console.warn(...a),
@@ -1413,6 +1416,26 @@ export function createRoutinesEngine(deps) {
     if (worktree) await removeWorktreeIfClean(worktree);
   }
 
+  /** What this run's session starts with and how big each source is (contextReport.mjs). Sizes only; a failed folder read is logged, not fatal. */
+  async function runContextReport({ cwd, openingText, seat, instructionsBytes }) {
+    let files = [];
+    try {
+      files = await contextFiles(cwd);
+    } catch (e) {
+      log("[routines] couldn't measure the instruction files of a run:", e?.message ?? e);
+    }
+    const seatBytes = seat ? bytesOf(seat) : 0;
+    return buildReport({
+      now: now(),
+      files,
+      parts: [
+        { kind: "agent-instructions", bytes: instructionsBytes },
+        { kind: "seat-brief", bytes: seatBytes },
+        { kind: "run-prompt", bytes: Math.max(0, bytesOf(openingText) - seatBytes) },
+      ],
+    });
+  }
+
   /** §4.2 steps 2–6. Every failure is a human sentence on a `failed` run; nothing falls back to the user's checkout. */
   async function startRun(run, routine) {
     if (isInternalKind(routine.kind)) return startRefreshRun(run, routine);
@@ -1448,6 +1471,7 @@ export function createRoutinesEngine(deps) {
       // sends exactly this, whatever the routine, the agent or the project brief say by then.
       let agentKey = null;
       let seat = "";
+      let instructionsBytes = 0;
       let unavailable = null;
       if (routine.agent) {
         const found = agents ? await agents.routineAgent(routine.agent, routine.directory).catch(() => null) : null;
@@ -1456,12 +1480,14 @@ export function createRoutinesEngine(deps) {
         if (found) {
           agentKey = found.key;
           seat = found.seat ?? "";
+          instructionsBytes = Number.isFinite(found.instructionsBytes) ? found.instructionsBytes : 0;
         } else {
           unavailable = routine.agent;
         }
       }
       const openingText = buildOpeningText(buildRunPrompt(routine, run.memoryAtStart, run), { seat, unavailable });
-      if (!(await patchRun(run.id, { agentKey, openingText }))) {
+      const contextReport = await runContextReport({ cwd, openingText, seat, instructionsBytes });
+      if (!(await patchRun(run.id, { agentKey, openingText, contextReport }))) {
         if (worktree) await removeWorktreeIfClean(worktree);
         return;
       }

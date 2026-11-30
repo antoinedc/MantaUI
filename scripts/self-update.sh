@@ -479,7 +479,7 @@ PLUGINS_CHANGED="$OPENCODE_PLUGINS_CHANGED"
 # AGENTS.md (replaces install.sh's old all-or-nothing marker check). Same lib
 # function install.sh uses, so a section added after install lands on the next
 # update without rewriting existing (possibly user-edited) sections.
-sync_opencode_guidance "$MANTA_HOME/docs/opencode-tools/AGENTS.md" "${OPENCODE_CONFIG_DIR:-$HOME/.config/opencode}/AGENTS.md"
+sync_opencode_guidance "$MANTA_HOME/docs/opencode-tools/GUIDANCE.md" "${OPENCODE_CONFIG_DIR:-$HOME/.config/opencode}/AGENTS.md"
 
 # --- Conditional restarts (BET-1097) ------------------------------------------
 # Replacing a CLI binary on Linux does NOT disturb a running process — a running

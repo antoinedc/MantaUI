@@ -172,15 +172,23 @@ replace_release_payload() {
 #   * present and identical            -> nothing
 #   * present, differs, and the box copy is a version Manta itself shipped
 #     (manifest of what this sync last wrote, or docs/opencode-tools/
-#     AGENTS.history = every version ever committed) -> REPLACED in place
+#     GUIDANCE.history = every version ever committed) -> REPLACED in place
 #   * present, differs, not a known Manta version (the user edited it)
 #                                      -> left alone, with a warning
 #   * absent under its current heading but present under an OLD heading listed
-#     in docs/opencode-tools/AGENTS.aliases (a rename) -> the pristine old copy
+#     in docs/opencode-tools/GUIDANCE.aliases (a rename) -> the pristine old copy
 #     is replaced/removed so no stale duplicate is left behind
+#   * listed in docs/opencode-tools/GUIDANCE.retired (a section Manta no longer
+#     ships) and the box copy is a version Manta itself shipped -> REMOVED; an
+#     edited copy is left alone, with a warning
 #
 # Sections Manta never shipped, and the text before the first `## `, are never
 # touched. Spec: docs/superpowers/specs/2026-10-27-guidance-section-refresh.md.
+#
+# The shipped source is docs/opencode-tools/GUIDANCE.md (it was AGENTS.md until 2026-11-30, which made opencode load it a second
+# time as a nested instruction file whenever an agent read that folder). A box that was installed before the rename runs ITS OWN
+# self-update.sh for the update that brings the rename, and that script still names the old path; self-update re-sources this lib
+# after the payload swap, so a call naming a missing .../AGENTS.md is followed to the GUIDANCE.md beside it.
 # The parser contract (section split, fences, canonical hash) is shared with
 # scripts/release/guidance-history.mjs — keep the two in lockstep.
 #
@@ -189,7 +197,11 @@ replace_release_payload() {
 # (always returns 0, warns on failure): this runs inside callers that use
 # `set -euo pipefail`, so every step is checked explicitly.
 sync_opencode_guidance() {
-  local src="$1" dest="$2" work rc=0
+  local src="$1" dest="$2" work rc=0 alt
+  if [ ! -f "$src" ] && [ "$(basename "$src")" = "AGENTS.md" ]; then
+    alt="$(dirname "$src")/GUIDANCE.md"
+    [ ! -f "$alt" ] || src="$alt"
+  fi
   if [ ! -f "$src" ]; then
     warn "sync_opencode_guidance: source not found: $src"
     return 0
@@ -292,15 +304,22 @@ _guidance_known() {
 # R replaces the line span with <file>'s lines (+ one blank line when blank=1),
 # D deletes it. Every other line is copied byte for byte.
 _guidance_apply() {
-  GS_NOFINAL="$4" awk -v plan="$2" -v appendf="$3" '
-    function emit(s) {
+  GS_NOFINAL="$4" GS_TRIM="${5:-0}" awk -v plan="$2" -v appendf="$3" '
+    function raw(s) {
       if (started) printf "\n"
       printf "%s", s
       started = 1
       lastline = s
     }
+    # GS_TRIM=1 (the last section was removed): blank lines are held back and only written when something follows them,
+    # so the file does not end in the blank line that used to separate the removed section from its predecessor.
+    function emit(s) {
+      if (ENVIRON["GS_TRIM"] == "1" && s ~ /^[ \t\r]*$/) { nb++; return }
+      while (nb > 0) { raw(""); nb-- }
+      raw(s)
+    }
     BEGIN {
-      np = 0; cur = 1; started = 0; lastorig = 0; lastline = ""
+      np = 0; cur = 1; started = 0; lastorig = 0; lastline = ""; nb = 0
       while ((getline pl < plan) > 0) {
         np++
         split(pl, a, "\t")
@@ -329,6 +348,7 @@ _guidance_apply() {
         close(appendf)
         lastorig = 0
       }
+      if (ENVIRON["GS_TRIM"] == "1") { nb = 0; lastorig = 0 }
       if (started && !(ENVIRON["GS_NOFINAL"] == "1" && lastorig)) printf "\n"
     }
   ' "$1"
@@ -336,10 +356,11 @@ _guidance_apply() {
 
 _guidance_sync_run() { # $1=src $2=dest $3=scratch dir
   local src="$1" dest="$2" work="$3"
-  local tab=$'\t' srcdir state manifest hist aliases
+  local tab=$'\t' srcdir state manifest hist aliases retired
   srcdir="$(dirname "$src")"
-  hist="$srcdir/AGENTS.history"
-  aliases="$srcdir/AGENTS.aliases"
+  hist="$srcdir/GUIDANCE.history"
+  aliases="$srcdir/GUIDANCE.aliases"
+  retired="$srcdir/GUIDANCE.retired"
   case "${MANTA_STATE_HOME-}" in
     *[![:space:]]*) state="$MANTA_STATE_HOME" ;;
     *) state="$HOME" ;;
@@ -349,6 +370,7 @@ _guidance_sync_run() { # $1=src $2=dest $3=scratch dir
   # Lookup tables (CR stripped so a CRLF checkout of the data files still works).
   if [ -f "$hist" ]; then tr -d '\r' < "$hist" > "$work/history" || return 1; else : > "$work/history"; fi
   if [ -f "$aliases" ]; then tr -d '\r' < "$aliases" > "$work/aliases" || return 1; else : > "$work/aliases"; fi
+  if [ -f "$retired" ]; then tr -d '\r' < "$retired" > "$work/retired" || return 1; else : > "$work/retired"; fi
   if [ -f "$manifest" ]; then tr -d '\r' < "$manifest" > "$work/manifest.old" || return 1; else : > "$work/manifest.old"; fi
 
   _guidance_split "$src" "$work/src" > "$work/src.idx" || return 1
@@ -459,6 +481,30 @@ _guidance_sync_run() { # $1=src $2=dest $3=scratch dir
     fi
   done < "$work/src.hidx"
 
+  # Retired sections: a heading Manta no longer ships. Removed only when the box copy is a version Manta itself shipped.
+  : > "$work/gone"
+  local R rm_ rdn rds rde rdh rdhash trim=0
+  while IFS= read -r R; do
+    case "$R" in "## "*) ;; *) continue ;; esac
+    if [ -n "$(_guidance_find "$work/src.hidx" "$R")" ]; then continue; fi
+    rm_="$(_guidance_find "$work/dest.hidx" "$R")" || return 1
+    [ -n "$rm_" ] || continue
+    case "$rm_" in
+      *$'\n'*) warn "opencode guidance: retired \"$R\" appears more than once in $dest; left unchanged"; continue ;;
+    esac
+    IFS=$'\t' read -r rdn rds rde rdh rdhash <<< "$rm_"
+    if grep -Fxq -- "$rdn" "$work/claimed" 2>/dev/null; then continue; fi
+    if _guidance_known "$R" "$rdhash" "$work/manifest.old" "$work/history"; then
+      printf '%s\t%s\tD\t-\t0\n' "$rds" "$rde" >> "$work/plan.raw" || return 1
+      printf '%s\n' "$rdn" >> "$work/claimed" || return 1
+      printf '%s\n' "$R" >> "$work/gone" || return 1
+      if [ "$rdn" -ge "$dtotal" ]; then trim=1; fi
+      n_del=$((n_del + 1))
+    else
+      warn "opencode guidance: \"$R\" is retired, but you edited it in $dest; left in place (delete that section to drop it)"
+    fi
+  done < "$work/retired"
+
   local committed=0 gdir stage appendarg=""
   if [ -s "$work/plan.raw" ] || [ -s "$work/append" ]; then
     LC_ALL=C sort -n -t "$tab" -k1,1 "$work/plan.raw" > "$work/plan" || return 1
@@ -471,14 +517,17 @@ _guidance_sync_run() { # $1=src $2=dest $3=scratch dir
     else
       chmod 644 "$stage" || { rm -f "$stage"; return 1; }
     fi
-    _guidance_apply "$destsrc" "$work/plan" "$appendarg" "$nofinal" > "$stage" || { rm -f "$stage"; return 1; }
+    _guidance_apply "$destsrc" "$work/plan" "$appendarg" "$nofinal" "$([ -n "$appendarg" ] && echo 0 || echo "$trim")" > "$stage" || { rm -f "$stage"; return 1; }
     mv "$stage" "$dest" || { rm -f "$stage"; return 1; }
     committed=1
   fi
 
   # Manifest: one line per heading, the version this sync last wrote/confirmed.
-  GS_RECF="$work/rec" awk -F'\t' '
-    BEGIN { while ((getline l < ENVIRON["GS_RECF"]) > 0) { split(l, a, "\t"); drop[a[1]] = 1 } }
+  GS_RECF="$work/rec" GS_GONEF="$work/gone" awk -F'\t' '
+    BEGIN {
+      while ((getline l < ENVIRON["GS_RECF"]) > 0) { split(l, a, "\t"); drop[a[1]] = 1 }
+      while ((getline l < ENVIRON["GS_GONEF"]) > 0) drop[l] = 1
+    }
     !($1 in drop)
   ' "$work/manifest.old" > "$work/manifest.new" || return 0
   cat "$work/rec" >> "$work/manifest.new" || return 0

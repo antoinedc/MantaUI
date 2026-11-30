@@ -57,6 +57,8 @@ function makeWorld({ concurrency = 2 } = {}) {
     newSessions: [],
     projects: [],
     dirs: new Set(["/proj", "/proj/sub", "/home/dev", "/other"]),
+    contextFiles: [],
+    contextFileCalls: [],
     concurrency,
     failures: { create: [], send: [], gen: [] },
     git: { adds: [], removes: [], status: "", ahead: "0", notRepo: false, removeResult: { removed: true } },
@@ -182,6 +184,11 @@ function makeWorld({ concurrency = 2 } = {}) {
       return w.generated;
     },
     schedule,
+    contextFiles: async (dir) => {
+      w.contextFileCalls.push(dir);
+      if (w.contextFiles === "throw") throw new Error("disk on fire");
+      return w.contextFiles;
+    },
     agents: {
       routineAgent: async (slug, directory) => {
         w.agentLookups.push({ slug, directory });
@@ -2033,6 +2040,40 @@ test("agent: re-saving the current agent after it became unavailable is accepted
   assert.equal(saved.agent, "seo");
   assert.equal(saved.name, "Renamed");
   await assert.rejects(w.engine.update(r.id, { agent: "nobody" }), /No agent named @nobody/);
+});
+
+test("context report: a run records the instruction files of the folder it runs in, the agent's instructions, the brief and the run prompt; it is on the wire", async () => {
+  const w = makeWorld();
+  w.contextFiles = [{ kind: "global-agents-md", name: "/g/AGENTS.md", bytes: 6000 }, { kind: "agents-md", name: "/proj/AGENTS.md", bytes: 292000 }];
+  w.agentsDb.set("seo", { key: "agent-seo", seat: "Check hreflang first.", instructionsBytes: 2100 });
+  const r = await w.make({ agent: "seo" });
+  await w.tickAt(at(9, 0, 10));
+  const run = w.runs(r.id)[0];
+  assert.deepEqual(w.contextFileCalls, ["/proj"]);
+  const rep = w.run(run.id).contextReport;
+  const by = (kind) => rep.sources.filter((s) => s.kind === kind).map((s) => s.bytes);
+  assert.deepEqual(by("agents-md"), [292000]);
+  assert.deepEqual(by("global-agents-md"), [6000]);
+  assert.deepEqual(by("agent-instructions"), [2100]);
+  assert.deepEqual(by("seat-brief"), [Buffer.byteLength("Check hreflang first.")]);
+  const text = w.prompts[0].text;
+  assert.deepEqual(by("run-prompt"), [Buffer.byteLength(text) - Buffer.byteLength("Check hreflang first.")], "everything the opening message carries but the brief");
+  assert.equal(rep.bytes, 292000 + 6000 + 2100 + Buffer.byteLength(text));
+  assert.deepEqual(runWire(w.run(run.id)).contextReport, rep);
+});
+
+test("context report: a run with no agent still records its files and prompt; an unreadable folder listing never fails the run", async () => {
+  const w = makeWorld();
+  w.contextFiles = [{ kind: "agents-md", name: "/proj/AGENTS.md", bytes: 10 }];
+  const r = await w.make();
+  await w.tickAt(at(9, 0, 10));
+  const rep = w.run(w.runs(r.id)[0].id).contextReport;
+  assert.deepEqual(rep.sources.map((s) => s.kind), ["agents-md", "run-prompt"]);
+  const w2 = makeWorld();
+  w2.contextFiles = "throw";
+  const r2 = await w2.make();
+  await w2.tickAt(at(9, 0, 10));
+  assert.equal(w2.run(w2.runs(r2.id)[0].id).status !== "failed", true);
 });
 
 test("agent: an old stored routine (no agent field) reads as null", async () => {

@@ -40,6 +40,7 @@ import { stepsOf } from "./jobProgressView.mjs";
 import { displayTitle } from "./jobTitle.mjs";
 import { readsCommons, modeOrPrivate } from "./knowledge/sharing.mjs";
 import { THIN_SOURCE_MIN } from "./researchLibrary.mjs";
+import { bytesOf } from "./contextReport.mjs";
 import { DECISION_MARKER } from "./taskDecision.mjs";
 import { SPECIALIST_RESEARCH_TOOLS } from "../shared/researchTools.mjs";
 import * as autonomy from "./autonomy.mjs";
@@ -822,6 +823,21 @@ export function buildDispatchPrompt({ text, seat = "", learned = "", excerpt = "
   if (learned) out += `\n\n${learned}`;
   if (excerpt) out += `\n\n---\nRecent conversation in the chat that asked you (oldest first), for context:\n${excerpt}`;
   return out;
+}
+
+/**
+ * The named parts of a task's prompt, with sizes, for its context report (contextReport.mjs): what `buildDispatchPrompt`
+ * puts into the prompt, plus the agent's own compiled instructions (its system prompt, which now carries the research rules: not part of the prompt).
+ * Sizes only; an empty part is left out.
+ */
+export function dispatchContextParts({ seat = "", learned = "", excerpt = "", extra = "", instructionsBytes = 0 } = {}) {
+  return [
+    { kind: "agent-instructions", bytes: instructionsBytes },
+    { kind: "seat-brief", bytes: bytesOf(seat) },
+    { kind: "learned-preferences", bytes: bytesOf(learned) },
+    { kind: "chat-excerpt", bytes: bytesOf(excerpt) },
+    { kind: "architect-context", bytes: bytesOf(extra) },
+  ].filter((p) => p.bytes > 0);
 }
 
 /** The model-facing routing entry of one specialist (spec §4.2). */
@@ -2211,6 +2227,39 @@ export function createAgentsEngine({
     return `\n\n${buildArchitectContext({ roster, named, routingNotes: renderRoutingNotes(findDanglingReferences(entries)) })}`;
   }
 
+  /** `dispatchContextParts` for a task of `agent`: reads the size of its compiled instructions (0 when it can't). */
+  async function contextPartsFor(agent, parts = {}) {
+    let instructionsBytes = 0;
+    try {
+      instructionsBytes = (await fs.stat(join(agent.dir, COMPILED_FILE))).size;
+    } catch {
+      instructionsBytes = 0;
+    }
+    return dispatchContextParts({ ...parts, instructionsBytes });
+  }
+
+  /**
+   * The opening prompt of a TRIAL case of `agentSlug` in `project` (a knowledge project id): exactly the text a real task of that agent in that
+   * project is composed from — its seat brief there and its learned rules for it (the research rules are in the agent's compiled prompt) — without the parts only a real chat has (a
+   * conversation excerpt). `seat`, when given, is the draft's own brief for this project and is used in place of the saved one. `{ prompt, parts }`; an unknown agent, a project it has no seat in or a malformed id leaves those parts out.
+   */
+  async function trialDispatch({ agentSlug, project, task, seat: draftSeat } = {}) {
+    let seat = "";
+    let learned = "";
+    try {
+      const agent = typeof agentSlug === "string" && agentSlug ? await find(agentSlug) : null;
+      if (agent && typeof project === "string" && PROJECT_RE.test(project)) {
+        seat = await seatForProject(agent, project);
+        learned = await learnedBlockForProject(agent.slug, project);
+      }
+    } catch (e) {
+      log.warn?.(`[agents] couldn't compose a trial case's brief: ${e?.message ?? e}`);
+    }
+    // the brief the draft being trialled carries for this project replaces the saved seat: it is what a task would get once the change is applied
+    if (typeof draftSeat === "string" && draftSeat) seat = draftSeat;
+    return { prompt: buildDispatchPrompt({ text: String(task ?? ""), seat, learned }), parts: dispatchContextParts({ seat, learned }) };
+  }
+
   async function dispatch(input) {
     const sessionId = typeof input?.sessionId === "string" ? input.sessionId : "";
     const directory = typeof input?.directory === "string" ? input.directory : "";
@@ -2237,9 +2286,11 @@ export function createAgentsEngine({
     const excerpt = await excerptFor(sessionId);
     const learned = await learnedBlockFor(slug, taskDirectory);
     const architect = isArchitect(agent);
+    const archCtx = architect ? await architectContextFor(text) : "";
 
     const res = await delegate.startJob({
-      prompt: buildDispatchPrompt({ text, seat, learned, excerpt }) + (architect ? await architectContextFor(text) : ""),
+      prompt: buildDispatchPrompt({ text, seat, learned, excerpt }) + archCtx,
+      contextParts: await contextPartsFor(agent, { seat, learned, excerpt, extra: archCtx }),
       parentSessionID: sessionId,
       parentDirectory: taskDirectory,
       agent: agentKey(slug),
@@ -2275,7 +2326,13 @@ export function createAgentsEngine({
     if (!agent || agent.info.role === "lead") return null;
     // the Architect works through tasks only in 5A: a routine naming it is refused with this sentence, never rerouted
     if (isArchitect(agent)) return { refused: ARCHITECT_ROUTINE_REFUSAL };
-    return { key: agentKey(agent.slug), seat: directory ? await seatFor(agent, directory) : "" };
+    let instructionsBytes = 0;
+    try {
+      instructionsBytes = (await fs.stat(join(agent.dir, COMPILED_FILE))).size;
+    } catch {
+      instructionsBytes = 0;
+    }
+    return { key: agentKey(agent.slug), seat: directory ? await seatFor(agent, directory) : "", instructionsBytes };
   }
 
   /** The valid lead's scan entry, or null (no lead package, or a `manta` folder that is only a specialist). */
@@ -2541,8 +2598,10 @@ export function createAgentsEngine({
     const seat = target ? await seatForProject(agent, target.id) : await seatFor(agent, taskDirectory);
     const excerpt = await excerptFor(b.sessionID);
     const learned = target ? await learnedBlockForProject(slug, target.id) : await learnedBlockFor(slug, taskDirectory);
+    const archCtx = architect ? await architectContextFor(b.brief) : "";
     const job = {
-      prompt: buildDispatchPrompt({ text: b.brief.trim(), seat, learned, excerpt }) + (architect ? await architectContextFor(b.brief) : ""),
+      prompt: buildDispatchPrompt({ text: b.brief.trim(), seat, learned, excerpt }) + archCtx,
+      contextParts: await contextPartsFor(agent, { seat, learned, excerpt, extra: archCtx }),
       parentSessionID: b.sessionID,
       parentDirectory: taskDirectory,
       agent: agentKey(slug),
@@ -2948,6 +3007,7 @@ export function createAgentsEngine({
     // 7. the launch: the same engine, worktree, approval card and cap as a handoff
     const job = {
       prompt: buildDispatchPrompt({ text: b.brief.trim(), seat, learned }),
+      contextParts: await contextPartsFor(agent, { seat, learned }),
       parentSessionID: b.sessionID,
       parentDirectory: project.folder,
       agent: agentKey(slug),
@@ -7329,8 +7389,11 @@ export function createAgentsEngine({
     // The task runs in the user's home, not in the agent's folder: a task inside Manta's own folders is refused, and the Architect
     // (read-only) needs no project.
     const isolation = await effectiveIsolation(architect, home);
+    const learnedA = await learnedBlockFor(ARCHITECT_SLUG, home);
+    const archCtx = (await architectContextFor(charter)) + (await skillUpdatesBrief(agent.slug));
     const res = await delegate.startJob({
-      prompt: buildDispatchPrompt({ text: charter, learned: await learnedBlockFor(ARCHITECT_SLUG, home) }) + (await architectContextFor(charter)) + (await skillUpdatesBrief(agent.slug)),
+      prompt: buildDispatchPrompt({ text: charter, learned: learnedA }) + archCtx,
+      contextParts: await contextPartsFor(architect, { learned: learnedA, extra: archCtx }),
       parentSessionID: ctx?.runSessionId,
       parentDirectory: home,
       agent: agentKey(ARCHITECT_SLUG),
@@ -7502,8 +7565,11 @@ export function createAgentsEngine({
     const named = flagged.length > 0 ? `Agents whose facts deserve a look: ${flagged.join(", ")}.` : "";
     const text = [CHECKUP_TEXT, named, renderFactSheet(sheet)].filter(Boolean).join("\n\n");
     const isolation = await effectiveIsolation(architect, home);
+    const learnedA = await learnedBlockFor(ARCHITECT_SLUG, home);
+    const archCtx = await architectContextFor(named);
     const res = await delegate.startJob({
-      prompt: buildDispatchPrompt({ text, learned: await learnedBlockFor(ARCHITECT_SLUG, home) }) + (await architectContextFor(named)),
+      prompt: buildDispatchPrompt({ text, learned: learnedA }) + archCtx,
+      contextParts: await contextPartsFor(architect, { learned: learnedA, extra: archCtx }),
       parentSessionID: ctx?.runSessionId,
       parentDirectory: home,
       agent: agentKey(ARCHITECT_SLUG),
@@ -7659,6 +7725,7 @@ export function createAgentsEngine({
     outcomeLinesForJob,
     propose,
     trialPlan,
+    trialDispatch,
     dispatchPrompt: buildDispatchPrompt,
     skillsInstalled,
     skillUpdatesFor,

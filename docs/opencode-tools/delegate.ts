@@ -19,7 +19,7 @@
 // node_modules there) fails to resolve `@opencode-ai/plugin` and the tool
 // silently never registers. Copy it into ~/.config/opencode/tools/.
 //
-// See docs/opencode-tools/AGENTS.md (## MantaUI background delegation) for the
+// See docs/opencode-tools/GUIDANCE.md (## MantaUI background delegation) for the
 // background-vs-blocking rule and the general "manta tools" pattern
 // (docs/manta-tools-scheduler.md).
 

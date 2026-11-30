@@ -75,8 +75,12 @@ export function composeBriefing({ rules = [], held = [], section = "", entries =
  * (default: bullets of projects/<slug>/rules.md when repoRules is box-only), heldRules(slug) → string[] (rules added outside
  * Manta: shown as unconfirmed reference notes, never as standing rules), dir, now.
  */
-export function createBriefings({ state, store, registry, sessionMap, settings, estimateTokens, getSession, isCtoSession, isActive = () => true, projectRules, heldRules, dir = statePath("knowledge", ".briefings"), now = Date.now } = {}) {
+export function createBriefings({ state, store, registry, sessionMap, settings, estimateTokens, getSession, isCtoSession, isActive = () => true, projectRules, heldRules, onApplied, dir = statePath("knowledge", ".briefings"), now = Date.now } = {}) {
   const db = state.db;
+  // Sessions Manta itself pins to a project's briefing although they are excluded kinds (an agent trial's copy of a project): a
+  // trial must receive what a real task of that agent in that project receives. In memory only — a trial lasts minutes.
+  const assigned = new Map();
+  const MAX_ASSIGNED = 500;
   const projectFile = (slug) => join(dir, `project-${slug}.txt`);
   const sessionFile = (sid) => join(dir, `${sid}.txt`);
 
@@ -145,6 +149,7 @@ export function createBriefings({ state, store, registry, sessionMap, settings, 
   async function request({ sessionID, directory, assistantMessages } = {}) {
     try {
       if (typeof sessionID !== "string" || !SESSION_RE.test(sessionID) || !(await isActive())) return NONE();
+      const pinnedSlug = assigned.get(sessionID) ?? null;
       // Exclusions fail closed: if we can't tell what kind of session this is, no briefing.
       let session = null;
       try {
@@ -158,13 +163,13 @@ export function createBriefings({ state, store, registry, sessionMap, settings, 
       } catch {
         return NONE();
       }
-      if (sessionExclusion(session, { isCto: cto })) return NONE();
+      if (!pinnedSlug && sessionExclusion(session, { isCto: cto })) return NONE();
 
       const row = getRow(sessionID);
       if (row && row.state === "acked" && !row.permit) return { text: await readSessionText(sessionID), token: row.token };
       if (row && row.state === "empty" && !row.permit) return NONE();
 
-      let slug = sessionMap.get(sessionID)?.slug ?? null;
+      let slug = pinnedSlug ?? sessionMap.get(sessionID)?.slug ?? null;
       if (!slug) {
         const dirPath = directory || session?.directory;
         slug = dirPath ? ((await registry.identify(dirPath))?.slug ?? null) : null;
@@ -204,6 +209,12 @@ export function createBriefings({ state, store, registry, sessionMap, settings, 
     if (row.state === "pending") {
       db.prepare("UPDATE briefing_session SET state = 'acked', acked_at = ?, permit = 0 WHERE session_id = ?").run(now(), sessionID);
       bump("served");
+      // the context report of the task that owns the session: how big the injected text is. Never fails the ack.
+      try {
+        onApplied?.({ sessionID, bytes: Number(row.bytes) || 0 });
+      } catch {
+        /* a report is not worth a failed briefing */
+      }
     }
     return { ok: true };
   }
@@ -238,6 +249,17 @@ export function createBriefings({ state, store, registry, sessionMap, settings, 
     return { served: r?.served ?? 0, missed: r?.missed ?? 0 };
   }
 
+  /** Pin a session to a project's briefing (see `assigned`). `{ ok:false }` for a malformed id or slug. */
+  function assign({ sessionID, slug } = {}) {
+    if (typeof sessionID !== "string" || !SESSION_RE.test(sessionID) || typeof slug !== "string" || !SESSION_RE.test(slug)) return { ok: false };
+    assigned.delete(sessionID);
+    assigned.set(sessionID, slug);
+    if (assigned.size > MAX_ASSIGNED) assigned.delete(assigned.keys().next().value);
+    return { ok: true };
+  }
+
+  const forget = ({ sessionID } = {}) => void assigned.delete(sessionID);
+
   /** Record a session that started without a briefing because the plugin gave up (explicit report). */
   const noteMissed = () => bump("missed");
 
@@ -249,5 +271,5 @@ export function createBriefings({ state, store, registry, sessionMap, settings, 
     }
   }
 
-  return { precompute, precomputeAll, forProject, request, ack, reset, sweep, weekStats, noteMissed, listDir };
+  return { precompute, precomputeAll, forProject, request, ack, reset, sweep, weekStats, noteMissed, listDir, assign, forget };
 }

@@ -1172,17 +1172,17 @@ main() {
   OPENCODE_AGENTS="$OPENCODE_CONFIG_DIR/AGENTS.md"
   mkdir -p "$OPENCODE_CONFIG_DIR"
   # AGENTS.md section-sync (BET-640): append any top-level `## ` guidance
-  # section from docs/opencode-tools/AGENTS.md that is not already present, so
+  # section from docs/opencode-tools/GUIDANCE.md that is not already present, so
   # a section added after a box was installed lands on the NEXT install/update.
   # Existing sections are never rewritten (the user may have edited them).
   # sync_opencode_guidance lives in scripts/lib/release.sh — under clean
   # `curl | bash` it wasn't available at the top (no local file pre-download),
   # but the tarball is extracted by now, so source the lib from MANTA_HOME.
-  if [ -f "$OPENCODE_TOOLS_SRC/AGENTS.md" ]; then
+  if [ -f "$OPENCODE_TOOLS_SRC/GUIDANCE.md" ]; then
     if ! declare -F sync_opencode_guidance >/dev/null 2>&1; then
       . "$MANTA_HOME/scripts/lib/release.sh"
     fi
-    sync_opencode_guidance "$OPENCODE_TOOLS_SRC/AGENTS.md" "$OPENCODE_AGENTS"
+    sync_opencode_guidance "$OPENCODE_TOOLS_SRC/GUIDANCE.md" "$OPENCODE_AGENTS"
   fi
 
   # install_launchd_agent <label> <template-src> <dest-plist> — render the

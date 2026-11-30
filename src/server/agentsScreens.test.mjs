@@ -456,6 +456,54 @@ test("seats: a dispatch appends the brief without its frontmatter; into a projec
   }
 });
 
+test("context report: a dispatch names the parts of its prompt (seat brief, chat excerpt) and the agent's instructions, with their sizes", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    await f.engine.seatAdd({ slug: "dev", project: SITE, brief: "Use pnpm." });
+    await f.engine.dispatch(dispatchInput());
+    const parts = Object.fromEntries(f.w.startJobs[0].contextParts.map((p) => [p.kind, p.bytes]));
+    assert.equal(parts["seat-brief"], Buffer.byteLength("Use pnpm."));
+    const compiled = await readFile(join(f.root, "dev", ".compiled.md"), "utf-8");
+    assert.equal(parts["agent-instructions"], Buffer.byteLength(compiled), "the agent's compiled instructions (its own text and the skills index)");
+    assert.equal(parts["learned-preferences"], undefined, "nothing learned yet: no part");
+    assert.equal(parts["chat-excerpt"], undefined, "no conversation excerpt here");
+    // whatever the parts claim to be inside the prompt really fits in it
+    const inside = f.w.startJobs[0].contextParts.filter((p) => p.kind !== "agent-instructions").reduce((n, p) => n + p.bytes, 0);
+    assert.ok(inside < Buffer.byteLength(f.w.startJobs[0].prompt));
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("trialDispatch: the prompt of a trial case is the one a real task of that agent in that project gets (same seat brief and learned rules), parts included", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    await f.engine.seatAdd({ slug: "dev", project: SITE, brief: "Use pnpm." });
+    await f.engine.dispatch(dispatchInput({ text: "fix the build" }));
+    const real = f.w.startJobs[0].prompt;
+    const trial = await f.engine.trialDispatch({ agentSlug: "dev", project: SITE, task: "fix the build" });
+    assert.equal(trial.prompt, real);
+    const kinds = trial.parts.map((p) => p.kind).sort();
+    assert.deepEqual(kinds, ["seat-brief"]);
+    // a project the agent has no seat in, an unknown agent, a malformed project: just the task and the rules, never a throw
+    const bare = await f.engine.trialDispatch({ agentSlug: "dev", project: API, task: "t" });
+    assert.doesNotMatch(bare.prompt, /Your brief for this project/);
+    const nobody = await f.engine.trialDispatch({ agentSlug: "nobody", project: SITE, task: "t" });
+    assert.equal(nobody.prompt, "t");
+    // a draft's own brief replaces the saved seat in the prompt and in the parts
+    const drafted = await f.engine.trialDispatch({ agentSlug: "dev", project: SITE, task: "fix the build", seat: "Proposed brief." });
+    assert.match(drafted.prompt, /Your brief for this project:\nProposed brief\./);
+    assert.doesNotMatch(drafted.prompt, /Use pnpm/);
+    assert.equal(drafted.parts.find((p) => p.kind === "seat-brief").bytes, Buffer.byteLength("Proposed brief."));
+    const odd = await f.engine.trialDispatch({ agentSlug: "dev", project: "../x", task: "t" });
+    assert.doesNotMatch(odd.prompt, /Your brief/);
+  } finally {
+    await f.cleanup();
+  }
+});
+
 // ---------------------------------------------------------------------------
 // the fleet read model (§5.3), needs you (§2.1), the recap (§6.4)
 // ---------------------------------------------------------------------------

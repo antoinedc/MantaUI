@@ -41,7 +41,7 @@ test("the block is capped at 200 lines in all", () => {
 
 test("the block's own `## ` heading is not one Manta ships, so the guidance sync leaves it alone", async () => {
   assert.match(GLOBAL_HEADING, /^## /);
-  assert.doesNotMatch(await readFile(join(REPO, "docs/opencode-tools/AGENTS.md"), "utf8"), /Learned preferences \(managed by Manta\)/);
+  assert.doesNotMatch(await readFile(join(REPO, "docs/opencode-tools/GUIDANCE.md"), "utf8"), /Learned preferences \(managed by Manta\)/);
   const dir = await tmpDir("guidance-");
   const dest = join(dir, "AGENTS.md");
   const body = `# Mine\n\nhello\n\n${spliceBlock("", "- Prefer tabs\n- Never force-push").trimEnd()}\n`;
@@ -51,7 +51,7 @@ log() { :; }; ok() { :; }; warn() { printf 'warn: %s\\n' "$*" >&2; }; die() { ex
 source '${join(REPO, "scripts/lib/release.sh")}'
 export MANTA_STATE_HOME='${dir}'
 mkdir -p "$MANTA_STATE_HOME/.manta"
-sync_opencode_guidance '${join(REPO, "docs/opencode-tools/AGENTS.md")}' '${dest}'`;
+sync_opencode_guidance '${join(REPO, "docs/opencode-tools/GUIDANCE.md")}' '${dest}'`;
   const r = spawnSync("bash", ["-c", script], { encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr);
   const after = await readFile(dest, "utf8");
