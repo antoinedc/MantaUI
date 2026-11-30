@@ -28,6 +28,11 @@ export const PROMPT_ORIGINS = Object.freeze(["user", "schedule", "webhook", "pee
 export const PROMPT_ORIGIN_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
 const PRUNE_EVERY_MS = 24 * 60 * 60 * 1000;
 const BUSY_TIMEOUT_MS = 5000;
+/** The origins that are events on a project's timeline; every other origin is only a time (for the rhythm). */
+const EVENT_ORIGINS = ["user", "schedule"];
+export const ACTIVITY_EVENT_LIMIT = 10_000;
+export const ACTIVITY_STAMP_LIMIT = 20_000;
+export const ACTIVITY_PER_SESSION = 500;
 
 /** The default store file (shared with the knowledge engine's other tables). */
 export function defaultPromptOriginsPath() {
@@ -48,7 +53,7 @@ export function normalizeOrigin(origin) {
  * @returns {{
  *   available: boolean,
  *   record: (o: { messageID: string, sessionID: string, origin?: string, busy?: boolean|null }) => boolean,
- *   activitySince: (sinceMs: number, o?: { limit?: number }) => { rows: Array<{ messageID: string, sessionID: string, origin: string, at: number, busy: boolean|null, first: boolean }> },
+ *   activitySince: (sinceMs: number, o?: { eventLimit?: number, stampLimit?: number, perSession?: number }) => { rows: Array<{ messageID: string, sessionID: string, origin: string, at: number, busy: boolean|null, first: boolean }>, stamps: Array<{ sessionID: string, at: number }> },
  *   get: (messageID: string) => string | null,
  *   isUserAuthored: (messageID: string) => boolean,
  *   prune: () => number,
@@ -83,7 +88,12 @@ export function createPromptOrigins(deps = {}) {
       if (!d.prepare("PRAGMA table_info(prompt_origin)").all().some((c) => c.name === "busy")) d.exec("ALTER TABLE prompt_origin ADD COLUMN busy INTEGER");
       d.exec("CREATE INDEX IF NOT EXISTS prompt_origin_session ON prompt_origin (session_id, at)");
       stmts.insert = d.prepare("INSERT OR IGNORE INTO prompt_origin (message_id, session_id, origin, at, busy) VALUES (?, ?, ?, ?, ?)");
-      stmts.since = d.prepare("SELECT message_id, session_id, origin, at, busy FROM prompt_origin WHERE at >= ? ORDER BY at DESC, rowid DESC LIMIT ?");
+      // events (the owner's and scheduled prompts) and stamps (every other origin: only a time and its session) are two reads with their own bounds,
+      // so a flood of agent prompts in one busy project can never evict a quiet project's older events from the window
+      stmts.events = d.prepare(`SELECT message_id, session_id, origin, at, busy FROM prompt_origin WHERE at >= ? AND origin IN (${EVENT_ORIGINS.map((o) => `'${o}'`).join(", ")}) ORDER BY at DESC, rowid DESC LIMIT ?`);
+      stmts.stamps = d.prepare(
+        `SELECT session_id, at FROM (SELECT session_id, at, ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY at DESC) AS rn FROM prompt_origin WHERE at >= ? AND origin NOT IN (${EVENT_ORIGINS.map((o) => `'${o}'`).join(", ")})) WHERE rn <= ? ORDER BY at DESC LIMIT ?`,
+      );
       stmts.firstOf = d.prepare("SELECT message_id FROM prompt_origin WHERE session_id = ? ORDER BY at ASC, rowid ASC LIMIT 1");
       stmts.get = d.prepare("SELECT origin, session_id FROM prompt_origin WHERE message_id = ?");
       stmts.prune = d.prepare("DELETE FROM prompt_origin WHERE at < ?");
@@ -162,18 +172,25 @@ export function createPromptOrigins(deps = {}) {
     },
 
     /**
-     * The prompts recorded since `sinceMs`, of every origin, newest first (at most `limit`, the newest kept): `{messageID, sessionID, origin, at,
-     * busy: true|false|null, first}`, where `first` says the row is the earliest ever recorded for its session (so a user row with `first` started the
-     * chat; a later one is a message into an existing session). One range read on the `at` index plus one indexed lookup per distinct session; never
-     * throws (an unavailable store answers no rows).
+     * What the project summaries read: everything recorded since `sinceMs` (a 14-day window), in two bounded reads —
+     *   `rows`: the owner's and scheduled prompts (the timeline's events), newest first, at most `eventLimit`: `{messageID, sessionID, origin, at,
+     *           busy: true|false|null, first}`, where `first` says the row is the earliest ever recorded for its session (a user row with `first`
+     *           started the chat; a later one is a message into an existing session);
+     *   `stamps`: every other origin as `{sessionID, at}` only (they count for a project's rhythm, nothing else), newest first, at most `perSession` per
+     *           session and `stampLimit` in all.
+     * The time range, not a row count, is what bounds it: a busy project cannot push a quiet one out. One range read on the `at` index, one window
+     * query over the same range, and one indexed lookup per distinct session of the events. Never throws (an unavailable store answers nothing).
      */
-    activitySince(sinceMs, { limit = 2000 } = {}) {
+    activitySince(sinceMs, { eventLimit = ACTIVITY_EVENT_LIMIT, stampLimit = ACTIVITY_STAMP_LIMIT, perSession = ACTIVITY_PER_SESSION } = {}) {
       const d = open();
-      if (!d) return { rows: [] };
+      if (!d) return { rows: [], stamps: [] };
       try {
-        const raw = stmts.since.all(Number.isFinite(sinceMs) ? sinceMs : 0, Math.max(1, Math.min(10_000, Math.floor(limit))));
+        const since = Number.isFinite(sinceMs) ? sinceMs : 0;
+        const bound = (n, max) => Math.max(1, Math.min(max, Math.floor(n)));
+        const raw = stmts.events.all(since, bound(eventLimit, 50_000));
         const firsts = new Map();
         for (const r of raw) if (!firsts.has(r.session_id)) firsts.set(r.session_id, stmts.firstOf.get(r.session_id)?.message_id ?? null);
+        const stamps = stmts.stamps.all(since, bound(perSession, 5000), bound(stampLimit, 100_000)).map((r) => ({ sessionID: r.session_id, at: Number(r.at) }));
         return {
           rows: raw.map((r) => ({
             messageID: r.message_id,
@@ -183,10 +200,11 @@ export function createPromptOrigins(deps = {}) {
             busy: r.busy === 1 ? true : r.busy === 0 ? false : null,
             first: firsts.get(r.session_id) === r.message_id,
           })),
+          stamps,
         };
       } catch (e) {
         warn("[promptOrigins] activitySince failed:", e?.message ?? e);
-        return { rows: [] };
+        return { rows: [], stamps: [] };
       }
     },
 

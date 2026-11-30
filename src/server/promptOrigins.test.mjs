@@ -187,7 +187,7 @@ test("FR-004 an older store (no busy column) is upgraded in place: its rows read
   }
 });
 
-test("§11 activitySince: rows of every origin since a time, newest first; `first` marks the earliest row of each session; the limit keeps the newest", async (t) => {
+test("§11 activitySince: the owner's and scheduled prompts since a time as rows, newest first; `first` marks the earliest row of each session (of any origin); the limit keeps the newest", async (t) => {
   if (!hasSqlite) return t.skip("node:sqlite unavailable");
   await withStore((s, clock) => {
     s.record({ messageID: "m1", sessionID: "ses_a", origin: "job" }); // ses_a started by an agent job
@@ -197,11 +197,11 @@ test("§11 activitySince: rows of every origin since a time, newest first; `firs
     s.record({ messageID: "m3", sessionID: "ses_a", origin: "user", busy: true }); // the user wrote into ses_a
     clock.advance(1000);
     s.record({ messageID: "m4", sessionID: "ses_b", origin: "schedule" });
-    const { rows } = s.activitySince(0);
-    assert.deepEqual(rows.map((r) => r.messageID), ["m4", "m3", "m2", "m1"]);
-    assert.deepEqual(rows.map((r) => [r.messageID, r.origin, r.first]), [["m4", "schedule", false], ["m3", "user", false], ["m2", "user", true], ["m1", "job", true]]);
+    const { rows, stamps } = s.activitySince(0);
+    assert.deepEqual(rows.map((r) => [r.messageID, r.origin, r.first]), [["m4", "schedule", false], ["m3", "user", false], ["m2", "user", true]]);
+    assert.deepEqual(stamps.map((x) => x.sessionID), ["ses_a"], "the agent's prompt is only a time");
     assert.deepEqual(s.activitySince(clock.now() - 1500).rows.map((r) => r.messageID), ["m4", "m3"], "since: only newer rows");
-    assert.deepEqual(s.activitySince(0, { limit: 2 }).rows.map((r) => r.messageID), ["m4", "m3"], "the limit keeps the newest");
+    assert.deepEqual(s.activitySince(0, { eventLimit: 2 }).rows.map((r) => r.messageID), ["m4", "m3"], "the limit keeps the newest");
     // a session whose first row is older than the window is not `first` inside it
     assert.equal(s.activitySince(clock.now() - 1500).rows.find((r) => r.messageID === "m3").first, false);
   });
@@ -209,5 +209,91 @@ test("§11 activitySince: rows of every origin since a time, newest first; `firs
 
 test("§11 activitySince: an inert store (no node:sqlite) answers no rows and never throws", () => {
   const inert = createPromptOrigins({ sqliteModule: null, warn: () => {} });
-  assert.deepEqual(inert.activitySince(0), { rows: [] });
+  assert.deepEqual(inert.activitySince(0), { rows: [], stamps: [] });
+});
+
+// ---- review fix #4: the 14-day window holds per project, not box-wide ----
+test("#4 a busy project's 3,000 prompts do not push a quiet project's older events (or its quiet-hour stamps) out of the 14-day window", async (t) => {
+  if (!hasSqlite) return t.skip("node:sqlite unavailable");
+  await withStore((s, clock) => {
+    // the quiet project: a chat started 10 days ago, a message into it 6 days ago, an agent prompt 6 days ago
+    clock.advance(0);
+    const t0 = clock.now();
+    clock.advance(4 * DAY);
+    s.record({ messageID: "q1", sessionID: "ses_quiet", origin: "user" });
+    clock.advance(4 * DAY);
+    s.record({ messageID: "q2", sessionID: "ses_quiet", origin: "user", busy: false });
+    s.record({ messageID: "q3", sessionID: "ses_quiet", origin: "job" });
+    clock.advance(2 * DAY);
+    // the busy project: 3,000 agent prompts in the last 4 days across 40 sessions, plus the owner's own messages
+    for (let i = 0; i < 3000; i++) {
+      clock.advance(100_000);
+      s.record({ messageID: `b${i}`, sessionID: `ses_busy_${i % 40}`, origin: i % 100 === 0 ? "user" : "job" });
+    }
+    const now = clock.now();
+    const { rows, stamps } = s.activitySince(now - 14 * DAY);
+    const ids = new Set(rows.map((r) => r.messageID));
+    assert.ok(ids.has("q1") && ids.has("q2"), "the quiet project's owner events are all there");
+    assert.equal(rows.find((r) => r.messageID === "q1").first, true);
+    assert.equal(rows.find((r) => r.messageID === "q2").first, false);
+    assert.ok(stamps.some((x) => x.sessionID === "ses_quiet"), "and its agent prompt's time");
+    assert.equal(rows.filter((r) => r.sessionID.startsWith("ses_busy")).length, 30, "the busy project's owner events too");
+    assert.ok(t0 < now);
+  });
+});
+
+test("#4 events are the owner's and scheduled prompts (rows); every other origin is only a time (stamps) with its session; each has its own bound", async (t) => {
+  if (!hasSqlite) return t.skip("node:sqlite unavailable");
+  await withStore((s, clock) => {
+    for (const [id, origin] of [["u", "user"], ["s", "schedule"], ["j", "job"], ["r", "routine"], ["p", "peer"], ["c", "cto"], ["x", "unknown"]]) {
+      clock.advance(1000);
+      s.record({ messageID: id, sessionID: `ses_${id}`, origin });
+    }
+    const { rows, stamps } = s.activitySince(0);
+    assert.deepEqual(rows.map((r) => [r.messageID, r.origin]), [["s", "schedule"], ["u", "user"]]);
+    assert.deepEqual(stamps.map((x) => x.sessionID).sort(), ["ses_c", "ses_j", "ses_p", "ses_r", "ses_x"]);
+    assert.ok(stamps.every((x) => Number.isFinite(x.at) && Object.keys(x).sort().join() === "at,sessionID"), "a stamp is a time and a session, nothing else");
+    // bounds: events are limited on their own, newest kept; so are stamps
+    for (let i = 0; i < 30; i++) {
+      clock.advance(1000);
+      s.record({ messageID: `e${i}`, sessionID: "ses_e", origin: "user" });
+      s.record({ messageID: `f${i}`, sessionID: `ses_f${i}`, origin: "job" });
+    }
+    const small = s.activitySince(0, { eventLimit: 10, stampLimit: 12 });
+    assert.equal(small.rows.length, 10);
+    assert.equal(small.rows[0].messageID, "e29");
+    assert.equal(small.stamps.length, 12);
+    assert.equal(small.stamps[0].at >= small.stamps[11].at, true, "newest first");
+  });
+});
+
+test("#4 one session's flood of prompts is capped per session (the newest kept) so it cannot fill the stamp bound for everyone else", async (t) => {
+  if (!hasSqlite) return t.skip("node:sqlite unavailable");
+  await withStore((s, clock) => {
+    clock.advance(1000);
+    s.record({ messageID: "quiet", sessionID: "ses_quiet", origin: "job" });
+    for (let i = 0; i < 700; i++) {
+      clock.advance(10);
+      s.record({ messageID: `n${i}`, sessionID: "ses_noisy", origin: "job" });
+    }
+    const { stamps } = s.activitySince(0, { perSession: 100, stampLimit: 150 });
+    assert.equal(stamps.filter((x) => x.sessionID === "ses_noisy").length, 100);
+    assert.equal(stamps.filter((x) => x.sessionID === "ses_quiet").length, 1, "the quiet session's one stamp is still there");
+    const newest = Math.max(...stamps.filter((x) => x.sessionID === "ses_noisy").map((x) => x.at));
+    assert.equal(newest, clock.now(), "the newest of the noisy session is kept");
+  });
+});
+
+test("#4 the since time still bounds the read (older rows are not returned), and an inert store answers {rows: [], stamps: []}", async (t) => {
+  if (!hasSqlite) return t.skip("node:sqlite unavailable");
+  await withStore((s, clock) => {
+    s.record({ messageID: "old", sessionID: "ses_a", origin: "user" });
+    s.record({ messageID: "oldj", sessionID: "ses_a", origin: "job" });
+    clock.advance(15 * DAY);
+    s.record({ messageID: "new", sessionID: "ses_b", origin: "user" });
+    const { rows, stamps } = s.activitySince(clock.now() - 14 * DAY);
+    assert.deepEqual(rows.map((r) => r.messageID), ["new"]);
+    assert.equal(stamps.length, 0);
+  });
+  assert.deepEqual(createPromptOrigins({ sqliteModule: null, warn: () => {} }).activitySince(0), { rows: [], stamps: [] });
 });

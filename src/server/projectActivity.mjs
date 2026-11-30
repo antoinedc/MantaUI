@@ -9,11 +9,15 @@
 // never a prompt, file, diff or branch. A session whose folder is not known, or not in a project, is dropped: never guessed.
 
 const NO_TITLE = "a chat";
+/** What one project may hold of the window: its newest events and its newest other-activity times. A busy project is capped on its OWN, never at the cost of another's. */
+export const PROJECT_EVENT_CAP = 500;
+export const PROJECT_STAMP_CAP = 3000;
 
 /**
  * @param {object} d
- * @param {(sinceMs: number) => {rows: Array<{messageID: string, sessionID: string, origin: string, at: number, busy: boolean|null, first: boolean}>}} d.promptRows
- *   the prompt-origin store's `activitySince` (a bounded range read)
+ * @param {(sinceMs: number) => {rows: Array<{messageID: string, sessionID: string, origin: string, at: number, busy: boolean|null, first: boolean}>, stamps?: Array<{sessionID: string, at: number}>}} d.promptRows
+ *   the prompt-origin store's `activitySince`: the window's owner and scheduled prompts as rows and every other origin's time as stamps (bounded by TIME,
+ *   not by a box-wide row count)
  * @param {(sinceMs: number) => Promise<Record<string, object[]>>} d.jobEvents the agents engine's `projectJobEvents`
  * @param {(sinceMs: number) => Promise<Array<{id: string, name: string, directory: string, startedAt: number, endedAt: number|null, status: string}>>} d.routineRuns
  * @param {(sessionId: string) => {title: string, directory: string}|null} d.sessionInfo a session's title and folder, from what the box already holds
@@ -43,7 +47,8 @@ export function createProjectActivity({ promptRows, jobEvents, routineRuns, sess
 
     // 1. the owner's prompts, scheduled prompts, and every other prompt's time
     try {
-      for (const r of promptRows(sinceMs)?.rows ?? []) {
+      const read = promptRows(sinceMs);
+      for (const r of read?.rows ?? []) {
         const info = sessionInfo(r.sessionID);
         const slug = await projectOf(info?.directory);
         if (!slug) continue;
@@ -56,6 +61,11 @@ export function createProjectActivity({ promptRows, jobEvents, routineRuns, sess
         } else if (r.origin === "schedule") {
           s.events.push({ kind: "scheduled-run", at: r.at, by: "schedule", title, sessionId: r.sessionID, messageId: r.messageID });
         }
+      }
+      // every other origin: a time on the project of its session (no folder / no project: dropped, never guessed)
+      for (const st of read?.stamps ?? []) {
+        const slug = await projectOf(sessionInfo(st.sessionID)?.directory);
+        if (slug) slot(slug).stamps.push(st.at);
       }
     } catch (e) {
       log("[project-activity] couldn't read the prompts:", e?.message ?? e);
@@ -77,6 +87,11 @@ export function createProjectActivity({ promptRows, jobEvents, routineRuns, sess
       }
     } catch (e) {
       log("[project-activity] couldn't read the routine runs:", e?.message ?? e);
+    }
+    // each project is capped on its own: its newest events (for the timeline and the steers collapse) and its newest times (for the rhythm)
+    for (const p of Object.values(out)) {
+      if (p.events.length > PROJECT_EVENT_CAP) p.events = p.events.sort((a, b) => b.at - a.at).slice(0, PROJECT_EVENT_CAP);
+      if (p.stamps.length > PROJECT_STAMP_CAP) p.stamps = p.stamps.sort((a, b) => b - a).slice(0, PROJECT_STAMP_CAP);
     }
     return out;
   };

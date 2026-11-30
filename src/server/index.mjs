@@ -2892,7 +2892,7 @@ projectSummariesWriter = createProjectSummaries({
   // what happened in every project over the last 14 days (relevance spec 2026-11-30): the tasks, routine runs, the owner's own messages and scheduled
   // prompts — one pass, from the box's own records; titles, times and ids only
   projectActivity: createProjectActivity({
-    promptRows: (since) => promptOrigins.activitySince(since, { limit: 2000 }),
+    promptRows: (since) => promptOrigins.activitySince(since), // the 14-day window by time (events and stamps each bounded), not the newest N of the whole box
     jobEvents: (since) => agentsEngine.projectJobEvents(since),
     routineRuns: (since) => routinesEngine.recentRuns(since),
     sessionInfo: (sid) => {

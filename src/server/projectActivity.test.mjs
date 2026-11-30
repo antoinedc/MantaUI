@@ -12,7 +12,7 @@ function make(over = {}) {
   const calls = { rows: [], jobs: [], runs: [], dirs: [] };
   const sessions = { ses_a: { title: "Passkey login", directory: "/repo/site" }, ses_b: { title: "Pricing page", directory: "/repo/site" }, ses_c: { title: "Capo audio", directory: "/repo/other" }, ses_x: { title: "Unmapped", directory: "/nowhere" } };
   const read = createProjectActivity({
-    promptRows: (since) => (calls.rows.push(since), { rows: over.rows ?? [] }),
+    promptRows: (since) => (calls.rows.push(since), { rows: over.rows ?? [], stamps: over.stamps ?? [] }),
     jobEvents: async (since) => (calls.jobs.push(since), over.jobs ?? {}),
     routineRuns: async (since) => (calls.runs.push(since), over.runs ?? []),
     sessionInfo: (sid) => (over.sessions ?? sessions)[sid] ?? null,
@@ -124,4 +124,35 @@ test("buildSessionLookup: a session's title from the sidebar tree (nested sessio
   assert.deepEqual(buildSessionLookup(null, () => "")("x"), null);
   // a session not in the tree but with a folder in the cache is still placeable
   assert.deepEqual(buildSessionLookup([], (sid) => (sid === "ses_q" ? "/repo/site" : ""))("ses_q"), { title: "", directory: "/repo/site" });
+});
+
+// ---- review fix #4: stamps arrive with their own sessions; each project is capped on its own ----
+import { PROJECT_EVENT_CAP, PROJECT_STAMP_CAP } from "./projectActivity.mjs";
+
+test("#4 stamps (other origins' times) are placed on projects through their session; one with no known folder is dropped", async () => {
+  const { read } = make({
+    rows: [],
+    stamps: [{ sessionID: "ses_a", at: NOW - 5 * MIN }, { sessionID: "ses_c", at: NOW - 4 * MIN }, { sessionID: "ses_x", at: NOW - 3 * MIN }, { sessionID: "ses_nobody", at: NOW - 2 * MIN }],
+  });
+  const out = await read(0);
+  assert.deepEqual(out["site-aaaaaaaaaa"], { events: [], stamps: [NOW - 5 * MIN] });
+  assert.deepEqual(out["other-bbbbbbbbbb"], { events: [], stamps: [NOW - 4 * MIN] });
+  assert.equal(Object.keys(out).length, 2);
+});
+
+test("#4 a busy project is capped on its own (the newest events and stamps kept) and a quiet project's older ones are all still there", async () => {
+  assert.ok(PROJECT_EVENT_CAP >= 100 && PROJECT_STAMP_CAP >= 1000);
+  const busyStamps = Array.from({ length: PROJECT_STAMP_CAP + 1000 }, (_, i) => ({ sessionID: "ses_a", at: NOW - (i + 1) * MIN }));
+  const busyRows = Array.from({ length: PROJECT_EVENT_CAP + 50 }, (_, i) => row({ messageID: `u${i}`, sessionID: "ses_a", at: NOW - (i + 1) * MIN }));
+  const quiet = { sessionID: "ses_c", at: NOW - 10 * DAY };
+  const { read } = make({ rows: [...busyRows, row({ messageID: "q", sessionID: "ses_c", at: NOW - 10 * DAY, first: true })], stamps: [...busyStamps, quiet] });
+  const out = await read(0);
+  const busy = out["site-aaaaaaaaaa"];
+  assert.equal(busy.events.length, PROJECT_EVENT_CAP);
+  assert.equal(busy.stamps.length, PROJECT_STAMP_CAP);
+  assert.equal(Math.max(...busy.stamps), NOW - MIN, "the newest are kept");
+  assert.ok(busy.events.every((e) => e.at >= NOW - PROJECT_EVENT_CAP * MIN - MIN));
+  const other = out["other-bbbbbbbbbb"];
+  assert.deepEqual(other.events.map((e) => [e.kind, e.messageId]), [["session-started", "q"]]);
+  assert.ok(other.stamps.includes(NOW - 10 * DAY), "the quiet project's older events survive");
 });
