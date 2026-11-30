@@ -659,6 +659,7 @@ export function createStreamInterpreter({
   function releaseEndedTool(st, tool) {
     tool.input = {};
     delete tool.output;
+    tool.hint = null; // the card header IS the command for a shell call: its last frame and ledger update are already out
     if (st.tools.size <= ENDED_TOOLS_KEPT) return;
     for (const [id, t] of st.tools) {
       if (st.tools.size <= ENDED_TOOLS_KEPT) break;

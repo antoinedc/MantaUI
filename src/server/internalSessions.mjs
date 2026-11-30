@@ -226,8 +226,9 @@ export function createInternalSessions({ store = internalSessionsStore, now = Da
         }
       }
       const kept = ids(fresh).filter((sid) => !dropped.has(sid));
+      const keptSet = new Set(kept); // a Set: with thousands of ids and as many bookkeeping entries, includes() made this pass quadratic
       for (const sid of dropped) delete gone[sid];
-      for (const sid of Object.keys(gone)) if (!kept.includes(sid)) delete gone[sid];
+      for (const sid of Object.keys(gone)) if (!keptSet.has(sid)) delete gone[sid];
       if (dropped.size === 0 && JSON.stringify(gone) === JSON.stringify(before)) return {};
       return { ids: kept, gone: Object.keys(gone).length > 0 ? gone : undefined };
     });
