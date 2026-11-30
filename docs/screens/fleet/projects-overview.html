@@ -703,6 +703,7 @@ dialog form{display:flex;justify-content:flex-end;gap:8px;margin-top:16px;flex-w
 .rfsh-w{display:none;font-size:12px;color:var(--tx2);white-space:nowrap}
 .rfsh.busy svg{animation:rfspin 1s linear infinite}@keyframes rfspin{to{transform:rotate(1turn)}}
 @media (prefers-reduced-motion:reduce){.rfsh.busy svg{animation:none}.rfsh-w.on{display:inline}}
+.upd+.rfsh-w.on::before{content:"· "}
 .rfsh-err{margin:8px 0 0;font-size:12px;color:var(--danger,#C0392B)}
 /* one overall status per project: a dot + a word, or the solid red label when a decision waits */
 .pst{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:500;white-space:nowrap;min-height:24px}
@@ -842,7 +843,7 @@ details.pmore[open]>summary .chev{transform:rotate(90deg)}
     <li>Switchers: <b>Version</b> (what we'd build first vs. where it's heading), State, width, theme. URL: <code>?x=v1|dir&amp;s=&lt;state&gt;&amp;w=fit|900|1280&amp;t=light|dark</code>.</li>
     <li>Mock behaviour: a task line in "Working now" opens Details (Esc or × closes) and its Open session would open the session; "Review →" / "Answer →" would open Needs you (here they only announce it); "More details" opens the longer summary in place (a native disclosure; MantaUI starts open in Ideal so both states show); the Agents tab shows a note, since that view doesn't change. Nothing talks to a box.</li>
     <li>Round 9 (typography, 2026-11-30): one step down per role — project name 17/600, headline 15/500, summary 14/400 muted; the rule sits above each project instead of under its name; "Updated …" sits at the right of the heading row (the "Summary by Manta" line is gone). Cantina and Ronda carry real summaries from the box. Exact build changes: <code>docs/screens/fleet/projects-overview-qa.md</code>.</li>
-    <li>Refresh icon (2026-11-30): a small muted icon right after "Updated …" (12px like that text). Press it and the box rewrites that project's summary now, skipping the 15-minute wait: the icon turns and is disabled while it writes (under reduced motion it stays still and "Writing…" shows beside it), then "Updated just now"; if it can't, the reason shows under the heading row. Try it here; the "Summary being written" and "Summary couldn’t be written" states show the other two looks. An older box without the feature shows no icon.</li>
+    <li>Refresh icon (2026-11-30): a small muted icon right after "Updated …" (12px like that text). Press it and the box rewrites that project's summary now, skipping the 15-minute wait: the icon turns and is disabled while it writes (under reduced motion it stays still and "Writing…" shows beside it), then "Updated just now"; if it can't, the reason shows under the heading row in red and the old summary and its "Updated …" stay. Try it here; "Refresh pressed: writing" and "Refresh pressed: failed" hold those two looks over an existing summary (reduced motion: "Updated 12m ago · Writing…"). The red line goes when the summary is next written, by a press or by the box. "Summary being written" / "Summary couldn’t be written" are the box's own first write: the icon turns there too, and the box's own failure keeps its quiet note (no red line). An older box without the feature shows no icon.</li>
     <li>All summaries, phrases, stages and estimates are examples of what a model would write from the project's tasks. Design note: <code>docs/screens/fleet/projects-overview.md</code>.</li>
   </ul>
 </details>
@@ -909,7 +910,7 @@ const plural=(n,one,many)=>`${n} ${n===1?one:many}`;
 
 const q=new URLSearchParams(location.search);
 let ver=q.get('x')||'v1', state=q.get('s')||'ideal', fview='projects', detailId=null;
-const STATES=[['ideal','Ideal'],['writing','Summary being written'],['sumfail','Summary couldn’t be written'],['empty','Nothing active'],['loading','Loading'],['unreachable','Box unreachable']];
+const STATES=[['ideal','Ideal'],['writing','Summary being written'],['sumfail','Summary couldn’t be written'],['refreshing','Refresh pressed: writing'],['refreshfail','Refresh pressed: failed'],['empty','Nothing active'],['loading','Loading'],['unreachable','Box unreachable']];
 const live=m=>{const l=document.getElementById('live');l.textContent='';setTimeout(()=>l.textContent=m,50)};
 const off=()=>state==='unreachable'?' disabled title="Unavailable until the box is reachable"':'';
 
@@ -954,7 +955,7 @@ function progHtml(p){
   </div>${est}</div>`;
 }
 function refreshHtml(p){
-  const busy=state==='writing'&&p.id==='mantaui';
+  const busy=(state==='writing'||state==='refreshing')&&p.id==='mantaui';
   return `<span class="rfsh-w${busy?' on':''}">Writing…</span><button type="button" class="rfsh${busy?' busy':''}" data-refresh="${p.id}" aria-label="Refresh summary" title="${busy?'Writing a fresh summary…':'Refresh summary'}"${busy?' disabled':''}>${I.rf}</button>`;
 }
 function projectHtml(p){
@@ -966,7 +967,7 @@ function projectHtml(p){
     :`<div class="pgrid"><div><h3 class="sub-h">Working now</h3>${whoHtml(p)}</div></div>`;
   return `<section class="prj" aria-labelledby="p-${p.id}">
     <div class="prj-h"><h2 id="p-${p.id}">${esc(p.name)}</h2>${statusHtml(p)}<span class="updg">${(state==='writing'||state==='sumfail')&&p.id==='mantaui'?'':`<span class="upd" title="Summary written by Manta from this project’s sessions, tasks, routines and scheduled tasks">Updated ${p.updated}</span>`}${refreshHtml(p)}</span></div>
-    ${state==='sumfail'&&p.id==='mantaui'?`<p class="rfsh-err" role="alert">Couldn’t write the summary: the model refused: OAuth access token has been revoked.</p>`:''}
+    ${state==='refreshfail'&&p.id==='mantaui'?`<p class="rfsh-err" role="alert">Couldn’t write a new summary. The model refused: OAuth access token has been revoked.</p>`:''}
     ${summaryHtml(p)}${need}${qn}${body}</section>`;
 }
 function quietHtml(){

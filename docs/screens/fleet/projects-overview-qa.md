@@ -96,3 +96,54 @@ Retake the committed captures in `projects-overview-captures/` after the change.
 ## Proposed for the user to confirm (not part of the changes above)
 
 - None. Nothing on the page needs removing for the type to work.
+
+---
+
+# Design check: refresh icon next to "Updated …" (PR #1795, 2026-11-30)
+
+Checked from Dev's screenshots (demo build, `?demo&state=agents&scenario=busy&refresh[=ms|fail]`, 1280, light and dark, idle / writing / failed,
+plus reduced-motion writing), the code in `FleetProjects.tsx` / `IconButton.tsx` / `projectSummaries.mjs`, and the mockup rendered at 1280.
+The spinning itself was checked from code only (`motion-safe:animate-spin`); a still image can't show it.
+
+**Verdict: the icon matches; three small fixes, plus a mockup correction (done on this branch).**
+
+## What matches
+
+- **The icon is subtle, as asked.** Lucide refresh at 12px (the size of the "Updated" text), `text-faint` (`--tx3`, same as the mockup), 4px after
+  "Updated 12 minutes ago", vertically centred on it, at the right end of the heading row. It reads as part of that line, not as a button row. Light and
+  dark both fine.
+- **Hit area** is 20×20. Under 24px, but nothing else clickable sits within 24px of it, so it passes WCAG 2.5.8's spacing exception. Acceptable.
+- **Writing:** disabled, tooltip "Writing a fresh summary…", spins with normal motion; still under reduced motion with "Writing…" beside it. Focus goes
+  back to the icon when it settles. Matches.
+- **Failure line:** placed under the heading row, above the headline, 12px regular `text-danger`, `role="alert"`. Placement and weight are right: it is
+  noticed without outshouting the project name. Contrast holds in both themes.
+- **Better than the mockup, kept:** on a failed or running refresh the build keeps the old summary and "Updated 12 minutes ago". The mockup (Dev's
+  edit) hid "Updated" there, because it drew these looks on the *first-write* states. The mockup is corrected, see below.
+
+## Changes for @dev
+
+1. **P2: the reduced-motion "Writing…" runs into "Updated".**
+   - *Built:* "Updated 12 minutes ago Writing…" with a 4px gap, reading as one phrase.
+   - *Expected:* "Updated 12 minutes ago · Writing…". Render `· ` before "Writing…" only when the "Updated" span is shown (in the first-write state
+     there is no "Updated", so "Writing…" stands alone). Same `text-meta text-text-muted`.
+2. **P2: the failure sentence stacks two colons.**
+   - *Built:* "Couldn’t write the summary: the model refused: OAuth access token has been revoked."
+   - *Expected:* "Couldn’t write a new summary. The model refused: OAuth access token has been revoked." In `projectSummaries.mjs` (the
+     `Couldn’t write the summary: ${reason}.` line): `Couldn’t write a new summary. ${reason with its first letter capitalised}.` Update the demo's
+     `refresh=fail` answer in `demoAgents.ts` to the same text. "No model is available…" and "Couldn’t write the summary just now — try again." stay.
+3. **P2: the red line outlives the problem.**
+   - *Built:* the error stays until the next press, so after the box's own next write succeeds the page shows "Updated just now" above
+     "Couldn’t write a new summary…" — two contradicting statements.
+   - *Expected:* the red line goes when that project's summary is next written, by a press or by the box (clear the entry when the section's stored
+     summary time changes). It still goes at once on the next press, as now.
+
+## Mockup correction (done here, in `projects-overview.html`)
+
+Dev drew the refresh looks onto the states for a summary that doesn't exist yet. In "Summary couldn’t be written" that showed two failure messages
+at once (the red refresh line plus "Couldn’t write a summary just now. Manta tries again in a few minutes."), and both states hid "Updated".
+Now:
+
+- New states **"Refresh pressed: writing"** and **"Refresh pressed: failed"** draw the press over an existing summary: "Updated 12m ago" stays; reduced
+  motion reads "Updated 12m ago · Writing…"; the failure is the red line with the fixed wording above.
+- **"Summary couldn’t be written"** (the box's own failure, no press) no longer shows the red line, which is what the build does.
+- "Summary being written" keeps the turning icon (the build also spins it when the box is writing on its own).
