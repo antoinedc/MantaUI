@@ -1042,7 +1042,8 @@ describe("FleetPage", () => {
       await open({ tasks: read(v2overview()), needs: read(decision) });
       const sec = section("capo");
       const cls = (sel: string) => sec.querySelector(sel)!.className;
-      expect(sec.className).toContain("border-t");
+      expect(section("mantaui").className).toContain("border-t"); // (capo is first: it has no rule — see review 2)
+      expect(section("mantaui").className).toContain("pt-5");
       expect(sec.className).toContain("pt-5");
       expect(sec.querySelector("h2")!.parentElement!.className).not.toContain("border-b");
       expect(sec.querySelector("h2")!.className).toContain("text-title");
@@ -1138,7 +1139,7 @@ describe("FleetPage", () => {
         expect(li.className).toContain("before:w-[5px]");
         expect(li.className).toContain("before:rounded-full");
         expect(li.className).toContain("before:bg-text-faint");
-        expect(li.className).toContain("before:top-[7px]");
+        expect(li.className).toContain("before:top-[14px]");
       }
       const single = q('[data-project="mantaui"] [data-testid="fleet-working-agent"]:nth-of-type(2) [data-testid="fleet-working-line"]')!;
       expect(single.dataset.marker).toBeUndefined();
