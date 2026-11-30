@@ -1009,6 +1009,34 @@ export function createRoutinesEngine(deps) {
   }
 
   /**
+   * The runs of ordinary routines (housekeeping kinds and routines moved into a chat are not among them) that started since `sinceMs`, for the
+   * Projects overview's timeline (relevance spec 2026-11-30 §5.1): `{id, routineId, name, directory, startedAt, endedAt, status}` with `status` =
+   * "running" (running, or waiting on an answer) | "done" | "didnt-finish" (failed, timed out, cancelled). A run that never started (queued,
+   * skipped) is left out. Only the routine's NAME and the run's times and outcome — never a prompt, memory, report text or error. Read-only.
+   * @param {number} sinceMs
+   */
+  async function recentRuns(sinceMs) {
+    const store = await readStore();
+    const byId = new Map(store.routines.filter((r) => !isInternalKind(r.kind) && r.destination?.type !== "session").map((r) => [r.id, r]));
+    const out = [];
+    for (const run of store.runs) {
+      const routine = byId.get(run.routineId);
+      if (!routine || !Number.isFinite(run.startedAt) || run.startedAt <= 0) continue;
+      if ((run.endedAt ?? run.startedAt) < sinceMs) continue; // finished (or started) before the window
+      out.push({
+        id: run.id,
+        routineId: routine.id,
+        name: routine.name,
+        directory: routine.directory ?? "",
+        startedAt: run.startedAt,
+        endedAt: Number.isFinite(run.endedAt) ? run.endedAt : null,
+        status: isLive(run) ? "running" : run.status === "done" ? "done" : "didnt-finish",
+      });
+    }
+    return out.sort((a, b) => (b.endedAt ?? b.startedAt) - (a.endedAt ?? a.startedAt));
+  }
+
+  /**
    * The runs in flight (running or waiting on an answer) by their session id → the instant the run started (the run's own `startedAt`),
    * for the Fleet page's "how long" of a row whose session is a routine run. Read-only; a run with no recorded start is left out.
    * @returns {Promise<Record<string, number>>}
@@ -2187,6 +2215,7 @@ export function createRoutinesEngine(deps) {
     get,
     list,
     scheduledWork,
+    recentRuns,
     liveRunStarts,
     create,
     createInternal,

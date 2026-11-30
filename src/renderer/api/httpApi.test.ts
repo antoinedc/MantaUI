@@ -904,6 +904,12 @@ describe("httpApi agent-screens channels", () => {
     { name: "agentsNeedsYou", call: () => httpApi.agentsNeedsYou(), channel: "agents:needs-you", args: [] },
     { name: "agentsTasks", call: () => httpApi.agentsTasks(), channel: "agents:tasks", args: [] },
     { name: "agentsProjectSummaryRefresh", call: () => httpApi.agentsProjectSummaryRefresh({ slug: "ronda-d1ab1bd8bd" }), channel: "agents:project-summary-refresh", args: [{ slug: "ronda-d1ab1bd8bd" }] },
+    {
+      name: "agentsProjectSummarySeen",
+      call: () => httpApi.agentsProjectSummarySeen({ seen: [{ slug: "ronda-d1ab1bd8bd", writtenAt: 5, via: "view" }] }),
+      channel: "agents:project-summary-seen",
+      args: [{ seen: [{ slug: "ronda-d1ab1bd8bd", writtenAt: 5, via: "view" }] }],
+    },
     { name: "agentsReviewDone", call: () => httpApi.agentsReviewDone({ jobId: "j1" }), channel: "agents:review-done", args: [{ jobId: "j1" }] },
     { name: "agentsFleet", call: () => httpApi.agentsFleet(), channel: "agents:fleet", args: [] },
     { name: "agentsFleetSeen", call: () => httpApi.agentsFleetSeen(), channel: "agents:fleet-seen", args: [] },

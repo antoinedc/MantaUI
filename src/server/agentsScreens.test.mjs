@@ -1503,3 +1503,66 @@ test("fleetTasks says whether the box can refresh a project's summary (`summaryR
     await old.cleanup();
   }
 });
+
+test("reportProjectSummarySeen hands the report to the writer and returns its answer; with no writer (or one that cannot take reports) it answers {ok:false}, never throws", async () => {
+  const got = [];
+  const f = await fixture({ extra: { projectSummaries: { viewAll: async () => ({}), reportSeen: async (input) => (got.push(input), { ok: true, recorded: 1, ignored: 0 }) } } });
+  try {
+    await f.engine.init();
+    const report = { seen: [{ slug: "site-aaaaaaaaaa", writtenAt: 5, via: "view" }] };
+    assert.deepEqual(await f.engine.reportProjectSummarySeen(report), { ok: true, recorded: 1, ignored: 0 });
+    assert.deepEqual(got, [report]);
+  } finally {
+    await f.cleanup();
+  }
+  const old = await fixture({ extra: { projectSummaries: { viewAll: async () => ({}) } } });
+  try {
+    await old.engine.init();
+    const r = await old.engine.reportProjectSummarySeen({ seen: [] });
+    assert.equal(r.ok, false);
+    assert.equal(typeof r.error, "string");
+  } finally {
+    await old.cleanup();
+  }
+});
+
+test("projectJobEvents: the box's tasks as timeline events by project — started and ended, who asked, the project of each task's folder", async () => {
+  const f = await fixture({});
+  try {
+    await f.engine.init();
+    const out = await f.engine.projectJobEvents(0);
+    assert.equal(typeof out, "object");
+    for (const list of Object.values(out)) for (const e of list) assert.ok(["task-started", "task-ended"].includes(e.kind));
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("lookupProject is the READ-ONLY 'which project is this folder?' the summary timeline uses: it never registers a folder, and a folder in no project (or a broken registry) is null", async () => {
+  const identified = [];
+  const dirs = { "/repo/site": "site-aaaaaaaaaa" };
+  const registry = { identify: async (d) => (identified.push(d), dirs[d] ? { slug: dirs[d] } : null), lookup: async (d) => (dirs[d] ? { slug: dirs[d] } : null), list: async () => [] };
+  const f = await fixture({ extra: { registry } });
+  try {
+    await f.engine.init();
+    identified.length = 0;
+    assert.equal(await f.engine.lookupProject("/repo/site"), "site-aaaaaaaaaa");
+    assert.equal(await f.engine.lookupProject("/scratch/elsewhere"), null);
+    assert.equal(await f.engine.lookupProject(""), null);
+    assert.equal(await f.engine.lookupProject(undefined), null);
+    assert.deepEqual(identified, [], "identify (which registers) was never called");
+    registry.lookup = async () => {
+      throw new Error("registry unreadable");
+    };
+    assert.equal(await f.engine.lookupProject("/repo/site"), null);
+  } finally {
+    await f.cleanup();
+  }
+  const bare = await fixture({ extra: { registry: { identify: async () => null, list: async () => [] } } });
+  try {
+    await bare.engine.init();
+    assert.equal(await bare.engine.lookupProject("/repo/site"), null, "a registry with no read-only lookup answers null, never registers");
+  } finally {
+    await bare.cleanup();
+  }
+});

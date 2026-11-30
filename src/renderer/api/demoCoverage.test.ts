@@ -74,6 +74,7 @@ export const DEMO_UNIMPLEMENTED = [
   "agentsOpenChat",
   "agentsProfile",
   "agentsProjectSummaryRefresh",
+  "agentsProjectSummarySeen",
   "agentsProjects",
   "agentsQuestionAnswer",
   "agentsQuestionDismiss",

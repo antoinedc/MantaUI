@@ -50,6 +50,8 @@ import type {
   AgentFleet,
   FleetTasks,
   ProjectSummaryRefreshResult,
+  ProjectSummarySeenReport,
+  ProjectSummarySeenResult,
   AgentProfile,
   AgentTrial,
   AgentSeat,
@@ -2040,6 +2042,8 @@ export interface Api {
   agentsTasks(): Promise<FleetTasks>;
   /** The Projects page's refresh icon: rewrite one project's summary now (skips the 15-minute wait). Resolves when the write has settled. */
   agentsProjectSummaryRefresh(input: { slug: string }): Promise<ProjectSummaryRefreshResult>;
+  /** The Projects page tells the box which summaries were on screen (a background report: 1–50 per call, at most one call every 10 s). Never shows anything and never causes a rewrite. */
+  agentsProjectSummarySeen(input: { seen: ProjectSummarySeenReport[] }): Promise<ProjectSummarySeenResult>;
   agentsReviewDone(input: { jobId: string }): Promise<{ ok: true }>;
   agentsFleet(): Promise<AgentFleet>;
   agentsFleetSeen(): Promise<{ ok: true }>;

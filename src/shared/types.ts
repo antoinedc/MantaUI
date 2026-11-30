@@ -4801,6 +4801,14 @@ export interface FleetTasks {
 }
 /** What a manual summary refresh answers: written (or already being written), or a sentence saying why not. */
 export type ProjectSummaryRefreshResult = { ok: true; alreadyWriting?: boolean } | { ok: false; error: string };
+/** One "this summary was on screen" report: the project, the version of its text (`writtenAt`) and how it was seen (`refresh`: freshly shown after a manual refresh). */
+export interface ProjectSummarySeenReport {
+  slug: string;
+  writtenAt: number;
+  via: "view" | "refresh";
+}
+/** What the box answers to a seen report batch: how many it kept and how many it ignored (an old version, an unknown project); or a sentence on a refusal. */
+export type ProjectSummarySeenResult = { ok: true; recorded: number; ignored: number } | { ok: false; error: string };
 /** A question an agent asked in its own conversation (the `question` tool): nothing starts until the user answers it there. */
 export interface ChatQuestion {
   id: string;

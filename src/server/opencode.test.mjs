@@ -864,6 +864,53 @@ test("sendPrompt records the origin only AFTER opencode accepted the message; th
   }
 });
 
+test("FR-004 a user prompt records whether its session was running when it was sent: a steer / queue delivery is busy, an idle send takes the store's own read made BEFORE the request, other origins carry nothing", async () => {
+  const store = originRecorder();
+  const running = new Map();
+  store.isBusy = (sid) => running.get(sid) ?? null;
+  setPromptOrigins(store);
+  try {
+    await withV2(
+      {
+        "GET /api/session/ses_a": { data: SESSION() },
+        "POST /api/session/ses_a/prompt": () => {
+          running.set("ses_a", true); // the send itself makes the session run: it must not be what is read
+          return { data: {} };
+        },
+      },
+      async () => {
+        await sendPrompt({ sessionId: "ses_a", text: "steer", origin: "user", delivery: "steer" });
+        await sendPrompt({ sessionId: "ses_a", text: "later", origin: "user", delivery: "queue" });
+        running.delete("ses_a");
+        await sendPrompt({ sessionId: "ses_a", text: "unknown state", origin: "user" });
+        await sendPrompt({ sessionId: "ses_a", text: "bg", origin: "schedule" });
+      },
+    );
+    const busyOf = (i) => store.rows[i].busy;
+    assert.equal(store.rows.length, 4, JSON.stringify(store.rows));
+    assert.equal(busyOf(0), true, "delivery steer → the session was running");
+    assert.equal(busyOf(1), true, "delivery queue → the session was running");
+    assert.equal(busyOf(2), null, "no state known → unknown");
+    assert.equal("busy" in store.rows[3], false, "a schedule prompt carries no busy");
+  } finally {
+    setPromptOrigins(null);
+  }
+});
+
+test("FR-004 an idle user send records busy=false from the state read before the request", async () => {
+  const store = originRecorder();
+  store.isBusy = () => false;
+  setPromptOrigins(store);
+  try {
+    await withV2({ "GET /api/session/ses_a": { data: SESSION() }, "POST /api/session/ses_a/prompt": { data: {} } }, async () => {
+      await sendPrompt({ sessionId: "ses_a", text: "hi", origin: "user" });
+    });
+    assert.equal(store.rows[0].busy, false);
+  } finally {
+    setPromptOrigins(null);
+  }
+});
+
 test("the id check runs only for a user origin, and alongside the session-controls sync rather than after it", async () => {
   const store = originRecorder();
   setPromptOrigins(store);

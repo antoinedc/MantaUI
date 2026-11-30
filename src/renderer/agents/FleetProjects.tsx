@@ -19,6 +19,8 @@ import { IconButton } from "../IconButton";
 import { SessionDot } from "../SessionRow";
 import { relativeAgo } from "../jobProgress";
 import { fallbackAgentName, projectFactualLine, runningFor, UNREACHABLE_TITLE, updatedLabel, type ProjectsOverviewView } from "./fleetView";
+import type { SeenReport } from "./summarySeen";
+import { useSummarySeen } from "./useSummarySeen";
 
 type Section = ProjectsOverviewView["sections"][number];
 type WorkingAgent = Section["working"][number];
@@ -42,6 +44,11 @@ export type ProjectsViewProps = {
    * can't do it, so no icon is drawn.
    */
   onRefreshSummary?: (slug: string) => Promise<ProjectSummaryRefreshResult>;
+  /**
+   * Tell the box which summaries were on screen (in view 2 s with the window visible and focused, or freshly shown after a refresh). A background
+   * report: invisible, batched, never a user action. Absent: nothing is reported.
+   */
+  onReportSeen?: (items: SeenReport[]) => Promise<unknown>;
 };
 
 /** One project's status: always words, never colour alone. A decision is the solid red label. */
@@ -168,7 +175,7 @@ function summaryUpdated(section: Section, now: number): string | null {
  * bullets). A stored entry with no title (an older box, or written by version 1): its `text`, as v1 drew it. Nothing stored: the factual
  * line with the state note. "Updated …" is not here: it sits at the right end of the project's heading row (round 9).
  */
-function SummaryBlock({ section, now, moreOpen, onMoreToggle }: { section: Section; now: number; moreOpen: boolean; onMoreToggle: (open: boolean) => void }) {
+function SummaryBlock({ section, now, moreOpen, onMoreToggle, seenRef }: { section: Section; now: number; moreOpen: boolean; onMoreToggle: (open: boolean) => void; /** observed while a stored summary is shown: that is what "seen" is about */ seenRef?: (el: HTMLElement | null) => void }) {
   const summary = section.summary;
   const agents = new Set(section.running.map((t) => t.agentSlug)).size;
   const fallback = projectFactualLine({ agents, waiting: section.status === "waiting", doneToday: section.finishedToday });
@@ -177,7 +184,7 @@ function SummaryBlock({ section, now, moreOpen, onMoreToggle }: { section: Secti
     const short = summary.short ?? summary.text ?? "";
     const bullets = (summary.details ?? []).filter((b) => b.trim() !== "");
     return (
-      <div data-testid="fleet-summary">
+      <div data-testid="fleet-summary" ref={seenRef}>
         <p data-testid="fleet-title" className="m-0 mt-3 max-w-[60ch] text-prose font-medium leading-[1.4] text-text [overflow-wrap:anywhere] [text-wrap:balance]">
           {summary.title}
         </p>
@@ -208,7 +215,7 @@ function SummaryBlock({ section, now, moreOpen, onMoreToggle }: { section: Secti
   }
   if (summary?.text && stored) {
     return (
-      <p data-testid="fleet-summary" className="m-0 mt-3 max-w-[72ch] text-prose leading-[1.55] text-text [text-wrap:pretty]">
+      <p data-testid="fleet-summary" ref={seenRef} className="m-0 mt-3 max-w-[72ch] text-prose leading-[1.55] text-text [text-wrap:pretty]">
         {summary.text}
       </p>
     );
@@ -274,9 +281,15 @@ export function ProjectsView(props: ProjectsViewProps) {
   writtenAt.current = Object.fromEntries(overview.sections.map((s) => [s.slug, s.summary?.writtenAt ?? 0]));
   const inFlight = useRef(new Set<string>());
   const refocus = useRef<string | null>(null);
+  // which summaries the owner saw (relevance spec 2026-11-30): invisible, only for a stored summary
+  const seen = useSummarySeen(
+    props.onReportSeen,
+    overview.sections.map((s) => ({ slug: s.slug, writtenAt: summaryUpdated(s, now) != null ? (s.summary?.writtenAt ?? null) : null })),
+  );
   const pressRefresh = async (slug: string) => {
     if (!onRefreshSummary || inFlight.current.has(slug)) return;
     inFlight.current.add(slug);
+    seen.refreshPressed(slug);
     setPending((p) => new Set(p).add(slug));
     setRefreshErrors(({ [slug]: _gone, ...rest }) => rest);
     let res: ProjectSummaryRefreshResult;
@@ -292,7 +305,10 @@ export function ProjectsView(props: ProjectsViewProps) {
       next.delete(slug);
       return next;
     });
-    if (!res.ok) setRefreshErrors((m) => ({ ...m, [slug]: { text: res.error, at: writtenAt.current[slug] ?? 0 } }));
+    if (!res.ok) {
+      seen.refreshFailed(slug);
+      setRefreshErrors((m) => ({ ...m, [slug]: { text: res.error, at: writtenAt.current[slug] ?? 0 } }));
+    }
   };
   // a disabled button drops the keyboard focus: give it back to the icon that was pressed once it can be pressed again
   useEffect(() => {
@@ -348,7 +364,7 @@ export function ProjectsView(props: ProjectsViewProps) {
                     {refreshErrors[s.slug].text}
                   </p>
                 )}
-                <SummaryBlock section={s} now={now} moreOpen={openMore.has(s.slug)} onMoreToggle={(open) => setMore(s.slug, open)} />
+                <SummaryBlock section={s} now={now} moreOpen={openMore.has(s.slug)} onMoreToggle={(open) => setMore(s.slug, open)} seenRef={props.onReportSeen ? seen.blockRef(s.slug) : undefined} />
                 {s.decision && <DecisionCard decision={s.decision} now={now} onOpenNeeds={onOpenNeeds} />}
                 {s.question && (
                   <p data-testid="fleet-question" className="m-0 mt-4 flex items-start gap-2 text-label leading-[1.45] text-text-muted">

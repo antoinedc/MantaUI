@@ -4507,6 +4507,28 @@ page + profile line (slice 3) and the repeated-work suggestions (slice 4) are se
   (bindings, base block, migration halves, first-boot convergence), `scripts/opencode-v2/web-guard.test.mjs` (the hook, pure) and the
   `web-guard.e2e.mjs` probe (binary).
 
+## Fleet project summaries — what is relevant (`src/server/projectSummaries.mjs`)
+
+Spec `docs/superpowers/specs/2026-11-30-project-summary-relevance.md` (amends the Projects overview §13). The box computes the facts, the model judges.
+
+- **The writer gets a timeline, not lists.** `projectActivity.mjs` (`createProjectActivity`) answers for every project in ONE pass: task starts/ends (`agents.projectJobEvents`),
+  routine runs (`routines.recentRuns`), and the prompt-origin store's rows (`promptOrigins.activitySince`): the owner's FIRST prompt in a session = "you started a new chat", a later
+  one = a steer (with whether the session was running when it was sent: the `busy` column, read BEFORE the POST in `opencode.mjs` `postPrompt`), `schedule` = a scheduled run, every
+  other origin only a time for the rhythm. A session is placed on a project through the registry's READ-ONLY `lookup` (`agents.lookupProject`), never `identify` (that registers);
+  no folder / no project = dropped. `projectTimeline.mjs` (pure) windows it (14 days, ≤ 25, older than 7 days only while < 5 newer), computes the rhythm (stretch gap = 3 × median
+  gap clamped 2–12 h) and per event "this stretch / earlier" + "after it: N".
+- **Owner text is only ever a short screened excerpt**: first text part of a message the box recorded as the owner's own, not pasted-looking, secret-scan clean (the whole text is
+  scanned, fail closed), paths / URLs / e-mails replaced, ≤ 140 characters, ≤ 6 per write, read at write time and **never stored**. Never assistant text, files, diffs, branches.
+- **What the owner SAW is the baseline, not what was written.** `agents:project-summary-seen` (`reportSeen`): the desktop reports a summary after 2 s with ≥ half of it in view in a
+  visible, focused window, or when a refresh's new text is shown (`renderer/agents/summarySeen.ts`, `useSummarySeen.ts`: native IntersectionObserver + Page Visibility, batched
+  ≤ 1 call / 10 s, stops for the page session when the call throws). The box keeps a COPY of the seen text per project (`seen`, plus the version before the current one as
+  `priorText`, plus `seenReportsSince` in `.project-summaries.json`); never seen → "has not seen a summary yet", no previous text; no report ever on the box → the previous text,
+  labelled not known to be seen. **Seeing never writes a summary** and is in neither the fingerprint nor the throttle.
+- **Refresh**: an owner message publishes the `summaryHint` bus event (into the same 30 s debounce), the fingerprint holds the ids of the owner's messages and paused tasks; the
+  15-minute throttle is unchanged.
+- **Evaluation** (on demand, on the box, not CI): `scripts/fleet-summary-eval/README.md` (promptfoo pinned via `npx`, 17 scenarios, yes/no judge ≠ writer, calibration, `report.mjs`).
+  `legacyPrompt.mjs` is a frozen copy of the old prompt for the baseline; do not "fix" it.
+
 ## Open work (as of 2026-05-18)
 
 - **Open subagent as its own chat-mode window.** Phase 1 ships read-only

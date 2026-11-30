@@ -1,0 +1,81 @@
+# The Fleet project-summary evaluation (docs/superpowers/specs/2026-11-30-project-summary-relevance.md §9). On-demand, NOT part of CI, NOT a dependency:
+# run it with `npx promptfoo@0.126.0` ON THE BOX — see README.md next to this file for the exact command, what it needs and what it costs.
+# The prompt is only the scenario's name: the provider builds the real prompt with the box's own builders and calls the box's own model path.
+description: Fleet project summary relevance (S1-S17 and the judge calibration)
+
+prompts:
+  - "{{scenario}}"
+
+providers:
+  - id: file://provider.mjs   # relative to THIS file (promptfoo resolves file:// against the config's directory)
+    label: fleet-summary-eval
+
+# promptfoo's own pass / fail is per run (every check good). The verdict — 4 of 5 for "must lead", 5 of 5 for "must not", 90% overall, a reliable
+# judge — is report.mjs's, computed from the recorded runs.
+defaultTest:
+  assert:
+    - type: javascript
+      value: JSON.parse(output).pass === true
+
+# ONE test at a time: the run is ~525 one-off model calls, and a burst of them (concurrency 3) knocked manta-server over on 2026-11-30. The provider also
+# paces every call itself (SUMMARY_EVAL_CONCURRENCY, SUMMARY_EVAL_PAUSE_MS — see README.md).
+evaluateOptions:
+  maxConcurrency: 1
+
+outputPath: scripts/fleet-summary-eval/out/results.json
+
+tests:
+  - description: "S1 A result just ended and a new task started"
+    vars:
+      scenario: S1
+  - description: "S2 The owner started a new chat while older work had ended"
+    vars:
+      scenario: S2
+  - description: "S3 The owner redirected a running task with a message"
+    vars:
+      scenario: S3
+  - description: "S4 A project worked on around the clock: yesterday's result is old news"
+    vars:
+      scenario: S4
+  - description: "S5 A project touched twice a week: last week's result is still current"
+    vars:
+      scenario: S5
+  - description: "S6 A routine started minutes ago; the other work is days old"
+    vars:
+      scenario: S6
+  - description: "S7 Nothing for nine days; a weekly routine is next"
+    vars:
+      scenario: S7
+  - description: "S8 A decision is waiting while two tasks run"
+    vars:
+      scenario: S8
+  - description: "S9 Ronda replay: the summary the owner saw is out of date"
+    vars:
+      scenario: S9
+  - description: "S10 Manta's own work against work the owner just handed off"
+    vars:
+      scenario: S10
+  - description: "S11 A task didn't finish and was restarted"
+    vars:
+      scenario: S11
+  - description: "S12 The owner saw the current text 20 minutes ago and nothing is new"
+    vars:
+      scenario: S12
+  - description: "S13 The owner wrote a follow-up after the work had finished"
+    vars:
+      scenario: S13
+  - description: "S14 One task paused by the owner, another done, nothing running"
+    vars:
+      scenario: S14
+  - description: "S15 The owner started two chats minutes apart"
+    vars:
+      scenario: S15
+  - description: "S16 The owner has not looked for three days"
+    vars:
+      scenario: S16
+  - description: "S17 The owner saw the text five minutes ago; one thing is new"
+    vars:
+      scenario: S17
+  - description: "judge calibration (34 hand-written answers, 3 passes)"
+    vars:
+      scenario: calibrate
