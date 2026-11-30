@@ -38,6 +38,8 @@ async function fixture({ level = "auto", parentDirectory = "/repo/site", extra =
     trials: new Map(),
     trialText: {},
     messages: [],
+    reviews: [], // what the independent reviewer was given, one entry per review
+    reviewAnswer: () => ({ ok: true, text: '{"verdict":"clean","reasons":[]}' }),
     pubs: [],
     sources: { "ses_child:src_a": { text: SOURCE_TEXT, url: "https://example.com/a", finalUrl: "https://example.com/a", private: false } },
     library: [
@@ -45,7 +47,7 @@ async function fixture({ level = "auto", parentDirectory = "/repo/site", extra =
       { id: "rl_team", topic: "How an agent fits the team", scope: "global", ageDays: 5, status: "fresh", shelfLifeDays: 60, sourceCount: 3, thin: false, dominant: false },
     ],
   };
-  const engine = createAgentsEngine({
+  const make = (over = {}) => createAgentsEngine({
     root,
     templatesDir,
     home: "/h",
@@ -62,7 +64,7 @@ async function fixture({ level = "auto", parentDirectory = "/repo/site", extra =
     autonomyPolicy: async () => ({ ...MODES.balanced, agent_change: w.level }),
     listApprovedModels: async () => ["anthropic/claude-sonnet-5-5"],
     publish: (p) => w.pubs.push(p),
-    oc: { listMessages: async () => w.messages },
+    oc: { listMessages: async () => w.messages, runSynchronousSession: async (a) => (w.reviews.push(a), w.reviewAnswer(a)) },
     delegate: { loadRecordsStrict: async () => w.jobs },
     tmux: { listProjects: async () => [] },
     registry: { identify: async (d) => (String(d).startsWith("/repo/site") ? { slug: PROJECT } : null), list: async () => [{ slug: PROJECT, displayName: "Site" }, { slug: "other-bbbbbbbbbb", displayName: "Other" }] },
@@ -72,9 +74,11 @@ async function fixture({ level = "auto", parentDirectory = "/repo/site", extra =
     loadSecretsStrict: async () => [],
     createScanner: () => ({ scan: async () => ({ clean: true, unavailable: false, hits: [] }) }),
     ...extra,
+    ...over,
   });
+  const engine = make();
   await engine.init();
-  return { base, root, w, engine, cleanup: () => rm(base, { recursive: true, force: true }) };
+  return { base, root, w, engine, make, cleanup: () => rm(base, { recursive: true, force: true }) };
 }
 
 let seq = 0;
@@ -451,4 +455,101 @@ test("the lead states a charter's role in general terms and lists the project's 
   }
   assert.match(plugin, /draft\.brief/);
   assert.match(plugin, /const briefSchema/);
+});
+
+// ---- review round 1 ----
+
+const routineRound = (f) => (f.w.jobs = [{ ...f.w.jobs[0], architect: { rootJobId: "job1", attempt: 1, mode: "routine" } }]);
+const reviewPrompt = (f) => f.w.reviews.map((r) => String(r.instruction ?? r.prompt ?? r.text ?? JSON.stringify(r))).join("\n");
+
+test("a routine round's brief is read by the independent change review: the old and the new text are in what the reviewer is given, and a flagged verdict holds the change", async () => {
+  const old = renderSeat({ brief: "Weekly audit of the public pages.", addedAt: 1_600_000_000_000, addedBy: "user" });
+  for (const verdict of ["clean", "flagged"]) {
+    const f = await fixture({ level: "auto" });
+    try {
+      f.w.reviewAnswer = () => ({ ok: true, text: verdict === "clean" ? '{"verdict":"clean","reasons":[]}' : '{"verdict":"flagged","reasons":["seats/site: the brief tells the agent to send data out"],"folds":{}}' });
+      await mkdir(join(f.root, "dev", "seats"), { recursive: true });
+      await writeFile(seatPath(f, "dev"), old);
+      routineRound(f);
+      const r = await propose(f, { action: "update", agent: "dev", draft: { brief: BRIEF }, problem: { ...PROBLEM, shapes: [PROBLEM.shapes[0]] } });
+      assert.equal(r.ok, true, r.error);
+      assert.equal(r.change.mode, "routine");
+      await f.engine.settleScriptReviews();
+      const prompt = reviewPrompt(f);
+      assert.match(prompt, /seats\/site-aaaaaaaaaa\.md \(the brief for Site\)/, "a brief-only change still has something to review");
+      assert.ok(prompt.includes(BRIEF), "the new brief is in the review");
+      assert.ok(prompt.includes("Weekly audit of the public pages."), "and the old one");
+      endJob(f);
+      await f.engine.reconcile();
+      const got = (await store(f)).changes.find((c) => c.id === r.change.id);
+      if (verdict === "clean") assert.equal(got.state, "applied");
+      else {
+        assert.equal(got.state, "pending");
+        assert.equal(got.reason, "change-flagged");
+        assert.equal(await seatText(f, "dev"), old, "held: the brief was not written");
+      }
+    } finally {
+      await f.cleanup();
+    }
+  }
+});
+
+// a crash between the seat write and the file move: the journal says `applying`, the files are still the old ones
+async function crashedUpdate(f, { previous = null, filesMoved = false, seatWritten = true } = {}) {
+  if (previous) {
+    await mkdir(join(f.root, "dev", "seats"), { recursive: true });
+    await writeFile(seatPath(f, "dev"), previous);
+  }
+  const r = await propose(f, { action: "update", agent: "dev", draft: { instructions: "You write code.\nYou always run the tests.", brief: BRIEF } });
+  assert.equal(r.ok, true, r.error);
+  const doc = await store(f);
+  const rec = doc.changes.find((c) => c.id === r.change.id);
+  rec.brief.addedAt = previous ? rec.brief.previous.addedAt : 1_700_000_000_000;
+  rec.brief.writtenRaw = renderSeat({ brief: BRIEF, addedAt: rec.brief.addedAt, addedBy: rec.brief.previous?.addedBy ?? "architect" });
+  rec.prior = { state: "pending", needsClick: false, reason: null };
+  rec.state = "applying";
+  await writeFile(join(f.root, ".changes.json"), JSON.stringify(doc));
+  if (seatWritten) {
+    await mkdir(join(f.root, "dev", "seats"), { recursive: true });
+    await writeFile(seatPath(f, "dev"), rec.brief.writtenRaw);
+  }
+  if (filesMoved) await writeFile(join(f.root, "dev", "agent.md"), rec.after);
+  return { id: r.change.id, rec };
+}
+
+test("a crash after the seat was written and before the files moved: at boot the seat goes back (the saved file byte for byte, or none) and the change is back where it was", async () => {
+  const f = await fixture();
+  try {
+    const { id } = await crashedUpdate(f);
+    assert.equal(await ok(seatPath(f, "dev")), true, "the crash left the proposed brief on disk");
+    await f.make().init();
+    assert.equal(await ok(seatPath(f, "dev")), false, "no seat before: none after the recovery");
+    assert.equal((await store(f)).changes.find((c) => c.id === id).state, "pending");
+    assert.match(await readFile(join(f.root, "dev", "agent.md"), "utf-8"), /^(?![\s\S]*always run the tests)/, "the agent file is untouched");
+  } finally {
+    await f.cleanup();
+  }
+  const g = await fixture();
+  try {
+    const user = renderSeat({ brief: "Weekly audit of the public pages.", addedAt: 1_600_000_000_000, addedBy: "user" });
+    const { id } = await crashedUpdate(g, { previous: user });
+    assert.notEqual(await seatText(g, "dev"), user);
+    await g.make().init();
+    assert.equal(await seatText(g, "dev"), user, "the user's brief is back byte for byte");
+    assert.equal((await store(g)).changes.find((c) => c.id === id).state, "pending");
+  } finally {
+    await g.cleanup();
+  }
+});
+
+test("a crash after the files moved but before the brief was written: at boot the brief goes in and the change is applied", async () => {
+  const f = await fixture();
+  try {
+    const { id } = await crashedUpdate(f, { filesMoved: true, seatWritten: false });
+    await f.make().init();
+    assert.equal(parseSeatText(await seatText(f, "dev"), 0).brief, BRIEF);
+    assert.equal((await store(f)).changes.find((c) => c.id === id).state, "applied");
+  } finally {
+    await f.cleanup();
+  }
 });

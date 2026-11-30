@@ -4715,6 +4715,8 @@ export function createAgentsEngine({
     } else if (rec.before !== rec.after) {
       files.push({ path: "agent.md", before: rec.before, after: rec.after });
     }
+    // the project brief lives outside the snapshots: the old and the proposed text are read as one more file of the change
+    if (rec.brief) files.push({ path: `seats/${rec.brief.project}.md (the brief for ${rec.brief.projectName})`, before: rec.brief.previous ? rec.brief.previous.text : null, after: rec.brief.text });
     const foldIds = Array.isArray(rec.learned?.foldedIds) ? rec.learned.foldedIds : [];
     const rules = foldIds.length > 0 ? await learnedRules(rec.slug) : [];
     const folds = foldIds.map((id) => rules.find((r) => r.id === id)).filter(Boolean).map((r) => ({ id: r.id, rule: r.rule, quote: r.quote }));
@@ -5006,7 +5008,15 @@ export function createAgentsEngine({
   async function recoverOneLocked(rec) {
     if (rec.kind === "update" && hasBundles(rec)) {
       const dir = folderOf(rec.slug);
+      // the seat is written before the files move: the files being at "after" means the brief goes in too (a no-op when it is there already);
+      // at "before" the change didn't happen, so the seat goes back to what it was (the saved file, or none)
+      const briefIn = async () => !rec.brief || !(await applyBriefLocked(rec, dir).catch(() => ({ conflict: true }))).conflict;
+      const conflictOfBrief = async () => {
+        markConflict(rec, `The brief for ${rec.brief.projectName} changed since this was proposed; ask Manta again`);
+        await saveRecord(rec);
+      };
       if (await spaceIs(dir, rec.afterBundle)) {
+        if (!(await briefIn())) return conflictOfBrief();
         if (rec.baseAfter) await setBase(dir, rec.baseAfter);
         await activateLocked(rec);
         if (rec.state === "applied") await retireFoldedLocked(rec);
@@ -5014,6 +5024,7 @@ export function createAgentsEngine({
         return;
       }
       if (await spaceIs(dir, rec.beforeBundle)) {
+        if (rec.brief) await restoreBriefLocked(rec, dir).catch((e) => log.warn?.(`[agents] recovery couldn't take a brief back: ${e?.message ?? e}`));
         await backToPrior(rec);
         return;
       }
@@ -5022,6 +5033,7 @@ export function createAgentsEngine({
       const now0 = cur ? hashesOf(cur) : null;
       const mixed = now0 && [...new Set([...Object.keys(now0), ...Object.keys(rec.beforeBundle), ...Object.keys(rec.afterBundle)])].every((p) => [rec.beforeBundle[p] ?? null, rec.afterBundle[p] ?? null].includes(now0[p] ?? null));
       if (mixed && !(await transitionSpace(dir, now0, rec.afterBundle)).conflict) {
+        if (!(await briefIn())) return conflictOfBrief();
         if (rec.baseAfter) await setBase(dir, rec.baseAfter);
         await activateLocked(rec);
         if (rec.state === "applied") await retireFoldedLocked(rec);
