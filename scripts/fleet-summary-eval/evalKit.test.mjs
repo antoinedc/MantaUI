@@ -332,7 +332,7 @@ test("time constants of the scenarios are what the spec says", () => {
 
 // ---- the provider (all models faked) ----
 import { createFleetSummaryProvider } from "./provider.mjs";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import YAML from "yaml";
 
 function fakeContext(over = {}) {
@@ -404,7 +404,8 @@ test("provider: the calibration test grades the 34 samples three times, ONCE per
 test("promptfooconfig.yaml lists exactly the scenarios S1…S17 plus the calibration, one provider, and writes its results where the README says", () => {
   const cfg = YAML.parse(readFileSync(new URL("./promptfooconfig.yaml", import.meta.url), "utf-8"));
   assert.deepEqual(cfg.tests.map((t) => t.vars.scenario), [...SCENARIOS.map((s) => s.id), "calibrate"]);
-  assert.deepEqual(cfg.providers.map((p) => p.id), ["file://scripts/fleet-summary-eval/provider.mjs"]);
+  assert.deepEqual(cfg.providers.map((p) => p.id.split("#")[0].trim()), ["file://provider.mjs"]);
+  assert.ok(existsSync(new URL("./provider.mjs", import.meta.url)), "file:// resolves next to the config, and the provider is there");
   assert.equal(cfg.prompts[0], "{{scenario}}");
   assert.equal(cfg.outputPath, "scripts/fleet-summary-eval/out/results.json");
   assert.equal(cfg.defaultTest.assert[0].value, "JSON.parse(output).pass === true");

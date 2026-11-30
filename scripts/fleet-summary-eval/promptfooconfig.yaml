@@ -7,7 +7,7 @@ prompts:
   - "{{scenario}}"
 
 providers:
-  - id: file://scripts/fleet-summary-eval/provider.mjs
+  - id: file://provider.mjs   # relative to THIS file (promptfoo resolves file:// against the config's directory)
     label: fleet-summary-eval
 
 # promptfoo's own pass / fail is per run (every check good). The verdict — 4 of 5 for "must lead", 5 of 5 for "must not", 90% overall, a reliable
