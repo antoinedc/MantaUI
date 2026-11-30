@@ -314,22 +314,26 @@ const stretchWords = (s) => (s === "this" ? "this stretch" : "earlier");
 const NEW_TAG = "new since the owner last saw the summary";
 const EVENT_LINE_MAX = 320;
 
-/** What one timeline event says, in plain words. */
-function eventWhat(e) {
-  const title = clip(e.title || "something", 70);
+/**
+ * What one timeline event says, in plain words. `level` compacts it when the data is over its cap (0 = whole; 1 = no outcome sentence, a shorter title and
+ * excerpt; 2 = the title and the owner's excerpt cut hard, no sentence): only the wording length changes, never what kind of event it is.
+ */
+function eventWhat(e, level = 0) {
+  const title = clip(e.title || "something", level === 0 ? 70 : level === 1 ? 45 : 30);
+  const excerptMax = level === 0 ? 140 : level === 1 ? 60 : 0;
   const by = byWords(e.by);
   switch (e.kind) {
     case "task-started":
       return `${e.agent ? clip(e.agent, 40) : "an agent"} started “${title}”${by ? ` (asked by ${by})` : ""}`;
     case "task-ended": {
       const inProject = WORDS_IN_PROJECT.has(e.inProject) ? e.inProject : "unknown";
-      return `“${title}” ended: ${e.outcome ?? "unknown"}, in the project: ${inProject}${e.sentence ? ` — ${clip(e.sentence, 100)}` : ""}`;
+      return `“${title}” ended: ${e.outcome ?? "unknown"}, in the project: ${inProject}${e.sentence && level === 0 ? ` — ${clip(e.sentence, 100)}` : ""}`;
     }
     case "session-started":
-      return `you started a new chat “${title}”${e.excerpt ? ` · you wrote: “${clip(e.excerpt, 140)}”` : ""}`;
+      return `you started a new chat “${title}”${e.excerpt && excerptMax > 0 ? ` · you wrote: “${clip(e.excerpt, excerptMax)}”` : ""}`;
     case "steer": {
       const when = e.whileWorking === true ? " while it was working" : e.whileWorking === false ? " after it had finished" : "";
-      return `you wrote to “${title}”${when}${e.excerpt ? ` · you wrote: “${clip(e.excerpt, 140)}”` : ""}`;
+      return `you wrote to “${title}”${when}${e.excerpt && excerptMax > 0 ? ` · you wrote: “${clip(e.excerpt, excerptMax)}”` : ""}`;
     }
     case "routine-run": {
       const state = e.outcome === "running" ? "started, still running" : e.outcome === "done" ? "finished" : "did not finish";
@@ -343,9 +347,9 @@ function eventWhat(e) {
 }
 
 /** One timeline line: `E3 · 2 hours ago · this stretch · after it: 4 · [new since …] · what`. */
-function eventLine(e, now, isNew) {
+function eventLine(e, now, isNew, level = 0) {
   const head = [`E${e.n}`, agoText(now - e.at), stretchWords(e.stretch), `after it: ${e.after ?? 0}`, ...(isNew ? [NEW_TAG] : [])].join(" · ");
-  return clip(`${head} · ${eventWhat(e)}`, EVENT_LINE_MAX);
+  return clip(`${head} · ${eventWhat(e, level)}`, level === 0 ? EVENT_LINE_MAX : level === 1 ? 200 : 150);
 }
 
 /** The rhythm line: how often the project is worked on and where the current stretch began. */
@@ -447,17 +451,22 @@ export function buildPrompt(input) {
     if (paused.length > 0) parts.push(`Paused by the owner:\n${paused.map((r) => `  - ${clip(r.agent, 40)} · “${clip(r.title, 100)}”${r.pausedAt ? ` · paused ${agoText(now - r.pausedAt)}` : " · paused"}`).join("\n")}`);
     return parts.join("\n\n");
   };
-  const timelineBlock = (kept) =>
-    kept.length > 0
-      ? `Timeline of this project, newest first (E1 is the newest; "after it: N" is how many things happened after that one; "this stretch" = the current run of work):\n${kept.map((e) => `  ${eventLine(e, now, newSince.has(e.n))}`).join("\n")}\n${rhythm}`
+  const timelineBlock = (kept, level, collapsed) => {
+    const lines = kept.map((e) => `  ${eventLine(e, now, newSince.has(e.n), level)}`);
+    if (collapsed > 0) lines.push(`  (${collapsed} older ${collapsed === 1 ? "event that is" : "events that are"} new since the owner last saw the summary ${collapsed === 1 ? "is" : "are"} not listed)`);
+    return kept.length > 0
+      ? `Timeline of this project, newest first (E1 is the newest; "after it: N" is how many things happened after that one; "this stretch" = the current run of work):\n${lines.join("\n")}\n${rhythm}`
       : `Timeline of this project: nothing recorded in the last 14 days.\n${rhythm}`;
+  };
   const about = (on) => (on && input.overview ? `About the project:\n${clip(input.overview, OVERVIEW_MAX)}` : "");
 
-  const assemble = (st) => [nowBlock(st.items, st.rows), timelineBlock(st.timeline), sched, about(st.overview), seen].filter(Boolean).join("\n\n");
-  let state = { overview: true, timeline: timelineAll, items: CHECKLIST_MAX, rows: runningAll.length };
+  const assemble = (st) => [nowBlock(st.items, st.rows).slice(0, st.nowCap), timelineBlock(st.timeline, st.level, st.collapsed), sched, about(st.overview), seen].filter(Boolean).join("\n\n");
+  let state = { overview: true, timeline: timelineAll, level: 0, collapsed: 0, items: CHECKLIST_MAX, rows: runningAll.length, nowCap: Infinity };
   let data = assemble(state);
-  // give way in this order: the briefing, the oldest timeline events (never one that is new since the owner last saw it), the checklists
-  // (10 → 3 → 0 items), then the oldest running rows (the newest is kept)
+  // give way in this order: the briefing, the oldest timeline events that are NOT new since the owner last saw the summary, the wording of every event
+  // line (two steps shorter), the checklists (10 → 3 → 0 items), the oldest running rows (the newest is kept), then the oldest events that ARE new fold
+  // into one "not listed" line (their ids still close the last-seen block); the newest stays. The scheduled-work digest and the last-seen block are never
+  // cut: if the Now block alone is still too long it is the Now block's end that is trimmed, last of all.
   const oldestDroppable = (list) => {
     for (let i = list.length - 1; i >= 0; i--) if (!newSince.has(list[i].n)) return i;
     return -1;
@@ -467,13 +476,19 @@ export function buildPrompt(input) {
     else if (oldestDroppable(state.timeline) >= 0) {
       const at = oldestDroppable(state.timeline);
       state = { ...state, timeline: state.timeline.filter((_e, i) => i !== at) };
-    } else if (state.items > 3) state = { ...state, items: 3 };
+    } else if (state.level < 2 && state.timeline.length > 0) state = { ...state, level: state.level + 1 };
+    else if (state.items > 3) state = { ...state, items: 3 };
     else if (state.items > 0) state = { ...state, items: 0 };
     else if (state.rows > 1) state = { ...state, rows: state.rows - 1 };
+    else if (state.timeline.length > 1) state = { ...state, timeline: state.timeline.slice(0, -1), collapsed: state.collapsed + 1 };
     else break;
     data = assemble(state);
   }
-  if (data.length > DATA_MAX_CHARS) data = data.slice(0, DATA_MAX_CHARS);
+  if (data.length > DATA_MAX_CHARS) {
+    const rest = data.length - nowBlock(state.items, state.rows).slice(0, state.nowCap).length;
+    state = { ...state, nowCap: Math.max(0, DATA_MAX_CHARS - rest) };
+    data = assemble(state);
+  }
   return { text: `${ROLE}\n\n<project-data>\n${data}\n</project-data>\n\n${RULES}\n\n${CLOSING}` };
 }
 

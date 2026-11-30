@@ -518,3 +518,81 @@ test("#1 the refresh icon is unchanged: a quiet project with nothing of its own 
   assert.equal((await quiet.api.refresh("eth")).ok, false);
   assert.equal(quiet.calls.length, 0);
 });
+
+// ---- review fix #2: the input cap never cuts the scheduled work or the last-seen baseline (AC-15 boundary) ----
+const bigInput = (over = {}) => ({
+  name: "Ethernal",
+  overview: "B".repeat(600),
+  running: Array.from({ length: 3 }, (_, i) => ({ n: i + 1, agent: "Dev", title: `Task ${i} ${"t".repeat(150)}`, line: "l".repeat(160), checklist: Array.from({ length: 10 }, (_, j) => ({ text: `Item ${j} ${"c".repeat(80)}`, done: false })), minutes: 5, branch: null, by: "you", stretch: "this" })),
+  paused: [{ agent: "Dev", title: "P".repeat(100), pausedAt: NOW0 - HOUR }],
+  decisions: ["Give the audio test more time? ".repeat(6)],
+  timeline: Array.from({ length: 25 }, (_, i) => ({ n: i + 1, at: NOW0 - (i + 1) * 30 * MIN, kind: i % 2 ? "steer" : "task-ended", title: `Event ${i + 1} ${"e".repeat(80)}`, outcome: "done", inProject: "yes", sentence: "s".repeat(200), whileWorking: true, excerpt: "x".repeat(140), stretch: "this", after: i })),
+  rhythm: { activeDays: 3, activeHoursPerDay: 5, stretchStartedAt: NOW0 - 14 * HOUR, previousStretchEndedAt: null },
+  seen: { title: "T".repeat(80), short: "S".repeat(240), details: Array.from({ length: 5 }, (_, i) => `Seen bullet ${i} ${"d".repeat(120)}`), writtenAt: NOW0 - 3 * DAY, seenAt: NOW0 - 3 * DAY, via: "view" },
+  seenState: "seen",
+  newSince: Array.from({ length: 25 }, (_, i) => i + 1),
+  routines: Array.from({ length: 10 }, (_, i) => ({ n: i + 1, name: `Routine ${i} ${"r".repeat(200)}`, cadence: "every day at 9:00", nextAt: NOW0 + (i + 1) * HOUR, lastRun: { id: `x${i}`, status: "done", title: "t".repeat(300) } })),
+  followups: Array.from({ length: 10 }, (_, i) => ({ n: i + 1, label: `Follow ${i} ${"f".repeat(200)}`, chat: "c".repeat(200), cadence: "every day at 9:00", recurring: true, nextAt: NOW0 + (i + 1) * HOUR })),
+  now: NOW0,
+  ...over,
+});
+const dataBetween = (text) => text.slice(text.indexOf("<project-data>") + "<project-data>\n".length, text.indexOf("\n</project-data>"));
+
+test("#2 AC-15 all 25 events new + a full schedule + a long seen text: the data fits the cap, the protected event lines are compacted, and the Now, scheduled and seen blocks are complete", () => {
+  const input = bigInput();
+  const { text } = buildPrompt(input);
+  const data = dataBetween(text);
+  assert.ok(data.length <= 8000, `data ${data.length}`);
+  // the scheduled-work digest, whole: exactly what it is on its own
+  const alone = dataBetween(buildPrompt(bigInput({ timeline: [], newSince: [], running: [], paused: [], decisions: [], seen: null, seenState: "never", overview: "" })).text);
+  const sched = alone.slice(alone.indexOf("Routines of this project"), alone.indexOf("What the owner already saw"));
+  assert.ok(sched.length > 3000, "a really full schedule");
+  assert.ok(data.includes(sched), "the scheduled block is intact");
+  // the seen block, whole, ending with every new event's id
+  const ids = Array.from({ length: 25 }, (_, i) => `E${i + 1}`).join(", ");
+  assert.ok(data.endsWith(`  New since the owner last saw it: ${ids}.`), "the last-seen block ends intact");
+  for (const b of input.seen.details) assert.ok(data.includes(b), "seen bullets");
+  assert.ok(data.includes(input.seen.short) && data.includes(input.seen.title));
+  // the Now block
+  assert.match(data, /Decisions waiting for the owner:\n\s+- Give the audio test more time\?/);
+  assert.match(data, /T1: Dev · Task 0 /);
+  assert.match(data, /Paused by the owner:/);
+  // every new event is accounted for: listed (compacted, newest first, with its tag) or folded into the "not listed" line — and the newest is always listed
+  const lines = data.split("\n").filter((l) => /^\s+E\d+ ·/.test(l));
+  const folded = Number(/\((\d+) older events that are new since the owner last saw the summary are not listed\)/.exec(data)?.[1] ?? 0);
+  assert.equal(lines.length + folded, 25);
+  assert.ok(lines.length >= 10, `a good share of them stays: ${lines.length}`);
+  assert.ok(lines.every((l) => /new since the owner last saw the summary/.test(l)));
+  assert.match(lines[0], /^\s+E1 · /);
+  assert.match(lines.at(-1), new RegExp(`^\\s+E${lines.length} · `), "the oldest ones are the ones folded");
+});
+
+test("#2 compaction goes in steps: lines are shortened before any is dropped; with the room really gone the OLDEST protected events collapse into one 'not listed' line and the newest stay", () => {
+  const roomy = dataBetween(buildPrompt(bigInput({ routines: [], followups: [], running: bigInput().running.slice(0, 1), decisions: [], paused: [] })).text);
+  const roomyLines = roomy.split("\n").filter((l) => /^\s+E\d+ ·/.test(l));
+  assert.equal(roomyLines.length, 25);
+  assert.ok(roomyLines.some((l) => l.includes("you wrote:")), "with room the excerpts stay");
+  const tight = dataBetween(buildPrompt(bigInput()).text);
+  const tightLines = tight.split("\n").filter((l) => /^\s+E\d+ ·/.test(l));
+  assert.ok(Math.max(...tightLines.map((l) => l.length)) < Math.max(...roomyLines.map((l) => l.length)), "the lines were compacted");
+  // an extreme case: very long seen text and decisions on top → events collapse, the rest stays whole
+  const extreme = bigInput({ decisions: Array.from({ length: 8 }, (_, i) => `Decision ${i} ${"d".repeat(150)}`), questions: Array.from({ length: 8 }, (_, i) => `Question ${i} ${"q".repeat(110)}`) });
+  const out = dataBetween(buildPrompt(extreme).text);
+  assert.ok(out.length <= 8000, String(out.length));
+  assert.match(out, /older events that are new since the owner last saw the summary are not listed/);
+  assert.match(out, /E1 ·/);
+  assert.ok(out.endsWith(`New since the owner last saw it: ${Array.from({ length: 25 }, (_, i) => `E${i + 1}`).join(", ")}.`));
+  assert.match(out, /R10: /);
+  assert.match(out, /S10: /);
+});
+
+test("#2 a normal input is untouched by the compaction (the lines are the full ones)", () => {
+  const timeline = [
+    { n: 1, at: NOW0 - 30 * MIN, kind: "steer", title: "Passkey login", whileWorking: true, excerpt: "fix the reset email bug first", stretch: "this", after: 0 },
+    { n: 2, at: NOW0 - HOUR, kind: "task-ended", title: "Billing export", outcome: "done", inProject: "yes", sentence: "Its changes are in the project.", stretch: "this", after: 1 },
+  ];
+  const out = dataBetween(buildPrompt(bigInput({ routines: [], followups: [], running: [], paused: [], decisions: [], timeline, newSince: [1, 2] })).text);
+  assert.match(out, /E1 · 30 minutes ago · this stretch · after it: 0 · new since the owner last saw the summary · you wrote to “Passkey login” while it was working · you wrote: “fix the reset email bug first”\n/);
+  assert.match(out, /E2 · 1 hour ago · this stretch · after it: 1 · new since the owner last saw the summary · “Billing export” ended: done, in the project: yes — Its changes are in the project\.\n/);
+  assert.doesNotMatch(out, /not listed/);
+});
