@@ -6337,9 +6337,17 @@ export function createAgentsEngine({
       const slug = await projectOf(dir);
       byDir.set(dir, slug ? { slug, name: names.get(slug) ?? slug } : null);
     }
+    // a session that is a routine run starts when that run did (the box's own record); any other source stays the session status's
+    let runStarts = {};
+    try {
+      runStarts = (await routines?.liveRunStarts?.()) ?? {};
+    } catch (e) {
+      log.warn?.(`[agents] couldn't read when the routine runs started: ${e?.message ?? e}`);
+    }
     return {
       projects: snap.projects,
       statusOf: (sid) => snap.statusOf?.(sid) ?? {},
+      startedAtOf: (sid) => runStarts[sid] ?? null,
       agentOfSession: (sid) => agentBySession.get(sid) ?? null,
       projectOfDir: (dir) => (dir ? (byDir.get(dir) ?? null) : null),
     };

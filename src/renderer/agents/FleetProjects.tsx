@@ -15,9 +15,9 @@ import { useState } from "react";
 import { AlertCircle, ChevronRight } from "lucide-react";
 import type { AgentInfo, FleetTask } from "../../shared/types";
 import { AgentBadge } from "../AgentBadge";
-import { formatTimerDuration } from "../chatUtils";
+import { SessionDot } from "../SessionRow";
 import { relativeAgo } from "../jobProgress";
-import { fallbackAgentName, projectFactualLine, UNREACHABLE_TITLE, type ProjectsOverviewView } from "./fleetView";
+import { fallbackAgentName, projectFactualLine, runningFor, UNREACHABLE_TITLE, updatedLabel, type ProjectsOverviewView } from "./fleetView";
 
 type Section = ProjectsOverviewView["sections"][number];
 type WorkingAgent = Section["working"][number];
@@ -50,7 +50,7 @@ function Status({ waiting }: { waiting: boolean }) {
   }
   return (
     <span data-testid="fleet-project-status" className="inline-flex min-h-6 items-center gap-[6px] whitespace-nowrap text-label font-medium text-text">
-      <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full bg-ok" />
+      <SessionDot status="run" />
       In progress
     </span>
   );
@@ -78,7 +78,7 @@ function Working({ working, emptyText, now, offline, infoOf, canOpen, busyId, on
   const off = offline ? UNREACHABLE_TITLE : undefined;
   return (
     <div data-testid="fleet-working" className="mt-6">
-      <h3 className="m-0 mb-2 text-meta font-semibold text-text-muted">Working now</h3>
+      <h3 className="m-0 mb-1 text-meta font-medium text-text-muted">Working now</h3>
       {working.length === 0 ? (
         <p data-testid="fleet-working-none" className="m-0 text-label leading-[1.45] text-text-muted">
           {emptyText}
@@ -102,24 +102,25 @@ function Working({ working, emptyText, now, offline, infoOf, canOpen, busyId, on
                       const key = l.key;
                       // several tasks by one agent: a small dot before each line and the text indented 12 px (the mockup's `.jobs.multi`)
                       const several = a.lines.length > 1;
+                      const timer = runningFor(l.startedAt, now);
                       return (
                         <li
                           key={key}
                           data-testid="fleet-working-line"
                           data-row={key}
                           data-marker={several ? "dot" : undefined}
-                          className={`mt-[6px] flex flex-wrap items-center gap-x-4 gap-y-[2px] first:mt-0 [@container(min-width:560px)]:flex-nowrap${several ? " relative pl-3 before:absolute before:left-0 before:top-[7px] before:h-[5px] before:w-[5px] before:rounded-full before:bg-text-faint before:content-['']" : ""}`}
+                          className={`mt-[6px] flex flex-wrap items-center gap-x-4 gap-y-[2px] first:mt-0 [@container(min-width:560px)]:flex-nowrap${several ? " relative pl-3 before:absolute before:left-0 before:top-[14px] before:h-[5px] before:w-[5px] before:-translate-y-1/2 before:rounded-full before:bg-text-faint before:content-['']" : ""}`}
                         >
                           <button
                             type="button"
                             onClick={() => onDetails(key)}
                             aria-label={`Details: ${l.text}`}
-                            className="m-0 flex min-h-7 min-w-0 max-w-full flex-1 items-center rounded-xs border-0 bg-transparent p-0 text-left text-label leading-snug text-text [overflow-wrap:anywhere] hover:underline hover:decoration-border-strong hover:underline-offset-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                            className="m-0 flex min-h-7 min-w-0 max-w-full flex-1 items-start rounded-xs border-0 bg-transparent px-0 py-[5px] text-left text-label leading-snug text-text [overflow-wrap:anywhere] hover:underline hover:decoration-border-strong hover:underline-offset-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
                           >
                             {l.text}
                           </button>
                           <span className="inline-flex items-center gap-2 text-meta tabular-nums text-text-muted">
-                            <span>{formatTimerDuration(now - l.startedAt)}</span>
+                            {timer && <span data-testid="fleet-working-timer">{timer}</span>}
                             {canOpen(l.task) && (
                               <button
                                 type="button"
@@ -149,37 +150,40 @@ function Working({ working, emptyText, now, offline, infoOf, canOpen, busyId, on
 
 const BY_TITLE = "Written by Manta from this project’s sessions, tasks, routines and scheduled tasks";
 
+/** "Updated 9 minutes ago" for a project whose stored summary is shown (titled or not); null with nothing stored — the heading row draws it. */
+function summaryUpdated(section: Section, now: number): string | null {
+  const summary = section.summary;
+  return summary?.writtenAt != null && (summary.title || summary.text) ? updatedLabel(summary.writtenAt, now) : null;
+}
+
 /**
  * The text Manta wrote for a project. A stored entry with a title (spec §13): the title (a styled paragraph — the project's name stays the
- * section's heading), the short summary, "Summary by Manta · updated …", then More details (a native <details>, collapsed unless the user
- * opened it; left out with no bullets). A stored entry with no title (an older box, or written by version 1): its `text`, as v1 drew it.
- * Nothing stored: the factual line with the state note.
+ * section's heading), the short summary, then More details (a native <details>, collapsed unless the user opened it; left out with no
+ * bullets). A stored entry with no title (an older box, or written by version 1): its `text`, as v1 drew it. Nothing stored: the factual
+ * line with the state note. "Updated …" is not here: it sits at the right end of the project's heading row (round 9).
  */
 function SummaryBlock({ section, now, moreOpen, onMoreToggle }: { section: Section; now: number; moreOpen: boolean; onMoreToggle: (open: boolean) => void }) {
   const summary = section.summary;
   const agents = new Set(section.running.map((t) => t.agentSlug)).size;
   const fallback = projectFactualLine({ agents, waiting: section.status === "waiting", doneToday: section.finishedToday });
-  const by = summary?.writtenAt != null ? `Summary by Manta · updated ${relativeAgo(now - summary.writtenAt)}` : null;
-  if (summary?.title && by) {
+  const stored = summaryUpdated(section, now) != null;
+  if (summary?.title && stored) {
     const short = summary.short ?? summary.text ?? "";
     const bullets = (summary.details ?? []).filter((b) => b.trim() !== "");
     return (
-      <div data-testid="fleet-summary" className="mt-[14px]">
-        <p data-testid="fleet-title" className="m-0 max-w-[60ch] text-[17px] font-semibold leading-[1.35] tracking-[-0.01em] text-text [text-wrap:balance]">
+      <div data-testid="fleet-summary">
+        <p data-testid="fleet-title" className="m-0 mt-3 max-w-[60ch] text-prose font-medium leading-[1.4] text-text [overflow-wrap:anywhere] [text-wrap:balance]">
           {summary.title}
         </p>
         {short && (
-          <p data-testid="fleet-short" className="m-0 mt-1 max-w-[72ch] text-prose leading-[1.55] text-text-muted [text-wrap:pretty]">
+          <p data-testid="fleet-short" className="m-0 mt-1 max-w-[72ch] text-body leading-[1.55] text-text-muted [text-wrap:pretty]">
             {short}
           </p>
         )}
-        <p data-testid="fleet-summary-by" className="m-0 mt-[6px] text-meta text-text-muted" title={BY_TITLE}>
-          {by}
-        </p>
         {bullets.length > 0 && (
-          <details data-testid="fleet-more" open={moreOpen} onToggle={(e) => onMoreToggle(e.currentTarget.open)} className="group mt-2">
-            <summary className="inline-flex min-h-7 cursor-pointer list-none items-center gap-[6px] rounded-xs text-label font-medium text-accent-tx hover:underline hover:underline-offset-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
-              <ChevronRight size={12} aria-hidden="true" className="shrink-0 transition-transform group-open:rotate-90 motion-reduce:transition-none" />
+          <details data-testid="fleet-more" open={moreOpen} onToggle={(e) => onMoreToggle(e.currentTarget.open)} className="group mt-1">
+            <summary className="inline-flex min-h-6 cursor-pointer list-none items-center gap-1 rounded-xs text-meta font-medium text-accent-tx hover:underline hover:underline-offset-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
+              <ChevronRight size={10} aria-hidden="true" className="shrink-0 transition-transform group-open:rotate-90 motion-reduce:transition-none" />
               More details
             </summary>
             <div className="mb-1 mt-[6px] max-w-[72ch] rounded-md bg-fill px-4 py-3">
@@ -196,19 +200,16 @@ function SummaryBlock({ section, now, moreOpen, onMoreToggle }: { section: Secti
       </div>
     );
   }
-  if (summary?.text && by) {
+  if (summary?.text && stored) {
     return (
-      <p data-testid="fleet-summary" className="m-0 mt-[14px] max-w-[72ch] text-prose leading-[1.55] text-text [text-wrap:pretty]">
+      <p data-testid="fleet-summary" className="m-0 mt-3 max-w-[72ch] text-prose leading-[1.55] text-text [text-wrap:pretty]">
         {summary.text}
-        <span className="mt-1 block text-meta text-text-muted" title={BY_TITLE}>
-          {by}
-        </span>
       </p>
     );
   }
   const note = summary?.state === "writing" ? "Writing a fresh summary…" : summary?.state === "failed" ? "Couldn’t write a summary just now. Manta tries again in a few minutes." : null;
   return (
-    <p data-testid="fleet-summary" className="m-0 mt-[14px] max-w-[72ch] text-prose leading-[1.55] text-text-muted [text-wrap:pretty]">
+    <p data-testid="fleet-summary" className="m-0 mt-3 max-w-[72ch] text-prose leading-[1.55] text-text-muted [text-wrap:pretty]">
       {fallback}
       {note && <span className="mt-1 block text-meta text-text-muted">{note}</span>}
     </p>
@@ -216,6 +217,10 @@ function SummaryBlock({ section, now, moreOpen, onMoreToggle }: { section: Secti
 }
 
 const sectionWrap = "min-w-0";
+/** Round 9: the rule sits above each project, so its name, headline and summary read as one block. */
+const ruleAbove = "border-t border-border-subtle pt-5";
+/** The first section has no rule when nothing sits above it (right under the page header); anything above it brings it back. */
+const bare = "pt-5";
 const heading = "m-0 break-words text-title font-semibold tracking-[-0.015em] text-text [overflow-wrap:anywhere]";
 
 export function ProjectsView(props: ProjectsViewProps) {
@@ -248,21 +253,27 @@ export function ProjectsView(props: ProjectsViewProps) {
           <p className="m-0 text-body leading-normal text-text-muted">Nothing is running and nothing is waiting for you. Ask Manta for something in a chat, or mention an agent with @. Projects show up here while work is going on.</p>
         </div>
       ) : (
-        <div className="flex flex-col gap-10">
-          {overview.sections.map((s) => {
+        <div className="flex flex-col gap-8">
+          {overview.sections.map((s, i) => {
             const id = `fleet-p-${s.slug}`;
+            const updated = summaryUpdated(s, now);
             return (
-              <section key={s.slug} data-testid="fleet-project" data-project={s.slug} aria-labelledby={id} className={sectionWrap}>
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-[6px] border-b border-border-subtle pb-[10px]">
+              <section key={s.slug} data-testid="fleet-project" data-project={s.slug} aria-labelledby={id} className={`${sectionWrap} ${i === 0 && !overview.loose ? bare : ruleAbove}`}>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-[6px]">
                   <h2 id={id} className={heading}>
                     {s.name}
                   </h2>
                   <Status waiting={s.status === "waiting"} />
+                  {updated && (
+                    <span data-testid="fleet-summary-by" className="ml-auto whitespace-nowrap text-meta tabular-nums text-text-muted" title={BY_TITLE}>
+                      {updated}
+                    </span>
+                  )}
                 </div>
                 <SummaryBlock section={s} now={now} moreOpen={openMore.has(s.slug)} onMoreToggle={(open) => setMore(s.slug, open)} />
                 {s.decision && <DecisionCard decision={s.decision} now={now} onOpenNeeds={onOpenNeeds} />}
                 {s.question && (
-                  <p data-testid="fleet-question" className="m-0 mt-3 flex items-start gap-2 text-label leading-[1.45] text-text-muted">
+                  <p data-testid="fleet-question" className="m-0 mt-4 flex items-start gap-2 text-label leading-[1.45] text-text-muted">
                     <span aria-hidden="true" className="mt-[6px] h-2 w-2 shrink-0 rounded-full bg-accent" />
                     <span>
                       Open question, work carries on: {s.question.text}{" "}
@@ -281,13 +292,13 @@ export function ProjectsView(props: ProjectsViewProps) {
             );
           })}
           {overview.unassigned && (
-            <section data-testid="fleet-project-none" aria-labelledby="fleet-p-none" className={sectionWrap}>
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-[6px] border-b border-border-subtle pb-[10px]">
+            <section data-testid="fleet-project-none" aria-labelledby="fleet-p-none" className={`${sectionWrap} ${overview.sections.length === 0 && !overview.loose ? bare : ruleAbove}`}>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-[6px]">
                 <h2 id="fleet-p-none" className={heading}>
                   Not in a project
                 </h2>
               </div>
-              <p data-testid="fleet-factual" className="m-0 mt-[14px] max-w-[72ch] text-prose leading-[1.55] text-text-muted">
+              <p data-testid="fleet-factual" className="m-0 mt-3 max-w-[72ch] text-prose leading-[1.55] text-text-muted">
                 {projectFactualLine({ agents: new Set(overview.unassigned.running.map((t) => t.agentSlug)).size, waiting: false, doneToday: 0 })}
               </p>
               <Working working={overview.unassigned.working} emptyText="" {...working} />

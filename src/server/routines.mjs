@@ -1008,6 +1008,19 @@ export function createRoutinesEngine(deps) {
     return { routines, followups };
   }
 
+  /**
+   * The runs in flight (running or waiting on an answer) by their session id → the instant the run started (the run's own `startedAt`),
+   * for the Fleet page's "how long" of a row whose session is a routine run. Read-only; a run with no recorded start is left out.
+   * @returns {Promise<Record<string, number>>}
+   */
+  async function liveRunStarts() {
+    const out = {};
+    for (const run of (await readStore()).runs) {
+      if ((run.status === "running" || run.status === "needs_input") && run.sessionID && Number.isFinite(run.startedAt) && run.startedAt > 0) out[run.sessionID] = run.startedAt;
+    }
+    return out;
+  }
+
   // ---- CRUD ------------------------------------------------------------------
   /** A routine's agent: null (none) or the slug of a valid specialist; anything else is a sentence. */
   async function checkAgent(value) {
@@ -2174,6 +2187,7 @@ export function createRoutinesEngine(deps) {
     get,
     list,
     scheduledWork,
+    liveRunStarts,
     create,
     createInternal,
     update,

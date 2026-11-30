@@ -82,6 +82,8 @@ export function endedOutcome(job, { verdict = null, proposalWaiting = false, sti
 }
 
 const startedOf = (job) => job.startedAt ?? job.createdAt ?? 0;
+/** A time the box recorded for when work began: a real past instant, else null (0, missing, NaN and the future are not start times). */
+const validStart = (ms, now) => (Number.isFinite(ms) && ms > 0 && ms <= now ? ms : null);
 const UNTITLED_SESSION = "Untitled session";
 const isEnded = (j) => j.status === "done" || j.status === "failed" || j.status === "stopped";
 
@@ -125,6 +127,8 @@ export function shapeFleetTasks({ rounds, now, slugOfJob, projectOf, verdictOf, 
   rounds = rounds.filter((j) => j?.specialist === true);
   const jobById = new Map(rounds.map((j) => [j.id, j]));
   const statusOf = (sid) => (sid ? (sessions?.statusOf?.(sid) ?? {}) : {});
+  /** When a session's work began: its running turn's start, else a start recorded elsewhere (a routine run's own); null when the box has none. */
+  const sessionStart = (sid) => validStart(statusOf(sid).startedAt, now) ?? validStart(sid ? sessions?.startedAtOf?.(sid) : null, now);
   // An agent's task that is running or paused (a handoff from the lead, a task from an agent's own conversation) is its OWN row — the
   // agent doing the work — so the row of the session that started it never lists it (nor anything beneath it). A finished one is not
   // lifted: it stays a "finished" item in its parent's subs.
@@ -211,6 +215,7 @@ export function shapeFleetTasks({ rounds, now, slugOfJob, projectOf, verdictOf, 
     if (parent) parent.lifted.add(j.id);
   }
 
+  const oldestStart = (list) => list.filter((x) => x != null).reduce((a, b) => (a == null || b < a ? b : a), null);
   const running = [];
   for (const entry of entries) {
     const { root, project: p } = entry;
@@ -241,7 +246,8 @@ export function shapeFleetTasks({ rounds, now, slugOfJob, projectOf, verdictOf, 
       agentSlug: (rootJob ? slugOfJob(rootJob) : null) ?? sessions.agentOfSession?.(root.sessionId) ?? LEAD_SLUG,
       project: proj?.slug ?? null,
       projectName: proj?.name ?? p.tmuxSession,
-      startedAt: rootJob ? startedOf(rootJob) : (statusOf(root.sessionId).startedAt ?? 0),
+      // a chat row: its own turn's start; else (busy only through what runs beneath it) the oldest start beneath; else none — never 0
+      startedAt: rootJob ? startedOf(rootJob) : (sessionStart(root.sessionId) ?? oldestStart(entry.below.filter((n) => statusOf(n.sessionId).running === true).map((n) => sessionStart(n.sessionId)))),
       branch: typeof rootJob?.branch === "string" && rootJob.branch ? rootJob.branch : null,
       model: rootJob ? jobModelOf(rootJob) : null,
       askedBy: rootJob ? askedFor(rootJob) : { by: "you" },
@@ -263,7 +269,7 @@ export function shapeFleetTasks({ rounds, now, slugOfJob, projectOf, verdictOf, 
       subs: jobNodes.has(j.id) ? descendantsOf(jobNodes.get(j.id), isLiftedNode).map(subOfNode) : [],
     });
   }
-  running.sort((a, b) => (a.status === b.status ? b.startedAt - a.startedAt : a.status === "in-progress" ? -1 : 1));
+  running.sort((a, b) => (a.status === b.status ? (b.startedAt ?? 0) - (a.startedAt ?? 0) : a.status === "in-progress" ? -1 : 1));
 
   // ---- Ended today: one row per top-level session (its ended jobs beneath it); a job without a placed session is its own row ----
   const since = localMidnight(now);

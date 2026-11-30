@@ -684,25 +684,33 @@ dialog form{display:flex;justify-content:flex-end;gap:8px;margin-top:16px;flex-w
 </style>
 <style>
 /* ===================== Projects overview (new) ===================== */
-.prjs{display:flex;flex-direction:column;gap:var(--sp-10)}
-.prj{min-width:0}
-.prj-h{display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px;padding-bottom:10px;border-bottom:1px solid var(--border-subtle)}
-.prj-h h2{margin:0;font-size:18px;font-weight:600;letter-spacing:-0.015em;overflow-wrap:anywhere}
-.prj-h .upd{margin-left:auto;font-size:12px;color:var(--tx2);white-space:nowrap}
+/* round 9 (typography): the rule sits ABOVE each project, so a project's name, status and summary read as one block;
+   one step down per role: name 17/600 → headline 15/500 → summary 14/400 muted; "Updated …" moves to the heading row. */
+.prjs{display:flex;flex-direction:column;gap:var(--sp-8)}
+.prj{min-width:0;border-top:1px solid var(--border-subtle);padding-top:var(--sp-5)}
+/* review 2: no rule right under the page header — the first project has none when nothing sits above it */
+.prjs.bare>.prj:first-child{border-top:0}
+.prj-h{display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px}
+.prj-h h2{margin:0;font-size:17px;font-weight:600;line-height:1.3;letter-spacing:-0.015em;overflow-wrap:anywhere}
+.prj-h .upd{margin-left:auto;font-size:12px;color:var(--tx2);white-space:nowrap;font-variant-numeric:tabular-nums}
 /* one overall status per project: a dot + a word, or the solid red label when a decision waits */
 .pst{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:500;white-space:nowrap;min-height:24px}
 .pst .dot{margin-top:0}
+/* review 2: "In progress" is the sidebar's running dot: blue, 7px, ringed, pulsing (static under reduced motion) */
+.pst .dot.run{width:7px;height:7px;background:var(--accent);box-shadow:0 0 0 3px var(--accent-bg)}
+@media (prefers-reduced-motion:no-preference){.pst .dot.run{animation:runp 2s cubic-bezier(.4,0,.6,1) infinite}@keyframes runp{50%{opacity:.5}}}
 .pst.ok{color:var(--tx1)}
 .pst.idle{color:var(--tx2)}
 .pst.urgent{background:var(--danger);color:var(--canvas);font-weight:600;font-size:12px;border-radius:var(--r-xs);padding:2px 8px;gap:6px}
 .pst.urgent .ic{width:13px;height:13px}
-.psum{margin:14px 0 0;font-size:15px;line-height:1.55;color:var(--tx1);max-width:72ch;text-wrap:pretty}
+.psum{margin:12px 0 0;font-size:15px;line-height:1.55;color:var(--tx1);max-width:72ch;text-wrap:pretty}
 /* round 7: title + short summary + More details (native <details>) */
-.ptitle{margin:14px 0 0;font-size:17px;font-weight:600;line-height:1.35;letter-spacing:-0.01em;color:var(--tx1);max-width:60ch;text-wrap:balance}
-.ptitle+.psum{margin-top:4px;color:var(--tx2)}
-details.pmore{margin-top:8px}
-details.pmore>summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;gap:6px;min-height:28px;font-size:13px;font-weight:500;color:var(--accent-tx);border-radius:var(--r-xs)}
+.ptitle{margin:12px 0 0;font-size:15px;font-weight:500;line-height:1.4;color:var(--tx1);max-width:60ch;text-wrap:balance;overflow-wrap:anywhere}
+.ptitle+.psum{margin-top:4px;font-size:14px;line-height:1.55;color:var(--tx2)}
+details.pmore{margin-top:4px}
+details.pmore>summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;gap:4px;min-height:24px;font-size:12px;font-weight:500;color:var(--accent-tx);border-radius:var(--r-xs)}
 details.pmore>summary::-webkit-details-marker{display:none}
+details.pmore>summary .chev{width:10px;height:10px}
 details.pmore>summary:hover{text-decoration:underline;text-underline-offset:2px}
 details.pmore[open]>summary .chev{transform:rotate(90deg)}
 .pdet{margin:6px 0 4px;padding:12px 16px;border-radius:var(--r-md);background:var(--fill);max-width:72ch}
@@ -720,7 +728,7 @@ details.pmore[open]>summary .chev{transform:rotate(90deg)}
 .pneed{margin-top:14px}
 .pneed .needcard{padding:10px 14px}
 .pneed .needcard .h{font-size:14px}
-.pq{display:flex;align-items:flex-start;gap:8px;margin-top:12px;font-size:13px;line-height:1.45;color:var(--tx2)}
+.pq{display:flex;align-items:flex-start;gap:8px;margin-top:16px;font-size:13px;line-height:1.45;color:var(--tx2)}
 .pq .dot{margin-top:5px}
 .pq a{color:var(--accent-tx);font-weight:500;text-decoration:none;white-space:nowrap}
 .pq a:hover{text-decoration:underline}
@@ -728,7 +736,7 @@ details.pmore[open]>summary .chev{transform:rotate(90deg)}
 /* body of a project: (direction) progress on the left, who is working on the right; stacked on narrow lists */
 .pgrid{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--sp-6);margin-top:var(--sp-6)}
 @container col (min-width:760px){.pgrid.two{grid-template-columns:minmax(0,1fr) 280px;gap:var(--sp-8)}}
-.sub-h{margin:0 0 8px;font-size:12px;font-weight:600;color:var(--tx2)}
+.sub-h{margin:0 0 4px;font-size:12px;font-weight:500;color:var(--tx2)}
 .who{list-style:none;margin:0;padding:0}
 .who-none{margin:0;font-size:13px;line-height:1.45;color:var(--tx2)}
 .who>li{display:flex;align-items:flex-start;gap:10px;padding:10px 0}
@@ -739,12 +747,12 @@ details.pmore[open]>summary .chev{transform:rotate(90deg)}
 .who .nm .cnt{font-weight:400;color:var(--tx2)}
 .who .jobs{list-style:none;margin:0;padding:0}
 .who .jobs li+li{margin-top:6px}
-.who .ph{display:block;max-width:100%;border:0;background:none;padding:0;margin:0;text-align:left;font-size:13px;line-height:1.4;color:var(--tx1);border-radius:var(--r-xs);overflow-wrap:anywhere}
+.who .ph{display:block;max-width:100%;border:0;background:none;padding:5px 0;margin:0;text-align:left;font-size:13px;line-height:1.4;color:var(--tx1);border-radius:var(--r-xs);overflow-wrap:anywhere}
 .who .ph:hover{text-decoration:underline;text-decoration-color:var(--border-strong);text-underline-offset:2px}
 .who .jm{display:flex;align-items:center;gap:2px 8px;flex-wrap:wrap;font-size:12px;color:var(--tx2);font-variant-numeric:tabular-nums}
 .who .jm .act{min-height:24px;padding:0 6px;margin-left:-6px;font-size:12px}
 .who .jobs.multi>li{position:relative;padding-left:12px}
-.who .jobs.multi>li::before{content:"";position:absolute;left:0;top:7px;width:5px;height:5px;border-radius:50%;background:var(--tx3)}
+.who .jobs.multi>li::before{content:"";position:absolute;left:0;top:14px;transform:translateY(-50%);width:5px;height:5px;border-radius:50%;background:var(--tx3)}
 @container col (min-width:560px){.pgrid:not(.two) .who .jobs>li{display:flex;align-items:baseline;gap:4px 16px}.pgrid:not(.two) .who .ph{flex:1;min-width:0}.pgrid:not(.two) .who .jm{flex:none}}
 
 /* direction: finished / in progress / left to do, in outcome words */
@@ -770,6 +778,7 @@ details.pmore[open]>summary .chev{transform:rotate(90deg)}
 
 /* quiet projects: one line each */
 .quiet{margin-top:var(--sp-10)}
+.quiet .grp-h h2{font-size:14px}
 
 .qrow{display:grid;grid-template-columns:minmax(0,1fr);gap:2px 16px;padding:10px 0;border-bottom:1px solid var(--border-subtle)}
 @container col (min-width:560px){.qrow{grid-template-columns:180px minmax(0,1fr) auto;align-items:baseline}}
@@ -821,6 +830,7 @@ details.pmore[open]>summary .chev{transform:rotate(90deg)}
   <ul>
     <li>Switchers: <b>Version</b> (what we'd build first vs. where it's heading), State, width, theme. URL: <code>?x=v1|dir&amp;s=&lt;state&gt;&amp;w=fit|900|1280&amp;t=light|dark</code>.</li>
     <li>Mock behaviour: a task line in "Working now" opens Details (Esc or × closes) and its Open session would open the session; "Review →" / "Answer →" would open Needs you (here they only announce it); "More details" opens the longer summary in place (a native disclosure; MantaUI starts open in Ideal so both states show); the Agents tab shows a note, since that view doesn't change. Nothing talks to a box.</li>
+    <li>Round 9 (typography, 2026-11-30): one step down per role — project name 17/600, headline 15/500, summary 14/400 muted; the rule sits above each project instead of under its name; "Updated …" sits at the right of the heading row (the "Summary by Manta" line is gone). Cantina and Ronda carry real summaries from the box. Exact build changes: <code>docs/screens/fleet/projects-overview-qa.md</code>.</li>
     <li>All summaries, phrases, stages and estimates are examples of what a model would write from the project's tasks. Design note: <code>docs/screens/fleet/projects-overview.md</code>.</li>
   </ul>
 </details>
@@ -829,28 +839,35 @@ details.pmore[open]>summary .chev{transform:rotate(90deg)}
 const AG={dev:{n:'Dev',c:'#4F7BEF'},pd:{n:'Product Designer',c:'#9A5BD6'},arch:{n:'Architect',c:'#C98A1E'},manta:{n:'Manta',c:'#0E8F7E'}};
 // ===== mock data: per project, what a model would write + the facts the box already has =====
 // Final design (round 8): title = outcome headline (≤60), sum = 1–2 sentences (≤200), det = 3–5 bullets, no headings, decisions first.
-const BRIEF={"mantaui": {"title": "Two agent features ready to ship; next one nearly done", "sum": "Most of the new agent management is built. Two finished features are waiting for a release, with a reminder set for 17:00 today.", "det": [{"h": null, "items": ["Ready to release: agents starting work from their own chat, and picking the AI model for each job.", "Running several jobs at once is nearly done; the simpler agent profile page is about halfway.", "A crash when the phone app reopens is being fixed.", "The daily release check found no new errors; a reminder to push the release goes off at 17:00.", "Next up: a project overview in Fleet."]}]}, "capo": {"title": "Speaker names done; audio check waits on you", "sum": "Speaker names in exports are finished. The check on real recordings ran out of time and needs your decision before work continues.", "det": [{"h": null, "items": ["Your call: give the check on real recordings more time, or drop it.", "Speaker names in transcript exports are finished, not released yet.", "The check ran out of time partway, so nobody is working until you decide.", "An hourly check keeps the transcription queue clear; last run found it empty.", "After your decision: exporting to Word documents."]}]}, "leasebot": {"title": "Routine checks only; listings in sync", "sum": "No new work is planned. This week’s check for outdated software is running now, and the rent reminders go out again on Friday.", "det": [{"h": null, "items": ["The weekly check for outdated software is running now; last week it found two updates, nothing urgent.", "The daily listing check runs at 6:00 and last found every listing in sync.", "Rent reminders go out again on Friday at 10:00, from a scheduled task in the Tenant emails chat.", "No decisions are waiting for you."]}]}};
+// Round 9: two real summaries from the box (2026-11-30) are added as Cantina and Ronda, so the type is judged on the text it really gets.
+const BRIEF={"cantina": {"title": "Pilot1 step 3 of 7; r12 checks done, r11 awaits merge", "sum": "Round 1 fixes ready on branch; waiting for you to merge. Round 2 merged.", "det": [{"h": null, "items": ["Waiting on you: merge the round 1 fixes from their branch.", "Round 2 is merged into the project.", "Step 3 of the pilot, the audit setup, is running now.", "The r12 checks finished with no failures."]}]}, "ronda": {"title": "First-request step live; two features await merge", "sum": "The first-request step shipped to the project. Two finished features—feedback questions and privacy fixes—are ready to merge from branches; plain-HTML repo fix is on hold.", "det": [{"h": null, "items": ["Ready to merge: feedback questions and the privacy fixes, each on its own branch.", "The first-request step is in the project.", "The plain-HTML repository fix is on hold.", "The daily pulse routine is running now."]}]}, "mantaui": {"title": "Two agent features ready to ship; next one nearly done", "sum": "Most of the new agent management is built. Two finished features are waiting for a release, with a reminder set for 17:00 today.", "det": [{"h": null, "items": ["Ready to release: agents starting work from their own chat, and picking the AI model for each job.", "Running several jobs at once is nearly done; the simpler agent profile page is about halfway.", "A crash when the phone app reopens is being fixed.", "The daily release check found no new errors; a reminder to push the release goes off at 17:00.", "Next up: a project overview in Fleet."]}]}, "capo": {"title": "Speaker names done; audio check waits on you", "sum": "Speaker names in exports are finished. The check on real recordings ran out of time and needs your decision before work continues.", "det": [{"h": null, "items": ["Your call: give the check on real recordings more time, or drop it.", "Speaker names in transcript exports are finished, not released yet.", "The check ran out of time partway, so nobody is working until you decide.", "An hourly check keeps the transcription queue clear; last run found it empty.", "After your decision: exporting to Word documents."]}]}, "leasebot": {"title": "Routine checks only; listings in sync", "sum": "No new work is planned. This week’s check for outdated software is running now, and the rent reminders go out again on Friday.", "det": [{"h": null, "items": ["The weekly check for outdated software is running now; last week it found two updates, nothing urgent.", "The daily listing check runs at 6:00 and last found every listing in sync.", "Rent reminders go out again on Friday at 10:00, from a scheduled task in the Tenant emails chat.", "No decisions are waiting for you."]}]}};
 const P=[
- {id:'capo',name:'Capo',status:'urgent',updated:'2 h ago',
+ {id:'capo',name:'Capo',status:'urgent',updated:'2h ago',
   fallback:'It’s waiting on your decision.',
   need:{h:'1 decision is waiting for you',s:'Give the audio test more time, or drop it?',age:'2 h'},
   working:[],
   prog:{fin:['Speaker names in transcript exports'],now:[['Checking exports on real recordings','waiting on you','wait']],left:['Export to Word documents'],
    est:{txt:'about 1 day of work',conf:'Low confidence',why:'Based on 2 similar tasks. Doesn’t count the time it waits for your decision.'}}},
- {id:'mantaui',name:'MantaUI',status:'ok',updated:'12 min ago',
+ {id:'cantina',name:'Cantina',status:'ok',updated:'8m ago',
+  fallback:'1 agent is working on this project.',
+  working:[{agent:'manta',what:'Pilot1 step 3 audit setup running',for:'2h10m',task:'t7'}]},
+ {id:'mantaui',name:'MantaUI',status:'ok',updated:'12m ago',
   fallback:'3 agents are working on 4 tasks in this project. 2 tasks finished today.',
-  working:[{agent:'dev',what:'Fixing a phone-app crash on reopen',for:'9 min',task:'t5'},{agent:'dev',what:'Letting agents take on several jobs at once',for:'18 min',task:'t1'},{agent:'pd',what:'A simpler agent profile page',for:'22 min',task:'t2'},{agent:'arch',what:'Keeping Dev’s testing know-how current',for:'41 min',task:'t4'}],
+  working:[{agent:'dev',what:'Fixing a phone-app crash on reopen',for:'9m',task:'t5'},{agent:'dev',what:'Letting agents take on several jobs at once',for:'18m',task:'t1'},{agent:'pd',what:'A simpler agent profile page',for:'22m',task:'t2'},{agent:'arch',what:'Keeping Dev’s testing know-how current',for:'41m',task:'t4'}],
   prog:{fin:['Agents start work from their own chat','Choosing which AI model does a job','The redesigned Fleet page'],
    now:[['Handing several jobs to agents at once','nearly done','near'],['Phone app crash on reopen','just started',''],['Simpler agent profile page','about halfway',''],['Agents’ know-how on testing tools','just started','']],
    left:['A project overview in Fleet (this page)','Agents learning from your corrections'],
    est:{txt:'about 3–5 days of work',conf:'Low confidence',why:'Based on how long 14 similar tasks took. Two of the remaining items don’t have a plan yet, so this may move.'}}},
  // Mostly scheduled work: a routine run is an ordinary task row, so the project is In progress while it runs (as built).
- {id:'leasebot',name:'Leasebot',status:'ok',updated:'6 min ago',
+ {id:'leasebot',name:'Leasebot',status:'ok',updated:'6m ago',
   fallback:'1 agent is working on this project.',
-  working:[{agent:'dev',what:'Weekly check for outdated software',for:'6 min',task:'t6'}]},
+  working:[{agent:'dev',what:'Weekly check for outdated software',for:'6m',task:'t6'}]},
+ {id:'ronda',name:'Ronda',status:'ok',updated:'11m ago',
+  fallback:'1 agent is working on this project.',
+  working:[{agent:'manta',what:'Routine · Daily ronda pulse',for:'4m',task:'t8'}]},
 ];
 const QUIET=[
- {name:'Ronda',line:'Nothing running. Last work: the pricing page wording was reviewed.',ago:'8 h ago'},
+ {name:'Bannerman',line:'Nothing running. Last work: the ChatGPT app was submitted for review.',ago:'8h ago'},
  {name:'Polymarket-mm',line:'Paused by you: splitting trading settings by market.',ago:'yesterday'},
 ];
 const T={
@@ -858,6 +875,8 @@ const T={
  t2:{agent:'pd',project:'MantaUI',title:'Mock up a simpler agent profile page',now:'drawing the Overview tab',started:'10:54',elapsed:'22 min',plan:['Read the current profile screens','Draft the simpler layout','Draw the Overview tab','Check it at 420, 900 and 1280 px'],done:2},
  t5:{agent:'dev',project:'MantaUI',title:'Fix the crash when the iOS app returns from the background',now:'reading the crash reports',started:'11:07',elapsed:'9 min',plan:['Read the crash reports','Find the cause','Fix it','Run the iOS tests','Summarise the change'],done:0},
  t6:{agent:'dev',project:'Leasebot',title:'Weekly check for outdated software',now:'comparing installed versions with the latest ones',started:'09:00',elapsed:'6 min',plan:['List what is installed','Check for newer versions','Check the security advisories','Write the report'],done:1},
+ t7:{agent:'manta',project:'Cantina',title:'Pilot1 step 3: audit setup',now:'setting up the audit workspace',started:'09:06',elapsed:'2h10m',plan:['Prepare the audit workspace','Run the r12 checks','Write the step report'],done:0},
+ t8:{agent:'manta',project:'Ronda',title:'Daily ronda pulse',now:'reading new signups and errors',started:'11:12',elapsed:'4m',plan:['Read new signups','Read errors','Write the report'],done:1},
  t4:{agent:'arch',project:'MantaUI',title:"Update Dev's notes on testing tools",now:'reading the Vitest 4 release notes',started:'10:35',elapsed:'41 min',plan:['Check what the library already has','Search for changes since October','Read the Vitest 4 release notes','Read the Node test-runner changes','Save the findings','Propose a change to Dev if needed'],done:2},
 };
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -891,16 +910,15 @@ function agentsWorking(){return new Set(active().flatMap(p=>p.working.map(w=>w.a
 
 function statusHtml(p){
   if(p.status==='urgent')return `<span class="pst urgent">${I.hand}Waiting on you</span>`;
-  if(p.status==='ok')return `<span class="pst ok"><span class="dot ok" aria-hidden="true"></span>In progress</span>`;
+  if(p.status==='ok')return `<span class="pst ok"><span class="dot run" aria-hidden="true"></span>In progress</span>`;
   return `<span class="pst idle"><span class="dot idle" aria-hidden="true"></span>Quiet</span>`;
 }
 function summaryHtml(p){
-  const by=`<p class="psum-by" title="Written by Manta from this project’s sessions, tasks, routines and scheduled tasks">Summary by Manta · updated ${p.updated}</p>`;
   if(state==='writing'&&p.id==='mantaui')return `<p class="psum pending">${esc(p.fallback)}<span class="psum-by"><span class="sk" style="width:120px"></span> Writing a fresh summary…</span></p>`;
   if(state==='sumfail'&&p.id==='mantaui')return `<p class="psum pending">${esc(p.fallback)}<span class="psum-by">Couldn’t write a summary just now. Manta tries again in a few minutes.</span></p>`;
   const b=BRIEF[p.id];
   const det=b.det.map(g=>`${g.h?`<h4>${esc(g.h)}</h4>`:''}<ul>${g.items.map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`).join('');
-  return `<div class="pbrief"><p class="ptitle">${esc(b.title)}</p><p class="psum">${esc(b.sum)}</p>${by}
+  return `<div class="pbrief"><p class="ptitle">${esc(b.title)}</p><p class="psum">${esc(b.sum)}</p>
     <details class="pmore" data-pid="${p.id}"${openSum.has(p.id)?' open':''}><summary>${I.chev}More details</summary><div class="pdet">${det}</div></details></div>`;
 }
 // One entry per AGENT; each of its running tasks is its own line (phrase → Details, time, Open session).
@@ -930,7 +948,7 @@ function projectHtml(p){
     ?`<div class="pgrid two">${progHtml(p)}<div><h3 class="sub-h">Working now</h3>${whoHtml(p)}</div></div>`
     :`<div class="pgrid"><div><h3 class="sub-h">Working now</h3>${whoHtml(p)}</div></div>`;
   return `<section class="prj" aria-labelledby="p-${p.id}">
-    <div class="prj-h"><h2 id="p-${p.id}">${esc(p.name)}</h2>${statusHtml(p)}</div>
+    <div class="prj-h"><h2 id="p-${p.id}">${esc(p.name)}</h2>${statusHtml(p)}${(state==='writing'||state==='sumfail')&&p.id==='mantaui'?'':`<span class="upd" title="Summary written by Manta from this project’s sessions, tasks, routines and scheduled tasks">Updated ${p.updated}</span>`}</div>
     ${summaryHtml(p)}${need}${qn}${body}</section>`;
 }
 function quietHtml(){
@@ -947,7 +965,7 @@ function needsTop(){
   if(!active().length)return '';
   // Projects view: no page-top card. A project waiting on you is listed first, with its own decision card.
   if(d.length)return '';
-  return projects().length?`<p class="calm first"><span class="dot ok" aria-hidden="true"></span><span>Nothing needs you right now.</span></p><div class="gap-top"></div>`:'';
+  return ''; // review 2: no "Nothing needs you right now" line
 }
 function render(){
   const el=document.getElementById('main');
@@ -962,7 +980,7 @@ function render(){
     h+=`<div class="empty"><h2>No project is active</h2><p>Nothing is running and nothing is waiting for you. Ask Manta for something in a chat, or mention an agent with @. Projects show up here while work is going on.</p></div>`+quietHtml();
     el.innerHTML=h;return;
   }
-  h+=needsTop()+`<div class="prjs">${projects().map(projectHtml).join('')}</div>`+quietHtml();
+  h+=needsTop()+`<div class="prjs${needsTop()||state==='unreachable'?'':' bare'}">${projects().map(projectHtml).join('')}</div>`+quietHtml();
   el.innerHTML=h;
 }
 function renderDetail(){

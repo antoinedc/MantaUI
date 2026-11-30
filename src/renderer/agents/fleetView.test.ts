@@ -23,6 +23,8 @@ import {
   questionAssumption,
   readBanner,
   readFleetBy,
+  runningFor,
+  updatedLabel,
   resumeBlockedReason,
   saveFleetBy,
   sidebarNeeds,
@@ -395,6 +397,18 @@ describe("buildProjectsOverview", () => {
     expect(JSON.stringify(s.working)).not.toContain("Paused one");
   });
 
+  it("Working now: a line's start is the row's real start; 0 / null is null, so no duration can be drawn from it", () => {
+    const rows = [run({ jobId: "ok", startedAt: NOW - 5 * MIN }), run({ jobId: "zero", startedAt: 0 }), run({ jobId: "nul", startedAt: null })];
+    const lines = build(tasks(rows, [proj("mantaui")])).sections[0].working.flatMap((a) => a.lines);
+    expect(Object.fromEntries(lines.map((l) => [l.key, l.startedAt]))).toEqual({ ok: NOW - 5 * MIN, zero: null, nul: null });
+  });
+
+  it("Working now: a trailing separator is dropped from a line's text; one with something after it stays", () => {
+    const rows = [run({ jobId: "a", title: "Routine · Daily ronda pulse ·" }), run({ jobId: "b", title: "Routine · Daily ronda pulse · 30 Nov 09:00" }), run({ jobId: "c", title: "Fix it - " })];
+    const lines = build(tasks(rows, [proj("mantaui")])).sections[0].working.flatMap((a) => a.lines);
+    expect(Object.fromEntries(lines.map((l) => [l.key, l.text]))).toEqual({ a: "Routine · Daily ronda pulse", b: "Routine · Daily ronda pulse · 30 Nov 09:00", c: "Fix it" });
+  });
+
   it("AC-24: the decision card names the newest decision, who waits and how many more", () => {
     const r1 = decision("capo", { jobId: "r1", name: "Older ask", finishedAt: NOW - 5 * 60 * MIN });
     const r2 = decision("capo", { jobId: "r2", name: "Newest ask", finishedAt: NOW - 1 * 60 * MIN, agentSlug: "pd" });
@@ -539,5 +553,31 @@ describe("factsWithoutBranch", () => {
   it("is empty when the branch was all there was, or nothing was recorded", () => {
     expect(factsWithoutBranch("branch agent/dev/x")).toBe("");
     expect(factsWithoutBranch("No details recorded")).toBe("");
+  });
+});
+
+
+describe("runningFor / updatedLabel (Fleet → Projects)", () => {
+  const NOW = 1_800_000_000_000;
+  const MIN = 60_000;
+  it("runningFor: a duration from a real past start; null for a missing, zero, non-finite or future start", () => {
+    expect(runningFor(NOW - 18 * MIN, NOW)).toBe("18m");
+    expect(runningFor(NOW - 90 * MIN, NOW)).toBe("1h30m");
+    for (const bad of [null, undefined, 0, -5, Number.NaN, NOW + MIN]) expect(runningFor(bad as number | null, NOW)).toBeNull();
+  });
+  it("updatedLabel: full words, capital U, 'just now' under a minute", () => {
+    expect(updatedLabel(NOW - 5_000, NOW)).toBe("Updated just now");
+    expect(updatedLabel(NOW - 59_000, NOW)).toBe("Updated just now");
+    expect(updatedLabel(NOW - MIN, NOW)).toBe("Updated 1 minute ago");
+    expect(updatedLabel(NOW - 9 * MIN, NOW)).toBe("Updated 9 minutes ago");
+    expect(updatedLabel(NOW - 59 * MIN, NOW)).toBe("Updated 59 minutes ago");
+    expect(updatedLabel(NOW - 60 * MIN, NOW)).toBe("Updated 1 hour ago");
+    expect(updatedLabel(NOW - 2 * 60 * MIN - 20 * MIN, NOW)).toBe("Updated 2 hours ago");
+    expect(updatedLabel(NOW - 24 * 60 * MIN, NOW)).toBe("Updated 1 day ago");
+    expect(updatedLabel(NOW - 3 * 24 * 60 * MIN, NOW)).toBe("Updated 3 days ago");
+  });
+  it("updatedLabel: a future or invalid time reads 'just now', never a negative age", () => {
+    expect(updatedLabel(NOW + 5 * MIN, NOW)).toBe("Updated just now");
+    expect(updatedLabel(Number.NaN, NOW)).toBe("Updated just now");
   });
 });
