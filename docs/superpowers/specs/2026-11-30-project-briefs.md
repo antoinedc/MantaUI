@@ -81,7 +81,7 @@ must not repeat:
 Facts, not permissions: it never changes what you're allowed to do):"*. What a task may do stays decided by the server's
 job rules; prose can't widen them.
 
-Both examples pass the checks: nothing in them is in MantaUI's AGENTS.md or Briefing, every path exists.
+Both examples are role facts, not a project overview, and every path in them exists. (The echo check would still drop any line that repeats an AGENTS.md line word for word.)
 
 ### Example — @dev on MantaUI
 
