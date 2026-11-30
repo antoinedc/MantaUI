@@ -773,15 +773,25 @@ export function createProjectSummaries(deps) {
   }
   const hasScheduled = (sched) => (sched?.routines?.length ?? 0) + (sched?.followups?.length ?? 0) > 0;
 
-  /** Waiting on you / In progress, plus the Quiet projects that have scheduled work (their status stays Quiet). */
+  /**
+   * Waiting on you / In progress, plus the Quiet projects that have something to say: scheduled work, a paused task, or — `gated` — nothing yet: such a
+   * project is written only when the owner has written in it since its last write (relevance spec §7; a short reply into an existing chat ends before the
+   * 15-minute throttle does, so the project is quiet again by then). Their status stays Quiet.
+   */
   const candidatesOf = (overview, scheduled, tasks) => {
     // the tasks the owner paused, by project: the page lists none of them, but the writer is told (relevance spec §6.1 "Now")
     const pausedOf = (slug) => (tasks?.running ?? []).filter((r) => r?.project === slug && r.status === "paused-by-you");
     return [
       ...overview.sections.map((s) => ({ slug: s.slug, name: s.name, running: s.running, paused: pausedOf(s.slug) })),
-      ...overview.quiet.filter((q) => hasScheduled(scheduled[q.slug])).map((q) => ({ slug: q.slug, name: q.name, running: [], paused: pausedOf(q.slug) })),
+      ...overview.quiet.map((q) => {
+        const paused = pausedOf(q.slug);
+        return { slug: q.slug, name: q.name, running: [], paused, gated: !hasScheduled(scheduled[q.slug]) && paused.length === 0 };
+      }),
     ];
   };
+
+  /** Has the owner written (a new chat, or a message into one) in this project since `since`? Reads the project's activity (once per pass). */
+  const ownerWroteSince = async (activityOf, slug, since) => (await activityOf(slug)).events.some((e) => OWNER_MESSAGE_KINDS.includes(e.kind) && e.at > since);
 
   /** A pass: which projects are due, and start their attempts. Resolves when the attempts it started have settled. */
   async function check() {
@@ -809,6 +819,7 @@ export function createProjectSummaries(deps) {
         const stored = typeof entry?.short === "string" && entry.short !== "" && Number.isFinite(entry.writtenAt);
         if (stored && stamp - entry.writtenAt < SUCCESS_INTERVAL_MS) continue;
         if (entry?.failedAt != null && stamp - entry.failedAt < FAILURE_RETRY_MS) continue;
+        if (section.gated && !(await ownerWroteSince(activityOf, section.slug, stored ? entry.writtenAt : 0))) continue;
         const inputs = await inputsOf(section, needs, scheduled[section.slug], activityOf);
         const fp = fingerprintOf(fingerprintInputs(inputs));
         // an entry with no title was written by version 1: it is rewritten once, still under the 15-minute rule above
@@ -1053,7 +1064,8 @@ export function createProjectSummaries(deps) {
       }
       const overview = buildProjectsOverview({ tasks, needs, agentName });
       const scheduled = await scheduledNow();
-      const section = overview ? candidatesOf(overview, scheduled, tasks).find((c) => c.slug === slug) : null;
+      // the refresh icon is for the projects the page gives a summary block; a quiet project with nothing of its own to say is not one of them
+      const section = overview ? candidatesOf(overview, scheduled, tasks).find((c) => c.slug === slug && !c.gated) : null;
       if (!section) {
         refusal = { ok: false, error: "That project has nothing running, waiting or scheduled to summarise right now." };
         return;

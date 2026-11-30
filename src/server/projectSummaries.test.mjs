@@ -607,13 +607,17 @@ test("AC-16: after a restart stored summaries still show and no call is made whi
   assert.equal(again.calls.length, 0);
 });
 
-test("AC-19: Quiet projects and rows with no project are never summarised", async () => {
+test("AC-19: a Quiet project with nothing of its own (no paused task, no scheduled work, no owner message) and rows with no project are never summarised; a paused task is something of its own (review fix #1)", async () => {
   const f = fixture({
     tasks: tasksOf([row({ key: "p", jobId: "p", project: "poly", projectName: "Poly", status: "paused-by-you", pausedAt: NOW0 - DAY }), row({ key: "l", jobId: "l", project: null, projectName: null })], [proj("poly", "Poly"), proj("old", "Old")]),
   });
   await f.api.check();
-  assert.equal(f.calls.length, 0);
-  assert.equal(f.doc, null);
+  assert.equal(f.calls.length, 1, "only the project with the paused task");
+  assert.deepEqual(Object.keys(f.doc.projects), ["poly"]);
+  const quiet = fixture({ tasks: tasksOf([row({ key: "l", jobId: "l", project: null, projectName: null })], [proj("old", "Old")]) });
+  await quiet.api.check();
+  assert.equal(quiet.calls.length, 0);
+  assert.equal(quiet.doc, null);
 });
 
 test("AC-20: at most one attempt per project and two box-wide at once", async () => {

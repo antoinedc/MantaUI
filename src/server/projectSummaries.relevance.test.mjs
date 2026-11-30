@@ -459,3 +459,62 @@ test("a project with only paused work and a routine is written with the paused t
   assert.equal(f.calls.length, 1);
   assert.match(promptOf(f), /Paused by the owner:\n\s+- Dev · “Split trading settings” · paused 1 hour ago/);
 });
+
+// ---- review fix #1: a quiet project reaches the owner-activity refresh (AC-12, S14) ----
+const steerEv = (over = {}) => ev({ kind: "steer", at: NOW0 - 10 * MIN, title: "Passkey login", sessionId: "ses_q", messageId: "msg_q", whileWorking: false, ...over });
+
+test("#1 AC-12 a quiet project (nothing running, nothing scheduled) is written once the owner has written since its last write and the throttle is over — the turn ended before the throttle expired", async () => {
+  const f = fixture({ activity: { eth: { events: [], stamps: [] } } });
+  await f.api.check();
+  assert.equal(f.calls.length, 1, "written while its task ran");
+  // 5 minutes later the owner writes into a chat; a short reply comes back and the work is over: nothing is running any more
+  f.running = [];
+  f.now += 5 * MIN;
+  f.activity = { eth: { events: [steerEv({ at: f.now })], stamps: [] } };
+  f.now += 3 * MIN;
+  await f.api.check();
+  assert.equal(f.calls.length, 1, "inside the 15-minute throttle: not yet");
+  f.now += 8 * MIN; // 16 minutes after the write
+  await f.api.check();
+  assert.equal(f.calls.length, 2, "past the throttle the recorded owner message makes the quiet project due");
+  assert.match(timelineLines(promptOrigin(f, 1)).join("\n"), /you wrote to “Passkey login” after it had finished/);
+  // and then it is quiet again: the same message does not write it a third time
+  f.now += 40 * MIN;
+  await f.api.check();
+  assert.equal(f.calls.length, 2);
+});
+
+function promptOrigin(f, i) {
+  return f.calls[i].instruction;
+}
+
+test("#1 a quiet project with no owner message since its last write is not written; owner activity older than the last write does not count; a project with no summary yet is written for any owner message in the window", async () => {
+  const written = NOW0 - 20 * MIN;
+  const stored = { version: 2, seenReportsSince: 1, projects: { eth: entryOf({ writtenAt: written, fingerprint: "old" }) } };
+  const none = fixture({ running: [], doc: structuredClone(stored), activity: { eth: { events: [steerEv({ at: written - MIN })], stamps: [NOW0 - 5 * MIN] } } });
+  await none.api.check();
+  assert.equal(none.calls.length, 0, "nothing new from the owner (a job prompt's time is not the owner's)");
+  const fresh = fixture({ running: [], doc: structuredClone(stored), activity: { eth: { events: [steerEv({ at: written + MIN })], stamps: [] } } });
+  await fresh.api.check();
+  assert.equal(fresh.calls.length, 1);
+  const first = fixture({ running: [], activity: { eth: { events: [steerEv({ at: NOW0 - 3 * DAY })], stamps: [] } } });
+  await first.api.check();
+  assert.equal(first.calls.length, 1, "nothing stored yet: the owner's activity in the window gets it a first summary");
+  const idle = fixture({ running: [], activity: { eth: { events: [], stamps: [NOW0 - HOUR] } } });
+  await idle.api.check();
+  assert.equal(idle.calls.length, 0, "a quiet project with no owner activity at all is still never summarised");
+});
+
+test("#1 S14 a quiet project with a paused task (nothing scheduled, nothing else) is written, and the paused task is in the prompt", async () => {
+  const paused = row({ key: "j9", jobId: "j9", title: "Split trading settings", status: "paused-by-you", pausedAt: NOW0 - 2 * HOUR });
+  const f = fixture({ running: [paused], doc: { version: 2, projects: { eth: entryOf({ writtenAt: NOW0 - 20 * MIN, fingerprint: "old" }) } } });
+  await f.api.check();
+  assert.equal(f.calls.length, 1);
+  assert.match(promptOrigin(f, 0), /Paused by the owner:\n\s+- Dev · “Split trading settings” · paused 2 hours ago/);
+});
+
+test("#1 the refresh icon is unchanged: a quiet project with nothing of its own (only owner activity) is still refused", async () => {
+  const quiet = fixture({ running: [], activity: { eth: { events: [steerEv()], stamps: [] } } });
+  assert.equal((await quiet.api.refresh("eth")).ok, false);
+  assert.equal(quiet.calls.length, 0);
+});
