@@ -151,7 +151,7 @@ export function pruneChangeRecords(list, t) {
 // ---- seats (agent screens §5.1) ----
 export const SEAT_BRIEF_MAX = 4000;
 const PROJECT_RE = /^[a-z0-9-]+$/;
-const SEAT_ADDED_BY = ["user", "mention", "handoff", "chat"];
+const SEAT_ADDED_BY = ["user", "mention", "handoff", "chat", "architect"];
 const SEAT_UNSAFE = "That seat can't be written safely: its folder or file is a link; fix it by hand";
 
 /** A seat file → `{ brief, addedAt, addedBy }`. Frontmatter counts only when it holds just `added_at` / `added_by`: any other text is the brief as it stands. */
@@ -2999,7 +2999,7 @@ export function createAgentsEngine({
 
   // What leaves the box: the contract's fields only (the journal's bookkeeping stays here).
   // eslint-disable-next-line no-unused-vars
-  const wire = ({ prior, invocation, claimed, target, raisesIsolation, beforeBundle, afterBundle, baseBefore, baseAfter, learnedOp, learnedTomb, ...r }) => clone(r);
+  const wire = ({ prior, invocation, claimed, target, raisesIsolation, beforeBundle, afterBundle, baseBefore, baseAfter, learnedOp, learnedTomb, brief, ...r }) => ({ ...clone(r), ...(brief ? { brief: briefWire(brief) } : {}) });
 
   /**
    * The change store. `strict`: a missing file is empty, but an unreadable or malformed one THROWS (every mutation and every
@@ -3181,6 +3181,14 @@ export function createAgentsEngine({
       }
     };
     const dir = rec.slug ? folderOf(rec.slug) : null;
+    if (dir && rec.brief?.writtenRaw && (rec.kind === "update" || (await claimOf(rec.slug)) === rec.id)) {
+      // the brief goes back first: a seat it made would keep a new agent's folder from being taken away
+      try {
+        if ((await restoreBriefLocked(rec, dir)).conflict) left.push(`the brief for ${rec.brief.projectName} was edited since`);
+      } catch (e) {
+        left.push(`couldn't restore the brief: ${String(e?.message ?? e)}`);
+      }
+    }
     if (dir && rec.kind === "create") {
       if ((await claimOf(rec.slug)) !== rec.id) {
         left.push(`the folder ${dir} isn't this change's any more`);
@@ -3352,8 +3360,9 @@ export function createAgentsEngine({
       await writeFileAtomic(join(dir, "agent.md"), rec.after);
       await fs.mkdir(join(dir, "home"), { recursive: true });
       if ((await writeCreateSkills(rec, dir)).conflict) throw new Error("a skill file of the new folder isn't what was planned");
+      if ((await applyBriefLocked(rec, dir)).conflict) throw new Error("the brief of the new folder isn't what was planned");
     } catch (e) {
-      for (const undo of [() => removeCreateSkills(rec, dir), () => fs.rm(join(dir, "agent.md"), { force: true }), () => fs.rmdir(join(dir, "home")), () => fs.rm(join(dir, CLAIM_FILE), { force: true }), () => fs.rmdir(dir)]) await undo().catch(() => {});
+      for (const undo of [() => restoreBriefLocked(rec, dir), () => removeCreateSkills(rec, dir), () => fs.rm(join(dir, "agent.md"), { force: true }), () => fs.rmdir(join(dir, "home")), () => fs.rm(join(dir, CLAIM_FILE), { force: true }), () => fs.rmdir(dir)]) await undo().catch(() => {});
       rec.claimed = false;
       throw writeFailed(e);
     }
@@ -3368,6 +3377,7 @@ export function createAgentsEngine({
   async function applyLocked(rec, decidedBy) {
     if (rec.origin?.kind === "learned") return applyLearnedLocked(rec, decidedBy); // the learned store, never the agent's folder
     const prior = { state: rec.state, needsClick: rec.needsClick, reason: rec.reason };
+    stampBrief(rec); // before the journal entry: a recovery after a crash knows the bytes
     if (rec.kind === "create") {
       try {
         await fs.mkdir(root, { recursive: true });
@@ -3410,15 +3420,31 @@ export function createAgentsEngine({
     }
     const target = await resolveTarget(rec.slug);
     if (!target || !(await isAt(rec, "before"))) return markConflict(rec, changedSince(rec));
+    if (rec.brief) {
+      // the seat must still be what the plan saw (or already what it writes); then the brief goes in with the files
+      let wrote;
+      try {
+        wrote = await applyBriefLocked(rec, target.dir);
+      } catch (e) {
+        await backToPrior(rec);
+        throw e;
+      }
+      if (wrote.conflict) return markConflict(rec, `The brief for ${rec.brief.projectName} changed since this was proposed; ask Manta again`);
+    }
+    const putBackBrief = () => restoreBriefLocked(rec, target.dir).catch((e) => log.warn?.(`[agents] couldn't take a brief back: ${e?.message ?? e}`));
     try {
       if (hasBundles(rec)) {
         // every file of the agent's folder is checked against the snapshot, then moved to the new one together
-        if ((await transitionSpace(target.dir, rec.beforeBundle, rec.afterBundle)).conflict) return markConflict(rec, changedSince(rec));
+        if ((await transitionSpace(target.dir, rec.beforeBundle, rec.afterBundle)).conflict) {
+          await putBackBrief();
+          return markConflict(rec, changedSince(rec));
+        }
         if (rec.baseAfter) await setBase(target.dir, rec.baseAfter);
       } else {
         await writeFileAtomic(target.file, rec.after);
       }
     } catch (e) {
+      await putBackBrief();
       await backToPrior(rec);
       throw e instanceof AgentError ? e : writeFailed(e);
     }
@@ -3446,6 +3472,10 @@ export function createAgentsEngine({
     if (rec.kind === "update") {
       if (!target) return markConflict(rec, `${rec.agentName} changed since; undo it by hand`);
       if (!(await isAt(rec, "after"))) return markConflict(rec, `${rec.agentName} was edited since; undo it by hand`);
+      // the brief is taken back with the change; one that was edited since is not overwritten
+      if (rec.brief && !(await briefUntouched(rec, target.dir).catch(() => false))) {
+        return markConflict(rec, `The brief for ${rec.brief.projectName} was edited since; undo it by hand`);
+      }
       try {
         if (hasBundles(rec)) {
           if ((await transitionSpace(target.dir, rec.afterBundle, rec.beforeBundle)).conflict) return markConflict(rec, `${rec.agentName} was edited since; undo it by hand`);
@@ -3453,6 +3483,7 @@ export function createAgentsEngine({
         } else {
           await writeFileAtomic(target.file, rec.before);
         }
+        if (rec.brief) await restoreBriefLocked(rec, target.dir);
       } catch (e) {
         throw e instanceof AgentError ? e : writeFailed(e);
       }
@@ -3468,9 +3499,11 @@ export function createAgentsEngine({
     let removeHome = false;
     let skillsMadeByThis = false;
     let sawAgentMd = false;
+    let seatsMadeByThis = false;
     for (const e of await fs.readdir(target.dir, { withFileTypes: true })) {
       if (e.name === "agent.md" && e.isFile()) sawAgentMd = true;
       else if (e.name === COMPILED_FILE && e.isFile()) continue;
+      else if (e.name === "seats" && e.isDirectory() && rec.brief?.writtenRaw) seatsMadeByThis = true;
       else if (e.name === "home" && e.isDirectory() && (await fs.readdir(join(target.dir, "home"))).length === 0) removeHome = true;
       else if (e.name === "skills" && e.isDirectory() && createSkillFiles(rec).length > 0) skillsMadeByThis = true;
       else throw new AgentError(USED);
@@ -3483,7 +3516,16 @@ export function createAgentsEngine({
       const wanted = Object.fromEntries(createSkillFiles(rec).map(([p, h]) => [p.slice("skills/".length), h]));
       if (!tree || !isDeepStrictEqual(hashesOf(tree), wanted)) throw new AgentError(USED);
     }
+    if (seatsMadeByThis) {
+      // `seats/` may hold exactly the brief this change wrote (any other seat means the agent has been used)
+      const names = await fs.readdir(join(target.dir, "seats")).catch(() => null);
+      const cur = names ? await readIfFile(join(target.dir, "seats", `${rec.brief.project}.md`)).catch(() => null) : null;
+      if (!names || names.length !== 1 || names[0] !== `${rec.brief.project}.md` || cur !== rec.brief.writtenRaw) {
+        throw new AgentError(cur !== null && cur !== rec.brief.writtenRaw ? `The brief for ${rec.brief.projectName} was edited since; delete it by hand` : USED);
+      }
+    }
     try {
+      if (seatsMadeByThis && (await restoreBriefLocked(rec, target.dir)).conflict) throw new Error("the brief couldn't be removed");
       if (skillsMadeByThis && (await removeCreateSkills(rec, target.dir)).length > 0) throw new Error("the skill files couldn't be removed");
       await fs.unlink(target.file); // exactly these files and dirs; never a recursive delete
       if (compiledStat) await fs.unlink(compiled);
@@ -4205,21 +4247,33 @@ export function createAgentsEngine({
    * `planChange` for a draft that may carry `skills`: `{ plan, skills }` (`skills`: `{ files, diff }` or null) or `{ error }`. A draft that only
    * changes skills leaves agent.md as it is. The caller holds `syncLock`; `ctx.children`: the task's child sessions (sources of copied files).
    */
-  async function planDraft({ action, agent, draft, approved, via, ctx = { children: [] }, ops = null }) {
-    const withSkills = !!draft && typeof draft === "object" && !Array.isArray(draft) && Object.hasOwn(draft, "skills");
+  async function planDraft({ action, agent, draft, approved, via, ctx = { children: [] }, ops = null, job = null }) {
+    const isObject = !!draft && typeof draft === "object" && !Array.isArray(draft);
+    const withSkills = isObject && Object.hasOwn(draft, "skills");
+    // `brief` (a null one reads as none) is the project brief: not an agent field, planned apart and carried on the record
+    const withBrief = isObject && Object.hasOwn(draft, "brief") && draft.brief !== null;
     let rest = draft;
     let skillOps = ops;
-    if (withSkills) {
+    if (isObject && (withSkills || Object.hasOwn(draft, "brief"))) {
       const { skills: rawSkills, ...others } = draft;
+      delete others.brief;
       rest = others;
-      if (!skillOps) {
+      if (withSkills && !skillOps) {
         const checked = checkSkillOps(rawSkills, { header: strictSkillHeader });
         if (checked.error) return { error: checked.error };
         skillOps = checked.ops;
       }
     }
-    const plan = await planChange({ action, agent, draft: rest, approved, via, skillsOnly: withSkills && action === "update" && Object.keys(rest).length === 0 });
-    if (plan.error || !withSkills) return plan.error ? plan : { plan, skills: null };
+    const restEmpty = Object.keys(rest).length === 0;
+    const plan = await planChange({ action, agent, draft: rest, approved, via, skillsOnly: (withSkills || withBrief) && action === "update" && restEmpty });
+    if (plan.error) return plan;
+    let brief = null;
+    if (withBrief) {
+      const planned = await planBrief({ plan, text: draft.brief, job, only: restEmpty && !withSkills });
+      if (planned.error) return { error: planned.error };
+      brief = planned.brief;
+    }
+    if (!withSkills) return { plan, skills: null, brief };
     // the built-in agents' skills ship with Manta and are replaced by a release (the template upgrade), never by a proposal
     if (plan.lead || plan.core) return { error: "The Architect's and Manta's own skills ship with Manta and change only with a release" };
     let existing = new Map();
@@ -4230,7 +4284,7 @@ export function createAgentsEngine({
     }
     const planned = await planSkills({ ops: skillOps, existing, fetchSource: (id) => taskSource(ctx.children, id), listSources: () => taskSources(ctx.children), readInstalled: readInstalledSkill, header: strictSkillHeader, frontmatter: skillFrontmatterOf });
     if (planned.error) return { error: planned.error };
-    return { plan, skills: planned, ops: skillOps };
+    return { plan, skills: planned, ops: skillOps, brief };
   }
   const fileHashesOf = (bundle) => Object.fromEntries(Object.entries(bundle).map(([k, v]) => [k, sha256Hex(v)]));
 
@@ -4249,7 +4303,7 @@ export function createAgentsEngine({
     if (models.error) return { error: models.error };
     return syncLock.runExclusive(async () => {
       const ctx = { children: callBound ? taskChildSessions(callBound.jobs, callBound.stamp?.rootJobId, callBound.childSessionID) : [] };
-      const drafted = await planDraft({ action, agent: input.agent, draft, approved: models.approved, via: "propose", ctx });
+      const drafted = await planDraft({ action, agent: input.agent, draft, approved: models.approved, via: "propose", ctx, job: callBound?.job ?? null });
       if (drafted.error) return { error: drafted.error };
       const { plan } = drafted;
       if (plan.kind === "update") {
@@ -4280,8 +4334,10 @@ export function createAgentsEngine({
         meta: parsed.meta,
         body: parsed.body,
         needsTrial: trialRequired(plan, !!drafted.skills),
-        // the projects the agent is seated in: a case with no project of its own works in a copy of the first
-        seats: plan.kind === "update" ? await seatSlugsOf(folderOf(slug)) : [],
+        // the projects the agent is seated in (and the one the draft's brief is for): a case with no project of its own works in a copy of the first
+        seats: [...new Set([...(plan.kind === "update" ? await seatSlugsOf(folderOf(slug)) : []), ...(drafted.brief ? [drafted.brief.project] : [])])],
+        // the project brief the draft carries: a case that runs in that project is given it, as a real dispatch would
+        brief: drafted.brief ? { project: drafted.brief.project, projectName: drafted.brief.projectName, text: drafted.brief.text } : null,
         compiled: compileAgentPrompt({ body: parsed.body, skills, base: await researchBaseBlock() }),
         block: buildAgentBlock({ dir: where, meta: parsed.meta, home }),
       };
@@ -4297,7 +4353,7 @@ export function createAgentsEngine({
    * verdict per case, each verdict quotes that case's transcript, and every verdict is a pass. Whether the agent did well is the
    * Architect's judgement; nothing here reads the answers. `{ trial: { id, verdicts } }` or `{ error }`.
    */
-  async function checkTrial(raw, { rootJobId, bundle }) {
+  async function checkTrial(raw, { rootJobId, bundle, brief = null }) {
     const bad = (error) => ({ error });
     if (raw === undefined || raw === null) return bad(TRIAL_MISSING);
     if (!trials?.get) return bad("Trials aren't available on this box yet");
@@ -4309,6 +4365,10 @@ export function createAgentsEngine({
     if (t.draftHash !== draftHash(bundle)) {
       const files = differingFiles(t.files, fileHashesOf(bundle));
       return bad(`The draft you propose isn't the one the trial ran on (${files.length > 0 ? files.join(", ") : "the files differ"}); run a trial again on the draft you propose`);
+    }
+    // the brief is part of what ran: the cases of that project were given it
+    if (!isDeepStrictEqual(t.brief ?? null, brief ? { project: brief.project, text: brief.text } : null)) {
+      return bad("The brief you propose isn't the one the trial ran with; run a trial again on the draft you propose, brief included");
     }
     const cases = Array.isArray(t.cases) ? t.cases : [];
     for (const c of cases) {
@@ -4448,7 +4508,7 @@ export function createAgentsEngine({
         const store = await readStore({ strict: true });
         const used = Number(store.slots[stamp.rootJobId] ?? 0);
         if (used >= PROPOSALS_PER_TASK) return { error: `You've already made ${PROPOSALS_PER_TASK} proposals in this task; that's the limit` };
-        const drafted = await planDraft({ action, agent: raw.agent, draft: raw.draft, approved, via: "propose", ctx: { children }, ops: skillOps });
+        const drafted = await planDraft({ action, agent: raw.agent, draft: raw.draft, approved, via: "propose", ctx: { children }, ops: skillOps, job });
         if (drafted.error) return { error: drafted.error };
         const { plan } = drafted;
         if (plan.kind === "update") {
@@ -4467,7 +4527,7 @@ export function createAgentsEngine({
         // a trial on exactly this draft, when the change touches what one covers (a new agent; instructions, isolation or model)
         let trial = null;
         if (trialRequired(plan, !!drafted.skills) || raw.trial !== undefined) {
-          const checked = await checkTrial(raw.trial, { rootJobId: stamp.rootJobId, bundle: await bundleOf(plan, drafted.skills) });
+          const checked = await checkTrial(raw.trial, { rootJobId: stamp.rootJobId, bundle: await bundleOf(plan, drafted.skills), brief: drafted.brief });
           if (checked.error) return { error: checked.error };
           trial = checked.trial;
         }
@@ -4505,6 +4565,7 @@ export function createAgentsEngine({
           sizeBefore: plan.kind === "update" ? bodyOf(plan.before).length : null,
           sizeAfter: bodyOf(plan.after).length,
           ...(drafted.skills ? { skillsDiff: drafted.skills.diff } : {}),
+          ...(drafted.brief ? { brief: drafted.brief } : {}),
           ...(skillSearch ? { skillSearch } : {}),
           ...(foldIds.length > 0 ? { learned: { foldedIds: foldIds } } : {}),
         });
@@ -4918,11 +4979,18 @@ export function createAgentsEngine({
     if (rec.kind === "update") {
       const snap = await readAgentSnapshot(rec.slug);
       if (snap && snap.text === rec.after) {
+        // the files were moved: the brief goes in too (a no-op when it is there already)
+        if (rec.brief && (await applyBriefLocked(rec, folderOf(rec.slug)).catch(() => ({ conflict: true }))).conflict) {
+          markConflict(rec, `The brief for ${rec.brief.projectName} changed since this was proposed; ask Manta again`);
+          await saveRecord(rec);
+          return;
+        }
         await activateLocked(rec);
         await saveRecord(rec);
         return;
       }
       if (snap && snap.text === rec.before) {
+        if (rec.brief) await restoreBriefLocked(rec, folderOf(rec.slug)).catch((e) => log.warn?.(`[agents] recovery couldn't take a brief back: ${e?.message ?? e}`));
         await backToPrior(rec);
         return;
       }
@@ -4977,6 +5045,13 @@ export function createAgentsEngine({
         if (!fileStat) await writeFileAtomic(file, rec.after);
         if (!homeStat) await fs.mkdir(homeDir, { recursive: true });
         if ((await writeCreateSkills(rec, dir)).conflict) {
+          rec.slug = slug;
+          rec.claimed = true;
+          markConflict(rec, claimedConflict(rec, dir));
+          await saveRecord(rec);
+          return;
+        }
+        if ((await applyBriefLocked(rec, dir)).conflict) {
           rec.slug = slug;
           rec.claimed = true;
           markConflict(rec, claimedConflict(rec, dir));
@@ -5222,10 +5297,15 @@ export function createAgentsEngine({
   }
 
   /** Where a seat file goes: the agent's real folder, a real `seats/` folder (made when `create`), a plain file or none. Links are refused. */
-  async function seatWriteTarget(agent, project, { create = false } = {}) {
+  async function seatWriteTarget(agent, project, opts = {}) {
     const target = await resolveTarget(agent.slug);
     if (!target) throw new AgentError(`@${agent.slug} can't be edited safely; fix it by hand`);
-    const seatsDir = join(target.dir, "seats");
+    return seatTargetIn(target.dir, project, opts);
+  }
+
+  /** The same for an agent folder already vetted by the caller (a create's claimed folder is not in an ordinary scan). */
+  async function seatTargetIn(dir, project, { create = false } = {}) {
+    const seatsDir = join(dir, "seats");
     try {
       const st = await fs.lstat(seatsDir).catch((e) => (e?.code === "ENOENT" ? null : Promise.reject(e)));
       if (st && !st.isDirectory()) throw new AgentError(SEAT_UNSAFE);
@@ -5246,6 +5326,116 @@ export function createAgentsEngine({
     } catch (e) {
       throw writeFailed(e);
     }
+  }
+
+  // ---- the brief of a proposal: the Architect's seat brief for the project ITS task was started in ----
+  // An agent's instructions are written for any project; what holds only for the project the request came from goes into a brief for
+  // that project, which is stored as the agent's seat file. The server picks the project (the model never names one), the brief is
+  // part of the same change record (applied, held, shown, undone with it), and a brief that is already there is shown beside the new
+  // one and put back byte for byte by Undo.
+
+  const BRIEF_NO_PROJECT =
+    "This task isn't in a project, so there is no project to write a brief for; leave `brief` out of the draft (what holds for every project goes into the instructions)";
+
+  /** `{ slug, name }` of the project the Architect's task was started in (a known registry project), or null. */
+  async function briefProjectOf(job) {
+    try {
+      let slug = typeof job?.project?.slug === "string" ? job.project.slug : "";
+      if (!slug && typeof job?.parentDirectory === "string" && job.parentDirectory) slug = (await registry?.identify(job.parentDirectory))?.slug ?? "";
+      return slug ? await seatProject(slug) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * What a draft's `brief` would write: `{ brief }` (`null`: nothing to write) or `{ error }` (a sentence).
+   * `brief`: `{ project, projectName, text, previous }` — `previous` is the seat that is there now (`null`: none), kept whole so Undo can put it back.
+   * `only`: the draft changes nothing but the brief, so a brief that is already the seat's is an error rather than a no-op.
+   */
+  async function planBrief({ plan, text, job, only }) {
+    if (typeof text !== "string") return { error: "The brief must be text" };
+    const brief = text.trim();
+    if (!brief) return { error: "The brief can't be empty; leave `brief` out of the draft" };
+    if (brief.length > SEAT_BRIEF_MAX) return { error: `The brief can be at most ${SEAT_BRIEF_MAX} characters` };
+    if (plan.lead || plan.core) return { error: `${plan.agentName} works in every project; it has no brief` };
+    const project = await briefProjectOf(job);
+    if (!project) return { error: BRIEF_NO_PROJECT };
+    let previous = null;
+    if (plan.kind === "update") {
+      try {
+        const t = await seatWriteTarget({ slug: plan.slug }, project.slug);
+        if (t.exists) {
+          const file = await readSeatFile(folderOf(plan.slug), project.slug);
+          if (!file) return { error: `@${plan.slug}'s seat in ${project.name} can't be read; fix it by hand` };
+          const parsed = parseSeatText(file.text, file.mtimeMs);
+          if (parsed.brief === brief) return only ? { error: `@${plan.slug} already has that brief in ${project.name}` } : { brief: null };
+          previous = { raw: file.text, text: parsed.brief, addedBy: parsed.addedBy, addedAt: Math.trunc(parsed.addedAt) };
+        }
+      } catch (e) {
+        if (e instanceof AgentError) return { error: e.message };
+        throw e;
+      }
+    }
+    return { brief: { project: project.slug, projectName: project.name, text: brief, previous } };
+  }
+
+  /** What leaves the box of a record's brief: no raw file text, no stamps. */
+  const briefWire = (b) => ({ project: b.project, projectName: b.projectName, text: b.text, previous: b.previous ? { text: b.previous.text, addedBy: b.previous.addedBy } : null });
+
+  /** The seat text this record writes, fixed before the journal entry is saved, so a retry after a crash writes the same bytes. */
+  function stampBrief(rec) {
+    const b = rec.brief;
+    if (!b) return;
+    if (b.addedAt == null) b.addedAt = b.previous?.addedAt ?? now();
+    b.writtenRaw ??= renderSeat({ brief: b.text, addedAt: b.addedAt, addedBy: b.previous?.addedBy ?? "architect" });
+  }
+
+  const readIfFile = (file) => fs.readFile(file, "utf-8").catch((e) => (e?.code === "ENOENT" ? null : Promise.reject(e)));
+
+  /** Write the brief of `rec` into the agent folder `dir`. `{ ok: true }`, or `{ conflict: true }` when the seat isn't what the plan saw. */
+  async function applyBriefLocked(rec, dir) {
+    const b = rec.brief;
+    if (!b) return { ok: true };
+    stampBrief(rec);
+    const t = await seatTargetIn(dir, b.project, { create: true });
+    const cur = t.exists ? await readIfFile(t.file) : null;
+    if (cur === b.writtenRaw) return { ok: true };
+    if ((cur ?? null) !== (b.previous?.raw ?? null)) return { conflict: true };
+    try {
+      await writeFileAtomic(t.file, b.writtenRaw);
+    } catch (e) {
+      throw writeFailed(e);
+    }
+    return { ok: true };
+  }
+
+  /** Is the seat exactly what applying wrote (or, never written, what it was)? */
+  async function briefUntouched(rec, dir) {
+    const b = rec.brief;
+    if (!b?.writtenRaw) return true;
+    const t = await seatTargetIn(dir, b.project);
+    const cur = t.exists ? await readIfFile(t.file) : null;
+    return cur === b.writtenRaw || cur === (b.previous?.raw ?? null);
+  }
+
+  /** Put the seat back as it was before the brief: the saved file, or no file (and no empty `seats/` the brief made). `{ ok: true }` or `{ conflict: true }`. */
+  async function restoreBriefLocked(rec, dir) {
+    const b = rec.brief;
+    if (!b?.writtenRaw) return { ok: true };
+    const t = await seatTargetIn(dir, b.project);
+    const cur = t.exists ? await readIfFile(t.file) : null;
+    if (cur !== b.writtenRaw) return cur === (b.previous?.raw ?? null) ? { ok: true } : { conflict: true };
+    try {
+      if (b.previous) await writeFileAtomic(t.file, b.previous.raw);
+      else {
+        await fs.unlink(t.file);
+        await fs.rmdir(t.seatsDir).catch(() => {}); // another seat keeps it
+      }
+    } catch (e) {
+      throw writeFailed(e);
+    }
+    return { ok: true };
   }
 
   async function seatAdd(input) {
@@ -7390,6 +7580,7 @@ export function createAgentsEngine({
     outcomeLinesForJob,
     propose,
     trialPlan,
+    dispatchPrompt: buildDispatchPrompt,
     skillsInstalled,
     skillUpdatesFor,
     skillUpdatesBrief,

@@ -253,7 +253,7 @@ export function readCase(messages) {
  *   home            the box user's home (for the rulesets)
  *   scratchRoot     the private base (0700, the box user's own) where each case's folder is made with mkdtemp (default: `trialScratchRoot()` — MANTA_TRIAL_DIR, then config `trialDir`, then the OS temp folder)
  *   diskFree(dir), gitBytes(checkout)  free space where copies go / a checkout's git data size: a copy needs max(2 GiB, 3× that)
- *   agents()        the agents engine, read at call time: { bindArchitect(b, tool), trialPlan(input, {dir}) }
+ *   agents()        the agents engine, read at call time: { bindArchitect(b, tool), trialPlan(input, {dir}), dispatchPrompt({text, seat}) }
  *   oc              { createSession, sendPrompt, abortSession, deleteSessionRaw, listMessages, replyQuestion }
  *   gitRun(args, {timeoutMs?})  git through the box's own runner (src/server/gitExec.mjs; not tmux's 10 s helper) → { stdout }
  *   editConfig      the opencode config writer (an agent block per trial)
@@ -513,7 +513,9 @@ export function createAgentTrials({
           permission: buildTrialRuleset({ isolation: t.plan.meta?.isolation === "worktree" ? "worktree" : "none", dir: agentDirOf(t.id), home, policy: policyNow, sessionID: sessionId, projectPatterns: patterns }),
           metadata: withInternalMarker({ manta: { agentTrial: t.id, agentTrialCase: c.name } }),
         });
-        await oc.sendPrompt({ sessionId, text: c.task, agent: keyOf(t.id), ...(model ? { model } : {}) });
+        // a case that runs in the project the draft's brief is for is given that brief, the way a real dispatch gives a seat's brief
+        const text = t.brief && slug && t.brief.project === slug ? agents().dispatchPrompt({ text: c.task, seat: t.brief.text }) : c.task;
+        await oc.sendPrompt({ sessionId, text, agent: keyOf(t.id), ...(model ? { model } : {}) });
       } catch (e) {
         return await finish("failed", { error: `The test run couldn't start: ${String(e?.message ?? e).slice(0, 160)}` });
       }
@@ -725,6 +727,7 @@ export function createAgentTrials({
       createdAt: now(),
       plan: { meta: plan.meta },
       seat: seats.length > 0 ? seats[0] : null,
+      brief: plan.brief ? { project: plan.brief.project, text: plan.brief.text } : null, // the project brief the draft carries (checked again when it is proposed)
       aborted: false,
       settled: false,
       done,
