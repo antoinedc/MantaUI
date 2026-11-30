@@ -15,7 +15,7 @@
 /** @typedef {import("./types").FleetProject} FleetProject */
 /** @typedef {import("./types").NeedsYou} NeedsYou */
 /** @typedef {{ title: string, who: string, at: number, more: number }} DecisionCard */
-/** @typedef {{ key: string, text: string, startedAt: number, task: FleetTask }} WorkingLine */
+/** @typedef {{ key: string, text: string, startedAt: number | null, task: FleetTask }} WorkingLine */
 /** @typedef {{ agentSlug: string, name: string, lines: WorkingLine[] }} WorkingAgent */
 /** @typedef {{ slug: string, name: string, status: "waiting" | "in-progress", running: FleetTask[], working: WorkingAgent[], decision: DecisionCard | null, question: { text: string } | null, project: FleetProject | null, summary: import("./types").FleetProjectSummary | null, finishedToday: number }} ProjectSection */
 /** @typedef {{ slug: string, name: string, kind: "paused" | "summary" | "ended" | "none", text: string, at: number | null, sortAt: number | null }} QuietLine */
@@ -54,14 +54,19 @@ function cardOf(list) {
   return { title: sorted[0].title, who: sorted[0].who, at: sorted[0].at, more: sorted.length - 1 };
 }
 
+/** A line's text without a dangling separator ("Routine · Daily ronda pulse ·" → "Routine · Daily ronda pulse"): nothing follows it, so it says nothing. */
+const trimDangling = (text) => (typeof text === "string" ? text.replace(/(?:\s+[·•|:–—-]|\s*[·•|:])+\s*$/u, "").trim() : text);
+/** A start time is a real positive instant or null: a missing / 0 value must never turn into a duration since 1970. */
+const startOf = (ms) => (Number.isFinite(ms) && ms > 0 ? ms : null);
+
 /** Working now: each agent once (the one with the newest task first), then one line per running row, newest first. */
 function workingOf(running, phrases, agentName) {
   const byAgent = new Map();
-  for (const t of [...running].sort((a, b) => b.startedAt - a.startedAt)) {
+  for (const t of [...running].sort((a, b) => (startOf(b.startedAt) ?? 0) - (startOf(a.startedAt) ?? 0))) {
     const slug = t.agentSlug;
     const entry = byAgent.get(slug) ?? { agentSlug: slug, name: agentName(slug), lines: [] };
     const key = rowKeyOf(t);
-    entry.lines.push({ key, text: phrases?.[key] || t.title, startedAt: t.startedAt, task: t });
+    entry.lines.push({ key, text: trimDangling(phrases?.[key] || t.title) || t.title, startedAt: startOf(t.startedAt), task: t });
     byAgent.set(slug, entry);
   }
   return [...byAgent.values()];

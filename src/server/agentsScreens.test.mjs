@@ -1062,6 +1062,30 @@ test("fleetTasks with the box's session tree: a running chat is a row, the speci
   }
 });
 
+test("fleetTasks: a row whose session is a routine run starts when that run did; a busy chat the box has no start for has none (null, never 0)", async () => {
+  const tree = [
+    { key: "ses_run", sessionId: "ses_run", kind: "virtual", windowIndex: null, title: "Routine · Daily ronda pulse", job: null, outside: false, children: [] },
+    { key: "ses_chat", sessionId: "ses_chat", kind: "window", windowIndex: 2, title: "Pilot1 step 3", job: null, outside: false, children: [] },
+  ];
+  const f = await fixture({
+    extra: {
+      fleetSessions: () => ({
+        projects: [{ tmuxSession: "manta", defaultCwd: "/repo/site", windows: [{ index: 2, name: "Pilot1 step 3", paneCurrentPath: "/repo/site", opencodeSessionId: "ses_chat" }], tree }],
+        statusOf: () => ({ running: true, busy: true }),
+      }),
+      routines: { liveRunStarts: async () => ({ ses_run: T0 - 7 * 60_000 }), get: async () => { throw new Error("unused"); }, update: async () => ({}), createInternal: async () => ({ id: "rt" }), remove: async () => ({ deleted: true }) },
+    },
+  });
+  try {
+    await f.engine.init();
+    const t = await f.engine.fleetTasks();
+    const by = Object.fromEntries(t.running.map((r) => [r.sessionId, r.startedAt]));
+    assert.deepEqual(by, { ses_run: T0 - 7 * 60_000, ses_chat: null });
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("fleetTasks: an unreadable session tree gives job rows, never an error", async () => {
   const f = await fixture({ extra: { fleetSessions: () => { throw new Error("tree is cold"); }, sessionLines: { read: async () => { throw new Error("nope"); } } } });
   try {

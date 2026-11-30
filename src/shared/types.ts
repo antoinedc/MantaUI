@@ -4730,7 +4730,8 @@ export interface FleetTask extends FleetRowSession {
   agentSlug: string;
   project: string | null; // registry slug
   projectName: string | null;
-  startedAt: number;
+  /** When its work began; null when the box has no trustworthy start (never 0: no duration is drawn from it). */
+  startedAt: number | null;
   branch: string | null;
   askedBy: FleetAskedBy;
   /** `paused-by-you`: the box only ever pauses a task at the user's request. */

@@ -4,7 +4,7 @@
 // number the sidebar shows, what a banner says, what a card's recommendation line reads. The components stay thin.
 
 import type { AgentChange, FleetAskedBy, FleetOutcome, FleetSub, FleetTask, NeedsYou, NeedsYouReview, TaskQuestion } from "../../shared/types";
-import { formatClockTime } from "../chatUtils";
+import { formatClockTime, formatTimerDuration } from "../chatUtils";
 import { relativeAgo } from "../jobProgress";
 import { buildProjectsOverview as buildOverview, changeTodo as sharedChangeTodo, projectFactualLine as factualLine } from "../../shared/fleetProjects.mjs";
 
@@ -244,3 +244,21 @@ export const UNREACHABLE_TITLE = "Unavailable until the box is reachable";
 export const buildProjectsOverview = buildOverview;
 export type ProjectsOverviewView = NonNullable<ReturnType<typeof buildOverview>>;
 export const projectFactualLine = factualLine;
+
+/** How long a row has been working, from a real past start; null (no timer drawn) for a missing, zero, non-finite or future one. */
+export function runningFor(startedAt: number | null | undefined, now: number): string | null {
+  if (typeof startedAt !== "number" || !Number.isFinite(startedAt) || startedAt <= 0 || startedAt > now) return null;
+  return formatTimerDuration(now - startedAt);
+}
+
+/** "Updated just now" / "Updated 9 minutes ago" / "Updated 2 hours ago" / "Updated 3 days ago": the age of a project's summary, in full words. */
+export function updatedLabel(writtenAt: number, now: number): string {
+  const age = now - writtenAt;
+  if (!Number.isFinite(age) || age < 60_000) return "Updated just now";
+  const n = (value: number, unit: string) => `Updated ${value} ${unit}${value === 1 ? "" : "s"} ago`;
+  const minutes = Math.floor(age / 60_000);
+  if (minutes < 60) return n(minutes, "minute");
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return n(hours, "hour");
+  return n(Math.floor(hours / 24), "day");
+}

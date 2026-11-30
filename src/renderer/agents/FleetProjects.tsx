@@ -15,9 +15,8 @@ import { useState } from "react";
 import { AlertCircle, ChevronRight } from "lucide-react";
 import type { AgentInfo, FleetTask } from "../../shared/types";
 import { AgentBadge } from "../AgentBadge";
-import { formatTimerDuration } from "../chatUtils";
 import { relativeAgo } from "../jobProgress";
-import { fallbackAgentName, projectFactualLine, UNREACHABLE_TITLE, type ProjectsOverviewView } from "./fleetView";
+import { fallbackAgentName, projectFactualLine, runningFor, UNREACHABLE_TITLE, updatedLabel, type ProjectsOverviewView } from "./fleetView";
 
 type Section = ProjectsOverviewView["sections"][number];
 type WorkingAgent = Section["working"][number];
@@ -102,6 +101,7 @@ function Working({ working, emptyText, now, offline, infoOf, canOpen, busyId, on
                       const key = l.key;
                       // several tasks by one agent: a small dot before each line and the text indented 12 px (the mockup's `.jobs.multi`)
                       const several = a.lines.length > 1;
+                      const timer = runningFor(l.startedAt, now);
                       return (
                         <li
                           key={key}
@@ -119,7 +119,7 @@ function Working({ working, emptyText, now, offline, infoOf, canOpen, busyId, on
                             {l.text}
                           </button>
                           <span className="inline-flex items-center gap-2 text-meta tabular-nums text-text-muted">
-                            <span>{formatTimerDuration(now - l.startedAt)}</span>
+                            {timer && <span data-testid="fleet-working-timer">{timer}</span>}
                             {canOpen(l.task) && (
                               <button
                                 type="button"
@@ -151,7 +151,7 @@ const BY_TITLE = "Written by Manta from this project’s sessions, tasks, routin
 
 /**
  * The text Manta wrote for a project. A stored entry with a title (spec §13): the title (a styled paragraph — the project's name stays the
- * section's heading), the short summary, "Summary by Manta · updated …", then More details (a native <details>, collapsed unless the user
+ * section's heading), the short summary, "Updated … ago", then More details (a native <details>, collapsed unless the user
  * opened it; left out with no bullets). A stored entry with no title (an older box, or written by version 1): its `text`, as v1 drew it.
  * Nothing stored: the factual line with the state note.
  */
@@ -159,7 +159,7 @@ function SummaryBlock({ section, now, moreOpen, onMoreToggle }: { section: Secti
   const summary = section.summary;
   const agents = new Set(section.running.map((t) => t.agentSlug)).size;
   const fallback = projectFactualLine({ agents, waiting: section.status === "waiting", doneToday: section.finishedToday });
-  const by = summary?.writtenAt != null ? `Summary by Manta · updated ${relativeAgo(now - summary.writtenAt)}` : null;
+  const by = summary?.writtenAt != null ? updatedLabel(summary.writtenAt, now) : null;
   if (summary?.title && by) {
     const short = summary.short ?? summary.text ?? "";
     const bullets = (summary.details ?? []).filter((b) => b.trim() !== "");
