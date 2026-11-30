@@ -322,3 +322,49 @@ test("a handoff's own subagents are the task row's subs, not rows and not the ch
   assert.deepEqual(task.subs.map((s) => [s.title, s.status]), [["Read the schema", "in-progress"]]);
   assert.deepEqual(out.running.find((r) => r.kind === "chat").subs, []);
 });
+
+// ---- when a row's work started: a real time or none, never 0 / a future time (Fleet → Projects "Working now" timer) ----
+const startedOfRow = (status, over = {}) => {
+  const projects = [project([node("ses_chat")])];
+  const [row] = shape({ projects, status: { ses_chat: { running: true, busy: true, ...status } }, ...over }).running;
+  return row.startedAt;
+};
+
+test("a chat row's start is when the box says its running turn began", () => {
+  assert.equal(startedOfRow({ startedAt: NOW - 9 * MIN }), NOW - 9 * MIN);
+});
+
+test("a chat row the box has no start for (null / 0 / missing) says null — never 0, which the page showed as 498897h", () => {
+  assert.equal(startedOfRow({ startedAt: null }), null);
+  assert.equal(startedOfRow({ startedAt: 0 }), null);
+  assert.equal(startedOfRow({}), null);
+});
+
+test("a start in the future, or not a number, is not a start", () => {
+  assert.equal(startedOfRow({ startedAt: NOW + 5 * MIN }), null);
+  assert.equal(startedOfRow({ startedAt: Number.NaN }), null);
+});
+
+test("a row with no start of its own takes the one the box records elsewhere (a routine run's own start)", () => {
+  const sessions = { startedAtOf: (sid) => (sid === "ses_chat" ? NOW - 4 * MIN : null) };
+  const projects = [project([node("ses_chat")])];
+  const [row] = shapeFleetTasks({
+    rounds: [], now: NOW, slugOfJob: slugOf, projectOf: () => null, verdictOf: () => null, proposalWaiting: () => false, stillNeedsYou: () => false, boxRunning: 0, cap: 10,
+    sessions: { projects, statusOf: () => ({ running: true, busy: true }), agentOfSession: () => null, projectOfDir: () => null, lineOf: () => "", ...sessions },
+  }).running;
+  assert.equal(row.startedAt, NOW - 4 * MIN);
+});
+
+test("a row that is busy only through a subagent beneath it starts when that subagent's work did (the oldest running one)", () => {
+  const projects = [project([node("ses_chat", { children: [node("ses_a", { kind: "virtual", windowIndex: null }), node("ses_b", { kind: "virtual", windowIndex: null })] })])];
+  const status = { ses_chat: { running: false, busy: true }, ses_a: { running: true, busy: true, startedAt: NOW - 3 * MIN }, ses_b: { running: true, busy: true, startedAt: NOW - 20 * MIN } };
+  const [row] = shape({ projects, status }).running;
+  assert.equal(row.startedAt, NOW - 20 * MIN);
+});
+
+test("task rows keep their job's start", () => {
+  const j = job({ id: "jt", parentSessionID: "", startedAt: NOW - 2 * HOUR });
+  const projects = [project([node("ses_jt", { windowIndex: 4, job: { id: "jt", status: "running", origin: "delegate" } })], { windows: [{ index: 4, name: "x", paneCurrentPath: "/repo/site", opencodeSessionId: "ses_jt" }] })];
+  const [row] = shape({ rounds: [j], projects, status: { ses_jt: { running: true, busy: true } } }).running;
+  assert.equal(row.startedAt, NOW - 2 * HOUR);
+});

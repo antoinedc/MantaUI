@@ -817,7 +817,7 @@ describe("FleetPage", () => {
       const t = overview();
       await open({ tasks: read(t), needs: read(decision) });
       expect(q('[data-project="mantaui"] [data-testid="fleet-summary"]')?.textContent).toContain("The file browser upgrade is about a third done.");
-      expect(q('[data-project="mantaui"] [data-testid="fleet-summary"]')?.textContent).toContain("Summary by Manta · updated 12m ago");
+      expect(q('[data-project="mantaui"] [data-testid="fleet-summary"]')?.textContent).toContain("Updated 12 minutes ago");
       // nothing stored, being written
       h!.unmount();
       await open({ tasks: read(overview({ projects: [proj("mantaui", "MantaUI", { summary: { state: "writing", text: null, writtenAt: null, phrases: {} } }), proj("ethernal", "Ethernal")] })), needs: read(needs()) });
@@ -834,7 +834,39 @@ describe("FleetPage", () => {
         h!.unmount();
         await open({ tasks: read(overview({ projects: [proj("mantaui", "MantaUI", { summary: { ...stored, state } })] })), needs: read(needs()) });
         expect(q('[data-project="mantaui"] [data-testid="fleet-summary"]')?.textContent).toContain("The file browser upgrade is about a third done.");
-        expect(q('[data-project="mantaui"] [data-testid="fleet-summary"]')?.textContent).toContain("updated 12m ago");
+        expect(q('[data-project="mantaui"] [data-testid="fleet-summary"]')?.textContent).toContain("Updated 12 minutes ago");
+      }
+    });
+
+    it("Working now: the timer counts from the row's real start; a row with no start (null, 0 or in the future) shows no timer, never 498897h27m", async () => {
+      const rows = [
+        run({ jobId: "ok", title: "Real start", startedAt: NOW - 18 * MIN }),
+        run({ jobId: "nul", title: "No start", startedAt: null }),
+        run({ jobId: "zero", title: "Zero start", startedAt: 0 }),
+        run({ jobId: "fut", title: "Future start", startedAt: NOW + 5 * MIN }),
+      ];
+      await open({ tasks: read(overview({ running: rows, projects: [proj("mantaui", "MantaUI")] })), needs: read(needs()) });
+      const timer = (key: string) => q(`[data-row="${key}"] [data-testid="fleet-working-timer"]`);
+      expect(timer("ok")?.textContent).toBe("18m");
+      for (const key of ["nul", "zero", "fut"]) {
+        expect(q(`[data-row="${key}"]`)).not.toBeNull();
+        expect(timer(key)).toBeNull();
+      }
+      expect(text()).not.toMatch(/\d{5,}h/);
+    });
+
+    it("Working now: a phrase ending in a separator (a routine's title cut before its date) shows no trailing separator", async () => {
+      const rows = [run({ jobId: "rt", title: "Routine · Daily ronda pulse · ", startedAt: NOW - 2 * MIN })];
+      await open({ tasks: read(overview({ running: rows, projects: [proj("mantaui", "MantaUI")] })), needs: read(needs()) });
+      expect(q('[data-row="rt"] button')?.textContent).toBe("Routine · Daily ronda pulse");
+    });
+
+    it("the line under the summary is 'Updated …' in full words, 'Updated just now' under a minute, with no 'Summary by Manta'", async () => {
+      for (const [age, label] of [[20_000, "Updated just now"], [9 * MIN, "Updated 9 minutes ago"], [2 * 3_600_000, "Updated 2 hours ago"]] as const) {
+        await open({ tasks: read(overview({ projects: [proj("mantaui", "MantaUI", { summary: { ...stored, writtenAt: NOW - age } })] })), needs: read(needs()) });
+        expect(q('[data-project="mantaui"] [data-testid="fleet-summary"]')?.textContent).toContain(label);
+        expect(text()).not.toContain("Summary by Manta");
+        h!.unmount();
       }
     });
 
@@ -956,7 +988,7 @@ describe("FleetPage", () => {
       await h!.flush();
     };
 
-    it("AC-33: a stored v2 entry shows, in order: title, short summary, 'Summary by Manta · updated …', a collapsed native More details with the bullets as a list, then the decision card and Working now", async () => {
+    it("AC-33: a stored v2 entry shows, in order: title, short summary, 'Updated … ago', a collapsed native More details with the bullets as a list, then the decision card and Working now", async () => {
       await open({ tasks: read(v2overview()), needs: read(decision) });
       const sec = section("capo");
       const title = sec.querySelector('[data-testid="fleet-title"]');
@@ -967,7 +999,7 @@ describe("FleetPage", () => {
       const working = sec.querySelector('[data-testid="fleet-working"]');
       expect(title?.textContent).toBe("Speaker names done; audio check waits on you");
       expect(short?.textContent).toBe(SHORT);
-      expect(by?.textContent).toBe("Summary by Manta · updated 12m ago");
+      expect(by?.textContent).toBe("Updated 12 minutes ago");
       expect(before(sec.querySelector("h2"), title)).toBe(true);
       expect(before(title, short)).toBe(true);
       expect(before(short, by)).toBe(true);
@@ -1013,7 +1045,7 @@ describe("FleetPage", () => {
         expect(q(`[data-project="${slug}"] [data-testid="fleet-title"]`)).toBeNull();
         expect(more(slug)).toBeNull();
       }
-      expect(q('[data-project="mantaui"] [data-testid="fleet-summary"]')?.textContent).toBe("The file browser upgrade is about a third done.Summary by Manta · updated 12m ago");
+      expect(q('[data-project="mantaui"] [data-testid="fleet-summary"]')?.textContent).toBe("The file browser upgrade is about a third done.Updated 12 minutes ago");
       expect(q('[data-project="ethernal"] [data-testid="fleet-summary"]')?.textContent).toContain(SHORT);
     });
 
@@ -1029,7 +1061,7 @@ describe("FleetPage", () => {
         expect(q('[data-project="mantaui"] [data-testid="fleet-title"]')?.textContent).toBe("Speaker names done; audio check waits on you");
         expect(q('[data-project="mantaui"] [data-testid="fleet-short"]')?.textContent).toBe(SHORT);
         expect([...more("mantaui")!.querySelectorAll("li")]).toHaveLength(3);
-        expect(q('[data-project="mantaui"] [data-testid="fleet-summary-by"]')?.textContent).toContain("updated 12m ago");
+        expect(q('[data-project="mantaui"] [data-testid="fleet-summary-by"]')?.textContent).toContain("Updated 12 minutes ago");
       }
     });
 

@@ -2476,3 +2476,15 @@ test("scheduledWork: a run that failed without a report carries its status but n
   assert.equal(last.title, null);
   assert.doesNotMatch(JSON.stringify(last), /Bearer|SECRET/);
 });
+
+test("liveRunStarts: a running run's session id → the instant that run started; finished runs are not listed (Fleet's Working now timer)", async () => {
+  const w = makeWorld({ concurrency: 5 });
+  const r = await w.make();
+  const done = await finishedRun(w, r);
+  const live = (await w.engine.runNow(r.id)).run;
+  await w.engine.drain();
+  const started = w.run(live.id);
+  assert.ok(started.startedAt > 0);
+  assert.deepEqual(await w.engine.liveRunStarts(), { [started.sessionID]: started.startedAt });
+  assert.equal(done.sessionID in (await w.engine.liveRunStarts()), false);
+});
