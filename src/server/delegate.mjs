@@ -40,6 +40,7 @@ import { SPECIALIST_TASK_TOOLS } from "../shared/researchTools.mjs";
 import { ARCHITECT_TRIAL_TOOLS, ARCHITECT_SKILL_TOOLS } from "../shared/agentsShared.mjs";
 import { decisionLines, decisionFromForm, waitingLine, TASK_GONE, TASK_PAUSED } from "./taskDecision.mjs";
 import { readJsonSync, writeJsonAtomic, createMutex } from "./jsonStore.mjs";
+import { createFileSnapshotCache } from "./fileSnapshot.mjs";
 import {
   readProgressRecord as defaultReadProgress,
   clearProgress as defaultClearProgress,
@@ -201,8 +202,18 @@ export async function loadJobsStrict(path = STORE_PATH) {
   return parsed.jobs;
 }
 
+// The shared, frozen, parsed job list for READ-ONLY callers (see fileSnapshot.mjs): re-read only when the file changed.
+// A caller that mutates the records and saves them must use `loadJobs` (its own fresh parse), never this.
+const jobsSnapshot = createFileSnapshotCache({ select: (parsed) => (Array.isArray(parsed?.jobs) ? parsed.jobs : []) });
+export async function loadJobsShared(path = STORE_PATH) {
+  return jobsSnapshot.get(path, EMPTY_JOBS);
+}
+const EMPTY_JOBS = Object.freeze([]);
+export const jobsSnapshotStats = () => jobsSnapshot.stats;
+
 export async function saveJobs(jobs, path = STORE_PATH) {
   await writeJsonAtomic(path, JSON.stringify({ jobs }, null, 2));
+  jobsSnapshot.invalidate(path); // the shared snapshot too: an mtime can repeat within one clock tick
   ownerIndexCache.delete(path); // every in-process write drops the index (an mtime can repeat within one clock tick)
 }
 
@@ -5170,7 +5181,8 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       // a task an agent started from its own conversation (agent chat tasks): the project it runs in, where it started, the project its
       // knowledge pin must be (the launch is refused otherwise) and the seat it owes once its launch is confirmed
       ...(seatAddedOf(input?.project, "slug", "name") ? { project: seatAddedOf(input.project, "slug", "name") } : {}),
-      ...(input?.startedFrom === "agent-chat" ? { startedFrom: "agent-chat" } : {}),
+      // "lead-handoff": the lead handed it to a project other than its chat's (agents `handoff` with `project`)
+      ...(input?.startedFrom === "agent-chat" || input?.startedFrom === "lead-handoff" ? { startedFrom: input.startedFrom } : {}),
       ...(typeof input?.knowledgeProject === "string" && input.knowledgeProject ? { knowledgeProject: input.knowledgeProject } : {}),
       ...(seatAddedOf(input?.seatOwed) ? { seatOwed: seatAddedOf(input.seatOwed) } : {}),
       // never post this job's result (a refresh task runs under a headless session nobody reads); inherited by every round
@@ -6354,7 +6366,8 @@ export function createDelegateEngine(baseDeps) {
       epoch: baseDeps.epoch,
       liveness,
       publish: (evt) => baseDeps.publish?.(evt),
-      load: async () => (await (baseDeps.load ?? loadJobs)()) ?? [],
+      // read-only (finds one record and builds its view): the shared snapshot, unless a loader is injected
+      load: async () => (await (baseDeps.load ?? (() => loadJobsShared(baseDeps.storePath ?? STORE_PATH)))()) ?? [],
       setTimer,
       clearTimer,
     });
@@ -6606,7 +6619,8 @@ export function createDelegateEngine(baseDeps) {
     liveness,
     jobViews,
     /** The raw job records (no progress reads) — the cheap read behind the read-only-job guard. */
-    loadRecords: async () => (await (deps.load ?? loadJobs)()) ?? [],
+    // Read-only callers only (the shared, frozen snapshot): anything that mutates + saves must use its own fresh `load`.
+    loadRecords: async () => (await (deps.load ?? (() => loadJobsShared(deps.storePath ?? STORE_PATH)))()) ?? [],
     /** The raw job records, throwing when the store can't be read (a missing file is `[]`) — the lead's checks use it. */
     loadRecordsStrict: async () => (await admitLoader(deps)()) ?? [],
     startSweeper: (opts) => startSweeper(deps, opts),

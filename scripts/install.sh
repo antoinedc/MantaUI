@@ -408,6 +408,12 @@ resolve_anthropic_cli_version() {
     printf '%s' "$floor"
   fi
 }
+
+# heap_snapshot_dir — where V8 writes the snapshot: <state home>/.manta/heap-snapshots,
+# the same state-home rule self-update uses (MANTA_STATE_HOME first, else $HOME).
+heap_snapshot_dir() {
+  printf '%s/.manta/heap-snapshots\n' "${MANTA_STATE_HOME:-$HOME}"
+}
   # >>> END GENERATED — scripts/sync-release-fallback.mjs — do not edit by hand <<<
 fi
 
@@ -1202,6 +1208,7 @@ main() {
       -e "s|@@AUTH_DIR@@|$AUTH_DIR|g" \
       -e "s|@@AGENT_PATH@@|$(launchd_agent_path)|g" \
       -e "s|@@ANTHROPIC_CLI_VERSION@@|$(resolve_anthropic_cli_version)|g" \
+      -e "s|@@HEAP_SNAPSHOT_DIR@@|$(heap_snapshot_dir)|g" \
       -e "s|@@MANTA_CHANNEL@@|${MANTA_CHANNEL:-prod}|g" \
       "$src" > "$dest"
     # The opencode plist carries OPENCODE_PASSWORD (K1) — owner-only.
@@ -1420,6 +1427,7 @@ main() {
       -e "s|@@MANTA_PORT@@|$MANTA_PORT|g" \
       -e "s|@@MANTA_TAILNET_HOST@@|${TAILNET_BIND_HOSTS:-}|g" \
       -e "s|@@AGENT_PATH@@|$(launchd_agent_path)|g" \
+      -e "s|@@HEAP_SNAPSHOT_DIR@@|$(heap_snapshot_dir)|g" \
       -e "s|@@MANTA_CHANNEL@@|${MANTA_CHANNEL:-prod}|g" \
       "$UNIT_SRC" > "$UNIT_DIR/manta-server.service"
 
@@ -1447,7 +1455,9 @@ main() {
   else
     warn "systemctl not found (not a systemd host?). Starting the server in the background instead."
     warn "It will NOT survive reboot — set up your own supervisor for that."
-    ( MANTA_MOBILE_HOST=127.0.0.1 MANTA_MOBILE_PORT="$MANTA_PORT" MANTA_TAILNET_HOST="${TAILNET_BIND_HOSTS:-}" nohup "$NODE" "$MANTA_HOME/src/server/index.mjs" >"$AUTH_DIR/server.log" 2>&1 & )
+    # Same --diagnostic-dir as the systemd unit and the LaunchAgent (the three supervisors must agree).
+    mkdir -p -m 700 "$(heap_snapshot_dir)" 2>/dev/null || true
+    ( MANTA_MOBILE_HOST=127.0.0.1 MANTA_MOBILE_PORT="$MANTA_PORT" MANTA_TAILNET_HOST="${TAILNET_BIND_HOSTS:-}" nohup "$NODE" --diagnostic-dir="$(heap_snapshot_dir)" "$MANTA_HOME/src/server/index.mjs" >"$AUTH_DIR/server.log" 2>&1 & )
     SERVER_MANAGED=nohup
   fi
 

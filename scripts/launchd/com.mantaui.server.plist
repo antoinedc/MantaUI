@@ -26,9 +26,14 @@
 <dict>
   <key>Label</key>
   <string>com.mantaui.server</string>
+  <!-- ProgramArguments: node, then the diagnostic-dir flag (2026-11-30): where V8 puts the ONE heap snapshot the server asks
+       for at start (v8.setHeapSnapshotNearHeapLimit, only when the disk has room: src/server/heapSnapshots.mjs). The
+       directory is 0700, kept small by the server, may hold secrets, never uploaded. The heap LIMIT is unchanged.
+       Existing boxes are patched by ensure_server_heap_snapshots (scripts/lib/release.sh). -->
   <key>ProgramArguments</key>
   <array>
     <string>@@NODE_BIN@@</string>
+    <string>--diagnostic-dir=@@HEAP_SNAPSHOT_DIR@@</string>
     <string>@@MANTA_HOME@@/src/server/index.mjs</string>
   </array>
   <key>WorkingDirectory</key>

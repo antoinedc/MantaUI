@@ -114,6 +114,25 @@ html, body, #root {
   .manta-explorer-split[data-animating] > [data-panel] { transition: none; }
 }
 
+/* SlidePanel (Fleet's Details): the same slide on the same tokens, for a panel that
+   is not part of a resizable split. Closed = width 0; `data-open` = its width.
+   Below 720 px of the container beside it, it takes the whole container (cqw: the
+   nearest container-type ancestor). */
+.manta-slide-panel {
+  --slide-w: 400px;
+  flex: none;
+  width: 0;
+  overflow: hidden;
+  transition: width var(--motion-base) var(--ease-out);
+}
+.manta-slide-panel[data-open] { width: var(--slide-w); }
+@container (max-width: 719px) {
+  .manta-slide-panel { --slide-w: 100cqw; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .manta-slide-panel { transition: none; }
+}
+
 /* The recording state dot's own pulse (BET-836): opacity 1 -> 0.25 -> 1,
    1.4 s ease-in-out, infinite. Suppressed under reduced-motion — the dot is
    decorative (the waveform + timer carry the live signal). Paused applies no

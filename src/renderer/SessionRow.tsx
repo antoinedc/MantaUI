@@ -117,6 +117,11 @@ const NAME_MARQUEE_SELECTED = "flex-1 min-w-0 text-label font-semibold text-text
 // so revealing it shifts nothing).
 const AGE_CHROME = "shrink-0 min-w-[20px] text-right font-mono tabular-nums text-micro text-text-quiet";
 
+/** The sidebar's status dot, on its own: Fleet → Projects draws its "In progress" with `status="run"` (blue, ringed, pulsing; the global reduced-motion rule stops `animate-pulse`). */
+export function SessionDot({ status, title }: { status: SessionStatus; title?: string }) {
+  return <span data-testid="session-dot" data-status={status} className={`${DOT_BASE} ${DOT[status]}`} title={title} aria-hidden="true" />;
+}
+
 export function SessionRow({
   status,
   selected = false,
@@ -189,7 +194,7 @@ export function SessionRow({
       onContextMenu={onContextMenu}
       className={row}
     >
-      <span className={`${DOT_BASE} ${DOT[status]}`} title={statusTitle} aria-hidden="true" />
+      <SessionDot status={status} title={statusTitle} />
       {marquee ? (
         <MarqueeLabel className={selected ? NAME_MARQUEE_SELECTED : NAME_MARQUEE}>
           {name}

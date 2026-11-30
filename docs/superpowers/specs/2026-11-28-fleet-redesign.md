@@ -196,13 +196,20 @@ level of a **session** (a chat like the one they are in, or a top-level backgrou
 it is doing now, the same line the background job card shows.
 
 **What a row is.** One row per *working top-level session*, decided from the session graph the sidebar already uses (`Project.tree`:
-job records, opencode `parentID`, `session_link`; `sessionStatus.mjs`). A root of the tree is a row when its status says `busy` (its own
-turn, or anything beneath it, is running). Everything beneath a root (subagents, helper jobs, handoffs started from it) is never a row:
-it is listed in that row's Details as `title + status`. A root with nothing running but a job beneath it **paused by the user** is a row
-too ("Paused by you"); its Details carries Resume on each paused job. Terminal windows (no session) and sessions the tree hides (internal,
-the CTO conversation) are never rows. A running or paused *specialist* job whose session is not in any tree (a routine run, a refresh /
-check-up task, a tree that is not hydrated yet) is folded under the root of its parent session when that is in the tree, else it is a
-row of its own (a task row, as before). Nothing is inferred: a job with neither a placed session nor a placed parent is its own row.
+job records, opencode `parentID`, `session_link`; `sessionStatus.mjs`). A root of the tree is a row when it is doing work of its own:
+its own turn is running (`running`), or a subagent / session beneath it that is not an agent task is. Terminal windows (no session) and
+sessions the tree hides (internal, the CTO conversation) are never rows.
+
+**Amended 2026-11-29 (Fleet: missing agent rows).** Every *running or paused agent task* (a specialist job: a handoff from Manta, a
+task an agent started from its own conversation, a routine's run) is **its own `task` row**, whatever it hangs under in the tree. It
+is the AGENT's row (Dev, Architect, …), with the task's title, its own one-liner and its project, and Stop / Resume apply to it. It is
+never folded into the row of the session that started it, so a handoff from Manta shows as Dev working on that task, not as "Manta".
+The starting session keeps a row only while it works itself: a `busy` that comes only from agent tasks beneath it does not make it a
+row (it would say "Manta" for work Dev is doing). Subagents and helper sessions that are *not* agent tasks stay in their row's `subs`;
+an agent task's own subagents are *its* row's `subs`; a finished agent task stays a "finished" item in its parent's `subs` (Ended
+today still groups per session, below). A paused agent task is a "Paused by you" task row. A specialist job whose session is not in
+any tree is a task row of its own, as before. (The earlier text folded every job beneath a session into that session's row; that hid
+the agent doing the work.)
 
 **Kind.** `kind: "chat"` (a root that is a plain window/session: status "In progress" while busy) or `"task"` (the row *is* a job: a
 top-level job window, or an orphan job; it has `jobId`, Stop and Resume as before).
@@ -243,7 +250,7 @@ subs?: FleetSub[];                // what runs beneath it (title + status); paus
 // FleetEnded (ended[]) gains: key, kind, sessionId, window, subs (the ended jobs of that session)
 ```
 `jobId` of a chat row is `""` (nothing to stop, nothing to resume at row level); Stop is only offered on a task row, Resume on a
-task row and on a paused sub item.
+task row and on a paused sub item. The whole text block of a row (title and one-liner) opens Details.
 
 **Fresh data.** The page refetches on the `agentFleet` hint; the box now also publishes that hint (throttled to one per 2 s) when a
 session's status frame or a progress report changes (`fleetHints.mjs`), so a chat starting to work shows up without a job event.

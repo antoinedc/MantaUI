@@ -92,6 +92,7 @@ export const SHELL_POLL_MS = 250;
 // Bounds of the in-flight streamed-text store (`inFlightText`).
 export const IN_FLIGHT_MAX_CHARS = 200_000; // per part
 export const IN_FLIGHT_MAX_SESSIONS = 64;
+const ENDED_TOOLS_KEPT = 500; // per session, see releaseEndedTool
 
 // ---------------------------------------------------------------------------
 // The pending-user-message list (K2/K3) — pure core.
@@ -649,6 +650,21 @@ export function createStreamInterpreter({
       status: ok ? "completed" : "error",
     });
     noteMessageChanged(sid, d.assistantMessageID ?? tool.messageID);
+    releaseEndedTool(st, tool);
+  }
+
+  // A session lives as long as its window, and every tool call used to stay in `st.tools` with its whole input (a written
+  // file, a diff, a script) for that whole time. Once a tool has ended the entry only has to dedupe a repeated event and
+  // answer the subagent count, so the input and any output text are let go, and only a bounded tail of ended entries is kept.
+  function releaseEndedTool(st, tool) {
+    tool.input = {};
+    delete tool.output;
+    tool.hint = null; // the card header IS the command for a shell call: its last frame and ledger update are already out
+    if (st.tools.size <= ENDED_TOOLS_KEPT) return;
+    for (const [id, t] of st.tools) {
+      if (st.tools.size <= ENDED_TOOLS_KEPT) break;
+      if (t.ended && !t.poll) st.tools.delete(id);
+    }
   }
 
   // ---- the pending-user-message list (K3) ---------------------------------------

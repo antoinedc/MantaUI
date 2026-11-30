@@ -25,10 +25,15 @@ import { isAbsolute, join, resolve, sep } from "node:path";
 import { ARCHITECT_TRIAL_TOOLS, ARCHITECT_SKILL_TOOLS } from "../shared/agentsShared.mjs";
 import { questionFromForm } from "../shared/opencodeV2.mjs";
 import { withInternalMarker } from "./internalSessionMarker.mjs";
+<<<<<<< HEAD
 import { jobRules, DENIAL_TEXT_RE, isInsideMantaFolders, taskPromptSection } from "./autonomy.mjs";
 import { buildJobPrompt, buildReadOnlyAgentRuleset, buildWorktreeAgentRuleset, normalizeJobRuleset, withResearchToolAllows } from "./delegate.mjs";
 import { withResearchGuidance } from "./researchLibrary.mjs";
 import { buildReport, bytesOf, instructionFiles, withPart } from "./contextReport.mjs";
+=======
+import { jobRules, DENIAL_TEXT_RE, isInsideMantaFolders } from "./autonomy.mjs";
+import { buildReadOnlyAgentRuleset, buildWorktreeAgentRuleset, normalizeJobRuleset, withResearchToolAllows } from "./delegate.mjs";
+>>>>>>> origin/main
 
 /**
  * The hash of a draft's complete resulting file set: `{ "agent.md": <text>, "skills/<name>/<path>": <text>, … }`. ONE function,
@@ -575,7 +580,11 @@ export function createAgentTrials({
           permission: buildTrialRuleset({ isolation: t.plan.meta?.isolation === "worktree" ? "worktree" : "none", dir: agentDirOf(t.id), home, policy: policyNow, sessionID: sessionId, projectPatterns: patterns }),
           metadata: withInternalMarker({ manta: { agentTrial: t.id, agentTrialCase: c.name } }),
         });
+<<<<<<< HEAD
         await oc.sendPrompt({ sessionId, text: given.text, agent: keyOf(t.id), ...(model ? { model } : {}) });
+=======
+        await oc.sendPrompt({ sessionId, text: c.task, agent: keyOf(t.id), ...(model ? { model } : {}) });
+>>>>>>> origin/main
       } catch (e) {
         return await finish("failed", { error: `The test run couldn't start: ${String(e?.message ?? e).slice(0, 160)}` });
       }

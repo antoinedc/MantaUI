@@ -244,6 +244,7 @@ function ReviewItem({ item, info, offline, onDone, onChanged }: { item: Base & {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const part = useMemo(() => reviewPart(review), [review]);
+  const decision = review.decision?.questions ?? [];
   const done = async () => {
     if (busy) return;
     setBusy(true);
@@ -270,6 +271,26 @@ function ReviewItem({ item, info, offline, onDone, onChanged }: { item: Base & {
       error={error}
     >
       <fieldset disabled={offline} title={offline ? UNREACHABLE_TITLE : undefined} className="m-0 min-w-0 border-0 p-0">
+        {decision.length > 0 && (
+          <div data-testid="needs-you-decision" className="mb-3 flex flex-col gap-3">
+            {decision.map((d, i) => (
+              <div key={i} className="min-w-0">
+                <p className="m-0 break-words text-body font-medium leading-normal text-text">{d.question}</p>
+                {d.options.length > 0 && (
+                  <ul className="m-0 mt-1 flex list-none flex-col gap-1 p-0 text-label leading-snug text-text-muted">
+                    {d.options.map((o, n) => (
+                      <li key={n} className="break-words">
+                        <span className="font-medium text-text">{sayOption(o.label)}</span>
+                        {o.description ? ` — ${o.description}` : ""}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {d.multiple && <p className="m-0 mt-1 text-meta text-text-muted">Several options may be chosen.</p>}
+              </div>
+            ))}
+          </div>
+        )}
         <BackgroundResultCard part={part} />
         <div className="mt-1 flex justify-end">
           <button

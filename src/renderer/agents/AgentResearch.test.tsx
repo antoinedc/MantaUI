@@ -149,3 +149,80 @@ describe("AgentResearch", () => {
     expect(pane().querySelector('[role="group"]')).toBeNull();
   });
 });
+
+// The sources line at the top of the Research tab (research layer US5; docs/screens/research/profile-and-suggestion.html, decisions.md §18-20):
+// what every agent on this box searches, in order, and how big the library is. Read-only, with a link to Settings.
+describe("AgentResearch — the sources line", () => {
+  let h: Harness | null = null;
+  const { onChanged, take } = useHarnessLifecycle();
+  const LINE = {
+    sources: [{ id: "bookface", name: "Bookface (YC) search", private: true }, { id: "web", name: "Web search", private: false }, { id: "github", name: "GitHub", private: false }],
+    library: { entries: 214, savedByAgent: 12 },
+  };
+  async function open(p: AgentProfile) {
+    installMockApi({});
+    h = take(mount(<AgentResearch profile={p} onChanged={onChanged} />));
+    await h.flush();
+  }
+  const line = () => h!.container.querySelector<HTMLElement>('[data-testid="profile-sources"]');
+  const text = (el: Element | null) => (el?.textContent ?? "").replace(/\s+/g, " ").trim();
+  const names = () => [...line()!.querySelectorAll("ol li")].map((li) => li.firstChild?.textContent?.trim());
+
+  it("AC-5.1: the enabled sources in priority order with the private ones marked, and 'N entries · M saved by <agent>'", async () => {
+    await open(profile([entry()], { info: info({ name: "Dev", slug: "dev" }), researchLine: LINE }));
+    const items = [...line()!.querySelectorAll("ol li")];
+    expect(names()).toEqual(["Bookface (YC) search", "Web search", "GitHub"]);
+    expect(text(items[0])).toContain("(private)");
+    expect(text(items[1])).not.toContain("private");
+    expect([...line()!.querySelectorAll("dt")].map((d) => d.textContent)).toEqual(["Searches, in order", "Library"]);
+    expect(text(line()!.querySelectorAll("dd")[1])).toBe("214 entries · 12 saved by Dev");
+    expect(line()!.querySelector("h2")!.textContent).toBe("What Dev searches");
+    const main = h!.container.querySelector('[data-testid="profile-main"]')!;
+    expect(main.firstElementChild).toBe(line());
+  });
+
+  it("the Architect gets the same line", async () => {
+    await open(profile([entry()], { info: info({ name: "Architect", slug: "architect", role: "architect", builtIn: true }), researchLine: { ...LINE, library: { entries: 214, savedByAgent: 61 } } }));
+    expect(text(line()!.querySelectorAll("dd")[1])).toBe("214 entries · 61 saved by Architect");
+  });
+
+  it("an agent that saved nothing yet says so; a library that couldn't be read leaves the Library row out", async () => {
+    await open(profile([], { researchLine: { sources: LINE.sources, library: { entries: 0, savedByAgent: 0 } } }));
+    expect(text(line()!.querySelectorAll("dd")[1])).toBe("0 entries · none saved by SEO yet");
+    h!.unmount();
+    await open(profile([], { researchLine: { sources: LINE.sources, library: null } }));
+    expect([...line()!.querySelectorAll("dt")].map((d) => d.textContent)).toEqual(["Searches, in order"]);
+  });
+
+  it("AC-5.3: with the web off it isn't listed, and the line says the web is off", async () => {
+    await open(profile([entry()], { researchLine: { sources: LINE.sources.filter((s) => s.id !== "web"), library: LINE.library } }));
+    expect(names()).toEqual(["Bookface (YC) search", "GitHub"]);
+    expect(text(line())).toContain("Web is off");
+  });
+
+  it("with the web on there is no 'Web is off'", async () => {
+    await open(profile([entry()], { researchLine: LINE }));
+    expect(text(line())).not.toContain("Web is off");
+  });
+
+  it("AC-5.2: says it's the same for every agent, links to Settings → Research sources, and has no edit control", async () => {
+    await open(profile([entry()], { researchLine: LINE }));
+    expect(text(line())).toContain("The same for every agent on this box.");
+    const opened: string[] = [];
+    const on = (e: Event) => opened.push((e as CustomEvent<{ section: string }>).detail.section);
+    window.addEventListener("manta-open-settings", on);
+    const link = [...line()!.querySelectorAll("button")].find((b) => text(b) === "Change in Settings → Research sources")!;
+    expect(link).toBeTruthy();
+    await clickEl(h!, link);
+    window.removeEventListener("manta-open-settings", on);
+    expect(opened).toEqual(["research"]);
+    expect(line()!.querySelectorAll("button")).toHaveLength(1);
+    expect(line()!.querySelector("input, select, textarea, [role=switch]")).toBeNull();
+  });
+
+  it("an older box (no researchLine) draws nothing and the tab is as before", async () => {
+    await open(profile([entry()]));
+    expect(line()).toBeNull();
+    expect(h!.container.querySelector('[data-testid="research-entries"]')).toBeTruthy();
+  });
+});

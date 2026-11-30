@@ -254,6 +254,25 @@ describe("NeedsYouPage", () => {
     expect(q('[data-testid="needs-you-done"]')?.textContent).toContain("Marked as done");
   });
 
+  it("a decision item shows the question itself — its text, each option with its description — above the task's report", async () => {
+    const decision = { questions: [{ question: "Ship it on the free tier or the paid one?", options: [{ label: "Free tier (Recommended)", description: "no cost" }, { label: "Paid tier", description: "" }], multiple: false }] };
+    await open(data({ reviews: [review({ decision })] }));
+    const block = q('[data-testid="needs-you-decision"]')!;
+    expect(block).toBeTruthy();
+    expect(block.textContent).toContain("Ship it on the free tier or the paid one?");
+    expect(block.textContent).toContain("Free tier (recommended)");
+    expect(block.textContent).toContain("no cost");
+    expect(block.textContent).toContain("Paid tier");
+    const card = q('[data-testid="background-result-card"]')!;
+    expect(block.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("a decision item with no stored question shows no question block (only the report and Done)", async () => {
+    await open(data({ reviews: [review()] }));
+    expect(q('[data-testid="needs-you-decision"]')).toBeNull();
+    expect(q('[data-testid="background-result-card"]')).toBeTruthy();
+  });
+
   it("a refused Done is shown and nothing is reloaded", async () => {
     await open(data({ reviews: [review()] }), {}, { agentsReviewDone: () => Promise.reject(new Error("Couldn't save")) });
     await click(btn(items()[0], "Done"));

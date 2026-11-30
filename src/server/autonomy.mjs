@@ -564,7 +564,11 @@ export function taskPromptSection(policy, projectEntries = []) {
   if (ask.length > 0) limits.push(`Needs the user's go-ahead (don't do it and don't try another way): ${ask.join("; ")}.`);
   if (never.length > 0) limits.push(`Not allowed at all (don't try another way): ${never.join("; ")}.`);
   if (tell.length > 0) limits.push(`Allowed (do them when the task needs them), but list them in your report: ${tell.join("; ")}.`);
-  limits.push("Merging is never part of a task; the lead does that.", "");
+  limits.push(
+    "Merging is never part of a task; the lead does that. Putting your work into another branch (merging a pull request, pushing to main or master) is a merge. " +
+      "Bringing main into your own branch (git merge origin/main, git pull, rebasing onto main) is allowed and is not a merge.",
+    "",
+  );
   const meant = [...TASK_KINDS.filter((k) => decide(k, policy) !== "auto"), "merge"];
   limits.push(
     "What these mean:",
@@ -610,6 +614,25 @@ function kindOfWord(raw) {
   return ACTION_ALIASES[w] ?? null;
 }
 
+// "Merge" is only putting the task's OWN work into someone else's branch. Taking someone else's work into its own branch
+// (`git merge origin/main`, `git pull`, a rebase onto main) is an ordinary update and never a merge. Commands need no
+// help (MERGE_PATTERNS only match a PR merge or a push to main/master); this reads the task's own words.
+const MAIN_NAME = String.raw`(?:(?:origin|upstream)[/ ])?(?:main|master|trunk)\b|(?:the )?default branch|production|prod\b`;
+// the work goes TO main: "pushed to main", "merged my branch into main", "landed on main"
+const INTO_MAIN_RE = new RegExp(String.raw`\b(?:push\w*|land\w*|ship\w*|fast-forward\w*|merg\w*)\b[^.;]*?\b(?:to|into|onto|on)\s+(?:the\s+)?(?:${MAIN_NAME})`, "i");
+// merging a pull request (as opposed to merging main into a branch that belongs to one)
+const MERGE_PR_RE = /\bmerg\w*\s+(?:the\s+|my\s+|its\s+|this\s+|our\s+)?(?:pr|pull request|mr|merge request)\b/i;
+// main taken IN: "merged main", "pulled origin/main", "rebased onto main", "updated my branch from main"
+const MAIN_TAKEN_IN_RE = new RegExp(String.raw`\b(?:merg\w*|pull\w*|rebas\w*|sync\w*|updat\w*|brought|bring\w*|took|tak\w*|fetch\w*|caught up)\b[^.;]*?\b(?:${MAIN_NAME})`, "i");
+
+/** Does a task's own description of a step say it brought main (or another branch's work) into its own branch? */
+export function isOwnBranchUpdate(summary) {
+  const t = String(summary ?? "");
+  if (!t) return false;
+  if (INTO_MAIN_RE.test(t) || MERGE_PR_RE.test(t)) return false;
+  return MAIN_TAKEN_IN_RE.test(t);
+}
+
 const REPORT_HEADING_RE = new RegExp(`^\\s{0,3}#{1,4}\\s*${SELF_REPORT_HEADING.toLowerCase()}\\s*:?\\s*$`, "i");
 const SELF_LINE_RE = /^\s*[-*]\s*(did|blocked)\s*:\s*(.+)$/i;
 const SELF_NONE_RE = /^\s*[-*]\s*none\.?\s*$/i;
@@ -627,6 +650,7 @@ export function parseSelfReport(text) {
   });
   if (at < 0) return out;
   let none = false;
+  let sawOwnUpdate = false;
   for (const line of lines.slice(at + 1)) {
     if (/^\s{0,3}#/.test(line)) break;
     if (!line.trim()) continue;
@@ -642,10 +666,14 @@ export function parseSelfReport(text) {
     const what = cut ? rest.slice(cut.index + cut[0].length) : "";
     const kind = kindOfWord(action);
     if (!kind) continue;
+    if (kind === "merge" && isOwnBranchUpdate(what)) {
+      sawOwnUpdate = true;
+      continue;
+    }
     const list = m[1].toLowerCase() === "did" ? out.did : out.blocked;
     if (list.length < MAX_ACTIONS) list.push({ kind, summary: sanitizeSummary(what, kind) });
   }
-  if (out.did.length > 0 || out.blocked.length > 0) out.state = "present";
+  if (out.did.length > 0 || out.blocked.length > 0 || sawOwnUpdate) out.state = "present";
   else if (none) out.state = "none";
   return out;
 }

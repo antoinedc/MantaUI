@@ -109,3 +109,7 @@ export function sandboxStateHome() {
 // it before the first test file is evaluated (module-level `statePath(...)`
 // constants are therefore computed against the sandbox, not against $HOME).
 sandboxStateHome();
+
+// Shared store snapshots (src/server/fileSnapshot.mjs) are frozen all the way down under the test runners, so a read-only
+// caller that mutates one fails a test instead of corrupting every other reader; production freezes the list + records only.
+process.env.MANTA_FREEZE_SNAPSHOTS = "1";
