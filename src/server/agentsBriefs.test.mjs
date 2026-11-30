@@ -156,7 +156,7 @@ test("a new agent proposed with a brief: the server picks the project (the task'
     assert.equal(parseSeatText(seat, 0).addedBy, "architect");
     assert.doesNotMatch(await readFile(join(f.root, "gtm-strategist", "agent.md"), "utf-8"), /Hexproof/, "the brief is not in the instructions");
     // Undo takes the brief out with the agent
-    const undone = await f.engine.undoChange(r.change.id);
+    const undone = await f.engine.undo(r.change.id);
     assert.equal(undone.state, "undone", undone.error);
     assert.equal(await ok(join(f.root, "gtm-strategist")), false, "the agent and its seat are gone");
   } finally {
@@ -171,7 +171,7 @@ test("an update that carries a brief writes the project's seat; Undo takes the s
     const applied = await released(f, r);
     assert.equal(applied.state, "applied", applied.error);
     assert.equal(parseSeatText(await seatText(f, "dev"), 0).brief, BRIEF);
-    const undone = await f.engine.undoChange(r.change.id);
+    const undone = await f.engine.undo(r.change.id);
     assert.equal(undone.state, "undone", undone.error);
     assert.equal(await ok(seatPath(f, "dev")), false, "no seat existed before: none now");
   } finally {
@@ -188,7 +188,7 @@ test("an update that carries a brief writes the project's seat; Undo takes the s
     assert.equal((await released(g, r)).state, "applied");
     assert.equal(parseSeatText(await seatText(g, "dev"), 0).brief, BRIEF);
     assert.equal(parseSeatText(await seatText(g, "dev"), 0).addedBy, "handoff", "who made the seat is kept");
-    assert.equal((await g.engine.undoChange(r.change.id)).state, "undone");
+    assert.equal((await g.engine.undo(r.change.id)).state, "undone");
     assert.equal(await seatText(g, "dev"), empty, "byte for byte");
   } finally {
     await g.cleanup();
@@ -227,12 +227,12 @@ test("a brief the user wrote is never silently replaced: the card shows old and 
         assert.equal(after.state, "pending");
         assert.equal(after.reason, "ask");
         assert.equal(await seatText(f, "dev"), user, "pending: the user's brief is still there until the click");
-        assert.equal((await f.engine.applyChange(r.change.id)).state, "applied");
+        assert.equal((await f.engine.apply(r.change.id)).state, "applied");
       } else {
         assert.equal(after.state, "applied");
       }
       assert.equal(parseSeatText(await seatText(f, "dev"), 0).brief, BRIEF);
-      assert.equal((await f.engine.undoChange(r.change.id)).state, "undone");
+      assert.equal((await f.engine.undo(r.change.id)).state, "undone");
       assert.equal(await seatText(f, "dev"), user, `${level}: the user's own file is back byte for byte`);
     } finally {
       await f.cleanup();
@@ -247,14 +247,14 @@ test("held / pending / discarded: nothing is written to the seat before the clic
     const pending = await released(f, r);
     assert.equal(pending.state, "pending");
     assert.equal(await ok(join(f.root, "gtm-strategist")), false, "nothing before the click");
-    const d = await f.engine.discardChange(r.change.id);
+    const d = await f.engine.discard(r.change.id);
     assert.equal(d.state, "discarded");
     assert.equal(await ok(join(f.root, "gtm-strategist")), false);
     // the same for an update
     const u = await propose(f, { action: "update", agent: "dev", draft: { brief: BRIEF } });
     assert.equal((await released(f, u)).state, "pending");
     assert.equal(await ok(seatPath(f, "dev")), false);
-    assert.equal((await f.engine.discardChange(u.change.id)).state, "discarded");
+    assert.equal((await f.engine.discard(u.change.id)).state, "discarded");
     assert.equal(await ok(seatPath(f, "dev")), false);
   } finally {
     await f.cleanup();
@@ -362,7 +362,7 @@ test("Undo refuses, changing nothing, when the brief was edited after the change
     assert.equal((await released(f, r)).state, "applied");
     const mine = await seatText(f, "dev");
     await writeFile(seatPath(f, "dev"), renderSeat({ brief: "The user rewrote it.", addedAt: 1, addedBy: "architect" }));
-    const undone = await f.engine.undoChange(r.change.id);
+    const undone = await f.engine.undo(r.change.id);
     assert.equal(undone.state, "conflict");
     assert.match(undone.error, /brief/i);
     assert.match(await seatText(f, "dev"), /The user rewrote it/);
