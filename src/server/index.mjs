@@ -7,7 +7,8 @@
 // one less auth surface.
 
 import { createServer } from "node:http";
-import { resolvePipelineSession, isInternalSession, internalSessionIds } from "./internalSessions.mjs";
+import { startMemoryGauge } from "./memoryGauge.mjs";
+import { resolvePipelineSession, isInternalSession, internalSessionIds, noteInternalSessionDeleted, pruneInternalSessions } from "./internalSessions.mjs";
 import { withInternalMarker } from "./internalSessionMarker.mjs";
 import { resolvePlanParent } from "./ctoAct.mjs";
 import { readSegmentEvidence } from "./ctoSegmentEvidence.mjs";
@@ -2653,6 +2654,21 @@ const stopTuner = startPoller(async () => {
 // eslint-disable-next-line no-unused-vars
 void stopTuner;
 
+// The internal-session provenance list is bounded: 100 ids per 30 s are checked against opencode, and an id is dropped only
+// once its session is confirmed gone twice, hours apart (internalSessions.mjs). `readSession` answers found / missing / unknown.
+// eslint-disable-next-line no-unused-vars
+const stopInternalSessionPruner = startPoller(
+  () => pruneInternalSessions({ exists: async (sid) => (await oc.readSession(sid)).state, batch: 100 }),
+  { intervalMs: 30_000, label: "internal-sessions-prune", immediate: false },
+);
+void stopInternalSessionPruner;
+
+// One `[mem]` journal line a minute (heap used / limit, native memory, contexts, event-loop delay): memory questions get numbers
+// without a heap snapshot, which would freeze the server.
+// eslint-disable-next-line no-unused-vars
+const stopMemoryGauge = startMemoryGauge();
+void stopMemoryGauge;
+
 // Agents, Phase 1 (src/server/agents.mjs): named agents you can @mention. Built-ins are installed and every valid agent
 // is compiled into opencode.jsonc at boot; a failure is logged and never blocks startup (`agents:list` retries).
 // Agents Phase 5A (src/server/research.mjs): the Architect's research tools. Every call is bound by the agents engine (the
@@ -4479,6 +4495,8 @@ const stopOpencodePump = oc.subscribeEvents((raw) => {
       boxTimeZone.poke(); // a timezone restart may be owed; this is the moment to re-check
     }
     if (evt.type === "session.deleted" && evt.properties?.sessionID) commandCorrelator.forgetSession(evt.properties.sessionID);
+    // A deleted session's provenance tombstone starts its (long) retirement clock: the pruner asks opencode about it next.
+    if (evt.type === "session.deleted") noteInternalSessionDeleted(evt.properties?.sessionID);
     // Shared knowledge: a deleted session's capture tracking is dropped (the adapted lifecycle event is the reliable signal).
     if (evt.type === "session.deleted") knowledgeEngine.observeRaw(evt);
     try {

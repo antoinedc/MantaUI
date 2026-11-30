@@ -40,6 +40,41 @@ if (isMainThread) {
     };
   }
 
+  // The same for READS: a store parsed on every tick or event costs main-thread time and garbage even when nothing is written.
+  const reads = {};
+  const noteRead = (path, bytes) => {
+    const name = basename(String(path)).replace(/\.tmp-.*$/, "");
+    const r = (reads[name] ??= { n: 0, bytes: 0 });
+    r.n++;
+    r.bytes += bytes;
+  };
+  // CHURN_TRACE_READS=<basename[,basename]>: also count WHO reads those files (the first src/ frames of the call stack).
+  const traced = new Set((process.env.CHURN_TRACE_READS ?? "").split(",").filter(Boolean));
+  const readSites = {};
+  const noteSite = (path, bytes) => {
+    const name = basename(String(path));
+    if (!traced.has(name)) return;
+    const frames = String(new Error().stack).split("\n").slice(2).filter((l) => l.includes("/src/") && !l.includes("session-churn")).slice(0, 4)
+      .map((l) => l.trim().replace(/^at /, "").replace(/\(?file:\/\/[^)]*?\/src\//, "(").replace(/^file:\/\/.*?\/src\//, ""));
+    const key = `${name} <- ${frames.join(" <- ")}`;
+    const e = (readSites[key] ??= { n: 0, bytes: 0 });
+    e.n++;
+    e.bytes += bytes;
+  };
+  const origReadSync = fs.readFileSync;
+  fs.readFileSync = function (path, ...rest) {
+    const out = origReadSync.call(this, path, ...rest);
+    try { if (typeof path === "string" || path instanceof URL) { noteRead(path, out?.length ?? 0); noteSite(path, out?.length ?? 0); } } catch { /* counting only */ }
+    return out;
+  };
+  const origRead = fsp.readFile;
+  fsp.readFile = function (path, ...rest) {
+    return origRead.call(this, path, ...rest).then((out) => {
+      try { if (typeof path === "string" || path instanceof URL) { noteRead(path, out?.length ?? 0); noteSite(path, out?.length ?? 0); } } catch { /* counting only */ }
+      return out;
+    });
+  };
+
   syncBuiltinESMExports(); // named `import { writeFile } from "node:fs/promises"` bindings see the wrappers
 
   createServer((req, res) => {
@@ -51,6 +86,16 @@ if (isMainThread) {
       }
       res.setHeader("content-type", "application/json");
       res.end(JSON.stringify(process.memoryUsage()));
+      return;
+    }
+    if (path.startsWith("/readsites")) {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify(readSites));
+      return;
+    }
+    if (path.startsWith("/reads")) {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify(reads));
       return;
     }
     if (path.startsWith("/writes")) {

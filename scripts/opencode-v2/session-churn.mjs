@@ -20,7 +20,7 @@
 // Needs the repo's `npm ci` and network for the pinned opencode binary; run it on a VM, not the dev box.
 
 import { spawn } from "node:child_process";
-import { mkdirSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ensureBinary } from "./fetch-binary.mjs";
@@ -37,6 +37,19 @@ const opt = (name, dflt) => {
 const SESSIONS = Number(opt("sessions", 300));
 const CONCURRENCY = Number(opt("concurrency", 3));
 const MAX_PEAK_KB_PER_SESSION = Number(opt("max-peak-kb-per-session", 1000));
+// --idle-seconds S: no sessions at all — watch what the server does BY ITSELF for S seconds (main-thread CPU, heap, and
+// which stores it reads / writes per minute). --seed-jobs N: N finished background jobs of the live shape (~30 KB each).
+const IDLE_SECONDS = Number(opt("idle-seconds", 0));
+const SEED_JOBS = Number(opt("seed-jobs", 0));
+// --chats K --turns T: K long-lived chat sessions (kept, never deleted — like the windows of a real box) each run T tool turns
+// (a bash call with a ~2 KB command and ~8 KB of output, then a text reply). Reports the heap after a forced GC after each
+// round, so growth per turn is visible; with --snapshots a heap snapshot is written after round 2 and at the end
+// (compare with scripts/opencode-v2/heap-diff.mjs).
+const CHATS = Number(opt("chats", 0));
+const TURNS = Number(opt("turns", 0));
+// --seed-db S,M: a synthetic opencode V2 history DB (S sessions, M assistant messages of ~3 KB spread over the last 30 days)
+// that the server's history readers (model ledger, optimizer summary, search index, CTO) are pointed at via MANTA_OPENCODE_DB.
+const SEED_DB = opt("seed-db", "");
 const SNAP_DIR = opt("snapshots", "");
 const MAX_KB_PER_SESSION = Number(opt("max-kb-per-session", 200));
 // A box that has been used for months carries big stores (the live one: handoffs.json 13 MB, delegate-jobs.json 7 MB).
@@ -84,6 +97,63 @@ if (SEED_HANDOFFS > 0) {
   writeFileSync(join(stateHome, ".manta", "handoffs.json"), JSON.stringify({ version: 1, records, links, continuations: {}, fences: {}, held: {}, dismissedSessions: {}, sessionModes: {}, repairs: {}, successors: {}, arrivals: {}, relays: {} }, null, 2));
   console.log(`[seed] handoffs.json with ${SEED_HANDOFFS} records`);
 }
+if (SEED_JOBS > 0) {
+  const now = Date.now();
+  const jobs = Array.from({ length: SEED_JOBS }, (_, i) => ({
+    id: `job${String(i).padStart(5, "0")}`, name: `seed-${i}`, title: "t".repeat(58), titleSource: "given", prompt: "p".repeat(3200), model: "anthropic/claude-opus-5-5", requestedModel: "anthropic/claude-opus-5-5",
+    parentSessionID: `ses_parentseed${String(i).padStart(20, "0")}`, parentDirectory: "/home/dev/projects/x", childSessionID: `ses_jobseed${String(i).padStart(24, "0")}`,
+    tmuxSession: "seed", windowIndex: 6, worktree: "/home/dev/projects/x-wt", branch: "seed/branch", baseSha: "a".repeat(40), origin: "delegate", actor: "user",
+    permission: Array.from({ length: 159 }, (_, k) => ({ permission: "bash", pattern: `/home/dev/${k}/` + "y".repeat(60), action: "deny" })),
+    basePermission: Array.from({ length: 21 }, (_, k) => ({ permission: "bash", pattern: `p${k}`, action: "allow" })),
+    projectPatterns: Array.from({ length: 132 }, (_, k) => `/home/dev/projects/${k}/` + "z".repeat(40)),
+    specialist: true, autonomyKey: "k".repeat(141), agentDir: "/home/dev/.manta/agents/dev", rootJobId: `job${String(i).padStart(5, "0")}`, agentName: "dev",
+    request: "r".repeat(58), isolation: "worktree", requestedBy: "agent", allowPr: false, status: "done", activity: "a".repeat(161),
+    createdAt: now - i * 3_600_000, startedAt: now - i * 3_600_000 + 1000, finishedAt: now - i * 3_600_000 + 600_000, result: null, error: null, filesChanged: 34,
+    engine: "v2", completionOwner: "manta", attempt: 1, launchState: "started", submittedAt: now - i * 3_600_000, completionMessageId: `msg_${i}`, completionDelivery: "delivered",
+    agent: "build", executionDirectory: "/home/dev/projects/x-wt", launch: { text: "l".repeat(3644), messageId: `msg_${i}`, model: { providerID: "anthropic", modelID: "x" } },
+    ceilingMs: 14_400_000, baseCeilingMs: 14_400_000, extensions: [], endedBlocked: false, lastProgressAt: now,
+    jobProgress: { label: "", milestones: [], files: { a: 1, b: 2 }, usage: { a: 1, b: 2, c: 3 } }, endHead: "b".repeat(40), cleanedUp: true, ending: true, supersededBy: null,
+  }));
+  mkdirSync(join(stateHome, ".manta"), { recursive: true });
+  writeFileSync(join(stateHome, ".manta", "delegate-jobs.json"), JSON.stringify({ jobs }, null, 2));
+  console.log(`[seed] delegate-jobs.json with ${SEED_JOBS} jobs`);
+}
+let seedDbPath = "";
+if (SEED_DB) {
+  const [S, M] = SEED_DB.split(",").map(Number);
+  const { DatabaseSync } = await import("node:sqlite");
+  seedDbPath = join(sb.root, "seed-opencode.db");
+  const db = new DatabaseSync(seedDbPath);
+  db.exec(`
+    CREATE TABLE project (id TEXT PRIMARY KEY, worktree TEXT NOT NULL DEFAULT '/');
+    CREATE TABLE project_directory (project_id TEXT NOT NULL, directory TEXT NOT NULL, PRIMARY KEY (project_id, directory));
+    CREATE TABLE session_v2 (id TEXT PRIMARY KEY, project_id TEXT NOT NULL DEFAULT 'global', workspace_id TEXT, parent_id TEXT, directory TEXT NOT NULL DEFAULT '/', title TEXT, agent TEXT, model TEXT, time_created INTEGER NOT NULL DEFAULT 0, time_updated INTEGER NOT NULL DEFAULT 0, time_archived INTEGER);
+    CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, type TEXT NOT NULL, seq INTEGER NOT NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL);
+    CREATE UNIQUE INDEX session_message_session_seq_idx ON session_message (session_id, seq);
+    CREATE INDEX session_message_session_type_seq_idx ON session_message (session_id, type, seq);
+    CREATE INDEX session_message_session_time_created_id_idx ON session_message (session_id, time_created, id);`);
+  const now = Date.now();
+  const span = 30 * 86_400_000;
+  const insS = db.prepare("INSERT INTO session_v2 (id, directory, title, agent, time_created, time_updated) VALUES (?,?,?,?,?,?)");
+  const insM = db.prepare("INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES (?,?,?,?,?,?,?)");
+  const perSession = Math.ceil(M / S);
+  db.exec("BEGIN");
+  let seq = 0;
+  for (let i = 0; i < S; i++) {
+    const sid = `ses_seed${String(i).padStart(28, "0")}`;
+    const t0 = now - span + Math.floor((i / S) * span);
+    insS.run(sid, `/home/dev/projects/p${i % 60}`, `seed session ${i}`, "build", t0, t0 + perSession * 20_000);
+    for (let k = 0; k < perSession && seq < M; k++, seq++) {
+      const t = t0 + k * 20_000;
+      const data = { agent: "build", model: { providerID: "anthropic", id: "claude-opus-5-5" }, cost: 0.12, tokens: { input: 1200, output: 800, reasoning: 0, cache: { read: 90000, write: 2000 } }, time: { created: t, completed: t + 15_000 }, finish: "tool-calls",
+        content: [{ type: "text", text: "t".repeat(600) }, { type: "tool", id: `toolu_${seq}`, name: "bash", state: { status: "completed", input: { command: "c".repeat(400) }, content: [{ type: "text", text: "o".repeat(1800) }] }, time: { created: t } }] };
+      insM.run(`msg_seed${String(seq).padStart(24, "0")}`, sid, "assistant", k, t, t + 15_000, JSON.stringify(data));
+    }
+  }
+  db.exec("COMMIT");
+  db.close();
+  console.log(`[seed] ${seedDbPath}: ${S} sessions, ${seq} assistant messages`);
+}
 const probePort = await freePort();
 const serverEnv = {
   PATH: process.env.PATH,
@@ -98,6 +168,8 @@ const serverEnv = {
   MANTA_AUTH_DISABLED: "1",
   MANTA_MOBILE_HOST: "127.0.0.1",
   MANTA_MOBILE_PORT: String(serverPort),
+  ...(seedDbPath ? { MANTA_OPENCODE_DB: seedDbPath } : {}),
+  ...(process.env.CHURN_TRACE_READS ? { CHURN_TRACE_READS: process.env.CHURN_TRACE_READS } : {}),
   CHURN_OC_URL: sb.url,
   CHURN_PROBE_PORT: String(probePort),
 };
@@ -142,6 +214,83 @@ try {
 
   const base = await probe();
   console.log(`[baseline] heapUsed=${mb(base.heapUsed)} MB rss=${mb(base.rss)} MB`);
+  if (CHATS > 0 && TURNS > 0) {
+    const repo = sb.dirs.repo;
+    const sids = [];
+    for (let i = 0; i < CHATS; i++) sids.push((await oc.createSession({ directory: repo, title: `chat ${i}` })).id);
+    const pad = "x".repeat(2000);
+    const snapAt = async (name) => {
+      if (!SNAP_DIR) return;
+      mkdirSync(SNAP_DIR, { recursive: true });
+      const file = join(SNAP_DIR, `${name}.heapsnapshot`);
+      await (await fetch(`http://127.0.0.1:${probePort}/snap?file=${encodeURIComponent(file)}`)).json();
+      console.log(`[snapshot] ${file}`);
+    };
+    const series = [];
+    const t00 = Date.now();
+    for (let turn = 1; turn <= TURNS; turn++) {
+      await Promise.all(sids.map(async (sid, c) => {
+        const text = `Run exactly this shell command and nothing else: head -c 6000 /dev/zero | tr '\\0' 'o' ; echo turn-${turn}-${c} # ${pad} . Then reply with exactly: done ${turn}`;
+        await oc.sendPrompt({ sessionId: sid, text, model: { providerID: "anthropic", modelID: "claude-haiku-4-5" } });
+        await sleep(300);
+        for (let i = 0; i < 120; i++) {
+          const active = await oc.listActiveSessionIds();
+          if (!active.includes(sid)) break;
+          await sleep(250);
+        }
+      }));
+      if (turn === 2) await snapAt("round2");
+      if (turn % Math.max(1, Math.floor(TURNS / 8)) === 0 || turn === TURNS) {
+        await sleep(1500);
+        const m = await probe();
+        series.push({ turn, heap: m.heapUsed, rss: m.rss });
+        console.log(`[turn ${String(turn).padStart(3)} x ${CHATS} chats, ${((Date.now() - t00) / 1000).toFixed(0)}s] heapUsed=${mb(m.heapUsed)} MB rss=${mb(m.rss)} MB`);
+      }
+    }
+    await snapAt("end");
+    const first = series.find((x) => x.turn >= 2) ?? series[0];
+    const last = series[series.length - 1];
+    const perTurnKb = ((last.heap - first.heap) / 1024) / Math.max(1, (last.turn - first.turn) * CHATS);
+    console.log(`GROWTH ${perTurnKb.toFixed(1)} KB retained per chat-turn between turn ${first.turn} and ${last.turn}`);
+    throw Object.assign(new Error("activity run done"), { idleDone: true });
+  }
+  if (IDLE_SECONDS > 0) {
+    const serverPid = server.pid;
+    const hz = 100;
+    const cpu = () => {
+      const f = readFileSync(`/proc/${serverPid}/stat`, "utf8").split(") ")[1].split(" ");
+      return (Number(f[11]) + Number(f[12])) / hz; // utime + stime of the process (main thread + workers)
+    };
+    const mainCpu = () => {
+      const f = readFileSync(`/proc/${serverPid}/task/${serverPid}/stat`, "utf8").split(") ")[1].split(" ");
+      return (Number(f[11]) + Number(f[12])) / hz;
+    };
+    const r0 = await (await fetch(`http://127.0.0.1:${probePort}/reads`)).json();
+    const w0 = await (await fetch(`http://127.0.0.1:${probePort}/writes`)).json();
+    const c0 = cpu();
+    const m0 = mainCpu();
+    const t00 = Date.now();
+    const samples = [];
+    while (Date.now() - t00 < IDLE_SECONDS * 1000) {
+      await sleep(5000);
+      const m = await (await fetch(`http://127.0.0.1:${probePort}/mem?nogc=1`)).json();
+      samples.push({ t: Math.round((Date.now() - t00) / 1000), heap: m.heapUsed, rss: m.rss, ext: m.external + m.arrayBuffers });
+    }
+    const secs = (Date.now() - t00) / 1000;
+    const r1 = await (await fetch(`http://127.0.0.1:${probePort}/reads`)).json();
+    const w1 = await (await fetch(`http://127.0.0.1:${probePort}/writes`)).json();
+    const g = await probe();
+    console.log(`[idle ${secs.toFixed(0)}s] process CPU ${(100 * (cpu() - c0) / secs).toFixed(1)}% , main thread ${(100 * (mainCpu() - m0) / secs).toFixed(1)}%`);
+    console.log(`[idle samples t/heap/rss MB] ${samples.filter((_, i) => i % Math.max(1, Math.floor(samples.length / 8)) === 0).map((x) => `${x.t}s:${mb(x.heap)}/${mb(x.rss)}`).join("  ")}`);
+    console.log(`[idle after forced GC] heapUsed=${mb(g.heapUsed)} MB rss=${mb(g.rss)} MB external=${mb(g.external)} arrayBuffers=${mb(g.arrayBuffers)}`);
+    const table = (a, b) => Object.entries(b).map(([k, v]) => [k, v.n - (a[k]?.n ?? 0), v.bytes - (a[k]?.bytes ?? 0)]).filter(([, n]) => n > 0).sort((x, y) => y[2] - x[2]).slice(0, 14)
+      .map(([k, n, bytes]) => `${k}: ${(n * 60 / secs).toFixed(1)}/min, ${(bytes * 60 / secs / 1048576).toFixed(2)} MB/min`);
+    console.log(`[idle reads per minute]\n  ${table(r0, r1).join("\n  ")}`);
+    const sites = await (await fetch(`http://127.0.0.1:${probePort}/readsites`)).json();
+    if (Object.keys(sites).length) console.log(`[who reads the traced files, per minute]\n  ${Object.entries(sites).sort((a, b) => b[1].n - a[1].n).slice(0, 12).map(([k, v]) => `${(v.n * 60 / secs).toFixed(1)}/min  ${k}`).join("\n  ")}`);
+    console.log(`[idle writes per minute]\n  ${table(w0, w1).join("\n  ")}`);
+    throw Object.assign(new Error("idle run done"), { idleDone: true });
+  }
   const points = [{ sessions: 0, heap: base.heapUsed, rss: base.rss }];
   const step = Math.max(1, Math.floor(SESSIONS / 6));
   // What manta-server republishes to its clients while the sessions churn (events per kind), as evidence the pump saw them.
@@ -263,8 +412,10 @@ try {
   if (failed > done / 2) { console.log("FAIL: too many one-shots failed to be a meaningful run"); exitCode = 1; }
   else if (perSessionKb > MAX_KB_PER_SESSION || peakKb > MAX_PEAK_KB_PER_SESSION) exitCode = 1;
 } catch (e) {
-  console.log(`ERROR ${e?.stack ?? e}`);
-  exitCode = 1;
+  if (!e?.idleDone) {
+    console.log(`ERROR ${e?.stack ?? e}`);
+    exitCode = 1;
+  }
 } finally {
   if (exitCode || process.env.CHURN_VERBOSE) console.log(`--- manta-server log (tail) ---\n${serverLog.split("\n").slice(-40).join("\n")}`);
   await cleanup();
