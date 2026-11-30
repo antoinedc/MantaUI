@@ -1455,9 +1455,9 @@ main() {
   else
     warn "systemctl not found (not a systemd host?). Starting the server in the background instead."
     warn "It will NOT survive reboot — set up your own supervisor for that."
-    # Same heap-snapshot flags as the systemd unit and the LaunchAgent (the three supervisors must agree).
+    # Same --diagnostic-dir as the systemd unit and the LaunchAgent (the three supervisors must agree).
     mkdir -p -m 700 "$(heap_snapshot_dir)" 2>/dev/null || true
-    ( MANTA_MOBILE_HOST=127.0.0.1 MANTA_MOBILE_PORT="$MANTA_PORT" MANTA_TAILNET_HOST="${TAILNET_BIND_HOSTS:-}" nohup "$NODE" --heapsnapshot-near-heap-limit=1 --diagnostic-dir="$(heap_snapshot_dir)" "$MANTA_HOME/src/server/index.mjs" >"$AUTH_DIR/server.log" 2>&1 & )
+    ( MANTA_MOBILE_HOST=127.0.0.1 MANTA_MOBILE_PORT="$MANTA_PORT" MANTA_TAILNET_HOST="${TAILNET_BIND_HOSTS:-}" nohup "$NODE" --diagnostic-dir="$(heap_snapshot_dir)" "$MANTA_HOME/src/server/index.mjs" >"$AUTH_DIR/server.log" 2>&1 & )
     SERVER_MANAGED=nohup
   fi
 

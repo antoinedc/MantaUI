@@ -542,7 +542,7 @@ restart_server() {
     # way the FIRST upgrade to the fixed version already saves the user's
     # sessions instead of being the last update to destroy them.
     ensure_server_kill_policy
-    # Out-of-memory forensics: add the heap-snapshot flags to the installed
+    # Out-of-memory forensics: add --diagnostic-dir to the installed
     # unit (+ daemon-reload) so THIS restart starts the server with them. No
     # restart of its own. Guarded on the helper existing (old script, new lib).
     if declare -F ensure_server_heap_snapshots >/dev/null 2>&1; then

@@ -783,16 +783,18 @@ ensure_server_kill_policy() {
 # ---------------------------------------------------------------------------
 #
 # manta-server crashed twice on 2026-11-30 with "JavaScript heap out of memory"
-# and all that was left was a stack trace. Node can write ONE heap snapshot just
-# before it dies of that: `--heapsnapshot-near-heap-limit=1`, into the directory
-# named by `--diagnostic-dir`. All three supervisors (systemd unit, LaunchAgent,
-# install.sh's nohup fallback) start the server with both flags, exactly like
-# they all set OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS / ANTHROPIC_CLI_VERSION
-# — otherwise whether a crash leaves evidence would depend on which supervisor
-# happened to start the process. Existing boxes get the flags through the update
-# (ensure_server_heap_snapshots, below); the heap LIMIT is deliberately not
-# touched. The snapshot holds process memory (may include secrets): the server
-# creates the directory 0700 and keeps it small (src/server/heapSnapshots.mjs).
+# and all that was left was a stack trace. V8 can write ONE heap snapshot just
+# before it dies of that. All three supervisors (systemd unit, LaunchAgent,
+# install.sh's nohup fallback) start the server with `--diagnostic-dir=<dir>`,
+# exactly like they all set OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS /
+# ANTHROPIC_CLI_VERSION — otherwise whether a crash leaves evidence would depend
+# on which supervisor happened to start the process. The server itself turns the
+# snapshot on at start (v8.setHeapSnapshotNearHeapLimit) and only when the disk
+# has room for it (src/server/heapSnapshots.mjs), which a static
+# `--heapsnapshot-near-heap-limit` flag could not decide. Existing boxes get
+# `--diagnostic-dir` through the update (ensure_server_heap_snapshots, below); the
+# heap LIMIT is deliberately not touched. The snapshot holds process memory (may
+# include secrets): the server keeps the directory 0700 and small.
 
 # heap_snapshot_dir — where V8 writes the snapshot: <state home>/.manta/heap-snapshots,
 # the same state-home rule self-update uses (MANTA_STATE_HOME first, else $HOME).
@@ -801,13 +803,13 @@ heap_snapshot_dir() {
 }
 
 # ensure_heap_snapshot_exec_text <unit-text> <dir> — echo systemd unit text whose
-# manta-server ExecStart carries the two flags between the node binary and the
-# script. Idempotent. Behaviour, exhaustively:
+# manta-server ExecStart carries `--diagnostic-dir=<dir>` between the node binary
+# and the script. Idempotent. Behaviour, exhaustively:
 #   * no ExecStart running src/server/index.mjs (opencode-serve, a hand-rolled
 #     unit) -> echo unchanged, byte for byte
-#   * that line already has --heapsnapshot-near-heap-limit (any value, any dir)
-#     -> echo unchanged (an operator's choice is never overwritten)
-#   * otherwise the flags are inserted right before the script path, so every
+#   * that line already has a --diagnostic-dir (any dir) -> echo unchanged (an
+#     operator's choice is never overwritten)
+#   * otherwise the flag is inserted right before the script path, so every
 #     other node argument the operator added stays where it was
 ensure_heap_snapshot_exec_text() {
   local text="$1" dir="$2" line escaped
@@ -817,15 +819,15 @@ ensure_heap_snapshot_exec_text() {
     return 0
   fi
   case "$line" in
-    *--heapsnapshot-near-heap-limit*) printf '%s' "$text"; return 0 ;;
+    *--diagnostic-dir*) printf '%s' "$text"; return 0 ;;
   esac
   escaped="$(printf '%s' "$dir" | sed -e 's/[\\&|]/\\&/g')"
-  printf '%s' "$text" | sed -E "s|^(ExecStart=.*) ([^ ]*src/server/index\.mjs.*)\$|\1 --heapsnapshot-near-heap-limit=1 --diagnostic-dir=${escaped} \2|"
+  printf '%s' "$text" | sed -E "s|^(ExecStart=.*) ([^ ]*src/server/index\.mjs.*)\$|\1 --diagnostic-dir=${escaped} \2|"
   return 0
 }
 
 # ensure_server_heap_snapshots — patch the INSTALLED manta-server service
-# definition in place so the NEXT start runs with the heap-snapshot flags, on
+# definition in place so the NEXT start runs with --diagnostic-dir (the server then arms the snapshot itself), on
 # both supervisors. self-update never re-renders units, so without this the
 # change would reach fresh installs only. Same shape as ensure_server_kill_policy.
 # Call it immediately BEFORE the server restart the update already does; it adds
@@ -839,8 +841,8 @@ ensure_heap_snapshot_exec_text() {
 # Behaviour, exhaustively:
 #   * systemd unit present: patch text identical -> return 0, write nothing, no
 #     reload; changed -> write, mkdir 0700 the dir, `systemctl --user daemon-reload`
-#   * macOS plist present: flags already in ProgramArguments -> return 0; else insert
-#     them after the node binary with PlistBuddy, then bootout + bootstrap (launchd
+#   * macOS plist present: --diagnostic-dir already in ProgramArguments -> return 0; else insert
+#     it after the node binary with PlistBuddy, then bootout + bootstrap (launchd
 #     keeps its own copy of the job, `kickstart -k` would restart the STALE one).
 #     That reload IS a restart of the server, so it sets
 #     MANTA_SERVER_RESTARTED_BY_PATCH=1 and restart_server skips its kickstart
@@ -874,7 +876,7 @@ ensure_server_heap_snapshots() {
       warn "ensure_server_heap_snapshots: daemon-reload failed for $unit"
       return 0
     fi
-    log "manta-server unit now writes a heap snapshot before an out-of-memory crash ($dir)"
+    log "manta-server unit now has --diagnostic-dir=$dir (the server arms the out-of-memory heap snapshot at start, when there is room)"
     return 0
   fi
 
@@ -882,7 +884,7 @@ ensure_server_heap_snapshots() {
     local args
     args="$("$plistbuddy" -c "Print :ProgramArguments" "$plist" 2>/dev/null || true)"
     case "$args" in
-      *--heapsnapshot-near-heap-limit*) return 0 ;;
+      *--diagnostic-dir*) return 0 ;;
     esac
     # Only a plist that really runs the manta server script is ours to edit.
     case "$args" in
@@ -891,8 +893,7 @@ ensure_server_heap_snapshots() {
     esac
     ( umask 077; mkdir -p "$dir" ) 2>/dev/null && chmod 700 "$dir" 2>/dev/null \
       || warn "ensure_server_heap_snapshots: could not create $dir (the server creates it at start)"
-    if ! "$plistbuddy" -c "Add :ProgramArguments:1 string --heapsnapshot-near-heap-limit=1" "$plist" 2>/dev/null \
-       || ! "$plistbuddy" -c "Add :ProgramArguments:2 string --diagnostic-dir=$dir" "$plist" 2>/dev/null; then
+    if ! "$plistbuddy" -c "Add :ProgramArguments:1 string --diagnostic-dir=$dir" "$plist" 2>/dev/null; then
       warn "ensure_server_heap_snapshots: could not patch $plist"
       return 0
     fi
@@ -915,7 +916,7 @@ ensure_server_heap_snapshots() {
       return 0
     fi
     MANTA_SERVER_RESTARTED_BY_PATCH=1
-    log "manta-server LaunchAgent now writes a heap snapshot before an out-of-memory crash ($dir)"
+    log "manta-server LaunchAgent now has --diagnostic-dir=$dir (the server arms the out-of-memory heap snapshot at start, when there is room)"
     return 0
   fi
 

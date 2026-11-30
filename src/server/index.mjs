@@ -2670,8 +2670,9 @@ void stopInternalSessionPruner;
 const stopMemoryGauge = startMemoryGauge();
 void stopMemoryGauge;
 
-// A heap snapshot left by an earlier out-of-memory crash (the service starts node with --heapsnapshot-near-heap-limit=1): keep the
-// newest one for 14 days at most, delete the rest, and log one line naming it. Private (0700), never uploaded. Never throws.
+// Out-of-memory forensics (src/server/heapSnapshots.mjs): sweep the snapshot directory (newest 1, 14 days), log the one a previous crash left,
+// and ask V8 for ONE snapshot near the heap limit — only when the disk has heap limit x 1.5 + 1 GB free (else one line says why).
+// The service starts node with --diagnostic-dir only. Private (0700), never uploaded. Never throws.
 void handleHeapSnapshotsAtBoot();
 
 // Agents, Phase 1 (src/server/agents.mjs): named agents you can @mention. Built-ins are installed and every valid agent
