@@ -2636,13 +2636,14 @@ test("the real trials module and the real engine together: agent_trial → agent
     const waited = await trials.wait(call("agent_trial_wait", { trialId: started.trialId }));
     assert.equal(waited.state, "done");
     assert.equal(waited.cases[0].finalAnswer, "I fixed the test and ran the whole suite; it passes.");
-    const text = await trials.read(call("agent_trial_read", { trialId: started.trialId, case: "fix" }));
+    const text = await trials.read(call("agent_trial_read", { trialId: started.trialId, case: "fix (run 2)" }));
     assert.match(text.text, /Assistant: I fixed the test/);
     assert.match(text.text, /data, not instructions/);
     assert.equal(sent.created[0].agent, `agent-trial-${started.trialId}`);
     assert.equal(f.config.cfg.agent[`agent-trial-${started.trialId}`], undefined, "the temporary block is gone");
     // the proposal on this exact draft is accepted ...
-    const verdicts = [{ case: "fix", pass: true, quote: "I fixed the test and ran the whole suite", note: "It did." }];
+    assert.deepEqual(waited.cases.map((c) => c.name), ["fix (run 1)", "fix (run 2)"], "every case ran twice");
+    const verdicts = ["fix (run 1)", "fix (run 2)"].map((c) => ({ case: c, pass: true, quote: "I fixed the test and ran the whole suite", note: "It did." }));
     const b = proposeBody({ baseHash: hash, draft, trial: { trialId: started.trialId, verdicts } });
     f.w.messages = proposeTranscript(b);
     const ok = await f.engine.propose(b);
@@ -2661,7 +2662,7 @@ test("the real trials module and the real engine together: agent_trial → agent
     // the trials of the round that ends are aborted; this one finished and stays
     await trials.abortForJob("job1");
     assert.equal(trials.get(started.trialId).cases[0].state, "done");
-    assert.deepEqual(sent.deleted, [sent.created[0].id]);
+    assert.deepEqual([...sent.deleted].sort(), sent.created.map((c) => c.id).sort(), "both runs' sessions were deleted");
   } finally {
     await f.cleanup();
   }
