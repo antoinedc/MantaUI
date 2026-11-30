@@ -64,9 +64,13 @@ describe("AC-19 in view, window visible and focused, for 2 seconds", () => {
     await tick(5 * SEC);
     env.visible = true;
     reporter.foregroundChanged();
-    await tick(1500); // 1.5 s since it came back: not yet
-    await tick(11 * SEC); // (the flush clock would have sent a report by now)
+    await tick(1900); // 1.9 s since it came back (3.4 s in view in all): still not enough
+    reporter.setVisible("a", false);
+    await tick(30 * SEC);
     expect(send).not.toHaveBeenCalled();
+    reporter.setVisible("a", true); // and now the full 2 s
+    await tick(2 * SEC + 10 * SEC);
+    expect(sentItems(send)).toEqual([[{ slug: "a", writtenAt: 100, via: "view" }]]);
     reporter.dispose();
   });
 
@@ -100,10 +104,11 @@ describe("AC-19 in view, window visible and focused, for 2 seconds", () => {
     await tick(500);
     reporter.setVisible("a", true);
     await tick(1900);
-    await tick(10 * SEC - 1900 + 100); // not yet queued: the batch clock only starts with the first report
+    reporter.setVisible("a", false); // another break just before the 2 s: still nothing
+    await tick(30 * SEC);
     expect(send).not.toHaveBeenCalled();
-    await tick(200);
-    await tick(10 * SEC);
+    reporter.setVisible("a", true);
+    await tick(2 * SEC + 10 * SEC);
     expect(sentItems(send)).toEqual([[{ slug: "a", writtenAt: 7, via: "view" }]]);
     reporter.dispose();
   });

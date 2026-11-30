@@ -23,6 +23,7 @@ import { FleetDetails, type DetailsItem } from "./FleetDetails";
 import { AgentWho, EndedRow, EndedSection, TaskGroupView, TaskRow } from "./FleetRows";
 import { StopTaskDialog } from "./StopTaskDialog";
 import { ProjectsView } from "./FleetProjects";
+import type { SeenReport } from "./summarySeen";
 import { buildProjectsOverview, fallbackAgentName, fleetHeaderCounts, groupTasks, isTaskRow, needsTop, readBanner, readFleetBy, resumeBlockedReason, rowKey, saveFleetBy, type FleetBy } from "./fleetView";
 import { useAfter, type AgentsRead } from "./useAgentsRead";
 import { useOpenTask } from "./useOpenTask";
@@ -202,6 +203,10 @@ export function FleetPage({
     }
   };
 
+  // Which summaries the owner saw is reported in the background (relevance spec 2026-11-30): a client with the call, on a box that answers it. An older
+  // box rejects the call once and the reporter stops; nothing on screen depends on it.
+  const reportSeen = typeof window.api?.agentsProjectSummarySeen === "function" ? (items: SeenReport[]) => window.api.agentsProjectSummarySeen({ seen: items }) : undefined;
+
   const banner = readBanner({ connected: !offline, hasData: !!data, error: tasks.error, refreshError: tasks.refreshError, updatedAt: tasks.updatedAt }, "Fleet");
   const resumeBlocked = data ? resumeBlockedReason(data.full, data.cap) : null;
   // Projects, on a box that sends `projects`: the director's overview (FleetProjects.tsx). An older box, and the Agents view, keep today's rows.
@@ -296,7 +301,7 @@ export function FleetPage({
                 )}
 
                 {overview ? (
-                  <ProjectsView overview={overview} now={now} offline={offline} infoOf={infoOf} canOpen={canOpen} busyId={busyId} onDetails={setDetailId} onOpen={(row) => void openRow(row)} onOpenNeeds={onOpenNeeds} onRefreshSummary={canRefreshSummary ? refreshSummary : undefined} />
+                  <ProjectsView overview={overview} now={now} offline={offline} infoOf={infoOf} canOpen={canOpen} busyId={busyId} onDetails={setDetailId} onOpen={(row) => void openRow(row)} onOpenNeeds={onOpenNeeds} onRefreshSummary={canRefreshSummary ? refreshSummary : undefined} onReportSeen={reportSeen} />
                 ) : (
                   <>
                   {data.running.length > 0 ? (

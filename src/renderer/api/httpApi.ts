@@ -1388,6 +1388,7 @@ export const httpApi: Api = {
   agentsNeedsYou: () => rpc("agents:needs-you"),
   agentsTasks: () => rpc("agents:tasks"),
   agentsProjectSummaryRefresh: (input) => rpc("agents:project-summary-refresh", input),
+  agentsProjectSummarySeen: (input) => rpc("agents:project-summary-seen", input),
   agentsReviewDone: (input) => rpc("agents:review-done", input),
   agentsFleet: () => rpc("agents:fleet"),
   agentsFleetSeen: () => rpc("agents:fleet-seen"),

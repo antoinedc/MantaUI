@@ -1382,6 +1382,139 @@ describe("FleetPage", () => {
       });
     });
 
+    // ---- which summaries the owner saw (docs/superpowers/specs/2026-11-30-project-summary-relevance.md §5.4, AC-19, AC-21, AC-25): invisible, background ----
+    describe("the summary-seen report", () => {
+      type FakeEntry = { target: Element; isIntersecting: boolean; intersectionRatio: number };
+      const observers: Array<{ cb: (entries: FakeEntry[]) => void; observed: Set<Element>; options?: IntersectionObserverInit }> = [];
+      let visibility: "visible" | "hidden" = "visible";
+      let focused = true;
+      const realIO = globalThis.IntersectionObserver;
+
+      beforeEach(() => {
+        observers.length = 0;
+        visibility = "visible";
+        focused = true;
+        class FakeIO {
+          observed = new Set<Element>();
+          constructor(public cb: (entries: FakeEntry[]) => void, public options?: IntersectionObserverInit) {
+            observers.push(this);
+          }
+          observe(el: Element) {
+            this.observed.add(el);
+          }
+          unobserve(el: Element) {
+            this.observed.delete(el);
+          }
+          disconnect() {
+            this.observed.clear();
+          }
+        }
+        globalThis.IntersectionObserver = FakeIO as unknown as typeof IntersectionObserver;
+        Object.defineProperty(document, "visibilityState", { configurable: true, get: () => visibility });
+        vi.spyOn(document, "hasFocus").mockImplementation(() => focused);
+      });
+      afterEach(() => {
+        globalThis.IntersectionObserver = realIO;
+        delete (document as unknown as Record<string, unknown>).visibilityState;
+        vi.useRealTimers();
+      });
+
+      const seenCalls = () => api.calls.agentsProjectSummarySeen ?? [];
+      const summaryBlock = (slug: string) => section(slug).querySelector<HTMLElement>('[data-testid="fleet-summary"]')!;
+      /** Tell the page how much of a block is in the viewport. */
+      const intersect = (slug: string, ratio: number) => {
+        const el = summaryBlock(slug);
+        for (const o of observers) if (o.observed.has(el)) o.cb([{ target: el, isIntersecting: ratio > 0, intersectionRatio: ratio }]);
+      };
+      const advance = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+      const seenApi = { agentsProjectSummarySeen: () => Promise.resolve({ ok: true as const, recorded: 1, ignored: 0 }) };
+
+      it("observes only the blocks that show a stored summary, at half visibility, with the native IntersectionObserver", async () => {
+        await open({ tasks: read(overview()), needs: read(decision) }, seenApi);
+        const watched = observers.flatMap((o) => [...o.observed]);
+        expect(watched.map((el) => el.closest<HTMLElement>('[data-testid="fleet-project"]')!.dataset.project).sort()).toEqual(["capo", "mantaui"]);
+        expect(observers[0].options?.threshold).toBe(0.5);
+      });
+
+      it("AC-19: half of a stored summary in view for 2 s with the window up front → one report {slug, writtenAt, via: view}, batched; at 1.9 s nothing", async () => {
+        await open({ tasks: read(overview()), needs: read(decision) }, seenApi);
+        vi.useFakeTimers();
+        intersect("mantaui", 0.6);
+        await advance(1900);
+        await advance(12_000);
+        expect(seenCalls()).toHaveLength(0);
+        await advance(200);
+        expect(seenCalls()).toHaveLength(0); // queued: the batch goes out within 10 s
+        await advance(10_000);
+        expect(seenCalls()).toEqual([[{ seen: [{ slug: "mantaui", writtenAt: NOW - 12 * MIN, via: "view" }] }]]);
+        expect(text()).not.toMatch(/seen/i); // nothing on screen changes
+      });
+
+      it("less than half in view, a hidden window, or a window without focus: no report", async () => {
+        await open({ tasks: read(overview()), needs: read(decision) }, seenApi);
+        vi.useFakeTimers();
+        intersect("mantaui", 0.4);
+        await advance(30_000);
+        intersect("mantaui", 0.9);
+        visibility = "hidden";
+        document.dispatchEvent(new Event("visibilitychange"));
+        await advance(30_000);
+        visibility = "visible";
+        focused = false;
+        window.dispatchEvent(new Event("blur"));
+        await advance(30_000);
+        expect(seenCalls()).toHaveLength(0);
+        focused = true;
+        window.dispatchEvent(new Event("focus"));
+        await advance(2000 + 10_000);
+        expect(seenCalls()).toHaveLength(1);
+      });
+
+      it("a project whose summary has nothing stored is never reported", async () => {
+        await open({ tasks: read(overview()), needs: read(decision) }, seenApi);
+        vi.useFakeTimers();
+        expect(section("ethernal").querySelector('[data-testid="fleet-summary"]')!.getAttribute("data-seen-slug")).toBeNull();
+        await advance(30_000);
+        expect(seenCalls()).toHaveLength(0);
+      });
+
+      it("AC-21: after a refresh, the new text displayed while the window is visible is reported at once as via: refresh", async () => {
+        const withRefresh = overview({ summaryRefresh: true });
+        const newer = overview({ summaryRefresh: true, projects: withRefresh.projects!.map((p) => (p.slug === "mantaui" ? { ...p, summary: { ...p.summary!, writtenAt: NOW - 1000 } } : p)) });
+        const reloadNew = vi.fn(async () => {
+          h!.rerender(<FleetPage tasks={read(newer, { reload: reloadNew })} needs={read(decision)} onOpenNeeds={onOpenNeeds} />);
+        });
+        await open({ tasks: read(withRefresh, { reload: reloadNew }), needs: read(decision) }, { ...seenApi, agentsProjectSummaryRefresh: () => Promise.resolve({ ok: true }) });
+        vi.useFakeTimers();
+        await act(async () => {
+          section("mantaui").querySelector<HTMLButtonElement>('button[aria-label="Refresh summary"]')!.click();
+        });
+        await advance(0);
+        await advance(10_000);
+        expect(seenCalls()).toEqual([[{ seen: [{ slug: "mantaui", writtenAt: NOW - 1000, via: "refresh" }] }]]);
+      });
+
+      it("AC-25: a box with no such channel rejects the call once; reporting stops for the page session and nothing is shown", async () => {
+        await open({ tasks: read(overview()), needs: read(decision) }, { agentsProjectSummarySeen: () => Promise.reject(new Error("unknown rpc channel: agents:project-summary-seen")) });
+        vi.useFakeTimers();
+        intersect("mantaui", 1);
+        await advance(2000 + 10_000);
+        expect(seenCalls()).toHaveLength(1);
+        intersect("capo", 1);
+        await advance(2000 + 10_000);
+        expect(seenCalls()).toHaveLength(1);
+        expect(qa('[role="alert"]')).toHaveLength(0);
+      });
+
+      it("a client without the call (an older client) observes nothing and reports nothing", async () => {
+        installMockApi({ agentsList: () => Promise.resolve(AGENTS) }, { absent: ["agentsProjectSummarySeen"] });
+        h = mount(<FleetPage tasks={read(overview())} needs={read(decision)} onOpenNeeds={onOpenNeeds} />);
+        await h.flush();
+        await h.flush();
+        expect(observers.flatMap((o) => [...o.observed])).toHaveLength(0);
+      });
+    });
+
     it("AC-32: keyboard order inside a project is heading → decision card → phrase → Open session", async () => {
       await open({ tasks: read(overview()), needs: read(decision) });
       const label = (e: Element) => (e.tagName === "H2" ? "h2" : (e.getAttribute("data-testid") === "fleet-decision" ? "decision" : e.getAttribute("aria-label")));
