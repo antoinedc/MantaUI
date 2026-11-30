@@ -711,7 +711,11 @@ export function getCommandCorrelator() {
 // with no store nothing is recorded, which reads as "not user-authored".
 let promptOrigins = null;
 
-/** Install the durable prompt-origin store (or null). index.mjs, at boot. */
+/**
+ * Install the durable prompt-origin store (or null). index.mjs, at boot. Besides `record`, a store may carry `isBusy(sessionId) → boolean|null`:
+ * is that session running right now (null: not known). It is read BEFORE a user prompt is sent (the send itself makes the session run) and
+ * recorded with the prompt, so the project summaries can tell a message into a working session from one after it finished.
+ */
 export function setPromptOrigins(store) {
   promptOrigins = store ?? null;
 }
@@ -735,6 +739,16 @@ export function setPromptOrigins(store) {
  * @returns {Promise<import("./opencodeClient.mjs").HttpFailure|null>} null once accepted; the refusal (a non-2xx) otherwise
  */
 async function postPrompt(sessionId, body, { signal, origin = "unknown", idCheck } = {}) {
+  // Was the session running when the user sent this? Read before the request: a steer / queue delivery only exists while it runs; an
+  // idle send takes the store's own view (null = not known, nothing is claimed). Only a user prompt carries it.
+  let busy;
+  if (origin === "user" && promptOrigins) {
+    try {
+      busy = body.delivery ? true : (promptOrigins.isBusy?.(sessionId) ?? (promptOrigins.isBusy ? null : undefined));
+    } catch {
+      busy = null;
+    }
+  }
   const callerChoseId = typeof body.id === "string" && body.id !== "";
   const id = callerChoseId ? body.id : mintPromptId();
   // Only a `user` origin is evidence, so only it needs the check: can that id already exist? A minted id cannot; a
@@ -757,7 +771,7 @@ async function postPrompt(sessionId, body, { signal, origin = "unknown", idCheck
   if (refused && refused.status >= 400 && refused.status < 500) commandCorrelator.unregisterPromptId(sessionId, id);
   if (!refused && mayRecord) {
     try {
-      promptOrigins?.record({ messageID: id, sessionID: sessionId, origin });
+      promptOrigins?.record({ messageID: id, sessionID: sessionId, origin, ...(busy !== undefined ? { busy } : {}) });
     } catch (e) {
       // Recording is evidence bookkeeping: a failure must never fail the user's (already accepted) message.
       console.warn("[opencode] could not record the prompt origin:", e?.message ?? e);
