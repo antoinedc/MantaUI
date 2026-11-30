@@ -724,6 +724,8 @@ const CHAT_START_VERIFY = {
   matches: (given, b) => ["project", "title", "brief", "continueJob"].every((k) => same(given[k], b[k])),
 };
 const noProjectSentence = "No project with that id; call agent_projects and use an id from its list";
+/** A handoff from a chat that has no project folder of its own (Manta's own conversation) must name where the task runs. */
+export const HANDOFF_NEEDS_PROJECT = "Name the project: call agent_projects and pass its id as project";
 
 /** `.compiled.md`: the role prompt plus, when there are skills, an index the agent reads through the read tool. */
 const SKILL_LABEL_MAX = 300;
