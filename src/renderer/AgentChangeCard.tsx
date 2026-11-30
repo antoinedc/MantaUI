@@ -138,6 +138,34 @@ function UpdateView({ change }: { change: AgentChange }) {
   );
 }
 
+/** The brief this change gives the agent for one project: its text, and the old brief beside it as a line diff when one is there. */
+function BriefBlock({ change }: { change: AgentChange }) {
+  const brief = change.brief;
+  if (!brief) return null;
+  const rows = brief.previous ? diffRows(brief.previous.text, brief.text) : [];
+  return (
+    <div className="flex flex-col gap-1" data-testid="agent-change-brief">
+      <div className="text-text">Brief for {brief.projectName}</div>
+      {brief.previous ? (
+        <>
+          <div className="text-text-faint">{brief.previous.text ? "Replaces the brief that is there now:" : "The brief is empty now:"}</div>
+          <div className="rounded-md bg-bg overflow-x-auto" data-testid="agent-change-brief-diff">
+            <div className="leading-snug w-max min-w-full py-1">
+              {rows.map((r, i) => (
+                <DiffLine key={i} row={r} />
+              ))}
+            </div>
+          </div>
+        </>
+      ) : (
+        <div className="whitespace-pre-wrap break-words text-text-muted max-h-64 overflow-y-auto" data-testid="agent-change-brief-text">
+          {brief.text}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function Spinner() {
   return (
     <span
@@ -248,10 +276,11 @@ const plural = (n: number, one: string): string => `${n} ${n === 1 ? one : `${on
 function foldLabel(change: AgentChange): string {
   if (change.origin?.kind === "learned") return "Show what was learned";
   const skills = skillsFoldPart(change.skillsDiff);
-  if (change.kind === "create") return ["Show the new agent", ...(skills ? [skills] : [])].join(" · ");
+  const brief = change.brief ? `brief for ${change.brief.projectName}` : null;
+  if (change.kind === "create") return ["Show the new agent", ...(skills ? [skills] : []), ...(brief ? [brief] : [])].join(" · ");
   const lines = changedLineCount(change);
   const sources = change.evidence?.length ?? 0;
-  return ["Show the change", ...(lines > 0 ? [plural(lines, "line")] : []), ...(skills ? [skills] : []), ...(sources > 0 ? [`based on ${plural(sources, "source")}`] : [])].join(" · ");
+  return ["Show the change", ...(lines > 0 ? [plural(lines, "line")] : []), ...(skills ? [skills] : []), ...(brief ? [brief] : []), ...(sources > 0 ? [`based on ${plural(sources, "source")}`] : [])].join(" · ");
 }
 
 /**
@@ -380,6 +409,7 @@ export function AgentChangeView({
         </div>
       )}
       <SkillsDiffBlock change={change} />
+      <BriefBlock change={change} />
       <SourceBlocks change={change} />
       {change.trial && <TrialBlock change={change} />}
       <EvidenceSection change={change} />

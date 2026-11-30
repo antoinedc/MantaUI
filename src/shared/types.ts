@@ -3262,6 +3262,8 @@ export interface AgentChange {
   /** Architect v2 Stage 2: the skills this change adds, replaces or removes, and the search that came first. Absent on older records. */
   skillsDiff?: SkillChange[];
   skillSearch?: SkillSearchRecord;
+  /** The agent's brief for the project the task was started in, part of this change (applied, held and undone with it). `previous`: the brief that is there now, when one is. */
+  brief?: { project: string; projectName: string; text: string; previous: { text: string; addedBy: "user" | "mention" | "handoff" | "chat" | "architect" } | null };
   /** Architect v2 Stage 3: what a learned-preference record added, took back (`removedId`), or what a proposal folded into the instructions (`foldedIds`). */
   learned?: { added?: LearnedRule; removedId?: string; foldedIds?: string[]; removed?: LearnedRule[]; archivedIds?: string[]; retired?: LearnedRule[]; kept?: string[] };
   /** The independent script review (a tool-less session on another model reads the scripts as data): "error" = it failed, timed out or couldn't be read. Absent until it has run, and when there are no scripts. */
@@ -4617,7 +4619,7 @@ export interface AgentSeat {
   projectName: string;
   brief: string;
   addedAt: number;
-  addedBy: "user" | "mention" | "handoff" | "chat";
+  addedBy: "user" | "mention" | "handoff" | "chat" | "architect";
   notes: number | null; // knowledge pages of that project, null when unknown
   memory: { label: string; access: "read" | "read-write" | "none"; note: string }[];
 }
