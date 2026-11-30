@@ -388,3 +388,61 @@ test("a new agent whose activation fails leaves no folder and no seat", async ()
 test("the lead's own agent_change draft has no brief field", () => {
   assert.match(checkDraft({ ...CREATE, brief: BRIEF }, { create: true }).error, /Unknown field "brief"/);
 });
+
+// ---- the templates and the tool text ----
+
+const flat = (t) => t.replace(/\s+/g, " ");
+const tpl = (...p) => readFile(join(REAL_TEMPLATES, ...p), "utf-8");
+
+test("the Architect writes agents for any project: no project facts in instructions or skills, those go in the brief, routing names only agents that exist, the project-only role is the stated exception", async () => {
+  const main = flat(await tpl("architect", "agent.md"));
+  const step = main.match(/\*\*Write the agent\*\*[\s\S]*?(?= \d+\. \*\*Trial it)/)?.[0] ?? "";
+  assert.match(step, /Write it for any project/);
+  assert.match(step, /no product name, repo path, price or offer, confidentiality rule or teammate that belongs to one project/);
+  assert.match(step, /names only an agent that exists in the roster or that you create in this task/);
+  assert.match(step, /`draft\.brief`/);
+  assert.match(step, /the server picks that project/);
+  assert.match(step, /makes no sense outside one project[\s\S]*the problem's `why`[\s\S]*rare/);
+  assert.ok((await tpl("architect", "agent.md")).trimEnd().split("\n").length <= 150);
+  const authoring = flat(await tpl("architect", "skills", "authoring", "SKILL.md"));
+  assert.match(authoring, /## Any project, and the project brief/);
+  assert.match(authoring, /1 to 4,000 characters/);
+  assert.match(authoring, /the server uses the task's own, and refuses a brief when the task isn't in a project/);
+  assert.match(authoring, /Trial cases that run in that project/);
+});
+
+test("the Architect researches the craft of the subject first: how a top practitioner does the job, the best material, recency and foundations, method in the result, its own library entry", async () => {
+  const main = flat(await tpl("architect", "agent.md"));
+  const step = main.match(/\*\*Research\*\*[\s\S]*?(?= \d+\. \*\*Compare)/)?.[0] ?? "";
+  assert.match(step, /craft/i);
+  assert.match(step, /the way a top human practitioner does/);
+  assert.match(step, /state of the art/);
+  assert.match(step, /if a person set out to become excellent at this job, what would they study and whose practice would they copy\?/);
+  assert.match(step, /recognised practitioners and their published methods, canonical books and frameworks/);
+  assert.match(step, /the steps, their order, what they check, what a good deliverable contains, the common mistakes/);
+  assert.match(step, /what changed recently[\s\S]*training cut-off[\s\S]*established\s+foundations too/i);
+  assert.match(step, /the craft of the subject \(its method\) is one entry, the team set-up another/);
+  const admit = main.match(/\*\*Admit or exclude\*\*[\s\S]*?(?= \d+\. \*\*Write the agent)/)?.[0] ?? "";
+  assert.match(admit, /rules that carry method[\s\S]*not only guardrails/);
+  assert.match(admit, /every admitted rule is a "never", the craft research is missing/);
+  const research = flat(await tpl("architect", "skills", "research", "SKILL.md"));
+  const craft = research.match(/## The craft of the subject[\s\S]*?(?= ## Two topics)/)?.[0] ?? "";
+  assert.match(craft, /whose practice would they copy/);
+  assert.match(craft, /Primary and authoritative sources over listicles/);
+  assert.match(craft, /Recent first, foundations too/);
+  assert.match(craft, /its own library entry/);
+  assert.match(craft, /Put depth in skills the agent reads when needed, not in longer instructions/);
+  // still general: nothing in it is about one field
+  assert.doesNotMatch(`${step}${craft}`, /go-to-market|GTM|marketing/i);
+});
+
+test("the lead states a charter's role in general terms and lists the project's facts apart (template, lead brief and agent_change description)", async () => {
+  const { buildLeadBrief } = await import("./agents.mjs");
+  const plugin = await readFile(new URL("../../docs/opencode-plugins-v2/manta/tools/agents.ts", import.meta.url), "utf-8");
+  for (const text of [flat(buildLeadBrief({ body: "B", roster: [] })), flat(await tpl("manta", "agent.md")), flat(plugin)]) {
+    assert.match(text, /State the role in general terms, as an agent that works in any project, and list the facts of the current project separately under a heading For this project/);
+    assert.match(text, /the Architect puts those in a brief for that project, never in the agent's instructions/);
+  }
+  assert.match(plugin, /draft\.brief/);
+  assert.match(plugin, /const briefSchema/);
+});

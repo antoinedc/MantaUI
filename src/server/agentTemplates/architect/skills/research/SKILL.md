@@ -71,9 +71,26 @@ rules. If you can't reach that, say so in the summary.
    numbers or a concrete failure beats an opinion. Note the date: advice older than a year in a fast field is suspect.
 3. The user's own sources from your source list, as their descriptions say.
 
+## The craft of the subject
+
+The agent should work the way an expert human does. Ask first: if a person set out to become excellent at this job, what would
+they study, and whose practice would they copy? Then look for it:
+- **The best material of the field:** recognised practitioners and their published methods, canonical books and frameworks (and
+  good summaries of them), playbooks and worked examples from organisations known for doing it well, standards, and proven
+  skills. Primary and authoritative sources over listicles and SEO pages.
+- **The process experts follow:** the steps and their order, what they check, what a good deliverable contains, the common
+  mistakes, how they tell good from near-miss.
+- **Recent first, foundations too.** Search specifically for what changed lately in the field (your model can't know anything
+  after its training cut-off). Don't skip the established foundations because the model "knows" them: you can't tell what it
+  was trained on, and the method the agent follows is the one in its instructions and skills.
+- **It must reach the agent.** Admit rules and skills that carry method (how to do the work, step by step, and the shape of the
+  deliverable), not only guardrails. Put depth in skills the agent reads when needed, not in longer instructions.
+- Save this as its own library entry (the subject's method), apart from the team set-up entry, so other agents and later
+  refreshes reuse it.
+
 ## Two topics
 
-Every task has two topics to research: the subject of the agent (its field), and how this agent fits the team,
+Every task has two topics to research: the craft of the agent's subject (above), and how this agent fits the team,
 including how agents for this kind of job are set up: routing between agents, what happens before and after this agent's
 work, and the effect of the change on the agents around it (whose requests shift, which routing lines stop fitting, gaps
 or double coverage). Look in the library first for each,
@@ -90,6 +107,8 @@ refused; the answer arrives as the next round of the same task, and the words in
 ## Questions first
 
 Before searching, write 5–10 questions an expert would ask and a generalist would miss:
+- How do the best practitioners do this job, step by step, and what do they produce?
+- What would someone training to be excellent at this study, and where do experts disagree?
 - What do people in this field get wrong most often, and how does it show?
 - Which steps are always needed, and which only in some situations (and which situations)?
 - What does good output look like, concretely? What is a common near-miss?

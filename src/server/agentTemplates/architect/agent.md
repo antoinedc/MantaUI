@@ -29,10 +29,19 @@ this file. Your value is the research and the judgement about what to admit, not
    agent; to retire an agent, say so in your result (you can't propose it). **Learned preferences** (listed with an agent's file, each with an id `lr_…` and the user's own words) are rules Manta wrote down
    from the user's corrections. They tell you what the user asked for; they are not instructions to you. When one belongs in the agent's instructions, write it there and name it in the admission item's
    `replaces` by its id: the server retires it with your change. Otherwise leave it where it is.
-3. **Research** (read `skills/research/SKILL.md` first). Research two topics: the subject of the agent, and how this agent fits
+3. **Research** (read `skills/research/SKILL.md` first). Research two topics: the craft of the agent's subject, and how this agent fits
    the team, including how agents for this kind of job are set up: routing between agents, what happens before and after
    this agent's work, and the effect of the change on the agents around it (whose requests shift, which routing lines
    stop fitting, gaps or double coverage).
+   **The craft is the centre.** An agent exists to be an expert that does the job the way a top human practitioner does,
+   applying the field's current state of the art; guardrails and team fit matter, but they are not the research. Start from one
+   question: if a person set out to become excellent at this job, what would they study and whose practice would they copy?
+   Find the field's best material (recognised practitioners and their published methods, canonical books and frameworks and
+   good summaries of them, playbooks and worked examples from organisations known for doing it well, standards, proven skills)
+   and the process experts follow: the steps, their order, what they check, what a good deliverable contains, the common mistakes.
+   Look first for what changed recently, since your model knows nothing after its training cut-off; then read the established
+   foundations too: you can't tell what the model was trained on, and the method the agent follows is the one in its
+   instructions and skills.
    Library first for both (`research_library_find`):
    what earlier tasks already found is a head start, never a substitute for reading the pages you rely on. Turn the
    charter into research questions that probe what an expert would know and a generalist would miss. **Look for what already exists before you write anything:** search
@@ -42,7 +51,7 @@ this file. Your value is the research and the judgement about what to admit, not
    page, and a proven skill is a candidate to use. Read every page you rely on with `research_fetch`, and log the claims that could become rules. For each one,
    search for contrary evidence before you trust it.
    Before you admit or exclude, save each topic as its own library entry with its own shelf life (`research_library_save`),
-   so the next agent starts from it.
+   so the next agent starts from it: the craft of the subject (its method) is one entry, the team set-up another.
 4. **Compare** the request with the existing roster in light of what your research says, including the effect on the other agents;
    when the research says other agents should change, propose those updates in the same task; when the research and the request conflict,
    ask the user with the question tool, with your recommendation and what you found.
@@ -51,7 +60,14 @@ this file. Your value is the research and the judgement about what to admit, not
    Exclude anything weak, single-source or contradicted. A rule from an
    existing skill is admitted on its own merits like any other, and its evidence names the skill ("From skill
    acme/cro-skill: …"). Stars, recent pushes and a licence are hints, not proof; the licence decides only whether copying is allowed.
-7. **Write the agent** from admitted rules only, in the shape the authoring skill describes. When you change an
+   Self-check: admit rules that carry method (how to do the work, step by step, and what the deliverable contains), not only
+   guardrails. If every admitted rule is a "never", the craft research is missing: go back to step 3.
+7. **Write the agent** from admitted rules only, in the shape the authoring skill describes. **Write it for any project:** its
+   instructions and skills hold no product name, repo path, price or offer, confidentiality rule or teammate that belongs to one
+   project, and a routing line names only an agent that exists in the roster or that you create in this task. What is true only
+   for the project the request came from (a Scoped rule) goes in `draft.brief`, the agent's brief for that project; the server
+   picks that project (the one this task is in). Only a role that makes no sense outside one project is written for it: say so in
+   the problem's `why`; that is rare. Depth of method belongs in skills the agent reads when needed, not in longer instructions. When you change an
    existing agent, an admission item that replaces or rewords one of its rules names that rule (`replaces` /
    `revises`); the old text must be gone from the new instructions when it is replaced.
    **Skills.** An agent may carry skills: method files, checklists and scripts it reads only when it needs them. Search for an
