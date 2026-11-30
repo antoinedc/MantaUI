@@ -15,6 +15,7 @@ import { useState } from "react";
 import { AlertCircle, ChevronRight } from "lucide-react";
 import type { AgentInfo, FleetTask } from "../../shared/types";
 import { AgentBadge } from "../AgentBadge";
+import { SessionDot } from "../SessionRow";
 import { relativeAgo } from "../jobProgress";
 import { fallbackAgentName, projectFactualLine, runningFor, UNREACHABLE_TITLE, updatedLabel, type ProjectsOverviewView } from "./fleetView";
 
@@ -49,7 +50,7 @@ function Status({ waiting }: { waiting: boolean }) {
   }
   return (
     <span data-testid="fleet-project-status" className="inline-flex min-h-6 items-center gap-[6px] whitespace-nowrap text-label font-medium text-text">
-      <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full bg-ok" />
+      <SessionDot status="run" />
       In progress
     </span>
   );
@@ -108,13 +109,13 @@ function Working({ working, emptyText, now, offline, infoOf, canOpen, busyId, on
                           data-testid="fleet-working-line"
                           data-row={key}
                           data-marker={several ? "dot" : undefined}
-                          className={`mt-[6px] flex flex-wrap items-center gap-x-4 gap-y-[2px] first:mt-0 [@container(min-width:560px)]:flex-nowrap${several ? " relative pl-3 before:absolute before:left-0 before:top-[7px] before:h-[5px] before:w-[5px] before:rounded-full before:bg-text-faint before:content-['']" : ""}`}
+                          className={`mt-[6px] flex flex-wrap items-center gap-x-4 gap-y-[2px] first:mt-0 [@container(min-width:560px)]:flex-nowrap${several ? " relative pl-3 before:absolute before:left-0 before:top-[14px] before:h-[5px] before:w-[5px] before:-translate-y-1/2 before:rounded-full before:bg-text-faint before:content-['']" : ""}`}
                         >
                           <button
                             type="button"
                             onClick={() => onDetails(key)}
                             aria-label={`Details: ${l.text}`}
-                            className="m-0 flex min-h-7 min-w-0 max-w-full flex-1 items-center rounded-xs border-0 bg-transparent p-0 text-left text-label leading-snug text-text [overflow-wrap:anywhere] hover:underline hover:decoration-border-strong hover:underline-offset-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                            className="m-0 flex min-h-7 min-w-0 max-w-full flex-1 items-start rounded-xs border-0 bg-transparent px-0 py-[5px] text-left text-label leading-snug text-text [overflow-wrap:anywhere] hover:underline hover:decoration-border-strong hover:underline-offset-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
                           >
                             {l.text}
                           </button>
@@ -180,9 +181,9 @@ function SummaryBlock({ section, now, moreOpen, onMoreToggle }: { section: Secti
           </p>
         )}
         {bullets.length > 0 && (
-          <details data-testid="fleet-more" open={moreOpen} onToggle={(e) => onMoreToggle(e.currentTarget.open)} className="group mt-2">
-            <summary className="inline-flex min-h-7 cursor-pointer list-none items-center gap-[6px] rounded-xs text-label font-medium text-accent-tx hover:underline hover:underline-offset-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
-              <ChevronRight size={12} aria-hidden="true" className="shrink-0 transition-transform group-open:rotate-90 motion-reduce:transition-none" />
+          <details data-testid="fleet-more" open={moreOpen} onToggle={(e) => onMoreToggle(e.currentTarget.open)} className="group mt-1">
+            <summary className="inline-flex min-h-6 cursor-pointer list-none items-center gap-1 rounded-xs text-meta font-medium text-accent-tx hover:underline hover:underline-offset-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
+              <ChevronRight size={10} aria-hidden="true" className="shrink-0 transition-transform group-open:rotate-90 motion-reduce:transition-none" />
               More details
             </summary>
             <div className="mb-1 mt-[6px] max-w-[72ch] rounded-md bg-fill px-4 py-3">
@@ -218,6 +219,8 @@ function SummaryBlock({ section, now, moreOpen, onMoreToggle }: { section: Secti
 const sectionWrap = "min-w-0";
 /** Round 9: the rule sits above each project, so its name, headline and summary read as one block. */
 const ruleAbove = "border-t border-border-subtle pt-5";
+/** The first section has no rule when nothing sits above it (right under the page header); anything above it brings it back. */
+const bare = "pt-5";
 const heading = "m-0 break-words text-title font-semibold tracking-[-0.015em] text-text [overflow-wrap:anywhere]";
 
 export function ProjectsView(props: ProjectsViewProps) {
@@ -251,11 +254,11 @@ export function ProjectsView(props: ProjectsViewProps) {
         </div>
       ) : (
         <div className="flex flex-col gap-8">
-          {overview.sections.map((s) => {
+          {overview.sections.map((s, i) => {
             const id = `fleet-p-${s.slug}`;
             const updated = summaryUpdated(s, now);
             return (
-              <section key={s.slug} data-testid="fleet-project" data-project={s.slug} aria-labelledby={id} className={`${sectionWrap} ${ruleAbove}`}>
+              <section key={s.slug} data-testid="fleet-project" data-project={s.slug} aria-labelledby={id} className={`${sectionWrap} ${i === 0 && !overview.loose ? bare : ruleAbove}`}>
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-[6px]">
                   <h2 id={id} className={heading}>
                     {s.name}
@@ -289,7 +292,7 @@ export function ProjectsView(props: ProjectsViewProps) {
             );
           })}
           {overview.unassigned && (
-            <section data-testid="fleet-project-none" aria-labelledby="fleet-p-none" className={`${sectionWrap} ${ruleAbove}`}>
+            <section data-testid="fleet-project-none" aria-labelledby="fleet-p-none" className={`${sectionWrap} ${overview.sections.length === 0 && !overview.loose ? bare : ruleAbove}`}>
               <div className="flex flex-wrap items-center gap-x-3 gap-y-[6px]">
                 <h2 id="fleet-p-none" className={heading}>
                   Not in a project

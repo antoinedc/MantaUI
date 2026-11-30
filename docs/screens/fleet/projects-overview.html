@@ -688,12 +688,17 @@ dialog form{display:flex;justify-content:flex-end;gap:8px;margin-top:16px;flex-w
    one step down per role: name 17/600 → headline 15/500 → summary 14/400 muted; "Updated …" moves to the heading row. */
 .prjs{display:flex;flex-direction:column;gap:var(--sp-8)}
 .prj{min-width:0;border-top:1px solid var(--border-subtle);padding-top:var(--sp-5)}
+/* review 2: no rule right under the page header — the first project has none when nothing sits above it */
+.prjs.bare>.prj:first-child{border-top:0}
 .prj-h{display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px}
 .prj-h h2{margin:0;font-size:17px;font-weight:600;line-height:1.3;letter-spacing:-0.015em;overflow-wrap:anywhere}
 .prj-h .upd{margin-left:auto;font-size:12px;color:var(--tx2);white-space:nowrap;font-variant-numeric:tabular-nums}
 /* one overall status per project: a dot + a word, or the solid red label when a decision waits */
 .pst{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:500;white-space:nowrap;min-height:24px}
 .pst .dot{margin-top:0}
+/* review 2: "In progress" is the sidebar's running dot: blue, 7px, ringed, pulsing (static under reduced motion) */
+.pst .dot.run{width:7px;height:7px;background:var(--accent);box-shadow:0 0 0 3px var(--accent-bg)}
+@media (prefers-reduced-motion:no-preference){.pst .dot.run{animation:runp 2s cubic-bezier(.4,0,.6,1) infinite}@keyframes runp{50%{opacity:.5}}}
 .pst.ok{color:var(--tx1)}
 .pst.idle{color:var(--tx2)}
 .pst.urgent{background:var(--danger);color:var(--canvas);font-weight:600;font-size:12px;border-radius:var(--r-xs);padding:2px 8px;gap:6px}
@@ -702,9 +707,10 @@ dialog form{display:flex;justify-content:flex-end;gap:8px;margin-top:16px;flex-w
 /* round 7: title + short summary + More details (native <details>) */
 .ptitle{margin:12px 0 0;font-size:15px;font-weight:500;line-height:1.4;color:var(--tx1);max-width:60ch;text-wrap:balance;overflow-wrap:anywhere}
 .ptitle+.psum{margin-top:4px;font-size:14px;line-height:1.55;color:var(--tx2)}
-details.pmore{margin-top:8px}
-details.pmore>summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;gap:6px;min-height:28px;font-size:13px;font-weight:500;color:var(--accent-tx);border-radius:var(--r-xs)}
+details.pmore{margin-top:4px}
+details.pmore>summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;gap:4px;min-height:24px;font-size:12px;font-weight:500;color:var(--accent-tx);border-radius:var(--r-xs)}
 details.pmore>summary::-webkit-details-marker{display:none}
+details.pmore>summary .chev{width:10px;height:10px}
 details.pmore>summary:hover{text-decoration:underline;text-underline-offset:2px}
 details.pmore[open]>summary .chev{transform:rotate(90deg)}
 .pdet{margin:6px 0 4px;padding:12px 16px;border-radius:var(--r-md);background:var(--fill);max-width:72ch}
@@ -741,12 +747,12 @@ details.pmore[open]>summary .chev{transform:rotate(90deg)}
 .who .nm .cnt{font-weight:400;color:var(--tx2)}
 .who .jobs{list-style:none;margin:0;padding:0}
 .who .jobs li+li{margin-top:6px}
-.who .ph{display:block;max-width:100%;border:0;background:none;padding:0;margin:0;text-align:left;font-size:13px;line-height:1.4;color:var(--tx1);border-radius:var(--r-xs);overflow-wrap:anywhere}
+.who .ph{display:block;max-width:100%;border:0;background:none;padding:5px 0;margin:0;text-align:left;font-size:13px;line-height:1.4;color:var(--tx1);border-radius:var(--r-xs);overflow-wrap:anywhere}
 .who .ph:hover{text-decoration:underline;text-decoration-color:var(--border-strong);text-underline-offset:2px}
 .who .jm{display:flex;align-items:center;gap:2px 8px;flex-wrap:wrap;font-size:12px;color:var(--tx2);font-variant-numeric:tabular-nums}
 .who .jm .act{min-height:24px;padding:0 6px;margin-left:-6px;font-size:12px}
 .who .jobs.multi>li{position:relative;padding-left:12px}
-.who .jobs.multi>li::before{content:"";position:absolute;left:0;top:7px;width:5px;height:5px;border-radius:50%;background:var(--tx3)}
+.who .jobs.multi>li::before{content:"";position:absolute;left:0;top:14px;transform:translateY(-50%);width:5px;height:5px;border-radius:50%;background:var(--tx3)}
 @container col (min-width:560px){.pgrid:not(.two) .who .jobs>li{display:flex;align-items:baseline;gap:4px 16px}.pgrid:not(.two) .who .ph{flex:1;min-width:0}.pgrid:not(.two) .who .jm{flex:none}}
 
 /* direction: finished / in progress / left to do, in outcome words */
@@ -904,7 +910,7 @@ function agentsWorking(){return new Set(active().flatMap(p=>p.working.map(w=>w.a
 
 function statusHtml(p){
   if(p.status==='urgent')return `<span class="pst urgent">${I.hand}Waiting on you</span>`;
-  if(p.status==='ok')return `<span class="pst ok"><span class="dot ok" aria-hidden="true"></span>In progress</span>`;
+  if(p.status==='ok')return `<span class="pst ok"><span class="dot run" aria-hidden="true"></span>In progress</span>`;
   return `<span class="pst idle"><span class="dot idle" aria-hidden="true"></span>Quiet</span>`;
 }
 function summaryHtml(p){
@@ -959,7 +965,7 @@ function needsTop(){
   if(!active().length)return '';
   // Projects view: no page-top card. A project waiting on you is listed first, with its own decision card.
   if(d.length)return '';
-  return projects().length?`<p class="calm first"><span class="dot ok" aria-hidden="true"></span><span>Nothing needs you right now.</span></p><div class="gap-top"></div>`:'';
+  return ''; // review 2: no "Nothing needs you right now" line
 }
 function render(){
   const el=document.getElementById('main');
@@ -974,7 +980,7 @@ function render(){
     h+=`<div class="empty"><h2>No project is active</h2><p>Nothing is running and nothing is waiting for you. Ask Manta for something in a chat, or mention an agent with @. Projects show up here while work is going on.</p></div>`+quietHtml();
     el.innerHTML=h;return;
   }
-  h+=needsTop()+`<div class="prjs">${projects().map(projectHtml).join('')}</div>`+quietHtml();
+  h+=needsTop()+`<div class="prjs${needsTop()||state==='unreachable'?'':' bare'}">${projects().map(projectHtml).join('')}</div>`+quietHtml();
   el.innerHTML=h;
 }
 function renderDetail(){

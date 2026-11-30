@@ -272,11 +272,6 @@ export function FleetPage({
                     </span>
                     <span className="whitespace-nowrap text-label font-medium text-accent-tx">Review →</span>
                   </button>
-                ) : (overview ? !overview.anyDecision && !overview.empty : data.running.length > 0) ? (
-                  <p data-testid="fleet-calm" className="m-0 mb-8 flex items-start gap-2 text-label leading-snug text-text-muted">
-                    <span aria-hidden="true" className="mt-[6px] h-2 w-2 shrink-0 rounded-full bg-ok" />
-                    <span>Nothing needs you right now.</span>
-                  </p>
                 ) : null}
 
                 {openError && (
