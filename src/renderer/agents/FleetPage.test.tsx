@@ -1441,9 +1441,11 @@ describe("FleetPage", () => {
         vi.useFakeTimers();
         intersect("mantaui", 0.6);
         await advance(1900);
-        await advance(12_000);
+        intersect("mantaui", 0.4); // scrolled away at 1.9 s: nothing, however long we wait
+        await advance(30_000);
         expect(seenCalls()).toHaveLength(0);
-        await advance(200);
+        intersect("mantaui", 0.6);
+        await advance(2000);
         expect(seenCalls()).toHaveLength(0); // queued: the batch goes out within 10 s
         await advance(10_000);
         expect(seenCalls()).toEqual([[{ seen: [{ slug: "mantaui", writtenAt: NOW - 12 * MIN, via: "view" }] }]]);
