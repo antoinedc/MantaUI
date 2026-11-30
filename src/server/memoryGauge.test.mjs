@@ -50,3 +50,9 @@ test("a failing probe never throws out of the timer", () => {
   });
   assert.doesNotThrow(() => ticks[0]());
 });
+
+test("index.mjs starts the gauge", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const src = await readFile(new URL("./index.mjs", import.meta.url), "utf-8");
+  assert.match(src, /startMemoryGauge\(\)/);
+});

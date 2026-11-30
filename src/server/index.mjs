@@ -7,6 +7,7 @@
 // one less auth surface.
 
 import { createServer } from "node:http";
+import { startMemoryGauge } from "./memoryGauge.mjs";
 import { resolvePipelineSession, isInternalSession, internalSessionIds, noteInternalSessionDeleted, pruneInternalSessions } from "./internalSessions.mjs";
 import { withInternalMarker } from "./internalSessionMarker.mjs";
 import { resolvePlanParent } from "./ctoAct.mjs";
@@ -2661,6 +2662,12 @@ const stopInternalSessionPruner = startPoller(
   { intervalMs: 30_000, label: "internal-sessions-prune", immediate: false },
 );
 void stopInternalSessionPruner;
+
+// One `[mem]` journal line a minute (heap used / limit, native memory, contexts, event-loop delay): memory questions get numbers
+// without a heap snapshot, which would freeze the server.
+// eslint-disable-next-line no-unused-vars
+const stopMemoryGauge = startMemoryGauge();
+void stopMemoryGauge;
 
 // Agents, Phase 1 (src/server/agents.mjs): named agents you can @mention. Built-ins are installed and every valid agent
 // is compiled into opencode.jsonc at boot; a failure is logged and never blocks startup (`agents:list` retries).
