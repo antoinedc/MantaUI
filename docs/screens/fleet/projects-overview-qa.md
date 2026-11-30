@@ -1,139 +1,98 @@
-# Fleet · Projects overview — design check of the summary build v2 (PR #1793)
+# Fleet · Projects overview — typography check of the built page (round 9)
 
-Build: branch `build-projects-overview-summary`, head `f3d929bd`. Compared against `projects-overview.html` (round 8, the only design
-left in it) and `projects-overview.md` § "Round 8".
+Built: `origin/main` at `ec6b5d5c`, `src/renderer/agents/FleetProjects.tsx`. Compared against the user's screenshot of the live app
+(light theme, real data) and the updated mockup `projects-overview.html` (round 9). The previous check of PR #1793 is in git history
+(`git show ec6b5d5c:docs/screens/fleet/projects-overview-qa.md`).
 
-**Evidence:** I compared Dev's 20 captures in `projects-overview-captures/round8/`:
-- scenarios busy / waiting / quiet;
-- More details closed and open;
-- 1280 and 900 px;
-- light and dark.
+Not in scope here, being fixed by Dev on its own branch: the wrong duration ("498897h27m"), removing "Summary by Manta ·", and the
+stray trailing "·". This document assumes those are fixed.
 
-I also read `src/shared/fleetProjects.mjs` (the Quiet line and the factual line) and the demo fixture `src/renderer/api/demoAgents.ts`.
+## What was wrong
 
-I took no new captures, because the 20 cover everything asked. Not checked: keyboard focus order (the DOM order matches the note) and
-the summary-being-written / failed states (not in the captures; their copy in the code matches round 7).
+The build followed the round 8 mockup closely. The mockup itself was the problem once real text arrived:
 
-## Verdict
+- **Name and headline were the same size.** The project name is `text-title` (17 px, semibold). The headline was 17 px semibold too, and
+  longer, so it out-shouted the name. A real headline like "Pilot1 step 3 of 7; r12 checks done, r11 awaits merge" made it worse.
+- **The summary was nearly the same size as the headline.** It was 15 px (`text-prose`), only one step below the headline and set
+  in the same block.
+- **The rule split each project.** The line sat between the project's name and its own text, so the name read as belonging
+  to the project above rather than as the title of what follows.
+- **The by-line was squeezed under the summary.** It was 12 px, 6 px under the summary, and competed with "More details".
+- **"Working now" read like content.** The label was 12/600, the agent name 13/600 and the task 13/400, so three neighbouring weights
+  looked the same.
+- **The duration is not monospace.** It is Inter with tabular figures (`tabular-nums`); it only looked monospaced because of the
+  ten-digit wrong value. Keep it.
 
-**Close. One wording change in the product and two demo-data fixes; the layout matches.**
+## The system (round 9)
 
-1. **Order, type hierarchy and spacing match the mockup.** Each section reads, in order:
-   - heading + status;
-   - title (the largest semibold line);
-   - short summary (body size, muted);
-   - "Summary by Manta · updated N ago" (small);
-   - **More details**, with a chevron that turns when open;
-   - the bullets on a soft panel, no headings, at the mockup's 72-character width;
-   - then the decision card, the question line and Working now.
+One step down per role, using size, weight and colour together. Every value comes from the existing scale in `tailwind.config.js`:
 
-   Decisions come first in Capo's bullets ("Decision waiting: …"). Light and dark both read well, and 900 px wraps cleanly. The
-   underline on one "More details" in the open captures is the hover state from the click, not a defect.
-2. **Dev's choice — a Quiet line shows the summary's title — accepted.** The title is written to stand on its own in at most 60
-   characters, so it fits the one-line Quiet row, where the 200-character summary would wrap to two or three. It doesn't end with a full
-   stop while the other Quiet lines do. That's right for a headline, so I'm leaving it.
-3. **The "Nothing is running." fallback needs changing** (change 1 below).
+| Role | Size / weight / colour | Class |
+|---|---|---|
+| Project name | 17 / 600 / `text` | `text-title font-semibold` (unchanged) |
+| Headline | 15 / 500 / `text` | `text-prose font-medium` |
+| Short summary | 14 / 400 / `text-muted` | `text-body text-text-muted` |
+| "Updated …", durations | 12 / 400 / `text-muted` | `text-meta text-text-muted` |
+| "Working now" label | 12 / 500 / `text-muted` | `text-meta font-medium text-text-muted` |
+| Agent name / task line | 13 / 600 · 13 / 400 / `text` | `text-label` (unchanged) |
 
-## Changes for @dev
-
-1. **P2 — a scheduled-only project reads as if nothing is going on until its summary is written.**
-   - *Where:* the Quiet line of a project whose only activity is an enabled routine or scheduled task, before any summary or ended task
-     exists (`fleetProjects.mjs`, the `kind: "none"` line).
-   - *Expected:* the user asked that a project never read as if nothing is going on just because it sits between scheduled runs (round 6).
-     The fallback must be a fact the box knows: scheduled work is set up.
-   - *Built:* "Nothing is running." for every such project.
-   - *Change:* when the project has scheduled work (`project.scheduled`), the line reads **"Scheduled work is set up for this project."**
-     with no time (as today). Keep "Nothing is running." only for a project without scheduled work. This needs no new data: it is the
-     existing `scheduled` flag.
-2. **P3 — the demo makes Capo's Quiet line in the busy scenario still sound like a decision is waiting.**
-   - *Where:* busy scenario, Quiet, Capo: "Test transcript exports with real audio: it stopped to ask for a decision." It appears under
-     "Nothing needs you right now."
-   - *Expected:* "Last work: Test transcript exports with real audio". That's what the build already writes when the ended task stopped
-     on a decision, and the server sets that flag.
-   - *Built:* the demo fixture's `lastEnded` for Capo has no `endedOnDecision: true`, so the demo, the captures and any visual baseline
-     show the old wording.
-   - *Change:* add `endedOnDecision: true` to Capo's `lastEnded` in `src/renderer/api/demoAgents.ts`, then re-take the busy and quiet
-     captures.
-3. **P3 — Tenanture's bullets contradict its own question line in the demo.**
-   - *Where:* busy scenario, Tenanture, More details.
-   - *Expected:* the bullet names the same open question as the line under it: "Which segment first for outbound: landlords with under
-     10 units, or property managers?"
-   - *Built:* the bullet says "Open question: which regions the research should cover."
-   - *Change:* in `demoAgents.ts`, change that bullet to "Open question: which segment to reach first. It doesn't block anything."
-
-After 1–3, it matches. Nothing else to change.
-
----
-
-# Fleet · Projects overview — design check of the build (PR #1790)
-
-Build: branch `build-fleet-projects-overview-v1`, head `d8a41438`. Compared against `projects-overview.html` (First version) and
-`projects-overview.md` (round 3 is the final word), state by state.
-
-**Evidence:** Dev's 12 captures in `projects-overview-captures/` (busy / waiting / quiet × 1280 / 900 × light / dark) and a read of
-`FleetProjects.tsx` + `src/shared/fleetProjects.mjs`. I took no new captures: the 12 cover every state in the brief, and the open points
-are visible in them or in the code. Not checked: the loading, summary-being-written, summary-failed and box-unreachable states (none of the
-captures shows them; their copy in the code matches the note word for word), and keyboard focus order. I read the order from the DOM and it
-matches AC-32.
-
-## Verdict
-
-**Close. Four small changes, no blockers.** The round-3 changes are all in and correct:
-- there is no Ended today section anywhere;
-- the heading is a bare "Quiet";
-- Working now shows the agent's name only, with one line per task, time and Open session;
-- the Capo line reads exactly "Nobody is working on Capo right now — it's waiting on your decision." It appears only for a waiting
-  project with nobody running. Otherwise the line is "Nobody is working on <Project> right now."
-
-Light and dark both read well at 900 and 1280. Nothing scrolls sideways.
+Checked in the mockup with the bundled Inter at 900 and 1280 px, light and dark. Each role is recognisable without reading it, and
+the two real summaries (Cantina, Ronda) wrap cleanly at both widths. Text colours are the existing tokens, so their contrast is
+unchanged (`text-muted` on canvas is well above 4.5:1 in both themes).
 
 ## Changes for @dev
 
-1. **P2: a Quiet line can claim something still needs you when nothing does.**
-   - *Where:* Quiet, a project whose newest ended task stopped on a decision that is no longer waiting. Busy scenario, Capo: "Test
-     transcript exports with real audio: It stopped to ask for a decision.", shown under "Nothing needs you right now."
-   - *Expected:* the note says Quiet shows "what happened last", and the page's rule is to say "waiting on you" only when that's true.
-     The user asked specifically that decision wording never makes them think they must decide something they don't.
-   - *Built:* the ended task's Fleet outcome sentence, verbatim.
-   - *Fix:* in the Quiet line only, when that task ended on a decision and no decision for the project is waiting, show
-     "Last work: <title>" and drop the outcome sentence. All other endings keep "<title>: <sentence>".
-2. **P3: a capital letter after the colon in Quiet lines.**
-   - *Built:* "Review the pricing page wording: Its report is in the chat that asked."
-   - *Expected:* one sentence, as in the mockup ("…: the pricing page wording was reviewed.").
-   - *Fix:* lower-case the first letter of the outcome sentence when it's joined after "<title>: ". These sentences are the box's
-     own fixed strings (It / Its …), so this is safe. Leave task titles as they are: "Paused by you: Split trading settings by market"
-     is fine.
-3. **P3: an agent with several tasks has no markers before its task lines.**
-   - *Where:* Working now, e.g. Dev with two tasks.
-   - *Expected (mockup, `.jobs.multi`):* when an agent has more than one line, each line starts with a 5 px dot in the faint text
-     colour (`--tx3`, top 7 px), with the text indented 12 px. With one line, there's no dot.
-   - *Built:* plain lines. They read as one wrapped sentence at 900 px when a phrase is long.
-4. **P3: the Waiting on you label uses a different icon from Needs you.**
-   - *Where:* the project status label.
-   - *Expected:* the same mark as Needs you's "Waiting on you" label (`AlertCircle`, a circle with "!"), which is what the mockup
-     draws. One label should look the same on both pages.
-   - *Built:* lucide `Hand`.
-   - *Fix:* use `AlertCircle` at size 13.
+All in `src/renderer/agents/FleetProjects.tsx`. Typography and spacing only: no features are added or removed.
 
-## Deviations judged
+1. **P2: move the rule above each project, not under its name.**
+   - *Now:* the heading row has `border-b border-border-subtle pb-[10px]`, and the section list is `flex flex-col gap-10`.
+   - *Wanted:* remove `border-b border-border-subtle pb-[10px]` from the heading row (both the project sections and "Not in a
+     project"). Put `border-t border-border-subtle pt-5` on each `<section data-testid="fleet-project">` and on
+     `fleet-project-none`. Change the list to `gap-8`. The space between projects goes from 40 px to 32 + 20 px around the rule, and
+     the name now sits with its own text.
+2. **P2: the headline drops to one step under the name.**
+   - *Now:* `fleet-title` is `mt-[14px] text-[17px] font-semibold leading-[1.35] tracking-[-0.01em]`.
+   - *Wanted:* `mt-3 text-prose font-medium leading-[1.4] text-text`, no tracking. Keep `max-w-[60ch] [text-wrap:balance]`, and add
+     `[overflow-wrap:anywhere]` for long technical tokens.
+3. **P2: the short summary drops to body size.**
+   - *Now:* `fleet-short` is `mt-1 text-prose leading-[1.55] text-text-muted`.
+   - *Wanted:* `mt-1 text-body leading-[1.55] text-text-muted`. Keep `max-w-[72ch] [text-wrap:pretty]`.
+4. **P2: "Updated …" moves to the right end of the heading row.**
+   - *Now:* `<p data-testid="fleet-summary-by" class="m-0 mt-[6px] text-meta text-text-muted">` sits under the summary. In an untitled
+     (v1) entry it is the `<span class="mt-1 block …">` inside the paragraph.
+   - *Wanted:* one `<span data-testid="fleet-summary-by" class="ml-auto whitespace-nowrap text-meta tabular-nums text-text-muted">`,
+     the last child of the heading row, after the status. Keep the `title` tooltip. Use the wording from Dev's fix ("Updated 9m ago",
+     from `relativeAgo`). Draw it whenever a stored summary is shown, titled or untitled.
+   - With no stored summary (writing / couldn't write / never written), the row has no "Updated". The state note stays under the
+     factual line, as now.
+   - The block under the heading becomes headline → summary → More details.
+   - On a narrow list the heading row already wraps (`flex-wrap`); `ml-auto` keeps "Updated" right-aligned on its own line.
+5. **P2: "Working now" reads as a label, not content.**
+   - *Now:* the `h3` is `m-0 mb-2 text-meta font-semibold text-text-muted`.
+   - *Wanted:* `m-0 mb-1 text-meta font-medium text-text-muted`. The first agent row's own `py-[10px]` gives the rest of the space.
+     The agent name (`text-label font-semibold`) and the task line (`text-label`) stay as they are.
+6. **P3: a little more air above the open-question line.**
+   - *Now:* `fleet-question` is `mt-3`, directly after "More details".
+   - *Wanted:* `mt-4`.
+7. **No change, for the record:**
+   - the project name (`text-title font-semibold tracking-[-0.015em]`);
+   - More details and its bullets;
+   - the decision card;
+   - the Quiet heading (`text-body font-semibold`; the mockup now matches it);
+   - the duration's `tabular-nums` (Inter, not monospace);
+   - the agent badge sizes.
 
-- **No "New chat" button on the empty state: accepted.** The sidebar's New chat is one click away, and the empty-state text already says
-  "Ask Manta for something in a chat". A button here would only duplicate it. The mockup is updated to match.
-- **Only the newest open question is shown: accepted.** The mockup only ever showed one question line, and Needs you lists them all. It
-  would be nice for the line to end "· and N more" when there are several, like the decision card does. That's a suggestion, not a
-  finding.
-- **Dev's tasks listed newest first:** this is spec AC-23. The mockup listed them oldest first, so its example order is updated to match.
-- **The decision card is headed by the task's title ("Test transcript exports with real audio"), not the question:** this is spec
-  AC-24, and it's what Needs you shows for a task that ended on a decision. Accepted. *Suggestion:* when the box has the question text,
-  showing it would say what to decide, but that needs data the card doesn't have today.
-- **Times written as "9m" / "18m" (the mockup says "9 min"):** this is the formatter the Agents rows already use. Accepted for
-  consistency.
-- **The Quiet heading is 14 px semibold (the mockup uses 16 px):** the type scale has no 16 px size, and 17 px would compete with the
-  project names. Accepted.
+## Acceptance
 
-## Mockup updated (same branch)
+At 900 and 1280 px, light and dark, in the demo state (`?demo&desktop&state=agents`, Projects view) and on the live box:
 
-`projects-overview.html`:
-- fixed the waiting line, which rendered the literal "${esc(p.name)}" instead of the project name;
-- removed the empty state's New chat button;
-- listed Dev's tasks newest first.
+- the computed sizes and weights per role match the table above;
+- each project section starts with a rule, then the name, status and "Updated …" on one line;
+- no by-line sits under the summary;
+- a 60-character technical headline wraps without overflowing, and stays visibly smaller than the project name.
+
+Retake the committed captures in `projects-overview-captures/` after the change. The current ones show the round 8 type.
+
+## Proposed for the user to confirm (not part of the changes above)
+
+- None. Nothing on the page needs removing for the type to work.
