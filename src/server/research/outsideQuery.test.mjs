@@ -202,3 +202,26 @@ test("AC-1.6: with the web source turned off websearch is refused with the Setti
   const broken = make({ webEnabled: async () => { throw new Error("store unreadable"); } });
   assert.deepEqual(await broken.check.check(q("postgres job queue library")), { ok: false, error: CHECK_UNAVAILABLE });
 });
+
+// A check that is slow under load is what the plugin's old 5 s budget turned into "Couldn't check this query" (see webGuard.test): the
+// server says so in its journal, naming the tool and the time and never the text, so the next such failure is visible there.
+test("a check that takes longer than the slow limit is logged with its tool and duration only — never the query or the URL; a fast one logs nothing", async () => {
+  const warned = [];
+  let t = 1_000;
+  const clock = () => t;
+  const slowScanner = () => ({ scan: async () => ((t += 3_500), { clean: true, unavailable: false, hits: [] }) });
+  const make2 = (createScanner) => createOutsideCheck({ loadSecrets: async () => [], createScanner, now: clock, log: { warn: (m) => warned.push(String(m)), info: () => {} } });
+  const slow = make2(slowScanner);
+  assert.deepEqual(await slow.check(q("in-app survey response rate benchmark")), { ok: true });
+  assert.equal(warned.length, 1);
+  assert.match(warned[0], /outside check slow: websearch took 3500 ms/);
+  assert.doesNotMatch(warned[0], /survey/);
+  warned.length = 0;
+  await slow.check(u("https://example.com/private-looking-path"));
+  assert.match(warned[0], /webfetch took 3500 ms/);
+  assert.doesNotMatch(warned[0], /example\.com/);
+  warned.length = 0;
+  const fast = make2(() => ({ scan: async () => ({ clean: true, unavailable: false, hits: [] }) }));
+  await fast.check(q("postgres queue library"));
+  assert.deepEqual(warned, []);
+});

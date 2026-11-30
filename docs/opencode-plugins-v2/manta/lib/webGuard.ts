@@ -10,7 +10,11 @@
 
 import { authHeaders, serverUrl } from "./server.ts";
 
-export const WEB_GUARD_TIMEOUT_MS = 5000;
+// The check is mechanical and answers in milliseconds on an idle box, but it is answered by manta-server, whose event loop is shared with
+// every client and every running task. Under load its answers took 5–7 s (measured on the maintainer's box, 2026-11-28 and -30), and the
+// old 5 s budget turned each of those into "Couldn't check this query" for a perfectly public query. The budget only has to be longer
+// than a loaded server; a server that never answers is still refused (fail closed) when it is spent.
+export const WEB_GUARD_TIMEOUT_MS = 20_000;
 export const WEB_TOOLS = ["websearch", "webfetch"] as const;
 export const CHECK_UNAVAILABLE = "Couldn't check this query for private material; try again";
 
@@ -47,17 +51,21 @@ export function createWebGuard(deps: WebGuardDeps) {
     if (!guarded) return;
     const body = { sessionID: typeof event.sessionID === "string" ? event.sessionID : "", tool: guarded.tool, input: guarded.input };
     let answer: any;
+    const budget = new AbortController();
+    const timer = setTimeout(() => budget.abort(new Error("the check wasn't answered in time")), timeoutMs);
     try {
       const res = await deps.fetch(`${deps.base()}/api/research/outside-check`, {
         method: "POST",
         headers: deps.headers(body),
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: budget.signal,
       });
       if (!res.ok) throw new Error(`manta-server ${res.status}`);
       answer = await res.json();
     } catch {
       throw new Error(CHECK_UNAVAILABLE);
+    } finally {
+      clearTimeout(timer);
     }
     if (answer?.ok === true) return;
     throw new Error(typeof answer?.error === "string" && answer.error ? answer.error : CHECK_UNAVAILABLE);
