@@ -2901,7 +2901,8 @@ projectSummariesWriter = createProjectSummaries({
       if (!summarySessionLookup || t - summarySessionLookup.at > 1000) summarySessionLookup = { at: t, find: buildSessionLookup(syncState.snapshot().projects ?? [], (id) => oc.cachedSessionDirectory(id) || "") };
       return summarySessionLookup.find(sid);
     },
-    projectOfDirectory: (dir) => agentsEngine.learnedProjectOf(dir),
+    // READ-ONLY lookup: a chat in some folder never registers a project just because a summary was written
+    projectOfDirectory: (dir) => agentsEngine.lookupProject(dir),
   }),
   // the owner's own message, read when a summary is written: first text part only, cleaned (≤ 140 characters, no pasted text, no secrets, no paths or
   // addresses); only for a message the box recorded as the owner's own. Never stored.

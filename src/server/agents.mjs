@@ -5670,6 +5670,20 @@ export function createAgentsEngine({
     }
   }
 
+  /**
+   * The project a folder belongs to, by the registry's READ-ONLY lookup: it never registers a project or records a path (`identify` does). The summary writer
+   * places a session on a project with it — a chat in a scratch folder must not become a project because a summary asked. null: none, or no way to say.
+   */
+  async function lookupProject(directory) {
+    try {
+      const p = typeof directory === "string" && directory && typeof registry?.lookup === "function" ? await registry.lookup(directory) : null;
+      return p?.slug && PROJECT_RE.test(p.slug) ? p.slug : null;
+    } catch (e) {
+      log.warn?.(`[agents] project lookup failed: ${e?.message ?? e}`);
+      return null;
+    }
+  }
+
   /** The block a task of `slug` started in `directory` carries: that project's rules, then the ones for every project ("" when none). */
   async function learnedBlockFor(slug, directory) {
     try {
@@ -7440,6 +7454,7 @@ export function createAgentsEngine({
     learnedTombstones,
     learnedBlockFor,
     learnedProjectOf,
+    lookupProject,
     learningLevel: learnLevel,
     bindArchitect,
     bindResearcher,
