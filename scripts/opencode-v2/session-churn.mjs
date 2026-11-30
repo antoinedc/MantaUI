@@ -15,7 +15,7 @@
 // Exit code 1 when the retained heap grows by more than --max-kb-per-session (default 200) per session.
 
 import { spawn } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, statSync, writeFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ensureBinary } from "./fetch-binary.mjs";
@@ -41,12 +41,17 @@ const MODEL = { providerID: "anthropic", id: "claude-haiku-4-5" };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const mb = (n) => (n / 1048576).toFixed(1);
 
+// The server's port is needed up front: with --plugins the sandbox opencode loads the box's own `manta` and
+// `manta-optimizer` plugins, whose hooks call back into manta-server for every session / request (as on a real box).
+const serverPort = await freePort();
+const WITH_PLUGINS = args.includes("--plugins");
 const mock = await startMockAnthropic({});
 const sb = await startSandbox({
   binary: await ensureBinary({ log: (m) => console.log(`[binary] ${m}`) }),
   dirs: ["repo"],
+  plugins: WITH_PLUGINS ? ["manta", "manta-optimizer"].map((n) => join(ROOT, "docs", "opencode-plugins-v2", n)) : [],
   config: { provider: { anthropic: { options: { baseURL: `${mock.url}/v1`, apiKey: "mock" } } } },
-  env: { ANTHROPIC_API_KEY: "mock" },
+  env: { ANTHROPIC_API_KEY: "mock", MANTA_SERVER_URL: `http://127.0.0.1:${serverPort}` },
 });
 console.log(`[sandbox] opencode ${sb.url}`);
 
@@ -69,10 +74,10 @@ if (SEED_HANDOFFS > 0) {
     };
     links[from] = { replacedBy: `ses_succ${i}` };
   }
-  writeFileSync(join(stateHome, "handoffs.json"), JSON.stringify({ version: 1, records, links, continuations: {}, fences: {}, held: {}, dismissedSessions: {}, sessionModes: {}, repairs: {}, successors: {}, arrivals: {}, relays: {} }, null, 2));
+  mkdirSync(join(stateHome, ".manta"), { recursive: true });
+  writeFileSync(join(stateHome, ".manta", "handoffs.json"), JSON.stringify({ version: 1, records, links, continuations: {}, fences: {}, held: {}, dismissedSessions: {}, sessionModes: {}, repairs: {}, successors: {}, arrivals: {}, relays: {} }, null, 2));
   console.log(`[seed] handoffs.json with ${SEED_HANDOFFS} records`);
 }
-const serverPort = await freePort();
 const probePort = await freePort();
 const serverEnv = {
   PATH: process.env.PATH,
@@ -133,6 +138,34 @@ try {
   console.log(`[baseline] heapUsed=${mb(base.heapUsed)} MB rss=${mb(base.rss)} MB`);
   const points = [{ sessions: 0, heap: base.heapUsed, rss: base.rss }];
   const step = Math.max(1, Math.floor(SESSIONS / 6));
+  // What manta-server republishes to its clients while the sessions churn (events per kind), as evidence the pump saw them.
+  const seenKinds = {};
+  const rawTypes = {};
+  const sseAbort = new AbortController();
+  void (async () => {
+    try {
+      const res = await fetch(`http://127.0.0.1:${serverPort}/events`, { signal: sseAbort.signal });
+      const dec = new TextDecoder();
+      let buf = "";
+      for await (const chunk of res.body) {
+        buf += dec.decode(chunk, { stream: true });
+        let i;
+        while ((i = buf.indexOf("\n\n")) >= 0) {
+          const frame = buf.slice(0, i);
+          buf = buf.slice(i + 2);
+          const line = frame.split("\n").find((l) => l.startsWith("data: "));
+          if (!line) continue;
+          try {
+            const evt = JSON.parse(line.slice(6));
+            seenKinds[evt.kind] = (seenKinds[evt.kind] ?? 0) + 1;
+            if (evt.kind === "opencode") rawTypes[evt.payload?.type] = (rawTypes[evt.payload?.type] ?? 0) + 1;
+          } catch { /* partial frame */ }
+        }
+      }
+    } catch { /* aborted at the end */ }
+  })();
+  const writes0 = await (await fetch(`http://127.0.0.1:${probePort}/writes`)).json();
+  const t0 = Date.now();
   let started = 0;
   let done = 0;
   let failed = 0;
@@ -150,6 +183,28 @@ try {
       done++;
     }
   };
+  // Peak heap DURING the run (no forced GC): a backlog of queued work shows here even when it drains afterwards.
+  let peakHeap = base.heapUsed;
+  let peakRss = base.rss;
+  const sampler = setInterval(() => {
+    fetch(`http://127.0.0.1:${probePort}/mem?nogc=1`).then((r) => r.json()).then((m) => {
+      peakHeap = Math.max(peakHeap, m.heapUsed);
+      peakRss = Math.max(peakRss, m.rss);
+    }).catch(() => {});
+  }, 500);
+  // How often the server rewrites its big stores while sessions come and go (distinct mtimes seen).
+  const rewrites = {};
+  const watched = ["handoffs.json", "delegate-jobs.json", "routines.json"];
+  const mtimes = {};
+  const storeWatcher = setInterval(() => {
+    for (const f of watched) {
+      try {
+        const m = statSync(join(stateHome, ".manta", f)).mtimeMs;
+        if (mtimes[f] !== undefined && m !== mtimes[f]) rewrites[f] = (rewrites[f] ?? 0) + 1;
+        mtimes[f] = m;
+      } catch { /* not there */ }
+    }
+  }, 100);
   const workers = Array.from({ length: CONCURRENCY }, worker);
   const reporter = (async () => {
     while (done < SESSIONS) {
@@ -164,9 +219,30 @@ try {
     }
   })();
   await Promise.all([...workers, reporter]);
+  clearInterval(sampler);
+  clearInterval(storeWatcher);
+  {
+    const w1 = await (await fetch(`http://127.0.0.1:${probePort}/writes`)).json();
+    const diff = Object.entries(w1)
+      .map(([k, v]) => [k, v.n - (writes0[k]?.n ?? 0), v.bytes - (writes0[k]?.bytes ?? 0)])
+      .filter(([, n]) => n > 0)
+      .sort((a, b) => b[2] - a[2])
+      .slice(0, 8);
+    console.log(`[server file writes during run: file, count, bytes] ${JSON.stringify(diff)}`);
+  }
+  console.log(`[store rewrites during run] ${JSON.stringify(rewrites)}`);
+  console.log(`[peak during run] heapUsed=${mb(peakHeap)} MB rss=${mb(peakRss)} MB`);
   await sleep(5000);
   const end = await probe();
   points.push({ sessions: done, heap: end.heapUsed, rss: end.rss });
+  try {
+    const st = statSync(join(stateHome, ".manta", "handoffs.json"));
+    console.log(`[handoffs.json] ${st.size} bytes, rewritten ${((Date.now() - st.mtimeMs) / 1000).toFixed(1)}s ago`);
+  } catch { /* no handoffs store */ }
+  sseAbort.abort();
+  console.log(`[bus kinds] ${JSON.stringify(seenKinds)}`);
+  console.log(`[raw opencode event types] ${JSON.stringify(rawTypes)}`);
+  console.log(`[run took ${((Date.now() - t0) / 1000).toFixed(1)}s]`);
   console.log(`[end ${done} sessions, ${failed} failed] heapUsed=${mb(end.heapUsed)} MB rss=${mb(end.rss)} MB`);
   if (SNAP_DIR) {
     mkdirSync(SNAP_DIR, { recursive: true });
@@ -182,7 +258,7 @@ try {
   console.log(`ERROR ${e?.stack ?? e}`);
   exitCode = 1;
 } finally {
-  if (exitCode) console.log(`--- manta-server log (tail) ---\n${serverLog.split("\n").slice(-40).join("\n")}`);
+  if (exitCode || process.env.CHURN_VERBOSE) console.log(`--- manta-server log (tail) ---\n${serverLog.split("\n").slice(-40).join("\n")}`);
   await cleanup();
 }
 process.exit(exitCode);
