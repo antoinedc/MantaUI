@@ -35,7 +35,7 @@ import { buildResearchBlock, appendResearchBlock } from "./researchBlock.mjs";
 import { createMutex, writeJsonAtomic } from "./jsonStore.mjs";
 import { isMarkedInternal } from "./internalSessionMarker.mjs";
 import { WORKTREE_AGENT_GRANTS, CAP_ERROR, rootJobOf, countsTowardCap, MAX_RUNNING_JOBS } from "./delegate.mjs";
-import { recentEndedOf, shapeFleetProjects, shapeFleetTasks } from "./agentsFleetTasks.mjs";
+import { jobEventsOf, recentEndedOf, shapeFleetProjects, shapeFleetTasks } from "./agentsFleetTasks.mjs";
 import { stepsOf } from "./jobProgressView.mjs";
 import { displayTitle } from "./jobTitle.mjs";
 import { readsCommons, modeOrPrivate } from "./knowledge/sharing.mjs";
@@ -6305,6 +6305,45 @@ export function createAgentsEngine({
     return out;
   }
 
+  /**
+   * The tasks' start and end events of EVERY project since `sinceMs`, by project slug — the task half of the summary writer's timeline
+   * (relevance spec 2026-11-30 §5.1). One read of the task records and one folder → project lookup per distinct folder; no git, no model.
+   * @param {number} sinceMs
+   * @returns {Promise<Record<string, object[]>>}
+   */
+  async function projectJobEvents(sinceMs) {
+    const jobs = await readSpecialistJobs();
+    const projectOf = projectCache();
+    const byId = new Map(jobs.map((j) => [j.id, j]));
+    const slugs = new Map();
+    for (const job of jobs) {
+      const s = job.project?.slug && PROJECT_RE.test(job.project.slug) ? job.project.slug : await projectOf(job.parentDirectory);
+      slugs.set(job.id, s ? { slug: s } : null);
+    }
+    return jobEventsOf({
+      rounds: newestRounds(jobs),
+      since: Number.isFinite(sinceMs) ? sinceMs : 0,
+      slugOfJob,
+      projectOf: (job) => slugs.get(job.id) ?? null,
+      actorOf: (job) => byId.get(rootJobOf(job))?.actor ?? job.actor ?? null,
+    });
+  }
+
+  /**
+   * `agents:project-summary-seen` (relevance spec §11.1): the desktop reports that a project's summary was on screen. The writer keeps what the
+   * owner saw; this never writes a summary or asks a model. Answers `{ok:false, error}` — never throws — when the writer can't take reports.
+   * @param {{seen?: Array<{slug: string, writtenAt: number, via: string}>}} input
+   */
+  async function reportProjectSummarySeen(input) {
+    if (typeof projectSummaries?.reportSeen !== "function") return { ok: false, error: "The summaries are not available on this box yet" };
+    try {
+      return await projectSummaries.reportSeen(input);
+    } catch (e) {
+      log.warn?.(`[agents] a summary-seen report failed: ${e?.message ?? e}`);
+      return { ok: false, error: "Couldn’t record that just now" };
+    }
+  }
+
   /** The tasks of one project that ended in the last 7 days, newest first (≤ 15): what the summary writer is told landed. */
   async function projectRecentEnded(slug) {
     const rounds = newestRounds(await readSpecialistJobs());
@@ -7425,6 +7464,8 @@ export function createAgentsEngine({
     needsYou,
     fleetTasks,
     refreshProjectSummary,
+    reportProjectSummarySeen,
+    projectJobEvents,
     projectRecentEnded,
     scheduledByProject,
     reviewDone,
