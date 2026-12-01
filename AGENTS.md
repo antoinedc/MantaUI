@@ -4447,6 +4447,21 @@ through `dispatchPrompt` (= `buildDispatchPrompt`), and `checkTrial` refuses a t
   --local --no-hardlinks` of a project with 889 MB of git data took 46–48 s and 926 MB of disk per run. The root disk had 4.0 GB free and a copy is refused below 3× the git data
   (2.7 GB), so a higher limit would turn queueing into "Not enough disk space" failures, or leave the root disk nearly full. Memory and CPU would allow ~4; disk allows 2.
 
+## Fleet summaries: what the writer may claim, the Architect, speed (2026-12-01)
+
+- **The summary writer gets NO previous text** (`projectSummaries.mjs`). Every claim must be backed by a line of the current data; "waiting on you" only for a
+  listed decision / open question, never from an ended or stopped task (`recentEndedOf` words a task that stopped on a decision nobody waits on as "nothing is
+  waiting on you for it now"). `WRITER_VERSION` is stored with each entry: an older entry is not shown and is rewritten at once on the next check (also for
+  Quiet projects nobody rewrites: it simply stays hidden). Bump it whenever the prompt rules or inputs change meaning. A manual refresh always rewrites.
+- **The Architect's tasks belong to no project** (`projectSlugOfJob` in `agents.mjs`, `isMaintenance` in `agentsFleetTasks.mjs`), whatever `project` they were
+  started with (that only decides which project their trials copy): no running row, no project section, not in the writer's inputs; they show under "Not in a project".
+- **"In the project" for a branch** (`defaultBranchState`): ancestor of HEAD / origin's default branch, else SQUASH-merged (`git cherry` of the branch's whole
+  change, also of the pushed `origin/<branch>` when the local one adds nothing by patch). Merge-commit-only checks called every squash-merged PR "not in the project yet".
+- **Fleet reads are slow by NUMBER of calls, not size**: the box's event loop lags by seconds under load, so every disk / git / opencode call waits its turn. Keep
+  independent reads in one `Promise.all` (`needsYou`, `fleetTasks`, `fleet`, `scan` per folder, `identify` per folder, the writer's `recentEndedAll`) and never loop
+  `await`s over folders or tasks. `createIdentityResolver` asks git's three questions together, shares one lookup per folder and (`staleMs`) renews an expired answer in
+  the background instead of making the page wait.
+
 ## Agent profile, Team section and the agent conversation (profile v5)
 
 Spec `docs/superpowers/specs/2026-11-28-agent-profile-redesign.md`; mockup `docs/screens/agents/profile-v5.html`.

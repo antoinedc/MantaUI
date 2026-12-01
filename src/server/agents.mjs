@@ -6502,20 +6502,19 @@ export function createAgentsEngine({
   /** The Fleet page: agents × projects, this week's counts, and the recap since the last visit. */
   async function fleet() {
     const t = now();
-    const { entries } = await scan();
+    // independent reads together (see fleetTasks)
+    const [{ entries }, names, jobs, doc, changesNow] = await Promise.all([scan(), projectNames(), readSpecialistJobs(), readFleet(), readChanges()]);
     const rowsOf = entries.filter(isRefreshable);
-    const names = await projectNames();
-    const jobs = await readSpecialistJobs();
     const projectOf = projectCache();
-    const doc = await readFleet();
     const reviewed = new Set(doc.reviewed);
     const week = doc.counts[isoWeekKey(t)] ?? {};
 
     const rounds = newestRounds(jobs);
     const cellsByRow = new Map(); // slug → project → newest cell source
-    for (const job of rounds) {
+    const roundProjects = await Promise.all(rounds.map((job) => projectOf(job.parentDirectory)));
+    for (const [i, job] of rounds.entries()) {
       const slug = slugOfJob(job);
-      const project = await projectOf(job.parentDirectory);
+      const project = roundProjects[i];
       if (!slug || !project) continue;
       const mine = cellsByRow.get(slug) ?? new Map();
       const cur = mine.get(project);
@@ -6548,14 +6547,12 @@ export function createAgentsEngine({
 
     const since = doc.lastSeenAt ?? t - 86_400_000;
     const dirNames = new Map();
-    for (const j of jobs) if (typeof j.parentDirectory === "string" && !dirNames.has(j.parentDirectory)) dirNames.set(j.parentDirectory, names.get(await projectOf(j.parentDirectory)) ?? null);
+    const dirs = [...new Set(jobs.map((j) => j.parentDirectory).filter((d) => typeof d === "string"))];
+    await Promise.all(dirs.map(async (d) => dirNames.set(d, names.get(await projectOf(d)) ?? null)));
     // branches of finished Manta-handed tasks that have not landed (the user was not asked about them; the recap says so)
-    let unmergedHanded = 0;
-    for (const job of rounds) {
-      if (!isFinished(job) || job.requestedBy !== "manta" || reviewed.has(job.id) || job.endedBlocked === true || !hasBranchWork(job)) continue;
-      if ((await branchVerdict(job)) === "unmerged") unmergedHanded += 1;
-    }
-    const recapEntries = fleetRecapEntries(jobs, await readChanges(), since, { level: await agentChangeLevel(), learnLevel: await learnLevel(), answered: await answeredSince(since), projectNameOf: (j) => dirNames.get(j.parentDirectory) ?? null, unmergedHanded });
+    const handed = rounds.filter((job) => isFinished(job) && job.requestedBy === "manta" && !reviewed.has(job.id) && job.endedBlocked !== true && hasBranchWork(job));
+    const unmergedHanded = (await Promise.all(handed.map((job) => branchVerdict(job)))).filter((v) => v === "unmerged").length;
+    const recapEntries = fleetRecapEntries(jobs, changesNow, since, { level: await agentChangeLevel(), learnLevel: await learnLevel(), answered: await answeredSince(since), projectNameOf: (j) => dirNames.get(j.parentDirectory) ?? null, unmergedHanded });
     const links = recapEntries.flatMap((e, line) => (e.jobId ? [{ line, jobId: e.jobId }] : []));
     return { asOf: t, projects, rows, week: { tasks: total }, recap: { since: doc.lastSeenAt, lines: recapEntries.map((e) => e.text), ...(links.length > 0 ? { links } : {}) } };
   }

@@ -153,7 +153,7 @@ Sent as plain data blocks, marked as data, capped at 6,000 characters total (old
 4. Tasks of the project that ended in the last 7 days, newest first, ≤ 15: title, outcome (`done` / `didnt-finish` / `interrupted` /
    `stopped`), its outcome sentence, how long ago.
 5. The project's open decisions (titles) and open task questions (text, ≤ 120 characters each).
-6. The previous summary text, if any, with the instruction to keep its wording where it is still true.
+6. ~~The previous summary text~~ — removed 2026-12-01: a claim the current data does not show was carried forward for ever ("waiting on you: no credit" long after it was solved). The writer is given NO earlier text; every claim must be backed by a line of the data, and "waiting on you" only by a listed decision.
 
 **Never:** diffs, file contents, branch names, transcripts, result texts.
 
@@ -335,7 +335,7 @@ a heading. Writing or failed with nothing stored: the factual line and its state
 details.
 
 ### 13.2 What the writer gets (adds to §6.2)
-Everything in §6.2 stays (name, briefing, running rows, ended tasks, decisions, questions, previous text). Added, as data blocks:
+Everything in §6.2 stays (name, briefing, running rows, ended tasks, decisions, questions). Added, as data blocks:
 1. **The project's routines** (enabled only; folder → project with the same `projectOfDir` the Fleet read uses), numbered `R1…`, ≤ 10:
    name, cadence in plain words, next run (relative), the last run's report title and whether that run finished (done) or not
    (failed / timed out / needs input / running). Manta housekeeping routines (kinds `agent-refresh`, `fleet-checkup`) and routines
