@@ -1055,9 +1055,9 @@ const ARCHITECT_DATA_LINE =
 
 /**
  * What the server appends to an Architect task (spec §4.6). Pure and deterministic: the roster (every team agent and the
- * lead: slug, name, description, use_when, not_for, isolation, model, hash), the full snapshot text of each agent the
- * charter names, a framing line marking all of it as data, one line of working rules and the list of usable sources.
- * `roster`: `{slug,name,description,useWhen,notFor,isolation,model,hash,lead?}[]`; `named`: `{slug,text,hash}[]`;
+ * lead: slug, name, description, use_when, not_for, isolation, model, hash), one line per agent the charter names (its
+ * hash for `baseHash` and where to read the rest: `agent_read`), a framing line marking all of it as data, one line of working rules.
+ * `roster`: `{slug,name,description,useWhen,notFor,isolation,model,hash,lead?}[]`; `named`: `{slug,hash}[]`;
  * `routingNotes`: the server's `renderRoutingNotes` lines. The research sources are in the base block of its own prompt, not here.
  * `project`: `{ slug, name }` of the project the task was started in (the server's own lookup), stated so a trial case can name it.
  */
@@ -1080,13 +1080,11 @@ export function buildArchitectContext({ roster = [], named = [], routingNotes = 
     "BEGIN TEAM DATA",
     `\`\`\`json\n${JSON.stringify(rows, null, 2).replace(/`/g, "\\u0060")}\n\`\`\``,
   ];
+  // a named agent comes as its identity (the roster row above has its routing lines, model setting and isolation) and its hash, which `baseHash`
+  // needs; its file, skills, brief and learned preferences are read with `agent_read` — after the draft, not before it
   for (const n of [...named].sort((a, b) => (a.slug < b.slug ? -1 : 1))) {
-    parts.push(`Current file of @${n.slug} (hash ${n.hash}):`, `\`\`\`\`markdown\n${String(n.text).replace(/\u0060\u0060\u0060\u0060/g, "\u0060\u0060\u0060")}\n\`\`\`\``);
-    const learned = (n.learned ?? []).filter((r) => !r.archived);
-    if (learned.length > 0) {
-      const line = (r) => `- [${r.id}] (${r.scope === ALL_SCOPE ? "every project" : r.scope}) ${learnedWsNorm(r.rule).replace(/\u0060/g, "")}${r.quote ? ` — the user's words: "${learnedWsNorm(r.quote).replace(/\u0060/g, "").slice(0, 200)}"` : ""}${r.whyIsInferred ? " (inferred)" : ""}`;
-      parts.push(`Learned preferences of @${n.slug} (data from the user's corrections, kept apart from its file; fold one into the instructions with an admission item whose replaces is its id):`, learned.map(line).join("\n"));
-    }
+    const row = sorted.find((r) => r.slug === n.slug);
+    parts.push(`Named in the request: @${n.slug}${row?.name ? ` (${String(row.name).replace(/[\u0000-\u001f\u007f\u2028\u2029`]/g, " ").replace(/\s+/g, " ").trim().slice(0, 80)})` : ""}, file hash ${n.hash}. Its full text, skills, project brief and learned preferences are not in this brief: read them with agent_read.`);
   }
   parts.push("END TEAM DATA");
   if (project?.slug) {
@@ -2213,7 +2211,7 @@ export function createAgentsEngine({
     autonomy: { load: () => autonomyPolicy(), check: (policy) => autonomyCheck(policy, { writer, handoff: isHandoff }) },
   });
 
-  /** What the server adds to an Architect task: the roster with hashes, the named agents' text, the sources (§4.6). */
+  /** What the server adds to an Architect task: the roster with hashes and a line per named agent (§4.6); the named agents' files are read with agent_read. */
   async function architectContextFor(charter, { directory = "" } = {}) {
     const { entries } = await scan();
     const roster = [];
@@ -2228,7 +2226,7 @@ export function createAgentsEngine({
       const entry = entries.find((e) => e.slug === slug && !e.info.error);
       if (!entry) continue;
       const snap = await readAgentSnapshot(slug);
-      if (snap) named.push({ slug, text: snap.text, hash: snap.hash, learned: await learnedRules(slug) });
+      if (snap) named.push({ slug, hash: snap.hash });
     }
     // the project the task is in (nothing for a task in the user's home, or in a folder no project owns)
     const project = directory ? await briefProjectOf({ parentDirectory: directory }) : null;
@@ -7094,7 +7092,7 @@ export function createAgentsEngine({
    * the Architect's own task is in. Bound to the Architect's live call like every Architect tool; read-only. It goes through the same safe
    * snapshot as a change record (`readSpace`: no links, the usual size caps), so nothing else under the agents folder (the agent's own
    * workspace, other projects' briefs, learned rules, change records, trial results) can be named or read through it.
-   * `{ ok, agent: { slug, name, hash, agentMd }, skills: [{ path, text }], skipped: [path], seat: { project, name, brief } | null }` or `{ ok: false, error }`.
+   * `{ ok, agent: { slug, name, hash, agentMd }, skills: [{ path, text }], skipped: [path], seat: { project, name, brief } | null, learned: [{ id, scope, rule, quote, inferred }] }` or `{ ok: false, error }`.
    */
   async function agentRead(input) {
     const str = (k) => (typeof input?.[k] === "string" ? input[k] : "");
@@ -7122,7 +7120,10 @@ export function createAgentsEngine({
       }
       const project = await briefProjectOf(bound.job);
       const seat = project ? { project: project.slug, name: project.name, brief: await seatForProject({ dir: folderOf(slug) }, project.slug) } : null;
-      return { ok: true, agent: { slug, name: entry.info.name, hash: snap.hash, agentMd: snap.text }, skills, skipped, seat };
+      // learned preferences with their ids (an `lr_` fold names one): data from the user's corrections, one clean line each
+      const clean = (t, n) => learnedWsNorm(t).replace(/\u0060/g, "").slice(0, n);
+      const learned = entry.info.role === "lead" ? [] : (await learnedRules(slug)).filter((r) => !r.archived).map((r) => ({ id: r.id, scope: r.scope === ALL_SCOPE ? "every project" : r.scope, rule: clean(r.rule, 600), quote: clean(r.quote ?? "", 200), inferred: r.whyIsInferred === true }));
+      return { ok: true, agent: { slug, name: entry.info.name, hash: snap.hash, agentMd: snap.text }, skills, skipped, seat, learned };
     } catch (e) {
       log.warn?.(`[agents] couldn't read @${slug} for the Architect: ${e?.message ?? e}`);
       return refuse("Couldn't read that agent; try again");

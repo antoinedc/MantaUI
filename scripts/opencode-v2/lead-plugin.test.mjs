@@ -660,6 +660,7 @@ describe("agent_read tool (Architect harness)", () => {
       skills: [{ path: "skills/tdd/SKILL.md", text: "Write the test first.\n" }],
       skipped: ["skills/tdd/logo.png"],
       seat: { project: "shop", name: "Shop", brief: "Shop uses pnpm." },
+      learned: [{ id: "lr_00000001", scope: "every project", rule: "Keep PRs small.", quote: "keep them small", inferred: true }],
     });
     const out = await tool.execute({ agent: "dev" }, CTX);
     assert.equal(calls[0].path, "/api/agents/read");
@@ -670,6 +671,7 @@ describe("agent_read tool (Architect harness)", () => {
     assert.match(out, /skills\/tdd\/SKILL\.md/);
     assert.match(out, /Write the test first\./);
     assert.match(out, /Shop uses pnpm\./);
+    assert.match(out, /- \[lr_00000001\] \(every project\) Keep PRs small\. — the user's words: "keep them small" \(inferred\)/, "learned preferences come with their ids");
     assert.match(out, /skills\/tdd\/logo\.png/, "a file that isn't text is named, not shown");
   });
 

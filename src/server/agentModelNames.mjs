@@ -5,6 +5,8 @@
 //   A. a provider-qualified model id            `anthropic/claude-sonnet-5-5`, `openai/gpt-5`, `google/gemini-2.5-pro`
 //   B. a versioned model id, anywhere           `gpt-5`, `claude-opus-4-1`, `gemini-2.5-pro`, `llama-3.1-70b`
 //   C. a model family named as the thing to use  `use Opus for refactors`, `run on Sonnet`, `prefer Haiku`, `ask Gemini`
+//   D. a model-selection statement in ordinary wording: a family next to the word "model" as the choice (`Default model: Opus`,
+//      `the model to use is Haiku`, `the Opus model`), or declared the preferred / default / best one (`Sonnet is the preferred model`)
 // and passes everything else: a family named in passing (`Anthropic's research`, `Claude Code reads CLAUDE.md`), a repository
 // (`openai/openai-agents-python`), or a word that is only also a model name (`a sonnet is a poem`). The cheapest rule that catches
 // "use model X" without a model name list to keep current; the price is a rare false positive, which the refusal sentence lets the
@@ -25,10 +27,15 @@ const VERSIONED_ID = new RegExp(`(?<![\\w-])(?:${VERSIONED_FAMILIES})(?:[- ]?[a-
 // C. an instruction verb, then a family (not Claude Code, the tool)
 const USE_FAMILY = new RegExp(`(?<![\\w-])(?:${VERBS})\\s+(?:the\\s+)?(?:${FAMILIES})(?![\\w-])(?!\\s+code\\b)`, "i");
 
+// D. "model" then a colon / "is" / "should be" / "to use is" and a family; or a family declared the preferred one; or "<family> model"
+const MODEL_CHOICE = new RegExp(`(?<![\\w-])models?\\s*(?:to use|choice)?\\s*(?:[:=]|-|–|is|are|should be|must be)\\s*(?:the\\s+)?(?:${FAMILIES})(?![\\w-])(?!\\s+code\\b)`, "i");
+const FAMILY_PREFERRED = new RegExp(`(?<![\\w-])(?:${FAMILIES})(?![\\w-])(?!\\s+code\\b)\\s+(?:is|are|should be)\\s+(?:the\\s+|our\\s+|your\\s+)?(?:preferred|default|recommended|best|chosen|primary|right|ideal)\\b`, "i");
+const FAMILY_MODEL = /(?<![\w-])(?:opus|sonnet|haiku|gpt|chatgpt|gemini|grok|llama|mixtral|deepseek|qwen)\s+model\b/i;
+
 /** The first model name in `text` as it was found (a short string), or null. */
 export function modelNameIn(text) {
   const t = String(text ?? "");
-  for (const re of [PROVIDER_ID, VERSIONED_ID, USE_FAMILY]) {
+  for (const re of [PROVIDER_ID, VERSIONED_ID, USE_FAMILY, MODEL_CHOICE, FAMILY_PREFERRED, FAMILY_MODEL]) {
     const m = re.exec(t);
     if (m) return m[0].trim().replace(/\s+/g, " ").slice(0, 60);
   }
