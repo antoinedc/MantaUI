@@ -187,7 +187,7 @@ function SummaryBlock({ section, now, moreOpen, onMoreToggle }: { section: Secti
               <ChevronRight size={10} aria-hidden="true" className="shrink-0 transition-transform group-open:rotate-90 motion-reduce:transition-none" />
               More details
             </summary>
-            <div className="mb-0.5 mt-[6px] max-w-[72ch] rounded-md bg-fill px-4 py-3">
+            <div className="mb-px mt-[6px] max-w-[72ch] rounded-md bg-fill px-4 py-3">
               <ul className="m-0 list-disc pl-[18px] marker:text-text-faint">
                 {bullets.map((b, i) => (
                   <li key={i} className="py-px text-body leading-[1.5] text-text">

@@ -1232,14 +1232,14 @@ describe("FleetPage", () => {
         expect(li.className).not.toContain("py-[2px]");
       });
 
-      it("Working now sits 12px (mt-3, was mt-6) under what is above it, and the details box adds 2px (mb-0.5, was mb-1)", async () => {
+      it("Working now sits 12px (mt-3, was mt-6) under what is above it, and the details box adds 1px (mb-px, was mb-1)", async () => {
         await open({ tasks: read(v2overview()), needs: read(decision) });
         const sec = section("capo");
         const working = sec.querySelector<HTMLElement>('[data-testid="fleet-working"]')!;
         expect(working.className).toContain("mt-3");
         expect(working.className).not.toContain("mt-6");
         const box = more("capo")!.querySelector<HTMLElement>(":scope > div")!;
-        expect(box.className).toContain("mb-0.5");
+        expect(box.className).toContain("mb-px");
         expect(box.className).not.toMatch(/(^|\s)mb-1(\s|$)/);
       });
 
