@@ -1179,6 +1179,39 @@ test("agent_propose: three per root task, counted across continuations; a fourth
   }
 });
 
+test("agent_propose: the same change again in the same task (a retry after a timeout) returns the live one, and re-proposing one that didn't land takes no slot", async () => {
+  const f = await proposeFixture();
+  try {
+    const hash = (await f.engine.readAgentSnapshot("dev")).hash;
+    const first = proposeBody({ baseHash: hash, draft: { instructions: "Same version.\nAlways test." } });
+    await withTrial(f, first, {});
+    const call = async (b) => {
+      f.w.messages = proposeTranscript(b);
+      return f.engine.propose(b);
+    };
+    const again = (n) => ({ ...first, messageID: `msg_retry${n}`, callID: `call_retry${n}` }); // same arguments, a new call
+    const a = await call(first);
+    assert.equal(a.ok, true, a.error);
+    const b = await call(again(1));
+    assert.equal(b.ok, true, b.error);
+    assert.equal(b.change.id, a.change.id, "the retry returns the first card");
+    assert.equal((await store(f)).changes.length, 1);
+    assert.deepEqual((await store(f)).proposalSlots, { job1: 1 });
+    // the first one didn't land (e.g. a conflict): proposing it again makes a new card without a new slot
+    const doc = await store(f);
+    doc.changes[0].state = "conflict";
+    await writeFile(join(f.root, ".changes.json"), JSON.stringify(doc));
+    const fresh = proposeBody({ baseHash: (await f.engine.readAgentSnapshot("dev")).hash, draft: { instructions: "Same version.\nAlways test." } });
+    await withTrial(f, fresh, {});
+    const c = await call(fresh);
+    assert.equal(c.ok, true, c.error);
+    assert.notEqual(c.change.id, a.change.id);
+    assert.deepEqual((await store(f)).proposalSlots, { job1: 1 });
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("agent_propose: an update needs the baseHash; a stale one is refused with the CURRENT text and hash from the safe snapshot", async () => {
   const f = await proposeFixture();
   try {
