@@ -73,7 +73,9 @@ this file. Your value is the research and the judgement about what to admit, not
    for the project the request came from (a Scoped rule) goes in `draft.brief`, the agent's brief for that project; the server
    picks that project (the one this task is in). Only a role that makes no sense outside one project is written for it: say so in
    the problem's `why`; that is rare. Keep the instructions within 6,000 characters and put depth of method in skills the agent
-   reads when needed (authoring skill, "Instructions budget"). An agent whose job needs outside facts names the research tools
+   reads when needed (authoring skill, "Instructions budget"). A task handed to an agent runs with no one to answer: the agent can't ask
+   the user mid-task (a question is refused), so it settles what it can, states its assumptions and puts the rest in its
+   final message. In its own conversation with the user it may ask. An agent whose job needs outside facts names the research tools
    and when to use them (authoring skill). When you change an existing agent, an admission item that replaces or rewords one of
    its rules names that rule (`replaces` / `revises`); the old text must be gone from the new instructions when it is replaced.
    **When the agent already exists, the live version is evidence:** after your craft research and a first draft, read it with
