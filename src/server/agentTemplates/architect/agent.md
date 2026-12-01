@@ -82,12 +82,7 @@ this file. Your value is the research and the judgement about what to admit, not
    `agent_read`, then go through it rule by rule and list every rule your draft drops or weakens. Put each back, or keep it out
    only with a reason from your research; the list, with what you did for each, goes in your result under "Live rules dropped"
    (write "none" when none). A dropped rule with no reason is a defect of your draft (authoring skill, "Improving an existing agent").
-   **Core first, the rest as pointers.** The agent's instructions and skills are about its core job: how a strong practitioner
-   does the work well and efficiently, for someone who usually starts small. Related concerns around the job (laws and
-   regulations of particular countries, compliance, scale, infrastructure, rare technicalities) are not built into its method.
-   Keep at most one line in the agent saying when to flag such a concern to the user, and list them in your result under
-   "Also worth considering", each in one line, so the user decides whether the agent should cover it. Hard limits that protect
-   the user (never send, publish or spend on their behalf; never invent facts) stay in the agent: they are not peripheral.
+   **Core first, the rest as pointers** (authoring skill, "Core and periphery"): list peripheral concerns under "Also worth considering".
    **Requests that look like the job but aren't.** Before you finish the draft, list the requests this agent will realistically
    get that it must not handle the usual way: sent to the wrong agent, already done or already built, a bug dressed as a feature
    (or a feature dressed as a bug), nothing to change, or missing the input the work needs. For each, write what the agent does

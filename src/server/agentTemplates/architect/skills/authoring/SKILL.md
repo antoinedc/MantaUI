@@ -169,3 +169,18 @@ Judge a case from the transcript (`agent_trial_read`), not from the agent's own 
   researched for this request. Each must exist, be fresh and rest on at least 3 independent sources; a missing, stale or
   thin entry refuses the proposal, naming it. Research more and save it again with `keep`; if you still can't reach the
   bar, ask the user and say you couldn't establish it, and the thin entry is then allowed (the card shows the evidence was thin).
+
+## Core and periphery
+
+Sort every admitted rule by how central it is to the agent's job, and write only the core into the agent.
+
+- **Core:** how a strong practitioner does this job well and efficiently, for someone who usually starts small: the method,
+  its steps and checks, what a good deliverable contains, and the hard limits that protect the user (never send, publish or
+  spend on their behalf; never invent facts). This is the agent's instructions and skills.
+- **Periphery:** concerns around the job that matter only in some situations: laws and regulations of particular countries,
+  compliance regimes, operating at scale, infrastructure, rare technical cases. Don't build them into the method. Keep at most
+  one line telling the agent when to flag such a concern to the user, and list each in your result under "Also worth
+  considering" (one line, why it might matter), so the user decides whether the agent should cover it.
+- **Why:** prioritisation practice keeps the minimum that makes the work succeed and drops the rest first (MoSCoW; Shape Up
+  "declare out of bounds", "cut back"), and models do worse as their input grows, most of all with related material that
+  doesn't answer the task (Chroma context-rot report). Library: "Core versus peripheral knowledge when writing an agent".

@@ -4939,6 +4939,103 @@
    "checkedAt": 1795651257438,
    "checkedBy": "architect",
    "supersedes": "rl_9eab7d6fc81a"
+  },
+  {
+   "id": "rl_c10ecf5c2854",
+   "topic": "Core versus peripheral knowledge when writing an agent: what goes in its method, what is only flagged to the user",
+   "scope": "global",
+   "summary": "How to sort what an agent should know by importance. Prioritisation practice (MoSCoW) separates the minimum that makes the delivery a success (Must) from Should/Could items that are dropped first when time is short and Won't items agreed out of scope. Shape Up keeps the core value of a project, declares other cases out of bounds and cuts back extras, mentioning them as nice-to-haves so nobody starts from the assumption they are needed. Context research (Chroma, 18 models) shows model performance drops as input grows and that topically related but non-answering material (distractors) hurts more than unrelated text, so peripheral detail inside an agent's always-loaded instructions has a cost. Implication for agent authoring: the agent's instructions and skills carry the core method of its job (how a strong practitioner does it, for someone starting small); related concerns (country-specific law, compliance, scale, infrastructure, rare technicalities) are listed for the user to opt into, with at most a short line telling the agent when to flag them; hard limits that protect the user stay in the core.",
+   "findings": [
+    {
+     "claim": "MoSCoW: Must have items are the minimum for the delivery to succeed.",
+     "sourceId": "src_5e90264268a4dd78",
+     "url": "https://en.wikipedia.org/wiki/MoSCoW_method",
+     "quote": "Requirements labelled as Must have are critical to the current delivery timebox in order for it to be a success.",
+     "date": "2026-12-01",
+     "private": false,
+     "publisher": "Wikipedia (MoSCoW method)"
+    },
+    {
+     "claim": "MoSCoW: Should and Could items are the first removed when delivery is threatened.",
+     "sourceId": "src_5e90264268a4dd78",
+     "url": "https://en.wikipedia.org/wiki/MoSCoW_method",
+     "quote": "the Should and Could requirements will be the first to be removed if the delivery timescale looks threatened",
+     "date": "2026-12-01",
+     "private": false,
+     "publisher": "Wikipedia (MoSCoW method)"
+    },
+    {
+     "claim": "MoSCoW criticism: it gives little rationale for why something is Must rather than Should, so the reason must be stated.",
+     "sourceId": "src_5e90264268a4dd78",
+     "url": "https://en.wikipedia.org/wiki/MoSCoW_method",
+     "quote": "Lack of rationale around how to rank competing requirements: why something is must rather than should.",
+     "date": "2026-12-01",
+     "private": false,
+     "publisher": "Wikipedia (MoSCoW method)"
+    },
+    {
+     "claim": "Shape Up: name the core value and mark other cases out of bounds.",
+     "sourceId": "src_96bee4618b0670b9",
+     "url": "https://basecamp.com/shapeup/1.4-chapter-05",
+     "quote": "We decided for the purpose of the project that the core value was narrowing down who to notify about a message.",
+     "date": "2026-12-01",
+     "private": false,
+     "publisher": "37signals (Shape Up)"
+    },
+    {
+     "claim": "Shape Up: teams treat every case as necessary unless the out-of-bounds cases are called out.",
+     "sourceId": "src_96bee4618b0670b9",
+     "url": "https://basecamp.com/shapeup/1.4-chapter-05",
+     "quote": "they will of course look for all the use cases to cover and consider them necessary",
+     "date": "2026-12-01",
+     "private": false,
+     "publisher": "37signals (Shape Up)"
+    },
+    {
+     "claim": "Shape Up: extras are cut from the core and only mentioned as nice-to-haves.",
+     "sourceId": "src_96bee4618b0670b9",
+     "url": "https://basecamp.com/shapeup/1.4-chapter-05",
+     "quote": "We could mention it to the team as a nice-to-have, but everyone should start from the assumption that the feature is valuable without it.",
+     "date": "2026-12-01",
+     "private": false,
+     "publisher": "37signals (Shape Up)"
+    },
+    {
+     "claim": "Chroma: model performance degrades as input length grows, across 18 models.",
+     "sourceId": "src_ee68f01f88fd5470",
+     "url": "https://www.trychroma.com/research/context-rot",
+     "quote": "Across all experiments, model performance consistently degrades with increasing input length.",
+     "date": "2026-12-01",
+     "private": false,
+     "publisher": "Chroma (Context Rot report)"
+    },
+    {
+     "claim": "Chroma: related-but-not-answering material (distractors) degrades performance more as input grows.",
+     "sourceId": "src_ee68f01f88fd5470",
+     "url": "https://www.trychroma.com/research/context-rot",
+     "quote": "Even a single distractor reduces performance relative to the baseline (needle only), and adding four distractors compounds this degradation further.",
+     "date": "2026-12-01",
+     "private": false,
+     "publisher": "Chroma (Context Rot report)"
+    },
+    {
+     "claim": "Chroma: focused input outperforms full input with irrelevant context.",
+     "sourceId": "src_ee68f01f88fd5470",
+     "url": "https://www.trychroma.com/research/context-rot",
+     "quote": "Across all models, we see significantly higher performance on focused prompts compared to full prompts.",
+     "date": "2026-12-01",
+     "private": false,
+     "publisher": "Chroma (Context Rot report)"
+    }
+   ],
+   "shelfLifeDays": 365,
+   "shelfLifeWhy": "MoSCoW (1994) and Shape Up (2019) are stable practice; the context-length finding holds across model generations but is re-checked yearly.",
+   "shelfLifeVerified": true,
+   "sourceCount": 3,
+   "thin": false,
+   "createdAt": 1796143339614,
+   "checkedAt": 1796143339614,
+   "checkedBy": "manta"
   }
  ]
 }
