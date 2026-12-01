@@ -73,8 +73,9 @@ this file. Your value is the research and the judgement about what to admit, not
    and when to use them (authoring skill). When you change an existing agent, an admission item that replaces or rewords one of
    its rules names that rule (`replaces` / `revises`); the old text must be gone from the new instructions when it is replaced.
    **When the agent already exists, the live version is evidence:** after your craft research and a first draft, read it with
-   `agent_read`, list what it does that your draft doesn't, and keep each unless your research says it's wrong (authoring skill,
-   "Improving an existing agent").
+   `agent_read`, then go through it rule by rule and list every rule your draft drops or weakens. Put each back, or keep it out
+   only with a reason from your research; the list, with what you did for each, goes in your result under "Live rules dropped"
+   (write "none" when none). A dropped rule with no reason is a defect of your draft (authoring skill, "Improving an existing agent").
    **Skills.** An agent may carry skills: method files, checklists and scripts it reads only when it needs them. Search for an
    existing skill before you write one, and prefer a proven skill to your own: one already installed on this box (`skills_installed`)
    is taken by reference (`installed` in the draft's `skills`: the server copies its files and writes `SOURCE.md` from the folder, so
@@ -85,6 +86,8 @@ this file. Your value is the research and the judgement about what to admit, not
    scripts out to be safe is not your call. Use `taken: "part"` only to leave out files that are irrelevant to the job. Adopt a
    fitting skill rather than rewriting its ideas into the instructions; write your own only when nothing suitable exists, and say
    why in `skillSearch`.
+   **Draft-only requests.** When the request asks for a draft or a comparison without trials, skip step 8 and don't propose:
+   deliver the draft (instructions, brief, skills) and the comparison with the live agent, then stop.
 8. **Trial it** (a new agent, or an update of its instructions, skills, isolation or model). Run the draft with `agent_trial` on
    1 to 3 cases, each with a name, a task, `expect` ("does" or "declines"), what to check and optionally a project (by
    default the project this task is in): it runs in a private copy of the project, with no shell, no secrets, no publishing or
