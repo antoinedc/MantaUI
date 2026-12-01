@@ -267,10 +267,35 @@ const gitExitCode = (args) =>
     execFile("git", args, { timeout: BRANCH_CHECK_MS }, (err) => resolve(!err ? 0 : typeof err.code === "number" ? err.code : "error"));
   });
 
+/** One git call's trimmed stdout, or null when it failed or was too slow. `env` is added to the process's own. */
+const gitStdout = (args, env = {}) =>
+  new Promise((resolve) => {
+    execFile("git", args, { timeout: BRANCH_CHECK_MS, env: { ...process.env, ...env } }, (err, stdout) => resolve(err ? null : String(stdout).trim()));
+  });
+const SQUASH_IDENTITY = { GIT_AUTHOR_NAME: "manta", GIT_AUTHOR_EMAIL: "manta@localhost", GIT_COMMITTER_NAME: "manta", GIT_COMMITTER_EMAIL: "manta@localhost" };
+
+/**
+ * Was `tip`'s change squash-merged into `target`? A squash (or rebase) merge leaves the branch's own commits out of the target's
+ * history, so the ancestor test calls a landed branch unmerged for ever. The branch's whole change since the merge base is one
+ * throwaway commit (its tree on the merge base); `git cherry` then says whether the target holds a commit with the same patch ("-").
+ * The one object that writes is unreferenced (git collects it); nothing else in the repository changes.
+ */
+async function squashLanded(directory, tip, target) {
+  const g = (args, env) => gitStdout(["-C", directory, ...args], env);
+  const base = await g(["merge-base", target, tip]);
+  const tree = base ? await g(["rev-parse", `${tip}^{tree}`]) : null;
+  if (!base || !tree) return false;
+  const probe = await g(["commit-tree", tree, "-p", base, "-m", "squash probe"], SQUASH_IDENTITY);
+  if (!probe) return false;
+  const out = await g(["cherry", target, probe]);
+  return typeof out === "string" && out.startsWith("-");
+}
+
 /**
  * Where a task's branch stands in the repository it was started from: "landed" (the branch is gone, or its tip is already in the
- * checkout's HEAD or the remote's default branch), "unmerged", or "unknown" (not a repository, git failed or was too slow: no
- * verdict). Read-only git, bounded; never throws.
+ * checkout's HEAD or the remote's default branch, or its change was squash-merged there), "unmerged", or "unknown" (not a repository,
+ * git failed or was too slow: no verdict). Git only reads the repository (a squash check adds one unreferenced object); bounded;
+ * never throws.
  */
 export async function defaultBranchState({ directory, branch } = {}) {
   if (typeof directory !== "string" || !directory || typeof branch !== "string" || !branch || branch.startsWith("-") || /[\s\x00-\x1f]/.test(branch)) return "unknown";
@@ -286,7 +311,22 @@ export async function defaultBranchState({ directory, branch } = {}) {
     if (code === 0) return "landed";
     if (code === 1) answered = true;
   }
-  return answered ? "unmerged" : "unknown";
+  if (!answered) return "unknown";
+  // not an ancestor of the project: maybe squash-merged. The pushed branch (what a pull request merged) may be ahead of the local one,
+  // or the same work rebased: it counts when the local branch holds no commit (by patch) that the pushed one lacks.
+  const tips = [ref];
+  const remote = `refs/remotes/origin/${branch}`;
+  if ((await run("show-ref", "--verify", "--quiet", remote)) === 0) {
+    const extra = await gitStdout(["-C", directory, "cherry", remote, ref]);
+    if (extra !== null && extra.split("\n").every((l) => l === "" || l.startsWith("-"))) tips.push(remote);
+  }
+  for (const tip of tips.reverse()) {
+    for (const target of ["HEAD", "refs/remotes/origin/HEAD"]) {
+      if (Date.now() > deadline) return "unmerged";
+      if (await squashLanded(directory, tip, target)) return "landed";
+    }
+  }
+  return "unmerged";
 }
 
 
