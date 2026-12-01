@@ -275,7 +275,7 @@ import { createSecretScanner } from "./knowledge/secretScan.mjs";
 import { createTaskQuestions } from "./taskQuestions.mjs";
 import { createResearchEngine } from "./research.mjs";
 import { createResearchSources } from "./researchSources.mjs";
-import { createResearchLibrary } from "./researchLibrary.mjs";
+import { createResearchLibrary, loadShippedResearch } from "./researchLibrary.mjs";
 import { effectivePolicy } from "./autonomy.mjs";
 import { createProjectActions, knowledgeSeam, projectPatterns as buildProjectPatterns } from "./projectActions.mjs";
 import { parseMainWorktree } from "./knowledge/identity.mjs";
@@ -2712,6 +2712,7 @@ const researchEngine = createResearchEngine({
   },
 });
 const researchLibrary = createResearchLibrary({
+  seed: loadShippedResearch(),
   bind: (b, tool) => agentsEngine.bindResearcher(b, tool),
   getSource: (child, id) => researchEngine.getSource(child, id),
 });
