@@ -386,6 +386,10 @@ export function recentEndedOf({ rounds, now, slug, projectOf, verdictOf, proposa
       const verdict = verdictOf?.(job) ?? null;
       const o = endedOutcome(job, { verdict, proposalWaiting: proposalWaiting?.(job) ?? false, stillNeedsYou: stillNeedsYou?.(job) ?? false });
       const inProject = o.outcome === "done" && verdict === "landed" ? "yes" : verdict === "unmerged" ? "no" : "unknown";
-      return { id: job.id, title: displayTitle(job), outcome: o.outcome, sentence: o.sentence, endedAt: job.finishedAt ?? 0, inProject };
+      // the page's own sentence for a task that stopped on a decision nobody is waiting on any more ("It stopped to ask for a decision.")
+      // reads, to a writer, as a decision still open; here it says what is true — nothing is waiting on the owner for it
+      const stoppedForNothing = job.status !== "stopped" && job.status !== "failed" && job.endedBlocked === true && !(stillNeedsYou?.(job) ?? false);
+      const sentence = stoppedForNothing ? "It stopped to ask for a decision; nothing is waiting on you for it now." : o.sentence;
+      return { id: job.id, title: displayTitle(job), outcome: o.outcome, sentence, endedAt: job.finishedAt ?? 0, inProject };
     });
 }

@@ -1608,3 +1608,24 @@ test("Architect tasks (agents:needs-you): a decision of an Architect task, or a 
     await f.cleanup();
   }
 });
+
+test("projectRecentEnded (stale claims): a task that stopped on a decision nobody is waiting on any more says so — only a decision still open reads as 'in Needs you'", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    f.w.jobs = [
+      job({ id: "open", endedBlocked: true, decision: DECISION, finishedAt: T0 - 1000, createdAt: T0 - 5000 }),
+      job({ id: "closed", endedBlocked: true, decision: DECISION, finishedAt: T0 - 2000, createdAt: T0 - 5000 }),
+      job({ id: "bare", endedBlocked: true, finishedAt: T0 - 3000, createdAt: T0 - 5000 }),
+    ];
+    await f.engine.reviewDone("closed");
+    const by = Object.fromEntries((await f.engine.projectRecentEnded("site-aaaaaaaaaa")).map((e) => [e.id, e.sentence]));
+    assert.match(by.open, /in Needs you/);
+    for (const id of ["closed", "bare"]) {
+      assert.match(by[id], /nothing is waiting on you for it/i, id);
+      assert.doesNotMatch(by[id], /^It stopped to ask for a decision\.$/, id);
+    }
+  } finally {
+    await f.cleanup();
+  }
+});
