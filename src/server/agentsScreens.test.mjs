@@ -750,7 +750,7 @@ test("needs you: a pending change carries the project of the task that proposed 
   const f = await fixture();
   try {
     await f.engine.init();
-    f.w.jobs = [job({ id: "arch1", agent: "agent-architect", parentDirectory: "/repo/api" })];
+    f.w.jobs = [job({ id: "arch1", agent: "agent-dev", parentDirectory: "/repo/api" })];
     await f.putChanges([
       change({ id: "from-task", state: "pending", needsClick: true, reason: "ask", releasedAt: T0 - 1000, createdAt: T0 - 1000, decidedAt: null, origin: { kind: "job", jobId: "arch1", rootJobId: "arch1", attempt: 1 } }),
       change({ id: "from-chat", state: "pending", needsClick: true, reason: "ask", releasedAt: T0 - 2000, createdAt: T0 - 2000, decidedAt: null, origin: { kind: "chat" } }),

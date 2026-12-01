@@ -6363,6 +6363,16 @@ export function createAgentsEngine({
     };
   };
 
+  /**
+   * The project a task belongs to: the one it names (a task started from an agent's conversation, or a handoff naming a project), else
+   * the one owning its folder. The Architect's tasks are team maintenance, never a project's work — started with a project only so
+   * their trials copy it — so they belong to none, wherever they run.
+   */
+  const projectSlugOfJob = async (job, projectOf) => {
+    if (slugOfJob(job) === ARCHITECT_SLUG) return null;
+    return job.project?.slug && PROJECT_RE.test(job.project.slug) ? job.project.slug : await projectOf(job.parentDirectory);
+  };
+
   // What needs the user (rule set P1, spec §2.1; Fleet redesign 2026-11-28) — one answer for the list and the grid: a finished task that
   // ended "needs a decision" (changes or not). It leaves when the user marks it done or opens the task's session (`reviewed`). A finished
   // branch nobody merged is NOT an item: it is only a sentence in Fleet's Ended today and a line in the recap.
@@ -6547,7 +6557,7 @@ export function createAgentsEngine({
     since.setHours(0, 0, 0, 0);
     for (const job of rounds) {
       // a task started from an agent's conversation names its project itself; any other is the one owning its folder
-      const slug = job.project?.slug && PROJECT_RE.test(job.project.slug) ? job.project.slug : await projectOf(job.parentDirectory);
+      const slug = await projectSlugOfJob(job, projectOf);
       projectByJob.set(job.id, slug ? { slug, name: names.get(slug) ?? ((job.project?.slug === slug && job.project.name) || slug) } : null);
       const endedToday = (job.status === "done" || job.status === "failed" || job.status === "stopped") && (job.finishedAt ?? 0) >= since.getTime();
       if (endedToday && job.status === "done" && hasBranchWork(job)) verdicts.set(job.id, await branchVerdict(job));
@@ -6562,7 +6572,7 @@ export function createAgentsEngine({
       proposals.add(r.origin.rootJobId);
       const owner = jobs.find((j) => j.id === r.origin.jobId || rootJobOf(j) === r.origin.rootJobId);
       if (owner) {
-        const slug = owner.project?.slug && PROJECT_RE.test(owner.project.slug) ? owner.project.slug : await projectOf(owner.parentDirectory);
+        const slug = await projectSlugOfJob(owner, projectOf);
         if (slug) noteDecision({ slug, name: names.get(slug) ?? slug });
       }
     }
@@ -6663,7 +6673,7 @@ export function createAgentsEngine({
     const slugOf = new Map();
     const verdicts = new Map(); // "is it in the project?" is asked of git (cached) only for this project's done tasks with branch work
     for (const job of rounds) {
-      const s = job.project?.slug && PROJECT_RE.test(job.project.slug) ? job.project.slug : await projectOf(job.parentDirectory);
+      const s = await projectSlugOfJob(job, projectOf);
       slugOf.set(job.id, s ? { slug: s, name: names.get(s) ?? s } : null);
       if (s === slug && job.status === "done" && hasBranchWork(job) && (job.finishedAt ?? 0) >= now() - 7 * 86_400_000) verdicts.set(job.id, await branchVerdict(job));
     }
@@ -6738,7 +6748,7 @@ export function createAgentsEngine({
         jobId: job.id,
         agentSlug: slugOfJob(job),
         // a task started from an agent's conversation names its project itself; any other is the one owning its folder
-        project: job.project?.slug && PROJECT_RE.test(job.project.slug) ? job.project.slug : await projectOf(job.parentDirectory),
+        project: await projectSlugOfJob(job, projectOf),
         name: displayTitle(job),
         finishedAt: job.finishedAt ?? job.createdAt ?? 0,
         filesChanged: Number(job.filesChanged) || 0,
@@ -6763,7 +6773,7 @@ export function createAgentsEngine({
     for (const c of changes) {
       const origin = c.origin?.kind === "job" ? c.origin : null;
       const job = origin ? allJobs.find((j) => j.id === origin.jobId || rootJobOf(j) === origin.rootJobId) : null;
-      changeProjects[c.id] = job ? (job.project?.slug && PROJECT_RE.test(job.project.slug) ? job.project.slug : await projectOf(job.parentDirectory)) : null;
+      changeProjects[c.id] = job ? await projectSlugOfJob(job, projectOf) : null;
     }
     const chatQuestions = await openChatQuestions();
     return { questions, changes, reviews, changeProjects, chatQuestions, count: questions.length + changes.length + reviews.length + chatQuestions.length };

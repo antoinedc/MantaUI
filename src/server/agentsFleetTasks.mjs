@@ -2,7 +2,7 @@
 // and what ended today with one plain sentence each. Pure shaping over task records — the I/O (stores, git, the registry) is the
 // caller's (agents.mjs `fleetTasks`). Nothing here invents a status: a task is running, paused by the user, or ended one of four ways.
 
-import { LEAD_SLUG } from "../shared/agentsShared.mjs";
+import { ARCHITECT_SLUG, LEAD_SLUG } from "../shared/agentsShared.mjs";
 import { AGENT_PACKAGE_PREFIX } from "../shared/subagentSync.mjs";
 import { displayTitle } from "./jobTitle.mjs";
 import { jobModelOf } from "./jobModel.mjs";
@@ -146,8 +146,10 @@ export function shapeFleetTasks({ rounds, now, slugOfJob, projectOf, verdictOf, 
       collectJobNodes(c);
     }
   };
-  /** The project a row shows: the task's own (an agent-chat task names it), else the one owning its folder. */
-  const projectFor = (j) => (hasOwnPlace(j) && j.project?.slug && j.project?.name ? { slug: j.project.slug, name: j.project.name } : projectOf(j));
+  /** An Architect task is team maintenance: in no project, even when it was started with one (so its trials copy that project). */
+  const isMaintenance = (j) => slugOfJob(j) === ARCHITECT_SLUG;
+  /** The project a row shows: the task's own (an agent-chat task names it), else the one owning its folder; none for the Architect's. */
+  const projectFor = (j) => (isMaintenance(j) ? null : hasOwnPlace(j) && j.project?.slug && j.project?.name ? { slug: j.project.slug, name: j.project.name } : projectOf(j));
 
   // ---- the session tree: every root with what is beneath it ----
   const entries = []; // { key, project, root, below: [node], lifted: Set<job id> }
@@ -232,7 +234,7 @@ export function shapeFleetTasks({ rounds, now, slugOfJob, projectOf, verdictOf, 
     const paused = !anyRunning;
     const isTask = root.job != null;
     const dir = rootDirectory(p, root, rootJob);
-    const proj = (rootJob ? projectFor(rootJob) : null) ?? sessions.projectOfDir?.(dir) ?? null;
+    const proj = rootJob && isMaintenance(rootJob) ? null : ((rootJob ? projectFor(rootJob) : null) ?? sessions.projectOfDir?.(dir) ?? null);
     // when it was paused: the row's own job, else the newest pause among the jobs beneath it
     const pausedBeneath = entry.below.map((n) => (n.job ? jobById.get(n.job.id) : null)).filter((j) => j?.status === "paused");
     const pausedAt = paused ? (rootJob?.pausedAt ?? pausedBeneath.map((j) => j.pausedAt ?? 0).sort((a, b) => b - a)[0] ?? null) : null;
@@ -247,7 +249,7 @@ export function shapeFleetTasks({ rounds, now, slugOfJob, projectOf, verdictOf, 
       oneLiner: lineOf({ sessionId: root.sessionId, jobProgress: rootJob?.jobProgress ?? null, job: rootJob }) || "",
       agentSlug: (rootJob ? slugOfJob(rootJob) : null) ?? sessions.agentOfSession?.(root.sessionId) ?? LEAD_SLUG,
       project: proj?.slug ?? null,
-      projectName: proj?.name ?? p.tmuxSession,
+      projectName: proj?.name ?? (rootJob && isMaintenance(rootJob) ? null : p.tmuxSession),
       // a chat row: its own turn's start; else (busy only through what runs beneath it) the oldest start beneath; else none — never 0
       startedAt: rootJob ? startedOf(rootJob) : (sessionStart(root.sessionId) ?? oldestStart(entry.below.filter((n) => statusOf(n.sessionId).running === true).map((n) => sessionStart(n.sessionId)))),
       branch: typeof rootJob?.branch === "string" && rootJob.branch ? rootJob.branch : null,
