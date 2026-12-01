@@ -1552,3 +1552,59 @@ test("fleetTasks says whether the box can refresh a project's summary (`summaryR
     await old.cleanup();
   }
 });
+
+// ---- the Architect's tasks are team maintenance, not a project's work (2026-12-01) ----
+
+const architectJob = (over = {}) =>
+  job({ agent: "agent-architect", startedFrom: "lead-handoff", project: { slug: "site-aaaaaaaaaa", name: "Site" }, parentDirectory: "/repo/site", title: "Rebuild the SEO agent", ...over });
+
+test("Architect tasks (agents:tasks): a running or ended Architect task started with a project is in NO project — its row has no project, it lists no project and counts toward none; where it runs is unchanged", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    f.w.jobs = [
+      architectJob({ id: "arch-run", status: "running", finishedAt: null, startedAt: T0 - 600_000 }),
+      architectJob({ id: "arch-done", finishedAt: T0 - 1000 }),
+    ];
+    const t = await f.engine.fleetTasks();
+    assert.deepEqual(t.running.map((r) => [r.jobId, r.project, r.projectName]), [["arch-run", null, null]], "its row is in no project");
+    assert.deepEqual(t.ended.map((e) => [e.jobId, e.project]), [["arch-done", null]], "Ended today still lists it");
+    assert.deepEqual(t.projects, [], "an Architect task alone makes no project show up");
+    assert.equal(f.w.jobs[0].parentDirectory, "/repo/site", "the record still says where it runs");
+    // with real project work beside it, the project shows only that work
+    f.w.jobs.push(job({ id: "dev-run", status: "running", finishedAt: null, startedAt: T0 - 300_000 }));
+    const both = await f.engine.fleetTasks();
+    assert.deepEqual(both.running.filter((r) => r.project === "site-aaaaaaaaaa").map((r) => r.jobId), ["dev-run"]);
+    assert.deepEqual(both.running.filter((r) => r.project === null).map((r) => r.jobId), ["arch-run"]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("Architect tasks (summary writer): projectRecentEnded never lists them, whatever project they were started in", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    f.w.jobs = [architectJob({ id: "arch", finishedAt: T0 - 1000 }), job({ id: "dev-done", finishedAt: T0 - 2000 })];
+    assert.deepEqual((await f.engine.projectRecentEnded("site-aaaaaaaaaa")).map((e) => e.id), ["dev-done"]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("Architect tasks (agents:needs-you): a decision of an Architect task, or a change it proposed, belongs to no project (so it is not a project's 'waiting on you')", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    f.w.jobs = [architectJob({ id: "arch-blocked", endedBlocked: true, decision: DECISION, finishedAt: T0 - 1000 }), job({ id: "dev-blocked", endedBlocked: true, decision: DECISION, finishedAt: T0 - 2000 })];
+    await f.putChanges([change({ id: "pr-arch", state: "pending", needsClick: true, reason: "ask", releasedAt: T0 - 1000, createdAt: T0 - 1000, decidedAt: null, origin: { kind: "job", jobId: "arch-blocked", rootJobId: "arch-blocked", attempt: 1 } })]);
+    const ny = await f.engine.needsYou();
+    assert.deepEqual(ny.reviews.map((r) => [r.jobId, r.project]), [["arch-blocked", null], ["dev-blocked", "site-aaaaaaaaaa"]]);
+    assert.equal(ny.changeProjects["pr-arch"], null);
+    // and agents:tasks lists no project for the Architect's decision either
+    const t = await f.engine.fleetTasks();
+    assert.deepEqual(t.projects.map((p) => p.slug), ["site-aaaaaaaaaa"], "only the Dev task's project");
+  } finally {
+    await f.cleanup();
+  }
+});
