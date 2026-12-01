@@ -37,6 +37,8 @@ A shared, dated library holds what earlier tasks researched. Every agent uses it
 - **Save what you learn** with `research_library_save({topic, summary, findings, shelfLifeDays, shelfLifeWhy,
   shelfLifeVerified, scope})`: one entry per topic, topics as free text naming the subject. Findings with a quote and
   `sourceId` are checked by the server. Use `keep` to carry earlier findings over when you only add what changed.
+  Saving an existing topic replaces it: carry every earlier finding over with `keep` unless a source you read contradicts
+  it (say which). When the entry is full, save the new findings as a narrower topic of their own instead of dropping old ones.
 - **Set the shelf life from evidence**, never from habit: how fast the field changes, change logs, release or update
   cadence. Give the days and a one-line why. If you can't tell: 30 days, `shelfLifeVerified: false`.
 - **Scope.** Anything from a private source, or about one project's own site or data, is saved with scope `project`
