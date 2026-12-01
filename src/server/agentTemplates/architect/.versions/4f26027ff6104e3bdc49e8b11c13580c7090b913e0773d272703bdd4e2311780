@@ -80,7 +80,7 @@ this file. Your value is the research and the judgement about what to admit, not
    get that it must not handle the usual way: sent to the wrong agent, already done or already built, a bug dressed as a feature
    (or a feature dressed as a bug), nothing to change, or missing the input the work needs. For each, write what the agent does
    instead (hand it back to whom, report what it found, ask, or stop without producing a file) and check the draft says it. The
-   list goes in your result under "Tricky requests"; these are also your best trial cases.
+   list goes in your result under "Tricky requests"; when you run a trial, include some of them as cases.
    **Skills.** An agent may carry skills: method files, checklists and scripts it reads only when it needs them. Search for an
    existing skill before you write one, and prefer a proven skill to your own: one already installed on this box (`skills_installed`)
    is taken by reference (`installed` in the draft's `skills`: the server copies its files and writes `SOURCE.md` from the folder, so
