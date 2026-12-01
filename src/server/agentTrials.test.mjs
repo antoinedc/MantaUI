@@ -1372,3 +1372,56 @@ test("a case that fails before it runs reports the time since it started, and no
     await f.cleanup();
   }
 });
+
+// ---- the size preflight asks git, it does not walk the repository ----
+
+const COUNT_OBJECTS = (looseKiB, packKiB, garbageKiB = 0) => `count: 12\nsize: ${looseKiB}\nin-pack: 900\npacks: 2\nsize-pack: ${packKiB}\nprune-packable: 0\ngarbage: 0\nsize-garbage: ${garbageKiB}\n`;
+
+test("the size of a checkout's git data is git's own count (loose + packed + garbage), read with one hook-safe count-objects, once per repository", async () => {
+  const f = await rig({});
+  try {
+    const seen = [];
+    const t = f.make({
+      gitBytes: undefined, // the real measure
+      diskFree: async () => 20 * 1024 ** 3, // plenty by the 2 GiB floor, not for 10 GiB of objects
+      gitRun: async (args) => {
+        seen.push(args);
+        if (args.includes("count-objects")) return { stdout: COUNT_OBJECTS(1024 ** 2, 9 * 1024 ** 2, 0) }; // 1 GiB loose + 9 GiB packed, in KiB
+        return { stdout: "" };
+      },
+    });
+    const { trialId } = await t.create(f.input({ cases: [f.caseOf("main", { project: "shop" })] }));
+    const r = await settle(t, trialId);
+    assert.equal(r.cases[0].state, "failed");
+    assert.match(r.cases[0].error, /^Not enough disk space for a test copy: 20\.0 GB free in /, "10 GiB of git data needs 30 GiB, as before");
+    assert.deepEqual(seen.filter((a) => a.includes("count-objects")), [[...GIT_SAFE, "-C", "/repo/shop", "count-objects", "-v"]]);
+    assert.equal(seen.some((a) => a.includes("clone")), false, "refused before any copy");
+    assert.deepEqual(await readdir(join(f.base, "private")), []);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("when git can't give the size the check fails open: the 2 GiB floor applies and the copy goes ahead", async () => {
+  const f = await rig({});
+  try {
+    for (const broken of [async () => { throw new Error("git exited 128: not a git repository"); }, async () => ({ stdout: "garbage that is not a count\n" })]) {
+      const seen = [];
+      const t = f.make({
+        gitBytes: undefined,
+        diskFree: async () => 3 * 1024 ** 3,
+        gitRun: async (args) => {
+          seen.push(args);
+          if (args.includes("count-objects")) return broken();
+          return { stdout: "" };
+        },
+      });
+      const { trialId } = await t.create(f.input({ messageID: `m${seen.length}`, callID: `c${seen.length}`, cases: [f.caseOf("main", { project: "shop" })] }));
+      const r = await settle(t, trialId);
+      assert.equal(r.cases[0].state, "done", r.cases[0].error);
+      assert.equal(seen.some((a) => a.includes("clone")), true);
+    }
+  } finally {
+    await f.cleanup();
+  }
+});
