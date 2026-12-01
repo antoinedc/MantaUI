@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, stat, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createAgentTrials, draftHash, differingFiles, TRIAL_AUTO_ANSWER, CASE_TIMEOUT_MS, TRIAL_DATA_LINE, TRIAL_BLOCK_DESCRIPTION, WITHHELD, TRIAL_PROGRESS_PREFIX, trialProgressLabel, trialScratchRoot, requiredFreeBytes, MIN_FREE_BYTES } from "./agentTrials.mjs";
+import { createAgentTrials, projectCheckoutCandidates, draftHash, differingFiles, TRIAL_AUTO_ANSWER, CASE_TIMEOUT_MS, TRIAL_DATA_LINE, TRIAL_BLOCK_DESCRIPTION, WITHHELD, TRIAL_PROGRESS_PREFIX, trialProgressLabel, trialScratchRoot, requiredFreeBytes, MIN_FREE_BYTES } from "./agentTrials.mjs";
 import { MODES } from "../shared/autonomyShared.mjs";
 import { fakeConfigWriter } from "./fixtures/agentConfigFake.mjs";
 
@@ -112,7 +112,7 @@ async function rig(over = {}) {
       editConfig: fakeConfigWriter(w.config),
       budget: { canSpend: async (a) => (w.canSpend.push(a), { ok: w.canSpendOk, reason: "usd-cap" }), book: async (a) => w.booked.push(a) },
       policy: async () => ({ ...MODES.balanced, agent_change: "tell" }),
-      projectDirectory: async (slug) => w.projectDirs[slug] ?? null,
+      projectDirectories: async (slug) => [].concat(w.projectDirs[slug] ?? []),
       projectOf: async (dir) => w.projectOfDir[dir] ?? null,
       projectPatterns: async (dir) => {
         if (w.patternsFail) throw new Error("the project's page can't be read");
@@ -1209,6 +1209,165 @@ test("a progress label that can't be set never stops a case", async () => {
     const r = await settle(t, trialId);
     assert.equal(r.state, "done");
     assert.equal(r.cases[0].state, "done");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+// ---- which copy of the project a case clones ----
+
+const cloneSources = (f) => gitCalls(f, "clone").map((a) => a[GIT_SAFE.length + 3 + (a.some((x) => x.startsWith("--branch=")) ? 1 : 0)]);
+const gone = (...dirs) => async (p) => !dirs.includes(p);
+
+test("projectCheckoutCandidates: the registered folders of the project come first and the newest-pinned lookup is used only when there are none", async () => {
+  const asked = [];
+  const pinned = async (slug) => (asked.push(`pinned:${slug}`), ["/wt/feature-x"]);
+  assert.deepEqual(await projectCheckoutCandidates("shop", { registered: async () => ["/main/shop", "/old/shop"], pinned }), ["/main/shop", "/old/shop"]);
+  assert.deepEqual(asked, [], "the task worktrees are not even looked up");
+  assert.deepEqual(await projectCheckoutCandidates("shop", { registered: async () => [], pinned }), ["/wt/feature-x"]);
+  assert.deepEqual(await projectCheckoutCandidates("shop", { registered: async () => { throw new Error("registry down"); }, pinned }), ["/wt/feature-x"], "an unreadable registry falls back like an empty one");
+  assert.deepEqual(await projectCheckoutCandidates("shop", { registered: async () => [], pinned: async () => [] }), []);
+});
+
+test("a case clones the DEFAULT branch of the main checkout: origin/HEAD's branch when it exists there, else the checked-out branch, else the HEAD", async () => {
+  const cloneArgsFor = async (answers) => {
+    const f = await rig({});
+    try {
+      const t = f.make({
+        gitRun: async (args) => {
+          f.w.git.push(args);
+          const sub = args.slice(args.indexOf("-C") + 2).join(" ");
+          for (const [re, out] of answers) if (re.test(sub)) { if (out instanceof Error) throw out; return { stdout: out }; }
+          return { stdout: "" };
+        },
+      });
+      const { trialId } = await t.create(f.input({ cases: [f.caseOf("main", { project: "shop" })] }));
+      await settle(t, trialId);
+      const clone = gitCalls(f, "clone")[0];
+      return clone.filter((x) => x.startsWith("--branch")).concat(clone.includes("--branch") ? ["bare --branch"] : []);
+    } finally {
+      await f.cleanup();
+    }
+  };
+  const fail = new Error("git exited 1");
+  const originHead = [/^symbolic-ref .*refs\/remotes\/origin\/HEAD$/, "origin/main\n"];
+  // origin/HEAD says main and a local main exists: main, whatever the folder has checked out
+  assert.deepEqual(await cloneArgsFor([originHead, [/^rev-parse --verify --quiet refs\/heads\/main$/, "abc123\n"], [/^symbolic-ref .*--short HEAD$/, "feature/x\n"]]), ["--branch=main"]);
+  // no origin: the checked-out branch of the folder
+  assert.deepEqual(await cloneArgsFor([[/refs\/remotes\/origin\/HEAD$/, fail], [/^symbolic-ref .*--short HEAD$/, "develop\n"]]), ["--branch=develop"]);
+  // origin/HEAD names a branch that has no local copy: the checked-out one
+  assert.deepEqual(await cloneArgsFor([originHead, [/^rev-parse --verify --quiet refs\/heads\/main$/, fail], [/^symbolic-ref .*--short HEAD$/, "develop\n"]]), ["--branch=develop"]);
+  // nothing to name (a detached HEAD): the clone's own default, the HEAD, as before
+  assert.deepEqual(await cloneArgsFor([[/refs\/remotes\/origin\/HEAD$/, fail], [/^symbolic-ref .*--short HEAD$/, fail]]), []);
+});
+
+test("a source that vanished between the check and the clone: the next candidate is tried once, the first's partial folder is gone, and the case runs", async () => {
+  const f = await rig({});
+  try {
+    f.w.projectDirs.shop = ["/repo/shop", "/repo/shop-old"];
+    const t = f.make({
+      sourceExists: gone("/repo/shop"),
+      gitRun: async (args) => {
+        f.w.git.push(args);
+        if (args.includes("clone") && args.includes("/repo/shop")) throw new Error("git exited 128: fatal: repository '/repo/shop' does not exist");
+        return { stdout: args.includes("status") ? "" : "" };
+      },
+    });
+    const { trialId } = await t.create(f.input({ cases: [f.caseOf("main", { project: "shop" })] }));
+    const r = await settle(t, trialId);
+    assert.equal(r.cases[0].state, "done", r.cases[0].error);
+    assert.deepEqual(cloneSources(f), ["/repo/shop", "/repo/shop-old"]);
+    assert.equal(f.w.created.length, 1);
+    assert.equal(gitCalls(f, "clone")[1].at(-1), f.w.created[0].directory, "the session works in the second copy");
+    assert.notEqual(gitCalls(f, "clone")[0].at(-1), gitCalls(f, "clone")[1].at(-1), "a fresh folder for the second try");
+    assert.deepEqual(await readdir(join(f.base, "private")), [], "nothing left behind");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("the next candidate is tried only ONCE, and only when the source is gone: a clone that fails for another reason is not retried", async () => {
+  const f = await rig({});
+  try {
+    f.w.projectDirs.shop = ["/repo/a", "/repo/b", "/repo/c"];
+    const t = f.make({
+      sourceExists: gone("/repo/a", "/repo/b", "/repo/c"),
+      gitRun: async (args) => { f.w.git.push(args); if (args.includes("clone")) throw new Error("git exited 128: fatal: repository does not exist"); return { stdout: "" }; },
+    });
+    const { trialId } = await t.create(f.input({ cases: [f.caseOf("main", { project: "shop" })] }));
+    const r = await settle(t, trialId);
+    assert.equal(r.cases[0].state, "failed");
+    assert.match(r.cases[0].error, /copy of the project/i);
+    assert.deepEqual(cloneSources(f), ["/repo/a", "/repo/b"], "one retry, not every candidate");
+    assert.deepEqual(await readdir(join(f.base, "private")), []);
+    // a source that still exists: the failure is the clone's own, the next candidate is not asked
+    const g = f.make({
+      sourceExists: async () => true,
+      gitRun: async (args) => { f.w.git.push(args); if (args.includes("clone")) throw new Error("git exited 128: fatal: write error"); return { stdout: "" }; },
+    });
+    f.w.git.length = 0;
+    const { trialId: id2 } = await g.create(f.input({ messageID: "m2", callID: "c2", sessionID: "ses_2", cases: [f.caseOf("main", { project: "shop" })] }));
+    const r2 = await settle(g, id2, "ses_2");
+    assert.equal(r2.cases[0].state, "failed");
+    assert.deepEqual(cloneSources(f), ["/repo/a"]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("the disk-space check and the link scan still run for the copy that is used (the fallback's too)", async () => {
+  const f = await rig({});
+  try {
+    f.w.projectDirs.shop = ["/repo/shop", "/repo/shop-old"];
+    const sized = [];
+    const t = f.make({
+      sourceExists: gone("/repo/shop"),
+      gitBytes: async (dir) => (sized.push(dir), 0),
+      gitRun: async (args) => { f.w.git.push(args); if (args.includes("clone") && args.includes("/repo/shop")) throw new Error("git exited 128: does not exist"); return { stdout: "" }; },
+    });
+    f.w.symlinkOk = false;
+    const { trialId } = await t.create(f.input({ cases: [f.caseOf("main", { project: "shop" })] }));
+    const r = await settle(t, trialId);
+    assert.deepEqual(sized, ["/repo/shop", "/repo/shop-old"]);
+    assert.match(r.cases[0].error, /link that leaves it/);
+    assert.deepEqual(f.w.created, []);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("a case's duration counts from when it was picked up, not from the time it waited in the queue behind other cases", async () => {
+  const f = await rig({});
+  try {
+    f.w.outcome = "hang";
+    const { trialId } = await f.t.create(f.input({ cases: [f.caseOf("a"), f.caseOf("b"), f.caseOf("c")] }));
+    await until(() => f.w.created.length >= 2); // two run at once; "c" waits
+    assert.equal(f.w.created.length, 2);
+    f.w.clock += 10 * 60_000; // ten minutes in the queue
+    f.t.observeRaw({ type: "session.execution.succeeded", data: { sessionID: f.w.created[0].id } });
+    await until(() => f.w.created.length >= 3);
+    f.w.clock += 5_000;
+    for (const c of f.w.created) f.t.observeRaw({ type: "session.execution.succeeded", data: { sessionID: c.id } });
+    const r = await settle(f.t, trialId);
+    const c3 = r.cases.find((c) => c.name === "c");
+    assert.equal(c3.durationMs, 5_000, "the ten minutes it waited are not its running time");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("a case that fails before it runs reports the time since it started, and none of its queue wait", async () => {
+  const f = await rig({});
+  try {
+    f.w.projectDirs.shop = ["/repo/shop"];
+    const t = f.make({
+      sourceExists: async () => false,
+      gitRun: async (args) => { f.w.git.push(args); if (args.includes("clone")) { f.w.clock += 7_000; throw new Error("git exited 128: does not exist"); } return { stdout: "" }; },
+    });
+    const { trialId } = await t.create(f.input({ cases: [f.caseOf("main", { project: "shop" })] }));
+    const r = await settle(t, trialId);
+    assert.equal(r.cases[0].state, "failed");
+    assert.equal(r.cases[0].durationMs, 7_000);
   } finally {
     await f.cleanup();
   }
