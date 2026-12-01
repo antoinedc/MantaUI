@@ -12,7 +12,7 @@
 // queries on the page column), never from the window.
 
 import { useEffect, useRef, useState } from "react";
-import { AlertCircle, ChevronRight, RefreshCw } from "lucide-react";
+import { AlertCircle, ChevronRight, ExternalLink, RefreshCw } from "lucide-react";
 import type { AgentInfo, FleetTask, ProjectSummaryRefreshResult } from "../../shared/types";
 import { AgentBadge } from "../AgentBadge";
 import { IconButton } from "../IconButton";
@@ -23,9 +23,6 @@ import { fallbackAgentName, projectFactualLine, runningFor, UNREACHABLE_TITLE, u
 type Section = ProjectsOverviewView["sections"][number];
 type WorkingAgent = Section["working"][number];
 type Decision = NonNullable<Section["decision"]>;
-
-const ACTION_BTN =
-  "inline-flex min-h-7 items-center whitespace-nowrap rounded-sm border-0 bg-transparent px-2 text-label font-medium text-accent-tx hover:bg-fill-hover focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-50";
 
 export type ProjectsViewProps = {
   overview: ProjectsOverviewView;
@@ -83,7 +80,7 @@ function DecisionCard({ decision, now, onOpenNeeds }: { decision: Decision; now:
 function Working({ working, emptyText, now, offline, infoOf, canOpen, busyId, onDetails, onOpen }: { working: WorkingAgent[]; emptyText: string } & Pick<ProjectsViewProps, "now" | "offline" | "infoOf" | "canOpen" | "busyId" | "onDetails" | "onOpen">) {
   const off = offline ? UNREACHABLE_TITLE : undefined;
   return (
-    <div data-testid="fleet-working" className="mt-6">
+    <div data-testid="fleet-working" className="mt-3">
       <h3 className="m-0 mb-1 text-meta font-medium text-text-muted">Working now</h3>
       {working.length === 0 ? (
         <p data-testid="fleet-working-none" className="m-0 text-label leading-[1.45] text-text-muted">
@@ -128,16 +125,14 @@ function Working({ working, emptyText, now, offline, infoOf, canOpen, busyId, on
                           <span className="inline-flex items-center gap-2 text-meta tabular-nums text-text-muted">
                             {timer && <span data-testid="fleet-working-timer">{timer}</span>}
                             {canOpen(l.task) && (
-                              <button
-                                type="button"
-                                onClick={() => onOpen(l.task)}
+                              <IconButton
+                                size="sm"
+                                label={`Open session: ${l.text}`}
+                                title={off ?? (busyId === key ? "Opening…" : "Open session")}
+                                icon={<ExternalLink />}
                                 disabled={offline || busyId === key}
-                                title={off}
-                                aria-label={`Open session: ${l.text}`}
-                                className={`${ACTION_BTN} -ml-1`}
-                              >
-                                {busyId === key ? "Opening…" : "Open session"}
-                              </button>
+                                onClick={() => onOpen(l.task)}
+                              />
                             )}
                           </span>
                         </li>
@@ -192,10 +187,10 @@ function SummaryBlock({ section, now, moreOpen, onMoreToggle }: { section: Secti
               <ChevronRight size={10} aria-hidden="true" className="shrink-0 transition-transform group-open:rotate-90 motion-reduce:transition-none" />
               More details
             </summary>
-            <div className="mb-1 mt-[6px] max-w-[72ch] rounded-md bg-fill px-4 py-3">
+            <div className="mb-0.5 mt-[6px] max-w-[72ch] rounded-md bg-fill px-4 py-3">
               <ul className="m-0 list-disc pl-[18px] marker:text-text-faint">
                 {bullets.map((b, i) => (
-                  <li key={i} className="py-[2px] text-body leading-[1.5] text-text">
+                  <li key={i} className="py-px text-body leading-[1.5] text-text">
                     {b}
                   </li>
                 ))}
@@ -307,7 +302,7 @@ export function ProjectsView(props: ProjectsViewProps) {
   return (
     <>
       {overview.loose && (
-        <section data-testid="fleet-untied" aria-labelledby="fleet-untied-h" className="mb-8">
+        <section data-testid="fleet-untied" aria-labelledby="fleet-untied-h" className="mb-4">
           <h2 id="fleet-untied-h" className={heading}>
             Not tied to a project
           </h2>
@@ -321,7 +316,7 @@ export function ProjectsView(props: ProjectsViewProps) {
           <p className="m-0 text-body leading-normal text-text-muted">Nothing is running and nothing is waiting for you. Ask Manta for something in a chat, or mention an agent with @. Projects show up here while work is going on.</p>
         </div>
       ) : (
-        <div className="flex flex-col gap-8">
+        <div className="flex flex-col gap-4">
           {overview.sections.map((s, i) => {
             const id = `fleet-p-${s.slug}`;
             const updated = summaryUpdated(s, now);
