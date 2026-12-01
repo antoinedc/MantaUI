@@ -16,6 +16,7 @@ import {
   buildPrompt,
   fingerprintOf,
   shouldObserve,
+  WRITER_VERSION,
 } from "./projectSummaries.mjs";
 
 const NOW0 = new Date(2026, 10, 29, 12, 0).getTime();
@@ -39,7 +40,7 @@ const GOOD = (phrases = { T1: "Upgrading the file browser" }, over = {}) =>
     ...over,
   });
 // a stored v2 entry
-const entryOf = (over = {}) => ({ title: "Old headline", short: "Old short.", details: ["Old bullet."], writtenAt: NOW0 - DAY, phrases: {}, fingerprint: "x", failedAt: null, failure: null, ...over });
+const entryOf = (over = {}) => ({ title: "Old headline", short: "Old short.", details: ["Old bullet."], writtenAt: NOW0 - DAY, phrases: {}, fingerprint: "x", failedAt: null, failure: null, writerVersion: WRITER_VERSION, ...over });
 const docOf = (projects) => ({ version: 2, projects });
 const routineIn = (over = {}) => ({ id: "rt1", name: "Weekly dependency check", cron: "0 9 * * 5", nextAt: NOW0 + 3 * 60 * MIN, lastRun: { id: "run1", status: "done", title: "Two packages are out of date" }, ...over });
 const followupIn = (over = {}) => ({ id: "fu1", label: "Check the audio test", chat: "Capo audio", cron: "0 17 * * *", recurring: false, nextAt: NOW0 + 2 * 60 * MIN, ...over });
@@ -173,16 +174,14 @@ const baseInput = () => ({
 // five busy running rows: ~6,000 characters of data before anything else
 const bigRunning = () => Array.from({ length: 5 }, (_, i) => ({ n: i + 1, agent: "Dev", title: `Task ${i} ${"t".repeat(150)}`, line: "l".repeat(160), checklist: Array.from({ length: 10 }, (_, j) => ({ text: `Item ${j} ${"c".repeat(80)}`, done: j % 2 === 0 })), minutes: 30, branch: null }));
 
-test("buildPrompt: numbered running rows, ended tasks, decisions and questions, the previous title / summary / bullets; never a branch; capped at 8,000 characters dropping the oldest ended first", () => {
+test("buildPrompt: numbered running rows, ended tasks, decisions and questions, never a branch (and, since 2026-12-01, never the previous text); capped at 8,000 characters dropping the oldest ended first", () => {
   const { text } = buildPrompt({ ...baseInput(), running: [...baseInput().running, ...bigRunning().map((r) => ({ ...r, n: r.n + 1 }))] });
   const data = text.slice(text.lastIndexOf("<project-data>"));
   assert.ok(data.length <= 8000 + 40, `the data blocks are capped (the fixed instructions come on top): ${data.length}`);
   assert.match(text, /T1/);
   assert.match(text, /Upgrade the file tree/);
   assert.match(text, /Read notes/);
-  assert.match(text, /Old headline/);
-  assert.match(text, /Old short text\./);
-  assert.match(text, /Old bullet one\./);
+  assert.doesNotMatch(text, /Old headline|Old short text|Old bullet one/);
   assert.match(text, /Give the audio test more time\?/);
   assert.match(text, /Rebuild search-as-you-type\?/);
   assert.doesNotMatch(text, /file-tree-upgrade/, "no branch names");
@@ -357,9 +356,9 @@ test("view: nothing stored and no attempt → null; stored → ready with its ti
   assert.deepEqual(await f2.api.view("eth"), { state: "ready", text: "Old short.", title: "Old headline", short: "Old short.", details: ["Old bullet."], writtenAt: NOW0 - 12 * MIN, phrases: { j1: "Doing a thing" } });
 });
 
-test("AC-34 view: a v1 entry reads its text as `short` with no title and no bullets; the wire `text` equals `short`", async () => {
+test("AC-34 view: a v1 entry is from an older writer, so it is not shown (it is rewritten on the next check) — it may state something the project has outlived", async () => {
   const f = fixture({ doc: { version: 1, projects: { eth: { text: "Stored.", writtenAt: NOW0 - 12 * MIN, phrases: { j1: "Doing a thing" }, fingerprint: "x", failedAt: null, failure: null } } } });
-  assert.deepEqual(await f.api.view("eth"), { state: "ready", text: "Stored.", title: null, short: "Stored.", details: [], writtenAt: NOW0 - 12 * MIN, phrases: { j1: "Doing a thing" } });
+  assert.equal(await f.api.view("eth"), null);
 });
 
 test("view: a failed attempt with nothing stored is failed with null text; a stored summary keeps showing under a newer failure", async () => {
@@ -870,19 +869,16 @@ test("§13.4 a failed read of scheduled work never stops a pass: the project is 
 });
 
 // ---- the v1 store converts itself (AC-43) ----
-test("AC-43: a v1 file shows its texts; each project is rewritten once on a later check (15-minute rule respected) even with an equal fingerprint; the file is saved as version 2", async () => {
+test("AC-43: a v1 file is not shown and is rewritten at once on the first check (the 15-minute rule does not hold it back), even with an equal fingerprint; the file is saved as version 2", async () => {
   const first = fixture();
   await first.api.check(); // learn the fingerprint the writer computes for these inputs
   const fp = first.doc.projects.eth.fingerprint;
   const v1 = { version: 1, projects: { eth: { text: "Old one-line summary.", writtenAt: NOW0 - 10 * MIN, phrases: { j1: "Doing a thing" }, fingerprint: fp, failedAt: null, failure: null } } };
   const f = fixture({ doc: v1 });
-  assert.deepEqual(await f.api.view("eth"), { state: "ready", text: "Old one-line summary.", title: null, short: "Old one-line summary.", details: [], writtenAt: NOW0 - 10 * MIN, phrases: { j1: "Doing a thing" } });
-  await f.api.check();
-  assert.equal(f.calls.length, 0, "written 10 minutes ago: the 15-minute rule holds");
+  assert.equal(await f.api.view("eth"), null);
   assert.equal(f.saves, 0, "nothing saved until something is written");
-  f.now += 6 * MIN;
   await f.api.check();
-  assert.equal(f.calls.length, 1, "no title yet: due even though the fingerprint matches");
+  assert.equal(f.calls.length, 1, "no title and an older writer: due even though it was written 10 minutes ago and the fingerprint matches");
   assert.equal(f.doc.version, 2);
   assert.ok(f.doc.projects.eth.title);
   assert.equal("text" in f.doc.projects.eth, false);
@@ -891,13 +887,15 @@ test("AC-43: a v1 file shows its texts; each project is rewritten once on a late
   assert.equal(f.calls.length, 1, "rewritten once; an equal fingerprint is then enough");
 });
 
-test("AC-43: a failure recorded on a v1 entry saves the v2 shape and keeps the old text showing", async () => {
+test("AC-43: a failure recorded on a v1 entry saves the v2 shape; the old text is not shown under it", async () => {
   const v1 = { version: 1, projects: { eth: { text: "Old one-line summary.", writtenAt: NOW0 - 40 * MIN, phrases: {}, fingerprint: "x", failedAt: null, failure: null } } };
   const f = fixture({ doc: v1, answer: () => "not json" });
   await f.api.check();
   assert.equal(f.doc.version, 2);
-  assert.equal(f.doc.projects.eth.short, "Old one-line summary.");
-  assert.equal((await f.api.view("eth")).text, "Old one-line summary.");
+  assert.equal(f.doc.projects.eth.short, "Old one-line summary.", "kept in the file, never shown");
+  const v = await f.api.view("eth");
+  assert.equal(v.state, "failed");
+  assert.equal(v.text, null);
 });
 
 // ---- manual refresh (Fleet → Projects: the small refresh icon next to "Updated …") ----
@@ -988,4 +986,77 @@ test("refresh: a Quiet project with scheduled work can be refreshed; its running
   assert.equal(res.ok, true);
   assert.equal(f.calls.length, 1);
   assert.match(f.calls[0].instruction, /Weekly dependency check/);
+});
+
+// ---- stale claims (2026-12-01): a claim the current data doesn't show is never carried forward ----
+
+const STALE_TITLE = "First-touch rules live; waiting on API credit";
+const STALE_SHORT = "Waiting on you: the API key still has no credit.";
+
+test("stale claims: the previous text is never sent to the model — not in the prompt of a check, nor of a refresh — so a claim the data no longer shows cannot be copied forward", async () => {
+  const f = fixture({ doc: docOf({ eth: entryOf({ title: STALE_TITLE, short: STALE_SHORT, details: ["Waiting on you to top up the key."], writtenAt: NOW0 - 40 * MIN, fingerprint: "old" }) }) });
+  await f.api.check();
+  assert.equal(f.calls.length, 1);
+  assert.doesNotMatch(f.calls[0].instruction, /credit|Previous text|top up/i);
+  f.now += 2 * MIN;
+  const res = await f.api.refresh("eth");
+  assert.equal(res.ok, true);
+  assert.equal(f.calls.length, 2, "a refresh with unchanged inputs still writes a fresh text");
+  assert.doesNotMatch(f.calls[1].instruction, /credit|Previous text|top up/i);
+  assert.equal(f.doc.projects.eth.title, "File browser upgrade is under way", "what was stored is the new answer");
+});
+
+test("stale claims: buildPrompt has no previous-text block even when a caller still passes one, and no rule to keep its wording", () => {
+  const { text } = buildPrompt({ ...baseInput(), previous: { title: STALE_TITLE, short: STALE_SHORT, details: ["Waiting on you to top up the key."] } });
+  assert.doesNotMatch(text, /credit|Previous text|top up/i);
+  assert.doesNotMatch(text, /keep the wording/i);
+});
+
+test("stale claims: every claim must be backed by the data; 'waiting on you' only for a listed decision (or an open question), never from an ended or stopped task", () => {
+  const { text } = buildPrompt(baseInput());
+  assert.match(text, /backed by a line in the data/i);
+  assert.match(text, /only when the data lists an entry under "Decisions waiting for the owner"/);
+  assert.match(text, /open question/i);
+  assert.match(text, /ended, stopped or failed task is never waiting on you/i);
+  assert.match(text, /never say .*awaits your merge/i);
+  assert.doesNotMatch(text, /Say "waiting on you" when a decision is open/);
+});
+
+test("stale claims: a summary written by an older writer is rewritten once even inside the 15-minute rule and with an equal fingerprint, then stored as the current version", async () => {
+  const first = fixture();
+  await first.api.check();
+  const fp = first.doc.projects.eth.fingerprint;
+  for (const writerVersion of [undefined, WRITER_VERSION - 1]) {
+    const e = entryOf({ writtenAt: NOW0 - 3 * MIN, fingerprint: fp, title: STALE_TITLE, short: STALE_SHORT, ...(writerVersion === undefined ? { writerVersion: undefined } : { writerVersion }) });
+    if (writerVersion === undefined) delete e.writerVersion;
+    const f = fixture({ doc: docOf({ eth: e }) });
+    await f.api.check();
+    assert.equal(f.calls.length, 1, `version ${writerVersion}: rewritten at once`);
+    assert.equal(f.doc.projects.eth.writerVersion, WRITER_VERSION);
+    assert.equal(f.doc.projects.eth.title, "File browser upgrade is under way");
+    f.now += 20 * MIN;
+    await f.api.check();
+    assert.equal(f.calls.length, 1, "then the normal rules hold again");
+  }
+});
+
+test("stale claims: a failed rewrite of an older entry still waits 5 minutes before the next try, and the old claim stays hidden", async () => {
+  const e = entryOf({ title: STALE_TITLE, short: STALE_SHORT, writtenAt: NOW0 - 3 * MIN, writerVersion: WRITER_VERSION - 1 });
+  const f = fixture({ doc: docOf({ eth: e }), answer: () => "not json" });
+  await f.api.check();
+  assert.equal(f.calls.length, 1);
+  await f.api.check();
+  assert.equal(f.calls.length, 1, "inside the failure wait");
+  const v = await f.api.view("eth");
+  assert.equal(v.state, "failed");
+  assert.equal(v.text, null, "the old claim is not shown under the failure");
+  assert.equal(v.title, null);
+  assert.deepEqual(v.details, []);
+});
+
+test("stale claims: an older entry is not shown at all — a project nobody rewrites (Quiet, nothing scheduled) must not keep a claim the data may have outlived", async () => {
+  const f = fixture({ doc: docOf({ ethq: entryOf({ title: STALE_TITLE, short: STALE_SHORT, writerVersion: WRITER_VERSION - 1 }), eth: entryOf() }) });
+  assert.equal(await f.api.view("ethq"), null);
+  assert.equal((await f.api.viewAll()).ethq, undefined);
+  assert.equal((await f.api.view("eth")).title, "Old headline", "an entry of the current writer shows as before");
 });

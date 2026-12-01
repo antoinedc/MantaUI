@@ -285,3 +285,62 @@ test("registry.lookup: a READ-ONLY identify — a registered folder answers with
   assert.equal((await reg.list()).length, 1);
   assert.equal(saved.length, savesBefore, "no save, no commit");
 });
+
+test("resolve: a cold lookup asks git's three questions at once, and many askers about one folder share ONE lookup (the Fleet page asks about the same folders at the same time)", async () => {
+  const root = await makeRepo({ remote: "https://github.com/acme/widget.git" });
+  const real = execGitRunner();
+  let running = 0;
+  let peak = 0;
+  let calls = 0;
+  const slow = {
+    run: async (args, opts) => {
+      calls += 1;
+      running += 1;
+      peak = Math.max(peak, running);
+      await new Promise((r) => setTimeout(r, 20));
+      try {
+        return await real.run(args, opts);
+      } finally {
+        running -= 1;
+      }
+    },
+  };
+  const r = createIdentityResolver({ git: slow, cacheMs: 60_000 });
+  const answers = await Promise.all([r.resolve(root), r.resolve(root), r.resolve(root)]);
+  assert.ok(answers.every((a) => a.canonicalId === "github.com/acme/widget"));
+  assert.equal(calls, 4, "rev-parse, worktree list, remote, remote get-url: once, not once per asker");
+  assert.ok(peak >= 3, `the first three ran together (peak ${peak})`);
+});
+
+test("resolve (staleMs): an answer that expired a moment ago is returned at once while one lookup renews it; beyond the stale window the caller waits; with staleMs 0 nothing changes", async () => {
+  const root = await makeRepo({ remote: "https://github.com/acme/widget.git" });
+  const real = execGitRunner();
+  let calls = 0;
+  let gate = null;
+  const g = { run: async (args, opts) => (calls++, gate && (await gate), real.run(args, opts)) };
+  let t = 1_000;
+  const r = createIdentityResolver({ git: g, now: () => t, cacheMs: 100, staleMs: 1_000 });
+  const first = await r.resolve(root);
+  const callsAfterFirst = calls;
+  t += 500; // expired, inside the stale window
+  let release;
+  gate = new Promise((res) => (release = res));
+  const answered = await Promise.race([r.resolve(root), new Promise((res) => setTimeout(() => res("waited"), 50))]);
+  assert.equal(answered.canonicalId, first.canonicalId, "served without waiting for git");
+  await new Promise((res) => setTimeout(res, 20));
+  assert.ok(calls > callsAfterFirst, "and a renewal was started");
+  release();
+  await new Promise((res) => setTimeout(res, 50));
+  const renewed = calls;
+  t += 5_000; // far beyond the stale window: the caller waits for a real lookup
+  gate = null;
+  assert.equal((await r.resolve(root)).canonicalId, first.canonicalId);
+  assert.ok(calls > renewed);
+  // staleMs 0: expired means a lookup, awaited
+  const plain = createIdentityResolver({ git: g, now: () => t, cacheMs: 100 });
+  await plain.resolve(root);
+  t += 500;
+  const before = calls;
+  await plain.resolve(root);
+  assert.ok(calls > before);
+});

@@ -20,6 +20,12 @@ import { readFile } from "node:fs/promises";
 import { buildProjectsOverview, decisionsOf } from "../shared/fleetProjects.mjs";
 import { createMutex, writeJsonAtomic } from "./jsonStore.mjs";
 
+/**
+ * The version of what writes a summary (the rules and the inputs of the prompt). Stored with every entry; an entry written by an older
+ * version is rewritten once, at once, and is not shown meanwhile — so a change to the writer takes effect on every stored text, with no
+ * manual step.
+ */
+export const WRITER_VERSION = 3;
 export const TITLE_MAX_CHARS = 60;
 export const SHORT_MAX_CHARS = 200;
 export const SHORT_MAX_SENTENCES = 2;
@@ -262,11 +268,10 @@ const byNextRun = (a, b) => (Number.isFinite(a.nextAt) ? a.nextAt : Infinity) - 
 const RULES = [
   "You write the status of one software project for its owner, a director who does not read code.",
   "Write in outcomes, not mechanics: no file names, endpoints, branches, code names, tool names or model names.",
-  "Say only what the data shows. If you are not sure, say less.",
-  "Say \"waiting on you\" when a decision is open.",
+  "Say only what the data shows. Every claim in the title, summary and bullets must be backed by a line in the data below; if no line shows it, leave it out. You are given no earlier text: never repeat anything from memory.",
+  "Waiting on you: say it only when the data lists an entry under \"Decisions waiting for the owner\" (or an open question, which never blocks the work). An ended, stopped or failed task is never waiting on you, whatever its line says about a decision. Never say that a merge, a review or an approval awaits the owner (\"awaits your merge\", \"needs your approval\") unless it is a listed decision. With no such entry, say nothing that reads as waiting on the owner.",
   "Finished, shipped or merged: say a task is finished, shipped or merged only when its line says it ended done. Say its changes are merged or in the project only when that line says \"in the project: yes\" (no: it finished but its changes are not in the project yet; unknown: you cannot say). Do not talk about releases or deployments.",
   "Routines and scheduled tasks (R1, S1, ...): mention them plainly and only where they say something, such as the last result or what runs next. Never say that nothing is going on, or that nothing is planned or scheduled, while a routine or scheduled task is listed.",
-  "Keep the wording of the previous text wherever it is still true.",
   "Every sentence at most 25 words. Plain words a director would use.",
   "Answer with JSON only, no other text: {\"title\": string, \"summary\": string, \"details\": [string, ...], \"phrases\": {\"T1\": string, ...}}.",
   "title: an outcome headline of where the project stands, never the project's name, at most 60 characters (for example \"Speaker names done; audio check waits on you\").",
@@ -320,11 +325,6 @@ export function buildPrompt(input) {
   const tailParts = [];
   if ((input.decisions ?? []).length > 0) tailParts.push(`Decisions waiting for the owner:\n${input.decisions.map((d) => `  - ${clip(d, 160)}`).join("\n")}`);
   if ((input.questions ?? []).length > 0) tailParts.push(`Open questions (work carries on):\n${input.questions.map((q) => `  - ${clip(q, 120)}`).join("\n")}`);
-  const prev = input.previous;
-  if (prev && (prev.short || prev.title)) {
-    const lines = [prev.title ? `  Title: ${clip(prev.title, TITLE_MAX_CHARS + 20)}` : "", prev.short ? `  Summary: ${clip(prev.short, SHORT_MAX_CHARS + 40)}` : "", ...((prev.details ?? []).length > 0 ? ["  More details:", ...prev.details.map((b) => `    - ${clip(b, BULLET_MAX_CHARS + 20)}`)] : [])].filter(Boolean);
-    tailParts.push(`Previous text (keep its wording where it is still true):\n${lines.join("\n")}`);
-  }
   const tail = tailParts.join("\n\n");
 
   const head = (e, items, rows) => {
@@ -363,7 +363,8 @@ export function buildPrompt(input) {
 /**
  * What a rewrite depends on (§6.4, §13.4): the running rows (key, title, line, checklist done / total), the ended tasks (id, outcome,
  * in-the-project word), the open decision and question ids, each routine's id / cadence / last run (id, status) and each scheduled task's
- * id / cadence / label. Not the running minutes, not the next-run times (they move after every run) and not the previous text.
+ * id / cadence / label. Not the running minutes, not the next-run times (they move after every run). The writer's version is not part
+ * of it: an older version is its own reason to rewrite (see `isCurrent`).
  */
 export function fingerprintOf({ running = [], ended = [], decisions = [], questions = [], routines = [], followups = [] }) {
   const byId = (a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
@@ -394,6 +395,7 @@ function normalizeEntry(e) {
     writtenAt: Number.isFinite(e.writtenAt) ? e.writtenAt : null,
     phrases: e.phrases && typeof e.phrases === "object" && !Array.isArray(e.phrases) ? { ...e.phrases } : {},
     fingerprint: typeof e.fingerprint === "string" ? e.fingerprint : null,
+    writerVersion: Number.isFinite(e.writerVersion) ? e.writerVersion : null,
     failedAt: Number.isFinite(e.failedAt) ? e.failedAt : null,
     failure: typeof e.failure === "string" ? e.failure : null,
   };
@@ -414,6 +416,9 @@ export function createSummaryStore({ path }) {
   };
 }
 
+/** Written by this version of the writer? An older one (or a file from before versions existed) is stale: rewritten, and shown nowhere. */
+const isCurrent = (e) => e?.writerVersion === WRITER_VERSION;
+
 const agoText = (ms) => {
   const min = Math.max(0, Math.round(ms / 60_000));
   if (min < 60) return min <= 1 ? "just now" : `${min} minutes ago`;
@@ -429,6 +434,8 @@ const agoText = (ms) => {
  * @param {() => Promise<object>} deps.readNeeds `agents:needs-you`
  * @param {(slug: string) => string} deps.agentName
  * @param {(slug: string) => Promise<Array<{id: string, title: string, outcome: string, sentence: string, endedAt: number, inProject?: "yes"|"no"|"unknown"}>>} deps.recentEnded newest first
+ * @param {() => Promise<Record<string, Array<object>>>} [deps.recentEndedAll] the same for every project at once, by slug: a pass reads it ONCE
+ *   instead of calling `recentEnded` per project (each call re-reads every task and asks git)
  * @param {() => Promise<Record<string, {routines: Array<{id: string, name: string, cron: string, nextAt: number|null, lastRun: {id: string, status: string, title: string|null}|null}>, followups: Array<{id: string, label: string, chat: string, cron: string, recurring: boolean, nextAt: number|null}>}>>} [deps.readScheduled]
  *   the ENABLED routines and scheduled tasks of every project, by slug (housekeeping routines never in it); read once per pass
  * @param {(row: object) => Array<{text: string, status?: string, done?: boolean}>} [deps.checklistOf]
@@ -441,6 +448,7 @@ const agoText = (ms) => {
  */
 export function createProjectSummaries(deps) {
   const { store, readTasks, readNeeds, agentName, recentEnded, resolveWriter, generate, publish } = deps;
+  const recentEndedAll = deps.recentEndedAll ?? null;
   const checklistOf = deps.checklistOf ?? (() => []);
   const readScheduled = deps.readScheduled ?? (async () => ({}));
   const readOverview = deps.readOverview ?? (async () => "");
@@ -492,12 +500,15 @@ export function createProjectSummaries(deps) {
     });
 
   function viewOf(slug, d) {
-    const e = d.projects[slug];
+    const stored = d.projects[slug];
     const isWriting = writing.has(slug);
-    if (!e && !isWriting) return null;
+    // an entry of an older writer shows no text: it may state something the project has outlived. It is rewritten on the next check;
+    // until then the page shows its facts only (and a failed or running rewrite is still reported).
+    const e = isCurrent(stored) ? stored : null;
+    if (!e && !isWriting && stored?.failedAt == null) return null;
     const short = typeof e?.short === "string" && e.short !== "" ? e.short : null;
     return {
-      state: isWriting ? "writing" : e?.failedAt != null ? "failed" : "ready",
+      state: isWriting ? "writing" : stored?.failedAt != null ? "failed" : "ready",
       text: short, // = short: an older renderer still shows one line (§13.5)
       title: typeof e?.title === "string" ? e.title : null,
       short,
@@ -523,7 +534,7 @@ export function createProjectSummaries(deps) {
     return out;
   }
 
-  async function inputsOf(section, needs, sched) {
+  async function inputsOf(section, needs, sched, endedAll = null) {
     const running = [...section.running].sort((a, b) => b.startedAt - a.startedAt).map((r, i) => ({
       key: r.key || r.jobId,
       n: i + 1,
@@ -537,7 +548,7 @@ export function createProjectSummaries(deps) {
     }));
     let ended = [];
     try {
-      ended = ((await recentEnded(section.slug)) ?? []).slice(0, ENDED_MAX);
+      ended = ((endedAll ? endedAll[section.slug] : await recentEnded(section.slug)) ?? []).slice(0, ENDED_MAX);
     } catch (e) {
       log("[project-summaries] couldn't read the ended tasks:", e?.message ?? e);
     }
@@ -591,25 +602,36 @@ export function createProjectSummaries(deps) {
       const scheduled = await scheduledNow();
       const candidates = candidatesOf(overview, scheduled);
       const d = await load();
+      let endedAll = null; // read once, only when a project is due
       for (const section of candidates) {
         if (claimed.has(section.slug) || claimed.size >= MAX_IN_FLIGHT) continue;
         const entry = d.projects[section.slug];
         const stamp = now();
         const stored = typeof entry?.short === "string" && entry.short !== "" && Number.isFinite(entry.writtenAt);
-        if (stored && stamp - entry.writtenAt < SUCCESS_INTERVAL_MS) continue;
+        // an entry of an older writer is due now (it is not shown meanwhile), whatever its age or fingerprint
+        const stale = stored && !isCurrent(entry);
+        if (stored && !stale && stamp - entry.writtenAt < SUCCESS_INTERVAL_MS) continue;
         if (entry?.failedAt != null && stamp - entry.failedAt < FAILURE_RETRY_MS) continue;
-        const inputs = await inputsOf(section, needs, scheduled[section.slug]);
+        if (recentEndedAll && endedAll === null) {
+          try {
+            endedAll = (await recentEndedAll()) ?? {};
+          } catch (e) {
+            log("[project-summaries] couldn't read the ended tasks:", e?.message ?? e);
+            endedAll = false; // read per project below
+          }
+        }
+        const inputs = await inputsOf(section, needs, scheduled[section.slug], endedAll || null);
         const fp = fingerprintOf({ running: inputs.running, ended: inputs.ended, decisions: inputs.decisions.map((x) => x.id), questions: inputs.questions.map((q) => q.id), routines: inputs.routines, followups: inputs.followups });
         // an entry with no title was written by version 1: it is rewritten once, still under the 15-minute rule above
-        if (stored && entry.title && entry.fingerprint === fp) continue;
+        if (stored && !stale && entry.title && entry.fingerprint === fp) continue;
         claimed.add(section.slug);
-        started.push(attempt(section, inputs, fp, stored ? entry : null));
+        started.push(attempt(section, inputs, fp));
       }
     });
     await Promise.all(started);
   }
 
-  async function attempt(section, inputs, fp, previous) {
+  async function attempt(section, inputs, fp) {
     const slug = section.slug;
     try {
       const newest = inputs.running.find((r) => r.sessionId) ?? null;
@@ -634,7 +656,6 @@ export function createProjectSummaries(deps) {
         questions: inputs.questions.map((q) => q.text),
         routines: inputs.routines,
         followups: inputs.followups,
-        previous: previous ? { title: previous.title, short: previous.short, details: previous.details } : null,
         now: now(),
       });
       const call = (w) => generate({ instruction: prompt.text, model: { providerID: w.providerID, modelID: w.modelID } });
@@ -678,7 +699,7 @@ export function createProjectSummaries(deps) {
       }
       writing.delete(slug);
       await mutate((d) => {
-        d.projects[slug] = { title: title.text, short: short.text, details, writtenAt: now(), phrases, fingerprint: fp, failedAt: null, failure: null };
+        d.projects[slug] = { title: title.text, short: short.text, details, writtenAt: now(), phrases, fingerprint: fp, writerVersion: WRITER_VERSION, failedAt: null, failure: null };
       });
       publish();
       return { ok: true };
@@ -750,13 +771,10 @@ export function createProjectSummaries(deps) {
         refusal = { ok: false, error: "Manta is busy writing other summaries — try again in a moment." };
         return;
       }
-      const d = await load();
-      const entry = d.projects[slug];
-      const stored = typeof entry?.short === "string" && entry.short !== "" && Number.isFinite(entry.writtenAt);
       const inputs = await inputsOf(section, needs, scheduled[slug]);
       const fp = fingerprintOf({ running: inputs.running, ended: inputs.ended, decisions: inputs.decisions.map((x) => x.id), questions: inputs.questions.map((q) => q.id), routines: inputs.routines, followups: inputs.followups });
       claimed.add(slug);
-      started = attempt(section, inputs, fp, stored ? entry : null);
+      started = attempt(section, inputs, fp);
     });
     if (refusal) return refusal;
     try {

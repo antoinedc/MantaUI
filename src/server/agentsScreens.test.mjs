@@ -750,7 +750,7 @@ test("needs you: a pending change carries the project of the task that proposed 
   const f = await fixture();
   try {
     await f.engine.init();
-    f.w.jobs = [job({ id: "arch1", agent: "agent-architect", parentDirectory: "/repo/api" })];
+    f.w.jobs = [job({ id: "arch1", agent: "agent-dev", parentDirectory: "/repo/api" })];
     await f.putChanges([
       change({ id: "from-task", state: "pending", needsClick: true, reason: "ask", releasedAt: T0 - 1000, createdAt: T0 - 1000, decidedAt: null, origin: { kind: "job", jobId: "arch1", rootJobId: "arch1", attempt: 1 } }),
       change({ id: "from-chat", state: "pending", needsClick: true, reason: "ask", releasedAt: T0 - 2000, createdAt: T0 - 2000, decidedAt: null, origin: { kind: "chat" } }),
@@ -1550,5 +1550,142 @@ test("fleetTasks says whether the box can refresh a project's summary (`summaryR
     await assert.rejects(() => old.engine.refreshProjectSummary({ slug: "site-aaaaaaaaaa" }), /summar/i);
   } finally {
     await old.cleanup();
+  }
+});
+
+// ---- the Architect's tasks are team maintenance, not a project's work (2026-12-01) ----
+
+const architectJob = (over = {}) =>
+  job({ agent: "agent-architect", startedFrom: "lead-handoff", project: { slug: "site-aaaaaaaaaa", name: "Site" }, parentDirectory: "/repo/site", title: "Rebuild the SEO agent", ...over });
+
+test("Architect tasks (agents:tasks): a running or ended Architect task started with a project is in NO project — its row has no project, it lists no project and counts toward none; where it runs is unchanged", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    f.w.jobs = [
+      architectJob({ id: "arch-run", status: "running", finishedAt: null, startedAt: T0 - 600_000 }),
+      architectJob({ id: "arch-done", finishedAt: T0 - 1000 }),
+    ];
+    const t = await f.engine.fleetTasks();
+    assert.deepEqual(t.running.map((r) => [r.jobId, r.project, r.projectName]), [["arch-run", null, null]], "its row is in no project");
+    assert.deepEqual(t.ended.map((e) => [e.jobId, e.project]), [["arch-done", null]], "Ended today still lists it");
+    assert.deepEqual(t.projects, [], "an Architect task alone makes no project show up");
+    assert.equal(f.w.jobs[0].parentDirectory, "/repo/site", "the record still says where it runs");
+    // with real project work beside it, the project shows only that work
+    f.w.jobs.push(job({ id: "dev-run", status: "running", finishedAt: null, startedAt: T0 - 300_000 }));
+    const both = await f.engine.fleetTasks();
+    assert.deepEqual(both.running.filter((r) => r.project === "site-aaaaaaaaaa").map((r) => r.jobId), ["dev-run"]);
+    assert.deepEqual(both.running.filter((r) => r.project === null).map((r) => r.jobId), ["arch-run"]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("Architect tasks (summary writer): projectRecentEnded never lists them, whatever project they were started in", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    f.w.jobs = [architectJob({ id: "arch", finishedAt: T0 - 1000 }), job({ id: "dev-done", finishedAt: T0 - 2000 })];
+    assert.deepEqual((await f.engine.projectRecentEnded("site-aaaaaaaaaa")).map((e) => e.id), ["dev-done"]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("Architect tasks (agents:needs-you): a decision of an Architect task, or a change it proposed, belongs to no project (so it is not a project's 'waiting on you')", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    f.w.jobs = [architectJob({ id: "arch-blocked", endedBlocked: true, decision: DECISION, finishedAt: T0 - 1000 }), job({ id: "dev-blocked", endedBlocked: true, decision: DECISION, finishedAt: T0 - 2000 })];
+    await f.putChanges([change({ id: "pr-arch", state: "pending", needsClick: true, reason: "ask", releasedAt: T0 - 1000, createdAt: T0 - 1000, decidedAt: null, origin: { kind: "job", jobId: "arch-blocked", rootJobId: "arch-blocked", attempt: 1 } })]);
+    const ny = await f.engine.needsYou();
+    assert.deepEqual(ny.reviews.map((r) => [r.jobId, r.project]), [["arch-blocked", null], ["dev-blocked", "site-aaaaaaaaaa"]]);
+    assert.equal(ny.changeProjects["pr-arch"], null);
+    // and agents:tasks lists no project for the Architect's decision either
+    const t = await f.engine.fleetTasks();
+    assert.deepEqual(t.projects.map((p) => p.slug), ["site-aaaaaaaaaa"], "only the Dev task's project");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("projectRecentEnded (stale claims): a task that stopped on a decision nobody is waiting on any more says so — only a decision still open reads as 'in Needs you'", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    f.w.jobs = [
+      job({ id: "open", endedBlocked: true, decision: DECISION, finishedAt: T0 - 1000, createdAt: T0 - 5000 }),
+      job({ id: "closed", endedBlocked: true, decision: DECISION, finishedAt: T0 - 2000, createdAt: T0 - 5000 }),
+      job({ id: "bare", endedBlocked: true, finishedAt: T0 - 3000, createdAt: T0 - 5000 }),
+    ];
+    await f.engine.reviewDone("closed");
+    const by = Object.fromEntries((await f.engine.projectRecentEnded("site-aaaaaaaaaa")).map((e) => [e.id, e.sentence]));
+    assert.match(by.open, /in Needs you/);
+    for (const id of ["closed", "bare"]) {
+      assert.match(by[id], /nothing is waiting on you for it/i, id);
+      assert.doesNotMatch(by[id], /^It stopped to ask for a decision\.$/, id);
+    }
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("branch state (stale claims): a branch that was SQUASH-merged is landed — its tip is not an ancestor of anything, but its change is in the project — including when the pushed branch is ahead of the local one; a branch with extra work still is not", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const dir = await mkdtemp(join(tmpdir(), "branch-squash-"));
+  const git = (...args) => execFileSync("git", ["-C", dir, "-c", "user.email=t@t", "-c", "user.name=t", ...args], { stdio: "pipe", encoding: "utf8" }).trim();
+  const commit = async (file, text, msg) => {
+    await writeFile(join(dir, file), text);
+    git("add", ".");
+    git("commit", "-qm", msg);
+  };
+  try {
+    git("init", "-q", "-b", "main");
+    await commit("a.txt", "1\n", "one");
+    // feat/squashed: two commits, then squash-merged into main, and main moved on afterwards
+    git("checkout", "-qb", "feat/squashed");
+    await commit("b.txt", "2\n", "two");
+    await commit("c.txt", "3\n", "three");
+    git("checkout", "-q", "main");
+    git("merge", "--squash", "feat/squashed");
+    git("commit", "-qm", "squash feat/squashed (#1)");
+    await commit("b.txt", "2 and later changes\n", "later work on the same file");
+    // feat/pushed: the local branch is one commit behind what was pushed and squash-merged
+    git("checkout", "-qb", "feat/pushed", "HEAD~2");
+    await commit("d.txt", "4\n", "four");
+    const localTip = git("rev-parse", "HEAD");
+    await commit("e.txt", "5\n", "five");
+    const pushedTip = git("rev-parse", "HEAD");
+    git("update-ref", "refs/remotes/origin/feat/pushed", pushedTip);
+    git("reset", "-q", "--hard", localTip);
+    git("checkout", "-q", "main");
+    git("merge", "--squash", pushedTip);
+    git("commit", "-qm", "squash feat/pushed (#2)");
+    // feat/rebased: the local branch is the pushed work re-created with other hashes (a rebase): equal by patch, so the same verdict
+    git("checkout", "-q", "-b", "feat/rebased", pushedTip);
+    git("commit", "-q", "--amend", "--no-edit", "--date", "2020-01-01T00:00:00");
+    git("update-ref", "refs/remotes/origin/feat/rebased", pushedTip);
+    git("checkout", "-q", "main");
+    // feat/more: its squashed part landed, but it has one more commit that did not
+    git("checkout", "-qb", "feat/more", "HEAD~1");
+    await commit("f.txt", "6\n", "six");
+    const moreSquashed = git("rev-parse", "HEAD");
+    await commit("g.txt", "7\n", "seven");
+    git("checkout", "-q", "main");
+    git("merge", "--squash", moreSquashed);
+    git("commit", "-qm", "squash feat/more first part (#3)");
+    // feat/never: never merged
+    git("checkout", "-qb", "feat/never", "HEAD~1");
+    await commit("h.txt", "8\n", "eight");
+    git("checkout", "-q", "main");
+    const { defaultBranchState } = await import("./agents.mjs");
+    assert.equal(await defaultBranchState({ directory: dir, branch: "feat/squashed" }), "landed", "squash-merged, and main changed the same file since");
+    assert.equal(await defaultBranchState({ directory: dir, branch: "feat/pushed" }), "landed", "the pushed branch was squashed; the local one is an ancestor of it");
+    assert.equal(await defaultBranchState({ directory: dir, branch: "feat/rebased" }), "landed", "the pushed branch was squashed; the local one is the same work with other hashes");
+    assert.equal(await defaultBranchState({ directory: dir, branch: "feat/more" }), "unmerged", "one commit never landed");
+    assert.equal(await defaultBranchState({ directory: dir, branch: "feat/never" }), "unmerged");
+    assert.equal(git("branch", "--list", "feat/squashed"), "feat/squashed", "nothing was created or moved: the branch is still there");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
 });

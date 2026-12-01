@@ -161,7 +161,7 @@ export function createKnowledgeEngine(deps = {}) {
       const scanner = createSecretScanner({ loadLint: deps.loadLint, secretValues: deps.secretValues });
       const store = createKnowledgeStore({ dir, git, scan: (t) => scanner.scan(t), now, log });
       await store.init();
-      const resolver = createIdentityResolver({ git, now });
+      const resolver = createIdentityResolver({ git, now, staleMs: 60 * 60_000 }); // the Fleet page never waits for git when a folder's answer expires
       const registry = createProjectRegistry({
         resolver,
         now,
