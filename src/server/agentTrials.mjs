@@ -249,6 +249,22 @@ export function readCase(messages) {
 }
 
 /**
+ * The folders a trial case may copy for a project, best first: the project's REGISTERED folders (its main checkout, the knowledge
+ * registry's own record), and only when it has none that exist, the newest-pinned folders (usually task worktrees — a feature branch
+ * that may be deleted soon). An unreadable registry counts as having none.
+ */
+export async function projectCheckoutCandidates(slug, { registered, pinned }) {
+  let main = [];
+  try {
+    main = (await registered(slug)) ?? [];
+  } catch {
+    main = [];
+  }
+  if (main.length > 0) return [...new Set(main)];
+  return [...new Set((await pinned(slug)) ?? [])];
+}
+
+/**
  * deps:
  *   root            ~/.manta/agents (trials live in `<root>/.trials/<id>/`)
  *   home            the box user's home (for the rulesets)
@@ -260,7 +276,8 @@ export function readCase(messages) {
  *   editConfig      the opencode config writer (an agent block per trial)
  *   budget          { book({workType, model, usage, usd, inLedger}) } — what a case spent is counted; nothing is ever refused (a trial is part of the task the user asked for)
  *   policy()        the user's autonomy policy (read strictly; a throw fails the case)
- *   projectDirectory(slug) → a checkout of that project on this box, or null
+ *   projectDirectories(slug) → the folders a case may copy for that project, best first (see `projectCheckoutCandidates`); [] when there is none
+ *   sourceExists(dir) → whether a folder still exists (asked after a failed copy, to tell a vanished source from any other failure)
  *   projectOf(directory) → the slug of the project owning that folder, or null (the Architect task's own project)
  *   projectPatterns(directory) → the project's "Actions in this project" patterns (throws when they can't be read)
  *   scanSymlinks(path) → {ok, outside?, reason?}, redact(text) → {text, unavailable}
@@ -275,7 +292,8 @@ export function createAgentTrials({
   editConfig,
   budget,
   policy,
-  projectDirectory = async () => null,
+  projectDirectories = async () => [],
+  sourceExists = async (dir) => fsPromises.stat(dir).then((s) => s.isDirectory(), () => false),
   projectOf = async () => null,
   projectPatterns = async () => [],
   scanSymlinks = () => ({ ok: true }),
@@ -378,33 +396,39 @@ export function createAgentTrials({
     return baseDir;
   }
 
-  /**
-   * The folder a case works in, made with mkdtemp (0700) in the private base: a standalone clone of its project's checkout at the
-   * checkout's current HEAD (uncommitted files are not copied), with no remote, or an empty scratch repo. Every git command runs
-   * without hooks or fsmonitor. `{ dir }` or `{ error }`.
-   */
-  async function workspaceFor(t, c, idx, checkout) {
-    let dir;
-    let base;
+  /** The branch a copy is cut from: the default branch of the checkout when it has it locally, else its checked-out branch, else null (its HEAD). */
+  async function branchToClone(checkout) {
+    const git = async (args) => String((await gitRun([...GIT_SAFE, "-C", checkout, ...args]))?.stdout ?? "").trim();
     try {
-      base = await privateBase();
+      const name = (await git(["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"])).replace(/^origin\//, "");
+      if (name && (await git(["rev-parse", "--verify", "--quiet", `refs/heads/${name}`]))) return name;
+    } catch {
+      /* no origin, or its default isn't a local branch: the checked-out one */
+    }
+    try {
+      return (await git(["symbolic-ref", "--quiet", "--short", "HEAD"])) || null;
+    } catch {
+      return null; // a detached HEAD
+    }
+  }
+
+  /**
+   * A copy of one checkout in a fresh folder of the private base: a standalone clone (default branch, no hardlinks, no remote, no
+   * hooks). `{ dir }`, or `{ error, sourceGone }` — a failed copy leaves nothing behind.
+   */
+  async function copyCheckout(t, c, idx, base, checkout) {
+    // a copy that can't fit is refused before anything is written (a full disk breaks the whole box, not just this case)
+    let free = null;
+    try {
+      free = await diskFree(base);
     } catch (e) {
-      log.warn?.(`[agent-trials] private folder: ${e?.message ?? e}`);
-      return { error: "The test run's private folder couldn't be set up safely" };
+      log.warn?.(`[agent-trials] free space of ${base}: ${e?.message ?? e}`);
     }
-    if (checkout) {
-      // a copy that can't fit is refused before anything is written (a full disk breaks the whole box, not just this case)
-      let free = null;
-      try {
-        free = await diskFree(base);
-      } catch (e) {
-        log.warn?.(`[agent-trials] free space of ${base}: ${e?.message ?? e}`);
-      }
-      if (free !== null && Number.isFinite(free)) {
-        const need = requiredFreeBytes(await gitBytes(checkout).catch(() => 0));
-        if (free < need) return { error: lowSpaceMessage(free, base) };
-      }
+    if (free !== null && Number.isFinite(free)) {
+      const need = requiredFreeBytes(await gitBytes(checkout).catch(() => 0));
+      if (free < need) return { error: lowSpaceMessage(free, base) };
     }
+    let dir;
     try {
       dir = await fs.mkdtemp(join(base, `${t.id}-${idx}-`));
     } catch (e) {
@@ -413,19 +437,53 @@ export function createAgentTrials({
     }
     c.dir = dir;
     await writeState(t);
-    if (checkout) {
-      try {
-        await gitRun([...GIT_SAFE, "clone", "--local", "--no-hardlinks", checkout, dir], { timeoutMs: Math.min(CLONE_TIMEOUT_MS, caseTimeoutMs) });
-        await gitRun([...GIT_SAFE, "-C", dir, "remote", "remove", "origin"]);
-      } catch (e) {
-        // a partial copy can be gigabytes: it goes now, not only when the case is cleaned up
-        await removeDir(dir);
-        return { error: `The copy of the project couldn't be made: ${String(e?.message ?? e).slice(0, 160)}` };
-      }
-      const links = scanSymlinks(dir);
-      if (!links.ok) return { error: links.outside ? `The project holds a link that leaves it (${links.outside}); it can't be copied safely` : `The copy of the project couldn't be checked for links (${links.reason ?? "unknown"})` };
-      return { dir };
+    try {
+      const branch = await branchToClone(checkout);
+      await gitRun([...GIT_SAFE, "clone", "--local", "--no-hardlinks", ...(branch ? [`--branch=${branch}`] : []), checkout, dir], { timeoutMs: Math.min(CLONE_TIMEOUT_MS, caseTimeoutMs) });
+      await gitRun([...GIT_SAFE, "-C", dir, "remote", "remove", "origin"]);
+    } catch (e) {
+      // a partial copy can be gigabytes: it goes now, not only when the case is cleaned up
+      await removeDir(dir);
+      c.dir = null;
+      return { error: `The copy of the project couldn't be made: ${String(e?.message ?? e).slice(0, 160)}`, sourceGone: !(await sourceExists(checkout).catch(() => true)) };
     }
+    const links = scanSymlinks(dir);
+    if (!links.ok) return { dir, error: links.outside ? `The project holds a link that leaves it (${links.outside}); it can't be copied safely` : `The copy of the project couldn't be checked for links (${links.reason ?? "unknown"})` };
+    return { dir };
+  }
+
+  /**
+   * The folder a case works in, made with mkdtemp (0700) in the private base: a standalone clone of one of its project's checkouts
+   * (the first of `checkouts` that can be copied; when a source vanished mid-copy, the next one is tried once — uncommitted files are
+   * not copied), or an empty scratch repo when there is no project. Every git command runs without hooks or fsmonitor.
+   * `{ dir, checkout }` or `{ error }`.
+   */
+  async function workspaceFor(t, c, idx, checkouts) {
+    let base;
+    try {
+      base = await privateBase();
+    } catch (e) {
+      log.warn?.(`[agent-trials] private folder: ${e?.message ?? e}`);
+      return { error: "The test run's private folder couldn't be set up safely" };
+    }
+    if (checkouts.length > 0) {
+      let last = null;
+      for (const checkout of checkouts.slice(0, 2)) {
+        last = await copyCheckout(t, c, idx, base, checkout);
+        if (!last.error) return { dir: last.dir, checkout };
+        if (!last.sourceGone) break;
+      }
+      return { error: last.error };
+    }
+    let dir;
+    try {
+      dir = await fs.mkdtemp(join(base, `${t.id}-${idx}-`));
+    } catch (e) {
+      log.warn?.(`[agent-trials] private folder: ${e?.message ?? e}`);
+      return { error: "The test run's private folder couldn't be set up safely" };
+    }
+    c.dir = dir;
+    await writeState(t);
     try {
       await gitRun([...GIT_SAFE, "-C", dir, "init", "-q"]);
       await gitRun([...GIT_SAFE, "-C", dir, "-c", "user.name=Manta trial", "-c", "user.email=trial@manta.invalid", "commit", "--allow-empty", "-q", "-m", "start"]);
@@ -486,17 +544,18 @@ export function createAgentTrials({
         return await finish("failed", { error: "Not run: the autonomy settings couldn't be read" });
       }
       const slug = c.project ?? t.seat ?? null;
-      const checkout = slug ? await projectDirectory(slug) : null;
+      const checkouts = slug ? await projectDirectories(slug) : [];
+      const ws = await workspaceFor(t, c, idx, checkouts);
+      if (ws.error) return await finish("failed", { error: ws.error });
+      // the project's own commands, read for the folder the copy was made from (a failed copy never gets here)
       let patterns = [];
-      if (checkout) {
+      if (ws.checkout) {
         try {
-          patterns = await projectPatterns(checkout);
+          patterns = await projectPatterns(ws.checkout);
         } catch {
           return await finish("failed", { error: "Not run: the project's own list of commands (\"Actions in this project\") couldn't be read" });
         }
       }
-      const ws = await workspaceFor(t, c, idx, checkout);
-      if (ws.error) return await finish("failed", { error: ws.error });
       if (t.aborted) return await finish("aborted", { durationMs: null });
       const sessionId = mintSession();
       c.sessionId = sessionId;
@@ -672,7 +731,7 @@ export function createAgentTrials({
     const checked = checkCases(input?.cases);
     if (checked.error) return refuse(checked.error);
     for (const c of checked.cases) {
-      if (c.project && !(await projectDirectory(c.project))) return refuse(`Case ${c.name}: I can't find a checkout of the project "${c.project}" on this box`);
+      if (c.project && (await projectDirectories(c.project)).length === 0) return refuse(`Case ${c.name}: I can't find a checkout of the project "${c.project}" on this box`);
     }
     const id = mint();
     const plan = await agents().trialPlan({ action: input?.action, agent: input?.agent, baseHash: input?.baseHash, draft: input?.draft }, { dir: agentDirOf(id), bound });

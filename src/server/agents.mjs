@@ -2644,12 +2644,13 @@ export function createAgentsEngine({
   };
 
   /**
-   * The folder a task of project `p` (a registry entry with its `paths`, newest last) runs in: the newest path whose REAL path is an
-   * existing directory, lies outside Manta's folders and identifies as that same project (a read-only lookup — never a registration).
-   * Returned as that real path, or null.
+   * The folders a task of project `p` (a registry entry with its `paths`, newest last) can run in, newest first: each path whose REAL
+   * path is an existing directory, lies outside Manta's folders and identifies as that same project (a read-only lookup — never a
+   * registration), as that real path. `limit` stops after that many (`usableFolder` wants the first only).
    */
-  async function usableFolder(p) {
-    if (typeof registry?.lookup !== "function") return null;
+  async function usableFolders(p, limit = Infinity) {
+    const found = [];
+    if (typeof registry?.lookup !== "function") return found;
     const homes = [home];
     try {
       homes.push(await fs.realpath(home));
@@ -2657,18 +2658,36 @@ export function createAgentsEngine({
       /* the plain path stands */
     }
     for (const raw of [...(Array.isArray(p.paths) ? p.paths : [])].reverse()) {
+      if (found.length >= limit) break;
       if (typeof raw !== "string" || !raw) continue;
       try {
         const real = await fs.realpath(raw);
         if (!(await fs.stat(real)).isDirectory()) continue;
         if (homes.some((h) => autonomy.isInsideMantaFolders(real, h))) continue;
         if ((await registry.lookup(real))?.slug !== p.slug) continue;
-        return real;
+        if (!found.includes(real)) found.push(real);
       } catch {
         /* this path is not usable; the next one may be */
       }
     }
-    return null;
+    return found;
+  }
+
+  const usableFolder = async (p) => (await usableFolders(p, 1))[0] ?? null;
+
+  /**
+   * The project's registered folders that are usable right now (newest first): the project's own checkout, which a trial case copies
+   * instead of the newest task worktree. Never throws; an unknown project or an unreadable registry is an empty list.
+   */
+  async function registeredFoldersOf(slug) {
+    if (typeof slug !== "string" || !PROJECT_RE.test(slug) || typeof registry?.get !== "function") return [];
+    try {
+      const p = await registry.get(slug);
+      return p && p.slug === slug ? await usableFolders(p) : [];
+    } catch (e) {
+      log.warn?.(`[agents] couldn't read the folders of project ${slug}: ${e?.message ?? e}`);
+      return [];
+    }
   }
 
   const projectNameOf = (p) => (typeof p.displayName === "string" && p.displayName ? p.displayName : typeof p.name === "string" && p.name ? p.name : p.slug);
@@ -7161,6 +7180,7 @@ export function createAgentsEngine({
     handoff,
     chatProjects,
     chatStart,
+    registeredFoldersOf,
     leadBrief,
     classifySession,
     routineAgent,
