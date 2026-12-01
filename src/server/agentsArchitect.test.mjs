@@ -50,7 +50,7 @@ export async function archFixture({ extra = {}, templates = ["dev", "manta", "ar
       ...over,
     });
   // `make(over)` builds another engine over the same folder and config: a restart
-  return { base, root, templatesDir, engine: make(), make, config, cleanup: () => rm(base, { recursive: true, force: true }) };
+  return { base, root, templatesDir, engine: make(), make, config, cleanup: () => rm(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }) };
 }
 
 // a led chat whose handoffs start fake jobs (recorded in `calls`); `world.msgs` is the chat's transcript
