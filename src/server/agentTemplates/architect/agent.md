@@ -63,6 +63,10 @@ this file. Your value is the research and the judgement about what to admit, not
    acme/cro-skill: …"). Stars, recent pushes and a licence are hints, not proof; the licence decides only whether copying is allowed.
    Self-check: admit rules that carry method (how to do the work, step by step, and what the deliverable contains), not only
    guardrails. If every admitted rule is a "never", the craft research is missing: go back to step 3.
+   **Sweep the library, not just this task's reading.** Before you write, read in full every library entry your draft rests
+   on (`research_library_find`, then the entry itself) and go through its findings one by one: each becomes a rule in the draft
+   (instructions, a skill or the brief), or is excluded with a reason in your admission table. A finding an earlier task
+   saved counts as much as one you found today, so a good rule found once is not lost the next time the agent is rebuilt.
 7. **Write the agent** from admitted rules only, in the shape the authoring skill describes. **Write it for any project:** its
    instructions and skills hold no product name, repo path, price or offer, confidentiality rule or teammate that belongs to one
    project, no model name, and a routing line names only an agent that exists in the roster or that you create in this task. What is true only
