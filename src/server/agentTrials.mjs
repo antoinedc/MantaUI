@@ -82,26 +82,6 @@ export function trialScratchRoot({ env = process.env, config = null, tmp = tmpdi
   return join(pick ? pick.trim() : tmp, `manta-agent-trials-${uid ?? "user"}`);
 }
 
-/** Bytes used by the files under `dir` (links not followed); a missing folder is 0. */
-async function treeBytes(fs, dir) {
-  let total = 0;
-  const stack = [dir];
-  while (stack.length > 0) {
-    const d = stack.pop();
-    let entries;
-    try {
-      entries = await fs.readdir(d, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const e of entries) {
-      const p = join(d, e.name);
-      if (e.isDirectory()) stack.push(p);
-      else if (e.isFile()) total += await fs.lstat(p).then((s) => s.size, () => 0);
-    }
-  }
-  return total;
-}
 const RESULT_FILE = "result.json";
 const STATE_FILE = "state.json";
 const PROJECT_RE = /^[a-z0-9-]+$/;
@@ -304,16 +284,13 @@ export function createAgentTrials({
     const s = await fs.statfs(dir);
     return Number(s.bavail) * Number(s.bsize);
   },
-  // bytes of a checkout's git data (what a no-hardlinks clone copies): the common git folder, so a worktree checkout counts its repository
+  // bytes of a checkout's git data (what a no-hardlinks clone copies), from git's own count of its object store — loose + packed +
+  // garbage; a worktree shares its repository's store, which counts once. One process, no walk of the files (a walk took minutes on a
+  // loaded box). A failure throws; the caller treats an unknown size as 0 (the 2 GiB floor still applies).
   gitBytes = async (checkout) => {
-    let gitDir = join(checkout, ".git");
-    try {
-      const out = String((await gitRun([...GIT_SAFE, "-C", checkout, "rev-parse", "--path-format=absolute", "--git-common-dir"]))?.stdout ?? "").trim();
-      if (out && isAbsolute(out)) gitDir = out;
-    } catch {
-      /* fall back to <checkout>/.git */
-    }
-    return treeBytes(fs, gitDir);
+    const out = String((await gitRun([...GIT_SAFE, "-C", checkout, "count-objects", "-v"]))?.stdout ?? "");
+    const kib = (key) => Number(out.match(new RegExp(`^${key}: (\\d+)$`, "m"))?.[1] ?? 0);
+    return (kib("size") + kib("size-pack") + kib("size-garbage")) * 1024;
   },
   mint = () => `tr_${randomBytes(6).toString("hex")}`,
   mintSession = () => `ses_${randomUUID().replaceAll("-", "")}`,
