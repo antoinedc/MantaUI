@@ -174,16 +174,14 @@ const baseInput = () => ({
 // five busy running rows: ~6,000 characters of data before anything else
 const bigRunning = () => Array.from({ length: 5 }, (_, i) => ({ n: i + 1, agent: "Dev", title: `Task ${i} ${"t".repeat(150)}`, line: "l".repeat(160), checklist: Array.from({ length: 10 }, (_, j) => ({ text: `Item ${j} ${"c".repeat(80)}`, done: j % 2 === 0 })), minutes: 30, branch: null }));
 
-test("buildPrompt: numbered running rows, ended tasks, decisions and questions, the previous title / summary / bullets; never a branch; capped at 8,000 characters dropping the oldest ended first", () => {
+test("buildPrompt: numbered running rows, ended tasks, decisions and questions, never a branch (and, since 2026-12-01, never the previous text); capped at 8,000 characters dropping the oldest ended first", () => {
   const { text } = buildPrompt({ ...baseInput(), running: [...baseInput().running, ...bigRunning().map((r) => ({ ...r, n: r.n + 1 }))] });
   const data = text.slice(text.lastIndexOf("<project-data>"));
   assert.ok(data.length <= 8000 + 40, `the data blocks are capped (the fixed instructions come on top): ${data.length}`);
   assert.match(text, /T1/);
   assert.match(text, /Upgrade the file tree/);
   assert.match(text, /Read notes/);
-  assert.match(text, /Old headline/);
-  assert.match(text, /Old short text\./);
-  assert.match(text, /Old bullet one\./);
+  assert.doesNotMatch(text, /Old headline|Old short text|Old bullet one/);
   assert.match(text, /Give the audio test more time\?/);
   assert.match(text, /Rebuild search-as-you-type\?/);
   assert.doesNotMatch(text, /file-tree-upgrade/, "no branch names");
@@ -358,9 +356,9 @@ test("view: nothing stored and no attempt → null; stored → ready with its ti
   assert.deepEqual(await f2.api.view("eth"), { state: "ready", text: "Old short.", title: "Old headline", short: "Old short.", details: ["Old bullet."], writtenAt: NOW0 - 12 * MIN, phrases: { j1: "Doing a thing" } });
 });
 
-test("AC-34 view: a v1 entry reads its text as `short` with no title and no bullets; the wire `text` equals `short`", async () => {
+test("AC-34 view: a v1 entry is from an older writer, so it is not shown (it is rewritten on the next check) — it may state something the project has outlived", async () => {
   const f = fixture({ doc: { version: 1, projects: { eth: { text: "Stored.", writtenAt: NOW0 - 12 * MIN, phrases: { j1: "Doing a thing" }, fingerprint: "x", failedAt: null, failure: null } } } });
-  assert.deepEqual(await f.api.view("eth"), { state: "ready", text: "Stored.", title: null, short: "Stored.", details: [], writtenAt: NOW0 - 12 * MIN, phrases: { j1: "Doing a thing" } });
+  assert.equal(await f.api.view("eth"), null);
 });
 
 test("view: a failed attempt with nothing stored is failed with null text; a stored summary keeps showing under a newer failure", async () => {
@@ -871,19 +869,16 @@ test("§13.4 a failed read of scheduled work never stops a pass: the project is 
 });
 
 // ---- the v1 store converts itself (AC-43) ----
-test("AC-43: a v1 file shows its texts; each project is rewritten once on a later check (15-minute rule respected) even with an equal fingerprint; the file is saved as version 2", async () => {
+test("AC-43: a v1 file is not shown and is rewritten at once on the first check (the 15-minute rule does not hold it back), even with an equal fingerprint; the file is saved as version 2", async () => {
   const first = fixture();
   await first.api.check(); // learn the fingerprint the writer computes for these inputs
   const fp = first.doc.projects.eth.fingerprint;
   const v1 = { version: 1, projects: { eth: { text: "Old one-line summary.", writtenAt: NOW0 - 10 * MIN, phrases: { j1: "Doing a thing" }, fingerprint: fp, failedAt: null, failure: null } } };
   const f = fixture({ doc: v1 });
-  assert.deepEqual(await f.api.view("eth"), { state: "ready", text: "Old one-line summary.", title: null, short: "Old one-line summary.", details: [], writtenAt: NOW0 - 10 * MIN, phrases: { j1: "Doing a thing" } });
-  await f.api.check();
-  assert.equal(f.calls.length, 0, "written 10 minutes ago: the 15-minute rule holds");
+  assert.equal(await f.api.view("eth"), null);
   assert.equal(f.saves, 0, "nothing saved until something is written");
-  f.now += 6 * MIN;
   await f.api.check();
-  assert.equal(f.calls.length, 1, "no title yet: due even though the fingerprint matches");
+  assert.equal(f.calls.length, 1, "no title and an older writer: due even though it was written 10 minutes ago and the fingerprint matches");
   assert.equal(f.doc.version, 2);
   assert.ok(f.doc.projects.eth.title);
   assert.equal("text" in f.doc.projects.eth, false);
@@ -892,13 +887,15 @@ test("AC-43: a v1 file shows its texts; each project is rewritten once on a late
   assert.equal(f.calls.length, 1, "rewritten once; an equal fingerprint is then enough");
 });
 
-test("AC-43: a failure recorded on a v1 entry saves the v2 shape and keeps the old text showing", async () => {
+test("AC-43: a failure recorded on a v1 entry saves the v2 shape; the old text is not shown under it", async () => {
   const v1 = { version: 1, projects: { eth: { text: "Old one-line summary.", writtenAt: NOW0 - 40 * MIN, phrases: {}, fingerprint: "x", failedAt: null, failure: null } } };
   const f = fixture({ doc: v1, answer: () => "not json" });
   await f.api.check();
   assert.equal(f.doc.version, 2);
-  assert.equal(f.doc.projects.eth.short, "Old one-line summary.");
-  assert.equal((await f.api.view("eth")).text, "Old one-line summary.");
+  assert.equal(f.doc.projects.eth.short, "Old one-line summary.", "kept in the file, never shown");
+  const v = await f.api.view("eth");
+  assert.equal(v.state, "failed");
+  assert.equal(v.text, null);
 });
 
 // ---- manual refresh (Fleet → Projects: the small refresh icon next to "Updated …") ----
