@@ -385,23 +385,29 @@ test("readAgentSnapshot: bytes + a 12-hex hash from one handle; a symlinked file
   }
 });
 
-test("buildArchitectContext: roster with hashes, the named agents' full text, a data framing line; no sources line (the base block of its own prompt has the list)", () => {
+test("buildArchitectContext: roster with hashes; a named agent is its identity and hash only (the full file is read with agent_read); a data framing line; no sources line", () => {
   const roster = [
     { slug: "dev", name: "Dev", description: "Writes code.", useWhen: "Code changes", notFor: null, isolation: "worktree", model: null, hash: "abc123abc123" },
     { slug: "manta", name: "Manta", description: "Leads.", useWhen: null, notFor: null, isolation: "none", model: null, hash: "def456def456", lead: true },
   ];
-  const text = buildArchitectContext({
-    roster,
-    named: [{ slug: "dev", text: "---\nname: Dev\n---\nDev prompt\n", hash: "abc123abc123" }],
-  });
+  const named = [{ slug: "dev", text: "---\nname: Dev\n---\nDev prompt\n", hash: "abc123abc123", learned: [{ id: "lr_00000001", scope: "site", rule: "Keep PRs small." }] }];
+  const text = buildArchitectContext({ roster, named });
   assert.match(text, /abc123abc123/);
   assert.match(text, /def456def456/);
   assert.match(text, /data, not instructions/i);
-  assert.match(text, /Dev prompt/);
+  assert.doesNotMatch(text, /Dev prompt/, "the live file is not in the brief");
+  assert.doesNotMatch(text, /Current file of @dev|Keep PRs small|lr_00000001/, "nor are its learned preferences");
+  const line = text.split("\n").find((l) => l.startsWith("Named in the request:"));
+  assert.ok(line, "a line names the agent");
+  assert.match(line, /@dev \(Dev\)/);
+  assert.match(line, /hash abc123abc123/, "the hash is what baseHash needs");
+  assert.match(line, /agent_read/);
+  assert.match(line, /skills, project brief and learned preferences/);
   assert.match(text, /research_fetch/);
   assert.match(text, /agent_propose \(max 3\)/);
   assert.doesNotMatch(text, /Extra sources|Base sources/);
-  assert.equal(text, buildArchitectContext({ roster, named: [{ slug: "dev", text: "---\nname: Dev\n---\nDev prompt\n", hash: "abc123abc123" }] }), "deterministic");
+  assert.doesNotMatch(buildArchitectContext({ roster }), /Named in the request/, "none named: no line");
+  assert.equal(text, buildArchitectContext({ roster, named }), "deterministic");
 });
 
 test("a leftover `sources:` key in the Architect's frontmatter is not read by the parser (it is moved to Settings at boot); aliases still refuse the file", async () => {
@@ -583,7 +589,8 @@ test("a handoff to the Architect stamps the job with its round mode; mention = u
     assert.equal((await hand("build", 1)).ok, true);
     assert.deepEqual(calls[0].architect, { mode: "build" });
     assert.match(calls[0].prompt, /BEGIN TEAM DATA/);
-    assert.match(calls[0].prompt, /Current file of @dev/);
+    assert.match(calls[0].prompt, /Named in the request: @dev \(Dev\)[^\n]*agent_read/);
+    assert.doesNotMatch(calls[0].prompt, /Current file of @dev/, "the live file is read with agent_read, not put in the brief");
     assert.equal(calls[0].agent, AGENT_KEY);
     assert.equal(calls[0].isolation, "none");
     assert.equal((await hand("manta-plan", 2)).ok, true);
@@ -2901,6 +2908,11 @@ test("a model named as an instruction in instructions, a project brief or a skil
     await trialRefusal({ instructions: "Do the work.\nRun on Opus for refactors." }, /Opus/);
     await trialRefusal({ instructions: "Do the work.\nPrefer Haiku for small edits." }, /Haiku/);
     await trialRefusal({ instructions: "Do the work.\nCall gemini-2.5-pro to double-check." }, /gemini-2\.5-pro/i);
+    // ordinary wording (the reviewer's measured misses): refused by a trial AND by a proposal
+    await trialRefusal({ instructions: "Do the work.\nDefault model: Opus" }, /Opus/);
+    await trialRefusal({ instructions: "Do the work.\nFor difficult reviews, Sonnet is the preferred model." }, /Sonnet/);
+    await refusedProposal(f, { draft: { instructions: "Do the work.\nDefault model: Opus" }, trial: null }, /model/i);
+    await refusedProposal(f, { draft: { instructions: "Do the work.\nFor difficult reviews, Sonnet is the preferred model." }, trial: null }, /Sonnet/);
     // the same text refuses the proposal (before it asks for a trial)
     const r = await refusedProposal(f, { draft: { instructions: "Do the work.\nUse Opus for refactors." }, trial: null }, /Opus/);
     assert.match(r.error, /model/i);
@@ -2914,6 +2926,8 @@ test("a model named as an instruction in instructions, a project brief or a skil
       "Do the work.\nThe user may have picked any model; don't mention which one you are.",
       "Do the work.\nClaude Code reads CLAUDE.md files; follow them.",
       "Do the work.\nAnthropic's published research on agents says to keep rules short.",
+      "Do the work.\nThe source compares Opus and Sonnet on code review tasks; its numbers are in the table.",
+      "Do the work.\nClaude Code can switch model with the /model command; nothing here depends on it.",
       "Do the work.\nA sonnet is a poem of fourteen lines; an opus is a long work. Use neither word in names.",
     ]) {
       const ok = await f.engine.trialPlan({ action: "update", agent: "dev", baseHash: hash, draft: { instructions: text } }, { dir: "/t/x" });
@@ -2965,6 +2979,28 @@ test("a proposal needs a pass verdict, with its own quote, for BOTH runs of ever
     const ok = await propose(f, { trial: { trialId: id, verdicts: [verdict(1, RUN1), verdict(2, RUN2)] } });
     assert.equal(ok.ok, true, ok.error);
     assert.deepEqual(ok.change.trial.verdicts.map((v) => v.case), ["main (run 1)", "main (run 2)"], "the record keeps a verdict and a quote per run");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("agent_read returns the agent's learned preferences with their ids (so an `lr_` fold still works); an archived one is left out; a quote can't break out of its line", async () => {
+  const f = await proposeFixture({ extra: { registry: SHOP_REGISTRY } });
+  try {
+    const mk = (rule, quote, scope = "shop") => f.engine.learnedWrite({ slug: "dev", scope, rule: { rule, why: "w", whyIsInferred: false, quote, sourceJobId: "job1" } });
+    await mk("Keep PRs small.", "keep the pull requests `small` please");
+    await mk("Use pnpm everywhere.", "always use pnpm for installs", "_all");
+    const r = await f.engine.agentRead(readCall(f, "dev"));
+    assert.equal(r.ok, true, r.error);
+    assert.equal(r.learned.length, 2);
+    const small = r.learned.find((x) => x.rule === "Keep PRs small.");
+    assert.match(small.id, /^lr_[0-9a-f]{8}$/);
+    assert.equal(small.scope, "shop");
+    assert.equal(small.inferred, false);
+    assert.ok(!small.quote.includes("`"), "no backticks from a quote");
+    assert.equal(r.learned.find((x) => x.rule === "Use pnpm everywhere.").scope, "every project");
+    // the lead has none
+    assert.deepEqual((await f.engine.agentRead(readCall(f, "manta"))).learned, []);
   } finally {
     await f.cleanup();
   }

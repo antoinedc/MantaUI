@@ -244,8 +244,8 @@ test("agents.checkup: starts the Architect's routine round under the run's headl
     assert.match(input.prompt, /BEGIN FACT SHEET/);
     assert.match(input.prompt, /"slug": "dev"/);
     assert.doesNotMatch(input.prompt, /Research library/, "the research guidance lives once, in the agent's base block, not in the task");
-    assert.match(input.prompt, /Current file of @dev/, "an agent with something to look at comes with its file");
-    assert.match(input.prompt, /Learned preferences of @dev[^\n]*\n- \[lr_[0-9a-f]{8}\] \(site\) Keep PRs small\./);
+    assert.match(input.prompt, /Named in the request: @dev[^\n]*agent_read/, "an agent with something to look at is named, to be read with agent_read");
+    assert.doesNotMatch(input.prompt, /Current file of @dev|Keep PRs small/, "its file and learned rules are not put in the brief");
     assert.match(input.prompt, /Preferences the user has shown/, "the Architect's own learned rules, as in any task");
     assert.match(input.prompt, /Cite the page you read\./);
     // the highlights are kept for the routine's report

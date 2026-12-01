@@ -17,6 +17,14 @@ test("caught: provider-qualified ids, versioned ids, and a family named as the t
     ["run on Sonnet", "run on Sonnet"],
     ["Prefer Haiku for small edits", "Prefer Haiku"],
     ["Delegate to Gemini for images", "Delegate to Gemini"],
+    // model-selection statements in ordinary wording (the reviewer's measured misses)
+    ["Default model: Opus", "model: Opus"],
+    ["For difficult reviews, Sonnet is the preferred model.", "Sonnet is the preferred"],
+    ["The model to use is Haiku.", "model to use is Haiku"],
+    ["Model = Sonnet", "Model = Sonnet"],
+    ["Opus is the default.", "Opus is the default"],
+    ["Run it with the Opus model.", "Opus model"],
+    ["Your model should be Gemini for this.", "model should be Gemini"],
   ]) {
     assert.ok(modelNameIn(text)?.toLowerCase().includes(found.toLowerCase()), `${text} → ${modelNameIn(text)}`);
   }
@@ -33,6 +41,11 @@ test("passed: a family named in passing, a repository, a word that is only also 
     "The user may have picked any model; don't say which one you are.",
     "Write the test first. Then the code. Report every choice you had to make.",
     "gpt-style prompts are not needed here",
+    // incidental mentions: a sentence about a source, a copied skill's passing mention
+    "The source compares Opus and Sonnet on code review tasks; its numbers are in the table.",
+    "Claude Code can switch model with the /model command; nothing here depends on it.",
+    "Anthropic's post on models says to keep rules short.",
+    "Pick a default branch name that matches the repository's own.",
     "",
   ]) {
     assert.equal(modelNameIn(text), null, text);
