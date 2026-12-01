@@ -1154,6 +1154,27 @@ test("AC-10.2 Needs you's review of a chat task carries the task's own project (
   }
 });
 
+// A trial case copies the project's MAIN checkout (the registry's own record), never a task worktree.
+test("registeredFoldersOf: the registry's folders of the project that exist (newest first), the same checks as a chat task's folder", async () => {
+  const f = await fixture();
+  try {
+    const older = join(f.base, "projects", "ronda-old");
+    await mkdir(older, { recursive: true });
+    const gone = join(f.base, "projects", "ronda-gone");
+    f.world.projects.get(RONDA).paths = [gone, older, f.folders[RONDA]]; // oldest first, as the registry keeps them
+    f.world.dirSlug.set(await realpath(older), RONDA);
+    assert.deepEqual(await f.engine.registeredFoldersOf(RONDA), [await realpath(f.folders[RONDA]), await realpath(older)], "newest first, the vanished one skipped");
+    // a folder that identifies as another project is not this project's checkout
+    f.world.dirSlug.set(await realpath(older), MANTAUI);
+    assert.deepEqual(await f.engine.registeredFoldersOf(RONDA), [await realpath(f.folders[RONDA])]);
+    assert.deepEqual(await f.engine.registeredFoldersOf("nobody-0000000000"), []);
+    assert.deepEqual(await f.engine.registeredFoldersOf("Not A Slug!"), []);
+
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("a task Dev starts from its own conversation is told to the suggestion counter (counted, but never the lead's offer)", async () => {
   const noted = [];
   const f = await fixture({ suggestions: { noteHandoff: (i) => (noted.push(i), { pending: Promise.resolve() }) } });

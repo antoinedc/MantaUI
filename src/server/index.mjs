@@ -266,7 +266,7 @@ import { createCtoBinding } from "./ctoBinding.mjs";
 import { createCtoAdmission } from "./ctoAdmission.mjs";
 import { createCtoConversationService, authorizeCtoProjectMutation } from "./ctoConversation.mjs";
 import { createAgentsEngine } from "./agents.mjs";
-import { createAgentTrials, TRIAL_PROGRESS_PREFIX, trialScratchRoot } from "./agentTrials.mjs";
+import { createAgentTrials, projectCheckoutCandidates, TRIAL_PROGRESS_PREFIX, trialScratchRoot } from "./agentTrials.mjs";
 import { createAgentLearning, createLearningStore, createUserCommitReader } from "./agentLearning.mjs";
 import { createAgentSuggestions, createSuggestionStore } from "./agentSuggestions.mjs";
 import { checkLearnedRule } from "./agentScriptReview.mjs";
@@ -2732,19 +2732,26 @@ const agentTrials = createAgentTrials({
   // so the background level (even "off") must not refuse it
   budget: { book: (a) => backgroundBudget.record(a) },
   policy: autonomyPolicy,
-  // the most recently used checkout of a project that still exists on this box (the knowledge layer's own record of them)
-  projectDirectory: async (slug) => {
-    const db = knowledgeEngine.state?.db;
-    if (!db) return null;
-    for (const r of db.prepare("SELECT directory FROM session_project WHERE slug = ? AND directory IS NOT NULL GROUP BY directory ORDER BY MAX(pinned_at) DESC LIMIT 10").all(slug)) {
-      try {
-        if (statSync(r.directory).isDirectory()) return r.directory;
-      } catch {
-        /* gone */
-      }
-    }
-    return null;
-  },
+  // the folders a case may copy: the project's own registered checkout (the registry's record, the one `agent_projects` uses), never the
+  // newest task worktree (a feature branch, often deleted soon); only a project with no registered folder that exists falls back to the
+  // knowledge layer's most recently pinned directories that still exist
+  projectDirectories: (slug) =>
+    projectCheckoutCandidates(slug, {
+      registered: (s) => agentsEngine.registeredFoldersOf(s),
+      pinned: async (s) => {
+        const db = knowledgeEngine.state?.db;
+        if (!db) return [];
+        const found = [];
+        for (const r of db.prepare("SELECT directory FROM session_project WHERE slug = ? AND directory IS NOT NULL GROUP BY directory ORDER BY MAX(pinned_at) DESC LIMIT 10").all(s)) {
+          try {
+            if (statSync(r.directory).isDirectory()) found.push(r.directory);
+          } catch {
+            /* gone */
+          }
+        }
+        return found;
+      },
+    }),
   // the project that owns a folder (the Architect task's own project, which a case may run in)
   projectOf: async (directory) => (await knowledgeEngine.registry?.identify?.(directory))?.slug ?? null,
   // a case's session gets its project's shared-knowledge briefing, like a real task of that agent there (context report: spec 2026-11-30-project-context-architecture)
