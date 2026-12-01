@@ -5422,6 +5422,21 @@ const handleRequest = async (req, res) => {
     }
     return;
   }
+  if (path === "/api/agents/read") {
+    // Architect harness: agent_read — one team agent's agent.md, skill files and brief for the task's project, bound to the Architect's live call;
+    // a refusal is HTTP 200 {ok:false, error}. class-2 (BET-1460): the manta plugin.
+    try {
+      if (req.method !== "POST") {
+        respondJson(res, 405, { error: "method not allowed" });
+        return;
+      }
+      respondJson(res, 200, await agentsEngine.agentRead((await readJsonBody(req)) ?? {}));
+    } catch (e) {
+      // class-2 (BET-1460): the manta plugin (agent_read tool) — relays the message to the model.
+      respondJson(res, 500, { error: String(e?.message ?? e) });
+    }
+    return;
+  }
   if (path === "/api/agents/propose" || path === "/api/research/fetch" || path === "/api/research/read" || path === "/api/research/search" || path === "/api/research-library/find" || path === "/api/research-library/save") {
     try {
       if (req.method !== "POST") {

@@ -1559,6 +1559,7 @@ test("guard: no agent-design advice is written into Manta's or the Architect's b
     "agent_trial_wait tool description": descriptionOf("agent_trial_wait"),
     "agent_trial_read tool description": descriptionOf("agent_trial_read"),
     "skills_installed tool description": descriptionOf("skills_installed"),
+    "agent_read tool description": descriptionOf("agent_read"),
     // the independent script review: security process text, never an opinion about what a good agent is
     "script review prompt": buildReviewPrompt({ agent: { name: "A", description: "B" }, skills: [] }).prompt,
     "manta/agent.md": await read("manta", "agent.md"),

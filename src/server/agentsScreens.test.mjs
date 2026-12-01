@@ -1475,7 +1475,8 @@ test("agents.refresh: starts the Architect's task for @slug under the run's head
     assert.equal(input.specialist, true);
     assert.match(input.prompt, /Refresh @dev: check the research it rests on and propose only changes your research supports\./);
     assert.doesNotMatch(input.prompt, /Research library/, "the research guidance lives once, in the agent's base block, not in the task");
-    assert.match(input.prompt, /Current file of @dev/, "the Architect's context names the agent");
+    assert.match(input.prompt, /Named in the request: @dev[^\n]*agent_read/, "the Architect's context names the agent and points to agent_read");
+    assert.doesNotMatch(input.prompt, /Current file of @dev/);
     assert.equal(input.isolation, "none");
     await f.engine.refresh("dev", { runId: "run2", runSessionId: "ses_run2" });
     assert.equal(f.w.newSessions.length, 1, "and not again once it exists");
