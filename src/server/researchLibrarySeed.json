@@ -5036,6 +5036,103 @@
    "createdAt": 1796143339614,
    "checkedAt": 1796143339614,
    "checkedBy": "manta"
+  },
+  {
+   "id": "rl_2054901cfd9a",
+   "topic": "Writing agents that receive other agents' work and own named deliverables: verify inputs, give each deliverable a method",
+   "scope": "global",
+   "summary": "Two agent-writing practices. (1) Inputs from other agents are claims, not facts: agents skew positive about their own work, so an agent that consumes another agent's report, branch or spec should re-check the claims it relies on (diff, a fresh run) rather than trust the report (Anthropic harness: self-evaluation is lenient; obra verification-before-completion: 'Agent reports success' is not evidence, check the VCS diff). MAST finds verification failures and agents ignoring or not checking other agents' input among the main multi-agent failure modes; superficial checks are common even when told to verify. (2) Procedures beat roles alone: MetaGPT encodes standard operating procedures into prompts so agents produce and verify intermediate artefacts; Anthropic describes skills as packaged procedural knowledge loaded when needed; Anthropic's harness constrained agents on the deliverables to be produced. Implication for an agent author: for each deliverable the agent's job names, give it a method (sections, order, evidence per part), in a skill when long; and give an agent that receives another's work a rule to re-check the claims it relies on.",
+   "findings": [
+    {
+     "claim": "Agents asked to evaluate their own work confidently praise it even when it is mediocre.",
+     "sourceId": "src_3b76df8d3b85b26f",
+     "url": "https://www.anthropic.com/research/harness-design-long-running-apps",
+     "quote": "When asked to evaluate work they've produced, agents tend to respond by confidently praising the work",
+     "date": "2026-03-24",
+     "private": false,
+     "publisher": "Anthropic"
+    },
+    {
+     "claim": "A separate skeptical evaluator is more tractable than self-critique.",
+     "sourceId": "src_3b76df8d3b85b26f",
+     "url": "https://www.anthropic.com/research/harness-design-long-running-apps",
+     "quote": "tuning a standalone evaluator to be skeptical turns out to be far more tractable than making a generator critical of its own work",
+     "date": "2026-03-24",
+     "private": false,
+     "publisher": "Anthropic"
+    },
+    {
+     "claim": "Constraining agents on the deliverables to produce, not the path.",
+     "sourceId": "src_3b76df8d3b85b26f",
+     "url": "https://www.anthropic.com/research/harness-design-long-running-apps",
+     "quote": "It seemed smarter to constrain the agents on the deliverables to be produced and let them figure out the path as they worked.",
+     "date": "2026-03-24",
+     "private": false,
+     "publisher": "Anthropic"
+    },
+    {
+     "claim": "An agent's success report is not evidence; check the diff.",
+     "sourceId": "src_993c8f309c7e2b51",
+     "url": "https://raw.githubusercontent.com/obra/superpowers/main/skills/verification-before-completion/SKILL.md",
+     "quote": "| Agent completed | VCS diff shows changes | Agent reports \"success\" |",
+     "date": "2026-12-01",
+     "private": false,
+     "publisher": "obra/superpowers"
+    },
+    {
+     "claim": "Delegated work: verify changes before reporting the actual state.",
+     "sourceId": "src_993c8f309c7e2b51",
+     "url": "https://raw.githubusercontent.com/obra/superpowers/main/skills/verification-before-completion/SKILL.md",
+     "quote": "Agent reports success → Check VCS diff → Verify changes → Report actual state",
+     "date": "2026-12-01",
+     "private": false,
+     "publisher": "obra/superpowers"
+    },
+    {
+     "claim": "Verifiers often do only superficial checks despite being told to be thorough.",
+     "sourceId": "src_ae83ce67627a3036",
+     "url": "https://arxiv.org/html/2503.13657v3",
+     "quote": "many existing verifiers perform only superficial checks, despite being prompted to perform thorough verification",
+     "date": "2025-10-26",
+     "private": false,
+     "publisher": "UC Berkeley (MAST)"
+    },
+    {
+     "claim": "Ignoring other agents' input and incorrect verification are named multi-agent failure modes.",
+     "sourceId": "src_ae83ce67627a3036",
+     "url": "https://arxiv.org/html/2503.13657v3",
+     "quote": "ignoring other agents’ input (FM-2.5, 1.90%)",
+     "date": "2025-10-26",
+     "private": false,
+     "publisher": "UC Berkeley (MAST)"
+    },
+    {
+     "claim": "MetaGPT encodes standard operating procedures into prompts so agents verify intermediate results.",
+     "sourceId": "src_e89e2e7e255e6465",
+     "url": "https://arxiv.org/abs/2308.00352",
+     "quote": "MetaGPT encodes Standardized Operating Procedures (SOPs) into prompt sequences for more streamlined workflows",
+     "date": "2024-11-01",
+     "private": false,
+     "publisher": "arXiv 2308.00352 (MetaGPT)"
+    },
+    {
+     "claim": "Skills package procedural knowledge so a general agent can do a specific task.",
+     "sourceId": "src_f7a776bfe62b5d66",
+     "url": "https://www.anthropic.com/research/equipping-agents-for-the-real-world-with-agent-skills",
+     "quote": "capturing and sharing their procedural knowledge",
+     "date": "2025-10-16",
+     "private": false,
+     "publisher": "Anthropic (engineering blog)"
+    }
+   ],
+   "shelfLifeDays": 365,
+   "shelfLifeWhy": "Practice-level findings (MetaGPT 2023-24, MAST 2025, skills 2025, harness 2026) are stable; recheck yearly.",
+   "shelfLifeVerified": true,
+   "sourceCount": 3,
+   "thin": false,
+   "createdAt": 1796145863722,
+   "checkedAt": 1796145863722,
+   "checkedBy": "manta"
   }
  ]
 }
