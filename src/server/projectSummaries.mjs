@@ -20,6 +20,12 @@ import { readFile } from "node:fs/promises";
 import { buildProjectsOverview, decisionsOf } from "../shared/fleetProjects.mjs";
 import { createMutex, writeJsonAtomic } from "./jsonStore.mjs";
 
+/**
+ * The version of what writes a summary (the rules and the inputs of the prompt). Stored with every entry; an entry written by an older
+ * version is rewritten once, at once, and is not shown meanwhile — so a change to the writer takes effect on every stored text, with no
+ * manual step.
+ */
+export const WRITER_VERSION = 3;
 export const TITLE_MAX_CHARS = 60;
 export const SHORT_MAX_CHARS = 200;
 export const SHORT_MAX_SENTENCES = 2;
