@@ -500,3 +500,11 @@ Noted while building it:
 - **Auto-handoff can still move an agent's conversation to a successor session** (the engine knows nothing about agent chats), after which the stored chat record points at the old session. The profile hides the Hand off button; the engine should skip agent conversations the way it skips routine runs (a `manta.agentChat` marker on the session, set by `openChat` / `clearChat`).
 - **An isolation raise from Settings waits for a click in Needs you** (the change flow's rule for every caller). The user's own save could count as that click; today it does not, on purpose, because the raise gives an agent the power to edit files.
 - **An undone Settings change leaves History** (only applied changes are listed), so the reversal itself is not visible there.
+
+## From testing the rebuilt agents (Architect round 5, 2026-12-01)
+
+1. **Trial runs can't run commands.** Dev's "the new test fails with the fix taken out" and the Reviewer's "break the code to test the tests" can never be shown in a trial: the agents can only say they didn't run them. Give trial runs a small sandboxed way to run a project's tests.
+2. **Trial copies miss uncommitted project files and sit on an unrelated branch.** The marketing agents were never tested against the project's real claims and evidence files (not in the copy), and a Reviewer case failed on a branch that wasn't the one named. A trial copy should carry the project's working files and say which branch it is on.
+3. **Blank trial runs.** About 1 run in 5 ended with no tool call and no answer (likely box load), each costing a manual re-run. Retry a blank run once automatically.
+4. **The 6,000-character instructions budget is soft.** Rebuilt drafts went over it with a reason (SEO about 7,000). Either enforce it, or have the Architect move the excess into a skill before proposing.
+5. **First versions for a new user are weaker (needs some thought before any work).** The Architect's blind drafts lost habits the live agents had learned in use; comparing with the live agent brought them back, but a new user has no live agent to compare with. One idea: ship a few strong example agents for the Architect to compare against. Not decided: what to ship, how it stays general, and whether it's worth it.
