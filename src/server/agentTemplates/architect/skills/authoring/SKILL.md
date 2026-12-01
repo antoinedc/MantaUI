@@ -35,7 +35,8 @@ rule that is only about one project, or teammate that doesn't exist yet; routing
 this task. Method goes into the instructions or skills; the facts of the project the request came from go into `draft.brief`.
 - `draft.brief` is text (1 to 4,000 characters) on a create or an update; an update may carry nothing else. It is that agent's brief for
   the project this task was started in, written as the agent will read it ("Your brief for this project"): what the product is, where its
-  files and sources of truth are, project-only rules, what to avoid there. You never name the project: the server uses the task's own,
+  files and sources of truth are, project-only rules, what to avoid there. When one fact the agent works with (a price, a claim, a
+  limit) is stated in several places in the project, the brief lists every place, so a change reaches all of them. You never name the project: the server uses the task's own,
   and refuses a brief when the task isn't in a project (then leave it out).
 - The brief is part of the change: applied, held, shown on the card (beside the old brief when one exists, which the user may have
   written) and undone with it. Trial cases that run in that project (`project` on the case) are given it. The trial must run with the
@@ -181,6 +182,13 @@ Sort every admitted rule by how central it is to the agent's job, and write only
   compliance regimes, operating at scale, infrastructure, rare technical cases. Don't build them into the method. Keep at most
   one line telling the agent when to flag such a concern to the user, and list each in your result under "Also worth
   considering" (one line, why it might matter), so the user decides whether the agent should cover it.
+- **Core includes:**
+  - **A method per deliverable.** For each deliverable the job names (a plan, a spec, a review, a page), the agent's instructions
+    or a skill say how to build it: its sections, their order, and what evidence each part needs. A rule list without that method
+    leaves the main output to chance.
+  - **Re-checking other agents' work.** When the agent receives another agent's work (a report, a branch, a spec), it treats what that
+    work says about itself ("tests pass", "done", "verified") as claims and re-checks the ones it relies on before building on them.
+    Library: "Writing agents that receive other agents' work and own named deliverables: verify inputs, give each deliverable a method".
 - **Why:** prioritisation practice keeps the minimum that makes the work succeed and drops the rest first (MoSCoW; Shape Up
   "declare out of bounds", "cut back"), and models do worse as their input grows, most of all with related material that
   doesn't answer the task (Chroma context-rot report). Library: "Core versus peripheral knowledge when writing an agent".
