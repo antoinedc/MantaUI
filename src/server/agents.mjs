@@ -4111,6 +4111,7 @@ export function createAgentsEngine({
   const wsNorm = (t) => String(t ?? "").replace(/\s+/g, " ").trim();
   const VERDICTS = ["general", "scoped", "excluded"];
   const PROPOSALS_PER_TASK = 3;
+  const LIVE_PROPOSAL_STATES = new Set(["held", "applying", "pending", "applied"]);
 
   const FIT_CHECK_MISSING =
     "Add a fit check before proposing: fitCheck {researchSays, matches, why, basis} — what your research says about this kind of request (1 to 600 characters), matches true or false for whether the request matches it, and why (1 to 600 characters)";
@@ -4591,6 +4592,8 @@ export function createAgentsEngine({
     // 0. a repeated call (a retry after a restart) returns the original record and uses no new slot — checked before the
     // in-memory single-use check, because that one forgets on a restart
     const argsHash = createHash("sha256").update(canon(raw)).digest("hex");
+    const { sessionID: _s, messageID: _m, callID: _c, ...content } = raw ?? {};
+    const contentHash = createHash("sha256").update(canon(content)).digest("hex"); // the same arguments in another call
     let stored;
     try {
       stored = (await readChanges({ strict: true })).find((r) => r.invocation && r.invocation.childSessionID === b.sessionID && r.invocation.messageID === b.messageID && r.invocation.callID === b.callID);
@@ -4683,10 +4686,19 @@ export function createAgentsEngine({
       const outcome = await syncLock.runExclusive(async () => {
         const store = await readStore({ strict: true });
         const used = Number(store.slots[stamp.rootJobId] ?? 0);
-        if (used >= PROPOSALS_PER_TASK) return { error: `You've already made ${PROPOSALS_PER_TASK} proposals in this task; that's the limit` };
         const drafted = await planDraft({ action, agent: raw.agent, draft: raw.draft, approved, via: "propose", ctx: { children }, ops: skillOps, job });
-        if (drafted.error) return { error: drafted.error };
+        if (drafted.error) return { error: used >= PROPOSALS_PER_TASK ? `You've already made ${PROPOSALS_PER_TASK} proposals in this task; that's the limit` : drafted.error };
         const { plan } = drafted;
+        // the same change proposed again in this task (a retry after a timeout): a live one is returned as is,
+        // and re-proposing one that didn't land takes no new slot
+        const same = store.changes.filter(
+          (r) => r.origin?.kind === "job" && r.origin.rootJobId === stamp.rootJobId && r.kind === plan.kind && r.after === plan.after && (plan.kind === "create" || r.slug === plan.slug),
+        );
+        // a live one is returned only for the very same call arguments (draft, base, trial and verdicts)
+        const live = same.find((r) => LIVE_PROPOSAL_STATES.has(r.state) && r.invocation?.contentHash === contentHash);
+        if (live) return { rec: live, used, existing: true };
+        const free = same.length > 0;
+        if (!free && used >= PROPOSALS_PER_TASK) return { error: `You've already made ${PROPOSALS_PER_TASK} proposals in this task; that's the limit` };
         if (plan.kind === "update") {
           const given = typeof raw.baseHash === "string" ? raw.baseHash.trim() : "";
           if (!given) return { error: `An update needs the baseHash of the file you read (it is ${plan.hash} now)`, current: { text: plan.before, hash: plan.hash } };
@@ -4735,7 +4747,7 @@ export function createAgentsEngine({
           basisThin: based.basisThin,
           target: plan.lead ? "lead" : plan.core ? "core" : null,
           raisesIsolation: plan.raisesIsolation === true,
-          invocation: { childSessionID: bound.childSessionID, messageID: b.messageID, callID: b.callID, argsHash },
+          invocation: { childSessionID: bound.childSessionID, messageID: b.messageID, callID: b.callID, argsHash, contentHash },
           problem: stated.problem,
           ...(trial ? { trial } : {}),
           sizeBefore: plan.kind === "update" ? bodyOf(plan.before).length : null,
@@ -4747,10 +4759,12 @@ export function createAgentsEngine({
         });
         if (made.kind === "update") await attachBundles(made, folderOf(made.slug), drafted.skills?.files ?? null);
         else if (drafted.skills) await attachCreateBundle(made, drafted.skills.files);
-        await saveRecord(made, { slots: { ...store.slots, [stamp.rootJobId]: used + 1 } });
-        return { rec: made, used: used + 1 };
+        const usedNow = free ? used : used + 1;
+        await saveRecord(made, { slots: { ...store.slots, [stamp.rootJobId]: usedNow } });
+        return { rec: made, used: usedNow };
       });
       if (outcome.error) return refuse(outcome.error, outcome.current ? { current: outcome.current } : {});
+      if (outcome.existing) return { ok: true, change: wire(outcome.rec), used: outcome.used, limit: PROPOSALS_PER_TASK };
       rec = outcome.rec;
       publishChange(rec);
       if (changesScripts(rec) || needsContentReview(rec)) void startScriptReview(rec.id); // read independently in the background; the record is released once the verdict is in
