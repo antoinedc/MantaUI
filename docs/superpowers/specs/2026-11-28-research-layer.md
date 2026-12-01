@@ -466,7 +466,7 @@ before anything ships, with no other change to this spec's behaviour:
   `web` with private material in the query never reaches the recording server.
 
 **How the hook calls the check.** The hook POSTs `/api/research/outside-check {sessionID, tool, input}` (bearer auth like every
-tool; returns `{ ok: true }` or `{ ok: false, error }`), with a 5 s timeout. Any failure → refuse (fail closed, AC-2.9b). The
+tool; returns `{ ok: true }` or `{ ok: false, error }`), with a 20 s timeout (amended 2026-11-30: 5 s was shorter than a loaded manta-server's answers, 5–7 s measured, and refused public queries). Any failure → refuse (fail closed, AC-2.9b). The
 check needs the session only for (b) the folder and (e) the private answers of that session; it applies to every session,
 including plain ones (a)–(d).
 

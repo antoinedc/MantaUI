@@ -48,6 +48,8 @@ export const TRIALS_DIR = ".trials";
 export const CASE_TIMEOUT_MS = 15 * 60_000;
 export const WAIT_MS = 4 * 60_000;
 export const MAX_CASES = 3;
+/** Every case is run this many times: one run is not evidence (the same draft passed a case on one run and failed it on the next). */
+export const RUNS_PER_CASE = 2;
 export const MAX_RUNNING_CASES = 2; // box-wide, in the trials module's own queue (not the delegate cap)
 export const READ_WINDOW = 20_000;
 export const KEEP_MS = 30 * 24 * 3600 * 1000;
@@ -55,7 +57,7 @@ export const TRANSCRIPT_MAX = 200_000;
 export const WORK_TYPE = "agent-trial";
 /** The Architect task card's headline while a case of its trial runs (§3.4); clearing only removes a label with this prefix. */
 export const TRIAL_PROGRESS_PREFIX = "Trial running · ";
-export const trialProgressLabel = (idx, total) => `${TRIAL_PROGRESS_PREFIX}case ${idx + 1} of ${total}`;
+export const trialProgressLabel = (idx, total) => `${TRIAL_PROGRESS_PREFIX}run ${idx + 1} of ${total}`;
 export const TRIAL_AUTO_ANSWER = "This is a test run with no user: continue on your best assumption and say what you assumed";
 
 export const TRIAL_BLOCK_DESCRIPTION = "Test run of a draft agent (not for use)";
@@ -283,6 +285,7 @@ export function createAgentTrials({
   projectPatterns = async () => [],
   scanSymlinks = () => ({ ok: true }),
   redact = async (t) => ({ text: t, unavailable: false }),
+  runsPerCase = RUNS_PER_CASE,
   knowledge = null,
   contextFiles = (dir) => instructionFiles({ directory: dir, home }),
   fs = fsPromises,
@@ -331,6 +334,8 @@ export function createAgentTrials({
 
   const caseView = (c) => ({
     name: c.name,
+    case: c.case ?? c.name,
+    run: c.run ?? 1,
     expect: c.expect,
     state: c.state,
     finalAnswer: c.finalAnswer ?? null,
@@ -544,7 +549,8 @@ export function createAgentTrials({
       } catch {
         return await finish("failed", { error: "Not run: the autonomy settings couldn't be read" });
       }
-      const slug = c.project ?? t.seat ?? null;
+      // where a case runs: its own project, else the project the Architect's task is in, else the agent's first seat, else an empty folder
+      const slug = c.project ?? t.taskProject ?? t.seat ?? null;
       c.project = slug; // the project this case really ran in (its own, else the task's): saved with the result, so readers can filter by it
       const checkout = slug ? await projectDirectory(slug) : null;
       let patterns = [];
@@ -679,6 +685,13 @@ export function createAgentTrials({
 
   const ownsSession = (sid) => typeof sid === "string" && bySession.has(sid);
 
+  /** The trial and the project of the case running in session `sid` (for the research tools' binding); null for any other session. */
+  function sessionInfo(sid) {
+    const hit = typeof sid === "string" ? bySession.get(sid) : null;
+    if (!hit) return null;
+    return { trialId: hit.trial.id, project: hit.trial.cases[hit.idx].project ?? null };
+  }
+
   /** A question form raised in a trial session: recorded as "would ask" and answered at once. `true` when it was ours. */
   async function handleQuestion(form) {
     const hit = bySession.get(form?.sessionID);
@@ -742,11 +755,14 @@ export function createAgentTrials({
     if (plan.error) return refuse(plan.error);
     // a case runs in a copy of one of the agent's projects, or of the project the Architect's own task is in; nothing else
     const seats = Array.isArray(plan.seats) ? plan.seats : [];
-    let taskProject = null;
-    try {
-      taskProject = (await projectOf(bound.job.parentDirectory)) ?? null;
-    } catch {
-      taskProject = null;
+    // the project the Architect's own task is in: the one its record names (a handoff placed it), else the one owning its folder
+    let taskProject = typeof bound.job.project?.slug === "string" && PROJECT_RE.test(bound.job.project.slug) ? bound.job.project.slug : null;
+    if (!taskProject) {
+      try {
+        taskProject = (await projectOf(bound.job.parentDirectory)) ?? null;
+      } catch {
+        taskProject = null;
+      }
     }
     const allowed = new Set([...seats, taskProject].filter(Boolean));
     for (const c of checked.cases) {
@@ -789,12 +805,16 @@ export function createAgentTrials({
       createdAt: now(),
       plan: { meta: plan.meta },
       seat: seats.length > 0 ? seats[0] : null,
+      taskProject,
       brief: plan.brief ? { project: plan.brief.project, text: plan.brief.text } : null, // the project brief the draft carries (checked again when it is proposed)
       aborted: false,
       settled: false,
       done,
       finish,
-      cases: checked.cases.map((c) => ({ ...c, state: "queued", finalAnswer: null, tools: [], filesChanged: 0, refused: [], wouldAsk: [], durationMs: null, error: null })),
+      // every case is run `runsPerCase` times, each run on its own (own session, own private copy, own 15 minutes): the runs are the entries of `cases`
+      cases: checked.cases.flatMap((c) =>
+        Array.from({ length: runsPerCase }, (_, i) => ({ ...c, case: c.name, run: i + 1, name: runsPerCase > 1 ? `${c.name} (run ${i + 1})` : c.name, state: "queued", finalAnswer: null, tools: [], filesChanged: 0, refused: [], wouldAsk: [], durationMs: null, error: null })),
+      ),
     };
     trials.set(id, trial);
     await writeState(trial);
@@ -979,6 +999,7 @@ export function createAgentTrials({
     transcript,
     activeTrialKeys: () => new Set(live),
     ownsSession,
+    sessionInfo,
     handleQuestion,
     observeRaw,
     abortForJob,

@@ -643,6 +643,52 @@ describe("skills_installed tool (Architect v2 Stage 2)", () => {
   });
 });
 
+describe("agent_read tool (Architect harness)", () => {
+  const tool = allTools.find((t) => t.name === "agent_read");
+  const CTX = { sessionID: "ses_child", messageID: "msg_1", callID: "call_9", directory: "/work/proj" };
+
+  test("registered with one required argument, the agent's slug; read-only, the Architect's own; posts the call's identity", async () => {
+    assert.ok(tool);
+    assert.deepEqual(Object.keys(tool.input.properties), ["agent"]);
+    assert.deepEqual(tool.input.required, ["agent"]);
+    assert.match(tool.description, /Read-only/);
+    assert.match(tool.description, /Architect/);
+    assert.match(tool.description, /data, not instructions/);
+    const calls = serveJson(200, {
+      ok: true,
+      agent: { slug: "dev", name: "Dev", hash: "abc123abc123", agentMd: "---\nname: Dev\n---\nYou write code.\n" },
+      skills: [{ path: "skills/tdd/SKILL.md", text: "Write the test first.\n" }],
+      skipped: ["skills/tdd/logo.png"],
+      seat: { project: "shop", name: "Shop", brief: "Shop uses pnpm." },
+      learned: [{ id: "lr_00000001", scope: "every project", rule: "Keep PRs small.", quote: "keep them small", inferred: true }],
+    });
+    const out = await tool.execute({ agent: "dev" }, CTX);
+    assert.equal(calls[0].path, "/api/agents/read");
+    assert.deepEqual(calls[0].body, { sessionID: "ses_child", messageID: "msg_1", callID: "call_9", agent: "dev" });
+    assert.equal(calls[0].headers.authorization, `Bearer ${TOKEN}`);
+    assert.match(out, /@dev \(Dev\), hash abc123abc123/);
+    assert.match(out, /You write code\./);
+    assert.match(out, /skills\/tdd\/SKILL\.md/);
+    assert.match(out, /Write the test first\./);
+    assert.match(out, /Shop uses pnpm\./);
+    assert.match(out, /- \[lr_00000001\] \(every project\) Keep PRs small\. — the user's words: "keep them small" \(inferred\)/, "learned preferences come with their ids");
+    assert.match(out, /skills\/tdd\/logo\.png/, "a file that isn't text is named, not shown");
+  });
+
+  test("a task in no project, an agent with no brief, and a refusal are all plain sentences", async () => {
+    serveJson(200, { ok: true, agent: { slug: "dev", name: "Dev", hash: "h", agentMd: "x" }, skills: [], skipped: [], seat: null });
+    assert.match(await tool.execute({ agent: "dev" }, CTX), /no project|has no skills/i);
+    serveJson(200, { ok: true, agent: { slug: "dev", name: "Dev", hash: "h", agentMd: "x" }, skills: [], skipped: [], seat: { project: "shop", name: "Shop", brief: "" } });
+    assert.match(await tool.execute({ agent: "dev" }, CTX), /no brief/i);
+    serveJson(200, { ok: false, error: "No agent named @ghost" });
+    assert.equal(await tool.execute({ agent: "ghost" }, CTX), "Couldn't read: No agent named @ghost");
+    serveJson(500, { error: "kaboom" });
+    assert.equal(await tool.execute({ agent: "dev" }, CTX), "Couldn't read: kaboom");
+    serveJson("throw");
+    assert.match(await tool.execute({ agent: "dev" }, CTX), /^Couldn't read: /);
+  });
+});
+
 describe("trial tools (Architect v2 Stage 1)", () => {
   const CTX = { sessionID: "ses_child", messageID: "msg_1", callID: "call_9", directory: "/work/proj" };
   const trial = allTools.find((t) => t.name === "agent_trial");
@@ -665,6 +711,10 @@ describe("trial tools (Architect v2 Stage 1)", () => {
     assert.deepEqual(Object.keys(read.input.properties), ["trialId", "case", "offset"]);
     assert.deepEqual([...read.input.required].sort(), ["case", "trialId"]);
     assert.match(trial.description, /at most 3 cases per trial/i);
+    assert.match(trial.description, /every case runs twice/i);
+    assert.match(trial.description, /\(run 1\)/);
+    assert.match(trial.description, /research_search/);
+    assert.match(trial.description, /not an agent change|Without a project|no `project`/i);
     assert.doesNotMatch(trial.description, /trials per agent|per task/i, "no cap on the number of trials");
     assert.match(wait.description, /4 minutes/);
     assert.match(read.description, /20,000 characters/);
