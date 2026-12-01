@@ -1058,7 +1058,7 @@ describe("FleetPage", () => {
       expect(workingLabel).toContain("font-medium");
       expect(workingLabel).not.toContain("font-semibold");
       expect(workingLabel).toContain("mb-1");
-      expect(sec.parentElement!.className).toContain("gap-8");
+      expect(sec.parentElement!.className).toContain("gap-4");
     });
 
     it("round 9: a little more air above the open-question line (mt-4)", async () => {
@@ -1196,6 +1196,60 @@ describe("FleetPage", () => {
       expect(summary.className).toContain("text-meta");
       expect(summary.className).not.toContain("text-label");
       expect(summary.querySelector("svg")!.getAttribute("width")).toBe("10");
+    });
+
+    describe("compact layout (about half the spacing, on the existing scale)", () => {
+      it("a Working now line has no 'Open session' button: a small icon button after the timing does the same, with its name and tooltip", async () => {
+        await open({ tasks: read(overview()), needs: read(decision) });
+        const line = section("mantaui").querySelector<HTMLElement>('[data-testid="fleet-working-line"]')!;
+        expect([...line.querySelectorAll("button")].map((b) => b.textContent?.trim())).toEqual(["Fix the crash on reopen", ""]);
+        const icon = byLabel("Open session: Fix the crash on reopen")!;
+        expect(icon.textContent?.trim()).toBe("");
+        expect(icon.title).toBe("Open session");
+        expect(icon.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
+        expect(icon.querySelector("svg")?.getAttribute("class")).toContain("lucide-external-link");
+        const timer = line.querySelector('[data-testid="fleet-working-timer"]')!;
+        expect(before(timer, icon)).toBe(true);
+        expect(timer.parentElement).toBe(icon.parentElement);
+        expect(icon.parentElement!.lastElementChild).toBe(icon);
+        await click(icon);
+        expect(api.calls.delegateOpenSession).toEqual([[{ jobId: "a2" }]]);
+      });
+
+      it("a line that cannot be opened gets no icon", async () => {
+        // a row with neither a window nor a job has nothing to open (the old button was not drawn either)
+        await open({ tasks: read(overview({ running: [run({ jobId: "", key: "ses_nowin", kind: "chat", window: null, title: "A chat with no window", startedAt: NOW - 5 * MIN })] })), needs: read(decision) });
+        const line = section("mantaui").querySelector<HTMLElement>('[data-testid="fleet-working-line"]')!;
+        expect(line.textContent).toContain("A chat with no window");
+        expect(line.querySelectorAll("button")).toHaveLength(1);
+        expect(section("mantaui").querySelector('button[aria-label^="Open session"]')).toBeNull();
+      });
+
+      it("More details bullets sit 2px apart (py-px, was py-[2px])", async () => {
+        await open({ tasks: read(v2overview()), needs: read(decision) });
+        const li = more("capo")!.querySelector("ul > li")!;
+        expect(li.className).toContain("py-px");
+        expect(li.className).not.toContain("py-[2px]");
+      });
+
+      it("Working now sits 12px (mt-3, was mt-6) under what is above it, and the details box adds 2px (mb-0.5, was mb-1)", async () => {
+        await open({ tasks: read(v2overview()), needs: read(decision) });
+        const sec = section("capo");
+        const working = sec.querySelector<HTMLElement>('[data-testid="fleet-working"]')!;
+        expect(working.className).toContain("mt-3");
+        expect(working.className).not.toContain("mt-6");
+        const box = more("capo")!.querySelector<HTMLElement>(":scope > div")!;
+        expect(box.className).toContain("mb-0.5");
+        expect(box.className).not.toMatch(/(^|\s)mb-1(\s|$)/);
+      });
+
+      it("the space above each project's divider is 16px (gap-4, was gap-8); the rule and the padding under it stay", async () => {
+        await open({ tasks: read(v2overview()), needs: read(decision) });
+        expect(section("mantaui").parentElement!.className).toContain("gap-4");
+        expect(section("mantaui").parentElement!.className).not.toContain("gap-8");
+        expect(section("mantaui").className).toContain("border-t");
+        expect(section("mantaui").className).toContain("pt-5");
+      });
     });
 
     it("fix 6: the Waiting on you label uses the circle-with-! icon Needs you uses (lucide alert-circle, size 13)", async () => {
