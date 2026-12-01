@@ -1031,6 +1031,134 @@ test("the Architect's templates: the fit check names the library entries it rest
   assert.match(flat(research), /fit check.*library entr/i);
 });
 
+// Lessons from the 2026-11-30 comparison runs (the Architect rebuilt 7 agents from scratch and trialled them against the live ones).
+// Text-level pins: each rule lives in one place (main file = pointer, skill = detail) and is general: no agent or field is named.
+async function architectTexts() {
+  const read = (...p) => readFile(join(REAL_TEMPLATES, "architect", ...p), "utf-8");
+  const flat = (t) => t.replace(/\s+/g, " ");
+  const main = await read("agent.md");
+  const authoring = await read("skills", "authoring", "SKILL.md");
+  const research = await read("skills", "research", "SKILL.md");
+  return { main, authoring, research, m: flat(main), a: flat(authoring), r: flat(research), all: flat(`${main}\n${authoring}\n${research}`) };
+}
+
+test("Architect template: when an agent already exists, the live version is evidence: read after the craft research and a first draft, compared, nothing lost without saying why, trialled unchanged", async () => {
+  const { m, a } = await architectTexts();
+  assert.match(m, /`agent_read`/, "the main file points at the read tool");
+  const sec = a.match(/## Improving an existing agent(.*?)(?= ## |$)/)?.[1] ?? "";
+  assert.match(sec, /`agent_read`/);
+  assert.match(sec, /instructions, skills and (the )?brief/i, "it reads all three");
+  assert.match(sec, /after the craft research and (a|your) first draft/i, "after, so the draft isn't anchored on the live text");
+  assert.match(sec, /anchor/i);
+  assert.match(sec, /what the live (agent|one) does that (your|the) draft doesn't/i);
+  for (const kind of [/habits/, /checks/, /deliverables/, /caught in trials/]) assert.match(sec, kind);
+  assert.match(sec, /keep each unless (the|your) research says it's wrong/i);
+  assert.match(sec, /must not lose something the live agent does well without saying why/i);
+  assert.match(sec, /trial the live agent unchanged on the same cases in the same project/i);
+  assert.match(sec, /report the comparison/i);
+});
+
+test("Architect template: the brief carries only a named agent's identity and hash; its text, skills, seat brief and learned preferences come from agent_read", async () => {
+  const { m, a } = await architectTexts();
+  assert.doesNotMatch(a, /current file \(in your brief\)/i, "the file is not in the brief");
+  assert.doesNotMatch(m, /against the current text you were given/i);
+  assert.match(m, /roster.{0,200}(identity|slug).{0,200}hash/i, "step 2 says what the roster holds");
+  assert.match(m, /not (its|the) (text|instructions)|`agent_read`/i);
+  assert.match(m, /`baseHash`[^.]*(hash )?(from|in) the (roster|brief)/i, "the hash in the brief is what baseHash uses");
+  assert.match(m, /Learned preferences[^.]*`agent_read`/i, "learned preferences are read with agent_read");
+  assert.match(m, /`replaces`[^.]*`lr_<id>`|`replaces` by its id/i, "and folded with replaces by id");
+  const sec = a.match(/## Improving an existing agent(.*?)(?= ## |$)/)?.[1] ?? "";
+  assert.match(sec, /hash (in|from) (your|the) brief[^.]*`baseHash`|`baseHash`[^.]*hash (in|from) (your|the) brief/i);
+  assert.match(sec, /learned preferences/i);
+  assert.match(sec, /`lr_<id>`/);
+  assert.match(sec, /research.{0,40}first draft.{0,80}`agent_read`.{0,80}compare/is, "order: research, first draft, agent_read, compare");
+  assert.match(sec, /small change the user dictates[^.]*`agent_read` first/i, "a simple edit needs no blind draft");
+  assert.match(a, /`agent_propose` fields[\s\S]*`baseHash` \((the hash in|from) the (roster|brief)\)/);
+});
+
+test("Architect template: a trial verdict is one per run, named '<case> (run N)'", async () => {
+  const { a, m } = await architectTexts();
+  const fields = a.match(/## `agent_propose` fields[\s\S]*$/)?.[0] ?? "";
+  assert.doesNotMatch(fields, /one verdict `\{case, pass, quote, note\}` per case/);
+  assert.match(fields, /one verdict `\{case, pass, quote, note\}` per run/);
+  assert.match(fields, /`<case name> \(run 1\)`/);
+  assert.match(fields, /`<case name> \(run 2\)`/);
+  assert.match(m, /one verdict per run/i, "step 9 says per run too");
+});
+
+test("Architect template: agents work at depth: the craft research captures how experts check their work, and the draft carries it as method", async () => {
+  const { r, a, m } = await architectTexts();
+  const craft = r.match(/## The craft of the subject(.*?)(?= ## |$)/)?.[1] ?? "";
+  assert.match(craft, /how experts check their work/i);
+  assert.match(craft, /open the real (code|data|page)|open the real code, data or page/i);
+  assert.match(craft, /verify before (they )?claim/i);
+  assert.match(craft, /problem behind the request/i);
+  assert.match(craft, /method, not only process steps/i);
+  assert.match(m, /how experts check their work|checks? their work/i, "the main file's craft step names it too");
+  assert.match(a, /method.{0,40}(skills?|instructions)/i);
+});
+
+test("Architect template: a budget for always-loaded instructions (6,000 characters), depth goes into skills, an over-budget draft says why", async () => {
+  const { a, m, r } = await architectTexts();
+  const sec = a.match(/## Instructions budget(.*?)(?= ## |$)/)?.[1] ?? "";
+  assert.match(sec, /6,000 characters/);
+  assert.match(sec, /live agents that did well|agents that did well/i, "the number's justification is stated");
+  assert.match(sec, /5\.5.{0,3}k?.{0,40}6\.7|5,5\d\d.{0,40}6,7\d\d/i, "the evidence range is stated");
+  assert.match(sec, /skills/i);
+  assert.match(sec, /over (the )?budget[^.]*(say|state|explain)[^.]*why[^.]*`why`|say why in the problem's `why`/i);
+  assert.match(m, /6,000 characters/, "the main file states the budget where the agent is written");
+  assert.match(r, /not in longer instructions/i, "the research skill still says depth goes into skills");
+});
+
+test("Architect template: an agent that needs outside facts names its research tools and when to use them; a trial case checks they were used", async () => {
+  const { a, m } = await architectTexts();
+  const sec = a.match(/## Agents that need outside facts(.*?)(?= ## |$)/)?.[1] ?? "";
+  for (const tool of ["research_library_find", "research_search", "research_fetch"]) assert.match(sec, new RegExp(`\`${tool}\``), tool);
+  assert.match(sec, /name(s)? them in (its|the) instructions/i);
+  assert.match(sec, /when to use them/i);
+  assert.match(sec, /a trial case (for such an agent )?checks (that )?they were used/i);
+  assert.match(m, /research tools/i);
+});
+
+test("Architect template: the brief's items are requirements for that project, trial cases check the key ones; a brief with confidential material says it covers files AND messages to the user, with one trial case", async () => {
+  const { a } = await architectTexts();
+  assert.match(a, /requirements for that project/i);
+  assert.match(a, /(must not|never) drop (something|an item) the brief lists/i);
+  assert.match(a, /trial cases? checks? (that )?the brief's key items were used/i);
+  const conf = a.match(/Confidential material(.*?)(?= - \*\*| ## |$)/i)?.[1] ?? "";
+  assert.match(conf, /files and (in )?messages to the user/i);
+  assert.match(conf, /one trial case checks it/i);
+  assert.match(conf, /(trial )?message(s)? to the user/i);
+});
+
+test("Architect template: a trial is evidence only when stable: both runs pass; decline and hand-back cases are included when the routing line's not_for is easy to get wrong", async () => {
+  const { m, a } = await architectTexts();
+  const sec = a.match(/## Trials(.*?)(?= ## |$)/)?.[1] ?? "";
+  assert.match(sec, /runs? twice/i);
+  assert.match(sec, /passes only if both runs pass/i);
+  assert.match(sec, /one run is not evidence|a pass on one run/i);
+  assert.match(sec, /`not_for`/);
+  assert.match(sec, /declines?|hand(s|ing)?[- ]back/i);
+  assert.match(sec, /easy to get wrong/i);
+  assert.match(sec, /always (include|included)/i);
+  assert.match(m, /both runs/i, "step 8 says it too");
+});
+
+test("Architect template: no model names in instructions or written skills; the agent is dispatched on its own model setting", async () => {
+  const { a } = await architectTexts();
+  assert.match(a, /(never|no) (name|write)[^.]*model names?[^.]*(instructions|skills)/i);
+  assert.match(a, /own model setting/i);
+  assert.match(a, /whoever dispatches it may pick another/i);
+});
+
+test("Architect template: the lessons added no agent-design opinion about a specific agent or field, and the main file stays within its size limit", async () => {
+  const { main, all } = await architectTexts();
+  assert.ok(main.trimEnd().split("\n").length <= 150, "the main file stays within 150 lines");
+  assert.equal(main.split("question tool").length - 1, 2, "the question tool is still named twice");
+  for (const re of [/\bGTM\b/, /\bOutbound\b/, /\bSEO (agent|and content)/i, /Product Designer/i, /Reviewer/]) assert.doesNotMatch(all, re, `${re}: the rules are general, not about one agent`);
+  assert.doesNotMatch(all, /\b(claude|opus|sonnet|haiku|gpt-?\d|gemini)\b/i, "the template names no model");
+});
+
 test("agent_propose: three per root task, counted across continuations; a fourth is refused; slots survive in the store", async () => {
   const f = await proposeFixture();
   try {
@@ -2548,7 +2676,7 @@ test("the Architect runs a trial before proposing: the mechanics, the limits, an
   assert.doesNotMatch(trial, /trials per agent|per task/, "the template states no cap on the number of trials");
   const propose = flat(main.match(/\n\d+\. \*\*Propose\*\*[\s\S]*?(?=\n\d+\. )/)?.[0] ?? "");
   assert.match(propose, /`problem`: the user's words quoted from the request, the shapes you listed, the one you chose and why/);
-  assert.match(propose, /`trial`: the trial's id and one verdict per case with a quote from what the agent did in that case \(its messages or tool calls, not the task\)/);
+  assert.match(propose, /`trial`: the trial's id and one verdict per run \(each run is a case of its own\) with a quote from what the agent did in that run \(its messages or tool calls, not the task\)/);
   assert.match(propose, /a failing verdict is refused/);
   const write = flat(main.match(/\n\d+\. \*\*Write the agent\*\*[\s\S]*?(?=\n\d+\. )/)?.[0] ?? "");
   assert.match(write, /`replaces` \/ `revises`/);

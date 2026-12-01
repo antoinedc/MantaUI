@@ -83,6 +83,10 @@ they study, and whose practice would they copy? Then look for it:
 - **Recent first, foundations too.** Search specifically for what changed lately in the field (your model can't know anything
   after its training cut-off). Don't skip the established foundations because the model "knows" them: you can't tell what it
   was trained on, and the method the agent follows is the one in its instructions and skills.
+- **How experts check their work, in the actual material.** Experts open the real code, data or page before they claim anything,
+  and verify before claiming: what do they open, what do they check, and how? They look for the problem behind the request and
+  report what the request didn't mention. Capture this as method, not only process steps: an agent that follows a good process but
+  never looks at the real material stays shallow.
 - **It must reach the agent.** Admit rules and skills that carry method (how to do the work, step by step, and the shape of the
   deliverable), not only guardrails. Put depth in skills the agent reads when needed, not in longer instructions.
 - Save this as its own library entry (the subject's method), apart from the team set-up entry, so other agents and later
