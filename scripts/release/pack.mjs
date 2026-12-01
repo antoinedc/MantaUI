@@ -31,7 +31,7 @@
 //                                    place — COMPILED against the vendored
 //                                    node's ABI on Linux, or taken from the
 //                                    prebuilds node-pty ships for darwin/win32
-//     docs/opencode-tools/           AGENTS.md guidance blurb (the tools themselves
+//     docs/opencode-tools/           GUIDANCE.md guidance (the tools themselves
 //                                    are V2 plugins now)
 //     docs/opencode-plugins-v2/      the OpenCode V2 plugins (manta,
 //                                    manta-claude-max, manta-optimizer) —
@@ -152,7 +152,7 @@ function parseArgs(argv) {
 const INCLUDE = [
   "src",
   "scripts",
-  "docs/opencode-tools", // AGENTS.md guidance only — the tools themselves are V2 plugins now
+  "docs/opencode-tools", // GUIDANCE.md guidance only — the tools themselves are V2 plugins now
   "docs/opencode-plugins-v2",
   "docs/opencode/skills",
   "package.json",

@@ -235,8 +235,11 @@ test("AC-7.1 any other session — a project chat, Manta's chat, the CTO convers
     for (const sid of ["ses_project", "ses_manta", "ses_unknown"]) {
       const b = startCall(f, { sessionID: sid });
       refused(await f.engine.chatStart(b), OWN_CHAT_ONLY);
+      // the project LIST is also the lead's (its handoffs name the project): chats the lead leads may read it, a session nobody leads may not
       const p = projectsCall(f, { sessionID: sid });
-      refused(await f.engine.chatProjects(p), OWN_CHAT_ONLY);
+      const listed = await f.engine.chatProjects(p);
+      if (sid === "ses_unknown") refused(listed, OWN_CHAT_ONLY);
+      else assert.equal(listed.ok, true, sid);
     }
     nothingCreated(f);
     assert.equal(OWN_CHAT_ONLY, "Only an agent's own conversation can start tasks this way");
@@ -1142,7 +1145,7 @@ test("AC-E6 two calls in the same turn for two projects start two tasks, each wi
 test("AC-10.2 Needs you's review of a chat task carries the task's own project (not the folder lookup)", async () => {
   const f = await fixture();
   try {
-    f.world.records.push({ id: "jr", status: "done", specialist: true, agent: "agent-dev", launchState: "running", endedBlocked: true, finishedAt: 5, createdAt: 1, parentDirectory: "/not/identifiable", parentSessionID: SES, startedFrom: "agent-chat", project: { slug: RONDA, name: "Ronda" }, title: "Fix it", result: "Which one?" });
+    f.world.records.push({ id: "jr", status: "done", specialist: true, agent: "agent-dev", launchState: "running", endedBlocked: true, decision: { at: 5, questions: [{ question: "Which one?", options: [], multiple: false }] }, finishedAt: 5, createdAt: 1, parentDirectory: "/not/identifiable", parentSessionID: SES, startedFrom: "agent-chat", project: { slug: RONDA, name: "Ronda" }, title: "Fix it", result: "Which one?" });
     const n = await f.engine.needsYou();
     assert.equal(n.reviews.length, 1);
     assert.equal(n.reviews[0].project, RONDA);
@@ -1166,6 +1169,24 @@ test("registeredFoldersOf: the registry's folders of the project that exist (new
     assert.deepEqual(await f.engine.registeredFoldersOf(RONDA), [await realpath(f.folders[RONDA])]);
     assert.deepEqual(await f.engine.registeredFoldersOf("nobody-0000000000"), []);
     assert.deepEqual(await f.engine.registeredFoldersOf("Not A Slug!"), []);
+
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("a task Dev starts from its own conversation is told to the suggestion counter (counted, but never the lead's offer)", async () => {
+  const noted = [];
+  const f = await fixture({ suggestions: { noteHandoff: (i) => (noted.push(i), { pending: Promise.resolve() }) } });
+  try {
+    const b = startCall(f, { project: RONDA, title: "Fix Ronda", brief: "Make it pass." });
+    const r = await f.engine.chatStart(b);
+    assert.equal(r.ok, true);
+    assert.equal(noted.length, 1);
+    assert.deepEqual(
+      { jobId: noted[0].jobId, title: noted[0].title, brief: noted[0].brief, project: noted[0].project, chat: noted[0].chat, lead: noted[0].lead },
+      { jobId: r.jobId, title: "Fix Ronda", brief: "Make it pass.", project: RONDA, chat: SES, lead: false },
+    );
   } finally {
     await f.cleanup();
   }

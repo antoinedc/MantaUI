@@ -547,6 +547,7 @@ Markdown, images/video, optional tree, quick open, expand). Design sources:
   `data-animating` is on the split (programmatic open / close / Expanded only,
   never a drag); its content holds a fixed width during the slide and unmounts
   after a close. `Segmented`'s active highlight is one `layoutId` pill.
+- **SlidePanel.** Fleet's Details slides on the same timing through `SlidePanel.tsx` (a width transition on `--motion-base` / `--ease-out`, `.manta-slide-panel` in `index.css` beside the Explorer's `data-animating` rule; no motion under reduced-motion; content held, `inert`, until the slide ends). Use it for any right-hand panel outside a resizable split; don't hand-roll another slide.
 - **Demo seam.** The `explorer` demo state (`?demo&desktop&state=explorer`) serves
   a "manta" workspace (`api/demoExplorer.ts`) over a pretend filesystem
   (`api/demoExplorerFs.ts`, names/sizes equal to the mockup's); the viewer's file
@@ -718,11 +719,22 @@ Subsequent **re-titles** (every `AUTO_RENAME_EVERY_N_TURNS` = 5 turns) and the
 first-name fallback use V2's session-less one-shot `POST
 /api/experimental/generate` (`generateText` in `src/server/opencode.mjs`): no
 hidden session is created, prompted, polled or deleted. V1's `title` agent no
-longer exists, so a cheap CONNECTED model is picked explicitly
-(`pickCheapModel`: haiku/mini/flash/nano/lite/small by name, then lowest input
-cost; V2's own default is the free tier, which refuses calls from outside
-opencode). It returns "" on any failure/timeout so the caller skips rather
+longer exists, so the model is picked explicitly: `summaryModel.resolveCheapWriter(sessionId)`
+(the Summary model, else the conversation's own — the old `pickCheapModel` is gone; V2's own
+default is the free tier, which refuses calls from outside opencode). It returns "" on any failure/timeout so the caller skips rather
 than errors. `sanitizeGeneratedTitle` stays as a safety net on both paths.
+
+**EXCEPTION — an ANTHROPIC or OPENAI one-shot (both are hooked by the plugin) runs on a hidden session, not `/api/experimental/generate`
+(`generateTextStrict`, `SESSION_SIGNED_PROVIDERS`).** The session-less endpoint calls OpenCode's model client
+directly, so the `manta-claude-max` plugin's `http.request` hook (seat routing + Claude Code identity) never
+sees it and OpenCode signs with its OWN stored Anthropic credential, which on a seat box is a revoked one
+(`503 … OAuth access token has been revoked` while chat turns on the same model worked; every title, handoff
+label, learned-preference call and Fleet project summary failed silently). The session-scoped
+`POST /api/session/{id}/generate` goes through the same hooks as a chat turn, so Anthropic one-shots create an
+empty, tool-less, internal-marked session on the model, generate, and delete it. Do not move them back.
+The Fleet summary writer calls the strict form, records the model's own refusal as the failure reason, and when
+the Summary model is refused tries the newest running session's own model once (`resolveCheapWriter(sid,
+{sessionOnly:true})`).
 
 Do not change `AUTO_RENAME_EVERY_N_TURNS` (cadence is a separate concern); the
 session title is first-name-only and never updates, which is why re-titles are
@@ -811,7 +823,7 @@ the reusable "MantaUI tools" pattern (for future tools like `ping`) is in
   opencode auto-loads it for
   EVERY project/session/model. Multiple named exports → tools `schedule_create`,
   `schedule_list`, `schedule_cancel`. A guidance blurb appended to
-  `~/.config/opencode/AGENTS.md` (from `docs/opencode-tools/AGENTS.md`) tells the
+  `~/.config/opencode/AGENTS.md` (from `docs/opencode-tools/GUIDANCE.md`) tells the
   model when to reach for it. **DO NOT symlink the tool** — opencode resolves a
   tool's imports relative to the file's REAL path, so a symlink back into the
   repo (no `node_modules`) fails with `Cannot find module '@opencode-ai/plugin'`
@@ -871,7 +883,7 @@ generates on the box. Follows the same "MantaUI tools" pattern as the scheduler
   to `~/.config/opencode/tools/serve-page.ts`, **plus the shared `manta-auth.ts`
   module it imports** (`→ ~/.config/opencode/tools/manta-auth.ts`). Three named exports → tools
   `serve_page`, `stop_page`, `list_pages`. Guidance appended to
-  `~/.config/opencode/AGENTS.md` from `docs/opencode-tools/AGENTS.md`.
+  `~/.config/opencode/AGENTS.md` from `docs/opencode-tools/GUIDANCE.md`.
   **Install/update = `systemctl --user restart opencode-serve`.**
 - **Thin registrar** — `fetch`es manta-server `127.0.0.1:8787/api/serve-page`
   (same box, no SSH hop), returns the public URL immediately. No long-running
@@ -984,7 +996,7 @@ schedule/serve-page (`docs/manta-tools-scheduler.md`). Key facts:
   session "<name>" in workspace "<ws>"]` prefix — the cross-session origin is
   explicit and the receiver is told to reply via `peers_message`. The receiving
   side needs no code: the wrapped text arrives as an ordinary user turn through
-  the normal SSE path. Guidance in `docs/opencode-tools/AGENTS.md` tells every
+  the normal SSE path. Guidance in `docs/opencode-tools/GUIDANCE.md` tells every
   session it may receive such messages.
 - **No UI card, no durable store, no bus event** — purely a live AI-facing
   read + message tool (v1). No `peers:*` window.api channels; the desktop
@@ -1086,7 +1098,7 @@ peers/notify. Key facts:
   `~/.config/opencode/tools/secrets.ts`, **plus the shared `manta-auth.ts` module
   it imports** (`→ ~/.config/opencode/tools/manta-auth.ts`). Two exports → `secret_list`,
   `secret_provide`. Guidance appended to `~/.config/opencode/AGENTS.md` from
-  `docs/opencode-tools/AGENTS.md` (## MantaUI secrets). **Install/update =
+  `docs/opencode-tools/GUIDANCE.md` (## MantaUI secrets). **Install/update =
   `systemctl --user restart opencode-serve`.**
 - **Thin registrar** — `fetch`es manta-server (no SSH hop). `secret_list` GETs
   `/api/secrets?sessionID=`; `secret_provide` POSTs `/api/secrets/provide
@@ -1166,7 +1178,7 @@ and worktree all belong to it.
   `delegate_list`, `delegate_send`, `delegate_stop` (the V2 plugin twin,
   `docs/opencode-plugins-v2/manta/tools/delegate.ts`, carries the same four and
   is the installed one; keep the two in sync). Guidance appended to
-  `~/.config/opencode/AGENTS.md` from `docs/opencode-tools/AGENTS.md`
+  `~/.config/opencode/AGENTS.md` from `docs/opencode-tools/GUIDANCE.md`
   (## MantaUI background delegation). **Install/update =
   `systemctl --user restart opencode-serve`.**
 - **Thin registrar** — `fetch`es manta-server (no SSH hop). `delegate` POSTs
@@ -1295,8 +1307,10 @@ and worktree all belong to it.
   background (`generated`), never delaying the launch; a failure or a slug answer keeps the fallback. Do not show `name` anywhere new.
 - **Fleet rows are working SESSIONS, not jobs** (spec `docs/superpowers/specs/2026-11-28-fleet-redesign.md` §5b). `agents:tasks` shapes
   (`shapeFleetTasks`, `agentsFleetTasks.mjs`) one row per busy top-level session of the sidebar's session tree (`syncState.snapshot().projects[].tree`
-  + `sessionStatus.windowStatusMap()`); a subagent or helper job beneath a session is never a row, it is in that row's `subs` (title + status, shown in
-  Details). A row's title is the session's own title; its one-liner (`sessionLine.mjs`) is the job card's line for any session: the fresh `progress_report`
+  + `sessionStatus.windowStatusMap()`); a plain subagent beneath a session is never a row, it is in that row's `subs` (title + status, shown in
+  Details), but every running or paused AGENT task (specialist job: a handoff from Manta, an agent-chat task, a routine run) is its OWN `task` row, the
+  agent's, with its own title and line (amended 2026-11-29: folding them into the starting chat made the page read "Manta" for work Dev and the Architect
+  were doing); the starting chat is a row only while its own turn runs (`running`), a `busy` caused only by lifted agent tasks doesn't count. A row's title is the session's own title; its one-liner (`sessionLine.mjs`) is the job card's line for any session: the fresh `progress_report`
   label, else the in-progress to-do, else the last short assistant line. A job whose session isn't placed in a tree is its own `task` row; with no tree the
   rows are jobs (older boxes). Ended today groups ended jobs per top-level session. `fleetHints.mjs` turns session status frames and progress reports into
   the throttled `agentFleet` hint. Rows carry `key`/`kind`/`window` so Open session selects a chat's window; Stop and Resume belong to `task` rows only.
@@ -1552,6 +1566,31 @@ failures (connection refused) mean it never came up.
 that step every history reader (search, ledger, optimizer, CTO) hit the untouched V1
 file, failed the V2-schema guard and answered `supported:false`. Every reader goes
 through `resolveDbPath()` — never locate the DB independently.
+
+**Per-event work must be proportional to what the event changed, not to the size of a store (2026-11-30 OOM).** A box that has
+been used for months carries big stores (`handoffs.json` 13 MB, `delegate-jobs.json` 7 MB). The handoff engine used to deep-clone its
+whole state and queue that clone behind a serial writer on EVERY `session.deleted` — hidden one-shot sessions included — so ~500
+one-shots in 30 minutes outran the writer and the queue of clones grew to the 4 GB heap limit (twice: crash, restart, crash).
+Rules now: a deletion persists only when it changed something, and saves that wait behind a running one share one lazily taken
+snapshot (`persist()` in `handoff/engine.mjs`, test `handoff/engine.persist.test.mjs`). Any new per-event observer must early-return
+for sessions it has no state for and must never queue a full-store write per event. The memory harness
+`scripts/opencode-v2/session-churn.mjs` (real opencode + real manta-server in a sandbox, hidden-session churn, `--seed-handoffs 534`)
+reports the PEAK heap during the run as well as the retained one — a queue that drains afterwards still kills the process.
+
+**Memory on a live box, measured (2026-11-30 follow-up).** manta-server's RSS ramps to 1.5–2.5 GB within ~5 minutes of every start and then
+sawtooths between ~2 and ~3 GB for hours (one 11 h process stayed at 1.8–2.0 GB; the 4.2 GB peaks were the eval storm): a working set
+plus garbage the 4 GB heap limit lets pile up, not a leak. The main thread is ~65–75% busy from boot, and a large part of the garbage is
+three big JSON stores parsed over and over (`delegate-jobs.json` ~25×/min at 7 MB, `routines.json` ~9×/min at 3.6 MB — counted by
+`scripts/opencode-v2/session-churn.mjs --idle-seconds N` with `CHURN_TRACE_READS=<file>`, which also names the call sites). The
+journal now carries one `[mem]` line a minute (`memoryGauge.mjs`: heap used / limit, native memory, contexts, event-loop delay) — read
+that before guessing. Two things that DO retain per session were fixed: an ended tool no longer keeps its input in the stream
+interpreter (`releaseEndedTool`), and the internal-session ids are bounded (below).
+
+**The internal-session ids are tombstones with a retirement rule (`internalSessions.mjs`).** An id means "this session is Manta's own,
+never reinterpret a late event as human activity". It is dropped only when opencode confirms the session is gone (`readSession` →
+`missing`, never `unknown`) on two checks at least 6 h apart; a session found again resets the clock and an existing session is never
+forgotten. A 30 s poller checks 100 ids a pass, deletions seen on the event stream are checked first, and registrations that overlap a
+running write share one write (group commit) instead of rewriting the list each. Test: `internalSessions.prune.test.mjs`.
 
 **Heavy history reads never run on the main thread (post-cutover perf pass).**
 manta-server's event loop is shared by every client (desktop, iOS, push), and
@@ -3138,7 +3177,7 @@ deploy is the tag push. If someone reports "issue X is done but not live", the
 fix is almost always "it was merged but no release tag was pushed" — check the
 live URL / TestFlight against `main`, then push the right tag.
 
-**Guidance sync (`sync_opencode_guidance`, install + self-update):** a box's `~/.config/opencode/AGENTS.md` section is replaced in place when it is an unedited version Manta shipped, kept (with a warning) when the user edited it, appended when missing; renamed sections follow `docs/opencode-tools/AGENTS.aliases`. **Whenever `docs/opencode-tools/AGENTS.md` changes, run `node scripts/release/guidance-history.mjs` and commit `AGENTS.history`** (a test fails until you do).
+**Guidance sync (`sync_opencode_guidance`, install + self-update):** a box's `~/.config/opencode/AGENTS.md` section is replaced in place when it is an unedited version Manta shipped, kept (with a warning) when the user edited it, appended when missing; renamed sections follow `docs/opencode-tools/GUIDANCE.aliases`, and a section Manta withdrew is removed when the box copy is a pristine Manta version (`docs/opencode-tools/GUIDANCE.retired`, one `## ` heading per line). **Whenever `docs/opencode-tools/GUIDANCE.md` changes, run `node scripts/release/guidance-history.mjs` and commit `GUIDANCE.history`** (a test fails until you do). **The shipped source is deliberately NOT named `AGENTS.md`** (it was, until 2026-11-30): opencode loads any `AGENTS.md` beside a file the agent reads, so the old name made the same 45 KB load a second time as nested instructions. An already-installed box runs its own old `self-update.sh` for the update that brings the rename and that script still names the old path; `sync_opencode_guidance` follows a call naming a missing `.../AGENTS.md` to the `GUIDANCE.md` beside it (self-update re-sources the new lib after the payload swap), so the box converges in that one update. Do not name anything else under `docs/` `AGENTS.md` unless it is meant to be loaded.
 
 **UPGRADES ARE ALWAYS AUTOMATIC — an existing user never runs a manual step.**
 Everything a release changes on a box (server code, the opencode binary, the
@@ -3787,6 +3826,40 @@ If a model starts failing this way again, check what the box actually claims
 anything else — and note the number in the error is the plugin's claim, never
 the CLI's real version.
 
+### Out-of-memory heap snapshot (2026-11-30) — automatic, every box, only when the disk has room
+
+manta-server crashed twice on 2026-11-30 with "JavaScript heap out of memory" and left only a stack trace. V8 can write ONE heap
+snapshot just before it dies of that. No setting, no manual step; `--max-old-space-size` is deliberately NOT touched.
+
+- **The server arms it itself, per start** (`handleHeapSnapshotsAtBoot` in `src/server/heapSnapshots.mjs`, called from `index.mjs`): after the
+  retention sweep it reads the free space of the snapshot directory's filesystem (`fs.statfs`, `bavail × bsize`) and calls
+  `v8.setHeapSnapshotNearHeapLimit(1)` only if free ≥ heap limit × 1.5 + 1 GiB (a snapshot is about heap-sized, ~4.3 GB here, and a snapshot onto a
+  nearly full disk makes a crash worse). Otherwise it stays off and ONE `[heap-snapshots] out-of-memory snapshot DISABLED: free X … needs Y` line
+  says so. Decided once per start, not re-checked. A statfs failure counts as "no room". A static `--heapsnapshot-near-heap-limit` flag cannot
+  make that decision, which is why it is NOT used. Proven on node 22 and the box runtime (24): the runtime call writes into `--diagnostic-dir`.
+- **`--diagnostic-dir` is required** (argv or NODE_OPTIONS): without it V8 writes the snapshot into the working directory, so a process started
+  without one never arms it (and says so in one line).
+- **Three supervisors agree** (same rule as `ANTHROPIC_CLI_VERSION`): `scripts/systemd/manta-server.service` and
+  `scripts/launchd/com.mantaui.server.plist` carry `--diagnostic-dir=@@HEAP_SNAPSHOT_DIR@@`, install.sh substitutes it in the systemd render AND in
+  `install_launchd_agent` (`$(heap_snapshot_dir)`), and its nohup fallback passes the same flag. `heap_snapshot_dir` lives in
+  `scripts/lib/release.sh` and ships in install.sh's piped fallback (`HELPER_NAMES`); a drift-guard test in `release.test.mjs` pins all of it
+  (including that no static snapshot flag appears anywhere).
+- **Existing boxes converge through the update**, no extra restart: `restart_server` in self-update.sh calls `ensure_server_heap_snapshots`
+  (release.sh) right before the restart it already does. systemd: the `ExecStart` is patched in place (`--diagnostic-dir` inserted before the
+  script path; an operator's own `--diagnostic-dir` left alone), then `daemon-reload`. macOS: PlistBuddy inserts the `ProgramArguments` entry, then
+  bootout+bootstrap (never kickstart: it would restart the STALE definition); that reload already restarts the agent, so it sets
+  `MANTA_SERVER_RESTARTED_BY_PATCH=1` and `restart_server` skips its kickstart. Idempotent, never fatal; self-update re-sources the lib after a
+  payload swap, and the call is guarded on the function existing.
+- **The snapshot is the process's memory — it may contain secrets, box tokens and conversation text.** Directory `~/.manta/heap-snapshots`
+  (0700, tightened if looser), files are never read, uploaded or sent anywhere by Manta; it is for a person on the box. Do not add a
+  diagnostics-upload path for it.
+- **Retention** (runs at every start, before the room check): keeps the newest 1 snapshot, deletes any older than 14 days, touches only regular
+  `*.heapsnapshot` files (never follows symlinks), and logs ONE `[heap-snapshots] a heap snapshot from a previous crash is on this box: <path>
+  (<size>, written <time>)` line so it gets noticed.
+- Tests: `src/server/heapSnapshots.test.mjs` (child node with a tiny `--max-old-space-size` runs the real boot and then out of memory: a
+  `.heapsnapshot` appears in `--diagnostic-dir`; with no room, or without the boot call, none; the room rule with injected statfs and heap limit,
+  sweep and boot cases), and the heap cases in `scripts/lib/release.test.mjs`.
+
 ### Verifying a deploy actually landed
 
 Never trust "the workflow was green" alone for the FIRST run of a new pipeline —
@@ -4337,6 +4410,43 @@ Spec `docs/superpowers/specs/2026-11-27-architect-v2.md` §5; deferred bits in `
   ignores it and `file://` would drop the history a trial agent may read). An installed skill taken by reference is NOT refused for a description over 300
   characters (the model wrote nothing; the file is copied untouched and the compiled index clips it) — the cap still holds for a SKILL.md the model sends.
 
+## Agents are written for any project; project facts go in a brief (`draft.brief`)
+
+An agent's instructions and skills are project-agnostic (Architect template + authoring skill). What holds only for the project the request came from is
+`draft.brief` on an `agent_propose` / `agent_trial` draft (create or update; an update may carry only the brief). The SERVER picks the project
+(`briefProjectOf`: the Architect job's `project`, else the registry project owning its `parentDirectory`; no project, e.g. the task runs in Manta's home, refuses the brief) and
+never reads one from the model. The brief is stored as that agent's seat file (`seats/<project>.md`, `added_by: architect`, `SEAT_BRIEF_MAX`) and is part of the SAME change
+record (`rec.brief`: text, project, and `previous` = the seat that was there, kept whole): written by `applyLocked` (create: inside `claimAndWriteLocked`; update: before the files move),
+taken back by Undo and by an activation rollback, recovered at boot like the files. The seat is outside the snapshot folder set on purpose; Undo refuses (`conflict`) when the seat was edited after
+the change. A brief that replaces an existing one is shown beside it on the card and follows the normal release levels. Trials: `trialPlan` returns `brief`; a case in that project is given it
+through `dispatchPrompt` (= `buildDispatchPrompt`), and `checkTrial` refuses a trial that ran with a different brief.
+
+## The Architect's harness: `agent_read`, two runs per case, research in trials, no model names (2026-11-30)
+
+- **`agent_read({agent})`** (`agentRead` in `agents.mjs`, route `/api/agents/read`, plugin tool in `tools/agents.ts`): the Architect's read-only look at ONE team
+  agent: `agent.md` (+ hash), every file under `skills/` (path + text) and its seat brief for the project the Architect's own task is in. Bound to the Architect's live
+  call like every Architect tool (`bindArchitect`), reads through the same safe snapshot as a change record (`readSpace`: no links, 256 KiB per file, 4 MiB, 300 files)
+  and takes a slug only (`SLUG_RE`), so nothing else under `~/.manta/agents` (workspace `home/`, other projects' briefs, learned rules, change store, trial results) is
+  reachable. The named agents' files in the Architect's brief (`buildArchitectContext`) stay as they were. The brief also states the task's project (`This task's project:
+  <name> (id <slug>)`, from `briefProjectOf`; none for a task in the user's home).
+- **Trials.** Every case runs `RUNS_PER_CASE` = 2 times (`runsPerCase` dep): the entries of a trial are RUNS, named `<case> (run 1)` / `<case> (run 2)`, each with its own session,
+  private copy and 15-minute ceiling; `case` / `run` are on the wire view. `agent_propose` already wants one passing verdict, with its own quote, per entry — so both runs.
+  A case with no `project` runs in the project of the Architect's task (`job.project`, else the registry project owning its folder), then the agent's first seat, then an empty
+  repo. A trial of an UNCHANGED update draft is allowed (`planChange(..., allowUnchanged)` from `trialPlan` only); a proposal of it still says "Nothing would change".
+- **Research in a trial.** The permission rules always allowed the research tools; what refused them was `bindResearcher` (a trial session is not a task's session). A trial case's
+  session now binds as that trial's own agent block (`trials.sessionInfo(sid)`), for the case's project, with the outside-query check and the per-turn caps of any task;
+  `research_library_save` is refused by the binding and denied by the ruleset.
+- **No model names.** `modelNamedIn` (`agentModelNames.mjs`), called by `planDraft` (so by `agent_trial` AND `agent_propose`, not by the lead's `agent_change`): the instructions, the
+  project brief and any skill file the Architect WROTE are refused when they hold a provider-qualified model id, a versioned model id (`gpt-5`, `claude-opus-4-1`) or a model family
+  named as the thing to use (`use Opus`, `run on Sonnet`). Not checked: evidence quotes, the agent's `model` setting, copied / installed skills (upstream's words).
+- **Web search "Couldn't check this query for private material".** There is no model in that check. The plugin's guard (`webGuard.ts`) gave manta-server 5 s to answer; a busy
+  server answered in 5–7 s (23 of 78 websearch calls failed on 2026-11-28/30, every one after 5.0–6.0 s), so a public query was refused. The budget is 20 s now (still fail
+  closed after it) and the server logs `outside check slow: <tool> took N ms` (never the text). If it comes back, read that line first.
+- **Trial concurrency stays 2 (`MAX_RUNNING_CASES`), measured** with `scripts/opencode-v2/trial-footprint.mjs` (sandboxed real opencode, scripted model, real copies of this repository,
+  20 tool steps per case, box load ~15 on 8 cores): a running case adds ~70–110 MB to opencode and ~8–9 CPU-seconds over ~42 s (≈0.2 core); the cost is the PRIVATE COPY: `git clone
+  --local --no-hardlinks` of a project with 889 MB of git data took 46–48 s and 926 MB of disk per run. The root disk had 4.0 GB free and a copy is refused below 3× the git data
+  (2.7 GB), so a higher limit would turn queueing into "Not enough disk space" failures, or leave the root disk nearly full. Memory and CPU would allow ~4; disk allows 2.
+
 ## Agent profile, Team section and the agent conversation (profile v5)
 
 Spec `docs/superpowers/specs/2026-11-28-agent-profile-redesign.md`; mockup `docs/screens/agents/profile-v5.html`.
@@ -4357,6 +4467,174 @@ Spec `docs/superpowers/specs/2026-11-28-agent-chat-tasks.md`; design `docs/scree
 - **Seats are written after a confirmed launch only** (no rollback exists): the record carries `seatOwed`; `settleSeatOf` (right after the start, and `reconcileSeats` on boot / every 60 s sweep) creates `seats/<id>.md` (`added_by: chat`) only if missing under `syncLock`, then `delegate.settleSeat` swaps `seatOwed` for `seatAdded`. A write failure keeps `seatOwed`.
 - **Records and Fleet.** `project`, `startedFrom`, `knowledgeProject`, `seatOwed` on the job; the completion text starts `Project: <name>` and the result carries project/branch/isolation. Fleet shows such a task as its own `task` row in its project (Running and Ended today, in the tree or not: `shapeFleetTasks` keeps chat tasks out of every conversation row's subs), `askedBy` is `{by:"agent-chat"}` ("Dev, in your conversation"). Needs you has `chatQuestions` (open `question` forms of every Team conversation): a red "Waiting on you" item under "Team" whose Open conversation button selects the conversation.
 - **Renderer.** `ChatTaskCards.tsx` (+ `chatTask.ts`) is one card family: the running and result cards (`RunCard` / `BackgroundResultCard` hand over a job with `startedFrom`), the "starting" card and the quiet "Not started" row from the `agent_start_task` tool part (`ToolCall`), with plain-language refusals (`friendlyRefusal`; the agent's own sentence is the tooltip). The words are Fleet's (`endedBadge` over the one `outcomeOfJob` in `src/shared/fleetOutcome.mjs`). Clear conversation opens already refused (`ClearBlockedModal`, a native `<dialog>` via `showModal()` like `StopTaskDialog`; jsdom tests use `installDialogPolyfill`) from the job store, an in-flight start, or the box's own refusal.
+
+## Task context report (`src/server/contextReport.mjs`)
+
+Spec `docs/superpowers/specs/2026-11-30-project-context-architecture.md` §4 step 1. Every background task records which instruction sources it started with and how
+big each was, so before/after for a set of tasks is a number, not a guess. **No model call; sizes only** (UTF-8 bytes; a "token" is bytes / 4, on purpose: a
+tokenizer is a dependency for a number only used to compare).
+
+- **Shape** `{ v:1, at, bytes, tokens, sources:[{ kind, bytes, name? }] }` (≤ 24 sources; the smallest fold into `other`). Kinds: `global-agents-md`, `agents-md`
+  (name = the file; the ones opencode loads at start for the task's folder: its own and every parent up to home, plus the global one; nested files that load later
+  when an agent reads another folder are not counted), `agent-instructions` (the agent's compiled prompt + skills index), `seat-brief`, `learned-preferences`,
+  `request`, `chat-excerpt`, `architect-context`, `job-boilerplate`, `run-prompt`, `knowledge-briefing`.
+- **Where.** A delegate job: `job.contextReport` (built in `startJobV2` by `taskContextReport`: the files of the task's execution folder, `input.contextParts` from the
+  caller, the rest of the prompt as `request`, everything the launch wrapped around it as `job-boilerplate`); it rides the existing wire (`delegate:list`) and a
+  follow-up round inherits it. A routine run: `run.contextReport`. A trial case: `cases[].contextReport` in the trial's `result.json` (kept out of the model-facing
+  trial view). Callers name the parts of their prompt through `dispatchContextParts` in `agents.mjs`.
+- **The knowledge briefing is added later**: the plugin fetches it after the launch, so `briefing.ack` calls `onApplied({sessionID, bytes})` and `index.mjs` hands
+  it to `delegateEngine.noteContextPart` / `agentTrials.noteContextPart` (idempotent, same kind replaced).
+- **Pull the numbers**: `node scripts/context-report.mjs [--state ~/.manta] [--kind task|routine|trial] [--agent dev] [--project manta] [--since <ms>] [--ids a,b] [--last N] [--json]`
+  (read-only; per-source totals, mean, max; records from before the report existed are counted apart).
+- **A trial case is given what a real task of that agent in that project is given**: `agents.trialDispatch` composes the same seat brief and learned rules,
+  the trial wraps it as a task is wrapped (limits, progress, final report), and the case's session is pinned to the PROJECT's briefing through `briefing.assign` (a
+  trial is an internal session, which gets none otherwise; the pin is memory-only and released with the case). Not repeated in a trial: the project's own "Actions in
+  this project" prompt list. Routine runs still get no briefing (shared-knowledge spec §7.1 excludes them; lifting that is a policy change, not a fix).
+
+## Where a handoff runs: `project` on `agent_handoff` (2026-11-30)
+
+The lead's own conversation lives in `~/.manta/agents/manta/home`, where nothing may run, so a handoff from it used to end in "Can't run a task inside Manta's own folders" (and Manta fell back to the generic `delegate`). Where a task RUNS is now decoupled from where the asking chat lives.
+
+- **`agent_handoff` takes an optional `project`** (an id from `agent_projects`), accepted from ANY chat the lead leads. Given → `chatProject` (the same verification as an agent's own start: `usableFolder` → registered path, realpath, existing directory, outside Manta's folders, read-only registry lookup naming that project) runs BEFORE any seat, learned rule or note of that project is read; the task runs in that folder with THAT project's seat (`ensureSeatInProject`), learned rules and knowledge pin (`knowledgeProject`, so the pin is awaited and a failure refuses the launch); the record carries `project` and `startedFrom: "lead-handoff"`; the result still returns to the asking chat (`parentSessionID`); worktree/branch are in the target's repo. Fleet (`hasOwnPlace`) shows it as its own row under the target project, "asked by Manta in <chat>" (`requestedBy: "manta"`).
+- **Omitted** in a project chat → unchanged (the chat's own folder/project, no `project`/`startedFrom`). A `project` naming the chat's OWN project is the same as omitted (the chat's folder, possibly a worktree, stays). Omitted in a chat inside Manta's own folders → `HANDOFF_NEEDS_PROJECT` ("Name the project: call agent_projects and pass its id as project"), except for the Architect (read-only; it still starts in the home folder).
+- **`continueJob`** keeps the stored task's project; no `project` needed, and one that disagrees is refused. Verified against the live call like every other argument (`project` is in `HANDOFF_VERIFY`).
+- **`agent_projects` also answers for the lead** (any chat it leads, `bindChat(..., {allowLead})`): ids and folders, no seats (`seats:false` on the wire). `agent_start_task` stays a specialist's own-conversation tool; the lead uses `agent_handoff`.
+- Limits kept: the target must be a project the box knows with a folder on this box; no arbitrary paths; never inside Manta's own folders; caller binding, lead-only, autonomy rules, plan mode and the Clear fence are untouched. Tests: `src/server/agentsHandoffProject.test.mjs`.
+
+## Agent suggestions — repeated work becomes an offer (`src/server/agentSuggestions.mjs`)
+
+Spec `docs/superpowers/specs/2026-11-28-research-layer.md` US4 / §6.5 / §6.6; design `docs/screens/research/` (decisions.md §17, §21–25).
+When the same KIND of work keeps being handed to Dev, Manta offers once — a card under its message — to make a dedicated agent or a skill.
+
+- **What counts.** Only NEW tasks for the built-in Dev: a lead's `agent_handoff` and a task Dev starts from its own conversation
+  (`noteDevTask` in `agents.mjs`, fire-and-forget after the launch). Other agents' tasks and `continueJob` rounds never count; a task
+  from Dev's own conversation counts towards a cluster but only a led chat's handoff can make the offer.
+- **The kind of work is NAMED by one cheap model call per handoff** (`briefLabel.mjs`: prompt v3, parser, `labelKey`/`sameKind`), run in the
+  background through `generateText` on `summaryModel.resolveCheapWriter(chat)` (Summary model, else the chat's own — the auto-rename path;
+  `pickCheapModel` no longer exists). The handoff never waits for it or fails because of it; a failed call = that handoff isn't counted.
+  Equal label keys (lowercase, filler dropped, light stemming) = same kind = one cluster. **Do NOT go back to word overlap or embeddings:
+  both were measured on the fixture and fail** (they measure the topic; spec §6.5 "Measures tried"). The call is made even with the
+  setting off (counting continues).
+- **AC-4.2 is a recorded-label replay.** `src/server/fixtures/briefSimilarity.json` (60 labelled pairs, never edit) is labelled by a live model
+  into `src/server/fixtures/briefLabels.json`; `briefLabel.test.mjs` replays it with no network. ANY change to the prompt, parser or matching
+  rule means bumping `LABEL_PROMPT_VERSION` and re-recording: `OPENCODE_PASSWORD=… node scripts/research/label-fixture.mjs --model <p>/<m>
+  --passes 4 [--append --seed N]` (uses only the session-less `POST /api/experimental/generate`; creates no session). The prompt's examples must
+  not be kinds of work from the fixture (a test checks).
+- **State** in `~/.manta/agents/.suggestions.json` (items ≤ 500 / clusters 90 days / offers) and the SEPARATE, never-pruned
+  `.suggestion-suppressions.json` ("Don't ask again"; keyed by label key; the labelling prompt is offered the suppressed labels so the model
+  keeps reusing the exact label). Both hold job ids and short labels, never brief text. A cluster of 3 within 30 days (3 since a "Not now"),
+  one offer per chat per day, three per box per week; a second "Not now" is for good; the setting is `agentSuggestions` in the box config
+  (absent = on; written by the generic `config:update`, validated boolean).
+- **One rule for an unreadable file (AC-4.10).** `createSuggestionStore` answers `null` for a file never written (a first use) and THROWS for one that
+  can't be read or parsed. Every entry point reads both stores through the one gate `loadBoth()` (never `loadDoc`/`loadSupp` alone): if either throws, the
+  feature does nothing (no labelling, no offers, `list` returns none, `act`/`seen` refuse, no sweep or post) and logs one line. A dismissed kind is
+  remembered only in the dismissals file, so reading a bad one as empty would offer it again — do not add a `.catch(() => null)` to a load.
+- **A label can only carry generic words (AC-4.9).** `validateLabel` / `sanitizeWhy` (`briefLabel.mjs`, vocabulary `briefLabelWords.mjs`) run on the server
+  before a handoff label, an offer label or a reason is stored or shown: plain lowercase words only; a handoff label is a known verb + a kind (2–4 words);
+  a word that is also in the task's brief must be a COMMON word (a name from the brief is rejected); an offer label uses only common words or words of
+  the cluster's own validated labels; then `screen` (index.mjs → `researchEngine.outsideCheck`) must pass. Rejected = not counted / no offer / reason
+  dropped. The replay test runs the validation over the recording (0 of 960 rejected). A new generic word the list lacks is added to `briefLabelWords.mjs`.
+- **Offers are durable.** Created after ONE check call (agent or skill? + a plain label); the renderer READS `agents:suggestions {sessionId}`
+  on chat open, when the chat becomes active, on every `resync` and on the `agentSuggestion*` bus hints — never only the event.
+  `agents:suggestion-seen` is sent when the card is ≥ 50 % on screen (IntersectionObserver; the transcript is virtualised); an offer never
+  seen for 7 days is withdrawn by the 60 s sweep and its cluster reopens.
+- **Accepting is retry-safe.** `agents:suggestion-act` writes `accept {state:"posting", messageId (pre-minted msg_…), text}` first, posts only if
+  `readMessageStrict` finds no message with that id (`delivery:"queue"` when the chat is busy), then marks it `posted`; failures back off
+  30 s → 8 min, 5 attempts then `failed` (Retry = the same call, same id). Recovery runs at boot, in the sweep and on every read of that chat;
+  `inFlight` ids stop two attempts in one process. The offer only POSTS A MESSAGE (origin unknown, not user-typed); Manta hands it to the Architect.
+- **Renderer.** `SuggestionCard.tsx` + the pure `agentSuggestion.ts` (all card states and words), `hooks/useAgentSuggestions.ts`; `Transcript`
+  places each card under its `anchorMessageId` (an undrawn anchor falls back to the last row). The setting is a Sessions toggle
+  (`settingsSchema.ts` `agentSuggestions`, group "Agents"). Existing boxes need nothing: the stores are created on first use and the engine
+  starts with the server.
+- Tests: `briefLabel.test.mjs`, `agentSuggestions.test.mjs`, `agentsSuggestions.test.mjs` (the handoff seam, AC-4.2b), `rpc.suggestions.test.mjs`,
+  `ChatPanel.suggestion.test.tsx`, `agentSuggestion.test.ts`, the Settings toggle in `Settings.test.tsx`.
+
+## Research layer — sources in Settings, one outside-query check, the base block (slices 1–2)
+
+Spec `docs/superpowers/specs/2026-11-28-research-layer.md` (source of truth: contracts §6, ACs §4). Slices 1–2 are the box side; the Settings
+page + profile line (slice 3) and the repeated-work suggestions (slice 4) are separate.
+
+- **ONE box-wide, ordered list of sources** — `src/server/researchSources.mjs`, store `~/.manta/research-sources.json` (`{version, migration:
+  {architect, at, notices}, sources[]}`; array order IS priority; atomic writes, one mutex; `rows()` / `list()` are lock-free reads so an agent
+  recompile called from a mutation can read the store). Built-in rows carry only `{id, kind:"builtin", enabled}` (names / descriptions from
+  `src/shared/researchSources.mjs`, default order `web, github, packages, stackoverflow, hn, reddit, arxiv, x`); a built-in missing from the file
+  is added enabled at its default place on read (FR-011). User rows are `architectSources.mjs` sources + `{kind, enabled, addedBy, addedAt}`;
+  validation, credential rules (`{secret:NAME}` only; scanner over every literal; unreadable store/scanner REFUSES) and execution are the
+  existing ones. `SOURCES_MAX` is 20; `BASE_SOURCE_IDS` gained `packages` / `stackoverflow`; `LEGACY_BASE_SOURCE_IDS` is FROZEN at the old set.
+  Channels `research:sources-list|save|test` (rpc.mjs; refusals are RETURNED `{ok:false, error, id?}`); hint `research.sources.updated`;
+  every save recompiles the agents (`onChange` = `agents.sync()`, a config reload at most, never a restart) and clears the migration notices.
+  **A damaged or unreadable file never reads as "the defaults"** (that would turn the web and every removed source back on): `rows()` / `enabledRows()` /
+  `webEnabled()` throw a `SourcesError` (a ResearchError with a safe sentence: searches are refused with it, the outside check relays it, the compiled
+  prompts say the sources couldn't be read), `list()` returns `{sources: [], notices: [], error}`; a missing file is the defaults. The user's own save over a
+  CORRUPT file keeps it as `research-sources.json.corrupt-<ms>` (never over an earlier copy); a file that can't be read at all is never touched.
+- **Migration of the Architect's `sources:`** runs at every boot after `agents.init()` (`researchSources.migrate()`, idempotent, never fatal):
+  RAW value read from the agent.md (`agents.readArchitectSources`; the parser no longer reads the key) → parsed against the OLD id set → ids that
+  collide with a new built-in renamed `-mine` (`-mine-2`, … deterministic) → every source forced private → validated against the NEW rules →
+  written first, state `pending-strip` → the key stripped from the Architect's file as a recorded `migration` change (`agents.stripArchitectSources`,
+  a version snapshot, Restore works, NOT gated by "Change an agent") → `done`. A failed strip is retried each boot; the import never repeats.
+  `agent_change` / `agent_propose` with `draft.sources` are refused: "Research sources are set in Settings → Research sources".
+- **The outside-query check** — `src/server/research/outsideQuery.mjs`, ONE function (`createOutsideCheck`), called in-process by
+  `research_search` (every built-in, every user source not marked private, `skills`) and `research_fetch`, and over `POST
+  /api/research/outside-check {sessionID, tool, input:{query}|{url}}` by the plugin hook. It checks the WHOLE query / the WHOLE URL (user-info,
+  host, every decoded path segment, query names and values, fragment) for a secret (store values + the secret scanner), an absolute path or the
+  session folder, an e-mail, a private address / internal host name (`*.local|internal|lan|corp|home.arpa`, RFC 1918 / link-local / loopback), and
+  6+ words copied from a private answer of that session. Refusal sentence is fixed; recorded as `{kind, tool}` only; FAILS CLOSED
+  ("Couldn't check this query for private material; try again"). Decisions: an IP-literal DESTINATION host is exempt from the private-address test
+  (nothing is sent to a resolver), an internal host NAME as destination is not; a `home|Users|Volumes/<a>/<b>` run in a URL path counts as a home
+  directory. The check lives in the ONE chokepoint every research request goes through, the engine's wrapped `hop` (an AsyncLocalStorage context set by each tool): fetch redirect hops, every built-in adapter, non-private user URL sources, Exa, Jina and GitHub are all checked per request, redirect hops included, and a request made outside any tool context is checked by default; only a source marked private (it may receive private material) and Settings → Test skip it. GitHub / Exa / Jina are single-hop (a 3xx is an error, never followed). Settings →
+  Test on a user source or a built-in is a person's own query and skips the check; Test on the `web` row runs it (as `research_search`, so a
+  switched-off row can still be tried) and then OpenCode's own `POST /api/websearch` (`oc.webSearch`; the default provider; proven in the e2e). Turning the `web` source off is answered by the same check for
+  `websearch` ("The source "web" is turned off in Settings → Research sources") — one mechanism for every session kind (Manta's own chat is not an
+  agent block, so permission rules would have missed it); this replaces the spec's "`websearch: deny` in agent blocks" sentence.
+- **Built-in web tools are guarded by the plugin's blocking `execute.before` hook** (`docs/opencode-plugins-v2/manta/lib/webGuard.ts`, registered
+  in `index.ts`, FIRST, outside the fail-open block: once registered it fails closed; if it can't be registered the tool transform REPLACES
+  `websearch` / `webfetch` with tools that refuse every call (`refuseWebTool`), so an unguarded web tool is never left standing). PROVEN on the pinned 2.0.30 binary by
+  `scripts/opencode-v2/web-guard.e2e.mjs` (a harness-only companion plugin gives `websearch` a provider that talks to a LOCAL recording server;
+  a scripted model calls both tools with a secret in the query / only in the URL path, in a lead chat, an agent task, an agent conversation and a
+  plain session; the recording server sees nothing; clean calls get through; web off and manta-server down refuse). **Re-run it on every
+  OpenCode pin bump** — it is what makes the hook, and not the routed fallback of §6.3a, the shipped path. Not guarded: `curl` in a shell, MCP
+  servers (said in the rule).
+- **Who may research (`agents.bindResearcher`)**: (1) the child of that agent's RUNNING job (today), (2) Manta leading a chat (`classify` = `led`,
+  any agent of that chat, project = the chat folder's), (3) an agent's OWN conversation (`ownChat`, only as that agent; the Architect has none).
+  Anything else: "Only Manta and its agents can use this tool". User sources are open to all of them; `skills` stays the Architect's. Answers of a
+  chat are stored per chat session id under the same `~/.manta/research` store and its 30-day / 200 MB sweep.
+- **The base block** (`src/server/researchBlock.mjs`, marker `<!-- manta:base v1 -->`): the ENABLED sources in priority order, each labelled
+  private ("use it, never quote it or name it") or outside, the search-first rule (placeholder wording; the Architect writes the final text), and
+  `RESEARCH_GUIDANCE`. `compileAgentPrompt({body, skills, base})` appends it to every agent's `.compiled.md` (and a trial's compiled prompt);
+  the lead's chats get it appended to the lead brief (`agents.leadBrief`); Manta's own `agent.md` is untouched. Task prompts no longer carry a
+  second copy (`withResearchGuidance` is gone). A change to the sources recompiles all agents (the lead brief is cached per chat by the plugin:
+  it follows on a new chat or after a compaction, like the roster).
+- **Adapters and cost controls** (`research.mjs`): `packages` (`<system>:<name>` → deps.dev v3 default version + licence + advisories +
+  deprecation + newest versions; a bare word → npm registry search), `stackoverflow` (Stack Exchange 2.3: stops for the day at `quota_remaining` 0,
+  honours `backoff` and `throttle_violation`); arXiv 1 request / 3 s and GitHub 10 / min through **p-throttle** (box-wide; a queue longer than 3 is
+  a refusal, not a wait); one 10-minute answer cache for identical built-in queries. **Per-turn caps** (§10): at most 30 `research_search` and 40
+  `research_fetch` calls (counted apart) per task round / chat turn; the binding names the turn (`turnKey` = session + job + the user message the call
+  answers for a task, session + user message for a chat; `scope` round|turn), counters live in memory, a binding without a turn isn't capped.
+- **The page and the profile line (slice 3, renderer).** Settings → **Research sources** (section `research`, AGENT group, right after Knowledge, wide) is
+  `src/renderer/settings/ResearchSourcesCard.tsx` + `ResearchSourceDialog.tsx` over the pure `researchSourcesView.ts`; design `docs/screens/research/`
+  (sources.html, decisions.md). It reads `research:sources-list` and every change (switch, ↑/↓, Add, Edit, Remove) sends the WHOLE ordered list through
+  `research:sources-save`; a refusal puts the list back and says why. Rules worth keeping:
+  - **No drag handle.** Reordering is the ↑/↓ buttons only (a grip with no drag behind it would be a dead control); the position is a plain number.
+    Rows are keyed so the existing nodes move; one `role="status"` line announces a move; focus stays on the pressed arrow (or the other one at an end).
+  - **The list is applied locally after a save, not refetched** (the box clears the migration notices on every save, so local notices become `[]`);
+    a source just saved gets its missing secrets from the shared secret NAMES (`secretsList`), never values.
+  - **Migration notices are the box's own sentences**, shown verbatim as list items under a lead line built from the rows with `addedBy:"migration"`.
+    Hiding the note is per device (`localStorage` `manta:researchNoticeHidden` holds the notes text, so changed notes show again).
+  - **The form** (native `<dialog>`, `Segmented` for program/address, `Checkbox` for Private) checks at the field after interaction (`validateDraft`, mirrors
+    `validateSource`); a credential-looking value is marked at the value only for credential-named headers/variables, the scanner's refusal shows in the footer.
+    "Manage secrets" / "Add it in Secrets" leave for Settings → Secrets (`SecretsSettings` takes `addKey` to open its add form on that name); the half-typed
+    form is kept in module memory and the dialog reopens on it when the page is back.
+  - **`agents:profile` carries `researchLine`** (`{sources, library|null}`; NOT `research`, which is the library-entries array). `researchLibrary.stats(slug)`
+    counts entries and what `checkedBy` that agent. `AgentResearch` draws it at the top of the Research tab (read-only, link = `manta-open-settings` with
+    `{section:"research"}`); an older box (no field) draws nothing.
+  - **Demo**: `?demo&desktop&state=research[&variant=migrated|renamed|fresh|loading|error|unsupported|missing|weboff|limit|savefail]` opens Settings on the page
+    over `api/demoResearch.ts` (a small in-memory box; saves persist for the page session). The profile line shows in `?demo&desktop&state=agents&researchLine`
+    (opt-in so the committed agents baselines don't move).
+  - Tests: `ResearchSourcesCard.test.tsx` (every AC of the page), `researchSourcesView.test.ts`, the Research block in `Settings.test.tsx`,
+    `AgentResearch.test.tsx` (the line), `demoResearch.test.ts`, server `researchLibrary.test.mjs` (stats) and `agentsScreens.test.mjs` (researchLine).
+- **Tests**: `outsideQuery.test.mjs`, `researchSources.test.mjs`, `research.test.mjs`, `researchBlock.test.mjs`, `agentsResearch.test.mjs`
+  (bindings, base block, migration halves, first-boot convergence), `scripts/opencode-v2/web-guard.test.mjs` (the hook, pure) and the
+  `web-guard.e2e.mjs` probe (binary).
 
 ## Open work (as of 2026-05-18)
 
@@ -4385,4 +4663,5 @@ Spec `docs/superpowers/specs/2026-11-28-agent-chat-tasks.md`; design `docs/scree
 ## Project rules (managed by Manta)
 
 - Reuse existing UI components such as the chat composer and remove what doesn't fit instead of building new ones, keep the model picker defaulting to the agent's model but overridable, and deliver a real clickable mockup when one is requested. — User corrected three UI delivery choices: component re…
+- When summarizing fleet projects, pass each project's routines and scheduled tasks to the summarizer as context and produce one full relevant summary with no separate scheduled-work section, special status, or fixed wording. — The user repeatedly asked for one context-complete summary instead of a s…
 <!-- manta:knowledge:end -->

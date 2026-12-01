@@ -26,6 +26,7 @@ import { readJsonSync, writeJsonAtomic, createMutex } from "./jsonStore.mjs";
 import { startPoller } from "./startPoller.mjs";
 import { withInternalMarker } from "./internalSessionMarker.mjs";
 import { permissionKeysFor, mintSessionId } from "./delegate.mjs";
+import { buildReport, bytesOf, instructionFiles } from "./contextReport.mjs";
 import { deriveProjectName, slugifyProjectName, uniqueSessionName } from "../shared/projectName.mjs";
 import { firstCronMatchAtOrAfter, validateCron as validateFollowupCron } from "./schedule.mjs";
 
@@ -665,6 +666,8 @@ export function createRoutinesEngine(deps) {
     config = async () => ({}),
     generateText = async () => "",
     agents = null,
+    // the AGENTS.md files opencode loads for a folder, with sizes (the context report of a run); a failure is only logged
+    contextFiles = (dir) => instructionFiles({ directory: dir, home }),
     getJob = async () => null,
     schedule = { listJobs: async () => [], createJob: async () => ({ ok: false, error: "follow-ups are unavailable" }), deleteJob: async () => ({ ok: true, deleted: false }) },
     log = (...a) => console.warn(...a),
@@ -967,6 +970,58 @@ export function createRoutinesEngine(deps) {
           lastRun: last ? { status: last.status, outcome: last.report?.outcome ?? null, title: last.report?.title ?? last.error ?? null } : null,
         };
       });
+  }
+
+  /**
+   * What the Projects overview's summary writer is told about scheduled work (spec 2026-11-29-fleet-projects-overview.md §13.2): the ENABLED
+   * routines that run on their own (Manta's housekeeping kinds, disabled ones and a routine moved into a chat are not among them — a moved
+   * one is its follow-up) with their last run, and the ENABLED scheduled tasks (follow-ups) with the chat each runs in. The folder of each is
+   * returned as it is; mapping it to a project is the caller's (the same `projectOfDir` the Fleet read uses). Read-only.
+   * @returns {Promise<{routines: Array<{id: string, name: string, cron: string, directory: string, nextAt: number|null, lastRun: {id: string, status: string, title: string|null}|null}>,
+   *   followups: Array<{id: string, label: string, chat: string, cron: string, recurring: boolean, sessionID: string, directory: string, nextAt: number|null}>}>}
+   */
+  async function scheduledWork() {
+    const [store, projs, jobs] = await Promise.all([readStore(), projects(), followupJobs()]);
+    const routines = store.routines
+      .filter((r) => r.enabled !== false && !isInternalKind(r.kind) && r.destination?.type !== "session")
+      .map((r) => {
+        let last = null;
+        for (const run of store.runs) if (run.routineId === r.id && (!last || run.seq > last.seq)) last = run;
+        return {
+          id: r.id,
+          name: r.name,
+          cron: r.cron,
+          directory: r.directory ?? "",
+          nextAt: r.nextRunAt ?? null,
+          lastRun: last ? { id: last.id, status: last.status, title: last.report?.title ?? null } : null, // a REPORT's title only: a run's raw error text goes to a model nowhere
+        };
+      });
+    const live = (jobs ?? []).filter((j) => !j.disabled);
+    const directoryOf = new Map(live.map((j) => [j.id, j.directory ?? ""]));
+    const followups = (await followupRows(live, projs)).map((row) => ({
+      id: row.id,
+      label: row.label,
+      chat: row.sessionName ?? "a chat",
+      cron: row.cron,
+      recurring: row.recurring,
+      sessionID: row.sessionID,
+      directory: directoryOf.get(row.id) ?? "",
+      nextAt: row.nextFireAt,
+    }));
+    return { routines, followups };
+  }
+
+  /**
+   * The runs in flight (running or waiting on an answer) by their session id → the instant the run started (the run's own `startedAt`),
+   * for the Fleet page's "how long" of a row whose session is a routine run. Read-only; a run with no recorded start is left out.
+   * @returns {Promise<Record<string, number>>}
+   */
+  async function liveRunStarts() {
+    const out = {};
+    for (const run of (await readStore()).runs) {
+      if ((run.status === "running" || run.status === "needs_input") && run.sessionID && Number.isFinite(run.startedAt) && run.startedAt > 0) out[run.sessionID] = run.startedAt;
+    }
+    return out;
   }
 
   // ---- CRUD ------------------------------------------------------------------
@@ -1361,6 +1416,26 @@ export function createRoutinesEngine(deps) {
     if (worktree) await removeWorktreeIfClean(worktree);
   }
 
+  /** What this run's session starts with and how big each source is (contextReport.mjs). Sizes only; a failed folder read is logged, not fatal. */
+  async function runContextReport({ cwd, openingText, seat, instructionsBytes }) {
+    let files = [];
+    try {
+      files = await contextFiles(cwd);
+    } catch (e) {
+      log("[routines] couldn't measure the instruction files of a run:", e?.message ?? e);
+    }
+    const seatBytes = seat ? bytesOf(seat) : 0;
+    return buildReport({
+      now: now(),
+      files,
+      parts: [
+        { kind: "agent-instructions", bytes: instructionsBytes },
+        { kind: "seat-brief", bytes: seatBytes },
+        { kind: "run-prompt", bytes: Math.max(0, bytesOf(openingText) - seatBytes) },
+      ],
+    });
+  }
+
   /** §4.2 steps 2–6. Every failure is a human sentence on a `failed` run; nothing falls back to the user's checkout. */
   async function startRun(run, routine) {
     if (isInternalKind(routine.kind)) return startRefreshRun(run, routine);
@@ -1396,6 +1471,7 @@ export function createRoutinesEngine(deps) {
       // sends exactly this, whatever the routine, the agent or the project brief say by then.
       let agentKey = null;
       let seat = "";
+      let instructionsBytes = 0;
       let unavailable = null;
       if (routine.agent) {
         const found = agents ? await agents.routineAgent(routine.agent, routine.directory).catch(() => null) : null;
@@ -1404,12 +1480,14 @@ export function createRoutinesEngine(deps) {
         if (found) {
           agentKey = found.key;
           seat = found.seat ?? "";
+          instructionsBytes = Number.isFinite(found.instructionsBytes) ? found.instructionsBytes : 0;
         } else {
           unavailable = routine.agent;
         }
       }
       const openingText = buildOpeningText(buildRunPrompt(routine, run.memoryAtStart, run), { seat, unavailable });
-      if (!(await patchRun(run.id, { agentKey, openingText }))) {
+      const contextReport = await runContextReport({ cwd, openingText, seat, instructionsBytes });
+      if (!(await patchRun(run.id, { agentKey, openingText, contextReport }))) {
         if (worktree) await removeWorktreeIfClean(worktree);
         return;
       }
@@ -2134,6 +2212,8 @@ export function createRoutinesEngine(deps) {
     summary,
     get,
     list,
+    scheduledWork,
+    liveRunStarts,
     create,
     createInternal,
     update,

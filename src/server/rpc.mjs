@@ -587,6 +587,10 @@ export function buildHandlers({
   delegateView = null,
   // Agents engine (src/server/agents.mjs). Null when not wired (tests): the `agents:*` channels then answer a sentence.
   agents = null,
+  // The agent-suggestion engine (src/server/agentSuggestions.mjs): the `agents:suggestion*` channels. Null when not wired (tests): they answer a sentence.
+  suggestions = null,
+  // The box-wide research sources store (src/server/researchSources.mjs). Null when not wired (tests): the `research:sources-*` channels answer 503.
+  researchSources = null,
   progress,
   voiceNotes,
   contextLimitFor = () => null,
@@ -1014,6 +1018,32 @@ export function buildHandlers({
     }
   };
 
+  // Agent suggestions (docs/superpowers/specs/2026-11-28-research-layer.md §6.6): an engine refusal is a returned `{ok:false,error}`; anything
+  // thrown is logged and answered with a safe sentence.
+  const suggestionsCall = async (route, fn) => {
+    if (!suggestions) throw Object.assign(new Error("Suggestions aren't available on this box yet."), { rpcStatus: 503 });
+    try {
+      return await fn(suggestions);
+    } catch (e) {
+      if (typeof e?.rpcStatus === "number") throw e;
+      console.warn(`[agent-suggestions] ${route} failed:`, e?.message ?? e);
+      throw Object.assign(new Error("Something went wrong on the box — try again."), { rpcStatus: 500 });
+    }
+  };
+
+  // Research sources (research layer spec §6.6): a validation refusal is RETURNED as `{ ok:false, error }`; a store that can't be read carries
+  // its own safe sentence and status; anything else is logged and answered with a safe literal (an fs error would put a path on the screen).
+  const researchCall = async (route, fn) => {
+    if (!researchSources) throw Object.assign(new Error("Research sources aren't available on this box yet."), { rpcStatus: 503 });
+    try {
+      return await fn(researchSources);
+    } catch (e) {
+      if (typeof e?.rpcStatus === "number") throw e;
+      console.warn(`[research] sources ${route} failed:`, e?.message ?? e);
+      throw Object.assign(new Error("Something went wrong on the box — try again."), { rpcStatus: 500 });
+    }
+  };
+
   // Autonomy settings (Agents Phase 3): the user's own answers, read strictly from disk and written through the one
   // config writer. A refusal with a status passes through; anything else is a safe sentence (no path on the screen).
   const autonomyCall = async (route, fn) => {
@@ -1132,6 +1162,9 @@ export function buildHandlers({
         const merged = bad ? { ok: false, error: bad } : validateAndMergeBackgroundWork((await local.configGet())?.backgroundWork, part);
         if (!merged.ok) throw Object.assign(new Error(merged.error), { rpcStatus: 400 });
         patch = { ...rest, backgroundWork: merged.value };
+      }
+      if (patch?.agentSuggestions !== undefined && typeof patch.agentSuggestions !== "boolean") {
+        throw Object.assign(new Error("agentSuggestions must be true or false"), { rpcStatus: 400 });
       }
       if (patch?.handoffMode !== undefined && !["auto", "suggest", "off"].includes(patch.handoffMode)) {
         throw new Error('handoffMode must be "auto", "suggest" or "off"');
@@ -2868,6 +2901,11 @@ export function buildHandlers({
     // ---- shared knowledge (src/server/knowledge/; spec docs/superpowers/specs/2026-11-16-shared-knowledge.md §11.6) ----
     ...buildKnowledgeChannels(knowledge),
 
+    // ---- research sources (research layer; src/server/researchSources.mjs): the box-wide list agents search ----
+    "research:sources-list": () => researchCall("list", (r) => r.list()),
+    "research:sources-save": (input) => researchCall("save", (r) => r.save(input)),
+    "research:sources-test": (input) => researchCall("test", (r) => r.test(input)),
+
     // ---- agents, Phase 1 (src/server/agents.mjs; wire types AgentInfo & co in src/shared/types.ts) ----
     "agents:list": () => agentsCall("list", (a) => a.list()),
     "agents:create": (input) => agentsCall("create", (a) => a.create(input)),
@@ -2898,6 +2936,8 @@ export function buildHandlers({
     "agents:needs-you": () => agentsCall("needs-you", (a) => a.needsYou()),
     // Fleet redesign (2026-11-28): the Fleet page's one read — running / paused-by-you tasks and today's ended ones
     "agents:tasks": () => agentsCall("tasks", (a) => a.fleetTasks()),
+    // the Projects page's refresh icon: rewrite one project's summary now; resolves when the write has settled ({ok} or {ok:false, error})
+    "agents:project-summary-refresh": (input) => agentsCall("project-summary-refresh", (a) => a.refreshProjectSummary(input)),
     "agents:review-done": (input) => agentsCall("review-done", (a) => a.reviewDone(input && typeof input === "object" ? input.jobId : input)),
     "agents:fleet": () => agentsCall("fleet", (a) => a.fleet()),
     "agents:fleet-seen": () => agentsCall("fleet-seen", (a) => a.fleetSeen()),
@@ -2910,6 +2950,10 @@ export function buildHandlers({
     "agents:refresh-set": (input) => agentsCall("refresh-set", (a) => a.refreshSet(input)),
     "agents:task-research": (input) => agentsCall("task-research", (a) => a.taskResearch(input)),
     "agents:projects": () => agentsCall("projects", (a) => a.projects()),
+    // The "this might deserve an agent" card: read on chat open and every reconnect, acknowledged once rendered, answered once
+    "agents:suggestions": (input) => suggestionsCall("suggestions", (s) => s.list({ sessionId: typeof input?.sessionId === "string" ? input.sessionId : "" })),
+    "agents:suggestion-seen": (input) => suggestionsCall("suggestion-seen", (s) => s.seen({ id: input?.id, sessionId: input?.sessionId })),
+    "agents:suggestion-act": (input) => suggestionsCall("suggestion-act", (s) => s.act({ id: input?.id, action: input?.action })),
     // Architect v2 Stage 1: a trial run of a drafted agent (cases and what they did) and one case's transcript, a window at a time
     "agents:trial": (input) => agentsCall("trial", (a) => a.trial(input)),
     "agents:trial-transcript": (input) => agentsCall("trial-transcript", (a) => a.trialTranscript(input)),

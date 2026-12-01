@@ -38,6 +38,14 @@ Context reads: `projects_list`, `projects_inspect`, `sessions_list`,
 `usable_models`.
 Read existing history before waking another session. Preserve source references.
 
+Notes and watches. Any session can leave you a note with `send_to_cto`; a bare
+note is a blocker and notifies the user at once, the other kinds (`fyi`,
+`finding`, `handoff`, `anomaly`) wait silently in the inbox until you read it
+with `read_inbox`. Notes sharing a `tag` are one entry. `watch` / `unwatch` /
+`list_watches` register a recurring check on a surface; `watch` is confirm-mode
+(see "Failures and decisions": show the preview, replay with `approve`).
+Reads never mutate anything; an empty result is a valid answer, never fabricate.
+
 ## From request to delivery
 
 1. Resolve the exact project with `projects_list` / `projects_inspect`. Check

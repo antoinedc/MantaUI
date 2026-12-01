@@ -12,7 +12,7 @@
 //   cp <repo>/docs/opencode-tools/manta-auth.ts ~/.config/opencode/tools/manta-auth.ts
 // then `systemctl --user restart opencode-serve` so opencode re-scans tools/.
 //
-// This tool is a THIN registrar (see docs/opencode-tools/AGENTS.md). It
+// This tool is a THIN registrar (see docs/opencode-tools/GUIDANCE.md). It
 // validates the proposal and POSTs it to manta-server (127.0.0.1:8787, same
 // box — no SSH hop), which owns the durable queue and the gatekeeper
 // (src/server/ctoFacts.mjs). execute() returns promptly with the gatekeeper

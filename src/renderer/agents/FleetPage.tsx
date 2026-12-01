@@ -10,9 +10,10 @@
 // disabled with the reason as their title.
 
 import { useEffect, useRef, useState } from "react";
-import type { FleetEnded, FleetTask, FleetTasks, NeedsYou } from "../../shared/types";
+import type { FleetEnded, FleetTask, FleetTasks, NeedsYou, ProjectSummaryRefreshResult } from "../../shared/types";
 import { AgentsHeader } from "./AgentsParts";
 import { Segmented } from "../Segmented";
+import { SlidePanel } from "../SlidePanel";
 import { AGE_TICK_MS, nowMs, useClockTick } from "../clock";
 import { findJobById } from "../jobProgress";
 import { usePackageAgents } from "../packageAgents";
@@ -21,7 +22,8 @@ import { errText } from "./agentsView";
 import { FleetDetails, type DetailsItem } from "./FleetDetails";
 import { AgentWho, EndedRow, EndedSection, TaskGroupView, TaskRow } from "./FleetRows";
 import { StopTaskDialog } from "./StopTaskDialog";
-import { fallbackAgentName, fleetHeaderCounts, groupTasks, isTaskRow, needsTop, readBanner, readFleetBy, resumeBlockedReason, rowKey, saveFleetBy, type FleetBy } from "./fleetView";
+import { ProjectsView } from "./FleetProjects";
+import { buildProjectsOverview, fallbackAgentName, fleetHeaderCounts, groupTasks, isTaskRow, needsTop, readBanner, readFleetBy, resumeBlockedReason, rowKey, saveFleetBy, type FleetBy } from "./fleetView";
 import { useAfter, type AgentsRead } from "./useAgentsRead";
 import { useOpenTask } from "./useOpenTask";
 import { AgentBadge } from "../AgentBadge";
@@ -88,7 +90,6 @@ export function FleetPage({
   const { agents } = usePackageAgents();
   const offline = useBoxOffline();
   const jobs = useStore((s) => s.jobs);
-  const skews = useStore((s) => s.jobSkew);
   const projects = useStore((s) => s.projects);
   useClockTick(AGE_TICK_MS);
   const now = nowMs();
@@ -186,11 +187,28 @@ export function FleetPage({
     }
   };
 
+  // The refresh icon needs both halves: a box that says it can (`summaryRefresh`) and a client with the call. The box answers when the write has settled.
+  const canRefreshSummary = data?.summaryRefresh === true && typeof window.api?.agentsProjectSummaryRefresh === "function";
+  const refreshSummary = async (slug: string): Promise<ProjectSummaryRefreshResult> => {
+    try {
+      const res = await window.api.agentsProjectSummaryRefresh({ slug });
+      if (!res?.ok) return { ok: false, error: res?.error || "The box didn’t say why it couldn’t refresh the summary." };
+      await tasks.reload();
+      if (!res.alreadyWriting) setAnnounce("Summary refreshed");
+      return res;
+    } catch (e) {
+      void tasks.reload();
+      return { ok: false, error: `Couldn’t refresh the summary: ${errText(e)}` };
+    }
+  };
+
   const banner = readBanner({ connected: !offline, hasData: !!data, error: tasks.error, refreshError: tasks.refreshError, updatedAt: tasks.updatedAt }, "Fleet");
   const resumeBlocked = data ? resumeBlockedReason(data.full, data.cap) : null;
-  const top = needsTop(needs.data, agentName);
-  const groups = data ? groupTasks(data.running, by, agentName) : [];
-  const counts = data ? fleetHeaderCounts(data.running) : "";
+  // Projects, on a box that sends `projects`: the director's overview (FleetProjects.tsx). An older box, and the Agents view, keep today's rows.
+  const overview = data && by === "projects" ? buildProjectsOverview({ tasks: data, needs: needs.data, agentName }) : null;
+  const top = overview ? null : needsTop(needs.data, agentName);
+  const groups = data && !overview ? groupTasks(data.running, by, agentName) : [];
+  const counts = data ? (overview ? overview.header : fleetHeaderCounts(data.running)) : "";
 
   const rowFor = (t: FleetTask) => (
     <TaskRow
@@ -199,6 +217,7 @@ export function FleetPage({
       by={by}
       info={infoOf(t.agentSlug)}
       now={now}
+      selected={detailKey === rowKey(t)}
       offline={offline}
       resumeBlocked={resumeBlocked}
       openBusy={busyId === rowKey(t)}
@@ -212,7 +231,7 @@ export function FleetPage({
     />
   );
   const endedRow = (e: FleetEnded) => (
-    <EndedRow key={rowKey(e)} task={e} info={infoOf(e.agentSlug)} now={now} offline={offline} openBusy={busyId === rowKey(e)} canOpen={canOpen(e)} onDetails={setDetailId} onOpen={(row) => void openRow(row)} />
+    <EndedRow key={rowKey(e)} task={e} info={infoOf(e.agentSlug)} now={now} selected={detailKey === rowKey(e)} offline={offline} openBusy={busyId === rowKey(e)} canOpen={canOpen(e)} onDetails={setDetailId} onOpen={(row) => void openRow(row)} />
   );
 
   return (
@@ -268,11 +287,6 @@ export function FleetPage({
                     </span>
                     <span className="whitespace-nowrap text-label font-medium text-accent-tx">Review →</span>
                   </button>
-                ) : data.running.length > 0 ? (
-                  <p data-testid="fleet-calm" className="m-0 mb-8 flex items-start gap-2 text-label leading-snug text-text-muted">
-                    <span aria-hidden="true" className="mt-[6px] h-2 w-2 shrink-0 rounded-full bg-ok" />
-                    <span>Nothing needs you right now.</span>
-                  </p>
                 ) : null}
 
                 {openError && (
@@ -281,66 +295,73 @@ export function FleetPage({
                   </p>
                 )}
 
-                {data.running.length > 0 ? (
-                  groups.map((g) => {
-                    const id = `fleet-g-${g.key || "none"}`;
-                    return (
-                      <TaskGroupView
-                        key={g.key}
-                        group={g}
-                        id={id}
-                        heading={
-                          by === "agents" ? (
-                            <>
-                              <AgentBadge size="md" agent={{ name: g.label, slug: g.key, color: infoOf(g.key)?.color ?? null }} />
-                              {g.label}
-                            </>
-                          ) : (
-                            g.label
-                          )
-                        }
-                      >
-                        {g.tasks.map(rowFor)}
-                      </TaskGroupView>
-                    );
-                  })
+                {overview ? (
+                  <ProjectsView overview={overview} now={now} offline={offline} infoOf={infoOf} canOpen={canOpen} busyId={busyId} onDetails={setDetailId} onOpen={(row) => void openRow(row)} onOpenNeeds={onOpenNeeds} onRefreshSummary={canRefreshSummary ? refreshSummary : undefined} />
                 ) : (
-                  <div data-testid="fleet-empty" className="max-w-[540px] pb-2 pt-4">
-                    <h2 className="m-0 mb-1 text-body font-semibold tracking-[-0.01em] text-text">Nothing is being worked on</h2>
-                    <p className="m-0 text-body leading-normal text-text-muted">Ask Manta for something in a chat, or mention an agent with @. Work shows up here while it’s in progress.</p>
-                  </div>
-                )}
+                  <>
+                  {data.running.length > 0 ? (
+                    groups.map((g) => {
+                      const id = `fleet-g-${g.key || "none"}`;
+                      return (
+                        <TaskGroupView
+                          key={g.key}
+                          group={g}
+                          id={id}
+                          heading={
+                            by === "agents" ? (
+                              <>
+                                <AgentBadge size="sm" agent={{ name: g.label, slug: g.key, color: infoOf(g.key)?.color ?? null }} />
+                                {g.label}
+                              </>
+                            ) : (
+                              g.label
+                            )
+                          }
+                        >
+                          {g.tasks.map(rowFor)}
+                        </TaskGroupView>
+                      );
+                    })
+                  ) : (
+                    <div data-testid="fleet-empty" className="max-w-[540px] pb-2 pt-4">
+                      <h2 className="m-0 mb-1 text-body font-semibold tracking-[-0.01em] text-text">Nothing is being worked on</h2>
+                      <p className="m-0 text-body leading-normal text-text-muted">Ask Manta for something in a chat, or mention an agent with @. Work shows up here while it’s in progress.</p>
+                    </div>
+                  )}
 
-                <EndedSection ended={data.ended} renderRow={endedRow} />
+                  <EndedSection ended={data.ended} renderRow={endedRow} />
+                  </>
+                )}
               </>
             ) : null}
           </div>
         </div>
-        {detail && (
-          <div ref={detailRef} className="w-[400px] shrink-0 overflow-y-auto [@container(max-width:719px)]:w-full">
-            <FleetDetails
-              item={detail}
-              info={infoOf(detail.task.agentSlug)}
-              storeJob={isTaskRow(detail.task) ? findJobById(jobs, detail.task.jobId) : undefined}
-              skew={skews[detail.task.jobId] ?? skewOf(skews, jobs, detail.task.jobId)}
-              now={now}
-              chatName={chatNameOf(detail.task.askedBy.by === "manta" ? detail.task.askedBy.sessionId : null)}
-              offline={offline}
-              resumeBlocked={resumeBlocked}
-              openBusy={busyId === rowKey(detail.task)}
-              canOpen={canOpen(detail.task)}
-              actionBusy={actionBusy === detail.task.jobId}
-              busyJobId={actionBusy}
-              error={errors[detail.task.jobId] ?? null}
-              errors={errors}
-              agentName={agentName}
-              onClose={() => setDetailId(null)}
-              onOpen={(row) => void openRow(row)}
-              onStop={setStopTarget}
-              onResume={(t) => void resume(t)}
-            />
-          </div>
-        )}
+        <SlidePanel open={detail != null} testId="fleet-details-panel">
+          {detail && (
+            <div ref={detailRef} className="h-full overflow-y-auto">
+              <FleetDetails
+                item={detail}
+                info={infoOf(detail.task.agentSlug)}
+                storeJob={isTaskRow(detail.task) ? findJobById(jobs, detail.task.jobId) : undefined}
+                now={now}
+                chatName={chatNameOf(detail.task.askedBy.by === "manta" ? detail.task.askedBy.sessionId : null)}
+                offline={offline}
+                resumeBlocked={resumeBlocked}
+                openBusy={busyId === rowKey(detail.task)}
+                canOpen={canOpen(detail.task)}
+                actionBusy={actionBusy === detail.task.jobId}
+                busyJobId={actionBusy}
+                error={errors[detail.task.jobId] ?? null}
+                errors={errors}
+                agentName={agentName}
+                onClose={() => setDetailId(null)}
+                onOpen={(row) => void openRow(row)}
+                onStop={setStopTarget}
+                onResume={(t) => void resume(t)}
+              />
+            </div>
+          )}
+        </SlidePanel>
       </div>
 
       <StopTaskDialog
@@ -357,12 +378,6 @@ export function FleetPage({
       </div>
     </div>
   );
-}
-
-/** The store keys a job's clock skew by its child session id (see `jobSkew`); the page knows the job id. */
-function skewOf(skews: Record<string, number>, jobs: Record<string, { id: string; childSessionID: string | null }>, jobId: string): number | undefined {
-  const job = Object.values(jobs).find((j) => j.id === jobId);
-  return job?.childSessionID ? skews[job.childSessionID] : undefined;
 }
 
 export { AgentWho };

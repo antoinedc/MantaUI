@@ -33,7 +33,6 @@ import {
   CHANGE_PENDING_MS,
   CHANGE_MAX,
 } from "./agents.mjs";
-import { withResearchGuidance } from "./researchLibrary.mjs";
 import { buildReviewPrompt } from "./agentScriptReview.mjs";
 import { fakeConfigWriter } from "./fixtures/agentConfigFake.mjs";
 import { CAP_ERROR } from "./delegate.mjs";
@@ -439,7 +438,7 @@ test("dispatch: no seat file, an unreadable conversation and an unidentifiable p
     };
     await f.engine.dispatch({ sessionId: "ses_p", directory: "/repo", slug: "scout", text: "look this up" });
     const job = f.calls.startJob[0];
-    assert.equal(job.prompt, withResearchGuidance("look this up"), "no brief and no conversation sections; the research guidance is the only addition");
+    assert.equal(job.prompt, "look this up", "no brief, no conversation sections and no research guidance: that lives once, in the agent's base block");
     assert.equal(job.model, "anthropic/claude-sonnet-5-5");
     assert.equal(job.isolation, "worktree", "no isolation key = its own branch");
   } finally {
@@ -1560,6 +1559,7 @@ test("guard: no agent-design advice is written into Manta's or the Architect's b
     "agent_trial_wait tool description": descriptionOf("agent_trial_wait"),
     "agent_trial_read tool description": descriptionOf("agent_trial_read"),
     "skills_installed tool description": descriptionOf("skills_installed"),
+    "agent_read tool description": descriptionOf("agent_read"),
     // the independent script review: security process text, never an opinion about what a good agent is
     "script review prompt": buildReviewPrompt({ agent: { name: "A", description: "B" }, skills: [] }).prompt,
     "manta/agent.md": await read("manta", "agent.md"),

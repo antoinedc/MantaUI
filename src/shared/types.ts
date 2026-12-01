@@ -124,6 +124,9 @@ export type AppConfig = {
   // set by hand — so it's OFF by default and opt-in via Settings. See the
   // "Auto-rename" notes in AGENTS.md.
   autoRenameSessions?: boolean;
+  // "Suggest agents for repeated work" (Settings → Sessions): when the same kind of work has been handed to Dev 3 times, Manta offers once to
+  // make an agent or a skill for it. Absent = on; `false` stops the offers (counting continues). Written through the generic configUpdate path.
+  agentSuggestions?: boolean;
   // BET-738: show the composer's usage dial even when every window is under
   // the dial's normal 70% threshold. Off by default — the dial's whole point
   // is to be absent unless it matters; this is the opt-out for someone who
@@ -2954,7 +2957,7 @@ export type DelegateJob = {
   // carries the project it runs in and where it started (`project` is the card's chip; Fleet shows it in that project). `seatOwed`
   // is the seat a launch not yet confirmed will get (never on the wire for long: it is settled into `seatAdded`).
   project?: { slug: string; name: string };
-  startedFrom?: "agent-chat";
+  startedFrom?: "agent-chat" | "lead-handoff"; // "lead-handoff": the lead handed it to a project other than its chat's
   seatOwed?: { project: string; projectName: string };
   // Whether the job runs on its own branch ("worktree") or read-only in the folder ("none").
   isolation?: "worktree" | "none";
@@ -3098,7 +3101,9 @@ export type AgentChangeOrigin =
   /** Architect v2 Stage 3: a rule Manta learned from the user's corrections was written (or taken back); see `AgentChange.learned`. */
   | { kind: "learned" }
   /** The user saved one field of the agent from its profile's Settings tab (`agents:settings-set`). */
-  | { kind: "settings"; field: string };
+  | { kind: "settings"; field: string }
+  /** Research layer: the Architect's `sources:` moved out of its agent.md into Settings → Research sources, once, at boot. */
+  | { kind: "migration" };
 export interface AgentChangeEvidence {
   claim: string;
   /** null for a private source. */
@@ -3257,6 +3262,8 @@ export interface AgentChange {
   /** Architect v2 Stage 2: the skills this change adds, replaces or removes, and the search that came first. Absent on older records. */
   skillsDiff?: SkillChange[];
   skillSearch?: SkillSearchRecord;
+  /** The agent's brief for the project the task was started in, part of this change (applied, held and undone with it). `previous`: the brief that is there now, when one is. */
+  brief?: { project: string; projectName: string; text: string; previous: { text: string; addedBy: "user" | "mention" | "handoff" | "chat" | "architect" } | null };
   /** Architect v2 Stage 3: what a learned-preference record added, took back (`removedId`), or what a proposal folded into the instructions (`foldedIds`). */
   learned?: { added?: LearnedRule; removedId?: string; foldedIds?: string[]; removed?: LearnedRule[]; archivedIds?: string[]; retired?: LearnedRule[]; kept?: string[] };
   /** The independent script review (a tool-less session on another model reads the scripts as data): "error" = it failed, timed out or couldn't be read. Absent until it has run, and when there are no scripts. */
@@ -4531,12 +4538,88 @@ export interface TaskQuestionEvent {
   rootJobId: string;
   state: TaskQuestionState;
 }
+/** What the user can answer to Manta's "this might deserve an agent" offer. */
+export type AgentSuggestionAction = "agent" | "skill" | "later" | "never";
+/**
+ * One stored offer, as `agents:suggestions` returns it (docs/superpowers/specs/2026-11-28-research-layer.md §6.6). `final`: this "Not now"
+ * was the second, so Manta won't suggest it again. `accept` exists only for an answered agent/skill offer.
+ */
+export interface AgentSuggestion {
+  id: string;
+  anchorMessageId: string;
+  label: string;
+  verdict: "agent" | "skill";
+  why: string;
+  count: number;
+  state: "pending" | "answered";
+  answer?: AgentSuggestionAction;
+  final?: boolean;
+  accept?: { state: "posting" | "posted" | "failed"; messageId: string };
+  seenAt: string | null;
+  createdAt: string;
+}
+export type AgentSuggestionActResult =
+  | { ok: true; posted?: string; sending?: true; failed?: true; already?: AgentSuggestionAction; disabled?: true }
+  | { ok: false; error: string };
+/** Bus kinds `agentSuggestion` (an offer was created) and `agentSuggestion.resolved` (answered or withdrawn): hints, re-read. */
+export interface AgentSuggestionEvent {
+  sessionId: string;
+  id: string;
+}
+// ---- Settings → Research sources (docs/superpowers/specs/2026-11-28-research-layer.md §6.6) ----
+/** One row of `research:sources-list`: the box-wide ordered list agents search (array order = priority). Built-ins carry only code-owned fields. */
+export interface ResearchSource {
+  id: string;
+  builtin: boolean;
+  enabled: boolean;
+  /** Private: may receive project details (agents never quote or name it). Otherwise it is an outside source. */
+  private: boolean;
+  name: string;
+  description: string;
+  kind: "builtin" | "command" | "url";
+  command?: string[];
+  url?: string;
+  env?: Record<string, string>;
+  headers?: Record<string, string>;
+  /** Names of the secrets the source references (`{secret:NAME}`), never values. */
+  secretRefs: string[];
+  /** The referenced secrets Secrets doesn't have. */
+  missingSecrets: string[];
+  addedBy: string;
+}
+export interface ResearchSourcesList {
+  sources: ResearchSource[];
+  /** The Architect migration's notes, until the next save. */
+  notices: string[];
+  /** Set (with no sources) when the store can't be read; a safe sentence. */
+  error?: string;
+}
+/** What the page sends back: the whole ordered list. A built-in is `{ id, enabled }`; a user source is its fields plus `enabled`. */
+export interface ResearchSourceInput {
+  id: string;
+  enabled: boolean;
+  name?: string;
+  description?: string;
+  private?: boolean;
+  command?: string[];
+  url?: string;
+  env?: Record<string, string>;
+  headers?: Record<string, string>;
+}
+export type ResearchSourcesSaveResult = { ok: true } | { ok: false; error: string; id?: string };
+export type ResearchSourcesTestResult = { ok: true; ms: number; count: number; first?: { title: string; url?: string }; sample?: string } | { ok: false; error: string };
+/** The profile's Research tab line (`agents:profile` → `researchLine`): what every agent on the box searches, and the library's size. */
+export interface AgentResearchLine {
+  sources: { id: string; name: string; private: boolean }[];
+  /** null when the library couldn't be read. */
+  library: { entries: number; savedByAgent: number } | null;
+}
 export interface AgentSeat {
   project: string;
   projectName: string;
   brief: string;
   addedAt: number;
-  addedBy: "user" | "mention" | "handoff" | "chat";
+  addedBy: "user" | "mention" | "handoff" | "chat" | "architect";
   notes: number | null; // knowledge pages of that project, null when unknown
   memory: { label: string; access: "read" | "read-write" | "none"; note: string }[];
 }
@@ -4563,6 +4646,8 @@ export interface AgentProfile {
   /** The body of the agent's file, for the Overview. Absent on an older box. */
   instructions?: string;
   research: AgentResearchEntry[];
+  /** The sources every agent searches, in order, and the library's size (the Research tab's line). Absent on an older box and when the sources can't be read. */
+  researchLine?: AgentResearchLine;
   /** Architect v2 §3.4: the agent's trial runs, newest first (≤ 20). Absent on an older box. */
   trials?: AgentTrial[];
   /** Architect v2 §4: the skills the agent has, with where each came from. Absent on an older box. */
@@ -4605,6 +4690,8 @@ export interface NeedsYouReview {
   resultText: string;
   reason: string; // "Needs a decision" (a branch nobody merged is not an item any more; an older box may still send one, `endedBlocked: false`)
   endedBlocked?: boolean; // the decision case (absent on an older box)
+  /** The question the task ended on, as it asked it (absent on an older box): what the user is asked to decide. */
+  decision?: { questions: Array<{ question: string; options: Array<{ label: string; description: string }>; multiple: boolean }> };
 }
 // Fleet redesign (docs/superpowers/specs/2026-11-28-fleet-redesign.md §2.2): the Fleet page's read.
 export type FleetAskedBy =
@@ -4645,7 +4732,8 @@ export interface FleetTask extends FleetRowSession {
   agentSlug: string;
   project: string | null; // registry slug
   projectName: string | null;
-  startedAt: number;
+  /** When its work began; null when the box has no trustworthy start (never 0: no duration is drawn from it). */
+  startedAt: number | null;
   branch: string | null;
   askedBy: FleetAskedBy;
   /** `paused-by-you`: the box only ever pauses a task at the user's request. */
@@ -4669,6 +4757,37 @@ export interface FleetEnded extends FleetRowSession {
   /** The technical record, shown in Details. */
   facts: string;
 }
+/**
+ * Fleet → Projects overview (docs/superpowers/specs/2026-11-29-fleet-projects-overview.md §6.6): what the box wrote about one project.
+ * `ready`: text stored and no attempt running or failed since; `writing` / `failed`: a newer attempt is running / failed (the stored text,
+ * when there is one, keeps showing).
+ */
+export interface FleetProjectSummary {
+  state: "ready" | "writing" | "failed";
+  /** null: never written. Equals `short` (kept so an older renderer still shows one line). */
+  text: string | null;
+  /** Round 7 (spec §13.5): the outcome headline (≤ 60 characters). Absent on an older box; null: written by version 1, or never written. */
+  title?: string | null;
+  /** The short summary (1–2 sentences, ≤ 200 characters). */
+  short?: string | null;
+  /** More details: 0–5 bullets, no headings. */
+  details?: string[];
+  writtenAt: number | null;
+  /** running row key → phrase (≤ 6 words) */
+  phrases: Record<string, string>;
+}
+export interface FleetProject {
+  slug: string;
+  name: string;
+  /** null: nothing stored and no attempt yet */
+  summary: FleetProjectSummary | null;
+  /** The newest task that ended in the last 7 days. */
+  lastEnded: { title: string; sentence: string; endedAt: number; /** It stopped on a decision for the user (absent on an older box). */ endedOnDecision?: boolean } | null;
+  /** A task started or ended in the last 7 days. */
+  activeWithin7d: boolean;
+  /** The project has an enabled routine or scheduled task (spec §13.4): listed, shown under Quiet when nothing else is going on. Absent on an older box. */
+  scheduled?: boolean;
+}
 export interface FleetTasks {
   asOf: number;
   running: FleetTask[];
@@ -4677,7 +4796,13 @@ export interface FleetTasks {
   /** The box-wide running-jobs cap, and whether it is reached (a resume would be refused). */
   cap: number;
   full: boolean;
+  /** Projects overview: every project with something to show (absent on an older box: Projects then lists today's grouped rows). */
+  projects?: FleetProject[];
+  /** The box can rewrite one project's summary on request (`agentsProjectSummaryRefresh`): the page may offer the refresh icon. Absent on an older box. */
+  summaryRefresh?: boolean;
 }
+/** What a manual summary refresh answers: written (or already being written), or a sentence saying why not. */
+export type ProjectSummaryRefreshResult = { ok: true; alreadyWriting?: boolean } | { ok: false; error: string };
 /** A question an agent asked in its own conversation (the `question` tool): nothing starts until the user answers it there. */
 export interface ChatQuestion {
   id: string;

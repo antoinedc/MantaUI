@@ -57,6 +57,8 @@ function makeWorld({ concurrency = 2 } = {}) {
     newSessions: [],
     projects: [],
     dirs: new Set(["/proj", "/proj/sub", "/home/dev", "/other"]),
+    contextFiles: [],
+    contextFileCalls: [],
     concurrency,
     failures: { create: [], send: [], gen: [] },
     git: { adds: [], removes: [], status: "", ahead: "0", notRepo: false, removeResult: { removed: true } },
@@ -182,6 +184,11 @@ function makeWorld({ concurrency = 2 } = {}) {
       return w.generated;
     },
     schedule,
+    contextFiles: async (dir) => {
+      w.contextFileCalls.push(dir);
+      if (w.contextFiles === "throw") throw new Error("disk on fire");
+      return w.contextFiles;
+    },
     agents: {
       routineAgent: async (slug, directory) => {
         w.agentLookups.push({ slug, directory });
@@ -2035,6 +2042,40 @@ test("agent: re-saving the current agent after it became unavailable is accepted
   await assert.rejects(w.engine.update(r.id, { agent: "nobody" }), /No agent named @nobody/);
 });
 
+test("context report: a run records the instruction files of the folder it runs in, the agent's instructions, the brief and the run prompt; it is on the wire", async () => {
+  const w = makeWorld();
+  w.contextFiles = [{ kind: "global-agents-md", name: "/g/AGENTS.md", bytes: 6000 }, { kind: "agents-md", name: "/proj/AGENTS.md", bytes: 292000 }];
+  w.agentsDb.set("seo", { key: "agent-seo", seat: "Check hreflang first.", instructionsBytes: 2100 });
+  const r = await w.make({ agent: "seo" });
+  await w.tickAt(at(9, 0, 10));
+  const run = w.runs(r.id)[0];
+  assert.deepEqual(w.contextFileCalls, ["/proj"]);
+  const rep = w.run(run.id).contextReport;
+  const by = (kind) => rep.sources.filter((s) => s.kind === kind).map((s) => s.bytes);
+  assert.deepEqual(by("agents-md"), [292000]);
+  assert.deepEqual(by("global-agents-md"), [6000]);
+  assert.deepEqual(by("agent-instructions"), [2100]);
+  assert.deepEqual(by("seat-brief"), [Buffer.byteLength("Check hreflang first.")]);
+  const text = w.prompts[0].text;
+  assert.deepEqual(by("run-prompt"), [Buffer.byteLength(text) - Buffer.byteLength("Check hreflang first.")], "everything the opening message carries but the brief");
+  assert.equal(rep.bytes, 292000 + 6000 + 2100 + Buffer.byteLength(text));
+  assert.deepEqual(runWire(w.run(run.id)).contextReport, rep);
+});
+
+test("context report: a run with no agent still records its files and prompt; an unreadable folder listing never fails the run", async () => {
+  const w = makeWorld();
+  w.contextFiles = [{ kind: "agents-md", name: "/proj/AGENTS.md", bytes: 10 }];
+  const r = await w.make();
+  await w.tickAt(at(9, 0, 10));
+  const rep = w.run(w.runs(r.id)[0].id).contextReport;
+  assert.deepEqual(rep.sources.map((s) => s.kind), ["agents-md", "run-prompt"]);
+  const w2 = makeWorld();
+  w2.contextFiles = "throw";
+  const r2 = await w2.make();
+  await w2.tickAt(at(9, 0, 10));
+  assert.equal(w2.run(w2.runs(r2.id)[0].id).status !== "failed", true);
+});
+
 test("agent: an old stored routine (no agent field) reads as null", async () => {
   const w = makeWorld();
   const r = await w.make();
@@ -2413,4 +2454,78 @@ test("check-up: the report opens with the highlights of the fact sheet, then the
   const none = await startedCheckup();
   await none.w.engine.settleFromJob({ id: none.run.jobId, status: "done", result: "No change needed." });
   assert.ok(!none.w.run(none.run.id).report.body.includes("What the facts say"));
+});
+
+// ---------------------------------------------------------------------------
+// the Projects overview's writer context (spec §13.2): enabled routines and scheduled tasks, housekeeping left out
+// ---------------------------------------------------------------------------
+
+test("scheduledWork: enabled ordinary routines with their last run, the enabled scheduled tasks with their chat; housekeeping, disabled and moved-into-a-chat routines are not routines of it", async () => {
+  const w = makeWorld();
+  w.agentsDb.set("seo", { key: "seo", seat: null });
+  w.projects = [{ tmuxSession: "better-ui", windows: [{ paneCurrentPath: "/proj", opencodeSessionId: "ses_a", index: 1, name: "Capo audio" }] }];
+  const digest = await w.make({ name: "Weekly check", cron: "0 9 * * 5" });
+  await w.make({ name: "Switched off", enabled: false });
+  await w.engine.createInternal({ kind: "agent-refresh", agentSlug: "seo", name: "Refresh @seo", cron: "0 9 * * *", directory: "/proj" });
+  await w.engine.createInternal({ kind: "fleet-checkup", name: "Team check-up", cron: "0 9 * * 1", directory: "/proj" });
+  const moved = await w.make({ name: "Moved to a chat" });
+  await w.engine.moveToChat(moved.id, { type: "session", sessionID: "ses_a" });
+  // a plain follow-up in the same chat, a disabled one, and a reminder (notify) which is not a prompt
+  w.jobs.push({ id: "fu_plain", label: "Check the audio test", cron: "0 17 * * *", recurring: false, sessionID: "ses_a", directory: "/proj", kind: "prompt", prompt: "p", dueAt: at(17, 0) });
+  w.jobs.push({ id: "fu_off", label: "Disabled one", cron: "0 17 * * *", recurring: true, sessionID: "ses_a", directory: "/proj", kind: "prompt", prompt: "p", disabled: true });
+  w.jobs.push({ id: "fu_ping", label: "Ping me", cron: "0 17 * * *", recurring: true, sessionID: "ses_a", directory: "/proj", kind: "notify", prompt: "p" });
+  w.t = at(8, 0);
+
+  const first = await w.engine.scheduledWork();
+  assert.deepEqual(first.routines.map((r) => r.name), ["Weekly check"], "enabled, ordinary, and not the one moved into a chat");
+  assert.equal(first.routines[0].id, digest.id);
+  assert.equal(first.routines[0].cron, "0 9 * * 5");
+  assert.equal(first.routines[0].directory, "/proj");
+  assert.equal(typeof first.routines[0].nextAt, "number");
+  assert.equal(first.routines[0].lastRun, null);
+  // the moved routine shows once, as a scheduled task (its follow-up); a plain follow-up too; not the disabled one nor a reminder
+  assert.deepEqual(first.followups.map((f) => f.id).sort(), ["fu_plain", w.jobs.find((j) => j.routineId === moved.id).id].sort());
+  const plain = first.followups.find((f) => f.id === "fu_plain");
+  assert.deepEqual({ label: plain.label, chat: plain.chat, cron: plain.cron, recurring: plain.recurring, sessionID: plain.sessionID, directory: plain.directory }, { label: "Check the audio test", chat: "Capo audio", cron: "0 17 * * *", recurring: false, sessionID: "ses_a", directory: "/proj" });
+  assert.equal(plain.nextAt, at(17, 0));
+
+  // after a run the last run's id, status and report title come along
+  await w.tickAt(at(9, 0, 10));
+  const run = w.runs(digest.id)[0];
+  assert.ok(run, "the routine ran");
+  await w.report(run.sessionID, { title: "Two packages are out of date", outcome: "findings" });
+  await w.settle(run.sessionID);
+  const next = await w.engine.scheduledWork();
+  const last = next.routines.find((r) => r.id === digest.id).lastRun;
+  assert.equal(last.id, run.id);
+  assert.equal(last.status, "done");
+  assert.equal(last.title, "Two packages are out of date");
+});
+
+test("scheduledWork: a run that failed without a report carries its status but never its raw error text as a title", async () => {
+  const w = makeWorld();
+  const r = await w.make({ name: "Nightly audit", cron: "0 9 * * *" });
+  await w.tickAt(at(9, 0, 10));
+  const run = w.runs(r.id)[0];
+  await w.settle(run.sessionID, "failed", "401 Authorization: Bearer sk-ant-oat01-SECRETSECRETSECRET was refused");
+  const stored = w.runs(r.id)[0];
+  assert.match(String(stored.error ?? ""), /Bearer/, "the run did record the raw error (the fixture is meaningful)");
+  assert.equal(stored.report ?? null, null, "and no report");
+  const last = (await w.engine.scheduledWork()).routines.find((x) => x.id === r.id).lastRun;
+  assert.equal(last.id, run.id);
+  assert.notEqual(last.status, "done");
+  assert.equal(last.title, null);
+  assert.doesNotMatch(JSON.stringify(last), /Bearer|SECRET/);
+});
+
+test("liveRunStarts: a running run's session id → the instant that run started; finished runs are not listed (Fleet's Working now timer)", async () => {
+  const w = makeWorld({ concurrency: 5 });
+  const r = await w.make();
+  const done = await finishedRun(w, r);
+  const live = (await w.engine.runNow(r.id)).run;
+  await w.engine.drain();
+  const started = w.run(live.id);
+  assert.ok(started.startedAt > 0);
+  assert.deepEqual(await w.engine.liveRunStarts(), { [started.sessionID]: started.startedAt });
+  assert.equal(done.sessionID in (await w.engine.liveRunStarts()), false);
 });

@@ -172,15 +172,23 @@ replace_release_payload() {
 #   * present and identical            -> nothing
 #   * present, differs, and the box copy is a version Manta itself shipped
 #     (manifest of what this sync last wrote, or docs/opencode-tools/
-#     AGENTS.history = every version ever committed) -> REPLACED in place
+#     GUIDANCE.history = every version ever committed) -> REPLACED in place
 #   * present, differs, not a known Manta version (the user edited it)
 #                                      -> left alone, with a warning
 #   * absent under its current heading but present under an OLD heading listed
-#     in docs/opencode-tools/AGENTS.aliases (a rename) -> the pristine old copy
+#     in docs/opencode-tools/GUIDANCE.aliases (a rename) -> the pristine old copy
 #     is replaced/removed so no stale duplicate is left behind
+#   * listed in docs/opencode-tools/GUIDANCE.retired (a section Manta no longer
+#     ships) and the box copy is a version Manta itself shipped -> REMOVED; an
+#     edited copy is left alone, with a warning
 #
 # Sections Manta never shipped, and the text before the first `## `, are never
 # touched. Spec: docs/superpowers/specs/2026-10-27-guidance-section-refresh.md.
+#
+# The shipped source is docs/opencode-tools/GUIDANCE.md (it was AGENTS.md until 2026-11-30, which made opencode load it a second
+# time as a nested instruction file whenever an agent read that folder). A box that was installed before the rename runs ITS OWN
+# self-update.sh for the update that brings the rename, and that script still names the old path; self-update re-sources this lib
+# after the payload swap, so a call naming a missing .../AGENTS.md is followed to the GUIDANCE.md beside it.
 # The parser contract (section split, fences, canonical hash) is shared with
 # scripts/release/guidance-history.mjs — keep the two in lockstep.
 #
@@ -189,7 +197,11 @@ replace_release_payload() {
 # (always returns 0, warns on failure): this runs inside callers that use
 # `set -euo pipefail`, so every step is checked explicitly.
 sync_opencode_guidance() {
-  local src="$1" dest="$2" work rc=0
+  local src="$1" dest="$2" work rc=0 alt
+  if [ ! -f "$src" ] && [ "$(basename "$src")" = "AGENTS.md" ]; then
+    alt="$(dirname "$src")/GUIDANCE.md"
+    [ ! -f "$alt" ] || src="$alt"
+  fi
   if [ ! -f "$src" ]; then
     warn "sync_opencode_guidance: source not found: $src"
     return 0
@@ -292,15 +304,22 @@ _guidance_known() {
 # R replaces the line span with <file>'s lines (+ one blank line when blank=1),
 # D deletes it. Every other line is copied byte for byte.
 _guidance_apply() {
-  GS_NOFINAL="$4" awk -v plan="$2" -v appendf="$3" '
-    function emit(s) {
+  GS_NOFINAL="$4" GS_TRIM="${5:-0}" awk -v plan="$2" -v appendf="$3" '
+    function raw(s) {
       if (started) printf "\n"
       printf "%s", s
       started = 1
       lastline = s
     }
+    # GS_TRIM=1 (the last section was removed): blank lines are held back and only written when something follows them,
+    # so the file does not end in the blank line that used to separate the removed section from its predecessor.
+    function emit(s) {
+      if (ENVIRON["GS_TRIM"] == "1" && s ~ /^[ \t\r]*$/) { nb++; return }
+      while (nb > 0) { raw(""); nb-- }
+      raw(s)
+    }
     BEGIN {
-      np = 0; cur = 1; started = 0; lastorig = 0; lastline = ""
+      np = 0; cur = 1; started = 0; lastorig = 0; lastline = ""; nb = 0
       while ((getline pl < plan) > 0) {
         np++
         split(pl, a, "\t")
@@ -329,6 +348,7 @@ _guidance_apply() {
         close(appendf)
         lastorig = 0
       }
+      if (ENVIRON["GS_TRIM"] == "1") { nb = 0; lastorig = 0 }
       if (started && !(ENVIRON["GS_NOFINAL"] == "1" && lastorig)) printf "\n"
     }
   ' "$1"
@@ -336,10 +356,11 @@ _guidance_apply() {
 
 _guidance_sync_run() { # $1=src $2=dest $3=scratch dir
   local src="$1" dest="$2" work="$3"
-  local tab=$'\t' srcdir state manifest hist aliases
+  local tab=$'\t' srcdir state manifest hist aliases retired
   srcdir="$(dirname "$src")"
-  hist="$srcdir/AGENTS.history"
-  aliases="$srcdir/AGENTS.aliases"
+  hist="$srcdir/GUIDANCE.history"
+  aliases="$srcdir/GUIDANCE.aliases"
+  retired="$srcdir/GUIDANCE.retired"
   case "${MANTA_STATE_HOME-}" in
     *[![:space:]]*) state="$MANTA_STATE_HOME" ;;
     *) state="$HOME" ;;
@@ -349,6 +370,7 @@ _guidance_sync_run() { # $1=src $2=dest $3=scratch dir
   # Lookup tables (CR stripped so a CRLF checkout of the data files still works).
   if [ -f "$hist" ]; then tr -d '\r' < "$hist" > "$work/history" || return 1; else : > "$work/history"; fi
   if [ -f "$aliases" ]; then tr -d '\r' < "$aliases" > "$work/aliases" || return 1; else : > "$work/aliases"; fi
+  if [ -f "$retired" ]; then tr -d '\r' < "$retired" > "$work/retired" || return 1; else : > "$work/retired"; fi
   if [ -f "$manifest" ]; then tr -d '\r' < "$manifest" > "$work/manifest.old" || return 1; else : > "$work/manifest.old"; fi
 
   _guidance_split "$src" "$work/src" > "$work/src.idx" || return 1
@@ -459,6 +481,30 @@ _guidance_sync_run() { # $1=src $2=dest $3=scratch dir
     fi
   done < "$work/src.hidx"
 
+  # Retired sections: a heading Manta no longer ships. Removed only when the box copy is a version Manta itself shipped.
+  : > "$work/gone"
+  local R rm_ rdn rds rde rdh rdhash trim=0
+  while IFS= read -r R; do
+    case "$R" in "## "*) ;; *) continue ;; esac
+    if [ -n "$(_guidance_find "$work/src.hidx" "$R")" ]; then continue; fi
+    rm_="$(_guidance_find "$work/dest.hidx" "$R")" || return 1
+    [ -n "$rm_" ] || continue
+    case "$rm_" in
+      *$'\n'*) warn "opencode guidance: retired \"$R\" appears more than once in $dest; left unchanged"; continue ;;
+    esac
+    IFS=$'\t' read -r rdn rds rde rdh rdhash <<< "$rm_"
+    if grep -Fxq -- "$rdn" "$work/claimed" 2>/dev/null; then continue; fi
+    if _guidance_known "$R" "$rdhash" "$work/manifest.old" "$work/history"; then
+      printf '%s\t%s\tD\t-\t0\n' "$rds" "$rde" >> "$work/plan.raw" || return 1
+      printf '%s\n' "$rdn" >> "$work/claimed" || return 1
+      printf '%s\n' "$R" >> "$work/gone" || return 1
+      if [ "$rdn" -ge "$dtotal" ]; then trim=1; fi
+      n_del=$((n_del + 1))
+    else
+      warn "opencode guidance: \"$R\" is retired, but you edited it in $dest; left in place (delete that section to drop it)"
+    fi
+  done < "$work/retired"
+
   local committed=0 gdir stage appendarg=""
   if [ -s "$work/plan.raw" ] || [ -s "$work/append" ]; then
     LC_ALL=C sort -n -t "$tab" -k1,1 "$work/plan.raw" > "$work/plan" || return 1
@@ -471,14 +517,17 @@ _guidance_sync_run() { # $1=src $2=dest $3=scratch dir
     else
       chmod 644 "$stage" || { rm -f "$stage"; return 1; }
     fi
-    _guidance_apply "$destsrc" "$work/plan" "$appendarg" "$nofinal" > "$stage" || { rm -f "$stage"; return 1; }
+    _guidance_apply "$destsrc" "$work/plan" "$appendarg" "$nofinal" "$([ -n "$appendarg" ] && echo 0 || echo "$trim")" > "$stage" || { rm -f "$stage"; return 1; }
     mv "$stage" "$dest" || { rm -f "$stage"; return 1; }
     committed=1
   fi
 
   # Manifest: one line per heading, the version this sync last wrote/confirmed.
-  GS_RECF="$work/rec" awk -F'\t' '
-    BEGIN { while ((getline l < ENVIRON["GS_RECF"]) > 0) { split(l, a, "\t"); drop[a[1]] = 1 } }
+  GS_RECF="$work/rec" GS_GONEF="$work/gone" awk -F'\t' '
+    BEGIN {
+      while ((getline l < ENVIRON["GS_RECF"]) > 0) { split(l, a, "\t"); drop[a[1]] = 1 }
+      while ((getline l < ENVIRON["GS_GONEF"]) > 0) drop[l] = 1
+    }
     !($1 in drop)
   ' "$work/manifest.old" > "$work/manifest.new" || return 0
   cat "$work/rec" >> "$work/manifest.new" || return 0
@@ -775,6 +824,151 @@ ensure_server_kill_policy() {
     return 0
   fi
   log "manta-server unit patched with KillMode=process ($unit)"
+  return 0
+}
+
+# ---------------------------------------------------------------------------
+# Heap snapshot when manta-server runs out of memory (2026-11-30)
+# ---------------------------------------------------------------------------
+#
+# manta-server crashed twice on 2026-11-30 with "JavaScript heap out of memory"
+# and all that was left was a stack trace. V8 can write ONE heap snapshot just
+# before it dies of that. All three supervisors (systemd unit, LaunchAgent,
+# install.sh's nohup fallback) start the server with `--diagnostic-dir=<dir>`,
+# exactly like they all set OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS /
+# ANTHROPIC_CLI_VERSION — otherwise whether a crash leaves evidence would depend
+# on which supervisor happened to start the process. The server itself turns the
+# snapshot on at start (v8.setHeapSnapshotNearHeapLimit) and only when the disk
+# has room for it (src/server/heapSnapshots.mjs), which a static
+# `--heapsnapshot-near-heap-limit` flag could not decide. Existing boxes get
+# `--diagnostic-dir` through the update (ensure_server_heap_snapshots, below); the
+# heap LIMIT is deliberately not touched. The snapshot holds process memory (may
+# include secrets): the server keeps the directory 0700 and small.
+
+# heap_snapshot_dir — where V8 writes the snapshot: <state home>/.manta/heap-snapshots,
+# the same state-home rule self-update uses (MANTA_STATE_HOME first, else $HOME).
+heap_snapshot_dir() {
+  printf '%s/.manta/heap-snapshots\n' "${MANTA_STATE_HOME:-$HOME}"
+}
+
+# ensure_heap_snapshot_exec_text <unit-text> <dir> — echo systemd unit text whose
+# manta-server ExecStart carries `--diagnostic-dir=<dir>` between the node binary
+# and the script. Idempotent. Behaviour, exhaustively:
+#   * no ExecStart running src/server/index.mjs (opencode-serve, a hand-rolled
+#     unit) -> echo unchanged, byte for byte
+#   * that line already has a --diagnostic-dir (any dir) -> echo unchanged (an
+#     operator's choice is never overwritten)
+#   * otherwise the flag is inserted right before the script path, so every
+#     other node argument the operator added stays where it was
+ensure_heap_snapshot_exec_text() {
+  local text="$1" dir="$2" line escaped
+  line="$(printf '%s\n' "$text" | grep -E '^ExecStart=.*src/server/index\.mjs' | head -n1)"
+  if [ -z "$line" ]; then
+    printf '%s' "$text"
+    return 0
+  fi
+  case "$line" in
+    *--diagnostic-dir*) printf '%s' "$text"; return 0 ;;
+  esac
+  escaped="$(printf '%s' "$dir" | sed -e 's/[\\&|]/\\&/g')"
+  printf '%s' "$text" | sed -E "s|^(ExecStart=.*) ([^ ]*src/server/index\.mjs.*)\$|\1 --diagnostic-dir=${escaped} \2|"
+  return 0
+}
+
+# ensure_server_heap_snapshots — patch the INSTALLED manta-server service
+# definition in place so the NEXT start runs with --diagnostic-dir (the server then arms the snapshot itself), on
+# both supervisors. self-update never re-renders units, so without this the
+# change would reach fresh installs only. Same shape as ensure_server_kill_policy.
+# Call it immediately BEFORE the server restart the update already does; it adds
+# NO restart of its own on systemd.
+#
+# Never fatal: every failure leaves the pre-existing behaviour (no snapshot).
+# $1 = snapshot dir, default heap_snapshot_dir.
+# $2 = systemd unit path, default ~/.config/systemd/user/manta-server.service.
+# $3 = LaunchAgent plist path, default the com.mantaui.server agent.
+# $4 = PlistBuddy path (tests).
+# Behaviour, exhaustively:
+#   * systemd unit present: patch text identical -> return 0, write nothing, no
+#     reload; changed -> write, mkdir 0700 the dir, `systemctl --user daemon-reload`
+#   * macOS plist present: --diagnostic-dir already in ProgramArguments -> return 0; else insert
+#     it after the node binary with PlistBuddy, then bootout + bootstrap (launchd
+#     keeps its own copy of the job, `kickstart -k` would restart the STALE one).
+#     That reload IS a restart of the server, so it sets
+#     MANTA_SERVER_RESTARTED_BY_PATCH=1 and restart_server skips its kickstart
+#     (one restart, not two).
+#   * neither present (nohup fallback) -> return 0, write nothing
+ensure_server_heap_snapshots() {
+  local dir="${1:-$(heap_snapshot_dir)}"
+  local unit="${2:-$HOME/.config/systemd/user/manta-server.service}"
+  local plist="${3:-$HOME/Library/LaunchAgents/com.mantaui.server.plist}"
+  local plistbuddy="${4:-/usr/libexec/PlistBuddy}"
+  local current patched
+
+  if [ -f "$unit" ]; then
+    if ! current="$(cat "$unit")"; then
+      warn "ensure_server_heap_snapshots: could not read $unit"
+      return 0
+    fi
+    patched="$(ensure_heap_snapshot_exec_text "$current" "$dir")" || return 0
+    if [ "$patched" = "$current" ]; then
+      return 0
+    fi
+    # The directory has to exist for V8 to write into it at the moment of the
+    # crash; the server also creates/tightens it at every start.
+    ( umask 077; mkdir -p "$dir" ) 2>/dev/null && chmod 700 "$dir" 2>/dev/null \
+      || warn "ensure_server_heap_snapshots: could not create $dir (the server creates it at start)"
+    if ! printf '%s' "$patched" > "$unit"; then
+      warn "ensure_server_heap_snapshots: could not write $unit"
+      return 0
+    fi
+    if ! systemctl --user daemon-reload; then
+      warn "ensure_server_heap_snapshots: daemon-reload failed for $unit"
+      return 0
+    fi
+    log "manta-server unit now has --diagnostic-dir=$dir (the server arms the out-of-memory heap snapshot at start, when there is room)"
+    return 0
+  fi
+
+  if [ -f "$plist" ] && [ -x "$plistbuddy" ]; then
+    local args
+    args="$("$plistbuddy" -c "Print :ProgramArguments" "$plist" 2>/dev/null || true)"
+    case "$args" in
+      *--diagnostic-dir*) return 0 ;;
+    esac
+    # Only a plist that really runs the manta server script is ours to edit.
+    case "$args" in
+      *src/server/index.mjs*) ;;
+      *) return 0 ;;
+    esac
+    ( umask 077; mkdir -p "$dir" ) 2>/dev/null && chmod 700 "$dir" 2>/dev/null \
+      || warn "ensure_server_heap_snapshots: could not create $dir (the server creates it at start)"
+    if ! "$plistbuddy" -c "Add :ProgramArguments:1 string --diagnostic-dir=$dir" "$plist" 2>/dev/null; then
+      warn "ensure_server_heap_snapshots: could not patch $plist"
+      return 0
+    fi
+    local uid label="com.mantaui.server" waited=0 tries=0 loaded=0
+    uid="$(id -u)"
+    launchctl bootout "gui/$uid/$label" 2>/dev/null || true
+    # bootout is asynchronous: bootstrapping the same label while launchd is
+    # still tearing the job down fails with "Input/output error" (see install.sh).
+    while [ "$waited" -lt 50 ] && launchctl print "gui/$uid/$label" >/dev/null 2>&1; do
+      sleep 0.2
+      waited=$((waited + 1))
+    done
+    while [ "$tries" -lt 5 ]; do
+      if launchctl bootstrap "gui/$uid" "$plist" 2>/dev/null; then loaded=1; break; fi
+      tries=$((tries + 1))
+      sleep 1
+    done
+    if [ "$loaded" != "1" ]; then
+      warn "ensure_server_heap_snapshots: could not reload $label — start it with: launchctl bootstrap gui/$uid $plist"
+      return 0
+    fi
+    MANTA_SERVER_RESTARTED_BY_PATCH=1
+    log "manta-server LaunchAgent now has --diagnostic-dir=$dir (the server arms the out-of-memory heap snapshot at start, when there is room)"
+    return 0
+  fi
+
   return 0
 }
 

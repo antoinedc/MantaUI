@@ -4668,6 +4668,7 @@ sed \\
   -e "s|@@MANTA_PORT@@|\$MANTA_PORT|g" \\
   -e "s|@@MANTA_TAILNET_HOST@@|\${TAILNET_IP:-}|g" \\
   -e "s|@@AGENT_PATH@@|\$(launchd_agent_path)|g" \\
+  -e "s|@@HEAP_SNAPSHOT_DIR@@|\$(heap_snapshot_dir)|g" \\
   -e "s|@@MANTA_CHANNEL@@|\${MANTA_CHANNEL:-prod}|g" \\
   "\$SERVER_UNIT_SRC" > "${SERVER_RENDERED}"
 
@@ -4770,6 +4771,7 @@ sed \\
   -e "s|@@OPENCODE_BIN@@|\${OPENCODE_BIN:-}|g" \\
   -e "s|@@AUTH_DIR@@|\$AUTH_DIR|g" \\
   -e "s|@@AGENT_PATH@@|\$(launchd_agent_path)|g" \\
+  -e "s|@@HEAP_SNAPSHOT_DIR@@|\$(heap_snapshot_dir)|g" \\
   -e "s|@@MANTA_CHANNEL@@|\${MANTA_CHANNEL:-prod}|g" \\
   "\$SERVER_PLIST_SRC" > "${rendered}"
 echo "SUBST_DONE=1"
@@ -4845,6 +4847,7 @@ sed \\
   -e "s|@@AUTH_DIR@@|\$AUTH_DIR|g" \\
   -e "s|@@AGENT_PATH@@|\$(launchd_agent_path)|g" \\
   -e "s|@@ANTHROPIC_CLI_VERSION@@|\$(resolve_anthropic_cli_version)|g" \\
+  -e "s|@@HEAP_SNAPSHOT_DIR@@|\$(heap_snapshot_dir)|g" \\
   -e "s|@@MANTA_CHANNEL@@|\${MANTA_CHANNEL:-prod}|g" \\
   "\$OC_PLIST_SRC" > "${rendered}"
 echo "EMPTY_SUBST_DONE=1"

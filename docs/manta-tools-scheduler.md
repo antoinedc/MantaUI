@@ -39,7 +39,7 @@ box. Install:
 mkdir -p ~/.config/opencode/tools
 cp <repo>/docs/opencode-tools/schedule.ts ~/.config/opencode/tools/schedule.ts
 # AGENTS.md is appended/merged (it may hold other guidance):
-cat <repo>/docs/opencode-tools/AGENTS.md >> ~/.config/opencode/AGENTS.md
+cat <repo>/docs/opencode-tools/GUIDANCE.md >> ~/.config/opencode/AGENTS.md
 # then restart opencode so it re-scans tools/:
 systemctl --user restart opencode-serve
 ```

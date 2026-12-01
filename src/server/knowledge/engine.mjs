@@ -212,6 +212,7 @@ export function createKnowledgeEngine(deps = {}) {
         },
         projectRules: deps.projectRules ?? ((slug, o) => rules.projectRulesForBriefing(slug, o)),
         heldRules: (slug) => rules.heldBack(slug),
+        onApplied: deps.onBriefingApplied,
         dir: join(dir, ".briefings"),
         now,
       });
@@ -421,6 +422,15 @@ export function createKnowledgeEngine(deps = {}) {
     if (!c) throw new KnowledgeError("stale-token", "That briefing token is no longer current.", { status: 409 });
     return c.briefings.ack(args);
   };
+  /** Pin a session Manta created for its own purpose (an agent trial) to a project's briefing; `{ ok:false }` when the layer isn't up. */
+  const briefingAssign = async (args) => {
+    await ready();
+    return c ? c.briefings.assign(args) : { ok: false };
+  };
+  const briefingForget = async (args) => {
+    await ready();
+    c?.briefings.forget(args);
+  };
   const briefingReset = async (args) => {
     await ready();
     return c ? c.briefings.reset(args) : { ok: true };
@@ -563,6 +573,8 @@ export function createKnowledgeEngine(deps = {}) {
     briefing,
     briefingAck,
     briefingReset,
+    briefingAssign,
+    briefingForget,
     settingsGet,
     settingsSet,
     changes: changesList,

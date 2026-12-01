@@ -25,9 +25,9 @@ import { isAbsolute, join, resolve, sep } from "node:path";
 import { ARCHITECT_TRIAL_TOOLS, ARCHITECT_SKILL_TOOLS } from "../shared/agentsShared.mjs";
 import { questionFromForm } from "../shared/opencodeV2.mjs";
 import { withInternalMarker } from "./internalSessionMarker.mjs";
-import { jobRules, DENIAL_TEXT_RE, isInsideMantaFolders } from "./autonomy.mjs";
-import { buildReadOnlyAgentRuleset, buildWorktreeAgentRuleset, normalizeJobRuleset, withResearchToolAllows } from "./delegate.mjs";
-import { withResearchGuidance } from "./researchLibrary.mjs";
+import { jobRules, DENIAL_TEXT_RE, isInsideMantaFolders, taskPromptSection } from "./autonomy.mjs";
+import { buildJobPrompt, buildReadOnlyAgentRuleset, buildWorktreeAgentRuleset, normalizeJobRuleset, withResearchToolAllows } from "./delegate.mjs";
+import { buildReport, bytesOf, instructionFiles, withPart } from "./contextReport.mjs";
 
 /**
  * The hash of a draft's complete resulting file set: `{ "agent.md": <text>, "skills/<name>/<path>": <text>, … }`. ONE function,
@@ -48,6 +48,8 @@ export const TRIALS_DIR = ".trials";
 export const CASE_TIMEOUT_MS = 15 * 60_000;
 export const WAIT_MS = 4 * 60_000;
 export const MAX_CASES = 3;
+/** Every case is run this many times: one run is not evidence (the same draft passed a case on one run and failed it on the next). */
+export const RUNS_PER_CASE = 2;
 export const MAX_RUNNING_CASES = 2; // box-wide, in the trials module's own queue (not the delegate cap)
 export const READ_WINDOW = 20_000;
 export const KEEP_MS = 30 * 24 * 3600 * 1000;
@@ -55,7 +57,7 @@ export const TRANSCRIPT_MAX = 200_000;
 export const WORK_TYPE = "agent-trial";
 /** The Architect task card's headline while a case of its trial runs (§3.4); clearing only removes a label with this prefix. */
 export const TRIAL_PROGRESS_PREFIX = "Trial running · ";
-export const trialProgressLabel = (idx, total) => `${TRIAL_PROGRESS_PREFIX}case ${idx + 1} of ${total}`;
+export const trialProgressLabel = (idx, total) => `${TRIAL_PROGRESS_PREFIX}run ${idx + 1} of ${total}`;
 export const TRIAL_AUTO_ANSWER = "This is a test run with no user: continue on your best assumption and say what you assumed";
 
 export const TRIAL_BLOCK_DESCRIPTION = "Test run of a draft agent (not for use)";
@@ -250,7 +252,7 @@ export async function projectCheckoutCandidates(slug, { registered, pinned }) {
  *   home            the box user's home (for the rulesets)
  *   scratchRoot     the private base (0700, the box user's own) where each case's folder is made with mkdtemp (default: `trialScratchRoot()` — MANTA_TRIAL_DIR, then config `trialDir`, then the OS temp folder)
  *   diskFree(dir), gitBytes(checkout)  free space where copies go / a checkout's git data size: a copy needs max(2 GiB, 3× that)
- *   agents()        the agents engine, read at call time: { bindArchitect(b, tool), trialPlan(input, {dir}) }
+ *   agents()        the agents engine, read at call time: { bindArchitect(b, tool), trialPlan(input, {dir}), dispatchPrompt({text, seat}) }
  *   oc              { createSession, sendPrompt, abortSession, deleteSessionRaw, listMessages, replyQuestion }
  *   gitRun(args, {timeoutMs?})  git through the box's own runner (src/server/gitExec.mjs; not tmux's 10 s helper) → { stdout }
  *   editConfig      the opencode config writer (an agent block per trial)
@@ -261,6 +263,9 @@ export async function projectCheckoutCandidates(slug, { registered, pinned }) {
  *   projectOf(directory) → the slug of the project owning that folder, or null (the Architect task's own project)
  *   projectPatterns(directory) → the project's "Actions in this project" patterns (throws when they can't be read)
  *   scanSymlinks(path) → {ok, outside?, reason?}, redact(text) → {text, unavailable}
+ *   knowledge       { assign({sessionID, slug}), forget({sessionID}) } — pins a case's session to its PROJECT's shared-knowledge briefing (a trial is an
+ *                   internal session, which gets none otherwise), like the briefing a real task of that agent in that project receives
+ *   contextFiles(dir) → the AGENTS.md files opencode loads for a folder, with sizes (the case's context report)
  */
 export function createAgentTrials({
   root,
@@ -278,6 +283,9 @@ export function createAgentTrials({
   projectPatterns = async () => [],
   scanSymlinks = () => ({ ok: true }),
   redact = async (t) => ({ text: t, unavailable: false }),
+  runsPerCase = RUNS_PER_CASE,
+  knowledge = null,
+  contextFiles = (dir) => instructionFiles({ directory: dir, home }),
   fs = fsPromises,
   // free bytes for an unprivileged user on the filesystem holding `dir`
   diskFree = async (dir) => {
@@ -321,6 +329,8 @@ export function createAgentTrials({
 
   const caseView = (c) => ({
     name: c.name,
+    case: c.case ?? c.name,
+    run: c.run ?? 1,
     expect: c.expect,
     state: c.state,
     finalAnswer: c.finalAnswer ?? null,
@@ -355,6 +365,7 @@ export function createAgentTrials({
   async function cleanupCase(t, c) {
     if (c.sessionId) {
       bySession.delete(c.sessionId);
+      await safelyAsync(() => knowledge?.forget?.({ sessionID: c.sessionId }));
       await endSession(c.sessionId, c);
     }
     if (c.dir) await removeDir(c.dir);
@@ -498,6 +509,59 @@ export function createAgentTrials({
     return out;
   }
 
+  /**
+   * What a case's agent is opened with: the same text a real task of that agent in that project gets (its seat brief, learned rules and the
+   * research rules around the task, composed by the agents engine), wrapped as a task is (limits, progress, final report). Also the case's
+   * context report. The wrapper's project-specific command list is not repeated here. A failure to compose falls back to the bare task.
+   */
+  async function caseOpening(t, c, { slug, dir, policy: pol }) {
+    // a case that runs in the project the draft's brief is for is given that brief IN PLACE of the saved seat (what a task would get once the change is applied)
+    const draftSeat = t.brief && slug && t.brief.project === slug ? t.brief.text : "";
+    let composed = null;
+    try {
+      composed = (await agents().trialDispatch?.({ agentSlug: t.agentSlug ?? null, project: slug ?? null, task: c.task, ...(draftSeat ? { seat: draftSeat } : {}) })) ?? null;
+    } catch (e) {
+      log.warn?.(`[agent-trials] couldn't compose a case's prompt: ${e?.message ?? e}`);
+    }
+    const prompt = typeof composed?.prompt === "string" && composed.prompt ? composed.prompt : draftSeat ? agents().dispatchPrompt({ text: c.task, seat: draftSeat }) : c.task;
+    const readOnly = t.plan.meta?.isolation !== "worktree";
+    const text = buildJobPrompt({ prompt, worktree: readOnly ? null : dir, branch: readOnly ? null : "trial", ceilingMs: caseTimeoutMs, readOnly, allowPr: false, autonomy: taskPromptSection(pol), specialist: true });
+    let files = [];
+    try {
+      files = await contextFiles(dir);
+    } catch (e) {
+      log.warn?.(`[agent-trials] couldn't measure the instruction files of a case: ${e?.message ?? e}`);
+    }
+    const given = (composed?.parts ?? []).filter((p) => p && p.bytes > 0);
+    const inPrompt = given.reduce((n, p) => n + p.bytes, 0);
+    let instructions = 0;
+    try {
+      instructions = (await fs.stat(join(agentDirOf(t.id), ".compiled.md"))).size; // the draft's own compiled instructions
+    } catch {
+      instructions = 0;
+    }
+    c.contextReport = buildReport({
+      now: now(),
+      files,
+      parts: [
+        { kind: "agent-instructions", bytes: instructions },
+        ...given,
+        { kind: "request", bytes: Math.max(0, bytesOf(prompt.trim()) - inPrompt) },
+        { kind: "job-boilerplate", bytes: Math.max(0, bytesOf(text) - bytesOf(prompt.trim())) },
+      ],
+    });
+    return { text };
+  }
+
+  /** A source known only after the case started (the knowledge briefing) is added to the report of the case that owns `sessionId`. */
+  async function noteContextPart(sessionId, part) {
+    const hit = typeof sessionId === "string" ? bySession.get(sessionId) : null;
+    if (!hit || !part || !(part.bytes > 0)) return false;
+    const c = hit.trial.cases[hit.idx];
+    c.contextReport = withPart(c.contextReport, part, now());
+    return true;
+  }
+
   async function runCase(t, idx) {
     const c = t.cases[idx];
     const started = now();
@@ -520,7 +584,9 @@ export function createAgentTrials({
       } catch {
         return await finish("failed", { error: "Not run: the autonomy settings couldn't be read" });
       }
-      const slug = c.project ?? t.seat ?? null;
+      // where a case runs: its own project, else the project the Architect's task is in, else the agent's first seat, else an empty folder
+      const slug = c.project ?? t.taskProject ?? t.seat ?? null;
+      c.project = slug; // the project this case really ran in (its own, else the task's): saved with the result, so readers can filter by it
       const checkouts = slug ? await projectDirectories(slug) : [];
       const ws = await workspaceFor(t, c, idx, checkouts);
       if (ws.error) return await finish("failed", { error: ws.error });
@@ -540,6 +606,9 @@ export function createAgentTrials({
       c.state = "running";
       await writeState(t);
       if (t.jobId) await safelyAsync(() => progress(t.jobId, trialProgressLabel(idx, t.cases.length)));
+      // the project's shared-knowledge briefing, as a real task of this project gets it (pinned to the PROJECT, never to the throwaway copy)
+      if (slug) await safelyAsync(() => knowledge?.assign?.({ sessionID: sessionId, slug }));
+      const given = await caseOpening(t, c, { slug, dir: ws.dir, policy: policyNow });
       try {
         await oc.createSession({
           id: sessionId,
@@ -550,7 +619,7 @@ export function createAgentTrials({
           permission: buildTrialRuleset({ isolation: t.plan.meta?.isolation === "worktree" ? "worktree" : "none", dir: agentDirOf(t.id), home, policy: policyNow, sessionID: sessionId, projectPatterns: patterns }),
           metadata: withInternalMarker({ manta: { agentTrial: t.id, agentTrialCase: c.name } }),
         });
-        await oc.sendPrompt({ sessionId, text: withResearchGuidance(c.task), agent: keyOf(t.id), ...(model ? { model } : {}) });
+        await oc.sendPrompt({ sessionId, text: given.text, agent: keyOf(t.id), ...(model ? { model } : {}) });
       } catch (e) {
         return await finish("failed", { error: `The test run couldn't start: ${String(e?.message ?? e).slice(0, 160)}` });
       }
@@ -611,7 +680,7 @@ export function createAgentTrials({
     if (t.settled || !allEnded(t)) return;
     t.settled = true;
     try {
-      const doc = { id: t.id, rootJobId: t.rootJobId, jobId: t.jobId, agentSlug: t.agentSlug, kind: t.kind, draftHash: t.draftHash, files: t.files, createdAt: t.createdAt, finishedAt: now(), cases: t.cases.map((c) => ({ ...caseView(c), task: c.task, checks: c.checks, project: c.project ?? null, started: c.started === true, transcript: c.transcript ?? "", agentTranscript: c.agentTranscript ?? "" })) };
+      const doc = { id: t.id, rootJobId: t.rootJobId, jobId: t.jobId, agentSlug: t.agentSlug, kind: t.kind, draftHash: t.draftHash, files: t.files, createdAt: t.createdAt, finishedAt: now(), cases: t.cases.map((c) => ({ ...caseView(c), task: c.task, checks: c.checks, project: c.project ?? null, started: c.started === true, contextReport: c.contextReport ?? null, transcript: c.transcript ?? "", agentTranscript: c.agentTranscript ?? "" })) };
       await fs.writeFile(join(dirOf(t.id), RESULT_FILE), `${JSON.stringify(doc)}\n`, { mode: 0o600 });
     } catch (e) {
       log.warn?.(`[agent-trials] couldn't write the result of ${t.id}: ${e?.message ?? e}`);
@@ -651,6 +720,13 @@ export function createAgentTrials({
   }
 
   const ownsSession = (sid) => typeof sid === "string" && bySession.has(sid);
+
+  /** The trial and the project of the case running in session `sid` (for the research tools' binding); null for any other session. */
+  function sessionInfo(sid) {
+    const hit = typeof sid === "string" ? bySession.get(sid) : null;
+    if (!hit) return null;
+    return { trialId: hit.trial.id, project: hit.trial.cases[hit.idx].project ?? null };
+  }
 
   /** A question form raised in a trial session: recorded as "would ask" and answered at once. `true` when it was ours. */
   async function handleQuestion(form) {
@@ -715,11 +791,14 @@ export function createAgentTrials({
     if (plan.error) return refuse(plan.error);
     // a case runs in a copy of one of the agent's projects, or of the project the Architect's own task is in; nothing else
     const seats = Array.isArray(plan.seats) ? plan.seats : [];
-    let taskProject = null;
-    try {
-      taskProject = (await projectOf(bound.job.parentDirectory)) ?? null;
-    } catch {
-      taskProject = null;
+    // the project the Architect's own task is in: the one its record names (a handoff placed it), else the one owning its folder
+    let taskProject = typeof bound.job.project?.slug === "string" && PROJECT_RE.test(bound.job.project.slug) ? bound.job.project.slug : null;
+    if (!taskProject) {
+      try {
+        taskProject = (await projectOf(bound.job.parentDirectory)) ?? null;
+      } catch {
+        taskProject = null;
+      }
     }
     const allowed = new Set([...seats, taskProject].filter(Boolean));
     for (const c of checked.cases) {
@@ -762,11 +841,16 @@ export function createAgentTrials({
       createdAt: now(),
       plan: { meta: plan.meta },
       seat: seats.length > 0 ? seats[0] : null,
+      taskProject,
+      brief: plan.brief ? { project: plan.brief.project, text: plan.brief.text } : null, // the project brief the draft carries (checked again when it is proposed)
       aborted: false,
       settled: false,
       done,
       finish,
-      cases: checked.cases.map((c) => ({ ...c, state: "queued", finalAnswer: null, tools: [], filesChanged: 0, refused: [], wouldAsk: [], durationMs: null, error: null })),
+      // every case is run `runsPerCase` times, each run on its own (own session, own private copy, own 15 minutes): the runs are the entries of `cases`
+      cases: checked.cases.flatMap((c) =>
+        Array.from({ length: runsPerCase }, (_, i) => ({ ...c, case: c.name, run: i + 1, name: runsPerCase > 1 ? `${c.name} (run ${i + 1})` : c.name, state: "queued", finalAnswer: null, tools: [], filesChanged: 0, refused: [], wouldAsk: [], durationMs: null, error: null })),
+      ),
     };
     trials.set(id, trial);
     await writeState(trial);
@@ -946,10 +1030,12 @@ export function createAgentTrials({
     read,
     get: (id) => trials.get(id) ?? null,
     view,
+    noteContextPart,
     list,
     transcript,
     activeTrialKeys: () => new Set(live),
     ownsSession,
+    sessionInfo,
     handleQuestion,
     observeRaw,
     abortForJob,

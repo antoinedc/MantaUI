@@ -408,6 +408,12 @@ resolve_anthropic_cli_version() {
     printf '%s' "$floor"
   fi
 }
+
+# heap_snapshot_dir — where V8 writes the snapshot: <state home>/.manta/heap-snapshots,
+# the same state-home rule self-update uses (MANTA_STATE_HOME first, else $HOME).
+heap_snapshot_dir() {
+  printf '%s/.manta/heap-snapshots\n' "${MANTA_STATE_HOME:-$HOME}"
+}
   # >>> END GENERATED — scripts/sync-release-fallback.mjs — do not edit by hand <<<
 fi
 
@@ -1166,17 +1172,17 @@ main() {
   OPENCODE_AGENTS="$OPENCODE_CONFIG_DIR/AGENTS.md"
   mkdir -p "$OPENCODE_CONFIG_DIR"
   # AGENTS.md section-sync (BET-640): append any top-level `## ` guidance
-  # section from docs/opencode-tools/AGENTS.md that is not already present, so
+  # section from docs/opencode-tools/GUIDANCE.md that is not already present, so
   # a section added after a box was installed lands on the NEXT install/update.
   # Existing sections are never rewritten (the user may have edited them).
   # sync_opencode_guidance lives in scripts/lib/release.sh — under clean
   # `curl | bash` it wasn't available at the top (no local file pre-download),
   # but the tarball is extracted by now, so source the lib from MANTA_HOME.
-  if [ -f "$OPENCODE_TOOLS_SRC/AGENTS.md" ]; then
+  if [ -f "$OPENCODE_TOOLS_SRC/GUIDANCE.md" ]; then
     if ! declare -F sync_opencode_guidance >/dev/null 2>&1; then
       . "$MANTA_HOME/scripts/lib/release.sh"
     fi
-    sync_opencode_guidance "$OPENCODE_TOOLS_SRC/AGENTS.md" "$OPENCODE_AGENTS"
+    sync_opencode_guidance "$OPENCODE_TOOLS_SRC/GUIDANCE.md" "$OPENCODE_AGENTS"
   fi
 
   # install_launchd_agent <label> <template-src> <dest-plist> — render the
@@ -1202,6 +1208,7 @@ main() {
       -e "s|@@AUTH_DIR@@|$AUTH_DIR|g" \
       -e "s|@@AGENT_PATH@@|$(launchd_agent_path)|g" \
       -e "s|@@ANTHROPIC_CLI_VERSION@@|$(resolve_anthropic_cli_version)|g" \
+      -e "s|@@HEAP_SNAPSHOT_DIR@@|$(heap_snapshot_dir)|g" \
       -e "s|@@MANTA_CHANNEL@@|${MANTA_CHANNEL:-prod}|g" \
       "$src" > "$dest"
     # The opencode plist carries OPENCODE_PASSWORD (K1) — owner-only.
@@ -1420,6 +1427,7 @@ main() {
       -e "s|@@MANTA_PORT@@|$MANTA_PORT|g" \
       -e "s|@@MANTA_TAILNET_HOST@@|${TAILNET_BIND_HOSTS:-}|g" \
       -e "s|@@AGENT_PATH@@|$(launchd_agent_path)|g" \
+      -e "s|@@HEAP_SNAPSHOT_DIR@@|$(heap_snapshot_dir)|g" \
       -e "s|@@MANTA_CHANNEL@@|${MANTA_CHANNEL:-prod}|g" \
       "$UNIT_SRC" > "$UNIT_DIR/manta-server.service"
 
@@ -1447,7 +1455,9 @@ main() {
   else
     warn "systemctl not found (not a systemd host?). Starting the server in the background instead."
     warn "It will NOT survive reboot — set up your own supervisor for that."
-    ( MANTA_MOBILE_HOST=127.0.0.1 MANTA_MOBILE_PORT="$MANTA_PORT" MANTA_TAILNET_HOST="${TAILNET_BIND_HOSTS:-}" nohup "$NODE" "$MANTA_HOME/src/server/index.mjs" >"$AUTH_DIR/server.log" 2>&1 & )
+    # Same --diagnostic-dir as the systemd unit and the LaunchAgent (the three supervisors must agree).
+    mkdir -p -m 700 "$(heap_snapshot_dir)" 2>/dev/null || true
+    ( MANTA_MOBILE_HOST=127.0.0.1 MANTA_MOBILE_PORT="$MANTA_PORT" MANTA_TAILNET_HOST="${TAILNET_BIND_HOSTS:-}" nohup "$NODE" --diagnostic-dir="$(heap_snapshot_dir)" "$MANTA_HOME/src/server/index.mjs" >"$AUTH_DIR/server.log" 2>&1 & )
     SERVER_MANAGED=nohup
   fi
 

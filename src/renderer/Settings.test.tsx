@@ -691,3 +691,167 @@ describe("Settings — background work budget card", () => {
     expect(document.activeElement?.textContent).toBe("Background work");
   });
 });
+
+// "Suggest agents for repeated work" (docs/screens/research/decisions.md §17; spec 2026-11-28-research-layer.md AC-4.6): a Sessions toggle, on by
+// default, saved through the generic config path.
+describe("Settings — Suggest agents for repeated work (Sessions)", () => {
+  let h: Harness | null = null;
+  const stub = (cfg: Record<string, unknown> = {}) =>
+    installMockApi({
+      configGet: () => Promise.resolve(cfg),
+      getClientVersion: () => Promise.resolve({ version: "0.0.0-test" }),
+      getServerVersion: () => Promise.resolve({ version: "0.0.0-test" }),
+      launchersList: () => Promise.resolve([]),
+      configUpdate: (patch: Record<string, unknown>) => Promise.resolve({ ...cfg, ...patch }),
+    });
+  afterEach(() => {
+    h?.unmount();
+    h = null;
+    useStore.setState({ appToasts: [], agentSuggestions: true });
+  });
+  const box = () => h!.container.querySelector<HTMLInputElement>('input[aria-label="Suggest agents for repeated work"]');
+
+  it("is on by default, in the Sessions tab, with the design's help text", async () => {
+    stub();
+    h = mount(<Settings onClose={() => {}} initialSection="sessions" />);
+    await h.flush();
+    expect(box()).not.toBeNull();
+    expect(box()!.checked).toBe(true);
+    expect(h.text()).toContain("When you ask Manta for the same kind of work 3 times, it offers once to make a dedicated agent or a skill for it.");
+    expect(h.text()).toContain("Turning this off keeps counting");
+  });
+
+  it("turning it off saves agentSuggestions:false and the box's answer is what stays", async () => {
+    const { api } = stub();
+    h = mount(<Settings onClose={() => {}} initialSection="sessions" />);
+    await h.flush();
+    clickCheckbox(h, "Suggest agents for repeated work");
+    await h.flush();
+    expect(api.calls.configUpdate).toEqual([[{ agentSuggestions: false }]]);
+    expect(useStore.getState().agentSuggestions).toBe(false);
+    expect(box()!.checked).toBe(false);
+  });
+
+  it("a stored false reads as off", async () => {
+    stub({ agentSuggestions: false });
+    useStore.setState({ agentSuggestions: false });
+    h = mount(<Settings onClose={() => {}} initialSection="sessions" />);
+    await h.flush();
+    expect(box()!.checked).toBe(false);
+  });
+
+  it("a refused save puts it back and says so", async () => {
+    installMockApi({
+      configGet: () => Promise.resolve({}),
+      getClientVersion: () => Promise.resolve({ version: "0.0.0-test" }),
+      getServerVersion: () => Promise.resolve({ version: "0.0.0-test" }),
+      launchersList: () => Promise.resolve([]),
+      configUpdate: () => Promise.reject(new Error("boom")),
+    });
+    h = mount(<Settings onClose={() => {}} initialSection="sessions" />);
+    await h.flush();
+    clickCheckbox(h, "Suggest agents for repeated work");
+    await h.flush();
+    expect(box()!.checked).toBe(true);
+    expect(useStore.getState().appToasts.length).toBe(1);
+  });
+});
+
+// Settings → Research sources (docs/superpowers/specs/2026-11-28-research-layer.md US1): its own section right after Knowledge; search finds it;
+// "Add it in Secrets" lands on Secrets with the add form on that name.
+describe("Settings — Research sources section", () => {
+  let h: Harness | null = null;
+  const stub = () =>
+    installMockApi({
+      configGet: () => Promise.resolve({}),
+      getClientVersion: () => Promise.resolve({ version: "0.0.0-test" }),
+      getServerVersion: () => Promise.resolve({ version: "0.0.0-test" }),
+      launchersList: () => Promise.resolve([]),
+      researchSourcesList: () =>
+        Promise.resolve({
+          sources: [
+            { id: "bookface", builtin: false, enabled: true, private: true, name: "Bookface (YC) search", description: "YC forum.", kind: "command", command: ["/bin/yc", "search", "{query}"], env: { YC_TOKEN: "{secret:YC_TOKEN}" }, secretRefs: ["YC_TOKEN"], missingSecrets: ["YC_TOKEN"], addedBy: "user" },
+            { id: "web", builtin: true, enabled: true, private: false, name: "Web search", description: "Anything.", kind: "builtin", secretRefs: [], missingSecrets: [], addedBy: "builtin" },
+          ],
+          notices: [],
+        }),
+      secretsList: () => Promise.resolve([]),
+      secretsSessionInfo: () => Promise.resolve({}),
+    });
+  afterEach(() => {
+    h?.unmount();
+    h = null;
+  });
+  const tab = (id: string) => h!.container.querySelector<HTMLButtonElement>(`#tab-${id}`);
+
+  it("is its own section right after Knowledge and renders the card", async () => {
+    stub();
+    h = mount(<Settings onClose={() => {}} initialSection="research" />);
+    await h.flush();
+    await h.flush();
+    const tabs = [...h.container.querySelectorAll('[role="tab"]')].map((t) => t.id);
+    expect(tabs[tabs.indexOf("tab-knowledge") + 1]).toBe("tab-research");
+    expect(tab("research")!.textContent).toBe("Research sources");
+    expect(tab("research")!.getAttribute("aria-selected")).toBe("true");
+    expect(h.container.querySelectorAll('[data-testid="research-source"]').length).toBe(2);
+  });
+
+  it("is wide like Secrets (not capped at the reading measure)", async () => {
+    stub();
+    h = mount(<Settings onClose={() => {}} initialSection="research" />);
+    await h.flush();
+    expect(h.container.querySelector("#panel-research")!.className).toContain("max-w-[1100px]");
+  });
+
+  it("search finds it by what is in it, and its hit opens the section", async () => {
+    stub();
+    h = mount(<Settings onClose={() => {}} />);
+    await h.flush();
+    const search = h.container.querySelector<HTMLInputElement>('input[placeholder="Find a setting…"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "bookface");
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await h.flush();
+    expect(h.text()).toContain("Research sources");
+    const open = [...h.container.querySelectorAll("button")].find((b) => (b.textContent ?? "").trim() === "Open Research sources") as HTMLButtonElement;
+    expect(open, "the search hit's Open button").toBeTruthy();
+    act(() => open.click());
+    await h.flush();
+    await h.flush();
+    expect(tab("research")!.getAttribute("aria-selected")).toBe("true");
+    expect(h.container.querySelectorAll('[data-testid="research-source"]').length).toBe(2);
+  });
+
+  it("Add it in Secrets lands on Secrets with the add form open on that name", async () => {
+    stub();
+    h = mount(<Settings onClose={() => {}} initialSection="research" />);
+    await h.flush();
+    await h.flush();
+    const link = [...h.container.querySelectorAll("button")].find((b) => (b.textContent ?? "").trim() === "Add it in Secrets") as HTMLButtonElement;
+    expect(link, "the missing-secret link on the Bookface row").toBeTruthy();
+    act(() => link.click());
+    await h.flush();
+    await h.flush();
+    expect(tab("secrets")!.getAttribute("aria-selected")).toBe("true");
+    const name = document.body.querySelector<HTMLInputElement>("#add-secret-key");
+    expect(name, "the Add secret form").toBeTruthy();
+    expect(name!.value).toBe("YC_TOKEN");
+  });
+
+  it("opening Secrets by hand afterwards does not reopen the form", async () => {
+    stub();
+    h = mount(<Settings onClose={() => {}} initialSection="research" />);
+    await h.flush();
+    await h.flush();
+    act(() => ([...h!.container.querySelectorAll("button")].find((b) => (b.textContent ?? "").trim() === "Add it in Secrets") as HTMLButtonElement).click());
+    await h.flush();
+    await h.flush();
+    act(() => document.body.querySelector<HTMLButtonElement>('[aria-label="Add secret"] button, button[aria-label="Close"]')?.click());
+    act(() => tab("research")!.click());
+    await h.flush();
+    act(() => tab("secrets")!.click());
+    await h.flush();
+    expect(document.body.querySelector("#add-secret-key")).toBeNull();
+  });
+});

@@ -297,16 +297,13 @@ test("the profile lists the agent's rules (every scope, archived flagged); histo
   }
 });
 
-test("the Architect's context lists a named agent's learned rules, with their ids, as data", async () => {
+test("the Architect's context does not carry a named agent's learned rules: agent_read gives them, with their ids", () => {
   const text = buildArchitectContext({
-    roster: [{ slug: "dev", name: "Dev", description: "d", isolation: "worktree" }],
-    named: [{ slug: "dev", text: "---\nname: Dev\n---\nBody", hash: "h1", learned: [{ id: "lr_00000001", scope: "site", rule: "Keep PRs small.", quote: "PRs should stay `small`", whyIsInferred: true, archived: false }, { id: "lr_00000002", scope: "_all", rule: "Old.", quote: "q", archived: true }] }],
+    roster: [{ slug: "dev", name: "Dev", description: "d", isolation: "worktree", hash: "h1" }],
+    named: [{ slug: "dev", text: "---\nname: Dev\n---\nBody", hash: "h1", learned: [{ id: "lr_00000001", scope: "site", rule: "Keep PRs small.", quote: "q" }] }],
   });
-  const block = text.slice(text.indexOf("BEGIN TEAM DATA"), text.indexOf("END TEAM DATA"));
-  assert.match(block, /Learned preferences of @dev/);
-  assert.match(block, /\[lr_00000001\] \(site\) Keep PRs small\./);
-  assert.ok(!block.includes("lr_00000002"), "an archived rule isn't offered");
-  assert.ok(!block.includes("`small`"), "no backticks from a quote");
+  assert.doesNotMatch(text, /Learned preferences of @dev|lr_00000001|Keep PRs small/);
+  assert.match(text, /Named in the request: @dev \(Dev\)[^\n]*learned preferences/);
 });
 
 test("the Fleet recap says a rule was learned, with the user's setting", () => {

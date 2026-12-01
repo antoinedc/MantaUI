@@ -174,6 +174,7 @@ test("agent screens: every agents:* channel of the spec calls the engine with it
     refreshSet: rec("refreshSet", { enabled: true, routineId: "r" }),
     taskResearch: rec("taskResearch", []),
     projects: rec("projects", []),
+    refreshProjectSummary: rec("refreshProjectSummary", { ok: true }),
     trial: rec("trial", { id: "tr_1", cases: [] }),
     trialTranscript: rec("trialTranscript", { text: "t", nextOffset: null }),
     changeFile: rec("changeFile", { before: null, after: "x" }),
@@ -197,6 +198,7 @@ test("agent screens: every agents:* channel of the spec calls the engine with it
   await handlers["agents:refresh-set"]({ slug: "dev", enabled: true });
   await handlers["agents:task-research"]({ jobId: "job_1" });
   await handlers["agents:projects"]();
+  assert.deepEqual(await handlers["agents:project-summary-refresh"]({ slug: "ronda-d1ab1bd8bd" }), { ok: true });
   assert.deepEqual(await handlers["agents:trial"]({ id: "tr_1" }), { id: "tr_1", cases: [] });
   assert.deepEqual(await handlers["agents:trial-transcript"]({ id: "tr_1", case: "main", offset: 20000 }), { text: "t", nextOffset: null });
   assert.deepEqual(await handlers["agents:change-file"]({ id: "ach_1", path: "skills/a/run.sh" }), { before: null, after: "x" });
@@ -219,6 +221,7 @@ test("agent screens: every agents:* channel of the spec calls the engine with it
     ["refreshSet", { slug: "dev", enabled: true }],
     ["taskResearch", { jobId: "job_1" }],
     ["projects"],
+    ["refreshProjectSummary", { slug: "ronda-d1ab1bd8bd" }],
     ["trial", { id: "tr_1" }],
     ["trialTranscript", { id: "tr_1", case: "main", offset: 20000 }],
     ["changeFile", { id: "ach_1", path: "skills/a/run.sh" }],
@@ -243,6 +246,35 @@ test("agent screens: every agents:* channel of the spec calls the engine with it
   // an engine that isn't wired answers a sentence, never a stub
   const none = buildHandlers({ ...deps, agents: null });
   await assert.rejects(none["agents:fleet"](), (e) => e.rpcStatus === 503);
+});
+
+test("research sources: the three research:sources-* channels call the store with their one object; a refusal stays a returned sentence; the unexpected is a safe literal; unwired answers 503", async () => {
+  const { deps } = makeDeps([]);
+  const seen = [];
+  deps.researchSources = {
+    list: async () => (seen.push(["list"]), { sources: [], notices: [] }),
+    save: async (i) => (seen.push(["save", i]), i?.sources?.length ? { ok: true } : { ok: false, error: "Built-in sources can be turned off, not removed", id: "web" }),
+    test: async (i) => (seen.push(["test", i]), { ok: true, ms: 12, count: 3, first: { title: "T" } }),
+  };
+  const handlers = buildHandlers(deps);
+  assert.deepEqual(await handlers["research:sources-list"](), { sources: [], notices: [] });
+  assert.deepEqual(await handlers["research:sources-save"]({ sources: [{ id: "web", enabled: true }] }), { ok: true });
+  assert.deepEqual(await handlers["research:sources-save"]({ sources: [] }), { ok: false, error: "Built-in sources can be turned off, not removed", id: "web" });
+  assert.deepEqual(await handlers["research:sources-test"]({ id: "hn", query: "agents" }), { ok: true, ms: 12, count: 3, first: { title: "T" } });
+  assert.deepEqual(seen, [["list"], ["save", { sources: [{ id: "web", enabled: true }] }], ["save", { sources: [] }], ["test", { id: "hn", query: "agents" }]]);
+  deps.researchSources.test = async () => {
+    throw new Error("/home/dev/.manta/research-sources.json: EACCES");
+  };
+  const again = buildHandlers(deps);
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    await assert.rejects(again["research:sources-test"]({ id: "hn" }), (e) => e.rpcStatus === 500 && !/EACCES|home/.test(e.message));
+  } finally {
+    console.warn = warn;
+  }
+  const none = buildHandlers({ ...deps, researchSources: null });
+  await assert.rejects(none["research:sources-list"](), (e) => e.rpcStatus === 503);
 });
 
 test("the file explorer's fs:* channels are registered", () => {

@@ -49,7 +49,7 @@ const hist = (...entries) => entries.map(([h, text]) => `${h}\t${hashOf(text)}`)
  * `shadow` is bash injected after the helpers and before sourcing the lib
  * (used to make `mv` fail). Returns the files' final contents and the output.
  */
-function scenario({ src, dest, history, aliases, manifest, shadow = "", runs = 1, after: afterHook } = {}) {
+function scenario({ src, dest, history, aliases, retired, manifest, shadow = "", runs = 1, after: afterHook } = {}) {
   const root = tmp();
   const srcDir = join(root, "src");
   const cfg = join(root, "cfg");
@@ -57,9 +57,10 @@ function scenario({ src, dest, history, aliases, manifest, shadow = "", runs = 1
   mkdirSync(srcDir);
   mkdirSync(cfg);
   mkdirSync(join(state, ".manta"), { recursive: true });
-  writeFileSync(join(srcDir, "AGENTS.md"), src);
-  if (history !== undefined) writeFileSync(join(srcDir, "AGENTS.history"), history);
-  if (aliases !== undefined) writeFileSync(join(srcDir, "AGENTS.aliases"), aliases);
+  writeFileSync(join(srcDir, "GUIDANCE.md"), src);
+  if (history !== undefined) writeFileSync(join(srcDir, "GUIDANCE.history"), history);
+  if (aliases !== undefined) writeFileSync(join(srcDir, "GUIDANCE.aliases"), aliases);
+  if (retired !== undefined) writeFileSync(join(srcDir, "GUIDANCE.retired"), retired);
   const destPath = join(cfg, "AGENTS.md");
   const manifestPath = join(state, ".manta", "opencode-guidance.manifest");
   if (dest !== undefined) writeFileSync(destPath, dest);
@@ -71,7 +72,7 @@ ${HELPERS}
 ${i === 0 ? shadow : ""}
 source '${RELEASE_LIB}'
 export MANTA_STATE_HOME='${state}'
-sync_opencode_guidance '${join(srcDir, "AGENTS.md")}' '${destPath}'
+sync_opencode_guidance '${join(srcDir, "GUIDANCE.md")}' '${destPath}'
 echo finished
 `;
     results.push(bash(script));
@@ -163,7 +164,7 @@ cat '${dir}/hidx'`);
   }
 
   test("the real current guidance file hashes identically in bash and JS", () => {
-    const file = join(REPO, "docs/opencode-tools/AGENTS.md");
+    const file = join(REPO, "docs/opencode-tools/GUIDANCE.md");
     const dir = tmp();
     const r = bash(`set -euo pipefail
 ${HELPERS}
@@ -284,15 +285,15 @@ describe("sync rules", () => {
     mkdirSync(cfg);
     mkdirSync(srcDir);
     writeFileSync(join(cfg, "AGENTS.md"), dest);
-    writeFileSync(join(srcDir, "AGENTS.md"), A_NEW);
-    writeFileSync(join(srcDir, "AGENTS.history"), hist(["## A", A_OLD]));
+    writeFileSync(join(srcDir, "GUIDANCE.md"), A_NEW);
+    writeFileSync(join(srcDir, "GUIDANCE.history"), hist(["## A", A_OLD]));
     spawnSync("chmod", ["555", cfg]);
     try {
       const run = bash(`set -euo pipefail
 ${HELPERS}
 source '${RELEASE_LIB}'
 export MANTA_STATE_HOME='${join(locked, "state")}'
-sync_opencode_guidance '${join(srcDir, "AGENTS.md")}' '${join(cfg, "AGENTS.md")}'
+sync_opencode_guidance '${join(srcDir, "GUIDANCE.md")}' '${join(cfg, "AGENTS.md")}'
 echo finished`);
       assert.equal(run.status, 0, run.out);
       assert.match(run.stdout, /finished/);
@@ -323,7 +324,7 @@ echo finished`);
 ${HELPERS}
 source '${RELEASE_LIB}'
 export MANTA_STATE_HOME='${join(root.root, "state")}'
-sync_opencode_guidance '${join(root.root, "src", "AGENTS.md")}' '${root.destPath}'`);
+sync_opencode_guidance '${join(root.root, "src", "GUIDANCE.md")}' '${root.destPath}'`);
     assert.equal(second.status, 0, second.out);
     assert.match(second.out, /already current/);
     assert.equal(readFileSync(root.destPath, "utf8"), join2(PRE, A_NEW));
@@ -361,13 +362,13 @@ sync_opencode_guidance '${join(root.root, "src", "AGENTS.md")}' '${root.destPath
     const home = tmp();
     const d = tmp();
     mkdirSync(join(d, "src"));
-    writeFileSync(join(d, "src", "AGENTS.md"), A_NEW);
+    writeFileSync(join(d, "src", "GUIDANCE.md"), A_NEW);
     const r = bash(`set -euo pipefail
 ${HELPERS}
 source '${RELEASE_LIB}'
 HOME='${home}'
 export MANTA_STATE_HOME='   '
-sync_opencode_guidance '${join(d, "src", "AGENTS.md")}' '${join(d, "AGENTS.md")}'`);
+sync_opencode_guidance '${join(d, "src", "GUIDANCE.md")}' '${join(d, "AGENTS.md")}'`);
     assert.equal(r.status, 0, r.out);
     assert.ok(existsSync(join(home, ".manta", "opencode-guidance.manifest")));
   });
@@ -443,20 +444,75 @@ describe("aliases (renames)", () => {
   });
 });
 
+describe("retired sections (shipped guidance that was withdrawn)", () => {
+  const retired = "# sections Manta no longer ships\n## B\n";
+
+  test("a pristine Manta copy of a retired section is removed, its neighbours stay byte for byte, and the manifest forgets it", () => {
+    const dest = join2(PRE, A_OLD, B, C);
+    const r = scenario({ src: A_NEW, dest, history: hist(["## A", A_OLD], ["## B", B]), retired });
+    assert.equal(r.status, 0, r.out);
+    assert.equal(r.dest, join2(PRE, A_NEW, C));
+    assert.ok(!r.manifest.includes("## B"), r.manifest);
+    assert.match(r.out, /1 stale removed/);
+  });
+
+  test("known through the manifest alone (no history) counts as pristine too", () => {
+    const r = scenario({ src: A_NEW, dest: join2(PRE, B, C), manifest: `## B\t${hashOf(B)}\n`, retired });
+    assert.equal(r.dest, join2(PRE, C, A_NEW), "B gone, the shipped A appended");
+    assert.ok(!r.manifest.includes("## B"));
+  });
+
+  test("a section the user edited, or wrote under that heading themselves, is left alone with a warning", () => {
+    const mine = sec("## B", "my own wording");
+    const dest = join2(PRE, A_NEW, mine, C);
+    const r = scenario({ src: A_NEW, dest, history: hist(["## B", B]), retired });
+    assert.equal(r.dest, dest);
+    assert.match(r.stderr, /retired.*"## B"|"## B".*retired/);
+    const unknown = scenario({ src: A_NEW, dest, retired }); // no history, no manifest: can't prove it is ours
+    assert.equal(unknown.dest, dest);
+  });
+
+  test("a heading that is still in the shipped file is never removed (the shipped file wins over the retired list)", () => {
+    const r = scenario({ src: join2(A_NEW, B), dest: join2(PRE, A_NEW, B), history: hist(["## B", B]), retired });
+    assert.equal(r.dest, join2(PRE, A_NEW, B));
+  });
+
+  test("an absent retired heading, comment lines and a missing retired file change nothing; a second run is a no-op", () => {
+    const dest = join2(PRE, A_NEW, C);
+    assert.equal(scenario({ src: A_NEW, dest, retired }).dest, dest);
+    assert.equal(scenario({ src: A_NEW, dest }).dest, dest);
+    const twice = scenario({ src: A_NEW, dest: join2(PRE, A_NEW, B), history: hist(["## B", B]), retired, runs: 2 });
+    assert.equal(twice.dest, join2(PRE, A_NEW));
+    assert.match(twice.results[1].out, /already current/);
+  });
+
+  test("the last section of the file can be retired too (no trailing blank line left behind)", () => {
+    const r = scenario({ src: A_NEW, dest: join2(PRE, A_NEW, B), history: hist(["## B", B]), retired });
+    assert.equal(r.dest, join2(PRE, A_NEW));
+  });
+
+  test("the shipped retired list never names a heading the shipped file still has", () => {
+    const file = join(REPO, "docs/opencode-tools/GUIDANCE.retired");
+    const current = new Set(parseSections(readFileSync(join(REPO, "docs/opencode-tools/GUIDANCE.md"), "utf8")).map((x) => x.heading));
+    const names = existsSync(file) ? readFileSync(file, "utf8").split("\n").filter((l) => l.startsWith("## ")) : [];
+    for (const h of names) assert.ok(!current.has(h), `retired but still shipped: ${h}`);
+  });
+});
+
 describe("history freshness", () => {
-  test("every section of the current guidance file is in AGENTS.history (run `node scripts/release/guidance-history.mjs`)", () => {
-    const current = historyLines(readFileSync(join(REPO, "docs/opencode-tools/AGENTS.md"), "utf8"));
-    const history = new Set(readFileSync(join(REPO, "docs/opencode-tools/AGENTS.history"), "utf8").split("\n"));
+  test("every section of the current guidance file is in GUIDANCE.history (run `node scripts/release/guidance-history.mjs`)", () => {
+    const current = historyLines(readFileSync(join(REPO, "docs/opencode-tools/GUIDANCE.md"), "utf8"));
+    const history = new Set(readFileSync(join(REPO, "docs/opencode-tools/GUIDANCE.history"), "utf8").split("\n"));
     const missing = current.filter((l) => !history.has(l));
     assert.deepEqual(
       missing.map((l) => l.split("\t")[0]),
       [],
-      "docs/opencode-tools/AGENTS.md changed without regenerating AGENTS.history — run `node scripts/release/guidance-history.mjs` and commit the result",
+      "docs/opencode-tools/GUIDANCE.md changed without regenerating GUIDANCE.history — run `node scripts/release/guidance-history.mjs` and commit the result",
     );
   });
 
-  test("AGENTS.history is sorted and unique", () => {
-    const lines = readFileSync(join(REPO, "docs/opencode-tools/AGENTS.history"), "utf8").split("\n").filter(Boolean);
+  test("GUIDANCE.history is sorted and unique", () => {
+    const lines = readFileSync(join(REPO, "docs/opencode-tools/GUIDANCE.history"), "utf8").split("\n").filter(Boolean);
     assert.deepEqual(lines, [...new Set(lines)].sort());
     for (const l of lines) assert.match(l, /^## .+\t[0-9a-f]{64}$/);
   });
@@ -480,14 +536,14 @@ describe("history freshness", () => {
     git("init", "-q");
     const V1 = sec("## A", "first");
     const V2 = join2(sec("## A", "second"), sec("## B", "new section"));
-    writeFileSync(join(dir, "AGENTS.md"), V1);
+    writeFileSync(join(dir, "GUIDANCE.md"), V1);
     git("add", "-A");
     git("commit", "-q", "-m", "v1");
-    writeFileSync(join(dir, "AGENTS.md"), V2);
+    writeFileSync(join(dir, "GUIDANCE.md"), V2);
     git("add", "-A");
     git("commit", "-q", "-m", "v2");
     const gone = "## Gone\t" + "a".repeat(64); // in the committed history, in no committed version
-    writeFileSync(join(dir, "AGENTS.history"), gone + "\n");
+    writeFileSync(join(dir, "GUIDANCE.history"), gone + "\n");
     const r = generate({ root, write: false });
     assert.equal(r.versions, 2);
     assert.ok(r.merged.includes(gone), "an existing history line is never dropped");
@@ -496,8 +552,8 @@ describe("history freshness", () => {
 
   test("every heading that disappeared from history is either aliased or deliberately removed", () => {
     // The only removed section with no successor is the retired ios_build tool.
-    const aliases = readFileSync(join(REPO, "docs/opencode-tools/AGENTS.aliases"), "utf8").split("\n").filter(Boolean);
-    const current = new Set(parseSections(readFileSync(join(REPO, "docs/opencode-tools/AGENTS.md"), "utf8")).map((s) => s.heading));
+    const aliases = readFileSync(join(REPO, "docs/opencode-tools/GUIDANCE.aliases"), "utf8").split("\n").filter(Boolean);
+    const current = new Set(parseSections(readFileSync(join(REPO, "docs/opencode-tools/GUIDANCE.md"), "utf8")).map((s) => s.heading));
     for (const l of aliases) {
       const [oldH, newH] = l.split("\t");
       assert.ok(oldH && newH, `bad alias line: ${l}`);
@@ -538,16 +594,18 @@ sync_opencode_guidance() {
     mkdirSync(join(home, "scripts", "lib"), { recursive: true });
     mkdirSync(join(home, "docs", "opencode-tools"), { recursive: true });
     copyFileSync(lib, join(home, "scripts", "lib", "release.sh"));
-    writeFileSync(join(home, "docs", "opencode-tools", "AGENTS.md"), join2(A_NEW, B));
-    writeFileSync(join(home, "docs", "opencode-tools", "AGENTS.history"), hist(["## A", A_OLD]));
+    writeFileSync(join(home, "docs", "opencode-tools", "GUIDANCE.md"), join2(A_NEW, B));
+    writeFileSync(join(home, "docs", "opencode-tools", "GUIDANCE.history"), hist(["## A", A_OLD]));
     return home;
   }
 
   const selfUpdate = readFileSync(join(HERE, "..", "self-update.sh"), "utf8");
   const installSh = readFileSync(join(HERE, "..", "install.sh"), "utf8");
   const resourceBlock = selfUpdate.match(/if \[ "\$PAYLOAD_REPLACED" = "1" \] && \[ -f "\$MANTA_HOME\/scripts\/lib\/release\.sh" \]; then\n[\s\S]*?\nfi\n/);
-  const syncCall = selfUpdate.match(/^sync_opencode_guidance "\$MANTA_HOME\/docs\/opencode-tools\/AGENTS\.md".*$/m);
-  const installBlock = installSh.match(/ {2}if \[ -f "\$OPENCODE_TOOLS_SRC\/AGENTS\.md" \]; then\n[\s\S]*?\n {2}fi\n/);
+  // the line an ALREADY INSTALLED box's self-update.sh has (it runs, from the old release, for the update that brings the rename)
+  const LEGACY_CALL = 'sync_opencode_guidance "$MANTA_HOME/docs/opencode-tools/AGENTS.md" "${OPENCODE_CONFIG_DIR:-$HOME/.config/opencode}/AGENTS.md"';
+  const syncCall = selfUpdate.match(/^sync_opencode_guidance "\$MANTA_HOME\/docs\/opencode-tools\/GUIDANCE\.md".*$/m);
+  const installBlock = installSh.match(/ {2}if \[ -f "\$OPENCODE_TOOLS_SRC\/GUIDANCE\.md" \]; then\n[\s\S]*?\n {2}fi\n/);
 
   test("harness extracted the real self-update.sh and install.sh snippets", () => {
     assert.ok(resourceBlock, "self-update.sh re-source block not found");
@@ -558,7 +616,7 @@ sync_opencode_guidance() {
   test("self-update.sh re-sources the lib AFTER the payload swap and BEFORE the guidance sync", () => {
     const swap = selfUpdate.indexOf("replace_release_payload ");
     const resource = selfUpdate.indexOf('if [ "$PAYLOAD_REPLACED" = "1" ] && [ -f "$MANTA_HOME/scripts/lib/release.sh" ]');
-    const call = selfUpdate.indexOf('sync_opencode_guidance "$MANTA_HOME/docs/opencode-tools/AGENTS.md"');
+    const call = selfUpdate.indexOf('sync_opencode_guidance "$MANTA_HOME/docs/opencode-tools/GUIDANCE.md"');
     assert.ok(swap > 0 && resource > swap && call > resource);
   });
 
@@ -567,7 +625,7 @@ sync_opencode_guidance() {
     assert.ok(!/sync_opencode_guidance\(\)/.test(installSh), "install.sh must not carry an inline copy of the sync");
   });
 
-  function updateHarness(root, home, { payloadReplaced }) {
+  function updateHarness(root, home, { payloadReplaced, legacyCall = false }) {
     const cfg = join(root, "cfg");
     mkdirSync(cfg, { recursive: true });
     writeFileSync(join(cfg, "AGENTS.md"), join2(PRE, A_OLD));
@@ -583,7 +641,7 @@ export OPENCODE_CONFIG_DIR='${cfg}'
 . '${oldLib}'
 PAYLOAD_REPLACED=${payloadReplaced ? 1 : 0}
 ${resourceBlock[0]}
-${syncCall[0]}
+${legacyCall ? LEGACY_CALL : syncCall[0]}
 echo finished`;
     const r = bash(script);
     return { ...r, dest: readFileSync(join(cfg, "AGENTS.md"), "utf8") };
@@ -597,6 +655,57 @@ echo finished`;
     assert.match(r.stdout, /finished/);
     assert.equal(r.dest, join2(PRE, A_NEW, B), "stale section refreshed in place and missing one appended");
     assert.doesNotMatch(r.out, /OLD sync/);
+  });
+
+  test("(a') an installed box's OLD self-update.sh still names docs/opencode-tools/AGENTS.md: the release has only GUIDANCE.md, and the box still converges in that one update", () => {
+    const root = tmp();
+    const home = payload(root);
+    assert.ok(!existsSync(join(home, "docs", "opencode-tools", "AGENTS.md")), "the new release no longer ships the old path");
+    const r = updateHarness(root, home, { payloadReplaced: true, legacyCall: true });
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.stdout, /finished/);
+    assert.doesNotMatch(r.out, /source not found/);
+    assert.equal(r.dest, join2(PRE, A_NEW, B), "stale section refreshed in place and missing one appended, from the new file");
+  });
+
+  test("(a'') the same legacy call with a history/aliases/retired file beside the NEW source: they are honoured", () => {
+    const root = tmp();
+    const home = payload(root);
+    writeFileSync(join(home, "docs", "opencode-tools", "GUIDANCE.retired"), "## C\n");
+    writeFileSync(join(root, "cfg-seed"), "");
+    const cfg = join(root, "cfg");
+    mkdirSync(cfg, { recursive: true });
+    writeFileSync(join(cfg, "AGENTS.md"), join2(PRE, A_OLD, C));
+    const old = join(home, "docs", "opencode-tools", "GUIDANCE.history");
+    writeFileSync(old, hist(["## A", A_OLD], ["## C", C]));
+    const script = `set -euo pipefail
+${HELPERS}
+MANTA_HOME='${home}'
+export MANTA_STATE_HOME='${join(root, "state")}'
+export OPENCODE_CONFIG_DIR='${cfg}'
+. '${join(home, "scripts", "lib", "release.sh")}'
+${LEGACY_CALL}
+echo finished`;
+    const r = bash(script);
+    assert.equal(r.status, 0, r.out);
+    assert.equal(readFileSync(join(cfg, "AGENTS.md"), "utf8"), join2(PRE, A_NEW, B));
+  });
+
+  test("a call naming a missing source that has no GUIDANCE.md beside it warns and changes nothing (as before)", () => {
+    const root = tmp();
+    const cfg = join(root, "cfg");
+    mkdirSync(cfg, { recursive: true });
+    mkdirSync(join(root, "empty"));
+    writeFileSync(join(cfg, "AGENTS.md"), PRE);
+    const r = bash(`set -euo pipefail
+${HELPERS}
+source '${RELEASE_LIB}'
+export MANTA_STATE_HOME='${join(root, "state")}'
+sync_opencode_guidance '${join(root, "empty", "AGENTS.md")}' '${join(cfg, "AGENTS.md")}'
+echo finished`);
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.stderr, /source not found/);
+    assert.equal(readFileSync(join(cfg, "AGENTS.md"), "utf8"), PRE);
   });
 
   test("(a) control: without the re-source the OLD function runs and the stale section stays (proves the harness discriminates)", () => {

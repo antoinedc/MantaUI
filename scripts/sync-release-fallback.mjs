@@ -62,6 +62,10 @@ export const HELPER_NAMES = [
   "claude_cli_version",
   "manta_claude_cli_version_floor",
   "resolve_anthropic_cli_version",
+  // 2026-11-30: install.sh renders the heap-snapshot directory into the server
+  // unit / LaunchAgent and the nohup fallback, so piped mode needs it too. The
+  // patcher (ensure_server_heap_snapshots) is self-update only.
+  "heap_snapshot_dir",
 ];
 
 // Extract one helper (its preceding contiguous `#` comment block + the function

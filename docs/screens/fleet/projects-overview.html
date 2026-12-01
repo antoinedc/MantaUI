@@ -1,0 +1,1042 @@
+<!doctype html>
+<html lang="en" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Fleet · Projects overview — mockup</title>
+<style>
+/* Token values copied from src/renderer/tokens.css (origin/main). */
+:root {
+  /* Width of the OS caption buttons overlaying the top-right of the window.
+     Windows (titleBarOverlay) reports a titlebar area narrower than the
+     window; macOS and Linux define neither variable, so the fallbacks make
+     this evaluate to 0 and the rule costs nothing there. */
+  --titlebar-inset-right: calc(
+    100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)
+  );
+  /* The mirror: on right-to-left Windows the caption buttons sit on the LEFT and
+     the titlebar area starts after them. 0 everywhere else. */
+  --titlebar-inset-left: env(titlebar-area-x, 0px);
+
+  /* Spacing scale (BET-411). The 4px-grid steps matching the trimmed
+     Tailwind spacing scale from BET-407 (0, px, 1..12). Exposed as CSS
+     custom properties so hand-written layout rules (the transcript gap
+     rhythm below, and the surface sub-issues 08/09 that follow) read
+     spacing from one source — a value off the grid becomes impossible to
+     write in either Tailwind utilities or raw CSS. */
+  --sp-0: 0;
+  --sp-px: 1px;
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-8: 32px;
+  --sp-10: 40px;
+  --sp-12: 48px;
+
+  /* Transcript vertical rhythm (BET-411). Two numbers govern the whole
+     transcript: --block-gap is the gap between ANY two sibling blocks
+     inside one turn (paragraph, tool card, diff, todo list — all equal);
+     --turn-gap is the gap between turns. Driven from the container's
+     `gap`, never from per-child margins, so a new block type inherits the
+     correct spacing and cannot opt out. */
+  --block-gap: var(--sp-3);
+  --turn-gap: var(--sp-6);
+  /* The collapsed tool-activity line is one quiet row of metadata, not a
+     content block: it sits closer to its neighbours than --block-gap so a
+     turn with many tool runs reads as prose with annotations, not a stack. */
+  --tool-line-gap: var(--sp-1);
+
+  /* Transcript gutter. The composer column keeps the spec's 28px inset; the
+     TRANSCRIPT column is wider because its left/right margin is not empty
+     space — it is where each turn's timestamp sits, out of the reading
+     column, level with the turn's first line (the stamp used to sit ABOVE
+     the row, which pushed every turn down by its own height for a label
+     nobody reads twice). 48px is the stamp's width at 10px plus the sp-2 it
+     stands off the content plus an edge margin; below that the stamp starts
+     colliding with the panel edge. */
+  --transcript-inset: 48px;
+
+  /* Elevation shadows (BET-415). --shadow-sm is the resting lift for
+     contained surfaces (composer input, popovers, menus); --shadow-md is
+     reserved for floating panels that overlap content. Theme-aware so the
+     lift reads on both canvases without re-tuning per surface. */
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.4);
+  --shadow-md: 0 8px 24px rgb(0 0 0 / 0.5);
+  /* --shadow-lg is the third step: a surface floating over the whole window
+     (a modal, the folder picker), not merely over content. */
+  --shadow-lg: 0 20px 56px rgb(0 0 0 / 0.6);
+
+  /* Corner radii (BET-451). A named scale, for the same reason spacing is one:
+     a design that says `border-radius: 14px` forces an implementer to choose
+     between the mockup and the "no off-grid value" rule, and they will guess.
+     This is the scale the MantaUI 2.0 spec locks; --r-full is the pill form.
+     Tailwind's rounded-* utilities stay valid in component code — these exist
+     so a MOCKUP can name a radius without hardcoding a pixel, and so
+     hand-written CSS has one source. */
+  --r-xs: 4px;
+  --r-sm: 6px;
+  --r-md: 8px;
+  --r-lg: 12px;
+  --r-xl: 16px;
+  --r-full: 999px;
+
+  /* Reading measure + leading (BET-451). The measure now caps the composer
+     stack and the user bubble — not the transcript. Bringhurst's 45-75
+     characters is the long-standing optimum for prose that should be read at
+     measure; by owner decision the transcript runs the panel's full width
+     instead (BET-646), keeping only the 28px inset. Leading is split because
+     prose and chrome want different values — WCAG 1.4.12 requires content to
+     survive 1.5, so 1.5 is a floor, not a target. Do NOT change the token's
+     value: it is multi-consumer (BET-516 generates a Swift theme from this
+     file) and it still governs the composer and the user bubble. */
+  --measure: 80ch;
+  --prose-lh: 1.55;
+  --ui-lh: 1.45;
+
+  /* Type stacks (BET-451). These MIRROR tailwind.config.js `fontFamily` — the
+     app's components get them through font-sans / font-mono utilities, and
+     these exist so hand-written CSS and mockups resolve the same stack instead
+     of retyping it. Both faces are bundled (@fontsource-variable) rather than
+     assumed present: the renderer's CSP declares no font origin, so an
+     unbundled face is silently substituted per-OS. Change one, change both —
+     it is one decision living in two files. */
+  --font-sans: "Inter Variable", Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono Variable", "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
+
+  /* Transcript type + layout scale (BET-557 §8). The chat-screen atoms resolve
+     their sizes and weights through these so a retune is one edit across
+     desktop and the generated Swift client. The sizes are the §8-specified
+     transcript values (15 body / 13 step / 12 mono / 11 meta), NOT an off-grid
+     guess; --step-row-y and --step-dot are the step-row / rollup vertical
+     padding (7px) and the status-dot size (6px) the mockup fixes off the
+     spacing grid, so they get names here instead of being hardcoded. */
+  --font-size-body: 15px;
+  --font-size-small: 13px;
+  --font-size-xs: 12px;
+  --font-size-2xs: 11px;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --step-row-y: 7px;
+  --step-dot: 6px;
+  --chat-header-btn: 38px;
+  --font-size-chat-title: 14.5px;
+  --tracking-chat-title: -0.01;
+
+  /* Session-list anatomy (BET-595 §7). The row min-height, row corner radius,
+     row gap, group-header margins and the row-name size/tracking are off the
+     spacing / type grid, so they get names here instead of being hardcoded in
+     the Swift client. The two tracking values are UNITLESS em multipliers
+     (SwiftUI tracking is measured in points; the list view resolves them
+     against its font size). Additive — unused by the web app, no visual
+     change there. */
+  --list-row-min-h: 62px;
+  --list-row-radius: 20px;
+  --list-row-margin: 2px;
+  --list-group-above: 6px;
+  --list-group-below: 6px;
+  --font-size-row-name: 15.5px;
+  --tracking-list-heading: -0.015;
+  --tracking-row-name: -0.01;
+
+  /* S2 onboarding display sizes (BET-594). The pairing flow's headings, the
+     two-sided four-char confirm code, and the six-digit OTP resolve their font
+     sizes through these so a retune is one edit in the token source and the
+     generated Swift client reads the same values (additive — unused by the web
+     renderer, so no visual change there; mirrors how --step-row-y/--step-dot
+     were added for the transcript atoms). */
+  --font-size-display: 28px;
+  --font-size-confirm: 40px;
+  --font-size-otp: 26px;
+
+  /* Motion scale (audit D1). Mirrors chatMotion.ts — three durations, ONE
+     easing. Every in-app transition picks a token; ad-hoc durations/curves
+     are a regression. The CSS custom properties exist so keyframe/CSS
+     consumers (dropdowns, palette, onboarding, panel swap) resolve the same
+     values the framer sites import from chatMotion.ts. */
+  --motion-fast: 120ms;   /* menus, palette, backdrops */
+  --motion-base: 200ms;   /* modals, cards, toasts */
+  --motion-slow: 300ms;   /* message entry, panel slides, onboarding */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* Reading-width cap for any inline embed (media, widgets). Cross-consumer:
+     MediaBody, WidgetBody, and the generated Swift theme all read it, which is
+     why it is a token and not a per-file constant. */
+  --inline-max-w: 520px;
+
+  /* Dim applied to a dormant widget's captured snapshot. Desktop and iOS must
+     dim identically; a hardcoded 0.5 in each would drift. */
+  --widget-dormant-opacity: 0.5;
+
+  /* Adaptive CTO pane & sidebar (§10). Dimensional and theme-shared — no
+     per-theme values, so nothing is needed in the theme blocks. See §10.7. */
+  --cto-card-min-w: 230px;  /* Now / Just-finished rail card minimum */
+  --cto-col-max-w: 960px;   /* overview page column */
+  --need-edge-w: 3px;       /* needs-you card left edge */
+  --tier-col-w: 76px;       /* digest tier-chip column */
+}
+
+/* Density scope (BET-544). Session-row metrics live on [data-density], NOT
+   :root (spec C2, docs/components.md). The sidebar rail renders inside a
+   density ancestor (Sidebar.tsx), so a row primitive consuming a --row-* token
+   must state that it requires a density ancestor. A component rendered outside
+   this scope gets none of these — the row collapses to an unpadded baseline.
+
+   `comfortable` is the app default and matches the prior :root values exactly
+   (no visual change to the rail). `compact` is the reduced variant the spec
+   defines (row-h 26px); it is not yet selected anywhere — the scope exists so
+   a future density setting can flip it. */
+[data-density="comfortable"] {
+  --row-h: 32px;
+  --row-px: 10px;
+  --row-py: 6px;
+}
+
+[data-density="compact"] {
+  --row-h: 26px;
+  --row-px: 8px;
+  --row-py: 4px;
+}
+
+/* Token substrate (BET-407). Colour literals moved out of tailwind.config.js
+   into CSS custom properties so a theme is one attribute on <html>. Values are
+   a 1:1 rename of the previous hardcoded literals — no retune. Sub-issue 03
+   adds a light block; sub-issue 04 splits the intentionally-collapsed tokens
+   (border-subtle/border, tx3/tx4, the three accent tokens).
+
+   Each colour that is used with a Tailwind alpha modifier (e.g. bg-accent/20)
+   is paired with a `-rgb` channel variable so `rgb(var(--tok-rgb) / <alpha>)`
+   can apply opacity. The hex `--tok` variables hold the same values for direct
+   use in hand-written CSS (e.g. the scrollbar below) and are the substrate
+   sub-issue 04 will split. */
+[data-theme="dark"] {
+  /* Contrast pass (BET-410): values retuned to the verified WCAG-AA block.
+     The prior values collapsed tx3/tx4 to #5C6578 (3.23:1 on canvas — below
+     AA for text) and border-strong to #33406B (1.88:1 — below the 3:1
+     control-boundary minimum). tx3 is now #939FB8 (7.12:1) for load-bearing
+     quiet text; tx4 (#6B7690) is the single sub-AA tier, reserved for
+     decorative text only (text-text-quiet). border-strong is now #5E6C9B
+     (3.69:1). See src/shared/contrast.mjs for the gate that pins these. */
+  --canvas: #0B1020;
+  --panel: #0F1526;
+  --card: #151C33;
+  --raised: #1C2440;
+  --inset: #070B16;
+  --border-subtle: #222C49;
+  --border: #33406B;
+  --border-strong: #5E6C9B;
+  /* --tx1 is INK, not white. It was #F2F5FA (17.3:1 on canvas) — a hair off
+     pure white on a near-black canvas, which is the classic dark-theme
+     halation setup: the glyphs bloom and the copy reads as harsh rather than
+     crisp. Material, IBM Carbon and Apple all land body ink around 87-90% of
+     the pure value for exactly this reason. #E3E8F2 is ~15:1 — still far
+     above the 4.5:1 the gate enforces and above AAA — with the glare gone.
+     The lighter tiers are unchanged; only the top tier was overdriven. */
+  --tx1: #E3E8F2;
+  --tx2: #BDC7DB;
+  --tx3: #939FB8;
+  --tx4: #6B7690;
+  --accent: #5A88FF;
+  --accent-tx: #7BA0FF;
+  --accent-solid: #5A88FF;
+  --on-accent: #0B1020;
+  --accent-soft: #1740AE;
+
+  /* Semantic tokens (BET-408). The -bg variants are pre-alpha'd fills; the
+     base ok/warn/danger/info colours carry -rgb channel vars so Tailwind
+     alpha modifiers (border-danger/30) and inline rgb(var(--tok-rgb)/<a>)
+     work. ok/warn/danger/info retuned in BET-410 to clear 4.5:1 on canvas
+     and panel (verified by the contrast gate). */
+  --ok: #3DD9A4;
+  --warn: #FACC15;
+  --danger: #FF6B7A;
+  --info: #49D7F5;
+  --cache-read: #0ea5a4;
+  --cache-write: #f59e0b;
+  --ok-bg: #3DD9A41f;
+  --warn-bg: #FACC151f;
+  --danger-bg: #FF6B7A1f;
+  --accent-bg: #5A88FF1f;
+  --fill: rgba(255, 255, 255, .04);
+  --fill-hover: rgba(255, 255, 255, .07);
+  --fill-active: rgba(255, 255, 255, .10);
+  /* "Where we are in the window" dot on the usage bars: white with a thin dark
+     ring so it reads on both the track and the coloured fill. */
+  --usage-dot: #FFFFFF;
+  --usage-dot-ring: rgb(0 0 0 / 0.45);
+  --diff-add: #12351f;
+  --diff-del: #3a1720;
+
+  --ok-rgb: 61 217 164;
+  --warn-rgb: 250 204 21;
+  --danger-rgb: 255 107 122;
+  --info-rgb: 73 215 245;
+
+  --canvas-rgb: 11 16 32;
+  --panel-rgb: 15 21 38;
+  --card-rgb: 21 28 51;
+  --border-rgb: 51 64 107;
+  --tx1-rgb: 227 232 242;
+  --accent-rgb: 90 136 255;
+  --accent-soft-rgb: 23 64 174;
+}
+
+/* Light theme (BET-409). The core palette below is the WCAG-verified block
+   from the issue — values are exact, do not retune (sub-issue 04 splits the
+   intentionally-collapsed tokens). --accent is the hue (borders/tints);
+   --accent-solid is the DARKER fill behind --on-accent text so white-on-blue
+   clears 4.5:1 on thin glyphs. Use --accent-solid for filled buttons /
+   checkboxes / radios, never --accent.
+
+   The -rgb channel vars and --accent-soft are NOT in the issue's palette
+   block but the dark theme defines them and tailwind.config.js + existing
+   var() consumers (bg-accent, border-border, text-text, bg-accent-soft,
+   rgb(var(--danger-rgb)/…)) read them in BOTH themes. Omitting them here
+   would make every Tailwind colour class and every -rgb expression resolve
+   to nothing in light mode, so they are derived 1:1 from the listed values. */
+[data-theme="light"] {
+  --canvas: #FAF9F7;
+  --panel: #F2F0EC;
+  --card: #FFFFFF;
+  --raised: #EAE7E1;
+  --inset: #F5F3EF;
+  --border-subtle: #E8E4DD;
+  --border: #DAD5CC;
+  --border-strong: #857C6E;
+  /* Same correction as dark's --tx1, and more of it, because the light theme
+     is where it showed: #1A1815 on this canvas is 16.8:1 — effectively black
+     ink, harder than anything a reading UI uses. The reference points all sit
+     well below it (Notion #37352F ≈ 11.7:1, GitHub #1F2328, Material's
+     87%-black ≈ #212121, Tailwind prose slate-700 ≈ 10:1): comfortable body
+     copy is ~10-13:1, not maximal. #33302B keeps the canvas's warm cast, lands
+     at 12.5:1 on canvas / 10.7:1 on the raised surface — AAA everywhere the
+     gate checks — and takes the glare out of long transcripts.
+
+     This one token is the whole fix: --tx1 is `text-text`, which is the
+     assistant's prose, the user bubble, markdown headings and body, tool-card
+     names and diff bodies. Retuning it moves every one of them at once, which
+     is the point of having a tier. */
+  --tx1: #33302B;
+  --tx2: #48433C;
+  --tx3: #665F55;
+  --tx4: #8A8275;
+  --accent: #2E6BFF;
+  --accent-tx: #1F55D6;
+  --accent-solid: #1F55D6;
+  --on-accent: #FFFFFF;
+  /* A SOFT tint, not the accent itself. It was #1F55D6 — byte-identical to
+     --accent-tx, the colour drawn ON it — so every light-mode pill that pairs
+     them (the composer's model picker, the attach button, transcript glyphs)
+     rendered as a solid blue blob with invisible content. */
+  --accent-soft: #DFE8FF;
+  --ok: #0A7A53;
+  --warn: #6E6200;
+  --danger: #BE2F3C;
+  --info: #0B6E85;
+  --cache-read: #0ea5a4;
+  --cache-write: #f59e0b;
+  --ok-bg: #0A7A5314;
+  --warn-bg: #6E620014;
+  --danger-bg: #BE2F3C14;
+  --accent-bg: #2E6BFF14;
+  --fill: rgba(26, 24, 21, .035);
+  --fill-hover: rgba(26, 24, 21, .06);
+  --fill-active: rgba(26, 24, 21, .09);
+  --usage-dot: #FFFFFF;
+  --usage-dot-ring: rgb(26 24 21 / 0.55);
+  --diff-add: #E4F4E9;
+  --diff-del: #FCEAEC;
+
+  --ok-rgb: 10 122 83;
+  --warn-rgb: 110 98 0;
+  --danger-rgb: 190 47 60;
+  --info-rgb: 11 110 133;
+
+  --canvas-rgb: 250 249 247;
+  --panel-rgb: 242 240 236;
+  --card-rgb: 255 255 255;
+  --border-rgb: 218 213 204;
+  --tx1-rgb: 51 48 43;
+  --accent-rgb: 46 107 255;
+  --accent-soft-rgb: 223 232 255;
+
+  --shadow-sm: 0 1px 2px rgb(26 24 21 / 0.06);
+  --shadow-md: 0 8px 24px rgb(26 24 21 / 0.10);
+  --shadow-lg: 0 20px 56px rgb(26 24 21 / 0.14);
+}
+
+</style></head><body>
+<!-- THROWAWAY MOCKUP — Fleet Projects overview (builds on v10). Not production code. Tokens above are copied verbatim from src/renderer/tokens.css. -->
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--canvas);color:var(--tx1);font-family:var(--font-sans);-webkit-font-smoothing:antialiased;overflow-x:hidden}
+[data-theme="dark"]{color-scheme:dark}[data-theme="light"]{color-scheme:light}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer}
+button:disabled{cursor:not-allowed;opacity:.5}
+a{color:inherit}
+[hidden]{display:none!important}
+::selection{background:var(--accent-bg)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:var(--r-xs)}
+.num{font-variant-numeric:tabular-nums}
+.mono{font-family:var(--font-mono);font-size:12px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.ic{width:14px;height:14px;flex:none}
+
+/* ---------- demo chrome (outside the app) ---------- */
+.demo{position:sticky;top:0;z-index:10;display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;padding:8px 12px;background:var(--inset);border-bottom:1px solid var(--border);font-size:12px;color:var(--tx2)}
+.demo b{color:var(--tx1)}
+.demo .tag{font-size:11px;padding:1px 6px;border-radius:var(--r-full);background:var(--fill-active);color:var(--tx2);font-weight:600}
+.demo label{display:inline-flex;align-items:center;gap:6px}
+.dseg{display:inline-flex;flex-wrap:wrap;background:var(--fill-active);border-radius:var(--r-sm);padding:2px}
+.dseg button{border:0;background:none;border-radius:var(--r-xs);padding:3px 9px;color:var(--tx3);font-size:12px;white-space:nowrap}
+.dseg button[aria-pressed="true"]{background:var(--card);color:var(--tx1);font-weight:500;box-shadow:var(--shadow-sm)}
+.demo select{border:1px solid var(--border);border-radius:var(--r-sm);background:var(--card);padding:3px 6px;font-size:12px;max-width:100%}
+.grow{flex:1}
+
+/* ---------- app frame ---------- */
+body:not([data-w="fit"]) .stage{padding:16px 0;background:var(--inset)}
+.app{display:flex;min-height:calc(100vh - 46px);margin:0 auto;background:var(--canvas);container-type:inline-size;container-name:app;width:100%}
+body[data-w="420"] .app{width:420px}
+body[data-w="900"] .app{width:900px}
+body[data-w="1280"] .app{width:1280px}
+body:not([data-w="fit"]) .app{border:1px solid var(--border);min-height:820px;max-width:100%}
+.side{width:212px;flex:none;background:var(--panel);border-right:1px solid var(--border-subtle);padding:12px 8px;font-size:13px}
+@container app (max-width:699px){.side{display:none}}
+.side a{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:var(--r-sm);text-decoration:none;color:var(--tx1);min-height:30px}
+.side a:hover{background:var(--fill-hover)}
+.side a[aria-current="page"]{background:var(--fill-active);font-weight:500}
+.side a .r{margin-left:auto;display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:400;color:var(--tx2)}
+/* sidebar: one urgent count for decisions only; an optional question is a small blue dot */
+.badge-urgent{display:inline-grid;place-items:center;min-width:20px;height:20px;padding:0 6px;border-radius:var(--r-full);background:var(--danger);color:var(--canvas);font-weight:600;font-size:12px}
+.qdot{width:8px;height:8px;border-radius:50%;background:var(--accent);display:inline-block}
+.pane{flex:1;min-width:0;display:flex;flex-direction:column}
+.phead{height:44px;display:flex;align-items:center;gap:8px;padding:0 16px;border-bottom:1px solid var(--border);flex:none;min-width:0}
+.phead h1{margin:0;font-size:13px;font-weight:500;white-space:nowrap}
+.phead .r{margin-left:auto;color:var(--tx2);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.seg{display:inline-flex;background:var(--fill-active);border-radius:var(--r-sm);padding:2px;font-size:12px;flex:none}
+.seg button{border:0;background:none;border-radius:var(--r-xs);padding:3px 12px;color:var(--tx3)}
+.seg button[aria-pressed="true"]{background:var(--card);color:var(--tx1);font-weight:500;box-shadow:var(--shadow-sm)}
+.body{flex:1;display:flex;min-width:0;container-type:inline-size;container-name:body}
+.scroll{flex:1;min-width:0}
+.col{width:100%;max-width:var(--cto-col-max-w);margin:0 auto;padding:var(--sp-6) var(--sp-4) var(--sp-10);container-type:inline-size;container-name:col}
+@container body (min-width:640px){.col{padding:var(--sp-8) var(--sp-6) var(--sp-10)}}
+
+/* ---------- atoms ---------- */
+.av{width:22px;height:22px;border-radius:6px;display:inline-grid;place-items:center;font-size:11px;font-weight:600;flex:none}
+.av.sm{width:18px;height:18px;font-size:10px;border-radius:5px}
+.pill{display:inline-flex;align-items:center;gap:4px;border-radius:var(--r-full);padding:1px 8px;font-size:12px;line-height:1.4;white-space:nowrap;min-height:22px}
+.pill.ok{background:var(--card);box-shadow:inset 0 0 0 1px var(--ok);color:var(--ok)}
+.pill.neutral{background:var(--fill-active);color:var(--tx2)}
+.pill.new{background:var(--accent-bg);color:var(--accent-tx);font-weight:600;font-size:11px;min-height:20px;padding:0 6px}
+.btn{height:30px;padding:0 12px;border-radius:var(--r-sm);border:1px solid var(--border);background:var(--card);font-size:13px;font-weight:500;box-shadow:var(--shadow-sm);white-space:nowrap;display:inline-flex;align-items:center;gap:6px;text-decoration:none}
+.btn:hover:not(:disabled){background:var(--fill-hover)}
+.btn.primary{background:var(--accent-solid);border-color:transparent;color:var(--on-accent)}
+.btn.primary:hover:not(:disabled){filter:brightness(1.08)}
+.btn.danger{color:var(--danger)}
+.btn.danger-solid{background:var(--danger);border-color:transparent;color:#FFFFFF}
+[data-theme="dark"] .btn.danger-solid{color:#0B1020}
+.btn .kbd{opacity:.75}
+.act{min-height:28px;padding:0 8px;border:0;background:none;border-radius:var(--r-sm);font-size:13px;font-weight:500;color:var(--tx2);white-space:nowrap}
+.act:hover:not(:disabled){background:var(--fill-hover);color:var(--tx1)}
+.act.go{color:var(--accent-tx)}
+a.act{display:inline-flex;align-items:center;text-decoration:none}
+.lk{color:var(--tx1);text-decoration:underline;text-decoration-color:var(--border-strong);text-underline-offset:2px}
+.lk:hover{text-decoration-color:currentColor}
+.lk.acc{color:var(--accent-tx);text-decoration-color:currentColor;font-weight:500}
+
+/* ---------- status: a dot + one plain sentence ---------- */
+.stat{display:flex;align-items:flex-start;gap:8px;font-size:13px;line-height:1.45;color:var(--tx1)}
+.dot{width:8px;height:8px;border-radius:50%;flex:none;margin-top:6px}
+.dot.ok{background:var(--ok)}
+.dot.warn{background:var(--warn)}
+.dot.q{background:var(--accent)}
+.dot.idle{background:var(--tx3)}
+.stat.warn b{color:var(--warn);font-weight:600}
+.stat.q span{color:var(--accent-tx)}
+
+/* ---------- Fleet top: what needs you, in one calm block ---------- */
+.needcard{display:flex;align-items:center;gap:8px 16px;flex-wrap:wrap;padding:12px 16px;border:1px solid var(--border);border-left:var(--need-edge-w) solid var(--danger);border-radius:var(--r-md);background:var(--card);box-shadow:var(--shadow-sm);text-decoration:none;color:var(--tx1)}
+.needcard:hover{border-color:var(--border-strong);border-left-color:var(--danger)}
+.needcard .t{flex:1 1 240px;min-width:0}
+.needcard .h{font-size:15px;font-weight:600;line-height:1.35}
+.needcard .s{font-size:13px;color:var(--tx2);margin-top:2px}
+.needcard .go{color:var(--accent-tx);font-weight:500;font-size:13px;white-space:nowrap}
+.calm{display:flex;align-items:flex-start;gap:8px;margin:10px 0 0;font-size:13px;line-height:1.45;color:var(--tx2)}
+.calm.first{margin-top:0}
+.banner{display:flex;gap:10px;align-items:flex-start;flex-wrap:wrap;padding:10px 12px;border-radius:var(--r-md);font-size:13px;line-height:1.45;margin-bottom:16px}
+.banner.warn{background:var(--warn-bg);box-shadow:inset 0 0 0 1px var(--warn)}
+.banner.warn .ic{color:var(--warn)}
+.banner.bad{background:var(--danger-bg);box-shadow:inset 0 0 0 1px var(--danger)}
+.banner.bad .ic{color:var(--danger)}
+.banner .ic{margin-top:2px}
+.banner .t{flex:1 1 200px;min-width:0}
+.banner b{font-weight:600}
+.gap-top{margin-top:var(--sp-8)}
+</style>
+<style>
+/* ---------- groups ---------- */
+.grp+.grp{margin-top:var(--sp-8)}
+.grp-h{display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 10px;margin-bottom:8px;min-width:0}
+.grp-h h2{margin:0;font-size:16px;font-weight:600;letter-spacing:-0.01em;display:inline-flex;align-items:center;gap:8px;overflow-wrap:anywhere}
+.grp-h .sum{font-size:13px;color:var(--tx2)}
+.rows{list-style:none;margin:0;padding:0;border-top:1px solid var(--border-subtle)}
+
+/* ---------- task row: what, who, how it's going. Stacked by default; wider lists add columns ---------- */
+.task{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"main main" "stat acts";gap:6px 12px;align-items:center;padding:12px 0;border-bottom:1px solid var(--border-subtle)}
+.task>.main{grid-area:main;min-width:0}
+.task>.stat{grid-area:stat;min-width:0}
+.task>.acts{grid-area:acts}
+@container col (min-width:560px){
+  .task{grid-template-columns:minmax(0,1fr) 220px auto;grid-template-areas:"main stat acts";align-items:start}
+  .task>.stat{padding-top:2px}
+}
+@container col (min-width:850px){.task{grid-template-columns:minmax(0,1fr) 280px 130px;gap:6px 20px}}
+.title{display:flex;align-items:center;min-height:24px;max-width:100%;border:0;background:none;padding:0;margin:0;text-align:left;font-size:14px;font-weight:500;line-height:1.35;color:var(--tx1)}
+.title>span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
+.title:hover>span{text-decoration:underline;text-decoration-color:var(--border-strong);text-underline-offset:2px}
+.tline{display:flex;align-items:flex-start;gap:4px 8px;flex-wrap:wrap}
+.tline .title{flex:0 1 auto;min-width:0}
+.tline .pill{margin-top:1px}
+.meta{font-size:12px;line-height:1.6;color:var(--tx2);margin-top:2px;overflow-wrap:anywhere}
+.meta .lk{white-space:nowrap}
+.meta .who{display:inline-flex;align-items:center;gap:6px;vertical-align:middle;color:var(--tx1);font-weight:500}
+.acts{display:flex;gap:2px;justify-content:flex-end;flex-wrap:wrap;align-items:center}
+.line-err{display:flex;flex-wrap:wrap;gap:6px;align-items:flex-start;font-size:12px;line-height:1.45;color:var(--tx1);margin-top:6px;padding:6px 8px;border-radius:var(--r-sm);background:var(--danger-bg)}
+.line-err>span{flex:1 1 160px;min-width:0}
+.line-err b{color:var(--danger);font-weight:600}
+.line-err .ic{width:13px;height:13px;margin-top:2px;color:var(--danger)}
+.line-err .act{min-height:24px}
+
+/* ---------- Paused, Ended ---------- */
+.sect{margin-top:var(--sp-10)}
+details.sect>summary{list-style:none;cursor:pointer;display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 10px;margin-bottom:8px}
+details.sect>summary::-webkit-details-marker{display:none}
+details.sect>summary h2{margin:0;font-size:16px;font-weight:600;letter-spacing:-0.01em;display:inline-flex;align-items:center;gap:6px}
+details.sect>summary .sum{font-size:13px;color:var(--tx2)}
+.chev{width:12px;height:12px;flex:none}
+@media (prefers-reduced-motion:no-preference){.chev{transition:transform var(--motion-fast) var(--ease-out)}}
+details[open]>summary .chev{transform:rotate(90deg)}
+.prow,.erow{display:grid;grid-template-columns:minmax(0,1fr);gap:6px 20px;align-items:start;padding:12px 0;border-bottom:1px solid var(--border-subtle)}
+@container col (min-width:560px){.prow,.erow{grid-template-columns:minmax(0,1fr) auto}.prow{align-items:center}}
+@container col (max-width:559px){.erow .acts,.prow .acts{justify-content:flex-start;margin-left:-8px}}
+.e1{display:flex;align-items:flex-start;gap:2px 8px;flex-wrap:wrap}
+.st{display:inline-flex;align-items:center;gap:4px;font-size:13px;font-weight:600;white-space:nowrap;min-height:24px}
+.st.ok{color:var(--ok)}.st.bad{color:var(--danger)}.st.neutral{color:var(--tx2)}.st.cut{color:var(--warn)}
+.outcome{font-size:13px;line-height:1.5;color:var(--tx2);margin-top:2px}
+.outcome b{font-weight:600;color:var(--tx1)}
+details.more>summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;gap:6px;min-height:28px;padding:6px 0;font-size:13px;font-weight:500;color:var(--tx2)}
+details.more>summary::-webkit-details-marker{display:none}
+.foot{margin:var(--sp-4) 0 0;font-size:12px;line-height:1.5;color:var(--tx2)}
+.empty{padding:var(--sp-4) 0 var(--sp-2);max-width:540px}
+.empty h2{margin:0 0 4px;font-size:16px;font-weight:600;letter-spacing:-0.01em}
+.empty p{margin:0 0 14px;font-size:14px;line-height:1.5;color:var(--tx2)}
+
+/* ---------- Details panel (the existing task side panel: the technical detail lives here) ---------- */
+.detail{width:400px;flex:none;border-left:1px solid var(--border);background:var(--panel);display:none;flex-direction:column;min-width:0}
+.has-detail .detail{display:flex}
+@container body (max-width:719px){.has-detail .scroll{display:none}.has-detail .detail{width:100%;border-left:0}}
+.dhead{display:flex;align-items:flex-start;gap:8px;padding:14px 16px 10px}
+.dhead h2{margin:0;font-size:15px;font-weight:600;line-height:1.35;flex:1;min-width:0;overflow-wrap:anywhere}
+.xbtn{width:28px;height:28px;border:0;background:none;border-radius:var(--r-sm);display:inline-grid;place-items:center;color:var(--tx2);flex:none}
+.xbtn:hover{background:var(--fill-hover);color:var(--tx1)}
+.dbody{padding:0 16px 20px;font-size:13px;line-height:1.5}
+.dbody h3{margin:20px 0 6px;font-size:12px;font-weight:600;color:var(--tx2)}
+.dstat{margin:0;color:var(--tx2)}
+.dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px;margin:12px 0 0}
+.dl dt{color:var(--tx2)}.dl dd{margin:0;overflow-wrap:anywhere}
+.qblock{margin-top:16px;padding:10px 12px;border-radius:var(--r-md);background:var(--accent-bg)}
+.qblock p{margin:0 0 8px}
+.qblock .q{font-weight:600}
+.look{list-style:none;margin:0;padding:0}
+.look li{display:flex;gap:6px;align-items:flex-start;padding:3px 0}
+.look .ic{width:13px;height:13px;margin-top:3px;color:var(--warn)}
+.steps{display:flex;gap:3px;margin:2px 0 8px}
+.steps i{flex:1;height:4px;border-radius:2px;background:var(--fill-active)}
+.steps i.d{background:var(--accent)}
+.steps i.c{background:transparent;box-shadow:inset 0 0 0 1px var(--accent)}
+.plan{list-style:none;margin:0;padding:0}
+.plan li{display:flex;align-items:flex-start;gap:8px;padding:5px 0;border-bottom:1px solid var(--border-subtle)}
+.plan .mk2{width:16px;height:16px;flex:none;margin-top:2px;border-radius:50%;display:inline-grid;place-items:center;box-shadow:inset 0 0 0 1px var(--border-strong);color:var(--on-accent)}
+.plan .d .mk2{background:var(--accent-solid);box-shadow:none}
+.plan .c .mk2{box-shadow:inset 0 0 0 2px var(--accent)}
+.plan .mk2 .ic{width:10px;height:10px}
+.plan .nm{flex:1;min-width:0}
+.plan .c .nm{font-weight:600}
+.plan .tm{color:var(--tx2);font-size:12px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.dacts{display:flex;gap:8px;flex-wrap:wrap;margin-top:20px}
+.dnote{margin-top:12px;font-size:12px;color:var(--tx2)}
+.dnote .act{padding:0;min-height:24px;font-size:12px}
+.err{display:flex;gap:8px;align-items:flex-start;margin:10px 0 0;padding:8px 10px;border-radius:var(--r-sm);background:var(--danger-bg);font-size:13px;line-height:1.45}
+.err .ic{color:var(--danger);margin-top:2px}
+.err b{font-weight:600;color:var(--danger)}
+</style>
+<style>
+/* ---------- Needs you: a coloured edge + a label on its own line, so every item lines up ---------- */
+.proj+.proj{margin-top:var(--sp-10)}
+.proj>.grp-h{margin-bottom:var(--sp-4)}
+.ny{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:var(--sp-8)}
+.item{border-left:var(--need-edge-w) solid var(--border);padding-left:var(--sp-4)}
+.item.urgent{border-left-color:var(--danger)}
+.item.q{border-left-color:var(--accent)}
+.ilab{display:flex;align-items:center;gap:8px;min-height:24px}
+.ilab .age{margin-left:auto;font-size:12px;color:var(--tx2);white-space:nowrap}
+.lab{display:inline-flex;align-items:center;gap:6px;border-radius:var(--r-xs);padding:2px 8px;font-size:12px;font-weight:600;line-height:1.4;white-space:nowrap}
+.lab .ic{width:13px;height:13px}
+.lab.urgent{background:var(--danger);color:var(--canvas)}
+.lab.q{background:var(--accent-bg);color:var(--accent-tx)}
+.todo{margin:8px 0 0;font-size:15px;font-weight:600;line-height:1.4;letter-spacing:-0.005em}
+.imeta{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;font-size:12px;line-height:1.5;color:var(--tx2);margin-top:4px}
+.imeta b{font-weight:600;color:var(--tx1)}
+.ctx{margin:8px 0 12px;font-size:14px;line-height:1.5;color:var(--tx2)}
+.card{border:1px solid var(--border);background:var(--card);border-radius:var(--r-lg);box-shadow:var(--shadow-sm);padding:12px 16px}
+fieldset.opts{border:0;margin:0;padding:0;min-width:0}
+.opt{display:flex;align-items:center;flex-wrap:wrap;gap:4px 0;width:100%;border:1px solid var(--border);background:var(--canvas);border-radius:var(--r-md);padding:10px 12px;font-size:13px;font-weight:500;margin-bottom:6px;text-align:left;cursor:pointer}
+.opt:hover,.opt:has(input:checked){border-color:var(--accent);background:var(--accent-bg)}
+.opt:has(input:focus-visible){outline:2px solid var(--accent);outline-offset:2px}
+.opt{flex-wrap:nowrap}
+.otext{flex:1 1 auto;min-width:0}
+.otext .pill.ok{margin-left:8px;vertical-align:1px}
+.mk{width:15px;height:15px;border-radius:50%;border:1px solid var(--border-strong);margin-right:8px;flex:none;display:inline-grid;place-items:center}
+.mk i{display:none;width:7px;height:7px;border-radius:50%;background:var(--on-accent)}
+.opt:has(input:checked) .mk{background:var(--accent-solid);border-color:transparent}
+.opt:has(input:checked) .mk i{display:block}
+.free{display:flex;align-items:center;gap:8px;border:1px solid var(--border);border-radius:var(--r-md);background:var(--canvas);padding:0 12px;font-size:13px;color:var(--tx2);margin-top:2px}
+.free:focus-within{outline:2px solid var(--accent);outline-offset:2px}
+.free input{flex:1;min-width:0;height:36px;border:0;outline:0;background:transparent;color:var(--tx1)}
+.free input::placeholder{color:var(--tx2);opacity:1}
+.assume{margin:10px 0 0;font-size:13px;line-height:1.45;color:var(--tx2)}
+.assume b{font-weight:600;color:var(--tx1)}
+.cardtxt{margin:0;font-size:14px;line-height:1.5}
+.cardfoot{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px}
+.cardfoot .sp{flex:1 1 8px}
+details.chg{margin-top:8px}
+details.chg>summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;gap:6px;min-height:24px;font-size:12px;color:var(--tx2)}
+details.chg>summary::-webkit-details-marker{display:none}
+details.chg pre{margin:6px 0 0;padding:8px 10px;border-radius:var(--r-sm);background:var(--inset);overflow:auto;line-height:1.5;color:var(--tx1);white-space:pre-wrap;overflow-wrap:anywhere}
+.donerow{display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap;padding:10px 12px;border:1px solid var(--border-subtle);border-radius:var(--r-md);background:var(--inset);font-size:13px;line-height:1.45}
+.donerow>.ic{color:var(--ok)}
+.donerow .t{flex:1 1 200px;min-width:0}
+.donerow b{font-weight:600}
+.keptout{margin:var(--sp-10) 0 0;padding-top:var(--sp-4);border-top:1px solid var(--border-subtle);font-size:13px;line-height:1.5;color:var(--tx2)}
+
+/* ---------- loading ---------- */
+.sk{display:block;height:12px;border-radius:4px;background:var(--fill-active)}
+.skrow{display:grid;gap:8px;padding:14px 0;border-bottom:1px solid var(--border-subtle)}
+@media (prefers-reduced-motion:no-preference){.sk{animation:skp 1.4s ease-in-out infinite}@keyframes skp{50%{opacity:.45}}}
+.loadtxt{margin:0 0 16px;font-size:13px;color:var(--tx2)}
+
+/* ---------- native dialogs ---------- */
+dialog{border:1px solid var(--border);border-radius:var(--r-lg);background:var(--card);color:var(--tx1);box-shadow:var(--shadow-lg);padding:20px;width:min(420px,calc(100vw - 32px))}
+dialog::backdrop{background:rgb(0 0 0 / .45)}
+dialog h1{margin:0 0 8px;font-size:16px;font-weight:600}
+dialog p{margin:0 0 8px;font-size:13px;line-height:1.5;color:var(--tx2)}
+dialog p b{color:var(--tx1);font-weight:600}
+dialog form{display:flex;justify-content:flex-end;gap:8px;margin-top:16px;flex-wrap:wrap}
+
+.notes{max-width:960px;margin:0 auto;padding:16px 24px 40px;font-size:13px;line-height:1.5;color:var(--tx2)}
+.notes summary{cursor:pointer;color:var(--tx1);font-weight:600;padding:4px 0}
+.notes h3{font-size:13px;color:var(--tx1);margin:16px 0 4px}
+.notes ul{margin:0;padding-left:18px}
+.notes code{font-family:var(--font-mono);font-size:12px;color:var(--tx1)}
+</style>
+
+<style>
+/* v7 row: title | agent (or project) | status | actions, columns aligned across rows */
+.trow{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"tt tt" "who who" "stat acts";gap:4px 12px;align-items:center;padding:12px 0;border-bottom:1px solid var(--border-subtle)}
+.trow>.tt{grid-area:tt;min-width:0}
+.trow>.twho{grid-area:who;display:flex;align-items:center;gap:6px;min-width:0;font-size:13px;color:var(--tx2)}
+.trow>.twho span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.trow>.tstat{grid-area:stat;margin-top:4px}
+.trow>.acts{grid-area:acts;flex-wrap:nowrap}
+.trow>.line-err{grid-column:1/-1;margin-top:6px}
+.tstat{display:flex;align-items:flex-start;gap:8px;min-width:0;font-size:13px;line-height:1.4}
+.tstat .lbl{display:block;color:var(--tx1)}
+.tstat.warn .lbl{color:var(--warn);font-weight:600}
+.tstat .sub{display:block;font-size:12px;color:var(--tx2)}
+.tstat .dot{margin-top:5px}
+@container col (min-width:560px){
+  .trow{grid-template-columns:minmax(0,1fr) 190px 200px;grid-template-areas:"tt stat acts" "who stat acts";align-items:start;gap:2px 16px}
+  .trow>.tstat{margin-top:2px}
+}
+@container col (min-width:850px){
+  .trow{grid-template-columns:minmax(0,1fr) 160px 230px 200px;grid-template-areas:"tt who stat acts";gap:6px 20px;align-items:start}
+  .trow>.twho{padding-top:3px}
+  .trow>.tstat{margin-top:2px}
+}
+.dbody>.tstat{margin-bottom:4px}
+</style>
+<style>
+/* v10 Ended today: title first; the outcome badge sits in the same column as the running rows' status */
+.erow2{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"body body" "badge acts";gap:6px 12px;align-items:center;padding:12px 0;border-bottom:1px solid var(--border-subtle)}
+.erow2>.ebody{grid-area:body;min-width:0}
+.erow2>.ebadge{grid-area:badge}
+.erow2>.acts{grid-area:acts;flex-wrap:nowrap}
+@container col (min-width:560px){
+  .erow2{grid-template-columns:minmax(0,1fr) 190px 200px;grid-template-areas:"body badge acts";gap:2px 16px;align-items:start}
+}
+@container col (min-width:850px){
+  .erow2{grid-template-columns:minmax(0,1fr) 160px 230px 200px;grid-template-areas:"body body badge acts";gap:6px 20px}
+}
+.obadge{display:inline-flex;align-items:center;min-height:22px;padding:1px 8px;border-radius:var(--r-full);font-size:12px;font-weight:600;line-height:1.4;white-space:nowrap}
+.obadge.ok{background:var(--ok-bg);color:var(--ok);box-shadow:inset 0 0 0 1px var(--ok)}
+.obadge.bad{background:var(--danger-bg);color:var(--danger);box-shadow:inset 0 0 0 1px var(--danger)}
+.obadge.cut{background:var(--warn-bg);color:var(--warn);box-shadow:inset 0 0 0 1px var(--warn)}
+.obadge.neutral{background:var(--fill-active);color:var(--tx2);box-shadow:inset 0 0 0 1px var(--border-strong)}
+</style>
+<style>
+/* ===================== Projects overview (new) ===================== */
+/* round 9 (typography): the rule sits ABOVE each project, so a project's name, status and summary read as one block;
+   one step down per role: name 17/600 → headline 15/500 → summary 14/400 muted; "Updated …" moves to the heading row. */
+.prjs{display:flex;flex-direction:column;gap:var(--sp-8)}
+.prj{min-width:0;border-top:1px solid var(--border-subtle);padding-top:var(--sp-5)}
+/* review 2: no rule right under the page header — the first project has none when nothing sits above it */
+.prjs.bare>.prj:first-child{border-top:0}
+.prj-h{display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px}
+.prj-h h2{margin:0;font-size:17px;font-weight:600;line-height:1.3;letter-spacing:-0.015em;overflow-wrap:anywhere}
+.prj-h .upd{font-size:12px;color:var(--tx2);white-space:nowrap;font-variant-numeric:tabular-nums}
+.prj-h .updg{margin-left:auto;display:inline-flex;align-items:center;gap:4px}
+/* Refresh icon (2026-11-30): next to "Updated …", muted, 12px like that text, 20px hit area; spins while the summary is written (no spin under reduced motion: the word "Writing…" shows instead) */
+.rfsh{display:inline-flex;align-items:center;justify-content:center;padding:4px;border:0;border-radius:var(--r-xs,4px);background:transparent;color:var(--tx3);cursor:pointer}
+.rfsh:hover{color:var(--tx1);background:var(--fill-hover,rgba(127,127,127,.12))}
+.rfsh:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.rfsh:disabled{cursor:not-allowed;background:transparent;color:var(--tx3)}
+.rfsh svg{width:12px;height:12px;display:block}
+.rfsh-w{display:none;font-size:12px;color:var(--tx2);white-space:nowrap}
+.rfsh.busy svg{animation:rfspin 1s linear infinite}@keyframes rfspin{to{transform:rotate(1turn)}}
+@media (prefers-reduced-motion:reduce){.rfsh.busy svg{animation:none}.rfsh-w.on{display:inline}}
+.upd+.rfsh-w.on::before{content:"· "}
+.rfsh-err{margin:8px 0 0;font-size:12px;color:var(--danger,#C0392B)}
+/* one overall status per project: a dot + a word, or the solid red label when a decision waits */
+.pst{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:500;white-space:nowrap;min-height:24px}
+.pst .dot{margin-top:0}
+/* review 2: "In progress" is the sidebar's running dot: blue, 7px, ringed, pulsing (static under reduced motion) */
+.pst .dot.run{width:7px;height:7px;background:var(--accent);box-shadow:0 0 0 3px var(--accent-bg)}
+@media (prefers-reduced-motion:no-preference){.pst .dot.run{animation:runp 2s cubic-bezier(.4,0,.6,1) infinite}@keyframes runp{50%{opacity:.5}}}
+.pst.ok{color:var(--tx1)}
+.pst.idle{color:var(--tx2)}
+.pst.urgent{background:var(--danger);color:var(--canvas);font-weight:600;font-size:12px;border-radius:var(--r-xs);padding:2px 8px;gap:6px}
+.pst.urgent .ic{width:13px;height:13px}
+.psum{margin:12px 0 0;font-size:15px;line-height:1.55;color:var(--tx1);max-width:72ch;text-wrap:pretty}
+/* round 7: title + short summary + More details (native <details>) */
+.ptitle{margin:12px 0 0;font-size:15px;font-weight:500;line-height:1.4;color:var(--tx1);max-width:60ch;text-wrap:balance;overflow-wrap:anywhere}
+.ptitle+.psum{margin-top:4px;font-size:14px;line-height:1.55;color:var(--tx2)}
+details.pmore{margin-top:4px}
+details.pmore>summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;gap:4px;min-height:24px;font-size:12px;font-weight:500;color:var(--accent-tx);border-radius:var(--r-xs)}
+details.pmore>summary::-webkit-details-marker{display:none}
+details.pmore>summary .chev{width:10px;height:10px}
+details.pmore>summary:hover{text-decoration:underline;text-underline-offset:2px}
+details.pmore[open]>summary .chev{transform:rotate(90deg)}
+.pdet{margin:6px 0 4px;padding:12px 16px;border-radius:var(--r-md);background:var(--fill);max-width:72ch}
+.pdet h4{margin:12px 0 4px;font-size:12px;font-weight:600;color:var(--tx2)}
+.pdet h4:first-child{margin-top:0}
+.pdet ul{margin:0;padding-left:18px}
+.pdet li{font-size:14px;line-height:1.5;color:var(--tx1);padding:2px 0}
+.pdet li::marker{color:var(--tx3)}
+.pdet .none{color:var(--tx2)}
+.psum-by{display:block;margin-top:4px;font-size:12px;color:var(--tx2)}
+.pbrief .psum-by{margin-top:6px}
+.psum.pending{color:var(--tx2)}
+.psum .sk{display:inline-block;vertical-align:middle;height:10px}
+/* needs line inside a project: the existing needcard, scoped to the project */
+.pneed{margin-top:14px}
+.pneed .needcard{padding:10px 14px}
+.pneed .needcard .h{font-size:14px}
+.pq{display:flex;align-items:flex-start;gap:8px;margin-top:16px;font-size:13px;line-height:1.45;color:var(--tx2)}
+.pq .dot{margin-top:5px}
+.pq a{color:var(--accent-tx);font-weight:500;text-decoration:none;white-space:nowrap}
+.pq a:hover{text-decoration:underline}
+
+/* body of a project: (direction) progress on the left, who is working on the right; stacked on narrow lists */
+.pgrid{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--sp-6);margin-top:var(--sp-6)}
+@container col (min-width:760px){.pgrid.two{grid-template-columns:minmax(0,1fr) 280px;gap:var(--sp-8)}}
+.sub-h{margin:0 0 4px;font-size:12px;font-weight:500;color:var(--tx2)}
+.who{list-style:none;margin:0;padding:0}
+.who-none{margin:0;font-size:13px;line-height:1.45;color:var(--tx2)}
+.who>li{display:flex;align-items:flex-start;gap:10px;padding:10px 0}
+.who>li+li{border-top:1px solid var(--border-subtle)}
+.who .av{margin-top:1px}
+.who .wt{flex:1;min-width:0}
+.who .nm{font-size:13px;font-weight:600;line-height:24px}
+.who .nm .cnt{font-weight:400;color:var(--tx2)}
+.who .jobs{list-style:none;margin:0;padding:0}
+.who .jobs li+li{margin-top:6px}
+.who .ph{display:block;max-width:100%;border:0;background:none;padding:5px 0;margin:0;text-align:left;font-size:13px;line-height:1.4;color:var(--tx1);border-radius:var(--r-xs);overflow-wrap:anywhere}
+.who .ph:hover{text-decoration:underline;text-decoration-color:var(--border-strong);text-underline-offset:2px}
+.who .jm{display:flex;align-items:center;gap:2px 8px;flex-wrap:wrap;font-size:12px;color:var(--tx2);font-variant-numeric:tabular-nums}
+.who .jm .act{min-height:24px;padding:0 6px;margin-left:-6px;font-size:12px}
+.who .jobs.multi>li{position:relative;padding-left:12px}
+.who .jobs.multi>li::before{content:"";position:absolute;left:0;top:14px;transform:translateY(-50%);width:5px;height:5px;border-radius:50%;background:var(--tx3)}
+@container col (min-width:560px){.pgrid:not(.two) .who .jobs>li{display:flex;align-items:baseline;gap:4px 16px}.pgrid:not(.two) .who .ph{flex:1;min-width:0}.pgrid:not(.two) .who .jm{flex:none}}
+
+/* direction: finished / in progress / left to do, in outcome words */
+.prog{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--sp-5)}
+@container col (min-width:560px){.prog{grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--sp-6)}}
+.prog ul{list-style:none;margin:0;padding:0}
+.prog li{padding:6px 0;font-size:13px;line-height:1.45;border-top:1px solid var(--border-subtle);overflow-wrap:anywhere}
+.prog li:last-child{border-bottom:1px solid var(--border-subtle)}
+.prog .stg{display:block;font-size:12px;color:var(--tx2)}
+.prog .stg.near{color:var(--ok)}
+.prog .stg.wait{color:var(--danger);font-weight:500}
+.prog .none{color:var(--tx2)}
+.prog .fin li{color:var(--tx2)}
+.prog .fin li::before{content:"";display:inline-block;width:10px;height:6px;margin:0 8px 2px 1px;border-left:1.6px solid var(--ok);border-bottom:1.6px solid var(--ok);transform:rotate(-45deg)}
+.est{display:flex;align-items:flex-start;flex-wrap:wrap;gap:4px 10px;margin-top:var(--sp-5);padding:10px 12px;border-radius:var(--r-md);background:var(--fill);font-size:13px;line-height:1.45}
+.est b{font-weight:600}
+.est .conf{display:inline-flex;align-items:center;min-height:20px;padding:0 8px;border-radius:var(--r-full);font-size:12px;font-weight:500;background:var(--fill-active);color:var(--tx2);white-space:nowrap}
+.est .why{flex-basis:100%;font-size:12px;color:var(--tx2)}
+.est.noplan{background:none;padding:0;color:var(--tx2)}
+
+/* the detailed rows stay one click away */
+.endlab{margin:14px 0 0;font-size:12px;font-weight:600;color:var(--tx2)}
+
+/* quiet projects: one line each */
+.quiet{margin-top:var(--sp-10)}
+.quiet .grp-h h2{font-size:14px}
+
+.qrow{display:grid;grid-template-columns:minmax(0,1fr);gap:2px 16px;padding:10px 0;border-bottom:1px solid var(--border-subtle)}
+@container col (min-width:560px){.qrow{grid-template-columns:180px minmax(0,1fr) auto;align-items:baseline}}
+.qrow .qn{font-size:14px;font-weight:600}
+.qrow .ql{font-size:13px;line-height:1.45;color:var(--tx2)}
+.qrow .qa{font-size:12px;color:var(--tx2);white-space:nowrap}
+.legend{display:inline-flex;gap:4px 14px;flex-wrap:wrap;font-size:12px;color:var(--tx2)}
+.vtag{font-size:11px;font-weight:600;padding:1px 6px;border-radius:var(--r-full);background:var(--accent-bg);color:var(--accent-tx)}
+.agnote{max-width:540px;padding-top:var(--sp-4);font-size:14px;line-height:1.5;color:var(--tx2)}
+</style>
+
+<div class="demo" role="region" aria-label="Mockup controls">
+  <b>Fleet · Projects overview</b><span class="tag">throwaway mockup</span>
+  <span class="dseg" id="dver" role="group" aria-label="Version"><button data-x="v1">First version</button><button data-x="dir">Later direction</button></span>
+  <label>State <select id="dstate"></select></label>
+  <span class="grow"></span>
+  <span class="dseg" id="dwidth" role="group" aria-label="Width"><button data-w="fit">Fit</button><button data-w="900">900</button><button data-w="1280">1280</button></span>
+  <span class="dseg" id="dtheme" role="group" aria-label="Theme"><button data-t="light">Light</button><button data-t="dark">Dark</button></span>
+</div>
+
+<div class="stage">
+<div class="app">
+  <nav class="side" aria-label="Sidebar">
+    <a href="#">＋ New chat</a>
+    <div style="font-size:12px;font-weight:600;color:var(--tx2);padding:12px 8px 4px">Agents</div>
+    <a href="#" aria-current="page">Fleet <span class="r num" id="side-fleet"></span></a>
+    <a href="#" data-needs>Needs you <span class="r num" id="side-needs"></span></a>
+    <div style="font-size:12px;font-weight:600;color:var(--tx2);padding:12px 8px 4px">Team</div>
+    <span id="team"></span>
+  </nav>
+  <main class="pane" id="pane">
+    <div class="phead">
+      <h1>Fleet</h1>
+      <span class="seg" role="group" aria-label="Group by" id="fview"><button data-v="projects">Projects</button><button data-v="agents">Agents</button></span>
+      <span class="r num" id="fleetr"></span>
+    </div>
+    <div class="body">
+      <div class="scroll"><div class="col" id="main"></div></div>
+      <aside class="detail" id="detail" aria-labelledby="d-title"></aside>
+    </div>
+  </main>
+</div>
+</div>
+<div class="sr" aria-live="polite" id="live"></div>
+
+<details class="notes">
+  <summary>Mockup notes (throwaway)</summary>
+  <h3>How to use it</h3>
+  <ul>
+    <li>Switchers: <b>Version</b> (what we'd build first vs. where it's heading), State, width, theme. URL: <code>?x=v1|dir&amp;s=&lt;state&gt;&amp;w=fit|900|1280&amp;t=light|dark</code>.</li>
+    <li>Mock behaviour: a task line in "Working now" opens Details (Esc or × closes) and its Open session would open the session; "Review →" / "Answer →" would open Needs you (here they only announce it); "More details" opens the longer summary in place (a native disclosure; MantaUI starts open in Ideal so both states show); the Agents tab shows a note, since that view doesn't change. Nothing talks to a box.</li>
+    <li>Round 9 (typography, 2026-11-30): one step down per role — project name 17/600, headline 15/500, summary 14/400 muted; the rule sits above each project instead of under its name; "Updated …" sits at the right of the heading row (the "Summary by Manta" line is gone). Cantina and Ronda carry real summaries from the box. Exact build changes: <code>docs/screens/fleet/projects-overview-qa.md</code>.</li>
+    <li>Refresh icon (2026-11-30): a small muted icon right after "Updated …" (12px like that text). Press it and the box rewrites that project's summary now, skipping the 15-minute wait: the icon turns and is disabled while it writes (under reduced motion it stays still and "Writing…" shows beside it), then "Updated just now"; if it can't, the reason shows under the heading row in red and the old summary and its "Updated …" stay. Try it here; "Refresh pressed: writing" and "Refresh pressed: failed" hold those two looks over an existing summary (reduced motion: "Updated 12m ago · Writing…"). The red line goes when the summary is next written, by a press or by the box. "Summary being written" / "Summary couldn’t be written" are the box's own first write: the icon turns there too, and the box's own failure keeps its quiet note (no red line). An older box without the feature shows no icon.</li>
+    <li>All summaries, phrases, stages and estimates are examples of what a model would write from the project's tasks. Design note: <code>docs/screens/fleet/projects-overview.md</code>.</li>
+  </ul>
+</details>
+
+<script>
+const AG={dev:{n:'Dev',c:'#4F7BEF'},pd:{n:'Product Designer',c:'#9A5BD6'},arch:{n:'Architect',c:'#C98A1E'},manta:{n:'Manta',c:'#0E8F7E'}};
+// ===== mock data: per project, what a model would write + the facts the box already has =====
+// Final design (round 8): title = outcome headline (≤60), sum = 1–2 sentences (≤200), det = 3–5 bullets, no headings, decisions first.
+// Round 9: two real summaries from the box (2026-11-30) are added as Cantina and Ronda, so the type is judged on the text it really gets.
+const BRIEF={"cantina": {"title": "Pilot1 step 3 of 7; r12 checks done, r11 awaits merge", "sum": "Round 1 fixes ready on branch; waiting for you to merge. Round 2 merged.", "det": [{"h": null, "items": ["Waiting on you: merge the round 1 fixes from their branch.", "Round 2 is merged into the project.", "Step 3 of the pilot, the audit setup, is running now.", "The r12 checks finished with no failures."]}]}, "ronda": {"title": "First-request step live; two features await merge", "sum": "The first-request step shipped to the project. Two finished features—feedback questions and privacy fixes—are ready to merge from branches; plain-HTML repo fix is on hold.", "det": [{"h": null, "items": ["Ready to merge: feedback questions and the privacy fixes, each on its own branch.", "The first-request step is in the project.", "The plain-HTML repository fix is on hold.", "The daily pulse routine is running now."]}]}, "mantaui": {"title": "Two agent features ready to ship; next one nearly done", "sum": "Most of the new agent management is built. Two finished features are waiting for a release, with a reminder set for 17:00 today.", "det": [{"h": null, "items": ["Ready to release: agents starting work from their own chat, and picking the AI model for each job.", "Running several jobs at once is nearly done; the simpler agent profile page is about halfway.", "A crash when the phone app reopens is being fixed.", "The daily release check found no new errors; a reminder to push the release goes off at 17:00.", "Next up: a project overview in Fleet."]}]}, "capo": {"title": "Speaker names done; audio check waits on you", "sum": "Speaker names in exports are finished. The check on real recordings ran out of time and needs your decision before work continues.", "det": [{"h": null, "items": ["Your call: give the check on real recordings more time, or drop it.", "Speaker names in transcript exports are finished, not released yet.", "The check ran out of time partway, so nobody is working until you decide.", "An hourly check keeps the transcription queue clear; last run found it empty.", "After your decision: exporting to Word documents."]}]}, "leasebot": {"title": "Routine checks only; listings in sync", "sum": "No new work is planned. This week’s check for outdated software is running now, and the rent reminders go out again on Friday.", "det": [{"h": null, "items": ["The weekly check for outdated software is running now; last week it found two updates, nothing urgent.", "The daily listing check runs at 6:00 and last found every listing in sync.", "Rent reminders go out again on Friday at 10:00, from a scheduled task in the Tenant emails chat.", "No decisions are waiting for you."]}]}};
+const P=[
+ {id:'capo',name:'Capo',status:'urgent',updated:'2h ago',
+  fallback:'It’s waiting on your decision.',
+  need:{h:'1 decision is waiting for you',s:'Give the audio test more time, or drop it?',age:'2 h'},
+  working:[],
+  prog:{fin:['Speaker names in transcript exports'],now:[['Checking exports on real recordings','waiting on you','wait']],left:['Export to Word documents'],
+   est:{txt:'about 1 day of work',conf:'Low confidence',why:'Based on 2 similar tasks. Doesn’t count the time it waits for your decision.'}}},
+ {id:'cantina',name:'Cantina',status:'ok',updated:'8m ago',
+  fallback:'1 agent is working on this project.',
+  working:[{agent:'manta',what:'Pilot1 step 3 audit setup running',for:'2h10m',task:'t7'}]},
+ {id:'mantaui',name:'MantaUI',status:'ok',updated:'12m ago',
+  fallback:'3 agents are working on 4 tasks in this project. 2 tasks finished today.',
+  working:[{agent:'dev',what:'Fixing a phone-app crash on reopen',for:'9m',task:'t5'},{agent:'dev',what:'Letting agents take on several jobs at once',for:'18m',task:'t1'},{agent:'pd',what:'A simpler agent profile page',for:'22m',task:'t2'},{agent:'arch',what:'Keeping Dev’s testing know-how current',for:'41m',task:'t4'}],
+  prog:{fin:['Agents start work from their own chat','Choosing which AI model does a job','The redesigned Fleet page'],
+   now:[['Handing several jobs to agents at once','nearly done','near'],['Phone app crash on reopen','just started',''],['Simpler agent profile page','about halfway',''],['Agents’ know-how on testing tools','just started','']],
+   left:['A project overview in Fleet (this page)','Agents learning from your corrections'],
+   est:{txt:'about 3–5 days of work',conf:'Low confidence',why:'Based on how long 14 similar tasks took. Two of the remaining items don’t have a plan yet, so this may move.'}}},
+ // Mostly scheduled work: a routine run is an ordinary task row, so the project is In progress while it runs (as built).
+ {id:'leasebot',name:'Leasebot',status:'ok',updated:'6m ago',
+  fallback:'1 agent is working on this project.',
+  working:[{agent:'dev',what:'Weekly check for outdated software',for:'6m',task:'t6'}]},
+ {id:'ronda',name:'Ronda',status:'ok',updated:'11m ago',
+  fallback:'1 agent is working on this project.',
+  working:[{agent:'manta',what:'Routine · Daily ronda pulse',for:'4m',task:'t8'}]},
+];
+const QUIET=[
+ {name:'Bannerman',line:'Nothing running. Last work: the ChatGPT app was submitted for review.',ago:'8h ago'},
+ {name:'Polymarket-mm',line:'Paused by you: splitting trading settings by market.',ago:'yesterday'},
+];
+const T={
+ t1:{agent:'dev',project:'MantaUI',title:'Let Manta hand work to agents more than once per request',now:'running the delegate tests',started:'10:58',elapsed:'18 min',plan:['Find where the limit is enforced','Remove the cap and its counter','Update the delegate tests','Run the delegate tests','Summarise the change'],done:3},
+ t2:{agent:'pd',project:'MantaUI',title:'Mock up a simpler agent profile page',now:'drawing the Overview tab',started:'10:54',elapsed:'22 min',plan:['Read the current profile screens','Draft the simpler layout','Draw the Overview tab','Check it at 420, 900 and 1280 px'],done:2},
+ t5:{agent:'dev',project:'MantaUI',title:'Fix the crash when the iOS app returns from the background',now:'reading the crash reports',started:'11:07',elapsed:'9 min',plan:['Read the crash reports','Find the cause','Fix it','Run the iOS tests','Summarise the change'],done:0},
+ t6:{agent:'dev',project:'Leasebot',title:'Weekly check for outdated software',now:'comparing installed versions with the latest ones',started:'09:00',elapsed:'6 min',plan:['List what is installed','Check for newer versions','Check the security advisories','Write the report'],done:1},
+ t7:{agent:'manta',project:'Cantina',title:'Pilot1 step 3: audit setup',now:'setting up the audit workspace',started:'09:06',elapsed:'2h10m',plan:['Prepare the audit workspace','Run the r12 checks','Write the step report'],done:0},
+ t8:{agent:'manta',project:'Ronda',title:'Daily ronda pulse',now:'reading new signups and errors',started:'11:12',elapsed:'4m',plan:['Read new signups','Read errors','Write the report'],done:1},
+ t4:{agent:'arch',project:'MantaUI',title:"Update Dev's notes on testing tools",now:'reading the Vitest 4 release notes',started:'10:35',elapsed:'41 min',plan:['Check what the library already has','Search for changes since October','Read the Vitest 4 release notes','Read the Node test-runner changes','Save the findings','Propose a change to Dev if needed'],done:2},
+};
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const I={
+ warn:'<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2 14.5 13.5h-13L8 2.2z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M8 6.5v3.2M8 11.6v.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>',
+ ok:'<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+ x:'<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+ hand:'<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8 4.6v4M8 11v.3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+ err:'<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 4.8v3.8M8 10.8v.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>',
+ rf:'<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>',
+ chev:'<svg class="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M4 2l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>',
+};
+const lum=h=>{const c=[1,3,5].map(i=>parseInt(h.slice(i,i+2),16)/255).map(v=>v<=0.03928?v/12.92:Math.pow((v+0.055)/1.055,2.4));return .2126*c[0]+.7152*c[1]+.0722*c[2]};
+const cr=(a,b)=>{const[x,y]=[lum(a),lum(b)].sort((p,q)=>q-p);return (x+.05)/(y+.05)};
+const ink=c=>cr(c,'#FFFFFF')>=cr(c,'#0B1020')?'#FFFFFF':'#0B1020';
+const av=(k,sm)=>`<span class="av${sm?' sm':''}" aria-hidden="true" style="background:${AG[k].c};color:${ink(AG[k].c)}">${AG[k].n[0]}</span>`;
+const plural=(n,one,many)=>`${n} ${n===1?one:many}`;
+
+const q=new URLSearchParams(location.search);
+let ver=q.get('x')||'v1', state=q.get('s')||'ideal', fview='projects', detailId=null;
+const STATES=[['ideal','Ideal'],['writing','Summary being written'],['sumfail','Summary couldn’t be written'],['refreshing','Refresh pressed: writing'],['refreshfail','Refresh pressed: failed'],['empty','Nothing active'],['loading','Loading'],['unreachable','Box unreachable']];
+const live=m=>{const l=document.getElementById('live');l.textContent='';setTimeout(()=>l.textContent=m,50)};
+const off=()=>state==='unreachable'?' disabled title="Unavailable until the box is reachable"':'';
+
+function projects(){return state==='empty'?[]:P}
+// More details open/closed per project; MantaUI starts open in Ideal so both states show. Resets on state change.
+let openSum=new Set();
+const initOpen=()=>{openSum=new Set(state==='ideal'?['mantaui']:[])};
+const active=()=>projects();
+function tasksRunning(){return active().reduce((n,p)=>n+p.working.length,0)}
+function agentsWorking(){return new Set(active().flatMap(p=>p.working.map(w=>w.agent))).size}
+
+function statusHtml(p){
+  if(p.status==='urgent')return `<span class="pst urgent">${I.hand}Waiting on you</span>`;
+  if(p.status==='ok')return `<span class="pst ok"><span class="dot run" aria-hidden="true"></span>In progress</span>`;
+  return `<span class="pst idle"><span class="dot idle" aria-hidden="true"></span>Quiet</span>`;
+}
+function summaryHtml(p){
+  if(state==='writing'&&p.id==='mantaui')return `<p class="psum pending">${esc(p.fallback)}<span class="psum-by"><span class="sk" style="width:120px"></span> Writing a fresh summary…</span></p>`;
+  if(state==='sumfail'&&p.id==='mantaui')return `<p class="psum pending">${esc(p.fallback)}<span class="psum-by">Couldn’t write a summary just now. Manta tries again in a few minutes.</span></p>`;
+  const b=BRIEF[p.id];
+  const det=b.det.map(g=>`${g.h?`<h4>${esc(g.h)}</h4>`:''}<ul>${g.items.map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`).join('');
+  return `<div class="pbrief"><p class="ptitle">${esc(b.title)}</p><p class="psum">${esc(b.sum)}</p>
+    <details class="pmore" data-pid="${p.id}"${openSum.has(p.id)?' open':''}><summary>${I.chev}More details</summary><div class="pdet">${det}</div></details></div>`;
+}
+// One entry per AGENT; each of its running tasks is its own line (phrase → Details, time, Open session).
+// Two Dev tasks at once read as one Dev with two jobs, not two people called Dev.
+function whoHtml(p){
+  if(!p.working.length)return `<p class="who-none">${p.status==='urgent'?`Nobody is working on ${esc(p.name)} right now — it’s waiting on your decision.`:`Nobody is working on ${esc(p.name)} right now.`}</p>`;
+  const by=new Map();p.working.forEach(w=>{if(!by.has(w.agent))by.set(w.agent,[]);by.get(w.agent).push(w)});
+  return `<ul class="who">${[...by].map(([k,jobs])=>`<li>${av(k)}<div class="wt"><div class="nm">${AG[k].n}</div>
+    <ul class="jobs${jobs.length>1?' multi':''}">${jobs.map(w=>`<li><button class="ph" data-detail="${w.task}" aria-label="Details: ${esc(w.what)} (${AG[k].n})">${esc(w.what)}</button><span class="jm"><span>${w.for}</span><button class="act go" aria-label="Open session: ${esc(w.what)}"${off()}>Open session</button></span></li>`).join('')}</ul></div></li>`).join('')}</ul>`;
+}
+function progHtml(p){
+  if(!p.prog)return '<div></div>';
+  const g=p.prog,li=(a)=>a.length?a.map(x=>Array.isArray(x)?`<li>${esc(x[0])}<span class="stg ${x[2]}">${esc(x[1])}</span></li>`:`<li>${esc(x)}</li>`).join(''):'<li class="none">Nothing yet</li>';
+  const est=g.est.noplan?`<p class="est noplan">No plan is written down for what’s left, so there’s no time estimate. Ask Manta to write one in a chat.</p>`
+    :`<div class="est"><span>Time left for what’s planned: <b>${esc(g.est.txt)}</b></span><span class="conf">${esc(g.est.conf)}</span><span class="why">${esc(g.est.why)}</span></div>`;
+  return `<div><div class="prog">
+    <div class="fin"><h3 class="sub-h">Finished this week</h3><ul>${li(g.fin)}</ul></div>
+    <div><h3 class="sub-h">In progress</h3><ul>${li(g.now)}</ul></div>
+    <div><h3 class="sub-h">Left to do</h3><ul>${g.left.length?li(g.left):'<li class="none">Nothing planned yet</li>'}</ul></div>
+  </div>${est}</div>`;
+}
+function refreshHtml(p){
+  const busy=(state==='writing'||state==='refreshing')&&p.id==='mantaui';
+  return `<span class="rfsh-w${busy?' on':''}">Writing…</span><button type="button" class="rfsh${busy?' busy':''}" data-refresh="${p.id}" aria-label="Refresh summary" title="${busy?'Writing a fresh summary…':'Refresh summary'}"${busy?' disabled':''}>${I.rf}</button>`;
+}
+function projectHtml(p){
+  const dir=ver==='dir';
+  const need=p.need?`<div class="pneed"><a class="needcard" href="#" data-needs><div class="t"><div class="h">${esc(p.need.s)}</div><div class="s">Dev is waiting for your decision · ${p.need.age} ago</div></div><span class="go">Review →</span></a></div>`:'';
+  const qn=p.question?`<p class="pq"><span class="dot q" aria-hidden="true"></span><span>Open question, work carries on: ${esc(p.question.t)} <a href="#" data-needs>Answer →</a></span></p>`:'';
+  const body=dir
+    ?`<div class="pgrid two">${progHtml(p)}<div><h3 class="sub-h">Working now</h3>${whoHtml(p)}</div></div>`
+    :`<div class="pgrid"><div><h3 class="sub-h">Working now</h3>${whoHtml(p)}</div></div>`;
+  return `<section class="prj" aria-labelledby="p-${p.id}">
+    <div class="prj-h"><h2 id="p-${p.id}">${esc(p.name)}</h2>${statusHtml(p)}<span class="updg">${(state==='writing'||state==='sumfail')&&p.id==='mantaui'?'':`<span class="upd" title="Summary written by Manta from this project’s sessions, tasks, routines and scheduled tasks">Updated ${p.updated}</span>`}${refreshHtml(p)}</span></div>
+    ${state==='refreshfail'&&p.id==='mantaui'?`<p class="rfsh-err" role="alert">Couldn’t write a new summary. The model refused: OAuth access token has been revoked.</p>`:''}
+    ${summaryHtml(p)}${need}${qn}${body}</section>`;
+}
+function quietHtml(){
+  if(!QUIET.length)return '';
+  return `<section class="quiet" aria-labelledby="h-quiet"><div class="grp-h"><h2 id="h-quiet">Quiet</h2></div>
+   <ul class="rows">${QUIET.map(x=>`<li class="qrow"><span class="qn">${esc(x.name)}</span><span class="ql">${esc(x.line)}</span><span class="qa">${esc(x.ago)}</span></li>`).join('')}</ul></section>`;
+}
+function banner(){
+  if(state==='unreachable')return `<div class="banner warn" role="status">${I.warn}<div class="t"><b>Can't reach your box right now.</b> This is the last update, from 14:02. It will reconnect on its own.</div><button class="btn">Try now</button></div>`;
+  return '';
+}
+function needsTop(){
+  const d=projects().filter(p=>p.need);
+  if(!active().length)return '';
+  // Projects view: no page-top card. A project waiting on you is listed first, with its own decision card.
+  if(d.length)return '';
+  return ''; // review 2: no "Nothing needs you right now" line
+}
+function render(){
+  const el=document.getElementById('main');
+  document.getElementById('side-fleet').textContent=state==='loading'?'':(tasksRunning()||'');
+  document.getElementById('side-needs').innerHTML=state==='loading'||!projects().some(p=>p.need)?'':`<span class="badge-urgent">1<span class="sr"> waiting for you</span></span>`;
+  const nActive=active().length;
+  document.getElementById('fleetr').textContent=state==='loading'||fview==='agents'?'':nActive?`${plural(nActive,'active project','active projects')} · ${plural(agentsWorking(),'agent','agents')} on ${plural(tasksRunning(),'task','tasks')}`:'';
+  if(fview==='agents'){el.innerHTML=`<div class="agnote"><b style="color:var(--tx1)">Agents view: unchanged.</b> It keeps today's rows grouped by agent, as in <code>mockup-v10.html</code>.</div>`;return}
+  if(state==='loading'){el.innerHTML=`<div aria-busy="true"><p class="loadtxt">Loading…</p>${[1,2].map(()=>`<span class="sk" style="width:160px;height:18px;margin-top:28px"></span><div class="skrow"><span class="sk" style="width:80%"></span><span class="sk" style="width:64%"></span><span class="sk" style="width:30%;margin-top:12px"></span></div>`).join('')}</div>`;return}
+  let h=banner();
+  if(!projects().length){
+    h+=`<div class="empty"><h2>No project is active</h2><p>Nothing is running and nothing is waiting for you. Ask Manta for something in a chat, or mention an agent with @. Projects show up here while work is going on.</p></div>`+quietHtml();
+    el.innerHTML=h;return;
+  }
+  h+=needsTop()+`<div class="prjs${needsTop()||state==='unreachable'?'':' bare'}">${projects().map(projectHtml).join('')}</div>`+quietHtml();
+  el.innerHTML=h;
+}
+function renderDetail(){
+  const pane=document.getElementById('pane'),el=document.getElementById('detail'),t=detailId&&T[detailId];
+  pane.classList.toggle('has-detail',!!t);
+  if(!t){el.innerHTML='';return}
+  const a=AG[t.agent];
+  const plan=t.plan.map((x,i)=>{const c=i<t.done?'d':i===t.done?'c':'';return `<li class="${c}"><span class="mk2">${i<t.done?I.ok:''}</span><span class="nm">${esc(x)}</span></li>`}).join('');
+  el.innerHTML=`<div class="dhead"><h2 id="d-title">${esc(t.title)}</h2><button class="xbtn" id="dclose" aria-label="Close details">${I.x}</button></div><div class="dbody">
+   <div class="tstat ok"><span class="dot ok" aria-hidden="true"></span><span><span class="lbl">In progress</span></span></div>
+   <dl class="dl"><dt>Agent</dt><dd>${a.n}</dd><dt>Project</dt><dd>${esc(t.project)}</dd><dt>Now</dt><dd>${esc(t.now)}</dd><dt>Started</dt><dd>${t.started} · ${t.elapsed} ago</dd></dl>
+   <h3>Checklist · ${t.done} of ${t.plan.length} done</h3><ol class="plan">${plan}</ol>
+   <div class="dacts"><button class="btn primary"${off()}>Open session</button><button class="btn danger"${off()}>Stop task</button></div>
+   <p class="dnote">This is today's Details panel, unchanged.</p></div>`;
+  document.getElementById('dclose').focus();
+}
+const press=(id,attr,v)=>document.querySelectorAll('#'+id+' button').forEach(x=>x.setAttribute('aria-pressed',String(x.dataset[attr]===v)));
+function show(){press('dver','x',ver);press('fview','v',fview);document.getElementById('dstate').innerHTML=STATES.map(s=>`<option value="${s[0]}"${s[0]===state?' selected':''}>${s[1]}</option>`).join('');render();renderDetail()}
+document.getElementById('team').outerHTML=['manta','arch','dev','pd'].map(k=>`<a href="#">${av(k,true)}${AG[k].n}</a>`).join('');
+document.querySelectorAll('#dver button').forEach(b=>b.onclick=()=>{ver=b.dataset.x;show()});
+document.querySelectorAll('#fview button').forEach(b=>b.onclick=()=>{fview=b.dataset.v;detailId=null;show()});
+document.getElementById('dstate').onchange=e=>{state=e.target.value;detailId=null;initOpen();show()};
+document.querySelectorAll('#dtheme button').forEach(b=>b.onclick=()=>{press('dtheme','t',b.dataset.t);document.documentElement.dataset.theme=b.dataset.t});
+document.querySelectorAll('#dwidth button').forEach(b=>b.onclick=()=>{press('dwidth','w',b.dataset.w);document.body.dataset.w=b.dataset.w});
+document.addEventListener('click',e=>{
+  const rf=e.target.closest&&e.target.closest('[data-refresh]');if(rf&&!rf.disabled){rf.disabled=true;rf.classList.add('busy');rf.previousElementSibling.classList.add('on');rf.title='Writing a fresh summary…';live('Writing a fresh summary (mock).');setTimeout(()=>{rf.disabled=false;rf.classList.remove('busy');rf.previousElementSibling.classList.remove('on');rf.title='Refresh summary';const u=rf.closest('.updg').querySelector('.upd');if(u)u.textContent='Updated just now';live('Summary refreshed (mock).')},1600);return}
+  const d=e.target.closest('[data-detail]');if(d){detailId=d.dataset.detail;renderDetail();return}
+  if(e.target.closest('#dclose')){detailId=null;renderDetail();return}
+  const n=e.target.closest('[data-needs]');if(n){e.preventDefault();live('Would open Needs you (mock).');n.blur&&0;return}
+  const a=e.target.closest('a[href="#"]');if(a)e.preventDefault();
+});
+document.addEventListener('toggle',e=>{const d=e.target;if(d.matches&&d.matches('details.pmore')){d.open?openSum.add(d.dataset.pid):openSum.delete(d.dataset.pid)}},true);
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&detailId){detailId=null;renderDetail()}});
+const th=q.get('t')||'light';press('dtheme','t',th);document.documentElement.dataset.theme=th;
+const w=q.get('w')||'fit';press('dwidth','w',w);document.body.dataset.w=w;
+if(q.get('d'))detailId=q.get('d');
+initOpen();
+show();
+</script>
+</body></html>

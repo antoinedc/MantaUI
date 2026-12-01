@@ -21,6 +21,8 @@ export function localMidnight(ms) {
 
 /** A task an agent started from its own conversation (agent chat tasks): it is its own row, in its own project. */
 const isChatTask = (job) => job?.startedFrom === "agent-chat";
+/** A task placed in its own project, away from the chat that asked (an agent's own start, or the lead's handoff naming a project): its own row there. */
+const hasOwnPlace = (job) => isChatTask(job) || job?.startedFrom === "lead-handoff";
 
 /** Who asked: a refresh / check-up task is a routine, an agent's own conversation asked for its task, a handoff is Manta (with its chat), anything else is the user. */
 export function askedByOf(job) {
@@ -82,6 +84,8 @@ export function endedOutcome(job, { verdict = null, proposalWaiting = false, sti
 }
 
 const startedOf = (job) => job.startedAt ?? job.createdAt ?? 0;
+/** A time the box recorded for when work began: a real past instant, else null (0, missing, NaN and the future are not start times). */
+const validStart = (ms, now) => (Number.isFinite(ms) && ms > 0 && ms <= now ? ms : null);
 const UNTITLED_SESSION = "Untitled session";
 const isEnded = (j) => j.status === "done" || j.status === "failed" || j.status === "stopped";
 
@@ -125,31 +129,38 @@ export function shapeFleetTasks({ rounds, now, slugOfJob, projectOf, verdictOf, 
   rounds = rounds.filter((j) => j?.specialist === true);
   const jobById = new Map(rounds.map((j) => [j.id, j]));
   const statusOf = (sid) => (sid ? (sessions?.statusOf?.(sid) ?? {}) : {});
-  // a task an agent started from its own conversation: its own row, so the conversation's row never lists it (nor anything beneath it)
-  const isChatNode = (n) => !!n?.job && isChatTask(jobById.get(n.job.id));
-  const chatNodes = new Map(); // chat task job id → its tree node (its subagents are that row's subs)
-  const collectChatNodes = (n) => {
+  /** When a session's work began: its running turn's start, else a start recorded elsewhere (a routine run's own); null when the box has none. */
+  const sessionStart = (sid) => validStart(statusOf(sid).startedAt, now) ?? validStart(sid ? sessions?.startedAtOf?.(sid) : null, now);
+  // An agent's task that is running or paused (a handoff from the lead, a task from an agent's own conversation) is its OWN row — the
+  // agent doing the work — so the row of the session that started it never lists it (nor anything beneath it). A finished one is not
+  // lifted: it stays a "finished" item in its parent's subs.
+  const isLiveJobNode = (n) => {
+    const j = n?.job ? jobById.get(n.job.id) : null;
+    return !!j && (j.status === "running" || j.status === "paused");
+  };
+  const isLiftedNode = (n) => !!n?.job && (hasOwnPlace(jobById.get(n.job.id)) || isLiveJobNode(n));
+  const jobNodes = new Map(); // job id → its tree node (its subagents are that row's subs)
+  const collectJobNodes = (n) => {
     for (const c of n.children ?? []) {
-      if (isChatNode(c)) chatNodes.set(c.job.id, c);
-      collectChatNodes(c);
+      if (isLiftedNode(c)) jobNodes.set(c.job.id, c);
+      collectJobNodes(c);
     }
   };
   /** The project a row shows: the task's own (an agent-chat task names it), else the one owning its folder. */
-  const projectFor = (j) => (isChatTask(j) && j.project?.slug && j.project?.name ? { slug: j.project.slug, name: j.project.name } : projectOf(j));
+  const projectFor = (j) => (hasOwnPlace(j) && j.project?.slug && j.project?.name ? { slug: j.project.slug, name: j.project.name } : projectOf(j));
 
   // ---- the session tree: every root with what is beneath it ----
-  const entries = []; // { key, project, root, subs: [{node|job}], jobIds }
+  const entries = []; // { key, project, root, below: [node], lifted: Set<job id> }
   const rootOf = new Map(); // session id → entry
   for (const p of sessions?.projects ?? []) {
     for (const root of p.tree ?? []) {
       if (!root?.sessionId) continue; // a terminal window has no session: never a row
-      collectChatNodes(root);
-      const below = descendantsOf(root, isChatNode);
-      const entry = { key: root.sessionId, project: p, root, below, extra: [], jobIds: new Set(root.job ? [root.job.id] : []) };
-      for (const n of [root, ...below]) {
-        if (n.sessionId) rootOf.set(n.sessionId, entry);
-        if (n.job) entry.jobIds.add(n.job.id);
-      }
+      collectJobNodes(root);
+      const below = descendantsOf(root, isLiftedNode);
+      // agent tasks lifted out beneath this root: whatever busy it reports is theirs, not the root's own work
+      const lifted = new Set(descendantsOf(root).filter(isLiveJobNode).map((n) => n.job.id));
+      const entry = { key: root.sessionId, project: p, root, below, lifted };
+      for (const n of [root, ...below]) if (n.sessionId) rootOf.set(n.sessionId, entry);
       entries.push(entry);
     }
   }
@@ -196,34 +207,26 @@ export function shapeFleetTasks({ rounds, now, slugOfJob, projectOf, verdictOf, 
     };
   };
 
-  // ---- jobs the tree doesn't show: folded under their parent session's root when it has one, else a row of their own ----
+  // ---- every running or paused agent task is a row: its own tree root, else a row of its own (never folded under the session that started it) ----
   const orphans = [];
   const live = rounds.filter((j) => j.status === "running" || j.status === "paused");
   for (const j of live) {
-    // an agent-chat task is never folded under its conversation: its own tree root is its row, else it is a row of its own
-    if (isChatTask(j)) {
-      if (!ownRootJobIds.has(j.id)) orphans.push(j);
-      continue;
-    }
-    const entry = entryOfJob(j);
-    if (entry && entry.root.job?.id !== j.id) {
-      if (!entry.jobIds.has(j.id)) {
-        entry.jobIds.add(j.id);
-        entry.extra.push(j);
-      }
-    } else if (!entry) {
-      orphans.push(j);
-    }
+    if (ownRootJobIds.has(j.id)) continue;
+    orphans.push(j);
+    const parent = entryOfJob(j);
+    if (parent) parent.lifted.add(j.id);
   }
 
+  const oldestStart = (list) => list.filter((x) => x != null).reduce((a, b) => (a == null || b < a ? b : a), null);
   const running = [];
   for (const entry of entries) {
     const { root, project: p } = entry;
     const rootJob = root.job ? (jobById.get(root.job.id) ?? null) : null;
     const rootJobStatus = root.job?.status ?? rootJob?.status ?? null;
-    const subs = [...entry.below.map(subOfNode), ...entry.extra.map(subOfJob)];
+    const subs = entry.below.map(subOfNode);
     const own = statusOf(root.sessionId);
-    const anyRunning = own.busy === true || own.running === true || rootJobStatus === "running" || subs.some((s) => s.status === "in-progress");
+    // `busy` also counts what runs beneath: when that is agent tasks, they are rows of their own and the root is not working
+    const anyRunning = own.running === true || (own.busy === true && entry.lifted.size === 0) || rootJobStatus === "running" || subs.some((s) => s.status === "in-progress");
     const anyPaused = rootJobStatus === "paused" || subs.some((s) => s.status === "paused-by-you");
     if (!anyRunning && !anyPaused) continue;
     const paused = !anyRunning;
@@ -231,7 +234,7 @@ export function shapeFleetTasks({ rounds, now, slugOfJob, projectOf, verdictOf, 
     const dir = rootDirectory(p, root, rootJob);
     const proj = (rootJob ? projectFor(rootJob) : null) ?? sessions.projectOfDir?.(dir) ?? null;
     // when it was paused: the row's own job, else the newest pause among the jobs beneath it
-    const pausedBeneath = [...entry.extra, ...entry.below.map((n) => (n.job ? jobById.get(n.job.id) : null))].filter((j) => j?.status === "paused");
+    const pausedBeneath = entry.below.map((n) => (n.job ? jobById.get(n.job.id) : null)).filter((j) => j?.status === "paused");
     const pausedAt = paused ? (rootJob?.pausedAt ?? pausedBeneath.map((j) => j.pausedAt ?? 0).sort((a, b) => b - a)[0] ?? null) : null;
     running.push({
       key: isTask ? root.job.id : root.sessionId,
@@ -245,7 +248,8 @@ export function shapeFleetTasks({ rounds, now, slugOfJob, projectOf, verdictOf, 
       agentSlug: (rootJob ? slugOfJob(rootJob) : null) ?? sessions.agentOfSession?.(root.sessionId) ?? LEAD_SLUG,
       project: proj?.slug ?? null,
       projectName: proj?.name ?? p.tmuxSession,
-      startedAt: rootJob ? startedOf(rootJob) : (statusOf(root.sessionId).startedAt ?? 0),
+      // a chat row: its own turn's start; else (busy only through what runs beneath it) the oldest start beneath; else none — never 0
+      startedAt: rootJob ? startedOf(rootJob) : (sessionStart(root.sessionId) ?? oldestStart(entry.below.filter((n) => statusOf(n.sessionId).running === true).map((n) => sessionStart(n.sessionId)))),
       branch: typeof rootJob?.branch === "string" && rootJob.branch ? rootJob.branch : null,
       model: rootJob ? jobModelOf(rootJob) : null,
       askedBy: rootJob ? askedFor(rootJob) : { by: "you" },
@@ -264,10 +268,10 @@ export function shapeFleetTasks({ rounds, now, slugOfJob, projectOf, verdictOf, 
       oneLiner: lineOf({ sessionId: j.childSessionID ?? null, jobProgress: j.jobProgress ?? null, job: j }) || "",
       status: j.status === "paused" ? "paused-by-you" : "in-progress",
       pausedAt: j.status === "paused" ? (j.pausedAt ?? null) : null,
-      subs: chatNodes.has(j.id) ? descendantsOf(chatNodes.get(j.id)).map(subOfNode) : [],
+      subs: jobNodes.has(j.id) ? descendantsOf(jobNodes.get(j.id), isLiftedNode).map(subOfNode) : [],
     });
   }
-  running.sort((a, b) => (a.status === b.status ? b.startedAt - a.startedAt : a.status === "in-progress" ? -1 : 1));
+  running.sort((a, b) => (a.status === b.status ? (b.startedAt ?? 0) - (a.startedAt ?? 0) : a.status === "in-progress" ? -1 : 1));
 
   // ---- Ended today: one row per top-level session (its ended jobs beneath it); a job without a placed session is its own row ----
   const since = localMidnight(now);
@@ -275,7 +279,7 @@ export function shapeFleetTasks({ rounds, now, slugOfJob, projectOf, verdictOf, 
   const groups = new Map(); // group key → { entry|null, jobs: newest first }
   for (const j of endedJobs) {
     const entry = entryOfJob(j);
-    const own = entry && !isChatTask(j) && entry.root.job?.id !== j.id ? entry : null;
+    const own = entry && !hasOwnPlace(j) && entry.root.job?.id !== j.id ? entry : null;
     const key = own ? `s:${own.key}` : `j:${j.id}`;
     const g = groups.get(key) ?? { entry: own, jobs: [] };
     g.jobs.push(j);
@@ -306,4 +310,80 @@ export function shapeFleetTasks({ rounds, now, slugOfJob, projectOf, verdictOf, 
   ended.sort((a, b) => b.endedAt - a.endedAt);
 
   return { asOf: now, running, ended, cap, full: boxRunning >= cap };
+}
+
+const PROJECT_RECENT_MS = 7 * 86_400_000;
+
+/**
+ * The Projects overview's `projects` list (spec 2026-11-29-fleet-projects-overview.md §6.6): every project with a running or paused
+ * row, a task started or ended in the last 7 days, or a decision waiting (`decisionProjects`: slug → name). The renderer works the
+ * status, order and sections out from it; the summary text comes from `summaryOf` (the writer's store — never waited for).
+ * @param {object} a
+ * @param {object[]} a.rounds the newest round of every task
+ * @param {object[]} a.running the `running` rows of `shapeFleetTasks`
+ * @param {(job) => {slug: string, name: string}|null} a.projectOf
+ * @param {Map<string, string>} a.decisionProjects
+ * @param {Map<string, string>} [a.scheduledProjects] slug → name of every project with an enabled routine or scheduled task (§13.4): listed,
+ *   flagged `scheduled`, so the page can show it under Quiet and the writer can write it
+ * @param {(slug: string) => object|null} a.summaryOf
+ */
+export function shapeFleetProjects({ rounds, now, running, projectOf, verdictOf, proposalWaiting, stillNeedsYou, decisionProjects, scheduledProjects, summaryOf }) {
+  const since = now - PROJECT_RECENT_MS;
+  const found = new Map(); // slug → { name, activeWithin7d, scheduled, last: job|null }
+  const entry = (slug, name) => {
+    const e = found.get(slug) ?? { name, activeWithin7d: false, scheduled: false, last: null };
+    if (name && (!e.name || e.name === slug)) e.name = name;
+    found.set(slug, e);
+    return e;
+  };
+  for (const row of running ?? []) if (row.project) entry(row.project, row.projectName ?? row.project);
+  for (const [slug, name] of decisionProjects ?? []) entry(slug, name);
+  for (const [slug, name] of scheduledProjects ?? []) entry(slug, name).scheduled = true;
+  for (const job of (rounds ?? []).filter((j) => j?.specialist === true)) {
+    const project = projectOf(job);
+    if (!project?.slug) continue;
+    const ended = isEnded(job);
+    const recentStart = startedOf(job) >= since;
+    const recentEnd = ended && (job.finishedAt ?? 0) >= since;
+    const live = job.status === "running" || job.status === "paused";
+    if (!live && !recentStart && !recentEnd && !found.has(project.slug)) continue;
+    const e = entry(project.slug, project.name);
+    if (recentStart || recentEnd) e.activeWithin7d = true;
+    if (recentEnd && (!e.last || (job.finishedAt ?? 0) > (e.last.finishedAt ?? 0))) e.last = job;
+  }
+  return [...found.entries()]
+    .map(([slug, e]) => ({
+      slug,
+      name: e.name || slug,
+      summary: summaryOf?.(slug) ?? null,
+      lastEnded: e.last
+        ? { title: displayTitle(e.last), sentence: endedOutcome(e.last, { verdict: verdictOf?.(e.last) ?? null, proposalWaiting: proposalWaiting?.(e.last) ?? false, stillNeedsYou: stillNeedsYou?.(e.last) ?? false }).sentence, endedAt: e.last.finishedAt ?? 0, endedOnDecision: e.last.endedBlocked === true }
+        : null,
+      activeWithin7d: e.activeWithin7d,
+      scheduled: e.scheduled,
+    }))
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+}
+
+/**
+ * One project's tasks that ended in the last 7 days, newest first (the summary writer's "what landed" input): id, title, outcome, the one
+ * outcome sentence of each, and `inProject` (§13.2) — whether its changes are in the project: "yes" for a task that ended Done whose branch
+ * has landed, "no" for a branch still waiting, "unknown" for anything else (no branch work, not Done, git couldn't say). The only "merged"
+ * fact the writer is given.
+ * @param {object} a
+ * @param {string} a.slug
+ * @param {number} [a.limit]
+ */
+export function recentEndedOf({ rounds, now, slug, projectOf, verdictOf, proposalWaiting, stillNeedsYou, limit = 15 }) {
+  const since = now - PROJECT_RECENT_MS;
+  return (rounds ?? [])
+    .filter((j) => j?.specialist === true && isEnded(j) && (j.finishedAt ?? 0) >= since && projectOf(j)?.slug === slug)
+    .sort((a, b) => (b.finishedAt ?? 0) - (a.finishedAt ?? 0))
+    .slice(0, limit)
+    .map((job) => {
+      const verdict = verdictOf?.(job) ?? null;
+      const o = endedOutcome(job, { verdict, proposalWaiting: proposalWaiting?.(job) ?? false, stillNeedsYou: stillNeedsYou?.(job) ?? false });
+      const inProject = o.outcome === "done" && verdict === "landed" ? "yes" : verdict === "unmerged" ? "no" : "unknown";
+      return { id: job.id, title: displayTitle(job), outcome: o.outcome, sentence: o.sentence, endedAt: job.finishedAt ?? 0, inProject };
+    });
 }

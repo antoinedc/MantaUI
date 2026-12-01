@@ -1221,3 +1221,48 @@ describe("AgentChangeView — learned preferences", () => {
     expect(byText(h!, "Discard")).toBeTruthy();
   });
 });
+
+// A proposal may carry the agent's brief for the project the task was in: its text shows on the card, beside the old brief when one is there
+describe("AgentChangeView — project brief", () => {
+  let h: Harness | null = null;
+  afterEach(() => {
+    h?.unmount();
+    h = null;
+  });
+  beforeEach(() => resetStore());
+
+  const withBrief = (brief: AgentChange["brief"], over: Partial<AgentChange> = {}) =>
+    change({ origin: { kind: "job", jobId: "job1", rootJobId: "job1", attempt: 1 }, brief, ...over });
+  const mountView = (c: AgentChange, collapsed = false) => {
+    installMockApi({});
+    h = mount(<AgentChangeView change={c} onChange={() => {}} collapsed={collapsed} />);
+  };
+
+  it("shows the brief text and the project it is for", async () => {
+    mountView(withBrief({ project: "site-aaaaaaaaaa", projectName: "Site", text: "Offer and copy live in site/src/content.mjs.", previous: null }));
+    await h!.flush();
+    expect(q(h!, "agent-change-brief")!.textContent).toContain("Brief for Site");
+    expect(q(h!, "agent-change-brief-text")!.textContent).toBe("Offer and copy live in site/src/content.mjs.");
+    expect(q(h!, "agent-change-brief-diff")).toBeNull();
+  });
+
+  it("shows old and new when a brief is already there", async () => {
+    mountView(withBrief({ project: "site-aaaaaaaaaa", projectName: "Site", text: "New brief line", previous: { text: "Weekly audit of the public pages.", addedBy: "user" } }));
+    await h!.flush();
+    const block = q(h!, "agent-change-brief")!;
+    expect(block.textContent).toContain("Replaces the brief that is there now");
+    const diff = q(h!, "agent-change-brief-diff")!.textContent ?? "";
+    expect(diff).toContain("Weekly audit of the public pages.");
+    expect(diff).toContain("New brief line");
+  });
+
+  it("names the brief in the collapsed card's fold, and shows nothing for a change without one", async () => {
+    mountView(withBrief({ project: "site-aaaaaaaaaa", projectName: "Site", text: "x", previous: null }), true);
+    await h!.flush();
+    expect(q(h!, "agent-change-fold")!.textContent).toContain("brief for Site");
+    h!.unmount();
+    mountView(withBrief(undefined));
+    await h!.flush();
+    expect(q(h!, "agent-change-brief")).toBeNull();
+  });
+});

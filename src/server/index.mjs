@@ -7,7 +7,9 @@
 // one less auth surface.
 
 import { createServer } from "node:http";
-import { resolvePipelineSession, isInternalSession, internalSessionIds } from "./internalSessions.mjs";
+import { startMemoryGauge } from "./memoryGauge.mjs";
+import { handleHeapSnapshotsAtBoot } from "./heapSnapshots.mjs";
+import { resolvePipelineSession, isInternalSession, internalSessionIds, noteInternalSessionDeleted, pruneInternalSessions } from "./internalSessions.mjs";
 import { withInternalMarker } from "./internalSessionMarker.mjs";
 import { resolvePlanParent } from "./ctoAct.mjs";
 import { readSegmentEvidence } from "./ctoSegmentEvidence.mjs";
@@ -174,7 +176,7 @@ import {
   startCapSweeper,
 } from "./capabilities.mjs";
 import { notifyCapSession } from "./capNotifier.mjs";
-import { createDelegateEngine, buildPermissionRuleset as delegateBuildPermissionRuleset, resolveForgeOwner, resolveOwner, completionOwnerOf as delegateCompletionOwnerOf, loadJobs as loadDelegateJobs, pauseJob as delegatePauseJob, newestRecordFor as newestDelegateRecordFor } from "./delegate.mjs";
+import { createDelegateEngine, buildPermissionRuleset as delegateBuildPermissionRuleset, resolveForgeOwner, resolveOwner, completionOwnerOf as delegateCompletionOwnerOf, loadJobs as loadDelegateJobs, loadJobsShared as loadDelegateJobsShared, pauseJob as delegatePauseJob, newestRecordFor as newestDelegateRecordFor } from "./delegate.mjs";
 import { buildTitleInstruction, displayTitle } from "./jobTitle.mjs";
 import {
   reportProgress,
@@ -203,6 +205,9 @@ import {
 import { publishPlanBundle } from "./planRender.mjs";
 import { listPeers, inspectPeer, sendPeerMessage, resolveWorkspace, summarizeTranscript } from "./peers.mjs";
 import { createSessionLines } from "./sessionLine.mjs";
+import { createProjectSummaries, createSummaryStore, shouldObserve } from "./projectSummaries.mjs";
+import { normalizeChecklist } from "./jobProgressView.mjs";
+import { getSection } from "./knowledge/pages.mjs";
 import { createFleetHint } from "./fleetHints.mjs";
 import { upsertStopped, markStoppedRan, bumpStoppedAttempts, listStopped, removeStopped } from "./stoppedStore.mjs";
 import { createStoppedReconciler } from "./stoppedReconcile.mjs";
@@ -252,7 +257,7 @@ import {
   createPendingMediaStore,
   createMediaSweep,
 } from "./media.mjs";
-import { setSecret, deleteSecret, listSecrets, provideSecret } from "./secrets.mjs";
+import { setSecret, deleteSecret, listSecrets, provideSecret, loadSecretsStrict } from "./secrets.mjs";
 import { resourceSnapshot } from "./resourceSnapshot.mjs";
 import { createPromptDelivery } from "./promptDelivery.mjs";
 import { createProductionHandoff } from "./handoff/wiring.mjs";
@@ -260,14 +265,16 @@ import { createHandoffHandler } from "./handoffRoute.mjs";
 import { createCtoBinding } from "./ctoBinding.mjs";
 import { createCtoAdmission } from "./ctoAdmission.mjs";
 import { createCtoConversationService, authorizeCtoProjectMutation } from "./ctoConversation.mjs";
-import { createAgentsEngine, isArchitect } from "./agents.mjs";
+import { createAgentsEngine } from "./agents.mjs";
 import { createAgentTrials, projectCheckoutCandidates, TRIAL_PROGRESS_PREFIX, trialScratchRoot } from "./agentTrials.mjs";
 import { createAgentLearning, createLearningStore, createUserCommitReader } from "./agentLearning.mjs";
+import { createAgentSuggestions, createSuggestionStore } from "./agentSuggestions.mjs";
 import { checkLearnedRule } from "./agentScriptReview.mjs";
 import { scanSymlinks as scanTrialSymlinks } from "./knowledge/trial.mjs";
 import { createSecretScanner } from "./knowledge/secretScan.mjs";
 import { createTaskQuestions } from "./taskQuestions.mjs";
 import { createResearchEngine } from "./research.mjs";
+import { createResearchSources } from "./researchSources.mjs";
 import { createResearchLibrary } from "./researchLibrary.mjs";
 import { effectivePolicy } from "./autonomy.mjs";
 import { createProjectActions, knowledgeSeam, projectPatterns as buildProjectPatterns } from "./projectActions.mjs";
@@ -2259,6 +2266,11 @@ const knowledgeRunner = createKnowledgeRunner({
 });
 const knowledgePathsOnBox = knowledgePaths();
 const knowledgeEngine = createKnowledgeEngine({
+  // the knowledge briefing a task actually received (its size) goes to the context report of whichever task owns the session
+  onBriefingApplied: ({ sessionID, bytes }) => {
+    const part = { kind: "knowledge-briefing", bytes };
+    void delegateEngine.noteContextPart(sessionID, part).then((hit) => (hit ? true : agentTrials.noteContextPart(sessionID, part)));
+  },
   config: {
     get: () => local.configGet(),
     // Also pushed into syncState like every other config write: the knowledge settings write the shared
@@ -2300,7 +2312,7 @@ const knowledgeEngine = createKnowledgeEngine({
   },
   isCtoSession: (sessionID) => ctoConversation.isConversationSession(sessionID),
   // A child session of a Manta-owned background job carries its own directory: it never inherits its parent's project.
-  isManagedSession: createKnowledgeIsManagedSession({ loadJobs: loadDelegateJobs, completionOwnerOf: delegateCompletionOwnerOf }),
+  isManagedSession: createKnowledgeIsManagedSession({ loadJobs: loadDelegateJobsShared, completionOwnerOf: delegateCompletionOwnerOf }),
   readMessages: createKnowledgeMessageReader({ listMessages: forwardKnowledgeListMessages(oc) }),
   searchTranscripts: knowledgeTranscripts.searchTranscripts,
   promptOrigins,
@@ -2648,17 +2660,55 @@ const stopTuner = startPoller(async () => {
 // eslint-disable-next-line no-unused-vars
 void stopTuner;
 
+// The internal-session provenance list is bounded: 100 ids per 30 s are checked against opencode, and an id is dropped only
+// once its session is confirmed gone twice, hours apart (internalSessions.mjs). `readSession` answers found / missing / unknown.
+// eslint-disable-next-line no-unused-vars
+const stopInternalSessionPruner = startPoller(
+  () => pruneInternalSessions({ exists: async (sid) => (await oc.readSession(sid)).state, batch: 100 }),
+  { intervalMs: 30_000, label: "internal-sessions-prune", immediate: false },
+);
+void stopInternalSessionPruner;
+
+// One `[mem]` journal line a minute (heap used / limit, native memory, contexts, event-loop delay): memory questions get numbers
+// without a heap snapshot, which would freeze the server.
+// eslint-disable-next-line no-unused-vars
+const stopMemoryGauge = startMemoryGauge();
+void stopMemoryGauge;
+
+// Out-of-memory forensics (src/server/heapSnapshots.mjs): sweep the snapshot directory (newest 1, 14 days), log the one a previous crash left,
+// and ask V8 for ONE snapshot near the heap limit — only when the disk has heap limit x 1.5 + 1 GB free (else one line says why).
+// The service starts node with --diagnostic-dir only. Private (0700), never uploaded. Never throws.
+void handleHeapSnapshotsAtBoot();
+
 // Agents, Phase 1 (src/server/agents.mjs): named agents you can @mention. Built-ins are installed and every valid agent
 // is compiled into opencode.jsonc at boot; a failure is logged and never blocks startup (`agents:list` retries).
 // Agents Phase 5A (src/server/research.mjs): the Architect's research tools. Every call is bound by the agents engine (the
 // exact running tool part, the agent, the stamped running job), which is built just below — read at call time.
 // Research library (docs/superpowers/specs/2026-11-24-research-library.md): the research tools are every specialist task's, and
-// the shared, dated library sits on top of them; both bind through `bindResearcher`. The user's extra sources stay the Architect's.
+// the shared, dated library sits on top of them; both bind through `bindResearcher`.
+// Research layer (docs/superpowers/specs/2026-11-28-research-layer.md): ONE box-wide, ordered list of sources (Settings → Research sources,
+// src/server/researchSources.mjs) feeds every agent's search and prompt. The Architect's own `sources:` are migrated into it once, at boot.
+const researchSources = createResearchSources({
+  readArchitectSources: () => agentsEngine.readArchitectSources(),
+  stripArchitectSources: () => agentsEngine.stripArchitectSources(),
+  loadSecrets: () => loadSecretsStrict(),
+  runTest: (def, query) => researchEngine.testSource(def, query),
+  // every compiled prompt carries the sources in its base block: recompile (a config reload at most, never a restart)
+  onChange: () => agentsEngine.sync(),
+  publish: () => bus.publish({ kind: "research.sources.updated", payload: {} }),
+});
 const researchEngine = createResearchEngine({
   bind: (b, tool) => agentsEngine.bindResearcher(b, tool),
-  extraSources: async () => {
-    const { entries } = await agentsEngine.scan();
-    return entries.find(isArchitect)?.meta.sources ?? [];
+  sourceList: () => researchSources.rows(),
+  // Settings → Test on the web row: OpenCode's own web-search route (never the tool, which the plugin guards)
+  webSearch: (req) => oc.webSearch(req),
+  // the folder of a task or chat, for the outside-query check (an unreadable session fails the check closed)
+  folderOf: async (sessionID) => {
+    if (typeof sessionID !== "string" || !sessionID) return null;
+    const rs = await oc.readSession(sessionID);
+    if (rs?.state === "missing") return null;
+    if (rs?.state !== "found") throw new Error("session unreadable");
+    return typeof rs.session?.directory === "string" ? rs.session.directory : null;
   },
 });
 const researchLibrary = createResearchLibrary({
@@ -2704,6 +2754,8 @@ const agentTrials = createAgentTrials({
     }),
   // the project that owns a folder (the Architect task's own project, which a case may run in)
   projectOf: async (directory) => (await knowledgeEngine.registry?.identify?.(directory))?.slug ?? null,
+  // a case's session gets its project's shared-knowledge briefing, like a real task of that agent there (context report: spec 2026-11-30-project-context-architecture)
+  knowledge: { assign: (a) => knowledgeEngine.briefingAssign(a), forget: (a) => knowledgeEngine.briefingForget(a) },
   // the project's own "Actions in this project" commands, read like a specialist task's; unreadable → throws, the case fails
   projectPatterns: async (directory) => {
     const found = await projectActions.forTask({ directory });
@@ -2716,9 +2768,43 @@ const agentTrials = createAgentTrials({
   // "Trial running · case 2 of 3" on the Architect's task card while a case runs; cleared when the trial ends
   progress: (jobId, label) => delegateEngine.setJobLabel(jobId, label, { clearPrefix: TRIAL_PROGRESS_PREFIX }),
 });
+// Fleet → Projects: the summary writer is built after the engine it reads (the engine only asks it for what is stored)
+let projectSummariesWriter = null;
+// "This might deserve an agent" (src/server/agentSuggestions.mjs): every accepted handoff to Dev is labelled with its kind of work by ONE
+// cheap one-shot call (the Summary model, else the asking conversation's own: the same writer auto-rename uses) in the background; three of a
+// kind become a durable offer. State lives in two files beside the agents; the setting is `agentSuggestions` in the box config (default on).
+const agentSuggestions = createAgentSuggestions({
+  store: createSuggestionStore({ path: statePath("agents", ".suggestions.json") }),
+  suppressStore: createSuggestionStore({ path: statePath("agents", ".suggestion-suppressions.json") }),
+  generate: async ({ instruction, sessionId }) => {
+    const writer = await summaryModel.resolveCheapWriter(sessionId);
+    if (!writer) return "";
+    return oc.generateText({ instruction, model: { providerID: writer.providerID, modelID: writer.modelID } });
+  },
+  // the raw brief leads a job's prompt; the engine reads only its head
+  readJobs: async (ids) => {
+    const wanted = new Set(ids);
+    const records = (await delegateEngine.loadRecordsStrict()) ?? [];
+    return Object.fromEntries(records.filter((j) => wanted.has(j.id)).map((j) => [j.id, { title: j.title ?? j.request ?? "", prompt: j.prompt ?? "" }]));
+  },
+  oc,
+  // the accepted offer's message goes through the handoff admission seam (a chat can be handed off to a fresh session), keeping its pre-minted id and queue-if-busy
+  sendPrompt: (args) => handoffEngine.admitPrompt(args),
+  // a label or reason written by the model is screened by the same outside-query check every research request passes (secrets, paths, e-mails, hosts)
+  screen: async (text, sessionId) => (await researchEngine.outsideCheck({ sessionID: sessionId, tool: "research_search", input: { query: text } }))?.ok === true,
+  enabled: async () => (await local.configGet())?.agentSuggestions !== false,
+  disable: () => local.configUpdate({ agentSuggestions: false }),
+  publish: (evt) => bus.publish(evt),
+});
 const agentsEngine = createAgentsEngine({
+  suggestions: agentSuggestions,
+  projectSummaries: {
+    viewAll: async () => (projectSummariesWriter ? projectSummariesWriter.viewAll() : {}),
+    refresh: async (slug) => (projectSummariesWriter ? projectSummariesWriter.refresh(slug) : { ok: false, error: "The summaries are still starting up — try again in a moment." }),
+  },
   trials: agentTrials,
   research: researchEngine,
+  researchSources, // the base block of every compiled prompt: the sources, the search-first rule, the library rules
   library: researchLibrary, // the Architect's fit check is checked against the entries it names
   editConfig: (edits) => editOpencodeConfig(edits),
   reload: () => reloadOpencodeConfig(),
@@ -2736,6 +2822,11 @@ const agentsEngine = createAgentsEngine({
   },
   taskQuestions,
   routines: routinesEngine, // the monthly refresh routines (agent screens §5.4)
+  // Fleet → Projects (§13.2): the enabled routines and scheduled tasks, each with its folder — a scheduled task's is its chat's (the cached session→directory lookup)
+  scheduledWork: async () => {
+    const work = await routinesEngine.scheduledWork();
+    return { routines: work.routines, followups: work.followups.map((f) => ({ ...f, directory: oc.cachedSessionDirectory(f.sessionID) || f.directory })) };
+  },
   // a seat's memory scope follows its project's sharing mode (read at call time; unknown → private)
   sharingOf: async (slug) => (await knowledgeEngine.settings?.effective?.(slug))?.sharing ?? "private",
   // knowledge pages of a project (a count only): one indexed query, no page text; the engine gives up after 500 ms
@@ -2785,7 +2876,47 @@ const agentsEngine = createAgentsEngine({
     bus.publish({ kind: "agentFleet", payload: {} });
   },
 });
-void agentsEngine.init().catch((e) => console.error("[agents] boot install/sync failed:", e?.message ?? e));
+// then, once the built-ins are installed, the Architect's own research sources move into the box-wide list (idempotent, never fatal)
+void agentsEngine
+  .init()
+  .catch((e) => console.error("[agents] boot install/sync failed:", e?.message ?? e))
+  .then(() => researchSources.migrate());
+// Fleet → Projects overview (docs/superpowers/specs/2026-11-29-fleet-projects-overview.md §13): one cheap model call per busy project (and per
+// Quiet project with scheduled work) writes its title, short summary, More details and the phrases of its running tasks, at most every
+// 15 minutes and only when something changed. The page never waits on it.
+let agentNames = new Map();
+projectSummariesWriter = createProjectSummaries({
+  store: createSummaryStore({ path: join(statePath("agents"), ".project-summaries.json") }),
+  readTasks: async () => {
+    // the writer's code is synchronous about names: refresh them before every pass
+    try {
+      agentNames = new Map((await agentsEngine.scan()).entries.map((e) => [e.slug, e.info?.name || e.slug]));
+    } catch (e) {
+      console.warn("[project-summaries] couldn't read the team:", e?.message ?? e);
+    }
+    return agentsEngine.fleetTasks();
+  },
+  readNeeds: () => agentsEngine.needsYou(),
+  agentName: (slug) => agentNames.get(slug) || (slug === "manta" ? "Manta" : slug),
+  recentEnded: (slug) => agentsEngine.projectRecentEnded(slug),
+  // the enabled routines and scheduled tasks of every project, read once per pass (housekeeping routines never in it)
+  readScheduled: () => agentsEngine.scheduledByProject(),
+  checklistOf: (row) => (row.sessionId ? (normalizeChecklist(streamInterp.getState(row.sessionId)?.todos) ?? []) : []).map((c) => ({ text: c.text, done: c.status === "completed" })),
+  // the knowledge layer's own `## Briefing` of the project, when it has opened its store
+  readOverview: async (slug) => {
+    const src = await knowledgeEngine.store?.read(`projects/${slug}/overview.md`);
+    return src ? (getSection(src, "Briefing") ?? "") : "";
+  },
+  resolveWriter: (sessionId, opts) => summaryModel.resolveCheapWriter(sessionId, opts),
+  // strict: a refusal throws, so a failed write records the model's own reason (and can fall back to the session's model)
+  generate: ({ instruction, model }) => oc.generateTextStrict({ instruction, model }),
+  publish: () => bus.publish({ kind: "agentFleet", payload: {} }),
+});
+// the Fleet hint, a routine changing or finishing a run, a scheduled task changing: all one 30 s debounce (§13.4)
+bus.subscribe((evt) => {
+  if (shouldObserve(evt)) projectSummariesWriter.observe();
+});
+projectSummariesWriter.start();
 architectJobEndedSink = async (job) => {
   // the round is over (finished, failed or stopped): its trial cases that are still queued or running are aborted and cleaned up
   await agentTrials.abortForJob(job.id).catch((e) => console.warn("[agent-trials] abort at the end of a round failed:", e?.message ?? e));
@@ -2825,6 +2956,9 @@ const agentLearning = createAgentLearning({
 });
 agentLearningSink = (job) => agentLearning.noteEnded(job);
 startPoller(() => agentLearning.runDue(), { intervalMs: 60_000, label: "agent-learning", immediate: false });
+// offers nobody saw are withdrawn after 7 days, and an accepted offer whose message didn't go out (a crash, opencode down) is posted: at boot and every minute
+void agentSuggestions.recover({ boot: true }).catch((e) => console.warn("[agent-suggestions] boot recovery failed:", e?.message ?? e));
+startPoller(() => agentSuggestions.sweep(), { intervalMs: 60_000, label: "agent-suggestions", immediate: false });
 // leftovers of a crashed trial (a session, a copy of a project, a block) are cleaned at boot; results are kept 30 days
 void agentTrials.recover().catch((e) => console.error("[agent-trials] boot cleanup failed:", e?.message ?? e));
 startPoller(() => agentTrials.sweep(), { intervalMs: 60 * 60_000, label: "agent-trials-sweep", immediate: false });
@@ -2841,6 +2975,8 @@ const claudeCliVersionSync = createClaudeCliVersionSync();
 rpcHandlers = buildHandlers({
   usageCalibration,
   agents: agentsEngine,
+  suggestions: agentSuggestions,
+  researchSources,
   routines: routinesEngine,
   knowledge: knowledgeEngine,
   backgroundBudget,
@@ -3553,7 +3689,7 @@ const adaptiveCto = ctoEngine.createCtoEngine({
         }),
       jobRow: async (jobId) => {
         try {
-          const rows = await loadDelegateJobs();
+          const rows = await loadDelegateJobsShared();
           const j = (Array.isArray(rows) ? rows : []).find((r) => r?.id === jobId);
           if (!j) return null;
           return { running: j.status === "running", sessionId: j.childSessionID ?? null, status: j.status };
@@ -4379,6 +4515,8 @@ const stopOpencodePump = oc.subscribeEvents((raw) => {
       boxTimeZone.poke(); // a timezone restart may be owed; this is the moment to re-check
     }
     if (evt.type === "session.deleted" && evt.properties?.sessionID) commandCorrelator.forgetSession(evt.properties.sessionID);
+    // A deleted session's provenance tombstone starts its (long) retirement clock: the pruner asks opencode about it next.
+    if (evt.type === "session.deleted") noteInternalSessionDeleted(evt.properties?.sessionID);
     // Shared knowledge: a deleted session's capture tracking is dropped (the adapted lifecycle event is the reliable signal).
     if (evt.type === "session.deleted") knowledgeEngine.observeRaw(evt);
     try {
@@ -5200,7 +5338,7 @@ const handleRequest = async (req, res) => {
   // ---------- Agents, Phase 2 (the lead) ----------
   // GET  /api/agents/lead-brief?sessionID=  → {text} (empty when the chat is not led / there is no lead); 503 {error}
   //                                           when the chat can't be classified right now (the plugin retries, caches nothing)
-  // POST /api/agents/handoff  body {sessionID, messageID, callID?, agent, title, brief, continueJob?, model?}
+  // POST /api/agents/handoff  body {sessionID, messageID, callID?, agent, title, brief, continueJob?, model?, project?}
   //                                         → {ok:true, jobId, agentName} | {ok:false, error} (a refusal is HTTP 200: the tool relays the sentence)
   // Consumer is the `manta` plugin (class-2 errors: raw bodies). Engine: src/server/agents.mjs.
   // POST /api/agents/change   body {sessionID, messageID, callID, action, agent?, draft}  (Phase 4: `agent_change`)
@@ -5291,6 +5429,21 @@ const handleRequest = async (req, res) => {
     }
     return;
   }
+  if (path === "/api/agents/read") {
+    // Architect harness: agent_read — one team agent's agent.md, skill files and brief for the task's project, bound to the Architect's live call;
+    // a refusal is HTTP 200 {ok:false, error}. class-2 (BET-1460): the manta plugin.
+    try {
+      if (req.method !== "POST") {
+        respondJson(res, 405, { error: "method not allowed" });
+        return;
+      }
+      respondJson(res, 200, await agentsEngine.agentRead((await readJsonBody(req)) ?? {}));
+    } catch (e) {
+      // class-2 (BET-1460): the manta plugin (agent_read tool) — relays the message to the model.
+      respondJson(res, 500, { error: String(e?.message ?? e) });
+    }
+    return;
+  }
   if (path === "/api/agents/propose" || path === "/api/research/fetch" || path === "/api/research/read" || path === "/api/research/search" || path === "/api/research-library/find" || path === "/api/research-library/save") {
     try {
       if (req.method !== "POST") {
@@ -5307,6 +5460,23 @@ const handleRequest = async (req, res) => {
       respondJson(res, 200, result);
     } catch (e) {
       // class-2 (BET-1460): the manta plugin (agent_propose / research_* tools) — relays the message to the model.
+      respondJson(res, 500, { error: String(e?.message ?? e) });
+    }
+    return;
+  }
+
+  // POST /api/research/outside-check  body {sessionID, tool: "websearch"|"webfetch", input: {query}|{url}} → {ok:true} | {ok:false, error}
+  // The ONE outside-query check (src/server/research/outsideQuery.mjs), asked by the manta plugin's `execute.before` hook in front of OpenCode's
+  // built-in websearch / webfetch in every session kind (research layer spec §6.3a). A refusal is HTTP 200; it never logs the input.
+  if (path === "/api/research/outside-check") {
+    try {
+      if (req.method !== "POST") {
+        respondJson(res, 405, { error: "method not allowed" });
+        return;
+      }
+      respondJson(res, 200, await researchEngine.outsideCheck((await readJsonBody(req)) ?? {}));
+    } catch (e) {
+      // class-2 (BET-1460): the manta plugin's web-tool hook — it fails closed on any non-answer and never shows this to a user.
       respondJson(res, 500, { error: String(e?.message ?? e) });
     }
     return;
