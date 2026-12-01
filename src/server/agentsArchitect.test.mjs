@@ -1065,7 +1065,7 @@ test("Architect template: the brief carries only a named agent's identity and ha
   assert.match(sec, /`lr_<id>`/);
   assert.match(sec, /research.{0,40}first draft.{0,80}`agent_read`.{0,80}compare/is, "order: research, first draft, agent_read, compare");
   assert.match(sec, /small change the user dictates[^.]*`agent_read` first/i, "a simple edit needs no blind draft");
-  assert.match(a, /`agent_propose` fields[\s\S]*`baseHash` \(from the (roster|brief)\)/);
+  assert.match(a, /`agent_propose` fields[\s\S]*`baseHash` \((the hash in|from) the (roster|brief)\)/);
 });
 
 test("Architect template: a trial verdict is one per run, named '<case> (run N)'", async () => {
@@ -2668,7 +2668,7 @@ test("the Architect runs a trial before proposing: the mechanics, the limits, an
   assert.doesNotMatch(trial, /trials per agent|per task/, "the template states no cap on the number of trials");
   const propose = flat(main.match(/\n\d+\. \*\*Propose\*\*[\s\S]*?(?=\n\d+\. )/)?.[0] ?? "");
   assert.match(propose, /`problem`: the user's words quoted from the request, the shapes you listed, the one you chose and why/);
-  assert.match(propose, /`trial`: the trial's id and one verdict per case with a quote from what the agent did in that case \(its messages or tool calls, not the task\)/);
+  assert.match(propose, /`trial`: the trial's id and one verdict per run \(each run is a case of its own\) with a quote from what the agent did in that run \(its messages or tool calls, not the task\)/);
   assert.match(propose, /a failing verdict is refused/);
   const write = flat(main.match(/\n\d+\. \*\*Write the agent\*\*[\s\S]*?(?=\n\d+\. )/)?.[0] ?? "");
   assert.match(write, /`replaces` \/ `revises`/);

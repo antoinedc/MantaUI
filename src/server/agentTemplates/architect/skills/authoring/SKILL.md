@@ -112,11 +112,15 @@ your research says routing works best, and check them against the roster in your
 
 ## Improving an existing agent
 
-Read its current file (in your brief) and its recent failures if given, then pass its `baseHash` with the update.
-The live agent is evidence of what works, not a draft to patch and not something to ignore:
+The roster in your brief gives the agent's identity and its hash, not its text: the hash in the brief is what you pass as `baseHash`, and read the
+files (instructions, skills, brief for this task's project and learned preferences with their `lr_<id>`) with `agent_read`. Fold a learned
+preference into the instructions with `replaces: "lr_<id>"` in its admission item. For a small change the user dictates to a named agent (not a
+rebuild), read it with `agent_read` first: a simple edit needs no blind draft.
+The live agent is evidence of what works, not a draft to patch and not something to ignore. The order is: craft research, your first
+draft, `agent_read`, then compare:
 1. Do the craft research and write your first draft without it, so the draft isn't anchored on the live text.
-2. Read the live agent with `agent_read` after the craft research and your first draft: its instructions, skills and brief (the
-   brief for this task's project).
+2. Read the live agent with `agent_read` after the craft research and your first draft: its instructions, skills and brief (and its learned
+   preferences).
 3. List what the live agent does that your draft doesn't: habits, checks, deliverables (templates, change logs, set-ups for recurring
    runs), things it caught in trials or failures. Keep each unless your research says it's wrong; if you drop one, say why in the
    admission table. A replacement must not lose something the live agent does well without saying why.
@@ -139,7 +143,7 @@ Judge a case from the transcript (`agent_trial_read`), not from the agent's own 
 
 ## `agent_propose` fields
 
-- `action`: "create" or "update"; `agent` and `baseHash` (from the roster) for an update.
+- `action`: "create" or "update"; `agent` and `baseHash` (the hash in the roster) for an update.
 - `draft`: the fields you change (for create: name, description, isolation, instructions, and the routing lines), `skills` and `brief`.
   Instructions are the body only, without frontmatter. A draft may change only its skills.
 - `summary` (≤ 600): what this changes and why, in plain words for the user.
@@ -153,10 +157,11 @@ Judge a case from the transcript (`agent_trial_read`), not from the agent's own 
   wouldBuild}` (1–5 in a refresh or check-up round); `chosen` is the index of the one you picked; `why` (≤ 600). Refused
   when the words aren't in the request.
 - `trial`: `{trialId, verdicts}` — required for a new agent and for an update of instructions, skills, isolation or model. It is the
-  trial you ran on exactly this draft (`agent_trial`), with one verdict `{case, pass, quote, note}` per case: `quote` is
-  20–300 characters copied exactly from what the agent did in that case, its messages or tool calls in the transcript (`agent_trial_read`), never the task text. Refused when the trial belongs to
-  another task, ran on a different draft (the refusal names the files), has a case that didn't finish, lacks a verdict or
-  has one that isn't a pass ("Case <name> failed: fix the draft and run a trial again").
+  trial you ran on exactly this draft (`agent_trial`), with one verdict `{case, pass, quote, note}` per run: every case runs twice, and each run
+  is a case of its own named `<case name> (run 1)` and `<case name> (run 2)` (`case` in the verdict is that exact name; `agent_trial_read`
+  takes it too). `quote` is 20–300 characters copied exactly from what the agent did in that run, its messages or tool calls in the
+  transcript, never the task text. Refused when the trial belongs to another task, ran on a different draft (the refusal names the files),
+  has a run that didn't finish, lacks a verdict or has one that isn't a pass ("Case <name> failed: fix the draft and run a trial again").
 - `fitCheck`: `{researchSays, matches, why, basis}` — your fit check, also the first block of your result: what your research says
   about this kind of request, whether the request matches it (`matches`, true or false), and why. A proposal with no fit
   check is refused. When `matches` is false, ask the user with the question tool first; the proposal is refused until you have.
