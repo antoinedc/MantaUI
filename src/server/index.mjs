@@ -2881,17 +2881,22 @@ let agentNames = new Map();
 projectSummariesWriter = createProjectSummaries({
   store: createSummaryStore({ path: join(statePath("agents"), ".project-summaries.json") }),
   readTasks: async () => {
-    // the writer's code is synchronous about names: refresh them before every pass
-    try {
-      agentNames = new Map((await agentsEngine.scan()).entries.map((e) => [e.slug, e.info?.name || e.slug]));
-    } catch (e) {
-      console.warn("[project-summaries] couldn't read the team:", e?.message ?? e);
-    }
-    return agentsEngine.fleetTasks();
+    // the writer's code is synchronous about names: refresh them before every pass (read beside the tasks, not before them)
+    const [tasks] = await Promise.all([
+      agentsEngine.fleetTasks(),
+      agentsEngine
+        .scan()
+        .then((scanned) => {
+          agentNames = new Map(scanned.entries.map((e) => [e.slug, e.info?.name || e.slug]));
+        })
+        .catch((e) => console.warn("[project-summaries] couldn't read the team:", e?.message ?? e)),
+    ]);
+    return tasks;
   },
   readNeeds: () => agentsEngine.needsYou(),
   agentName: (slug) => agentNames.get(slug) || (slug === "manta" ? "Manta" : slug),
   recentEnded: (slug) => agentsEngine.projectRecentEnded(slug),
+  recentEndedAll: () => agentsEngine.recentEndedAll(),
   // the enabled routines and scheduled tasks of every project, read once per pass (housekeeping routines never in it)
   readScheduled: () => agentsEngine.scheduledByProject(),
   checklistOf: (row) => (row.sessionId ? (normalizeChecklist(streamInterp.getState(row.sessionId)?.todos) ?? []) : []).map((c) => ({ text: c.text, done: c.status === "completed" })),

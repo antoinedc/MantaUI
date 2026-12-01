@@ -285,3 +285,29 @@ test("registry.lookup: a READ-ONLY identify — a registered folder answers with
   assert.equal((await reg.list()).length, 1);
   assert.equal(saved.length, savesBefore, "no save, no commit");
 });
+
+test("resolve: a cold lookup asks git's three questions at once, and many askers about one folder share ONE lookup (the Fleet page asks about the same folders at the same time)", async () => {
+  const root = await makeRepo({ remote: "https://github.com/acme/widget.git" });
+  const real = execGitRunner();
+  let running = 0;
+  let peak = 0;
+  let calls = 0;
+  const slow = {
+    run: async (args, opts) => {
+      calls += 1;
+      running += 1;
+      peak = Math.max(peak, running);
+      await new Promise((r) => setTimeout(r, 20));
+      try {
+        return await real.run(args, opts);
+      } finally {
+        running -= 1;
+      }
+    },
+  };
+  const r = createIdentityResolver({ git: slow, cacheMs: 60_000 });
+  const answers = await Promise.all([r.resolve(root), r.resolve(root), r.resolve(root)]);
+  assert.ok(answers.every((a) => a.canonicalId === "github.com/acme/widget"));
+  assert.equal(calls, 4, "rev-parse, worktree list, remote, remote get-url: once, not once per asker");
+  assert.ok(peak >= 3, `the first three ran together (peak ${peak})`);
+});

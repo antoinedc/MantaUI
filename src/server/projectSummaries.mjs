@@ -434,6 +434,8 @@ const agoText = (ms) => {
  * @param {() => Promise<object>} deps.readNeeds `agents:needs-you`
  * @param {(slug: string) => string} deps.agentName
  * @param {(slug: string) => Promise<Array<{id: string, title: string, outcome: string, sentence: string, endedAt: number, inProject?: "yes"|"no"|"unknown"}>>} deps.recentEnded newest first
+ * @param {() => Promise<Record<string, Array<object>>>} [deps.recentEndedAll] the same for every project at once, by slug: a pass reads it ONCE
+ *   instead of calling `recentEnded` per project (each call re-reads every task and asks git)
  * @param {() => Promise<Record<string, {routines: Array<{id: string, name: string, cron: string, nextAt: number|null, lastRun: {id: string, status: string, title: string|null}|null}>, followups: Array<{id: string, label: string, chat: string, cron: string, recurring: boolean, nextAt: number|null}>}>>} [deps.readScheduled]
  *   the ENABLED routines and scheduled tasks of every project, by slug (housekeeping routines never in it); read once per pass
  * @param {(row: object) => Array<{text: string, status?: string, done?: boolean}>} [deps.checklistOf]
@@ -446,6 +448,7 @@ const agoText = (ms) => {
  */
 export function createProjectSummaries(deps) {
   const { store, readTasks, readNeeds, agentName, recentEnded, resolveWriter, generate, publish } = deps;
+  const recentEndedAll = deps.recentEndedAll ?? null;
   const checklistOf = deps.checklistOf ?? (() => []);
   const readScheduled = deps.readScheduled ?? (async () => ({}));
   const readOverview = deps.readOverview ?? (async () => "");
@@ -531,7 +534,7 @@ export function createProjectSummaries(deps) {
     return out;
   }
 
-  async function inputsOf(section, needs, sched) {
+  async function inputsOf(section, needs, sched, endedAll = null) {
     const running = [...section.running].sort((a, b) => b.startedAt - a.startedAt).map((r, i) => ({
       key: r.key || r.jobId,
       n: i + 1,
@@ -545,7 +548,7 @@ export function createProjectSummaries(deps) {
     }));
     let ended = [];
     try {
-      ended = ((await recentEnded(section.slug)) ?? []).slice(0, ENDED_MAX);
+      ended = ((endedAll ? endedAll[section.slug] : await recentEnded(section.slug)) ?? []).slice(0, ENDED_MAX);
     } catch (e) {
       log("[project-summaries] couldn't read the ended tasks:", e?.message ?? e);
     }
@@ -599,6 +602,7 @@ export function createProjectSummaries(deps) {
       const scheduled = await scheduledNow();
       const candidates = candidatesOf(overview, scheduled);
       const d = await load();
+      let endedAll = null; // read once, only when a project is due
       for (const section of candidates) {
         if (claimed.has(section.slug) || claimed.size >= MAX_IN_FLIGHT) continue;
         const entry = d.projects[section.slug];
@@ -608,7 +612,15 @@ export function createProjectSummaries(deps) {
         const stale = stored && !isCurrent(entry);
         if (stored && !stale && stamp - entry.writtenAt < SUCCESS_INTERVAL_MS) continue;
         if (entry?.failedAt != null && stamp - entry.failedAt < FAILURE_RETRY_MS) continue;
-        const inputs = await inputsOf(section, needs, scheduled[section.slug]);
+        if (recentEndedAll && endedAll === null) {
+          try {
+            endedAll = (await recentEndedAll()) ?? {};
+          } catch (e) {
+            log("[project-summaries] couldn't read the ended tasks:", e?.message ?? e);
+            endedAll = false; // read per project below
+          }
+        }
+        const inputs = await inputsOf(section, needs, scheduled[section.slug], endedAll || null);
         const fp = fingerprintOf({ running: inputs.running, ended: inputs.ended, decisions: inputs.decisions.map((x) => x.id), questions: inputs.questions.map((q) => q.id), routines: inputs.routines, followups: inputs.followups });
         // an entry with no title was written by version 1: it is rewritten once, still under the 15-minute rule above
         if (stored && !stale && entry.title && entry.fingerprint === fp) continue;

@@ -1309,27 +1309,26 @@ export function createAgentsEngine({
   }
 
   async function skillsOf(dir) {
-    const out = [];
     let names = [];
     try {
       names = (await fs.readdir(join(dir, "skills"), { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => e.name).sort();
     } catch {
-      return { skills: out, stamp: "" };
+      return { skills: [], stamp: "" };
     }
-    let stamp = "";
-    for (const dirName of names) {
-      const file = join(dir, "skills", dirName, "SKILL.md");
-      let text;
-      let mtime;
-      try {
-        [text, mtime] = [await fs.readFile(file, "utf-8"), (await fs.stat(file)).mtimeMs];
-      } catch {
-        continue;
-      }
-      stamp += `|${file}:${mtime}`;
-      out.push({ ...skillHeaderOf(text, dirName), path: file });
-    }
-    return { skills: out, stamp };
+    // every skill is read at once (the order of the result is the sorted one): one round trip to the disk instead of one per file
+    const found = await Promise.all(
+      names.map(async (dirName) => {
+        const file = join(dir, "skills", dirName, "SKILL.md");
+        try {
+          const [text, st] = await Promise.all([fs.readFile(file, "utf-8"), fs.stat(file)]);
+          return { file, mtime: st.mtimeMs, skill: { ...skillHeaderOf(text, dirName), path: file } };
+        } catch {
+          return null;
+        }
+      }),
+    );
+    const read = found.filter(Boolean);
+    return { skills: read.map((r) => r.skill), stamp: read.map((r) => `|${r.file}:${r.mtime}`).join("") };
   }
 
   /**
@@ -1337,7 +1336,8 @@ export function createAgentsEngine({
    * lead's roster, the Architect's roster, the routing notes and the free-name check all read this one scan, so they agree.
    * A folder that holds a `.claim` (a create in progress or left unfinished, Phase 5A §4.5) is a row with a problem — never
    * a working agent, never hidden — and is also listed in `claims`, unless `include` names this folder and the change id
-   * its `.claim` holds.
+   * its `.claim` holds. The folders are read at the same time (the Fleet page reads this on every refresh, and on a busy box each
+   * disk call waits its turn: 80 one after another took longer than the page could bear); the result is in folder order, as ever.
    */
   async function scan({ include = null } = {}) {
     let dirs = [];
@@ -1347,75 +1347,56 @@ export function createAgentsEngine({
       return { entries: [], stamp: "", claims: [] };
     }
     const builtIns = await builtInSlugs();
-    const entries = [];
-    const claims = [];
-    let stamp = "";
-    for (const slug of dirs) {
-      if (!isUsableSlug(slug)) continue; // reserved / not a valid folder name: skipped, never listed
-      const dir = join(root, slug);
-      const info = {
-        slug,
-        name: slug,
-        description: "",
-        isolation: "none",
-        model: null,
-        color: null,
-        builtIn: builtIns.has(slug),
-        role: "specialist",
-        useWhen: null,
-        notFor: null,
-        notice: null,
-        seats: [],
-      };
-      const claim = await readOptional(fs, join(dir, CLAIM_FILE));
-      if (claim != null) {
-        const changeId = claim.trim();
-        if (!(include && include.slug === slug && include.changeId === changeId)) {
-          claims.push({ slug, changeId });
-          entries.push({ slug, dir, info: { ...info, error: UNFINISHED_CREATE_NOTICE } });
-          continue;
-        }
+    const scanned = await Promise.all(dirs.filter(isUsableSlug).map((slug) => scanFolder(slug, builtIns, include)));
+    return { entries: scanned.map((r) => r.entry), stamp: scanned.map((r) => r.stamp).join(""), claims: scanned.flatMap((r) => (r.claim ? [r.claim] : [])) };
+  }
+
+  /** One agent folder → `{ entry, stamp, claim }`: the row (valid or with its problem), what its files' times add to the stamp, an unfinished create. */
+  async function scanFolder(slug, builtIns, include) {
+    const dir = join(root, slug);
+    const info = {
+      slug,
+      name: slug,
+      description: "",
+      isolation: "none",
+      model: null,
+      color: null,
+      builtIn: builtIns.has(slug),
+      role: "specialist",
+      useWhen: null,
+      notFor: null,
+      notice: null,
+      seats: [],
+    };
+    const file = join(dir, "agent.md");
+    const [claim, text, mtime] = await Promise.all([
+      readOptional(fs, join(dir, CLAIM_FILE)),
+      readOptional(fs, file),
+      fs.stat(file).then((st) => st.mtimeMs, () => 0),
+    ]);
+    if (claim != null) {
+      const changeId = claim.trim();
+      if (!(include && include.slug === slug && include.changeId === changeId)) {
+        return { entry: { slug, dir, info: { ...info, error: UNFINISHED_CREATE_NOTICE } }, stamp: "", claim: { slug, changeId } };
       }
-      const file = join(dir, "agent.md");
-      const text = await readOptional(fs, file);
-      let mtime = 0;
-      try {
-        mtime = (await fs.stat(file)).mtimeMs;
-      } catch {
-        /* missing */
-      }
-      stamp += `${slug}:${mtime}`;
-      if (text == null) {
-        entries.push({ slug, dir, info: { ...info, error: "agent.md is missing" } });
-        continue;
-      }
-      const parsed = parseAgentMd(text);
-      if (!parsed.ok) {
-        entries.push({ slug, dir, info: { ...info, error: parsed.error } });
-        continue;
-      }
-      const publicMeta = parsed.meta;
-      // Only the built-in Manta can lead: the lead's slug AND `role: lead`. Anyone else claiming it is an error row.
-      if (parsed.meta.role === "lead" && slug !== LEAD_SLUG) {
-        entries.push({ slug, dir, info: { ...info, ...publicMeta, role: "specialist", error: NOT_LEAD_ERROR } });
-        continue;
-      }
-      // Same rule for the Architect: its slug AND `role: architect`.
-      if (parsed.meta.role === "architect" && slug !== ARCHITECT_SLUG) {
-        entries.push({ slug, dir, info: { ...info, ...publicMeta, role: "specialist", error: NOT_ARCHITECT_ERROR } });
-        continue;
-      }
-      const { skills, stamp: skillStamp } = await skillsOf(dir);
-      stamp += skillStamp;
-      // A `manta` / `architect` folder from before the built-in existed stays an ordinary specialist, with a hint how to get it.
-      let notice = null;
-      if (slug === LEAD_SLUG && parsed.meta.role !== "lead") notice = COLLISION_NOTICE;
-      else if (slug === ARCHITECT_SLUG && parsed.meta.role !== "architect") notice = ARCHITECT_COLLISION_NOTICE;
-      // only a specialist has seats: the lead and the Architect work everywhere
-      const seats = publicMeta.role === "specialist" ? await seatSlugsOf(dir) : [];
-      entries.push({ slug, dir, meta: parsed.meta, body: parsed.body, skills, info: { ...info, ...publicMeta, notice, seats } });
     }
-    return { entries, stamp, claims };
+    const stamp = `${slug}:${mtime}`;
+    const row = (entry, extra = "") => ({ entry, stamp: stamp + extra, claim: null });
+    if (text == null) return row({ slug, dir, info: { ...info, error: "agent.md is missing" } });
+    const parsed = parseAgentMd(text);
+    if (!parsed.ok) return row({ slug, dir, info: { ...info, error: parsed.error } });
+    const publicMeta = parsed.meta;
+    // Only the built-in Manta can lead: the lead's slug AND `role: lead`. Anyone else claiming it is an error row.
+    if (parsed.meta.role === "lead" && slug !== LEAD_SLUG) return row({ slug, dir, info: { ...info, ...publicMeta, role: "specialist", error: NOT_LEAD_ERROR } });
+    // Same rule for the Architect: its slug AND `role: architect`.
+    if (parsed.meta.role === "architect" && slug !== ARCHITECT_SLUG) return row({ slug, dir, info: { ...info, ...publicMeta, role: "specialist", error: NOT_ARCHITECT_ERROR } });
+    // only a specialist has seats: the lead and the Architect work everywhere
+    const [{ skills, stamp: skillStamp }, seats] = await Promise.all([skillsOf(dir), publicMeta.role === "specialist" ? seatSlugsOf(dir) : []]);
+    // A `manta` / `architect` folder from before the built-in existed stays an ordinary specialist, with a hint how to get it.
+    let notice = null;
+    if (slug === LEAD_SLUG && parsed.meta.role !== "lead") notice = COLLISION_NOTICE;
+    else if (slug === ARCHITECT_SLUG && parsed.meta.role !== "architect") notice = ARCHITECT_COLLISION_NOTICE;
+    return row({ slug, dir, meta: parsed.meta, body: parsed.body, skills, info: { ...info, ...publicMeta, notice, seats } }, skillStamp);
   }
 
   /** The research base block (research layer spec §6.3) every compiled prompt ends with; "" when no sources store is wired. */
@@ -6386,18 +6367,24 @@ export function createAgentsEngine({
     return [...byRoot.values()];
   }
 
+  /** A per-read lookup folder → project slug. It keeps the PROMISE, so many tasks asking about one folder at once share one lookup. */
   const projectCache = () => {
     const cache = new Map();
-    return async (dir) => {
-      if (typeof dir !== "string" || !dir) return null;
+    return (dir) => {
+      if (typeof dir !== "string" || !dir) return Promise.resolve(null);
       if (!cache.has(dir)) {
-        let slug = null;
-        try {
-          slug = (await registry?.identify(dir))?.slug ?? null;
-        } catch {
-          slug = null;
-        }
-        cache.set(dir, slug && PROJECT_RE.test(slug) ? slug : null);
+        cache.set(
+          dir,
+          (async () => {
+            let slug = null;
+            try {
+              slug = (await registry?.identify(dir))?.slug ?? null;
+            } catch {
+              slug = null;
+            }
+            return slug && PROJECT_RE.test(slug) ? slug : null;
+          })(),
+        );
       }
       return cache.get(dir);
     };
@@ -6586,28 +6573,60 @@ export function createAgentsEngine({
    */
   async function fleetTasks() {
     const t = now();
-    const jobs = await readSpecialistJobs();
+    // Independent reads go out together. On a busy box every disk, git or opencode call waits its turn, so the page's time was the
+    // NUMBER of calls made one after another, not their size.
+    const [jobs, names, fleetDoc, changes, boxRunning, summaries, scheduled] = await Promise.all([
+      readSpecialistJobs(),
+      projectNames(),
+      readFleet(),
+      readChanges(),
+      (async () => {
+        try {
+          const all = (await (delegate.loadRecords ?? delegate.loadRecordsStrict)?.()) ?? [];
+          return (Array.isArray(all) ? all : []).filter(countsTowardCap).length;
+        } catch (e) {
+          log.warn?.(`[agents] couldn't count the running tasks: ${e?.message ?? e}`);
+          return 0;
+        }
+      })(),
+      // the stored summaries are read as they are: a missing, slow-to-write or broken writer never holds the rows back
+      (async () => {
+        try {
+          return (await projectSummaries?.viewAll?.()) ?? {};
+        } catch (e) {
+          log.warn?.(`[agents] couldn't read the project summaries: ${e?.message ?? e}`);
+          return {};
+        }
+      })(),
+      scheduledByProject(),
+    ]);
     const rounds = newestRounds(jobs);
-    const names = await projectNames();
     const projectOf = projectCache();
-    const reviewed = new Set((await readFleet()).reviewed);
+    const reviewed = new Set(fleetDoc.reviewed);
     const projectByJob = new Map();
     const verdicts = new Map();
     const since = new Date(t);
     since.setHours(0, 0, 0, 0);
-    for (const job of rounds) {
+    const [slugs, sessions] = await Promise.all([
       // a task started from an agent's conversation names its project itself; any other is the one owning its folder
-      const slug = await projectSlugOfJob(job, projectOf);
+      Promise.all(rounds.map((job) => projectSlugOfJob(job, projectOf))),
+      fleetSessionsInput(rounds, names, projectOf),
+    ]);
+    const asked = [];
+    rounds.forEach((job, i) => {
+      const slug = slugs[i];
       projectByJob.set(job.id, slug ? { slug, name: names.get(slug) ?? ((job.project?.slug === slug && job.project.name) || slug) } : null);
       const endedToday = (job.status === "done" || job.status === "failed" || job.status === "stopped") && (job.finishedAt ?? 0) >= since.getTime();
-      if (endedToday && job.status === "done" && hasBranchWork(job)) verdicts.set(job.id, await branchVerdict(job));
-    }
+      if (endedToday && job.status === "done" && hasBranchWork(job)) asked.push(job);
+    });
+    // git is asked about every ended branch at once (each answer is cached and bounded)
+    await Promise.all(asked.map(async (job) => verdicts.set(job.id, await branchVerdict(job))));
     const proposals = new Set();
     const decisionProjects = new Map(); // Projects overview: the projects with a decision still waiting (a pending change, a task that ended on one)
     const noteDecision = (project) => {
       if (project?.slug) decisionProjects.set(project.slug, project.name ?? project.slug);
     };
-    for (const r of await readChanges()) {
+    for (const r of changes) {
       if (r.state !== "pending" || isExpiredAt(r, t) || r.origin?.kind !== "job" || !r.origin.rootJobId) continue;
       proposals.add(r.origin.rootJobId);
       const owner = jobs.find((j) => j.id === r.origin.jobId || rootJobOf(j) === r.origin.rootJobId);
@@ -6617,14 +6636,6 @@ export function createAgentsEngine({
       }
     }
     for (const job of rounds) if (isOpenDecision(job, reviewed)) noteDecision(projectByJob.get(job.id));
-    let boxRunning = 0;
-    try {
-      const all = (await (delegate.loadRecords ?? delegate.loadRecordsStrict)?.()) ?? [];
-      boxRunning = (Array.isArray(all) ? all : []).filter(countsTowardCap).length;
-    } catch (e) {
-      log.warn?.(`[agents] couldn't count the running tasks: ${e?.message ?? e}`);
-    }
-    const sessions = await fleetSessionsInput(rounds, names, projectOf);
     const input = {
       rounds,
       now: t,
@@ -6650,14 +6661,6 @@ export function createAgentsEngine({
       }
       shaped = shapeFleetTasks({ ...input, sessions, lineOf: (target) => (target.sessionId ? (lines[target.sessionId] ?? "") : "") });
     }
-    // the stored summaries are read as they are: a missing, slow-to-write or broken writer never holds the rows back
-    let summaries = {};
-    try {
-      summaries = (await projectSummaries?.viewAll?.()) ?? {};
-    } catch (e) {
-      log.warn?.(`[agents] couldn't read the project summaries: ${e?.message ?? e}`);
-    }
-    const scheduled = await scheduledByProject();
     const scheduledProjects = new Map(Object.entries(scheduled).map(([slug, e]) => [slug, e.name]));
     const projects = shapeFleetProjects({ ...input, running: shaped.running, decisionProjects, scheduledProjects, summaryOf: (slug) => summaries[slug] ?? null });
     // `summaryRefresh`: this box can rewrite one project's summary on request, so the page may offer the refresh icon (an older box has no such key)
@@ -6706,18 +6709,35 @@ export function createAgentsEngine({
 
   /** The tasks of one project that ended in the last 7 days, newest first (≤ 15): what the summary writer is told landed. */
   async function projectRecentEnded(slug) {
-    const rounds = newestRounds(await readSpecialistJobs());
-    const names = await projectNames();
+    return (await recentEndedFor(slug))[slug] ?? [];
+  }
+
+  /** Every project's recent ended tasks, by slug — what a summary pass asks once instead of once per project. */
+  async function recentEndedAll() {
+    return recentEndedFor(null);
+  }
+
+  /** `only`: one project's slug (git is asked only about its branches), or null for all. */
+  async function recentEndedFor(only) {
+    const [jobs, names, fleetDoc] = await Promise.all([readSpecialistJobs(), projectNames(), readFleet()]);
+    const rounds = newestRounds(jobs);
     const projectOf = projectCache();
-    const reviewed = new Set((await readFleet()).reviewed);
+    const reviewed = new Set(fleetDoc.reviewed);
+    const slugs = await Promise.all(rounds.map((job) => projectSlugOfJob(job, projectOf)));
     const slugOf = new Map();
-    const verdicts = new Map(); // "is it in the project?" is asked of git (cached) only for this project's done tasks with branch work
-    for (const job of rounds) {
-      const s = await projectSlugOfJob(job, projectOf);
+    const verdicts = new Map(); // "is it in the project?" is asked of git (cached) only for done tasks with branch work
+    const asked = [];
+    rounds.forEach((job, i) => {
+      const s = slugs[i];
       slugOf.set(job.id, s ? { slug: s, name: names.get(s) ?? s } : null);
-      if (s === slug && job.status === "done" && hasBranchWork(job) && (job.finishedAt ?? 0) >= now() - 7 * 86_400_000) verdicts.set(job.id, await branchVerdict(job));
+      if (s && (only === null || s === only) && job.status === "done" && hasBranchWork(job) && (job.finishedAt ?? 0) >= now() - 7 * 86_400_000) asked.push(job);
+    });
+    await Promise.all(asked.map(async (job) => verdicts.set(job.id, await branchVerdict(job))));
+    const out = {};
+    for (const s of new Set(slugs.filter((x) => x && (only === null || x === only)))) {
+      out[s] = recentEndedOf({ rounds, now: now(), slug: s, projectOf: (job) => slugOf.get(job.id) ?? null, verdictOf: (job) => verdicts.get(job.id) ?? null, stillNeedsYou: (job) => isOpenDecision(job, reviewed) });
     }
-    return recentEndedOf({ rounds, now: now(), slug, projectOf: (job) => slugOf.get(job.id) ?? null, verdictOf: (job) => verdicts.get(job.id) ?? null, stillNeedsYou: (job) => isOpenDecision(job, reviewed) });
+    return out;
   }
 
   /**
@@ -6733,30 +6753,31 @@ export function createAgentsEngine({
       log.warn?.(`[agents] couldn't read the session tree: ${e?.message ?? e}`);
     }
     if (!snap || !Array.isArray(snap.projects)) return null;
-    const agentBySession = new Map();
-    try {
-      for (const [slug, sid] of Object.entries(await chats())) agentBySession.set(sid, slug);
-    } catch (e) {
-      log.warn?.(`[agents] couldn't read the agents' conversations: ${e?.message ?? e}`);
-    }
     const dirs = new Set();
     for (const p of snap.projects) {
       if (p.defaultCwd) dirs.add(p.defaultCwd);
       for (const w of p.windows ?? []) if (w.paneCurrentPath) dirs.add(w.paneCurrentPath);
     }
     for (const j of rounds) if (j.parentDirectory) dirs.add(j.parentDirectory);
-    const byDir = new Map();
-    for (const dir of dirs) {
-      const slug = await projectOf(dir);
-      byDir.set(dir, slug ? { slug, name: names.get(slug) ?? slug } : null);
-    }
-    // a session that is a routine run starts when that run did (the box's own record); any other source stays the session status's
-    let runStarts = {};
-    try {
-      runStarts = (await routines?.liveRunStarts?.()) ?? {};
-    } catch (e) {
-      log.warn?.(`[agents] couldn't read when the routine runs started: ${e?.message ?? e}`);
-    }
+    // the conversations, the project of every folder and the routine runs' start times are independent: read together
+    const [chatIds, found, runStarts] = await Promise.all([
+      chats().catch((e) => {
+        log.warn?.(`[agents] couldn't read the agents' conversations: ${e?.message ?? e}`);
+        return {};
+      }),
+      Promise.all([...dirs].map(async (dir) => [dir, await projectOf(dir)])),
+      // a session that is a routine run starts when that run did (the box's own record); any other source stays the session status's
+      (async () => {
+        try {
+          return (await routines?.liveRunStarts?.()) ?? {};
+        } catch (e) {
+          log.warn?.(`[agents] couldn't read when the routine runs started: ${e?.message ?? e}`);
+          return {};
+        }
+      })(),
+    ]);
+    const agentBySession = new Map(Object.entries(chatIds).map(([slug, sid]) => [sid, slug]));
+    const byDir = new Map(found.map(([dir, slug]) => [dir, slug ? { slug, name: names.get(slug) ?? slug } : null]));
     return {
       projects: snap.projects,
       statusOf: (sid) => snap.statusOf?.(sid) ?? {},
@@ -6768,54 +6789,64 @@ export function createAgentsEngine({
 
   async function needsYou() {
     const t = now();
-    let questions = [];
-    try {
-      questions = (await taskQuestions?.listOpen?.()) ?? [];
-    } catch (e) {
-      log.warn?.(`[agents] couldn't read the open questions: ${e?.message ?? e}`);
-    }
-    const changes = (await readChanges())
+    // the reads are independent: they go out together (on a busy box each waits its turn, so one after another they add up)
+    const [questions, allChanges, fleetDoc, jobs, chatQuestions] = await Promise.all([
+      (async () => {
+        try {
+          return (await taskQuestions?.listOpen?.()) ?? [];
+        } catch (e) {
+          log.warn?.(`[agents] couldn't read the open questions: ${e?.message ?? e}`);
+          return [];
+        }
+      })(),
+      readChanges(),
+      readFleet(),
+      readSpecialistJobs(),
+      openChatQuestions(),
+    ]);
+    const changes = allChanges
       .filter((r) => r.state === "pending" && !isExpiredAt(r, t))
       .sort((a, b) => baseOf(b) - baseOf(a))
       .map(wire);
-    const reviewed = new Set((await readFleet()).reviewed);
+    const reviewed = new Set(fleetDoc.reviewed);
     const projectOf = projectCache();
-    const reviews = [];
-    for (const job of newestRounds(await readSpecialistJobs())) {
+    const attended = [];
+    for (const job of newestRounds(jobs)) {
       const attention = await attentionOf(job, reviewed);
-      if (!attention) continue;
-      reviews.push({
-        jobId: job.id,
-        agentSlug: slugOfJob(job),
-        // a task started from an agent's conversation names its project itself; any other is the one owning its folder
-        project: await projectSlugOfJob(job, projectOf),
-        name: displayTitle(job),
-        finishedAt: job.finishedAt ?? job.createdAt ?? 0,
-        filesChanged: Number(job.filesChanged) || 0,
-        branch: typeof job.branch === "string" ? job.branch : null,
-        resultText: typeof job.result === "string" ? job.result.slice(0, 2000) : "",
-        reason: attention.reason,
-        endedBlocked: attention.endedBlocked,
-        // the question itself: the card shows what the user is asked, not only the task's report
-        decision: {
-          questions: decisionQuestionsOf(job).map((q) => ({
-            question: q.question,
-            options: (Array.isArray(q.options) ? q.options : []).map((o) => ({ label: String(o?.label ?? ""), description: String(o?.description ?? "") })).filter((o) => o.label),
-            multiple: q.multiple === true,
-          })),
-        },
-      });
+      if (attention) attended.push({ job, attention });
     }
+    // a task started from an agent's conversation names its project itself; any other is the one owning its folder
+    const reviewProjects = await Promise.all(attended.map(({ job }) => projectSlugOfJob(job, projectOf)));
+    const reviews = attended.map(({ job, attention }, i) => ({
+      jobId: job.id,
+      agentSlug: slugOfJob(job),
+      project: reviewProjects[i],
+      name: displayTitle(job),
+      finishedAt: job.finishedAt ?? job.createdAt ?? 0,
+      filesChanged: Number(job.filesChanged) || 0,
+      branch: typeof job.branch === "string" ? job.branch : null,
+      resultText: typeof job.result === "string" ? job.result.slice(0, 2000) : "",
+      reason: attention.reason,
+      endedBlocked: attention.endedBlocked,
+      // the question itself: the card shows what the user is asked, not only the task's report
+      decision: {
+        questions: decisionQuestionsOf(job).map((q) => ({
+          question: q.question,
+          options: (Array.isArray(q.options) ? q.options : []).map((o) => ({ label: String(o?.label ?? ""), description: String(o?.description ?? "") })).filter((o) => o.label),
+          multiple: q.multiple === true,
+        })),
+      },
+    }));
     reviews.sort((a, b) => b.finishedAt - a.finishedAt);
     // the project each pending change belongs to: the one of the task that proposed it (a change made in a chat has none)
-    const allJobs = await readSpecialistJobs();
     const changeProjects = {};
-    for (const c of changes) {
-      const origin = c.origin?.kind === "job" ? c.origin : null;
-      const job = origin ? allJobs.find((j) => j.id === origin.jobId || rootJobOf(j) === origin.rootJobId) : null;
-      changeProjects[c.id] = job ? await projectSlugOfJob(job, projectOf) : null;
-    }
-    const chatQuestions = await openChatQuestions();
+    await Promise.all(
+      changes.map(async (c) => {
+        const origin = c.origin?.kind === "job" ? c.origin : null;
+        const job = origin ? jobs.find((j) => j.id === origin.jobId || rootJobOf(j) === origin.rootJobId) : null;
+        changeProjects[c.id] = job ? await projectSlugOfJob(job, projectOf) : null;
+      }),
+    );
     return { questions, changes, reviews, changeProjects, chatQuestions, count: questions.length + changes.length + reviews.length + chatQuestions.length };
   }
 
@@ -6823,25 +6854,31 @@ export function createAgentsEngine({
    * The open questions asked in an agent's own conversation (the `question` tool: nothing moves until the user answers; agent chat tasks
    * FR-011). Each is read from opencode per conversation; one that can't be read is skipped (logged), never an error.
    */
-  async function openChatQuestions() {
+  async function openChatQuestions(scanned = null) {
     const out = [];
     try {
-      for (const e of (await scan()).entries) {
-        if (e.info.error || isArchitect(e)) continue;
-        const sessionId = (await readJsonOptional(fs, join(e.dir, CHAT_FILE)))?.sessionId;
-        if (typeof sessionId !== "string" || !sessionId) continue;
-        try {
-          for (const q of (await oc.listQuestions?.(sessionId)) ?? []) {
-            const first = Array.isArray(q?.questions) ? q.questions[0] : null;
-            const text = String(first?.question || first?.header || "").trim();
-            if (!q?.id || !text) continue;
-            const options = (Array.isArray(first?.options) ? first.options : []).map((o) => String(o?.label ?? "").trim()).filter(Boolean);
-            out.push({ id: String(q.id), slug: e.slug, agentName: e.info.name, sessionId, question: text, options, askedAt: now() });
+      const entries = (scanned ?? (await scan())).entries.filter((e) => !e.info.error && !isArchitect(e));
+      // every conversation is asked at once; the answers are put back in folder order
+      const perAgent = await Promise.all(
+        entries.map(async (e) => {
+          const found = [];
+          const sessionId = (await readJsonOptional(fs, join(e.dir, CHAT_FILE)))?.sessionId;
+          if (typeof sessionId !== "string" || !sessionId) return found;
+          try {
+            for (const q of (await oc.listQuestions?.(sessionId)) ?? []) {
+              const first = Array.isArray(q?.questions) ? q.questions[0] : null;
+              const text = String(first?.question || first?.header || "").trim();
+              if (!q?.id || !text) continue;
+              const options = (Array.isArray(first?.options) ? first.options : []).map((o) => String(o?.label ?? "").trim()).filter(Boolean);
+              found.push({ id: String(q.id), slug: e.slug, agentName: e.info.name, sessionId, question: text, options, askedAt: now() });
+            }
+          } catch (err) {
+            log.warn?.(`[agents] couldn't read the open questions of @${e.slug}'s conversation: ${err?.message ?? err}`);
           }
-        } catch (err) {
-          log.warn?.(`[agents] couldn't read the open questions of @${e.slug}'s conversation: ${err?.message ?? err}`);
-        }
-      }
+          return found;
+        }),
+      );
+      for (const found of perAgent) out.push(...found);
     } catch (err) {
       log.warn?.(`[agents] couldn't read the agents' conversations: ${err?.message ?? err}`);
     }
@@ -7778,12 +7815,12 @@ export function createAgentsEngine({
 
   /** Each agent's stored conversation by slug (the Team rows find the window by session id; a window's own name isn't trusted). The Architect has none. */
   async function chats() {
+    const entries = (await scan()).entries.filter((e) => !e.info.error && !isArchitect(e));
+    const ids = await Promise.all(entries.map(async (e) => (await readJsonOptional(fs, join(e.dir, CHAT_FILE)))?.sessionId));
     const out = {};
-    for (const e of (await scan()).entries) {
-      if (e.info.error || isArchitect(e)) continue;
-      const id = (await readJsonOptional(fs, join(e.dir, CHAT_FILE)))?.sessionId;
-      if (typeof id === "string" && id) out[e.slug] = id;
-    }
+    entries.forEach((e, i) => {
+      if (typeof ids[i] === "string" && ids[i]) out[e.slug] = ids[i];
+    });
     return out;
   }
 
@@ -7877,6 +7914,7 @@ export function createAgentsEngine({
     fleetTasks,
     refreshProjectSummary,
     projectRecentEnded,
+    recentEndedAll,
     scheduledByProject,
     reviewDone,
     openedTask,
