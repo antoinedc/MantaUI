@@ -1050,6 +1050,34 @@ test("Architect template: when an agent already exists, the live version is evid
   assert.match(sec, /report the comparison/i);
 });
 
+test("Architect template: the brief carries only a named agent's identity and hash; its text, skills, seat brief and learned preferences come from agent_read", async () => {
+  const { m, a } = await architectTexts();
+  assert.doesNotMatch(a, /current file \(in your brief\)/i, "the file is not in the brief");
+  assert.doesNotMatch(m, /against the current text you were given/i);
+  assert.match(m, /roster.{0,200}(identity|slug).{0,200}hash/i, "step 2 says what the roster holds");
+  assert.match(m, /not (its|the) (text|instructions)|`agent_read`/i);
+  assert.match(m, /`baseHash`[^.]*(hash )?(from|in) the (roster|brief)/i, "the hash in the brief is what baseHash uses");
+  assert.match(m, /Learned preferences[^.]*`agent_read`/i, "learned preferences are read with agent_read");
+  assert.match(m, /`replaces`[^.]*`lr_<id>`|`replaces` by its id/i, "and folded with replaces by id");
+  const sec = a.match(/## Improving an existing agent(.*?)(?= ## |$)/)?.[1] ?? "";
+  assert.match(sec, /hash (in|from) (your|the) brief[^.]*`baseHash`|`baseHash`[^.]*hash (in|from) (your|the) brief/i);
+  assert.match(sec, /learned preferences/i);
+  assert.match(sec, /`lr_<id>`/);
+  assert.match(sec, /research.{0,40}first draft.{0,80}`agent_read`.{0,80}compare/is, "order: research, first draft, agent_read, compare");
+  assert.match(sec, /small change the user dictates[^.]*`agent_read` first/i, "a simple edit needs no blind draft");
+  assert.match(a, /`agent_propose` fields[\s\S]*`baseHash` \(from the (roster|brief)\)/);
+});
+
+test("Architect template: a trial verdict is one per run, named '<case> (run N)'", async () => {
+  const { a, m } = await architectTexts();
+  const fields = a.match(/## `agent_propose` fields[\s\S]*$/)?.[0] ?? "";
+  assert.doesNotMatch(fields, /one verdict `\{case, pass, quote, note\}` per case/);
+  assert.match(fields, /one verdict `\{case, pass, quote, note\}` per run/);
+  assert.match(fields, /`<case name> \(run 1\)`/);
+  assert.match(fields, /`<case name> \(run 2\)`/);
+  assert.match(m, /one verdict per run/i, "step 9 says per run too");
+});
+
 test("Architect template: agents work at depth: the craft research captures how experts check their work, and the draft carries it as method", async () => {
   const { r, a, m } = await architectTexts();
   const craft = r.match(/## The craft of the subject(.*?)(?= ## |$)/)?.[1] ?? "";
