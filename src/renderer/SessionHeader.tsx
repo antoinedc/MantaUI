@@ -19,7 +19,7 @@ import {
   type ReactNode,
 } from "react";
 import { formatTokenCount } from "../shared/formatTokens.mjs";
-import { GitBranch, MoreHorizontal, GitFork, Minimize2, Eraser, Trash2, Terminal, Bot, MessageSquare, Clock, PanelRight, FolderTree, Loader2, History, ArrowRightLeft } from "lucide-react";
+import { GitBranch, MoreHorizontal, GitFork, Minimize2, Eraser, Trash2, Terminal, Bot, MessageSquare, Clock, PanelRight, FolderTree, Loader2, History, ArrowRightLeft, Plus } from "lucide-react";
 import {
   ctxStageColor,
   cssVar,
@@ -51,7 +51,6 @@ import { toggleExplorer, useExplorerExpanded, useExplorerOpen, useShownRightPane
 import { SidebarRevealButton } from "./SidebarToggle";
 import { MarqueeLabel } from "./MarqueeLabel";
 import { ConfirmModal } from "./ConfirmModal";
-import { ClearBlockedModal, type ClearBlock } from "./ClearBlockedModal";
 import { previousEntryLabel, type PreviousSessionEntry } from "./handoff";
 
 // Auto-handoff wiring for the header (spec §9): the "Hand off" button in the
@@ -235,12 +234,11 @@ export function SessionHeader({
   // the session menu and the stale-cache "Clear session" are not offered
   // (a run has no window to clear or delete).
   routineChrome?: { crumb: ReactNode; tag: ReactNode; lead: ReactNode };
-  // An AGENT's conversation (profile v5): the crumb reads "Team / <Name>"; there is no branch chip, forge item, Explorer toggle or
-  // hand-off (it runs from the agent's home folder, and one conversation is summarized in place); a Profile button goes back to the
-  // agent; the session menu holds only "Summarize earlier messages now" and "Clear conversation…".
-  // `clearBlock` (agent chat tasks): the tasks that stop Clear (the dialog then opens already refused), and the box's own refusal when
-  // Clear was pressed and lost a race (the dialog opens in the same refused state).
-  agentConversation?: { name: string; onOpenProfile: () => void; clearBlock?: ClearBlock };
+  // An AGENT's conversation: the crumb reads "<Name> / <conversation>"; there is no branch chip, forge item, Explorer toggle or
+  // hand-off (it runs from the agent's home folder, and a conversation is summarized in place); a Profile button goes to the agent and
+  // a New conversation button starts another (nothing to confirm: this one stays listed); the session menu holds only
+  // "Summarize earlier messages now".
+  agentConversation?: { name: string; onOpenProfile: () => void; onNew: () => void };
 }) {
   const { pct, hasLimit, segments, freshInput, cacheRead, cacheWrite, totalInput } =
     ctxBreakdown;
@@ -264,7 +262,9 @@ export function SessionHeader({
   // carries the sidebar restore button instead, so exactly one copy shows.
   const explorerExpanded = useExplorerExpanded(sessionId ?? null) && hasOwnerWindow;
   const crumb = agentConversation
-    ? `Team / ${agentConversation.name}`
+    ? breadcrumb?.window && breadcrumb.window !== agentConversation.name
+      ? `${agentConversation.name} / ${breadcrumb.window}`
+      : agentConversation.name
     : breadcrumb
     ? breadcrumb.window
       ? `${breadcrumb.project} / ${breadcrumb.window}`
@@ -278,13 +278,6 @@ export function SessionHeader({
   // dialogs are hoisted here so SessionMenu stops owning dialog state and the
   // stale-cache "Clear session" path (previously instant) now confirms.
   const [confirm, setConfirm] = useState<"clear" | "delete" | null>(null);
-  // the box refused a Clear that was pressed (a task started in between): show the refused dialog
-  const clearRefusal = agentConversation?.clearBlock?.refusal ?? null;
-  useEffect(() => {
-    if (clearRefusal) setConfirm("clear");
-  }, [clearRefusal]);
-  const clearBlock = agentConversation?.clearBlock;
-  const clearBlocked = !!clearBlock && (clearBlock.tasks.length > 0 || !!clearBlock.refusal);
 
   // BET-789: the checks chip is the ONE new status item, registered only when
   // there is a PR with checks and a non-empty rollup. No PR / no checks / forge
@@ -385,7 +378,8 @@ export function SessionHeader({
           cacheWrite={cacheWrite}
           modelName={modelName}
           staleCache={staleCache}
-          onRequestClear={routineChrome ? undefined : () => setConfirm("clear")}
+          onRequestClear={routineChrome ? undefined : agentConversation ? agentConversation.onNew : () => setConfirm("clear")}
+          clearLabel={agentConversation ? "New conversation" : undefined}
           onHandOff={readOnly || !handoff || agentConversation ? undefined : handoff.onHandOff}
         />
       ),
@@ -541,9 +535,15 @@ export function SessionHeader({
       >
         {routineChrome?.lead}
         {agentConversation && (
-          <Button tone="ghost" onClick={agentConversation.onOpenProfile} title={`Open ${agentConversation.name}'s profile`}>
-            Profile
-          </Button>
+          <>
+            <Button tone="ghost" onClick={agentConversation.onNew} title={`Starts a fresh conversation with ${agentConversation.name}; this one stays listed`}>
+              <Plus size={14} aria-hidden="true" />
+              New conversation
+            </Button>
+            <Button tone="ghost" onClick={agentConversation.onOpenProfile} title={`Open ${agentConversation.name}'s profile`}>
+              Profile
+            </Button>
+          </>
         )}
         {visible.map((it) => (
           <Fragment key={it.id}>{it.render()}</Fragment>
@@ -570,26 +570,11 @@ export function SessionHeader({
         }}
         onCancel={() => setConfirm(null)}
       />
-      {agentConversation && clearBlock && clearBlocked && (
-        <ClearBlockedModal
-          open={confirm === "clear"}
-          agentName={agentConversation.name}
-          block={clearBlock}
-          onClose={() => {
-            setConfirm(null);
-            clearBlock.onDismiss?.();
-          }}
-        />
-      )}
       <ConfirmModal
-        open={confirm === "clear" && !clearBlocked}
-        title={agentConversation ? `Clear your conversation with ${agentConversation.name}?` : "Clear this conversation?"}
-        body={
-          agentConversation
-            ? `Starts a new conversation with ${agentConversation.name}. What it learned from your corrections and each project's notes are kept.`
-            : "The session keeps running but its context is gone."
-        }
-        confirmLabel={agentConversation ? "Clear conversation" : "Clear"}
+        open={confirm === "clear"}
+        title="Clear this conversation?"
+        body="The session keeps running but its context is gone."
+        confirmLabel="Clear"
         onConfirm={() => {
           setConfirm(null);
           onClear();
@@ -703,6 +688,7 @@ function ContextPill({
   modelName,
   staleCache,
   onRequestClear,
+  clearLabel,
   onHandOff,
 }: {
   sessionId: string | null;
@@ -719,6 +705,8 @@ function ContextPill({
   modelName: string | null;
   staleCache: StaleCacheResult;
   onRequestClear?: () => void;
+  /** The stale-cache action's label (an agent's conversation says "New conversation"). */
+  clearLabel?: string;
   onHandOff?: () => Promise<void>;
 }) {
   const [open, setOpen] = useState(false);
@@ -938,7 +926,7 @@ function ContextPill({
                     onRequestClear();
                   }}
                 >
-                  Clear session
+                  {clearLabel ?? "Clear session"}
                 </Button>
               </div>
             </div>
@@ -1004,7 +992,7 @@ function SessionMenu({
   previous,
   onOpenPrevious,
 }: {
-  /** An agent's conversation: only Summarize and Clear (there is one conversation per agent: nothing to fork, delete, move or switch). */
+  /** An agent's conversation: only Summarize (nothing to fork, delete, move or switch; a new conversation is its own button). */
   agentConversation?: boolean;
   mode?: SessionMode;
   onModeChange?: (m: SessionMode) => void;
@@ -1171,7 +1159,6 @@ function SessionMenu({
         {agentConversation ? (
           <>
             {item(<Minimize2 size={14} aria-hidden="true" />, "Summarize earlier messages now", onCompact)}
-            {item(<Eraser size={14} aria-hidden="true" />, "Clear conversation…", onRequestClear)}
           </>
         ) : (
         <>

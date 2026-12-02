@@ -129,8 +129,7 @@ import { useAgentConversation } from "./useAgentConversation";
 import { agentModelSelection } from "./teamView";
 import { isTaskQuestionId, openQuestionCounts, taskQuestionRequest } from "./agentDispatch";
 import { OpenQuestionsByJobContext } from "./BackgroundCards";
-import { PendingApprovalContext, useProjectNameOf } from "./ChatTaskCards";
-import { blockingChatTasks, isChatTaskStartPart, startInputOf } from "./chatTask";
+import { PendingApprovalContext } from "./ChatTaskCards";
 import { useTaskQuestions } from "./hooks/useTaskQuestions";
 import { PendingMessagesCard, type PendingCardItem } from "./PendingMessagesCard";
 import { useHandoffPanel } from "./hooks/useHandoffPanel";
@@ -2366,7 +2365,7 @@ export function ChatPanel({
     async (seedText?: string) => {
       if (!tmuxSession) return;
       if (agentChat) {
-        setSendError(`${agentChat.name} has one conversation, so there is nothing to fork. Use Clear conversation to start over.`);
+        setSendError(`A conversation with ${agentChat.name} can't be forked. Use New conversation to start another.`);
         return;
       }
       setSendError(null);
@@ -2417,23 +2416,16 @@ export function ChatPanel({
   // carried forward so the user doesn't re-pick after every clear.
   const clearSession = useCallback(async () => {
     if (agentChat) {
-      // An agent's conversation: a new session for the AGENT (its own key, its home) through its own channel — the generic clear
-      // makes a session with no agent — and its stored chat record follows. What it learned and each project's notes are untouched.
-      if (running) {
-        setSendError(`Stop ${agentChat.name} first, then clear the conversation.`);
-        return;
-      }
+      // An agent's conversation: "New conversation" — a new session for the AGENT (its own key, its home) through its own channel; the
+      // generic clear makes a session with no agent. This window carries the new one; the old stays listed and nothing is refused.
+      // What the agent learned and each project's notes are untouched.
       setSendError(null);
       try {
-        const cleared = await window.api.agentsClearChat({ slug: agentChat.slug });
-        rememberAgentSession(cleared.sessionId, agentChat.slug);
+        const cleared = await window.api.agentsClearChat({ slug: agentChat.slug, fromSessionId: sessionId });
         setSessionChoice(cleared.sessionId, sessionChoice);
         await refresh();
       } catch (e) {
-        const message = String((e as Error)?.message ?? e);
-        // tasks started from this conversation are still running (one started since the dialog opened): the header's dialog says so
-        if (/running from this conversation; wait for/.test(message)) setClearRefusal(message);
-        else setSendError(message);
+        setSendError(String((e as Error)?.message ?? e));
       }
       return;
     }
@@ -2464,7 +2456,7 @@ export function ChatPanel({
     } catch (e) {
       setSendError(String((e as Error)?.message ?? e));
     }
-  }, [agentChat, running, tmuxSession, windowIndex, cwd, planOn, refresh, sessionChoice]);
+  }, [agentChat, sessionId, tmuxSession, windowIndex, cwd, planOn, refresh, sessionChoice]);
 
   // Current-value ref mirrors for `submit` — declared AFTER submit in this file
   // (the established commandsRef pattern), so submit reads these instead of
@@ -3330,30 +3322,6 @@ export function ChatPanel({
     return next;
   }, [jobs, sessionId, messages, jobOwnership, pendingAgentTasks]);
 
-  // Clear conversation of an agent's conversation is refused while tasks started from it run (agent chat tasks FR-012): the tasks that
-  // stop it (the job store, plus a start whose call is still running), and the box's own refusal when a Clear lost a race.
-  const [clearRefusal, setClearRefusal] = useState<string | null>(null);
-  const projectNameOf = useProjectNameOf();
-  const clearBlock = useMemo(() => {
-    if (!agentChat) return undefined;
-    const starting = running
-      ? (messages ?? []).flatMap((m) =>
-          m.parts
-            .filter((p) => isChatTaskStartPart(p) && ["pending", "running"].includes(String((p as { state?: { status?: string } }).state?.status ?? "")))
-            .map((p) => {
-              const input = startInputOf(p);
-              return { key: `start:${String((p as { callID?: string }).callID ?? p.id)}`, title: input.title || "Starting a task", project: projectNameOf(input.project) };
-            }),
-        )
-      : [];
-    return {
-      tasks: blockingChatTasks(jobs, sessionId, starting),
-      refusal: clearRefusal,
-      onOpenFleet: () => window.dispatchEvent(new CustomEvent("manta-open-agents-page", { detail: { page: "fleet" } })),
-      onDismiss: () => setClearRefusal(null),
-    };
-  }, [agentChat, running, messages, jobs, sessionId, clearRefusal, projectNameOf]);
-
   // Server-path handoff cards live in the transcript tail (after the todos), not
   // the pinned stack; memoized on the records so streaming never re-renders them.
   const suggestionCards = useMemo(
@@ -3673,7 +3641,7 @@ export function ChatPanel({
         breadcrumb={projectName ? { project: projectName, window: winName } : null}
         agentConversation={
           agentChat
-            ? { name: agentChat.name, onOpenProfile: () => window.dispatchEvent(new CustomEvent("manta-open-agent-profile", { detail: { slug: agentChat.slug } })), clearBlock }
+            ? { name: agentChat.name, onOpenProfile: () => window.dispatchEvent(new CustomEvent("manta-open-agent-profile", { detail: { slug: agentChat.slug } })), onNew: () => void clearSession() }
             : undefined
         }
         mode={mode}
