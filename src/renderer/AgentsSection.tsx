@@ -197,7 +197,7 @@ function AgentWithConversations({
   const listId = useId();
   return (
     <div aria-busy={busy || undefined} className={busy ? "opacity-60" : undefined} data-testid="agent-block" data-slug={agent.slug}>
-      <div className="flex items-center gap-0.5">
+      <div className="flex items-center gap-[2px]">
         <button
           type="button"
           data-testid="agent-chevron"
@@ -238,7 +238,7 @@ function AgentWithConversations({
       </div>
       {open && (
         <div id={listId} role="group" aria-label={`${label}'s conversations`}>
-          {list.length === 0 && <p className="m-0 mb-1.5 ml-7 text-meta text-text-faint">{conversations.list ? "No conversations yet." : "Conversations load once the box answers."}</p>}
+          {list.length === 0 && <p className="m-0 mb-[6px] ml-[28px] text-meta text-text-faint">{conversations.list ? "No conversations yet." : "Conversations load once the box answers."}</p>}
           {shown.map((c, i) => (
             <ConversationRow
               key={c.id}

@@ -15,7 +15,7 @@ import type { WindowStatusUI } from "../store";
 
 export type ConversationAgent = { slug: string; name: string; color: string | null };
 
-const TH = "px-2 py-1.5 text-left text-meta font-semibold text-text-faint border-b border-border";
+const TH = "px-2 py-[6px] text-left text-meta font-semibold text-text-faint border-b border-border";
 const TD = "px-2 py-3 align-middle border-b border-border-subtle";
 
 // the dot is the one the sidebar draws for the same status
@@ -140,7 +140,7 @@ export function ConversationTable({
                   )}
                 </button>
                 {c.line ? (
-                  <div className="mt-0.5 truncate text-meta text-text-faint" title={c.line}>
+                  <div className="mt-[2px] truncate text-meta text-text-faint" title={c.line}>
                     {c.line}
                   </div>
                 ) : null}

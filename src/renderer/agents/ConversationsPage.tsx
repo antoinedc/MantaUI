@@ -180,6 +180,6 @@ export function ConversationsPage() {
 }
 
 const CHIP =
-  "inline-flex h-7 items-center gap-1.5 rounded-full border border-border bg-bg-soft px-2.5 text-meta text-text-muted " +
+  "inline-flex h-7 items-center gap-[6px] rounded-full border border-border bg-bg-soft px-[10px] text-meta text-text-muted " +
   "aria-pressed:border-transparent aria-pressed:bg-accent-bg aria-pressed:font-medium aria-pressed:text-accent-tx " +
   "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent";
