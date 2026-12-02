@@ -365,7 +365,7 @@ test("agent_projects is still refused in a session nobody leads, and agent_start
     f.world.sessions.ses_unknown = undefined;
     refused(await f.engine.chatProjects(pCall(f, "ses_unknown")), OWN_CHAT_ONLY);
     f.world.sessions.ses_child = { id: "ses_child", parentID: LEAD_SES, directory: "/wt/x" };
-    refused(await f.engine.chatProjects(pCall(f, "ses_child")), OWN_CHAT_ONLY);
+    refused(await f.engine.chatProjects(pCall(f, "ses_child")), `${OWN_CHAT_ONLY}: this chat is a subagent's session`);
     const n = ++seq;
     const b = { sessionID: LEAD_SES, messageID: `msg_${n}`, callID: `call_${n}`, project: RONDA, title: "t", brief: "b" };
     (f.world.messages[LEAD_SES] ??= []).push({ info: { id: b.messageID, role: "assistant", agent: "build" }, parts: [{ type: "tool", tool: "agent_start_task", callID: b.callID, state: { status: "running", input: { project: RONDA, title: "t", brief: "b" } } }] });

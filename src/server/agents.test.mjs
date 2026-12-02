@@ -1024,7 +1024,7 @@ test("handoff: a chat that is not led, or can't be classified, is refused", asyn
   const f = await leadFixture();
   try {
     f.w.managed = true;
-    assert.deepEqual(await ok(f, call()), { ok: false, error: "Only the lead can hand off work" });
+    assert.deepEqual(await ok(f, call()), { ok: false, error: "Only the lead can hand off work: this chat is a background task's session" });
     f.w.managed = false;
     f.w.readState = "unknown";
     assert.deepEqual(await ok(f, call({ callID: "c2" })), { ok: false, error: "Couldn't check this chat; try again" });
@@ -1776,17 +1776,18 @@ test("agent_change binding: call id, message, running part, every nested field, 
 test("agent_change: only a led chat in a build-style mode — not-led, specialist chat, managed child, unknown, plan mode", async () => {
   const f = await changeFixture();
   try {
+    const notLedBecause = (why) => ({ ok: false, error: `${NOT_LEAD_CHANGE.error}: ${why}` }); // a known reason is said
     f.w.managed = true;
-    assert.deepEqual(await run(f, chg()), NOT_LEAD_CHANGE);
+    assert.deepEqual(await run(f, chg()), notLedBecause("this chat is a background task's session"));
     f.w.managed = false;
     f.w.ctoStrict = true;
-    assert.deepEqual(await run(f, chg()), NOT_LEAD_CHANGE);
+    assert.deepEqual(await run(f, chg()), notLedBecause("this is the CTO conversation"));
     f.w.ctoStrict = false;
     const keep = f.w.session;
     f.w.session = { id: "ses_chat", directory: join(f.root, "dev", "home") }; // a specialist's own chat
-    assert.deepEqual(await run(f, chg()), NOT_LEAD_CHANGE);
+    assert.deepEqual(await run(f, chg()), notLedBecause("this is an agent's own conversation"));
     f.w.session = { ...keep, parentID: "ses_parent" }; // a subagent
-    assert.deepEqual(await run(f, chg()), NOT_LEAD_CHANGE);
+    assert.deepEqual(await run(f, chg()), notLedBecause("this chat is a subagent's session"));
     f.w.session = keep;
     f.w.readState = "unknown";
     assert.deepEqual(await run(f, chg()), { ok: false, error: "Couldn't check this chat; try again" });

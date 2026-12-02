@@ -742,6 +742,23 @@ const CHAT_START_VERIFY = {
   notLead: OWN_CHAT_ONLY,
   matches: (given, b) => ["project", "title", "brief", "continueJob"].every((k) => same(given[k], b[k])),
 };
+// Why a chat Manta doesn't lead isn't led, when the box knows: appended to the refusal so the lead can tell the user (`withWhy`).
+const NOT_LED_WHY = {
+  subagent: "this chat is a subagent's session",
+  internal: "this is one of Manta's own background sessions",
+  task: "this chat is a background task's session",
+  cto: "this is the CTO conversation",
+  agentChat: "this is an agent's own conversation",
+  runLive: "this is a routine run's chat and the run is still going",
+  runQuiet: "this is a routine run's chat; Manta leads it once the run has ended and you have written in it",
+  runGone: "this is a routine run's chat, and its run is no longer on this box",
+};
+const withWhy = (sentence, why) => (why ? `${sentence}: ${why}` : sentence);
+/** The `{ routineId, runId }` a routine run's session was stamped with at creation (`metadata.manta`), else null. */
+function routineRunOf(session) {
+  const m = session?.metadata?.manta;
+  return typeof m?.routineId === "string" && m.routineId && typeof m?.runId === "string" && m.runId ? { routineId: m.routineId, runId: m.runId } : null;
+}
 const noProjectSentence = "No project with that id; call agent_projects and use an id from its list";
 /** A handoff from a chat that has no project folder of its own (Manta's own conversation) must name where the task runs. */
 export const HANDOFF_NEEDS_PROJECT = "Name the project: call agent_projects and pass its id as project";
@@ -2369,8 +2386,35 @@ export function createAgentsEngine({
   }
 
   /**
-   * Is this chat led by the lead (spec §3)? `{ kind: "led" | "not-led" | "unknown", session? }` — "unknown" whenever a
-   * fact could not be read, so a caller retries instead of caching "not led".
+   * Has the person taken over a routine run's chat? A run's session is marked internal while the run works, so the lead never leads
+   * it; it is led once the run is OVER and the person has written in it. `{ kind: "led" }` only when the run is in a terminal state in
+   * the routines store AND the chat holds a user message created after the run ended that is not one of the routines engine's own
+   * prompts (a late-arriving opening prompt or re-prompt is still the engine's). `not-led` carries the reason; `unknown` when a fact
+   * can't be read (no routines engine, an unreadable store or timeline, an ended run with no end time) — never a guess.
+   */
+  async function routineChatTakenOver(sessionID, runId) {
+    if (typeof routines?.runFacts !== "function" || typeof oc.listRawTimeline !== "function") return { kind: "unknown" };
+    try {
+      const facts = await routines.runFacts(runId);
+      if (!facts) return { kind: "not-led", why: NOT_LED_WHY.runGone }; // pruned (only an old, read run is) or its routine was deleted
+      if (facts.sessionID !== sessionID) return { kind: "not-led", why: NOT_LED_WHY.internal };
+      if (!facts.ended) return { kind: "not-led", why: NOT_LED_WHY.runLive };
+      if (!Number.isFinite(facts.endedAt)) return { kind: "unknown" };
+      const records = await oc.listRawTimeline(sessionID, { type: "user", maxPages: 1 }); // the newest user records
+      if (!Array.isArray(records)) return { kind: "unknown" };
+      const engineTexts = new Set((Array.isArray(facts.engineTexts) ? facts.engineTexts : []).map((t) => String(t).trim()));
+      const wrote = records.some((r) => Number(r?.time?.created) > facts.endedAt && !engineTexts.has(String(r?.text ?? "").trim()));
+      return wrote ? { kind: "led" } : { kind: "not-led", why: NOT_LED_WHY.runQuiet };
+    } catch (e) {
+      log.warn?.(`[agents] couldn't read the run behind ${sessionID}: ${e?.message ?? e}`);
+      return { kind: "unknown" };
+    }
+  }
+
+  /**
+   * Is this chat led by the lead (spec §3)? `{ kind: "led" | "not-led" | "unknown", session?, why? }` — "unknown" whenever a
+   * fact could not be read, so a caller retries instead of caching "not led". `why` (a not-led answer only) is the reason when it
+   * is known, for the refusal to say.
    */
   async function classify(sessionID, lead) {
     if (typeof sessionID !== "string" || !sessionID) return { kind: "unknown" };
@@ -2383,19 +2427,26 @@ export function createAgentsEngine({
     if (rs?.state === "missing") return { kind: "not-led" };
     if (rs?.state !== "found" || !rs.session) return { kind: "unknown" };
     const session = rs.session;
-    if (session.parentID) return { kind: "not-led", session }; // a subagent
-    if (isMarkedInternal(session)) return { kind: "not-led", session }; // routine runs, forge descriptions, trials
+    if (session.parentID) return { kind: "not-led", session, why: NOT_LED_WHY.subagent };
+    if (isMarkedInternal(session)) {
+      // routine runs, forge descriptions, trials: all internal. A routine run's chat is the one that can become the person's own
+      const run = routineRunOf(session);
+      if (!run) return { kind: "not-led", session, why: NOT_LED_WHY.internal };
+      const taken = await routineChatTakenOver(sessionID, run.runId);
+      if (taken.kind !== "led") return { ...taken, session };
+      // taken over: the checks below still apply, like for any chat
+    }
     // the agents folder: a specialist's own chat is not led, only the lead's home is
     const dir = typeof session.directory === "string" ? resolvePath(session.directory) : "";
     const rootDir = resolvePath(root);
     if (dir === rootDir || dir.startsWith(`${rootDir}/`)) {
       const owner = dir.slice(rootDir.length + 1).split("/")[0];
-      if (!lead || owner !== lead.slug) return { kind: "not-led", session };
+      if (!lead || owner !== lead.slug) return { kind: "not-led", session, why: NOT_LED_WHY.agentChat };
     }
     if (!isManagedSession || !isCtoSessionStrict) return { kind: "unknown" }; // not wired: never guess
     try {
-      if (await isManagedSession(sessionID)) return { kind: "not-led", session }; // the child of a job, whatever its status
-      if (await isCtoSessionStrict(sessionID)) return { kind: "not-led", session };
+      if (await isManagedSession(sessionID)) return { kind: "not-led", session, why: NOT_LED_WHY.task }; // the child of a job, whatever its status
+      if (await isCtoSessionStrict(sessionID)) return { kind: "not-led", session, why: NOT_LED_WHY.cto };
     } catch (e) {
       log.warn?.(`[agents] couldn't classify ${sessionID}: ${e?.message ?? e}`);
       return { kind: "unknown" };
@@ -2529,7 +2580,7 @@ export function createAgentsEngine({
     if (!lead) return refuse(NOT_LEAD);
     const classified = await classify(b.sessionID, lead);
     if (classified.kind === "unknown") return refuse("Couldn't check this chat; try again");
-    if (classified.kind === "not-led") return refuse(NOT_LEAD);
+    if (classified.kind === "not-led") return refuse(withWhy(NOT_LEAD, classified.why));
     const directory = typeof classified.session?.directory === "string" ? classified.session.directory : "";
     if (!directory) return refuse("This chat has no folder to start the task in");
 
@@ -2759,16 +2810,18 @@ export function createAgentsEngine({
     const verified = await verifyInvocation(b, spec);
     if (verified.refused) return { refused: verified.refused };
     const own = await ownChat(b.sessionID);
+    let notLedWhy = "";
     if (own.error === OWN_CHAT_ONLY && allowLead) {
       // not a specialist's conversation: a chat the lead leads may read the project list (its handoffs name the project)
       const lead = await leadEntry();
       if (lead) {
-        const { kind } = await classify(b.sessionID, lead);
+        const { kind, why } = await classify(b.sessionID, lead);
         if (kind === "unknown") return { refused: CHAT_COULDNT_CHECK };
         if (kind === "led") return { lead: true, agent: null, slug: null, model: verified.model };
+        notLedWhy = why ?? "";
       }
     }
-    if (own.error) return { refused: own.error };
+    if (own.error) return { refused: own.error === OWN_CHAT_ONLY ? withWhy(own.error, notLedWhy) : own.error };
     if (verified.callerAgent !== agentKey(own.slug)) return { refused: OWN_CHAT_ONLY };
     return { ...own, model: verified.model };
   }
@@ -3901,7 +3954,7 @@ export function createAgentsEngine({
     if (!lead) return refuse(CHANGE_NOT_LEAD);
     const classified = await classify(b.sessionID, lead);
     if (classified.kind === "unknown") return refuse(CHANGE_COULDNT_CHECK);
-    if (classified.kind === "not-led") return refuse(CHANGE_NOT_LEAD);
+    if (classified.kind === "not-led") return refuse(withWhy(CHANGE_NOT_LEAD, classified.why));
 
     // 3. plan mode (an unknown mode counts as planning)
     if (!verified.callerAgent || isPlanName(verified.callerAgent)) return refuse(CHANGE_PLAN_MODE);

@@ -1024,6 +1024,25 @@ export function createRoutinesEngine(deps) {
     return out;
   }
 
+  /**
+   * What the agents engine needs to tell whether the person took over a run's chat once the run was over (read-only; throws when the
+   * store can't be read). `null` = no such run (pruned, or its routine was deleted). `ended` is a terminal status — never queued,
+   * running or waiting on an answer — and `endedAt` is when it ended. `engineTexts` are the prompts THIS engine sends into the run's
+   * session (the opening one, the re-prompt for a missing report): a user message with one of those texts is the engine's, not the person's.
+   * @returns {Promise<null | {status: string, ended: boolean, endedAt: number|null, sessionID: string|null, engineTexts: string[]}>}
+   */
+  async function runFacts(runId) {
+    const run = (await readStore()).runs.find((r) => r.id === runId);
+    if (!run) return null;
+    return {
+      status: run.status,
+      ended: isTerminal(run),
+      endedAt: Number.isFinite(run.endedAt) ? run.endedAt : null,
+      sessionID: run.sessionID ?? null,
+      engineTexts: [run.openingText, REPROMPT_TEXT].filter((t) => typeof t === "string" && t.trim() !== ""),
+    };
+  }
+
   // ---- CRUD ------------------------------------------------------------------
   /** A routine's agent: null (none) or the slug of a valid specialist; anything else is a sentence. */
   async function checkAgent(value) {
@@ -2214,6 +2233,7 @@ export function createRoutinesEngine(deps) {
     list,
     scheduledWork,
     liveRunStarts,
+    runFacts,
     create,
     createInternal,
     update,
