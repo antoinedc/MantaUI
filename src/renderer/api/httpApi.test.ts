@@ -913,7 +913,7 @@ describe("httpApi agent-screens channels", () => {
     { name: "agentsClearChat", call: () => httpApi.agentsClearChat({ slug: "seo" }), channel: "agents:clear-chat", args: [{ slug: "seo" }] },
     { name: "agentsApprovedModels", call: () => httpApi.agentsApprovedModels(), channel: "agents:approved-models", args: [] },
     { name: "agentsChats", call: () => httpApi.agentsChats(), channel: "agents:chats", args: [] },
-    { name: "agentsDeleteConversation", call: () => httpApi.agentsDeleteConversation({ slug: "dev", sessionId: "ses_1" }), channel: "agents:delete-conversation", args: [{ slug: "dev", sessionId: "ses_1" }] },
+    { name: "agentsDeleteConversation", call: () => httpApi.agentsDeleteConversation({ slug: "dev", sessionId: "ses_1", earlierParts: 2 }), channel: "agents:delete-conversation", args: [{ slug: "dev", sessionId: "ses_1", earlierParts: 2 }] },
     { name: "agentsConversations", call: () => httpApi.agentsConversations({ lines: true }), channel: "agents:conversations", args: [{ lines: true }] },
     { name: "agentsChangeRestore", call: () => httpApi.agentsChangeRestore({ id: "ach_1" }), channel: "agents:change-restore", args: [{ id: "ach_1" }] },
     {
