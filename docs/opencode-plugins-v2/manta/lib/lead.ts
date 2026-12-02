@@ -7,6 +7,8 @@
 //   context hook → cached text for the session? append it (byte-stable for the prompt cache).
 //                  else GET /api/agents/lead-brief?sessionID= (timeout 1.5 s), cache the answer — an empty text too —
 //                  and append it when non-empty.
+//   an empty answer flagged `cache: false` (not led NOW, but a routine run's chat can become led once the run is over and the
+//   person writes in it) → cache NOTHING and append nothing: the next request asks again. A plain "" is still cached.
 //   a 503 that says the user's autonomy settings couldn't be read (`autonomy: "unreadable"`) → cache NOTHING, but append a
 //   fixed fallback block for this turn: Manta must not act on rules it couldn't load (Agents Phase 3 §3). A settings
 //   change reaches a chat on a new chat or after a compaction (the cache is per session).
@@ -21,6 +23,7 @@ export const LEAD_TIMEOUT_MS = 1500;
 export const AUTONOMY_FALLBACK =
   "Your lead settings couldn't be loaded for this turn. Don't hand off work, and don't merge, deploy, publish, send anything outside this box, delete data or spend money this turn.";
 const FALLBACK = Symbol("autonomy-unreadable");
+const UNCACHED = Symbol("not-led-yet");
 const MAX_TRACKED = 500;
 
 type FetchFn = (input: string, init?: Record<string, unknown>) => Promise<{ ok: boolean; status: number; json(): Promise<any> }>;
@@ -35,10 +38,10 @@ export interface LeadDeps {
 export function createLead(deps: LeadDeps) {
   const timeoutMs = deps.timeoutMs ?? LEAD_TIMEOUT_MS;
   const cache = new Map<string, string>(); // sessionID → the brief ("" = deliberately not led)
-  const inflight = new Map<string, Promise<string | typeof FALLBACK | null>>();
+  const inflight = new Map<string, Promise<string | typeof FALLBACK | typeof UNCACHED | null>>();
   let forgets = 0; // bumped by every forget: an answer fetched across one is not cached (it may be stale)
 
-  async function fetchText(sessionID: string): Promise<string | typeof FALLBACK | null> {
+  async function fetchText(sessionID: string): Promise<string | typeof FALLBACK | typeof UNCACHED | null> {
     try {
       const res = await deps.fetch(`${deps.base()}/api/agents/lead-brief?${new URLSearchParams({ sessionID })}`, {
         method: "GET",
@@ -58,7 +61,10 @@ export function createLead(deps: LeadDeps) {
         return null;
       }
       const json = await res.json();
-      return typeof json?.text === "string" ? json.text : null;
+      if (typeof json?.text !== "string") return null;
+      // not led NOW but able to become led (a routine run's chat the person takes over): append nothing, remember nothing
+      if (json.cache === false && json.text === "") return UNCACHED;
+      return json.text;
     } catch {
       return null;
     }
@@ -89,7 +95,7 @@ export function createLead(deps: LeadDeps) {
             inflight.set(sessionID, p);
           }
           const got = await p;
-          if (got === null) return; // nothing cached, nothing appended
+          if (got === null || got === UNCACHED) return; // nothing cached, nothing appended: the next request asks again
           if (got === FALLBACK) {
             append(system, AUTONOMY_FALLBACK); // this turn only: nothing is cached, the next request asks again
             return;

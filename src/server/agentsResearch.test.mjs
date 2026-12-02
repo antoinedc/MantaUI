@@ -214,7 +214,7 @@ async function promptFixture() {
     oc: { readSession: async () => ({ state: "found", session: { id: "ses_chat", directory: "/repo" } }), listMessages: async () => msgs },
     delegate: { startJob: async (i) => (calls.push(i), { ok: true, job: { id: `j${calls.length}` } }), startJobWithApproval: async (i) => (calls.push(i), { ok: true, job: { id: "jw" } }), loadRecordsStrict: async () => [] },
     tmux: { listProjects: async () => [] },
-    isManagedSession: async () => false,
+    jobSessionState: async () => "none",
     isCtoSessionStrict: async () => false,
     isCtoSession: async () => false,
     delegateView: { assertWritable: async () => {} },
@@ -303,7 +303,7 @@ async function chatWorld({ rows = [MINE, ...ROWS], sessions = {} } = {}) {
     oc: { readSession: async (id) => (w.sessions[id] ? { state: "found", session: w.sessions[id] } : { state: "missing" }), listMessages: async () => w.messages },
     delegate: { loadRecordsStrict: async () => [] },
     tmux: { listProjects: async () => [] },
-    isManagedSession: async (id) => id === "ses_task",
+    jobSessionState: async (id) => (id === "ses_task" ? "live" : "none"),
     isCtoSessionStrict: async () => false,
     isCtoSession: async () => false,
     delegateView: { assertWritable: async () => {} },
@@ -382,7 +382,7 @@ test("the lead's brief for a led chat ends with the base block; a chat that is n
     const led = await f.engine.leadBrief("ses_lead");
     assert.equal(led.status, "ok");
     assert.ok(led.text.includes(BASE_MARKER) && led.text.includes("- bookface ") && led.text.includes(RESEARCH_GUIDANCE.trim()));
-    assert.deepEqual(await f.engine.leadBrief("ses_task"), { status: "ok", text: "" });
+    assert.deepEqual(await f.engine.leadBrief("ses_task"), { status: "ok", text: "", cache: false }, "a live job's session gets nothing, and is asked again when the job ends");
   } finally {
     await f.cleanup();
   }

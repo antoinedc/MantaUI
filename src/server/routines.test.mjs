@@ -875,6 +875,63 @@ test("a deleted run session fails the run; events for other sessions and termina
   assert.equal(w.run(run.id).status, "failed");
 });
 
+test("runFacts: what a taken-over chat is judged by — status, end time, the session; no run is null", async () => {
+  const { w, run } = await runningRoutine();
+  const live = await w.engine.runFacts(run.id);
+  assert.equal(live.ended, false);
+  assert.equal(live.endedAt, null);
+  assert.equal(live.status, "running");
+  assert.equal(live.sessionID, run.sessionID);
+  await w.report(run.sessionID);
+  await w.settle(run.sessionID);
+  const over = await w.engine.runFacts(run.id);
+  assert.deepEqual({ status: over.status, ended: over.ended, endedAt: over.endedAt }, { status: "done", ended: true, endedAt: w.t });
+  assert.equal(await w.engine.runFacts("nope"), null);
+});
+
+test("runFacts of a live run does not read the store (the lead brief asks on every model request of a running run)", async () => {
+  const { w, run } = await runningRoutine();
+  let loads = 0;
+  w.beforeLoad = () => void loads++;
+  for (let i = 0; i < 5; i++) {
+    const facts = await w.engine.runFacts(run.id);
+    assert.deepEqual({ ended: facts.ended, endedAt: facts.endedAt, sessionID: facts.sessionID }, { ended: false, endedAt: null, sessionID: run.sessionID });
+  }
+  assert.equal(loads, 0, "answered from the live index");
+  await w.report(run.sessionID);
+  await w.settle(run.sessionID);
+  loads = 0;
+  assert.equal((await w.engine.runFacts(run.id)).ended, true, "an ended run leaves the index and is read from the store");
+  assert.equal(loads, 1);
+});
+
+test("a finished run's session taking new turns (the person, or Manta, chatting in it) is never read as run activity", async () => {
+  const { w, run } = await runningRoutine();
+  await w.report(run.sessionID);
+  await w.settle(run.sessionID);
+  const sid = run.sessionID;
+  const before = JSON.stringify(w.store);
+  const prompts = w.prompts.length;
+  // a new turn runs and ends, with an ask in the middle, an error, and the session's deletion
+  w.active.add(sid);
+  await w.engine.observeRaw({ type: "form.created", data: { form: { id: "f1", sessionID: sid, fields: [{ title: "Move the work?" }] } } });
+  await w.engine.observeRaw({ type: "permission.asked", data: { id: "p1", sessionID: sid, action: "shell", resources: ["ls"] } });
+  await w.engine.observeLifecycle({ type: "session.error", properties: { sessionID: sid, error: { name: "ApiError", data: { message: "overloaded" } } } });
+  w.active.delete(sid);
+  for (const outcome of ["failed", "interrupted", "succeeded"]) await w.settle(sid, outcome);
+  await w.engine.observeLifecycle({ type: "session.deleted", properties: { sessionID: sid } });
+  await w.engine.drain();
+  // the sweeps and a reconnect, days later
+  w.t += 3 * 24 * 3600_000;
+  await w.engine.onReconnect();
+  await w.engine.sweep();
+  await w.engine.drain();
+  assert.equal(JSON.stringify(w.store), before, "the run's record is exactly as it was when the run ended");
+  assert.equal(w.prompts.length, prompts, "nothing is re-prompted");
+  assert.deepEqual(w.aborted, [], "nothing is aborted");
+  assert.equal(w.notes.length, 1, "no second notification");
+});
+
 test("a session.error with no execution event after it is settled as failed by the sweep after 60 s", async () => {
   const { w, run } = await runningRoutine();
   await w.engine.observeLifecycle({ type: "session.error", properties: { sessionID: run.sessionID, error: { name: "ApiError", data: { message: "overloaded" } } } });

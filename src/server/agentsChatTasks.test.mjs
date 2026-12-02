@@ -173,7 +173,7 @@ async function fixture(extra = {}) {
       get: async (slug) => (world.projects.has(slug) ? { ...world.projects.get(slug), paths: [...world.projects.get(slug).paths] } : null),
       lookup: async (d) => (calls.lookup.push(d), world.dirSlug.has(d) ? { slug: world.dirSlug.get(d) } : null),
     },
-    isManagedSession: async () => false,
+    jobSessionState: async () => "none",
     isCtoSessionStrict: async () => false,
     configGet: async () => world.cfg,
     autonomyPolicy: async () => world.policy,

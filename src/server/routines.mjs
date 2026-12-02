@@ -1024,6 +1024,31 @@ export function createRoutinesEngine(deps) {
     return out;
   }
 
+  /**
+   * What the agents engine needs to tell whether the person took over a run's chat once the run was over (read-only; throws when the
+   * store can't be read). `null` = no such run (pruned, or its routine was deleted). `ended` is a terminal status — never queued,
+   * running or waiting on an answer — and `endedAt` is when it ended. (A live run is answered from memory with `status: "running"`
+   * whether or not it waits on an answer.) Who wrote a message in the session is NOT decided here: the engine's own prompts carry no
+   * `user` origin, which is what the caller requires.
+   * @returns {Promise<null | {status: string, ended: boolean, endedAt: number|null, sessionID: string|null}>}
+   */
+  async function runFacts(runId) {
+    // A live run is answered from the in-memory index (kept in step by every write): the lead brief asks this on EVERY model request of a
+    // running run's session, and the store is a multi-megabyte file that would otherwise be read and parsed each time.
+    if (!indexReady) await ensureIndex();
+    for (const [sessionID, id] of index) {
+      if (id === runId) return { status: "running", ended: false, endedAt: null, sessionID };
+    }
+    const run = (await readStore()).runs.find((r) => r.id === runId);
+    if (!run) return null;
+    return {
+      status: run.status,
+      ended: isTerminal(run),
+      endedAt: Number.isFinite(run.endedAt) ? run.endedAt : null,
+      sessionID: run.sessionID ?? null,
+    };
+  }
+
   // ---- CRUD ------------------------------------------------------------------
   /** A routine's agent: null (none) or the slug of a valid specialist; anything else is a sentence. */
   async function checkAgent(value) {
@@ -2214,6 +2239,7 @@ export function createRoutinesEngine(deps) {
     list,
     scheduledWork,
     liveRunStarts,
+    runFacts,
     create,
     createInternal,
     update,
