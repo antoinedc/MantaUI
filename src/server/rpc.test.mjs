@@ -2834,6 +2834,8 @@ test("profile redesign: agents:settings-set, agents:clear-chat and agents:chats 
     settingsSet: async (i) => (seen.push(["settingsSet", i]), { outcome: "saved", change: { id: "ach_1" } }),
     clearChat: async (i) => (seen.push(["clearChat", i]), { sessionId: "ses_2", windowIndex: 3 }),
     chats: async () => (seen.push(["chats"]), { dev: "ses_1" }),
+    conversations: async (i) => (seen.push(["conversations", i]), { conversations: [{ id: "ses_1", slug: "dev" }] }),
+    deleteConversation: async (i) => (seen.push(["deleteConversation", i]), { deleted: ["ses_1"], failed: [], windowsClosed: 0 }),
     approvedModels: async () => ["a/b"],
   };
   const handlers = buildHandlers(deps);
@@ -2841,7 +2843,10 @@ test("profile redesign: agents:settings-set, agents:clear-chat and agents:chats 
   assert.deepEqual(await handlers["agents:clear-chat"]({ slug: "dev" }), { sessionId: "ses_2", windowIndex: 3 });
   assert.deepEqual(await handlers["agents:chats"](), { dev: "ses_1" });
   assert.deepEqual(await handlers["agents:approved-models"](), ["a/b"]);
-  assert.deepEqual(seen, [["settingsSet", { slug: "dev", field: "name", value: "Developer" }], ["clearChat", { slug: "dev" }], ["chats"]]);
+  assert.deepEqual(await handlers["agents:conversations"]({ lines: true }), { conversations: [{ id: "ses_1", slug: "dev" }] });
+  assert.deepEqual(await handlers["agents:conversations"](), { conversations: [{ id: "ses_1", slug: "dev" }] });
+  assert.deepEqual(await handlers["agents:delete-conversation"]({ slug: "dev", sessionId: "ses_1" }), { deleted: ["ses_1"], failed: [], windowsClosed: 0 });
+  assert.deepEqual(seen, [["settingsSet", { slug: "dev", field: "name", value: "Developer" }], ["clearChat", { slug: "dev" }], ["chats"], ["conversations", { lines: true }], ["conversations", { lines: false }], ["deleteConversation", { slug: "dev", sessionId: "ses_1" }]]);
   // a refusal is its sentence (400); anything else is a safe literal
   deps.agents.settingsSet = async () => {
     throw Object.assign(new Error("The description can be at most 200 characters"), { rpcStatus: 400 });

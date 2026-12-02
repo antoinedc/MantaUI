@@ -1637,7 +1637,7 @@ function Shell() {
   }, []);
 
   // The agent conversation's "Profile" button (profile v5): same window-CustomEvent convention; the agent's profile page replaces the
-  // chat pane, and the Team row / the profile's Chat button come back.
+  // chat pane, and the agent's rows / the profile's Chat button come back.
   useEffect(() => {
     const handler = (ev: Event) => {
       const slug = (ev as CustomEvent<{ slug?: string }>).detail?.slug;
@@ -1645,15 +1645,6 @@ function Shell() {
     };
     window.addEventListener("manta-open-agent-profile", handler);
     return () => window.removeEventListener("manta-open-agent-profile", handler);
-  }, [setAgentsView]);
-
-  // The refused "Clear conversation" dialog's Open Fleet (agent chat tasks): same window-CustomEvent convention. Only Fleet can be asked for.
-  useEffect(() => {
-    const handler = (ev: Event) => {
-      if ((ev as CustomEvent<{ page?: string }>).detail?.page === "fleet") setAgentsView({ page: "fleet" });
-    };
-    window.addEventListener("manta-open-agents-page", handler);
-    return () => window.removeEventListener("manta-open-agents-page", handler);
   }, [setAgentsView]);
 
   // BET-869: the "Review changes" button in the branch popover opens the

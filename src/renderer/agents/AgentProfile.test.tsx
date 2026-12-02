@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 //
-// The agent profile (profile v5): header with "Use it when / Not for" above the tabs, one Chat button, tabs Overview · Skills · Seats ·
-// Learned · History · Research · Settings, no side column and no pending-change card, and its loading / error / invalid / lead /
+// The agent profile (profile v5): header with "Use it when / Not for" above the tabs, a New conversation and a Chat button, tabs Overview ·
+// Conversations · Skills · Seats · Learned · History · Research · Settings, no side column and no pending-change card, and its loading / error / invalid / lead /
 // Architect states.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +10,7 @@ import type { AgentChange, AgentFleet, AgentInfo, AgentProfile as Profile } from
 import { resetPackageAgentsForTest } from "../packageAgents";
 import { installMockApi, mount, resetStore, type Harness, type MockApi } from "../testHarness";
 import { AgentProfile } from "./AgentProfile";
+import type { ProfileTab } from "./agentsView";
 import { buttonIn, changeRecord, clickEl } from "./agentsTestFixtures";
 
 const NOW = 1_800_000_000_000;
@@ -79,7 +80,7 @@ describe("AgentProfile", () => {
     h = null;
   });
 
-  async function open(overrides: Record<string, unknown> = {}, slug = "seo") {
+  async function open(overrides: Record<string, unknown> = {}, slug = "seo", openOn?: ProfileTab) {
     ({ api } = installMockApi({
       agentsProfile: () => Promise.resolve(profile()),
       agentsHistory: () => Promise.resolve(HISTORY),
@@ -90,7 +91,7 @@ describe("AgentProfile", () => {
       agentsAutonomyGet: () => Promise.resolve({ mode: "balanced", overrides: {}, effective: { learn_preference: "tell" } }),
       ...overrides,
     }));
-    h = mount(<AgentProfile slug={slug} onBack={onBack} onOpenWindow={onOpenWindow} />);
+    h = mount(<AgentProfile slug={slug} tab={openOn} onBack={onBack} onOpenWindow={onOpenWindow} />);
     await h.flush();
     await h.flush();
   }
@@ -166,14 +167,21 @@ describe("AgentProfile", () => {
       expect(q('[data-testid="profile-howto"]')!.textContent).toContain("Nothing written yet. Add it in Settings.");
     });
 
-    it("there is ONE button for the conversation, Chat — no 'Change via Manta', no 'Mention in a chat'", async () => {
+    it("the buttons are New conversation and Chat — no 'Change via Manta', no 'Mention in a chat'", async () => {
       await open();
       const head = q('[data-testid="profile-header"]')!;
-      expect([...head.querySelectorAll("button")].map((b) => b.textContent?.trim())).toEqual(["Chat"]);
+      expect([...head.querySelectorAll("button")].map((b) => b.textContent?.trim())).toEqual(["New conversation", "Chat"]);
       expect(h!.container.textContent).not.toMatch(/Change via Manta|Mention in a chat/);
     });
 
-    it("Chat opens the agent's one conversation; a refusal says why on the page", async () => {
+    it("New conversation starts one with this agent (nothing to confirm); a refusal says why on the page", async () => {
+      await open({ agentsClearChat: () => Promise.reject(new Error("OpenCode didn't start a chat for this agent")) });
+      await click(btn("New conversation"));
+      expect(api.calls.agentsClearChat).toEqual([[{ slug: "seo" }]]);
+      expect(q('[data-testid="profile-action-error"]')!.textContent).toBe("Couldn't start a new conversation with SEO: OpenCode didn't start a chat for this agent");
+    });
+
+    it("Chat opens the agent's current conversation; a refusal says why on the page", async () => {
       await open({ agentsOpenChat: () => Promise.resolve({ tmuxSession: "manta-agents", windowIndex: 3 }) });
       await click(btn("Chat"));
       expect(api.calls.agentsOpenChat).toEqual([[{ slug: "seo" }]]);
@@ -223,9 +231,9 @@ describe("AgentProfile", () => {
   describe("tabs", () => {
     it("Overview · Skills · Seats · Learned · History · Research · Settings, with counts; Overview selected, the other panels hidden", async () => {
       await open({ agentsProfile: () => Promise.resolve(profile({ learned: [], skills: [{ name: "audit", description: "d", files: 1, bytes: 10, provenance: null }] })) });
-      expect(qa('[role="tab"]').map((t) => t.textContent)).toEqual(["Overview", "Skills 1", "Seats 2", "Learned", "History 2", "Research 2", "Settings"]);
+      expect(qa('[role="tab"]').map((t) => t.textContent)).toEqual(["Overview", "Conversations", "Skills 1", "Seats 2", "Learned", "History 2", "Research 2", "Settings"]);
       expect(tab("Overview").getAttribute("aria-selected")).toBe("true");
-      for (const n of ["Skills", "Seats", "Learned", "History", "Research", "Settings"]) expect(panel(n).hidden).toBe(true);
+      for (const n of ["Conversations", "Skills", "Seats", "Learned", "History", "Research", "Settings"]) expect(panel(n).hidden).toBe(true);
       expect(panel("Overview").hidden).toBe(false);
     });
 
@@ -246,8 +254,10 @@ describe("AgentProfile", () => {
           el.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
         });
       await key(tab("Overview"), "ArrowRight");
+      expect(tab("Conversations").getAttribute("aria-selected")).toBe("true");
+      expect(document.activeElement).toBe(tab("Conversations"));
+      await key(tab("Conversations"), "ArrowRight");
       expect(tab("Skills").getAttribute("aria-selected")).toBe("true");
-      expect(document.activeElement).toBe(tab("Skills"));
       await key(tab("Skills"), "End");
       expect(tab("Settings").getAttribute("aria-selected")).toBe("true");
       await key(tab("Settings"), "ArrowRight");
@@ -256,6 +266,28 @@ describe("AgentProfile", () => {
       expect(tab("Settings").getAttribute("aria-selected")).toBe("true");
       await key(tab("Settings"), "Home");
       expect(tab("Overview").getAttribute("aria-selected")).toBe("true");
+    });
+
+    it("the sidebar's 'All N conversations' opens the Conversations tab, which lists this agent's conversations", async () => {
+      const conversations = [
+        { id: "ses_1", slug: "seo", title: "Fix the sitemap", createdAt: 1, updatedAt: NOW - DAY, parts: 1, earlierIds: [], projects: [{ slug: "site", name: "Site" }] },
+        { id: "ses_2", slug: "dev", title: "Not SEO's", createdAt: 1, updatedAt: NOW - DAY, parts: 1, earlierIds: [], projects: [] },
+      ];
+      await open({ agentsConversations: () => Promise.resolve({ conversations }) }, "seo", "conversations");
+      expect(tab("Conversations").getAttribute("aria-selected")).toBe("true");
+      expect(panel("Conversations").hidden).toBe(false);
+      expect(qa('[data-testid="conversation-row"]').map((r) => r.getAttribute("data-id"))).toEqual(["ses_1"]);
+    });
+
+    it("the Conversations tab carries the agent's count, and reads each conversation's last line only once it is shown", async () => {
+      const conversations = [1, 2, 3].map((i) => ({ id: `ses_${i}`, slug: "seo", title: `T${i}`, createdAt: 1, updatedAt: NOW - DAY, parts: 1, earlierIds: [], projects: [] }));
+      await open({ agentsConversations: () => Promise.resolve({ conversations }) });
+      expect(tab("Conversations").textContent).toBe("Conversations 3");
+      expect(api.calls.agentsConversations).toEqual([[{ lines: false }]]); // the count: no lines
+      expect(qa('[data-testid="conversation-row"]')).toHaveLength(0);
+      await click(tab("Conversations"));
+      expect(qa('[data-testid="conversation-row"]')).toHaveLength(3);
+      expect(api.calls.agentsConversations!.some((c) => (c[0] as { lines: boolean }).lines === true)).toBe(true);
     });
 
     it("another agent starts from its Overview", async () => {

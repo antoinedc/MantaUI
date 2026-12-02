@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 //
-// The session header of an AGENT's conversation (profile v5): "Team / Dev", no branch chip or Explorer, a Profile button, and a
-// menu that holds only "Summarize earlier messages now" and "Clear conversation…" (with a confirmation that says what is kept).
+// The session header of an AGENT's conversation: "Dev" (and the conversation's name), no branch chip or Explorer, a Profile button, a
+// New conversation button (no confirmation, no refusal: the old conversation stays listed) and a menu that holds only
+// "Summarize earlier messages now" and the ordinary "Delete session" (with its confirmation).
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
@@ -31,9 +32,11 @@ afterEach(() => {
 const onOpenProfile = vi.fn();
 const onCompact = vi.fn();
 const onClear = vi.fn();
+const onNew = vi.fn();
 const onFork = vi.fn();
 const onDelete = vi.fn();
-const agent = { name: "Dev", onOpenProfile };
+const onRetryParts = vi.fn();
+const agent = { name: "Dev", onOpenProfile, onNew, earlierParts: 0 as number | null, partsProblem: null as string | null, onRetryParts };
 const mountAgent = (over: Record<string, unknown> = {}) =>
   (h = mountSessionHeader({
     sessionId: "ses_dev",
@@ -49,20 +52,24 @@ const mountAgent = (over: Record<string, unknown> = {}) =>
     ...over,
   } as never));
 const labels = () => [...h!.container.querySelectorAll("button")].map((b) => b.getAttribute("aria-label") ?? (b.textContent ?? "").trim());
-const byText = (text: string) => [...document.body.querySelectorAll<HTMLElement>("button, [role=menuitem]")].find((b) => (b.textContent ?? "").trim() === text);
+const byText = (text: string, within = "body") => [...document.querySelectorAll<HTMLElement>(`${within} button, ${within} [role=menuitem]`)].find((b) => (b.textContent ?? "").trim() === text);
 async function openMenu() {
   await act(async () => h!.container.querySelector<HTMLElement>('[aria-label="Session actions"]')!.click());
 }
 
 describe("SessionHeader — an agent's conversation", () => {
   beforeEach(() => {
-    [onOpenProfile, onCompact, onClear, onFork, onDelete].forEach((f) => f.mockClear());
+    [onOpenProfile, onCompact, onClear, onNew, onFork, onDelete, onRetryParts].forEach((f) => f.mockClear());
   });
 
-  it("names where you are as Team / <Name>, not the hidden workspace's name", () => {
+  it("names where you are as the agent, then the conversation's name; never the hidden workspace's name", () => {
     mountAgent();
-    expect(h!.container.textContent).toContain("Team / Dev");
+    expect(h!.container.textContent).toContain("Dev");
+    expect(h!.container.textContent).not.toContain("Team /");
     expect(h!.container.textContent).not.toContain("manta-agents");
+    h!.unmount();
+    mountAgent({ breadcrumb: { project: "manta-agents", window: "Fix the flaky upload test" } });
+    expect(h!.container.textContent).toContain("Dev / Fix the flaky upload test");
   });
 
   it("has no branch chip and no file explorer; keeps the Artifacts toggle", () => {
@@ -85,12 +92,80 @@ describe("SessionHeader — an agent's conversation", () => {
     expect(onOpenProfile).toHaveBeenCalledTimes(1);
   });
 
-  it("the menu holds only 'Summarize earlier messages now' and 'Clear conversation…'", async () => {
+  it("the menu holds only 'Summarize earlier messages now' and 'Delete session'", async () => {
     mountAgent();
     await openMenu();
     const items = [...document.body.querySelectorAll('[role="menuitem"]')].map((e) => (e.textContent ?? "").trim());
-    expect(items).toEqual(["Summarize earlier messages now", "Clear conversation…"]);
-    expect(document.body.textContent).not.toMatch(/Fork|Delete session|Terminal|Mode|Previous sessions/);
+    expect(items).toEqual(["Summarize earlier messages now", "Delete session"]);
+    expect(document.body.textContent).not.toMatch(/Fork|Terminal|Mode|Previous sessions/);
+  });
+
+  it("Delete session asks first, naming the conversation; Cancel leaves it alone", async () => {
+    mountAgent({ breadcrumb: { project: "manta-agents", window: "Fix the flaky upload test" } });
+    await openMenu();
+    await act(async () => byText("Delete session")!.click());
+    expect(onDelete).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain("Delete this session?");
+    expect(document.body.textContent).toContain("“Fix the flaky upload test” and its tmux window will be killed on the server. This can't be undone.");
+    await act(async () => byText("Cancel")!.click());
+    expect(onDelete).not.toHaveBeenCalled();
+  });
+
+  it("the confirmation says a continued conversation goes whole: its name and the number of earlier parts; none → today's wording", async () => {
+    mountAgent({ breadcrumb: { project: "manta-agents", window: "LLM orchestration" }, agentConversation: { ...agent, earlierParts: 2 } });
+    await openMenu();
+    await act(async () => byText("Delete session")!.click());
+    expect(document.body.textContent).toContain("Delete this conversation and its 2 earlier parts?");
+    expect(document.body.textContent).toContain("“LLM orchestration”, its 2 earlier parts and their windows will be deleted on the server. This can't be undone.");
+    await act(async () => byText("Cancel")!.click());
+    h!.unmount();
+    mountAgent({ breadcrumb: { project: "manta-agents", window: "LLM orchestration" }, agentConversation: { ...agent, earlierParts: 1 } });
+    await openMenu();
+    await act(async () => byText("Delete session")!.click());
+    expect(document.body.textContent).toContain("Delete this conversation and its 1 earlier part?");
+    await act(async () => byText("Cancel")!.click());
+    h!.unmount();
+    mountAgent({ breadcrumb: { project: "manta-agents", window: "LLM orchestration" }, agentConversation: { ...agent, earlierParts: 0 } });
+    await openMenu();
+    await act(async () => byText("Delete session")!.click());
+    expect(document.body.textContent).toContain("Delete this session?");
+    expect(document.body.textContent).toContain("“LLM orchestration” and its tmux window will be killed on the server.");
+  });
+
+  const confirmBtn = () => byText("Delete session", '[role="dialog"]') as HTMLButtonElement | undefined;
+
+  it("while the number of earlier parts is unknown Delete is disabled, with the reason — never an assumed 'none'", async () => {
+    mountAgent({ agentConversation: { ...agent, earlierParts: null } });
+    await openMenu();
+    await act(async () => byText("Delete session")!.click());
+    expect(document.body.textContent).toContain("Checking earlier parts…");
+    expect(document.body.textContent).not.toContain("Delete this session?");
+    expect(document.body.textContent).not.toContain("will be killed on the server");
+    expect(confirmBtn()!.disabled).toBe(true);
+    await act(async () => confirmBtn()!.click());
+    expect(onDelete).not.toHaveBeenCalled();
+  });
+
+  it("a failed read keeps Delete disabled, shows the error and offers Try again; once the count is known it enables", async () => {
+    mountAgent({ agentConversation: { ...agent, earlierParts: null, partsProblem: "box unreachable" } });
+    await openMenu();
+    await act(async () => byText("Delete session")!.click());
+    expect(document.body.querySelector('[role="alert"]')!.textContent).toContain("Couldn't check the earlier parts: box unreachable");
+    expect(confirmBtn()!.disabled).toBe(true);
+    await act(async () => byText("Try again")!.click());
+    expect(onRetryParts).toHaveBeenCalledTimes(1);
+    h!.rerender(sessionHeaderElement({ sessionId: "ses_dev", breadcrumb: { project: "manta-agents", window: "Dev" }, agentConversation: { ...agent, earlierParts: 2 }, onClear, onFork, onDelete, onCompact } as never));
+    await act(async () => {});
+    expect(document.body.textContent).toContain("Delete this conversation and its 2 earlier parts?");
+    expect(confirmBtn()!.disabled).toBe(false);
+  });
+
+  it("confirming Delete session deletes (the ordinary flow's handler)", async () => {
+    mountAgent();
+    await openMenu();
+    await act(async () => byText("Delete session")!.click());
+    await act(async () => byText("Delete session", '[role="dialog"]')!.click());
+    expect(onDelete).toHaveBeenCalledTimes(1);
   });
 
   it("Summarize uses the existing compact", async () => {
@@ -100,23 +175,26 @@ describe("SessionHeader — an agent's conversation", () => {
     expect(onCompact).toHaveBeenCalledTimes(1);
   });
 
-  it("Clear conversation… asks first, says what is kept, and only then clears", async () => {
+  it("New conversation is a header button: it starts one at once, with no dialog to confirm", async () => {
     mountAgent();
-    await openMenu();
-    await act(async () => byText("Clear conversation…")!.click());
-    expect(onClear).not.toHaveBeenCalled();
-    expect(document.body.textContent).toContain("Clear your conversation with Dev?");
-    expect(document.body.textContent).toContain("Starts a new conversation with Dev. What it learned from your corrections and each project's notes are kept.");
-    await act(async () => byText("Clear conversation")!.click());
-    expect(onClear).toHaveBeenCalledTimes(1);
+    await act(async () => byText("New conversation")!.click());
+    expect(onNew).toHaveBeenCalledTimes(1);
+    expect(onClear).not.toHaveBeenCalled(); // the generic Clear path isn't used
+    expect(document.body.querySelector('[role="dialog"], dialog[open]')).toBeNull();
   });
 
-  it("Cancel leaves the conversation alone", async () => {
-    mountAgent();
-    await openMenu();
-    await act(async () => byText("Clear conversation…")!.click());
-    await act(async () => byText("Cancel")!.click());
-    expect(onClear).not.toHaveBeenCalled();
+  it("a stale cache offers 'New conversation' (not 'Clear session') and starts one without asking", async () => {
+    mountAgent({
+      ctxBreakdown: { freshInput: 100, cacheRead: 200, cacheWrite: 50, totalInput: 350, pct: 38, hasLimit: true, segments: [] },
+      ctxLimit: 1000,
+      staleCache: { isStale: true, idleMs: 600_000, staleTokens: 250 },
+    });
+    await act(async () => h!.container.querySelector<HTMLElement>(".manta-ctx-pill")!.click());
+    expect(byText("Clear session")).toBeUndefined();
+    const buttons = [...document.body.querySelectorAll("button")].filter((b) => (b.textContent ?? "").trim() === "New conversation");
+    await act(async () => buttons[buttons.length - 1].click());
+    expect(onNew).toHaveBeenCalledTimes(1);
+    expect(document.body.querySelector('[role="dialog"], dialog[open]')).toBeNull();
   });
 
   it("a plain session is unchanged: breadcrumb, branch, Fork and Delete are all still there", async () => {
@@ -127,68 +205,5 @@ describe("SessionHeader — an agent's conversation", () => {
     const items = [...document.body.querySelectorAll('[role="menuitem"]')].map((e) => (e.textContent ?? "").trim());
     expect(items).toContain("Fork session");
     expect(items).toContain("Delete session");
-  });
-  // ---- Clear is refused while tasks started from this conversation run (agent chat tasks FR-012, design §5) ----
-
-  const onOpenFleet = vi.fn();
-  const blocked = (over: Record<string, unknown> = {}) => ({ ...agent, clearBlock: { tasks: [{ key: "j1", title: "Fix the flaky upload test", project: "Ronda", status: "In progress" }], refusal: null, onOpenFleet }, ...over });
-  const dialog = () => document.body.querySelector<HTMLElement>('[role="dialog"]');
-
-  it("with a task running from this conversation the dialog opens already refused: the warning, the task, the reason, Open Fleet and Close — no Clear button", async () => {
-    onOpenFleet.mockClear();
-    mountAgent({ agentConversation: blocked() });
-    await openMenu();
-    await act(async () => byText("Clear conversation…")!.click());
-    expect(document.body.textContent).toContain("Clear your conversation with Dev?");
-    const alert = document.body.querySelector('[role="alert"]')!;
-    expect(alert.textContent).toBe("Dev has 1 task running from this conversation; wait for it or stop it first.");
-    expect(document.body.textContent).toContain("Fix the flaky upload test · Ronda · In progress");
-    expect(document.body.textContent).toContain("Its result comes back to this conversation, so clearing now would lose it. Stop a task from Fleet.");
-    expect(byText("Clear conversation")).toBeUndefined();
-    expect(byText("Open Fleet")).toBeTruthy();
-    expect(byText("Close")).toBeTruthy();
-    expect(document.activeElement?.textContent?.trim()).toBe("Close");
-    await act(async () => byText("Open Fleet")!.click());
-    expect(onOpenFleet).toHaveBeenCalledTimes(1);
-    expect(onClear).not.toHaveBeenCalled();
-  });
-
-  it("two tasks read in the plural; a start still waiting reads 'Starting…'", async () => {
-    const tasks = [
-      { key: "j1", title: "Fix the flaky upload test", project: "Ronda", status: "In progress" },
-      { key: "start:call_1", title: "Fix the billing page totals", project: "Ronda", status: "Starting…" },
-    ];
-    mountAgent({ agentConversation: blocked({ clearBlock: { tasks, refusal: null, onOpenFleet } }) });
-    await openMenu();
-    await act(async () => byText("Clear conversation…")!.click());
-    expect(document.body.querySelector('[role="alert"]')!.textContent).toBe("Dev has 2 tasks running from this conversation; wait for them or stop them first.");
-    expect(document.body.textContent).toContain("Fix the billing page totals · Ronda · Starting…");
-  });
-
-  it("Close leaves the conversation alone", async () => {
-    mountAgent({ agentConversation: blocked() });
-    await openMenu();
-    await act(async () => byText("Clear conversation…")!.click());
-    await act(async () => byText("Close")!.click());
-    expect(onClear).not.toHaveBeenCalled();
-  });
-
-  it("with no task running the dialog is the allowed one, unchanged", async () => {
-    mountAgent({ agentConversation: blocked({ clearBlock: { tasks: [], refusal: null, onOpenFleet } }) });
-    await openMenu();
-    await act(async () => byText("Clear conversation…")!.click());
-    expect(document.body.querySelector('[role="alert"]')).toBeNull();
-    expect(byText("Clear conversation")).toBeTruthy();
-    expect(byText("Cancel")).toBeTruthy();
-  });
-
-  it("a refusal from the box after Clear was pressed (a race) opens the same refused dialog with the box's sentence", async () => {
-    const props = (clearBlock: unknown) => ({ sessionId: "ses_dev", breadcrumb: { project: "manta-agents", window: "Dev" }, agentConversation: { ...agent, clearBlock }, onClear, onFork, onDelete, onCompact } as never);
-    mountAgent({ agentConversation: blocked({ clearBlock: { tasks: [], refusal: null, onOpenFleet } }) });
-    expect(dialog()).toBeNull();
-    h!.rerender(sessionHeaderElement(props({ tasks: [], refusal: "Dev has 1 task running from this conversation; wait for it or stop it first", onOpenFleet })));
-    await act(async () => {});
-    expect(document.body.querySelector('[role="alert"]')!.textContent).toBe("Dev has 1 task running from this conversation; wait for it or stop it first.");
-    expect(byText("Clear conversation")).toBeUndefined();
   });
 });

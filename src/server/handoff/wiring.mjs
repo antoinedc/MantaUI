@@ -23,6 +23,7 @@ import { parseGitStatus } from "../peers.mjs";
  * @param {(sid: string, opts?: { messages?: any[] }) => Promise<void>} p.extractConstraints
  * @param {string} [p.jobStorePath]  the delegate job store file the repair reads strictly (default: the box's own)
  * @param {() => void} [p.onLinksChanged]  a replacement link was cut by the repair: re-read the session graph
+ * @param {(pred: string, succ: string) => Promise<unknown>} [p.onConversationReplaced]  a conversation continued in a successor session (an agent's chat record follows it)
  * @param {() => any} p.loadState  synchronous read of handoffs.json
  * @param {(snapshot: any) => Promise<void>} p.saveState
  *
@@ -86,6 +87,12 @@ export function createProductionHandoff(p) {
       // §6.3: jobs the predecessor started follow it; a running job whose OWN session was replaced keeps running there.
       repoint: async (pred, succ) => {
         await p.delegate().repointSessions({ fromSessionId: pred, toSessionId: succ });
+        // an agent's conversation continues in the successor: its chat record follows (the commit is automatic, so a failure is logged, never thrown into it)
+        try {
+          await p.onConversationReplaced?.(pred, succ);
+        } catch (e) {
+          console.warn("[handoff] couldn't move the agent's conversation record to the successor:", e?.message ?? e);
+        }
       },
     },
     // A handoff on a job's session that did not commit: the deferred settlement runs now.

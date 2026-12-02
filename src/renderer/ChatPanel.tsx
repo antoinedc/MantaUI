@@ -125,20 +125,21 @@ import type { OpencodeInboxItem, ScheduledJob, VoiceNoteRecord } from "../shared
 import { planBusySend, shouldClearDraft } from "./inboxState";
 import { pickAgentDispatch } from "./agentDispatch";
 import { usePackageAgents } from "./packageAgents";
-import { rememberAgentSession, useAgentConversation } from "./useAgentChats";
+import { useAgentConversation } from "./useAgentConversation";
 import { agentModelSelection } from "./teamView";
 import { isTaskQuestionId, openQuestionCounts, taskQuestionRequest } from "./agentDispatch";
 import { OpenQuestionsByJobContext } from "./BackgroundCards";
-import { PendingApprovalContext, useProjectNameOf } from "./ChatTaskCards";
-import { blockingChatTasks, isChatTaskStartPart, startInputOf } from "./chatTask";
+import { PendingApprovalContext } from "./ChatTaskCards";
 import { useTaskQuestions } from "./hooks/useTaskQuestions";
 import { PendingMessagesCard, type PendingCardItem } from "./PendingMessagesCard";
 import { useHandoffPanel } from "./hooks/useHandoffPanel";
 import { useAgentSuggestions } from "./hooks/useAgentSuggestions";
+import { useAgentConversations } from "./agents/useAgentConversations";
 import { SuggestionCard } from "./SuggestionCard";
 import {
   CarriedContextBlock,
   DeletedSessionNotice,
+  EarlierPartFold,
   HandoffTailCards,
   PreviousSessionBar,
 } from "./HandoffParts";
@@ -279,7 +280,7 @@ export function ChatPanel({
   // or a pane whose window is gone gets no owner, so no path links render.
   // An AGENT's conversation (profile v5): the ordinary chat with what doesn't apply taken away (branch chip, Explorer, fork, delete,
   // plan mode, trust toggle, schedules / secrets / webhooks) and the model picker kept, starting on the agent's own model.
-  const agentChat = useAgentConversation(sessionId, tmuxSession);
+  const agentChat = useAgentConversation(sessionId, tmuxSession, cwd);
   const { agents: agentList } = usePackageAgents();
   const agentModelId = agentChat ? agentList?.find((a) => a.slug === agentChat.slug)?.model : null;
   const agentDefaultModel = useMemo(() => agentModelSelection(agentModelId), [agentModelId]);
@@ -335,7 +336,7 @@ export function ChatPanel({
   // state, refresh callbacks, poll effects, session resets, and the mobile
   // `manta-open-*` window-event bridges. Extracted to a self-contained hook
   // (BET-63) because none of it touches the SSE / pin-to-bottom / message core.
-  const resources = useSessionResources(sessionId, isActive);
+  const resources = useSessionResources(sessionId, isActive, { pollWebhooks: !!agentChat });
   const {
     openPanel,
     togglePanel,
@@ -2366,7 +2367,7 @@ export function ChatPanel({
     async (seedText?: string) => {
       if (!tmuxSession) return;
       if (agentChat) {
-        setSendError(`${agentChat.name} has one conversation, so there is nothing to fork. Use Clear conversation to start over.`);
+        setSendError(`A conversation with ${agentChat.name} can't be forked. Use New conversation to start another.`);
         return;
       }
       setSendError(null);
@@ -2417,23 +2418,16 @@ export function ChatPanel({
   // carried forward so the user doesn't re-pick after every clear.
   const clearSession = useCallback(async () => {
     if (agentChat) {
-      // An agent's conversation: a new session for the AGENT (its own key, its home) through its own channel — the generic clear
-      // makes a session with no agent — and its stored chat record follows. What it learned and each project's notes are untouched.
-      if (running) {
-        setSendError(`Stop ${agentChat.name} first, then clear the conversation.`);
-        return;
-      }
+      // An agent's conversation: "New conversation" — a new session for the AGENT (its own key, its home) through its own channel; the
+      // generic clear makes a session with no agent. This window carries the new one; the old stays listed and nothing is refused.
+      // What the agent learned and each project's notes are untouched.
       setSendError(null);
       try {
-        const cleared = await window.api.agentsClearChat({ slug: agentChat.slug });
-        rememberAgentSession(cleared.sessionId, agentChat.slug);
+        const cleared = await window.api.agentsClearChat({ slug: agentChat.slug, fromSessionId: sessionId });
         setSessionChoice(cleared.sessionId, sessionChoice);
         await refresh();
       } catch (e) {
-        const message = String((e as Error)?.message ?? e);
-        // tasks started from this conversation are still running (one started since the dialog opened): the header's dialog says so
-        if (/running from this conversation; wait for/.test(message)) setClearRefusal(message);
-        else setSendError(message);
+        setSendError(String((e as Error)?.message ?? e));
       }
       return;
     }
@@ -2464,7 +2458,7 @@ export function ChatPanel({
     } catch (e) {
       setSendError(String((e as Error)?.message ?? e));
     }
-  }, [agentChat, running, tmuxSession, windowIndex, cwd, planOn, refresh, sessionChoice]);
+  }, [agentChat, sessionId, tmuxSession, windowIndex, cwd, planOn, refresh, sessionChoice]);
 
   // Current-value ref mirrors for `submit` — declared AFTER submit in this file
   // (the established commandsRef pattern), so submit reads these instead of
@@ -2517,7 +2511,41 @@ export function ChatPanel({
     },
     [sessionId, tmuxSession, windowIndex, refresh, closeCapability, pushAppToast],
   );
-  const deleteSession = useCallback(() => runDelete(), [runDelete]);
+  // An agent's conversation is deleted WHOLE: its live part and every earlier part of its handoff chain, through the agent's own
+  // channel (their windows are closed, this one included). Ordinary sessions keep the flow above. What couldn't be deleted is said
+  // in a toast (this panel's window may be gone) and stays listed.
+  const agentConversations = useAgentConversations({ enabled: !!agentChat });
+  // The number of earlier parts, or null while it isn't known (list not read yet, the read failed, or this conversation isn't in it):
+  // the confirmation keeps Delete disabled until it is — it never assumes "none".
+  const thisConversation = agentConversations.data?.find((c) => c.id === sessionId);
+  const earlierParts: number | null = thisConversation ? thisConversation.earlierIds.length : null;
+  const partsProblem = agentConversations.data
+    ? thisConversation
+      ? null
+      : "this conversation isn't in the list yet"
+    : agentConversations.unsupported
+      ? "update the box"
+      : agentConversations.error;
+  const deleteAgentConversation = useCallback(async () => {
+    if (!agentChat) return;
+    if (earlierParts == null) {
+      setSendError("Couldn't check this conversation's earlier parts, so nothing was deleted. Try again.");
+      return;
+    }
+    setSendError(null);
+    try {
+      const res = await window.api.agentsDeleteConversation({ slug: agentChat.slug, sessionId, earlierParts });
+      if (res.failed.length > 0) {
+        const left = res.failed.map((f) => `${f.live ? "this conversation" : `an earlier part${f.title ? ` (“${f.title}”)` : ""}`}: ${f.error}`).join("; ");
+        pushAppToast({ tone: "error", message: `Couldn't delete all of ${agentChat.name}'s conversation. Still there and listed — ${left}. Try again from its list.` });
+      }
+      await refresh();
+    } catch (e) {
+      const msg = String((e as Error)?.message ?? e);
+      setSendError(isUnknownChannelError(msg) ? UPDATE_BOX_NOTE_TEXT : msg);
+    }
+  }, [agentChat, sessionId, earlierParts, refresh, pushAppToast]);
+  const deleteSession = useCallback(() => (agentChat ? deleteAgentConversation() : runDelete()), [agentChat, deleteAgentConversation, runDelete]);
 
   // Session deletion lives in the session header menu and the sidebar (both through `sessions:close`).
 
@@ -3330,30 +3358,6 @@ export function ChatPanel({
     return next;
   }, [jobs, sessionId, messages, jobOwnership, pendingAgentTasks]);
 
-  // Clear conversation of an agent's conversation is refused while tasks started from it run (agent chat tasks FR-012): the tasks that
-  // stop it (the job store, plus a start whose call is still running), and the box's own refusal when a Clear lost a race.
-  const [clearRefusal, setClearRefusal] = useState<string | null>(null);
-  const projectNameOf = useProjectNameOf();
-  const clearBlock = useMemo(() => {
-    if (!agentChat) return undefined;
-    const starting = running
-      ? (messages ?? []).flatMap((m) =>
-          m.parts
-            .filter((p) => isChatTaskStartPart(p) && ["pending", "running"].includes(String((p as { state?: { status?: string } }).state?.status ?? "")))
-            .map((p) => {
-              const input = startInputOf(p);
-              return { key: `start:${String((p as { callID?: string }).callID ?? p.id)}`, title: input.title || "Starting a task", project: projectNameOf(input.project) };
-            }),
-        )
-      : [];
-    return {
-      tasks: blockingChatTasks(jobs, sessionId, starting),
-      refusal: clearRefusal,
-      onOpenFleet: () => window.dispatchEvent(new CustomEvent("manta-open-agents-page", { detail: { page: "fleet" } })),
-      onDismiss: () => setClearRefusal(null),
-    };
-  }, [agentChat, running, messages, jobs, sessionId, clearRefusal, projectNameOf]);
-
   // Server-path handoff cards live in the transcript tail (after the todos), not
   // the pinned stack; memoized on the records so streaming never re-renders them.
   const suggestionCards = useMemo(
@@ -3673,7 +3677,7 @@ export function ChatPanel({
         breadcrumb={projectName ? { project: projectName, window: winName } : null}
         agentConversation={
           agentChat
-            ? { name: agentChat.name, onOpenProfile: () => window.dispatchEvent(new CustomEvent("manta-open-agent-profile", { detail: { slug: agentChat.slug } })), clearBlock }
+            ? { name: agentChat.name, onOpenProfile: () => window.dispatchEvent(new CustomEvent("manta-open-agent-profile", { detail: { slug: agentChat.slug } })), onNew: () => void clearSession(), earlierParts, partsProblem, onRetryParts: () => void agentConversations.reload() }
             : undefined
         }
         mode={mode}
@@ -3758,6 +3762,7 @@ export function ChatPanel({
             planCard={routineRun && hasReportView(routineRun.run) ? <RoutineReportCard /> : planCard}
             backgroundCards={backgroundCards}
             handoffCards={handoffCardsNode}
+            earlierPart={agentChat && handoff.earlier ? <EarlierPartFold earlier={handoff.earlier} onOpen={handoff.openPrevious} /> : undefined}
             suggestionCards={suggestionCards}
             scrollerElRef={scrollerElRef}
             followingRef={followingRef}
@@ -3824,6 +3829,7 @@ export function ChatPanel({
         {...composer.composerProps}
         showHandoffMode={!routineRun && !agentChat}
         agentChat={!!agentChat}
+        webhookCount={webhooks.length}
         metaHint={routineRun ? "Replies stay with this run · “Keep in sidebar” makes it a normal session" : undefined}
         // The send transport is ChatPanel's own — its `submit` is entangled with
         // routing / optimistic transcript / compaction and is NOT composer state,

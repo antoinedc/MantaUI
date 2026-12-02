@@ -42,6 +42,7 @@ import type {
   AutonomySettings,
   DelegateApproval,
   DelegateJobForSession,
+  AgentConversation,
   AgentInfo,
   AgentCreateInput,
   AgentChange,
@@ -2011,13 +2012,18 @@ export interface Api {
   agentsAutonomySet(input: AgentAutonomy): Promise<AutonomySettings>;
   agentsCreate(input: AgentCreateInput): Promise<AgentInfo>;
   agentsDispatch(input: AgentDispatchInput): Promise<{ jobId: string }>;
-  agentsOpenChat(input: { slug: string }): Promise<{ tmuxSession: string; windowIndex: number }>;
+  /** Opens an agent's conversation in a window: `sessionId` names one of its conversations; none → its current one (or a first). */
+  agentsOpenChat(input: { slug: string; sessionId?: string }): Promise<{ tmuxSession: string; windowIndex: number }>;
   /** One field of an agent saved from its profile, through the change flow. `waiting`: an isolation raise, which waits for a click in Needs you. */
   agentsSettingsSet(input: { slug: string; field: AgentSettingsField; value: string | null }): Promise<{ outcome: "saved" | "waiting" | "unchanged"; change: AgentChange | null }>;
-  /** Clear conversation: a new session for the agent; `windowIndex` is the open window that now carries it (null when none is open). */
-  agentsClearChat(input: { slug: string }): Promise<{ sessionId: string; windowIndex: number | null }>;
-  /** Each agent's stored conversation, slug → session id (the sidebar's Team rows). */
+  /** New conversation: a new session for the agent in a window — the one carrying `fromSessionId` (re-stamped), else a new one. The old conversation stays listed. */
+  agentsClearChat(input: { slug: string; fromSessionId?: string }): Promise<{ sessionId: string; windowIndex: number }>;
+  /** Each agent's current (recorded) conversation, slug → session id. */
   agentsChats(): Promise<Record<string, string>>;
+  /** Every conversation of every agent, newest first; `lines` adds each one's last line. An older box has no such channel. */
+  agentsConversations(input?: { lines?: boolean }): Promise<{ conversations: AgentConversation[] }>;
+  /** Delete a whole conversation: its live part (`sessionId`) and every earlier part of its handoff chain; their windows are closed. `earlierParts` is the number the user confirmed: another number than the chain's, or none, and the box refuses and deletes nothing. A part that can't be deleted stays listed and is named in `failed`. */
+  agentsDeleteConversation(input: { slug: string; sessionId: string; earlierParts: number }): Promise<{ deleted: string[]; failed: Array<{ id: string; title: string; live: boolean; error: string }>; windowsClosed: number }>;
   /** The models an agent may be pinned to (the Model select), "provider/model" keys; empty when the box can't tell. */
   agentsApprovedModels(): Promise<string[]>;
   // Agents, Phase 4: Manta's proposed / applied agent changes (the card). Errors are thrown sentences.

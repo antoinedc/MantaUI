@@ -13,7 +13,7 @@ import { useStore, flatSessions, type WindowStatusUI, type NewSessionDraft } fro
 import { nowMs, useAgeTick } from "./clock";
 import { PaletteShell, useSelectedIntoView } from "./PaletteShell";
 import { InboxPalette } from "./InboxPalette";
-import type { AgentInfo, Project, SessionClosePreview, SessionCloseResult, SessionTreeNode, TmuxWindow } from "../shared/types";
+import type { Project, SessionClosePreview, SessionCloseResult, SessionTreeNode, TmuxWindow } from "../shared/types";
 import { buildRailGroups, virtualRowStatus, windowRowStatus, type RailGroup } from "./sessionTree";
 import { UPDATE_BOX_NOTE_TEXT } from "./components/UpdateBoxNote";
 import { useBoxCapability } from "./hooks/useBoxCapabilities";
@@ -31,7 +31,7 @@ import {
 import { IS_WINDOWS, MOD_KEY } from "./platform";
 import { SIDEBAR_WIDTH_PX } from "./explorer/layout";
 import { jobRowHint, stepsChip } from "./jobProgress";
-import { SessionRow as RailSessionRow, ROW_SELECTED, type SessionStatus } from "./SessionRow";
+import { SessionRow as RailSessionRow, ROW_SELECTED } from "./SessionRow";
 import { StatusDot } from "./StatusDot";
 import { SidebarToggleButton } from "./SidebarToggle";
 import { dotTone, badgeLabel } from "./ctoView";
@@ -45,10 +45,11 @@ import { Pill } from "./Pill";
 import { AgentsSection } from "./AgentsSection";
 import type { AgentsView } from "./agents/agentsView";
 import { AGENTS_TMUX_SESSION } from "./agentDispatch";
-import { openChatWindow } from "./agents/useOpenTask";
-import { usePackageAgents } from "./packageAgents";
-import { teamAgents, teamWindowsKey, windowOfAgent } from "./teamView";
-import { useAgentChats } from "./useAgentChats";
+import { dotFor } from "./rowStatus";
+import { newConversation, openConversation } from "./agents/conversationActions";
+import { useAgentConversations } from "./agents/useAgentConversations";
+import { useConversationStatus } from "./agents/useConversationStatus";
+import { conversationOfSession } from "./agentConversations";
 import { shouldShowStoppedMarker, unarmedStoppedCount } from "./usageResume";
 
 const COLLAPSE_KEY = "manta:collapsed-projects";
@@ -190,6 +191,27 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
 
   const showNotice = (msg: string) => {
     pushAppToast({ tone: "info", message: msg });
+  };
+
+  // The agents' conversations (rows under each agent). The read refreshes when the agents' windows change (a conversation opened,
+  // started, handed off or deleted) as well as on the box's hints and a slow poll; a press reports both outcomes (a window opens, or a toast says why not).
+  const agentWindows = projects.find((p) => p.tmuxSession === AGENTS_TMUX_SESSION)?.windows;
+  const conversationsRead = useAgentConversations();
+  const conversationStatus = useConversationStatus();
+  const [busyAgent, setBusyAgent] = useState<string | null>(null);
+  const activeAgentWindow = activeProjectName === AGENTS_TMUX_SESSION ? agentWindows?.find((w) => w.index === activeWindowByProject[AGENTS_TMUX_SESSION]) : undefined;
+  const selectedConversationId = conversationOfSession(conversationsRead.data, activeAgentWindow?.opencodeSessionId)?.id ?? null;
+  const runConversationAction = async (slug: string, what: string, fn: () => Promise<unknown>) => {
+    if (busyAgent) return;
+    setBusyAgent(slug);
+    try {
+      await fn();
+      void conversationsRead.reload();
+    } catch (e) {
+      showError(new Error(`Couldn't ${what}: ${e instanceof Error ? e.message : String(e)}`));
+    } finally {
+      setBusyAgent(null);
+    }
   };
 
   const [collapsed, setCollapsed] = useState<Set<string>>(loadCollapsed);
@@ -859,7 +881,25 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
             )}
           </button>
         </div>
-        <AgentsSection view={agentsView} needs={needsBadge} fleetCount={fleetCount} onOpenView={onOpenAgents} />
+        <AgentsSection
+          view={agentsView}
+          needs={needsBadge}
+          fleetCount={fleetCount}
+          onOpenView={onOpenAgents}
+          // an older box can't list conversations: its agent rows open the profile, as they always did
+          conversations={
+            conversationsRead.unsupported
+              ? undefined
+              : {
+                  list: conversationsRead.data,
+                  statusOf: conversationStatus,
+                  selectedId: selectedConversationId,
+                  busySlug: busyAgent,
+                  onOpen: (slug, sessionId) => void runConversationAction(slug, "open that conversation", () => openConversation(slug, sessionId)),
+                  onNew: (slug) => void runConversationAction(slug, "start a new conversation", () => newConversation(slug)),
+                }
+          }
+        />
         <RailCreateRow label="New workspace" shortcut={`${MOD_KEY}N`} onClick={onNewProject} />
         {/* New-session drafts whose mode is "new-project" live directly beneath
             the New workspace row that created them — they belong to no project.
@@ -1110,19 +1150,6 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
             </div>
           );
         })}
-
-        {/* The agents' own conversations (profile v5): one session row per agent, after the workspaces. */}
-        <TeamBlock
-          projects={projects}
-          statusFor={statusFor}
-          selected={activeProjectName ? { session: activeProjectName, index: activeWindowByProject[activeProjectName] } : null}
-          selectable={rowsSelectable}
-          onActivate={(session, index) => {
-            const proj = projects.find((p) => p.tmuxSession === session);
-            if (proj) void activateWindow(proj, index);
-          }}
-          onError={showError}
-        />
       </div>
 
       <div className="mt-auto p-2 border-t border-border">
@@ -1269,47 +1296,6 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
 });
 
 // ---- BET-414 row primitives ----
-
-// Map a window's live status to the SessionRow dot variant + tooltip. The dot
-// is the row's status signal, and the variant is REQUIRED (BET-536 C4 applies
-// to the dot) — an undefined status still resolves to the bare `--tx4` dot,
-// matching the rail's at-rest "Idle" state rather than disappearing.
-function dotFor(status: WindowStatusUI | undefined): { variant: SessionStatus; title?: string } {
-  if (!status) return { variant: "default", title: "Idle" };
-  const kind = status.attentionKind ?? "idle";
-  const isBlocking =
-    status.attention && (kind === "question" || kind === "permission" || kind === "blocked");
-  if (isBlocking) {
-    return {
-      variant: "att",
-      title:
-        kind === "question"
-          ? "Waiting on a question — click to answer"
-          : kind === "blocked"
-            ? "Blocked — needs a decision — click to view"
-            : "Waiting on permission — click to approve or deny",
-    };
-  }
-  if (status.attention && !status.running) {
-    // A finished-but-unseen window is a SUCCESS state, so it takes the `--ok`
-    // green dot. It used to take amber `--warn`, which in light mode
-    // (`#6E6200`) reads as almost the same muted olive-grey as the at-rest
-    // `--tx4` dot (`#8A8275`) — the two states were indistinguishable at 7px.
-    return { variant: "ok", title: "Done — click to view" };
-  }
-  if (status.running) {
-    // BET-791: the model-authored progress label (when a working turn names
-    // its step) rides the same title tooltip the subagent count already uses
-    // for the same "say more about a running window" reason — no new slot.
-    const label = status.progressLabel?.trim() ? ` · ${status.progressLabel}` : "";
-    const subs =
-      status.subagents > 0
-        ? ` · ${status.subagents} subagent${status.subagents === 1 ? "" : "s"}`
-        : "";
-    return { variant: "run", title: `Running${label}${subs}` };
-  }
-  return { variant: "default", title: "Idle" };
-}
 
 // Age text + staleness for the SessionRow age slot. Fresh ages render
 // visible; a stale age is `visibility:hidden` at rest and SessionRow reveals
@@ -1489,116 +1475,6 @@ function WindowRow({
       }
       onRequestDelete={onClose}
     />
-  );
-}
-
-// One Team row: the session row of an agent's conversation — dot · name · age, the same dot as any session. The dot comes from the
-// window's live status (which already counts the agent's running tasks), so there is no second status kind; no badge (profile v5).
-function TeamRow({
-  agent,
-  status,
-  selected,
-  onOpen,
-}: {
-  agent: AgentInfo;
-  status: WindowStatusUI | undefined;
-  selected: boolean;
-  onOpen: () => void;
-}) {
-  const dot = dotFor(status);
-  const age = useAge(status);
-  return (
-    <div
-      data-testid="team-row"
-      data-slug={agent.slug}
-      role="presentation"
-      onKeyDown={(e) => {
-        if (e.key !== "Enter" && e.key !== " ") return;
-        e.preventDefault();
-        e.stopPropagation();
-        onOpen();
-      }}
-    >
-      <RailSessionRow
-        status={dot.variant}
-        statusTitle={dot.title}
-        selected={selected}
-        name={agent.name || agent.slug}
-        marquee
-        age={age.text}
-        ageStale={age.stale}
-        title={`${agent.description || agent.name} · ${dot.title ?? "Idle"}`}
-        tabIndex={0}
-        ariaSelected={selected}
-        onClick={onOpen}
-      />
-    </div>
-  );
-}
-
-/**
- * The Team section (profile v5): the agents' own conversations, each a session row in the agents' tmux session. A row selects its
- * window when the agent has one (found by the stored conversation, not by name); otherwise the box makes it first. A refusal is
- * reported, never swallowed.
- */
-export function TeamBlock({
-  projects,
-  statusFor,
-  selected,
-  selectable,
-  onActivate,
-  onError,
-}: {
-  projects: ReadonlyArray<Project>;
-  statusFor: (session: string, index: number) => WindowStatusUI | undefined;
-  selected: { session: string; index: number } | null;
-  selectable: boolean;
-  onActivate: (session: string, index: number) => void;
-  onError: (e: unknown) => void;
-}) {
-  const { agents } = usePackageAgents();
-  const windows = projects.find((p) => p.tmuxSession === AGENTS_TMUX_SESSION)?.windows;
-  const chats = useAgentChats(teamWindowsKey(windows));
-  const [opening, setOpening] = useState<string | null>(null);
-  const rows = teamAgents(agents);
-  if (rows.length === 0) return null;
-
-  const open = async (agent: AgentInfo, window_: TmuxWindow | null) => {
-    if (window_) {
-      onActivate(AGENTS_TMUX_SESSION, window_.index);
-      return;
-    }
-    if (opening) return;
-    setOpening(agent.slug);
-    try {
-      const r = await window.api.agentsOpenChat({ slug: agent.slug });
-      await openChatWindow(r.tmuxSession, r.windowIndex);
-    } catch (e) {
-      onError(e);
-    } finally {
-      setOpening(null);
-    }
-  };
-
-  return (
-    <div className="mb-4" data-testid="team-section">
-      <h3 className="m-0 px-1 py-1 text-micro font-semibold uppercase tracking-wider text-text-quiet">Team</h3>
-      <div className="space-y-px" role="group" aria-label="Team">
-        {rows.map((a) => {
-          const w = windowOfAgent(windows, chats?.[a.slug]);
-          return (
-            <div key={a.slug} aria-busy={opening === a.slug || undefined} className={opening === a.slug ? "opacity-60" : undefined}>
-              <TeamRow
-                agent={a}
-                status={w ? statusFor(AGENTS_TMUX_SESSION, w.index) : undefined}
-                selected={selectable && !!w && selected?.session === AGENTS_TMUX_SESSION && selected.index === w.index}
-                onOpen={() => void open(a, w)}
-              />
-            </div>
-          );
-        })}
-      </div>
-    </div>
   );
 }
 

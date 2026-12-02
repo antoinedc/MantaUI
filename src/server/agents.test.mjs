@@ -499,7 +499,7 @@ test("openChat: creates the session and tmux session first time, stores the id, 
     await f.engine.init();
     const first = await f.engine.openChat({ slug: "dev" });
     assert.deepEqual(first, { tmuxSession: "manta-agents", windowIndex: 0 });
-    assert.deepEqual(f.calls.createSession, [{ directory: join(f.root, "dev", "home"), agent: "agent-dev", title: "Dev" }]);
+    assert.deepEqual(f.calls.createSession, [{ directory: join(f.root, "dev", "home"), agent: "agent-dev" }]);
     assert.equal(f.calls.newSession.length, 1);
     assert.equal(f.calls.newWindow.length, 0, "newWindow cannot create the tmux session");
     assert.equal(f.calls.newSession[0].name, "manta-agents");
@@ -791,7 +791,7 @@ test("dispatch refuses the lead; openChat for the lead creates a session with NO
     await assert.rejects(f.engine.dispatch({ sessionId: "ses_p", directory: "/repo", slug: "manta", text: "@manta hi" }), /Manta already leads this chat/);
     assert.equal(f.calls.startJob.length, 0);
     await f.engine.openChat({ slug: "manta" });
-    assert.deepEqual(f.calls.createSession, [{ directory: join(f.root, "manta", "home"), title: "Manta" }]);
+    assert.deepEqual(f.calls.createSession, [{ directory: join(f.root, "manta", "home") }]);
     assert.ok(!("agent" in f.calls.createSession[0]));
     await f.engine.openChat({ slug: "dev" });
     assert.equal(f.calls.createSession[1].agent, "agent-dev", "a specialist's chat still runs its own agent");

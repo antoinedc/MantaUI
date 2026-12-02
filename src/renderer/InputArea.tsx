@@ -33,7 +33,7 @@ import {
   type Attachment,
   resolveActiveModel,
 } from "./chatShared";
-import { baseModelId, isFastModelId, shortModelName } from "./chatUtils";
+import { baseModelId, composerResources, isFastModelId, shortModelName } from "./chatUtils";
 import { ModelPicker } from "./ModelPicker";
 import { MeasureColumn } from "./MeasureColumn";
 import {
@@ -155,6 +155,7 @@ export function InputArea({
   setChatAutoAllow,
   showHandoffMode = false,
   agentChat = false,
+  webhookCount = 0,
   metaHint,
   voice,
   models,
@@ -238,9 +239,12 @@ export function InputArea({
   // toggle. Chat sessions only — the CTO conversation shares this composer and
   // has nothing to hand off.
   showHandoffMode?: boolean;
-  // An agent's conversation (profile v5): no plan chip, trust row or schedules / secrets / webhooks buttons. The model picker, voice,
-  // attachments, the usage dial, `@` / `/` and Send / Stop stay: it composes like any session.
+  // An agent's conversation (profile v5): no plan chip, trust row or secrets button; ⏰ schedules and 🪝 webhooks only while the
+  // conversation has one (`composerResources`). The model picker, voice, attachments, the usage dial, `@` / `/` and Send / Stop stay:
+  // it composes like any session.
   agentChat?: boolean;
+  /** How many inbound webhooks wake this session (an agent's conversation shows 🪝 only while there is one). */
+  webhookCount?: number;
   // A routine run replaces the dial + ⏰/🔑/🪝 toolbar (they act on a chat window a run does not have) with one hint line.
   metaHint?: string;
   // The whole voice hook result (BET-836): the recording session state
@@ -337,6 +341,7 @@ export function InputArea({
     onBackgroundChange: (v: boolean) => void;
   };
 }) {
+  const resources = composerResources({ agentChat, scheduleCount, webhookCount });
   const { voiceEnabled, voiceRecording, voiceProcessing, voiceAnnouncement } =
     voice;
   const {
@@ -784,12 +789,13 @@ export function InputArea({
               ↓ {Math.round(optSavingPct)}% <span className="tx-faint">this conversation</span>
             </span>
           )}
-          {!agentChat && (
+          {(resources.schedules || resources.secrets || resources.webhooks) && (
             <SessionToolbar
               scheduleCount={scheduleCount}
               onSchedules={onSchedules}
               onSecrets={onSecrets}
               onWebhooks={onWebhooks}
+              show={resources}
             />
           )}
         </span>

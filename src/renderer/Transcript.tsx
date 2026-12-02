@@ -100,6 +100,8 @@ export type TranscriptContext = {
   // tail right after the todo checklist. Built by ChatPanel over the session's
   // pinned handoff records.
   handoffCards?: React.ReactNode;
+  // A continued agent conversation's "Earlier part" fold, rendered at the very top of the transcript (above "Load earlier messages").
+  earlierPart?: React.ReactNode;
   // BET-837: the pending voice-note row (upload/transcribe in flight) renders
   // here — after the message list, before the working indicator. When it
   // resolves into a real note it lands as a VoicePlayer on its message row.
@@ -239,6 +241,7 @@ export function LoadEarlierHeader({
 // inset column.
 const LoadEarlier = ({ context }: { context: TranscriptContext }) => (
   <div style={{ ...TRANSCRIPT_INSET, paddingTop: "var(--sp-6)" }}>
+    {context.earlierPart && <ErrorBoundary><div className="pb-3">{context.earlierPart}</div></ErrorBoundary>}
     <LoadEarlierHeader
       showLoadEarlier={context.showLoadEarlier}
       loadingEarlier={context.loadingEarlier}
@@ -506,6 +509,8 @@ export type TranscriptProps = {
   backgroundCards?: ReadonlyArray<BackgroundCard>;
   // Handoff cards, mounted in the tail after the todo checklist (see TranscriptContext.handoffCards).
   handoffCards?: React.ReactNode;
+  // The continued conversation's "Earlier part" fold (see TranscriptContext.earlierPart).
+  earlierPart?: React.ReactNode;
   // Manta's "this might deserve an agent" offers: each card sits under the message that carried the handoff that completed the third
   // (`anchorMessageId`); an anchor that isn't a drawn row (an older, unloaded message) falls back to the last row.
   suggestionCards?: ReadonlyArray<{ id: string; anchorMessageId: string; node: React.ReactNode }>;
@@ -556,6 +561,7 @@ export function Transcript({
   planCard,
   backgroundCards,
   handoffCards,
+  earlierPart,
   suggestionCards,
   scrollerElRef,
   followingRef,
@@ -766,6 +772,7 @@ export function Transcript({
     onRejectQuestion,
     planCard,
     handoffCards,
+    earlierPart,
     pendingVoiceNote,
     onRetryVoiceNote,
   };

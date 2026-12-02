@@ -660,6 +660,7 @@ const handoffEngine = createProductionHandoff({
   isCtoConversationSession: (sid) => ctoConversation.isConversationSession(sid),
   contextLimitFor,
   onLinksChanged: () => sessionStatusRef.current?.linksChanged(),
+  onConversationReplaced: (pred, succ) => agentsEngine.conversationReplaced(pred, succ),
   constraints: { snapshot: () => optimizerConstraints.snapshot() },
   extractConstraints: (sid, opts) => extractAndStoreConstraints(sid, opts),
   // Cold-cache handoff (spec B1): the Summary model ONLY when its status is `ok`
@@ -2799,6 +2800,8 @@ const agentSuggestions = createAgentSuggestions({
 });
 const agentsEngine = createAgentsEngine({
   suggestions: agentSuggestions,
+  successorOf: (sid) => handoffEngine.successorOf(sid), // a conversation continued after a handoff is one entry in its agent's list
+  chainOf: (sid) => handoffEngine.chainOf(sid), // … and deleting it deletes every part of the chain
   projectSummaries: {
     viewAll: async () => (projectSummariesWriter ? projectSummariesWriter.viewAll() : {}),
     refresh: async (slug) => (projectSummariesWriter ? projectSummariesWriter.refresh(slug) : { ok: false, error: "The summaries are still starting up — try again in a moment." }),
@@ -4524,6 +4527,8 @@ const stopOpencodePump = oc.subscribeEvents((raw) => {
     if (evt.type === "session.deleted" && evt.properties?.sessionID) commandCorrelator.forgetSession(evt.properties.sessionID);
     // A deleted session's provenance tombstone starts its (long) retirement clock: the pruner asks opencode about it next.
     if (evt.type === "session.deleted") noteInternalSessionDeleted(evt.properties?.sessionID);
+    // An agent's recorded conversation was deleted: its chat record moves to the newest one left (or goes). Not a user action: logged, never thrown.
+    if (evt.type === "session.deleted") agentsEngine.conversationDeleted(evt.properties?.sessionID).catch((e) => console.warn("[agents] couldn't move the chat record off a deleted conversation:", e?.message ?? e));
     // Shared knowledge: a deleted session's capture tracking is dropped (the adapted lifecycle event is the reliable signal).
     if (evt.type === "session.deleted") knowledgeEngine.observeRaw(evt);
     try {

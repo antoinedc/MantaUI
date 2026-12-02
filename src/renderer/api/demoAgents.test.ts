@@ -113,6 +113,20 @@ describe("demoAgents", () => {
     expect(demoResearchLine.sources.filter((x) => x.private).map((x) => x.id)).toEqual(["bookface", "bookface-posts"]);
   });
 
+  describe("the conversations' demo answer", () => {
+    afterEach(() => window.history.pushState({}, "", "/"));
+    it("served only with `&conversations` (otherwise the channel reads as an older box), so the committed agents-* baselines don't move", async () => {
+      window.history.pushState({}, "", "/?demo&state=agents");
+      expect(await demoAgentsApi.agentsConversations()).toBeNull();
+      window.history.pushState({}, "", "/?demo&state=agents&conversations");
+      const got = await demoAgentsApi.agentsConversations();
+      expect(got!.conversations.filter((c) => c.slug === "manta")).toHaveLength(5);
+      expect(got!.conversations.some((c) => c.parts > 1)).toBe(true);
+      expect(got!.conversations.some((c) => (c.projects?.length ?? 0) > 1)).toBe(true);
+      expect(got!.conversations.some((c) => c.projects?.length === 0)).toBe(true);
+    });
+  });
+
   describe("the refresh icon's demo answer", () => {
     afterEach(() => {
       vi.useRealTimers();

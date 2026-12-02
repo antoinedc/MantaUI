@@ -96,21 +96,21 @@ describe("reviewPart", () => {
 
 describe("tabs", () => {
   const ids = (p: object) => profileTabs(p).map((t) => t.id);
-  it("lists Overview, Skills, Seats, Learned, History, Research, Settings — in that order", () => {
-    expect(ids({ learned: [] })).toEqual(["overview", "skills", "seats", "learned", "history", "research", "settings"]);
+  it("lists Overview, Conversations, Skills, Seats, Learned, History, Research, Settings — in that order", () => {
+    expect(ids({ learned: [] })).toEqual(["overview", "conversations", "skills", "seats", "learned", "history", "research", "settings"]);
   });
-  it("Learned only when the box sends the agent's rules (even none) and never for the lead; the Architect has no Seats", () => {
-    expect(ids({})).toEqual(["overview", "skills", "seats", "history", "research", "settings"]);
-    expect(ids({ learned: [], info: { role: "lead" } })).toEqual(["overview", "skills", "seats", "history", "research", "settings"]);
+  it("Learned only when the box sends the agent's rules (even none) and never for the lead; the Architect has no Seats and no Conversations (it has none of its own)", () => {
+    expect(ids({})).toEqual(["overview", "conversations", "skills", "seats", "history", "research", "settings"]);
+    expect(ids({ learned: [], info: { role: "lead" } })).toEqual(["overview", "conversations", "skills", "seats", "history", "research", "settings"]);
     expect(ids({ learned: [], info: { role: "architect" } })).toEqual(["overview", "skills", "learned", "history", "research", "settings"]);
-    expect(ids({ info: { role: "specialist" } })).toEqual(["overview", "skills", "seats", "history", "research", "settings"]);
+    expect(ids({ info: { role: "specialist" } })).toEqual(["overview", "conversations", "skills", "seats", "history", "research", "settings"]);
   });
   it("there is no Tests tab: the trial runs are part of History", () => {
     expect(ids({ learned: [], trials: [{}] })).not.toContain("tests");
   });
   it("arrows move with wrap, Home and End jump, anything else is not a tab key", () => {
     const all = ids({ learned: [] }) as ProfileTab[];
-    expect(nextTab("overview", "ArrowRight", all)).toBe("skills");
+    expect(nextTab("overview", "ArrowRight", all)).toBe("conversations");
     expect(nextTab("settings", "ArrowRight", all)).toBe("overview");
     expect(nextTab("overview", "ArrowLeft", all)).toBe("settings");
     expect(nextTab("seats", "Home", all)).toBe("overview");
