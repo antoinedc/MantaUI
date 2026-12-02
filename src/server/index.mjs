@@ -2823,6 +2823,8 @@ const agentsEngine = createAgentsEngine({
   },
   taskQuestions,
   routines: routinesEngine, // the monthly refresh routines (agent screens §5.4)
+  // who authored a prompt message: the lead leads a routine run's chat only after a `user`-origin message (the composer's), never an automated send
+  readPromptOrigin: (messageID) => promptOrigins.readStrict(messageID),
   // Fleet → Projects (§13.2): the enabled routines and scheduled tasks, each with its folder — a scheduled task's is its chat's (the cached session→directory lookup)
   scheduledWork: async () => {
     const work = await routinesEngine.scheduledWork();

@@ -750,7 +750,7 @@ const NOT_LED_WHY = {
   cto: "this is the CTO conversation",
   agentChat: "this is an agent's own conversation",
   runLive: "this is a routine run's chat and the run is still going",
-  runQuiet: "this is a routine run's chat; Manta leads it once the run has ended and you have written in it",
+  runQuiet: "this is a routine run's chat; Manta leads it once the run has ended and you have written in it yourself",
   runGone: "this is a routine run's chat, and its run is no longer on this box",
 };
 const withWhy = (sentence, why) => (why ? `${sentence}: ${why}` : sentence);
@@ -1245,7 +1245,8 @@ export function createAgentsEngine({
   countProjectPages = null, // (projectSlug) → knowledge pages of that project (a count only); slow or failing reads as unknown
   countTimeoutMs = 500,
   sharingOf = null, // (projectSlug) → "share-and-read" | "read-only" | "private": what a seat's memory scope reads
-  routines = null, // the routines engine: createInternal / update / remove / get — the monthly refresh routines
+  routines = null, // the routines engine: createInternal / update / remove / get — the monthly refresh routines; runFacts(runId) for the takeover check
+  readPromptOrigin = null, // (messageID) → {origin, sessionID} | null (no record); THROWS when the record can't be read — who authored a prompt message (promptOrigins.readStrict)
   onFleetChanged = () => {}, // a hint that the fleet read model changed (the Fleet page refetches)
   suggestions = null, // the agent-suggestion counter (agentSuggestions.mjs): `noteHandoff` is told of every accepted new task for Dev; its work is in the background
   fleetSessions = null, // () → { projects, statusOf(sessionId) } | null: the box's session tree (each project's `tree`) and per-session status — Fleet rows are working sessions
@@ -2388,12 +2389,15 @@ export function createAgentsEngine({
   /**
    * Has the person taken over a routine run's chat? A run's session is marked internal while the run works, so the lead never leads
    * it; it is led once the run is OVER and the person has written in it. `{ kind: "led" }` only when the run is in a terminal state in
-   * the routines store AND the chat holds a user message created after the run ended that is not one of the routines engine's own
-   * prompts (a late-arriving opening prompt or re-prompt is still the engine's). `not-led` carries the reason; `unknown` when a fact
-   * can't be read (no routines engine, an unreadable store or timeline, an ended run with no end time) — never a guess.
+   * the routines store AND the chat holds a user message created after the run ended with POSITIVE evidence that the person wrote
+   * it: a `user` origin recorded for that message in this session (promptOrigins — stamped only by the composer's `opencode:prompt`
+   * handler). A scheduled prompt, a peer message, a webhook, a job's or the CTO's post and the engine's own prompts carry another
+   * origin or none, so they never qualify, and a sender added later is not the person until it is made one on purpose.
+   * `not-led` carries the reason; `unknown` when a fact can't be read (no routines engine, an unreadable store, timeline or origin
+   * record, an ended run with no end time) — never a guess.
    */
   async function routineChatTakenOver(sessionID, runId) {
-    if (typeof routines?.runFacts !== "function" || typeof oc.listRawTimeline !== "function") return { kind: "unknown" };
+    if (typeof routines?.runFacts !== "function" || typeof oc.listRawTimeline !== "function" || typeof readPromptOrigin !== "function") return { kind: "unknown" };
     try {
       const facts = await routines.runFacts(runId);
       if (!facts) return { kind: "not-led", why: NOT_LED_WHY.runGone }; // pruned (only an old, read run is) or its routine was deleted
@@ -2402,9 +2406,12 @@ export function createAgentsEngine({
       if (!Number.isFinite(facts.endedAt)) return { kind: "unknown" };
       const records = await oc.listRawTimeline(sessionID, { type: "user", maxPages: 1 }); // the newest user records
       if (!Array.isArray(records)) return { kind: "unknown" };
-      const engineTexts = new Set((Array.isArray(facts.engineTexts) ? facts.engineTexts : []).map((t) => String(t).trim()));
-      const wrote = records.some((r) => Number(r?.time?.created) > facts.endedAt && !engineTexts.has(String(r?.text ?? "").trim()));
-      return wrote ? { kind: "led" } : { kind: "not-led", why: NOT_LED_WHY.runQuiet, volatile: true };
+      for (const r of records) {
+        if (!(Number(r?.time?.created) > facts.endedAt) || typeof r?.id !== "string") continue;
+        const rec = await readPromptOrigin(r.id); // throws when the record can't be read: the answer is then unknown, below
+        if (rec && rec.origin === "user" && rec.sessionID === sessionID) return { kind: "led" };
+      }
+      return { kind: "not-led", why: NOT_LED_WHY.runQuiet, volatile: true };
     } catch (e) {
       log.warn?.(`[agents] couldn't read the run behind ${sessionID}: ${e?.message ?? e}`);
       return { kind: "unknown" };

@@ -21,7 +21,6 @@ const ROUTINE_ID = "7c14e051";
 const RONDA = "ronda-0f9e8d7c6b";
 const ENDED_AT = 10_000;
 const OPENING = "You are running the scheduled routine ronda #549 MCP tool errors. Do the check, then call routine_report.";
-const REPROMPT = "You finished without calling routine_report. Call it now with your result.";
 
 const user = (id, text, created) => ({ id, type: "user", text, time: { created } });
 
@@ -43,10 +42,13 @@ async function fixture() {
     messages: {},
     sessions: { [RUN_SES]: { id: RUN_SES, directory: rondaDir, metadata: { manta: { internal: true, routineId: ROUTINE_ID, runId: RUN_ID } } } },
     // what the routines engine knows about each run, and what its session holds as user records
-    runs: { [RUN_ID]: { status: "done", ended: true, endedAt: ENDED_AT, sessionID: RUN_SES, engineTexts: [OPENING, REPROMPT] } },
+    runs: { [RUN_ID]: { status: "done", ended: true, endedAt: ENDED_AT, sessionID: RUN_SES } },
     users: { [RUN_SES]: [user("u1", OPENING, 1_000), user("u2", "Move the ronda work to the Manta agents.", 20_000)] },
+    // who authored a message (the box's prompt-origin record): only the composer's send is `user`; everything else has another origin or none
+    origins: new Map([["u2", { origin: "user", sessionID: RUN_SES }]]),
     factsThrow: false,
     usersThrow: false,
+    originsThrow: false,
     managed: false,
     records: [],
     seq: 0,
@@ -91,6 +93,10 @@ async function fixture() {
         if (world.factsThrow) throw new Error("routines store unreadable");
         return world.runs[runId] ?? null;
       },
+    },
+    readPromptOrigin: (messageID) => {
+      if (world.originsThrow) throw new Error("the prompt-origin store is unavailable");
+      return world.origins.get(messageID) ?? null;
     },
     delegate,
     tmux: { listProjects: async () => [], newWindow: async () => ({ windowIndex: 3 }), newSession: async () => ({ windowIndex: 0 }), restampSessionId: async () => {} },
@@ -163,7 +169,7 @@ test("a run that is still going is not led, however much the user has written; b
   const f = await fixture();
   try {
     for (const status of ["queued", "running", "needs_input"]) {
-      f.world.runs[RUN_ID] = { status, ended: false, endedAt: null, sessionID: RUN_SES, engineTexts: [OPENING, REPROMPT] };
+      f.world.runs[RUN_ID] = { status, ended: false, endedAt: null, sessionID: RUN_SES };
       assert.equal(await f.engine.classifySession(RUN_SES), "not-led", status);
       assert.deepEqual(await f.engine.handoff(hCall(f)), { ok: false, error: live("this is a routine run's chat and the run is still going") }, status);
       assert.deepEqual(await f.engine.chatProjects(pCall(f)), { ok: false, error: `${OWN_CHAT_ONLY}: this is a routine run's chat and the run is still going` }, status);
@@ -174,20 +180,47 @@ test("a run that is still going is not led, however much the user has written; b
   }
 });
 
-test("a finished run nobody has written in is not led — the engine's own prompts are not the user", async () => {
+test("a finished run nobody has written in is not led — a message after the end counts only with a recorded user origin", async () => {
   const f = await fixture();
   try {
-    const why = "this is a routine run's chat; Manta leads it once the run has ended and you have written in it";
+    const why = "this is a routine run's chat; Manta leads it once the run has ended and you have written in it yourself";
     // only the opening prompt, sent before the run ended
     f.world.users[RUN_SES] = [user("u1", OPENING, 1_000)];
     assert.equal(await f.engine.classifySession(RUN_SES), "not-led");
     assert.deepEqual(await f.engine.handoff(hCall(f)), { ok: false, error: live(why) });
-    // the user wrote while the run was still going: it is not a message after the end
-    f.world.users[RUN_SES] = [user("u1", OPENING, 1_000), user("u2", "keep it short", 9_999)];
+    // a person's message written while the run was still going is not a message after the end
+    f.world.origins.set("u3", { origin: "user", sessionID: RUN_SES });
+    f.world.users[RUN_SES] = [user("u1", OPENING, 1_000), user("u3", "keep it short", 9_999)];
     assert.equal(await f.engine.classifySession(RUN_SES), "not-led");
-    // a prompt of the engine that landed after the run ended (an uncertain send that arrived late) is still the engine's
-    f.world.users[RUN_SES] = [user("u1", OPENING, 20_000), user("u2", `${REPROMPT}\n`, 21_000)];
+    // a message after the end with NO origin record at all (an older message, or a sender that records nothing) is not the person's
+    f.world.users[RUN_SES] = [user("u1", OPENING, 1_000), user("u4", "hello", 20_000)];
     assert.equal(await f.engine.classifySession(RUN_SES), "not-led");
+    // a user record written for the same message id in ANOTHER session proves nothing here
+    f.world.origins.set("u4", { origin: "user", sessionID: "ses_elsewhere" });
+    assert.equal(await f.engine.classifySession(RUN_SES), "not-led");
+    assert.equal(started(f).length, 0);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("automated sends after the run ended never make the chat led: a scheduled prompt, a peer message, a webhook, a job, the CTO, a suggestion, an unknown sender", async () => {
+  const f = await fixture();
+  try {
+    const why = "this is a routine run's chat; Manta leads it once the run has ended and you have written in it yourself";
+    const senders = ["schedule", "peer", "webhook", "job", "routine", "cto", "plugin", "unknown"];
+    f.world.users[RUN_SES] = [user("u1", OPENING, 1_000), ...senders.map((origin, i) => user(`a_${origin}`, `a ${origin} prompt with brand new text`, 20_000 + i))];
+    for (const origin of senders) f.world.origins.set(`a_${origin}`, { origin, sessionID: RUN_SES });
+    assert.equal(await f.engine.classifySession(RUN_SES), "not-led");
+    assert.deepEqual(await f.engine.handoff(hCall(f)), { ok: false, error: live(why) });
+    assert.deepEqual(await f.engine.chatProjects(pCall(f)), { ok: false, error: `${OWN_CHAT_ONLY}: ${why}` });
+    assert.deepEqual(await f.engine.leadBrief(RUN_SES), { status: "ok", text: "", cache: false }, "still volatile: the plugin asks again");
+    // an origin string nobody has heard of is not the person either (fail closed for a sender added later)
+    f.world.origins.set("a_unknown", { origin: "somethingNew", sessionID: RUN_SES });
+    assert.equal(await f.engine.classifySession(RUN_SES), "not-led");
+    // the person then writes: led, whatever the automated sends around it
+    f.world.users[RUN_SES].push(user("u2", "Move the ronda work to the Manta agents.", 30_000));
+    assert.equal(await f.engine.classifySession(RUN_SES), "led");
     assert.equal(started(f).length, 0);
   } finally {
     await f.cleanup();
@@ -205,6 +238,10 @@ test("a fact that can't be read is unknown, never a guess", async () => {
     f.world.usersThrow = true;
     assert.equal(await f.engine.classifySession(RUN_SES), "unknown", "the chat's messages");
     f.world.usersThrow = false;
+    f.world.originsThrow = true;
+    assert.equal(await f.engine.classifySession(RUN_SES), "unknown", "the record of who wrote the message");
+    assert.deepEqual(await f.engine.leadBrief(RUN_SES), { status: "unknown" }, "an uncached 503, never a cached answer");
+    f.world.originsThrow = false;
     f.world.runs[RUN_ID] = { ...f.world.runs[RUN_ID], endedAt: null };
     assert.equal(await f.engine.classifySession(RUN_SES), "unknown", "an ended run with no end time");
     f.world.runs[RUN_ID].endedAt = ENDED_AT;
@@ -215,7 +252,18 @@ test("a fact that can't be read is unknown, never a guess", async () => {
   }
 });
 
-test("without a routines engine a routine run's chat can't be told apart from a live one: unknown", async () => {
+test("an unreadable origin store matters only when there is a message to judge", async () => {
+  const f = await fixture();
+  try {
+    f.world.originsThrow = true;
+    f.world.users[RUN_SES] = [user("u1", OPENING, 1_000)];
+    assert.equal(await f.engine.classifySession(RUN_SES), "not-led", "nothing was written after the end: not led, no need to read the store");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("without a routines engine, or without a way to read who wrote a message, a routine run's chat is unknown", async () => {
   const f = await fixture();
   try {
     const base = f.base;
@@ -238,6 +286,26 @@ test("without a routines engine a routine run's chat can't be told apart from a 
     });
     await bare.init();
     assert.equal(await bare.classifySession(RUN_SES), "unknown");
+    const noOrigins = createAgentsEngine({
+      root: join(base, "home", ".manta", "agents"),
+      home: join(base, "home"),
+      templatesDir: join(base, "templates"),
+      isGitRepo: async () => true,
+      editConfig: fakeConfigWriter({ cfg: { agent: {} }, edits: [], reloads: 0 }),
+      reload: async () => ({ ok: true, reloaded: true }),
+      log: { warn: () => {} },
+      retryDelayMs: 0,
+      oc: { listMessages: async () => [], readSession: async () => ({ state: "found", session: f.world.sessions[RUN_SES] }), listRawTimeline: async () => f.world.users[RUN_SES] },
+      routines: { runFacts: async (id) => f.world.runs[id] },
+      delegate: { loadRecords: async () => [], loadRecordsStrict: async () => [] },
+      tmux: {},
+      isManagedSession: async () => false,
+      isCtoSessionStrict: async () => false,
+      autonomyPolicy: async () => MODES.balanced,
+      syncState: { refreshNow: async () => {} },
+    });
+    await noOrigins.init();
+    assert.equal(await noOrigins.classifySession(RUN_SES), "unknown", "the engine has no origin reader wired");
   } finally {
     await f.cleanup();
   }
@@ -249,7 +317,7 @@ test("a run that is gone from the routines store, or a session that isn't the ru
     delete f.world.runs[RUN_ID];
     assert.equal(await f.engine.classifySession(RUN_SES), "not-led");
     assert.deepEqual(await f.engine.handoff(hCall(f)), { ok: false, error: live("this is a routine run's chat, and its run is no longer on this box") });
-    f.world.runs[RUN_ID] = { status: "done", ended: true, endedAt: ENDED_AT, sessionID: "ses_another", engineTexts: [] };
+    f.world.runs[RUN_ID] = { status: "done", ended: true, endedAt: ENDED_AT, sessionID: "ses_another" };
     assert.equal(await f.engine.classifySession(RUN_SES), "not-led", "the run records another session");
   } finally {
     await f.cleanup();
@@ -298,10 +366,10 @@ test("lead brief: a routine chat not led YET answers cache:false (the plugin mus
   const f = await fixture();
   try {
     // the run is live
-    f.world.runs[RUN_ID] = { status: "running", ended: false, endedAt: null, sessionID: RUN_SES, engineTexts: [OPENING, REPROMPT] };
+    f.world.runs[RUN_ID] = { status: "running", ended: false, endedAt: null, sessionID: RUN_SES };
     assert.deepEqual(await f.engine.leadBrief(RUN_SES), { status: "ok", text: "", cache: false }, "run live");
     // the run is over, nobody has written yet
-    f.world.runs[RUN_ID] = { status: "done", ended: true, endedAt: ENDED_AT, sessionID: RUN_SES, engineTexts: [OPENING, REPROMPT] };
+    f.world.runs[RUN_ID] = { status: "done", ended: true, endedAt: ENDED_AT, sessionID: RUN_SES };
     f.world.users[RUN_SES] = [user("u1", OPENING, 1_000)];
     assert.deepEqual(await f.engine.leadBrief(RUN_SES), { status: "ok", text: "", cache: false }, "run over, nobody wrote");
     // the person writes: the very next ask gets the brief
@@ -320,7 +388,7 @@ test("lead brief: a routine chat not led YET answers cache:false (the plugin mus
     delete f.world.runs[RUN_ID];
     assert.deepEqual(await f.engine.leadBrief(RUN_SES), { status: "ok", text: "" }, "a run that is gone for good");
     // an unreadable fact is still "try again" (503), never a cached answer
-    f.world.runs[RUN_ID] = { status: "done", ended: true, endedAt: ENDED_AT, sessionID: RUN_SES, engineTexts: [] };
+    f.world.runs[RUN_ID] = { status: "done", ended: true, endedAt: ENDED_AT, sessionID: RUN_SES };
     f.world.factsThrow = true;
     assert.deepEqual(await f.engine.leadBrief(RUN_SES), { status: "unknown" });
   } finally {

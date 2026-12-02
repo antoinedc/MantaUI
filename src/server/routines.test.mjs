@@ -875,7 +875,7 @@ test("a deleted run session fails the run; events for other sessions and termina
   assert.equal(w.run(run.id).status, "failed");
 });
 
-test("runFacts: what a taken-over chat is judged by — status, end time, the session, the engine's own prompts; no run is null", async () => {
+test("runFacts: what a taken-over chat is judged by — status, end time, the session; no run is null", async () => {
   const { w, run } = await runningRoutine();
   const live = await w.engine.runFacts(run.id);
   assert.equal(live.ended, false);
@@ -886,9 +886,6 @@ test("runFacts: what a taken-over chat is judged by — status, end time, the se
   await w.settle(run.sessionID);
   const over = await w.engine.runFacts(run.id);
   assert.deepEqual({ status: over.status, ended: over.ended, endedAt: over.endedAt }, { status: "done", ended: true, endedAt: w.t });
-  assert.equal(over.engineTexts.length, 2);
-  assert.equal(over.engineTexts[0], w.prompts[0].text, "the opening prompt the engine sent");
-  assert.equal(over.engineTexts[1], "You finished without calling routine_report. Call it now with your result.");
   assert.equal(await w.engine.runFacts("nope"), null);
 });
 

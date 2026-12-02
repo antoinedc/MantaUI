@@ -149,3 +149,27 @@ test("getRecord returns the origin AND the session it was recorded for", async (
     assert.equal(store.getRecord("msg_none"), null);
   });
 });
+
+test("readStrict: a record, no record (null) and an unreadable store (throws) are three different answers; a record survives a restart", async (t) => {
+  // an unavailable store is NOT "no record": the caller must answer unknown, not "not user-authored"
+  const inert = createPromptOrigins({ sqliteModule: null, warn: () => {} });
+  assert.throws(() => inert.readStrict("msg_1"), /unavailable/);
+  assert.equal(inert.getRecord("msg_1"), null, "the lenient reader still collapses both into null");
+  if (!hasSqlite) return t.skip("node:sqlite unavailable");
+  const dir = mkdtempSync(join(tmpdir(), "manta-origins-strict-"));
+  const path = join(dir, "knowledge", "state.sqlite");
+  try {
+    const first = createPromptOrigins({ path, warn: () => {} });
+    first.record({ messageID: "msg_1", sessionID: "ses_a", origin: "user" });
+    first.record({ messageID: "msg_2", sessionID: "ses_a", origin: "schedule" });
+    first.close();
+    const second = createPromptOrigins({ path, warn: () => {} }); // a server restart: a new store over the same file
+    assert.deepEqual(second.readStrict("msg_1"), { origin: "user", sessionID: "ses_a" });
+    assert.deepEqual(second.readStrict("msg_2"), { origin: "schedule", sessionID: "ses_a" });
+    assert.equal(second.readStrict("msg_none"), null);
+    second.close();
+    assert.throws(() => second.readStrict("msg_1"), /unavailable/, "a closed store is inert, not empty");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
