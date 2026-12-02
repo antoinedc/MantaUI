@@ -150,7 +150,11 @@ function useResourceCard<T>({
   return { items, setItems, error, setError, refresh };
 }
 
-export function useSessionResources(sessionId: string, isActive: boolean): SessionResources {
+/**
+ * `pollWebhooks`: also poll the inbound webhooks in the background, so a button that appears only while one exists (an agent's
+ * conversation) knows without the card being open. Other sessions poll them only while the card is open.
+ */
+export function useSessionResources(sessionId: string, isActive: boolean, { pollWebhooks = false }: { pollWebhooks?: boolean } = {}): SessionResources {
   // One piece of state governs all three cards (at most one open — see the
   // type comment).
   const [openPanel, setOpenPanel] = useState<PanelName | null>(null);
@@ -187,7 +191,7 @@ export function useSessionResources(sessionId: string, isActive: boolean): Sessi
   // Refetch-driven like schedules/secrets.
   const webhooks = useResourceCard<WebhookMeta>({
     panelName: "webhooks", sessionId, isActive, openPanel, setOpenPanel,
-    fetch: (sid) => window.api.webhookList(sid), empty: [], backgroundPoll: false,
+    fetch: (sid) => window.api.webhookList(sid), empty: [], backgroundPoll: pollWebhooks,
     unreachable: "webhook server unreachable",
   });
 

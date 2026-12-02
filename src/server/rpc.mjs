@@ -2920,6 +2920,8 @@ export function buildHandlers({
     "agents:settings-set": (input) => agentsCall("settings-set", (a) => a.settingsSet(input)),
     "agents:clear-chat": (input) => agentsCall("clear-chat", (a) => a.clearChat(input)),
     "agents:chats": () => agentsCall("chats", (a) => a.chats()),
+    // every conversation of every agent (the sidebar rows, the profile's Conversations tab, the Conversations page); `lines` adds each one's last line
+    "agents:conversations": (input) => agentsCall("conversations", (a) => a.conversations({ lines: input?.lines === true })),
     "agents:approved-models": () => agentsCall("approved-models", (a) => a.approvedModels()),
     // Phase 4 (Manta creates and edits agents): the card's lookup and its three buttons. A refusal is a sentence (AgentError).
     "agents:change-for": (input) => agentsCall("change-for", (a) => a.forCall(input)),

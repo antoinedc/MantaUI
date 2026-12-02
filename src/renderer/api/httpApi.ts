@@ -1370,6 +1370,7 @@ export const httpApi: Api = {
   agentsSettingsSet: (input) => rpc(IPC.agentsSettingsSet, input),
   agentsClearChat: (input) => rpc(IPC.agentsClearChat, input),
   agentsChats: () => rpc(IPC.agentsChats),
+  agentsConversations: (input) => rpc(IPC.agentsConversations, input),
   agentsApprovedModels: () => rpc(IPC.agentsApprovedModels),
   agentsAutonomyGet: () => rpc(IPC.agentsAutonomyGet),
   agentsAutonomySet: (input) => rpc(IPC.agentsAutonomySet, input),

@@ -660,6 +660,7 @@ const handoffEngine = createProductionHandoff({
   isCtoConversationSession: (sid) => ctoConversation.isConversationSession(sid),
   contextLimitFor,
   onLinksChanged: () => sessionStatusRef.current?.linksChanged(),
+  onConversationReplaced: (pred, succ) => agentsEngine.conversationReplaced(pred, succ),
   constraints: { snapshot: () => optimizerConstraints.snapshot() },
   extractConstraints: (sid, opts) => extractAndStoreConstraints(sid, opts),
   // Cold-cache handoff (spec B1): the Summary model ONLY when its status is `ok`
@@ -2798,6 +2799,7 @@ const agentSuggestions = createAgentSuggestions({
   publish: (evt) => bus.publish(evt),
 });
 const agentsEngine = createAgentsEngine({
+  successorOf: (sid) => handoffEngine.successorOf(sid), // a conversation continued after a handoff is one entry in its agent's list
   suggestions: agentSuggestions,
   projectSummaries: {
     viewAll: async () => (projectSummariesWriter ? projectSummariesWriter.viewAll() : {}),

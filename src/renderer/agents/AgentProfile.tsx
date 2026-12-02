@@ -18,6 +18,7 @@ import type { AgentChange, AgentProfile as Profile } from "../../shared/types";
 import { AgentBadge } from "../AgentBadge";
 import { Button } from "../Button";
 import { PageColumn } from "../RoutinesParts";
+import { AgentConversationsTab } from "./AgentConversationsTab";
 import { AgentHistory } from "./AgentHistory";
 import { AgentLearned } from "./AgentLearned";
 import { AgentOverview } from "./AgentOverview";
@@ -28,6 +29,7 @@ import { AgentSkills } from "./AgentSkills";
 import { AgentsHeader, Crumbs } from "./AgentsParts";
 import { appliedHistory, errText, factsLine, nextTab, profileTabs, type ProfileTab } from "./agentsView";
 import { useAgentsRead, type AgentsRead } from "./useAgentsRead";
+import { newConversation } from "./conversationActions";
 import { openChatWindow } from "./useOpenTask";
 
 const TAB_CLASS =
@@ -68,10 +70,13 @@ function UseLine({ label, icon, text, empty }: { label: string; icon: ReactNode;
 
 export function AgentProfile({
   slug,
+  tab: openOn,
   onBack,
   onOpenWindow = openChatWindow,
 }: {
   slug: string;
+  /** The tab to open on (the sidebar's "All N conversations" opens Conversations); Overview when absent. */
+  tab?: ProfileTab;
   /** Back to the Fleet page. */
   onBack: () => void;
   /** Select an agent's chat window (the box made or found it). */
@@ -81,17 +86,18 @@ export function AgentProfile({
   const history = useAgentsRead<AgentChange[]>(() => window.api.agentsHistory({ slug }), slug);
   const fleet = useAgentsRead(() => window.api.agentsFleet(), 0);
   const projects = useAgentsRead(() => window.api.agentsProjects(), 0);
-  const [tab, setTab] = useState<ProfileTab>("overview");
+  const [tab, setTab] = useState<ProfileTab>(openOn ?? "overview");
+  const [startingNew, setStartingNew] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [openingChat, setOpeningChat] = useState(false);
   const base = useId();
   const tabRefs = useRef<Partial<Record<ProfileTab, HTMLButtonElement | null>>>({});
 
-  // Another agent: start from its Overview.
+  // Another agent (or the same one asked for another tab): start from the tab asked for, else its Overview.
   useEffect(() => {
-    setTab("overview");
+    setTab(openOn ?? "overview");
     setActionError(null);
-  }, [slug]);
+  }, [slug, openOn]);
   useEffect(() => {
     tabRefs.current[tab]?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [tab]);
@@ -156,6 +162,19 @@ export function AgentProfile({
     }
   };
 
+  const startNew = async () => {
+    if (startingNew) return;
+    setStartingNew(true);
+    setActionError(null);
+    try {
+      await newConversation(slug);
+    } catch (e) {
+      setActionError(`Couldn't start a new conversation with ${info.name || slug}: ${errText(e)}`);
+    } finally {
+      setStartingNew(false);
+    }
+  };
+
   const header = (
     <div className="flex flex-col gap-6">
       <div className="flex items-start gap-4" data-testid="profile-header">
@@ -176,10 +195,15 @@ export function AgentProfile({
             {isArchitect ? (
               <span className="max-w-[12.5rem] pt-1 text-right text-meta leading-snug text-text-faint">Works through Manta: ask in any chat.</span>
             ) : (
-              <Button tone="primary" loading={openingChat} onClick={() => void openChat()} title={`Opens your conversation with ${info.name || slug}`}>
-                <MessageSquare size={14} aria-hidden="true" />
-                Chat
-              </Button>
+              <>
+                <Button tone="default" loading={startingNew} onClick={() => void startNew()} title={`Starts a fresh conversation with ${info.name || slug}; the others stay listed`}>
+                  New conversation
+                </Button>
+                <Button tone="primary" loading={openingChat} onClick={() => void openChat()} title={`Opens your conversation with ${info.name || slug}`}>
+                  <MessageSquare size={14} aria-hidden="true" />
+                  Chat
+                </Button>
+              </>
             )}
           </div>
         )}
@@ -269,6 +293,7 @@ export function AgentProfile({
           ))}
         </div>
         {panel("overview", <AgentOverview name={info.name || slug} instructions={p.instructions ?? ""} />)}
+        {panel("conversations", <AgentConversationsTab agent={{ slug, name: info.name || slug, color: info.color }} />)}
         {panel("skills", <AgentSkills name={info.name || slug} skills={p.skills ?? []} />)}
         {panel("seats", <AgentSeats profile={p} projects={projects.data ?? null} fleet={fleet.data ?? null} onChanged={reloadAll} />)}
         {panel(

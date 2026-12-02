@@ -35,6 +35,7 @@ import { SOURCES_IN_SETTINGS } from "../shared/researchSources.mjs";
 import { buildResearchBlock, appendResearchBlock } from "./researchBlock.mjs";
 import { createMutex, writeJsonAtomic } from "./jsonStore.mjs";
 import { isMarkedInternal } from "./internalSessionMarker.mjs";
+import { agentOfDirectory, buildAgentConversations } from "./agentConversations.mjs";
 import { WORKTREE_AGENT_GRANTS, CAP_ERROR, rootJobOf, countsTowardCap, MAX_RUNNING_JOBS } from "./delegate.mjs";
 import { recentEndedOf, shapeFleetProjects, shapeFleetTasks } from "./agentsFleetTasks.mjs";
 import { stepsOf } from "./jobProgressView.mjs";
@@ -727,7 +728,6 @@ const CHANGE_VERIFY = {
 export const OWN_CHAT_ONLY = "Only an agent's own conversation can start tasks this way";
 const CHAT_COULDNT_VERIFY = "Couldn't verify this call; try again";
 const CHAT_COULDNT_CHECK = "Couldn't check this conversation; try again";
-const CHAT_TASKS_UNREADABLE = "Couldn't check this conversation's tasks; try again";
 export const CHAT_PROJECTS_PAGE = 50;
 const CHAT_BRIEF_LINE_MAX = 160;
 const CHAT_PROJECTS_VERIFY = {
@@ -1230,6 +1230,7 @@ export function createAgentsEngine({
   sharingOf = null, // (projectSlug) → "share-and-read" | "read-only" | "private": what a seat's memory scope reads
   routines = null, // the routines engine: createInternal / update / remove / get — the monthly refresh routines
   onFleetChanged = () => {}, // a hint that the fleet read model changed (the Fleet page refetches)
+  successorOf = () => null, // (sessionId) → the session that replaced it after a context handoff (the handoff engine's own link); a continued conversation is one entry
   suggestions = null, // the agent-suggestion counter (agentSuggestions.mjs): `noteHandoff` is told of every accepted new task for Dev; its work is in the background
   fleetSessions = null, // () → { projects, statusOf(sessionId) } | null: the box's session tree (each project's `tree`) and per-session status — Fleet rows are working sessions
   sessionLines = null, // { read(targets) → Promise<{ [sessionId]: line }> }: the one line each Fleet row shows about what its session is doing
@@ -2710,12 +2711,9 @@ export function createAgentsEngine({
   // An agent starts work in a project from its own conversation (docs/superpowers/specs/2026-11-28-agent-chat-tasks.md)
   // -------------------------------------------------------------------------
 
-  /** In-flight starts per conversation (§6.5): Clear counts them. Memory only — a restart empties it, as it does the approval wait. */
-  const launches = new Map(); // conversation session id → Set of tokens
-
   /**
-   * Whose conversation is `sessionID`: every non-Architect, valid specialist's `.chat.json` is read FRESH (no cache) and the lead is
-   * never matched; the session must exist, have no parent and not be internal. `{ slug, agent }`, or `{ error }` — a sentence: the
+   * Whose conversation is `sessionID`: the one an agent's `.chat.json` names (read FRESH, no cache), else any session running in that
+   * agent's home folder; the lead is never matched; the session must exist, have no parent and not be internal. `{ slug, agent }`, or `{ error }` — a sentence: the
    * refusal when it is nobody's conversation, the retry sentence when a read failed.
    */
   async function ownChat(sessionID) {
@@ -2741,7 +2739,6 @@ export function createAgentsEngine({
         break;
       }
     }
-    if (!hit) return { error: OWN_CHAT_ONLY };
     let rs;
     try {
       rs = await oc.readSession(sessionID);
@@ -2750,8 +2747,31 @@ export function createAgentsEngine({
     }
     if (rs?.state === "missing") return { error: OWN_CHAT_ONLY };
     if (rs?.state !== "found" || !rs.session) return { error: CHAT_COULDNT_CHECK };
+    // An agent has many conversations, not only the one its chat record names: a session that runs in the agent's home folder is
+    // that agent's conversation too (the calling message's agent key still has to be the agent's: `bindChat`).
+    if (!hit) {
+      const homes = await Promise.all(
+        entries
+          .filter((e) => !e.info.error && e.info.role === "specialist" && !isArchitect(e))
+          .map(async (e) => ({ entry: e, slug: e.slug, homes: await homeSpellings(e) })),
+      );
+      const slug = agentOfDirectory(rs.session.directory, homes);
+      hit = slug ? entries.find((e) => e.slug === slug) : null;
+    }
+    if (!hit) return { error: OWN_CHAT_ONLY };
     if (rs.session.parentID || isMarkedInternal(rs.session)) return { error: OWN_CHAT_ONLY };
     return { slug: hit.slug, agent: hit };
+  }
+
+  /** An agent's home folder as the box spells it and as the disk resolves it (a session records either). */
+  async function homeSpellings(entry) {
+    const plain = join(entry.dir, "home");
+    try {
+      const real = await fs.realpath(plain);
+      return real === plain ? [plain] : [plain, real];
+    } catch {
+      return [plain];
+    }
   }
 
   /** The binding of both tools, in this order: the live call, the agent's own conversation, the calling message's agent key. */
@@ -2960,24 +2980,11 @@ export function createAgentsEngine({
     const refuse = (error) => ({ ok: false, error });
     const bound = await bindChat(b, CHAT_START_VERIFY);
     if (bound.refused) return refuse(bound.refused);
-    // the fence: a launch is registered for the conversation BEFORE anything else, so Clear can't pass it unseen
-    const token = Symbol("launch");
-    const fenced = await chatLock.runExclusive(async () => {
-      const again = await ownChat(b.sessionID);
-      if (again.error) return { error: again.error };
-      if (again.slug !== bound.slug) return { error: OWN_CHAT_ONLY };
-      if (!launches.has(b.sessionID)) launches.set(b.sessionID, new Set());
-      launches.get(b.sessionID).add(token);
-      return { ok: true };
-    });
-    if (fenced.error) return refuse(fenced.error);
-    try {
-      return await chatLaunch(b, bound, refuse);
-    } finally {
-      const set = launches.get(b.sessionID);
-      set?.delete(token);
-      if (set?.size === 0) launches.delete(b.sessionID);
-    }
+    // the conversation is looked at again right before the launch: it may have changed hands while the call was being verified
+    const again = await ownChat(b.sessionID);
+    if (again.error) return refuse(again.error);
+    if (again.slug !== bound.slug) return refuse(OWN_CHAT_ONLY);
+    return chatLaunch(b, bound, refuse);
   }
 
   async function chatLaunch(b, bound, refuse) {
@@ -7773,20 +7780,39 @@ export function createAgentsEngine({
     return { jobId: res.job.id };
   }
 
+  /** The agents' windows: the hidden tmux session the conversations run in, as the box lists it (undefined before the first one). */
+  async function agentsSpace() {
+    return ((await tmux.listProjects()) ?? []).find((p) => p.tmuxSession === AGENTS_TMUX_SESSION);
+  }
+
+  /** The chat record is the agent's "current conversation": the one it was last created, continued by a handoff or opened as. */
+  const writeChatPointer = (chatFile, sessionId) => fs.writeFile(chatFile, `${JSON.stringify({ sessionId }, null, 2)}\n`, "utf-8");
+
   /**
    * A new conversation for an agent, recorded in its chat file. The lead's chat runs on the default agent (the lead brief is appended
-   * to its prompt); a specialist's on its own key. The caller holds `chatLock`.
+   * to its prompt); a specialist's on its own key. No title is set: OpenCode names the conversation after its first turn, so the
+   * list says what it is about. The caller holds `chatLock`.
    */
   async function newChatSession(agent, home, chatFile) {
     const sess = await oc.createSession({
       directory: home,
       ...(agent.info.role === "lead" ? {} : { agent: agentKey(agent.slug) }),
-      title: agent.meta.name,
     });
     const sessionId = sess?.id;
     if (!sessionId) throw new AgentError("OpenCode didn't start a chat for this agent");
-    await fs.writeFile(chatFile, `${JSON.stringify({ sessionId }, null, 2)}\n`, "utf-8");
+    await writeChatPointer(chatFile, sessionId);
     return sessionId;
+  }
+
+  /** A window of the agents' tmux session carrying `sessionId` (made when none is open). Returns its index. The caller holds `chatLock`. */
+  async function placeChatWindow(agent, home, sessionId, space) {
+    const open = space?.windows?.find((w) => w.opencodeSessionId === sessionId);
+    if (open) return open.index;
+    const windowName = agent.meta.name.replace(/[:.]/g, "-");
+    const made = space
+      ? await tmux.newWindow({ sessionName: AGENTS_TMUX_SESSION, windowName, cwd: home, chatMode: true, existingSessionId: sessionId, oc })
+      : await tmux.newSession({ name: AGENTS_TMUX_SESSION, cwd: home, windowName, chatMode: true, existingSessionId: sessionId, oc });
+    return made.windowIndex;
   }
 
   /** Whose conversation `{ slug }` names: the agent (never the Architect), its home folder (made if missing), its chat record and the session stored there. The caller holds `chatLock`. */
@@ -7802,48 +7828,33 @@ export function createAgentsEngine({
   }
 
   /**
-   * Clear is refused while a task started from this conversation runs, is paused or is still starting (agent chat tasks FR-012, §6.5): its
-   * result comes back to THIS conversation, so clearing would lose it. The in-flight starts (memory) and the stored records are both
-   * counted. The caller holds `chatLock`, which every start takes briefly to register itself.
-   */
-  async function refuseClearWhileTasks(agent, stored) {
-    if (typeof stored !== "string" || !stored) return;
-    let n = launches.get(stored)?.size ?? 0;
-    if (typeof delegate.loadRecordsStrict === "function") {
-      let records;
-      try {
-        records = (await delegate.loadRecordsStrict()) ?? [];
-      } catch (e) {
-        log.warn?.(`[agents] couldn't read the task list for Clear: ${e?.message ?? e}`);
-        throw new AgentError(CHAT_TASKS_UNREADABLE);
-      }
-      n += records.filter((j) => j?.parentSessionID === stored && j.startedFrom === "agent-chat" && (j.status === "running" || j.status === "paused")).length;
-    }
-    if (n > 0) {
-      const one = n === 1;
-      throw new AgentError(`${agent.meta.name} has ${n} task${one ? "" : "s"} running from this conversation; wait for ${one ? "it" : "them"} or stop ${one ? "it" : "them"} first`);
-    }
-  }
-
-  /**
-   * "Clear conversation" (profile redesign spec §2.2): a NEW session for the agent (same key, same home), its chat record pointing at it,
-   * and the open window re-stamped to carry it. The old session stays in OpenCode. Learned preferences, seats and project notes are
-   * other stores and are not touched. `{ sessionId, windowIndex }` — `windowIndex` null when no window is open.
+   * "New conversation" (it was "Clear conversation"): a NEW session for the agent (same key, same home), the chat record pointing at
+   * it, and a window carrying it — the window that carried the conversation the user was in (`fromSessionId`, else the recorded one)
+   * is re-stamped, otherwise one is opened. Nothing is refused and nothing is lost: the old conversation stays in OpenCode and stays
+   * listed, and a task it started still reports back to it. Learned preferences, seats and project notes are other stores and are
+   * not touched. `{ sessionId, windowIndex }`.
    */
   function clearChat(input) {
     return chatLock.runExclusive(async () => {
       const { agent, home, chatFile, stored } = await chatTarget(input);
-      await refuseClearWhileTasks(agent, stored);
       const sessionId = await newChatSession(agent, home, chatFile);
-      const space = ((await tmux.listProjects()) ?? []).find((p) => p.tmuxSession === AGENTS_TMUX_SESSION);
-      const open = typeof stored === "string" && stored ? space?.windows?.find((w) => w.opencodeSessionId === stored) : null;
-      if (open) await tmux.restampSessionId(AGENTS_TMUX_SESSION, open.index, sessionId);
+      const space = await agentsSpace();
+      const from = typeof input?.fromSessionId === "string" && input.fromSessionId ? input.fromSessionId : stored;
+      const open = typeof from === "string" && from ? space?.windows?.find((w) => w.opencodeSessionId === from) : null;
+      let windowIndex;
+      if (open) {
+        await tmux.restampSessionId(AGENTS_TMUX_SESSION, open.index, sessionId);
+        windowIndex = open.index;
+      } else {
+        windowIndex = await placeChatWindow(agent, home, sessionId, space);
+      }
       await syncState?.refreshNow?.();
-      return { sessionId, windowIndex: open ? open.index : null };
+      fleetChanged();
+      return { sessionId, windowIndex };
     });
   }
 
-  /** Each agent's stored conversation by slug (the Team rows find the window by session id; a window's own name isn't trusted). The Architect has none. */
+  /** Each agent's current conversation by slug (the recorded one). The Architect has none. */
   async function chats() {
     const entries = (await scan()).entries.filter((e) => !e.info.error && !isArchitect(e));
     const ids = await Promise.all(entries.map(async (e) => (await readJsonOptional(fs, join(e.dir, CHAT_FILE)))?.sessionId));
@@ -7854,27 +7865,105 @@ export function createAgentsEngine({
     return out;
   }
 
+  /** The agents that have conversations (valid, not the Architect), with every spelling of their home folder. */
+  async function conversationAgents() {
+    const entries = (await scan()).entries.filter((e) => !e.info.error && !isArchitect(e));
+    return Promise.all(entries.map(async (entry) => ({ entry, slug: entry.slug, homes: await homeSpellings(entry) })));
+  }
+
+  /**
+   * Every conversation of every agent, newest first (docs/screens/agents/conversations-combined-v2-decisions.md): the sessions in each
+   * agent's home folder, a conversation continued after a handoff as ONE entry, each with the projects of the tasks it started
+   * (`projects`: newest task's first; empty when it only talked; null when the task records can't be read).
+   * `lines: true` adds the one line each says it is doing now / its last words (`line`), for the pages that show it.
+   */
+  async function conversations(input = {}) {
+    const agents = await conversationAgents();
+    let jobs = null;
+    try {
+      jobs = (await delegate.loadRecordsStrict?.()) ?? [];
+    } catch (e) {
+      log.warn?.(`[agents] couldn't read the tasks for the conversations' projects: ${e?.message ?? e}`);
+    }
+    const perAgent = await Promise.all(
+      agents.map(async (a) => {
+        const sessions = (await oc.listSessions(join(a.entry.dir, "home"))) ?? [];
+        const mine = sessions.filter((s) => !s.parentID && !isMarkedInternal(s) && agentOfDirectory(s.directory, [a]) === a.slug);
+        return buildAgentConversations({ slug: a.slug, sessions: mine, successorOf, jobs: jobs ?? [] });
+      }),
+    );
+    const list = perAgent.flat().map((c) => (jobs ? c : { ...c, projects: null }));
+    if (input?.lines === true && sessionLines) {
+      try {
+        const lines = (await sessionLines.read(list.map((c) => ({ sessionId: c.id })))) ?? {};
+        for (const c of list) c.line = lines[c.id] ?? "";
+      } catch (e) {
+        log.warn?.(`[agents] couldn't read what the conversations are about: ${e?.message ?? e}`);
+      }
+    }
+    return { conversations: list.sort((x, y) => (y.updatedAt ?? 0) - (x.updatedAt ?? 0)) };
+  }
+
+  /**
+   * A conversation was continued in a fresh session after a context handoff (the handoff engine committed it): the agent's chat
+   * record follows, so the recorded conversation is still the one being talked in. Whose it is comes from where the successor runs.
+   * Not an agent's conversation → nothing to do.
+   */
+  function conversationReplaced(pred, succ) {
+    return chatLock.runExclusive(async () => {
+      if (typeof succ !== "string" || !succ) return false;
+      const rs = await oc.readSession(succ);
+      if (rs?.state !== "found" || !rs.session) return false;
+      const agents = await conversationAgents();
+      const slug = agentOfDirectory(rs.session.directory, agents);
+      const hit = slug ? agents.find((a) => a.slug === slug) : null;
+      if (!hit) return false;
+      await writeChatPointer(join(hit.entry.dir, CHAT_FILE), succ);
+      fleetChanged();
+      return true;
+    });
+  }
+
+  /**
+   * Opens a conversation of `{ slug }` in a window: `sessionId` names one (it must be that agent's; an earlier part of a continued
+   * conversation opens its live end), none → the recorded one — or a first one. The opened conversation becomes the recorded one.
+   * `{ tmuxSession, windowIndex }`.
+   */
   function openChat(input) {
     return chatLock.runExclusive(async () => {
       const { agent, home, chatFile, stored } = await chatTarget(input);
-
-      const projects = await tmux.listProjects();
-      const space = projects.find((p) => p.tmuxSession === AGENTS_TMUX_SESSION);
-      if (typeof stored === "string" && stored) {
+      const space = await agentsSpace();
+      let sessionId = null;
+      const asked = typeof input?.sessionId === "string" ? input.sessionId : "";
+      if (asked) {
+        sessionId = await liveEndOf(asked);
+        const rs = await oc.readSession(sessionId);
+        const mine = rs?.state === "found" && !rs.session.parentID && !isMarkedInternal(rs.session) && agentOfDirectory(rs.session.directory, [{ slug: agent.slug, homes: await homeSpellings(agent) }]) === agent.slug;
+        if (rs?.state === "unknown") throw new AgentError(CHAT_COULDNT_CHECK);
+        if (!mine) throw new AgentError(`That isn't one of ${agent.meta.name}'s conversations`);
+      } else if (typeof stored === "string" && stored) {
         const open = space?.windows?.find((w) => w.opencodeSessionId === stored);
         if (open) return { tmuxSession: AGENTS_TMUX_SESSION, windowIndex: open.index };
+        // the window was closed but the conversation may still exist: reopen it rather than start over
+        if (typeof oc.sessionExists === "function" && (await oc.sessionExists(stored))) sessionId = stored;
       }
-      // the window was closed but the conversation may still exist: reopen it rather than start over
-      let sessionId = null;
-      if (typeof stored === "string" && stored && typeof oc.sessionExists === "function" && (await oc.sessionExists(stored))) sessionId = stored;
       if (!sessionId) sessionId = await newChatSession(agent, home, chatFile);
-      const windowName = agent.meta.name.replace(/[:.]/g, "-");
-      const made = space
-        ? await tmux.newWindow({ sessionName: AGENTS_TMUX_SESSION, windowName, cwd: home, chatMode: true, existingSessionId: sessionId, oc })
-        : await tmux.newSession({ name: AGENTS_TMUX_SESSION, cwd: home, windowName, chatMode: true, existingSessionId: sessionId, oc });
+      else if (sessionId !== stored) await writeChatPointer(chatFile, sessionId);
+      const windowIndex = await placeChatWindow(agent, home, sessionId, space);
       await syncState?.refreshNow?.();
-      return { tmuxSession: AGENTS_TMUX_SESSION, windowIndex: made.windowIndex };
+      return { tmuxSession: AGENTS_TMUX_SESSION, windowIndex };
     });
+  }
+
+  /** A session's conversation is its live end: follow the handoff links forward (bounded). */
+  async function liveEndOf(sessionId) {
+    let at = sessionId;
+    for (let i = 0; i < 50; i++) {
+      const next = successorOf(at);
+      if (typeof next !== "string" || !next || next === sessionId) break;
+      at = next;
+    }
+    return at;
   }
 
   return {
@@ -7888,6 +7977,8 @@ export function createAgentsEngine({
     openChat,
     clearChat,
     chats,
+    conversations,
+    conversationReplaced,
     handoff,
     chatProjects,
     chatStart,

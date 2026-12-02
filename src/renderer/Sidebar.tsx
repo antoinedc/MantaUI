@@ -45,6 +45,7 @@ import { Pill } from "./Pill";
 import { AgentsSection } from "./AgentsSection";
 import type { AgentsView } from "./agents/agentsView";
 import { AGENTS_TMUX_SESSION } from "./agentDispatch";
+import { dotFor } from "./rowStatus";
 import { openChatWindow } from "./agents/useOpenTask";
 import { usePackageAgents } from "./packageAgents";
 import { teamAgents, teamWindowsKey, windowOfAgent } from "./teamView";
@@ -1269,47 +1270,6 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
 });
 
 // ---- BET-414 row primitives ----
-
-// Map a window's live status to the SessionRow dot variant + tooltip. The dot
-// is the row's status signal, and the variant is REQUIRED (BET-536 C4 applies
-// to the dot) — an undefined status still resolves to the bare `--tx4` dot,
-// matching the rail's at-rest "Idle" state rather than disappearing.
-function dotFor(status: WindowStatusUI | undefined): { variant: SessionStatus; title?: string } {
-  if (!status) return { variant: "default", title: "Idle" };
-  const kind = status.attentionKind ?? "idle";
-  const isBlocking =
-    status.attention && (kind === "question" || kind === "permission" || kind === "blocked");
-  if (isBlocking) {
-    return {
-      variant: "att",
-      title:
-        kind === "question"
-          ? "Waiting on a question — click to answer"
-          : kind === "blocked"
-            ? "Blocked — needs a decision — click to view"
-            : "Waiting on permission — click to approve or deny",
-    };
-  }
-  if (status.attention && !status.running) {
-    // A finished-but-unseen window is a SUCCESS state, so it takes the `--ok`
-    // green dot. It used to take amber `--warn`, which in light mode
-    // (`#6E6200`) reads as almost the same muted olive-grey as the at-rest
-    // `--tx4` dot (`#8A8275`) — the two states were indistinguishable at 7px.
-    return { variant: "ok", title: "Done — click to view" };
-  }
-  if (status.running) {
-    // BET-791: the model-authored progress label (when a working turn names
-    // its step) rides the same title tooltip the subagent count already uses
-    // for the same "say more about a running window" reason — no new slot.
-    const label = status.progressLabel?.trim() ? ` · ${status.progressLabel}` : "";
-    const subs =
-      status.subagents > 0
-        ? ` · ${status.subagents} subagent${status.subagents === 1 ? "" : "s"}`
-        : "";
-    return { variant: "run", title: `Running${label}${subs}` };
-  }
-  return { variant: "default", title: "Idle" };
-}
 
 // Age text + staleness for the SessionRow age slot. Fresh ages render
 // visible; a stale age is `visibility:hidden` at rest and SessionRow reveals

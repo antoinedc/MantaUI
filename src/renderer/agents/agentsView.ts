@@ -17,12 +17,16 @@ export const SEAT_BRIEF_MAX = 4000;
 
 // ---- which page is showing ----
 
-/** null = closed. Needs you is its own page (Fleet redesign): the Fleet page, the Needs you page, or one agent's profile. */
-export type AgentsView = null | { page: "fleet" } | { page: "needs" } | { page: "profile"; slug: string };
+/**
+ * null = closed. Needs you is its own page (Fleet redesign): the Fleet page, the Needs you page, the Conversations page, or one agent's
+ * profile (`tab`: which tab it opens on — "All N conversations" in the sidebar lands on its Conversations tab).
+ */
+export type AgentsView = null | { page: "fleet" } | { page: "needs" } | { page: "conversations" } | { page: "profile"; slug: string; tab?: ProfileTab };
 
-export type ProfileTab = "overview" | "skills" | "seats" | "learned" | "history" | "research" | "settings";
+export type ProfileTab = "overview" | "conversations" | "skills" | "seats" | "learned" | "history" | "research" | "settings";
 const TAB_LABEL: Record<ProfileTab, string> = {
   overview: "Overview",
+  conversations: "Conversations",
   skills: "Skills",
   seats: "Seats",
   learned: "Learned",
@@ -32,13 +36,15 @@ const TAB_LABEL: Record<ProfileTab, string> = {
 };
 
 /**
- * The tabs a profile shows, in this order: Overview, Skills, Seats, Learned, History, Research, Settings. The Architect works in every
- * project, so it has no Seats; Learned is shown when the box sends the agent's rules (even none), never for the lead. Trial runs are
- * part of History, so there is no Tests tab.
+ * The tabs a profile shows, in this order: Overview, Conversations, Skills, Seats, Learned, History, Research, Settings. The Architect
+ * works in every project, so it has no Seats and (it has no conversation of its own) no Conversations; Learned is shown when the box
+ * sends the agent's rules (even none), never for the lead. Trial runs are part of History, so there is no Tests tab.
  */
 export function profileTabs(profile: { learned?: ReadonlyArray<unknown>; info?: { role?: string } }): ReadonlyArray<{ id: ProfileTab; label: string }> {
   const role = profile.info?.role;
-  const ids: ProfileTab[] = ["overview", "skills"];
+  const ids: ProfileTab[] = ["overview"];
+  if (role !== "architect") ids.push("conversations");
+  ids.push("skills");
   if (role !== "architect") ids.push("seats");
   if (Array.isArray(profile.learned) && role !== "lead") ids.push("learned");
   ids.push("history", "research", "settings");

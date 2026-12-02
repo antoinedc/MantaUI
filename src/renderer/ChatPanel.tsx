@@ -125,7 +125,7 @@ import type { OpencodeInboxItem, ScheduledJob, VoiceNoteRecord } from "../shared
 import { planBusySend, shouldClearDraft } from "./inboxState";
 import { pickAgentDispatch } from "./agentDispatch";
 import { usePackageAgents } from "./packageAgents";
-import { rememberAgentSession, useAgentConversation } from "./useAgentChats";
+import { useAgentConversation } from "./useAgentConversation";
 import { agentModelSelection } from "./teamView";
 import { isTaskQuestionId, openQuestionCounts, taskQuestionRequest } from "./agentDispatch";
 import { OpenQuestionsByJobContext } from "./BackgroundCards";
@@ -279,7 +279,7 @@ export function ChatPanel({
   // or a pane whose window is gone gets no owner, so no path links render.
   // An AGENT's conversation (profile v5): the ordinary chat with what doesn't apply taken away (branch chip, Explorer, fork, delete,
   // plan mode, trust toggle, schedules / secrets / webhooks) and the model picker kept, starting on the agent's own model.
-  const agentChat = useAgentConversation(sessionId, tmuxSession);
+  const agentChat = useAgentConversation(sessionId, tmuxSession, cwd);
   const { agents: agentList } = usePackageAgents();
   const agentModelId = agentChat ? agentList?.find((a) => a.slug === agentChat.slug)?.model : null;
   const agentDefaultModel = useMemo(() => agentModelSelection(agentModelId), [agentModelId]);
@@ -335,7 +335,7 @@ export function ChatPanel({
   // state, refresh callbacks, poll effects, session resets, and the mobile
   // `manta-open-*` window-event bridges. Extracted to a self-contained hook
   // (BET-63) because none of it touches the SSE / pin-to-bottom / message core.
-  const resources = useSessionResources(sessionId, isActive);
+  const resources = useSessionResources(sessionId, isActive, { pollWebhooks: !!agentChat });
   const {
     openPanel,
     togglePanel,
@@ -3824,6 +3824,7 @@ export function ChatPanel({
         {...composer.composerProps}
         showHandoffMode={!routineRun && !agentChat}
         agentChat={!!agentChat}
+        webhookCount={webhooks.length}
         metaHint={routineRun ? "Replies stay with this run · “Keep in sidebar” makes it a normal session" : undefined}
         // The send transport is ChatPanel's own — its `submit` is entangled with
         // routing / optimistic transcript / compaction and is NOT composer state,

@@ -2022,10 +2022,11 @@ export const IPC = {
   agentsList: "agents:list", // () → AgentInfo[]
   agentsCreate: "agents:create", // (AgentCreateInput) → AgentInfo; throws with a human message
   agentsDispatch: "agents:dispatch", // (AgentDispatchInput) → { jobId }; throws with a human message
-  agentsOpenChat: "agents:open-chat", // ({ slug }) → { tmuxSession, windowIndex }; throws with a human message
+  agentsOpenChat: "agents:open-chat", // ({ slug, sessionId? }) → { tmuxSession, windowIndex }; throws with a human message
   agentsSettingsSet: "agents:settings-set", // ({ slug, field, value }) → { outcome, change }; a refusal is a sentence
-  agentsClearChat: "agents:clear-chat", // ({ slug }) → { sessionId, windowIndex | null }
-  agentsChats: "agents:chats", // () → { [slug]: sessionId }
+  agentsClearChat: "agents:clear-chat", // ({ slug, fromSessionId? }) → { sessionId, windowIndex } — "New conversation"
+  agentsChats: "agents:chats", // () → { [slug]: sessionId } (each agent's recorded conversation)
+  agentsConversations: "agents:conversations", // ({ lines? }) → { conversations: AgentConversation[] }, newest first
   agentsApprovedModels: "agents:approved-models", // () → string[] ("provider/model" keys the Model select offers)
   // ---- Agents, Phase 3 (spec docs/superpowers/specs/2026-11-23-agents-phase3-autonomy.md) ----
   agentsAutonomyGet: "agents:autonomy-get", // () → AutonomySettings; an older box rejects "unknown rpc channel"
@@ -3024,6 +3025,27 @@ export type DelegateJobView = {
   parent: { sessionId: string; name: string; project: string; windowIndex: number } | null;
 };
 export type DelegateJobForSession = { readOnly: false } | { readOnly: true; job: DelegateJobView };
+
+/**
+ * One conversation with an agent (docs/screens/agents/conversations-combined-v2-decisions.md): an OpenCode session in the agent's home
+ * folder. A conversation continued after a context handoff is ONE entry (`id` is its live end, `parts` how many sessions it spans).
+ * Nothing is stored per conversation: `projects` is derived from the tasks it started.
+ */
+export interface AgentConversation {
+  id: string;
+  slug: string;
+  /** OpenCode's own title; "" until it has one (the UI words an untitled one). */
+  title: string;
+  createdAt: number | null;
+  updatedAt: number | null;
+  parts: number;
+  /** The earlier sessions of a continued conversation, oldest first. */
+  earlierIds: string[];
+  /** The projects of the tasks started here, the newest task's first; [] when it only talked; null when the box couldn't read its tasks. */
+  projects: Array<{ slug: string; name: string }> | null;
+  /** The one line it says now / its last words — only when asked for (`lines`). */
+  line?: string;
+}
 
 // Agents, Phase 1 — a named agent package under ~/.manta/agents/<slug>/.
 export type AgentIsolation = "worktree" | "none";

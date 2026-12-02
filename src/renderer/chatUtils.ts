@@ -487,6 +487,16 @@ export function formatAge(elapsedMs: number): string {
   return `${days}d`;
 }
 
+// ===== Which resource buttons the composer shows (agent conversations) =====
+//
+// ⏰ schedules / 🔑 secrets / 🪝 webhooks sit beside the usage dial. A normal chat shows all three. An agent's conversation shows ⏰ and
+// 🪝 only while it HAS one (a follow-up or an inbound hook the agent set up: the buttons only list and cancel, so one that exists must
+// stay cancellable) and never 🔑 (a secret added here would never reach the tasks the conversation starts: those are other sessions).
+export function composerResources(o: { agentChat: boolean; scheduleCount: number; webhookCount: number }): { schedules: boolean; secrets: boolean; webhooks: boolean } {
+  if (!o.agentChat) return { schedules: true, secrets: true, webhooks: true };
+  return { schedules: o.scheduleCount > 0, secrets: false, webhooks: o.webhookCount > 0 };
+}
+
 // ===== Quote selection → composer (BET-1351) =====
 //
 // Normalises a transcript selection into ONE middle-truncated blockquote line
