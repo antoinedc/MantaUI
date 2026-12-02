@@ -22,7 +22,7 @@ export function useAgentConversations({ lines = false, enabled = true }: { lines
     if (!api?.agentsConversations) return null;
     const got = await api.agentsConversations({ lines });
     return got && Array.isArray(got.conversations) ? got.conversations : null;
-  }, `${lines ? "lines" : "plain"}${enabled ? "" : "-off"}`);
+  }, `${lines ? "lines" : "plain"}${enabled ? "" : "-off"}`, { subscribe: enabled }); // a disabled read listens to nothing
 
   const reload = useRef(read.reload);
   reload.current = read.reload;

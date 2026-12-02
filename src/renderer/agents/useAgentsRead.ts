@@ -32,7 +32,7 @@ const EMPTY = { data: null, error: null, refreshError: null, updatedAt: null, un
  * `read` is called for every (re)read and may be null while there is nothing to ask. `key` restarts the hook (another agent,
  * another connection): its data is dropped and the first read happens again.
  */
-export function useAgentsRead<T>(read: (() => Promise<T | null | undefined>) | null, key: unknown): AgentsRead<T> {
+export function useAgentsRead<T>(read: (() => Promise<T | null | undefined>) | null, key: unknown, { subscribe = true }: { subscribe?: boolean } = {}): AgentsRead<T> {
   const [state, setState] = useState<State<T>>({ ...EMPTY, loading: read != null });
   const readRef = useRef(read);
   readRef.current = read;
@@ -77,14 +77,16 @@ export function useAgentsRead<T>(read: (() => Promise<T | null | undefined>) | n
       if (typeof off === "function") offs.push(off as () => void);
     };
     const api = window.api as Partial<typeof window.api> | undefined;
-    keep(api?.onAgentFleet?.(hint));
-    keep(api?.onTaskQuestion?.(hint));
-    keep(api?.onAgentChange?.(hint));
-    keep(
-      api?.onStreamEvent?.((ev) => {
-        if (ev.sub === "resync") hint();
-      }),
-    );
+    if (subscribe) {
+      keep(api?.onAgentFleet?.(hint));
+      keep(api?.onTaskQuestion?.(hint));
+      keep(api?.onAgentChange?.(hint));
+      keep(
+        api?.onStreamEvent?.((ev) => {
+          if (ev.sub === "resync") hint();
+        }),
+      );
+    }
     void load();
     return () => {
       alive.current = false;
@@ -92,7 +94,7 @@ export function useAgentsRead<T>(read: (() => Promise<T | null | undefined>) | n
       offs.forEach((off) => off());
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `key` is the restart signal; `load` is stable
-  }, [key, load]);
+  }, [key, load, subscribe]);
 
   return { ...state, reload: load };
 }
