@@ -18,6 +18,7 @@ import type { AgentChange, AgentProfile as Profile } from "../../shared/types";
 import { AgentBadge } from "../AgentBadge";
 import { Button } from "../Button";
 import { PageColumn } from "../RoutinesParts";
+import { conversationsOf } from "../agentConversations";
 import { AgentConversationsTab } from "./AgentConversationsTab";
 import { AgentHistory } from "./AgentHistory";
 import { AgentLearned } from "./AgentLearned";
@@ -28,6 +29,7 @@ import { AgentSettings } from "./AgentSettings";
 import { AgentSkills } from "./AgentSkills";
 import { AgentsHeader, Crumbs } from "./AgentsParts";
 import { appliedHistory, errText, factsLine, nextTab, profileTabs, type ProfileTab } from "./agentsView";
+import { useAgentConversations } from "./useAgentConversations";
 import { useAgentsRead, type AgentsRead } from "./useAgentsRead";
 import { newConversation } from "./conversationActions";
 import { openChatWindow } from "./useOpenTask";
@@ -86,6 +88,8 @@ export function AgentProfile({
   const history = useAgentsRead<AgentChange[]>(() => window.api.agentsHistory({ slug }), slug);
   const fleet = useAgentsRead(() => window.api.agentsFleet(), 0);
   const projects = useAgentsRead(() => window.api.agentsProjects(), 0);
+  // the tab's count only (no last lines: the tab reads those itself when it is shown)
+  const conversations = useAgentConversations();
   const [tab, setTab] = useState<ProfileTab>(openOn ?? "overview");
   const [startingNew, setStartingNew] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -237,6 +241,7 @@ export function AgentProfile({
   const shownTabs = profileTabs(p);
   const live = history.data ? appliedHistory(history.data).length : null;
   const count: Partial<Record<ProfileTab, number | null>> = {
+    conversations: conversationsOf(conversations.data, slug).length || null,
     skills: (p.skills ?? []).length || null,
     seats: p.seats.length,
     learned: (p.learned ?? []).filter((r) => !r.archived).length || null,

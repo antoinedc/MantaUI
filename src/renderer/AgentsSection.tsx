@@ -139,10 +139,10 @@ function ConversationRow({ c, agentName, state, status, selected, last, onOpen }
         selected={selected}
         name={title}
         marquee
-        age=""
-        trailing={
+        // the project label takes the age's slot (the age is in the tooltip): one slot, so the title keeps the room
+        age={
           project.label ? (
-            <span data-testid="conversation-project" className="max-w-[72px] shrink-0 truncate text-right text-micro font-medium text-text-quiet">
+            <span data-testid="conversation-project" className="inline-block max-w-[72px] truncate align-bottom font-sans font-medium">
               {project.label}
             </span>
           ) : undefined

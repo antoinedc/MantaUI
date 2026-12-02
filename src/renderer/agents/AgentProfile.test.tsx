@@ -279,9 +279,15 @@ describe("AgentProfile", () => {
       expect(qa('[data-testid="conversation-row"]').map((r) => r.getAttribute("data-id"))).toEqual(["ses_1"]);
     });
 
-    it("the Conversations tab asks the box for nothing until it is shown", async () => {
-      await open({ agentsConversations: () => Promise.resolve({ conversations: [] }) });
-      expect(api.calls.agentsConversations).toBeUndefined();
+    it("the Conversations tab carries the agent's count, and reads each conversation's last line only once it is shown", async () => {
+      const conversations = [1, 2, 3].map((i) => ({ id: `ses_${i}`, slug: "seo", title: `T${i}`, createdAt: 1, updatedAt: NOW - DAY, parts: 1, earlierIds: [], projects: [] }));
+      await open({ agentsConversations: () => Promise.resolve({ conversations }) });
+      expect(tab("Conversations").textContent).toBe("Conversations 3");
+      expect(api.calls.agentsConversations).toEqual([[{ lines: false }]]); // the count: no lines
+      expect(qa('[data-testid="conversation-row"]')).toHaveLength(0);
+      await click(tab("Conversations"));
+      expect(qa('[data-testid="conversation-row"]')).toHaveLength(3);
+      expect(api.calls.agentsConversations!.some((c) => (c[0] as { lines: boolean }).lines === true)).toBe(true);
     });
 
     it("another agent starts from its Overview", async () => {

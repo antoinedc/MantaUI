@@ -16,12 +16,16 @@ import type { WindowStatusUI } from "../store";
 export type ConversationAgent = { slug: string; name: string; color: string | null };
 
 const TH = "px-2 py-1.5 text-left text-meta font-semibold text-text-faint border-b border-border";
-const TD = "px-2 py-2.5 align-middle border-b border-border-subtle";
+const TD = "px-2 py-3 align-middle border-b border-border-subtle";
 
 // the dot is the one the sidebar draws for the same status
 const stateDot = (status: WindowStatusUI | undefined) => {
   const d = dotFor(status);
-  return <SessionDot status={d.variant} title={d.title} />;
+  return (
+    <span className="flex items-center">
+      <SessionDot status={d.variant} title={d.title} />
+    </span>
+  );
 };
 
 export function ConversationTable({
@@ -152,7 +156,7 @@ export function ConversationTable({
                   </span>
                 </td>
               )}
-              <td className={`${TD} text-right font-mono text-micro tabular-nums text-text-faint`}>{c.updatedAt != null ? formatAge(now - c.updatedAt) : ""}</td>
+              <td className={`${TD} text-right font-mono text-meta tabular-nums text-text-faint`}>{c.updatedAt != null ? formatAge(now - c.updatedAt) : ""}</td>
             </tr>
           );
         })}
