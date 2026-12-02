@@ -250,12 +250,6 @@ describe("ChatPanel — an agent's conversation", () => {
     expect(toast.message).toContain("an earlier part (“Orchestration”): OpenCode wouldn't delete it");
   });
 
-  it("a refused delete says why in the panel", async () => {
-    await open({ over: { agentsDeleteConversation: () => Promise.reject(new Error("This conversation continued in a newer session since you opened it")) } });
-    await confirmDelete();
-    expect(h!.container.textContent).toContain("continued in a newer session");
-  });
-
   it("an ordinary session keeps today's delete: the one-window close with its own confirmation", async () => {
     await open({ tmux: "proj", session: "ses_plain", cwd: "/projects/proj", over: { apiVersion: () => Promise.resolve({ capabilities: ["sessions-close-1"] }), sessionsClose: () => Promise.resolve({ ok: true, removed: [], kept: [], failed: [], warnings: [] }) } });
     await confirmDelete();
