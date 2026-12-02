@@ -2521,11 +2521,11 @@ export function ChatPanel({
     setSendError(null);
     try {
       const res = await window.api.agentsDeleteConversation({ slug: agentChat.slug, sessionId });
-      await refresh();
       if (res.failed.length > 0) {
         const left = res.failed.map((f) => `${f.live ? "this conversation" : `an earlier part${f.title ? ` (“${f.title}”)` : ""}`}: ${f.error}`).join("; ");
         pushAppToast({ tone: "error", message: `Couldn't delete all of ${agentChat.name}'s conversation. Still there and listed — ${left}. Try again from its list.` });
       }
+      await refresh();
     } catch (e) {
       const msg = String((e as Error)?.message ?? e);
       setSendError(isUnknownChannelError(msg) ? UPDATE_BOX_NOTE_TEXT : msg);

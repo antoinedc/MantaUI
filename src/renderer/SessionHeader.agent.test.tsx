@@ -110,6 +110,27 @@ describe("SessionHeader — an agent's conversation", () => {
     expect(onDelete).not.toHaveBeenCalled();
   });
 
+  it("the confirmation says a continued conversation goes whole: its name and the number of earlier parts; none → today's wording", async () => {
+    mountAgent({ breadcrumb: { project: "manta-agents", window: "LLM orchestration" }, agentConversation: { ...agent, earlierParts: 2 } });
+    await openMenu();
+    await act(async () => byText("Delete session")!.click());
+    expect(document.body.textContent).toContain("Delete this conversation and its 2 earlier parts?");
+    expect(document.body.textContent).toContain("“LLM orchestration”, its 2 earlier parts and their windows will be deleted on the server. This can't be undone.");
+    await act(async () => byText("Cancel")!.click());
+    h!.unmount();
+    mountAgent({ breadcrumb: { project: "manta-agents", window: "LLM orchestration" }, agentConversation: { ...agent, earlierParts: 1 } });
+    await openMenu();
+    await act(async () => byText("Delete session")!.click());
+    expect(document.body.textContent).toContain("Delete this conversation and its 1 earlier part?");
+    await act(async () => byText("Cancel")!.click());
+    h!.unmount();
+    mountAgent({ breadcrumb: { project: "manta-agents", window: "LLM orchestration" }, agentConversation: { ...agent, earlierParts: 0 } });
+    await openMenu();
+    await act(async () => byText("Delete session")!.click());
+    expect(document.body.textContent).toContain("Delete this session?");
+    expect(document.body.textContent).toContain("“LLM orchestration” and its tmux window will be killed on the server.");
+  });
+
   it("confirming Delete session deletes (the ordinary flow's handler)", async () => {
     mountAgent();
     await openMenu();
