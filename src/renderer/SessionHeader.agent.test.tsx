@@ -99,7 +99,7 @@ describe("SessionHeader — an agent's conversation", () => {
     expect(document.body.textContent).not.toMatch(/Fork|Terminal|Mode|Previous sessions/);
   });
 
-  it("Delete session asks first (naming the conversation) and only then deletes — Cancel leaves it alone", async () => {
+  it("Delete session asks first, naming the conversation; Cancel leaves it alone", async () => {
     mountAgent({ breadcrumb: { project: "manta-agents", window: "Fix the flaky upload test" } });
     await openMenu();
     await act(async () => byText("Delete session")!.click());
@@ -108,9 +108,13 @@ describe("SessionHeader — an agent's conversation", () => {
     expect(document.body.textContent).toContain("“Fix the flaky upload test” and its tmux window will be killed on the server. This can't be undone.");
     await act(async () => byText("Cancel")!.click());
     expect(onDelete).not.toHaveBeenCalled();
+  });
+
+  it("confirming Delete session deletes (the ordinary flow's handler)", async () => {
+    mountAgent();
     await openMenu();
     await act(async () => byText("Delete session")!.click());
-    await act(async () => byText("Delete session", "dialog")!.click());
+    await act(async () => byText("Delete session", '[role="dialog"]')!.click());
     expect(onDelete).toHaveBeenCalledTimes(1);
   });
 

@@ -154,21 +154,21 @@ describe("ChatPanel — an agent's conversation", () => {
   });
 
   it("Delete session in an agent's conversation is the ordinary delete flow: confirmed first, then the box closes THIS window and deletes THIS conversation", async () => {
-    await open({ over: { sessionsClose: () => Promise.resolve({ ok: true, removed: [], kept: [], failed: [], warnings: [] }) } });
+    await open({ over: { apiVersion: () => Promise.resolve({ capabilities: ["sessions-close-1"] }), sessionsClose: () => Promise.resolve({ ok: true, removed: [], kept: [], failed: [], warnings: [] }) } });
     await act(async () => h!.container.querySelector<HTMLElement>('[aria-label="Session actions"]')!.click());
     await act(async () => byText("Delete session")!.click());
     expect(api.calls.sessionsClose).toBeUndefined(); // nothing before the confirmation
-    const confirm = [...document.body.querySelectorAll<HTMLElement>("dialog button")].find((b) => (b.textContent ?? "").trim() === "Delete session")!;
+    const confirm = [...document.body.querySelectorAll<HTMLElement>('[role="dialog"] button')].find((b) => (b.textContent ?? "").trim() === "Delete session")!;
     await act(async () => confirm.click());
     await h!.flush();
     expect(api.calls.sessionsClose).toEqual([[{ project: "manta-agents", windowIndex: 0, deleteConversation: true, expect: { opencodeSessionId: "ses_dev", worktreePath: null } }]]);
   });
 
   it("a failed delete says why in the panel (nothing is swallowed)", async () => {
-    await open({ over: { sessionsClose: () => Promise.resolve({ ok: false, error: "Couldn't close the window" }) } });
+    await open({ over: { apiVersion: () => Promise.resolve({ capabilities: ["sessions-close-1"] }), sessionsClose: () => Promise.resolve({ ok: false, error: "Couldn't close the window" }) } });
     await act(async () => h!.container.querySelector<HTMLElement>('[aria-label="Session actions"]')!.click());
     await act(async () => byText("Delete session")!.click());
-    const confirm = [...document.body.querySelectorAll<HTMLElement>("dialog button")].find((b) => (b.textContent ?? "").trim() === "Delete session")!;
+    const confirm = [...document.body.querySelectorAll<HTMLElement>('[role="dialog"] button')].find((b) => (b.textContent ?? "").trim() === "Delete session")!;
     await act(async () => confirm.click());
     await h!.flush();
     expect(h!.container.textContent).toContain("Couldn't close the window");
