@@ -81,6 +81,8 @@ describe("the Conversations page", () => {
   };
   const menuItem = (name: string) => [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((b) => (b.textContent ?? "").trim().endsWith(name));
   const byText = (text: string) => [...document.body.querySelectorAll<HTMLElement>("button, [role=menuitem]")].find((b) => (b.textContent ?? "").trim().startsWith(text));
+  /** A filter chip: the agent badge's initial comes first in its text. */
+  const chip = (text: string) => [...h!.container.querySelectorAll<HTMLElement>('[aria-label="Filter by agent"] button')].find((b) => (b.textContent ?? "").trim().endsWith(text));
 
   it("opens on Ongoing: only what is working or asking you, the most urgent first; the counts are on the switch", async () => {
     await open();
@@ -128,7 +130,7 @@ describe("the Conversations page", () => {
   it("an agent filter narrows the list; its chip counts the current view", async () => {
     await open();
     await press(byText("All · 4"));
-    await press(byText("Dev · 2"));
+    await press(chip("Dev · 2"));
     expect(ids()).toEqual(["ses_d1", "ses_d2"]);
     await press(byText("All agents"));
     expect(rows()).toHaveLength(4);
