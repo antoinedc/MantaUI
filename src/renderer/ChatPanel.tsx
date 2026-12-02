@@ -134,6 +134,7 @@ import { useTaskQuestions } from "./hooks/useTaskQuestions";
 import { PendingMessagesCard, type PendingCardItem } from "./PendingMessagesCard";
 import { useHandoffPanel } from "./hooks/useHandoffPanel";
 import { useAgentSuggestions } from "./hooks/useAgentSuggestions";
+import { useAgentConversations } from "./agents/useAgentConversations";
 import { SuggestionCard } from "./SuggestionCard";
 import {
   CarriedContextBlock,
@@ -2510,7 +2511,27 @@ export function ChatPanel({
     },
     [sessionId, tmuxSession, windowIndex, refresh, closeCapability, pushAppToast],
   );
-  const deleteSession = useCallback(() => runDelete(), [runDelete]);
+  // An agent's conversation is deleted WHOLE: its live part and every earlier part of its handoff chain, through the agent's own
+  // channel (their windows are closed, this one included). Ordinary sessions keep the flow above. What couldn't be deleted is said
+  // in a toast (this panel's window may be gone) and stays listed.
+  const agentConversations = useAgentConversations({ enabled: !!agentChat });
+  const earlierParts = agentChat ? (agentConversations.data?.find((c) => c.id === sessionId)?.earlierIds.length ?? 0) : 0;
+  const deleteAgentConversation = useCallback(async () => {
+    if (!agentChat) return;
+    setSendError(null);
+    try {
+      const res = await window.api.agentsDeleteConversation({ slug: agentChat.slug, sessionId });
+      await refresh();
+      if (res.failed.length > 0) {
+        const left = res.failed.map((f) => `${f.live ? "this conversation" : `an earlier part${f.title ? ` (“${f.title}”)` : ""}`}: ${f.error}`).join("; ");
+        pushAppToast({ tone: "error", message: `Couldn't delete all of ${agentChat.name}'s conversation. Still there and listed — ${left}. Try again from its list.` });
+      }
+    } catch (e) {
+      const msg = String((e as Error)?.message ?? e);
+      setSendError(isUnknownChannelError(msg) ? UPDATE_BOX_NOTE_TEXT : msg);
+    }
+  }, [agentChat, sessionId, refresh, pushAppToast]);
+  const deleteSession = useCallback(() => (agentChat ? deleteAgentConversation() : runDelete()), [agentChat, deleteAgentConversation, runDelete]);
 
   // Session deletion lives in the session header menu and the sidebar (both through `sessions:close`).
 
@@ -3642,7 +3663,7 @@ export function ChatPanel({
         breadcrumb={projectName ? { project: projectName, window: winName } : null}
         agentConversation={
           agentChat
-            ? { name: agentChat.name, onOpenProfile: () => window.dispatchEvent(new CustomEvent("manta-open-agent-profile", { detail: { slug: agentChat.slug } })), onNew: () => void clearSession() }
+            ? { name: agentChat.name, onOpenProfile: () => window.dispatchEvent(new CustomEvent("manta-open-agent-profile", { detail: { slug: agentChat.slug } })), onNew: () => void clearSession(), earlierParts }
             : undefined
         }
         mode={mode}

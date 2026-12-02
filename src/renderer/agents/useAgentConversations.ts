@@ -12,24 +12,25 @@ import { useAgentsRead, type AgentsRead } from "./useAgentsRead";
 
 export const CONVERSATIONS_POLL_MS = 30_000;
 
-export function useAgentConversations({ lines = false }: { lines?: boolean } = {}): AgentsRead<AgentConversation[]> {
+export function useAgentConversations({ lines = false, enabled = true }: { lines?: boolean; enabled?: boolean } = {}): AgentsRead<AgentConversation[]> {
   // the agents' windows, as one string that changes when one appears, goes or is re-stamped with another conversation
   const refreshKey = useStore((s) =>
     (s.projects.find((p) => p.tmuxSession === AGENTS_TMUX_SESSION)?.windows ?? []).map((w) => `${w.index}:${w.opencodeSessionId ?? ""}`).join(","),
   );
-  const read = useAgentsRead<AgentConversation[]>(async () => {
+  const read = useAgentsRead<AgentConversation[]>(!enabled ? null : async () => {
     const api = window.api as Partial<typeof window.api> | undefined;
     if (!api?.agentsConversations) return null;
     const got = await api.agentsConversations({ lines });
     return got && Array.isArray(got.conversations) ? got.conversations : null;
-  }, lines ? "lines" : "plain");
+  }, `${lines ? "lines" : "plain"}${enabled ? "" : "-off"}`);
 
   const reload = useRef(read.reload);
   reload.current = read.reload;
   useEffect(() => {
+    if (!enabled) return;
     const t = setInterval(() => void reload.current(), CONVERSATIONS_POLL_MS);
     return () => clearInterval(t);
-  }, []);
+  }, [enabled]);
   const first = useRef(true);
   useEffect(() => {
     if (first.current) {

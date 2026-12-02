@@ -64,6 +64,7 @@ export const DEMO_UNIMPLEMENTED = [
   "agentsChats",
   "agentsClearChat",
   "agentsConversations",
+  "agentsDeleteConversation",
   "agentsCreate",
   "agentsDispatch",
   "agentsFleet",

@@ -1230,6 +1230,7 @@ export function createAgentsEngine({
   sharingOf = null, // (projectSlug) → "share-and-read" | "read-only" | "private": what a seat's memory scope reads
   routines = null, // the routines engine: createInternal / update / remove / get — the monthly refresh routines
   onFleetChanged = () => {}, // a hint that the fleet read model changed (the Fleet page refetches)
+  chainOf = (sid) => [sid], // (sessionId) → every session of its handoff chain (itself first, then the earlier parts nearest first): what "delete this conversation" deletes
   successorOf = () => null, // (sessionId) → the session that replaced it after a context handoff (the handoff engine's own link); a continued conversation is one entry
   suggestions = null, // the agent-suggestion counter (agentSuggestions.mjs): `noteHandoff` is told of every accepted new task for Dev; its work is in the background
   fleetSessions = null, // () → { projects, statusOf(sessionId) } | null: the box's session tree (each project's `tree`) and per-session status — Fleet rows are working sessions
@@ -7871,10 +7872,10 @@ export function createAgentsEngine({
     return Promise.all(entries.map(async (entry) => ({ entry, slug: entry.slug, homes: await homeSpellings(entry) })));
   }
 
-  /** One agent's conversations, newest first (`without`: a session that is being deleted and may still be listed). */
-  async function conversationsOfAgent(a, jobs, without = null) {
+  /** One agent's conversations, newest first (`without`: sessions that are being deleted and may still be listed). */
+  async function conversationsOfAgent(a, jobs, without = new Set()) {
     const sessions = (await oc.listSessions(join(a.entry.dir, "home"))) ?? [];
-    const mine = sessions.filter((s) => s.id !== without && !s.parentID && !isMarkedInternal(s) && agentOfDirectory(s.directory, [a]) === a.slug);
+    const mine = sessions.filter((s) => !without.has(s.id) && !s.parentID && !isMarkedInternal(s) && agentOfDirectory(s.directory, [a]) === a.slug);
     return buildAgentConversations({ slug: a.slug, sessions: mine, successorOf, jobs });
   }
 
@@ -7924,21 +7925,109 @@ export function createAgentsEngine({
     const slug = recorded.find(Boolean);
     if (!slug) return false;
     return chatLock.runExclusive(async () => {
-      const chatFile = join(root, slug, CHAT_FILE);
-      if ((await readJsonOptional(fs, chatFile))?.sessionId !== sessionId) return false; // moved while we waited
       const a = (await conversationAgents()).find((x) => x.slug === slug);
       if (!a) return false;
-      let jobs = [];
-      try {
-        jobs = (await delegate.loadRecordsStrict?.()) ?? [];
-      } catch {
-        jobs = []; // the record only needs which conversation is newest, not its projects
+      return moveChatRecordOff(a, new Set([sessionId]));
+    });
+  }
+
+  /**
+   * The agent's chat record names a session that is gone (deleted): it moves to the newest conversation that remains, or is removed
+   * when none does. Not the recorded one → nothing to do. The caller holds `chatLock`.
+   */
+  async function moveChatRecordOff(a, deleted) {
+    const chatFile = join(a.entry.dir, CHAT_FILE);
+    const stored = (await readJsonOptional(fs, chatFile))?.sessionId;
+    if (typeof stored !== "string" || !deleted.has(stored)) return false; // not the recorded one, or it moved while we waited
+    let jobs = [];
+    try {
+      jobs = (await delegate.loadRecordsStrict?.()) ?? [];
+    } catch {
+      jobs = []; // the record only needs which conversation is newest, not its projects
+    }
+    const newest = (await conversationsOfAgent(a, jobs, deleted))[0];
+    if (newest) await writeChatPointer(chatFile, newest.id);
+    else await fs.rm(chatFile, { force: true });
+    fleetChanged();
+    return true;
+  }
+
+  /**
+   * "Delete session" on an agent's conversation deletes the WHOLE conversation: its live part and every earlier part of its handoff
+   * chain (the engine's own links; nothing is stored here). Each part's window is closed first, then its session deleted; a part
+   * that is already gone is done. A part that can't be deleted stays (and stays listed) and is REPORTED: `failed` names each one.
+   * `sessionId` must be the live end (a conversation that has continued since the user looked is refused: they would be deleting
+   * something other than what they confirmed). Only sessions in the agent's own home are touched. The chat record then moves
+   * off any deleted part (see `moveChatRecordOff`).
+   * @returns {{ deleted: string[], failed: Array<{ id: string, title: string, live: boolean, error: string }>, windowsClosed: number }}
+   */
+  function deleteConversation(input) {
+    return chatLock.runExclusive(async () => {
+      const slug = typeof input?.slug === "string" ? input.slug : "";
+      const sessionId = typeof input?.sessionId === "string" ? input.sessionId : "";
+      const agent = await find(slug);
+      if (!agent) throw new AgentError(`No agent named @${slug}`);
+      if (isArchitect(agent)) throw new AgentError(ARCHITECT_CHAT_REFUSAL);
+      if (!sessionId) throw new AgentError("Say which conversation to delete");
+      const a = { entry: agent, slug, homes: await homeSpellings(agent) };
+      const mine = (rs) => rs?.state === "found" && !rs.session.parentID && !isMarkedInternal(rs.session) && agentOfDirectory(rs.session.directory, [a]) === slug;
+
+      const live = await oc.readSession(sessionId);
+      if (live?.state === "unknown") throw new AgentError(CHAT_COULDNT_CHECK);
+      if (!mine(live)) throw new AgentError(`That isn't one of ${agent.meta.name}'s conversations`);
+      if (successorOf(sessionId)) throw new AgentError("This conversation continued in a newer session since you opened it; open it again and delete that one");
+
+      // the parts, oldest first, the live one last; an earlier part that is gone already is done, one outside the agent's home is left alone
+      const parts = [{ id: sessionId, title: live.session.title ?? "", live: true }];
+      for (const id of chainOf(sessionId).filter((x) => x !== sessionId)) {
+        const rs = await oc.readSession(id);
+        if (rs?.state === "missing") continue;
+        if (rs?.state === "found" && !mine(rs)) {
+          log.warn?.(`[agents] ${id} is in the handoff chain of ${sessionId} but not in @${slug}'s home: left alone`);
+          continue;
+        }
+        parts.unshift({ id, title: rs?.session?.title ?? "", live: false });
       }
-      const newest = (await conversationsOfAgent(a, jobs, sessionId))[0];
-      if (newest) await writeChatPointer(chatFile, newest.id);
-      else await fs.rm(chatFile, { force: true });
+
+      const space = await agentsSpace();
+      const deleted = [];
+      const failed = [];
+      let windowsClosed = 0;
+      for (const p of parts) {
+        const w = space?.windows?.find((x) => x.opencodeSessionId === p.id);
+        if (w) {
+          try {
+            await tmux.killWindow({ sessionName: AGENTS_TMUX_SESSION, windowIndex: w.index });
+            windowsClosed++;
+          } catch (e) {
+            log.warn?.(`[agents] couldn't close the window of ${p.id}: ${e?.message ?? e}`);
+            failed.push({ ...p, error: "its window couldn't be closed" });
+            continue;
+          }
+        }
+        try {
+          await oc.deleteSessionRaw(p.id);
+          deleted.push(p.id);
+        } catch (e) {
+          if (e?.status === 404 || /\b404\b|not found/i.test(String(e?.message ?? e ?? ""))) {
+            deleted.push(p.id); // already gone
+          } else {
+            log.warn?.(`[agents] couldn't delete ${p.id}: ${e?.message ?? e}`);
+            failed.push({ ...p, error: "OpenCode wouldn't delete it" });
+          }
+        }
+      }
+      if (deleted.length > 0) {
+        try {
+          await moveChatRecordOff(a, new Set(deleted));
+        } catch (e) {
+          // the conversation IS deleted: say so, and that its record couldn't follow (it is repaired the next time the agent is opened)
+          log.warn?.(`[agents] couldn't move @${slug}'s chat record off a deleted conversation: ${e?.message ?? e}`);
+        }
+      }
+      await syncState?.refreshNow?.();
       fleetChanged();
-      return true;
+      return { deleted, failed: failed.map(({ id, title, live, error }) => ({ id, title, live, error })), windowsClosed };
     });
   }
 
@@ -8022,6 +8111,7 @@ export function createAgentsEngine({
     conversations,
     conversationReplaced,
     conversationDeleted,
+    deleteConversation,
     handoff,
     chatProjects,
     chatStart,

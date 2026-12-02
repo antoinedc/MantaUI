@@ -238,7 +238,7 @@ export function SessionHeader({
   // hand-off (it runs from the agent's home folder, and a conversation is summarized in place); a Profile button goes to the agent and
   // a New conversation button starts another (nothing to confirm: this one stays listed); the session menu holds only
   // "Summarize earlier messages now" and the ordinary "Delete session" (with its confirmation).
-  agentConversation?: { name: string; onOpenProfile: () => void; onNew: () => void };
+  agentConversation?: { name: string; onOpenProfile: () => void; onNew: () => void; earlierParts?: number };
 }) {
   const { pct, hasLimit, segments, freshInput, cacheRead, cacheWrite, totalInput } =
     ctxBreakdown;
@@ -279,6 +279,9 @@ export function SessionHeader({
   // dialogs are hoisted here so SessionMenu stops owning dialog state and the
   // stale-cache "Clear session" path (previously instant) now confirms.
   const [confirm, setConfirm] = useState<"clear" | "delete" | null>(null);
+  // A continued agent conversation is deleted whole: the confirmation says how many earlier parts go with it.
+  const earlierParts = agentConversation?.earlierParts ?? 0;
+  const partsPhrase = `${earlierParts} earlier part${earlierParts === 1 ? "" : "s"}`;
 
   // BET-789: the checks chip is the ONE new status item, registered only when
   // there is a PR with checks and a non-empty rollup. No PR / no checks / forge
@@ -562,8 +565,12 @@ export function SessionHeader({
       )}
       <ConfirmModal
         open={confirm === "delete"}
-        title="Delete this session?"
-        body={`“${sessionName}” and its tmux window will be killed on the server. This can't be undone.`}
+        title={earlierParts > 0 ? `Delete this conversation and its ${partsPhrase}?` : "Delete this session?"}
+        body={
+          earlierParts > 0
+            ? `“${sessionName}”, its ${partsPhrase} and their windows will be deleted on the server. This can't be undone.`
+            : `“${sessionName}” and its tmux window will be killed on the server. This can't be undone.`
+        }
         confirmLabel="Delete session"
         onConfirm={() => {
           setConfirm(null);

@@ -2801,6 +2801,7 @@ const agentSuggestions = createAgentSuggestions({
 const agentsEngine = createAgentsEngine({
   suggestions: agentSuggestions,
   successorOf: (sid) => handoffEngine.successorOf(sid), // a conversation continued after a handoff is one entry in its agent's list
+  chainOf: (sid) => handoffEngine.chainOf(sid), // … and deleting it deletes every part of the chain
   projectSummaries: {
     viewAll: async () => (projectSummariesWriter ? projectSummariesWriter.viewAll() : {}),
     refresh: async (slug) => (projectSummariesWriter ? projectSummariesWriter.refresh(slug) : { ok: false, error: "The summaries are still starting up — try again in a moment." }),

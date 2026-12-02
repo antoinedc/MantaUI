@@ -2921,6 +2921,8 @@ export function buildHandlers({
     "agents:clear-chat": (input) => agentsCall("clear-chat", (a) => a.clearChat(input)),
     "agents:chats": () => agentsCall("chats", (a) => a.chats()),
     // every conversation of every agent (the sidebar rows, the profile's Conversations tab, the Conversations page); `lines` adds each one's last line
+    // delete a whole conversation (its live part and every earlier part of its handoff chain); a part that can't go is named in `failed`
+    "agents:delete-conversation": (input) => agentsCall("delete-conversation", (a) => a.deleteConversation(input)),
     "agents:conversations": (input) => agentsCall("conversations", (a) => a.conversations({ lines: input?.lines === true })),
     "agents:approved-models": () => agentsCall("approved-models", (a) => a.approvedModels()),
     // Phase 4 (Manta creates and edits agents): the card's lookup and its three buttons. A refusal is a sentence (AgentError).

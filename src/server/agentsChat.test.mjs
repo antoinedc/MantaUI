@@ -22,8 +22,8 @@ async function fixture() {
   await mkdir(join(templatesDir, "dev"), { recursive: true });
   await writeFile(join(templatesDir, "dev", "agent.md"), AGENT("Dev"));
   for (const t of ["manta", "architect"]) await cp(join(REAL_TEMPLATES, t), join(templatesDir, t), { recursive: true });
-  const calls = { createSession: [], restamp: [], refresh: 0, newWindow: [], newSession: [], listSessions: 0 };
-  const world = { projects: [], sessions: new Set(), routines: new Map(), records: new Map(), jobs: [], jobsError: false, successors: {}, lines: {} };
+  const calls = { createSession: [], restamp: [], refresh: 0, newWindow: [], newSession: [], listSessions: 0, deleted: [], killed: [] };
+  const world = { projects: [], sessions: new Set(), routines: new Map(), records: new Map(), jobs: [], jobsError: false, successors: {}, lines: {}, deleteFails: new Set(), killFails: new Set() };
   const config = { cfg: { agent: {} }, edits: [], reloads: 0 };
   const engine = createAgentsEngine({
     root,
@@ -37,9 +37,25 @@ async function fixture() {
       createSession: async (i) => (calls.createSession.push(i), { id: `ses_new${calls.createSession.length}` }),
       sessionExists: async (id) => world.sessions.has(id),
       readSession: async (id) => (world.records.has(id) ? { state: "found", session: world.records.get(id) } : { state: "missing" }),
+      deleteSessionRaw: async (id) => {
+        if (world.deleteFails.has(id)) throw Object.assign(new Error("boom"), { status: 500 });
+        calls.deleted.push(id);
+        world.records.delete(id);
+        world.sessions.delete(id);
+      },
       listSessions: async (dir) => (calls.listSessions++, [...world.records.values()].filter((r) => r.directory === dir)),
     },
     successorOf: (id) => world.successors[id] ?? null,
+    chainOf: (id) => {
+      const out = [id];
+      for (let at = id; ; ) {
+        const prev = Object.keys(world.successors).find((k) => world.successors[k] === at);
+        if (!prev || out.includes(prev)) break;
+        out.push(prev);
+        at = prev;
+      }
+      return out;
+    },
     sessionLines: { read: async (targets) => Object.fromEntries(targets.map((t) => [t.sessionId, world.lines[t.sessionId] ?? ""])) },
     delegate: {
       startJob: async () => ({ ok: true, job: { id: "j" } }),
@@ -54,6 +70,10 @@ async function fixture() {
       newWindow: async (i) => (calls.newWindow.push(i), { windowIndex: 3 }),
       newSession: async (i) => (calls.newSession.push(i), { windowIndex: 0 }),
       restampSessionId: async (...a) => void calls.restamp.push(a),
+      killWindow: async (a) => {
+        if (world.killFails.has(a.windowIndex)) throw new Error("tmux says no");
+        calls.killed.push(a);
+      },
     },
     registry: { identify: async () => null, list: async () => [] },
     syncState: { refreshNow: async () => calls.refresh++ },
@@ -287,6 +307,131 @@ test("conversationDeleted: a deleted session that is nobody's record costs no Op
     assert.equal(await f.engine.conversationDeleted("some_hidden_oneshot"), false);
     assert.equal(await f.engine.conversationDeleted(""), false);
     assert.equal(f.calls.listSessions, 0);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+/** A conversation handed off twice: p1 → p2 → live, all in Dev's home. */
+function continued(f) {
+  conv(f, "dev", "p1", "Orchestration", 1, 10);
+  conv(f, "dev", "p2", "Orchestration", 11, 20);
+  conv(f, "dev", "live", "Orchestration", 21, 30);
+  f.world.successors = { p1: "p2", p2: "live" };
+}
+
+test("deleteConversation deletes EVERY part of the handoff chain, closes any open window of a part, and none reappears in the list", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    continued(f);
+    conv(f, "dev", "other", "Another conversation", 40, 50);
+    f.world.projects = [{ tmuxSession: "manta-agents", windows: [{ index: 2, opencodeSessionId: "p1" }, { index: 3, opencodeSessionId: "live" }, { index: 9, opencodeSessionId: "other" }] }];
+    const out = await f.engine.deleteConversation({ slug: "dev", sessionId: "live" });
+    assert.deepEqual(out, { deleted: ["p1", "p2", "live"], failed: [], windowsClosed: 2 });
+    assert.deepEqual(f.calls.deleted, ["p1", "p2", "live"], "oldest first, the live part last");
+    assert.deepEqual(f.calls.killed.map((k) => k.windowIndex), [2, 3], "only the parts' windows");
+    assert.deepEqual((await f.engine.conversations()).conversations.map((c) => c.id), ["other"], "no part comes back as its own entry");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("deleteConversation on a conversation with no earlier parts deletes just it", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    conv(f, "dev", "solo", "Solo", 1, 2);
+    const out = await f.engine.deleteConversation({ slug: "dev", sessionId: "solo" });
+    assert.deepEqual(out, { deleted: ["solo"], failed: [], windowsClosed: 0 });
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("deleteConversation: if any deleted part was the recorded conversation the record moves to the newest remaining one, or goes when none remain", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    continued(f);
+    conv(f, "dev", "other", "Another", 40, 50);
+    await writeFile(chatFile(f, "dev"), JSON.stringify({ sessionId: "live" }));
+    await f.engine.deleteConversation({ slug: "dev", sessionId: "live" });
+    assert.deepEqual(JSON.parse(await readFile(chatFile(f, "dev"), "utf-8")), { sessionId: "other" });
+    // an EARLIER part recorded (stale record): still moved off the deleted chain
+    const g = await fixture();
+    try {
+      await g.engine.init();
+      continued(g);
+      await writeFile(chatFile(g, "dev"), JSON.stringify({ sessionId: "p1" }));
+      await g.engine.deleteConversation({ slug: "dev", sessionId: "live" });
+      await assert.rejects(readFile(chatFile(g, "dev"), "utf-8"), { code: "ENOENT" });
+      assert.deepEqual(await g.engine.chats(), {});
+    } finally {
+      await g.cleanup();
+    }
+    // another conversation's record is left alone
+    const h = await fixture();
+    try {
+      await h.engine.init();
+      continued(h);
+      conv(h, "dev", "keep", "Keep", 60, 70);
+      await writeFile(chatFile(h, "dev"), JSON.stringify({ sessionId: "keep" }));
+      await h.engine.deleteConversation({ slug: "dev", sessionId: "live" });
+      assert.deepEqual(JSON.parse(await readFile(chatFile(h, "dev"), "utf-8")), { sessionId: "keep" });
+    } finally {
+      await h.cleanup();
+    }
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("deleteConversation: a part that can't be deleted is REPORTED by name, stays listed, and the others still go", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    continued(f);
+    f.world.deleteFails.add("p2");
+    const out = await f.engine.deleteConversation({ slug: "dev", sessionId: "live" });
+    assert.deepEqual(out.deleted, ["p1", "live"]);
+    assert.deepEqual(out.failed, [{ id: "p2", title: "Orchestration", live: false, error: "OpenCode wouldn't delete it" }]);
+    const left = (await f.engine.conversations()).conversations;
+    assert.deepEqual(left.map((c) => c.id), ["p2"], "the part that remains is listed (on its own: the live end is gone)");
+    // a window that can't be closed keeps its part, and says so
+    const g = await fixture();
+    try {
+      await g.engine.init();
+      continued(g);
+      g.world.projects = [{ tmuxSession: "manta-agents", windows: [{ index: 3, opencodeSessionId: "live" }] }];
+      g.world.killFails.add(3);
+      const res = await g.engine.deleteConversation({ slug: "dev", sessionId: "live" });
+      assert.deepEqual(res.deleted, ["p1", "p2"]);
+      assert.deepEqual(res.failed, [{ id: "live", title: "Orchestration", live: true, error: "its window couldn't be closed" }]);
+      assert.deepEqual(g.calls.deleted, ["p1", "p2"], "a session whose window is still open is not deleted under it");
+    } finally {
+      await g.cleanup();
+    }
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("deleteConversation refuses what it must: another agent's session, the Architect, an unknown agent, a session that has continued since; and an already-gone earlier part is simply done", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    continued(f);
+    conv(f, "manta", "m1", "Manta's", 1, 2);
+    await assert.rejects(f.engine.deleteConversation({ slug: "dev", sessionId: "m1" }), /That isn't one of Dev's conversations/);
+    await assert.rejects(f.engine.deleteConversation({ slug: "architect", sessionId: "live" }), new RegExp(ARCHITECT_CHAT_REFUSAL));
+    await assert.rejects(f.engine.deleteConversation({ slug: "ghost", sessionId: "live" }), /No agent named @ghost/);
+    await assert.rejects(f.engine.deleteConversation({ slug: "dev", sessionId: "p2" }), /continued in a newer session/);
+    assert.deepEqual(f.calls.deleted, [], "nothing was deleted by any refusal");
+    f.world.records.delete("p1"); // an earlier part that is gone already
+    const out = await f.engine.deleteConversation({ slug: "dev", sessionId: "live" });
+    assert.deepEqual(out.deleted, ["p2", "live"]);
+    assert.deepEqual(out.failed, []);
   } finally {
     await f.cleanup();
   }
