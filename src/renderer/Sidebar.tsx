@@ -31,7 +31,7 @@ import {
 import { IS_WINDOWS, MOD_KEY } from "./platform";
 import { SIDEBAR_WIDTH_PX } from "./explorer/layout";
 import { jobRowHint, stepsChip } from "./jobProgress";
-import { SessionRow as RailSessionRow, ROW_SELECTED, type SessionStatus } from "./SessionRow";
+import { SessionRow as RailSessionRow, ROW_SELECTED } from "./SessionRow";
 import { StatusDot } from "./StatusDot";
 import { SidebarToggleButton } from "./SidebarToggle";
 import { dotTone, badgeLabel } from "./ctoView";

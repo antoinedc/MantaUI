@@ -1,16 +1,16 @@
 // @vitest-environment jsdom
 //
-// An agent's conversation inside the real <ChatPanel> (profile v5): it is the ordinary chat with what doesn't apply taken away —
-// no branch chip, Explorer, fork, delete, plan mode, trust toggle or schedules / secrets / webhooks buttons — and the MODEL PICKER
-// kept, starting on the agent's own model and free to be changed for this conversation. Clear conversation starts a new session for
-// the agent through its own channel (the generic /clear would drop the agent).
+// An agent's conversation inside the real <ChatPanel>: it is the ordinary chat with what doesn't apply taken away — no branch chip,
+// Explorer, fork, delete, plan mode, trust toggle or secrets button; ⏰ schedules and 🪝 webhooks only while this conversation has one
+// (so it can be cancelled) — and the MODEL PICKER kept, starting on the agent's own model and free to be changed for this conversation.
+// Whose conversation a window is comes from where it runs (the agent's home folder). New conversation starts a new session for the
+// agent through its own channel (the generic /clear would drop the agent), asks nothing and refuses nothing.
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { act } from "react";
 import { ChatPanel } from "./ChatPanel";
 import { resetPackageAgentsForTest } from "./packageAgents";
-import { resetAgentSessionsForTest } from "./useAgentChats";
-import { emitStreamAndFlush, installDialogPolyfill, installMockApi, mount, resetStore, type Harness, type MockApi, type MockEventBus } from "./testHarness";
+import { installDialogPolyfill, installMockApi, mount, resetStore, type Harness, type MockApi } from "./testHarness";
 import { useStore } from "./store";
 
 const DEV = { slug: "dev", name: "Dev", description: "Writes code.", isolation: "worktree", model: "openai/gpt-6-sol", color: null, builtIn: true, role: "specialist", useWhen: null, notFor: null, notice: null };
@@ -19,14 +19,14 @@ const MODELS = [
   { id: "claude-sonnet-5-5", providerID: "anthropic", name: "Claude Sonnet 5.5", limit: { context: 200000, output: 8000 } },
 ];
 
+const HOME = "/m/.manta/agents/dev/home"; // where every conversation with Dev runs
+
 describe("ChatPanel — an agent's conversation", () => {
   beforeAll(installDialogPolyfill);
   let h: Harness | null = null;
   let api: MockApi;
-  let bus: MockEventBus;
   beforeEach(() => {
     resetPackageAgentsForTest();
-    resetAgentSessionsForTest();
     localStorage.clear();
   });
   afterEach(() => {
@@ -35,12 +35,12 @@ describe("ChatPanel — an agent's conversation", () => {
     document.body.innerHTML = "";
   });
 
-  async function open(opts: { tmux?: string; session?: string; over?: Record<string, unknown> } = {}) {
+  async function open(opts: { tmux?: string; session?: string; cwd?: string; over?: Record<string, unknown> } = {}) {
     const tmux = opts.tmux ?? "manta-agents";
     const session = opts.session ?? "ses_dev";
-    ({ api, bus } = installMockApi({
+    const cwd = opts.cwd ?? HOME;
+    ({ api } = installMockApi({
       agentsList: () => Promise.resolve([DEV]),
-      agentsChats: () => Promise.resolve({ dev: "ses_dev" }),
       opencodeModels: () => Promise.resolve(MODELS),
       opencodeMessages: () => Promise.resolve([]),
       agentsClearChat: () => Promise.resolve({ sessionId: "ses_new", windowIndex: 0 }),
@@ -49,26 +49,20 @@ describe("ChatPanel — an agent's conversation", () => {
     }));
     resetStore({ jobs: {}, jobSkew: {} } as never);
     act(() => {
-      useStore.setState({ projects: [{ tmuxSession: tmux, defaultCwd: "/a/dev/home", attached: false, windows: [{ index: 0, name: "Dev", active: true, paneCurrentPath: "/a/dev/home", opencodeSessionId: session }] }] as never });
+      useStore.setState({ projects: [{ tmuxSession: tmux, defaultCwd: cwd, attached: false, windows: [{ index: 0, name: "Dev", active: true, paneCurrentPath: cwd, opencodeSessionId: session }] }] as never });
     });
-    h = mount(<ChatPanel sessionId={session} tmuxSession={tmux} windowIndex={0} cwd="/a/dev/home" isActive projectName={tmux} winName="Dev" artifactsOpen={false} onToggleArtifacts={() => {}} />);
+    h = mount(<ChatPanel sessionId={session} tmuxSession={tmux} windowIndex={0} cwd={cwd} isActive projectName={tmux} winName="Dev" artifactsOpen={false} onToggleArtifacts={() => {}} />);
     await h.flush();
     await h.flush();
     await h.flush();
   }
   const labels = () => [...h!.container.querySelectorAll("button")].map((b) => b.getAttribute("aria-label") ?? "");
-  /** The header menu's Clear conversation… and its confirmation. */
-  async function clearFromMenu() {
-    await act(async () => h!.container.querySelector<HTMLElement>('[aria-label="Session actions"]')!.click());
-    await act(async () => byText("Clear conversation…")!.click());
-    await act(async () => byText("Clear conversation")!.click());
-    await h!.flush();
-  }
   const byText = (text: string) => [...document.body.querySelectorAll<HTMLElement>("button, [role=menuitem]")].find((b) => (b.textContent ?? "").trim() === text);
 
-  it("the header reads Team / Dev and offers the profile", async () => {
+  it("the header reads Dev and offers the profile", async () => {
     await open();
-    expect(h!.container.textContent).toContain("Team / Dev");
+    expect(h!.container.textContent).toContain("Dev");
+    expect(h!.container.textContent).not.toContain("Team /");
     const events: Array<{ slug?: string }> = [];
     const on = (e: Event) => events.push((e as CustomEvent).detail);
     window.addEventListener("manta-open-agent-profile", on);
@@ -77,12 +71,38 @@ describe("ChatPanel — an agent's conversation", () => {
     expect(events).toEqual([{ slug: "dev" }]);
   });
 
-  it("hides what doesn't apply: Explorer, plan chip, trust toggle, schedules / secrets / webhooks", async () => {
+  it("hides what doesn't apply: Explorer, plan chip, trust toggle, secrets; and schedules / webhooks while there are none", async () => {
     await open();
     expect(labels()).not.toContain("Show file explorer");
     expect(h!.container.querySelector(".manta-plan-toggle")).toBeNull();
     expect(h!.container.textContent).not.toMatch(/Permissions on|Bypassing permissions/);
     for (const l of ["schedules", "secrets", "webhooks"]) expect(labels()).not.toContain(l);
+  });
+
+  it("⏰ shows while the conversation has a follow-up the agent set (with its count); 🪝 while it has a webhook; 🔑 never", async () => {
+    await open({
+      over: {
+        scheduleList: () => Promise.resolve([{ id: "s1", prompt: "Check on Friday", cron: "0 9 * * 5", recurring: false, sessionID: "ses_dev", createdAt: 1 }]),
+        webhookList: () => Promise.resolve([{ id: "w1", label: "CI", url: "https://x/hook/abc", sessionID: "ses_dev", createdAt: 1, lastFiredAt: null, count: 0 }]),
+      },
+    });
+    await h!.flush();
+    expect(labels()).toContain("schedules");
+    expect(labels()).toContain("webhooks");
+    expect(labels()).not.toContain("secrets");
+    expect(h!.container.querySelector('[aria-label="schedules"]')!.textContent).toBe("1");
+  });
+
+  it("cancelling the last follow-up takes the ⏰ button away again", async () => {
+    let list = [{ id: "s1", prompt: "Check on Friday", cron: "0 9 * * 5", recurring: false, sessionID: "ses_dev", createdAt: 1 }];
+    await open({ over: { scheduleList: () => Promise.resolve(list), scheduleDelete: () => ((list = []), Promise.resolve()) } });
+    await h!.flush();
+    expect(labels()).toContain("schedules");
+    await act(async () => h!.container.querySelector<HTMLElement>('[aria-label="schedules"]')!.click());
+    await act(async () => byText("Cancel")!.click());
+    await h!.flush();
+    await h!.flush();
+    expect(labels()).not.toContain("schedules");
   });
 
   it("keeps the model picker, the usage dial's place, attach and the composer", async () => {
@@ -98,27 +118,45 @@ describe("ChatPanel — an agent's conversation", () => {
   });
 
   it("a plain session in a project keeps everything an agent's conversation hides", async () => {
-    await open({ tmux: "proj", session: "ses_plain" });
+    await open({ tmux: "proj", session: "ses_plain", cwd: "/projects/proj" });
     expect(h!.container.textContent).toContain("proj / Dev");
     expect(h!.container.textContent).toMatch(/Permissions on|Bypassing permissions/);
     expect(labels()).toEqual(expect.arrayContaining(["schedules", "secrets", "webhooks"]));
   });
 
-  it("a window of the agents' tmux session that is not an agent's chat is an ordinary session", async () => {
-    await open({ session: "ses_task", over: { agentsChats: () => Promise.resolve({ dev: "ses_dev" }) } });
-    expect(h!.container.textContent).not.toContain("Team /");
+  it("a window of the agents' tmux session that doesn't run in an agent's home is an ordinary session", async () => {
+    await open({ session: "ses_task", cwd: "/worktrees/dev-task-1" });
+    expect(h!.container.textContent).not.toMatch(/Profile/);
   });
 
-  it("Clear conversation starts a new session for the agent through its own channel, never the generic /clear", async () => {
+  it("a conversation that isn't the recorded one is still the agent's (any window running in its home)", async () => {
+    await open({ session: "ses_an_older_one" });
+    expect(byText("Profile")).toBeTruthy();
+    expect(h!.container.querySelector(".manta-plan-toggle")).toBeNull();
+  });
+
+  it("New conversation (the header button) starts a new session for the agent through its own channel, from THIS conversation, with no dialog; never the generic /clear", async () => {
     await open();
-    await clearFromMenu();
-    expect(api.calls.agentsClearChat).toEqual([[{ slug: "dev" }]]);
+    await act(async () => byText("New conversation")!.click());
+    await h!.flush();
+    expect(api.calls.agentsClearChat).toEqual([[{ slug: "dev", fromSessionId: "ses_dev" }]]);
     expect(api.calls.opencodeClearSession).toBeUndefined();
+    expect(document.body.querySelector("dialog[open]")).toBeNull();
   });
 
-  it("a refused Clear says why in the panel", async () => {
+  it("New conversation is not refused while the agent is working or has tasks running", async () => {
+    await open({ over: { agentsClearChat: () => Promise.resolve({ sessionId: "ses_new", windowIndex: 0 }) } });
+    useStore.setState({ jobs: { ses_jc: { id: "jc", name: "fix-it", title: "Fix it", parentSessionID: "ses_dev", status: "running", startedFrom: "agent-chat", createdAt: 1 } } as never });
+    await act(async () => byText("New conversation")!.click());
+    await h!.flush();
+    expect(api.calls.agentsClearChat).toHaveLength(1);
+    expect(document.body.textContent).not.toMatch(/running from this conversation/);
+  });
+
+  it("a failed New conversation says why in the panel", async () => {
     await open({ over: { agentsClearChat: () => Promise.reject(new Error("OpenCode didn't start a chat for this agent")) } });
-    await clearFromMenu();
+    await act(async () => byText("New conversation")!.click());
+    await h!.flush();
     expect(h!.container.textContent).toContain("OpenCode didn't start a chat for this agent");
   });
 
@@ -131,70 +169,5 @@ describe("ChatPanel — an agent's conversation", () => {
     await act(async () => byText("Profile")!.click());
     window.removeEventListener("manta-open-agent-profile", on);
     expect(seen).toEqual(["dev"]);
-  });
-  // ---- Clear is refused while tasks started from this conversation run (agent chat tasks FR-012) ----
-
-  const chatJob = (over: Record<string, unknown> = {}) => ({ id: "jc", name: "fix-it", title: "Fix the flaky upload test", parentSessionID: "ses_dev", status: "running", startedFrom: "agent-chat", project: { slug: "ronda-0f9e8d7c6b", name: "Ronda" }, createdAt: 1, agent: "agent-dev", ...over });
-  const alertText = () => document.body.querySelector('[role="alert"]')?.textContent ?? null;
-  async function openClear() {
-    await act(async () => h!.container.querySelector<HTMLElement>('[aria-label="Session actions"]')!.click());
-    await act(async () => byText("Clear conversation…")!.click());
-  }
-
-  it("a task running from this conversation: the dialog opens already refused, lists it, and nothing is cleared", async () => {
-    await open();
-    act(() => useStore.setState({ jobs: { ses_jc: chatJob() } as never }));
-    await openClear();
-    expect(alertText()).toBe("Dev has 1 task running from this conversation; wait for it or stop it first.");
-    expect(document.body.textContent).toContain("Fix the flaky upload test · Ronda · In progress");
-    expect(byText("Clear conversation")).toBeUndefined();
-    expect(api.calls.agentsClearChat).toBeUndefined();
-  });
-
-  it("a start still waiting (the agent_start_task call is running) counts too: 'Starting…'", async () => {
-    await open({
-      over: {
-        opencodeMessages: () =>
-          Promise.resolve([
-            { info: { id: "m1", role: "assistant", sessionID: "ses_dev", time: { created: 1 } }, parts: [{ id: "p1", type: "tool", tool: "agent_start_task", callID: "c1", state: { status: "running", input: { project: "ronda-0f9e8d7c6b", title: "Fix the billing page totals", brief: "b" } } }] },
-          ]),
-      },
-    });
-    await h!.flush();
-    await emitStreamAndFlush(bus, h!, { sub: "running", sessionId: "ses_dev", payload: { running: true } }); // the agent is mid-turn: its call is live
-    await openClear();
-    expect(alertText()).toBe("Dev has 1 task running from this conversation; wait for it or stop it first.");
-    expect(document.body.textContent).toContain("Fix the billing page totals");
-    expect(document.body.textContent).toContain("Starting…");
-  });
-
-  it("a refusal from the box after the press (a task started in between): the same refused dialog with the box's sentence, not a stray banner; Close forgets it", async () => {
-    await open({ over: { agentsClearChat: () => Promise.reject(new Error("Dev has 2 tasks running from this conversation; wait for them or stop them first")) } });
-    await clearFromMenu();
-    expect(alertText()).toBe("Dev has 2 tasks running from this conversation; wait for them or stop them first.");
-    expect(byText("Close")).toBeTruthy();
-    expect(byText("Open Fleet")).toBeTruthy();
-    // the box's sentence is in the dialog only: no stray banner in the panel itself
-    const panel = h!.container.cloneNode(true) as HTMLElement;
-    panel.querySelectorAll("dialog").forEach((d) => d.remove());
-    expect(panel.textContent).not.toContain("running from this conversation");
-    await act(async () => byText("Close")!.click());
-    await h!.flush();
-    await openClear();
-    await h!.flush();
-    expect(alertText()).toBeNull();
-    expect(byText("Clear conversation")).toBeTruthy();
-  });
-
-  it("Open Fleet from the refused dialog asks the app to open the Fleet page", async () => {
-    await open();
-    act(() => useStore.setState({ jobs: { ses_jc: chatJob() } as never }));
-    const seen: unknown[] = [];
-    const on = (e: Event) => seen.push((e as CustomEvent).detail);
-    window.addEventListener("manta-open-agents-page", on);
-    await openClear();
-    await act(async () => byText("Open Fleet")!.click());
-    window.removeEventListener("manta-open-agents-page", on);
-    expect(seen).toEqual([{ page: "fleet" }]);
   });
 });
