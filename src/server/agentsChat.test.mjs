@@ -22,7 +22,7 @@ async function fixture() {
   await mkdir(join(templatesDir, "dev"), { recursive: true });
   await writeFile(join(templatesDir, "dev", "agent.md"), AGENT("Dev"));
   for (const t of ["manta", "architect"]) await cp(join(REAL_TEMPLATES, t), join(templatesDir, t), { recursive: true });
-  const calls = { createSession: [], restamp: [], refresh: 0, newWindow: [], newSession: [] };
+  const calls = { createSession: [], restamp: [], refresh: 0, newWindow: [], newSession: [], listSessions: 0 };
   const world = { projects: [], sessions: new Set(), routines: new Map(), records: new Map(), jobs: [], jobsError: false, successors: {}, lines: {} };
   const config = { cfg: { agent: {} }, edits: [], reloads: 0 };
   const engine = createAgentsEngine({
@@ -37,7 +37,7 @@ async function fixture() {
       createSession: async (i) => (calls.createSession.push(i), { id: `ses_new${calls.createSession.length}` }),
       sessionExists: async (id) => world.sessions.has(id),
       readSession: async (id) => (world.records.has(id) ? { state: "found", session: world.records.get(id) } : { state: "missing" }),
-      listSessions: async (dir) => [...world.records.values()].filter((r) => r.directory === dir),
+      listSessions: async (dir) => (calls.listSessions++, [...world.records.values()].filter((r) => r.directory === dir)),
     },
     successorOf: (id) => world.successors[id] ?? null,
     sessionLines: { read: async (targets) => Object.fromEntries(targets.map((t) => [t.sessionId, world.lines[t.sessionId] ?? ""])) },
@@ -208,6 +208,85 @@ test("conversations: when the tasks can't be read the project is unknown (null),
     f.world.jobsError = true;
     const { conversations } = await f.engine.conversations();
     assert.deepEqual(conversations.map((c) => [c.id, c.projects]), [["d1", null]]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("conversationReplaced: only the RECORDED conversation's handoff moves the record — the user starts B, then older A hands off: B stays the recorded one", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    await writeFile(chatFile(f, "dev"), JSON.stringify({ sessionId: "conv_a" }));
+    conv(f, "dev", "conv_a", "Older conversation A", 1, 2);
+    // the user starts conversation B: the record now names it
+    const { sessionId: b } = await f.engine.clearChat({ slug: "dev" });
+    assert.deepEqual(JSON.parse(await readFile(chatFile(f, "dev"), "utf-8")), { sessionId: b });
+    // A fills up and hands off to its successor, which runs in the same home
+    conv(f, "dev", "conv_a2", "Older conversation A", 3, 4);
+    assert.equal(await f.engine.conversationReplaced("conv_a", "conv_a2"), false, "not the recorded conversation: nothing to move");
+    assert.deepEqual(JSON.parse(await readFile(chatFile(f, "dev"), "utf-8")), { sessionId: b }, "B is not overwritten");
+    // the recorded conversation's own handoff still moves it
+    conv(f, "dev", "conv_b2", "B continued", 5, 6);
+    assert.equal(await f.engine.conversationReplaced(b, "conv_b2"), true);
+    assert.deepEqual(JSON.parse(await readFile(chatFile(f, "dev"), "utf-8")), { sessionId: "conv_b2" });
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("conversationDeleted: when the RECORDED conversation is deleted the record moves to the newest one left (the deleted one may still be listed); other conversations' records stay", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    conv(f, "dev", "d_old", "Oldest", 1, 100);
+    conv(f, "dev", "d_mid", "Middle", 2, 500);
+    conv(f, "dev", "d_rec", "Recorded", 3, 300);
+    await writeFile(chatFile(f, "dev"), JSON.stringify({ sessionId: "d_rec" }));
+    await writeFile(chatFile(f, "manta"), JSON.stringify({ sessionId: "m1" }));
+    // OpenCode may still list the session at the moment of the event: it must not be chosen
+    assert.equal(await f.engine.conversationDeleted("d_rec"), true);
+    assert.deepEqual(JSON.parse(await readFile(chatFile(f, "dev"), "utf-8")), { sessionId: "d_mid" }, "the newest REMAINING one");
+    assert.deepEqual(JSON.parse(await readFile(chatFile(f, "manta"), "utf-8")), { sessionId: "m1" });
+    assert.deepEqual(await f.engine.chats(), { dev: "d_mid", manta: "m1" });
+    // deleting one that is not recorded changes nothing
+    assert.equal(await f.engine.conversationDeleted("d_old"), false);
+    assert.deepEqual(JSON.parse(await readFile(chatFile(f, "dev"), "utf-8")), { sessionId: "d_mid" });
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("conversationDeleted: with no conversation left the record is removed — the agent then has none, and opening it starts a new one", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    const only = conv(f, "dev", "d_only", "Only one", 1, 2);
+    await writeFile(chatFile(f, "dev"), JSON.stringify({ sessionId: "d_only" }));
+    f.world.records.delete(only.id); // OpenCode has deleted it
+    f.world.sessions.delete(only.id);
+    assert.equal(await f.engine.conversationDeleted("d_only"), true);
+    await assert.rejects(readFile(chatFile(f, "dev"), "utf-8"), { code: "ENOENT" });
+    assert.deepEqual(await f.engine.chats(), {});
+    assert.deepEqual((await f.engine.conversations()).conversations, [], "it left the list too");
+    // the row then does what it does for an agent with no conversation: opens a new one
+    const opened = await f.engine.openChat({ slug: "dev" });
+    assert.equal(f.calls.createSession.length, 1);
+    assert.equal(opened.tmuxSession, "manta-agents");
+    assert.deepEqual(JSON.parse(await readFile(chatFile(f, "dev"), "utf-8")), { sessionId: "ses_new1" });
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("conversationDeleted: a deleted session that is nobody's record costs no OpenCode read at all (it runs for every deleted session, hidden one-shots included)", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    await writeFile(chatFile(f, "dev"), JSON.stringify({ sessionId: "d_rec" }));
+    assert.equal(await f.engine.conversationDeleted("some_hidden_oneshot"), false);
+    assert.equal(await f.engine.conversationDeleted(""), false);
+    assert.equal(f.calls.listSessions, 0);
   } finally {
     await f.cleanup();
   }

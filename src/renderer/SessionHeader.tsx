@@ -237,7 +237,7 @@ export function SessionHeader({
   // An AGENT's conversation: the crumb reads "<Name> / <conversation>"; there is no branch chip, forge item, Explorer toggle or
   // hand-off (it runs from the agent's home folder, and a conversation is summarized in place); a Profile button goes to the agent and
   // a New conversation button starts another (nothing to confirm: this one stays listed); the session menu holds only
-  // "Summarize earlier messages now".
+  // "Summarize earlier messages now" and the ordinary "Delete session" (with its confirmation).
   agentConversation?: { name: string; onOpenProfile: () => void; onNew: () => void };
 }) {
   const { pct, hasLimit, segments, freshInput, cacheRead, cacheWrite, totalInput } =
@@ -272,7 +272,8 @@ export function SessionHeader({
     : "";
   // BET-724 §D7: the confirm dialogs for Delete/Clear name the session — the
   // window name reads better than the full "project / window" breadcrumb.
-  const sessionName = agentConversation?.name ?? breadcrumb?.window ?? breadcrumb?.project ?? "this session";
+  // An agent's conversation is named by its own name when it has one (the window carries it), else the agent's.
+  const sessionName = agentConversation ? (breadcrumb?.window || agentConversation.name) : breadcrumb?.window ?? breadcrumb?.project ?? "this session";
   // BET-968: the single confirm-dialog state. Clear has TWO triggers (the
   // context pill's stale-cache block and the ⋯ menu) and Delete has one — both
   // dialogs are hoisted here so SessionMenu stops owning dialog state and the
@@ -992,7 +993,7 @@ function SessionMenu({
   previous,
   onOpenPrevious,
 }: {
-  /** An agent's conversation: only Summarize (nothing to fork, delete, move or switch; a new conversation is its own button). */
+  /** An agent's conversation: Summarize and Delete session (nothing to fork, move or switch; a new conversation is its own button). */
   agentConversation?: boolean;
   mode?: SessionMode;
   onModeChange?: (m: SessionMode) => void;
@@ -1159,6 +1160,8 @@ function SessionMenu({
         {agentConversation ? (
           <>
             {item(<Minimize2 size={14} aria-hidden="true" />, "Summarize earlier messages now", onCompact)}
+            <div className="my-1 border-t border-border-subtle" role="separator" />
+            {item(<Trash2 size={14} aria-hidden="true" />, "Delete session", onRequestDelete, true)}
           </>
         ) : (
         <>

@@ -7871,6 +7871,13 @@ export function createAgentsEngine({
     return Promise.all(entries.map(async (entry) => ({ entry, slug: entry.slug, homes: await homeSpellings(entry) })));
   }
 
+  /** One agent's conversations, newest first (`without`: a session that is being deleted and may still be listed). */
+  async function conversationsOfAgent(a, jobs, without = null) {
+    const sessions = (await oc.listSessions(join(a.entry.dir, "home"))) ?? [];
+    const mine = sessions.filter((s) => s.id !== without && !s.parentID && !isMarkedInternal(s) && agentOfDirectory(s.directory, [a]) === a.slug);
+    return buildAgentConversations({ slug: a.slug, sessions: mine, successorOf, jobs });
+  }
+
   /**
    * Every conversation of every agent, newest first (docs/screens/agents/conversations-combined-v2-decisions.md): the sessions in each
    * agent's home folder, a conversation continued after a handoff as ONE entry, each with the projects of the tasks it started
@@ -7885,13 +7892,7 @@ export function createAgentsEngine({
     } catch (e) {
       log.warn?.(`[agents] couldn't read the tasks for the conversations' projects: ${e?.message ?? e}`);
     }
-    const perAgent = await Promise.all(
-      agents.map(async (a) => {
-        const sessions = (await oc.listSessions(join(a.entry.dir, "home"))) ?? [];
-        const mine = sessions.filter((s) => !s.parentID && !isMarkedInternal(s) && agentOfDirectory(s.directory, [a]) === a.slug);
-        return buildAgentConversations({ slug: a.slug, sessions: mine, successorOf, jobs: jobs ?? [] });
-      }),
-    );
+    const perAgent = await Promise.all(agents.map((a) => conversationsOfAgent(a, jobs ?? [])));
     const list = perAgent.flat().map((c) => (jobs ? c : { ...c, projects: null }));
     if (input?.lines === true && sessionLines) {
       try {
@@ -7905,9 +7906,46 @@ export function createAgentsEngine({
   }
 
   /**
-   * A conversation was continued in a fresh session after a context handoff (the handoff engine committed it): the agent's chat
-   * record follows, so the recorded conversation is still the one being talked in. Whose it is comes from where the successor runs.
-   * Not an agent's conversation → nothing to do.
+   * A conversation was deleted (OpenCode's own `session.deleted`, from the ordinary Delete session flow): when it was the agent's
+   * RECORDED conversation, the record moves to the newest conversation that remains, or is removed when none does — an agent with no
+   * conversation, which the row then answers with a new one. Any other session: nothing to do (and nothing is read for it beyond the
+   * agents' small chat records: this runs for every deleted session, hidden one-shots included).
+   */
+  async function conversationDeleted(sessionId) {
+    if (typeof sessionId !== "string" || !sessionId) return false;
+    let dirs;
+    try {
+      dirs = (await fs.readdir(root, { withFileTypes: true })).filter((d) => d.isDirectory() && !d.name.startsWith("."));
+    } catch (e) {
+      if (e?.code === "ENOENT") return false;
+      throw e;
+    }
+    const recorded = await Promise.all(dirs.map(async (d) => ((await readJsonOptional(fs, join(root, d.name, CHAT_FILE)).catch(() => null))?.sessionId === sessionId ? d.name : null)));
+    const slug = recorded.find(Boolean);
+    if (!slug) return false;
+    return chatLock.runExclusive(async () => {
+      const chatFile = join(root, slug, CHAT_FILE);
+      if ((await readJsonOptional(fs, chatFile))?.sessionId !== sessionId) return false; // moved while we waited
+      const a = (await conversationAgents()).find((x) => x.slug === slug);
+      if (!a) return false;
+      let jobs = [];
+      try {
+        jobs = (await delegate.loadRecordsStrict?.()) ?? [];
+      } catch {
+        jobs = []; // the record only needs which conversation is newest, not its projects
+      }
+      const newest = (await conversationsOfAgent(a, jobs, sessionId))[0];
+      if (newest) await writeChatPointer(chatFile, newest.id);
+      else await fs.rm(chatFile, { force: true });
+      fleetChanged();
+      return true;
+    });
+  }
+
+  /**
+   * A conversation was continued in a fresh session after a context handoff (the handoff engine committed it): when `pred` is the
+   * agent's RECORDED conversation, the record follows to the successor, so the recorded conversation is still the one being talked
+   * in. Whose it is comes from where the successor runs. Not an agent's conversation, or not the recorded one → nothing to do.
    */
   function conversationReplaced(pred, succ) {
     return chatLock.runExclusive(async () => {
@@ -7918,7 +7956,11 @@ export function createAgentsEngine({
       const slug = agentOfDirectory(rs.session.directory, agents);
       const hit = slug ? agents.find((a) => a.slug === slug) : null;
       if (!hit) return false;
-      await writeChatPointer(join(hit.entry.dir, CHAT_FILE), succ);
+      // only the RECORDED conversation's handoff moves the record: an older conversation that hands off after the user started
+      // another one must not overwrite it
+      const chatFile = join(hit.entry.dir, CHAT_FILE);
+      if ((await readJsonOptional(fs, chatFile))?.sessionId !== pred) return false;
+      await writeChatPointer(chatFile, succ);
       fleetChanged();
       return true;
     });
@@ -7979,6 +8021,7 @@ export function createAgentsEngine({
     chats,
     conversations,
     conversationReplaced,
+    conversationDeleted,
     handoff,
     chatProjects,
     chatStart,

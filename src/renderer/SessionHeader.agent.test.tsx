@@ -2,7 +2,7 @@
 //
 // The session header of an AGENT's conversation: "Dev" (and the conversation's name), no branch chip or Explorer, a Profile button, a
 // New conversation button (no confirmation, no refusal: the old conversation stays listed) and a menu that holds only
-// "Summarize earlier messages now".
+// "Summarize earlier messages now" and the ordinary "Delete session" (with its confirmation).
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
@@ -51,7 +51,7 @@ const mountAgent = (over: Record<string, unknown> = {}) =>
     ...over,
   } as never));
 const labels = () => [...h!.container.querySelectorAll("button")].map((b) => b.getAttribute("aria-label") ?? (b.textContent ?? "").trim());
-const byText = (text: string) => [...document.body.querySelectorAll<HTMLElement>("button, [role=menuitem]")].find((b) => (b.textContent ?? "").trim() === text);
+const byText = (text: string, within = "body") => [...document.querySelectorAll<HTMLElement>(`${within} button, ${within} [role=menuitem]`)].find((b) => (b.textContent ?? "").trim() === text);
 async function openMenu() {
   await act(async () => h!.container.querySelector<HTMLElement>('[aria-label="Session actions"]')!.click());
 }
@@ -91,12 +91,27 @@ describe("SessionHeader — an agent's conversation", () => {
     expect(onOpenProfile).toHaveBeenCalledTimes(1);
   });
 
-  it("the menu holds only 'Summarize earlier messages now'", async () => {
+  it("the menu holds only 'Summarize earlier messages now' and 'Delete session'", async () => {
     mountAgent();
     await openMenu();
     const items = [...document.body.querySelectorAll('[role="menuitem"]')].map((e) => (e.textContent ?? "").trim());
-    expect(items).toEqual(["Summarize earlier messages now"]);
-    expect(document.body.textContent).not.toMatch(/Fork|Delete session|Terminal|Mode|Previous sessions/);
+    expect(items).toEqual(["Summarize earlier messages now", "Delete session"]);
+    expect(document.body.textContent).not.toMatch(/Fork|Terminal|Mode|Previous sessions/);
+  });
+
+  it("Delete session asks first (naming the conversation) and only then deletes — Cancel leaves it alone", async () => {
+    mountAgent({ breadcrumb: { project: "manta-agents", window: "Fix the flaky upload test" } });
+    await openMenu();
+    await act(async () => byText("Delete session")!.click());
+    expect(onDelete).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain("Delete this session?");
+    expect(document.body.textContent).toContain("“Fix the flaky upload test” and its tmux window will be killed on the server. This can't be undone.");
+    await act(async () => byText("Cancel")!.click());
+    expect(onDelete).not.toHaveBeenCalled();
+    await openMenu();
+    await act(async () => byText("Delete session")!.click());
+    await act(async () => byText("Delete session", "dialog")!.click());
+    expect(onDelete).toHaveBeenCalledTimes(1);
   });
 
   it("Summarize uses the existing compact", async () => {

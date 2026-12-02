@@ -138,6 +138,7 @@ import { SuggestionCard } from "./SuggestionCard";
 import {
   CarriedContextBlock,
   DeletedSessionNotice,
+  EarlierPartFold,
   HandoffTailCards,
   PreviousSessionBar,
 } from "./HandoffParts";
@@ -3726,6 +3727,7 @@ export function ChatPanel({
             planCard={routineRun && hasReportView(routineRun.run) ? <RoutineReportCard /> : planCard}
             backgroundCards={backgroundCards}
             handoffCards={handoffCardsNode}
+            earlierPart={agentChat && handoff.earlier ? <EarlierPartFold earlier={handoff.earlier} onOpen={handoff.openPrevious} /> : undefined}
             suggestionCards={suggestionCards}
             scrollerElRef={scrollerElRef}
             followingRef={followingRef}

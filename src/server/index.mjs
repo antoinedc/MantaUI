@@ -4525,6 +4525,8 @@ const stopOpencodePump = oc.subscribeEvents((raw) => {
     if (evt.type === "session.deleted" && evt.properties?.sessionID) commandCorrelator.forgetSession(evt.properties.sessionID);
     // A deleted session's provenance tombstone starts its (long) retirement clock: the pruner asks opencode about it next.
     if (evt.type === "session.deleted") noteInternalSessionDeleted(evt.properties?.sessionID);
+    // An agent's recorded conversation was deleted: its chat record moves to the newest one left (or goes). Not a user action: logged, never thrown.
+    if (evt.type === "session.deleted") agentsEngine.conversationDeleted(evt.properties?.sessionID).catch((e) => console.warn("[agents] couldn't move the chat record off a deleted conversation:", e?.message ?? e));
     // Shared knowledge: a deleted session's capture tracking is dropped (the adapted lifecycle event is the reliable signal).
     if (evt.type === "session.deleted") knowledgeEngine.observeRaw(evt);
     try {

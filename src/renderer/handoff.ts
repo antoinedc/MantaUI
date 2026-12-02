@@ -311,6 +311,32 @@ export function buildPreviousEntries(
   return out.sort((a, b) => b.at - a.at);
 }
 
+/** What a continued conversation's "Earlier part" fold shows: the part before the handoff, its summary, and any parts older still. */
+export interface EarlierPartView {
+  /** The part this conversation continued from (the newest earlier part). */
+  nearest: PreviousSessionEntry;
+  /** Parts older than that, newest first (a conversation handed off more than once). */
+  older: PreviousSessionEntry[];
+  /** The handoff summary that was carried over ("" when the box kept none). */
+  summary: string;
+  /** When the handoff happened. */
+  at: number;
+}
+
+/**
+ * The fold at the top of a continued conversation: built from the "Previous sessions" chain (replacements only — a branch is not an
+ * earlier part) and the committed handoff record that created this session. null for a conversation that was never continued.
+ */
+export function earlierPartOf(
+  previous: ReadonlyArray<PreviousSessionEntry>,
+  creating: Pick<HandoffRecord, "text" | "how" | "createdAt"> | null,
+): EarlierPartView | null {
+  const parts = previous.filter((p) => p.kind === "previous");
+  if (parts.length === 0) return null;
+  const summary = creating?.how === "clear" && typeof creating.text === "string" ? creating.text.trim() : "";
+  return { nearest: parts[0], older: parts.slice(1), summary, at: parts[0].at };
+}
+
 /** The committed record that created `sessionId` (as replacement successor or branch). */
 export function creatingRecord(records: readonly HandoffRecord[], sessionId: string): HandoffRecord | null {
   const mine = records.filter((r) => r.successorId === sessionId && r.state === "committed");

@@ -153,6 +153,81 @@ describe("ChatPanel — an agent's conversation", () => {
     expect(document.body.textContent).not.toMatch(/running from this conversation/);
   });
 
+  it("Delete session in an agent's conversation is the ordinary delete flow: confirmed first, then the box closes THIS window and deletes THIS conversation", async () => {
+    await open({ over: { sessionsClose: () => Promise.resolve({ ok: true, removed: [], kept: [], failed: [], warnings: [] }) } });
+    await act(async () => h!.container.querySelector<HTMLElement>('[aria-label="Session actions"]')!.click());
+    await act(async () => byText("Delete session")!.click());
+    expect(api.calls.sessionsClose).toBeUndefined(); // nothing before the confirmation
+    const confirm = [...document.body.querySelectorAll<HTMLElement>("dialog button")].find((b) => (b.textContent ?? "").trim() === "Delete session")!;
+    await act(async () => confirm.click());
+    await h!.flush();
+    expect(api.calls.sessionsClose).toEqual([[{ project: "manta-agents", windowIndex: 0, deleteConversation: true, expect: { opencodeSessionId: "ses_dev", worktreePath: null } }]]);
+  });
+
+  it("a failed delete says why in the panel (nothing is swallowed)", async () => {
+    await open({ over: { sessionsClose: () => Promise.resolve({ ok: false, error: "Couldn't close the window" }) } });
+    await act(async () => h!.container.querySelector<HTMLElement>('[aria-label="Session actions"]')!.click());
+    await act(async () => byText("Delete session")!.click());
+    const confirm = [...document.body.querySelectorAll<HTMLElement>("dialog button")].find((b) => (b.textContent ?? "").trim() === "Delete session")!;
+    await act(async () => confirm.click());
+    await h!.flush();
+    expect(h!.container.textContent).toContain("Couldn't close the window");
+  });
+
+  describe("a conversation continued after a handoff: the 'Earlier part' fold", () => {
+    const creating = { id: "hof_c", fromSessionId: "ses_prev", successorId: "ses_dev", kind: "auto", trigger: "agent", state: "committed", how: "clear", text: "We settled on the orchestration layer. Open question: who owns retries.", createdAt: Date.UTC(2026, 11, 1, 12), updatedAt: 1 };
+    const continued = {
+      handoffList: () => Promise.resolve({ records: [creating], links: { replaces: "ses_prev" }, continuation: null }),
+      opencodeListSessions: () => Promise.resolve([{ id: "ses_prev", title: "LLM orchestration layer" }]),
+      // the continued conversation opens with the carried-over summary as its first message; the earlier part has its own talk
+      opencodeMessages: (id: string) =>
+        Promise.resolve(
+          id === "ses_dev"
+            ? [{ info: { id: "m1", sessionID: "ses_dev", role: "user", time: { created: 5 } }, parts: [{ id: "m1-t", messageID: "m1", type: "text", text: "picking up where we left off" }] }]
+            : [{ info: { id: "pm1", sessionID: id, role: "assistant", time: { created: 1, completed: 2 } }, parts: [{ id: "pm1-t", messageID: "pm1", type: "text", text: "the earlier talk" }] }],
+        ),
+    };
+    const fold = () => h!.container.querySelector<HTMLDetailsElement>('[data-testid="earlier-part"]');
+
+    it("is folded at the top, closed, with the handoff date; opening it shows the carried-over summary", async () => {
+      await open({ over: continued });
+      await h!.flush();
+      expect(fold()).toBeTruthy();
+      expect(fold()!.open).toBe(false);
+      expect(fold()!.textContent).toContain("Earlier part · until 1 Dec · Show summary");
+      await act(async () => (fold()!.querySelector("summary") as HTMLElement).click());
+      expect(fold()!.open).toBe(true);
+      expect(fold()!.querySelector('[data-testid="earlier-part-body"]')!.textContent).toContain("This conversation filled up on 1 Dec and continued in a fresh session. Summary of the earlier part:");
+      expect(fold()!.textContent).toContain("who owns retries");
+    });
+
+    it("'Open earlier part' reads the earlier session in this pane, read-only, and Back to current returns", async () => {
+      await open({ over: continued });
+      await h!.flush();
+      const openBtn = [...fold()!.querySelectorAll("button")].find((b) => (b.textContent ?? "").trim() === "Open earlier part")!;
+      await act(async () => openBtn.click());
+      await h!.flush();
+      const bar = h!.container.querySelector('[data-testid="handoff-previous-bar"]');
+      expect(bar?.textContent).toContain("Viewing a previous session — LLM orchestration layer (read-only)");
+      expect(h!.container.querySelector("textarea")).toBeNull(); // no way to send into the earlier part
+      await act(async () => [...h!.container.querySelectorAll("button")].find((b) => (b.textContent ?? "").trim() === "Back to current")!.click());
+      expect(h!.container.querySelector('[data-testid="handoff-previous-bar"]')).toBeNull();
+      expect(fold()).toBeTruthy();
+    });
+
+    it("a conversation that was never continued has no fold", async () => {
+      await open();
+      await h!.flush();
+      expect(fold()).toBeNull();
+    });
+
+    it("a plain session keeps its Previous sessions menu and gets no fold", async () => {
+      await open({ tmux: "proj", session: "ses_dev", cwd: "/projects/proj", over: continued });
+      await h!.flush();
+      expect(fold()).toBeNull();
+    });
+  });
+
   it("a failed New conversation says why in the panel", async () => {
     await open({ over: { agentsClearChat: () => Promise.reject(new Error("OpenCode didn't start a chat for this agent")) } });
     await act(async () => byText("New conversation")!.click());

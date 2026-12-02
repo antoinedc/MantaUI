@@ -168,6 +168,21 @@ describe("the Conversations page", () => {
     expect(h!.container.querySelector('[data-testid="conversations-error"]')!.textContent).toBe("Couldn't start a conversation with Manta: OpenCode didn't start a chat for this agent");
   });
 
+  it("a deleted conversation leaves the page: its window going away re-reads the list", async () => {
+    let list = LIST;
+    await open({ agentsConversations: () => Promise.resolve({ conversations: list }) });
+    await press(byText("All · 4"));
+    expect(ids()).toContain("ses_d2");
+    useStore.setState({ projects: [{ tmuxSession: "manta-agents", defaultCwd: "/a", attached: false, windows: [{ index: 2, name: "Dev", active: true, opencodeSessionId: "ses_d2" }] }] } as never);
+    await h!.flush();
+    list = LIST.filter((c) => c.id !== "ses_d2"); // the box deleted it; the window closes
+    await act(async () => useStore.setState({ projects: [{ tmuxSession: "manta-agents", defaultCwd: "/a", attached: false, windows: [] }] } as never));
+    await h!.flush();
+    await h!.flush();
+    expect(ids()).not.toContain("ses_d2");
+    expect(rows()).toHaveLength(3);
+  });
+
   it("an older box (no such channel) says to update; a failed first read can be retried", async () => {
     await open({ agentsConversations: () => Promise.reject(new Error("unknown rpc channel: agents:conversations")) });
     expect(h!.container.textContent).toContain("Update the box to list conversations.");
@@ -214,6 +229,19 @@ describe("the profile's Conversations tab", () => {
     await h!.flush();
     expect(api.calls.agentsOpenChat).toEqual([[{ slug: "dev", sessionId: "ses_d1" }]]);
     expect(h!.container.querySelector('[data-testid="agent-conversations-error"]')!.textContent).toBe("Couldn't open that conversation: opencode is not running");
+  });
+
+  it("a deleted conversation leaves the tab: its window going away re-reads the list", async () => {
+    let list = LIST;
+    await open({ agentsConversations: () => Promise.resolve({ conversations: list }) });
+    expect(h!.container.querySelectorAll('[data-testid="conversation-row"]')).toHaveLength(2);
+    useStore.setState({ projects: [{ tmuxSession: "manta-agents", defaultCwd: "/a", attached: false, windows: [{ index: 2, name: "Dev", active: true, opencodeSessionId: "ses_d1" }] }] } as never);
+    await h!.flush();
+    list = LIST.filter((c) => c.id !== "ses_d1");
+    await act(async () => useStore.setState({ projects: [{ tmuxSession: "manta-agents", defaultCwd: "/a", attached: false, windows: [] }] } as never));
+    await h!.flush();
+    await h!.flush();
+    expect([...h!.container.querySelectorAll('[data-testid="conversation-row"]')].map((r) => r.getAttribute("data-id"))).toEqual(["ses_d2"]);
   });
 
   it("an agent with no conversation yet says how to start one", async () => {

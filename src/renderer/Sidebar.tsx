@@ -194,9 +194,9 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
   };
 
   // The agents' conversations (rows under each agent). The read refreshes when the agents' windows change (a conversation opened,
-  // started or handed off) as well as on the box's hints and a slow poll; a press reports both outcomes (a window opens, or a toast says why not).
+  // started, handed off or deleted) as well as on the box's hints and a slow poll; a press reports both outcomes (a window opens, or a toast says why not).
   const agentWindows = projects.find((p) => p.tmuxSession === AGENTS_TMUX_SESSION)?.windows;
-  const conversationsRead = useAgentConversations({ refreshKey: (agentWindows ?? []).map((w) => `${w.index}:${w.opencodeSessionId ?? ""}`).join(",") });
+  const conversationsRead = useAgentConversations();
   const conversationStatus = useConversationStatus();
   const [busyAgent, setBusyAgent] = useState<string | null>(null);
   const activeAgentWindow = activeProjectName === AGENTS_TMUX_SESSION ? agentWindows?.find((w) => w.index === activeWindowByProject[AGENTS_TMUX_SESSION]) : undefined;
