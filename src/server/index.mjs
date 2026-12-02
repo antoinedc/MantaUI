@@ -5342,7 +5342,8 @@ const handleRequest = async (req, res) => {
   }
 
   // ---------- Agents, Phase 2 (the lead) ----------
-  // GET  /api/agents/lead-brief?sessionID=  → {text} (empty when the chat is not led / there is no lead); 503 {error}
+  // GET  /api/agents/lead-brief?sessionID=  → {text} (empty when the chat is not led / there is no lead; {text:"", cache:false} when
+  //                                           it is not led yet but can become so — a routine run's chat: the plugin caches nothing); 503 {error}
   //                                           when the chat can't be classified right now (the plugin retries, caches nothing)
   // POST /api/agents/handoff  body {sessionID, messageID, callID?, agent, title, brief, continueJob?, model?, project?}
   //                                         → {ok:true, jobId, agentName} | {ok:false, error} (a refusal is HTTP 200: the tool relays the sentence)
@@ -5362,7 +5363,8 @@ const handleRequest = async (req, res) => {
           respondJson(res, 503, r.reason === "autonomy" ? { error: "couldn't read the autonomy settings right now", autonomy: "unreadable" } : { error: "couldn't classify this chat right now" });
           return;
         }
-        respondJson(res, 200, { text: r.text });
+        // `cache: false` (only ever with an empty text): not led NOW but it can change (a routine run's chat) — an older plugin ignores the field
+        respondJson(res, 200, r.cache === false ? { text: r.text, cache: false } : { text: r.text });
         return;
       }
       if (req.method !== "POST") {

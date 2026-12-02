@@ -100,6 +100,36 @@ describe("lead brief: fetch, cache, fail open", () => {
     assert.equal(srv.calls.length, 1, "asked once, not on every request");
   });
 
+  test("an empty answer flagged cache:false (a routine run's chat, not led yet) appends nothing and is asked again every time; the brief appears the moment it is led and is then cached", async () => {
+    let body = { text: "", cache: false };
+    const { srv, lead } = leadWith({ "GET /api/agents/lead-brief": () => ({ body }) });
+    for (let i = 0; i < 3; i++) {
+      const e = ev("ses_run");
+      await lead.onContext(e);
+      assert.deepEqual(e.system, [IDENTITY], `request ${i + 1}: nothing appended`);
+    }
+    assert.equal(srv.calls.length, 3, "asked on every request: nothing was cached");
+    body = { text: LEAD };
+    const taken = ev("ses_run");
+    await lead.onContext(taken);
+    assert.deepEqual(texts(taken.system), [IDENTITY.text, LEAD], "the first request after the takeover already carries the brief");
+    await lead.onContext(ev("ses_run"));
+    assert.equal(srv.calls.length, 4, "now cached like any led chat");
+  });
+
+  test("cache:false only matters on an empty answer: a plain empty answer stays cached, and a brief is cached whatever else the body says", async () => {
+    const plain = leadWith({ "GET /api/agents/lead-brief": () => ({ body: { text: "", cache: true } }) });
+    await plain.lead.onContext(ev("ses_a"));
+    await plain.lead.onContext(ev("ses_a"));
+    assert.equal(plain.srv.calls.length, 1);
+    const withText = leadWith({ "GET /api/agents/lead-brief": () => ({ body: { text: LEAD, cache: false } }) });
+    const e = ev("ses_a");
+    await withText.lead.onContext(e);
+    await withText.lead.onContext(ev("ses_a"));
+    assert.equal(texts(e.system).at(-1), LEAD);
+    assert.equal(withText.srv.calls.length, 1);
+  });
+
   test("a 503 that says the autonomy settings couldn't be read appends the fixed fallback for that turn and caches nothing", async () => {
     let n = 0;
     const { srv, lead } = leadWith({

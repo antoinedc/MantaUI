@@ -2398,13 +2398,13 @@ export function createAgentsEngine({
       const facts = await routines.runFacts(runId);
       if (!facts) return { kind: "not-led", why: NOT_LED_WHY.runGone }; // pruned (only an old, read run is) or its routine was deleted
       if (facts.sessionID !== sessionID) return { kind: "not-led", why: NOT_LED_WHY.internal };
-      if (!facts.ended) return { kind: "not-led", why: NOT_LED_WHY.runLive };
+      if (!facts.ended) return { kind: "not-led", why: NOT_LED_WHY.runLive, volatile: true };
       if (!Number.isFinite(facts.endedAt)) return { kind: "unknown" };
       const records = await oc.listRawTimeline(sessionID, { type: "user", maxPages: 1 }); // the newest user records
       if (!Array.isArray(records)) return { kind: "unknown" };
       const engineTexts = new Set((Array.isArray(facts.engineTexts) ? facts.engineTexts : []).map((t) => String(t).trim()));
       const wrote = records.some((r) => Number(r?.time?.created) > facts.endedAt && !engineTexts.has(String(r?.text ?? "").trim()));
-      return wrote ? { kind: "led" } : { kind: "not-led", why: NOT_LED_WHY.runQuiet };
+      return wrote ? { kind: "led" } : { kind: "not-led", why: NOT_LED_WHY.runQuiet, volatile: true };
     } catch (e) {
       log.warn?.(`[agents] couldn't read the run behind ${sessionID}: ${e?.message ?? e}`);
       return { kind: "unknown" };
@@ -2414,7 +2414,8 @@ export function createAgentsEngine({
   /**
    * Is this chat led by the lead (spec §3)? `{ kind: "led" | "not-led" | "unknown", session?, why? }` — "unknown" whenever a
    * fact could not be read, so a caller retries instead of caching "not led". `why` (a not-led answer only) is the reason when it
-   * is known, for the refusal to say.
+   * is known, for the refusal to say. `volatile: true` (not-led only): the answer can still change on its own — a routine run's chat
+   * while the run works or before the person has written in it — so nothing may remember it as "never led".
    */
   async function classify(sessionID, lead) {
     if (typeof sessionID !== "string" || !sessionID) return { kind: "unknown" };
@@ -2476,9 +2477,10 @@ export function createAgentsEngine({
     if (own.error === CHAT_COULDNT_CHECK) return { status: "unknown" };
     const lead = entries.find((e) => !e.info.error && e.info.role === "lead") ?? null;
     if (!lead) return { status: "ok", text: "" };
-    const { kind } = await classify(sessionID, lead);
+    const { kind, volatile } = await classify(sessionID, lead);
     if (kind === "unknown") return { status: "unknown" };
-    if (kind === "not-led") return { status: "ok", text: "" };
+    // `cache: false`: a not-led answer that can still change (a routine run's chat) — the plugin must ask again on its next request
+    if (kind === "not-led") return { status: "ok", text: "", ...(volatile ? { cache: false } : {}) };
     const roster = entries.filter((e) => isTeamAgent(e.info)).map((e) => e.info);
     // the settings decide what Manta may do: an unreadable file is "try again" (the plugin then holds Manta back for the
     // turn), never a guess

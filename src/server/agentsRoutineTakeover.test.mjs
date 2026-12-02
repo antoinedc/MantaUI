@@ -294,6 +294,40 @@ test("a job's child session and a subagent stay not led, with their own reason; 
   }
 });
 
+test("lead brief: a routine chat not led YET answers cache:false (the plugin must ask again); once taken over it carries the brief; nothing else says cache:false", async () => {
+  const f = await fixture();
+  try {
+    // the run is live
+    f.world.runs[RUN_ID] = { status: "running", ended: false, endedAt: null, sessionID: RUN_SES, engineTexts: [OPENING, REPROMPT] };
+    assert.deepEqual(await f.engine.leadBrief(RUN_SES), { status: "ok", text: "", cache: false }, "run live");
+    // the run is over, nobody has written yet
+    f.world.runs[RUN_ID] = { status: "done", ended: true, endedAt: ENDED_AT, sessionID: RUN_SES, engineTexts: [OPENING, REPROMPT] };
+    f.world.users[RUN_SES] = [user("u1", OPENING, 1_000)];
+    assert.deepEqual(await f.engine.leadBrief(RUN_SES), { status: "ok", text: "", cache: false }, "run over, nobody wrote");
+    // the person writes: the very next ask gets the brief
+    f.world.users[RUN_SES].push(user("u2", "Move the ronda work to the Manta agents.", 20_000));
+    const taken = await f.engine.leadBrief(RUN_SES);
+    assert.equal(taken.status, "ok");
+    assert.ok(taken.text.length > 0);
+    assert.equal("cache" in taken, false, "a brief is cached as always");
+    // answers that never change on their own stay plain (and so cached by the plugin)
+    f.world.sessions.ses_trial = { id: "ses_trial", directory: f.rondaDir, metadata: { manta: { internal: true } } };
+    assert.deepEqual(await f.engine.leadBrief("ses_trial"), { status: "ok", text: "" }, "a trial / forge session");
+    f.world.sessions.ses_job = { id: "ses_job", directory: f.rondaDir };
+    f.world.managed = true;
+    assert.deepEqual(await f.engine.leadBrief("ses_job"), { status: "ok", text: "" }, "a job's child");
+    f.world.managed = false;
+    delete f.world.runs[RUN_ID];
+    assert.deepEqual(await f.engine.leadBrief(RUN_SES), { status: "ok", text: "" }, "a run that is gone for good");
+    // an unreadable fact is still "try again" (503), never a cached answer
+    f.world.runs[RUN_ID] = { status: "done", ended: true, endedAt: ENDED_AT, sessionID: RUN_SES, engineTexts: [] };
+    f.world.factsThrow = true;
+    assert.deepEqual(await f.engine.leadBrief(RUN_SES), { status: "unknown" });
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("a session nobody can name is refused with the generic sentence, not a reason", async () => {
   const f = await fixture();
   try {

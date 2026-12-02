@@ -882,14 +882,30 @@ test("runFacts: what a taken-over chat is judged by — status, end time, the se
   assert.equal(live.endedAt, null);
   assert.equal(live.status, "running");
   assert.equal(live.sessionID, run.sessionID);
-  assert.equal(live.engineTexts.length, 2);
-  assert.equal(live.engineTexts[0], w.prompts[0].text, "the opening prompt the engine sent");
-  assert.equal(live.engineTexts[1], "You finished without calling routine_report. Call it now with your result.");
   await w.report(run.sessionID);
   await w.settle(run.sessionID);
   const over = await w.engine.runFacts(run.id);
   assert.deepEqual({ status: over.status, ended: over.ended, endedAt: over.endedAt }, { status: "done", ended: true, endedAt: w.t });
+  assert.equal(over.engineTexts.length, 2);
+  assert.equal(over.engineTexts[0], w.prompts[0].text, "the opening prompt the engine sent");
+  assert.equal(over.engineTexts[1], "You finished without calling routine_report. Call it now with your result.");
   assert.equal(await w.engine.runFacts("nope"), null);
+});
+
+test("runFacts of a live run does not read the store (the lead brief asks on every model request of a running run)", async () => {
+  const { w, run } = await runningRoutine();
+  let loads = 0;
+  w.beforeLoad = () => void loads++;
+  for (let i = 0; i < 5; i++) {
+    const facts = await w.engine.runFacts(run.id);
+    assert.deepEqual({ ended: facts.ended, endedAt: facts.endedAt, sessionID: facts.sessionID }, { ended: false, endedAt: null, sessionID: run.sessionID });
+  }
+  assert.equal(loads, 0, "answered from the live index");
+  await w.report(run.sessionID);
+  await w.settle(run.sessionID);
+  loads = 0;
+  assert.equal((await w.engine.runFacts(run.id)).ended, true, "an ended run leaves the index and is read from the store");
+  assert.equal(loads, 1);
 });
 
 test("a finished run's session taking new turns (the person, or Manta, chatting in it) is never read as run activity", async () => {
