@@ -238,7 +238,7 @@ export function SessionHeader({
   // hand-off (it runs from the agent's home folder, and a conversation is summarized in place); a Profile button goes to the agent and
   // a New conversation button starts another (nothing to confirm: this one stays listed); the session menu holds only
   // "Summarize earlier messages now" and the ordinary "Delete session" (with its confirmation).
-  agentConversation?: { name: string; onOpenProfile: () => void; onNew: () => void; earlierParts?: number };
+  agentConversation?: { name: string; onOpenProfile: () => void; onNew: () => void; earlierParts: number | null; partsProblem?: string | null; onRetryParts?: () => void };
 }) {
   const { pct, hasLimit, segments, freshInput, cacheRead, cacheWrite, totalInput } =
     ctxBreakdown;
@@ -280,7 +280,9 @@ export function SessionHeader({
   // stale-cache "Clear session" path (previously instant) now confirms.
   const [confirm, setConfirm] = useState<"clear" | "delete" | null>(null);
   // A continued agent conversation is deleted whole: the confirmation says how many earlier parts go with it.
+  // `null` = not known (still reading the list, or the read failed): Delete stays disabled, it never falls back to "no earlier parts"
   const earlierParts = agentConversation?.earlierParts ?? 0;
+  const partsUnknown = !!agentConversation && agentConversation.earlierParts == null;
   const partsPhrase = `${earlierParts} earlier part${earlierParts === 1 ? "" : "s"}`;
 
   // BET-789: the checks chip is the ONE new status item, registered only when
@@ -565,11 +567,30 @@ export function SessionHeader({
       )}
       <ConfirmModal
         open={confirm === "delete"}
-        title={earlierParts > 0 ? `Delete this conversation and its ${partsPhrase}?` : "Delete this session?"}
+        title={partsUnknown ? "Delete this conversation?" : earlierParts > 0 ? `Delete this conversation and its ${partsPhrase}?` : "Delete this session?"}
+        confirmDisabled={partsUnknown}
         body={
-          earlierParts > 0
-            ? `“${sessionName}”, its ${partsPhrase} and their windows will be deleted on the server. This can't be undone.`
-            : `“${sessionName}” and its tmux window will be killed on the server. This can't be undone.`
+          partsUnknown ? (
+            <div data-testid="delete-parts-unknown" className="space-y-2">
+              <p className="m-0">“{sessionName}” may have earlier parts, and deleting removes every part for good.</p>
+              {agentConversation?.partsProblem ? (
+                <p role="alert" className="m-0 text-danger">
+                  Couldn't check the earlier parts: {agentConversation.partsProblem}{" "}
+                  <button type="button" onClick={agentConversation.onRetryParts} className="border-0 bg-transparent p-0 text-accent-tx underline">
+                    Try again
+                  </button>
+                </p>
+              ) : (
+                <p role="status" className="m-0 text-text-faint">
+                  Checking earlier parts…
+                </p>
+              )}
+            </div>
+          ) : earlierParts > 0 ? (
+            `“${sessionName}”, its ${partsPhrase} and their windows will be deleted on the server. This can't be undone.`
+          ) : (
+            `“${sessionName}” and its tmux window will be killed on the server. This can't be undone.`
+          )
         }
         confirmLabel="Delete session"
         onConfirm={() => {

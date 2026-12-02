@@ -327,7 +327,7 @@ test("deleteConversation deletes EVERY part of the handoff chain, closes any ope
     continued(f);
     conv(f, "dev", "other", "Another conversation", 40, 50);
     f.world.projects = [{ tmuxSession: "manta-agents", windows: [{ index: 2, opencodeSessionId: "p1" }, { index: 3, opencodeSessionId: "live" }, { index: 9, opencodeSessionId: "other" }] }];
-    const out = await f.engine.deleteConversation({ slug: "dev", sessionId: "live" });
+    const out = await f.engine.deleteConversation({ slug: "dev", sessionId: "live", earlierParts: 2 });
     assert.deepEqual(out, { deleted: ["p1", "p2", "live"], failed: [], windowsClosed: 2 });
     assert.deepEqual(f.calls.deleted, ["p1", "p2", "live"], "oldest first, the live part last");
     assert.deepEqual(f.calls.killed.map((k) => k.windowIndex), [2, 3], "only the parts' windows");
@@ -342,7 +342,7 @@ test("deleteConversation on a conversation with no earlier parts deletes just it
   try {
     await f.engine.init();
     conv(f, "dev", "solo", "Solo", 1, 2);
-    const out = await f.engine.deleteConversation({ slug: "dev", sessionId: "solo" });
+    const out = await f.engine.deleteConversation({ slug: "dev", sessionId: "solo", earlierParts: 0 });
     assert.deepEqual(out, { deleted: ["solo"], failed: [], windowsClosed: 0 });
   } finally {
     await f.cleanup();
@@ -356,7 +356,7 @@ test("deleteConversation: if any deleted part was the recorded conversation the 
     continued(f);
     conv(f, "dev", "other", "Another", 40, 50);
     await writeFile(chatFile(f, "dev"), JSON.stringify({ sessionId: "live" }));
-    await f.engine.deleteConversation({ slug: "dev", sessionId: "live" });
+    await f.engine.deleteConversation({ slug: "dev", sessionId: "live", earlierParts: 2 });
     assert.deepEqual(JSON.parse(await readFile(chatFile(f, "dev"), "utf-8")), { sessionId: "other" });
     // an EARLIER part recorded (stale record): still moved off the deleted chain
     const g = await fixture();
@@ -364,7 +364,7 @@ test("deleteConversation: if any deleted part was the recorded conversation the 
       await g.engine.init();
       continued(g);
       await writeFile(chatFile(g, "dev"), JSON.stringify({ sessionId: "p1" }));
-      await g.engine.deleteConversation({ slug: "dev", sessionId: "live" });
+      await g.engine.deleteConversation({ slug: "dev", sessionId: "live", earlierParts: 2 });
       await assert.rejects(readFile(chatFile(g, "dev"), "utf-8"), { code: "ENOENT" });
       assert.deepEqual(await g.engine.chats(), {});
     } finally {
@@ -377,7 +377,7 @@ test("deleteConversation: if any deleted part was the recorded conversation the 
       continued(h);
       conv(h, "dev", "keep", "Keep", 60, 70);
       await writeFile(chatFile(h, "dev"), JSON.stringify({ sessionId: "keep" }));
-      await h.engine.deleteConversation({ slug: "dev", sessionId: "live" });
+      await h.engine.deleteConversation({ slug: "dev", sessionId: "live", earlierParts: 2 });
       assert.deepEqual(JSON.parse(await readFile(chatFile(h, "dev"), "utf-8")), { sessionId: "keep" });
     } finally {
       await h.cleanup();
@@ -393,7 +393,7 @@ test("deleteConversation: a part that can't be deleted is REPORTED by name, stay
     await f.engine.init();
     continued(f);
     f.world.deleteFails.add("p2");
-    const out = await f.engine.deleteConversation({ slug: "dev", sessionId: "live" });
+    const out = await f.engine.deleteConversation({ slug: "dev", sessionId: "live", earlierParts: 2 });
     assert.deepEqual(out.deleted, ["p1", "live"]);
     assert.deepEqual(out.failed, [{ id: "p2", title: "Orchestration", live: false, error: "OpenCode wouldn't delete it" }]);
     const left = (await f.engine.conversations()).conversations;
@@ -405,7 +405,7 @@ test("deleteConversation: a part that can't be deleted is REPORTED by name, stay
       continued(g);
       g.world.projects = [{ tmuxSession: "manta-agents", windows: [{ index: 3, opencodeSessionId: "live" }] }];
       g.world.killFails.add(3);
-      const res = await g.engine.deleteConversation({ slug: "dev", sessionId: "live" });
+      const res = await g.engine.deleteConversation({ slug: "dev", sessionId: "live", earlierParts: 2 });
       assert.deepEqual(res.deleted, ["p1", "p2"]);
       assert.deepEqual(res.failed, [{ id: "live", title: "Orchestration", live: true, error: "its window couldn't be closed" }]);
       assert.deepEqual(g.calls.deleted, ["p1", "p2"], "a session whose window is still open is not deleted under it");
@@ -417,19 +417,46 @@ test("deleteConversation: a part that can't be deleted is REPORTED by name, stay
   }
 });
 
+test("deleteConversation takes the number of earlier parts the user CONFIRMED: a different number or none is refused and nothing is deleted; the matching number deletes", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    continued(f);
+    f.world.projects = [{ tmuxSession: "manta-agents", windows: [{ index: 3, opencodeSessionId: "live" }] }];
+    const changed = /This conversation changed — check the parts and try again/;
+    // the chain has 2 earlier parts: confirmed 0, 1 and 3 all differ
+    for (const n of [0, 1, 3]) await assert.rejects(f.engine.deleteConversation({ slug: "dev", sessionId: "live", earlierParts: n }), changed);
+    // missing, non-numeric, negative, fractional: refused (never read as 0)
+    for (const bad of [undefined, null, "2", -1, 1.5]) await assert.rejects(f.engine.deleteConversation({ slug: "dev", sessionId: "live", earlierParts: bad }), /Couldn't confirm how many earlier parts this deletes/);
+    await assert.rejects(f.engine.deleteConversation({ slug: "dev", sessionId: "live" }), /Couldn't confirm how many earlier parts/);
+    assert.deepEqual(f.calls.deleted, [], "nothing deleted by any refusal");
+    assert.deepEqual(f.calls.killed, [], "no window closed either");
+    // a conversation that GREW a part since the user looked (they confirmed 2, there are now 3) is refused
+    conv(f, "dev", "p0", "Orchestration", 0, 1);
+    f.world.successors = { p0: "p1", p1: "p2", p2: "live" };
+    await assert.rejects(f.engine.deleteConversation({ slug: "dev", sessionId: "live", earlierParts: 2 }), changed);
+    assert.deepEqual(f.calls.deleted, []);
+    // the matching number deletes
+    const out = await f.engine.deleteConversation({ slug: "dev", sessionId: "live", earlierParts: 3 });
+    assert.deepEqual(out.deleted, ["p0", "p1", "p2", "live"]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("deleteConversation refuses what it must: another agent's session, the Architect, an unknown agent, a session that has continued since; and an already-gone earlier part is simply done", async () => {
   const f = await fixture();
   try {
     await f.engine.init();
     continued(f);
     conv(f, "manta", "m1", "Manta's", 1, 2);
-    await assert.rejects(f.engine.deleteConversation({ slug: "dev", sessionId: "m1" }), /That isn't one of Dev's conversations/);
-    await assert.rejects(f.engine.deleteConversation({ slug: "architect", sessionId: "live" }), new RegExp(ARCHITECT_CHAT_REFUSAL));
-    await assert.rejects(f.engine.deleteConversation({ slug: "ghost", sessionId: "live" }), /No agent named @ghost/);
-    await assert.rejects(f.engine.deleteConversation({ slug: "dev", sessionId: "p2" }), /continued in a newer session/);
+    await assert.rejects(f.engine.deleteConversation({ slug: "dev", sessionId: "m1", earlierParts: 0 }), /That isn't one of Dev's conversations/);
+    await assert.rejects(f.engine.deleteConversation({ slug: "architect", sessionId: "live", earlierParts: 2 }), new RegExp(ARCHITECT_CHAT_REFUSAL));
+    await assert.rejects(f.engine.deleteConversation({ slug: "ghost", sessionId: "live", earlierParts: 2 }), /No agent named @ghost/);
+    await assert.rejects(f.engine.deleteConversation({ slug: "dev", sessionId: "p2", earlierParts: 1 }), /continued in a newer session/);
     assert.deepEqual(f.calls.deleted, [], "nothing was deleted by any refusal");
-    f.world.records.delete("p1"); // an earlier part that is gone already
-    const out = await f.engine.deleteConversation({ slug: "dev", sessionId: "live" });
+    f.world.records.delete("p1"); // an earlier part that is gone already: not part of what gets deleted
+    const out = await f.engine.deleteConversation({ slug: "dev", sessionId: "live", earlierParts: 1 });
     assert.deepEqual(out.deleted, ["p2", "live"]);
     assert.deepEqual(out.failed, []);
   } finally {

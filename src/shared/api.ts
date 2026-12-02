@@ -2022,8 +2022,8 @@ export interface Api {
   agentsChats(): Promise<Record<string, string>>;
   /** Every conversation of every agent, newest first; `lines` adds each one's last line. An older box has no such channel. */
   agentsConversations(input?: { lines?: boolean }): Promise<{ conversations: AgentConversation[] }>;
-  /** Delete a whole conversation: its live part (`sessionId`) and every earlier part of its handoff chain; their windows are closed. A part that can't be deleted stays listed and is named in `failed`. */
-  agentsDeleteConversation(input: { slug: string; sessionId: string }): Promise<{ deleted: string[]; failed: Array<{ id: string; title: string; live: boolean; error: string }>; windowsClosed: number }>;
+  /** Delete a whole conversation: its live part (`sessionId`) and every earlier part of its handoff chain; their windows are closed. `earlierParts` is the number the user confirmed: another number than the chain's, or none, and the box refuses and deletes nothing. A part that can't be deleted stays listed and is named in `failed`. */
+  agentsDeleteConversation(input: { slug: string; sessionId: string; earlierParts: number }): Promise<{ deleted: string[]; failed: Array<{ id: string; title: string; live: boolean; error: string }>; windowsClosed: number }>;
   /** The models an agent may be pinned to (the Model select), "provider/model" keys; empty when the box can't tell. */
   agentsApprovedModels(): Promise<string[]>;
   // Agents, Phase 4: Manta's proposed / applied agent changes (the card). Errors are thrown sentences.

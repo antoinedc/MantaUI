@@ -725,6 +725,8 @@ const CHANGE_VERIFY = {
 };
 
 // Agent chat tasks (docs/superpowers/specs/2026-11-28-agent-chat-tasks.md §6.2): the two tools of an agent's own conversation.
+export const DELETE_PARTS_CHANGED = "This conversation changed — check the parts and try again";
+export const DELETE_PARTS_UNCONFIRMED = "Couldn't confirm how many earlier parts this deletes — check the parts and try again";
 export const OWN_CHAT_ONLY = "Only an agent's own conversation can start tasks this way";
 const CHAT_COULDNT_VERIFY = "Couldn't verify this call; try again";
 const CHAT_COULDNT_CHECK = "Couldn't check this conversation; try again";
@@ -7956,7 +7958,8 @@ export function createAgentsEngine({
    * "Delete session" on an agent's conversation deletes the WHOLE conversation: its live part and every earlier part of its handoff
    * chain (the engine's own links; nothing is stored here). Each part's window is closed first, then its session deleted; a part
    * that is already gone is done. A part that can't be deleted stays (and stays listed) and is REPORTED: `failed` names each one.
-   * `sessionId` must be the live end (a conversation that has continued since the user looked is refused: they would be deleting
+   * `earlierParts` is the number of earlier parts the user confirmed: missing, or different from the chain that would actually be
+   * deleted, and nothing is deleted. `sessionId` must be the live end (a conversation that has continued since the user looked is refused: they would be deleting
    * something other than what they confirmed). Only sessions in the agent's own home are touched. The chat record then moves
    * off any deleted part (see `moveChatRecordOff`).
    * @returns {{ deleted: string[], failed: Array<{ id: string, title: string, live: boolean, error: string }>, windowsClosed: number }}
@@ -7969,6 +7972,10 @@ export function createAgentsEngine({
       if (!agent) throw new AgentError(`No agent named @${slug}`);
       if (isArchitect(agent)) throw new AgentError(ARCHITECT_CHAT_REFUSAL);
       if (!sessionId) throw new AgentError("Say which conversation to delete");
+      // the number of earlier parts the user CONFIRMED: without it (or with another) nothing is deleted — the user must never lose
+      // parts they were not told about
+      const confirmed = input?.earlierParts;
+      if (!Number.isInteger(confirmed) || confirmed < 0) throw new AgentError(DELETE_PARTS_UNCONFIRMED);
       const a = { entry: agent, slug, homes: await homeSpellings(agent) };
       const mine = (rs) => rs?.state === "found" && !rs.session.parentID && !isMarkedInternal(rs.session) && agentOfDirectory(rs.session.directory, [a]) === slug;
 
@@ -7988,6 +7995,7 @@ export function createAgentsEngine({
         }
         parts.unshift({ id, title: rs?.session?.title ?? "", live: false });
       }
+      if (parts.length - 1 !== confirmed) throw new AgentError(DELETE_PARTS_CHANGED);
 
       const space = await agentsSpace();
       const deleted = [];

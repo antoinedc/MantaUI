@@ -57,7 +57,7 @@ describe("ChatPanel — an agent's conversation", () => {
     await h.flush();
   }
   const labels = () => [...h!.container.querySelectorAll("button")].map((b) => b.getAttribute("aria-label") ?? "");
-  const byText = (text: string) => [...document.body.querySelectorAll<HTMLElement>("button, [role=menuitem]")].find((b) => (b.textContent ?? "").trim() === text);
+  const byText = (text: string, within = "body") => [...document.querySelectorAll<HTMLElement>(`${within} button, ${within} [role=menuitem]`)].find((b) => (b.textContent ?? "").trim() === text);
 
   it("the header reads Dev and offers the profile", async () => {
     await open();
@@ -174,7 +174,7 @@ describe("ChatPanel — an agent's conversation", () => {
     const confirm = [...document.body.querySelectorAll<HTMLElement>('[role="dialog"] button')].find((b) => /^Delete session$/.test((b.textContent ?? "").trim()))!;
     await act(async () => confirm.click());
     await h!.flush();
-    expect(api.calls.agentsDeleteConversation).toEqual([[{ slug: "dev", sessionId: "ses_dev" }]]);
+    expect(api.calls.agentsDeleteConversation).toEqual([[{ slug: "dev", sessionId: "ses_dev", earlierParts: 0 }]]);
     expect(api.calls.sessionsClose).toBeUndefined();
   });
 
@@ -191,6 +191,48 @@ describe("ChatPanel — an agent's conversation", () => {
     await act(async () => h!.container.querySelector<HTMLElement>('[aria-label="Session actions"]')!.click());
     await act(async () => byText("Delete session")!.click());
     expect(dialogText()).toContain("Delete this conversation and its 1 earlier part?");
+  });
+
+  it("sends the number of earlier parts the user was shown (the server refuses any other)", async () => {
+    await open({ over: { agentsConversations: () => Promise.resolve({ conversations: [CONV(["a", "b"])] }), agentsDeleteConversation: () => Promise.resolve({ deleted: ["ses_dev"], failed: [], windowsClosed: 1 }) } });
+    await h!.flush();
+    await confirmDelete();
+    expect(api.calls.agentsDeleteConversation).toEqual([[{ slug: "dev", sessionId: "ses_dev", earlierParts: 2 }]]);
+  });
+
+  it("before the list has loaded the confirm is disabled ('Checking earlier parts…') and confirming deletes nothing", async () => {
+    await open({ over: { agentsConversations: () => new Promise(() => {}) } });
+    await act(async () => h!.container.querySelector<HTMLElement>('[aria-label="Session actions"]')!.click());
+    await act(async () => byText("Delete session")!.click());
+    expect(dialogText()).toContain("Checking earlier parts…");
+    const confirm = [...document.body.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => /^Delete session$/.test((b.textContent ?? "").trim()))!;
+    expect(confirm.disabled).toBe(true);
+    await act(async () => confirm.click());
+    expect(api.calls.agentsDeleteConversation).toBeUndefined();
+  });
+
+  it("a failed list read keeps the confirm disabled, shows the error, and Try again re-reads; with the count known it enables", async () => {
+    let fail = true;
+    await open({ over: { agentsConversations: () => (fail ? Promise.reject(new Error("box unreachable")) : Promise.resolve({ conversations: [CONV(["a"])] })) } });
+    await h!.flush();
+    await act(async () => h!.container.querySelector<HTMLElement>('[aria-label="Session actions"]')!.click());
+    await act(async () => byText("Delete session")!.click());
+    expect(document.body.querySelector('[role="dialog"] [role="alert"]')!.textContent).toContain("box unreachable");
+    const confirm = () => [...document.body.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => /^Delete session$/.test((b.textContent ?? "").trim()))!;
+    expect(confirm().disabled).toBe(true);
+    fail = false;
+    await act(async () => byText("Try again", '[role="dialog"]')!.click());
+    await h!.flush();
+    await h!.flush();
+    expect(dialogText()).toContain("Delete this conversation and its 1 earlier part?");
+    expect(confirm().disabled).toBe(false);
+  });
+
+  it("a server refusal (the conversation changed) is shown in the panel and nothing is reported as deleted", async () => {
+    await open({ over: { agentsConversations: () => Promise.resolve({ conversations: [CONV(["a"])] }), agentsDeleteConversation: () => Promise.reject(new Error("This conversation changed — check the parts and try again")) } });
+    await h!.flush();
+    await confirmDelete();
+    expect(h!.container.textContent).toContain("This conversation changed — check the parts and try again");
   });
 
   it("parts that couldn't be deleted are named in a toast and stay listed — never swallowed", async () => {

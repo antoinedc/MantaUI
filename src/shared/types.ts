@@ -2026,7 +2026,7 @@ export const IPC = {
   agentsSettingsSet: "agents:settings-set", // ({ slug, field, value }) → { outcome, change }; a refusal is a sentence
   agentsClearChat: "agents:clear-chat", // ({ slug, fromSessionId? }) → { sessionId, windowIndex } — "New conversation"
   agentsChats: "agents:chats", // () → { [slug]: sessionId } (each agent's recorded conversation)
-  agentsDeleteConversation: "agents:delete-conversation", // ({ slug, sessionId }) → { deleted, failed, windowsClosed }: the whole conversation (every part of its handoff chain)
+  agentsDeleteConversation: "agents:delete-conversation", // ({ slug, sessionId, earlierParts }) → { deleted, failed, windowsClosed }: the whole conversation (every part of its handoff chain)
   agentsConversations: "agents:conversations", // ({ lines? }) → { conversations: AgentConversation[] }, newest first
   agentsApprovedModels: "agents:approved-models", // () → string[] ("provider/model" keys the Model select offers)
   // ---- Agents, Phase 3 (spec docs/superpowers/specs/2026-11-23-agents-phase3-autonomy.md) ----

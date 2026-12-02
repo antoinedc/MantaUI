@@ -2515,12 +2515,26 @@ export function ChatPanel({
   // channel (their windows are closed, this one included). Ordinary sessions keep the flow above. What couldn't be deleted is said
   // in a toast (this panel's window may be gone) and stays listed.
   const agentConversations = useAgentConversations({ enabled: !!agentChat });
-  const earlierParts = agentChat ? (agentConversations.data?.find((c) => c.id === sessionId)?.earlierIds.length ?? 0) : 0;
+  // The number of earlier parts, or null while it isn't known (list not read yet, the read failed, or this conversation isn't in it):
+  // the confirmation keeps Delete disabled until it is — it never assumes "none".
+  const thisConversation = agentConversations.data?.find((c) => c.id === sessionId);
+  const earlierParts: number | null = thisConversation ? thisConversation.earlierIds.length : null;
+  const partsProblem = agentConversations.data
+    ? thisConversation
+      ? null
+      : "this conversation isn't in the list yet"
+    : agentConversations.unsupported
+      ? "update the box"
+      : agentConversations.error;
   const deleteAgentConversation = useCallback(async () => {
     if (!agentChat) return;
+    if (earlierParts == null) {
+      setSendError("Couldn't check this conversation's earlier parts, so nothing was deleted. Try again.");
+      return;
+    }
     setSendError(null);
     try {
-      const res = await window.api.agentsDeleteConversation({ slug: agentChat.slug, sessionId });
+      const res = await window.api.agentsDeleteConversation({ slug: agentChat.slug, sessionId, earlierParts });
       if (res.failed.length > 0) {
         const left = res.failed.map((f) => `${f.live ? "this conversation" : `an earlier part${f.title ? ` (“${f.title}”)` : ""}`}: ${f.error}`).join("; ");
         pushAppToast({ tone: "error", message: `Couldn't delete all of ${agentChat.name}'s conversation. Still there and listed — ${left}. Try again from its list.` });
@@ -2530,7 +2544,7 @@ export function ChatPanel({
       const msg = String((e as Error)?.message ?? e);
       setSendError(isUnknownChannelError(msg) ? UPDATE_BOX_NOTE_TEXT : msg);
     }
-  }, [agentChat, sessionId, refresh, pushAppToast]);
+  }, [agentChat, sessionId, earlierParts, refresh, pushAppToast]);
   const deleteSession = useCallback(() => (agentChat ? deleteAgentConversation() : runDelete()), [agentChat, deleteAgentConversation, runDelete]);
 
   // Session deletion lives in the session header menu and the sidebar (both through `sessions:close`).
@@ -3663,7 +3677,7 @@ export function ChatPanel({
         breadcrumb={projectName ? { project: projectName, window: winName } : null}
         agentConversation={
           agentChat
-            ? { name: agentChat.name, onOpenProfile: () => window.dispatchEvent(new CustomEvent("manta-open-agent-profile", { detail: { slug: agentChat.slug } })), onNew: () => void clearSession(), earlierParts }
+            ? { name: agentChat.name, onOpenProfile: () => window.dispatchEvent(new CustomEvent("manta-open-agent-profile", { detail: { slug: agentChat.slug } })), onNew: () => void clearSession(), earlierParts, partsProblem, onRetryParts: () => void agentConversations.reload() }
             : undefined
         }
         mode={mode}
