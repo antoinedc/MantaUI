@@ -886,14 +886,19 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
           needs={needsBadge}
           fleetCount={fleetCount}
           onOpenView={onOpenAgents}
-          conversations={{
-            list: conversationsRead.data,
-            statusOf: conversationStatus,
-            selectedId: selectedConversationId,
-            busySlug: busyAgent,
-            onOpen: (slug, sessionId) => void runConversationAction(slug, "open that conversation", () => openConversation(slug, sessionId)),
-            onNew: (slug) => void runConversationAction(slug, "start a new conversation", () => newConversation(slug)),
-          }}
+          // an older box can't list conversations: its agent rows open the profile, as they always did
+          conversations={
+            conversationsRead.unsupported
+              ? undefined
+              : {
+                  list: conversationsRead.data,
+                  statusOf: conversationStatus,
+                  selectedId: selectedConversationId,
+                  busySlug: busyAgent,
+                  onOpen: (slug, sessionId) => void runConversationAction(slug, "open that conversation", () => openConversation(slug, sessionId)),
+                  onNew: (slug) => void runConversationAction(slug, "start a new conversation", () => newConversation(slug)),
+                }
+          }
         />
         <RailCreateRow label="New workspace" shortcut={`${MOD_KEY}N`} onClick={onNewProject} />
         {/* New-session drafts whose mode is "new-project" live directly beneath

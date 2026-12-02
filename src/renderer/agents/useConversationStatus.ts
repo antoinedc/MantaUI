@@ -3,7 +3,7 @@
 
 import { useCallback } from "react";
 import { AGENTS_TMUX_SESSION } from "../agentDispatch";
-import { windowRowStatus } from "../sessionTree";
+import { virtualRowStatus, windowRowStatus } from "../sessionTree";
 import { useStore, type WindowStatusUI } from "../store";
 
 export function useConversationStatus(): (conversationId: string) => WindowStatusUI | undefined {
@@ -13,7 +13,8 @@ export function useConversationStatus(): (conversationId: string) => WindowStatu
   return useCallback(
     (id: string) => {
       const w = projects.find((p) => p.tmuxSession === AGENTS_TMUX_SESSION)?.windows.find((x) => x.opencodeSessionId === id);
-      return windowRowStatus(w ? status[AGENTS_TMUX_SESSION]?.[w.index] : undefined, bySession[id]);
+      // a conversation with a window: its own live status rolled up with the box's rollup; without one, the rollup alone
+      return w ? windowRowStatus(status[AGENTS_TMUX_SESSION]?.[w.index], bySession[id]) : virtualRowStatus(bySession[id]);
     },
     [projects, status, bySession],
   );

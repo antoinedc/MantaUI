@@ -293,7 +293,8 @@ export function AgentProfile({
           ))}
         </div>
         {panel("overview", <AgentOverview name={info.name || slug} instructions={p.instructions ?? ""} />)}
-        {panel("conversations", <AgentConversationsTab agent={{ slug, name: info.name || slug, color: info.color }} />)}
+        {/* read only while this tab is showing: the list asks the box for each conversation's last line */}
+        {panel("conversations", tab === "conversations" ? <AgentConversationsTab agent={{ slug, name: info.name || slug, color: info.color }} /> : null)}
         {panel("skills", <AgentSkills name={info.name || slug} skills={p.skills ?? []} />)}
         {panel("seats", <AgentSeats profile={p} projects={projects.data ?? null} fleet={fleet.data ?? null} onChanged={reloadAll} />)}
         {panel(
