@@ -139,6 +139,29 @@ test("start through the production adapters: restamps the window, re-points jobs
   assert.deepEqual(f.calls.find((c) => c[0] === "repoint")[1], { fromSessionId: "ses_p", toSessionId: out.successorId });
 });
 
+test("a committed handoff tells the agents engine its conversation moved to the successor (so the agent's chat record follows); a failure there never fails the commit", async () => {
+  const told = [];
+  const f = fakes({ configGet: async () => ({ handoffMode: "auto" }), onConversationReplaced: async (pred, succ) => void told.push([pred, succ]) });
+  const engine = createProductionHandoff(f.p);
+  const rec = await engine.create({ sessionId: "ses_p", trigger: "agent", action: "suggest", body: FULL_BODY });
+  const out = await engine.start(rec.id, { how: "clear", disposition: "send" });
+  assert.equal(out.state, "committed");
+  assert.deepEqual(told, [["ses_p", out.successorId]]);
+
+  const warned = [];
+  const realWarn = console.warn;
+  console.warn = (...a) => warned.push(a.join(" "));
+  try {
+    const g = fakes({ configGet: async () => ({ handoffMode: "auto" }), onConversationReplaced: async () => { throw new Error("chat record unwritable"); } });
+    const rec2 = await createProductionHandoff(g.p).create({ sessionId: "ses_p", trigger: "agent", action: "suggest", body: FULL_BODY });
+    const out2 = await createProductionHandoff(g.p).start(rec2.id, { how: "clear", disposition: "send" });
+    assert.equal(out2.state, "committed", "the handoff still commits");
+    assert.ok(warned.some((w) => /chat record unwritable/.test(w)), "and the failure is logged");
+  } finally {
+    console.warn = realWarn;
+  }
+});
+
 test("a failed send handoff tells the delegate engine to re-settle; held-message failures reach the bus", async () => {
   const f = fakes({ configGet: async () => ({ handoffMode: "auto" }) });
   f.p.oc = { ...f.p.oc, createSession: async () => { throw Object.assign(new Error("no"), { status: 400 }); } };
