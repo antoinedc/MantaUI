@@ -28,6 +28,7 @@ import {
   describeRewriteButton,
   shouldClearMissingModel,
   describeCatchUpPill,
+  composerResources,
   findSessionTitle,
   formatHiddenTodosSummary,
   summarizeTodoProgress,
@@ -4805,5 +4806,21 @@ describe("usage reset helpers", () => {
     it("is null for a missing instant", () => {
       expect(formatResetTooltip(undefined, undefined, now)).toBeNull();
     });
+  });
+});
+
+// ===== composerResources: which of ⏰ / 🔑 / 🪝 the composer shows =====
+
+describe("composerResources", () => {
+  it("a normal chat shows all three, whatever exists", () => {
+    expect(composerResources({ agentChat: false, scheduleCount: 0, webhookCount: 0 })).toEqual({ schedules: true, secrets: true, webhooks: true });
+  });
+  it("an agent's conversation shows none while it has no follow-up and no webhook", () => {
+    expect(composerResources({ agentChat: true, scheduleCount: 0, webhookCount: 0 })).toEqual({ schedules: false, secrets: false, webhooks: false });
+  });
+  it("⏰ appears only while a follow-up exists, 🪝 only while a webhook exists; 🔑 never", () => {
+    expect(composerResources({ agentChat: true, scheduleCount: 2, webhookCount: 0 })).toEqual({ schedules: true, secrets: false, webhooks: false });
+    expect(composerResources({ agentChat: true, scheduleCount: 0, webhookCount: 1 })).toEqual({ schedules: false, secrets: false, webhooks: true });
+    expect(composerResources({ agentChat: true, scheduleCount: 1, webhookCount: 1 })).toEqual({ schedules: true, secrets: false, webhooks: true });
   });
 });
