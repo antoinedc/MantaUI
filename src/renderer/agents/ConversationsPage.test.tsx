@@ -79,7 +79,7 @@ describe("the Conversations page", () => {
     await h!.flush();
     await h!.flush();
   };
-  const menuItem = (name: string) => [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((b) => (b.textContent ?? "").trim() === name);
+  const menuItem = (name: string) => [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((b) => (b.textContent ?? "").trim().endsWith(name));
   const byText = (text: string) => [...document.body.querySelectorAll<HTMLElement>("button, [role=menuitem]")].find((b) => (b.textContent ?? "").trim().startsWith(text));
 
   it("opens on Ongoing: only what is working or asking you, the most urgent first; the counts are on the switch", async () => {
@@ -155,7 +155,7 @@ describe("the Conversations page", () => {
     await open({ agentsClearChat: () => Promise.resolve({ sessionId: "ses_new", windowIndex: 6 }) });
     await press(byText("New conversation"));
     const items = [...document.body.querySelectorAll('[role="menuitem"]')].map((m) => m.textContent?.trim());
-    expect(items).toEqual(["Manta", "Dev"]);
+    expect(items.map((t) => t!.slice(1))).toEqual(["Manta", "Dev"]); // the agent badge's initial, then the name
     await press(menuItem("Dev"));
     expect(api.calls.agentsClearChat).toEqual([[{ slug: "dev" }]]);
     expect(openChatWindow).toHaveBeenCalledWith("manta-agents", 6);

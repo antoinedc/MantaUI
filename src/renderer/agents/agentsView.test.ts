@@ -110,7 +110,7 @@ describe("tabs", () => {
   });
   it("arrows move with wrap, Home and End jump, anything else is not a tab key", () => {
     const all = ids({ learned: [] }) as ProfileTab[];
-    expect(nextTab("overview", "ArrowRight", all)).toBe("skills");
+    expect(nextTab("overview", "ArrowRight", all)).toBe("conversations");
     expect(nextTab("settings", "ArrowRight", all)).toBe("overview");
     expect(nextTab("overview", "ArrowLeft", all)).toBe("settings");
     expect(nextTab("seats", "Home", all)).toBe("overview");
