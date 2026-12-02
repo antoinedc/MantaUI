@@ -2799,8 +2799,8 @@ const agentSuggestions = createAgentSuggestions({
   publish: (evt) => bus.publish(evt),
 });
 const agentsEngine = createAgentsEngine({
-  successorOf: (sid) => handoffEngine.successorOf(sid), // a conversation continued after a handoff is one entry in its agent's list
   suggestions: agentSuggestions,
+  successorOf: (sid) => handoffEngine.successorOf(sid), // a conversation continued after a handoff is one entry in its agent's list
   projectSummaries: {
     viewAll: async () => (projectSummariesWriter ? projectSummariesWriter.viewAll() : {}),
     refresh: async (slug) => (projectSummariesWriter ? projectSummariesWriter.refresh(slug) : { ok: false, error: "The summaries are still starting up — try again in a moment." }),
