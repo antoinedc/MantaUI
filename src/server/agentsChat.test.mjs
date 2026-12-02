@@ -241,7 +241,7 @@ test("conversationDeleted: when the RECORDED conversation is deleted the record 
     await f.engine.init();
     conv(f, "dev", "d_old", "Oldest", 1, 100);
     conv(f, "dev", "d_mid", "Middle", 2, 500);
-    conv(f, "dev", "d_rec", "Recorded", 3, 300);
+    conv(f, "dev", "d_rec", "Recorded", 3, 900); // the newest: still listed at the moment of the event
     await writeFile(chatFile(f, "dev"), JSON.stringify({ sessionId: "d_rec" }));
     await writeFile(chatFile(f, "manta"), JSON.stringify({ sessionId: "m1" }));
     // OpenCode may still list the session at the moment of the event: it must not be chosen
