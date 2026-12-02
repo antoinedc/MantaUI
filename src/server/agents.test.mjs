@@ -673,9 +673,9 @@ async function leadFixture({ installLead = true, extra = {}, delegateOver = {} }
       },
       ...delegateOver,
     },
-    isManagedSession: async () => {
+    jobSessionState: async () => {
       if (w.managedThrows) throw new Error("jobs store unreadable");
-      return w.managed;
+      return w.jobState ?? (w.managed ? "live" : "none");
     },
     isCtoSessionStrict: async () => {
       if (w.ctoThrows) throw new Error("binding unreadable");
@@ -815,8 +815,14 @@ test("classifySession: the truth table", async () => {
     f.w.session = { id: "ses_chat", directory: "/repo" };
 
     f.w.managed = true;
-    assert.equal(await kind(), "not-led", "the child of a job record — of ANY status, even a finished one");
+    assert.equal(await kind(), "not-led", "the child of a job record while the job lives (running or paused)");
     f.w.managed = false;
+    f.w.jobState = "ended";
+    assert.equal(await kind(), "led", "the child of a job that has ended: whoever continues in it, the lead leads");
+    f.w.session = { id: "ses_chat", directory: "/repo", parentID: "ses_p" };
+    assert.equal(await kind(), "led", "a finished job's session carries its starter's parentID: that is not a subagent");
+    f.w.session = { id: "ses_chat", directory: "/repo" };
+    f.w.jobState = undefined;
     f.w.ctoStrict = true;
     assert.equal(await kind(), "not-led", "the CTO conversation");
     f.w.ctoStrict = false;
@@ -849,7 +855,7 @@ test("classifySession: the truth table", async () => {
 });
 
 test("classifySession: with the strict readers not wired the answer is unknown, never led", async () => {
-  const f = await leadFixture({ extra: { isManagedSession: null, isCtoSessionStrict: null } });
+  const f = await leadFixture({ extra: { jobSessionState: null, isCtoSessionStrict: null } });
   try {
     assert.equal(await f.engine.classifySession("ses_chat"), "unknown");
   } finally {
@@ -911,8 +917,11 @@ test("leadBrief: led → the lead's body + the real roster; not-led → empty; u
     assert.equal(led.text, (await f.engine.leadBrief("ses_chat")).text, "byte-stable across calls");
 
     f.w.managed = true;
-    assert.deepEqual(await f.engine.leadBrief("ses_chat"), { status: "ok", text: "" });
+    assert.deepEqual(await f.engine.leadBrief("ses_chat"), { status: "ok", text: "", cache: false }, "a live job's session: empty, and the plugin must ask again when the job ends");
     f.w.managed = false;
+    f.w.session = { id: "ses_chat", directory: "/repo", parentID: "ses_p" };
+    assert.deepEqual(await f.engine.leadBrief("ses_chat"), { status: "ok", text: "" }, "a subagent: empty for good, so cached");
+    f.w.session = { id: "ses_chat", directory: "/repo" };
     f.w.readState = "unknown";
     assert.deepEqual(await f.engine.leadBrief("ses_chat"), { status: "unknown" });
   } finally {
@@ -1024,7 +1033,7 @@ test("handoff: a chat that is not led, or can't be classified, is refused", asyn
   const f = await leadFixture();
   try {
     f.w.managed = true;
-    assert.deepEqual(await ok(f, call()), { ok: false, error: "Only the lead can hand off work: this chat is a background task's session" });
+    assert.deepEqual(await ok(f, call()), { ok: false, error: "Only the lead can hand off work: this is a background task's session and the task is still running" });
     f.w.managed = false;
     f.w.readState = "unknown";
     assert.deepEqual(await ok(f, call({ callID: "c2" })), { ok: false, error: "Couldn't check this chat; try again" });
@@ -1778,7 +1787,7 @@ test("agent_change: only a led chat in a build-style mode — not-led, specialis
   try {
     const notLedBecause = (why) => ({ ok: false, error: `${NOT_LEAD_CHANGE.error}: ${why}` }); // a known reason is said
     f.w.managed = true;
-    assert.deepEqual(await run(f, chg()), notLedBecause("this chat is a background task's session"));
+    assert.deepEqual(await run(f, chg()), notLedBecause("this is a background task's session and the task is still running"));
     f.w.managed = false;
     f.w.ctoStrict = true;
     assert.deepEqual(await run(f, chg()), notLedBecause("this is the CTO conversation"));

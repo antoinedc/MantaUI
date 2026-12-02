@@ -6623,6 +6623,21 @@ export function createDelegateEngine(baseDeps) {
     loadRecords: async () => (await (deps.load ?? (() => loadJobsShared(deps.storePath ?? STORE_PATH)))()) ?? [],
     /** The raw job records, throwing when the store can't be read (a missing file is `[]`) — the lead's checks use it. */
     loadRecordsStrict: async () => (await admitLoader(deps)()) ?? [],
+    /**
+     * Is `sessionId` the child session of a Manta-owned job (a record that is not merely observed and whose result Manta posts)? `"live"`
+     * while that job runs or is paused, `"ended"` once every record for the session is done / failed / stopped, `"none"` when it is no job's.
+     * Throws when the store can't be read. A running job's session (or one below it) is answered from the live index with no store read;
+     * `memoryOnly` stops there: `"live"` or `null` (not known live — ask again without it). The lead asks this on every model request of a
+     * job's session, so the common case must cost nothing.
+     */
+    jobSessionState: async (sessionId, { memoryOnly = false } = {}) => {
+      const liveId = liveness.jobIdOf(sessionId);
+      if (liveId && liveness.get(liveId)?.owner === "manta") return "live";
+      if (memoryOnly) return null;
+      const mine = ((await admitLoader(deps)()) ?? []).filter((j) => j?.childSessionID === sessionId && j.origin !== "observed" && completionOwnerOf(j) === "manta");
+      if (mine.length === 0) return "none";
+      return mine.every(isTerminal) ? "ended" : "live";
+    },
     startSweeper: (opts) => startSweeper(deps, opts),
     startActivityPoller: (opts) => startActivityPoller(deps, opts),
     approvals,

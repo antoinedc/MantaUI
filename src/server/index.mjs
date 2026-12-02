@@ -2823,8 +2823,6 @@ const agentsEngine = createAgentsEngine({
   },
   taskQuestions,
   routines: routinesEngine, // the monthly refresh routines (agent screens §5.4)
-  // who authored a prompt message: the lead leads a routine run's chat only after a `user`-origin message (the composer's), never an automated send
-  readPromptOrigin: (messageID) => promptOrigins.readStrict(messageID),
   // Fleet → Projects (§13.2): the enabled routines and scheduled tasks, each with its folder — a scheduled task's is its chat's (the cached session→directory lookup)
   scheduledWork: async () => {
     const work = await routinesEngine.scheduledWork();
@@ -2854,7 +2852,8 @@ const agentsEngine = createAgentsEngine({
   isCtoSession: (sid) => ctoConversation.isConversationSession(sid),
   // Phase 2 (the lead): "is this chat led?" must never read an unreadable store as "no" — both readers THROW instead
   isCtoSessionStrict: (sid) => ctoConversation.isConversationSessionStrict(sid),
-  isManagedSession: createKnowledgeIsManagedSession({ loadJobs: () => delegateEngine.loadRecordsStrict(), completionOwnerOf: delegateCompletionOwnerOf }),
+  // a job's session is led only once the job has ended; a live job's is answered from the delegate's in-memory index
+  jobSessionState: (sid, opts) => delegateEngine.jobSessionState(sid, opts),
   configGet: () => local.configGet(), // the box trust setting for a handoff is read here, never from the request
   // Phase 3: every autonomy decision reads the user's settings strictly from disk; an unreadable file throws and refuses
   autonomyPolicy,

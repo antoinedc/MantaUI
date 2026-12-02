@@ -746,11 +746,10 @@ const CHAT_START_VERIFY = {
 const NOT_LED_WHY = {
   subagent: "this chat is a subagent's session",
   internal: "this is one of Manta's own background sessions",
-  task: "this chat is a background task's session",
+  task: "this is a background task's session and the task is still running",
   cto: "this is the CTO conversation",
   agentChat: "this is an agent's own conversation",
   runLive: "this is a routine run's chat and the run is still going",
-  runQuiet: "this is a routine run's chat; Manta leads it once the run has ended and you have written in it yourself",
   runGone: "this is a routine run's chat, and its run is no longer on this box",
 };
 const withWhy = (sentence, why) => (why ? `${sentence}: ${why}` : sentence);
@@ -1208,7 +1207,7 @@ async function readJsonOptional(fs, path) {
  * @param {object} [deps.delegateView]  { assertWritable(sessionId) }
  * @param {(sessionId:string)=>Promise<boolean>} [deps.isCtoSession]
  * @param {(sessionId:string)=>Promise<boolean>} [deps.isCtoSessionStrict]  throws when the CTO binding can't be read
- * @param {(sessionId:string)=>Promise<boolean>} [deps.isManagedSession]    the child of a Manta-owned job record of ANY status; throws on an unreadable store
+ * @param {(sessionId:string, opts?:{memoryOnly?:boolean})=>Promise<"live"|"ended"|"none"|null>} [deps.jobSessionState]    a Manta-owned job's child session: live (running / paused), ended, or none; throws on an unreadable store; `memoryOnly` answers "live" or null from memory alone
  * @param {()=>Promise<{chatAutoAllow?:boolean}>} [deps.configGet]           the box trust setting is read here, never from a request
  * @param {()=>Promise<object>} [deps.autonomyPolicy]  the user's CURRENT autonomy policy `{kind: level}`, read strictly (throws when the settings can't be read)
  * @param {object} [deps.syncState]     { refreshNow() }
@@ -1232,7 +1231,7 @@ export function createAgentsEngine({
   delegateView = null,
   isCtoSession = null,
   isCtoSessionStrict = null,
-  isManagedSession = null,
+  jobSessionState = null,
   configGet = null,
   autonomyPolicy = async () => autonomy.DEFAULT_POLICY,
   syncState = null,
@@ -1245,8 +1244,7 @@ export function createAgentsEngine({
   countProjectPages = null, // (projectSlug) → knowledge pages of that project (a count only); slow or failing reads as unknown
   countTimeoutMs = 500,
   sharingOf = null, // (projectSlug) → "share-and-read" | "read-only" | "private": what a seat's memory scope reads
-  routines = null, // the routines engine: createInternal / update / remove / get — the monthly refresh routines; runFacts(runId) for the takeover check
-  readPromptOrigin = null, // (messageID) → {origin, sessionID} | null (no record); THROWS when the record can't be read — who authored a prompt message (promptOrigins.readStrict)
+  routines = null, // the routines engine: createInternal / update / remove / get — the monthly refresh routines; runFacts(runId) for the lead's "is the run over" check
   onFleetChanged = () => {}, // a hint that the fleet read model changed (the Fleet page refetches)
   suggestions = null, // the agent-suggestion counter (agentSuggestions.mjs): `noteHandoff` is told of every accepted new task for Dev; its work is in the background
   fleetSessions = null, // () → { projects, statusOf(sessionId) } | null: the box's session tree (each project's `tree`) and per-session status — Fleet rows are working sessions
@@ -2387,31 +2385,19 @@ export function createAgentsEngine({
   }
 
   /**
-   * Has the person taken over a routine run's chat? A run's session is marked internal while the run works, so the lead never leads
-   * it; it is led once the run is OVER and the person has written in it. `{ kind: "led" }` only when the run is in a terminal state in
-   * the routines store AND the chat holds a user message created after the run ended with POSITIVE evidence that the person wrote
-   * it: a `user` origin recorded for that message in this session (promptOrigins — stamped only by the composer's `opencode:prompt`
-   * handler). A scheduled prompt, a peer message, a webhook, a job's or the CTO's post and the engine's own prompts carry another
-   * origin or none, so they never qualify, and a sender added later is not the person until it is made one on purpose.
-   * `not-led` carries the reason; `unknown` when a fact can't be read (no routines engine, an unreadable store, timeline or origin
-   * record, an ended run with no end time) — never a guess.
+   * A routine run's chat (a session stamped with its `routineId` + `runId`): `{ kind: "ended" }` once the run is in a terminal state
+   * (done / failed / timed out / cancelled / skipped) — from then on it is an ordinary chat as far as the lead is concerned, whoever
+   * writes in it; `not-led` while the run is queued / running / waiting on an answer (`volatile`: it ends, and then the answer changes);
+   * `unknown` when the routines engine can't say. A live run is answered from the engine's in-memory index (no store read).
    */
-  async function routineChatTakenOver(sessionID, runId) {
-    if (typeof routines?.runFacts !== "function" || typeof oc.listRawTimeline !== "function" || typeof readPromptOrigin !== "function") return { kind: "unknown" };
+  async function routineRunState(sessionID, runId) {
+    if (typeof routines?.runFacts !== "function") return { kind: "unknown" };
     try {
       const facts = await routines.runFacts(runId);
       if (!facts) return { kind: "not-led", why: NOT_LED_WHY.runGone }; // pruned (only an old, read run is) or its routine was deleted
       if (facts.sessionID !== sessionID) return { kind: "not-led", why: NOT_LED_WHY.internal };
       if (!facts.ended) return { kind: "not-led", why: NOT_LED_WHY.runLive, volatile: true };
-      if (!Number.isFinite(facts.endedAt)) return { kind: "unknown" };
-      const records = await oc.listRawTimeline(sessionID, { type: "user", maxPages: 1 }); // the newest user records
-      if (!Array.isArray(records)) return { kind: "unknown" };
-      for (const r of records) {
-        if (!(Number(r?.time?.created) > facts.endedAt) || typeof r?.id !== "string") continue;
-        const rec = await readPromptOrigin(r.id); // throws when the record can't be read: the answer is then unknown, below
-        if (rec && rec.origin === "user" && rec.sessionID === sessionID) return { kind: "led" };
-      }
-      return { kind: "not-led", why: NOT_LED_WHY.runQuiet, volatile: true };
+      return { kind: "ended" };
     } catch (e) {
       log.warn?.(`[agents] couldn't read the run behind ${sessionID}: ${e?.message ?? e}`);
       return { kind: "unknown" };
@@ -2419,31 +2405,77 @@ export function createAgentsEngine({
   }
 
   /**
-   * Is this chat led by the lead (spec §3)? `{ kind: "led" | "not-led" | "unknown", session?, why? }` — "unknown" whenever a
-   * fact could not be read, so a caller retries instead of caching "not led". `why` (a not-led answer only) is the reason when it
-   * is known, for the refusal to say. `volatile: true` (not-led only): the answer can still change on its own — a routine run's chat
-   * while the run works or before the person has written in it — so nothing may remember it as "never led".
+   * The cheapest "can this chat be led yet?" answers there are, for the question the plugin asks on EVERY model request of a session whose
+   * answer can still change. Each returns `{ kind: "not-led", volatile: true, why }` when it is that case, else null (the full `classify`
+   * decides); neither throws. `liveJobHold`: a live background job's session or one below it, from the delegate's in-memory index — no I/O at
+   * all. `liveRunHold`: a live routine run's chat, from the session's own stamp and the routines engine's in-memory index — no store read.
    */
-  async function classify(sessionID, lead) {
-    if (typeof sessionID !== "string" || !sessionID) return { kind: "unknown" };
-    let rs;
+  async function liveJobHold(sessionID) {
     try {
-      rs = await oc.readSession(sessionID);
+      if (jobSessionState && (await jobSessionState(sessionID, { memoryOnly: true })) === "live") return { kind: "not-led", why: NOT_LED_WHY.task, volatile: true };
     } catch {
-      return { kind: "unknown" };
+      /* not decided here: classify reads the same fact and answers unknown if it can't */
+    }
+    return null;
+  }
+  async function liveRunHold(sessionID, session) {
+    try {
+      const run = isMarkedInternal(session) ? routineRunOf(session) : null;
+      if (run && typeof routines?.runFacts === "function") {
+        const facts = await routines.runFacts(run.runId);
+        if (facts && facts.sessionID === sessionID && !facts.ended) return { kind: "not-led", why: NOT_LED_WHY.runLive, volatile: true };
+      }
+    } catch {
+      /* as above */
+    }
+    return null;
+  }
+
+  /**
+   * Is this chat led by the lead (spec §3)? `{ kind: "led" | "not-led" | "unknown", session?, why?, volatile? }` — "unknown" whenever a
+   * fact could not be read, so a caller retries instead of caching "not led". `why` (a not-led answer only) is the reason when it
+   * is known, for the refusal to say. `volatile: true` (not-led only): the answer changes on its own when the work ends — a routine run's
+   * chat while the run works, a background job's session while the job lives — so nothing may remember it as "never led".
+   * The lead leads every chat except: a live routine run's or live job's session (once it has ended, anyone may continue in it), a
+   * subagent's session, any other internal session (trials, forge, knowledge), an agent's own conversation and the CTO conversation.
+   * `read` is a session read the caller already made.
+   */
+  async function classify(sessionID, lead, read = null) {
+    if (typeof sessionID !== "string" || !sessionID) return { kind: "unknown" };
+    let rs = read;
+    if (!rs) {
+      try {
+        rs = await oc.readSession(sessionID);
+      } catch {
+        return { kind: "unknown" };
+      }
     }
     if (rs?.state === "missing") return { kind: "not-led" };
     if (rs?.state !== "found" || !rs.session) return { kind: "unknown" };
     const session = rs.session;
-    if (session.parentID) return { kind: "not-led", session, why: NOT_LED_WHY.subagent };
     if (isMarkedInternal(session)) {
-      // routine runs, forge descriptions, trials: all internal. A routine run's chat is the one that can become the person's own
+      // routine runs, forge descriptions, trials: all internal. Only a routine run's chat can be led, and only once the run has ended
       const run = routineRunOf(session);
       if (!run) return { kind: "not-led", session, why: NOT_LED_WHY.internal };
-      const taken = await routineChatTakenOver(sessionID, run.runId);
-      if (taken.kind !== "led") return { ...taken, session };
-      // taken over: the checks below still apply, like for any chat
+      const state = await routineRunState(sessionID, run.runId);
+      if (state.kind !== "ended") return { ...state, session };
     }
+    // A background job's session is a child of the chat that started it (it carries a parentID), so the job record is asked BEFORE the
+    // subagent rule: live → not led yet; ended → an ordinary chat again, whoever continues in it.
+    let job = "none";
+    if (jobSessionState) {
+      try {
+        job = await jobSessionState(sessionID);
+      } catch (e) {
+        log.warn?.(`[agents] couldn't classify ${sessionID}: ${e?.message ?? e}`);
+        return { kind: "unknown" };
+      }
+    }
+    if (job === "live") return { kind: "not-led", session, why: NOT_LED_WHY.task, volatile: true };
+    // Subagents stay refused: nothing the box has says reliably that one has FINISHED (a foreground subagent has no record; the parent's task
+    // tool or opencode's active set would have to be read per request; a background one is adopted by a 15 s reconciler) and a wrong "finished"
+    // would be remembered as led.
+    if (session.parentID && job !== "ended") return { kind: "not-led", session, why: NOT_LED_WHY.subagent };
     // the agents folder: a specialist's own chat is not led, only the lead's home is
     const dir = typeof session.directory === "string" ? resolvePath(session.directory) : "";
     const rootDir = resolvePath(root);
@@ -2451,9 +2483,8 @@ export function createAgentsEngine({
       const owner = dir.slice(rootDir.length + 1).split("/")[0];
       if (!lead || owner !== lead.slug) return { kind: "not-led", session, why: NOT_LED_WHY.agentChat };
     }
-    if (!isManagedSession || !isCtoSessionStrict) return { kind: "unknown" }; // not wired: never guess
+    if (!jobSessionState || !isCtoSessionStrict) return { kind: "unknown" }; // not wired: never guess
     try {
-      if (await isManagedSession(sessionID)) return { kind: "not-led", session, why: NOT_LED_WHY.task }; // the child of a job, whatever its status
       if (await isCtoSessionStrict(sessionID)) return { kind: "not-led", session, why: NOT_LED_WHY.cto };
     } catch (e) {
       log.warn?.(`[agents] couldn't classify ${sessionID}: ${e?.message ?? e}`);
@@ -2468,6 +2499,16 @@ export function createAgentsEngine({
 
   /** `{ status: "ok", text }` (empty when the chat is not led or there is no lead) or `{ status: "unknown" }` (retry; `reason: "autonomy"` when the settings couldn't be read). */
   async function leadBrief(sessionID) {
+    // The plugin asks this on EVERY model request of a session whose answer can still change (a live job's or live routine run's session):
+    // those are answered first, from memory, before the folder scans below.
+    if (await liveJobHold(sessionID)) return { status: "ok", text: "", cache: false };
+    let read = null;
+    try {
+      read = await oc.readSession(sessionID);
+    } catch {
+      read = null; // classify reads it again and answers unknown if it still can't
+    }
+    if (await liveRunHold(sessionID, read?.state === "found" ? read.session : null)) return { status: "ok", text: "", cache: false };
     const { entries } = await scan();
     // an agent's OWN conversation gets its own guidance (agent chat tasks §6.3), whether or not there is a lead
     const own = await ownChat(sessionID);
@@ -2484,9 +2525,9 @@ export function createAgentsEngine({
     if (own.error === CHAT_COULDNT_CHECK) return { status: "unknown" };
     const lead = entries.find((e) => !e.info.error && e.info.role === "lead") ?? null;
     if (!lead) return { status: "ok", text: "" };
-    const { kind, volatile } = await classify(sessionID, lead);
+    const { kind, volatile } = await classify(sessionID, lead, read);
     if (kind === "unknown") return { status: "unknown" };
-    // `cache: false`: a not-led answer that can still change (a routine run's chat) — the plugin must ask again on its next request
+    // `cache: false`: a not-led answer that can still change (a routine run's or a job's chat) — the plugin must ask again on its next request
     if (kind === "not-led") return { status: "ok", text: "", ...(volatile ? { cache: false } : {}) };
     const roster = entries.filter((e) => isTeamAgent(e.info)).map((e) => e.info);
     // the settings decide what Manta may do: an unreadable file is "try again" (the plugin then holds Manta back for the

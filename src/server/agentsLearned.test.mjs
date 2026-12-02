@@ -41,7 +41,7 @@ async function fixture({ level = "tell", changeLevel = "ask" } = {}) {
     publish: (p) => w.pubs.push(p),
     registry: { identify: async (dir) => (projects[dir] ? { slug: projects[dir] } : null), list: async () => [] },
     oc: { listMessages: async () => w.messages, readSession: async () => ({ state: "found", session: { id: "ses_chat", directory: "/repo" } }) },
-    isManagedSession: async () => false,
+    jobSessionState: async () => "none",
     isCtoSessionStrict: async () => false,
     configGet: async () => ({ chatAutoAllow: true }),
     listApprovedModels: async () => ["anthropic/claude-sonnet-5-5"],

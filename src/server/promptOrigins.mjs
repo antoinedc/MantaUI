@@ -154,19 +154,6 @@ export function createPromptOrigins(deps = {}) {
       }
     },
 
-    /**
-     * `getRecord` that tells "no record" from "couldn't read": `{origin, sessionID}` or null (nothing was recorded for the id — a
-     * message that is not user-authored), and THROWS when the store is unavailable (no node:sqlite, the file can't be opened) or
-     * the query fails. For the callers that must answer "unknown" rather than "not user-authored" (the lead's routine-chat takeover).
-     */
-    readStrict(messageID) {
-      if (typeof messageID !== "string" || !messageID) return null;
-      const d = open();
-      if (!d) throw new Error("the prompt-origin store is unavailable");
-      const r = stmts.get.get(messageID);
-      return r ? { origin: r.origin, sessionID: r.session_id } : null;
-    },
-
     /** True only for a recorded `user` origin; no record, any other origin, or a store failure is false. */
     isUserAuthored(messageID) {
       return this.get(messageID) === "user";

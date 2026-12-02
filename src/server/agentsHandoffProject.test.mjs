@@ -106,7 +106,7 @@ async function fixture({ makeDelegate, isGitRepo } = {}) {
       get: async (slug) => (world.projects.has(slug) ? { ...world.projects.get(slug), paths: [...world.projects.get(slug).paths] } : null),
       lookup: async (d) => (world.dirSlug.has(d) ? { slug: world.dirSlug.get(d) } : null),
     },
-    isManagedSession: async () => false,
+    jobSessionState: async (sid, o) => (typeof delegate.jobSessionState === "function" ? delegate.jobSessionState(sid, o) : "none"), // the real delegate answers for a job's session
     isCtoSessionStrict: async () => false,
     configGet: async () => ({ chatAutoAllow: true }),
     autonomyPolicy: async () => MODES.balanced,
@@ -404,7 +404,7 @@ function realDelegate({ home, folders, world }, opts) {
   const jobs = [];
   const sessions = new Map();
   const leadHome = join(home, ".manta", "agents", "manta", "home");
-  const windows = [{ index: 0, opencodeSessionId: PROJ_SES, paneCurrentPath: folders[MANTAUI] }, { index: 1, opencodeSessionId: LEAD_SES, paneCurrentPath: leadHome }];
+  const windows = [{ index: 0, opencodeSessionId: PROJ_SES, paneCurrentPath: folders[MANTAUI] }, { index: 1, opencodeSessionId: LEAD_SES, paneCurrentPath: leadHome }, { index: 2, opencodeSessionId: JOB_CHILD, paneCurrentPath: folders[MANTAUI] }]; // a job's window outlives the job
   const rec = { addWorktree: [], rmWorktree: [], create: [], move: [], send: [], window: [], kill: [], del: [], asked: [], pin: [] };
   const pages = new Map([[folders[RONDA], RONDA_PAGE], [folders[MANTAUI], MANTAUI_PAGE]]);
   const deps = {
@@ -561,4 +561,85 @@ test("through the real delegate: a target folder that is not a git repository ru
   } finally {
     await f.cleanup();
   }
+});
+
+// ---- the lead leads a job's session once the job has ended (through the real delegate: its own nesting rule is in the way) ----
+
+const JOB_CHILD = "ses_job_child";
+const jobRecord = (over) => ({
+  id: "oldjob01",
+  status: "done",
+  origin: "delegate",
+  completionOwner: "manta",
+  engine: "v2",
+  childSessionID: JOB_CHILD,
+  parentSessionID: PROJ_SES,
+  name: "earlier-task",
+  launch: { text: "do it" },
+  ...over,
+});
+async function withJobSession(status, fn) {
+  const f = await realFixture((ctx) => ({ git: new Set([ctx.folders[RONDA], ctx.folders[MANTAUI]]), pin: async () => ({ slug: RONDA }) }));
+  try {
+    f.d._jobs.push(jobRecord({ status }));
+    f.world.sessions[JOB_CHILD] = { id: JOB_CHILD, parentID: PROJ_SES, directory: f.folders[MANTAUI] }; // created under the chat that started it
+    await fn(f);
+  } finally {
+    await f.cleanup();
+  }
+}
+
+test("agent_handoff from a FINISHED job's session starts the task: neither the lead's rule nor the delegate's no-nesting rule refuses it", async () => {
+  for (const status of ["done", "failed", "stopped"]) {
+    await withJobSession(status, async (f) => {
+      assert.equal(await f.engine.classifySession(JOB_CHILD), "led", status);
+      const r = await f.engine.handoff(hCall(f, {}, JOB_CHILD));
+      assert.equal(r.ok, true, `${status}: ${JSON.stringify(r)}`);
+      const job = f.d._jobs.at(-1);
+      assert.equal(job.parentSessionID, JOB_CHILD, "the result goes back to the finished job's session");
+      assert.equal(job.parentDirectory, f.folders[MANTAUI]);
+      assert.equal(f.d._jobs.length, 2);
+      assert.equal((await f.engine.chatProjects(pCall(f, JOB_CHILD))).ok, true);
+    });
+  }
+});
+
+test("agent_handoff from a LIVE job's session (running or paused) is refused, and the delegate's nesting rule would refuse a running one too", async () => {
+  for (const status of ["running", "paused"]) {
+    await withJobSession(status, async (f) => {
+      assert.equal(await f.engine.classifySession(JOB_CHILD), "not-led", status);
+      refused(await f.engine.handoff(hCall(f, {}, JOB_CHILD)), "Only the lead can hand off work: this is a background task's session and the task is still running");
+      assert.equal(f.d._jobs.length, 1, "nothing was started");
+      assert.deepEqual(await f.engine.leadBrief(JOB_CHILD), { status: "ok", text: "", cache: false });
+      if (status === "running") {
+        const direct = await f.d.startJob({ parentSessionID: JOB_CHILD, parentDirectory: f.folders[MANTAUI], prompt: "x", name: "x", isolation: "none" });
+        assert.equal(direct.ok, false);
+        assert.match(direct.error, /cannot start another background job/, "the delegate's own rule holds for a running job");
+      }
+    });
+  }
+});
+
+test("the delegate's jobSessionState: live while running or paused, ended once every record is terminal, none for no job's; memoryOnly never reads the store", async () => {
+  await withJobSession("running", async (f) => {
+    const d = f.d;
+    assert.equal(await d.jobSessionState(JOB_CHILD), "live");
+    d._jobs[0].status = "paused";
+    assert.equal(await d.jobSessionState(JOB_CHILD), "live");
+    d._jobs[0].status = "done";
+    assert.equal(await d.jobSessionState(JOB_CHILD), "ended");
+    d._jobs.push(jobRecord({ id: "newjob02", status: "running", attempt: 2 })); // a later round on the same session
+    assert.equal(await d.jobSessionState(JOB_CHILD), "live", "a record still running for the session wins");
+    d._jobs.length = 0;
+    assert.equal(await d.jobSessionState(JOB_CHILD), "none");
+    d._jobs.push(jobRecord({ origin: "observed", completionOwner: "opencode", status: "running" }));
+    assert.equal(await d.jobSessionState(JOB_CHILD), "none", "a session Manta merely observes (a background subagent) is not a job's");
+    // the live index answers without the store
+    d._jobs.length = 0;
+    const running = jobRecord({ status: "running" });
+    d.liveness.ensure(running);
+    assert.equal(await d.jobSessionState(JOB_CHILD, { memoryOnly: true }), "live");
+    assert.equal(await d.jobSessionState("ses_other", { memoryOnly: true }), null, "not known live: ask again without the flag");
+    assert.equal(await d.jobSessionState(JOB_CHILD), "live", "and without the flag too — still no record in the store, the index decides first");
+  });
 });

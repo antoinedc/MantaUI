@@ -63,7 +63,7 @@ async function world({ labelGate = null, suggestions = "real" } = {}) {
       continueJob: async (id, i) => ({ ok: true, job: { id: `cont_${id}`, parentSessionID: i.sessionID, status: "running" } }),
       loadRecordsStrict: async () => w.records ?? [],
     },
-    isManagedSession: async () => false,
+    jobSessionState: async () => "none",
     isCtoSessionStrict: async () => false,
     configGet: async () => ({ chatAutoAllow: true }),
     registry: { identify: async () => ({ slug: "proj-0123456789" }) },
