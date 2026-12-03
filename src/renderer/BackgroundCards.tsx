@@ -20,6 +20,8 @@
 
 import { createContext, memo, useCallback, useContext, useId, useState } from "react";
 import { useStore } from "./store";
+import { useTrackedRequestJob } from "./requests/RequestsChat";
+import type { RequestRef } from "./requests/contracts";
 import { usePackageAgents } from "./packageAgents";
 import { ARCHITECT_AGENT_KEY, agentSlugOf, isAgentTask, leadDisplayName, packageAgentDisplayName, rootJobOf } from "./agentDispatch";
 import { openTaskPanel } from "./explorer/explorerStore";
@@ -395,11 +397,18 @@ export const BackgroundRunCards = memo(function BackgroundRunCards({
   return (
     <div className="flex flex-col" style={{ gap: "var(--block-gap)" }} data-testid="background-cards">
       {cards.map((c) => (
-        <RunCard key={c.key} card={c} openQuestionsByJob={counts} />
+        <RequestAwareRunCard key={c.key} card={c} counts={counts} />
       ))}
     </div>
   );
 });
+
+function RequestAwareRunCard({ card, counts }: { card: BackgroundCard; counts: ReadonlyMap<string, number> | null }) {
+  const job = useStore((s) => findJobById(s.jobs, card.jobId));
+  const binding = (job as (typeof job & { requestTracking?: { request: RequestRef } }))?.requestTracking;
+  const tracked = useTrackedRequestJob(card.jobId, binding?.request);
+  return tracked ? null : <RunCard card={card} openQuestionsByJob={counts} />;
+}
 
 /** The finished card for a N4 `background-result` part. */
 export const BackgroundResultCard = memo(function BackgroundResultCard({
@@ -418,6 +427,9 @@ export const BackgroundResultCard = memo(function BackgroundResultCard({
   const title = resultTitleFor(part, agentTitle);
   const { open, busy, error } = useOpenSession(jobId);
   const chatJob = useStore((s) => (jobId ? findJobById(s.jobs, jobId) : null));
+  const binding = (part as typeof part & { requestTracking?: { request: RequestRef } }).requestTracking ?? (chatJob as (typeof chatJob & { requestTracking?: { request: RequestRef } }))?.requestTracking;
+  const trackedRequest = useTrackedRequestJob(jobId, binding?.request);
+  if (trackedRequest) return null;
   const resultSession = typeof part.sessionID === "string" ? part.sessionID : "";
   // a task an agent started from its own conversation: the same head as its running card (the result carries its project itself)
   if (part.startedFrom === "agent-chat" || isChatTask(chatJob)) return <ChatTaskResultCard part={part} job={chatJob ?? null} title={part.name || chatJob?.title || "Task"} open={() => void open()} busy={busy} error={error} />;

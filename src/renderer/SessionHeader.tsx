@@ -126,7 +126,9 @@ export function SessionHeader({
   onEnsureShipPreview,
   routineChrome,
   agentConversation,
+  onTrackRequests,
 }: {
+  onTrackRequests?: () => void;
   // The conversation this header belongs to — the context popover names its
   // seat (multi-account). Absent: no seat line.
   sessionId?: string | null;
@@ -434,6 +436,7 @@ export function SessionHeader({
       priority: 100,
       render: () => (
         <SessionMenu
+          onTrackRequests={onTrackRequests}
           agentConversation={!!agentConversation}
           mode={mode}
           onModeChange={onModeChange}
@@ -1010,6 +1013,7 @@ const GROUP_LABEL =
   "px-2 pb-2 text-micro font-semibold uppercase text-text-faint select-none";
 
 function SessionMenu({
+  onTrackRequests,
   agentConversation = false,
   mode,
   onModeChange,
@@ -1021,6 +1025,7 @@ function SessionMenu({
   previous,
   onOpenPrevious,
 }: {
+  onTrackRequests?: () => void;
   /** An agent's conversation: Summarize and Delete session (nothing to fork, move or switch; a new conversation is its own button). */
   agentConversation?: boolean;
   mode?: SessionMode;
@@ -1185,6 +1190,7 @@ function SessionMenu({
         panelRef={panelRef}
         onKeyDown={onMenuKeyDown}
       >
+        {onTrackRequests && item(<MessageSquare size={14} aria-hidden="true" />, "Track requests", onTrackRequests)}
         {agentConversation ? (
           <>
             {item(<Minimize2 size={14} aria-hidden="true" />, "Summarize earlier messages now", onCompact)}

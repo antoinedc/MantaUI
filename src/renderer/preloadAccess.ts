@@ -34,6 +34,9 @@ export type { InstallerEvent, InstallerState, InstallerStageSnapshotRow, Preflig
  * HTTP — those are NOT OS-integration and must not live here.
  */
 export interface MantaPreload {
+  downloadRequestFile?(input: import("./requests/contracts").RequestDownloadInput): Promise<string>;
+  requestViewerGuard?: boolean;
+  onRequestViewerEscape?(cb: () => void): () => void;
   // On-call CTO floating window (BET-1166). The call window's renderer uses
   // these to show/park/hang the window and to fetch the {serverUrl, boxToken}
   // it needs to open its /call WebSocket. Exposed by src/preload/index.ts

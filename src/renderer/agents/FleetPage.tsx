@@ -27,6 +27,7 @@ import { buildProjectsOverview, fallbackAgentName, fleetHeaderCounts, groupTasks
 import { useAfter, type AgentsRead } from "./useAgentsRead";
 import { useOpenTask } from "./useOpenTask";
 import { AgentBadge } from "../AgentBadge";
+import { RequestsSection, trackedJobIds, useFleetRequests } from "../requests/RequestsSection";
 
 const SKELETON_DELAY_MS = 150;
 
@@ -91,6 +92,7 @@ export function FleetPage({
   const offline = useBoxOffline();
   const jobs = useStore((s) => s.jobs);
   const projects = useStore((s) => s.projects);
+  const requests = useFleetRequests();
   useClockTick(AGE_TICK_MS);
   const now = nowMs();
   const slow = useAfter(tasks.loading, SKELETON_DELAY_MS);
@@ -108,7 +110,13 @@ export function FleetPage({
   const [announce, setAnnounce] = useState("");
   const detailRef = useRef<HTMLDivElement>(null);
 
-  const data = tasks.data;
+  const linkedJobs = trackedJobIds(requests.data?.requests ?? []);
+  const knownRequests = new Set((requests.data?.requests ?? []).map((r) => `${r.request.projectSlug}:${r.request.requestId}`));
+  for (const job of Object.values(jobs)) {
+    const tracking = (job as typeof job & { requestTracking?: { request: { projectSlug: string; requestId: string } } }).requestTracking;
+    if (tracking && knownRequests.has(`${tracking.request.projectSlug}:${tracking.request.requestId}`)) linkedJobs.add(job.id);
+  }
+  const data = tasks.data && linkedJobs.size ? { ...tasks.data, running: tasks.data.running.filter((t) => !linkedJobs.has(t.jobId)), ended: tasks.data.ended.filter((t) => !linkedJobs.has(t.jobId)) } : tasks.data;
   const infoOf = (slug: string) => agents?.find((a) => a.slug === slug);
   const agentName = (slug: string) => infoOf(slug)?.name || fallbackAgentName(slug);
   const chatNameOf = (sessionId: string | null): string | null => {
@@ -263,6 +271,7 @@ export function FleetPage({
       <div className="flex min-h-0 flex-1 [container-type:inline-size]">
         <div className={`min-w-0 flex-1 overflow-y-auto ${detail ? "[@container(max-width:719px)]:hidden" : ""}`}>
           <div data-testid="fleet-column" className="mx-auto w-full max-w-[960px] px-4 pb-10 pt-6 [container-type:inline-size] [@container(min-width:640px)]:px-6">
+            <RequestsSection read={requests} projects={data?.projects} />
             {banner && <ReadBannerView banner={banner} testId="fleet-banner" onAction={() => void tasks.reload()} />}
             {tasks.loading ? (
               slow ? (

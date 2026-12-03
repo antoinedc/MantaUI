@@ -43,6 +43,8 @@ import {
   externalUrlOrNull,
 } from "./windowSecurity.js";
 import { downloadFileToDownloads } from "./download.js";
+import { downloadRequestFile, type RequestDownload } from "./requestDownload.js";
+import { installRequestViewerGuard, isRequestTicket } from "./requestViewerPolicy.js";
 import { createCallWindowController } from "./callWindow.js";
 import { registerInstallerHandlers } from "./installer/handlers.js";
 import {
@@ -105,11 +107,16 @@ function createWindow(): void {
       event.preventDefault();
     }
   });
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+  mainWindow.webContents.setWindowOpenHandler(({ url, referrer }) => {
+    if (isRequestTicket(referrer.url, config.serverUrl ?? "")) return { action: "deny" };
     const external = externalUrlOrNull(url);
     if (external) shell.openExternal(external.href);
     return { action: "deny" };
   });
+
+  // The ticket document has no preload or navigation authority. Its response
+  // CSP/sandbox blocks network subresources; the host also blocks self-navigation.
+  installRequestViewerGuard(mainWindow.webContents, () => config.serverUrl ?? "");
 
   if (process.env.ELECTRON_RENDERER_URL) {
     mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL);
@@ -400,6 +407,10 @@ function registerHandlers(): void {
       filename,
     }),
   );
+  ipcMain.handle("requests:download", async (_e, input: RequestDownload) => downloadRequestFile({
+    serverUrl: config.serverUrl ?? "", boxToken: config.boxToken ?? "", downloadsDir: config.downloadsDir,
+    defaultDir: app.getPath("downloads"),
+  }, input));
 
   // BET-387: native file picker for the custom-host SSH installer panel's
   // "Identity file" field. Only main can spawn an OS dialog. Defaults the
