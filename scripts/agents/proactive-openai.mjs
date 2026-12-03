@@ -5,27 +5,18 @@ export const OPENAI_CASE_MS = 60_000;
 export const OPENAI_TOTAL_MS = 15 * 60_000;
 export const OPENAI_REQUESTS_PER_SESSION = 8;
 
+export const codexMethod = (methods) => methods?.find((m) => m.type === "oauth" && m.id === "chatgpt-browser");
+
 export function decodeOpenaiBody(bytes, encoding) {
   if (encoding && encoding !== "identity" && encoding !== "zstd") throw new Error("Unsupported OpenAI replay content encoding");
   const raw = Buffer.from(bytes);
   return JSON.parse((encoding === "zstd" ? zstdDecompressSync(raw) : raw).toString("utf8"));
 }
 
-/** A disposable V2 credential; the real refresh token must never reach the sandbox. */
-export function openaiCredential(parsed, now = Date.now()) {
-  const entry = parsed?.openai ?? parsed;
-  if (entry?.type !== "oauth" || typeof entry.access !== "string" || !entry.access || !Number.isFinite(entry.expires) || entry.expires - now < 20 * 60_000) {
-    throw new Error("OpenAI replay requires an existing OAuth access token valid for at least 20 minutes");
-  }
-  return { type: "oauth", access: entry.access, refresh: "disabled-test-refresh", expires: entry.expires,
-    ...(entry.accountId ? { metadata: { accountID: entry.accountId } } : {}) };
-}
-
 /** Gate the actual outgoing provider/model/destination, before credentials or prompts are sent. */
 export function checkOpenaiRequest(provider, url, model) {
   const target = new URL(url);
-  const direct = (target.origin === "https://chatgpt.com" && target.pathname === "/backend-api/codex/responses") ||
-    (target.origin === "https://api.openai.com" && target.pathname === "/v1/responses");
+  const direct = target.origin === "https://chatgpt.com" && target.pathname === "/backend-api/codex/responses";
   if (provider !== "openai" || model !== "gpt-6.1-sol" || !direct || target.username || target.password) {
     throw new Error("Refused non-approved OpenAI replay request (no Astra, Anthropic, proxy or model fallback)");
   }

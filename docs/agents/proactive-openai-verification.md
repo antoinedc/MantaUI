@@ -1,5 +1,7 @@
 # OpenAI-only proactive routing replay
 
+**Historical failed attempt, superseded by [the subscription-backed runner](proactive-codex-verification.md).** The scope refusal below came from selecting the wrong OAuth method, not evidence that the existing Codex seats need broader permissions. The old `--openai-auth-file` invocation is now deliberately rejected. Do not provision API keys, broaden scopes or change credentials to address it.
+
 ## Scope
 
 Follow-up to `ca4799a6`. Only the synthetic replay and its tests changed. The seven fixture tasks, roster, lead instructions and recording-only action implementations are unchanged. No private conversation was read. No production service, installed agent, provider setting, credential source or routine was changed.
@@ -62,4 +64,4 @@ Final Freestyle run used `~/.local/bin/fs-run.sh mantaui-proactive-openai "$PWD"
 
 ## Remaining work
 
-The 14-run behavioural measurement remains **not done**. A permitted credential with the required native endpoint scope is needed; do not broaden scopes or provision one automatically. The source change is evaluation-only and needs no production rollout.
+At this historical checkpoint the 14-run measurement was not done. The owner clarified that existing subscription-backed Codex seats, not platform API authentication, are required. The follow-up corrects the runner rather than changing credentials. The source change is evaluation-only and needs no production rollout.

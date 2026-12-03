@@ -1,21 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { zstdCompressSync } from "node:zlib";
-import { openaiCredential, checkOpenaiRequest, checkOpenaiMessages, checkOpenaiResponse, decodeOpenaiBody, OPENAI_MODEL } from "../agents/proactive-openai.mjs";
+import { checkOpenaiRequest, checkOpenaiMessages, checkOpenaiResponse, decodeOpenaiBody, codexMethod, OPENAI_MODEL } from "../agents/proactive-openai.mjs";
 
-test("the sandbox credential excludes refresh tokens and unrelated provider credentials", () => {
-  const got = openaiCredential({ openai: { type: "oauth", access: "test-access", refresh: "real-refresh-never-copy", accountId: "test-account", expires: 3_600_000 }, astra: { key: "never-copy" } }, 0);
-  assert.deepEqual(got, { type: "oauth", access: "test-access", refresh: "disabled-test-refresh", expires: 3_600_000, metadata: { accountID: "test-account" } });
-});
-
-test("expired, too-short, or non-OAuth credentials refuse before a model call", () => {
-  for (const entry of [{}, { type: "api", key: "x" }, { type: "oauth", access: "x", expires: 1 }, { type: "oauth", access: "x", expires: 1_199_999 }]) {
-    assert.throws(() => openaiCredential({ openai: entry }, 0), /OpenAI replay requires/);
-  }
+test("subscription setup selects Codex OAuth, never the first token-sharing or API method", () => {
+  const methods = [{ type: "oauth", id: "chatgpt-token-sharing" }, { type: "api", id: "api" }, { type: "oauth", id: "chatgpt-browser" }];
+  assert.equal(codexMethod(methods)?.id, "chatgpt-browser");
+  assert.equal(codexMethod(methods.slice(0, 2)), undefined);
 });
 
 test("only the exact approved model at direct OpenAI endpoints is admitted", () => {
-  for (const url of ["https://chatgpt.com/backend-api/codex/responses", "https://api.openai.com/v1/responses"]) {
+  for (const url of ["https://chatgpt.com/backend-api/codex/responses"]) {
     assert.doesNotThrow(() => checkOpenaiRequest("openai", url, "gpt-6.1-sol"));
   }
   for (const [provider, url, model] of [
@@ -26,6 +21,10 @@ test("only the exact approved model at direct OpenAI endpoints is admitted", () 
     ["openai", "http://api.openai.com/v1/responses", "gpt-6.1-sol"],
     ["openai", "https://api.openai.com/v1/responses", "gpt-6-sol"],
   ]) assert.throws(() => checkOpenaiRequest(provider, url, model), /Refused non-approved OpenAI replay request/);
+});
+
+test("subscription replay refuses platform API requests even with the approved model", () => {
+  assert.throws(() => checkOpenaiRequest("openai", "https://api.openai.com/v1/responses", "gpt-6.1-sol"), /Refused non-approved/);
 });
 
 test("all assistant messages must confirm the approved provider/model, not just the requested pin", () => {

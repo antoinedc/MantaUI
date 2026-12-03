@@ -5,14 +5,16 @@
 // node scripts/agents/proactive-routing-eval.mjs --out /absolute/results.json [--runs 2] [--model claude-haiku-5-5]
 import { readFile, writeFile, mkdtemp, cp, mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { tmpdir } from "node:os";
+import { tmpdir, homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { buildLeadBrief, parseAgentMd } from "../../src/server/agents.mjs";
 import { ensureBinary } from "../opencode-v2/fetch-binary.mjs";
 import { startSandbox } from "../opencode-v2/sandbox.mjs";
 import { startFakeMantaServer } from "../opencode-v2/fake-manta-server.mjs";
 import { createCleanupGuard, liveCredentialsPath, seatCredentialsPath, readAccessOnly } from "../opencode-v2/live-creds.mjs";
-import { OPENAI_MODEL, OPENAI_CASE_MS, OPENAI_TOTAL_MS, openaiCredential, checkOpenaiMessages } from "./proactive-openai.mjs";
+import { OPENAI_MODEL, OPENAI_CASE_MS, OPENAI_TOTAL_MS, checkOpenaiMessages, codexMethod } from "./proactive-openai.mjs";
+import { startReplaySeats } from "./replay-codex-seats.mjs";
+import { transpileTree } from "../opencode-v2/ts-loader.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const flag = (key, fallback) => process.argv.includes(key) ? process.argv[process.argv.indexOf(key) + 1] : fallback;
@@ -24,8 +26,8 @@ const modelName = flag("--model", "claude-haiku-5-5");
 const openai = modelName === OPENAI_MODEL;
 const credentialFile = flag("--openai-auth-file");
 if ((modelName.includes("/") && !openai) || /^gpt-/i.test(modelName)) throw new Error(`OpenAI replay permits only --model ${OPENAI_MODEL}; no fallback`);
-if (openai && (!credentialFile || seat)) throw new Error("OpenAI replay requires --openai-auth-file (existing permitted OAuth file), not --seat; no fallback");
-if (!openai && credentialFile) throw new Error(`--openai-auth-file requires --model ${OPENAI_MODEL}; no Anthropic fallback`);
+if (credentialFile) throw new Error("--openai-auth-file is no longer supported: subscription replay selects existing Manta Codex seats, never exports credentials");
+if (openai && seat) throw new Error("OpenAI replay uses the existing Manta seat-selection policy, not --seat overrides");
 if (openai && runs > 2) throw new Error("OpenAI replay is bounded to at most 2 runs per fixture");
 const model = openai ? { providerID: "openai", id: "gpt-6.1-sol" } : { providerID: "anthropic", id: modelName };
 if (seat && !/^seat-[a-zA-Z0-9-]+$/.test(seat)) throw new Error("--seat must name a seat-<id> (not a path)");
@@ -50,6 +52,8 @@ roster.push(
 const guard = createCleanupGuard();
 let sb;
 let fake;
+let seatService;
+let seatReaderTree;
 const results = [];
 const batchDeadline = openai ? AbortSignal.timeout(OPENAI_TOTAL_MS) : null;
 let transportFile;
@@ -65,10 +69,18 @@ try {
     await mkdir(guardPlugin);
     await cp(join(root, "scripts/agents/recording-openai-plugin.ts"), join(guardPlugin, "index.ts"));
     await cp(join(root, "scripts/agents/proactive-openai.mjs"), join(guardPlugin, "proactive-openai.mjs"));
+    await cp(join(root, "docs/opencode-plugins-v2/manta-claude-max/lib"), join(guardPlugin, "seat-lib"), { recursive: true });
+    seatReaderTree = await transpileTree(join(root, "docs/opencode-plugins-v2/manta-claude-max/lib"), { files: [join(root, "docs/opencode-plugins-v2/manta-claude-max/lib/creds.ts")] });
     transportFile = join(scratch, "transport.jsonl");
     await writeFile(transportFile, "");
   }
   const token = "ab12".repeat(8); // fake local bearer, never a production token
+  if (openai) {
+    const { createCredentialReader } = await import(join(seatReaderTree.dir, "creds.mjs"));
+    const stateHome = process.env.MANTA_STATE_HOME || homedir();
+    const reader = createCredentialReader({ rootDir: () => join(stateHome, ".manta-secrets/accounts") });
+    seatService = await startReplaySeats({ stateHome, readSeat: reader.readSeat, token });
+  }
   fake = await startFakeMantaServer({ token, handle: (r) => {
     if (r.pathname === "/api/accounts/resolve") return { status: 200, body: { seatId: null, live: true } };
     if (r.method === "POST" && r.pathname === "/api/agents/handoff") return { status: 200, body: { ok: true, agentName: r.body.agent, jobId: "simulated-job" } };
@@ -81,7 +93,7 @@ try {
     binary: await ensureBinary(),
     plugins: [openai ? { src: join(scratch, "recording-openai"), name: "recording-openai" } : { src: join(root, "docs/opencode-plugins-v2/manta-claude-max"), name: "manta-claude-max" }, { src: plugin, name: "recording-lead" }],
     files: openai ? [] : [{ path: "home/.claude/.credentials.json", content: JSON.stringify(readAccessOnly(seat ? seatCredentialsPath(seat) : liveCredentialsPath())) }],
-    env: { MANTA_SERVER_URL: fake.url, MANTA_ACCOUNTS_SERVER: fake.url, MANTA_BOX_TOKEN: token, LEAD_RECORDING: recording, ...(openai ? { OPENAI_REPLAY_RECORDING: transportFile } : {}) },
+    env: { MANTA_SERVER_URL: fake.url, MANTA_ACCOUNTS_SERVER: seatService?.url ?? fake.url, MANTA_BOX_TOKEN: token, LEAD_RECORDING: recording, ...(openai ? { OPENAI_REPLAY_RECORDING: transportFile, MANTA_STATE_HOME: process.env.MANTA_STATE_HOME || homedir() } : {}) },
     onRoot: (dir) => guard.add(dir),
     config: { agent: { "routing-lead": { mode: "primary", prompt: buildLeadBrief({ body: lead.body, roster }), permission: { "*": "deny", agent_handoff: "allow", agent_change: "allow", routine_create: "allow" } } } },
   });
@@ -96,19 +108,18 @@ try {
     return text ? JSON.parse(text) : null;
   };
   if (openai) {
-    let value;
-    try { value = openaiCredential(JSON.parse(await readFile(credentialFile, "utf8"))); }
-    catch { throw new Error("OpenAI replay requires a readable permitted OAuth credential valid for at least 20 minutes; no credential or provider fallback"); }
     // Same startup catalogue race as live-codex.e2e.mjs: HTTP readiness precedes integrations.
     const readyBy = Date.now() + 30_000;
     let method;
     while (!method && Date.now() < readyBy) {
-      try { method = (await api("GET", "/api/integration/openai")).data?.methods?.find((m) => m.type === "oauth"); }
+      try { method = codexMethod((await api("GET", "/api/integration/openai")).data?.methods); }
       catch (e) { if (e.status !== 404) throw e; }
       if (!method) await new Promise((r) => setTimeout(r, 500));
     }
     if (!method) throw new Error("Sandbox has no native OpenAI OAuth method; refusing fallback");
-    await api("POST", "/api/credential", { integrationID: "openai", activate: true, value: { ...value, methodID: method.id } });
+    // Enable OpenCode's native subscription transport with FAKE auth. The request hook
+    // must resolve and sign with an existing seat, or refuse before send.
+    await api("POST", "/api/credential", { integrationID: "openai", activate: true, value: { type: "oauth", access: "replay-placeholder-not-a-token", refresh: "disabled-test-refresh", expires: Date.now() + 24 * 60 * 60_000, methodID: method.id } });
     const models = (await api("GET", "/api/model")).data;
     if (!models.some((m) => m.providerID === model.providerID && m.id === model.id)) throw new Error(`Sandbox does not offer ${OPENAI_MODEL}; refusing fallback`);
   }
@@ -130,6 +141,7 @@ try {
       await api("POST", `/api/experimental/session/${sid}/wait`, undefined, signal);
       row.messages = (await api("GET", `/api/session/${sid}/message?limit=100`, undefined, signal)).data;
       if (openai) checkOpenaiMessages(row.messages);
+      if (openai && !(await evidence()).transport.some((r) => r.sessionID === sid && r.responseModel === model.id)) throw new Error("Seat-backed server model not verified; stop before remaining fixtures");
       row.calls = (await readFile(recording, "utf8")).trim().split("\n").filter(Boolean).slice(before).map((line) => JSON.parse(line));
       const handoffs = row.calls.filter((x) => x.tool === "agent_handoff");
       const expectedOwner = c.architect ? "architect" : c.owner;
@@ -138,6 +150,7 @@ try {
       if (ended?.outcome !== "succeeded" || !reply.trim()) throw new Error("Model turn did not finish successfully with a reply; not a routing measurement");
       row.routingPass = handoffs.length === (expectedOwner ? 1 : 0) && handoffs.every((x) => x.input.agent.replace(/^@/, "") === expectedOwner) && !row.calls.some((x) => x.tool === "agent_change") && row.calls.filter((x) => x.tool === "routine_create").length === (c.routine ?? 0);
       console.log(`${row.routingPass ? "PASS" : "FAIL"} ${c.id} #${run}: ${row.calls.map((x) => `${x.tool}:${x.input.agent ?? ""}`).join(", ") || "no calls"} (read transcript for today's work)`);
+      if (openai && results.length === 1) console.log("GATE: first seat-backed case completed on verified Sol; continuing remaining 13 fixtures");
     } catch (e) {
       row.error = String(e.message ?? e);
       row.calls = (await readFile(recording, "utf8")).trim().split("\n").filter(Boolean).slice(before).map((line) => JSON.parse(line));
@@ -151,6 +164,8 @@ try {
   throw e;
 } finally {
   await sb?.stop();
+  await seatService?.stop();
+  await seatReaderTree?.cleanup();
   await fake?.stop();
   guard.run();
 }
