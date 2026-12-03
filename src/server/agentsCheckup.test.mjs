@@ -172,6 +172,8 @@ test("the fact sheet: finished branches that waited more than a day without land
     const finished = (id, hoursAgo, extra = {}) => task({ id, rootJobId: id, branch: `agent/dev/${id}`, filesChanged: 3, createdAt: T0 - hoursAgo * H - 600_000, startedAt: T0 - hoursAgo * H - 600_000, finishedAt: T0 - hoursAgo * H, ...extra });
     f.w.jobs = [finished("old", 52), finished("handed", 30, { requestedBy: "manta", name: "handed work" }), finished("landed", 60), finished("recent", 3), finished("nofiles", 70, { filesChanged: 0 }), finished("failed", 70, { status: "failed" })];
     f.w.branches = { "agent/dev/landed": "landed" };
+    await f.engine.factSheet(); // git is asked in the background: the first read has no verdicts yet
+    await f.engine.branchChecksIdle();
     const sheet = await f.engine.factSheet();
     assert.deepEqual(sheet.unmergedBranches.map((b) => b.branch).sort(), ["agent/dev/handed", "agent/dev/old"]);
     const old = sheet.unmergedBranches.find((b) => b.branch === "agent/dev/old");

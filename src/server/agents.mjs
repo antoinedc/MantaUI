@@ -260,8 +260,13 @@ export function fleetRecapEntries(jobs, changes, since, { level = null, learnLev
 
 const BRANCH_CHECK_MS = 4000; // one git call
 const BRANCH_DEADLINE_MS = 8000; // the whole answer
-const BRANCH_CACHE_MS = 30_000;
-const BRANCH_CACHE_MAX = 200;
+// How the engine remembers the answers (see `branchVerdict`): "landed" for good (a branch never un-lands); "unmerged" is asked again after
+// BRANCH_RECHECK_MS (a branch is merged by a person, in minutes at the soonest); a git failure ("unknown") is retried sooner.
+const BRANCH_RECHECK_MS = 5 * 60_000;
+const BRANCH_UNKNOWN_RETRY_MS = 60_000;
+const BRANCH_CACHE_MAX = 500;
+const BRANCH_LANDED_MAX = 5000;
+const BRANCH_CHECK_CONCURRENCY = 2; // git calls in flight at once, box-wide (each check is several processes)
 
 const gitExitCode = (args) =>
   new Promise((resolve) => {
@@ -6552,27 +6557,69 @@ export function createAgentsEngine({
   const hasBranchWork = (job) => job.isolation === "worktree" && typeof job.branch === "string" && job.branch !== "" && Number(job.filesChanged) > 0 && slugOfJob(job) !== ARCHITECT_SLUG;
   const isFinished = (job) => job.specialist === true && job.status === "done";
 
-  const branchCache = new Map(); // "<dir>\0<branch>" → { at, verdict: Promise }
-  /** "landed" | "unmerged" | "unknown", asked of git outside any lock and remembered briefly; a failure is "unknown". */
-  function branchVerdict(job) {
-    const key = `${job.parentDirectory}\u0000${job.branch}`;
-    const hit = branchCache.get(key);
-    if (hit && now() - hit.at < BRANCH_CACHE_MS) return hit.verdict;
-    const verdict = Promise.resolve()
-      .then(() => branchState({ directory: job.parentDirectory, branch: job.branch }))
-      .then((s) => (s === "landed" || s === "unmerged" ? s : "unknown"))
-      .catch((e) => {
-        log.warn?.(`[agents] couldn't check a task's branch: ${e?.message ?? e}`);
-        return "unknown";
-      });
-    branchCache.delete(key); // re-inserted last: the map stays oldest-first
-    branchCache.set(key, { at: now(), verdict });
-    for (const [k, v] of branchCache) {
-      if (branchCache.size <= BRANCH_CACHE_MAX && now() - v.at < BRANCH_CACHE_MS) break;
-      branchCache.delete(k);
+  // Is a task's branch still waiting to land? Asked of git in the BACKGROUND and remembered: a page or an rpc is never held up by git
+  // (every check is several processes, and Needs you / Fleet ask about every ended branch on every refresh). `branchVerdict` answers at
+  // once with what is known — "unknown" until the first check has finished — and queues a (re)check when the answer is missing or old:
+  // "landed" is remembered for good, "unmerged" is asked again after BRANCH_RECHECK_MS, a failure after BRANCH_UNKNOWN_RETRY_MS. At most
+  // BRANCH_CHECK_CONCURRENCY checks run at a time. A check that changes what a page would show raises the Fleet hint, so the page re-reads.
+  const landedBranches = new Set(); // "<dir>\0<branch>\0<job id>": landed for good
+  const branchAnswers = new Map(); // same key → { at, verdict: "unmerged" | "unknown" }, oldest first
+  const branchQueue = [];
+  const branchQueued = new Set();
+  let branchRunning = 0;
+  let branchIdleWaiters = [];
+  const branchKeyOf = (job) => `${job.parentDirectory}\u0000${job.branch}\u0000${job.id}`;
+  const branchesIdle = () => {
+    if (branchRunning > 0 || branchQueue.length > 0) return;
+    const waiters = branchIdleWaiters;
+    branchIdleWaiters = [];
+    for (const wake of waiters) wake();
+  };
+  function pumpBranchChecks() {
+    while (branchRunning < BRANCH_CHECK_CONCURRENCY && branchQueue.length > 0) {
+      const { key, job } = branchQueue.shift();
+      branchRunning++;
+      void (async () => {
+        let verdict = "unknown";
+        try {
+          const s = await branchState({ directory: job.parentDirectory, branch: job.branch });
+          verdict = s === "landed" || s === "unmerged" ? s : "unknown";
+        } catch (e) {
+          log.warn?.(`[agents] couldn't check a task's branch: ${e?.message ?? e}`);
+        }
+        const before = landedBranches.has(key) ? "landed" : (branchAnswers.get(key)?.verdict ?? "unknown");
+        if (verdict === "landed") {
+          branchAnswers.delete(key);
+          landedBranches.add(key);
+          while (landedBranches.size > BRANCH_LANDED_MAX) landedBranches.delete(landedBranches.values().next().value);
+        } else {
+          branchAnswers.delete(key); // re-inserted last: the map stays oldest-first
+          branchAnswers.set(key, { at: now(), verdict });
+          while (branchAnswers.size > BRANCH_CACHE_MAX) branchAnswers.delete(branchAnswers.keys().next().value);
+        }
+        branchQueued.delete(key);
+        branchRunning--;
+        if (verdict !== before) fleetChanged();
+        pumpBranchChecks();
+        branchesIdle();
+      })();
     }
-    return verdict;
   }
+  /** "landed" | "unmerged" | "unknown": what is known NOW (never waits for git); a missing or old answer queues a background check. */
+  function branchVerdict(job) {
+    const key = branchKeyOf(job);
+    if (landedBranches.has(key)) return "landed";
+    const hit = branchAnswers.get(key);
+    const maxAge = hit?.verdict === "unmerged" ? BRANCH_RECHECK_MS : BRANCH_UNKNOWN_RETRY_MS;
+    if ((!hit || now() - hit.at >= maxAge) && !branchQueued.has(key)) {
+      branchQueued.add(key);
+      branchQueue.push({ key, job: { id: job.id, parentDirectory: job.parentDirectory, branch: job.branch } });
+      pumpBranchChecks();
+    }
+    return hit?.verdict ?? "unknown";
+  }
+  /** Resolves when no branch check is queued or running (a test seam: the checks run in the background). */
+  const branchChecksIdle = () => (branchRunning === 0 && branchQueue.length === 0 ? Promise.resolve() : new Promise((resolve) => branchIdleWaiters.push(resolve)));
 
   /** The questions a task ended on (the stored decision), or `[]`: only these are something for the user to decide. */
   const decisionQuestionsOf = (job) => (Array.isArray(job?.decision?.questions) ? job.decision.questions.filter((q) => q && typeof q.question === "string" && q.question.trim() !== "") : []);
@@ -8249,6 +8296,7 @@ export function createAgentsEngine({
     skillUpdatesBrief,
     warmSkillUpdates,
     settleScriptReviews,
+    branchChecksIdle,
     learnedWrite,
     learnedUndo,
     learnedRules,
