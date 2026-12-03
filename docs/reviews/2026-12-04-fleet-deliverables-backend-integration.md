@@ -4,6 +4,7 @@ Branch: `implement-versioned-private-flee`. Based on delivery commits
 `183c378a` and `2852f316`; core backend `9f34b94f` was cherry-picked as
 `a32c1636e2010fa929ee78778e360fbef42f2258`. No other checkout was edited.
 No push, PR, merge, release or deployment was performed.
+Integration implementation commit: `ebc39446b7b963552241f3376c3254c2f0ea934a`.
 
 ## Definition of done and implementation
 
@@ -126,7 +127,16 @@ checks, because source changed after the first completed full run. It is not
 a duplicate of a still-running suite. Browser policy/code did not change, so
 the original successful browser result is retained rather than repeated.
 
-Corrected final-gate result: pending VM completion.
+Corrected final gate completed: **68 targeted tests passed**, no skips or
+failures; both wiring-correction removal/restoration checks passed.
+`npm run typecheck` (all configured tsc projects plus ESLint) exited 0.
+`npm test` exited **0**: Vitest **349 files / 6,815 passed / 8 skipped**;
+node:test **10,684 passed / 47 skipped / zero failures**. Its persisted
+`full-test.exit` is `0`, and the original runner's completion footer confirms
+`full-test exit=0` and `[fs-run] exit=0`. No new full suite was launched while
+collecting this result. The runner copied the logs and deleted the VM; a
+concurrent recovery copy received `NOT_FOUND` after that deletion, not a
+verification failure. There are no remaining red tests from these gates.
 
 Evidence logs and exact runner/proof scripts:
 `/home/dev/.cache/mantaui-delivery-verify/integration-{red,variants-fixed,proof,final}/out/`
@@ -165,7 +175,8 @@ On top of core `9f34b94fb7829f295b39da9cce0a0a07974f56ff`, apply, in order:
 
 1. `183c378a5b02f5b45cf0df533fb8d02e42c2abd6` — immutable receipt storage.
 2. `2852f3168a1190ec4b3f489fec17d9ea3e2dfe18` — tickets, byte routes and hooks.
-3. This incremental integration commit (exact SHA in the final handoff).
+3. `ebc39446b7b963552241f3376c3254c2f0ea934a` — registered backend integration
+   including both staged wiring-assertion corrections.
 
 Skip either delivery commit only if already present. Do NOT duplicate
 `a32c1636`: it is this branch's cherry-pick of the core already on the target.
