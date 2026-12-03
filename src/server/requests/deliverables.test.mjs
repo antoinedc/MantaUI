@@ -18,6 +18,14 @@ async function world(t) {
   await writeFile(path, "<button>First</button>");
   return { store, path, storeRoot, advance: (ms) => { time += ms; } };
 }
+test("fractional filesystem expiry is conservatively stored as integer milliseconds for core receipts", async (t) => {
+  const { store, path } = await world(t);
+  const r = await store.capture({ tool: "send_file", input: { path, ttlHours: 24 }, filePath: path, producer });
+  const completed = await store.complete(r.id, { expiresAt: 12345.75 });
+  assert.equal(completed.expiresAt, 12345);
+  const fractional = await store.capture({ tool: "send_file", input: { path, ttlHours: 0.0000004 }, filePath: path, producer: { ...producer, callId: "fractional" } });
+  assert.equal(fractional.expiresAt, 1001);
+});
 test("same-name captures keep both exact versions and a call retry never recaptures changed source", async (t) => {
   const { store, path } = await world(t);
   const input = { path, ttlHours: 24 };

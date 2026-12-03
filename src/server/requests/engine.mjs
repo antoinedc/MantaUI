@@ -177,6 +177,10 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
       if (await classifySession(input.sessionId) !== "led") refuse("permission", "Only an ordinary led conversation can enroll", 403);
       const project = await registry.get(input.projectSlug); if (!project || project.slug !== input.projectSlug) refuse("not_found", "Project not found", 404);
       const result = store.mutation(`enroll:${input.mutationId}`, input, () => store.enroll(input));
+      // Ticket lifetimes are process-local. Observe every committed enrollment
+      // transition synchronously before another request can use an old ticket,
+      // including disable/re-enable within the same clock millisecond.
+      await adapters.artifacts?.onEnrollment?.(store.enrollment(input.sessionId));
       if (input.enabled) { store.setTracking(input.sessionId, "catching_up", "Catching up on requests"); schedule(input.sessionId); }
       return { v: 1, ok: true, enrollment: { ...result, sessionIds: store.sessions({ enabledOnly: false }).filter((s) => s.id === result.id).map((s) => s.sessionId), sinceMessageId: null } };
     },
@@ -215,6 +219,7 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
     history(input) { return store.readHistory(input); }, evidence(input) { return store.readEvidence(input); },
     onError(fact, error) { fault(fact.sessionId, error); },
     async registerReceipt(receipt) { const result = store.registerReceipt(receipt); if (enrollment(receipt.producer.sessionId)?.enabled) await schedule(receipt.producer.sessionId); return result; },
+    updateReceiptAvailability(id, availability, checkedAt) { return store.updateReceiptAvailability(id, availability, checkedAt); },
     receiptForRequest(input) { return store.receiptForRequest(input); },
     async agentContext(input) {
       requireObject(input, ["sessionID", "messageID", "callID"]); for (const key of ["sessionID", "messageID", "callID"]) requireString(input[key], 200);

@@ -116,7 +116,7 @@ import { createSessionLinks, createSessionLinkActions } from "./sessionLinks.mjs
 import { createQuestionsDecorator } from "./questionsDecorator.mjs";
 import { runBoundaryOf } from "./transcriptRuns.mjs";
 import { providerStateLabel } from "../shared/providerHealthLabel.mjs";
-import { startOutboxPoller, pushArtifact, createArtifactSweep } from "./outbox.mjs";
+import { startOutboxPoller, createArtifactSweep } from "./outbox.mjs";
 import { startUploadCleanupPoller } from "./uploads.mjs";
 import {
   uploadVoiceNote,
@@ -188,9 +188,6 @@ import {
 } from "./progress.mjs";
 import {
   startCleanupPoller,
-  registerPage,
-  unregisterPage,
-  listPages,
   readPage,
   pageResponseHeaders,
   isValidSubdomain,
@@ -211,6 +208,7 @@ import { normalizeChecklist } from "./jobProgressView.mjs";
 import { getSection } from "./knowledge/pages.mjs";
 import { createFleetHint } from "./fleetHints.mjs";
 import { createRequestsEngine } from "./requests/engine.mjs";
+import { registerRequestArtifacts } from "./requests/artifactsIntegration.mjs";
 import { createRequestStore } from "./requests/store.mjs";
 import { createRequestsRoute } from "./requests/routes.mjs";
 import { upsertStopped, markStoppedRan, bumpStoppedAttempts, listStopped, removeStopped } from "./stoppedStore.mjs";
@@ -3009,12 +3007,19 @@ requestsEngine = createRequestsEngine({
 });
 oc.setRequestObserver(requestsEngine);
 const requestsRoute = createRequestsRoute({ service: requestsEngine, readJsonBody: (req) => readJsonBody(req), respondJson });
+const requestArtifacts = registerRequestArtifacts({
+  service: requestsEngine, oc, authEngine, getBaseUrl: publicBaseUrl,
+  getProject: async (slug) => (await knowledgeEngine.registry?.get?.(slug)) ?? null,
+  readJsonBody: (req) => readJsonBody(req), respondJson, publish: BUS_PUBLISH_DEPS.publish,
+});
+startPoller(() => requestArtifacts.sweep(), { intervalMs: 5 * 60_000, label: "request-artifacts-sweep" });
+process.once("exit", () => requestArtifacts.dispose());
 startPoller(() => requestsEngine.reconnect(), { intervalMs: 60_000, label: "requests-reconcile", immediate: false });
 rpcHandlers = buildHandlers({
-  requests: requestsEngine,
   usageCalibration,
   agents: agentsEngine,
   suggestions: agentSuggestions,
+  requests: requestsEngine,
   researchSources,
   routines: routinesEngine,
   knowledge: knowledgeEngine,
@@ -4879,6 +4884,9 @@ const handleRequest = async (req, res) => {
   // token in an Authorization header, never a cookie.
   res.setHeader("Access-Control-Allow-Headers", "*, Authorization");
   res.setHeader("Access-Control-Max-Age", "600");
+  // Exact private ticket GETs and ticket preflights run before generic CORS,
+  // bearer and upgrade gates; the handler removes inherited grants/cookies.
+  if (await requestArtifacts.beforeAuth(req, res, url)) return;
   // Minting a pairing code is never a cross-origin request: no CORS grant on this route, so a page can't pass the preflight
   // that its custom header would need (and the response is never readable by a page).
   if (path === "/auth/pair") {
@@ -5177,6 +5185,7 @@ const handleRequest = async (req, res) => {
   }
   if (req.method === "POST" && path.startsWith("/rpc/")) {
     const channel = decodeURIComponent(path.slice("/rpc/".length));
+    if (await requestArtifacts.proxyRpc(req, res, channel, rpcHandlers)) return;
     return handleRpcRequest(rpcHandlers, channel, req, res);
   }
 
@@ -5184,6 +5193,7 @@ const handleRequest = async (req, res) => {
     return projectsHandler(req, res);
   }
   if (await requestsRoute(req, res, url)) return;
+  if (await requestArtifacts.tools(req, res, url)) return;
 
   if (req.method === "POST" && path === "/api/upload") {
     return uploadHandler(req, res, url);
@@ -5198,35 +5208,6 @@ const handleRequest = async (req, res) => {
 
   if (req.method === "GET" && path === "/api/download") {
     return handleDownload(req, res, url);
-  }
-
-  // ---------- Push a file as a workspace artifact (send_file tool) ----------
-  // POST /api/outbox/push { filePath, sessionID, ttlHours?, messageID?, notify? }
-  // `notify: true` (only when the user explicitly asked for the file) makes the
-  // outbox scanner toast it once; otherwise it lands silently in the panel.
-  // Copies the AI-generated file into ~/.manta-outbox/<sessionID>/ so it shows
-  // in the artifacts panel's Files tab (workspace-linked, TTL'd, not deleted
-  // on download) and announces it via the outbox scanner's agentFile toast.
-  // `messageID` stamps the calling opencode turn on the file so the Artifacts
-  // panel's "Jump to message" works; absent/non-string values are ignored.
-  if (req.method === "POST" && path === "/api/outbox/push") {
-    let body;
-    try {
-      body = await readBody(req);
-    } catch {
-      return respondJson(res, 400, { error: "invalid JSON body" });
-    }
-    const result = await pushArtifact(body?.filePath, body?.sessionID, {
-      ttlHours: body?.ttlHours,
-      announce: body?.notify === true,
-      messageID:
-        typeof body?.messageID === "string" && body.messageID.trim()
-          ? body.messageID
-          : undefined,
-    });
-    return result.ok
-      ? respondJson(res, 200, { ok: true, row: result.row })
-      : respondJson(res, 400, { error: result.error });
   }
 
   // ---------- Voice notes (BET-834) ----------
@@ -6049,65 +6030,7 @@ const handleRequest = async (req, res) => {
     return;
   }
 
-  // ---------- Serve page (web page hosting) ----------
-  // POST   /api/serve-page        body {subdomain, filePath, ttlHours, sessionID}
-  //                             → {ok, url, subdomain, expiresAt} (400 bad request)
-  // GET    /api/serve-page        → {pages:[{subdomain, url, expiresAt, ...}]}
-  // DELETE /api/serve-page?subdomain= → {deleted:bool}
-  // Created by the remote AI's global opencode `serve_page` tool. Source files
-  // are copied into ~/.manta/pages/<subdomain>/index.html and served from
-  // manta-server itself at GET /pages/<subdomain> under the box's own
-  // published hostname. Pages expire after TTL (default 24h).
-  if (path === "/api/serve-page") {
-    try {
-      const baseUrl = publicBaseUrl();
-      if (req.method === "POST") {
-        const body = await readJsonBody(req);
-        const result = await registerPage(
-          {
-            subdomain: body?.subdomain,
-            filePath: body?.filePath,
-            ttlHours: body?.ttlHours,
-            sessionID: body?.sessionID,
-          },
-          { ...BUS_PUBLISH_DEPS, baseUrl },
-        );
-        if (!result.ok) {
-          respondJson(res, 400, { error: result.error });
-          return;
-        }
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(
-          JSON.stringify({
-            url: result.url,
-            subdomain: result.subdomain,
-            expiresAt: result.expiresAt,
-          }),
-        );
-        return;
-      }
-      if (req.method === "GET") {
-        const pages = listPages({ baseUrl });
-        respondJson(res, 200, { pages });
-        return;
-      }
-      if (req.method === "DELETE") {
-        const subdomain = url.searchParams.get("subdomain");
-        if (!subdomain) {
-          respondJson(res, 400, { error: "subdomain is required" });
-          return;
-        }
-        const result = await unregisterPage(subdomain, BUS_PUBLISH_DEPS);
-        respondJson(res, 200, { deleted: result.deleted });
-        return;
-      }
-      respondJson(res, 405, { error: "method not allowed" });
-    } catch (e) {
-      // class-2 (BET-1460): serve-page opencode tool — relays the message to the model.
-      respondJson(res, 500, { error: String(e?.message ?? e) });
-    }
-    return;
-  }
+  // ---------- Serve page: registered above through requestArtifacts.tools ----------
 
   // ---------- Single-HTML plan publish (BET-987) ----------
   // POST /api/plan-render  body {sessionID, file}

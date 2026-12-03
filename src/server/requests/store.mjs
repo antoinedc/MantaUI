@@ -244,7 +244,11 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
     return data;
   }
   const trackingOf = (e) => !e.enabled ? { state: "off", message: "Tracking off" } : get("SELECT state,message FROM request_tracking WHERE enrollment_id=?", e.id) ?? { state: "current", message: null };
-  function answerRead(a) { const data = parse(a.data); return { id: a.id, requestRevision: a.request_revision, ...data, artifacts: data.artifacts.map((r) => ({ ...r, availability: r.expiresAt !== null && r.expiresAt <= now() ? "expired" : r.availability })) }; }
+  function answerRead(a) { const data = parse(a.data); return { id: a.id, requestRevision: a.request_revision, ...data, artifacts: data.artifacts.map((r) => {
+    const latest = get("SELECT data FROM request_receipt WHERE id=? AND request_id=? AND request_revision=?", r.id, a.request_id, a.request_revision);
+    const availability = latest ? parse(latest.data) : r;
+    return { ...r, availability: r.expiresAt !== null && r.expiresAt <= now() ? "expired" : availability.availability, checkedAt: availability.checkedAt ?? null };
+  }) }; }
   function wireRow(r) {
     const answer = get("SELECT * FROM request_answer WHERE request_id=? AND request_revision=? ORDER BY seq DESC LIMIT 1", r.id, r.revision);
     const current = all("SELECT * FROM attempt WHERE request_id=? AND request_revision=? ORDER BY rowid DESC LIMIT 20", r.id, r.revision);
@@ -326,7 +330,20 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
       const ids = new Map(segments.flatMap((id) => all("SELECT message_id,tool_calls FROM request_message_scope WHERE session_id=? AND segment_id=? AND type='assistant' AND created_at<=? LIMIT 100", sessionId, id, completedAt)).map((r) => [r.message_id, parse(r.tool_calls)]));
       return all("SELECT data FROM request_receipt WHERE enrollment_id=? ORDER BY id LIMIT 200", e.id).map((r) => parse(r.data)).filter((r) => r.producer.sessionId === sessionId && ids.get(r.producer.messageId)?.includes(r.producer.callId));
     },
-    receiptForRequest({ request, receiptId, requestRevision, historical = false }) { const r = selected(request); if (!historical && r.revision !== requestRevision) refuse("REVISION_CONFLICT", "A newer revision exists. Open the latest request", 409); const receipt = get("SELECT data FROM request_receipt WHERE id=? AND request_id=? AND request_revision=?", receiptId, r.id, requestRevision); if (!receipt) refuse("not_found", "Artifact not found", 404); return parse(receipt.data); },
+    receiptForRequest({ request, receiptId, requestRevision, historical = false }) { const r = selected(request); if (!historical && r.revision !== requestRevision) refuse("REVISION_CONFLICT", "A newer revision exists. Open the latest request", 409); const receipt = get("SELECT data FROM request_receipt WHERE id=? AND request_id=? AND request_revision=?", receiptId, r.id, requestRevision); if (!receipt) refuse("not_found", "Artifact not found", 404); return { ...parse(receipt.data), request: refOf(r), requestRevision }; },
+    // Availability is an observation, not a new producer/input identity. Keep
+    // the immutable registration hash and source fields unchanged on retries.
+    updateReceiptAvailability(id, availability, checkedAt) {
+      if (!["available", "missing", "expired", "unreadable", "unchecked"].includes(availability) || !Number.isSafeInteger(checkedAt)) refuse("invalid_input", "Invalid artifact availability");
+      return tx(() => {
+        const r = get("SELECT * FROM request_receipt WHERE id=?", id);
+        if (!r) refuse("not_found", "Artifact not found", 404);
+        const data = parse(r.data);
+        if (data.availability === availability && data.checkedAt !== null) return;
+        run("UPDATE request_receipt SET data=? WHERE id=?", json({ ...data, availability, checkedAt }), id);
+        if (r.request_id) run("UPDATE request SET record_revision=record_revision+1,updated_at=? WHERE id=?", now(), r.request_id);
+      });
+    },
     saveAnswers({ key, sessionId, source, answers }) {
       return tx(() => { const e = enrollmentOf(sessionId); enabled(e);
         for (const [index, a] of answers.entries()) {

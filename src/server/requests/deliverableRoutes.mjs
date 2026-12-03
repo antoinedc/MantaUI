@@ -43,10 +43,14 @@ export function createDeliverableRoutes({ store, authenticate, authorizeReceipt,
   const views = new Map();
   async function scope(query, principal) {
     if (!principal || typeof principal.epoch !== "string") refuse("unauthorized", "Unauthorized", 401);
-    const r = store.get(query.receiptId);
-    if (!r || !same(r.request, query.request) || r.requestRevision !== query.requestRevision) refuse("not_found", "This version is no longer available", 404);
+    let r = store.get(query.receiptId);
+    if (!r || r.request && (!same(r.request, query.request) || r.requestRevision !== query.requestRevision)) refuse("not_found", "This version is no longer available", 404);
     const facts = await authorizeReceipt({ ...query, receipt: structuredClone(r), principal });
     if (facts?.allowed !== true || typeof facts.scopeEpoch !== "string" || typeof facts.enabled !== "boolean") refuse("not_found", "This version is no longer available", 404);
+    // Ordinary receipts start unassigned. Only the trusted central membership
+    // adapter may hydrate that assignment after extraction, never the caller.
+    r = store.get(query.receiptId);
+    if (!same(r.request, query.request) || r.requestRevision !== query.requestRevision) refuse("not_found", "This version is no longer available", 404);
     if (!query.historical && (facts.currentRevision !== query.requestRevision || facts.selected !== true)) deliveryRefuse("revision_conflict");
     const live = store.get(r.id);
     if (live.state === "stopped") deliveryRefuse("stopped", 410);
@@ -82,9 +86,10 @@ export function createDeliverableRoutes({ store, authenticate, authorizeReceipt,
     return { v: 1, ok: true, artifact: artifactWire(r), contentPath, checkedAt: now(), viewer };
   }
   async function validateView(view) {
+    if (view.state === "revoked") return false;
     if (now() >= view.expiresAt) { view.state = "expired"; view.error = "This preview expired. Try again"; return false; }
     try {
-      if (await getAuthEpoch() !== view.principal.epoch) { view.state = "revoked"; view.error = "This preview is no longer available"; return false; }
+      if (await getAuthEpoch(view.principal) !== view.principal.epoch) { view.state = "revoked"; view.error = "This preview is no longer available"; return false; }
       const { r, facts } = await scope(view.query, view.principal);
       if (!facts.enabled || facts.scopeEpoch !== view.scopeEpoch || r.sha256 !== view.sha256) { view.state = "revoked"; view.error = "This preview is no longer available"; return false; }
       return true;

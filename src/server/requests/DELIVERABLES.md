@@ -1,12 +1,59 @@
 # Immutable delivery integration seam
 
-This module starts at `bb26a913`. It is not a standalone pilot or a capability
-advertisement. Server entry, central request store, renderer, handoff and
-deployment/fixture tools remain owned by the integration workers.
+This module starts at `bb26a913`. It is not a standalone pilot.
+`artifactsIntegration.mjs` now composes these modules with the core backend
+from `9f34b94f`; `index.mjs` registers that composition. Renderer, handoff and
+deployment/fixture tools remain owned by their integration workers.
 This registrar serves artifact receipts; it does not implement
 `requests:target-view` or pretend a captured build is a currently serving
 fixture. The fixture worker still needs its fixed, live-manifest-checked reader
 and target-generation binding from spec §10.1 before B can pass.
+
+## Registered core composition
+
+`registerRequestArtifacts()` in `artifactsIntegration.mjs` is installed once by
+the server entry. It consumes the existing core engine, OpenCode message reader,
+auth engine, registered-project reader and trusted public base URL. It registers
+only `artifacts`, preserving any independently registered `delivery` adapter.
+
+- The ordinary-session receipt stays unassigned until the core extractor binds
+  it. Resolve hydrates the private store assignment only after the central
+  `receiptForRequest()` membership proof. A bound child's source comes from its
+  durable own-attempt context, never a parent/session-name guess. Completed
+  tool calls may replay only a previously captured producer call.
+- The immutable central registration excludes mutable assignment/availability.
+  The narrow `updateReceiptAvailability()` writer updates observation/watermark
+  without altering the dedupe hash, source or saved finding. Reads overlay that
+  availability onto retained answers. Filesystem fractional expiry is rounded
+  down to the core's integer-millisecond timestamp contract.
+- Auth exposes `principalFor(authorization)` and `credentialEpoch(deviceId)`
+  references from its existing device registry, not tokens. Viewer status gets
+  that request's authenticated principal via the existing RPC validator and
+  serializer. No global mutable "current principal" or new ACL exists.
+- Engine enrollment commits synchronously notify the artifact adapter, so
+  disable/re-enable within one clock millisecond cannot revive an earlier
+  ticket. No persistent epoch is needed: tickets die on restart.
+- `beforeAuth()` handles only exact ticket GETs and denies ticket preflights
+  before generic OPTIONS. Normal resolve/content/status stay behind auth and
+  the upgrade gate. `tools()` is the shared real file/page HTTP handler; both
+  tool twins' message/call context reaches capture, and failures are awaited.
+- The server runs cleanup at boot/every five minutes and disposes the private
+  store/ticket maps at exit. No renderer, consent, handoff or fixture behavior
+  is introduced by this composition.
+
+Authenticated client/desktop seam: continue using existing `requests:*` RPC.
+POST resolve with `{projectSlug,requestRevision,historical?}`; treat returned
+`contentPath` as a same-box authenticated attachment path. The ticket URL is
+only for the isolated host, never model context/logs. Stop invalidates **all**
+versions belonging to the current publication identity; republishing after
+stop starts a distinct identity. Historical access is explicit even for a
+superseded answer on the same request revision.
+
+`index.mjs` has no generic HTTP access logger, and the private handler logs only
+safe literals. Generated Caddy vhosts currently have no access-log directive.
+This does not prove a user's external proxy/error/debug logging configuration:
+that remains a deployment verification seam. Do not enable capability viewing
+through an externally logged path without checking redaction there.
 
 ## Register once
 
@@ -39,7 +86,7 @@ Required adapters (no safe default that guesses authority):
 | `verifyInvocation({tool,input,sessionID,messageID,callID})` | Verify actual tool name, running call, all original inputs and producer/attempt/execution/source binding. Return **null only for positively untracked work**, throw on unavailable/uncertain provenance. Else return `{producer,request,requestRevision}`. No model-selected request IDs. `input` is `{path,ttlHours,notify:boolean}` for file and `{subdomain,filePath,ttlHours}` for page; normalize the original omitted notify to false when matching the wire, never omit a supplied input. |
 | `onReceipt(receipt)` | Durable idempotent central edge write keyed by receipt ID, also called with state `stopped` on source invalidation. Update availability/watermark and the existing coalesced Fleet hint without duplicating evidence. Pending receipts are not answer success. Keep original producer; association with a parent's finding never rewrites it. Callback is awaited; errors propagate even when mutable registration succeeded. Replaying the same call retries this edge with the same receipt. |
 | `authenticate(req)` | Existing bearer gate, returns null or `{epoch:string,principalId?:string}`. References only: never return/store a raw login token. |
-| `getAuthEpoch()` | Current box-auth epoch/reference, re-read at ticket use. A pairing/auth revocation must change it. With no per-device gate, use only the box-auth epoch, not an invented device ACL. |
+| `getAuthEpoch(principal)` | Current credential epoch/reference for this ticket's original principal, re-read at ticket use. Revocation/rotation must change it. With no per-device gate, use only the box-auth epoch, not an invented device ACL. |
 | `authorizeReceipt({principal,request,requestRevision,receiptId,historical,receipt})` | Prove registered project/request and retained answer **or journal** receipt membership. Return `{allowed:true,currentRevision,selected:boolean,enabled:boolean,scopeEpoch:string}`. Current `selected` comes from accepted answer/revision/build evidence, never timestamp/name. `scopeEpoch` changes on EVERY enrollment disable, including disable/re-enable between reads. Wrong scope returns denied (no foreign names). Retained byte reads work while off; viewers do not. |
 | `getBaseUrl()` | Trusted box base URL, never request Host/forwarded headers. HTTPS produces tickets; HTTP/absent URL leaves viewer null but keeps download/finding. Client capability explains unsupported interactive viewing. |
 

@@ -113,7 +113,7 @@ export function createDeliverables({ root = statePath("requests", "deliverables"
             kind: tool === "serve_page" || /\.html?$/i.test(filePath) ? "page" : "file",
             label: basename(filePath).replace(/[\x00-\x1f\x7f"\\/]/g, "_"),
             mime: /\.html?$/i.test(filePath) || tool === "serve_page" ? "text/html" : /\.csv$/i.test(filePath) ? "text/csv" : "application/octet-stream",
-            size: null, sha256: null, createdAt, expiresAt: ttl === 0 ? null : createdAt + ttl * 3_600_000,
+            size: null, sha256: null, createdAt, expiresAt: ttl === 0 ? null : Math.floor(createdAt + ttl * 3_600_000),
             storageRef: null, sourceRef: { path: filePath, slug: input.subdomain ?? null, publicationId: null },
             fingerprint: fingerprint(opened.stat), state: "pending" };
           database().prepare("INSERT INTO receipt VALUES (?,?,?,?)").run(r.id, callKey, inputHash, JSON.stringify(r));
@@ -154,7 +154,9 @@ export function createDeliverables({ root = statePath("requests", "deliverables"
     if (!r) deliveryRefuse("missing", 404);
     if (r.state === "stopped") deliveryRefuse("stopped", 410);
     if (!["captured", "ready"].includes(r.state)) deliveryRefuse("pending");
-    if (expiresAt != null) r.expiresAt = Math.min(r.expiresAt ?? Infinity, expiresAt);
+    // Filesystem mtimeMs can carry sub-millisecond fractions; the core's
+    // timestamp contract is integer milliseconds. Round down, never extend TTL.
+    if (expiresAt != null) r.expiresAt = Math.floor(Math.min(r.expiresAt ?? Infinity, expiresAt));
     if (r.sourceRef.publicationId && publicationId && r.sourceRef.publicationId !== publicationId) deliveryRefuse("stopped", 410);
     r.sourceRef.publicationId = publicationId ?? r.sourceRef.publicationId;
     r.state = "ready"; save(r);
@@ -221,6 +223,8 @@ export function createDeliverables({ root = statePath("requests", "deliverables"
     }
   }
   return { capture, complete, notePublication, assign, get, openReceipt, read, stopPublication, sweep,
+    available() { database(); return true; },
+    forProducer({ sessionId, messageId, callId }) { return row(database().prepare("SELECT data FROM receipt WHERE call_key=?").get(canonical([sessionId, messageId, callId]))); },
     snapshotPath: (id) => { if (!get(id)) deliveryRefuse("missing", 404); return join(root, `${id}.bytes`); },
     close() { db?.close(); db = undefined; } };
 }
