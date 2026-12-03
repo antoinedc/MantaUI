@@ -33,6 +33,61 @@ verified consumed-human segment, not a mapper parent ID or latest filename,
 make an ordinary receipt eligible for attribution. Unfinished assistant IDs
 are explicitly reread after the chronological scan has passed them.
 
+## Clarification and notification consent
+
+An ambiguous source receives an immutable, server-issued intake selector, not
+a guessed request ID. A later positively human clarification may select only
+an unresolved selector in its enrollment. Resolution commits once with its
+request/revision and both exact source spans; original-source dispatch binding,
+scoped context and retained detail follow that edge without rewriting accepted
+extraction JSON. A repeat/new-source attempt to resolve it again refuses.
+Tracking remains partial until the outstanding ambiguity is actually resolved.
+Notification ambiguity is also retained as an unresolved intake, not discarded
+as a casual follow-up. Its later clarification can resolve consent without
+changing the requested output's numeric revision. Both the original instruction
+and current clarification are independently assessed; quoted/hypothetical
+originals and original work-change requests cannot become notification consent.
+
+`delivery.listTargets({sessionId,projectSlug})` is an optional **trusted**
+registration seam returning `{targetId,name,environment:"test"}[]`. No targets
+means no completion-consent nomination can be accepted. This does not install
+or change B, fixture authorization, delivery projections or notification routing.
+
+Intent extraction can only nominate an exact current-human notification span.
+A separate, tool-less assessment reads the whole source and selected ask/target
+before it can become a policy. Both outputs are persisted before application;
+quoted examples, hypotheticals, ambiguous referents and mismatched targets are
+not consent. Explicit same-rule reuse additionally requires an enabled policy
+for that exact current request revision and nominated target. A new ask revision
+does not select an older policy. Notification-only follow-ups can opt in without
+incrementing the ask revision, and cannot be used as execution-dispatch sources.
+
+`store.notifyPolicy(ref,requestRevision)` and detail expose only the current
+policy `{enabled,sourceSpan,requestRevision,targetId,condition:"verified"}`.
+For clarified consent, `sourceSpan` is the original notification instruction and
+the additional `clarificationSpan` identifies the delivered disambiguation.
+Older source evidence remains retained. B must still check enrollment on,
+current target, permissions, actual verification and the durable outbox before
+sending anything. This backend never sends a completion notification itself.
+
+### Recorded semantic qualification
+
+`fixtures/semantic.cases.mjs` contains synthetic worked-example labels defined
+before recording. `semantic.test.mjs` requires two complete independent OpenAI
+recordings, exact packet/prompt hashes, schema version and contract source hash.
+It replays parser/domain decisions **offline**, including ambiguity, intended
+revisions, clarification, receipt bundles and independent consent assessment.
+It never calls a live provider and never receives credentials.
+
+`scripts/opencode-v2/record-request-extraction.mjs --record --model <connected-OpenAI-model> --out <file>`
+is an explicit, local-only network driver. Bundle it on Freestyle, then run that
+small driver on the signed-in box through existing `generateTextStrict` seat
+signing and tool-less hidden sessions. There are at most two concurrent calls,
+each with the runtime's 20 s deadline. Do not copy credentials to a VM. A prompt,
+schema or model qualification change requires fresh recordings and label review;
+never change expected labels just to accept a model's answer. Recordings prove
+the named model/corpus, not every configured writer or installed desktop UAT.
+
 ### Registration seams for independent workers
 
 The engine returned by `createRequestsEngine` exposes:
@@ -66,7 +121,7 @@ These are registration seams, **not installed modules**. Integration must
 register the independently implemented workers in `index.mjs`; narrowly
 wire the validated viewer-ticket auth exemption/no-CORS/redaction there;
 add delivery projection/notification fields from trusted observations; and
-extend intent packets with target/notification/clarification semantics before
+register project-scoped targets and consume the verified consent policy before
 advertising combined delivery support. No viewer route is auth-exempt now.
 
 ## Implemented here
@@ -93,7 +148,7 @@ a resumed model autonomously calls the real tools or launches those jobs.
 
 Do not expose `enroll`, `reserveHuman`, `delivered`, `classify`,
 `reserveOperation`, `transitionOperation` or `recordEvidence` directly to a
-model, renderer or generic HTTP endpoint. They accept facts from the future
+model, renderer or generic HTTP endpoint. They accept facts from the
 authenticated engine/collectors, not facts they independently establish.
 In particular, `recordEvidence` is not a trusted runner, snapshot collector,
 review tool-call verifier or deployment gate. Storing a build/deployment/
@@ -103,15 +158,16 @@ Legacy store helpers (`list`, `detail`, `evidencePage`) remain internal.
 Public `readList`, `readDetail`, `readHistory`, `readEvidence` use the v1 wire
 shape, pinned watermark/signed cursors and one attempt/evidence sequence.
 The schema version is a development version, not an installed release manifest.
-New integration tests exercise ordinary RPC/admission seams and the real V2
-sender/timeline mapper with isolated stores and scripted attribution. They are
-not a recorded live-model semantic qualification or installed desktop UAT.
+Integration tests exercise ordinary RPC/admission seams and the real V2
+sender/timeline mapper with isolated stores and scripted attribution. Separate
+recorded semantic qualification remains distinct from installed desktop UAT.
 
 ## Required continuation before combined acceptance
 
-1. Qualified two-pass recorded semantic fixtures; mixed/over-cap clarification
-   resolution and scoped notification consent/target enrichment. Current A
-   ambiguity remains visibly partial rather than guessing a referent.
+1. Register the trusted target enumeration with the sibling fixture adapter;
+   validate the installed configured writer against the recorded qualification
+   model (or qualify that writer separately). Global writer settings are not
+   changed here. Unknown target/ambiguous consent remains unconfirmed.
 2. Actual dispatch invocation matching and durable replay lookup **before consume** in all
    instrumented dispatch paths. Plugin tools, twins, inventory and guidance.
 3. Delegate's matching durable reservation **before worktree effects**, same

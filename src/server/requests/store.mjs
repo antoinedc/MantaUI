@@ -72,8 +72,12 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
         CREATE TABLE IF NOT EXISTS request_intake_fact (message_id TEXT PRIMARY KEY, positive_user INTEGER NOT NULL DEFAULT 0, acceptance TEXT NOT NULL DEFAULT 'reserved');
         CREATE TABLE IF NOT EXISTS request_extraction (job_key TEXT PRIMARY KEY, enrollment_id TEXT NOT NULL, kind TEXT NOT NULL, source_id TEXT NOT NULL, input TEXT NOT NULL, output TEXT, attempts INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL DEFAULT 0, done INTEGER NOT NULL DEFAULT 0);
         CREATE INDEX IF NOT EXISTS request_extraction_due ON request_extraction(done,next_at);
+        CREATE INDEX IF NOT EXISTS request_extraction_source ON request_extraction(enrollment_id,kind,source_id);
         CREATE TABLE IF NOT EXISTS request_completed (session_id TEXT NOT NULL, message_id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(session_id,message_id));
         CREATE TABLE IF NOT EXISTS request_answer_context (session_id TEXT NOT NULL,message_id TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(session_id,message_id));
+        CREATE TABLE IF NOT EXISTS request_clarification (id TEXT PRIMARY KEY,enrollment_id TEXT NOT NULL,message_id TEXT NOT NULL,start INTEGER NOT NULL,end INTEGER NOT NULL,quote TEXT NOT NULL,request_id TEXT,request_revision INTEGER,resolver_message_id TEXT,resolver_span TEXT,UNIQUE(message_id,start,end));
+        CREATE INDEX IF NOT EXISTS request_clarification_scope ON request_clarification(enrollment_id,request_id);
+        CREATE TABLE IF NOT EXISTS request_notify_policy (request_id TEXT NOT NULL,request_revision INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(request_id,request_revision));
         CREATE TABLE IF NOT EXISTS request_unfinished (session_id TEXT NOT NULL,message_id TEXT NOT NULL,PRIMARY KEY(session_id,message_id));
         CREATE TABLE IF NOT EXISTS request_segment (session_id TEXT PRIMARY KEY, segment_id TEXT);
         CREATE TABLE IF NOT EXISTS request_message_scope (session_id TEXT NOT NULL,message_id TEXT NOT NULL,segment_id TEXT,type TEXT NOT NULL,tool_calls TEXT NOT NULL,created_at INTEGER NOT NULL,PRIMARY KEY(session_id,message_id));
@@ -84,6 +88,12 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
         CREATE INDEX IF NOT EXISTS request_answer_scope ON request_answer(request_id,seq);
         CREATE TABLE IF NOT EXISTS request_mutation (id TEXT PRIMARY KEY, input_hash TEXT NOT NULL, result TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS request_journal (seq INTEGER PRIMARY KEY AUTOINCREMENT, request_id TEXT NOT NULL, type TEXT NOT NULL, item_id TEXT NOT NULL, UNIQUE(type,item_id));`);
+      // Older v1 checkpoints already contain immutable uncertain outputs. Add
+      // server-issued selectors without rewriting their accepted JSON/hash.
+      for (const s of d.prepare("SELECT s.enrollment_id,s.message_id,j.value AS intent FROM source s JOIN json_each(s.classification) j LEFT JOIN request_clarification c ON c.message_id=s.message_id AND c.start=json_extract(j.value,'$.span.start') AND c.end=json_extract(j.value,'$.span.end') WHERE json_extract(j.value,'$.kind')='uncertain' AND c.id IS NULL").all()) {
+        const i = parse(s.intent);
+        d.prepare("INSERT OR IGNORE INTO request_clarification(id,enrollment_id,message_id,start,end,quote) VALUES (?,?,?,?,?,?)").run(mint("intake"), s.enrollment_id, s.message_id, i.span.start, i.span.end, i.span.quote);
+      }
       d.exec("PRAGMA journal_mode=WAL");
       chmodSync(path, 0o600);
       db = d;
@@ -155,11 +165,37 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
   function resolveSource(e, span) {
     const s = sourceOf(e, span);
     if (!s.classification) return null;
-    const matches = parse(s.classification).filter((i) => i.requestId && i.span.start === span.start && i.span.end === span.end);
+    const matches = resolvedIntents(s).filter((i) => i.kind !== "follow_up" && i.requestId && i.span.start === span.start && i.span.end === span.end);
     if (matches.length !== 1) refuse("SOURCE_AMBIGUOUS", "Call request_context and select one resolved request source", 400);
     const r = get("SELECT * FROM request WHERE id=? AND enrollment_id=?", matches[0].requestId, e.id);
     if (!r || r.revision !== matches[0].requestRevision) refuse("REVISION_CONFLICT", "A newer revision exists. Open the latest request", 409);
     return r;
+  }
+  function resolvedIntents(source) {
+    return parse(source.classification).map((i) => {
+      if (i.kind !== "uncertain") return i;
+      const c = get("SELECT * FROM request_clarification WHERE message_id=? AND start=? AND end=?", source.message_id, i.span.start, i.span.end);
+      const resolver = c?.resolver_message_id ? get("SELECT classification FROM source WHERE message_id=?", c.resolver_message_id) : null;
+      const consentOnly = resolver?.classification && parse(resolver.classification).some((r) => r.kind === "follow_up" && r.resolvesIntakeId === c.id);
+      return { ...i, ...(consentOnly ? { kind: "follow_up" } : {}), intakeId: c?.id ?? null, requestId: c?.request_id ?? null, requestRevision: c?.request_revision ?? null };
+    });
+  }
+  function requestSpans(requestId, revision, exact = false) {
+    const revisions = all(`SELECT source_span FROM request_revision WHERE request_id=? AND revision${exact ? "=" : "<="}? ORDER BY revision DESC LIMIT 20`, requestId, revision).map((r) => parse(r.source_span));
+    const originals = all(`SELECT message_id,start,end,quote,resolver_span FROM request_clarification WHERE request_id=? AND request_revision${exact ? "=" : "<="}? ORDER BY rowid DESC LIMIT 20`, requestId, revision).flatMap((r) => [{ userMessageId: r.message_id, start: r.start, end: r.end, quote: r.quote }, ...(r.resolver_span ? [parse(r.resolver_span)] : [])]);
+    const seen = new Set();
+    return [...revisions, ...originals].filter((s) => { const key = json([s.userMessageId, s.start, s.end]); if (seen.has(key)) return false; seen.add(key); return true; });
+  }
+  function notifyPolicy(r, revision = r.revision) { const row = get("SELECT data FROM request_notify_policy WHERE request_id=? AND request_revision=?", r.id, revision); return row ? parse(row.data) : null; }
+  function saveConsent(r, source, intent, targetIds, clarification = null) {
+    const n = intent.notify;
+    if (!n) return;
+    requireObject(n, ["condition", "targetId", "span"]);
+    exactSpan(source.text, { ...n.span, userMessageId: source.message_id });
+    if (n.condition !== "verified" || !targetIds.includes(n.targetId) || n.span.start < intent.span.start || n.span.end > intent.span.end) refuse("SOURCE_AMBIGUOUS", "This notification instruction isn't bound to a registered test target");
+    const currentSpan = { ...n.span, userMessageId: source.message_id };
+    const data = { enabled: true, sourceSpan: clarification ? { userMessageId: clarification.message_id, start: clarification.start, end: clarification.end, quote: clarification.quote } : currentSpan, ...(clarification ? { clarificationSpan: currentSpan } : {}), requestRevision: r.revision, targetId: n.targetId, condition: "verified" };
+    run("INSERT INTO request_notify_policy VALUES (?,?,?) ON CONFLICT(request_id,request_revision) DO UPDATE SET data=excluded.data", r.id, r.revision, json(data));
   }
   function evidenceOf(r, ids) {
     if (!Array.isArray(ids) || ids.length > 50 || new Set(ids).size !== ids.length) refuse("invalid_input", "Invalid evidence selection");
@@ -266,6 +302,8 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
   }
   return {
     available() { open(); return true; },
+    sourceSpans(ref, revision) { const r = selected(ref); const spans = requestSpans(r.id, revision); const p = notifyPolicy(r, revision); if (p && !spans.some((s) => json(s) === json(p.sourceSpan))) spans.push(p.sourceSpan); return spans; },
+    notifyPolicy(ref, revision) { const r = selected(ref); if (revision !== r.revision) return null; return notifyPolicy(r, revision); },
     enrollment(sessionId) { const e = enrollmentOf(sessionId); return e ? { ...e, tracking: trackingOf(e) } : null; },
     sessions({ enabledOnly = true } = {}) { return all(`SELECT s.session_id AS sessionId,e.* FROM session_scope s JOIN enrollment e ON e.id=s.enrollment_id ${enabledOnly ? "WHERE e.enabled=1" : ""} ORDER BY s.rowid`); },
     intake(messageId) { const s = get("SELECT * FROM source WHERE message_id=?", messageId); return s ? { ...s, fact: get("SELECT * FROM request_intake_fact WHERE message_id=?", messageId) ?? null } : null; },
@@ -304,9 +342,11 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
     answerContext(sessionId, messageId, candidates) { return tx(() => { const old = get("SELECT data FROM request_answer_context WHERE session_id=? AND message_id=?", sessionId, messageId); if (old) return parse(old.data); run("INSERT INTO request_answer_context VALUES (?,?,?)", sessionId, messageId, json(candidates)); return candidates; }); },
     completed(sessionId) { return all("SELECT data FROM request_completed WHERE session_id=? ORDER BY rowid DESC LIMIT 100", sessionId).map((r) => parse(r.data)); },
     unclassified(sessionId) { const e = enrollmentOf(sessionId); return e ? all("SELECT * FROM source WHERE enrollment_id=? AND state='delivered' AND classification IS NULL ORDER BY created_at,message_id LIMIT 21", e.id) : []; },
-    hasUncertain(sessionId) { const e = enrollmentOf(sessionId); return Boolean(e && get("SELECT 1 FROM source s,json_each(s.classification) j WHERE s.enrollment_id=? AND json_extract(j.value,'$.kind')='uncertain' LIMIT 1", e.id)); },
+    pendingClarifications(sessionId) { const e = enrollmentOf(sessionId); return e ? all("SELECT c.*,s.text FROM request_clarification c JOIN source s ON s.message_id=c.message_id WHERE c.enrollment_id=? AND c.request_id IS NULL ORDER BY s.created_at,c.message_id,c.start LIMIT 21", e.id).map((c) => ({ intakeId: c.id, sourceSpan: { userMessageId: c.message_id, start: c.start, end: c.end, quote: c.quote }, text: c.text })) : []; },
+    hasUncertain(sessionId) { const e = enrollmentOf(sessionId); return Boolean(e && get("SELECT 1 FROM request_clarification WHERE enrollment_id=? AND request_id IS NULL LIMIT 1", e.id)); },
     enqueue({ key, sessionId, kind, sourceId, input }) { return tx(() => { const e = enrollmentOf(sessionId); enabled(e); run("INSERT OR IGNORE INTO request_extraction(job_key,enrollment_id,kind,source_id,input) VALUES (?,?,?,?,?)", key, e.id, kind, sourceId, json(input)); return get("SELECT * FROM request_extraction WHERE job_key=?", key); }); },
     extraction(key) { const q = get("SELECT * FROM request_extraction WHERE job_key=?", key); return q ? { ...q, input: parse(q.input), output: q.output ? parse(q.output) : null } : null; },
+    extractionForSource({ sessionId, kind, sourceId }) { const e = enrollmentOf(sessionId); return e ? get("SELECT job_key FROM request_extraction WHERE enrollment_id=? AND kind=? AND source_id=? ORDER BY (output IS NOT NULL) DESC,rowid LIMIT 1", e.id, kind, sourceId)?.job_key ?? null : null; },
     acceptExtraction(key, output) { return tx(() => { const q = get("SELECT * FROM request_extraction WHERE job_key=?", key); if (!q) refuse("not_found", "Extraction not found", 404); if (q.output && q.output !== json(output)) refuse("SOURCE_CONFLICT", "This extraction is already recorded", 409); if (!q.output) run("UPDATE request_extraction SET output=? WHERE job_key=?", json(output), key); }); },
     finishExtraction(key) { return tx(() => run("UPDATE request_extraction SET done=1 WHERE job_key=? AND done=0", key)); },
     failExtraction(key, delay) { return tx(() => run("UPDATE request_extraction SET attempts=attempts+1,next_at=? WHERE job_key=?", now() + delay, key)); },
@@ -369,7 +409,7 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
       const tracking = priorities.map((state) => states.find((s) => s.state === state)).find(Boolean) ?? { state: "off", message: "Tracking off" };
       return { v: 1, asOf: p.asOf, projectionRevision: p.revision, tracking, requests: rows.slice(0, limit).map(wireRow), nextCursor: rows.length > limit ? signCursor({ ...p, v: 1, filter, limit, last: p.last + limit }) : null };
     },
-    readDetail(ref) { const r = selected(ref), e = get("SELECT * FROM enrollment WHERE id=?", r.enrollment_id), evidence = journalPage(r, null, 20); return { v: 1, asOf: now(), projectionRevision: watermark(), tracking: trackingOf(e), request: { ...wireRow(r), enrollment: { id: e.id, enabled: Boolean(e.enabled), projectSlug: e.project_slug }, objective: r.objective, priorAnswers: all("SELECT * FROM request_answer WHERE request_id=? AND request_revision<>? ORDER BY seq DESC LIMIT 3", r.id, r.revision).map(answerRead), evidence: evidence.items, nextEvidenceCursor: evidence.nextCursor, notifyPolicy: null } }; },
+    readDetail(ref) { const r = selected(ref), e = get("SELECT * FROM enrollment WHERE id=?", r.enrollment_id), evidence = journalPage(r, null, 20); return { v: 1, asOf: now(), projectionRevision: watermark(), tracking: trackingOf(e), request: { ...wireRow(r), enrollment: { id: e.id, enabled: Boolean(e.enabled), projectSlug: e.project_slug }, objective: r.objective, sourceSpans: requestSpans(r.id, r.revision), priorAnswers: all("SELECT * FROM request_answer WHERE request_id=? AND request_revision<>? ORDER BY seq DESC LIMIT 3", r.id, r.revision).map(answerRead), evidence: evidence.items, nextEvidenceCursor: evidence.nextCursor, notifyPolicy: notifyPolicy(r) } }; },
     readEvidence({ request, cursor = null, limit = 20 }) { if (!Number.isInteger(limit) || limit < 1 || limit > 50) refuse("invalid_input", "Invalid page size"); return journalPage(selected(request), cursor, limit); },
     readHistory({ request, cursor = null, limit = 20 }) { if (!Number.isInteger(limit) || limit < 1 || limit > 20) refuse("invalid_input", "Invalid page size"); const r = selected(request), filter = canonical({ channel: "history", request }), p = pageCursor(cursor, filter, limit); const rows = all("SELECT * FROM request_answer WHERE request_id=? AND seq>? ORDER BY seq LIMIT ?", r.id, p.last, limit + 1); return { v: 1, projectionRevision: p.revision, asOf: p.asOf, items: rows.slice(0, limit).map(answerRead), nextCursor: rows.length > limit ? signCursor({ ...p, v: 1, filter, limit, last: rows[limit - 1].seq }) : null }; },
     // Called only after enrollment/registry/chain checks in the engine.
@@ -433,7 +473,7 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
     },
     // Internal accepted semantic result; exact source and referent checks still
     // happen here, in the same commit that materializes the requests.
-    classify({ sessionId, messageId, intents }) {
+    classify({ sessionId, messageId, intents, targetIds = [] }) {
       return tx(() => {
         const e = enrollmentOf(sessionId); enabled(e);
         const s = get("SELECT * FROM source WHERE message_id=? AND enrollment_id=? AND state='delivered'", messageId, e.id);
@@ -446,26 +486,49 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
         if (!Array.isArray(intents) || intents.length > 4) refuse("invalid_input", "Too many request intents");
         let lastEnd = 0;
         const resolved = intents.map((i) => {
-          requireObject(i, ["kind", "span", "title", "requestId"], ["kind", "span"]);
+          requireObject(i, ["kind", "span", "title", "requestId", "resolvesIntakeId", "notify"], ["kind", "span"]);
           requireObject(i.span, ["start", "end", "quote"]);
           exactSpan(s.text, { ...i.span, userMessageId: messageId });
           if (i.span.start < lastEnd || !["new", "revise", "follow_up", "uncertain"].includes(i.kind)) refuse("invalid_input", "Invalid intent spans");
           lastEnd = i.span.end;
-          if (["follow_up", "uncertain"].includes(i.kind)) return { ...i, requestId: null, requestRevision: null };
+          let clarification = null;
+          if (i.resolvesIntakeId != null) {
+            clarification = get("SELECT c.*,s.created_at FROM request_clarification c JOIN source s ON s.message_id=c.message_id WHERE c.id=? AND c.enrollment_id=?", i.resolvesIntakeId, e.id);
+            if (!clarification || clarification.message_id === messageId || clarification.created_at > s.created_at) refuse("not_found", "Unresolved intake not found", 404);
+            if (clarification.request_id) refuse("SOURCE_CONFLICT", "This intake was already resolved", 409);
+          }
+          if (["follow_up", "uncertain"].includes(i.kind)) {
+            if (clarification && (i.kind !== "follow_up" || !i.notify)) refuse("SOURCE_AMBIGUOUS", "A clarification must select work or independently confirmed consent");
+            if (i.notify) {
+              if (i.kind !== "follow_up") refuse("SOURCE_AMBIGUOUS", "Uncertain intake cannot authorize a notification");
+              const r = get("SELECT * FROM request WHERE id=? AND enrollment_id=?", i.requestId, e.id);
+              if (!r) refuse("not_found", "Request not found", 404);
+              saveConsent(r, s, i, targetIds, clarification);
+              if (clarification) run("UPDATE request_clarification SET request_id=?,request_revision=?,resolver_message_id=?,resolver_span=? WHERE id=? AND request_id IS NULL", r.id, r.revision, messageId, json({ ...i.span, userMessageId: messageId }), clarification.id);
+              run("UPDATE request SET record_revision=record_revision+1,updated_at=? WHERE id=?", now(), r.id);
+              return { ...i, requestRevision: r.revision };
+            }
+            let intakeId;
+            if (i.kind === "uncertain") { intakeId = mint("intake"); run("INSERT INTO request_clarification(id,enrollment_id,message_id,start,end,quote) VALUES (?,?,?,?,?,?)", intakeId, e.id, messageId, i.span.start, i.span.end, i.span.quote); }
+            return { ...i, ...(intakeId ? { intakeId } : {}), requestId: null, requestRevision: null };
+          }
           requireString(i.title, 120);
           const span = { ...i.span, userMessageId: messageId };
           let id, revision;
+          const objective = clarification ? `${clarification.quote}\n${i.span.quote}` : i.span.quote;
           if (i.kind === "new") {
             if (i.requestId != null) refuse("invalid_input", "New request IDs are server assigned");
             id = mint("req"); revision = 1;
-            run("INSERT INTO request VALUES (?,?,?,?,?,?,?,?,?,?,?)", id, e.id, e.project_slug, revision, 1, i.title, i.span.quote, json(span), s.session_id, s.created_at, now());
+            run("INSERT INTO request VALUES (?,?,?,?,?,?,?,?,?,?,?)", id, e.id, e.project_slug, revision, 1, i.title, objective, json(span), s.session_id, s.created_at, now());
           } else {
             const r = get("SELECT * FROM request WHERE id=? AND enrollment_id=?", i.requestId, e.id);
             if (!r) refuse("not_found", "Request not found", 404);
             id = r.id; revision = r.revision + 1;
-            run("UPDATE request SET revision=?,record_revision=record_revision+1,title=?,objective=?,source_span=?,source_session=?,updated_at=? WHERE id=?", revision, i.title, i.span.quote, json(span), s.session_id, now(), id);
+            run("UPDATE request SET revision=?,record_revision=record_revision+1,title=?,objective=?,source_span=?,source_session=?,updated_at=? WHERE id=?", revision, i.title, objective, json(span), s.session_id, now(), id);
           }
-          run("INSERT INTO request_revision VALUES (?,?,?,?,?,?)", id, revision, json(span), s.session_id, i.title, i.span.quote);
+          run("INSERT INTO request_revision VALUES (?,?,?,?,?,?)", id, revision, json(span), s.session_id, i.title, objective);
+          if (clarification) run("UPDATE request_clarification SET request_id=?,request_revision=?,resolver_message_id=?,resolver_span=? WHERE id=? AND request_id IS NULL", id, revision, messageId, json(span), clarification.id);
+          saveConsent(get("SELECT * FROM request WHERE id=?", id), s, i, targetIds);
           return { ...i, requestId: id, requestRevision: revision };
         });
         run("UPDATE source SET classification=?,classification_hash=? WHERE message_id=?", json(resolved), hash(intents), messageId);
@@ -529,7 +592,7 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
       const { enrollment: e, attempt: own } = scoped(sessionId);
       const requests = own ? all("SELECT r.id,r.project_slug,rr.revision,rr.title FROM request r JOIN request_revision rr ON rr.request_id=r.id WHERE r.id=? AND rr.revision=?", own.request_id, own.request_revision) : all("SELECT * FROM request WHERE enrollment_id=? ORDER BY updated_at DESC,id LIMIT 21", e.id);
       const sources = own
-        ? all("SELECT s.* FROM source s JOIN request_revision r ON json_extract(r.source_span,'$.userMessageId')=s.message_id WHERE r.request_id=? AND r.revision=?", own.request_id, own.request_revision)
+        ? all("SELECT * FROM source WHERE message_id IN (SELECT value FROM json_each(?)) ORDER BY created_at DESC,message_id", json(requestSpans(own.request_id, own.request_revision, true).map((s) => s.userMessageId)))
         : all("SELECT * FROM source WHERE enrollment_id=? AND state='delivered' ORDER BY created_at DESC,message_id LIMIT 21", e.id);
       const operations = own ? all("SELECT * FROM operation WHERE id=?", own.operation_id) : all("SELECT * FROM operation WHERE enrollment_id=? ORDER BY rowid DESC LIMIT 21", e.id);
       const attempts = own ? [own] : all("SELECT a.* FROM attempt a JOIN request r ON r.id=a.request_id WHERE r.enrollment_id=? ORDER BY a.rowid DESC LIMIT 21", e.id);
@@ -544,7 +607,7 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
         }
         return out;
       };
-      const eligibleRequests = bounded(requests.map((r) => ({ request: refOf(r), requestRevision: r.revision, title: r.title, sourceSpans: all("SELECT source_span FROM request_revision WHERE request_id=? AND revision<=? ORDER BY revision DESC LIMIT 20", r.id, own?.request_revision ?? Number.MAX_SAFE_INTEGER).map((s) => parse(s.source_span)) })));
+      const eligibleRequests = bounded(requests.map((r) => ({ request: refOf(r), requestRevision: r.revision, title: r.title, sourceSpans: requestSpans(r.id, own?.request_revision ?? r.revision) })));
       const evidenceRows = own
         ? all(`WITH RECURSIVE visible(id) AS (
             SELECT value FROM json_each(?)
@@ -557,7 +620,7 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
       const evidence = bounded(evidenceRows.map(evidenceRead));
       return {
         v: 1, projectionRevision: watermark(), asOf: now(), enrollmentId: e.id, projectSlug: e.project_slug, enabled: Boolean(e.enabled),
-        delivered: bounded(sources.map((s) => ({ userMessageId: s.message_id, text: s.text, createdAt: s.created_at, classification: s.classification ? "resolved" : "pending", spans: s.classification ? parse(s.classification).map((i) => ({ ...i.span, request: i.requestId ? { projectSlug: e.project_slug, requestId: i.requestId } : null, requestRevision: i.requestRevision })) : [] }))),
+        delivered: bounded(sources.map((s) => { const intents = s.classification ? resolvedIntents(s).filter((i) => !own || i.requestId === own.request_id && i.requestRevision === own.request_revision) : []; return { userMessageId: s.message_id, text: s.text, createdAt: s.created_at, classification: !s.classification ? "pending" : intents.some((i) => i.kind === "uncertain" && !i.requestId) ? "uncertain" : "resolved", spans: intents.map((i) => ({ ...i.span, request: i.requestId ? { projectSlug: e.project_slug, requestId: i.requestId } : null, requestRevision: i.requestRevision })) }; })),
         requests: eligibleRequests, operations: bounded(operations.map(operation)), attempt: own ? attemptRead(own) : null,
         eligible: { revisions: bounded(evidence.filter((ev) => ev.kind === "revision")), attempts: bounded(attempts.map(attemptRead)), evidence, findings: bounded(evidence.filter((ev) => ev.kind === "finding")) }, partial,
       };

@@ -29,6 +29,79 @@ function reserve(s, h, agent = "dev", stage = "develop", inputs = [], callId = "
   return s.reserveOperation({ sessionId: "lead", messageId: "assistant-1", callId, agent, stage, source: h.source, inputEvidenceIds: inputs, intent: { brief: "Use the selected source" } });
 }
 
+test("clarification selectors cannot cross enrollment, resolve twice, or lose the original source binding", (t) => {
+  const { store: s } = world(t);
+  s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true });
+  const mockup = human(s, "mockup", "Build an interactive mockup"), csv = human(s, "csv", "Export a CSV");
+  const ambiguous = "Make it sort totals first", clarification = "The mockup, not the CSV";
+  const save = (id, text, sessionId = "lead") => { s.reserveHuman({ sessionId, messageId: id, text, createdAt: 1000 }); s.delivered({ sessionId, messageId: id, origin: "user" }); };
+  const span = (text) => ({ start: 0, end: text.length, quote: text });
+  save("ambiguous", ambiguous);
+  const [unresolved] = s.classify({ sessionId: "lead", messageId: "ambiguous", intents: [{ kind: "uncertain", span: span(ambiguous) }] });
+  assert.ok(unresolved.intakeId);
+  const intent = { kind: "revise", title: "Sort mockup totals", requestId: mockup.ref.requestId, span: span(clarification), resolvesIntakeId: unresolved.intakeId };
+  s.enroll({ sessionId: "foreign", projectSlug: PROJECT, enabled: true }); save("foreign-clarification", clarification, "foreign");
+  assert.throws(() => s.classify({ sessionId: "foreign", messageId: "foreign-clarification", intents: [{ ...intent, kind: "new", requestId: null }] }), { code: "not_found" });
+  save("clarifier", clarification);
+  const accepted = s.classify({ sessionId: "lead", messageId: "clarifier", intents: [intent] });
+  assert.equal(accepted[0].requestRevision, 2);
+  assert.deepEqual(s.classify({ sessionId: "lead", messageId: "clarifier", intents: [intent] }), accepted, "exact replay cannot increment revision");
+  assert.equal(s.readDetail(csv.ref).request.requestRevision, 1);
+  const bound = s.reserveOperation({ sessionId: "lead", messageId: "assistant-clarified", callId: "clarified-call", agent: "dev", stage: "develop", source: { userMessageId: "ambiguous", ...span(ambiguous) }, intent: {} });
+  assert.equal(bound.request.requestId, mockup.ref.requestId);
+  assert.equal(bound.requestRevision, 2);
+  const child = s.context({ sessionId: bound.childSessionId });
+  assert.ok(child.delivered.some((source) => source.userMessageId === "ambiguous"));
+  assert.ok(child.delivered.some((source) => source.userMessageId === "clarifier"));
+  assert.ok(!JSON.stringify(child).includes(csv.ref.requestId));
+  save("duplicate-clarifier", clarification);
+  assert.throws(() => s.classify({ sessionId: "lead", messageId: "duplicate-clarifier", intents: [intent] }), { code: "SOURCE_CONFLICT" });
+  assert.equal(s.readDetail(mockup.ref).request.requestRevision, 2);
+  assert.equal(s.pendingClarifications("lead").length, 0);
+  const newAmbiguous = "Build the additional thing", newClarifier = "By additional thing I mean an onboarding guide";
+  save("new-ambiguous", newAmbiguous);
+  const [unassigned] = s.classify({ sessionId: "lead", messageId: "new-ambiguous", intents: [{ kind: "uncertain", span: span(newAmbiguous) }] });
+  save("new-clarifier", newClarifier);
+  const [created] = s.classify({ sessionId: "lead", messageId: "new-clarifier", intents: [{ kind: "new", title: "Onboarding guide", span: span(newClarifier), resolvesIntakeId: unassigned.intakeId }] });
+  assert.equal(created.requestRevision, 1);
+  assert.notEqual(created.requestId, mockup.ref.requestId);
+  assert.notEqual(created.requestId, csv.ref.requestId);
+  assert.equal(s.readList({ sessionId: "lead" }).requests.length, 3);
+  assert.ok(s.sourceSpans({ projectSlug: PROJECT, requestId: created.requestId }, 1).some((source) => source.userMessageId === "new-ambiguous"));
+});
+
+test("notification-only consent neither revises the output nor becomes a dispatch source", (t) => {
+  const { store: s } = world(t);
+  s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true });
+  const h = human(s, "mockup", "Build an interactive mockup");
+  const text = "Tell me when the mockup works on Alpha fixture", span = { start: 0, end: text.length, quote: text };
+  s.reserveHuman({ sessionId: "lead", messageId: "consent", text, createdAt: 1000 }); s.delivered({ sessionId: "lead", messageId: "consent", origin: "user" });
+  s.classify({ sessionId: "lead", messageId: "consent", targetIds: ["fixture-alpha"], intents: [{ kind: "follow_up", requestId: h.ref.requestId, span, notify: { condition: "verified", targetId: "fixture-alpha", span } }] });
+  assert.equal(s.readDetail(h.ref).request.requestRevision, 1);
+  assert.equal(s.readDetail(h.ref).request.notifyPolicy.sourceSpan.userMessageId, "consent");
+  assert.throws(() => s.reserveOperation({ sessionId: "lead", messageId: "assistant", callId: "not-work-consent", agent: "dev", stage: "develop", source: { ...span, userMessageId: "consent" } }), { code: "SOURCE_AMBIGUOUS" });
+});
+
+test("an older v1 uncertain checkpoint gains one durable clarification selector without rewriting accepted source output", (t) => {
+  const w = world(t), s = w.store, text = "Make it sort totals first";
+  s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true });
+  s.reserveHuman({ sessionId: "lead", messageId: "legacy-human", text, createdAt: 1000 }); s.delivered({ sessionId: "lead", messageId: "legacy-human", origin: "user" });
+  s.classify({ sessionId: "lead", messageId: "legacy-human", intents: [{ kind: "uncertain", span: { start: 0, end: text.length, quote: text } }] });
+  s.close();
+  const d = new DatabaseSync(w.path);
+  d.exec("UPDATE source SET classification=json_remove(classification,'$[0].intakeId'); DROP TABLE request_clarification;");
+  const before = d.prepare("SELECT classification,classification_hash FROM source WHERE message_id='legacy-human'").get(); d.close();
+  const migrated = w.reopen(), first = migrated.pendingClarifications("lead");
+  assert.equal(first.length, 1);
+  assert.ok(first[0].intakeId);
+  assert.equal(first[0].sourceSpan.quote, text);
+  assert.equal(migrated.context({ sessionId: "lead" }).delivered[0].classification, "uncertain");
+  const reopened = w.reopen();
+  assert.equal(reopened.pendingClarifications("lead")[0].intakeId, first[0].intakeId);
+  const check = new DatabaseSync(w.path);
+  try { assert.deepEqual(check.prepare("SELECT classification,classification_hash FROM source WHERE message_id='legacy-human'").get(), before); } finally { check.close(); }
+});
+
 test("a resumed lead reads the same issued source, operation and attempt IDs without human ID input", (t) => {
   const w = world(t), s = w.store;
   s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true });

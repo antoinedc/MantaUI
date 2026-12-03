@@ -49,23 +49,29 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
   }
   function candidateRows(sid) {
     const view = store.readList({ sessionId: sid, limit: 20 });
-    return { rows: view.requests.map((r) => ({ request: r.request, requestRevision: r.requestRevision, objective: r.objective, sourceSpans: [r.source.span], sourceCreatedAt: r.source.createdAt })).sort((a, b) => a.request.requestId.localeCompare(b.request.requestId)), partial: Boolean(view.nextCursor) };
+    return { rows: view.requests.map((r) => ({ request: r.request, requestRevision: r.requestRevision, objective: r.objective, sourceSpans: store.sourceSpans(r.request, r.requestRevision), sourceCreatedAt: r.source.createdAt })).sort((a, b) => a.request.requestId.localeCompare(b.request.requestId)), partial: Boolean(view.nextCursor) };
   }
   async function extraction(kind, sid, sourceId, packet, apply) {
-    packet = checkedPacket(kind, packet);
+    // Intent/consent are one logical observation per delivered human source.
+    // Reconnect must reuse its original packet, even if a target enumeration
+    // changes order while the accepted result is waiting to be applied.
+    const savedKey = kind === "intent" || kind === "consent" ? store.extractionForSource({ sessionId: sid, kind, sourceId }) : null;
+    const saved = savedKey ? store.extraction(savedKey) : null;
+    packet = saved?.input ?? checkedPacket(kind, packet);
     if (Buffer.byteLength(JSON.stringify(packet)) > 64 * 1024) refuse("tracking_unavailable", "Tracking is partial — this source exceeds the attribution limit", 503);
-    const key = `${kind}:${sourceId}:${packetHash(packet)}`;
-    store.enqueue({ key, sessionId: sid, kind, sourceId, input: packet });
-    let q = store.extraction(key);
-    if (q.done) return;
+    const key = savedKey ?? `${kind}:${sourceId}:${packetHash(packet)}`;
+    if (!saved) store.enqueue({ key, sessionId: sid, kind, sourceId, input: packet });
+    let q = saved ?? store.extraction(key);
+    if (q.done) return q.output;
     if (q.attempts >= 3 || q.next_at > now()) refuse("tracking_unavailable", "Couldn't attribute this source. Retry tracking", 503);
     try {
       const output = q.output ?? parseExtraction(kind, await model(kind, packet, sid), packet);
       // Commit the accepted output BEFORE applying it. Reconnect reuses this
       // exact result even if applying the projection was interrupted.
       store.acceptExtraction(key, output);
-      await apply(output, key);
+      await apply(output, key, packet);
       store.finishExtraction(key);
+      return output;
     } catch (e) {
       const delay = q.attempts === 0 ? 5_000 : 30_000;
       store.failExtraction(key, delay);
@@ -77,14 +83,21 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
     }
   }
   async function attribute(sid) {
-    let uncertain = false;
     for (const s of store.unclassified(sid)) {
       const candidates = candidateRows(sid);
       if (candidates.partial) refuse("tracking_unavailable", "Tracking is partial — too many relevant requests", 503);
-      const packet = { v: 1, source: { sessionId: s.session_id, userMessageId: s.message_id, text: s.text, createdAt: s.created_at }, projectSlug: enrollment(sid).project_slug, candidates: candidates.rows.map(({ sourceCreatedAt, ...r }) => ({ ...r, currentFinding: null })), targets: [], pendingClarifications: [] };
-      await extraction("intent", sid, s.message_id, packet, async (output) => {
-        uncertain ||= output.intents.some((i) => i.kind === "uncertain");
-        const accepted = store.classify({ sessionId: sid, messageId: s.message_id, intents: output.intents.map((i) => ({ kind: i.kind, span: i.span, ...(i.title != null ? { title: i.title } : {}), ...(i.requestId != null ? { requestId: i.requestId } : {}) })) });
+      const pendingClarifications = store.pendingClarifications(sid);
+      if (pendingClarifications.length > 20) refuse("tracking_unavailable", "Tracking is partial — too many unresolved clarifications", 503);
+      const targets = (await adapters.delivery?.listTargets?.({ sessionId: sid, projectSlug: enrollment(sid).project_slug }) ?? []).map(({ targetId, name, environment }) => ({ targetId, name, environment }));
+      const packet = { v: 1, source: { sessionId: s.session_id, userMessageId: s.message_id, text: s.text, createdAt: s.created_at }, projectSlug: enrollment(sid).project_slug, candidates: candidates.rows.map(({ sourceCreatedAt, ...r }) => ({ ...r, currentFinding: null })), targets, pendingClarifications };
+      await extraction("intent", sid, s.message_id, packet, async (output, _key, acceptedPacket) => {
+        const confirmed = new Set();
+        if (output.intents.some((i) => i.notify)) {
+          const priorPolicies = acceptedPacket.candidates.flatMap((c) => { const policy = store.notifyPolicy(c.request, c.requestRevision); return policy ? [{ request: c.request, ...policy }] : []; });
+          const assessment = await extraction("consent", sid, s.message_id, { v: 1, packet: acceptedPacket, intents: output.intents, priorPolicies }, () => {});
+          for (const decision of assessment.decisions) if (decision.confirmed && targets.some((t) => t.targetId === output.intents[decision.intentIndex].notify?.targetId && t.environment === "test")) confirmed.add(decision.intentIndex);
+        }
+        const accepted = store.classify({ sessionId: sid, messageId: s.message_id, targetIds: targets.map((t) => t.targetId), intents: output.intents.map((i, index) => ({ kind: i.kind, span: i.span, ...(i.title != null ? { title: i.title } : {}), ...(i.requestId != null ? { requestId: i.requestId } : {}), ...(i.resolvesIntakeId != null && (i.kind !== "follow_up" || confirmed.has(index)) ? { resolvesIntakeId: i.resolvesIntakeId } : {}), notify: confirmed.has(index) ? i.notify : null })) });
         await adapters.delivery?.onClassification?.({ sessionId: sid, source: packet.source, intents: accepted });
       });
     }
@@ -98,8 +111,8 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
       if (!packet.requests.length) continue;
       await extraction("answer", sid, source.messageId, packet, (output, key) => store.saveAnswers({ key, sessionId: sid, source, answers: output.answers }));
     }
-    if (uncertain || store.hasUncertain(sid)) store.setTracking(sid, "partial", "Tracking needs clarification — continue in chat");
-    return uncertain || store.hasUncertain(sid);
+    if (store.hasUncertain(sid)) store.setTracking(sid, "partial", "Tracking needs clarification — continue in chat");
+    return store.hasUncertain(sid);
   }
   async function reconcile(sid) {
     const e = enrollment(sid);

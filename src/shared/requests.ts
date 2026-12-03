@@ -37,7 +37,8 @@ export interface RequestRead { v: 1; asOf: number; projectionRevision: number; t
 export interface RequestEvidenceItem { type: "evidence" | "attempt"; sequence: number; item: Record<string, unknown> }
 export interface RequestDetail extends RequestRow {
   objective: string; enrollment: { id: string; enabled: boolean; projectSlug: string };
-  priorAnswers: RequestAnswer[]; evidence: RequestEvidenceItem[]; nextEvidenceCursor: string | null; notifyPolicy: Record<string, unknown> | null;
+  priorAnswers: RequestAnswer[]; evidence: RequestEvidenceItem[]; nextEvidenceCursor: string | null; notifyPolicy: { enabled: boolean; sourceSpan: RequestSourceSpan; clarificationSpan?: RequestSourceSpan; requestRevision: number; targetId: string; condition: "verified" } | null;
+  sourceSpans?: RequestSourceSpan[];
 }
 export interface RequestDetailRead { v: 1; asOf: number; projectionRevision: number; tracking: RequestTracking; request: RequestDetail }
 export interface RequestPage<T> { v: 1; asOf: number; projectionRevision: number; items: T[]; nextCursor: string | null }
