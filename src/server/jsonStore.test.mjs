@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, stat, readdir, rm, writeFile, mkdir } from "node:fs/promises";
+import { mkdtemp, readFile, stat, readdir, rm, writeFile, mkdir, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readJsonSync, writeJsonAtomic } from "./jsonStore.mjs";
+import { readJsonSync, writeJsonAtomic, removeStaleTempFiles } from "./jsonStore.mjs";
 
 async function tmpDir() {
   const dir = await mkdtemp(join(tmpdir(), "manta-jsonstore-test-"));
@@ -86,5 +86,27 @@ test("writeJsonAtomic without a mode writes and is readable", async () => {
   const path = join(dir, "plain.json");
   await writeJsonAtomic(path, JSON.stringify({ hooks: [] }, null, 2));
   assert.deepEqual(readJsonSync(path, null), { hooks: [] });
+  await rm(dir, { recursive: true, force: true });
+});
+
+test("removeStaleTempFiles removes this store's old temp files only: not a fresh one, not another store's, not the store", async () => {
+  const dir = await tmpDir();
+  const path = join(dir, "store.json");
+  await writeFile(path, "{}");
+  const mk = async (name, ageMs) => {
+    const f = join(dir, name);
+    await writeFile(f, "partial");
+    const t = new Date(Date.now() - ageMs);
+    await utimes(f, t, t);
+  };
+  await mk("store.json.tmp-1-100-a", 3600_000);
+  await mk("store.json.tmp-1-101-b", 11 * 60_000);
+  await mk("store.json.tmp-1-102-c", 60_000);
+  await mk("other.json.tmp-1-100-a", 3600_000);
+  await mk("store.json.bak", 3600_000);
+  assert.equal(await removeStaleTempFiles(path), 2);
+  assert.deepEqual((await readdir(dir)).sort(), ["other.json.tmp-1-100-a", "store.json", "store.json.bak", "store.json.tmp-1-102-c"]);
+  assert.equal(await removeStaleTempFiles(path), 0, "nothing left to remove");
+  assert.equal(await removeStaleTempFiles(join(dir, "nowhere", "x.json")), 0, "no such folder: nothing was ever written");
   await rm(dir, { recursive: true, force: true });
 });

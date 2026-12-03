@@ -86,3 +86,29 @@ test("select() shapes what is shared (the jobs list out of the store object)", (
   assert.deepEqual(cache.get(path, []), [{ id: "x" }]);
   rmSync(dir, { recursive: true });
 });
+
+test("getStrict: a missing file is the fallback, every other failure throws, and a parse that is not a store throws from the same cached parse", () => {
+  const dir = mkdtempSync(join(tmpdir(), "snap-"));
+  const path = join(dir, "s.json");
+  let reads = 0;
+  const cache = createFileSnapshotCache({
+    select: (p) => (Array.isArray(p?.jobs) ? p.jobs : []),
+    validate: (p) => Array.isArray(p?.jobs),
+    readText: (f) => (reads++, readFileSync(f, "utf-8")),
+  });
+  assert.deepEqual(cache.getStrict(path, "EMPTY"), "EMPTY", "never written");
+  writeFileSync(path, "{ torn");
+  assert.throws(() => cache.getStrict(path, "EMPTY"), SyntaxError, "unreadable is not empty");
+  assert.equal(cache.get(path, "FALLBACK"), "FALLBACK", "the lenient reader still answers its fallback");
+  writeFileSync(path, JSON.stringify({ other: 1 }));
+  reads = 0;
+  assert.throws(() => cache.getStrict(path, "EMPTY"), /well-formed/);
+  assert.deepEqual(cache.get(path, "FALLBACK"), [], "what the lenient reader made of it");
+  assert.throws(() => cache.getStrict(path, "EMPTY"), /well-formed/);
+  assert.equal(reads, 1, "one parse served all three reads");
+  writeFileSync(path, JSON.stringify({ jobs: [{ id: "a" }, { id: "b" }] }));
+  const first = cache.getStrict(path, "EMPTY");
+  assert.equal(cache.getStrict(path, "EMPTY"), first);
+  assert.equal(cache.get(path, "FALLBACK"), first);
+  rmSync(dir, { recursive: true });
+});

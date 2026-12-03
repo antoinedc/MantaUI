@@ -16,8 +16,8 @@
 // did before each write).
 
 import { readFileSync, existsSync } from "node:fs";
-import { writeFile, rename, chmod, mkdir } from "node:fs/promises";
-import { dirname } from "node:path";
+import { writeFile, rename, chmod, mkdir, readdir, stat, unlink } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 
 // A FIFO single-writer mutex (a promise tail). `runExclusive(fn)` guarantees
 // that `fn` never overlaps another `fn` on the same mutex, in call order. Stores
@@ -91,4 +91,36 @@ export async function writeJsonAtomic(path, data, { mode } = {}) {
     }
     await rename(tmp, path);
   });
+}
+
+/**
+ * Delete the temp files `writeJsonAtomic` left beside `path` (`<name>.tmp-<pid>-<ms>-<n>`): a process killed between the write and the
+ * rename leaves one, and a big store leaves several MB each, for ever. Only files of THIS store's own naming and older than `olderThanMs`
+ * are removed (a write in flight, ours or a racing one, is never that old), and a file that can't be removed is reported and skipped.
+ * Returns how many were removed; never throws.
+ */
+export async function removeStaleTempFiles(path, { olderThanMs = 10 * 60_000, now = Date.now } = {}) {
+  const dir = dirname(path);
+  const prefix = `${basename(path)}.tmp-`;
+  let removed = 0;
+  let names;
+  try {
+    names = await readdir(dir);
+  } catch (e) {
+    if (e?.code !== "ENOENT") console.warn(`[jsonStore] couldn't list ${dir} for leftover temp files:`, e?.message ?? e);
+    return 0;
+  }
+  for (const name of names) {
+    if (!name.startsWith(prefix)) continue;
+    const file = join(dir, name);
+    try {
+      const st = await stat(file);
+      if (!st.isFile() || now() - st.mtimeMs < olderThanMs) continue;
+      await unlink(file);
+      removed++;
+    } catch (e) {
+      if (e?.code !== "ENOENT") console.warn(`[jsonStore] couldn't remove the leftover temp file ${file}:`, e?.message ?? e);
+    }
+  }
+  return removed;
 }

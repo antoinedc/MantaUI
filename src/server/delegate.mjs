@@ -39,7 +39,7 @@ import { statePath } from "../shared/paths.mjs";
 import { SPECIALIST_TASK_TOOLS } from "../shared/researchTools.mjs";
 import { ARCHITECT_TRIAL_TOOLS, ARCHITECT_SKILL_TOOLS } from "../shared/agentsShared.mjs";
 import { decisionLines, decisionFromForm, waitingLine, TASK_GONE, TASK_PAUSED } from "./taskDecision.mjs";
-import { readJsonSync, writeJsonAtomic, createMutex } from "./jsonStore.mjs";
+import { readJsonSync, writeJsonAtomic, createMutex, removeStaleTempFiles } from "./jsonStore.mjs";
 import { createFileSnapshotCache } from "./fileSnapshot.mjs";
 import {
   readProgressRecord as defaultReadProgress,
@@ -165,7 +165,8 @@ const PAUSE_KEEP_MS = 7 * 24 * 60 * 60_000;
 // explicit delete.
 const TERMINAL_RETENTION_MS = 7 * 24 * 60 * 60_000;
 const MAX_TERMINAL_JOBS = 50;
-const MAX_SUPERSEDED_PER_SESSION = 5;
+// Every continued round of a session is a new record and the one before it is `superseded`: only the live round's direct predecessor is
+// kept (the pair is what a rollback and the `continues` link need), and only while its successor is still in the store (applyRetention).
 // Activity-summary poller cadence (updates `activity` for running jobs only).
 const ACTIVITY_INTERVAL_MS = 10_000;
 // Sweeper cadence (matches capabilities.mjs SWEEP_INTERVAL_MS).
@@ -204,15 +205,27 @@ export async function loadJobsStrict(path = STORE_PATH) {
 
 // The shared, frozen, parsed job list for READ-ONLY callers (see fileSnapshot.mjs): re-read only when the file changed.
 // A caller that mutates the records and saves them must use `loadJobs` (its own fresh parse), never this.
-const jobsSnapshot = createFileSnapshotCache({ select: (parsed) => (Array.isArray(parsed?.jobs) ? parsed.jobs : []) });
+const jobsSnapshot = createFileSnapshotCache({
+  select: (parsed) => (Array.isArray(parsed?.jobs) ? parsed.jobs : []),
+  validate: (parsed) => Array.isArray(parsed?.jobs),
+});
 export async function loadJobsShared(path = STORE_PATH) {
   return jobsSnapshot.get(path, EMPTY_JOBS);
+}
+/**
+ * `loadJobsStrict` for READ-ONLY callers: the same shared snapshot, and the same refusal (a missing file is `[]`, anything else
+ * that isn't a well-formed store throws), so the lead's checks and the Needs you / Fleet / conversations reads stop re-parsing the
+ * whole file per call without ever reading an unreadable store as an empty one.
+ */
+export async function loadJobsStrictShared(path = STORE_PATH) {
+  return jobsSnapshot.getStrict(path, EMPTY_JOBS);
 }
 const EMPTY_JOBS = Object.freeze([]);
 export const jobsSnapshotStats = () => jobsSnapshot.stats;
 
 export async function saveJobs(jobs, path = STORE_PATH) {
-  await writeJsonAtomic(path, JSON.stringify({ jobs }, null, 2));
+  // compact: the file is read by programs only, and indenting it cost a third of its size
+  await writeJsonAtomic(path, JSON.stringify({ jobs }));
   jobsSnapshot.invalidate(path); // the shared snapshot too: an mtime can repeat within one clock tick
   ownerIndexCache.delete(path); // every in-process write drops the index (an mtime can repeat within one clock tick)
 }
@@ -669,7 +682,7 @@ function toWireRecord({ displayParentID: _retired, basePermission: _base, projec
 // a result that carries a raw record (start / continue / resume) goes out the way a listed one does
 const wireResult = (res) => (res && typeof res === "object" && res.job && typeof res.job === "object" ? { ...res, job: toWireRecord(res.job) } : res);
 
-export async function listJobs({ sessionID, sessionIDs } = {}, { load = loadJobs, readProgress = defaultReadProgress, jobViews = null } = {}) {
+export async function listJobs({ sessionID, sessionIDs } = {}, { load = loadJobsShared, readProgress = defaultReadProgress, jobViews = null } = {}) {
   const jobs = await load();
   // `sessionIDs` (auto-handoff §6.3): the whole replacement chain of the asked-for session.
   const wanted = Array.isArray(sessionIDs) ? new Set(sessionIDs) : null;
@@ -691,7 +704,7 @@ export async function listJobs({ sessionID, sessionIDs } = {}, { load = loadJobs
   );
 }
 
-export async function getJob(id, { load = loadJobs, readProgress = defaultReadProgress, jobViews = null } = {}) {
+export async function getJob(id, { load = loadJobsShared, readProgress = defaultReadProgress, jobViews = null } = {}) {
   const jobs = await load();
   const job = jobs.find((j) => j.id === id);
   if (!job) return null;
@@ -1275,6 +1288,9 @@ export const ADMIT_STORE_ERROR = "Couldn't read the task list; try again";
 // The store read of a registration that carries an `admit` check: strict (an unreadable store is a refusal, never an
 // empty list that gets saved over). A test-injected `load` is used as given; production has none and reads strictly.
 const admitLoader = (deps) => deps.loadStrict ?? (deps.load ? deps.load : loadJobsStrict);
+// The same strict read for a caller that only LOOKS (the lead's checks, Needs you, Fleet, conversations): production serves it from the
+// shared snapshot instead of parsing the whole file per call; it is frozen, so a registration — which saves what it read — keeps `admitLoader`.
+const readOnlyStrictLoader = (deps) => deps.loadStrict ?? (deps.load ? deps.load : () => loadJobsStrictShared(deps.storePath ?? STORE_PATH));
 
 // Run the caller's admission check under the jobs lock. A string refuses with it; a throw is a refusal too.
 async function runAdmit(admit, jobs, ...extra) {
@@ -1740,8 +1756,12 @@ export async function observeEvent(evt, deps = {}) {
   // A pause was requested and this running job's child just finished a tool: its
   // step boundary. Only the interrupt happens here — the child's raw
   // `interrupted` outcome is what parks the job (finishV2Job).
+  // Only a finished tool can be that boundary, and only a running job's own session can be pausing: both are known without the
+  // store (the event, and the live index of running jobs), so every other part update returns before touching it.
+  if (!isToolStepBoundary(evt?.properties?.part)) return;
+  if (deps.liveness && deps.liveness.jobIdOf(sid) == null) return;
   const job = (await load()).find((j) => j.childSessionID === sid && j.status === "running");
-  if (job?.pauseRequested && isToolStepBoundary(evt?.properties?.part)) {
+  if (job?.pauseRequested) {
     await interruptForPause(job, deps);
   }
 }
@@ -2046,7 +2066,7 @@ export async function sweepDelegateJobs(deps = {}) {
 // (its window belongs to the successor).
 async function persistRetention({ load, save, deps }, nowMs) {
   const peek = (await load()) ?? [];
-  if (peek.length === 0) return;
+  if (peek.length === 0) return { pruned: 0, slimmed: 0 };
   for (const j of applyRetention(peek, nowMs).pruned) {
     if (j.worktree) continue;
     await withSessionResources(j.childSessionID, async () => {
@@ -2054,13 +2074,75 @@ async function persistRetention({ load, save, deps }, nowMs) {
       if (!live.supersededBy) await closeJobWindowLocked(live, deps ?? {});
     });
   }
-  await jobsLock.runExclusive(async () => {
+  return jobsLock.runExclusive(async () => {
     const jobs = await load();
-    if (jobs.length === 0) return;
-    const { retained, pruned } = applyRetention(jobs, nowMs);
-    if (pruned.length === 0) return;
+    if (jobs.length === 0) return { pruned: 0, slimmed: 0 };
+    const { retained, pruned, slimmed } = applyRetention(jobs, nowMs);
+    if (pruned.length === 0 && slimmed === 0) return { pruned: 0, slimmed: 0 };
     await save(retained);
+    return { pruned: pruned.length, slimmed };
   });
+}
+
+/**
+ * Boot: bring a store written by an older release down to what the retention rules keep today (superseded copies, the fields a finished
+ * record no longer needs) and remove the temp files an interrupted write left beside it. The sweep does the same every minute; this
+ * makes the first read after an upgrade already small instead of waiting for it. Idempotent (a second run changes nothing) and never
+ * throws: a store that can't be read or written is reported and left exactly as it was.
+ */
+export async function compactJobsStore(deps = {}) {
+  const path = deps.storePath ?? STORE_PATH;
+  const load = deps.load ?? (() => loadJobs(path));
+  const save = deps.save ?? ((jobs) => saveJobs(jobs, path));
+  const sizeOf = () => {
+    try {
+      return statSync(path).size;
+    } catch {
+      return null; // no store yet
+    }
+  };
+  try {
+    const before = sizeOf();
+    const { pruned, slimmed } = await persistRetention({ load, save, deps }, (deps.now ?? Date.now)());
+    const leftovers = await removeStaleTempFiles(path);
+    if (pruned > 0 || slimmed > 0 || leftovers > 0) {
+      console.log(`[delegate] compacted the jobs store: ${pruned} records dropped, ${slimmed} slimmed, ${before ?? 0} → ${sizeOf() ?? 0} bytes, ${leftovers} leftover temp files removed`);
+    }
+    return { pruned, slimmed, leftovers };
+  } catch (e) {
+    console.warn("[delegate] compacting the jobs store failed (it is left as it was):", e?.message ?? e);
+    return { pruned: 0, slimmed: 0, leftovers: 0, error: String(e?.message ?? e) };
+  }
+}
+
+// What a record no longer needs once it has ended. Every field named here is read only while a record is LAUNCHING or paused (never by a
+// finished one), and a continued round's new record keeps its own copy of whatever it inherits:
+//   • `permission` — the ruleset the child session is CREATED with (launchDelegate); a finished record's child exists (a resume writes a
+//     recomputed one), and a continuation re-uses that child. It was the biggest field in the store (~11 KB a record, 81 distinct values).
+//   • `launch.text` — the opening prompt, resent only while the launch is unconfirmed (it repeats `prompt` and the task footer). `launch.messageId`
+//     / `continuation` / `model` stay: they say which message belongs to which round.
+// A record superseded by a confirmed successor is history, so it also drops what only a continuation or a resume of ITS OWN round could use
+// (`basePermission`, `projectPatterns`, `autonomyPolicy` — the successor inherited its own copies) and the progress strip.
+// `prompt` and `result` stay: they are the round's own text (the learner and the cards read them).
+const SUPERSEDED_DROPS = ["basePermission", "projectPatterns", "autonomyPolicy", "activity"];
+
+/**
+ * The slim form of a record, or the SAME object when there is nothing to drop. Pure; idempotent.
+ * @param {object} j
+ * @param {boolean} superseded  nothing can continue or resume THIS record any more (its successor is confirmed)
+ */
+export function slimJobRecord(j, superseded = false) {
+  if (!j || typeof j !== "object" || !isTerminal(j) || j.launchState !== "running") return j;
+  const dropKeys = ["permission", ...(superseded ? SUPERSEDED_DROPS : [])].filter((k) => j[k] !== undefined);
+  const trimLaunch = j.launch && typeof j.launch === "object" && (j.launch.text !== undefined || j.launch.restore !== undefined);
+  if (dropKeys.length === 0 && !trimLaunch) return j;
+  const out = { ...j };
+  for (const k of dropKeys) delete out[k];
+  if (trimLaunch) {
+    const { text: _t, restore: _r, ...keep } = j.launch;
+    out.launch = keep;
+  }
+  return out;
 }
 
 function applyRetention(jobs, nowMs) {
@@ -2073,26 +2155,12 @@ function applyRetention(jobs, nowMs) {
   // result has not been posted to its parent yet is never pruned either.
   // A superseded record's resources belong to its successor: `cleanedUp:false` never keeps it.
   const keeps = (j) => (j.cleanedUp === false && !j.supersededBy) || j.completionDelivery === "pending" || j.completionDelivery === "deferred";
-  const isTerm = (j) => j.status === "done" || j.status === "failed" || j.status === "stopped";
+  const isTerm = isTerminal;
   const pruned = new Set();
   for (const j of jobs) {
     if (isTerm(j) && j.finishedAt != null && j.finishedAt < cutoff && !keeps(j)) pruned.add(j.id);
   }
   let out = jobs.filter((j) => !pruned.has(j.id));
-  // Every resumed turn of a long-lived session is a new record; the superseded ones are history of ONE session,
-  // so they neither count toward the cap nor survive past the newest few per session.
-  const supersededBySession = new Map();
-  for (const j of out) {
-    if (!isTerm(j) || !j.supersededBy) continue;
-    const list = supersededBySession.get(j.childSessionID) ?? [];
-    list.push(j);
-    supersededBySession.set(j.childSessionID, list);
-  }
-  for (const list of supersededBySession.values()) {
-    list.sort((a, b) => (b.finishedAt ?? 0) - (a.finishedAt ?? 0));
-    for (const j of list.slice(MAX_SUPERSEDED_PER_SESSION)) if (!keeps(j)) pruned.add(j.id);
-  }
-  out = out.filter((j) => !pruned.has(j.id));
   const terminal = out.filter((j) => isTerm(j) && !j.supersededBy);
   if (terminal.length > MAX_TERMINAL_JOBS) {
     const sorted = [...terminal].sort((a, b) => (a.finishedAt ?? 0) - (b.finishedAt ?? 0));
@@ -2105,7 +2173,46 @@ function applyRetention(jobs, nowMs) {
     for (const id of dropped) pruned.add(id);
     out = out.filter((j) => !dropped.has(j.id));
   }
-  return { retained: out, pruned: jobs.filter((j) => pruned.has(j.id)) };
+  // Every resumed turn of a long-lived session is a new record; the superseded ones are history of ONE session, so they never count
+  // toward the cap. One survives per session — the record that came right before the live one, which a rollback hands back — and only
+  // while the record that superseded it is still here: a superseded record whose successor is gone is a leftover nothing links to.
+  // (Pruned until nothing changes, so ONE pass leaves a store a second pass would not touch, whatever order the records finished in.)
+  const remaining = new Set(out.map((j) => j.id));
+  const supersededRecords = out.filter((j) => isTerm(j) && j.supersededBy);
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const j of supersededRecords) {
+      if (pruned.has(j.id) || keeps(j) || remaining.has(j.supersededBy)) continue;
+      pruned.add(j.id);
+      remaining.delete(j.id);
+      changed = true;
+    }
+  }
+  const supersededBySession = new Map();
+  for (const j of supersededRecords) {
+    if (pruned.has(j.id)) continue;
+    const list = supersededBySession.get(j.childSessionID) ?? [];
+    list.push(j);
+    supersededBySession.set(j.childSessionID, list);
+  }
+  for (const list of supersededBySession.values()) {
+    const superseded = new Set(list.map((j) => j.id));
+    const newest = (a, b) => (b.finishedAt ?? 0) - (a.finishedAt ?? 0) || (b.attempt ?? 1) - (a.attempt ?? 1);
+    // the one whose successor is not itself superseded is the live round's predecessor; failing that, the newest
+    const keeper = [...list].sort(newest).find((j) => !superseded.has(j.supersededBy)) ?? [...list].sort(newest)[0];
+    for (const j of list) if (j !== keeper && !keeps(j)) pruned.add(j.id);
+  }
+  out = out.filter((j) => !pruned.has(j.id));
+  // slim what is left (a superseded record only when its successor has confirmed its launch: until then a rollback restores it whole)
+  const live = new Map(out.map((j) => [j.id, j]));
+  let slimmed = 0;
+  const retained = out.map((j) => {
+    const successor = j.supersededBy ? live.get(j.supersededBy) : null;
+    const next = slimJobRecord(j, !!successor && successor.launchState === "running");
+    if (next !== j) slimmed++;
+    return next;
+  });
+  return { retained, pruned: jobs.filter((j) => pruned.has(j.id)), slimmed };
 }
 
 export function startSweeper(deps = {}, { intervalMs = SWEEP_INTERVAL_MS } = {}) {
@@ -6388,10 +6495,10 @@ export function createDelegateEngine(baseDeps) {
     }
   }
   const deps = { ...baseDeps, liveness, jobViews, livenessLog: baseDeps.livenessLog ?? null, lifecycleGet: (sid) => lifecycle.get(sid), onSubagentClaim: noteClaim };
-  // Every running job is known to the index before the first event can arrive for it.
-  Promise.resolve()
+  // Every running job is known to the index before the first event can arrive for it. (The events that decide from the index wait for this.)
+  const liveReady = Promise.resolve()
     .then(async () => liveness.syncRoots((await (deps.load ?? loadJobs)()) ?? []))
-    .catch(() => {});
+    .catch((e) => console.warn("[delegate] couldn't prime the live index of running jobs:", e?.message ?? e));
   const activeReconciler = createActiveSessionReconciler(deps);
 
   async function adoptCandidate(childId) {
@@ -6449,6 +6556,11 @@ export function createDelegateEngine(baseDeps) {
     const sid = raw.data?.sessionID;
     const type = raw.type;
     const outcome = rawOutcome(type);
+    // Every session of the box — hidden one-shots, chats, subagents — raises these events; only a running job's own session or one of its
+    // wrapped descendants matters, and both are known without the store (the live index of running jobs, the descendant index). The sweep
+    // re-checks every running job from opencode's own state, so an event this skips costs a minute at worst, never a job.
+    await liveReady;
+    if (liveness.jobIdOf(sid) == null && !treeIndex.has(sid)) return;
     const jobs = await (deps.load ?? loadJobs)();
     for (const job of jobs) {
       if (job.status !== "running" || !job.childSessionID) continue;
@@ -6542,6 +6654,7 @@ export function createDelegateEngine(baseDeps) {
     resumeJob: (id) => resumeJob(id, deps),
     runningJobCount: () => runningJobCount(deps),
     reconcileJobsOnBoot: () => reconcileJobsOnBoot(deps),
+    compactStore: () => compactJobsStore(deps),
     // Boot / (re)connect: the authoritative re-check of every unfinished V2 job
     // and the retry of every result not yet posted to its parent.
     reconcileV2: async () => {
@@ -6622,7 +6735,7 @@ export function createDelegateEngine(baseDeps) {
     // Read-only callers only (the shared, frozen snapshot): anything that mutates + saves must use its own fresh `load`.
     loadRecords: async () => (await (deps.load ?? (() => loadJobsShared(deps.storePath ?? STORE_PATH)))()) ?? [],
     /** The raw job records, throwing when the store can't be read (a missing file is `[]`) — the lead's checks use it. */
-    loadRecordsStrict: async () => (await admitLoader(deps)()) ?? [],
+    loadRecordsStrict: async () => (await readOnlyStrictLoader(deps)()) ?? [],
     /**
      * Is `sessionId` the child session of a Manta-owned job (a record that is not merely observed and whose result Manta posts)? `"live"`
      * while that job runs or is paused, `"ended"` once every record for the session is done / failed / stopped, `"none"` when it is no job's.
@@ -6634,7 +6747,7 @@ export function createDelegateEngine(baseDeps) {
       const liveId = liveness.jobIdOf(sessionId);
       if (liveId && liveness.get(liveId)?.owner === "manta") return "live";
       if (memoryOnly) return null;
-      const mine = ((await admitLoader(deps)()) ?? []).filter((j) => j?.childSessionID === sessionId && j.origin !== "observed" && completionOwnerOf(j) === "manta");
+      const mine = ((await readOnlyStrictLoader(deps)()) ?? []).filter((j) => j?.childSessionID === sessionId && j.origin !== "observed" && completionOwnerOf(j) === "manta");
       if (mine.length === 0) return "none";
       return mine.every(isTerminal) ? "ended" : "live";
     },
