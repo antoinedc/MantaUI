@@ -49,6 +49,7 @@ export const tools: ToolDef[] = [
         sessionID: context.sessionID,
         ttlHours: args.ttlHours,
         messageID: context.messageID,
+        callID: context.callID,
         notify: args.notify === true,
       });
       const ttl =

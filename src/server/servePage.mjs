@@ -110,8 +110,8 @@ export function resolveExpiresAt(ttlHours, now = Date.now()) {
 // ---------------------------------------------------------------------------
 
 export async function registerPage(
-  { subdomain, filePath, ttlHours, sessionID },
-  { load = loadPages, save = savePages, publish, baseUrl } = {},
+  { subdomain, filePath, ttlHours, sessionID, messageID, callID },
+  { load = loadPages, save = savePages, publish, baseUrl, deliveryCapture } = {},
 ) {
   if (!subdomain || !isValidSubdomain(subdomain)) {
     return {
@@ -134,9 +134,14 @@ export async function registerPage(
     };
   }
 
+  const capture = deliveryCapture ? await deliveryCapture.prepare({
+    tool: "serve_page", input: { subdomain, filePath, ttlHours },
+    filePath, sessionID, messageID, callID,
+  }) : null;
+  const sourcePath = capture?.path ?? filePath;
   // Source file must exist and be a regular file.
   try {
-    const s = await stat(filePath);
+    const s = await stat(sourcePath);
     if (!s.isFile()) {
       return { ok: false, error: `"${filePath}" is not a regular file` };
     }
@@ -155,16 +160,18 @@ export async function registerPage(
   const expiresAt = ttlResult.expiresAt;
 
   const pageFile = resolvePageFile(subdomain);
+  const pages = load();
+  const existingIdx = pages.findIndex((p) => p.subdomain === subdomain);
+  const publicationId = existingIdx >= 0 ? pages[existingIdx].id : genId();
+  if (capture) capture.notePublication({ publicationId });
 
   // Copy source into stable directory.
   await mkdir(dirname(pageFile), { recursive: true });
-  await copyFile(filePath, pageFile);
+  await copyFile(sourcePath, pageFile);
 
   // Update registry: replace existing entry for this subdomain.
-  const pages = load();
-  const existingIdx = pages.findIndex((p) => p.subdomain === subdomain);
   const entry = {
-    id: existingIdx >= 0 ? pages[existingIdx].id : genId(),
+    id: publicationId,
     subdomain,
     filePath,
     sessionID: sessionID ?? null,
@@ -177,6 +184,7 @@ export async function registerPage(
     pages.push(entry);
   }
   await save(pages);
+  if (capture) await capture.complete({ expiresAt, publicationId: entry.id });
 
   if (publish) publish({ kind: "servePage.updated" });
 
@@ -190,12 +198,17 @@ export async function registerPage(
 
 export async function unregisterPage(
   subdomain,
-  { load = loadPages, save = savePages, publish } = {},
+  { load = loadPages, save = savePages, publish, deliveryCapture } = {},
 ) {
   const pages = load();
   const filtered = pages.filter((p) => p.subdomain !== subdomain);
   const deleted = filtered.length < pages.length;
   if (deleted) {
+    // Invalidate before changing the mutable registry: a crash can leave a
+    // public page to clean up, never an old private ticket reading stopped bytes.
+    if (deliveryCapture) {
+      for (const entry of pages.filter((p) => p.subdomain === subdomain)) await deliveryCapture.stopPublication(entry.id, entry.subdomain);
+    }
     await save(filtered);
     // Remove the page directory.
     try {

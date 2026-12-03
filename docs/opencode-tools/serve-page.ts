@@ -94,6 +94,8 @@ export const serve_page = tool({
       filePath: args.filePath,
       ttlHours: args.ttlHours,
       sessionID: context.sessionID,
+      messageID: context.messageID,
+      callID: (context as typeof context & { callID?: string }).callID,
     });
     const ttl = args.ttlHours != null
       ? args.ttlHours === 0

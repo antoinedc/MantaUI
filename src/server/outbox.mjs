@@ -150,14 +150,21 @@ async function statRow(path, name, sessionID, now) {
 export async function pushArtifact(
   filePath,
   sessionID,
-  { root = defaultOutboxRoot(), ttlHours, messageID, media, announce } = {},
+  { root = defaultOutboxRoot(), ttlHours, messageID, callID, media, announce, deliveryCapture } = {},
 ) {
   if (!sessionID || typeof sessionID !== "string" || !sessionID.trim()) {
     return { ok: false, error: "sessionID is required" };
   }
+  // The integration registrar verifies the real tool call before capturing.
+  // Media is a different surface and is never inferred as a request output.
+  const capture = !media && deliveryCapture ? await deliveryCapture.prepare({
+    tool: "send_file", input: { path: filePath, ttlHours, notify: announce === true },
+    filePath, sessionID, messageID, callID,
+  }) : null;
+  const sourcePath = capture?.path ?? filePath;
   let src;
   try {
-    src = await stat(filePath);
+    src = await stat(sourcePath);
     if (!src.isFile()) return { ok: false, error: `"${filePath}" is not a regular file` };
   } catch {
     return { ok: false, error: `Source file "${filePath}" not found or not readable` };
@@ -166,7 +173,7 @@ export async function pushArtifact(
   const destDir = join(root, sessionID);
   await mkdir(destDir, { recursive: true });
   const dest = join(destDir, safe);
-  await copyFile(filePath, dest);
+  await copyFile(sourcePath, dest);
   const msgId =
     typeof messageID === "string" && messageID.trim() ? messageID : null;
   // Always (re)write the sidecar: a re-push of a same-named file is a new
@@ -184,6 +191,7 @@ export async function pushArtifact(
     await writeSidecar(sidecarPath(dest), meta);
   }
   const row = await statRow(dest, safe, sessionID, Date.now());
+  if (capture) await capture.complete({ expiresAt: row.expiresAt });
   return { ok: true, row };
 }
 

@@ -103,6 +103,7 @@ export const send_file = tool({
       sessionID: context.sessionID,
       ttlHours: args.ttlHours,
       messageID: context.messageID,
+      callID: (context as typeof context & { callID?: string }).callID,
       notify: args.notify === true,
     });
     const ttl =

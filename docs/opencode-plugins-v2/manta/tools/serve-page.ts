@@ -50,6 +50,8 @@ export const tools: ToolDef[] = [
         filePath: args.filePath,
         ttlHours: args.ttlHours,
         sessionID: context.sessionID,
+        messageID: context.messageID,
+        callID: context.callID,
       });
       const ttl =
         args.ttlHours != null ? (args.ttlHours === 0 ? "no expiry" : `${args.ttlHours}h`) : "24h";
