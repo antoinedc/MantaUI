@@ -7,15 +7,16 @@ import { FleetPage } from "../../src/renderer/agents/FleetPage";
 import { OPEN_TRACKING, RequestAnnotation, RequestChatStatus, RequestsChatBoundary } from "../../src/renderer/requests/RequestsChat";
 import type { OpencodeMessage } from "../../src/shared/types";
 const fleetHints = new Set<() => void>(), streams = new Set<(ev: { sub: string }) => void>();
+const realServer = new URLSearchParams(location.search).has("real");
 const subscribe = <T,>(set: Set<T>, f: T) => { set.add(f); return () => set.delete(f); };
 window.api = new Proxy({
-  agentsList: async () => [], agentsProjects: async () => [{ slug: "fixture", name: "Fixture table" }],
+  agentsList: async () => [], agentsProjects: async () => [{ slug: realServer ? "fixture-0123456789" : "fixture", name: "Fixture table" }],
   onAgentFleet: (f: () => void) => subscribe(fleetHints, f),
   onStreamEvent: (f: (ev: { sub: string }) => void) => subscribe(streams, f),
   revealInFolder: (path: string) => (window as unknown as { testReveal: (p: string) => Promise<void> }).testReveal(path),
 }, { get(target, prop) { if (prop in target) return target[prop as keyof typeof target]; return String(prop).startsWith("on") ? () => () => {} : async () => null; } }) as unknown as typeof window.api;
 window.__mantaPreload = { requestViewerGuard: true, onRequestViewerEscape: (window as unknown as { testNativeBridge: { onEscape: (cb: () => void) => () => void } }).testNativeBridge?.onEscape, downloadRequestFile: (input) => (window as unknown as { testDownload: (i: unknown) => Promise<string> }).testDownload(input) } as typeof window.__mantaPreload;
-localStorage.setItem("manta_server", "https://box.example"); localStorage.setItem("manta_token", "isolated-fixture-token");
+localStorage.setItem("manta_server", realServer ? location.origin : "https://box.example"); localStorage.setItem("manta_token", "isolated-fixture-token");
 document.documentElement.dataset.theme = "light";
 useStore.getState().setConnectionState({ state: "connected" });
 (window as unknown as { requestTest: unknown }).requestTest = { hint: () => fleetHints.forEach((f) => f()), reconnect: () => { useStore.getState().beginRunConnection(); streams.forEach((f) => f({ sub: "resync" })); } };

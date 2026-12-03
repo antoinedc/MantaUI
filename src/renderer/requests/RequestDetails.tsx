@@ -60,10 +60,11 @@ export function RequestDetails({ request, onClose, delivery }: { request: Reques
 function notificationLabel(state: RequestRow["notify"]["state"]) {
   return ({ none: "", pending: "Completion notification pending", sending: "Completion notification pending", accepted: "Completion accepted by the router · device receipt not confirmed", send_unknown: "Completion delivery couldn't be confirmed", failed: "Completion notification not delivered", suppressed: "Completion notification suppressed · not delivered" })[state];
 }
-function EvidenceEntry({ item }: { item: JournalItem }) {
+function EvidenceEntry({ item: entry }: { item: JournalItem }) {
+  const item = entry.item;
   return <div className="request-row">
     <h3>{item.kind ?? item.stage ?? "Attempt"}</h3><p>{item.summary ?? item.status}</p>
-    <p className="request-meta">Revision {item.requestRevision} · {item.actor ?? item.type}{item.attemptId ? ` · ${item.attemptId}` : ""}</p>
+    <p className="request-meta">Revision {item.requestRevision} · {item.actor ?? item.agent ?? entry.type}{item.attemptId ? ` · ${item.attemptId}` : ""}</p>
     <p className="request-meta"><ReportTime at={item.sourceCompletedAt ?? item.sourceCreatedAt} />{item.observedAt != null && <> · <ReportTime at={item.observedAt} label="Observed" /></>}</p>
     {item.recordedAt != null && <p className="request-meta"><ReportTime at={item.recordedAt} label="Recorded" /></p>}
     {(item.sourceAvailable === false || item.availability === "missing") && <p>Source no longer available</p>}
@@ -102,7 +103,7 @@ function Journal<T>({ request, channel, revision, render }: { request: RequestRe
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
   return <div aria-busy={busy}>
-    {page?.items.map((item, index) => <div key={String((item as { id?: string; attemptId?: string }).id ?? (item as { attemptId?: string }).attemptId ?? index)}>{render(item)}</div>)}
+    {page?.items.map((item, index) => <div key={String((item as { id?: string }).id ?? (item as { sequence?: number }).sequence ?? index)}>{render(item)}</div>)}
     {page?.items.length === 0 && <p>No recorded entries</p>}
     {busy && <p>Loading entries…</p>}
     {error && <p role="alert" className="request-error">{error}</p>}

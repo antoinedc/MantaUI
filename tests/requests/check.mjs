@@ -69,7 +69,7 @@ try {
       else if (channel === "requests:viewer-status") value = { v: 1, state: off ? "revoked" : "served", error: null };
       else if (channel === "requests:detail") value = { v: 1, projectionRevision: revision, asOf: 10, tracking: { state: off ? "off" : "current", message: null }, request: { ...rows.find(r => r.request.requestId === input.request.requestId), objective: "Make a self-contained table", enrollment: { id: "enr1", enabled: !off, projectSlug: "fixture" } } };
       else if (channel === "requests:history") value = { v: 1, projectionRevision: revision, asOf: 10, items: [mockup.currentAnswer], nextCursor: null };
-      else if (channel === "requests:evidence") value = { v: 1, projectionRevision: revision, asOf: 10, items: [{ type: "evidence", id: "ev1", requestRevision: 1, kind: "review", summary: "C1 needs changes", availability: "available", payload: { verdict: "changes-required", reviewedTreeShaBefore: "tree-C1", reviewedTreeShaAfter: "tree-C1" } }], nextCursor: null };
+      else if (channel === "requests:evidence") value = { v: 1, projectionRevision: revision, asOf: 10, items: [{ type: "evidence", sequence: 1, item: { id: "ev1", requestRevision: 1, kind: "review", summary: "C1 needs changes", availability: "available", payload: { verdict: "changes-required", reviewedTreeShaBefore: "tree-C1", reviewedTreeShaAfter: "tree-C1" } } }], nextCursor: null };
       else { if (fail) return route.fulfill({ status: 503, json: { v: 1, ok: false, code: "unavailable", error: "Unavailable" } }); value = { ...report(rows, revision), tracking: { state: off ? "off" : "current", message: null } }; }
       return route.fulfill({ json: { result: value } });
     });

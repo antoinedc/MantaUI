@@ -59,7 +59,7 @@ it("detects a stale evidence cursor without appending mixed reports and preserve
     const input = JSON.parse(String(init?.body)).args[0];
     if (String(url).includes("requests%3Adetail")) return json({ v: 1, projectionRevision: 1, asOf: 10, tracking: { state: "current", message: null }, request: { ...mockup, objective: "Make a table", enrollment: { id: "enr1", enabled: true, projectSlug: "fixture" } } });
     if (input.cursor) return new Response(JSON.stringify({ v: 1, ok: false, code: "stale_cursor" }), { status: 409 });
-    return json({ v: 1, projectionRevision: 1, asOf: 10, items: [{ type: "evidence", id: "ev1", requestRevision: 1, kind: "review", summary: "First evidence page" }], nextCursor: "signed-page-2" });
+    return json({ v: 1, projectionRevision: 1, asOf: 10, items: [{ type: "evidence", sequence: 1, item: { id: "ev1", requestRevision: 1, kind: "review", summary: "First evidence page" } }], nextCursor: "signed-page-2" });
   });
   h = mount(<div className="request-list"><RequestCard row={mockup} /></div>);
   const click = async (label: string) => { await act(async () => { [...document.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent === label)!.click(); }); await h!.flush(); };

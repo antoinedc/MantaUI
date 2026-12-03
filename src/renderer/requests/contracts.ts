@@ -34,10 +34,13 @@ export type ReadMeta = { v: 1; asOf: number; projectionRevision: number };
 export type RequestRead = ReadMeta & { tracking: Tracking; requests: RequestRow[]; nextCursor: string | null };
 export type Enrollment = { id: string; sessionIds: string[]; projectSlug: string; enabled: boolean; sinceMessageId: string | null; sinceAt: number };
 export type JournalItem = {
-  type: "evidence" | "attempt"; id?: string; sequence?: number; requestRevision: number; attemptId?: string;
-  kind?: string; stage?: string; actor?: string; status?: string; summary?: string; availability?: string;
-  sourceCreatedAt?: number | null; sourceCompletedAt?: number | null; observedAt?: number; recordedAt?: number;
-  sourceAvailable?: boolean; payload?: Record<string, unknown>;
+  type: "evidence" | "attempt"; sequence: number;
+  item: {
+    id?: string; requestRevision: number; attemptId?: string;
+    kind?: string; stage?: string; actor?: string; agent?: string; status?: string; summary?: string; availability?: string;
+    sourceCreatedAt?: number | null; sourceCompletedAt?: number | null; observedAt?: number; recordedAt?: number;
+    sourceAvailable?: boolean; payload?: Record<string, unknown>;
+  };
 };
 export type Detail = RequestRow & {
   enrollment: Pick<Enrollment, "id" | "enabled" | "projectSlug">; objective: string;
