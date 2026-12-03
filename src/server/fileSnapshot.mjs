@@ -16,7 +16,8 @@
 // (the walk of a whole 8 MB tree costs about as much as the parse it is saving). A caller that mutates and saves must NOT
 // use a snapshot — it keeps its own fresh parse.
 //
-// A missing, unreadable or unparseable file answers `fallback` and is never cached (same as readJsonSync).
+// A missing, unreadable or unparseable file answers `fallback` and is never cached (same as readJsonSync). `getStrict` is the same read for a
+// caller that must not mistake an unreadable store for an empty one: a missing file is still `fallback`, anything else throws.
 
 import { readFileSync, statSync } from "node:fs";
 
