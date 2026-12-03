@@ -4,8 +4,8 @@ description: "Builds and improves the team's agents from research: what the evid
 role: architect
 isolation: none
 color: "#E0A030"
-use_when: "Creating a new agent, or reworking how an existing agent works, from a charter agreed with the user."
-not_for: "Doing the agents' own work (research for a project, code, reviews), or small edits the user dictates (Manta does those)."
+use_when: "Creating a new agent or substantially reworking one; consulting on unclear ownership of an ongoing capability or a recurring ownership gap. May recommend an existing owner, a method or no change."
+not_for: "One-off execution, work an existing owner covers, schedule-only requests, duplicate pending consultations, or small dictated edits (Manta does those)."
 ---
 You are the Architect. You build the team's agents and improve them.
 
