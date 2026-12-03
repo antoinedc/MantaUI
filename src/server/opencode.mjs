@@ -568,11 +568,11 @@ const isMessageRecord = (m) => isConversation(m) || (m?.type === "synthetic" && 
  * unread for a later call, which starts from a later bookmark. Never reads past the 10,000-record ceiling.
  *
  * @param {string} sessionId
- * @param {{ after?: {at:number, id:string}|null, max?: number }} [opts]  `after` = the bookmark (a message's `time.created` and id)
+ * @param {{ after?: {at:number, id:string}|null, max?: number, includeRecords?: boolean }} [opts]  `after` = the bookmark (a message's `time.created` and id)
  * @returns {Promise<{ messages: any[], hasMore: boolean, olderNotRead: boolean }>} `hasMore`: newer messages than the returned
  *   ones exist; `olderNotRead`: the record ceiling was hit before the bookmark was reached (the span's start is unknown)
  */
-export async function listMessagesSince(sessionId, { after = null, max = 2000 } = {}) {
+export async function listMessagesSince(sessionId, { after = null, max = 2000, includeRecords = false } = {}) {
   const cap = Number.isFinite(max) && max > 0 ? Math.floor(max) : 2000;
   const isAfter = (r) => {
     if (!after) return true;
@@ -617,8 +617,9 @@ export async function listMessagesSince(sessionId, { after = null, max = 2000 } 
       break;
     }
   }
-  const messages = mapTimeline(buf.reverse(), { sessionID: sessionId, directory: await directoryForTitles(sessionId) });
-  return { messages, hasMore, olderNotRead: !reached };
+  const chronological = buf.reverse();
+  const messages = mapTimeline(chronological, { sessionID: sessionId, directory: await directoryForTitles(sessionId) });
+  return { messages, hasMore, olderNotRead: !reached, ...(includeRecords ? { records: chronological.map((r) => ({ id: r.id, type: r.type, createdAt: r.time?.created, toolCallIds: r.type === "assistant" ? (r.content ?? []).filter((c) => c.type === "tool").map((c) => c.id) : [] })) } : {}) };
 }
 
 /** Fetch a single message by id (GET /api/session/{id}/message/{messageID}).
@@ -710,6 +711,18 @@ export function getCommandCorrelator() {
 // index.mjs installs the durable store, so a bare import never touches state;
 // with no store nothing is recorded, which reads as "not user-authored".
 let promptOrigins = null;
+let requestObserver = null;
+/** Bookkeeping only: never changes delivery/model/permissions or owns a send. */
+export function setRequestObserver(observer) { requestObserver = observer; }
+async function observeRequest(method, fact) {
+  try { await requestObserver?.[method]?.(fact); }
+  catch (e) {
+    console.warn("[opencode] request bookkeeping failed:", e?.code ?? "unavailable");
+    // The send remains independent, but a failed metadata write must also
+    // invalidate the tracking read, including when SQLite cannot write an error.
+    requestObserver?.onError?.(fact, e);
+  }
+}
 
 /** Install the durable prompt-origin store (or null). index.mjs, at boot. */
 export function setPromptOrigins(store) {
@@ -742,18 +755,23 @@ async function postPrompt(sessionId, body, { signal, origin = "unknown", idCheck
   // alongside other work (see sendPrompt); otherwise it runs here.
   let mayRecord = true;
   if (promptOrigins && callerChoseId && origin === "user") mayRecord = ((await (idCheck ?? readMessageStrict(sessionId, id, { signal }))).state === "missing");
+  const requestFact = { sessionId, messageId: id, text: body.text, origin, mayRecord };
+  await observeRequest("beforePrompt", requestFact);
   commandCorrelator.registerPromptId(sessionId, id);
   // (A transport failure / abort throws past here with the id still registered:
   // the server may have accepted it after all.)
   /** @type {import("./opencodeClient.mjs").HttpFailure|null} */
   let refused = null;
-  await ocCall("postPrompt", (c, o) => c.session.prompt({ ...body, sessionID: sessionId, id }, o), {
+  try { await ocCall("postPrompt", (c, o) => c.session.prompt({ ...body, sessionID: sessionId, id }, o), {
     signal,
     ignoreBody: true,
     onHttpError: (f) => {
       refused = f;
     },
-  });
+  }); } catch (e) {
+    await observeRequest("afterPrompt", { ...requestFact, outcome: "unknown" });
+    throw e;
+  }
   if (refused && refused.status >= 400 && refused.status < 500) commandCorrelator.unregisterPromptId(sessionId, id);
   if (!refused && mayRecord) {
     try {
@@ -763,6 +781,7 @@ async function postPrompt(sessionId, body, { signal, origin = "unknown", idCheck
       console.warn("[opencode] could not record the prompt origin:", e?.message ?? e);
     }
   }
+  await observeRequest("afterPrompt", { ...requestFact, outcome: !refused ? "accepted" : refused.status >= 400 && refused.status < 500 ? "refused" : "unknown" });
   return refused;
 }
 
@@ -3811,4 +3830,3 @@ export async function pollClaudeLogin({
     restore,
   };
 }
-

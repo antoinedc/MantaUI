@@ -1,10 +1,73 @@
-# Request pilot persistence checkpoint — not a shipped feature
+# Request pilot backend — not the combined shipped feature
 
-This directory is an **internal, unwired implementation checkpoint** for
+This directory implements request persistence and the **live A bookkeeping backend** for
 `docs/superpowers/specs/2026-12-03-request-centric-fleet-pilot.md`.
-It does not make the box advertise `answers:true` or `delivery:true`.
-Neither founder script A nor B can run from this checkpoint. Do not merge or
-release it as the combined pilot.
+The box advertises `answers:true` when its store is available, but not
+`delivery:true` without a registered delivery adapter. Private viewing remains
+unsupported until its adapter is installed. This is not a matched, installed
+founder A/B candidate; do not merge or release it as the combined pilot.
+
+## Runtime and integration ownership
+
+`index.mjs` creates one engine, installs it at the real OpenCode prompt
+chokepoint, passes it to the existing RPC map, observes canonical events before
+the mapped event pump, and repairs on OpenCode reconnect and a bounded 60 s
+sweep. Handoff's verified successor callback extends the enrollment chain.
+`opencode:prompt` reserves a stable message ID before ordinary admission;
+positive origin and acceptance are distinct from canonical delivery.
+Attribution never blocks a subsequent ordinary send or launches a job.
+
+`engine.mjs` owns enrollment, chronological intake/extraction, completed and
+unfinished source snapshots, answer bundles and receipt association.
+`routes.mjs` owns authenticated `requests:*` RPC validation and model-only
+context/observation routing; the existing box auth gate is unchanged.
+`src/shared/requests.ts` and optional methods in `src/shared/api.ts` define
+the shared client read contracts. Client transport/rendering is separate.
+
+All model input/output is AJV-validated and bounded. Model packets use the
+configured cheap writer and existing provider signing, not project-summary
+refresh or a delegate. A successful answer freezes its candidate context;
+receipt ordering and source/input hashes are stable across reopens. Original
+producer identity is retained. Canonical assistant tool-call IDs plus a
+verified consumed-human segment, not a mapper parent ID or latest filename,
+make an ordinary receipt eligible for attribution. Unfinished assistant IDs
+are explicitly reread after the chronological scan has passed them.
+
+### Registration seams for independent workers
+
+The engine returned by `createRequestsEngine` exposes:
+
+- `registerAdapters({artifacts?,delivery?})`: installs in-process trusted
+  adapters. There is deliberately no HTTP/model registration endpoint.
+- `registerReceipt(receipt)`: trusted capture only, **after** the artifact
+  worker independently verifies the actual tool call/inputs and commits its
+  immutable bytes. Producer keys and hashes are immutable; bound attempt
+  ownership is checked again. It schedules ordinary answer association.
+- `receiptForRequest({request,receiptId,requestRevision,historical?})`:
+  membership/current-revision lookup for authenticated resolve/content.
+  The artifact worker still checks expiry, bytes/hash, ticket/auth epoch,
+  safe filenames and authorization. This read is not a viewer ticket.
+- `store`: internal trusted collectors may use existing operation/evidence
+  APIs; never expose those write APIs to unverified tool input.
+- `adapter(name)`: unavailable adapters refuse with safe `503`, not fake
+  success. `stop()` cancels bookkeeping retry timers for isolated tests.
+
+Artifact adapter methods are `viewerCapabilities()`,
+`viewerStatus({request,viewId})` and `handle(req,res,url,service)`. Its handler
+owns only `/api/requests/*` resolve/content/view routes, returning a handled
+boolean. Delivery adapter methods are `supported`,
+`onClassification({sessionId,source,intents})`, `observe(body)` and
+`targetView(input)`. The classification hook is advisory and must dedupe
+using the issued source/request identities. Delivery integration must sweep
+durable sources/operations on reconnect: a crash after classification commits
+can precede this callback. It is not a launch or recovery authority.
+
+These are registration seams, **not installed modules**. Integration must
+register the independently implemented workers in `index.mjs`; narrowly
+wire the validated viewer-ticket auth exemption/no-CORS/redaction there;
+add delivery projection/notification fields from trusted observations; and
+extend intent packets with target/notification/clarification semantics before
+advertising combined delivery support. No viewer route is auth-exempt now.
 
 ## Implemented here
 
@@ -36,18 +99,20 @@ In particular, `recordEvidence` is not a trusted runner, snapshot collector,
 review tool-call verifier or deployment gate. Storing a build/deployment/
 verification record currently makes **no** "working" projection.
 
-The read values here are internal persistence values, **not** the complete
-§8 `RequestRead`/`RequestDetail` wire contract. List/context pagination, unified
-attempt/evidence sequencing, full shared schemas and read transactions still
-need completion before a route can expose them. The schema version is a
-development version, not an installed release manifest.
+Legacy store helpers (`list`, `detail`, `evidencePage`) remain internal.
+Public `readList`, `readDetail`, `readHistory`, `readEvidence` use the v1 wire
+shape, pinned watermark/signed cursors and one attempt/evidence sequence.
+The schema version is a development version, not an installed release manifest.
+New integration tests exercise ordinary RPC/admission seams and the real V2
+sender/timeline mapper with isolated stores and scripted attribution. They are
+not a recorded live-model semantic qualification or installed desktop UAT.
 
 ## Required continuation before combined acceptance
 
-1. Shared AJV schemas/runtime dependency and qualified two-pass recorded
-   semantic fixtures; extraction queue and chronological catch-up/checkpoints.
-2. Intake integration at send/admission/delivery, successor wiring, actual
-   invocation matching and durable replay lookup **before consume** in all
+1. Qualified two-pass recorded semantic fixtures; mixed/over-cap clarification
+   resolution and scoped notification consent/target enrichment. Current A
+   ambiguity remains visibly partial rather than guessing a referent.
+2. Actual dispatch invocation matching and durable replay lookup **before consume** in all
    instrumented dispatch paths. Plugin tools, twins, inventory and guidance.
 3. Delegate's matching durable reservation **before worktree effects**, same
    preallocated launch IDs, strict two-store recovery, permission checks,

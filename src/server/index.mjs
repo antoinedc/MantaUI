@@ -210,6 +210,9 @@ import { createProjectSummaries, createSummaryStore, shouldObserve } from "./pro
 import { normalizeChecklist } from "./jobProgressView.mjs";
 import { getSection } from "./knowledge/pages.mjs";
 import { createFleetHint } from "./fleetHints.mjs";
+import { createRequestsEngine } from "./requests/engine.mjs";
+import { createRequestStore } from "./requests/store.mjs";
+import { createRequestsRoute } from "./requests/routes.mjs";
 import { upsertStopped, markStoppedRan, bumpStoppedAttempts, listStopped, removeStopped } from "./stoppedStore.mjs";
 import { createStoppedReconciler } from "./stoppedReconcile.mjs";
 import { createUsageStopEngine } from "./usageStopEnroll.mjs";
@@ -661,7 +664,10 @@ const handoffEngine = createProductionHandoff({
   isCtoConversationSession: (sid) => ctoConversation.isConversationSession(sid),
   contextLimitFor,
   onLinksChanged: () => sessionStatusRef.current?.linksChanged(),
-  onConversationReplaced: (pred, succ) => agentsEngine.conversationReplaced(pred, succ),
+  onConversationReplaced: async (pred, succ) => {
+    await requestsEngine?.successor(pred, succ);
+    await agentsEngine.conversationReplaced(pred, succ);
+  },
   constraints: { snapshot: () => optimizerConstraints.snapshot() },
   extractConstraints: (sid, opts) => extractAndStoreConstraints(sid, opts),
   // Cold-cache handoff (spec B1): the Summary model ONLY when its status is `ok`
@@ -699,6 +705,8 @@ const handoffEngine = createProductionHandoff({
 // anything can send one (the CTO admission tick below may dispatch at boot); the SAME instance is
 // the knowledge engine's evidence check (`isUserAuthoredRef`).
 const promptOrigins = createPromptOrigins();
+// Set after the registry/agents are ready; no request DB is opened merely by import.
+let requestsEngine = null;
 // Background work budget (spec 2026-11-17 §8, §17.16): "has the user started a turn lately" rides the one chokepoint
 // every prompt passes through (a `user` origin is set only by a human's send — desktop or phone). Background sessions
 // are excluded by `noteUserPrompt`, assigned where the budget is created (it needs engines built further down). 0 after a restart.
@@ -1673,7 +1681,7 @@ const sessionLinkAction = createSessionLinkActions({ store: sessionLinks, readSe
 push.setSessionProjectsReader(() => syncState.snapshot().projects ?? []);
 bus.subscribe((evt) => sessionStatus.observe(evt));
 // a session starting or stopping work, or a progress report, changes the Fleet page without any job event: one throttled hint
-const fleetHint = createFleetHint({ publish: () => bus.publish({ kind: "agentFleet", payload: {} }) });
+const fleetHint = createFleetHint({ publish: () => bus.publish({ kind: "agentFleet", payload: {} }), intervalMs: 1000 });
 bus.subscribe((evt) => fleetHint.observe(evt));
 // Boot reconciliation of pre-C2 records (a job from before every job ran on the V2
 // engine): a `running` one is failed "interrupted by upgrade" and reports its one
@@ -2990,7 +2998,20 @@ startPoller(() => researchLibrary.sweepUsed(), { intervalMs: 5 * 60_000, label: 
 // Issue #1684: the live Claude Code version claim — manta-claude-max re-reads
 // this file per request, so a CLI update never needs an opencode restart.
 const claudeCliVersionSync = createClaudeCliVersionSync();
+const requestHint = () => fleetHint.observe({ kind: "progress.updated" });
+requestsEngine = createRequestsEngine({
+  store: createRequestStore({ onCommit: requestHint }), oc, origins: promptOrigins,
+  registry: { get: async (slug) => (await knowledgeEngine.registry?.get?.(slug)) ?? null },
+  classifySession: (sid) => agentsEngine.classifySession(sid),
+  resolveWriter: (sid) => summaryModel.resolveCheapWriter(sid),
+  generate: ({ instruction, model, signal }) => oc.generateTextStrict({ instruction, model: { providerID: model.providerID, modelID: model.modelID }, signal }),
+  hint: requestHint,
+});
+oc.setRequestObserver(requestsEngine);
+const requestsRoute = createRequestsRoute({ service: requestsEngine, readJsonBody: (req) => readJsonBody(req), respondJson });
+startPoller(() => requestsEngine.reconnect(), { intervalMs: 60_000, label: "requests-reconcile", immediate: false });
 rpcHandlers = buildHandlers({
+  requests: requestsEngine,
   usageCalibration,
   agents: agentsEngine,
   suggestions: agentSuggestions,
@@ -4481,6 +4502,7 @@ async function resyncAfterReconnect() {
 
 // eslint-disable-next-line no-unused-vars
 const stopOpencodePump = oc.subscribeEvents((raw) => {
+  requestsEngine.observeRaw(raw).catch((e) => console.warn("[requests] event bookkeeping failed:", e?.code ?? "unavailable"));
   // (installation.update-available no longer exists on V2; the forwarder stays
   // inert and dedup-gated, so it is a no-op for every event.)
   const forwardedUpdate = forwardOpencodeUpdate(raw);
@@ -4554,6 +4576,7 @@ const stopOpencodePump = oc.subscribeEvents((raw) => {
     streamInterp.inboxDisconnected();
   },
   onConnect: ({ reconnect }) => {
+    requestsEngine.reconnect().catch((e) => console.warn("[requests] reconnect failed:", e?.code ?? "unavailable"));
     // opencode may have restarted outside Manta: its provider catalogue is no longer trustworthy.
     if (reconnect) oc.invalidateProvidersCache({ restarted: true });
     // Every connect (the first too) then reconciles with opencode: after a restart the box knows no sessions yet, so
@@ -5160,6 +5183,7 @@ const handleRequest = async (req, res) => {
   if (req.method === "GET" && path === "/api/projects") {
     return projectsHandler(req, res);
   }
+  if (await requestsRoute(req, res, url)) return;
 
   if (req.method === "POST" && path === "/api/upload") {
     return uploadHandler(req, res, url);

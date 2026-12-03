@@ -2,6 +2,9 @@
 // Mirrors Electron ipcMain.handle semantics.
 
 import { BOX_CAPABILITIES } from "./boxCapabilities.mjs";
+import { buildRequestHandlers } from "./requests/routes.mjs";
+import { RequestError } from "./requests/errors.mjs";
+import { respondSafe500 } from "./safeApiError.mjs";
 import { buildKnowledgeChannels } from "./knowledge/routes.mjs";
 import { describeInboxCancel, describeInboxSetDelivery } from "./inboxCopy.mjs";
 import { settingsOf as autonomySettingsOf, validateAutonomyInput, SETTINGS_UNREADABLE } from "./autonomy.mjs";
@@ -587,6 +590,7 @@ export function buildHandlers({
   delegateView = null,
   // Agents engine (src/server/agents.mjs). Null when not wired (tests): the `agents:*` channels then answer a sentence.
   agents = null,
+  requests = null,
   // The agent-suggestion engine (src/server/agentSuggestions.mjs): the `agents:suggestion*` channels. Null when not wired (tests): they answer a sentence.
   suggestions = null,
   // The box-wide research sources store (src/server/researchSources.mjs). Null when not wired (tests): the `research:sources-*` channels answer 503.
@@ -1800,6 +1804,7 @@ export function buildHandlers({
       // The flag itself never travels on.
       const { appGenerated, ...clientInput } = input ?? {};
       const userInput = input && { ...clientInput, origin: appGenerated === true ? "unknown" : "user" };
+      if (userInput && requests) Object.assign(userInput, requests.reserveSend(userInput));
       // Auto-handoff §6.1: the admission resolver runs before anything else — a
       // replaced conversation's message goes to its successor, a fenced one is
       // held. The result carries `deliveredTo`.
@@ -1854,6 +1859,7 @@ export function buildHandlers({
         deleteItem: () => oc.cancelInboxItem(sessionId, id),
         getMessage: () => oc.getMessage(sessionId, id),
       });
+      requests?.cancel({ sessionId, id, outcome: r.outcome });
       // WS02 (SF-5): the box writes the outcome sentence and decides what may be restored.
       return { ...r, ...describeInboxCancel(r, { restore: input?.restore === true }) };
     },
@@ -2900,6 +2906,7 @@ export function buildHandlers({
 
     // ---- shared knowledge (src/server/knowledge/; spec docs/superpowers/specs/2026-11-16-shared-knowledge.md §11.6) ----
     ...buildKnowledgeChannels(knowledge),
+    ...buildRequestHandlers(requests),
 
     // ---- research sources (research layer; src/server/researchSources.mjs): the box-wide list agents search ----
     "research:sources-list": () => researchCall("list", (r) => r.list()),
@@ -3437,7 +3444,7 @@ export async function handleRpcRequest(handlers, channel, req, res) {
   }
 
   req.on("error", (err) => {
-    sendJson(400, { error: String(err) });
+    sendJson(400, channel.startsWith("requests:") ? { v: 1, ok: false, code: "invalid_input", error: "Invalid request input", retryable: false } : { error: String(err) });
   });
 
   req.on("data", (c) => (body += c));
@@ -3448,6 +3455,17 @@ export async function handleRpcRequest(handlers, channel, req, res) {
       const result = await dispatch(handlers, channel, args);
       sendJson(200, { result: result ?? null });
     } catch (e) {
+      if (channel.startsWith("requests:")) {
+        if (e instanceof SyntaxError) {
+          sendJson(400, { v: 1, ok: false, code: "invalid_input", error: "Invalid request input", retryable: false });
+        } else if (e instanceof RequestError) {
+          sendJson(e.status, { v: 1, ok: false, code: e.code, error: e.message, retryable: e.status >= 500 });
+        } else {
+          responded = true;
+          respondSafe500(res, channel, "Couldn't load requests. Try again", e, { v: 1, ok: false, code: "tracking_unavailable", retryable: true });
+        }
+        return;
+      }
       // A handler may refuse with a specific HTTP status (WS02: read_only_job → 409).
       // The body's `error` is the human sentence, so an older client shows it as-is.
       if (typeof e?.rpcStatus === "number") {

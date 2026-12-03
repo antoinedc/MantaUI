@@ -1,6 +1,6 @@
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import { statePath } from "../shared/paths.mjs";
 import { restartOpencode } from "./opencodeAdmin.mjs";
@@ -13,6 +13,7 @@ import {
   createSession,
   sendPrompt,
   setPromptOrigins,
+  setRequestObserver,
   getAndClearSessionRefusal,
   getSessionAgent,
   getSessionDirectory,
@@ -94,8 +95,13 @@ import {
   readLiveCodexEntry,
   codexEntryFromCredential,
 } from "./opencode.mjs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { createRequestsEngine } from "./requests/engine.mjs";
+import { createRequestStore } from "./requests/store.mjs";
+import { createPromptOrigins } from "./promptOrigins.mjs";
+import { buildHandlers } from "./rpc.mjs";
+import { stubRpcDeps } from "./fixtures/rpcStubDeps.mjs";
 
 // ---------------------------------------------------------------------------
 // A tiny V2 router: `routes` maps "METHOD /path" (exact pathname) to a handler
@@ -833,6 +839,81 @@ function originRecorder() {
   return { rows, record: (r) => { rows.push(r); return true; } };
 }
 
+test("ordinary chat RPC through the real V2 sender and canonical timeline enrolls and retains an answer without any job", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "requests-v2-")), timeline = [];
+  const origins = createPromptOrigins({ path: join(dir, "origins.sqlite") });
+  const store = createRequestStore({ path: join(dir, "requests", "state.sqlite"), now: () => 1000 });
+  const ask = "Tell me the category with the most rows", finding = "Alpha has two rows, more than Beta.";
+  const engine = createRequestsEngine({ store, origins, oc: { listMessagesSince, getMessage }, registry: { get: async () => ({ slug: "pilot-0123456789" }) }, classifySession: async () => "led", resolveWriter: async () => ({ providerID: "fixture", modelID: "scripted" }), now: () => 1000,
+    generate: async ({ instruction }) => {
+      const p = JSON.parse(instruction.split("PACKET=")[1]);
+      return JSON.stringify(p.source.userMessageId ? { v: 1, intents: [{ kind: "new", span: { start: 0, end: ask.length, quote: ask }, requestId: null, title: "Category finding", reason: "Synthetic expected attribution", resolvesIntakeId: null, notify: null }] } : { v: 1, answers: [{ request: p.requests[0].request, requestRevision: 1, findings: [{ partId: p.source.parts[0].partId, start: 0, end: finding.length, quote: finding }], receiptIds: [], coverage: "answer" }], unassignedReceiptIds: [] });
+    },
+  });
+  setPromptOrigins(origins); setRequestObserver(engine);
+  const handlers = buildHandlers(stubRpcDeps({ oc: { sendPrompt }, requests: engine }));
+  try {
+    await withV2({
+      "GET /api/session/ses_a": { data: SESSION() },
+      "GET /api/session/ses_a/message/msg_real": new Response("missing", { status: 404 }),
+      "GET /api/session/ses_a/message/msg_fault": new Response("missing", { status: 404 }),
+      "GET /api/session/ses_a/message": () => ({ data: [...timeline].reverse(), cursor: { next: null } }),
+      "POST /api/session/ses_a/prompt": ({ body }) => { assert.ok(["msg_real", "msg_fault"].includes(body.id)); timeline.push({ id: body.id, type: "user", text: body.text, time: { created: body.id === "msg_real" ? 1100 : 1500 } }); return { data: {} }; },
+    }, async (calls) => {
+      await handlers["requests:enroll"]({ sessionId: "ses_a", projectSlug: "pilot-0123456789", enabled: true, mutationId: "enable" });
+      await handlers["opencode:prompt"]({ sessionId: "ses_a", text: ask, messageID: "msg_real", delivery: "steer" });
+      await engine.observeRaw({ type: "session.inbox.delivered", data: { sessionID: "ses_a", inboxID: "msg_real" } });
+      timeline.push({ id: "msg_report", type: "assistant", agent: "build", time: { created: 1200, completed: 1300 }, content: [{ type: "text", id: "part_report", text: finding }] });
+      timeline.push({ id: "idle_real", type: "idle", outcome: "succeeded", time: { created: 1400 } });
+      await engine.observeRaw({ type: "session.execution.succeeded", data: { sessionID: "ses_a" } });
+      const view = await handlers["requests:conversation"]({ sessionId: "ses_a" });
+      assert.equal(view.tracking.state, "current");
+      assert.equal(view.requests.length, 1);
+      assert.equal(view.requests[0].source.span.quote, ask);
+      assert.equal(view.requests[0].currentAnswer.finding, finding);
+      assert.equal(view.requests[0].attempts.count, 0);
+      assert.equal(calls.filter((c) => c.method === "POST").length, 1, "bookkeeping launches no child or extra prompt");
+      const reserve = store.reserveHuman, tracking = store.setTracking;
+      try {
+        store.reserveHuman = () => { throw new Error("SQLITE_FULL /private/path"); };
+        store.setTracking = () => { throw new Error("SQLITE_FULL /private/path"); };
+        await handlers["opencode:prompt"]({ sessionId: "ses_a", text: "A second ordinary ask", messageID: "msg_fault" });
+        assert.equal(calls.filter((c) => c.method === "POST").length, 2, "metadata disk failure must not block chat acceptance");
+        const stale = await handlers["requests:conversation"]({ sessionId: "ses_a" });
+        assert.equal(stale.tracking.state, "error", "a failed tracking write must not leave the old current label");
+        assert.equal(stale.tracking.message, "Couldn't refresh — showing the last report");
+        assert.equal(stale.requests[0].currentAnswer.finding, finding);
+      } finally { store.reserveHuman = reserve; store.setTracking = tracking; }
+    });
+  } finally { await engine.idle(); engine.stop(); setRequestObserver(null); setPromptOrigins(null); store.close(); origins.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("the live V2 prompt chokepoint reserves request proof before POST and distinguishes accepted, refused and unknown", async () => {
+  const facts = [];
+  setPromptOrigins(originRecorder());
+  setRequestObserver({ beforePrompt: (f) => facts.push(["before", f]), afterPrompt: (f) => facts.push(["after", f]) });
+  try {
+    for (const [status, outcome] of [[200, "accepted"], [400, "refused"], [503, "unknown"]]) {
+      facts.length = 0;
+      await withV2({
+        "GET /api/session/ses_a": { data: SESSION() },
+        "GET /api/session/ses_a/message/msg_request": new Response("missing", { status: 404 }),
+        "POST /api/session/ses_a/prompt": () => {
+          assert.equal(facts[0]?.[0], "before");
+          assert.equal(facts[0][1].messageId, "msg_request");
+          assert.equal(facts[0][1].mayRecord, true);
+          return new Response("{}", { status });
+        },
+      }, async () => {
+        const send = sendPrompt({ sessionId: "ses_a", text: "ordinary ask", messageID: "msg_request", origin: "user", delivery: "steer" });
+        if (status === 200) await send; else await assert.rejects(send);
+      });
+      assert.equal(facts.at(-1)[1].outcome, outcome);
+      assert.equal(facts.at(-1)[1].text, "ordinary ask");
+    }
+  } finally { setRequestObserver(null); setPromptOrigins(null); }
+});
+
 test("sendPrompt records the origin only AFTER opencode accepted the message; the default is unknown", async () => {
   const store = originRecorder();
   setPromptOrigins(store);
@@ -1104,6 +1185,19 @@ test("listMessagesSince stops at the bookmark: only messages after it, oldest fi
     assert.deepEqual(out.messages.map((m) => m.info.id), ["a2", "u3", "a3"]);
     assert.deepEqual([out.hasMore, out.olderNotRead], [false, false]);
     assert.equal(pages, 2);
+  });
+});
+
+test("request catch-up can opt into canonical user/assistant/idle boundaries without trusting mapped parent IDs", async () => {
+  await withV2({ "GET /api/session/ses_a/message": sincePages }, async () => {
+    const out = await listMessagesSince("ses_a", { after: { at: 3, id: "u2" }, includeRecords: true });
+    assert.deepEqual(out.records, [
+      { id: "a2", type: "assistant", createdAt: 4, toolCallIds: [] },
+      { id: "i1", type: "idle", createdAt: 5, toolCallIds: [] },
+      { id: "u3", type: "user", createdAt: 5, toolCallIds: [] },
+      { id: "a3", type: "assistant", createdAt: 6, toolCallIds: [] },
+    ]);
+    assert.equal(Object.hasOwn(await listMessagesSince("ses_a", { after: { at: 6, id: "a3" } }), "records"), false, "ordinary readers retain their original contract");
   });
 });
 

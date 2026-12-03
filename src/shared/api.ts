@@ -1,5 +1,6 @@
 import type { FsResolveInput, FsResolveResult, FsListInput, FsListResult, FsGitStatusResult } from "./fsTypes.js";
 import type { ArtifactsListResult } from "./artifactsTypes.js";
+import type { RequestCapabilities, RequestFailure, RequestRead, RequestDetailRead, RequestRef, RequestPage, RequestAnswer, RequestEvidenceItem, RequestEnrollmentInput, RequestEnrollmentReply, RequestListInput, RequestConversationInput, RequestPageInput } from "./requests.js";
 import type {
   FollowupRow,
   Routine,
@@ -1280,6 +1281,16 @@ export interface HandoffStartInput {
 }
 
 export interface Api {
+  // Optional until the paired box/client both support the pilot. Unsupported
+  // clients must keep ordinary Fleet/chat rather than invent empty requests.
+  requestsCapabilities?: () => Promise<RequestCapabilities | RequestFailure>;
+  requestsEnroll?: (input: RequestEnrollmentInput) => Promise<RequestEnrollmentReply | RequestFailure>;
+  requestsList?: (input: RequestListInput) => Promise<RequestRead | RequestFailure>;
+  requestsConversation?: (input: RequestConversationInput) => Promise<RequestRead | RequestFailure>;
+  requestsDetail?: (input: { request: RequestRef }) => Promise<RequestDetailRead | RequestFailure>;
+  requestsHistory?: (input: RequestPageInput) => Promise<RequestPage<RequestAnswer> | RequestFailure>;
+  requestsEvidence?: (input: RequestPageInput) => Promise<RequestPage<RequestEvidenceItem> | RequestFailure>;
+  requestsRetry?: (input: { sessionId: string; mutationId: string }) => Promise<{ v: 1; ok: true; state: "scheduled" | "already_pending" } | RequestFailure>;
   configGet(): Promise<AppConfig>;
   configUpdate(patch: Partial<AppConfig>): Promise<AppConfig>;
 
