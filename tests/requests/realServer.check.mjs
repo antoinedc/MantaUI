@@ -1,14 +1,11 @@
 // No page.route, canned request reads or synthetic artifact responses. The
 // real committed core, RPC error wrapper, SQLite and artifact routes serve HTTPS.
 import assert from "node:assert/strict";
-import { get } from "node:https";
-import { Readable } from "node:stream";
-import { mkdtemp, mkdir, readFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { _electron, expect } from "@playwright/test";
-import { realServer, CSV_BYTES, FINDING, PROJECT } from "./realServer.mjs";
-import { downloadRequestFile } from "../../out/request-download.mjs";
+import { realServer, CSV_BYTES, FINDING, PROJECT, TOKEN } from "./realServer.mjs";
 
 const root = await mkdtemp(join(tmpdir(), "request-combined-"));
 let application, fixture;
@@ -18,16 +15,10 @@ async function escape() {
 }
 try {
   fixture = await realServer(root);
-  const fetchBytes = (url, opts = {}) => new Promise((ok, reject) => {
-    const req = get(url, { ca: fixture.cert, headers: opts.headers, signal: opts.signal }, (res) => ok(new Response(Readable.toWeb(res), { status: res.statusCode, headers: res.headers })));
-    req.on("error", reject);
-  });
-  application = await _electron.launch({ args: ["--no-sandbox", "--ignore-certificate-errors", "tests/requests/electron-host.cjs"], env: { ...process.env, REQUEST_TEST_BOX: fixture.base } });
+  await writeFile(join(root, "trusted-ca.pem"), fixture.cert);
+  application = await _electron.launch({ args: ["--no-sandbox", "--ignore-certificate-errors", "tests/requests/electron-host.cjs"], env: { ...process.env, REQUEST_TEST_BOX: fixture.base, REQUEST_NATIVE_PRELOAD: "1", REQUEST_TEST_TOKEN: TOKEN, REQUEST_TEST_DOWNLOADS: join(root, "Downloads"), NODE_EXTRA_CA_CERTS: join(root, "trusted-ca.pem") } });
   const p = await application.firstWindow();
   const errors = []; p.on("pageerror", (e) => errors.push(e.message));
-  let saved = null, revealed = null;
-  await p.exposeFunction("testDownload", async (input) => saved = await downloadRequestFile({ serverUrl: fixture.base, boxToken: "isolated-fixture-token", defaultDir: join(root, "Downloads") }, input, fetchBytes));
-  await p.exposeFunction("testReveal", (path) => { revealed = path; });
   await p.goto(fixture.base + "/tests/requests/index.html?real=1");
   await p.getByRole("button", { name: "Chat surface" }).click();
   await p.getByRole("button", { name: "Track requests", exact: true }).click();
@@ -37,6 +28,15 @@ try {
   await p.getByRole("dialog").getByRole("button", { name: "Close", exact: true }).click();
   const initial = await fixture.seed();
   const mockup = initial.find((r) => r.source.span.userMessageId === "msg_ask"), csv = initial.find((r) => r.source.span.userMessageId === "msg_csv");
+  const resolveArtifact = async (row, historical = false) => {
+    const receipt = row.currentAnswer.artifacts[0];
+    return fixture.owner(`/api/requests/${row.request.requestId}/artifacts/${receipt.id}/resolve`, { method: "POST", body: { projectSlug: PROJECT, requestRevision: row.requestRevision, ...(historical ? { historical: true } : {}) } });
+  };
+  const firstResolve = await resolveArtifact(mockup); assert.equal(firstResolve.status, 200);
+  const first = await firstResolve.json();
+  assert.equal((await fixture.owner(first.contentPath, { token: null })).status, 401);
+  const wrongRequest = await fixture.owner(`/api/requests/${csv.request.requestId}/artifacts/${mockup.currentAnswer.artifacts[0].id}/resolve`, { method: "POST", body: { projectSlug: PROJECT, requestRevision: 1 } });
+  assert.equal(wrongRequest.status, 404);
   await p.evaluate(() => window.requestTest.reconnect());
   await p.getByText(FINDING, { exact: true }).waitFor();
   await p.getByRole("button", { name: "Fleet surface" }).click();
@@ -45,15 +45,30 @@ try {
   await p.getByRole("button", { name: "Open mockup", exact: true }).click();
   await p.frameLocator("iframe").getByRole("button", { name: "Confirm selection" }).click();
   await p.frameLocator("iframe").getByText("Selection confirmed in revision 1", { exact: true }).waitFor();
+  const privateFrame = p.frames().find((frame) => frame.url().startsWith(fixture.base + "/api/requests/view/"));
+  assert.equal(await privateFrame.evaluate(() => typeof window.__mantaPreload), "undefined");
+  const deniedBefore = await application.evaluate(() => global.requestDeniedNavigations);
+  await privateFrame.evaluate(() => { location.href = "https://untrusted.invalid/private-data"; });
+  await expect.poll(() => application.evaluate(() => global.requestDeniedNavigations)).toBeGreaterThan(deniedBefore);
+  assert(privateFrame.url().startsWith(fixture.base + "/api/requests/view/"));
   await escape(); await p.getByRole("dialog").waitFor({ state: "detached" });
   await p.getByRole("button", { name: "Download rows.csv", exact: true }).click();
   await p.getByRole("button", { name: "Reveal", exact: true }).waitFor();
+  let saved = await application.evaluate(() => global.requestSavedPath);
   assert.equal(await readFile(saved, "utf8"), CSV_BYTES);
   assert.equal(csv.currentAnswer.artifacts[0].size, Buffer.byteLength(CSV_BYTES));
-  await p.getByRole("button", { name: "Reveal", exact: true }).click(); assert.equal(revealed, saved);
+  await p.getByRole("button", { name: "Reveal", exact: true }).click(); assert.equal(await application.evaluate(() => global.requestRevealedPath), saved);
+  const firstSaved = saved;
+  await p.getByRole("button", { name: "Download rows.csv", exact: true }).click();
+  await expect.poll(() => application.evaluate(() => global.requestSavedPath)).not.toBe(firstSaved);
+  saved = await application.evaluate(() => global.requestSavedPath);
+  assert.equal(saved, join(root, "Downloads", "rows (1).csv"));
+  assert.equal(await readFile(saved, "utf8"), CSV_BYTES);
   await fixture.revise(); await p.evaluate(() => window.requestTest.reconnect());
   await p.getByText("Your revised answer is pending", { exact: true }).waitFor();
   assert.equal(await p.getByRole("button", { name: "Open mockup", exact: true }).count(), 0);
+  assert.equal((await resolveArtifact(mockup)).status, 409);
+  assert.equal((await fixture.owner(new URL(first.viewer.url).pathname, { token: null })).status, 404);
   await fixture.completeRevision(); await p.evaluate(() => window.requestTest.reconnect());
   await p.getByText("Revised: totals first and inline confirmation.", { exact: true }).waitFor();
   await p.getByRole("button", { name: "Open mockup", exact: true }).click();
@@ -90,10 +105,36 @@ try {
   await p.locator("summary").filter({ hasText: "Retained requests" }).press("Enter");
   await p.getByText("Revised: totals first and inline confirmation.", { exact: true }).waitFor();
   assert.equal(await p.locator(`[data-request-id="${mockup.request.requestId}"]`).count(), 1);
+  const current = fixture.service().detail({ request: mockup.request }).request;
+  const currentResolve = await resolveArtifact(current); assert.equal(currentResolve.status, 200);
+  const currentView = await currentResolve.json();
+  assert.equal(currentView.artifact.label, first.artifact.label, "same filename is not revision identity");
+  assert.notEqual(currentView.artifact.sha256, first.artifact.sha256);
+  await fixture.rpc("requests:enroll", { sessionId: "ses_chat", projectSlug: PROJECT, enabled: false, mutationId: "off" });
+  await p.evaluate(() => window.requestTest.reconnect());
+  await p.getByText("Tracking off · Retained answers and evidence are still available.", { exact: true }).first().waitFor();
+  assert.equal((await fixture.owner(new URL(currentView.viewer.url).pathname, { token: null })).status, 404);
+  assert.equal((await fixture.owner(currentView.contentPath)).status, 200, "off retains exact byte reads");
+  await fixture.rpc("requests:enroll", { sessionId: "ses_chat", projectSlug: PROJECT, enabled: true, mutationId: "on" });
+  assert.equal((await fixture.owner(new URL(currentView.viewer.url).pathname, { token: null })).status, 404, "off/on cannot revive a ticket");
+  const fresh = await (await resolveArtifact(current)).json();
+  fixture.setUpgrade(true);
+  assert.equal((await fixture.owner(new URL(fresh.viewer.url).pathname, { token: null })).status, 200, "only private ticket GET bypasses upgrade");
+  fixture.setUpgrade(false);
+  assert.equal((await fixture.authEngine.revoke({ token: TOKEN })).ok, true);
+  assert.equal((await fixture.owner(new URL(fresh.viewer.url).pathname, { token: null })).status, 404);
+  assert.equal((await fixture.owner(fresh.contentPath)).status, 401);
+  await p.evaluate(() => window.requestTest.reconnect());
+  await p.getByText("Couldn't refresh — showing the last report", { exact: true }).first().waitFor();
+  await p.getByText(FINDING, { exact: true }).waitFor();
+  await p.getByRole("button", { name: "Open mockup", exact: true }).click();
+  await p.getByRole("dialog").getByRole("alert").waitFor();
+  assert.equal(await p.locator("iframe").count(), 0, "revoked auth cannot open a new viewer");
+  await escape(); await p.getByRole("dialog").waitFor({ state: "detached" });
   assert(fixture.calls.includes("requests:enroll") && fixture.calls.includes("requests:evidence") && fixture.calls.includes("requests:viewer-status"));
   assert.deepEqual(errors, []); assert.deepEqual(fixture.errors, []);
-  console.log("PASS real HTTPS core/RPC/artifacts + Electron: enrolled, two overlapping asks, exact CSV/finding, revision 2 private controls, historical v1, durable restart/reconnect IDs/times, nested evidence, narrow/wide");
-  console.log("Boundary: test-only model/registry/intake/capture/auth adapters; production registration and provider runtime were not exercised.");
+  console.log("PASS registered HTTPS UAT A + production preload/IPC: tool capture, auth-scoped viewer/download, exact CSV/finding, same-name revision isolation/history, native keyboard, durable restart/reconnect, enrollment/auth revocation, upgrade ticket boundary, nested evidence, narrow/wide");
+  console.log("Boundary: synthetic OpenCode timeline/model and project identity; no live provider, signed installation, external proxy or native Finder/Explorer presentation.");
 } finally {
   await application?.close(); await fixture?.close(); await rm(root, { recursive: true, force: true });
 }

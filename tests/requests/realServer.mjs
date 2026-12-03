@@ -1,18 +1,25 @@
-// ACCEPTANCE-ONLY composition of the committed modules, not production
-// registration. No import from the app entry, real provider, or user's state.
+// Isolated HTTPS host of the production artifact/auth/RPC registration.
+// Only OpenCode's timeline/model and registered project identity are synthetic.
 import assert from "node:assert/strict";
-import { createServer } from "node:https";
+import { createServer, request as httpsRequest } from "node:https";
+import { Readable } from "node:stream";
 import { execFileSync } from "node:child_process";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { resolve, join, extname } from "node:path";
 import { createRequestsEngine } from "../../src/server/requests/engine.mjs";
 import { createRequestStore } from "../../src/server/requests/store.mjs";
 import { createDeliverables } from "../../src/server/requests/deliverables.mjs";
-import { createDeliverableRoutes, isPrivateDeliveryView } from "../../src/server/requests/deliverableRoutes.mjs";
-import { buildRequestHandlers } from "../../src/server/requests/routes.mjs";
-import { handleRpcRequest } from "../../src/server/rpc.mjs";
+import { registerRequestArtifacts } from "../../src/server/requests/artifactsIntegration.mjs";
+import { createRequestsRoute } from "../../src/server/requests/routes.mjs";
+import { buildHandlers, handleRpcRequest } from "../../src/server/rpc.mjs";
+import { stubRpcDeps } from "../../src/server/fixtures/rpcStubDeps.mjs";
+import { createAuthEngine } from "../../src/server/auth.mjs";
+import { createDeviceRegistry } from "../../src/server/devices.mjs";
+import { createUpgradeRoutes } from "../../src/server/upgradeV2.mjs";
+import { pushArtifact } from "../../src/server/outbox.mjs";
 
 export const PROJECT = "fixture-0123456789";
+export const TOKEN = "ab".repeat(16);
 export const CSV_BYTES = "category,total\nAlpha,10\nBeta,30\nAlpha,5\n";
 export const FINDING = "Alpha has the most rows: two; Beta has one.";
 export const ASK = "Make the private mockup";
@@ -24,17 +31,25 @@ export async function realServer(root) {
   await mkdir(root, { recursive: true });
   execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", join(root, "key.pem"), "-out", join(root, "cert.pem"), "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1"], { stdio: "ignore" });
   const cert = await readFile(join(root, "cert.pem"));
-  const principal = { epoch: "isolated-auth-epoch", principalId: "isolated-desktop" };
   const messages = [], origins = new Map(), pending = new Map(), receiptForSource = new Map();
-  const errors = [], calls = [];
-  let time = Date.now(), service, store, delivery, routes, base, epoch = 0, modelCalls = 0;
+  const errors = [], calls = [], tickets = [];
+  let time = Date.now(), service, store, artifacts, base, modelCalls = 0, upgrade = false;
   const now = () => time;
+  const getProject = async (slug) => slug === PROJECT ? { slug } : null;
+  const respondJson = (res, status, value) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(value)); };
+  async function readJsonBody(req) { let text = ""; for await (const chunk of req) text += chunk; return JSON.parse(text); }
+  const authEngine = createAuthEngine({ auth: { box_id: "cd".repeat(16), box_token: TOKEN }, now, saveAuth: async () => {}, devices: createDeviceRegistry({ load: () => null, save: async () => {}, now }) });
   const oc = {
     listMessagesSince: async (_sid, { after, max }) => {
       const selected = messages.filter((m) => !after || m.info.time.created > after.at || m.info.time.created === after.at && m.info.id > after.id).slice(0, max);
       return { messages: selected, records: selected.map((m) => ({ id: m.info.id, type: m.info.role, createdAt: m.info.time.created, toolCallIds: m.parts.filter((p) => p.type === "tool").map((p) => p.callID) })), hasMore: false, olderNotRead: false };
     },
     getMessage: async (_sid, id) => messages.find((m) => m.info.id === id) ?? null,
+    sendPrompt: async (input) => {
+      await service.beforePrompt({ sessionId: input.sessionId, messageId: input.messageID, text: input.text, origin: input.origin, mayRecord: true });
+      origins.set(input.messageID, { sessionID: input.sessionId, origin: input.origin }); pending.set(input.messageID, input);
+      await service.afterPrompt({ sessionId: input.sessionId, messageId: input.messageID, origin: input.origin, outcome: "accepted", mayRecord: true });
+    },
   };
   // The model boundary is scripted, NOT HTTP read/answer payloads. The actual
   // engine validates these packets and writes the actual durable projection.
@@ -53,35 +68,35 @@ export async function realServer(root) {
   };
   function openCore() {
     store = createRequestStore({ path: join(root, "core.sqlite"), now });
-    service = createRequestsEngine({ store, oc, origins: { getRecord: (id) => origins.get(id) }, registry: { get: async (slug) => slug === PROJECT ? { slug } : null }, classifySession: async () => "led", resolveWriter: async () => ({ providerID: "acceptance-only", modelID: "scripted" }), generate, now, warn: (...args) => errors.push(args) });
+    service = createRequestsEngine({ store, oc, origins: { getRecord: (id) => origins.get(id) }, registry: { get: getProject }, classifySession: async () => "led", resolveWriter: async () => ({ providerID: "acceptance-only", modelID: "scripted" }), generate, now, warn: (...args) => errors.push(args) });
   }
   function attachArtifacts() {
-    service.registerAdapters({ artifacts: { viewerCapabilities: () => ({ supported: true, reason: null }), viewerStatus: (input) => routes.viewerStatus(input, principal) } });
+    artifacts = registerRequestArtifacts({ service, oc, authEngine, now, getBaseUrl: () => base, getProject,
+      store: createDeliverables({ root: join(root, "deliveries"), now }), readJsonBody, respondJson,
+      pushFile: (path, sid, opts) => pushArtifact(path, sid, { ...opts, root: join(root, "outbox") }) });
   }
   openCore();
-  delivery = createDeliverables({ root: join(root, "deliveries"), now });
-  routes = createDeliverableRoutes({ store: delivery, authenticate: (req) => req.headers.authorization === "Bearer isolated-fixture-token" ? principal : null, getAuthEpoch: () => principal.epoch, getBaseUrl: () => base, now,
-    authorizeReceipt: ({ request, receiptId, requestRevision, historical }) => {
-      // The remaining production registration must perform this membership /
-      // epoch binding and capture provenance. Test-only adapter, no route writer.
-      const receipt = service.receiptForRequest({ request, receiptId, requestRevision, historical });
-      const detail = service.detail({ request }).request;
-      assert.equal(receipt.id, receiptId);
-      return { allowed: true, enabled: detail.enrollment.enabled, currentRevision: detail.requestRevision, selected: detail.currentAnswer?.artifacts.some((a) => a.id === receiptId) ?? false, scopeEpoch: `${detail.enrollment.id}:${epoch}` };
-    } });
   attachArtifacts();
+  const upgradeRoutes = createUpgradeRoutes({ isUpgradeMode: () => upgrade });
   const rootPath = resolve("out/request-client");
   const server = createServer({ key: await readFile(join(root, "key.pem")), cert }, async (req, res) => {
     try {
       const url = new URL(req.url, base ?? "https://127.0.0.1");
-      if (isPrivateDeliveryView(req)) { await routes.handle(req, res); return; }
-      if (url.pathname.startsWith("/rpc/") || url.pathname.startsWith("/api/requests/")) {
-        if (req.headers.authorization !== "Bearer isolated-fixture-token") { res.writeHead(401); res.end(); return; }
+      if (url.pathname.startsWith("/api/requests/view/") && req.method === "GET") tickets.push(url.pathname);
+      if (await artifacts.beforeAuth(req, res, url)) return;
+      if (url.pathname.startsWith("/rpc/") || url.pathname.startsWith("/api/") || url.pathname.startsWith("/auth/")) {
+        const gate = authEngine.authorize({ method: req.method, path: url.pathname, authorization: req.headers.authorization });
+        if (!gate.ok) { respondJson(res, gate.status, { error: gate.error }); return; }
+        if (await upgradeRoutes.handle(req, res, url.pathname)) return;
         if (url.pathname.startsWith("/rpc/")) {
           const channel = decodeURIComponent(url.pathname.slice(5)); calls.push(channel);
-          return handleRpcRequest(buildRequestHandlers(service), channel, req, res);
+          const handlers = buildHandlers(stubRpcDeps({ oc, requests: service }));
+          if (await artifacts.proxyRpc(req, res, channel, handlers)) return;
+          return handleRpcRequest(handlers, channel, req, res);
         }
-        if (await routes.handle(req, res)) return;
+        if (await createRequestsRoute({ service, readJsonBody, respondJson })(req, res, url)) return;
+        if (await artifacts.tools(req, res, url)) return;
+        respondJson(res, 404, { error: "not found" }); return;
       }
       const file = resolve(rootPath, "." + url.pathname);
       if (!file.startsWith(rootPath + "/")) throw new Error("Invalid asset path");
@@ -92,12 +107,18 @@ export async function realServer(root) {
   await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
   base = `https://127.0.0.1:${server.address().port}`;
 
+  const owner = (path, { method = "GET", body, token = TOKEN } = {}) => new Promise((ok, reject) => {
+    const req = httpsRequest(base + path, { method, ca: cert, headers: token ? { authorization: `Bearer ${token}` } : {} }, (res) => ok(new Response(Readable.toWeb(res), { status: res.statusCode, headers: res.headers })));
+    req.on("error", reject); req.end(body === undefined ? undefined : JSON.stringify(body));
+  });
+  async function rpc(channel, input) {
+    const response = await owner(`/rpc/${encodeURIComponent(channel)}`, { method: "POST", body: { args: [input] } });
+    assert.equal(response.status, 200); return (await response.json()).result;
+  }
+
   async function human(id, text) {
     time += 100;
-    const input = service.reserveSend({ sessionId: "ses_chat", messageID: id, text, origin: "user" });
-    await service.beforePrompt({ sessionId: "ses_chat", messageId: input.messageID, text, origin: "user", mayRecord: true });
-    origins.set(id, { sessionID: "ses_chat", origin: "user" }); pending.set(id, input);
-    await service.afterPrompt({ sessionId: "ses_chat", messageId: id, origin: "user", outcome: "accepted", mayRecord: true });
+    await rpc("opencode:prompt", { sessionId: "ses_chat", messageID: id, text });
     await service.idle();
     assert(!service.conversation({ sessionId: "ses_chat" }).requests.some((r) => r.source.span.userMessageId === id), "Accepted-only input is not delivered");
     messages.push({ info: { id, role: "user", time: { created: time } }, parts: [{ type: "text", id: `${id}_text`, text }] }); pending.delete(id);
@@ -105,18 +126,20 @@ export async function realServer(root) {
   }
   async function answer(sourceId, humanId, text, filename, bytes) {
     time += 100;
-    const row = service.conversation({ sessionId: "ses_chat" }).requests.find((r) => r.source.span.userMessageId === humanId);
+    assert(service.conversation({ sessionId: "ses_chat" }).requests.some((r) => r.source.span.userMessageId === humanId));
     const path = join(root, filename); await writeFile(path, bytes);
-    // Authoritative fixture call record supplies producer+binding. This does
-    // not claim that production send_file invocation verification is registered.
-    const receipt = await delivery.capture({ tool: "send_file", input: { path, ttlHours: 24, notify: false }, filePath: path, producer: { sessionId: "ses_chat", messageId: sourceId, callId: `call_${sourceId}`, attemptId: null, executionId: null }, request: row.request, requestRevision: row.requestRevision });
-    const ready = await delivery.complete(receipt.id, {}); receiptForSource.set(sourceId, ready);
-    await service.registerReceipt({ ...ready, availability: "available", checkedAt: null });
-    messages.push({ info: { id: sourceId, role: "assistant", time: { created: time, completed: time + 1 } }, parts: [{ type: "text", id: `${sourceId}_text`, text }, { type: "tool", tool: "send_file", callID: `call_${sourceId}`, state: { status: "completed", input: { path, ttlHours: 24, notify: false } } }] });
+    const message = { info: { id: sourceId, sessionID: "ses_chat", role: "assistant", time: { created: time } }, parts: [{ type: "tool", tool: "send_file", callID: `call_${sourceId}`, state: { status: "running", input: { path, ttlHours: 24, notify: false } } }] };
+    messages.push(message);
+    const sent = await owner("/api/outbox/push", { method: "POST", body: { filePath: path, sessionID: "ses_chat", messageID: sourceId, callID: `call_${sourceId}`, ttlHours: 24, notify: false } });
+    assert.equal(sent.status, 200, await sent.text());
+    const receipt = artifacts.store.forProducer({ sessionId: "ses_chat", messageId: sourceId, callId: `call_${sourceId}` });
+    assert.equal(receipt.state, "ready"); receiptForSource.set(sourceId, receipt);
+    time += 100; message.info.time.completed = time; message.parts[0].state.status = "completed";
+    message.parts.push({ type: "text", id: `${sourceId}_text`, text });
     await service.observeRaw({ type: "session.execution.succeeded", data: { sessionID: "ses_chat" } }); await service.idle();
-    return ready;
+    return receipt;
   }
-  return { base, cert, calls, errors, service: () => service,
+  return { base, cert, calls, errors, owner, rpc, tickets, authEngine, service: () => service, setUpgrade: (value) => { upgrade = value; },
     async seed() {
       // Enrollment is exercised by the renderer before any ask is delivered.
       assert(store.enrollment("ses_chat")?.enabled);
@@ -130,8 +153,8 @@ export async function realServer(root) {
       return rows;
     },
     async revise() { await human("msg_revised", REVISE); },
-    async completeRevision() { await answer("answer_v2", "msg_revised", "Revised: totals first and inline confirmation.", "table-v2.html", HTML(2)); },
-    async restart() { const n = modelCalls; await service.idle(); service.stop(); store.close(); routes.dispose(); delivery.close(); openCore(); attachArtifacts(); await service.reconnect(); assert.equal(modelCalls, n, "Core restart reuses accepted extraction outputs"); },
-    async close() { await service.idle(); service.stop(); routes.dispose(); delivery.close(); store.close(); server.closeAllConnections(); await new Promise((ok) => server.close(ok)); },
+    async completeRevision() { await answer("answer_v2", "msg_revised", "Revised: totals first and inline confirmation.", "table.html", HTML(2)); },
+    async restart() { const n = modelCalls; await service.idle(); service.stop(); artifacts.dispose(); store.close(); openCore(); attachArtifacts(); await service.reconnect(); assert.equal(modelCalls, n, "Core restart reuses accepted extraction outputs"); },
+    async close() { await service.idle(); service.stop(); artifacts.dispose(); store.close(); server.closeAllConnections(); await new Promise((ok) => server.close(ok)); },
   };
 }

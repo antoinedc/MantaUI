@@ -13,10 +13,10 @@ window.api = new Proxy({
   agentsList: async () => [], agentsProjects: async () => [{ slug: realServer ? "fixture-0123456789" : "fixture", name: "Fixture table" }],
   onAgentFleet: (f: () => void) => subscribe(fleetHints, f),
   onStreamEvent: (f: (ev: { sub: string }) => void) => subscribe(streams, f),
-  revealInFolder: (path: string) => (window as unknown as { testReveal: (p: string) => Promise<void> }).testReveal(path),
+  revealInFolder: (path: string) => window.__mantaPreload?.revealInFolder ? window.__mantaPreload.revealInFolder(path) : (window as unknown as { testReveal: (p: string) => Promise<void> }).testReveal(path),
 }, { get(target, prop) { if (prop in target) return target[prop as keyof typeof target]; return String(prop).startsWith("on") ? () => () => {} : async () => null; } }) as unknown as typeof window.api;
-window.__mantaPreload = { requestViewerGuard: true, onRequestViewerEscape: (window as unknown as { testNativeBridge: { onEscape: (cb: () => void) => () => void } }).testNativeBridge?.onEscape, downloadRequestFile: (input) => (window as unknown as { testDownload: (i: unknown) => Promise<string> }).testDownload(input) } as typeof window.__mantaPreload;
-localStorage.setItem("manta_server", realServer ? location.origin : "https://box.example"); localStorage.setItem("manta_token", "isolated-fixture-token");
+if (!window.__mantaPreload) window.__mantaPreload = { requestViewerGuard: true, onRequestViewerEscape: (window as unknown as { testNativeBridge: { onEscape: (cb: () => void) => () => void } }).testNativeBridge?.onEscape, downloadRequestFile: (input) => (window as unknown as { testDownload: (i: unknown) => Promise<string> }).testDownload(input) } as typeof window.__mantaPreload;
+localStorage.setItem("manta_server", realServer ? location.origin : "https://box.example"); localStorage.setItem("manta_token", realServer ? "ab".repeat(16) : "isolated-fixture-token");
 document.documentElement.dataset.theme = "light";
 useStore.getState().setConnectionState({ state: "connected" });
 (window as unknown as { requestTest: unknown }).requestTest = { hint: () => fleetHints.forEach((f) => f()), reconnect: () => { useStore.getState().beginRunConnection(); streams.forEach((f) => f({ sub: "resync" })); } };
