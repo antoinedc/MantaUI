@@ -16,7 +16,7 @@
 // did before each write).
 
 import { readFileSync, existsSync } from "node:fs";
-import { writeFile, rename, chmod, mkdir, readdir, stat, unlink } from "node:fs/promises";
+import { writeFile, rename, chmod, mkdir, readdir, stat, unlink, copyFile, statfs, open } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
 // A FIFO single-writer mutex (a promise tail). `runExclusive(fn)` guarantees
@@ -123,4 +123,81 @@ export async function removeStaleTempFiles(path, { olderThanMs = 10 * 60_000, no
     }
   }
   return removed;
+}
+
+/**
+ * A durable, ONE-TIME copy of a store, made before the first release that rewrites it destructively does so (retention that drops
+ * records, trimming that drops text): `<name>.pre-compact-<YYYY-MM-DD>` beside the store.
+ *
+ * `ensure()` answers `{ ok: true, status }` when the store may be rewritten: "none" (no file yet: nothing to lose), "exists" (a
+ * `<name>.pre-compact-*` is already there, from any day: it is NEVER overwritten, so the original stays the original through every later
+ * start) or "created". It answers `{ ok: false, error }` when the copy could not be made — no room (a disk with less than the file's
+ * size plus `headroomBytes` free is not copied onto), or the write failed — and the caller must then leave the store as it is. Never
+ * throws. A failed copy leaves no partial file, and is reported once per distinct reason (a sweep asks every minute). `ok` is remembered
+ * for the process; a failure is asked again next time.
+ * @param {string} path  the store file
+ * @param {{ now?: () => number, freeBytes?: (dir: string) => Promise<number>, copy?: (from: string, to: string) => Promise<void>, headroomBytes?: number, log?: (msg: string) => void }} [opts]
+ */
+export function createStoreBackup(path, { now = Date.now, freeBytes = defaultFreeBytes, copy = copyDurably, headroomBytes = 64 * 1024 * 1024, log = (m) => console.warn(m) } = {}) {
+  const dir = dirname(path);
+  const prefix = `${basename(path)}.pre-compact-`;
+  let done = false;
+  let lastFailure = null;
+  const fail = (error) => {
+    if (error !== lastFailure) log(`[store-backup] ${basename(path)} is NOT being rewritten: its one-time backup could not be made (${error}); it stays as it is`);
+    lastFailure = error;
+    return { ok: false, error };
+  };
+  return {
+    path,
+    async ensure() {
+      if (done) return { ok: true, status: "exists" };
+      try {
+        let size;
+        try {
+          size = (await stat(path)).size;
+        } catch (e) {
+          if (e?.code === "ENOENT") return { ok: true, status: "none" };
+          throw e;
+        }
+        const existing = (await readdir(dir)).find((n) => n.startsWith(prefix) && !n.includes(".tmp-"));
+        if (existing) {
+          done = true;
+          return { ok: true, status: "exists", backup: join(dir, existing) };
+        }
+        const free = await freeBytes(dir);
+        if (free < size + headroomBytes) return fail(`only ${free} bytes free for a ${size} byte file`);
+        const backup = join(dir, `${prefix}${new Date(now()).toISOString().slice(0, 10)}`);
+        const tmp = `${path}.tmp-backup-${process.pid}-${now()}`;
+        try {
+          await copy(path, tmp);
+          if ((await stat(tmp)).size !== size) throw new Error("the copy is not the size of the original");
+          await rename(tmp, backup);
+        } catch (e) {
+          await unlink(tmp).catch(() => {}); // a partial copy is never left behind (the temp name is swept at boot too)
+          throw e;
+        }
+        done = true;
+        lastFailure = null;
+        return { ok: true, status: "created", backup };
+      } catch (e) {
+        return fail(String(e?.message ?? e));
+      }
+    },
+  };
+}
+
+async function defaultFreeBytes(dir) {
+  const s = await statfs(dir);
+  return Number(s.bavail) * Number(s.bsize);
+}
+
+async function copyDurably(from, to) {
+  await copyFile(from, to);
+  const fh = await open(to, "r+");
+  try {
+    await fh.sync(); // on disk, not just in the page cache, before the original is rewritten
+  } finally {
+    await fh.close();
+  }
 }

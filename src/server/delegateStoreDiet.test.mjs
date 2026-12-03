@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, utimesSync, rmSync, chmodSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { saveJobs, loadJobs, loadJobsStrictShared, loadJobsShared, jobsSnapshotStats, compactJobsStore, createDelegateEngine } from "./delegate.mjs";
+import { saveJobs, loadJobs, loadJobsStrictShared, loadJobsShared, jobsSnapshotStats, compactJobsStore, createDelegateEngine, sweepDelegateJobs } from "./delegate.mjs";
 
 const NOW = 1_700_000_000_000;
 const dir = () => mkdtempSync(join(tmpdir(), "jobs-diet-"));
@@ -72,7 +72,7 @@ test("compactJobsStore removes the temp files an interrupted write left, but not
   utimesSync(other, old, old);
   const res = await compactJobsStore({ storePath: path, now: () => NOW });
   assert.equal(res.leftovers, 1);
-  assert.deepEqual(readdirSync(d).sort(), ["delegate-jobs.json", "delegate-jobs.json.tmp-2-2-b", "routines.json.tmp-1-1-a"], "only this store's stale leftover went");
+  assert.deepEqual(readdirSync(d).filter((n) => !n.includes(".pre-compact-")).sort(), ["delegate-jobs.json", "delegate-jobs.json.tmp-2-2-b", "routines.json.tmp-1-1-a"], "only this store's stale leftover went");
   rmSync(d, { recursive: true });
 });
 
@@ -126,5 +126,59 @@ test("the engine's strict reads (Needs you, Fleet, the lead's checks) stop re-pa
   writeFileSync(path, "{ torn");
   await assert.rejects(() => engine.loadRecordsStrict(), "still strict");
   await assert.rejects(() => engine.jobSessionState("ses_a"));
+  rmSync(d, { recursive: true });
+});
+
+// ---- the first destructive migration is preceded by a copy of the original ----
+
+const backupsOf = (d) => readdirSync(d).filter((n) => n.includes(".pre-compact-"));
+
+test("compactJobsStore: the first migration copies the ORIGINAL bytes beside the store once; later starts never replace that copy", async () => {
+  const d = dir();
+  const path = join(d, "delegate-jobs.json");
+  const original = JSON.stringify({ jobs: chains() }, null, 2);
+  writeFileSync(path, original);
+  const res = await compactJobsStore({ storePath: path, now: () => NOW });
+  assert.equal(res.error ?? res.skipped, undefined);
+  assert.equal(JSON.parse(readFileSync(path, "utf-8")).jobs.length, 40, "it was migrated");
+  const [name] = backupsOf(d);
+  assert.match(name, /^delegate-jobs\.json\.pre-compact-\d{4}-\d{2}-\d{2}$/);
+  assert.equal(readFileSync(join(d, name), "utf-8"), original, "the backup is the store as the previous release left it");
+  // a later start finds more to drop: the backup stays the original
+  await saveJobs([...JSON.parse(readFileSync(path, "utf-8")).jobs, ...chains().slice(0, 4).map((j) => ({ ...j, id: `${j.id}x`, childSessionID: "ses_late" }))], path);
+  await compactJobsStore({ storePath: path, now: () => NOW });
+  assert.deepEqual(backupsOf(d), [name]);
+  assert.equal(readFileSync(join(d, name), "utf-8"), original);
+  rmSync(d, { recursive: true });
+});
+
+test("compactJobsStore: a store with nothing to migrate is not copied", async () => {
+  const d = dir();
+  const path = join(d, "delegate-jobs.json");
+  writeFileSync(path, JSON.stringify({ jobs: [rec("a", { permission: undefined, launch: { messageId: "m" } })] }));
+  await compactJobsStore({ storePath: path, now: () => NOW });
+  assert.deepEqual(backupsOf(d), []);
+  rmSync(d, { recursive: true });
+});
+
+test("a backup that can't be made means NO rewrite — by the boot compaction and by the sweep — and the server still starts", async () => {
+  const d = dir();
+  const path = join(d, "delegate-jobs.json");
+  const original = JSON.stringify({ jobs: chains() }, null, 2);
+  writeFileSync(path, original);
+  const asked = [];
+  const backupStore = { ensure: async () => (asked.push(1), { ok: false, error: "no space left on device" }) };
+  const res = await compactJobsStore({ storePath: path, now: () => NOW, backupStore });
+  assert.equal(res.skipped, "no space left on device");
+  assert.equal(readFileSync(path, "utf-8"), original, "not one byte of the store changed");
+  assert.equal(res.error, undefined, "not a failure: the server starts as usual");
+  // the minute-by-minute sweep must not do the migration behind its back
+  await sweepDelegateJobs({ storePath: path, load: () => loadJobs(path), save: (jobs) => saveJobs(jobs, path), publish: () => {}, now: () => NOW, backupStore, listProjects: async () => [], listActiveIds: async () => [], readSession: async () => ({ state: "missing" }) });
+  assert.equal(readFileSync(path, "utf-8"), original);
+  assert.ok(asked.length >= 2, "asked again at the sweep");
+  // once the copy can be made, the next pass migrates
+  const res2 = await compactJobsStore({ storePath: path, now: () => NOW });
+  assert.equal(res2.skipped, undefined);
+  assert.equal(JSON.parse(readFileSync(path, "utf-8")).jobs.length, 40);
   rmSync(d, { recursive: true });
 });

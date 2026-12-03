@@ -39,7 +39,7 @@ import { statePath } from "../shared/paths.mjs";
 import { SPECIALIST_TASK_TOOLS } from "../shared/researchTools.mjs";
 import { ARCHITECT_TRIAL_TOOLS, ARCHITECT_SKILL_TOOLS } from "../shared/agentsShared.mjs";
 import { decisionLines, decisionFromForm, waitingLine, TASK_GONE, TASK_PAUSED } from "./taskDecision.mjs";
-import { readJsonSync, writeJsonAtomic, createMutex, removeStaleTempFiles } from "./jsonStore.mjs";
+import { readJsonSync, writeJsonAtomic, createMutex, removeStaleTempFiles, createStoreBackup } from "./jsonStore.mjs";
 import { createFileSnapshotCache } from "./fileSnapshot.mjs";
 import {
   readProgressRecord as defaultReadProgress,
@@ -2056,6 +2056,14 @@ export async function sweepDelegateJobs(deps = {}) {
   }
 }
 
+// The one-time copy made before a release first rewrites the store destructively (per store file, remembered for the process).
+const jobsBackups = new Map();
+const jobsBackupFor = (deps) => {
+  const path = deps.storePath ?? STORE_PATH;
+  if (!jobsBackups.has(path)) jobsBackups.set(path, createStoreBackup(path));
+  return deps.backupStore ?? jobsBackups.get(path);
+};
+
 // Retention prune: re-read the store fresh so the prune cannot clobber a write a concurrent
 // writer persisted while this sweep was inspecting a stale snapshot.
 //
@@ -2067,7 +2075,13 @@ export async function sweepDelegateJobs(deps = {}) {
 async function persistRetention({ load, save, deps }, nowMs) {
   const peek = (await load()) ?? [];
   if (peek.length === 0) return { pruned: 0, slimmed: 0 };
-  for (const j of applyRetention(peek, nowMs).pruned) {
+  const plan = applyRetention(peek, nowMs);
+  if (plan.pruned.length > 0 || plan.slimmed > 0) {
+    // Before ANYTHING is removed (a window closed, a record dropped, a field slimmed): the original, once. No copy → no rewrite, retried next sweep.
+    const backup = await jobsBackupFor(deps ?? {}).ensure();
+    if (!backup.ok) return { pruned: 0, slimmed: 0, skipped: backup.error };
+  }
+  for (const j of plan.pruned) {
     if (j.worktree) continue;
     await withSessionResources(j.childSessionID, async () => {
       const live = ((await load()) ?? []).find((x) => x.id === j.id) ?? j;
@@ -2088,7 +2102,9 @@ async function persistRetention({ load, save, deps }, nowMs) {
  * Boot: bring a store written by an older release down to what the retention rules keep today (superseded copies, the fields a finished
  * record no longer needs) and remove the temp files an interrupted write left beside it. The sweep does the same every minute; this
  * makes the first read after an upgrade already small instead of waiting for it. Idempotent (a second run changes nothing) and never
- * throws: a store that can't be read or written is reported and left exactly as it was.
+ * throws: a store that can't be read or written is reported and left exactly as it was. The first time it would rewrite anything, the
+ * original is copied beside it (`delegate-jobs.json.pre-compact-<date>`, never overwritten); when that copy can't be made nothing is
+ * rewritten (`skipped`), here or by the sweep, until it can.
  */
 export async function compactJobsStore(deps = {}) {
   const path = deps.storePath ?? STORE_PATH;
@@ -2103,8 +2119,9 @@ export async function compactJobsStore(deps = {}) {
   };
   try {
     const before = sizeOf();
-    const { pruned, slimmed } = await persistRetention({ load, save, deps }, (deps.now ?? Date.now)());
+    const { pruned, slimmed, skipped } = await persistRetention({ load, save, deps }, (deps.now ?? Date.now)());
     const leftovers = await removeStaleTempFiles(path);
+    if (skipped) return { pruned, slimmed, leftovers, skipped }; // (reported by the backup; the server starts as usual)
     if (pruned > 0 || slimmed > 0 || leftovers > 0) {
       console.log(`[delegate] compacted the jobs store: ${pruned} records dropped, ${slimmed} slimmed, ${before ?? 0} → ${sizeOf() ?? 0} bytes, ${leftovers} leftover temp files removed`);
     }

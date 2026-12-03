@@ -22,7 +22,7 @@ import { readFile, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { Cron } from "croner";
 import { statePath, expandTilde } from "../shared/paths.mjs";
-import { readJsonSync, writeJsonAtomic, createMutex, removeStaleTempFiles } from "./jsonStore.mjs";
+import { readJsonSync, writeJsonAtomic, createMutex, removeStaleTempFiles, createStoreBackup } from "./jsonStore.mjs";
 import { createFileSnapshotCache } from "./fileSnapshot.mjs";
 import { startPoller } from "./startPoller.mjs";
 import { withInternalMarker } from "./internalSessionMarker.mjs";
@@ -718,6 +718,7 @@ export function createRoutinesEngine(deps) {
   const {
     load,
     loadShared = null, // read-only parse of the same store (shared, frozen); without it every read parses the store itself
+    backupStore = null, // { ensure() }: the one-time copy made before the store is first rewritten destructively (see createStoreBackup); none in tests
     save,
     readMemory,
     writeMemory,
@@ -2055,10 +2056,16 @@ export function createRoutinesEngine(deps) {
         });
       }
       const removed = store.runs.filter((r) => drop.has(r.id));
-      if (removed.length > 0) store.runs = store.runs.filter((r) => !drop.has(r.id));
+      const keptRuns = removed.length > 0 ? store.runs.filter((r) => !drop.has(r.id)) : store.runs;
+      const trimmed = trimEndedRuns({ routines: store.routines, runs: keptRuns }, t);
+      if (removed.length === 0 && trimmed === 0) return [];
+      // The first destructive rewrite of this store is preceded by a copy of the original (never overwritten later). No copy → nothing is
+      // rewritten (the in-memory trim above is dropped with this fresh copy of the store) and the next sweep tries again.
+      if (backupStore && !(await backupStore.ensure()).ok) return [];
+      store.runs = keptRuns;
       for (const r of removed) touch({ routineId: r.routineId });
       // what the runs left behind no longer need: written, but nothing on a page changes, so nobody is told
-      if (trimEndedRuns(store, t) > 0) touch({ quiet: true });
+      if (trimmed > 0) touch({ quiet: true });
       return clone(removed);
     });
     for (const run of gone) await disposeRun(run);
@@ -2337,7 +2344,8 @@ export function createRoutinesEngine(deps) {
 /**
  * Boot: apply the retention and text-trimming rules now, to a store written by an older release (the sweep does it every minute; this makes
  * the first read after an upgrade already small), and remove the temp files an interrupted write left beside it. Idempotent; never throws:
- * a store that can't be read or written is reported and left exactly as it was.
+ * a store that can't be read or written is reported and left exactly as it was. The first rewrite is preceded by a copy of the original
+ * (`routines.json.pre-compact-<date>`, never overwritten); when the copy can't be made nothing is rewritten, here or by the sweep.
  */
 export async function compactRoutinesStore(engine, path = STORE_PATH) {
   const sizeOf = () => {
@@ -2391,6 +2399,7 @@ export function startRoutinesPoller(engine, { intervalMs = POLL_MS, sweepMs = SW
 
 /** Production wiring of the store/memory deps (index.mjs passes the rest). */
 export const defaultStoreDeps = {
+  backupStore: createStoreBackup(STORE_PATH),
   load: () => loadRoutinesStore(),
   loadShared: () => loadRoutinesStoreShared(),
   save: (store) => saveRoutinesStore(store),

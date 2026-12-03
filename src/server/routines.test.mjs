@@ -5,6 +5,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { deepFreeze } from "./fileSnapshot.mjs";
+import { createStoreBackup } from "./jsonStore.mjs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { statePath } from "../shared/paths.mjs";
 import {
   createRoutinesEngine,
   startRoutinesPoller,
@@ -33,6 +38,10 @@ import {
   NEEDS_INPUT_TIMEOUT_MS,
   RETENTION_MS,
   trimEndedRuns,
+  compactRoutinesStore,
+  loadRoutinesStore,
+  saveRoutinesStore,
+  defaultStoreDeps,
   FULL_TEXT_MS,
   REPORT_GRACE_MS,
 } from "./routines.mjs";
@@ -43,7 +52,7 @@ const DAY = 24 * HOUR;
 const at = (h, m = 0, s = 0, day = 30) => new Date(2026, 9, day, h, m, s).getTime();
 
 // (reads go through a frozen shared parse by default, so any reader that changes what it was given fails the whole suite)
-function makeWorld({ concurrency = 2, shared = true } = {}) {
+function makeWorld({ concurrency = 2, shared = true, backupStore = null } = {}) {
   const w = {
     t: at(8, 0),
     sharedLoads: 0,
@@ -179,6 +188,7 @@ function makeWorld({ concurrency = 2, shared = true } = {}) {
           },
         }
       : {}),
+    backupStore,
     readMemory: async (id) => w.memory.get(id) ?? "",
     writeMemory: async (id, text) => void w.memory.set(id, text),
     removeMemory: async (id) => void w.memory.delete(id),
@@ -1184,6 +1194,62 @@ test("trimming keeps the roll-up and the crash-resend working: a live run keeps 
   assert.deepEqual(w.run(a.id).foldedInto, { id: b.id, seq: 2 });
   assert.notEqual(w.run(a.id).readAt, null);
   assert.equal(end.report.title, "B");
+});
+
+// ---- the first destructive rewrite is preceded by a copy of the original ----
+
+test("the first trim is preceded by the one-time backup — asked before anything is changed — and a store with nothing to trim never asks", async () => {
+  const seen = [];
+  const w = makeWorld({ backupStore: { ensure: async () => (seen.push(JSON.stringify(w.store)), { ok: true, status: "created" }) } });
+  const r = await w.make();
+  const run = await finishedRun(w, r, { outcome: "nothing" });
+  w.t += 30_000;
+  await w.engine.sweep(); // (the run ended 30 s ago, inside its late-report window: nothing to trim yet)
+  const before = seen.length;
+  w.t += 5 * MIN;
+  const stored = JSON.stringify(w.store);
+  await w.engine.sweep();
+  assert.equal(w.run(run.id).openingText, null, "trimmed");
+  assert.equal(seen.length, before + 1, "asked once for it");
+  assert.equal(seen.at(-1), stored, "…while the store still held the original text");
+  await w.engine.sweep();
+  assert.equal(seen.length, before + 1, "nothing left to trim: not asked again");
+});
+
+test("no backup → nothing is rewritten, the sweep goes on, and the next sweep tries again", async () => {
+  let ok = false;
+  const asked = [];
+  const w = makeWorld({ backupStore: { ensure: async () => (asked.push(1), ok ? { ok: true, status: "created" } : { ok: false, error: "no space left on device" }) } });
+  const r = await w.make();
+  const run = await finishedRun(w, r, { outcome: "nothing" });
+  w.t += 5 * MIN;
+  const before = JSON.stringify(w.store);
+  await w.engine.sweep();
+  assert.equal(JSON.stringify(w.store), before, "not a byte of the store changed");
+  assert.equal(asked.length, 1);
+  ok = true;
+  await w.engine.sweep();
+  assert.equal(w.run(run.id).openingText, null);
+});
+
+test("compactRoutinesStore: the first migration leaves the ORIGINAL file beside the store, once, and the production wiring points at the state home", async () => {
+  assert.equal(defaultStoreDeps.backupStore.path, statePath("routines.json"));
+  const d = mkdtempSync(join(tmpdir(), "routines-backup-"));
+  const path = join(d, "routines.json");
+  const t = Date.now();
+  const run = (seq, over = {}) => ({ id: `r${seq}`, routineId: "R", seq, status: "done", queuedAt: t - 40 * DAY, endedAt: t - 40 * DAY, readAt: t - 39 * DAY, openingText: "o".repeat(300), unreadPrompt: "", memoryAtStart: "m".repeat(200), memoryDiff: null, report: { outcome: "nothing", title: "t", summary: "", body: "" }, notes: [], ...over });
+  const original = JSON.stringify({ version: 1, routines: [{ id: "R", name: "Digest", prompt: "p", rollUp: true, agent: null }], runs: [run(1), run(2), run(3), run(4)] }, null, 2);
+  writeFileSync(path, original);
+  const engine = createRoutinesEngine({ load: () => loadRoutinesStore(path), save: (s) => saveRoutinesStore(s, path), backupStore: createStoreBackup(path), readMemory: async () => "", writeMemory: async () => {}, oc: {}, tmux: { listProjects: async () => [] }, local: {}, push: {} });
+  const out = await compactRoutinesStore(engine, path);
+  assert.equal(out.error, undefined);
+  assert.ok(out.after < out.before, "migrated");
+  const backups = readdirSync(d).filter((n) => n.includes(".pre-compact-"));
+  assert.equal(backups.length, 1);
+  assert.equal(readFileSync(join(d, backups[0]), "utf-8"), original);
+  await compactRoutinesStore(engine, path);
+  assert.deepEqual(readdirSync(d).filter((n) => n.includes(".pre-compact-")), backups);
+  rmSync(d, { recursive: true });
 });
 
 test("trimming is written but not announced: no page changes, so nobody is told to re-read", async () => {
