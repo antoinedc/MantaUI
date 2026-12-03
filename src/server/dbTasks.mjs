@@ -15,7 +15,7 @@
 // degrades to "the newest part of the answer" instead of "nothing" or "a frozen
 // server".
 
-import { aggregateEndpointStats, extractEndpointRow, scanSessionSync, latestRowsSync } from "./modelLedger.mjs";
+import { aggregateEndpointStats, extractEndpointRow, scanSessionSync, latestRowsForSessions } from "./modelLedger.mjs";
 
 export const WINDOW_TOKEN = "/*RANGE*/";
 const MAXT = 8_640_000_000_000_000; // beyond any epoch ms
@@ -171,9 +171,9 @@ function ledgerScan(db, { items, pageRows = 100, budgetMs = 3_000 }) {
   return { results, processed };
 }
 
-/** The newest ledger rows of each session in `items` ([{id, meta}]), any age. */
-function ledgerLatest(db, { items }) {
-  return { results: items.map((it) => ({ id: it.id, entries: latestRowsSync(db, it.id, it.meta) })) };
+/** The newest ledger rows of each of `ids` that is a session (its metadata is read here too, for just those ids), any age. */
+function ledgerLatestFor(db, { ids }) {
+  return { results: latestRowsForSessions(db, ids) };
 }
 
 /**
@@ -200,4 +200,4 @@ function sessionsInRange(db, { start, end, slackMs = 10 * 60 * 1000 }) {
   return out;
 }
 
-export const TASKS = { sessionsInRange, windowedRows, endpointStats, sessionSearch, ledgerScan, ledgerLatest };
+export const TASKS = { sessionsInRange, windowedRows, endpointStats, sessionSearch, ledgerScan, ledgerLatestFor };

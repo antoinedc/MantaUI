@@ -194,6 +194,9 @@ export function createCompactionScheduler({
     const s = await ensureLoaded();
     const t = nowMs();
     const enabledOn = typeof enabled === "function" ? !!(await enabled()) : !!enabled;
+    // Switched off, nothing can be compacted (`shouldCompact`'s first test), so listing the candidates — a tmux read and the model ledger —
+    // would be a minute-by-minute cost for an answer that is always "no". The switch is read per tick: turning it on takes effect next tick.
+    if (!enabledOn) return { compacted: [], attempted: 0 };
 
     let candidates = [];
     try {
