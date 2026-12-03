@@ -1267,6 +1267,7 @@ export function createAgentsEngine({
   home = homedir(),
   isGitRepo = defaultIsGitRepo,
   branchState = defaultBranchState, // ({directory, branch}) → "landed" | "unmerged" | "unknown": is a task's branch still waiting to land
+  branchWaitMs = 60_000, // how long the weekly check-up's fact sheet waits for the branch checks it queued (pages never wait)
   skillRoots = [join(homedir(), ".config", "opencode", "skills"), join(homedir(), ".agents", "skills"), join(homedir(), ".claude", "skills")], // skills installed on the box besides the team's own
   lsRemote = defaultLsRemote, // (owner/repo) → { head } | null: where an upstream skill repository is now
   lsRemoteBudgetMs = LS_REMOTE_BUDGET_MS, // the total time one pass of upstream checks may take
@@ -6620,6 +6621,12 @@ export function createAgentsEngine({
   }
   /** Resolves when no branch check is queued or running (a test seam: the checks run in the background). */
   const branchChecksIdle = () => (branchRunning === 0 && branchQueue.length === 0 ? Promise.resolve() : new Promise((resolve) => branchIdleWaiters.push(resolve)));
+  /** `branchChecksIdle`, but no longer than `ms` (for background jobs only; a page never calls it). */
+  const waitForBranchChecks = (ms) => {
+    let timer;
+    const timeout = new Promise((resolve) => (timer = setTimeout(resolve, ms)));
+    return Promise.race([branchChecksIdle(), timeout]).finally(() => clearTimeout(timer));
+  };
 
   /** The questions a task ended on (the stored decision), or `[]`: only these are something for the user to decide. */
   const decisionQuestionsOf = (job) => (Array.isArray(job?.decision?.questions) ? job.decision.questions.filter((q) => q && typeof q.question === "string" && q.question.trim() !== "") : []);
@@ -7867,10 +7874,19 @@ export function createAgentsEngine({
     // finished tasks whose branch has had commits waiting to land for more than a day (Manta-handed ones too): for the lead, not the user
     const unmergedBranches = [];
     let checked = 0;
+    const candidates = [];
     for (const job of rounds) {
       if (!isFinished(job) || !hasBranchWork(job) || !slugOfJob(job) || !team.some((e) => e.slug === slugOfJob(job))) continue;
       if (typeof job.finishedAt !== "number" || t - job.finishedAt <= CHECKUP_DAY || checked++ >= SHEET_BRANCH_CHECKS_MAX) continue;
-      if ((await branchVerdict(job)) !== "unmerged") continue;
+      candidates.push(job);
+    }
+    // This one-shot background read — unlike a page — waits for git, boundedly: a cold cache answers "unknown" for every branch, and an
+    // unmerged branch left out of the report because nobody had asked yet would be a silently wrong report. The checks are queued all at
+    // once and still run two at a time; what isn't known when the wait ends is left out, as a failed check always was.
+    for (const job of candidates) branchVerdict(job);
+    await waitForBranchChecks(branchWaitMs);
+    for (const job of candidates) {
+      if (branchVerdict(job) !== "unmerged") continue;
       unmergedBranches.push({ agent: slugOfJob(job), task: displayTitle(job), branch: job.branch, files: Number(job.filesChanged) || 0, hoursSinceFinished: Math.floor((t - job.finishedAt) / 3_600_000), project: await projectOf(job.parentDirectory) });
     }
     unmergedBranches.sort((a, b) => b.hoursSinceFinished - a.hoursSinceFinished);
