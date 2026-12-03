@@ -3974,7 +3974,12 @@ test("deferred round: a crash left it `deferred` — the sweep sends the answers
     Object.assign(w.jobs.find((j) => j.id === id), { completionDelivery: "deferred", continueAfter: true, ending: true });
     w.calls.synth.length = 0;
     w.records.clear();
-    if (mode === "exists") w.jobs.find((j) => j.id === id).supersededBy = "someone";
+    if (mode === "exists") {
+      // the continuation's record is in the store (a superseded record whose successor is gone is a leftover the sweep drops)
+      const old = w.jobs.find((j) => j.id === id);
+      old.supersededBy = "someone";
+      w.jobs.push({ ...structuredClone(old), id: "someone", continues: id, attempt: 2, supersededBy: undefined, completionDelivery: "delivered", continueAfter: undefined, ending: undefined });
+    }
     await sweepDelegateJobs(w.deps);
     const j = w.job(id);
     if (mode === "continued") {

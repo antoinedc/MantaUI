@@ -1296,14 +1296,14 @@ test("a launch THIS process is running is not touched by a concurrent reconcile"
 
 test("a run that finishes before its send's response is recorded still ends with launchState `running`", async () => {
   const w = world();
-  const engine = createDelegateEngine(w.deps);
   const run = w.deps.runCommandOnChild;
   w.deps.runCommandOnChild = async (i) => {
     await run(i);
     // the child finishes and its raw outcome is handled while the POST is still "in flight"
     w.say(i.sessionId, "fast");
     w.finish(i.sessionId, "succeeded", w.state.now + 1);
-    await engine.observeRaw(rawExec("session.execution.succeeded", i.sessionId));
+    // (an engine started now finds the job, already registered, among the running ones — the live index is built from the store)
+    await createDelegateEngine(w.deps).observeRaw(rawExec("session.execution.succeeded", i.sessionId));
   };
   const res = await startCommandJob(startInput(), w.deps);
   assert.equal(res.ok, true);

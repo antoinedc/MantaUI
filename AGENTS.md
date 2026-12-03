@@ -1275,6 +1275,21 @@ and worktree all belong to it.
   `jobsLock` (`finishV2Job`'s `onlyIf`), so an extension can't be overtaken.
   Terminal jobs retained 7 days or 50 records, whichever bites first; the
   window + worktree are NEVER removed by the sweeper — only by an explicit delete.
+  **The store is kept SMALL, and read once per change (2026-12-03: a 10.6 MB pretty-printed file, 271 superseded copies, parsed on the main thread
+  until the server answered in seconds).** Retention (`applyRetention`): a superseded record counts toward no cap, only ONE survives per session
+  (the one a rollback hands back) and only while its successor is in the store — a leftover whose successor was pruned goes in the same pass. A
+  finished record whose launch is confirmed is slimmed (`slimJobRecord`): the child's creation `permission` and `launch.text` (read only while a
+  launch is unconfirmed) go at once; once its successor's launch is confirmed it also drops `basePermission` / `projectPatterns` /
+  `autonomyPolicy` / `activity`. **Kept on purpose:** `prompt` and `result` (the round's own text), `launch.messageId` / `continuation` / `model`,
+  and `basePermission` / `projectPatterns` / `autonomyPolicy` on a record nothing supersedes yet — a continuation inherits them and a paused
+  continuation's resume recomputes its rules from them. The file is compact JSON. `compactJobsStore` (`engine.compactStore()`) applies the same
+  rules and removes stale `delegate-jobs.json.tmp-*` files (`removeStaleTempFiles`, jsonStore.mjs) at every boot — idempotent, never throws, a
+  store it can't read or write is left as it was; the 60 s sweep keeps it there. **The first rewrite is preceded by a one-time copy of the original**
+  (`createStoreBackup`, jsonStore.mjs: `delegate-jobs.json.pre-compact-<date>` beside the store, never overwritten by a later start, not made when the
+  disk has less than the file's size + 64 MiB free): no copy → nothing is rewritten, by the boot pass or by the sweep, until one can be made (logged once). Reads: anything that only LOOKS uses the shared frozen snapshot
+  (`loadJobsShared`; `loadRecordsStrict` / `jobSessionState` via `loadJobsStrictShared`, which still throws for an unreadable store); a writer keeps
+  its own fresh `loadJobs` / `admitLoader`. `observeEvent` decides from the event and the live index (`liveness.jobIdOf`) before any read: only
+  a finished tool of a running job's own session can be a pause boundary.
 - **Jobs can't wait on a person.** Every Manta-owned `delegate` child is
   created with a trailing `question` deny (`normalizeJobRuleset`), and the pump
   rejects any question / permission raised in such a session or below it
@@ -1353,6 +1368,13 @@ to/from routines. Key facts:
   on a folded run un-folds it. `done`+`nothing` with folds is a *resolved update*: unread,
   pushed only under `always`. The terminal notification re-reads the run and is sent once
   (`terminalNotified`).
+- **The store is trimmed and read once per change** (2026-12-03: 4.7 MB, parsed ~9×/min). `trimEndedRuns` (called by `prune`, the 60 s sweep, and at boot through
+  `compactRoutinesStore`; written quietly, no `routines.updated` hint): an ended run drops `openingText` and `unreadPrompt` once its late-report window is over (they only exist so
+  a crash-resend sends the IDENTICAL prompt, which only a run that has not started needs); a READ run older than 7 days and beyond its routine's newest 3 also drops
+  `memoryAtStart` and keeps 3 lines of `memoryDiff` (an opened old run then reads "Started with no memory yet"). Never trimmed: reports, `unreadAtStart` / `folds` /
+  `foldedInto` (the roll-up), unread runs, anything queued / running / waiting. The first rewrite is preceded by the same one-time copy
+  (`routines.json.pre-compact-<date>`, `backupStore` dep; no copy → no trim). `readStore` (read-only callers) normalises the SHARED frozen parse
+  (`loadShared` = `loadRoutinesStoreShared`); `txn` keeps its own fresh `load`. Stale `routines.json.tmp-*` files are removed at boot. The file is compact JSON.
 - **Run sessions are created with the internal marker** (`withInternalMarker`, so the
   delegate reconciler never adopts them) + `metadata.manta.routineId/runId`, a permission
   ruleset that never asks (read: `edit` denied; bash still runs — "read" is not a sandbox),
@@ -1585,6 +1607,13 @@ three big JSON stores parsed over and over (`delegate-jobs.json` ~25×/min at 7 
 journal now carries one `[mem]` line a minute (`memoryGauge.mjs`: heap used / limit, native memory, contexts, event-loop delay) — read
 that before guessing. Two things that DO retain per session were fixed: an ended tool no longer keeps its input in the stream
 interpreter (`releaseEndedTool`), and the internal-session ids are bounded (below).
+
+**What the box's main thread spent its time on, and what it does now (2026-12-03 profile: 100% busy, p90 of a trivial request 1.3–3.5 s).** Four things, all fixed:
+the jobs store (`delegate-jobs.json`, 18% in parses + 9% in strict reads: kept small and shared, see "Background delegation"), a git probe per branch for Needs you / Fleet
+(19%: background + cached, see "Fleet summaries"), the compaction poller reading the whole model-ledger session list every minute (9%: `latestBySession` reads the session
+metadata inside the db worker for just the candidates, `optimizer/ledgerLatestCache.mjs` remembers each candidate's newest row for 5 minutes, and a switched-off optimizer
+lists no candidates at all), and the routines store (3%: see "Routines"). Measure again with `scripts/opencode-v2/store-profile.mjs --stores <dir>` (real server, sandboxed
+opencode, copies of the two stores, a polling client + chat turns, an in-process CPU profile of the main thread; summarise with `cpuprofile-summary.mjs`) before assuming it is back.
 
 **The internal-session ids are tombstones with a retirement rule (`internalSessions.mjs`).** An id means "this session is Manta's own,
 never reinterpret a late event as human activity". It is dropped only when opencode confirms the session is gone (`readSession` →
@@ -4461,6 +4490,12 @@ through `dispatchPrompt` (= `buildDispatchPrompt`), and `checkTrial` refuses a t
   independent reads in one `Promise.all` (`needsYou`, `fleetTasks`, `fleet`, `scan` per folder, `identify` per folder, the writer's `recentEndedAll`) and never loop
   `await`s over folders or tasks. `createIdentityResolver` asks git's three questions together, shares one lookup per folder and (`staleMs`) renews an expired answer in
   the background instead of making the page wait.
+- **A page never waits for git for a branch verdict** (`branchVerdict` in `agents.mjs`; each check is several processes, 19% of the main thread on 2026-12-03). It answers
+  at once with what is known — `"unknown"` until the first check has finished — and queues a background check (at most 2 at a time, box-wide) when the answer is missing
+  or old. `landed` is remembered for good (a branch never un-lands; in memory, so re-learned once after a restart), `unmerged` is asked again after 5 minutes,
+  a failed check after 1 minute. A verdict that changes what a page shows raises the Fleet hint (`onFleetChanged`), so the page re-reads. `branchChecksIdle()` is the test seam.
+  The weekly check-up's `factSheet` is the one caller that WAITS (`waitForBranchChecks`, up to `branchWaitMs` = 60 s, still two at a time): on a cold cache every verdict is
+  "unknown", and a report that silently left out the unmerged branches would be wrong.
 
 ## Agent profile, Team section and the agent conversation (profile v5)
 

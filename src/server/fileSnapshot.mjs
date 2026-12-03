@@ -16,7 +16,8 @@
 // (the walk of a whole 8 MB tree costs about as much as the parse it is saving). A caller that mutates and saves must NOT
 // use a snapshot — it keeps its own fresh parse.
 //
-// A missing, unreadable or unparseable file answers `fallback` and is never cached (same as readJsonSync).
+// A missing, unreadable or unparseable file answers `fallback` and is never cached (same as readJsonSync). `getStrict` is the same read for a
+// caller that must not mistake an unreadable store for an empty one: a missing file is still `fallback`, anything else throws.
 
 import { readFileSync, statSync } from "node:fs";
 
@@ -52,45 +53,63 @@ const fileKey = (path) => {
 };
 
 /**
- * @param {{ parse?: (text: string) => any, select?: (parsed: any) => any, freeze?: (v: any) => any,
- *           readText?: (path: string) => string, keyOf?: (path: string) => string }} [opts]
- *   `select` shapes what is shared (e.g. the `jobs` list out of the store object); `readText` / `keyOf` are test seams.
+ * @param {{ parse?: (text: string) => any, select?: (parsed: any) => any, validate?: (parsed: any) => boolean,
+ *           freeze?: (v: any) => any, readText?: (path: string) => string, keyOf?: (path: string) => string }} [opts]
+ *   `select` shapes what is shared (e.g. the `jobs` list out of the store object); `validate` says whether a parsed file is a
+ *   well-formed store (only `getStrict` cares); `readText` / `keyOf` are test seams.
  */
 export function createFileSnapshotCache({
   parse = JSON.parse,
   select = (parsed) => parsed,
+  validate = () => true,
   freeze = defaultFreeze,
   readText = (p) => readFileSync(p, "utf-8"),
   keyOf = fileKey,
 } = {}) {
-  const cache = new Map(); // path -> { key, value }
+  const cache = new Map(); // path -> { key, value, valid }
   const stats = { reads: 0, hits: 0 };
+  // One read path for both flavours: the lenient `get` answers `fallback` for any failure, the strict one throws it (a missing file
+  // is the only failure that is "empty"). A file that parses but is not a well-formed store is cached for the lenient reader
+  // (whatever `select` makes of it) and a failure for the strict one, from the same parse.
+  const read = (path, fallback, strict) => {
+    let key;
+    try {
+      key = keyOf(path);
+    } catch (e) {
+      cache.delete(path); // missing / unreadable: nothing is cached
+      if (strict && e?.code !== "ENOENT") throw e;
+      return fallback;
+    }
+    const hit = cache.get(path);
+    if (hit && hit.key === key) {
+      stats.hits++;
+      if (strict && !hit.valid) throw new Error(`${path} is not a well-formed store`);
+      return hit.value;
+    }
+    stats.reads++;
+    let value;
+    let valid;
+    try {
+      const parsed = parse(readText(path));
+      valid = validate(parsed) !== false;
+      value = freeze(select(parsed));
+    } catch (e) {
+      cache.delete(path);
+      if (strict) {
+        if (e?.code === "ENOENT") return fallback;
+        throw e;
+      }
+      return fallback;
+    }
+    cache.set(path, { key, value, valid });
+    if (strict && !valid) throw new Error(`${path} is not a well-formed store`);
+    return value;
+  };
   return {
     stats,
-    get(path, fallback) {
-      let key;
-      try {
-        key = keyOf(path);
-      } catch {
-        cache.delete(path); // missing / unreadable: nothing is cached
-        return fallback;
-      }
-      const hit = cache.get(path);
-      if (hit && hit.key === key) {
-        stats.hits++;
-        return hit.value;
-      }
-      stats.reads++;
-      let value;
-      try {
-        value = freeze(select(parse(readText(path))));
-      } catch {
-        cache.delete(path);
-        return fallback;
-      }
-      cache.set(path, { key, value });
-      return value;
-    },
+    get: (path, fallback) => read(path, fallback, false),
+    /** Like `get`, but a read or parse failure (and a file `validate` refuses) throws; only a MISSING file answers `fallback`. */
+    getStrict: (path, fallback) => read(path, fallback, true),
     /** The store's own writer calls this after every write. */
     invalidate(path) {
       cache.delete(path);

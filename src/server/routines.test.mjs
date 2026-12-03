@@ -4,6 +4,12 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { deepFreeze } from "./fileSnapshot.mjs";
+import { createStoreBackup } from "./jsonStore.mjs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { statePath } from "../shared/paths.mjs";
 import {
   createRoutinesEngine,
   startRoutinesPoller,
@@ -31,6 +37,13 @@ import {
   RUN_TIMEOUT_MS,
   NEEDS_INPUT_TIMEOUT_MS,
   RETENTION_MS,
+  trimEndedRuns,
+  compactRoutinesStore,
+  loadRoutinesStore,
+  saveRoutinesStore,
+  defaultStoreDeps,
+  FULL_TEXT_MS,
+  REPORT_GRACE_MS,
 } from "./routines.mjs";
 
 const MIN = 60_000;
@@ -38,9 +51,11 @@ const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 const at = (h, m = 0, s = 0, day = 30) => new Date(2026, 9, day, h, m, s).getTime();
 
-function makeWorld({ concurrency = 2 } = {}) {
+// (reads go through a frozen shared parse by default, so any reader that changes what it was given fails the whole suite)
+function makeWorld({ concurrency = 2, shared = true, backupStore = null } = {}) {
   const w = {
     t: at(8, 0),
+    sharedLoads: 0,
     store: null,
     memory: new Map(),
     sessions: new Map(),
@@ -163,6 +178,17 @@ function makeWorld({ concurrency = 2 } = {}) {
     save: async (s) => {
       w.store = JSON.parse(JSON.stringify(s));
     },
+    // the read-only parse (production: one shared, frozen value per file change): frozen here too, so a reader that changes it fails loudly
+    ...(shared
+      ? {
+          loadShared: async () => {
+            if (w.beforeLoad) await w.beforeLoad(); // the tests that watch or race the store's reads see these too
+            w.sharedLoads++;
+            return w.store ? deepFreeze(JSON.parse(JSON.stringify(w.store))) : null;
+          },
+        }
+      : {}),
+    backupStore,
     readMemory: async (id) => w.memory.get(id) ?? "",
     writeMemory: async (id, text) => void w.memory.set(id, text),
     removeMemory: async (id) => void w.memory.delete(id),
@@ -910,7 +936,9 @@ test("a finished run's session taking new turns (the person, or Manta, chatting 
   await w.report(run.sessionID);
   await w.settle(run.sessionID);
   const sid = run.sessionID;
-  const before = JSON.stringify(w.store);
+  // (the opening prompt a crash-resend would need is dropped once the run is over: the one change a later sweep makes)
+  const settled = (store) => JSON.stringify(store, (k, v) => (k === "openingText" ? undefined : v));
+  const before = settled(w.store);
   const prompts = w.prompts.length;
   // a new turn runs and ends, with an ask in the middle, an error, and the session's deletion
   w.active.add(sid);
@@ -926,7 +954,8 @@ test("a finished run's session taking new turns (the person, or Manta, chatting 
   await w.engine.onReconnect();
   await w.engine.sweep();
   await w.engine.drain();
-  assert.equal(JSON.stringify(w.store), before, "the run's record is exactly as it was when the run ended");
+  assert.equal(settled(w.store), before, "the run's record is exactly as it was when the run ended");
+  assert.equal(w.store.runs[0].openingText, null, "…apart from the opening prompt, which only a run that has not started could need again");
   assert.equal(w.prompts.length, prompts, "nothing is re-prompted");
   assert.deepEqual(w.aborted, [], "nothing is aborted");
   assert.equal(w.notes.length, 1, "no second notification");
@@ -1077,6 +1106,178 @@ test("retention: prunes old read runs (deleting their sessions) but never unread
   assert.equal(ids.has(old.id), false);
   assert.ok(ids.has(oldUnread.id) && ids.has(oldKept.id) && ids.has(fresh.id) && ids.has(live.id));
   assert.deepEqual(w.deleted, [old.sessionID]);
+});
+
+// ---- the store kept small: what an ended run no longer needs (the file was 4.7 MB: opening prompts, memory copies, memory changes) ----
+
+const ended = (over = {}) => ({
+  id: "r", routineId: "R", seq: 1, status: "done", queuedAt: 0, endedAt: 0, readAt: 1,
+  openingText: "o".repeat(500), unreadPrompt: "u".repeat(300), memoryAtStart: "m".repeat(400),
+  memoryDiff: { added: ["one", "two", "three", "four", "five"] }, unreadAtStart: [{ id: "x", seq: 0, title: "t", coverage: "full", rev: 1 }],
+  report: { outcome: "findings", title: "T", summary: "S", body: "B".repeat(300) }, ...over,
+});
+const storeOf = (...runs) => ({ routines: [{ id: "R" }], runs });
+
+test("trimEndedRuns: an ended run drops the opening prompt and the unread block once its late-report window is over — never before", () => {
+  const t = 10 * DAY;
+  const within = ended({ endedAt: t - REPORT_GRACE_MS + 1 });
+  assert.equal(trimEndedRuns(storeOf(within), t), 0);
+  assert.equal(within.openingText.length, 500, "a report may still land: nothing is touched");
+  const over = ended({ endedAt: t - REPORT_GRACE_MS - 1 });
+  assert.equal(trimEndedRuns(storeOf(over), t), 1);
+  assert.equal(over.openingText, null);
+  assert.equal(over.unreadPrompt, "");
+  assert.equal(over.memoryAtStart.length, 400, "the memory it started with stays for a week");
+  assert.equal(over.report.body.length, 300, "reports are never trimmed");
+  assert.equal(over.unreadAtStart.length, 1, "the reports it replaced stay listed");
+});
+
+test("trimEndedRuns: a run that is not over is never touched — a crash-resend needs its exact prompt", () => {
+  for (const status of ["queued", "running", "needs_input"]) {
+    const run = ended({ status, endedAt: null, queuedAt: 0, readAt: null });
+    assert.equal(trimEndedRuns(storeOf(run), 30 * DAY), 0, status);
+    assert.equal(run.openingText.length, 500);
+    assert.equal(run.unreadPrompt.length, 300);
+  }
+});
+
+test("trimEndedRuns: a read run older than a week, beyond its routine's newest three, also drops its memory copy and keeps three lines of its memory change; newer, newest and unread ones keep theirs", () => {
+  const t = 40 * DAY;
+  const old = (seq, over = {}) => ended({ id: `r${seq}`, seq, endedAt: t - FULL_TEXT_MS - DAY + seq, ...over });
+  const runs = [old(1), old(2), old(3), old(4), old(5, { readAt: null }), ended({ id: "recent", seq: 0, endedAt: t - FULL_TEXT_MS + DAY })];
+  // seqs 3, 4, 5 are the routine's newest three (seq 0 is the recent one's but it is the OLDEST by seq)
+  trimEndedRuns(storeOf(...runs), t);
+  const by = Object.fromEntries(runs.map((r) => [r.id, r]));
+  for (const id of ["r1", "r2"]) {
+    assert.equal(by[id].memoryAtStart, "", id);
+    assert.deepEqual(by[id].memoryDiff, { added: ["one", "two", "three"] }, id);
+  }
+  for (const id of ["r3", "r4", "r5", "recent"]) assert.equal(by[id].memoryAtStart.length, 400, `${id} keeps its memory copy`);
+  assert.equal(by.r5.memoryDiff.added.length, 5);
+  assert.equal(by.recent.memoryDiff.added.length, 5);
+  assert.equal(by.r1.report.body.length, 300);
+});
+
+test("trimEndedRuns: idempotent, and a long memory-change line is cut", () => {
+  const t = 40 * DAY;
+  const runs = [1, 2, 3, 4].map((seq) => ended({ id: `r${seq}`, seq, endedAt: t - 10 * DAY, memoryDiff: { added: ["x".repeat(500)] } }));
+  assert.equal(trimEndedRuns(storeOf(...runs), t), 4);
+  assert.equal(runs[0].memoryDiff.added[0].length, 200);
+  assert.equal(trimEndedRuns(storeOf(...runs), t), 0);
+});
+
+test("trimming keeps the roll-up and the crash-resend working: a live run keeps its exact prompt, an ended one keeps what it replaced", async () => {
+  const { w, r } = await rolled();
+  const a = await endRun(w, await startRun(w, r), { title: "A" });
+  const b = await startRun(w, r); // handed A's unread report
+  const sent = w.prompts.at(-1).text;
+  assert.equal(w.run(b.id).openingText, sent);
+  w.t += 5 * MIN;
+  await w.engine.sweep();
+  assert.equal(w.run(b.id).openingText, sent, "the sweep leaves a running run alone");
+  assert.match(w.run(b.id).unreadPrompt, /### Run #1 /);
+  const before = w.prompts.length;
+  delete w.run(b.id).submittedAt;
+  w.userMessages.set(b.sessionID, []);
+  await w.engine.onReconnect();
+  assert.equal(w.prompts.length, before + 1);
+  assert.equal(w.prompts.at(-1).text, sent, "a crash-resend is identical");
+  const done = await endRun(w, w.run(b.id), { title: "B" });
+  assert.deepEqual(done.folds, [{ id: a.id, seq: 1 }]);
+  w.t += 5 * MIN;
+  await w.engine.sweep();
+  const end = w.run(b.id);
+  assert.equal(end.openingText, null);
+  assert.equal(end.unreadPrompt, "");
+  assert.deepEqual(end.folds, [{ id: a.id, seq: 1 }], "the roll-up record stands");
+  assert.deepEqual(end.unreadAtStart, [{ id: a.id, seq: 1, title: "A", coverage: "full", rev: 1 }]);
+  assert.deepEqual(w.run(a.id).foldedInto, { id: b.id, seq: 2 });
+  assert.notEqual(w.run(a.id).readAt, null);
+  assert.equal(end.report.title, "B");
+});
+
+// ---- the first destructive rewrite is preceded by a copy of the original ----
+
+test("the first trim is preceded by the one-time backup — asked before anything is changed — and a store with nothing to trim never asks", async () => {
+  const seen = [];
+  const w = makeWorld({ backupStore: { ensure: async () => (seen.push(JSON.stringify(w.store)), { ok: true, status: "created" }) } });
+  const r = await w.make();
+  const run = await finishedRun(w, r, { outcome: "nothing" });
+  w.t += 30_000;
+  await w.engine.sweep(); // (the run ended 30 s ago, inside its late-report window: nothing to trim yet)
+  const before = seen.length;
+  w.t += 5 * MIN;
+  const stored = JSON.stringify(w.store);
+  await w.engine.sweep();
+  assert.equal(w.run(run.id).openingText, null, "trimmed");
+  assert.equal(seen.length, before + 1, "asked once for it");
+  assert.equal(seen.at(-1), stored, "…while the store still held the original text");
+  await w.engine.sweep();
+  assert.equal(seen.length, before + 1, "nothing left to trim: not asked again");
+});
+
+test("no backup → nothing is rewritten, the sweep goes on, and the next sweep tries again", async () => {
+  let ok = false;
+  const asked = [];
+  const w = makeWorld({ backupStore: { ensure: async () => (asked.push(1), ok ? { ok: true, status: "created" } : { ok: false, error: "no space left on device" }) } });
+  const r = await w.make();
+  const run = await finishedRun(w, r, { outcome: "nothing" });
+  w.t += 5 * MIN;
+  const before = JSON.stringify(w.store);
+  await w.engine.sweep();
+  assert.equal(JSON.stringify(w.store), before, "not a byte of the store changed");
+  assert.equal(asked.length, 1);
+  ok = true;
+  await w.engine.sweep();
+  assert.equal(w.run(run.id).openingText, null);
+});
+
+test("compactRoutinesStore: the first migration leaves the ORIGINAL file beside the store, once, and the production wiring points at the state home", async () => {
+  assert.equal(defaultStoreDeps.backupStore.path, statePath("routines.json"));
+  const d = mkdtempSync(join(tmpdir(), "routines-backup-"));
+  const path = join(d, "routines.json");
+  const t = Date.now();
+  const run = (seq, over = {}) => ({ id: `r${seq}`, routineId: "R", seq, status: "done", queuedAt: t - 40 * DAY, endedAt: t - 40 * DAY, readAt: t - 39 * DAY, openingText: "o".repeat(300), unreadPrompt: "", memoryAtStart: "m".repeat(200), memoryDiff: null, report: { outcome: "nothing", title: "t", summary: "", body: "" }, notes: [], ...over });
+  const original = JSON.stringify({ version: 1, routines: [{ id: "R", name: "Digest", prompt: "p", rollUp: true, agent: null }], runs: [run(1), run(2), run(3), run(4)] }, null, 2);
+  writeFileSync(path, original);
+  const engine = createRoutinesEngine({ load: () => loadRoutinesStore(path), save: (s) => saveRoutinesStore(s, path), backupStore: createStoreBackup(path), readMemory: async () => "", writeMemory: async () => {}, oc: {}, tmux: { listProjects: async () => [] }, local: {}, push: {} });
+  const out = await compactRoutinesStore(engine, path);
+  assert.equal(out.error, undefined);
+  assert.ok(out.after < out.before, "migrated");
+  const backups = readdirSync(d).filter((n) => n.includes(".pre-compact-"));
+  assert.equal(backups.length, 1);
+  assert.equal(readFileSync(join(d, backups[0]), "utf-8"), original);
+  await compactRoutinesStore(engine, path);
+  assert.deepEqual(readdirSync(d).filter((n) => n.includes(".pre-compact-")), backups);
+  rmSync(d, { recursive: true });
+});
+
+test("trimming is written but not announced: no page changes, so nobody is told to re-read", async () => {
+  const w = makeWorld();
+  const r = await w.make();
+  const run = await finishedRun(w, r, { outcome: "nothing" });
+  w.t += 5 * MIN;
+  w.published.length = 0;
+  await w.engine.sweep();
+  assert.equal(w.run(run.id).openingText, null, "it was trimmed");
+  assert.deepEqual(w.published, []);
+});
+
+test("shared reads: listing, the summary and a run's detail read the shared parse and never reorder or change it", async () => {
+  const w = makeWorld({ shared: true });
+  const a = await w.make({ name: "Zeta" });
+  const b = await w.make({ name: "Alpha" });
+  await finishedRun(w, a, { outcome: "findings" });
+  w.t += 5 * MIN;
+  w.sharedLoads = 0;
+  const names = (await w.engine.list()).map((x) => x.name);
+  assert.deepEqual(names, ["Alpha", "Zeta"], "sorted for the page");
+  assert.deepEqual(w.store.routines.map((x) => x.name), ["Zeta", "Alpha"], "…without reordering the stored list");
+  const summary = await w.engine.summary();
+  assert.equal(summary.unread, 1);
+  assert.ok(w.sharedLoads >= 2, "both reads came from the shared parse");
+  assert.equal((await w.engine.get(a.id)).routine.id, a.id);
+  assert.ok(b.id);
 });
 
 test("retention: beyond the newest 200 runs per routine only removable ones go", async () => {

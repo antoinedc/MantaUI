@@ -56,7 +56,11 @@ async function fixture({ extra = {}, level = "auto", templates = ["dev", "manta"
   const make = (over = {}) =>
     createAgentsEngine({
       ...baseEngineDeps({ root, templatesDir, config, w }),
-      branchState: async (i) => (w.branchCalls.push(i), w.branches[i.branch] ?? "unmerged"),
+      branchState: async (i) => {
+        w.branchCalls.push(i);
+        if (w.branchGate) await w.branchGate;
+        return w.branchState ? w.branchState(i) : (w.branches[i.branch] ?? "unmerged");
+      },
       oc: { listMessages: async () => [], readSession: async () => ({ state: "found", session: { id: "ses", directory: "/repo/site" } }) },
       delegate: {
         startJob: async (i) => (w.startJobs.push(i), w.startResult),
@@ -837,6 +841,115 @@ test("needs you (P1): the list never depends on git, so a failing branch check c
   }
 });
 
+// ---- the branch verdict is remembered and asked in the background (the box's main thread spent a fifth of its time in git for it) ----
+
+const endedAt = (i) => ({ finishedAt: T0 - (i + 1) * 3_600_000, createdAt: T0 - (i + 2) * 3_600_000 });
+const inProject = async (f) => Object.fromEntries((await f.engine.projectRecentEnded(SITE)).map((e) => [e.id, e.inProject]));
+const gated = (w, state = (i) => w.branches[i.branch] ?? "unmerged") => {
+  let release;
+  w.branchGate = new Promise((r) => (release = r));
+  w.branchState = state;
+  return () => release();
+};
+
+test("branch verdicts: a page never waits for git — it answers with what is known, the check runs in the background, and the page is told to re-read", async () => {
+  const hints = [];
+  const f = await fixture({ extra: { onFleetChanged: () => hints.push(Date.now()) } });
+  try {
+    await f.engine.init();
+    f.w.branches = { "b/a": "landed" };
+    f.w.jobs = [job({ id: "a", filesChanged: 2, branch: "b/a", ...endedAt(0) })];
+    const release = gated(f.w);
+    hints.length = 0;
+    const first = await Promise.race([inProject(f), new Promise((r) => setTimeout(() => r("waited for git"), 1000))]);
+    assert.deepEqual(first, { a: "unknown" }, "git has not answered: nothing is claimed, and the read did not wait for it");
+    assert.equal(hints.length, 0, "nothing changed yet");
+    release();
+    await f.engine.branchChecksIdle();
+    assert.equal(hints.length, 1, "the verdict changed what the page shows: the Fleet hint tells it to re-read");
+    assert.deepEqual(await inProject(f), { a: "yes" });
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("branch verdicts: landed is remembered for good — git is never asked about that branch again", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    f.w.branches = { "b/a": "landed" };
+    f.w.jobs = [job({ id: "a", filesChanged: 2, branch: "b/a", ...endedAt(0) })];
+    await inProject(f);
+    await f.engine.branchChecksIdle();
+    assert.equal(f.w.branchCalls.length, 1);
+    f.w.branches = { "b/a": "unmerged" }; // a branch never un-lands: whatever git would say now is not asked
+    for (const days of [0, 1, 3, 6]) { // (the list shows the last 7 days)
+      f.w.clock = T0 + days * DAY;
+      assert.deepEqual(await inProject(f), { a: "yes" });
+      await f.engine.branchChecksIdle();
+    }
+    assert.equal(f.w.branchCalls.length, 1);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("branch verdicts: unmerged is asked again only after minutes (and the old answer is served meanwhile); a failed check is retried after a minute", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    f.w.jobs = [job({ id: "m", filesChanged: 2, branch: "b/m", ...endedAt(0) }), job({ id: "u", filesChanged: 2, branch: "b/u", ...endedAt(1) })];
+    f.w.branches = { "b/u": "unknown" };
+    await inProject(f);
+    await f.engine.branchChecksIdle();
+    assert.equal(f.w.branchCalls.length, 2);
+    const calls = (branch) => f.w.branchCalls.filter((c) => c.branch === branch).length;
+    f.w.clock = T0 + 30_000; // the old rule asked again after 30 s
+    assert.deepEqual(await inProject(f), { m: "no", u: "unknown" });
+    await f.engine.branchChecksIdle();
+    assert.equal(calls("b/m"), 1, "unmerged: not asked again after 30 s");
+    assert.equal(calls("b/u"), 1, "unknown: not retried after 30 s");
+    f.w.clock = T0 + 90_000;
+    await inProject(f);
+    await f.engine.branchChecksIdle();
+    assert.equal(calls("b/m"), 1, "unmerged: not asked again after 90 s");
+    assert.equal(calls("b/u"), 2, "unknown: retried after a minute");
+    f.w.clock = T0 + 6 * 60_000;
+    f.w.branches = { "b/m": "landed", "b/u": "unknown" }; // somebody merged it
+    assert.deepEqual(await inProject(f), { m: "no", u: "unknown" }, "the old answer is served while the new one is asked");
+    await f.engine.branchChecksIdle();
+    assert.equal(calls("b/m"), 2);
+    assert.deepEqual(await inProject(f), { m: "yes", u: "unknown" });
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("branch verdicts: at most two git checks run at a time, however many branches a page asks about", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    f.w.jobs = Array.from({ length: 7 }, (_, i) => job({ id: `j${i}`, filesChanged: 2, branch: `b/j${i}`, ...endedAt(i) }));
+    let running = 0;
+    let peak = 0;
+    const release = gated(f.w, async () => {
+      running++;
+      peak = Math.max(peak, running);
+      await new Promise((r) => setTimeout(r, 5));
+      running--;
+      return "unmerged";
+    });
+    await inProject(f);
+    release();
+    await f.engine.branchChecksIdle();
+    assert.equal(f.w.branchCalls.length, 7, "every branch was checked");
+    assert.equal(peak, 2, "…two at a time");
+    assert.ok(Object.values(await inProject(f)).every((v) => v === "no"));
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("fleet (P1): a cell says needs-you for exactly what Needs you lists — a decision; finished work is done, merged or not", async () => {
   const f = await fixture();
   try {
@@ -874,6 +987,8 @@ test("fleet recap (P1): Manta-handed tasks are one line per agent, a user's fail
       job({ id: "hf", requestedBy: "manta", status: "failed", error: "x", ...at, finishedAt: T0 - 6800_000 }),
       job({ id: "mf", name: "ship it", status: "failed", error: "x", ...at, finishedAt: T0 - 6700_000 }),
     ];
+    await f.engine.fleet(); // git is asked in the background: the first read has no verdicts yet
+    await f.engine.branchChecksIdle();
     const recap = (await f.engine.fleet()).recap;
     assert.deepEqual(recap.lines, [
       "Manta handed 4 requests to agents",
@@ -914,8 +1029,9 @@ test("fleetTasks (agents:tasks): in-progress and paused tasks, today's ended one
     assert.equal(t.ended[1].sentence, "It stopped to ask for your decision. It's in Needs you.");
     assert.equal(t.full, false);
     assert.ok(t.cap >= 1);
-    // the landed branch is the sentence once nothing is waiting
+    // the landed branch is the sentence once nothing is waiting (git answers in the background: the first read above asked)
     await f.putChanges([]);
+    await f.engine.branchChecksIdle();
     assert.equal((await f.engine.fleetTasks()).ended[0].sentence, "Its changes are in the project.");
     // after Done, the decision no longer says it is in Needs you
     await f.engine.reviewDone("blocked");
@@ -1002,6 +1118,8 @@ test("projectRecentEnded (§13.2): each ended task says whether its changes are 
       job({ id: "report", filesChanged: 0, ...at(3) }),
       job({ id: "failed", status: "failed", error: "x", filesChanged: 2, branch: "b/landed", ...at(4) }),
     ];
+    await f.engine.projectRecentEnded("site-aaaaaaaaaa"); // git is asked in the background: the first read has no verdicts yet
+    await f.engine.branchChecksIdle();
     const by = Object.fromEntries((await f.engine.projectRecentEnded("site-aaaaaaaaaa")).map((e) => [e.id, e.inProject]));
     assert.deepEqual(by, { landed: "yes", unmerged: "no", unclear: "unknown", report: "unknown", failed: "unknown" });
   } finally {

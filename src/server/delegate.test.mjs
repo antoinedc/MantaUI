@@ -10,6 +10,7 @@ import {
   observeEvent,
   listJobs,
   sweepDelegateJobs,
+  slimJobRecord,
   deleteJob,
   cleanupTerminalJob,
   stopJob,
@@ -483,34 +484,128 @@ test("sweep does not prune a terminal dirty-kept job (cleanedUp false)", async (
   assert.ok(!ids.includes("clean"), "cleaned-up record is pruned normally");
 });
 
-test("retention: superseded records don't count toward the 50-record cap", async () => {
+// A chain of rounds of one session as the store keeps it: `prefix-0 … prefix-(n-1)` superseded one by the next, and the live round last.
+function roundChain(prefix, childSessionID, n, finishedAt, over = {}) {
+  const rec = (i, extra) => terminalJob({ worktree: null, windowIndex: null, cleanedUp: true, id: `${prefix}-${i}`, childSessionID, status: "done", launchState: "running", finishedAt: finishedAt + i, ...over, ...extra });
+  const out = [];
+  for (let i = 0; i < n; i++) out.push(rec(i, { supersededBy: `${prefix}-${i + 1}` }));
+  out.push(rec(n, { supersededBy: undefined }));
+  return out;
+}
+
+test("retention: superseded records don't count toward the 50-record cap, and one survives per session", async () => {
   const now = 1_700_000_000_000;
   const jobs = [];
-  for (let i = 0; i < 50; i++) jobs.push(terminalJob({ worktree: null, windowIndex: null, cleanedUp: true, id: `live-${i}`, childSessionID: `ses_c${i}`, status: "done", finishedAt: now - 1000 - i }));
-  // One long-lived session with many resumed turns, all newer than every live record.
-  for (let i = 0; i < 40; i++) jobs.push(terminalJob({ worktree: null, windowIndex: null, cleanedUp: true, id: `old-${i}`, childSessionID: "ses_long", status: "done", finishedAt: now - 500 + i, supersededBy: `old-${i + 1}` }));
+  for (let i = 0; i < 49; i++) jobs.push(terminalJob({ worktree: null, windowIndex: null, cleanedUp: true, id: `live-${i}`, childSessionID: `ses_c${i}`, status: "done", finishedAt: now - 1000 - i }));
+  // One long-lived session with many resumed turns, all newer than every other record: 40 superseded rounds and its live one.
+  jobs.push(...roundChain("old", "ses_long", 40, now - 500));
   const h = harness(jobs, now);
   await sweepDelegateJobs(h.deps);
   const ids = new Set(h.jobs.map((j) => j.id));
-  for (let i = 0; i < 50; i++) assert.ok(ids.has(`live-${i}`), `live-${i} kept: the 40 superseded records are not part of the cap`);
-  const superseded = h.jobs.filter((j) => j.childSessionID === "ses_long").map((j) => j.id).sort();
-  assert.deepEqual(superseded, ["old-35", "old-36", "old-37", "old-38", "old-39"], "only the 5 newest superseded records of the session stay");
+  for (let i = 0; i < 49; i++) assert.ok(ids.has(`live-${i}`), `live-${i} kept: the superseded records are not part of the cap`);
+  assert.deepEqual(h.jobs.filter((j) => j.childSessionID === "ses_long").map((j) => j.id).sort(), ["old-39", "old-40"], "the live round and the one superseded round before it");
 });
 
-test("retention: superseded records of one session are kept per child, and never prune a pending delivery", async () => {
+test("retention: one superseded record per session survives, and a pending delivery is never pruned", async () => {
   const now = 1_700_000_000_000;
-  const jobs = [];
-  for (let i = 0; i < 7; i++) jobs.push(terminalJob({ worktree: null, windowIndex: null, cleanedUp: true, id: `a-${i}`, childSessionID: "ses_a", status: "done", finishedAt: now - 100 + i, supersededBy: "x" }));
-  for (let i = 0; i < 3; i++) jobs.push(terminalJob({ worktree: null, windowIndex: null, cleanedUp: true, id: `b-${i}`, childSessionID: "ses_b", status: "done", finishedAt: now - 100 + i, supersededBy: "x" }));
-  jobs.push(terminalJob({ worktree: null, windowIndex: null, cleanedUp: true, id: "a-pending", childSessionID: "ses_a", status: "done", finishedAt: now - 5000, supersededBy: "x", completionDelivery: "pending", completionMessageId: "msg_pending" }));
+  const jobs = [...roundChain("a", "ses_a", 6, now - 100), ...roundChain("b", "ses_b", 3, now - 100)];
+  jobs.push(terminalJob({ worktree: null, windowIndex: null, cleanedUp: true, id: "a-pending", childSessionID: "ses_a", status: "done", finishedAt: now - 5000, supersededBy: "a-6", completionDelivery: "pending", completionMessageId: "msg_pending" }));
   const h = harness(jobs, now);
   h.deps.postSynthetic = async () => { throw new Error("parent unreachable"); };
   await sweepDelegateJobs(h.deps);
-  const ids = h.jobs.map((j) => j.id).sort();
-  assert.deepEqual(ids, ["a-2", "a-3", "a-4", "a-5", "a-6", "a-pending", "b-0", "b-1", "b-2"]);
-  assert.ok(!ids.includes("a-0") && !ids.includes("a-1"), "older superseded records of ses_a are pruned");
-  assert.ok(ids.includes("a-pending"), "a record whose result is not delivered yet is never pruned");
-  assert.ok(["b-0", "b-1", "b-2"].every((id) => ids.includes(id)), "another session's history is untouched");
+  assert.deepEqual(h.jobs.map((j) => j.id).sort(), ["a-5", "a-6", "a-pending", "b-2", "b-3"]);
+});
+
+test("retention: a superseded record whose successor is gone is pruned with it in the SAME pass, so a second sweep changes nothing", async () => {
+  const now = 1_700_000_000_000;
+  // 51 live records: the cap prunes the oldest, which is the successor of `chain-0`
+  const jobs = [];
+  for (let i = 0; i < 50; i++) jobs.push(terminalJob({ worktree: null, windowIndex: null, cleanedUp: true, id: `live-${i}`, childSessionID: `ses_c${i}`, status: "done", launchState: "running", finishedAt: now - 1000 + i }));
+  jobs.push(terminalJob({ worktree: null, windowIndex: null, cleanedUp: true, id: "chain-0", childSessionID: "ses_chain", status: "done", launchState: "running", finishedAt: now - 5000, supersededBy: "chain-1" }));
+  jobs.push(terminalJob({ worktree: null, windowIndex: null, cleanedUp: true, id: "chain-1", childSessionID: "ses_chain", status: "done", launchState: "running", finishedAt: now - 4000 }));
+  const h = harness(jobs, now);
+  await sweepDelegateJobs(h.deps);
+  assert.ok(!h.jobs.some((j) => j.id === "chain-1"), "the cap pruned the oldest live record");
+  assert.ok(!h.jobs.some((j) => j.id === "chain-0"), "its predecessor is a leftover nothing links to");
+  const after = JSON.stringify(h.jobs);
+  await sweepDelegateJobs(h.deps);
+  assert.equal(JSON.stringify(h.jobs), after, "idempotent");
+});
+
+test("retention: one pass settles the whole store — a chain whose live end is gone goes entirely, and the kept predecessor is the live round's whatever order the rounds finished in", async () => {
+  const now = 1_700_000_000_000;
+  const mk = (id, session, over) => terminalJob({ worktree: null, windowIndex: null, cleanedUp: true, id, childSessionID: session, status: "done", launchState: "running", ...over });
+  const jobs = [
+    // `gone`: three superseded rounds whose live round was pruned long ago — each one's successor is itself a leftover
+    mk("g0", "ses_gone", { finishedAt: now - 300, supersededBy: "g1" }),
+    mk("g1", "ses_gone", { finishedAt: now - 200, supersededBy: "g2" }),
+    mk("g2", "ses_gone", { finishedAt: now - 100, supersededBy: "g-live" }),
+    // `odd`: the FIRST round finished last (an adopted record can carry any time) — the one to keep is still the live round's predecessor
+    mk("o0", "ses_odd", { finishedAt: now - 10, supersededBy: "o1" }),
+    mk("o1", "ses_odd", { finishedAt: now - 500, supersededBy: "o-live" }),
+    mk("o-live", "ses_odd", { finishedAt: now - 400 }),
+  ];
+  const h = harness(jobs, now);
+  await sweepDelegateJobs(h.deps);
+  assert.deepEqual(h.jobs.map((j) => j.id).sort(), ["o-live", "o1"]);
+  const after = JSON.stringify(h.jobs);
+  await sweepDelegateJobs(h.deps);
+  assert.equal(JSON.stringify(h.jobs), after, "a second sweep changes nothing");
+});
+
+// What a finished record no longer needs (the store kept ~11 KB of rules and the opening prompt on every one of them).
+const heavy = () => ({
+  permission: [{ permission: "bash", pattern: "*", action: "allow" }],
+  basePermission: [{ permission: "bash", pattern: "*", action: "allow" }],
+  projectPatterns: ["/home/dev/projects/x/**"],
+  autonomyPolicy: { edit_code: "auto" },
+  autonomyKey: "k",
+  activity: "reading",
+  prompt: "Fix the bug",
+  result: "all done",
+  launch: { text: "Fix the bug\n\n---\nfooter", messageId: "msg_1", model: { providerID: "anthropic", modelID: "m" }, continuation: true },
+});
+
+test("slimJobRecord: a finished, confirmed record drops the child's creation rules and the opening prompt; the rest of what a continuation or a resume reads stays", () => {
+  const rec = terminalJob({ launchState: "running", ...heavy() });
+  const slim = slimJobRecord(rec);
+  assert.equal(slim.permission, undefined);
+  assert.deepEqual(slim.launch, { messageId: "msg_1", model: { providerID: "anthropic", modelID: "m" }, continuation: true }, "which message belongs to which round stays");
+  for (const k of ["basePermission", "projectPatterns", "autonomyPolicy", "autonomyKey", "activity", "prompt", "result"]) assert.deepEqual(slim[k], rec[k], `${k} stays on a record a continuation can still start from`);
+  assert.equal(slimJobRecord(slim), slim, "nothing left to drop: the same object");
+  assert.equal(rec.permission.length, 1, "the input is not changed");
+});
+
+test("slimJobRecord: a record that is not finished and confirmed is never touched; a superseded one also drops what only its own round could use", () => {
+  for (const over of [{ status: "running" }, { status: "paused" }, { launchState: "creating" }, { launchState: "uncertain" }, { launchState: "submitting" }]) {
+    const rec = terminalJob({ ...heavy(), launchState: "running", ...over });
+    assert.equal(slimJobRecord(rec), rec, JSON.stringify(over));
+    assert.equal(slimJobRecord(rec, true), rec, `${JSON.stringify(over)} (superseded)`);
+  }
+  const old = slimJobRecord(terminalJob({ launchState: "running", ...heavy() }), true);
+  for (const k of ["permission", "basePermission", "projectPatterns", "autonomyPolicy", "activity"]) assert.equal(old[k], undefined, k);
+  assert.equal(old.prompt, "Fix the bug");
+  assert.equal(old.result, "all done");
+  assert.equal(old.autonomyKey, "k");
+  assert.equal(old.launch.text, undefined);
+  assert.equal(old.launch.messageId, "msg_1");
+});
+
+test("the sweep slims finished records; a superseded one drops the rest only once its successor has confirmed its launch", async () => {
+  const now = 1_700_000_000_000;
+  const mk = (id, extra) => terminalJob({ worktree: null, windowIndex: null, cleanedUp: true, id, childSessionID: "ses_s", status: "done", launchState: "running", finishedAt: now - 100, ...heavy(), ...extra });
+  const h = harness([mk("r1", { supersededBy: "r2" }), mk("r2", { launchState: "submitting" })], now);
+  await sweepDelegateJobs(h.deps);
+  const r1 = () => h.jobs.find((j) => j.id === "r1");
+  assert.equal(r1().permission, undefined, "a finished record drops the creation rules at once");
+  assert.ok(r1().basePermission && r1().projectPatterns && r1().autonomyPolicy, "its successor's launch is unconfirmed: a rollback would hand r1 back to be continued, so it keeps what a continuation reads");
+  assert.ok(h.jobs.find((j) => j.id === "r2").permission, "an unconfirmed record is not touched");
+  h.jobs.find((j) => j.id === "r2").launchState = "running"; // the launch is confirmed
+  await sweepDelegateJobs(h.deps);
+  assert.equal(r1().basePermission, undefined);
+  assert.equal(r1().projectPatterns, undefined);
+  assert.equal(h.jobs.find((j) => j.id === "r2").permission, undefined, "the confirmed successor is slimmed too");
+  assert.ok(h.jobs.find((j) => j.id === "r2").basePermission, "…but keeps what ITS continuation or resume reads");
 });
 
 // ----------------------------------------------------------------------------
@@ -2721,8 +2816,39 @@ test("observeEvent: token-stream events return before loading the job store", as
     await observeEvent({ type, properties: { sessionID: "ses_x" } }, { load });
   }
   assert.equal(loads, 0);
+  // a streamed part that is not a finished tool can never be a pause boundary: no read either
   await observeEvent({ type: "message.part.updated", properties: { sessionID: "ses_x", part: { type: "text", text: "x" } } }, { load });
-  assert.equal(loads, 1);
+  await observeEvent({ type: "message.part.updated", properties: { sessionID: "ses_x", part: { type: "tool", state: { status: "running" } } } }, { load });
+  assert.equal(loads, 0);
+});
+
+test("a raw execution event is decided from the live indexes: a session no running job owns costs no store read", async () => {
+  let loads = 0;
+  const h = harness([{ ...runningObserverJob(), id: "jx", childSessionID: "ses_job" }]);
+  const load = async () => { loads++; return h.jobs.map((j) => ({ ...j })); };
+  const engine = createDelegateEngine({ ...h.deps, load, listRawTimeline: async () => [] });
+  await new Promise((r) => setImmediate(r)); // the engine's own start-up read primes the live index
+  loads = 0;
+  for (let i = 0; i < 30; i++) await engine.observeRaw({ type: "session.execution.succeeded", data: { sessionID: `ses_other${i}` } });
+  await engine.observeRaw({ type: "session.execution.started", data: { sessionID: "ses_other" } });
+  assert.equal(loads, 0, "thirty-one events of sessions that are no job's: not one read");
+  await engine.observeRaw({ type: "session.execution.started", data: { sessionID: "ses_job" } });
+  assert.ok(loads >= 1, "the running job's own session is looked up");
+});
+
+test("observeEvent: a finished tool of a session no running job owns is decided from the live index, with no store read", async () => {
+  const done = { type: "tool", tool: "bash", state: { status: "completed" } };
+  let loads = 0;
+  const load = async () => { loads++; return [{ ...runningObserverJob(), id: "p3", childSessionID: "ses_job", pauseRequested: true }]; };
+  const liveness = createJobLiveness();
+  liveness.syncRoots([{ ...runningObserverJob(), id: "p3", childSessionID: "ses_job" }]);
+  const aborts = [];
+  const deps = { load, liveness, abortSession: async (sid) => aborts.push(sid) };
+  for (let i = 0; i < 50; i++) await observeEvent({ type: "message.part.updated", properties: { sessionID: "ses_chat", part: done } }, deps);
+  assert.equal(loads, 0, "fifty tool results of an ordinary chat: not one store read");
+  await observeEvent({ type: "message.part.updated", properties: { sessionID: "ses_job", part: done } }, deps);
+  assert.equal(loads, 1, "the running job's own session still looks the job up");
+  assert.deepEqual(aborts, ["ses_job"], "and a pausing job is still interrupted at its tool boundary");
 });
 
 // ----------------------------------------------------------------------------

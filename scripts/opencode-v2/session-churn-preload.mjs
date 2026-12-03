@@ -11,6 +11,7 @@ import fsp from "node:fs/promises";
 import { basename } from "node:path";
 import { syncBuiltinESMExports } from "node:module";
 import { writeHeapSnapshot } from "node:v8";
+import inspector from "node:inspector";
 import { isMainThread } from "node:worker_threads";
 import { _setApiBase } from "../../src/server/opencode.mjs";
 
@@ -101,6 +102,31 @@ if (isMainThread) {
     if (path.startsWith("/writes")) {
       res.setHeader("content-type", "application/json");
       res.end(JSON.stringify(writes));
+      return;
+    }
+    if (path.startsWith("/profile")) {
+      // A CPU profile of THIS (main) thread for ?ms=N milliseconds, written to ?file= (the inspector in-process: same data as attaching to
+      // a live server with SIGUSR1, without a debugger port). Summarise it with cpuprofile-summary.mjs.
+      const q = new URL(`http://x${path}`).searchParams;
+      const ms = Number(q.get("ms") ?? 25_000);
+      const file = q.get("file");
+      const session = new inspector.Session();
+      session.connect();
+      const post = (method, params) => new Promise((ok, fail) => session.post(method, params, (e, r) => (e ? fail(e) : ok(r))));
+      (async () => {
+        await post("Profiler.enable");
+        await post("Profiler.setSamplingInterval", { interval: 1000 });
+        await post("Profiler.start");
+        await new Promise((r) => setTimeout(r, ms));
+        const { profile } = await post("Profiler.stop");
+        session.disconnect();
+        fs.writeFileSync(file, JSON.stringify(profile));
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ file }));
+      })().catch((e) => {
+        res.statusCode = 500;
+        res.end(String(e?.message ?? e));
+      });
       return;
     }
     if (path.startsWith("/snap")) {

@@ -462,6 +462,27 @@ function ledgerRowFrom(r, sessionId, meta) {
   };
 }
 
+/**
+ * SYNC. The session metadata (parent, agent, directory) of just the sessions in `ids` — `readSessionList` reads EVERY session of the
+ * history (thousands on a box used for months), which a caller that asks about a few dozen must not do.
+ */
+export function readSessionMetaFor(db, ids) {
+  const meta = new Map();
+  const list = [...new Set(ids)];
+  for (let i = 0; i < list.length; i += 400) {
+    const chunk = list.slice(i, i + 400);
+    const rows = db.prepare(`SELECT id, parent_id, agent, directory FROM session_v2 WHERE id IN (${chunk.map(() => "?").join(",")})`).all(...chunk);
+    for (const r of rows) meta.set(String(r.id), { parentId: r.parent_id != null ? String(r.parent_id) : null, agent: r.agent ?? null, directory: r.directory ?? null });
+  }
+  return meta;
+}
+
+/** SYNC. The newest ledger rows of each of `ids` that exists as a session: `[{ id, entries }]` (what the db worker runs). */
+export function latestRowsForSessions(db, ids) {
+  const meta = readSessionMetaFor(db, ids);
+  return [...meta].map(([id, m]) => ({ id, entries: latestRowsSync(db, id, m) }));
+}
+
 function readSessionList(db) {
   let rows;
   let hasUpdated = true;
@@ -766,13 +787,9 @@ export function createLedgerRowCache({
       const ids = [...new Set(sessionIds ?? [])];
       const out = new Map();
       if (ids.length === 0) return out;
-      const meta = new Map(readSessionList(db).map((x) => [x.id, x.meta]));
-      let fetched;
-      if (offload && isSharedHandle(db)) {
-        fetched = (await run("ledgerLatest", { items: ids.filter((id) => meta.has(id)).map((id) => ({ id, meta: meta.get(id) })) })).results;
-      } else {
-        fetched = ids.filter((id) => meta.has(id)).map((id) => ({ id, entries: latestRowsSync(db, id, meta.get(id)) }));
-      }
+      // The session list is read where the rows are: in the db worker (the shared handle), never on the main thread — the compaction poller
+      // asks every minute, and the session table is the biggest one a synchronous call here would walk.
+      const fetched = offload && isSharedHandle(db) ? (await run("ledgerLatestFor", { ids })).results : latestRowsForSessions(db, ids);
       for (const { id, entries } of fetched) {
         let best = null;
         let bestCompleted = 0;

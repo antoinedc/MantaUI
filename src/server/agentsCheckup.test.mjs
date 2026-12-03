@@ -172,10 +172,53 @@ test("the fact sheet: finished branches that waited more than a day without land
     const finished = (id, hoursAgo, extra = {}) => task({ id, rootJobId: id, branch: `agent/dev/${id}`, filesChanged: 3, createdAt: T0 - hoursAgo * H - 600_000, startedAt: T0 - hoursAgo * H - 600_000, finishedAt: T0 - hoursAgo * H, ...extra });
     f.w.jobs = [finished("old", 52), finished("handed", 30, { requestedBy: "manta", name: "handed work" }), finished("landed", 60), finished("recent", 3), finished("nofiles", 70, { filesChanged: 0 }), finished("failed", 70, { status: "failed" })];
     f.w.branches = { "agent/dev/landed": "landed" };
-    const sheet = await f.engine.factSheet();
+    const sheet = await f.engine.factSheet(); // a COLD cache: the check-up waits for the checks it queues
     assert.deepEqual(sheet.unmergedBranches.map((b) => b.branch).sort(), ["agent/dev/handed", "agent/dev/old"]);
     const old = sheet.unmergedBranches.find((b) => b.branch === "agent/dev/old");
     assert.deepEqual({ agent: old.agent, task: old.task, files: old.files, hours: old.hoursSinceFinished, project: old.project }, { agent: "dev", task: "fix the build", files: 3, hours: 52, project: "site" });
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("the fact sheet waits for git — boundedly, two checks at a time — so a cold cache still reports the unmerged branches", async () => {
+  let running = 0;
+  let peak = 0;
+  const calls = [];
+  const f = await fixture({
+    extra: {
+      branchState: async (i) => {
+        calls.push(i.branch);
+        running++;
+        peak = Math.max(peak, running);
+        await new Promise((r) => setTimeout(r, 15));
+        running--;
+        return "unmerged";
+      },
+    },
+  });
+  try {
+    await f.engine.init();
+    f.w.jobs = ["a", "b", "c", "d", "e"].map((id, i) => task({ id, rootJobId: id, branch: `agent/dev/${id}`, filesChanged: 3, createdAt: T0 - (30 + i) * H - 600_000, startedAt: T0 - (30 + i) * H - 600_000, finishedAt: T0 - (30 + i) * H }));
+    const sheet = await f.engine.factSheet();
+    assert.deepEqual(sheet.unmergedBranches.map((b) => b.branch).sort(), ["agent/dev/a", "agent/dev/b", "agent/dev/c", "agent/dev/d", "agent/dev/e"]);
+    assert.equal(peak, 2, "the wait does not lift the two-at-a-time limit");
+    assert.equal(calls.length, 5, "each branch asked once");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("the fact sheet's wait for git has a bound: a check that never answers leaves its branch out and the sheet still comes back", async () => {
+  const f = await fixture({ extra: { branchWaitMs: 40, branchState: (i) => (i.branch.endsWith("/hung") ? new Promise(() => {}) : Promise.resolve("unmerged")) } });
+  try {
+    await f.engine.init();
+    const at = (id) => task({ id, rootJobId: id, branch: `agent/dev/${id}`, filesChanged: 3, createdAt: T0 - 31 * H - 600_000, startedAt: T0 - 31 * H - 600_000, finishedAt: T0 - 31 * H });
+    f.w.jobs = [at("hung"), at("fine")];
+    const t0 = Date.now();
+    const sheet = await f.engine.factSheet();
+    assert.ok(Date.now() - t0 < 5000, "it came back");
+    assert.deepEqual(sheet.unmergedBranches.map((b) => b.branch), ["agent/dev/fine"]);
   } finally {
     await f.cleanup();
   }

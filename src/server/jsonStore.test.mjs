@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, stat, readdir, rm, writeFile, mkdir } from "node:fs/promises";
+import { mkdtemp, readFile, stat, readdir, rm, writeFile, mkdir, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readJsonSync, writeJsonAtomic } from "./jsonStore.mjs";
+import { readJsonSync, writeJsonAtomic, removeStaleTempFiles, createStoreBackup } from "./jsonStore.mjs";
 
 async function tmpDir() {
   const dir = await mkdtemp(join(tmpdir(), "manta-jsonstore-test-"));
@@ -86,5 +86,85 @@ test("writeJsonAtomic without a mode writes and is readable", async () => {
   const path = join(dir, "plain.json");
   await writeJsonAtomic(path, JSON.stringify({ hooks: [] }, null, 2));
   assert.deepEqual(readJsonSync(path, null), { hooks: [] });
+  await rm(dir, { recursive: true, force: true });
+});
+
+test("removeStaleTempFiles removes this store's old temp files only: not a fresh one, not another store's, not the store", async () => {
+  const dir = await tmpDir();
+  const path = join(dir, "store.json");
+  await writeFile(path, "{}");
+  const mk = async (name, ageMs) => {
+    const f = join(dir, name);
+    await writeFile(f, "partial");
+    const t = new Date(Date.now() - ageMs);
+    await utimes(f, t, t);
+  };
+  await mk("store.json.tmp-1-100-a", 3600_000);
+  await mk("store.json.tmp-1-101-b", 11 * 60_000);
+  await mk("store.json.tmp-1-102-c", 60_000);
+  await mk("other.json.tmp-1-100-a", 3600_000);
+  await mk("store.json.bak", 3600_000);
+  assert.equal(await removeStaleTempFiles(path), 2);
+  assert.deepEqual((await readdir(dir)).sort(), ["other.json.tmp-1-100-a", "store.json", "store.json.bak", "store.json.tmp-1-102-c"]);
+  assert.equal(await removeStaleTempFiles(path), 0, "nothing left to remove");
+  assert.equal(await removeStaleTempFiles(join(dir, "nowhere", "x.json")), 0, "no such folder: nothing was ever written");
+  await rm(dir, { recursive: true, force: true });
+});
+
+// ---- the one-time backup before a store is first rewritten destructively ----
+
+const DAY1 = Date.UTC(2026, 11, 3, 12);
+const backupsIn = async (dir) => (await readdir(dir)).filter((n) => n.includes(".pre-compact-"));
+
+test("createStoreBackup: the first ensure() copies the original bytes beside the store, named by date, durably", async () => {
+  const dir = await tmpDir();
+  const path = join(dir, "store.json");
+  const original = JSON.stringify({ jobs: [1, 2, 3] }, null, 2);
+  await writeFile(path, original);
+  const r = await createStoreBackup(path, { now: () => DAY1 }).ensure();
+  assert.equal(r.ok, true);
+  assert.equal(r.status, "created");
+  assert.deepEqual(await backupsIn(dir), ["store.json.pre-compact-2026-12-03"]);
+  assert.equal(await readFile(join(dir, "store.json.pre-compact-2026-12-03"), "utf-8"), original);
+  assert.deepEqual((await readdir(dir)).sort(), ["store.json", "store.json.pre-compact-2026-12-03"], "no temp file is left");
+  await rm(dir, { recursive: true, force: true });
+});
+
+test("createStoreBackup: an existing backup — from any day, and from a previous process — is never overwritten, and the store may be rewritten", async () => {
+  const dir = await tmpDir();
+  const path = join(dir, "store.json");
+  await writeFile(path, "ORIGINAL");
+  await createStoreBackup(path, { now: () => DAY1 }).ensure();
+  await writeFile(path, "REWRITTEN BY THE FIRST MIGRATION");
+  for (const day of [DAY1, DAY1 + 40 * 86_400_000]) {
+    const r = await createStoreBackup(path, { now: () => day }).ensure(); // a later start: a new process, a new day
+    assert.deepEqual([r.ok, r.status], [true, "exists"]);
+  }
+  assert.deepEqual(await backupsIn(dir), ["store.json.pre-compact-2026-12-03"]);
+  assert.equal(await readFile(join(dir, "store.json.pre-compact-2026-12-03"), "utf-8"), "ORIGINAL");
+  await rm(dir, { recursive: true, force: true });
+});
+
+test("createStoreBackup: no store yet is nothing to lose; a failed copy leaves no file and says no; a disk with no room is not copied onto", async () => {
+  const dir = await tmpDir();
+  const path = join(dir, "store.json");
+  assert.deepEqual(await createStoreBackup(path).ensure(), { ok: true, status: "none" });
+  await writeFile(path, "x".repeat(1000));
+  const logs = [];
+  const full = createStoreBackup(path, { now: () => DAY1, log: (m) => logs.push(m), copy: async (from, to) => { await writeFile(to, "partial"); throw new Error("ENOSPC: no space left on device"); } });
+  const r = await full.ensure();
+  assert.equal(r.ok, false);
+  assert.match(r.error, /ENOSPC/);
+  assert.deepEqual((await readdir(dir)).sort(), ["store.json"], "the partial copy is gone");
+  await full.ensure();
+  assert.equal(logs.length, 1, "the same failure is reported once, not every minute");
+  let copies = 0;
+  const tight = createStoreBackup(path, { now: () => DAY1, log: () => {}, freeBytes: async () => 1000 + 10, headroomBytes: 64, copy: async () => { copies++; } });
+  const t = await tight.ensure();
+  assert.equal(t.ok, false);
+  assert.match(t.error, /free/);
+  assert.equal(copies, 0, "nothing was copied: there is clearly no room");
+  const ok = await createStoreBackup(path, { now: () => DAY1, freeBytes: async () => 1000 + 64, headroomBytes: 64 }).ensure();
+  assert.equal(ok.ok, true, "exactly enough room is enough");
   await rm(dir, { recursive: true, force: true });
 });
