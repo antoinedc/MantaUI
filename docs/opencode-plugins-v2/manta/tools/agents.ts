@@ -172,7 +172,10 @@ export const tools: ToolDef[] = [
         return `Not handed off: ${e?.message ?? e}`;
       }
       if (res?.ok === true) {
-        return `Handed to ${res.agentName} (job ${res.jobId}). Its result will arrive as a later message; tell the user in one line and stop, except for today's independent work alongside an Architect consultation. Never guess its result.`;
+        const independent = args.agent.replace(/^@/, "").toLowerCase() === "architect"
+          ? ", except for today's independent work alongside an Architect consultation. Never guess its result."
+          : ".";
+        return `Handed to ${res.agentName} (job ${res.jobId}). Its result will arrive as a later message; tell the user in one line and stop${independent}`;
       }
       return `Not handed off: ${res?.error ?? "the handoff was refused"}`;
     },

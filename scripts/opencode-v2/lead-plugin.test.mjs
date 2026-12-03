@@ -366,6 +366,12 @@ describe("agent_handoff tool", () => {
     assert.equal(calls[0].body.continueJob, "abcd1234");
   });
 
+  test("an Architect consultation success allows today's independent task without guessing its result", async () => {
+    server(200, { ok: true, jobId: "consult1", agentName: "Team Architect" });
+    const out = await tool.execute({ agent: "architect", title: "Support ownership", brief: "Who should own support?" }, CTX);
+    assert.equal(out, "Handed to Team Architect (job consult1). Its result will arrive as a later message; tell the user in one line and stop, except for today's independent work alongside an Architect consultation. Never guess its result.");
+  });
+
   test("model is forwarded only when given", async () => {
     const calls = server(200, { ok: true, jobId: "x", agentName: "Dev" });
     await tool.execute({ agent: "dev", title: "t", brief: "b", model: "openai/gpt-6-sol" }, CTX);
