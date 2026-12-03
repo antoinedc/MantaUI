@@ -26,6 +26,7 @@ import { synthesizeSpeech } from "../shared/groq.mjs";
 import { WebSocketServer } from "ws";
 import { createCounterfactualStore, validateCounterfactualReport, isLegacyReport } from "./optimizer/counterfactual.mjs";
 import { createOptimizerSummary } from "./optimizer/summary.mjs";
+import { createLedgerLatestCache } from "./optimizer/ledgerLatestCache.mjs";
 import { createOptimizerSeries } from "./optimizer/series.mjs";
 import { createOptimizerPrices, PRICES_PATH, resolveListPrice, isOneHourModel } from "./optimizer/prices.mjs";
 import { createActivityLog } from "./optimizer/activityLog.mjs";
@@ -132,7 +133,7 @@ import { createBoxTimeZone, readRunningOpencodeTz, restartOpencodeService } from
 import { createOpencodeService } from "./upgradeV2Service.mjs";
 // `loadJobs` backs the tool-scan schedules surface (toolsGetSurfaces, W10/
 // BET-1542). It was referenced there but never imported: the only other
-// `loadJobs` in this file is delegate's, aliased away as `loadDelegateJobs`,
+// `loadJobs` in this file is delegate's, aliased away as `loadDelegateJobsShared`,
 // so the bare name resolved to nothing and threw a ReferenceError. That throw
 // escaped the per-reader `settleSurface` guards (it fires while BUILDING the
 // Promise.all argument list, before any guard is entered), so the registry's
@@ -151,7 +152,7 @@ import { createMessageReader as createKnowledgeMessageReader } from "./knowledge
 import { createPromptOrigins } from "./promptOrigins.mjs";
 import { createTranscriptIndex } from "./transcriptIndex.mjs";
 import { describeModel } from "../shared/modelGuide.mjs";
-import { createRoutinesEngine, startRoutinesPoller, defaultStoreDeps as routinesStoreDeps, RoutineError } from "./routines.mjs";
+import { createRoutinesEngine, startRoutinesPoller, compactRoutinesStore, defaultStoreDeps as routinesStoreDeps, RoutineError } from "./routines.mjs";
 import { createUnauthorizedHandler } from "./codexLiveRefresh.mjs";
 import { createClaudeSeatHealth } from "./claudeSeatHealth.mjs";
 import { readCodexEntry } from "./codexRefresh.mjs";
@@ -176,7 +177,7 @@ import {
   startCapSweeper,
 } from "./capabilities.mjs";
 import { notifyCapSession } from "./capNotifier.mjs";
-import { createDelegateEngine, buildPermissionRuleset as delegateBuildPermissionRuleset, resolveForgeOwner, resolveOwner, completionOwnerOf as delegateCompletionOwnerOf, loadJobs as loadDelegateJobs, loadJobsShared as loadDelegateJobsShared, pauseJob as delegatePauseJob, newestRecordFor as newestDelegateRecordFor } from "./delegate.mjs";
+import { createDelegateEngine, buildPermissionRuleset as delegateBuildPermissionRuleset, resolveForgeOwner, resolveOwner, completionOwnerOf as delegateCompletionOwnerOf, loadJobsShared as loadDelegateJobsShared, pauseJob as delegatePauseJob, newestRecordFor as newestDelegateRecordFor } from "./delegate.mjs";
 import { buildTitleInstruction, displayTitle } from "./jobTitle.mjs";
 import {
   reportProgress,
@@ -906,6 +907,8 @@ const routinesEngine = createRoutinesEngine({
     deleteJob: (id) => deleteJob(id, BUS_PUBLISH_DEPS),
   },
 });
+// A store written by an older release is brought down to what the retention rules keep today before anything else reads it (never throws).
+compactRoutinesStore(routinesEngine).catch((e) => console.warn("[routines] boot compaction failed:", e?.message ?? e));
 // eslint-disable-next-line no-unused-vars
 const { stop: stopRoutinesPoller } = startRoutinesPoller(routinesEngine);
 
@@ -1677,9 +1680,12 @@ bus.subscribe((evt) => fleetHint.observe(evt));
 // result; a `paused` one is upgraded in place so it can still be resumed. A healthy
 // box reconciles nothing. (V2 jobs are re-checked from opencode's own state by
 // reconcileV2 below.) Best-effort, non-blocking.
-delegateEngine.reconcileJobsOnBoot().catch((e) =>
-  console.warn("[delegate] boot reconciliation failed:", e?.message ?? e),
-);
+// First the jobs store is brought down to what the retention rules keep today (a store written by an older release can be many MB of
+// superseded copies; `compactStore` never throws and does nothing to a store that is already small).
+delegateEngine
+  .compactStore()
+  .then(() => delegateEngine.reconcileJobsOnBoot())
+  .catch((e) => console.warn("[delegate] boot reconciliation failed:", e?.message ?? e));
 onCommandWindowClosed = (w) => delegateEngine.windowClosed(w);
 // Boot recovery, in order — each step's failure is logged and the chain goes on:
 //   1. auto-handoff (§5.5): finish or roll back every start a restart interrupted, drain
@@ -2396,6 +2402,8 @@ const COMPACT_COLD_START_WINDOW_MS = 3 * 24 * 60 * 60 * 1000;
 // while live). contextLimit is the interpreter's cached model-context lookup;
 // cacheTtlMs is the shared optimizer summary's effective TTL (never
 // re-measured here).
+// the newest ledger row of each candidate, remembered for a few minutes (see optimizer/ledgerLatestCache.mjs): the poller asks every minute
+const compactLedgerLatest = createLedgerLatestCache({ fetchRows: (ids, db) => latestLedgerRowsBySession(db, ids) });
 async function compactionCandidates() {
   const t = Date.now();
   let cacheTtlMs = COMPACT_CACHE_TTL_FALLBACK_MS;
@@ -2462,7 +2470,7 @@ async function compactionCandidates() {
       try {
         // Latest row per candidate session at ANY age, from the incremental
         // cache (no full-history synchronous scan on the poller's hot path).
-        const rows = await latestLedgerRowsBySession(db, [...want]);
+        const rows = await compactLedgerLatest.get([...want], db);
         for (const [sid, r] of rows) {
           latest.set(sid, {
             tokens: (r.input ?? 0) + (r.cacheRead ?? 0) + (r.cacheWrite ?? 0),
@@ -3785,7 +3793,7 @@ const adaptiveCto = ctoEngine.createCtoEngine({
   resolveOvernightModel,
   listDelegateJobs: async () => {
     try {
-      return await loadDelegateJobs();
+      return await loadDelegateJobsShared(); // only filtered: the shared snapshot
     } catch {
       return [];
     }
