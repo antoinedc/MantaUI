@@ -22,7 +22,8 @@ import { readFile, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { Cron } from "croner";
 import { statePath, expandTilde } from "../shared/paths.mjs";
-import { readJsonSync, writeJsonAtomic, createMutex } from "./jsonStore.mjs";
+import { readJsonSync, writeJsonAtomic, createMutex, removeStaleTempFiles } from "./jsonStore.mjs";
+import { createFileSnapshotCache } from "./fileSnapshot.mjs";
 import { startPoller } from "./startPoller.mjs";
 import { withInternalMarker } from "./internalSessionMarker.mjs";
 import { permissionKeysFor, mintSessionId } from "./delegate.mjs";
@@ -49,6 +50,11 @@ export const CATCH_UP_GRACE_MS = 2 * 60_000;
 export const MEMORY_MAX_BYTES = 16 * 1024;
 export const RETENTION_MS = 30 * 24 * 3600_000;
 export const RETENTION_MAX_RUNS = 200;
+/** An ended run keeps its full text (opening prompt, memory it started with, memory change) this long, and for the newest few of its routine. */
+export const FULL_TEXT_MS = 7 * 24 * 3600_000;
+export const FULL_TEXT_NEWEST_RUNS = 3;
+const MEMORY_DIFF_KEEP_LINES = 3;
+const MEMORY_DIFF_LINE_CHARS = 200;
 export const MAX_REPORT_CALLS = 3;
 export const POLL_MS = 30_000;
 export const SWEEP_MS = 60_000;
@@ -411,6 +417,55 @@ export function routineWire(routine, projectName = null) {
   return out;
 }
 
+/**
+ * Trim what an ended run no longer needs, in place (the store is the caller's own fresh copy). Returns how many runs changed. Idempotent.
+ *  • Every ended run, once its late-report window is over: `openingText` and `unreadPrompt` — they exist so a run a crash cut off is sent
+ *    the IDENTICAL prompt again, which only a run that has not started can need. (`unreadAtStart`, the list of reports the run replaced,
+ *    stays: `applyFold` and the run's card read it.)
+ *  • A read run that ended over FULL_TEXT_MS ago and is not among its routine's newest FULL_TEXT_NEWEST_RUNS: also the memory it started
+ *    with (`memoryAtStart`, which is that routine's whole memory file again for every run) and all but the first lines of what it changed
+ *    (`memoryDiff`). An opened old run then reads "Started with no memory yet" and shows a short memory note: the page shows no more than that.
+ * Never touched: reports, titles, outcomes, anything of a run still queued, running or waiting, and unread runs.
+ */
+export function trimEndedRuns(store, t) {
+  const newest = new Map(); // routine id -> the seqs of its newest runs
+  for (const r of store.runs) {
+    const list = newest.get(r.routineId) ?? [];
+    list.push(r.seq ?? 0);
+    newest.set(r.routineId, list);
+  }
+  for (const [id, list] of newest) newest.set(id, new Set(list.sort((a, b) => b - a).slice(0, FULL_TEXT_NEWEST_RUNS)));
+  let changed = 0;
+  for (const run of store.runs) {
+    if (!isTerminal(run)) continue;
+    const endedAt = run.endedAt ?? run.queuedAt ?? 0;
+    let touched = false;
+    if (t - endedAt > REPORT_GRACE_MS) {
+      if (run.openingText) {
+        run.openingText = null;
+        touched = true;
+      }
+      if (run.unreadPrompt) {
+        run.unreadPrompt = "";
+        touched = true;
+      }
+    }
+    if (run.readAt !== null && t - endedAt > FULL_TEXT_MS && !newest.get(run.routineId)?.has(run.seq ?? 0)) {
+      if (run.memoryAtStart) {
+        run.memoryAtStart = "";
+        touched = true;
+      }
+      const added = run.memoryDiff?.added;
+      if (Array.isArray(added) && (added.length > MEMORY_DIFF_KEEP_LINES || added.some((l) => String(l).length > MEMORY_DIFF_LINE_CHARS))) {
+        run.memoryDiff = { added: added.slice(0, MEMORY_DIFF_KEEP_LINES).map((l) => String(l).slice(0, MEMORY_DIFF_LINE_CHARS)) };
+        touched = true;
+      }
+    }
+    if (touched) changed++;
+  }
+  return changed;
+}
+
 /** Sum of input+output+cache tokens over a session's assistant messages; null when unknown. */
 export function sumTokens(messages) {
   if (!Array.isArray(messages)) return null;
@@ -605,8 +660,17 @@ function normalizeStore(raw) {
 export async function loadRoutinesStore(path = STORE_PATH) {
   return readJsonSync(path, null);
 }
+// The parsed file as ONE shared, frozen value for READ-ONLY callers (see fileSnapshot.mjs): re-read only when the file changed. Every page that
+// lists routines, every sweep and every event of a live run reads the store; each used to parse all of it (megabytes) again. A caller that
+// changes the store goes through `txn` and `loadRoutinesStore`, its own fresh parse.
+const routinesSnapshot = createFileSnapshotCache();
+export async function loadRoutinesStoreShared(path = STORE_PATH) {
+  return routinesSnapshot.get(path, null);
+}
+export const routinesSnapshotStats = () => routinesSnapshot.stats;
 export async function saveRoutinesStore(store, path = STORE_PATH) {
-  await writeJsonAtomic(path, JSON.stringify(store, null, 2));
+  await writeJsonAtomic(path, JSON.stringify(store)); // compact: read by programs only
+  routinesSnapshot.invalidate(path); // an mtime can repeat within one clock tick
 }
 const memoryPath = (id) => statePath("routines", id, "memory.md");
 export async function readMemoryFile(id) {
@@ -653,6 +717,7 @@ const byQueued = (a, b) => a.queuedAt - b.queuedAt || (a.id < b.id ? -1 : a.id >
 export function createRoutinesEngine(deps) {
   const {
     load,
+    loadShared = null, // read-only parse of the same store (shared, frozen); without it every read parses the store itself
     save,
     readMemory,
     writeMemory,
@@ -725,6 +790,7 @@ export function createRoutinesEngine(deps) {
     });
     const seen = new Set();
     for (const h of hints) {
+      if (h.quiet) continue; // saved, not announced
       const key = `${h.routineId ?? ""}/${h.runId ?? ""}`;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -736,7 +802,9 @@ export function createRoutinesEngine(deps) {
     }
     return out;
   }
-  const readStore = () => loadStore();
+  // For callers that only LOOK. `normalizeStore` gives a fresh outer object and fresh run / routine records, so no caller can reorder the
+  // shared lists; the records' own nested values are the shared (frozen) ones.
+  const readStore = loadShared ? async () => normalizeStore(await loadShared()) : loadStore;
 
   function serial(key, fn) {
     const prev = chains.get(key) ?? Promise.resolve();
@@ -1986,10 +2054,11 @@ export function createRoutinesEngine(deps) {
           if (i >= RETENTION_MAX_RUNS && removable(r)) drop.add(r.id);
         });
       }
-      if (drop.size === 0) return [];
       const removed = store.runs.filter((r) => drop.has(r.id));
-      store.runs = store.runs.filter((r) => !drop.has(r.id));
+      if (removed.length > 0) store.runs = store.runs.filter((r) => !drop.has(r.id));
       for (const r of removed) touch({ routineId: r.routineId });
+      // what the runs left behind no longer need: written, but nothing on a page changes, so nobody is told
+      if (trimEndedRuns(store, t) > 0) touch({ quiet: true });
       return clone(removed);
     });
     for (const run of gone) await disposeRun(run);
@@ -2260,8 +2329,35 @@ export function createRoutinesEngine(deps) {
     observeLifecycle,
     onReconnect,
     sweep,
+    prune,
     drain,
   };
+}
+
+/**
+ * Boot: apply the retention and text-trimming rules now, to a store written by an older release (the sweep does it every minute; this makes
+ * the first read after an upgrade already small), and remove the temp files an interrupted write left beside it. Idempotent; never throws:
+ * a store that can't be read or written is reported and left exactly as it was.
+ */
+export async function compactRoutinesStore(engine, path = STORE_PATH) {
+  const sizeOf = () => {
+    try {
+      return statSync(path).size;
+    } catch {
+      return null; // no store yet
+    }
+  };
+  try {
+    const before = sizeOf();
+    await engine.prune();
+    const leftovers = await removeStaleTempFiles(path);
+    const after = sizeOf();
+    if (before !== after || leftovers > 0) console.log(`[routines] compacted the routines store: ${before ?? 0} → ${after ?? 0} bytes, ${leftovers} leftover temp files removed`);
+    return { before, after, leftovers };
+  } catch (e) {
+    console.warn("[routines] compacting the routines store failed (it is left as it was):", e?.message ?? e);
+    return { before: null, after: null, leftovers: 0, error: String(e?.message ?? e) };
+  }
 }
 
 /**
@@ -2296,6 +2392,7 @@ export function startRoutinesPoller(engine, { intervalMs = POLL_MS, sweepMs = SW
 /** Production wiring of the store/memory deps (index.mjs passes the rest). */
 export const defaultStoreDeps = {
   load: () => loadRoutinesStore(),
+  loadShared: () => loadRoutinesStoreShared(),
   save: (store) => saveRoutinesStore(store),
   readMemory: readMemoryFile,
   writeMemory: writeMemoryFile,
