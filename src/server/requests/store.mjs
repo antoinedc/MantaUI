@@ -1,0 +1,467 @@
+// Request-owned metadata, independent of the job/transcript retention windows.
+// No network, model, git or launch I/O takes place in a transaction. The engine
+// supplies verified human/call/collector facts; this is NOT a model ingestion API.
+import { DatabaseSync } from "node:sqlite";
+import { chmodSync, mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { statePath } from "../../shared/paths.mjs";
+import { SLUG_RE } from "../knowledge/identity.mjs";
+import { refuse, requireObject, requireString } from "./errors.mjs";
+
+export const REQUEST_SCHEMA_VERSION = 1;
+const STAGES = ["design", "develop", "review", "deploy", "verify"];
+const json = JSON.stringify;
+const parse = (value) => JSON.parse(value);
+const hash = (value) => createHash("sha256").update(canonical(value)).digest("hex");
+function canonical(value) {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+  if (value && typeof value === "object") return `{${Object.keys(value).sort().map((k) => `${json(k)}:${canonical(value[k])}`).join(",")}}`;
+  return json(value);
+}
+const mint = (prefix) => `${prefix}_${randomUUID()}`;
+const refOf = (r) => ({ projectSlug: r.project_slug, requestId: r.id });
+function exactSpan(text, span) {
+  requireObject(span, ["userMessageId", "start", "end", "quote"]);
+  requireString(span.userMessageId, 200);
+  if (!Number.isInteger(span.start) || !Number.isInteger(span.end) || span.start < 0 || span.end <= span.start || span.end > text.length || text.slice(span.start, span.end) !== span.quote) refuse("SOURCE_AMBIGUOUS", "Call request_context and pass the exact source span", 400);
+}
+
+/** Lazy factory: construction never creates a store. Unsupported/corrupt/newer
+ * schemas throw on use; they are never replaced with an empty database. */
+export function createRequestStore({ path = statePath("requests", "state.sqlite"), now = Date.now, onCommit = () => {} } = {}) {
+  let db;
+  function open() {
+    if (db) return db;
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    chmodSync(dirname(path), 0o700);
+    const d = new DatabaseSync(path);
+    try {
+      d.exec("PRAGMA busy_timeout=1000; PRAGMA foreign_keys=ON");
+      const version = Number(d.prepare("PRAGMA user_version").get().user_version);
+      if (version > REQUEST_SCHEMA_VERSION) refuse("unsupported_version", "Request tracking needs a newer box version", 503);
+      if (version === 0) {
+        // A pre-existing foreign SQLite file is not a blank tracking store.
+        if (d.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").get()) refuse("tracking_unavailable", "Request tracking couldn't read its store", 503);
+        d.exec(`BEGIN IMMEDIATE;
+          CREATE TABLE meta (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, cursor_key TEXT NOT NULL);
+          CREATE TABLE enrollment (id TEXT PRIMARY KEY, root_session TEXT NOT NULL UNIQUE, project_slug TEXT NOT NULL, enabled INTEGER NOT NULL, since_at INTEGER NOT NULL);
+          CREATE TABLE session_scope (session_id TEXT PRIMARY KEY, enrollment_id TEXT NOT NULL REFERENCES enrollment(id));
+          CREATE TABLE source (message_id TEXT PRIMARY KEY, enrollment_id TEXT NOT NULL REFERENCES enrollment(id), session_id TEXT NOT NULL, text TEXT NOT NULL, created_at INTEGER NOT NULL, state TEXT NOT NULL, input_hash TEXT NOT NULL, classification TEXT, classification_hash TEXT);
+          CREATE INDEX source_enrollment ON source(enrollment_id, created_at, message_id);
+          CREATE TABLE request (id TEXT PRIMARY KEY, enrollment_id TEXT NOT NULL REFERENCES enrollment(id), project_slug TEXT NOT NULL, revision INTEGER NOT NULL, record_revision INTEGER NOT NULL, title TEXT NOT NULL, objective TEXT NOT NULL, source_span TEXT NOT NULL, source_session TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+          CREATE INDEX request_enrollment ON request(enrollment_id, updated_at DESC, id);
+          CREATE TABLE request_revision (request_id TEXT NOT NULL REFERENCES request(id), revision INTEGER NOT NULL, source_span TEXT NOT NULL, source_session TEXT NOT NULL, title TEXT NOT NULL, objective TEXT NOT NULL, PRIMARY KEY(request_id,revision));
+          CREATE TABLE operation (id TEXT PRIMARY KEY, producer_key TEXT NOT NULL UNIQUE, input_hash TEXT NOT NULL, enrollment_id TEXT NOT NULL REFERENCES enrollment(id), request_id TEXT REFERENCES request(id), request_revision INTEGER, source_span TEXT NOT NULL, intent TEXT NOT NULL, agent TEXT NOT NULL, stage TEXT NOT NULL, status TEXT NOT NULL, attempt_id TEXT, child_session_id TEXT, job_id TEXT, launch_message_id TEXT, result_message_id TEXT);
+          CREATE INDEX operation_scope ON operation(enrollment_id,request_id,request_revision,stage,agent,status);
+          CREATE TABLE attempt (id TEXT PRIMARY KEY, operation_id TEXT NOT NULL UNIQUE REFERENCES operation(id), request_id TEXT NOT NULL REFERENCES request(id), request_revision INTEGER NOT NULL, session_id TEXT NOT NULL UNIQUE, stage TEXT NOT NULL, agent TEXT NOT NULL, inputs TEXT NOT NULL, status TEXT NOT NULL);
+          CREATE TABLE evidence (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, request_id TEXT NOT NULL REFERENCES request(id), request_revision INTEGER NOT NULL, attempt_id TEXT REFERENCES attempt(id), source_key TEXT NOT NULL UNIQUE, input_hash TEXT NOT NULL, kind TEXT NOT NULL, recorded_at INTEGER NOT NULL, data TEXT NOT NULL);
+          CREATE INDEX evidence_request ON evidence(request_id,seq);
+          CREATE TABLE evidence_ref (evidence_id TEXT NOT NULL REFERENCES evidence(id), referenced_id TEXT NOT NULL REFERENCES evidence(id), PRIMARY KEY(evidence_id,referenced_id));
+          CREATE TABLE finding_resolution (finding_id TEXT PRIMARY KEY REFERENCES evidence(id), review_id TEXT NOT NULL REFERENCES evidence(id));
+          PRAGMA user_version=1;
+        `);
+        d.prepare("INSERT INTO meta VALUES (1,0,?)").run(randomBytes(32).toString("hex"));
+        d.exec("COMMIT");
+      }
+      d.prepare("SELECT revision,cursor_key FROM meta WHERE id=1").get();
+      d.exec("PRAGMA journal_mode=WAL");
+      chmodSync(path, 0o600);
+      db = d;
+      return d;
+    } catch (e) {
+      d.close();
+      throw e;
+    }
+  }
+  const get = (sql, ...args) => open().prepare(sql).get(...args);
+  const all = (sql, ...args) => open().prepare(sql).all(...args);
+  const run = (sql, ...args) => open().prepare(sql).run(...args);
+  const watermark = () => Number(get("SELECT revision FROM meta WHERE id=1").revision);
+  function tx(fn) {
+    const d = open();
+    d.exec("BEGIN IMMEDIATE");
+    let result;
+    let changed = false;
+    try {
+      const before = Number(d.prepare("SELECT total_changes() AS n").get().n);
+      result = fn();
+      changed = Number(d.prepare("SELECT total_changes() AS n").get().n) !== before;
+      if (changed) run("UPDATE meta SET revision=revision+1 WHERE id=1");
+      d.exec("COMMIT");
+    } catch (e) {
+      d.exec("ROLLBACK");
+      throw e;
+    }
+    if (changed) onCommit();
+    return result;
+  }
+  function enrollmentOf(sessionId) {
+    return get("SELECT e.* FROM enrollment e JOIN session_scope s ON s.enrollment_id=e.id WHERE s.session_id=?", sessionId);
+  }
+  function selected(ref) {
+    requireObject(ref, ["projectSlug", "requestId"]);
+    requireString(ref.projectSlug, 63); requireString(ref.requestId, 200);
+    const r = get("SELECT * FROM request WHERE id=? AND project_slug=?", ref.requestId, ref.projectSlug);
+    if (!r) refuse("not_found", "Request not found", 404);
+    return r;
+  }
+  function enabled(e) {
+    if (!e?.enabled) refuse("not_enrolled", "Request tracking is off for this conversation", 403);
+  }
+  function sourceOf(e, span) {
+    if (!span || typeof span.userMessageId !== "string") refuse("REQUEST_REQUIRED", "Call request_context and pass the exact source span");
+    const s = get("SELECT * FROM source WHERE message_id=? AND enrollment_id=?", span?.userMessageId, e.id);
+    if (!s || s.state === "cancelled" || s.state === "reserved") refuse("SOURCE_AMBIGUOUS", "Call request_context and pass a delivered human source span", 400);
+    exactSpan(s.text, span);
+    return s;
+  }
+  function row(r) {
+    return {
+      request: refOf(r), requestRevision: r.revision, recordRevision: r.record_revision,
+      title: r.title, objective: r.objective,
+      source: { sessionId: r.source_session, span: parse(r.source_span), createdAt: r.created_at },
+      updatedAt: r.updated_at,
+    };
+  }
+  function operation(o) {
+    return {
+      operationId: o.id, request: o.request_id ? { projectSlug: get("SELECT project_slug FROM enrollment WHERE id=?", o.enrollment_id).project_slug, requestId: o.request_id } : null,
+      requestRevision: o.request_revision, source: parse(o.source_span), stage: o.stage, status: o.status,
+      attemptId: o.attempt_id, childSessionId: o.child_session_id, jobId: o.job_id,
+      launchMessageId: o.launch_message_id, resultMessageId: o.result_message_id,
+    };
+  }
+  function resolveSource(e, span) {
+    const s = sourceOf(e, span);
+    if (!s.classification) return null;
+    const matches = parse(s.classification).filter((i) => i.requestId && i.span.start === span.start && i.span.end === span.end);
+    if (matches.length !== 1) refuse("SOURCE_AMBIGUOUS", "Call request_context and select one resolved request source", 400);
+    const r = get("SELECT * FROM request WHERE id=? AND enrollment_id=?", matches[0].requestId, e.id);
+    if (!r || r.revision !== matches[0].requestRevision) refuse("REVISION_CONFLICT", "A newer revision exists. Open the latest request", 409);
+    return r;
+  }
+  function evidenceOf(r, ids) {
+    if (!Array.isArray(ids) || ids.length > 50 || new Set(ids).size !== ids.length) refuse("invalid_input", "Invalid evidence selection");
+    return ids.map((id) => {
+      const ev = get("SELECT * FROM evidence WHERE id=? AND request_id=? AND request_revision=?", id, r.id, r.revision);
+      if (!ev) refuse("not_found", "Evidence not found", 404);
+      return { ...parse(ev.data), id: ev.id, kind: ev.kind, attemptId: ev.attempt_id };
+    });
+  }
+  function bind(o, r) {
+    const intent = parse(o.intent);
+    if ((intent.requestId && intent.requestId !== r.id) || (intent.requestRevision && intent.requestRevision !== r.revision)) refuse("REVISION_CONFLICT", "A newer revision exists. Open the latest request", 409);
+    evidenceOf(r, intent.inputEvidenceIds ?? []);
+    const other = get(`SELECT id FROM operation WHERE id<>? AND request_id=? AND request_revision=? AND stage=? AND agent=? AND status IN ('prepared','launching','started','unknown')`, o.id, r.id, r.revision, o.stage, o.agent);
+    if (other) refuse("OPERATION_PENDING", "This request already has a pending operation", 409);
+    const attemptId = mint("att"), child = mint("ses");
+    run("INSERT INTO attempt VALUES (?,?,?,?,?,?,?,?,?)", attemptId, o.id, r.id, r.revision, child, o.stage, o.agent, json(intent.inputEvidenceIds ?? []), "prepared");
+    run("UPDATE operation SET request_id=?,request_revision=?,status='prepared',attempt_id=?,child_session_id=?,job_id=?,launch_message_id=?,result_message_id=? WHERE id=?", r.id, r.revision, attemptId, child, mint("job"), mint("msg"), mint("msg"), o.id);
+    return operation(get("SELECT * FROM operation WHERE id=?", o.id));
+  }
+  function evidenceRead(ev) {
+    const r = get("SELECT * FROM request WHERE id=?", ev.request_id);
+    const resolved = ev.kind === "finding" ? get("SELECT review_id FROM finding_resolution WHERE finding_id=?", ev.id) : null;
+    return { ...parse(ev.data), id: ev.id, request: refOf(r), requestRevision: ev.request_revision, attemptId: ev.attempt_id, kind: ev.kind, recordedAt: ev.recorded_at, sequence: ev.seq,
+      ...(ev.kind === "finding" ? { status: resolved ? "resolved" : "open", resolvedByEvidenceId: resolved?.review_id ?? null } : {}) };
+  }
+  function reviewResolutions(r, requestRevision, attemptId, payload) {
+    const reviewer = get("SELECT * FROM attempt WHERE id=? AND request_id=? AND request_revision=?", attemptId, r.id, requestRevision);
+    const revision = get("SELECT * FROM evidence WHERE id=? AND request_id=? AND request_revision=? AND kind='revision'", payload.revisionEvidenceId, r.id, requestRevision);
+    if (!reviewer || reviewer.stage !== "review" || !revision || !parse(reviewer.inputs).includes(revision.id)) refuse("invalid_input", "Review must name its exact input revision");
+    const producer = get("SELECT * FROM attempt WHERE id=?", revision.attempt_id);
+    const tree = parse(revision.data).payload;
+    if (!producer || producer.id === reviewer.id || producer.agent === reviewer.agent || tree.dirty !== false || payload.reviewedTreeShaBefore !== tree.treeSha || payload.reviewedTreeShaAfter !== tree.treeSha) refuse("invalid_input", "An independent review of the unchanged clean tree is required");
+    if (!["approved", "changes-required", "unknown"].includes(payload.verdict)) refuse("invalid_input", "Invalid review verdict");
+    const resolved = payload.resolvedFindingEvidenceIds ?? [];
+    if (!resolved.length) return [];
+    const latest = get("SELECT id FROM evidence WHERE request_id=? AND request_revision=? AND kind='revision' ORDER BY seq DESC LIMIT 1", r.id, r.revision);
+    if (r.revision !== requestRevision || latest?.id !== revision.id || payload.verdict !== "approved" || payload.findingEvidenceIds?.length) refuse("REVISION_CONFLICT", "Only the current approved revision can resolve findings", 409);
+    const fixInputs = parse(producer.inputs);
+    for (const id of resolved) {
+      const finding = get("SELECT * FROM evidence WHERE id=? AND request_id=? AND request_revision=? AND kind='finding'", id, r.id, requestRevision);
+      if (!finding || !fixInputs.includes(id)) refuse("not_found", "Finding not found in this fix's inputs", 404);
+      if (get("SELECT 1 FROM finding_resolution WHERE finding_id=?", id)) refuse("REVISION_CONFLICT", "This finding was already resolved", 409);
+      const reviewIncluded = fixInputs.some((inputId) => {
+        const ev = get("SELECT * FROM evidence WHERE id=? AND kind='review'", inputId);
+        return ev && parse(ev.data).payload.findingEvidenceIds?.includes(id);
+      });
+      if (!reviewIncluded) refuse("invalid_input", "The fix must include the finding and its original review");
+      if (parse(finding.data).payload.revisionEvidenceId === revision.id) refuse("invalid_input", "A finding requires a new fixed revision");
+    }
+    return resolved;
+  }
+  function attemptRead(a) {
+    const r = get("SELECT * FROM request WHERE id=?", a.request_id);
+    return { attemptId: a.id, operationId: a.operation_id, request: refOf(r), requestRevision: a.request_revision, stage: a.stage, agent: a.agent, status: a.status, inputEvidenceIds: parse(a.inputs), sessionId: a.session_id };
+  }
+  function scoped(sessionId) {
+    requireString(sessionId, 200);
+    const e = enrollmentOf(sessionId);
+    if (e) return { enrollment: e, attempt: null };
+    const a = get("SELECT * FROM attempt WHERE session_id=?", sessionId);
+    if (!a) refuse("not_found", "Request context not found", 404);
+    const r = get("SELECT * FROM request WHERE id=?", a.request_id);
+    return { enrollment: get("SELECT * FROM enrollment WHERE id=?", r.enrollment_id), attempt: a };
+  }
+  function signCursor(payload) {
+    const body = Buffer.from(json(payload)).toString("base64url");
+    return `${body}.${createHmac("sha256", get("SELECT cursor_key FROM meta WHERE id=1").cursor_key).update(body).digest("base64url")}`;
+  }
+  function pageCursor(cursor, filter, limit) {
+    if (cursor == null) return { revision: watermark(), asOf: now(), expiresAt: now() + 5 * 60_000, last: 0 };
+    const bad = () => refuse("stale_cursor", "This page changed. Open the request again", 409);
+    if (typeof cursor !== "string" || cursor.length > 4096 || !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(cursor)) return bad();
+    const [body, signature] = cursor.split(".");
+    const actual = Buffer.from(signature, "base64url");
+    const expected = createHmac("sha256", get("SELECT cursor_key FROM meta WHERE id=1").cursor_key).update(body).digest();
+    if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) return bad();
+    let data;
+    try { data = parse(Buffer.from(body, "base64url").toString("utf8")); } catch { return bad(); }
+    if (data.v !== 1 || data.filter !== filter || data.limit !== limit || data.revision !== watermark() || data.expiresAt < now() || !Number.isSafeInteger(data.last) || data.last < 0) return bad();
+    return data;
+  }
+  return {
+    // Called only after enrollment/registry/chain checks in the engine.
+    enroll({ sessionId, projectSlug, enabled: on }) {
+      requireString(sessionId, 200);
+      if (typeof projectSlug !== "string" || !SLUG_RE.test(projectSlug) || typeof on !== "boolean") refuse("invalid_input", "Invalid enrollment");
+      return tx(() => {
+        let e = enrollmentOf(sessionId);
+        if (e && e.project_slug !== projectSlug) refuse("REVISION_CONFLICT", "This conversation is enrolled for another project", 409);
+        if (!e) {
+          e = { id: mint("enr"), root_session: sessionId, project_slug: projectSlug, since_at: now(), enabled: Number(on) };
+          run("INSERT INTO enrollment VALUES (?,?,?,?,?)", e.id, sessionId, projectSlug, Number(on), e.since_at);
+          run("INSERT INTO session_scope VALUES (?,?)", sessionId, e.id);
+        } else if (Boolean(e.enabled) !== on) {
+          if (on) e.since_at = now();
+          run("UPDATE enrollment SET enabled=?,since_at=? WHERE id=?", Number(on), e.since_at, e.id);
+        }
+        if (!on) {
+          run("UPDATE operation SET status='never_started' WHERE enrollment_id=? AND status='pending_binding'", e.id);
+          run("UPDATE source SET state='cancelled' WHERE enrollment_id=? AND classification IS NULL AND state<>'cancelled'", e.id);
+        }
+        return { id: e.id, projectSlug, enabled: on, sinceAt: e.since_at };
+      });
+    },
+    // The successor must be proven by the handoff owner; never infer by directory.
+    successor(predecessor, successor) {
+      return tx(() => {
+        const e = enrollmentOf(predecessor);
+        if (!e) refuse("not_enrolled", "Conversation isn't enrolled", 403);
+        const existing = enrollmentOf(successor);
+        if (existing && existing.id !== e.id) refuse("not_found", "Conversation not found", 404);
+        run("INSERT OR IGNORE INTO session_scope VALUES (?,?)", successor, e.id);
+      });
+    },
+    reserveHuman({ sessionId, messageId, text, createdAt }) {
+      requireString(messageId, 200); requireString(text, 64 * 1024);
+      if (!Number.isSafeInteger(createdAt)) refuse("invalid_input", "Invalid source time");
+      return tx(() => {
+        const e = enrollmentOf(sessionId); enabled(e);
+        if (createdAt < e.since_at) refuse("not_enrolled", "This source predates the current enrollment", 403);
+        const inputHash = hash({ sessionId, text, createdAt });
+        const old = get("SELECT * FROM source WHERE message_id=?", messageId);
+        if (old) {
+          if (old.enrollment_id !== e.id || old.input_hash !== inputHash) refuse("idempotency_conflict", "This source changed", 409);
+          return { state: old.state };
+        }
+        run("INSERT INTO source (message_id,enrollment_id,session_id,text,created_at,state,input_hash) VALUES (?,?,?,?,?,?,?)", messageId, e.id, sessionId, text, createdAt, "reserved", inputHash);
+        return { state: "reserved" };
+      });
+    },
+    delivered({ sessionId, messageId, origin }) {
+      // Positive human origin and canonical delivery are independently proven by
+      // the engine. Missing inbox entries never call this method.
+      if (origin !== "user") refuse("SOURCE_AMBIGUOUS", "A delivered human source is required");
+      return tx(() => {
+        const e = enrollmentOf(sessionId); enabled(e);
+        const s = get("SELECT * FROM source WHERE message_id=? AND enrollment_id=?", messageId, e.id);
+        if (!s || s.state === "cancelled") refuse("not_found", "Source not found", 404);
+        run("UPDATE source SET state='delivered' WHERE message_id=? AND state<>'delivered'", messageId);
+      });
+    },
+    // Internal accepted semantic result; exact source and referent checks still
+    // happen here, in the same commit that materializes the requests.
+    classify({ sessionId, messageId, intents }) {
+      return tx(() => {
+        const e = enrollmentOf(sessionId); enabled(e);
+        const s = get("SELECT * FROM source WHERE message_id=? AND enrollment_id=? AND state='delivered'", messageId, e.id);
+        if (!s) refuse("not_found", "Delivered source not found", 404);
+        if (s.classification) {
+          const previous = parse(s.classification);
+          if (s.classification_hash !== hash(intents)) refuse("idempotency_conflict", "Source classification is already recorded", 409);
+          return previous;
+        }
+        if (!Array.isArray(intents) || intents.length > 4) refuse("invalid_input", "Too many request intents");
+        let lastEnd = 0;
+        const resolved = intents.map((i) => {
+          requireObject(i, ["kind", "span", "title", "requestId"], ["kind", "span"]);
+          requireObject(i.span, ["start", "end", "quote"]);
+          exactSpan(s.text, { ...i.span, userMessageId: messageId });
+          if (i.span.start < lastEnd || !["new", "revise", "follow_up", "uncertain"].includes(i.kind)) refuse("invalid_input", "Invalid intent spans");
+          lastEnd = i.span.end;
+          if (["follow_up", "uncertain"].includes(i.kind)) return { ...i, requestId: null, requestRevision: null };
+          requireString(i.title, 120);
+          const span = { ...i.span, userMessageId: messageId };
+          let id, revision;
+          if (i.kind === "new") {
+            if (i.requestId != null) refuse("invalid_input", "New request IDs are server assigned");
+            id = mint("req"); revision = 1;
+            run("INSERT INTO request VALUES (?,?,?,?,?,?,?,?,?,?,?)", id, e.id, e.project_slug, revision, 1, i.title, i.span.quote, json(span), s.session_id, s.created_at, now());
+          } else {
+            const r = get("SELECT * FROM request WHERE id=? AND enrollment_id=?", i.requestId, e.id);
+            if (!r) refuse("not_found", "Request not found", 404);
+            id = r.id; revision = r.revision + 1;
+            run("UPDATE request SET revision=?,record_revision=record_revision+1,title=?,objective=?,source_span=?,source_session=?,updated_at=? WHERE id=?", revision, i.title, i.span.quote, json(span), s.session_id, now(), id);
+          }
+          run("INSERT INTO request_revision VALUES (?,?,?,?,?,?)", id, revision, json(span), s.session_id, i.title, i.span.quote);
+          return { ...i, requestId: id, requestRevision: revision };
+        });
+        run("UPDATE source SET classification=?,classification_hash=? WHERE message_id=?", json(resolved), hash(intents), messageId);
+        return resolved;
+      });
+    },
+    list({ projectSlug = null, limit = 20 } = {}) {
+      if (!Number.isInteger(limit) || limit < 1 || limit > 50) refuse("invalid_input", "Invalid page size");
+      const rows = projectSlug == null ? all("SELECT * FROM request ORDER BY updated_at DESC,id LIMIT ?", limit + 1) : all("SELECT * FROM request WHERE project_slug=? ORDER BY updated_at DESC,id LIMIT ?", projectSlug, limit + 1);
+      return { v: 1, projectionRevision: watermark(), asOf: now(), requests: rows.slice(0, limit).map(row), partial: rows.length > limit };
+    },
+    detail(ref) { return { v: 1, projectionRevision: watermark(), asOf: now(), request: row(selected(ref)) }; },
+    evidence({ request, cursor = null, limit = 20 }) {
+      if (!Number.isInteger(limit) || limit < 1 || limit > 50) refuse("invalid_input", "Invalid page size");
+      const r = selected(request);
+      const filter = canonical({ channel: "evidence", request });
+      const page = pageCursor(cursor, filter, limit);
+      const rows = all("SELECT * FROM evidence WHERE request_id=? AND seq>? ORDER BY seq LIMIT ?", r.id, page.last, limit + 1);
+      const items = rows.slice(0, limit).map((ev) => ({ type: "evidence", item: evidenceRead(ev) }));
+      return { v: 1, projectionRevision: page.revision, asOf: page.asOf, items,
+        nextCursor: rows.length > limit ? signCursor({ ...page, v: 1, filter, limit, last: rows[limit - 1].seq }) : null };
+    },
+    // Trusted collector entry point, not exported over RPC/tools. Collectors
+    // verify execution/tree/runner facts before writing; models cannot invoke it.
+    recordEvidence({ request, requestRevision, attemptId = null, sourceKey, kind, summary, payload, sourceCreatedAt = null, sourceCompletedAt = null, observedAt, availability = "available" }) {
+      requireString(sourceKey, 500); requireString(summary, 300);
+      if (!payload || typeof payload !== "object" || Array.isArray(payload) || ![sourceCreatedAt, sourceCompletedAt, observedAt].every((t) => t == null || (Number.isSafeInteger(t) && t >= 0)) || !["available", "missing", "expired", "unreadable", "unchecked"].includes(availability)) refuse("invalid_input", "Invalid evidence observation");
+      if (!["revision", "review", "finding", "build", "deployment", "check-plan", "verification", "milestone", "terminal"].includes(kind)) refuse("invalid_input", "Invalid evidence kind");
+      if (Buffer.byteLength(json(payload)) > 64 * 1024) refuse("invalid_input", "Evidence is too large");
+      return tx(() => {
+        const r = selected(request);
+        if (!get("SELECT 1 FROM request_revision WHERE request_id=? AND revision=?", r.id, requestRevision)) refuse("not_found", "Request revision not found", 404);
+        if (attemptId && !get("SELECT 1 FROM attempt WHERE id=? AND request_id=? AND request_revision=?", attemptId, r.id, requestRevision)) refuse("not_found", "Attempt not found", 404);
+        const data = { summary, payload, sourceCreatedAt, sourceCompletedAt, observedAt: observedAt ?? now(), availability };
+        const h = hash({ request, requestRevision, attemptId, kind, data });
+        const old = get("SELECT * FROM evidence WHERE source_key=?", sourceKey);
+        if (old) {
+          if (old.input_hash !== h) refuse("SOURCE_CONFLICT", "Evidence for this source is already recorded", 409);
+          return evidenceRead(old);
+        }
+        const id = mint("ev");
+        const refs = ["revisionEvidenceId", "reviewEvidenceId", "buildEvidenceId", "deploymentEvidenceId", "checkPlanId"].flatMap((key) => payload[key] == null ? [] : [payload[key]]);
+        for (const key of ["findingEvidenceIds", "resolvedFindingEvidenceIds"]) {
+          if (payload[key] != null && !Array.isArray(payload[key])) refuse("invalid_input", "Invalid evidence references");
+          refs.push(...(payload[key] ?? []));
+        }
+        for (const reference of new Set(refs)) {
+          if (!get("SELECT 1 FROM evidence WHERE id=? AND request_id=? AND request_revision=?", reference, r.id, requestRevision)) refuse("not_found", "Evidence not found", 404);
+        }
+        const resolutions = kind === "review" ? reviewResolutions(r, requestRevision, attemptId, payload) : [];
+        if (attemptId) refs.push(...parse(get("SELECT inputs FROM attempt WHERE id=?", attemptId).inputs));
+        run("INSERT INTO evidence (id,request_id,request_revision,attempt_id,source_key,input_hash,kind,recorded_at,data) VALUES (?,?,?,?,?,?,?,?,?)", id, r.id, requestRevision, attemptId, sourceKey, h, kind, now(), json(data));
+        for (const reference of new Set(refs)) run("INSERT INTO evidence_ref VALUES (?,?)", id, reference);
+        for (const findingId of resolutions) run("INSERT INTO finding_resolution VALUES (?,?)", findingId, id);
+        run("UPDATE request SET record_revision=record_revision+1,updated_at=? WHERE id=?", now(), r.id);
+        return evidenceRead(get("SELECT * FROM evidence WHERE id=?", id));
+      });
+    },
+    context({ sessionId }) {
+      const { enrollment: e, attempt: own } = scoped(sessionId);
+      const requests = own ? all("SELECT r.id,r.project_slug,rr.revision,rr.title FROM request r JOIN request_revision rr ON rr.request_id=r.id WHERE r.id=? AND rr.revision=?", own.request_id, own.request_revision) : all("SELECT * FROM request WHERE enrollment_id=? ORDER BY updated_at DESC,id LIMIT 21", e.id);
+      const sources = own
+        ? all("SELECT s.* FROM source s JOIN request_revision r ON json_extract(r.source_span,'$.userMessageId')=s.message_id WHERE r.request_id=? AND r.revision=?", own.request_id, own.request_revision)
+        : all("SELECT * FROM source WHERE enrollment_id=? AND state='delivered' ORDER BY created_at DESC,message_id LIMIT 21", e.id);
+      const operations = own ? all("SELECT * FROM operation WHERE id=?", own.operation_id) : all("SELECT * FROM operation WHERE enrollment_id=? ORDER BY rowid DESC LIMIT 21", e.id);
+      const attempts = own ? [own] : all("SELECT a.* FROM attempt a JOIN request r ON r.id=a.request_id WHERE r.enrollment_id=? ORDER BY a.rowid DESC LIMIT 21", e.id);
+      let bytes = 2048; // fixed envelope, keys, punctuation and the own-attempt record
+      let partial = [requests, sources, operations, attempts].some((a) => a.length > 20);
+      const bounded = (items) => {
+        const out = [];
+        for (const item of items.slice(0, 20)) {
+          const n = Buffer.byteLength(json(item));
+          if (bytes + n > 64 * 1024) { partial = true; break; }
+          bytes += n; out.push(item);
+        }
+        return out;
+      };
+      const eligibleRequests = bounded(requests.map((r) => ({ request: refOf(r), requestRevision: r.revision, title: r.title, sourceSpans: all("SELECT source_span FROM request_revision WHERE request_id=? AND revision<=? ORDER BY revision DESC LIMIT 20", r.id, own?.request_revision ?? Number.MAX_SAFE_INTEGER).map((s) => parse(s.source_span)) })));
+      const evidenceRows = own
+        ? all(`WITH RECURSIVE visible(id) AS (
+            SELECT value FROM json_each(?)
+            UNION SELECT id FROM evidence WHERE attempt_id=?
+            UNION SELECT er.referenced_id FROM evidence_ref er JOIN visible v ON v.id=er.evidence_id
+          ) SELECT ev.* FROM evidence ev JOIN visible v ON v.id=ev.id
+          WHERE ev.request_id=? AND ev.request_revision=? ORDER BY ev.seq DESC LIMIT 21`, own.inputs, own.id, own.request_id, own.request_revision)
+        : all("SELECT ev.* FROM evidence ev JOIN request r ON r.id=ev.request_id WHERE r.enrollment_id=? ORDER BY ev.seq DESC LIMIT 21", e.id);
+      if (evidenceRows.length > 20) partial = true;
+      const evidence = bounded(evidenceRows.map(evidenceRead));
+      return {
+        v: 1, projectionRevision: watermark(), asOf: now(), enrollmentId: e.id, projectSlug: e.project_slug, enabled: Boolean(e.enabled),
+        delivered: bounded(sources.map((s) => ({ userMessageId: s.message_id, text: s.text, createdAt: s.created_at, classification: s.classification ? "resolved" : "pending", spans: s.classification ? parse(s.classification).map((i) => ({ ...i.span, request: i.requestId ? { projectSlug: e.project_slug, requestId: i.requestId } : null, requestRevision: i.requestRevision })) : [] }))),
+        requests: eligibleRequests, operations: bounded(operations.map(operation)), attempt: own ? attemptRead(own) : null,
+        eligible: { revisions: bounded(evidence.filter((ev) => ev.kind === "revision")), attempts: bounded(attempts.map(attemptRead)), evidence, findings: bounded(evidence.filter((ev) => ev.kind === "finding")) }, partial,
+      };
+    },
+    reserveOperation({ sessionId, messageId, callId, agent, stage, source, inputEvidenceIds = [], requestId, requestRevision, intent = {} }) {
+      requireString(agent, 100);
+      if (!STAGES.includes(stage)) refuse("REQUEST_REQUIRED", "Call request_context and pass source and stage");
+      requireString(messageId, 200); requireString(callId, 200);
+      // Only after verified invocation. Lookup itself is deliberately independent
+      // of the runtime's consume-once fence (the engine must call it first).
+      return tx(() => {
+        const e = enrollmentOf(sessionId);
+        if (!e) refuse("not_enrolled", "Conversation isn't enrolled", 403);
+        const full = { agent, stage, source, inputEvidenceIds, requestId: requestId ?? null, requestRevision: requestRevision ?? null, intent };
+        const key = json([sessionId, messageId, callId]);
+        const h = hash(full);
+        const prior = get("SELECT * FROM operation WHERE producer_key=?", key);
+        if (prior) {
+          if (prior.input_hash !== h) refuse("idempotency_conflict", "This operation's input changed", 409);
+          return operation(prior);
+        }
+        enabled(e);
+        const r = resolveSource(e, source);
+        const duplicate = get("SELECT * FROM operation WHERE enrollment_id=? AND source_span=? AND agent=? AND stage=? AND status IN ('pending_binding','prepared','launching','started','unknown')", e.id, json(source), agent, stage);
+        if (duplicate) refuse("OPERATION_PENDING", `An operation is already pending (${duplicate.id})`, 409);
+        const id = mint("op");
+        run("INSERT INTO operation (id,producer_key,input_hash,enrollment_id,source_span,intent,agent,stage,status) VALUES (?,?,?,?,?,?,?,?,?)", id, key, h, e.id, json(source), json(full), agent, stage, "pending_binding");
+        const o = get("SELECT * FROM operation WHERE id=?", id);
+        return r ? bind(o, r) : operation(o);
+      });
+    },
+    resolvePending(operationId) {
+      return tx(() => {
+        const o = get("SELECT * FROM operation WHERE id=?", operationId);
+        if (!o) refuse("not_found", "Operation not found", 404);
+        if (o.status !== "pending_binding") return operation(o);
+        const e = get("SELECT * FROM enrollment WHERE id=?", o.enrollment_id); enabled(e);
+        const r = resolveSource(e, parse(o.source_span));
+        return r ? bind(o, r) : operation(o);
+      });
+    },
+    transitionOperation(operationId, status) {
+      const next = { prepared: ["launching", "never_started"], launching: ["started", "unknown"], unknown: ["started"], started: ["terminal"] };
+      return tx(() => {
+        const o = get("SELECT * FROM operation WHERE id=?", operationId);
+        if (!o) refuse("not_found", "Operation not found", 404);
+        if (o.status === status) return operation(o);
+        if (!next[o.status]?.includes(status)) refuse("OPERATION_PENDING", "This operation needs reconciliation before it can advance", 409);
+        if (status === "launching") enabled(get("SELECT * FROM enrollment WHERE id=?", o.enrollment_id));
+        run("UPDATE operation SET status=? WHERE id=?", status, o.id);
+        if (o.attempt_id) run("UPDATE attempt SET status=? WHERE id=?", status, o.attempt_id);
+        return operation(get("SELECT * FROM operation WHERE id=?", o.id));
+      });
+    },
+    close() { if (db) db.close(); db = undefined; },
+  };
+}

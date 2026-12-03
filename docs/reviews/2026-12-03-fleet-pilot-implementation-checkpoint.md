@@ -66,3 +66,52 @@ repository checks does not imply the unwired feature is complete.
 
 No PR is opened: the job's explicit final instruction reserves that decision
 for the lead/user. No merge or deploy was performed.
+
+## Verification run
+
+Freestyle runner: `~/.local/bin/fs-run.sh mantaui-fleet "$PWD" '<job>'` on
+`freestyle/ubuntu-lg`, synthetic state only, SHA-checked Node **24.19.0**
+(the packaged runtime), `npm ci --no-audit --no-fund`. The runner's exit
+receipt is `requests=0 typecheck=0 test=0 build=0`.
+
+| Exact command in `/work` | Observed result |
+|---|---|
+| `node --import ./scripts/testSandbox.mjs --test src/server/requests/store.test.mjs` | 14 passed, 0 failed |
+| `npm run typecheck` | exit 0 (all three tsc projects + ESLint) |
+| `npm test` | exit 0; Vitest 349 files / 6,815 passed / 8 skipped; node:test 10,641 passed / 47 skipped |
+| `npm run build` | exit 0; main/preload/renderer bundles built |
+
+The Freestyle archive is not a git checkout: history-dependent conformance
+checks explicitly skipped, along with existing conditional skips. This is
+not a visual-conformance, packaged-install, live-tool or founder-UAT result.
+Only the targeted store file ran locally (Node 22.22.2, 14 passed). No full
+test/typecheck/build ran on the shared box. `git diff --check HEAD` was clean.
+
+Retained local logs:
+`/mnt/HC_Volume_105783934/dev-cache/opencode-tmp/fleet-pilot-checks/out/`.
+
+## Normative behavior checklist
+
+This matrix is deliberately stricter than "unit tests green": no full FR is
+claimed complete while its runtime/public interface is absent.
+
+| Requirement | Checkpoint coverage / still missing |
+|---|---|
+| FR-001 identities | Internal request/ask/record/operation/attempt IDs; registry authority/aliases not integrated |
+| FR-002 enrollment | Internal enrollment/off/successor boundary tests; actual led-chat/project checks and UI absent |
+| FR-003 ordinary intent | Exact accepted spans/revisions; semantic writer, chronology and ordinary-flow extraction absent |
+| FR-004 first dispatch | Pending source resolution/no sole-request fallback; verified calling-tool context and actual dispatch absent |
+| FR-005 one launch or none | Single-store reservation/replay/unknown tests; delegate-side reservation and strict effect reconciliation absent |
+| FR-006 checkpoint repair | No real timeline/inbox checkpoint or reconnect reconciliation yet |
+| FR-007 store/extraction | Separate private SQLite journal; answer tables, extraction queue and shared AJV schemas absent |
+| FR-008 child provenance | Own-attempt/input-closure reads; verified spawning edges and terminal/prune collectors absent |
+| FR-009 immutable bytes | No file/page receipt collection or snapshot recovery yet |
+| FR-010 private viewer | No resolve/content/ticket/download/viewer implementation yet |
+| FR-011 evidence | Stored references and C2 finding resolution checks; actual immutable tree/build/runner provenance collectors absent |
+| FR-012 delivery | No evidence-backed delivery projection; no "working" claim is emitted |
+| FR-013 notifications | No scoped consent/outbox/router integration; existing pushes untouched |
+| FR-014 shared read | Internal detail/evidence/scoped-context values; complete wire schemas and paging still missing |
+| FR-015 hint/fence | No shared Fleet/chat connection-generation/read fencing yet |
+| FR-016 errors/compatibility | Internal safe domain errors; class-1 routes/capability fallback not connected |
+| FR-017 installed fixture | No candidate diagnostics, packaged helper or installation/UAT result yet |
+| FR-018 permissions/activation | No activation/barrier/verifier adapter; actual permission policy untouched |
