@@ -337,9 +337,9 @@ describe("agent_handoff tool", () => {
   const CTX = { sessionID: "ses_t1", messageID: "msg_1", callID: "call_9", directory: "/work/proj" };
   const server = serveJson;
 
-  test("registered with the pinned input: agent, title, brief required; continueJob, model and project optional and LAST", () => {
+  test("registered with the pinned input: agent, title, brief required; continuation, model, project and request binding optional and LAST", () => {
     assert.ok(tool);
-    assert.deepEqual(Object.keys(tool.input.properties), ["agent", "title", "brief", "continueJob", "model", "project"]);
+    assert.deepEqual(Object.keys(tool.input.properties), ["agent", "title", "brief", "continueJob", "model", "project", "source", "requestId", "requestRevision", "stage", "inputEvidenceIds", "resumeOperationId"]);
     assert.deepEqual([...tool.input.required].sort(), ["agent", "brief", "title"]);
     assert.equal(tool.input.additionalProperties, false);
     assert.match(tool.description, /Hand a piece of real work to one of your team's agents/);
@@ -1075,9 +1075,9 @@ describe("agent_start_task tool", () => {
   const tool = allTools.find((t) => t.name === "agent_start_task");
   const CTX = { sessionID: "ses_c", messageID: "msg_1", callID: "call_9", directory: "/h" };
 
-  test("registered with the pinned input order: project, title, brief required; continueJob optional and LAST", () => {
+  test("registered with the pinned input order: project, title, brief required; continuation and request binding optional and LAST", () => {
     assert.ok(tool);
-    assert.deepEqual(Object.keys(tool.input.properties), ["project", "title", "brief", "continueJob"]);
+    assert.deepEqual(Object.keys(tool.input.properties), ["project", "title", "brief", "continueJob", "source", "requestId", "requestRevision", "stage", "inputEvidenceIds", "resumeOperationId"]);
     assert.deepEqual([...tool.input.required].sort(), ["brief", "project", "title"]);
     assert.equal(tool.input.additionalProperties, false);
     assert.match(tool.input.properties.project.description, /id from agent_projects \(not its name\)/);

@@ -1,0 +1,73 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createRequestStore } from "./store.mjs";
+import { createRequestDelivery } from "./delivery.mjs";
+import { createFixtureController } from "./fixture.mjs";
+import { git } from "./snapshots.mjs";
+import { fixtureHtml } from "../../../scripts/request-pilot/fixture.mjs";
+import { createDeliveryProjection } from "./projection.mjs";
+
+test("operator entry rejects no terminal/confirmation; actual activation and independent verifier prove the test target", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "request-fixture-"));
+  const store = createRequestStore({ path: join(root, "state.sqlite"), now: () => 10 });
+  const delivery = createRequestDelivery({ store, path: join(root, "state.sqlite"), snapshotRoot: join(root, "snapshots") });
+  const controller = createFixtureController({ store, delivery, root: join(root, "runner"), projectsRoot: join(root, "projects"), registerProject: async () => ({ slug: "pilot-1234567890" }) });
+  let descriptor;
+  t.after(async () => {
+    if (descriptor && delivery.journal.get("server", descriptor.targetId)) await controller.stop(descriptor.targetId);
+    delivery.close(); store.close(); await rm(root, { recursive: true, force: true });
+  });
+  descriptor = await controller.prepare();
+  assert.equal(await controller.beforeReview({ operation: { request: { projectSlug: descriptor.projectSlug, requestId: "another-request" }, requestRevision: 1 }, revision: null }), null, "fault barrier is inert for any request the operator didn't bind");
+  store.enroll({ sessionId: "lead", projectSlug: descriptor.projectSlug, enabled: true });
+  const quote = "Sort both ways and accept seeded checks; tell me when it works on this fixture";
+  store.reserveHuman({ sessionId: "lead", messageId: "human", text: quote, createdAt: 10 });
+  store.delivered({ sessionId: "lead", messageId: "human", origin: "user" });
+  const [intent] = store.classify({ sessionId: "lead", messageId: "human", intents: [{ kind: "new", span: { start: 0, end: quote.length, quote }, title: "Sort seeded table" }] });
+  const request = { projectSlug: descriptor.projectSlug, requestId: intent.requestId };
+  const source = { userMessageId: "human", start: 0, end: quote.length, quote };
+  await controller.bind({ targetId: descriptor.targetId, request });
+  const dev = store.reserveOperation({ sessionId: "lead", messageId: "dev", callId: "dev", agent: "dev", stage: "develop", source });
+  await writeFile(join(descriptor.directory, "index.html"), fixtureHtml());
+  await git(descriptor.directory, ["add", "."]);
+  await git(descriptor.directory, ["-c", "user.name=Dev fixture", "-c", "user.email=dev@example.invalid", "commit", "-qm", "Sort both ways"]);
+  const snapshot = await delivery.snapshots.capture({ directory: descriptor.directory, key: "dev" });
+  const revision = store.recordEvidence({ request, requestRevision: 1, attemptId: dev.attemptId, sourceKey: "revision-dev", kind: "revision", summary: "Committed output", observedAt: 10, payload: { ...snapshot, repo: { projectSlug: descriptor.projectSlug, canonicalIdAtCapture: "synthetic" } } });
+  await assert.rejects(controller.build({ targetId: descriptor.targetId, request, revisionEvidenceId: revision.id }), /approved/i);
+  const reviewer = store.reserveOperation({ sessionId: "lead", messageId: "review", callId: "review", agent: "reviewer", stage: "review", source, inputEvidenceIds: [revision.id] });
+  store.recordEvidence({ request, requestRevision: 1, attemptId: reviewer.attemptId, sourceKey: "review", kind: "review", summary: "Fixture independent review", observedAt: 10, payload: { revisionEvidenceId: revision.id, reviewedTreeShaBefore: snapshot.treeSha, reviewedTreeShaAfter: snapshot.treeSha, verdict: "approved", findingEvidenceIds: [], resolvedFindingEvidenceIds: [] } });
+  const build = await controller.build({ targetId: descriptor.targetId, request, revisionEvidenceId: revision.id });
+  await assert.rejects(controller.run({ targetId: descriptor.targetId, terminal: { isTTY: false } }), /interactive terminal/i);
+  await assert.rejects(controller.run({ targetId: descriptor.targetId, terminal: { isTTY: true, question: async () => "no" } }), /confirm/i);
+  const result = await controller.run({ targetId: descriptor.targetId, terminal: { isTTY: true, question: async (prompt) => { assert.match(prompt, /Ask revision 1/); return build.buildId; } } });
+  assert.equal(result.deployment.payload.environment, "test");
+  assert.equal(result.verification.payload.result, "passed");
+  assert.deepEqual(result.verification.payload.observations.map((o) => o.criterionId), ["sort-asc", "sort-desc", "reload-default"]);
+  assert.equal(result.verification.payload.targetGeneration, 1);
+  // Reopen/retry uses the runner journal, not another activation/generation.
+  const replay = await controller.run({ targetId: descriptor.targetId, terminal: { isTTY: true, question: async () => { throw new Error("must not ask again"); } } });
+  assert.equal(replay.deployment.id, result.deployment.id);
+  assert.equal(replay.verification.payload.targetGeneration, 1);
+  const projection = createDeliveryProjection({ store, journal: delivery.journal, verifyConsent: async () => true, send: async () => ({ state: "accepted" }) });
+  await projection.setNotifyPolicy({ request, requestRevision: 1, targetId: descriptor.targetId, sourceSpan: source });
+  const projected = projection.project(request);
+  assert.equal(projected.delivery.phase, "verified");
+  assert.equal(projected.notify.state, "pending");
+  const eventId = projected.notify.eventId;
+  assert.equal(projection.project(request).notify.eventId, eventId);
+  await projection.notifications.flush();
+  assert.equal(projection.project(request).notify.state, "accepted");
+  assert.equal((await controller.readTarget({ request, requestRevision: 1, targetId: descriptor.targetId })).bytes.toString(), fixtureHtml());
+  // A later incomplete trusted run cannot fall back to yesterday's green run.
+  const incomplete = store.recordEvidence({ request, requestRevision: 1, sourceKey: "incomplete-run", kind: "verification", summary: "One check output is missing", observedAt: 11, payload: { ...replay.verification.payload, runId: "missing-check", observations: replay.verification.payload.observations.slice(0, 2) } });
+  delivery.journal.put("verifier", "missing-check", { state: "completed", evidenceId: incomplete.id });
+  assert.equal(projection.project(request).delivery.phase, "unknown");
+  const servingPath = join(descriptor.runnerRoot, "serving.json");
+  const serving = JSON.parse(await readFile(servingPath, "utf8"));
+  serving.manifest.targetGeneration += 2; // isolated swap away-and-back
+  await writeFile(servingPath, JSON.stringify(serving));
+  await assert.rejects(controller.readTarget({ request, requestRevision: 1, targetId: descriptor.targetId }), /changed/i);
+});

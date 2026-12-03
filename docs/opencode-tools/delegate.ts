@@ -24,6 +24,7 @@
 // (docs/manta-tools-scheduler.md).
 
 import { tool } from "@opencode-ai/plugin";
+import { requestArgs, requestFields } from "./request-fields";
 import { join } from "node:path";
 import { boxToken, authHeaders } from "./manta-auth";
 
@@ -183,6 +184,7 @@ export const delegate = tool({
           "of work; the job is also stopped after 15 minutes with no progress. You can add " +
           "time to a running job later with `delegate_extend`.",
       ),
+    ...requestFields(),
   },
   async execute(args, context) {
     const res = await call("POST", "/api/delegate", {
@@ -193,8 +195,12 @@ export const delegate = tool({
       maxDurationMinutes: args.maxDurationMinutes,
       sessionID: context.sessionID,
       directory: context.directory,
+      messageID: context.messageID,
+      callID: (context as any).callID ?? (context as any).id,
+      ...requestArgs(args),
     });
     const name = res?.job?.name ?? res?.name ?? "background";
+    if (res?.status === "pending_binding") return `Request binding pending (operation ${res.operationId}); no job has started. Do not start another.`;
     const id = res?.job?.id ?? res?.id ?? "";
     if (res && res.ok === false) {
       // The job was declined (user picked "Not now") or the approval timed out.
@@ -254,6 +260,7 @@ export const delegate_send = tool({
         "What the job should do in this round. The job keeps its earlier context, " +
           "but state the new task, paths and constraints explicitly.",
       ),
+    ...requestFields(),
   },
   async execute(args, context) {
     let res: any;
@@ -261,11 +268,16 @@ export const delegate_send = tool({
       res = await call("POST", `/api/delegate/${encodeURIComponent(args.id)}/send`, {
         prompt: args.prompt,
         sessionID: context.sessionID,
+        messageID: context.messageID,
+        callID: (context as any).callID ?? (context as any).id,
+        ...requestArgs(args),
       });
     } catch (e: any) {
       return `Could not send to background job "${args.id}": ${e?.message ?? e}.`;
     }
     const name = res?.job?.name ?? args.id;
+    if (res?.status === "pending_binding") return `Request binding pending (operation ${res.operationId}); no job has started. Do not start another.`;
+    if (res?.ok === false) return `Could not send to background job "${args.id}": ${res.error}.`;
     const id = res?.job?.id ?? "";
     return (
       `Sent another round to background job "${name}" (id ${id}). You do NOT have its\n` +

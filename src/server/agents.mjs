@@ -10,6 +10,7 @@
 // opencode or tmux.
 
 import { fileURLToPath } from "node:url";
+import { currentRequestLaunch, TRACKING_FIELDS } from "./requests/delivery.mjs";
 import { execFile } from "node:child_process";
 import { isAbsolute, join, relative, resolve as resolvePath } from "node:path";
 import { randomBytes, createHash } from "node:crypto";
@@ -1226,6 +1227,7 @@ async function readJsonOptional(fs, path) {
  * @param {(p:{id:string,sessionID:string,slug:string|null,origin:object})=>void} [deps.publish]  (as above; the payload carries the change's origin)
  */
 export function createAgentsEngine({
+  requestDelivery = null,
   root = statePath("agents"),
   templatesDir = defaultTemplatesDir(),
   fs = fsPromises,
@@ -2559,6 +2561,10 @@ export function createAgentsEngine({
    * box-wide, so the body alone proves nothing. Returns `{ callerAgent }` or `{ refused }`.
    */
   async function verifyInvocation(b, spec = HANDOFF_VERIFY) {
+    // Only the delivery adapter's in-process, persisted invocation proof may
+    // cross the consume-once fence. Its launch rechecks scope/policy below.
+    const tracked = currentRequestLaunch();
+    if (tracked?.tool === spec.tool && tracked.input.sessionID === b.sessionID && tracked.input.messageID === b.messageID && tracked.input.callID === b.callID) return tracked.verified;
     const COULDNT = spec.couldnt;
     const NOT_LEAD = spec.notLead;
     if (!b.sessionID || !b.messageID || !b.callID) return { refused: NOT_LEAD };
@@ -2614,6 +2620,8 @@ export function createAgentsEngine({
    * (`{ ok:false, error }`) for the tool to relay; only unexpected failures throw.
    */
   async function handoff(input) {
+    if (!requestDelivery && TRACKING_FIELDS.some((k) => input?.[k] !== undefined)) return { ok: false, code: "unavailable", error: "Request-bound handoff isn't connected on this box" };
+    if (requestDelivery && !currentRequestLaunch()) return requestDelivery.dispatch({ tool: "agent_handoff", input, launch: handoff });
     const b = {
       sessionID: typeof input?.sessionID === "string" ? input.sessionID : "",
       messageID: typeof input?.messageID === "string" ? input.messageID : "",
@@ -2727,7 +2735,7 @@ export function createAgentsEngine({
         ...(architect ? { architect: { mode: roundMode } } : {}),
       });
       if (!res?.ok) return refuse(handoffError(res?.error, "The task couldn't be continued"));
-      return { ok: true, jobId: res.job.id, agentName: agent.meta.name };
+      return { ok: true, jobId: res.job.id, agentName: agent.meta.name, ...(res.uncertain ? { uncertain: true } : {}) };
     }
 
     // a named project: its context by id (never re-derived from a folder); else the chat's own folder, as before
@@ -2794,7 +2802,7 @@ export function createAgentsEngine({
       }
       noteDevTask({ slug, jobId: res.job.id, title, brief: b.brief, project, chat: b.sessionID, anchorMessageId: b.messageID, lead: true });
     }
-    return { ok: true, jobId: res.job.id, agentName: agent.meta.name };
+    return { ok: true, jobId: res.job.id, agentName: agent.meta.name, ...(res.uncertain ? { uncertain: true } : {}) };
   }
 
   /** The id of the project a stored task belongs to: its record's own, else the project owning the folder it ran in (null: unknown). */
@@ -3080,6 +3088,8 @@ export function createAgentsEngine({
 
   /** `agent_start_task`: the conversation's agent starts (or continues) a task in a project. Refusals are RETURNED as sentences. */
   async function chatStart(input) {
+    if (!requestDelivery && TRACKING_FIELDS.some((k) => input?.[k] !== undefined)) return { ok: false, code: "unavailable", error: "Request-bound tasks aren't connected on this box" };
+    if (requestDelivery && !currentRequestLaunch()) return requestDelivery.dispatch({ tool: "agent_start_task", input, launch: chatStart });
     const b = {
       sessionID: typeof input?.sessionID === "string" ? input.sessionID : "",
       messageID: typeof input?.messageID === "string" ? input.messageID : "",
@@ -3155,7 +3165,7 @@ export function createAgentsEngine({
     if (stored) {
       const res = await delegate.continueJob(stored.id, { prompt: b.brief, sessionID: b.sessionID, name, title, request: title, allowPr: false, admit });
       if (!res?.ok) return refuse(handoffError(res?.error, "The task couldn't be continued"));
-      return { ok: true, jobId: res.job.id, project: { id: project.id, name: project.name }, seatAdded: false, branch: res.job.branch ?? null, isolation };
+      return { ok: true, jobId: res.job.id, project: { id: project.id, name: project.name }, seatAdded: false, branch: res.job.branch ?? null, isolation, ...(res.uncertain ? { uncertain: true } : {}) };
     }
 
     // 6. the seat (read only: a seat this launch would create is written only once the launch is confirmed) and the project's own memory
@@ -3211,7 +3221,7 @@ export function createAgentsEngine({
     if (res.job?.seatOwed && res.job.launchState === "running" && !res.uncertain) seatAdded = (await settleSeatOf(res.job)).created === true;
     await countLaunchForProject(slug, project.id);
     noteDevTask({ slug, jobId: res.job.id, title, brief: b.brief, project: project.id, chat: b.sessionID, anchorMessageId: b.messageID, lead: false });
-    return { ok: true, jobId: res.job.id, project: { id: project.id, name: project.name }, seatAdded, branch: res.job.branch ?? null, isolation };
+    return { ok: true, jobId: res.job.id, project: { id: project.id, name: project.name }, seatAdded, branch: res.job.branch ?? null, isolation, ...(res.uncertain ? { uncertain: true } : {}) };
   }
 
   // -------------------------------------------------------------------------

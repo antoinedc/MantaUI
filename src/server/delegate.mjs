@@ -31,6 +31,7 @@
 // reconciler) are track-only: they never count toward the cap and never get a result posted.
 
 import { randomBytes, randomUUID } from "node:crypto";
+import { currentRequestLaunch, TRACKING_FIELDS } from "./requests/delivery.mjs";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -1372,6 +1373,14 @@ async function prepareWorktree({ input, name, parentDirectory }, deps) {
     cwd = parentDirectory;
   }
   if (worktree) {
+    const checkout = currentRequestLaunch()?.checkout;
+    if (checkout) {
+      // The input commit came from the trusted snapshot collector, never from
+      // a model-supplied path. A fix starts at C1, not a stale Dev branch.
+      await gitRun(["-C", worktree, "checkout", "-B", branch, checkout.commitSha]);
+      const { stdout } = await gitRun(["-C", worktree, "status", "--porcelain", "--untracked-files=all"]);
+      if (String(stdout).trim()) throw new Error("The prepared request checkout is not clean");
+    }
     try {
       const { stdout } = await gitRun(["-C", worktree, "rev-parse", "HEAD"]);
       baseSha = String(stdout ?? "").trim() || null;
@@ -1408,6 +1417,7 @@ async function prepareWorktree({ input, name, parentDirectory }, deps) {
   *        chooseSubagentModel only as a test seam)
  */
 export async function startJob(input, deps = {}) {
+  if (!currentRequestLaunch() && TRACKING_FIELDS.some((k) => input?.[k] !== undefined)) return { ok: false, code: "unavailable", error: "Request-bound delegation must use the delivery adapter" };
   const { listModels, configGet = async () => ({}), listSnapshots = () => [] } = deps;
   // listRoutableModels defaults its `models` argument to the REAL opencode.mjs
   // listModels whenever it is handed `undefined` — so passing an absent reader
@@ -2271,6 +2281,10 @@ async function withRunningJob(id, deps, fn, { allowPaused = false } = {}) {
 // from its task. It runs here, after the Architect's proposals were released, because this is the one place both terminal paths
 // (`finishV2Job` and `stopJob`) go through; `onJobTerminal` is not that place (`stopJob` never calls it, and it runs before the release).
 async function notifyJobEnded(job, deps) {
+  if (job.requestTracking) {
+    if (!deps.requestDelivery) throw new Error("Request evidence must be retained before the job result is delivered");
+    await deps.requestDelivery.afterJobEnded(job);
+  }
   if (typeof deps.onJobEnded === "function" && job?.architect) {
     try {
       const ended = await deps.onJobEnded(job);
@@ -2394,6 +2408,11 @@ async function deleteJobLocked(id, lockedChild, deps, opts) {
     if (idx === -1) return { ok: false, error: "not found" };
     let job = jobs[idx];
     if (job.childSessionID !== lockedChild) return { moved: true };
+    if (job.requestTracking) {
+      if (!isTerminal(job)) return { ok: false, error: "Stop the request-bound job before deleting it" };
+      if (!deps.requestDelivery) return { ok: false, error: "Request evidence must be retained before deleting this job" };
+      await deps.requestDelivery.afterJobEnded(job);
+    }
 
     // A superseded run's window and worktree belong to its successor: only the record goes.
     if (job.supersededBy) {
@@ -2596,9 +2615,14 @@ export async function resumeJob(id, deps = {}) {
   let preparedResume = null;
   {
     const peek = (await load()).find((j) => j.id === id);
+    if (peek?.requestTracking && !currentRequestLaunch()) {
+      if (peek.status !== "paused") return { ok: false, error: "job not paused", status: peek.status };
+      if (!deps.requestDelivery) return { ok: false, code: "unavailable", error: "Request-bound resume isn't connected" };
+      return deps.requestDelivery.resume(peek, () => resumeJob(id, deps));
+    }
     if (peek?.status === "paused") {
       // The resumed attempt's child session id, minted now because its rules name the secrets folder of that session.
-      const nextChildId = mintSessionId();
+      const nextChildId = currentRequestLaunch()?.operation.childSessionId ?? mintSessionId();
       // A specialist's task (Agents Phase 3 §4): the resumed child is a FRESH session, so it gets the CURRENT settings —
       // the final ruleset is recomputed from the base it started with. A task from before the settings existed has no
       // base to recompute from.
@@ -3534,6 +3558,10 @@ async function finishV2CleanupLocked(job, deps) {
   const { load = loadJobs } = deps;
   const live = ((await load()) ?? []).find((j) => j.id === job.id);
   if (live?.supersededBy) return;
+  if (job.requestTracking) {
+    if (!deps.requestDelivery) throw new Error("Request evidence must be retained before job cleanup");
+    if ((await deps.requestDelivery.afterJobEnded(live ?? job))?.keepCheckout) return;
+  }
   await dropResumeRestore(job, deps, { heldSession: job.childSessionID });
   // A session Manta only observes never loses a worktree (a script may prompt it again): its
   // window closes, and a worktree it inherited and still holds keeps the record from pruning.
@@ -3577,6 +3605,7 @@ export function buildResultSynthetic(job) {
       state: STATE_FOR_STATUS[job.status] ?? job.status,
       manta: {
         jobId: job.id,
+        ...(job.requestTracking ? { requestTracking: job.requestTracking } : {}),
         name: displayTitle(job),
         // the model the task ran on: the transcript keeps it after the job record is pruned
         ...(jobModelOf(job) ? { model: jobModelOf(job) } : {}),
@@ -3616,6 +3645,10 @@ export async function deliverJobResult(id, deps = {}) {
   try {
     const job = (await load()).find((j) => j.id === id);
     if (!job || !isTerminal(job) || job.completionDelivery !== "pending") return { ok: true, skipped: "not-pending" };
+    if (job.requestTracking) {
+      if (!deps.requestDelivery) return { ok: false, error: "Request evidence is not connected" };
+      await deps.requestDelivery.afterJobEnded(job);
+    }
     const markIfPending = (completionDelivery) =>
       patchJob(id, { completionDelivery }, deps, { onlyIf: (j) => j.completionDelivery === "pending" });
 
@@ -4203,6 +4236,7 @@ export async function reconcileV2Jobs(deps = {}) {
   const targets = (await load()).filter((j) => j.status === "running" && j.childSessionID);
   for (let job of targets) {
     try {
+      if (job.launchState === "request-reserved") continue;
       if (inLaunch.has(job.id) || resuming.has(job.id)) continue;
       // A record still mid-launch that no launch in THIS process owns was cut off
       // (a restart): what happened to its requests is unknown, so say so.
@@ -4497,6 +4531,21 @@ function continueRefusal(jobs, id, { prompt, sessionID }, deps) {
  * @returns {Promise<{ok:true, job:object, uncertain?:true}|{ok:false, status:number, error:string}>}
  */
 export async function continueJob(id, input, deps = {}) {
+  if (currentRequestLaunch()) {
+    const jobs = await readOnlyStrictLoader(deps)();
+    const prior = continueRefusal(jobs, id, { prompt: input?.prompt, sessionID: input?.sessionID }, deps);
+    if (!prior.ok) return prior;
+    const old = prior.job;
+    // A tracked round has a new attempt/child. The agent engine still checks
+    // ownership and the same current autonomy before reaching this point.
+    return startJob({ ...old, ...input, parentSessionID: input.sessionID, parentDirectory: old.parentDirectory,
+      prompt: input.prompt, permission: old.basePermission ?? old.permission, model: input.model ?? old.launch?.model,
+      ...(old.specialist ? { autonomy: {
+        load: async () => { const current = await currentAutonomyPolicy(deps); if (!current.ok) throw new Error(current.error); return current.policy; },
+        check: (policy) => policyKey(policy) !== old.autonomyKey ? POLICY_CHANGED : isWriterJob(old) && decideAutonomy("edit_code", policy) === "never" ? CODE_OFF : null,
+      } } : {}),
+      isolation: old.isolation ?? "worktree", isolationRequired: old.isolation !== "none" }, deps);
+  }
   return wireResult(await continueJobRecord(id, input, deps));
 }
 
@@ -5193,6 +5242,7 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       if (refusal) return { ok: false, error: refusal };
     }
     const name = jobNameFor(input, prompt);
+    const tracked = currentRequestLaunch();
 
     // Which workspace hosts the window — resolved before anything is created.
     let tmuxSession = input?.targetProject ?? null;
@@ -5202,6 +5252,22 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       tmuxSession = owner.tmuxSession;
     }
 
+    if (tracked) {
+      await tracked.delivery.validateDirectory(parentDirectory, tracked.requestTracking);
+      tracked.beginLaunch();
+      const prior = jobs.find((j) => j.id === tracked.operation.jobId);
+      if (prior) return { ok: false, code: "START_UNKNOWN", error: "The request launch already has a reservation; reconcile it before continuing" };
+      // BEFORE git/worktree/session effects. A crash here leaves an honest
+      // reservation, not a new identity on retry. Only the request reconciler
+      // may adopt it; the ordinary unsent-launch recovery cannot guess.
+      const reservation = { id: tracked.operation.jobId, childSessionID: tracked.operation.childSessionId,
+        parentSessionID, parentDirectory, requestTracking: tracked.requestTracking,
+        engine: "v2", origin: "delegate", completionOwner: "manta", status: "running",
+        launchState: "request-reserved", launch: { messageId: tracked.operation.launchMessageId },
+        completionMessageId: tracked.operation.resultMessageId, createdAt: now(), startedAt: now() };
+      jobs.push(reservation);
+      await save(jobs);
+    }
     // An agent with isolation "none" works read-only in the parent's own folder: no worktree is made at all.
     const readOnly = input?.isolation === "none";
     const wt = readOnly
@@ -5240,15 +5306,23 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
     // grants → read-only / worktree default); the base itself is kept so a resume can recompute the final ruleset.
     const agentDir = typeof input?.agentDir === "string" && input.agentDir ? input.agentDir : null;
     // The child session's id is minted before its rules: the rules name the secrets folder of exactly this session.
-    const childSessionID = mintSessionId();
-    const jobPermission = architect
+    const childSessionID = tracked?.operation.childSessionId ?? mintSessionId();
+    let jobPermission = architect
       ? normalizeJobRuleset(buildArchitectRuleset({ policy: autonomyNow, agentDir, home, projectPatterns: projectPatternsNow, sessionID: childSessionID }), { allowQuestion: true })
       : specialist
         ? normalizeJobRuleset([...(basePermission ?? []), ...jobRules(autonomyNow, { home, agentDir, projectPatterns: projectPatternsNow, sessionID: childSessionID })], { allowQuestion: true })
         : basePermission;
+    if (tracked) jobPermission = [...(jobPermission ?? []),
+      { permission: "request_context", pattern: "*", action: "allow" },
+      { permission: "request_observe", pattern: "*", action: "allow" },
+      { permission: "bash", pattern: "*request-pilot.mjs*", action: "deny" },
+      { permission: "bash", pattern: "*request-pilot/activate.mjs*", action: "deny" },
+      { permission: "bash", pattern: "*request-pilot/serve.mjs*", action: "deny" },
+    ];
     // THE execution directory, resolved once and persisted: the worktree, or the
     // parent's own directory when none could be made and isolation isn't required.
-    const executionDirectory = worktree ?? parentDirectory;
+    const executionDirectory = readOnly && tracked?.checkout ? tracked.checkout.directory : worktree ?? parentDirectory;
+    if (readOnly && tracked?.checkout) jobPermission.push({ permission: "external_directory", pattern: `${executionDirectory}/**`, action: "allow" });
 
     const t = now();
     const launchModel = toDeliverModel(effectiveModel);
@@ -5262,11 +5336,12 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       allowPr: input?.allowPr !== false,
       autonomy: specialist ? taskPromptSection(autonomyNow, project.promptEntries) : "",
       specialist,
-    });
+    }) + (tracked ? `\n\nRequest-bound attempt ${tracked.requestTracking.attemptId}, stage ${tracked.requestTracking.stage}.\nCall request_context for the fresh scoped input IDs. Commit every output before ending; dirty or untracked inputs cannot be reviewed. Review only the prepared checkout, do not edit it, and call request_observe with the exact revision and explicit resolved finding IDs as your last action. A finished job is not verified delivery. This binding grants no permissions and never authorizes publication or deployment.\n` : "");
     const contextReport = await taskContextReport({ input, prompt, launchText, directory: executionDirectory, now: t, deps });
-    const jobId = genId();
+    const jobId = tracked?.operation.jobId ?? genId();
     const job = {
       id: jobId,
+      ...(tracked ? { requestTracking: tracked.requestTracking, requestReviewCheckout: tracked.checkout ?? null, cleanedUp: false } : {}),
       name,
       ...initialTitle(input, prompt),
       prompt,
@@ -5335,7 +5410,7 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       launchState: "creating",
       submittedAt: null,
       // minted once per JOB: a resume keeps it, so the job's one result has one id
-      completionMessageId: mintMessageId(),
+      completionMessageId: tracked?.operation.resultMessageId ?? mintMessageId(),
       completionDelivery: null,
       agent: jobAgent,
       executionDirectory,
@@ -5344,7 +5419,7 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       launch: {
         text: launchText,
         model: launchModel,
-        messageId: mintMessageId(),
+        messageId: tracked?.operation.launchMessageId ?? mintMessageId(),
       },
       // which instruction sources this task started with, and how big each is (spec 2026-11-30-project-context-architecture §4 step 1)
       contextReport,
@@ -5352,7 +5427,8 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
     };
     inLaunch.add(job.id); // from the moment it exists: a sweep must never read it as cut off
     try {
-      await save([...jobs, job]);
+      if (tracked) await tracked.delivery.jobPrepared(job);
+      await save([...jobs.filter((j) => j.id !== job.id), job]);
       deps.liveness?.rootChanged(job);
     } catch (e) {
       inLaunch.delete(job.id);
@@ -5632,8 +5708,11 @@ async function registerV2Resume(jobs, idx, job, prepared, deps) {
     tmuxSession = owner.tmuxSession;
   }
   const prior = withLivenessDefaults(job);
+  const tracked = currentRequestLaunch();
+  if (tracked) tracked.beginLaunch();
   const updated = {
     ...job,
+    ...(tracked ? { requestTracking: tracked.requestTracking } : {}),
     // a new segment: the launch ceiling again (extensions dropped), no end reason; the progress the job made is kept
     ceilingMs: prior.baseCeilingMs,
     baseCeilingMs: prior.baseCeilingMs,
@@ -5679,9 +5758,10 @@ async function registerV2Resume(jobs, idx, job, prepared, deps) {
     launch: {
       text: prepared.text,
       model: job.launch?.model ?? null,
-      messageId: mintMessageId(),
+      messageId: tracked?.operation.launchMessageId ?? mintMessageId(),
       restore: {
         status: "paused",
+        ...(job.requestTracking ? { requestTracking: job.requestTracking } : {}),
         childSessionID: job.childSessionID,
         attempt: job.attempt ?? 1,
         tmuxSession: job.tmuxSession ?? null,
@@ -5715,6 +5795,15 @@ async function registerV2Resume(jobs, idx, job, prepared, deps) {
   jobs[idx] = updated;
   inLaunch.add(updated.id);
   try {
+    if (tracked) updated.permission = [...(updated.permission ?? []),
+      { permission: "request_context", pattern: "*", action: "allow" },
+      { permission: "request_observe", pattern: "*", action: "allow" },
+      ...(updated.requestReviewCheckout ? [{ permission: "external_directory", pattern: `${updated.executionDirectory}/**`, action: "allow" }] : []),
+      { permission: "bash", pattern: "*request-pilot.mjs*", action: "deny" },
+      { permission: "bash", pattern: "*request-pilot/activate.mjs*", action: "deny" },
+      { permission: "bash", pattern: "*request-pilot/serve.mjs*", action: "deny" },
+    ];
+    if (tracked) await tracked.delivery.jobPrepared(updated);
     await save(jobs);
     deps.liveness?.rootChanged(updated);
   } catch (e) {
