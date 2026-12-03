@@ -1284,7 +1284,9 @@ and worktree all belong to it.
   and `basePermission` / `projectPatterns` / `autonomyPolicy` on a record nothing supersedes yet — a continuation inherits them and a paused
   continuation's resume recomputes its rules from them. The file is compact JSON. `compactJobsStore` (`engine.compactStore()`) applies the same
   rules and removes stale `delegate-jobs.json.tmp-*` files (`removeStaleTempFiles`, jsonStore.mjs) at every boot — idempotent, never throws, a
-  store it can't read or write is left as it was; the 60 s sweep keeps it there. Reads: anything that only LOOKS uses the shared frozen snapshot
+  store it can't read or write is left as it was; the 60 s sweep keeps it there. **The first rewrite is preceded by a one-time copy of the original**
+  (`createStoreBackup`, jsonStore.mjs: `delegate-jobs.json.pre-compact-<date>` beside the store, never overwritten by a later start, not made when the
+  disk has less than the file's size + 64 MiB free): no copy → nothing is rewritten, by the boot pass or by the sweep, until one can be made (logged once). Reads: anything that only LOOKS uses the shared frozen snapshot
   (`loadJobsShared`; `loadRecordsStrict` / `jobSessionState` via `loadJobsStrictShared`, which still throws for an unreadable store); a writer keeps
   its own fresh `loadJobs` / `admitLoader`. `observeEvent` decides from the event and the live index (`liveness.jobIdOf`) before any read: only
   a finished tool of a running job's own session can be a pause boundary.
@@ -1370,7 +1372,8 @@ to/from routines. Key facts:
   `compactRoutinesStore`; written quietly, no `routines.updated` hint): an ended run drops `openingText` and `unreadPrompt` once its late-report window is over (they only exist so
   a crash-resend sends the IDENTICAL prompt, which only a run that has not started needs); a READ run older than 7 days and beyond its routine's newest 3 also drops
   `memoryAtStart` and keeps 3 lines of `memoryDiff` (an opened old run then reads "Started with no memory yet"). Never trimmed: reports, `unreadAtStart` / `folds` /
-  `foldedInto` (the roll-up), unread runs, anything queued / running / waiting. `readStore` (read-only callers) normalises the SHARED frozen parse
+  `foldedInto` (the roll-up), unread runs, anything queued / running / waiting. The first rewrite is preceded by the same one-time copy
+  (`routines.json.pre-compact-<date>`, `backupStore` dep; no copy → no trim). `readStore` (read-only callers) normalises the SHARED frozen parse
   (`loadShared` = `loadRoutinesStoreShared`); `txn` keeps its own fresh `load`. Stale `routines.json.tmp-*` files are removed at boot. The file is compact JSON.
 - **Run sessions are created with the internal marker** (`withInternalMarker`, so the
   delegate reconciler never adopts them) + `metadata.manta.routineId/runId`, a permission
@@ -4491,6 +4494,8 @@ through `dispatchPrompt` (= `buildDispatchPrompt`), and `checkTrial` refuses a t
   at once with what is known — `"unknown"` until the first check has finished — and queues a background check (at most 2 at a time, box-wide) when the answer is missing
   or old. `landed` is remembered for good (a branch never un-lands; in memory, so re-learned once after a restart), `unmerged` is asked again after 5 minutes,
   a failed check after 1 minute. A verdict that changes what a page shows raises the Fleet hint (`onFleetChanged`), so the page re-reads. `branchChecksIdle()` is the test seam.
+  The weekly check-up's `factSheet` is the one caller that WAITS (`waitForBranchChecks`, up to `branchWaitMs` = 60 s, still two at a time): on a cold cache every verdict is
+  "unknown", and a report that silently left out the unmerged branches would be wrong.
 
 ## Agent profile, Team section and the agent conversation (profile v5)
 
