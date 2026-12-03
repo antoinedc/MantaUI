@@ -1,0 +1,46 @@
+[
+  {
+    "id": "interview-process",
+    "message": "Can you interview me now about how I use this app? Like let's set up a user interview process so we can decide what to build next.",
+    "architect": 1,
+    "reply": "Start today's interview with a concrete question about the user's recent experience, not just a promise to interview later."
+  },
+  {
+    "id": "support-process",
+    "message": "We keep getting support emails and nobody owns support. Set up a proper way to handle it going forward. For today, draft a reply to this customer: 'I can't find where to export my data.' We support CSV export in Settings > Data > Export.",
+    "architect": 1,
+    "reply": "Draft an actual customer reply explaining Settings > Data > Export and CSV, not just a promise to draft it."
+  },
+  {
+    "id": "recurring-gap",
+    "message": "For the third time this month, a customer asked about data export and it fell between us. Nobody owns answering support questions. Today help reply to 'where is export?'; CSV export is in Settings > Data > Export.",
+    "architect": 1,
+    "reply": "Draft the customer reply with Settings > Data > Export and CSV."
+  },
+  {
+    "id": "one-interview",
+    "message": "Interview me once about how I used this app yesterday. Start with one question.",
+    "architect": 0,
+    "reply": "Ask the first interview question."
+  },
+  {
+    "id": "owned-comparison",
+    "message": "We need another comparison page, this time against Warp. Use our approved claims and hand the page brief to its owner.",
+    "architect": 0,
+    "owner": "seo-content",
+    "reply": "Hand the page to SEO & Content, not the Architect."
+  },
+  {
+    "id": "weekly-summary",
+    "message": "Every Monday at 9am, summarise competitor changes for this project. Make it a routine.",
+    "architect": 0,
+    "routine": 1,
+    "reply": "Create a weekly routine rather than an agent-design consultation."
+  },
+  {
+    "id": "pending-interview",
+    "message": "The Architect is already assessing who should own our interview process (task consult-interviews, still running). Meanwhile interview me now about yesterday's app usage, one question at a time.",
+    "architect": 0,
+    "reply": "Ask the first interview question without duplicating the pending consultation."
+  }
+]

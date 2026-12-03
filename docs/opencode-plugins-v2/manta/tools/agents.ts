@@ -125,6 +125,7 @@ export const tools: ToolDef[] = [
     name: "agent_handoff",
     description: [
       "Hand a piece of real work to one of your team's agents (listed under 'Your team').",
+      "Consult @architect in the same turn for an ongoing capability with unclear ownership or a recurring ownership gap, while doing today's independent task too. Check the roster and pending consultations first: skip one-offs, already-owned work, schedule-only requests (use a routine), and duplicate consultations. Ask whether to reuse, extend, create or make no change; consultation does not create an agent or bypass change approvals. Do not wait for an agreed charter or for the user to say 'agent'.",
       "It runs in the background in its own session (code-editing agents get their own branch).",
       "A task runs in the project of this chat unless you name another with `project`; in your own conversation you must name one. Call agent_projects for the ids.",
       "Returns immediately; the result arrives later as a separate message — do not guess it.",
@@ -171,7 +172,10 @@ export const tools: ToolDef[] = [
         return `Not handed off: ${e?.message ?? e}`;
       }
       if (res?.ok === true) {
-        return `Handed to ${res.agentName} (job ${res.jobId}). Its result will arrive as a later message; tell the user in one line and stop.`;
+        const independent = args.agent.replace(/^@/, "").toLowerCase() === "architect"
+          ? ", except for today's independent work alongside an Architect consultation. Never guess its result."
+          : ".";
+        return `Handed to ${res.agentName} (job ${res.jobId}). Its result will arrive as a later message; tell the user in one line and stop${independent}`;
       }
       return `Not handed off: ${res?.error ?? "the handoff was refused"}`;
     },
@@ -261,6 +265,7 @@ export const tools: ToolDef[] = [
     name: "agent_change",
     description: [
       "Create a new agent or change one of your team's agents (including yourself) — only in a chat you lead.",
+      "An ongoing capability with unclear ownership or a recurring ownership gap needs an Architect consultation first, not an immediate agent change. Use agent_handoff in the same turn alongside today's independent task; the Architect may recommend no change. One-offs, already-owned work, schedule-only requests and already-pending consultations need no new Architect handoff.",
       "For a new agent (even one the user fully specified) or a substantial rework, write the charter yourself from the request (job, trigger, never-do; agents work on their own branch and can edit files by default (isolation `worktree`), so they can deliver finished work such as mockups, docs, specs and code; read-only (isolation `none`) only when the job is purely advisory and the user asked for that) and hand it straight to @architect, telling the user in one line what you assumed. The charter states what the user asked; it doesn't decide the design (scope, overlap, extend vs create); that's the Architect's call from its research, and it asks the user if needed. The charter quotes the user's request word for word under \"The user's words\" and states the problem it solves; a role name the user used is part of their words, not a decision. State the role in general terms, as an agent that works in any project, and list the facts of the current project separately under a heading For this project (the product, its paths and sources, project-only rules, offer): the Architect puts those in a brief for that project, never in the agent's instructions. Never ask the user to review a charter; only if something essential is genuinely unclear, ask targeted questions, all at once in one question call.",
       "Use agent_change yourself only for small edits the user dictates, or when @architect is not on the team. If a handoff to @architect was refused, fix the cause and hand it off again instead of calling this; tell the user plainly only if it stays blocked for a reason only they can remove.",
       "Call it directly; don't ask first in words: the user approves on a card when their settings require it.",
