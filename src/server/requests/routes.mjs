@@ -45,6 +45,11 @@ export function createRequestsRoute({ service, readJsonBody, respondJson, warn =
       }
       return true;
     }
+    // Independent registrations are additive: B must never swallow the
+    // sibling artifact adapter's content/ticket routes (or vice versa).
+    let delivery;
+    try { delivery = service.adapter("delivery"); } catch (e) { if (!(e instanceof RequestError)) throw e; }
+    if (await delivery?.handle?.(req, res, url, service)) return true;
     let adapter;
     try { adapter = service.adapter("artifacts"); } catch (e) { if (!(e instanceof RequestError)) throw e; respondJson(res, 503, { v: 1, ok: false, code: "unavailable", error: "Private artifact viewing is not available on this build", retryable: false }); return true; }
     return adapter.handle(req, res, url, service);

@@ -5261,6 +5261,7 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       // reservation, not a new identity on retry. Only the request reconciler
       // may adopt it; the ordinary unsent-launch recovery cannot guess.
       const reservation = { id: tracked.operation.jobId, childSessionID: tracked.operation.childSessionId,
+        inputHash: tracked.inputHash,
         parentSessionID, parentDirectory, requestTracking: tracked.requestTracking,
         engine: "v2", origin: "delegate", completionOwner: "manta", status: "running",
         launchState: "request-reserved", launch: { messageId: tracked.operation.launchMessageId },
@@ -5341,7 +5342,7 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
     const jobId = tracked?.operation.jobId ?? genId();
     const job = {
       id: jobId,
-      ...(tracked ? { requestTracking: tracked.requestTracking, requestReviewCheckout: tracked.checkout ?? null, cleanedUp: false } : {}),
+      ...(tracked ? { requestTracking: tracked.requestTracking, inputHash: tracked.inputHash, requestReviewCheckout: tracked.checkout ?? null, cleanedUp: false } : {}),
       name,
       ...initialTitle(input, prompt),
       prompt,
@@ -5712,7 +5713,7 @@ async function registerV2Resume(jobs, idx, job, prepared, deps) {
   if (tracked) tracked.beginLaunch();
   const updated = {
     ...job,
-    ...(tracked ? { requestTracking: tracked.requestTracking } : {}),
+    ...(tracked ? { requestTracking: tracked.requestTracking, inputHash: tracked.inputHash } : {}),
     // a new segment: the launch ceiling again (extensions dropped), no end reason; the progress the job made is kept
     ceilingMs: prior.baseCeilingMs,
     baseCeilingMs: prior.baseCeilingMs,

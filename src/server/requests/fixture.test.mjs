@@ -14,10 +14,11 @@ test("operator entry rejects no terminal/confirmation; actual activation and ind
   const root = await mkdtemp(join(tmpdir(), "request-fixture-"));
   const store = createRequestStore({ path: join(root, "state.sqlite"), now: () => 10 });
   const delivery = createRequestDelivery({ store, path: join(root, "state.sqlite"), snapshotRoot: join(root, "snapshots") });
-  const controller = createFixtureController({ store, delivery, root: join(root, "runner"), projectsRoot: join(root, "projects"), registerProject: async () => ({ slug: "pilot-1234567890" }) });
-  let descriptor;
+  let clock = Date.now(), expireChecks = false;
+  const controller = createFixtureController({ store, delivery, root: join(root, "runner"), projectsRoot: join(root, "projects"), registerProject: async () => ({ slug: "pilot-1234567890" }), now: () => clock, checkpoint: (stage) => { if (stage === "verification-output" && expireChecks) { expireChecks = false; clock += 60001; } } });
+  let descriptor, stopped = false;
   t.after(async () => {
-    if (descriptor && delivery.journal.get("server", descriptor.targetId)) await controller.stop(descriptor.targetId);
+    if (!stopped && descriptor && delivery.journal.get("server", descriptor.targetId)) await controller.stop(descriptor.targetId);
     delivery.close(); store.close(); await rm(root, { recursive: true, force: true });
   });
   descriptor = await controller.prepare();
@@ -51,7 +52,18 @@ test("operator entry rejects no terminal/confirmation; actual activation and ind
   const replay = await controller.run({ targetId: descriptor.targetId, terminal: { isTTY: true, question: async () => { throw new Error("must not ask again"); } } });
   assert.equal(replay.deployment.id, result.deployment.id);
   assert.equal(replay.verification.payload.targetGeneration, 1);
-  const projection = createDeliveryProjection({ store, journal: delivery.journal, verifyConsent: async () => true, send: async () => ({ state: "accepted" }) });
+  // Isolated restart window: the operator died after the runner wrote its
+  // receipt. Neither a stale process lease nor lost controller ack may redeploy.
+  const activation = delivery.journal.rows("activation")[0];
+  delivery.journal.put("activation", activation.key, { ...activation, state: "unknown" });
+  delivery.journal.put("lease", descriptor.targetId, { targetId: descriptor.targetId, pid: process.pid, token: "live-owner", expiresAt: Date.now() + 60000 });
+  await assert.rejects(controller.run({ targetId: descriptor.targetId, terminal: { isTTY: true, question: async () => { throw new Error("must not ask"); } } }), /lease/i);
+  delivery.journal.put("lease", descriptor.targetId, { targetId: descriptor.targetId, pid: 2147483647, token: "dead-owner", expiresAt: 0 });
+  assert.equal((await controller.reconcile())[0].state, "reconciled", "the server boot recovery needs no new human confirmation");
+  const recovered = await controller.run({ targetId: descriptor.targetId, terminal: { isTTY: true, question: async () => { throw new Error("must not confirm or activate again"); } } });
+  assert.equal(recovered.deployment.payload.deployed.targetGeneration, 1);
+  assert.equal(recovered.deployment.id, result.deployment.id);
+  const projection = createDeliveryProjection({ store, journal: delivery.journal, verifyConsent: async () => true, send: async () => ({ state: "accepted" }), freshness: (id) => controller.freshness(id) });
   await projection.setNotifyPolicy({ request, requestRevision: 1, targetId: descriptor.targetId, sourceSpan: source });
   const projected = projection.project(request);
   assert.equal(projected.delivery.phase, "verified");
@@ -65,9 +77,34 @@ test("operator entry rejects no terminal/confirmation; actual activation and ind
   const incomplete = store.recordEvidence({ request, requestRevision: 1, sourceKey: "incomplete-run", kind: "verification", summary: "One check output is missing", observedAt: 11, payload: { ...replay.verification.payload, runId: "missing-check", observations: replay.verification.payload.observations.slice(0, 2) } });
   delivery.journal.put("verifier", "missing-check", { state: "completed", evidenceId: incomplete.id });
   assert.equal(projection.project(request).delivery.phase, "unknown");
+  expireChecks = true;
+  await assert.rejects(controller.run({ targetId: descriptor.targetId, terminal: { isTTY: true, question: async () => { throw new Error("must not ask again"); } } }), /lease expired/i);
+  assert.equal(projection.project(request).delivery.phase, "unknown", "complete outputs from an expired lease cannot establish verification");
+  assert.equal((await controller.reconcile())[0].state, "reconciled");
+  assert.equal(projection.project(request).delivery.phase, "verified");
+  clock += 60001;
+  assert.equal(controller.freshness(descriptor.targetId).state, "stale", "cached target identity has a bounded lifetime");
+  assert.equal(projection.project(request).delivery.phase, "unknown");
+  await controller.refresh(descriptor.targetId);
+  assert.equal(projection.project(request).delivery.phase, "verified");
+  const latest = store.evidence({ request }).items.map((e) => e.item).filter((e) => e.kind === "verification").at(-1);
+  const outputPath = join(descriptor.runnerRoot, `${latest.payload.observations[0].outputReceiptId}.json`);
+  const originalOutput = await readFile(outputPath);
+  await writeFile(outputPath, "missing actual check output");
+  await controller.refresh(descriptor.targetId);
+  assert.equal(projection.project(request).delivery.phase, "unknown", "lost output cannot retain old green");
+  await writeFile(outputPath, originalOutput);
+  await controller.refresh(descriptor.targetId);
+  assert.equal(projection.project(request).delivery.phase, "verified");
   const servingPath = join(descriptor.runnerRoot, "serving.json");
   const serving = JSON.parse(await readFile(servingPath, "utf8"));
   serving.manifest.targetGeneration += 2; // isolated swap away-and-back
   await writeFile(servingPath, JSON.stringify(serving));
   await assert.rejects(controller.readTarget({ request, requestRevision: 1, targetId: descriptor.targetId }), /changed/i);
+  await controller.refresh(descriptor.targetId);
+  assert.equal(controller.freshness(descriptor.targetId).state, "stale");
+  const reopened = createFixtureController({ store, delivery, root: join(root, "runner"), projectsRoot: join(root, "projects") });
+  assert.equal(reopened.freshness(descriptor.targetId).state, "reconciling", "a restart never inherits a perpetual green manifest cache");
+  await controller.stop(descriptor.targetId); stopped = true;
+  assert.deepEqual(await controller.reconcile(), [], "an explicitly stopped target is not automatically resurrected");
 });

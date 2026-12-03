@@ -15,8 +15,12 @@ import { createRequestDelivery } from "./delivery.mjs";
 import { createFixtureController } from "./fixture.mjs";
 import { git } from "./snapshots.mjs";
 import { fixtureHtml } from "../../../scripts/request-pilot/fixture.mjs";
+import { createRequestsEngine } from "./engine.mjs";
+import { registerRequestDelivery } from "./registration.mjs";
+import { createRequestsRoute, buildRequestHandlers } from "./routes.mjs";
+import { createServer } from "node:http";
 
-test("agent handoff reserves jobs before git; C1 review/fix/C2 reads scoped IDs without a human supplying them", async (t) => {
+for (const registered of [false, true]) test(registered ? "registered core HTTP/RPC request completes review/fix/re-review, approved activation, verifier, reconnect and one logical completion" : "agent handoff reserves jobs before git; C1 review/fix/C2 reads scoped IDs without a human supplying them", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "request-live-"));
   const home = join(root, "home"), agentRoot = join(home, ".manta", "agents"), templates = join(root, "templates");
   await mkdir(templates, { recursive: true });
@@ -25,8 +29,33 @@ test("agent handoff reserves jobs before git; C1 review/fix/C2 reads scoped IDs 
   await writeFile(join(templates, "reviewer", "agent.md"), "---\nname: Reviewer\ndescription: Review exact trees.\nisolation: none\n---\nReview the input; never edit it.\n");
   const store = createRequestStore({ path: join(root, "state.sqlite"), now: () => 10 });
   const messages = new Map(), sessions = new Map(); let jobs = [], seq = 0;
-  const delivery = createRequestDelivery({ store, path: join(root, "state.sqlite"), snapshotRoot: join(root, "snapshots"), listMessages: async (id) => messages.get(id) ?? [], readJobs: async () => jobs, repositoryOf: async () => ({ slug: "pilot-1234567890", canonicalId: "path:synthetic-pilot" }) });
-  const fixture = createFixtureController({ store, delivery, projectsRoot: join(root, "projects"), root: join(root, "runner"), registerProject: async () => ({ slug: "pilot-1234567890" }) });
+  let registration, core, rpc, server, api, completionSends = 0;
+  let releaseAttribution, markClassificationStarted, delivered;
+  const classificationHold = new Promise((resolve) => { releaseAttribution = resolve; });
+  const classificationStarted = new Promise((resolve) => { markClassificationStarted = resolve; });
+  const notifyQuote = "tell me when it works on this fixture";
+  const transport = {
+    listMessages: async (id) => messages.get(id) ?? [],
+    getMessage: async (sid, mid) => (messages.get(sid) ?? []).find((m) => m.info.id === mid),
+    readMessageStrict: async (sid, mid) => { const message = (messages.get(sid) ?? []).find((m) => m.info.id === mid); return message ? { state: "found", message } : { state: "missing" }; },
+    listMessagesSince: async (sid, { after }) => { const rows = (messages.get(sid) ?? []).filter((m) => m.info.time?.created > after.at || m.info.time?.created === after.at && m.info.id > after.id); return { messages: rows, records: rows.map((m) => ({ id: m.info.id, type: m.info.role, createdAt: m.info.time.created, toolCallIds: m.parts.filter((p) => p.type === "tool").map((p) => p.callID) })), hasMore: false, olderNotRead: false }; },
+  };
+  if (registered) {
+    core = createRequestsEngine({ store, oc: transport, origins: { getRecord: (id) => id === "human" ? { sessionID: "lead", origin: "user" } : null }, registry: { get: async (slug) => ({ slug }) }, classifySession: async () => "led", now: () => 10,
+      resolveWriter: async () => ({ providerID: "fixture", modelID: "scripted" }),
+      generate: async ({ instruction }) => {
+        if (instruction.startsWith("Independently")) return JSON.stringify({ explicit: true, quote: notifyQuote });
+        const packet = JSON.parse(instruction.split("PACKET=")[1]);
+        if (packet.source.userMessageId) { markClassificationStarted(); await classificationHold; }
+        return JSON.stringify(packet.source.userMessageId ? { v: 1, intents: [{ kind: "new", span: { start: 0, end: packet.source.text.length, quote: packet.source.text }, requestId: null, title: "Sort seeded table", reason: "Scripted scoped attribution", resolvesIntakeId: null, notify: { condition: "verified", targetId: packet.targets[0].targetId, span: { start: packet.source.text.indexOf(notifyQuote), end: packet.source.text.indexOf(notifyQuote) + notifyQuote.length, quote: notifyQuote } } }] } : { v: 1, answers: [], unassignedReceiptIds: [] });
+      },
+    });
+    registration = registerRequestDelivery({ core, path: join(root, "state.sqlite"), snapshotRoot: join(root, "snapshots"), fixtureRoot: join(root, "runner"), projectsRoot: join(root, "projects"), registerProject: async () => ({ slug: "pilot-1234567890" }), repositoryOf: async () => ({ slug: "pilot-1234567890", canonicalId: "path:synthetic-pilot" }), oc: transport,
+      delegate: { loadRecordsStrict: async () => jobs }, agents: { handoff: (input) => agents.handoff(input) }, sendNotification: async () => { completionSends++; return { state: "accepted" }; } });
+  }
+  const delivery = registration?.delivery ?? createRequestDelivery({ store, path: join(root, "state.sqlite"), snapshotRoot: join(root, "snapshots"), listMessages: transport.listMessages, readJobs: async () => jobs, repositoryOf: async () => ({ slug: "pilot-1234567890", canonicalId: "path:synthetic-pilot" }) });
+  let faultCrash = !registered;
+  const fixture = registration?.fixture ?? createFixtureController({ store, delivery, projectsRoot: join(root, "projects"), root: join(root, "runner"), registerProject: async () => ({ slug: "pilot-1234567890" }), checkpoint: (stage) => { if (stage === "fault-committed" && faultCrash) { faultCrash = false; throw new Error("isolated crash after C1 commit before snapshot receipt"); } } });
   const target = await fixture.prepare();
   delivery.setBeforeReview(fixture.beforeReview);
   const deps = {
@@ -67,22 +96,53 @@ test("agent handoff reserves jobs before git; C1 review/fix/C2 reads scoped IDs 
     log: { warn: () => {} },
   });
   await agents.init();
-  t.after(async () => { delivery.close(); store.close(); await rm(root, { recursive: true, force: true }); });
-  store.enroll({ sessionId: "lead", projectSlug: target.projectSlug, enabled: true });
-  const quote = "Build and review seeded table";
-  store.reserveHuman({ sessionId: "lead", messageId: "human", text: quote, createdAt: 10 });
-  store.delivered({ sessionId: "lead", messageId: "human", origin: "user" });
+  if (registered) {
+    rpc = buildRequestHandlers(core);
+    const route = createRequestsRoute({ service: core, readJsonBody: async (req) => { let text = ""; for await (const chunk of req) text += chunk; return JSON.parse(text); }, respondJson: (res, status, body) => { res.writeHead(status); res.end(JSON.stringify(body)); } });
+    server = createServer(async (req, res) => {
+      if (req.headers.authorization !== "Bearer synthetic-auth") { res.writeHead(401).end(); return; }
+      const url = new URL(req.url, "http://local");
+      try {
+        if (await route(req, res, url)) return;
+        let body = ""; for await (const chunk of req) body += chunk;
+        const result = url.pathname === "/api/agents/handoff" ? await agents.handoff(JSON.parse(body)) : await rpc[decodeURIComponent(url.pathname.slice(5))](JSON.parse(body));
+        res.writeHead(200).end(JSON.stringify(result));
+      } catch (e) { res.writeHead(e.status ?? 500).end(JSON.stringify({ error: e.message })); }
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    api = async (path, body = undefined) => { const res = await fetch(`http://127.0.0.1:${server.address().port}${path}`, { method: body === undefined ? "GET" : "POST", headers: { authorization: "Bearer synthetic-auth" }, body: body === undefined ? undefined : JSON.stringify(body) }); const result = await res.json(); assert.equal(res.status, 200, JSON.stringify(result)); return result; };
+    await api("/rpc/requests:enroll", { sessionId: "lead", projectSlug: target.projectSlug, enabled: true, mutationId: "enable" });
+  } else store.enroll({ sessionId: "lead", projectSlug: target.projectSlug, enabled: true });
+  t.after(async () => { if (registered && delivery.journal.get("server", target.targetId)) await fixture.stop(target.targetId); if (server) await new Promise((resolve) => server.close(resolve)); core?.stop(); delivery.close(); store.close(); await rm(root, { recursive: true, force: true }); });
+  const quote = registered ? `Build and review seeded table on ${target.targetId}; ${notifyQuote}` : "Build and review seeded table";
+  if (registered) {
+    await core.beforePrompt({ sessionId: "lead", messageId: "human", text: quote, origin: "user", mayRecord: true });
+    await core.afterPrompt({ sessionId: "lead", messageId: "human", text: quote, origin: "user", mayRecord: true, outcome: "accepted" });
+    await core.idle();
+  } else { store.reserveHuman({ sessionId: "lead", messageId: "human", text: quote, createdAt: 10 }); store.delivered({ sessionId: "lead", messageId: "human", origin: "user" }); }
   const source = { userMessageId: "human", start: 0, end: quote.length, quote };
   function call(tool, sessionID, args) {
     const body = { ...args, sessionID, messageID: `message-${++seq}`, callID: `call-${seq}` };
-    messages.set(sessionID, [...(messages.get(sessionID) ?? []), { info: { id: body.messageID, role: "assistant", agent: "build" }, parts: [{ type: "tool", tool, callID: body.callID, state: { status: "running", input: args, time: { start: 11 } } }] }]);
+    messages.set(sessionID, [...(messages.get(sessionID) ?? []), { info: { id: body.messageID, role: "assistant", agent: "build", time: { created: 11 } }, parts: [{ type: "tool", tool, callID: body.callID, state: { status: "running", input: args, time: { start: 11 } } }] }]);
     return body;
   }
   const first = call("agent_handoff", "lead", { agent: "dev", title: "Sort seeded table", brief: "Implement both directions", stage: "develop", source });
-  assert.equal((await agents.handoff(first)).status, "pending_binding");
+  if (registered) {
+    messages.set("lead", [{ info: { id: "human", role: "user", time: { created: 10 } }, parts: [{ type: "text", id: "human:text", text: quote }] }, ...messages.get("lead")]);
+    delivered = core.observeRaw({ type: "session.inbox.delivered", data: { sessionID: "lead", inboxID: "human" } });
+    await classificationStarted;
+  }
+  const handoff = (input) => registered ? api("/api/agents/handoff", input) : agents.handoff(input);
+  const context = (input) => registered ? api(`/api/requests/context?${new URLSearchParams(input)}`) : delivery.context(input);
+  const observe = (input) => registered ? api("/api/requests/observe", input) : delivery.observe(input);
+  assert.equal((await handoff(first)).status, "pending_binding");
   assert.equal(jobs.length, 0);
-  store.classify({ sessionId: "lead", messageId: "human", intents: [{ kind: "new", span: { start: 0, end: quote.length, quote }, title: "Sort seeded table" }] });
-  const ctx1 = await delivery.context(call("request_context", "lead", {}));
+  if (registered) {
+    releaseAttribution();
+    await delivered;
+    await core.idle();
+  } else store.classify({ sessionId: "lead", messageId: "human", intents: [{ kind: "new", span: { start: 0, end: quote.length, quote }, title: "Sort seeded table" }] });
+  const ctx1 = await context(call("request_context", "lead", {}));
   const request = ctx1.requests[0].request;
   await fixture.bind({ targetId: target.targetId, request });
   await delivery.reconcile({ launch: { agent_handoff: agents.handoff } });
@@ -103,22 +163,30 @@ test("agent handoff reserves jobs before git; C1 review/fix/C2 reads scoped IDs 
   await git(dev.executionDirectory, ["add", "."]);
   await git(dev.executionDirectory, ["-c", "user.name=Dev test", "-c", "user.email=dev@test.invalid", "commit", "-qm", "Sort both ways"]);
   await finishV2Job(dev, "done", null, deps);
-  const ctx2 = await delivery.context(call("request_context", "lead", {}));
+  const ctx2 = await context(call("request_context", "lead", {}));
   const original = ctx2.eligible.revisions[0];
-  const reviewResult = await agents.handoff(call("agent_handoff", "lead", { agent: "reviewer", title: "Review C1", brief: "Review exact input", stage: "review", source, inputEvidenceIds: [original.id] }));
+  const reviewInput = { agent: "reviewer", title: "Review C1", brief: "Review exact input", stage: "review", source, inputEvidenceIds: [original.id] };
+  let reviewResult = await handoff(call("agent_handoff", "lead", reviewInput));
+  if (!registered) {
+    assert.equal(reviewResult.launchState, "never_started");
+    assert.equal(jobs.length, 1, "the fault barrier failed before any reviewer launch");
+    const faultOperationId = delivery.journal.get("fault-reservation", request.requestId).operationId;
+    reviewResult = await handoff(call("agent_handoff", "lead", reviewInput));
+    assert.equal(delivery.journal.get("fault", request.requestId).operationId, faultOperationId, "recovery finishes the original C1 snapshot, not another injection");
+  }
   assert.equal(reviewResult.ok, true, JSON.stringify({ result: reviewResult, dispatch: delivery.journal.rows("dispatch").at(-1) }));
   const reviewer = jobs.find((j) => j.id === reviewResult.jobId);
-  const rc = await delivery.context(call("request_context", reviewer.childSessionID, {}));
+  const rc = await context(call("request_context", reviewer.childSessionID, {}));
   const c1 = rc.eligible.revisions.find((r) => reviewer.requestTracking.inputEvidenceIds.includes(r.id));
   assert.notEqual(c1.payload.treeSha, original.payload.treeSha);
   assert.equal(await git(reviewer.executionDirectory, ["rev-parse", "HEAD^{tree}"]), c1.payload.treeSha);
-  await delivery.observe(call("request_observe", reviewer.childSessionID, { attemptId: rc.attempt.attemptId, kind: "review", evidence: { revisionEvidenceId: c1.id, verdict: "changes-required", findingTexts: ["Descending order is ascending"], resolvedFindingEvidenceIds: [] } }));
+  await observe(call("request_observe", reviewer.childSessionID, { attemptId: rc.attempt.attemptId, kind: "review", evidence: { revisionEvidenceId: c1.id, verdict: "changes-required", findingTexts: ["Descending order is ascending"], resolvedFindingEvidenceIds: [] } }));
   await finishV2Job(reviewer, "done", null, deps);
   // A resumed lead obtains all fix inputs through the real request_context tool boundary.
-  const resumed = await delivery.context(call("request_context", "lead", {}));
+  const resumed = await context(call("request_context", "lead", {}));
   const finding = resumed.eligible.findings[0];
   const review = resumed.eligible.evidence.find((e) => e.kind === "review");
-  const fix = await agents.handoff(call("agent_handoff", "lead", { agent: "dev", title: "Fix descending", brief: "Fix the scoped review finding and commit", continueJob: dev.id, source, stage: "develop", inputEvidenceIds: [c1.id, review.id, finding.id] }));
+  const fix = await handoff(call("agent_handoff", "lead", { agent: "dev", title: "Fix descending", brief: "Fix the scoped review finding and commit", continueJob: dev.id, source, stage: "develop", inputEvidenceIds: [c1.id, review.id, finding.id] }));
   assert.equal(fix.ok, true, JSON.stringify({ result: fix, dispatch: delivery.journal.rows("dispatch").at(-1), jobs: jobs.map((j) => ({ id: j.id, status: j.status, completionDelivery: j.completionDelivery })) }));
   dev = jobs.find((j) => j.id === fix.jobId);
   assert.equal(await git(dev.executionDirectory, ["rev-parse", "HEAD^{tree}"]), c1.payload.treeSha, "fix really starts from C1, not the original Dev checkout");
@@ -126,23 +194,49 @@ test("agent handoff reserves jobs before git; C1 review/fix/C2 reads scoped IDs 
   await git(dev.executionDirectory, ["add", "."]);
   await git(dev.executionDirectory, ["-c", "user.name=Dev test", "-c", "user.email=dev@test.invalid", "commit", "-qm", "Fix descending"]);
   await finishV2Job(dev, "done", null, deps);
-  const c2ctx = await delivery.context(call("request_context", "lead", {}));
+  const c2ctx = await context(call("request_context", "lead", {}));
   const c2 = c2ctx.eligible.revisions[0];
-  const rereview = await agents.handoff(call("agent_handoff", "lead", { agent: "reviewer", title: "Review C2", brief: "Review fixed revision and resolve C1 finding", source, stage: "review", inputEvidenceIds: [c2.id, review.id, finding.id] }));
+  const rereview = await handoff(call("agent_handoff", "lead", { agent: "reviewer", title: "Review C2", brief: "Review fixed revision and resolve C1 finding", source, stage: "review", inputEvidenceIds: [c2.id, review.id, finding.id] }));
   assert.equal(rereview.ok, true, JSON.stringify(rereview));
   const finalReviewer = jobs.find((j) => j.id === rereview.jobId);
-  await delivery.observe(call("request_observe", finalReviewer.childSessionID, { attemptId: finalReviewer.requestTracking.attemptId, kind: "review", evidence: { revisionEvidenceId: c2.id, verdict: "approved", findingTexts: [], resolvedFindingEvidenceIds: [finding.id] } }));
+  await observe(call("request_observe", finalReviewer.childSessionID, { attemptId: finalReviewer.requestTracking.attemptId, kind: "review", evidence: { revisionEvidenceId: c2.id, verdict: "approved", findingTexts: [], resolvedFindingEvidenceIds: [finding.id] } }));
   await finishV2Job(finalReviewer, "done", null, deps);
-  const final = await delivery.context(call("request_context", "lead", {}));
+  const final = await context(call("request_context", "lead", {}));
   assert.equal(final.requests.length, 1);
   assert.equal(final.eligible.findings[0].status, "resolved");
   assert.equal(final.requests[0].request.requestId, request.requestId);
   assert.equal(final.requests[0].requestRevision, 1);
+  if (registered) {
+    const built = await fixture.build({ targetId: target.targetId, request, revisionEvidenceId: c2.id });
+    await fixture.run({ targetId: target.targetId, terminal: { isTTY: true, question: async () => built.buildId } });
+    await core.reconnect();
+    const read = await api("/rpc/requests:detail", { request });
+    assert.equal(read.request.delivery.phase, "verified");
+    assert.equal(read.request.notify.state, "accepted");
+    const id = read.request.notify.eventId;
+    await core.reconnect();
+    assert.equal((await api("/rpc/requests:detail", { request })).request.notify.eventId, id);
+    assert.equal(completionSends, 1);
+  }
   jobs = []; // isolated retention fault: durable request/evidence survives jobs
   delivery.repoint("lead", "resumed-lead");
   const afterPrune = await delivery.context(call("request_context", "resumed-lead", {}));
   assert.equal(afterPrune.requests[0].request.requestId, request.requestId);
   assert.equal(afterPrune.eligible.findings[0].status, "resolved");
+  if (registered) {
+    await core.idle(); core.stop(); delivery.close(); store.close();
+    const restartedStore = createRequestStore({ path: join(root, "state.sqlite"), now: () => 10 });
+    const restartedCore = createRequestsEngine({ store: restartedStore, oc: transport, classifySession: async () => "led", origins: { getRecord: () => null }, registry: { get: async (slug) => ({ slug }) }, now: () => 10, resolveWriter: async () => ({ providerID: "fixture", modelID: "scripted" }), generate: async () => { throw new Error("a restart must not regenerate accepted attribution"); } });
+    const restarted = registerRequestDelivery({ core: restartedCore, path: join(root, "state.sqlite"), fixtureRoot: join(root, "runner"), projectsRoot: join(root, "projects"), snapshotRoot: join(root, "snapshots"), oc: transport, delegate: { loadRecordsStrict: async () => jobs }, sendNotification: async () => { completionSends++; return { state: "accepted" }; } });
+    t.after(() => { restarted.close(); restartedCore.stop(); restartedStore.close(); });
+    assert.equal(restartedCore.detail({ request }).request.delivery.freshness, "reconciling");
+    assert.notEqual(restartedCore.detail({ request }).request.delivery.phase, "verified");
+    await restartedCore.reconnect();
+    const read = restartedCore.detail({ request });
+    assert.equal(read.request.delivery.phase, "verified", "boot reconciles the actual target/output journals despite pruned jobs");
+    assert.equal(read.request.notify.state, "accepted");
+    assert.equal(completionSends, 1);
+  }
   // Outside the adapter, arbitrary new request fields cannot silently launch.
   assert.equal((await startJob({ parentSessionID: "lead", parentDirectory: target.directory, prompt: "bad", source }, deps)).code, "unavailable");
 });

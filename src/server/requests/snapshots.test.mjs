@@ -22,6 +22,12 @@ test("collector pins actual clean committed output; reviewer checkout cannot app
   const snapshot = await snapshots.capture({ directory: repo, key: "C1" });
   const checkout = await snapshots.prepare({ operation: { operationId: "review1" }, revision: { id: "ev1", payload: snapshot } });
   assert.equal(checkout.treeSha, snapshot.treeSha);
+  // Isolated crash window: deterministic worktree exists but its receipt save
+  // was lost. Reopening must adopt the same clean Git object, not create again.
+  rows.delete("snapshot:C1");
+  let restored;
+  await assert.doesNotReject(async () => { restored = await createSnapshots({ root: join(root, "snapshots"), journal }).capture({ directory: repo, key: "C1" }); });
+  assert.deepEqual(restored, snapshot);
   await snapshots.checkReview("review1");
   await writeFile(join(checkout.directory, "index.html"), "changed while reviewing");
   await assert.rejects(snapshots.checkReview("review1"), /clean|changed/i);

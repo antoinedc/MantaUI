@@ -6,7 +6,7 @@ import { runInNewContext } from "node:vm";
 
 export const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 export const DATASET = Object.freeze([{ id: "alpha-10", category: "Alpha", total: 10 }, { id: "beta-30", category: "Beta", total: 30 }, { id: "alpha-5", category: "Alpha", total: 5 }]);
-export const HARNESS_HASH = sha256(["fixture.mjs", "verify.mjs", "activate.mjs", "serve.mjs", "../../src/server/requests/fixture.mjs"].map((path) => readFileSync(new URL(path, import.meta.url))).reduce((all, bytes) => Buffer.concat([all, bytes]), Buffer.alloc(0)));
+export const HARNESS_HASH = sha256(["fixture.mjs", "verify.mjs", "activate.mjs", "serve.mjs", "workers.mjs", "../../src/server/requests/fixture.mjs"].map((path) => readFileSync(new URL(path, import.meta.url))).reduce((all, bytes) => Buffer.concat([all, bytes]), Buffer.alloc(0)));
 const plan = { planId: "seeded-table-v1", version: 1, criterionIds: ["sort-asc", "sort-desc", "reload-default"], expectedDatasetHash: sha256(JSON.stringify(DATASET)), harnessHash: HARNESS_HASH };
 export const PLAN = Object.freeze({ ...plan, hash: sha256(JSON.stringify(plan)) });
 export const BEGIN = "/* REQUEST_PILOT_SORT_BEGIN */";

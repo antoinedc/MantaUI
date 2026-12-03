@@ -263,6 +263,7 @@ import { setSecret, deleteSecret, listSecrets, provideSecret, loadSecretsStrict 
 import { resourceSnapshot } from "./resourceSnapshot.mjs";
 import { createPromptDelivery } from "./promptDelivery.mjs";
 import { createProductionHandoff } from "./handoff/wiring.mjs";
+import { createDeliveryBridge, registerRequestDelivery } from "./requests/registration.mjs";
 import { createHandoffHandler } from "./handoffRoute.mjs";
 import { createCtoBinding } from "./ctoBinding.mjs";
 import { createCtoAdmission } from "./ctoAdmission.mjs";
@@ -653,7 +654,10 @@ onModelCatalogRefreshed(() => void summaryModel.reconcile());
 // that arrives mid-transition is held, never lost or reordered. Its collaborators
 // that are built later in the boot (delegate engine, CTO conversation, the
 // constraint store) are reached lazily.
+let requestDeliveryRegistration = null;
+const requestDeliveryBridge = createDeliveryBridge(() => requestDeliveryRegistration);
 const handoffEngine = createProductionHandoff({
+  requestDelivery: requestDeliveryBridge,
   oc,
   tmux,
   configGet: () => local.configGet(),
@@ -1459,6 +1463,7 @@ const projectActions = createProjectActions({
   },
 });
 const delegateEngine = createDelegateEngine({
+  requestDelivery: requestDeliveryBridge,
   autonomyPolicy,
   projectActions,
   // a task started, paused, resumed or stopped is also a hint for the Fleet page (the client debounces its refetch)
@@ -2813,6 +2818,7 @@ const agentSuggestions = createAgentSuggestions({
   publish: (evt) => bus.publish(evt),
 });
 const agentsEngine = createAgentsEngine({
+  requestDelivery: requestDeliveryBridge,
   suggestions: agentSuggestions,
   successorOf: (sid) => handoffEngine.successorOf(sid), // a conversation continued after a handoff is one entry in its agent's list
   chainOf: (sid) => handoffEngine.chainOf(sid), // … and deleting it deletes every part of the chain
@@ -3006,6 +3012,17 @@ requestsEngine = createRequestsEngine({
   hint: requestHint,
 });
 oc.setRequestObserver(requestsEngine);
+requestDeliveryRegistration = registerRequestDelivery({
+  core: requestsEngine, oc, delegate: delegateEngine, agents: agentsEngine, configGet: () => local.configGet(),
+  repositoryOf: (directory) => knowledgeEngine.registry.lookup(directory),
+  registerProject: (directory) => knowledgeEngine.registry.identify(directory), hint: requestHint,
+  sendNotification: async (event) => {
+    await push.fireNotify({ message: event.message, sessionID: requestsEngine.store.detail(event.request).request.source.sessionId, tag: event.eventId });
+    // The existing router has no receipt query. Its successful return isn't
+    // evidence a device accepted it, so do not mark accepted or resend.
+    return { state: "unknown" };
+  },
+});
 const requestsRoute = createRequestsRoute({ service: requestsEngine, readJsonBody: (req) => readJsonBody(req), respondJson });
 const requestArtifacts = registerRequestArtifacts({
   service: requestsEngine, oc, authEngine, getBaseUrl: publicBaseUrl,
@@ -3014,6 +3031,7 @@ const requestArtifacts = registerRequestArtifacts({
 });
 startPoller(() => requestArtifacts.sweep(), { intervalMs: 5 * 60_000, label: "request-artifacts-sweep" });
 process.once("exit", () => requestArtifacts.dispose());
+push.setRequestAttachmentReader((sid) => requestDeliveryRegistration.delivery.isDurablyAttached(sid));
 startPoller(() => requestsEngine.reconnect(), { intervalMs: 60_000, label: "requests-reconcile", immediate: false });
 rpcHandlers = buildHandlers({
   usageCalibration,
@@ -5701,12 +5719,12 @@ const handleRequest = async (req, res) => {
             return;
           }
           const body = await readJsonBody(req);
-          const result = await delegateEngine.continueJob(id, { prompt: body?.prompt, sessionID: body?.sessionID });
+          const result = await requestDeliveryRegistration.dispatch("delegate_send", { ...body, id });
           if (!result.ok) {
             respondJson(res, result.status ?? 500, { error: result.error });
             return;
           }
-          respondJson(res, 200, { ok: true, job: result.job });
+          respondJson(res, 200, result);
           return;
         }
         if (action === "extend") {
@@ -5756,23 +5774,12 @@ const handleRequest = async (req, res) => {
       if (req.method === "POST") {
         const body = await readJsonBody(req);
         // BET-418 §A: trust mode (chatAutoAllow) skips the approval card.
-        const cfg = await local.configGet();
-        const trustMode = !!cfg?.chatAutoAllow;
-        const result = await delegateEngine.startJobWithApproval({
-          prompt: body?.prompt,
-          model: body?.model,
-          subagent_type: body?.subagent_type,
-          parentSessionID: body?.sessionID,
-          parentDirectory: body?.directory,
-          tools: body?.tools,
-          maxDurationMinutes: body?.maxDurationMinutes,
-          trustMode,
-        });
+        const result = await requestDeliveryRegistration.dispatch("delegate", body);
         if (!result.ok) {
           respondJson(res, 400, { error: result.error });
           return;
         }
-        respondJson(res, 200, { ok: true, id: result.job.id, job: result.job });
+        respondJson(res, 200, { ...result, ...(result.job ? { id: result.job.id } : {}) });
         return;
       }
       if (req.method === "GET") {

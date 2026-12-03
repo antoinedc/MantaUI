@@ -15,7 +15,7 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
   let sweepOffset = 0;
   let calls = 0;
   const waiting = [];
-  async function model(kind, packet, sessionId) {
+  async function model(kind, packet, sessionId, instruction = null) {
     if (calls >= 2) await new Promise((resolve) => waiting.push(resolve));
     calls++;
     const controller = new AbortController();
@@ -23,7 +23,7 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
     try {
       const writer = await resolveWriter(sessionId);
       if (!writer) refuse("tracking_unavailable", "No connected attribution model is available", 503);
-      const pending = Promise.resolve().then(() => generate({ instruction: extractionInstruction(kind, packet), model: writer, signal: controller.signal }));
+      const pending = Promise.resolve().then(() => generate({ instruction: instruction ?? extractionInstruction(kind, packet), model: writer, signal: controller.signal }));
       // An ignored abort must not let a third live provider call enter. The
       // caller gets a deadline; the provider slot is held until transport settles.
       pending.then(() => { calls--; waiting.shift()?.(); }, () => { calls--; waiting.shift()?.(); });
@@ -97,8 +97,10 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
           const assessment = await extraction("consent", sid, s.message_id, { v: 1, packet: acceptedPacket, intents: output.intents, priorPolicies }, () => {});
           for (const decision of assessment.decisions) if (decision.confirmed && targets.some((t) => t.targetId === output.intents[decision.intentIndex].notify?.targetId && t.environment === "test")) confirmed.add(decision.intentIndex);
         }
-        const accepted = store.classify({ sessionId: sid, messageId: s.message_id, targetIds: targets.map((t) => t.targetId), intents: output.intents.map((i, index) => ({ kind: i.kind, span: i.span, ...(i.title != null ? { title: i.title } : {}), ...(i.requestId != null ? { requestId: i.requestId } : {}), ...(i.resolvesIntakeId != null && (i.kind !== "follow_up" || confirmed.has(index)) ? { resolvesIntakeId: i.resolvesIntakeId } : {}), notify: confirmed.has(index) ? i.notify : null })) });
-        await adapters.delivery?.onClassification?.({ sessionId: sid, source: packet.source, intents: accepted });
+        const proposals = output.intents.map((i, index) => ({ kind: i.kind, span: i.span, ...(i.title != null ? { title: i.title } : {}), ...(i.requestId != null ? { requestId: i.requestId } : {}), ...(i.resolvesIntakeId != null && (i.kind !== "follow_up" || confirmed.has(index)) ? { resolvesIntakeId: i.resolvesIntakeId } : {}), notify: confirmed.has(index) ? i.notify : null }));
+        await adapters.delivery?.beforeClassification?.({ source: acceptedPacket.source, proposals });
+        const accepted = store.classify({ sessionId: sid, messageId: s.message_id, targetIds: targets.map((t) => t.targetId), intents: proposals });
+        await adapters.delivery?.onClassification?.({ sessionId: sid, source: acceptedPacket.source, intents: accepted, proposals });
       });
     }
     for (const source of store.completed(sid).reverse()) {
@@ -180,6 +182,7 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
   }
   const service = {
     store,
+    checkConsent: (sid, instruction) => model("consent", null, sid, instruction),
     registerAdapters(next) { requireObject(next, ["artifacts", "delivery"], []); Object.assign(adapters, next); hint(); },
     capabilities() {
       try { store.available(); return { v: 1, supported: true, enabled: store.sessions().length > 0, features: { answers: true, delivery: adapters.delivery?.supported === true }, viewer: adapters.artifacts?.viewerCapabilities?.() ?? { supported: false, reason: "Private artifact viewing is not available on this build" } }; }
@@ -224,11 +227,11 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
       if (event.type === "session.inbox.cancelled" && event.data?.inboxID && store.intake(event.data.inboxID)) store.confirmHuman({ sessionId: sid, messageId: event.data.inboxID, acceptance: "cancelled" });
       return schedule(sid);
     },
-    async reconnect() { const sessions = store.sessions(); if (!sessions.length) return; const batch = [...sessions.slice(sweepOffset), ...sessions.slice(0, sweepOffset)].slice(0, 20); sweepOffset = (sweepOffset + batch.length) % sessions.length; for (const s of batch) await schedule(s.sessionId); },
+    async reconnect() { const sessions = store.sessions(); const batch = [...sessions.slice(sweepOffset), ...sessions.slice(0, sweepOffset)].slice(0, 20); if (sessions.length) sweepOffset = (sweepOffset + batch.length) % sessions.length; for (const s of batch) await schedule(s.sessionId); await adapters.delivery?.reconnect?.(); },
     retry({ sessionId, mutationId }) { requireString(mutationId, 200); if (!enrollment(sessionId)?.enabled) refuse("not_enrolled", "Request tracking is off for this conversation", 403); const pending = active.has(enrollment(sessionId).id); store.resetExtractions(sessionId); schedule(sessionId); return { v: 1, ok: true, state: pending ? "already_pending" : "scheduled" }; },
-    list(input) { return withTrackingFailure(store.readList(input), input); },
-    conversation({ sessionId, ...input }) { return withTrackingFailure(store.readList({ ...input, sessionId }), { sessionId }); },
-    detail({ request }) { const read = store.readDetail(request); return withTrackingFailure(read, { enrollmentId: read.request.enrollment.id }); },
+    list(input) { adapters.delivery?.beforeRead?.(input); const read = withTrackingFailure(store.readList(input), input); return adapters.delivery?.enrich?.(read) ?? read; },
+    conversation({ sessionId, ...input }) { adapters.delivery?.beforeRead?.({ ...input, sessionId }); const read = withTrackingFailure(store.readList({ ...input, sessionId }), { sessionId }); return adapters.delivery?.enrich?.(read) ?? read; },
+    detail({ request }) { adapters.delivery?.beforeRead?.({ request }); const read = store.readDetail(request); const result = withTrackingFailure(read, { enrollmentId: read.request.enrollment.id }); return adapters.delivery?.enrich?.(result) ?? result; },
     history(input) { return store.readHistory(input); }, evidence(input) { return store.readEvidence(input); },
     onError(fact, error) { fault(fact.sessionId, error); },
     async registerReceipt(receipt) { const result = store.registerReceipt(receipt); if (enrollment(receipt.producer.sessionId)?.enabled) await schedule(receipt.producer.sessionId); return result; },

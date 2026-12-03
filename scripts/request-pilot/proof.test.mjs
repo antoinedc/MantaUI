@@ -22,6 +22,20 @@ before(async () => {
 });
 after(async () => { if (root) await rm(root, { recursive: true, force: true }); });
 const mutations = [
+  ["unbuilt target projection", "src/server/requests/projection.mjs", 'const build = ready ? evidence.filter((e) => e.kind === "build" && e.payload.revisionEvidenceId === revision.id && e.payload.reviewEvidenceId === review.id && e.payload.inputTreeSha === revision.payload.treeSha).at(-1) : null;', 'const build = ready && evidence.filter((e) => e.kind === "build" && e.payload.revisionEvidenceId === revision.id && e.payload.reviewEvidenceId === review.id && e.payload.inputTreeSha === revision.payload.treeSha).at(-1);', ["src/server/requests/registration.test.mjs"]],
+  ["classification consent split recovery", "src/server/requests/registration.mjs", 'r.state === "pending"', 'false', ["src/server/requests/registration.test.mjs"]],
+  ["same-ask consent scope", "src/server/requests/extraction.mjs", 'i.notify.span.start < i.span.start || i.notify.span.end > i.span.end', 'false', ["src/server/requests/consent.test.mjs"]],
+  ["independent consent check", "src/server/requests/consent.mjs", 'value.explicit && value.quote === sourceSpan.quote', 'true', ["src/server/requests/consent.test.mjs"]],
+  ["registered consent target", "src/server/requests/extraction.mjs", '!packet.targets.some((t) => t.targetId === i.notify.targetId)', 'false', ["src/server/requests/consent.test.mjs"]],
+  ["pending notification freshness hold", "src/server/requests/notifications.mjs", 'if (!eligible(event)) continue;', 'if (!eligible(event)) { journal.put("notification", event.key, { ...event, state: "suppressed" }); continue; }', ["src/server/requests/notifications.test.mjs"]],
+  ["attached informational suppression", "src/server/push.mjs", 'if (payload.kind === "done" && requestAttachmentReader)', 'if (false)', ["src/server/push.test.mjs"]],
+  ["registered delivery seam", "src/server/requests/registration.mjs", "core.registerAdapters({ delivery: adapter });", "", ["src/server/requests/registration.test.mjs"]],
+  ["strict child adoption", "src/server/requests/delivery.mjs", 'child?.state !== "found"', 'false', ["src/server/requests/delivery.test.mjs"]],
+  ["fixture lease expiry", "src/server/requests/fixture.mjs", 'now() >= current.expiresAt', 'false', ["src/server/requests/fixture.test.mjs"]],
+  ["original C1 recovery", "src/server/requests/fixture.mjs", 'const faultOperationId = reservation.operationId', 'const faultOperationId = operation.operationId', ["src/server/requests/liveBinding.test.mjs"]],
+  ["snapshot crash adoption", "src/server/requests/snapshots.mjs", "if (exists) {", "if (false) {", ["src/server/requests/snapshots.test.mjs"]],
+  ["target process lease", "src/server/requests/fixture.mjs", 'if (previous && !previous.released && await alive(previous))', 'if (false)', ["src/server/requests/fixture.test.mjs"]],
+  ["freshness failure gate", "src/server/requests/fixture.mjs", 'freshnessCache.set(targetId, { state: "stale", at: now(), reason: "The test target or its verification evidence couldn\'t be confirmed" });', '', ["src/server/requests/fixture.test.mjs"]],
   ["binding entry", "src/server/requests/delivery.mjs", "const ctx = contextOrNull(input.sessionID);", "return launch(input); const ctx = contextOrNull(input.sessionID);", ["src/server/requests/delivery.test.mjs"]],
   ["reservation before git", "src/server/delegate.mjs", "jobs.push(reservation);\n      await save(jobs);", "jobs.push(reservation);", ["src/server/requests/liveBinding.test.mjs"]],
   ["pre-review C1 barrier", "src/server/requests/delivery.mjs", 'if (op.stage === "review" && beforeReview)', "if (false)", ["src/server/requests/liveBinding.test.mjs"]],
@@ -37,7 +51,7 @@ const mutations = [
 for (const [name, file, from, to, targets] of mutations) test(`red without ${name}, green after restoration`, async () => {
   const path = join(root, file), original = await readFile(path, "utf8");
   assert.ok(original.includes(from), `Proof mutation still matches ${file}`);
-  await writeFile(path, original.replace(from, to));
+  await writeFile(path, original.replaceAll(from, to));
   let red, unexpectedGreen;
   try { unexpectedGreen = await exec(process.execPath, ["--import", "./scripts/testSandbox.mjs", "--test", ...targets], { cwd: root, env, timeout: 30_000, maxBuffer: 2 * 1024 * 1024 }); }
   catch (e) { red = `${e.stdout}\n${e.stderr}`; }

@@ -2,6 +2,10 @@ import { randomUUID } from "node:crypto";
 const key = (f) => JSON.stringify([f.request.projectSlug, f.request.requestId, f.requestRevision, f.targetId, "verified"]);
 export function createRequestNotifications({ journal, current, send, lookup = null, now = Date.now }) {
   const owners = new Set();
+  function authorized(f) {
+    const c = current(f.request), p = c?.notifyPolicy;
+    return c?.enabled === true && c.requestRevision === f.requestRevision && c.targetId === f.targetId && p?.enabled === true && p.sourceVerified === true && p.requestRevision === f.requestRevision && p.targetId === f.targetId && p.condition === "verified";
+  }
   function eligible(f) {
     const c = current(f.request), p = c?.notifyPolicy;
     return c?.enabled === true && c.verified === true && c.requestRevision === f.requestRevision && c.targetId === f.targetId && c.verificationEvidenceId === f.verificationEvidenceId && p?.enabled === true && p.sourceVerified === true && p.requestRevision === f.requestRevision && p.targetId === f.targetId && p.condition === "verified";
@@ -22,7 +26,8 @@ export function createRequestNotifications({ journal, current, send, lookup = nu
       owners.add(original.eventId);
       try {
         let event = original;
-        if (!eligible(event)) { journal.put("notification", event.key, { ...event, state: "suppressed" }); continue; }
+        if (!authorized(event)) { journal.put("notification", event.key, { ...event, state: "suppressed" }); continue; }
+        if (!eligible(event)) continue; // unknown freshness is not revoked consent
         // A restart between sending and ack is ambiguous too. An unqueryable
         // router leg never gets a blind repeat (same ID is not a dedupe promise).
         if (event.state !== "pending") {

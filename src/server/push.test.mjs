@@ -15,6 +15,7 @@ import {
   firePush,
   setDesktopPresence,
   setDesktopSink,
+  setRequestAttachmentReader,
   cancelDeferredMobileForSession,
   cancelAllDeferredMobile,
   _deferredMobileTags,
@@ -1471,6 +1472,26 @@ function primeDelegateJob(childId) {
   writeFileSync(jobsPath, JSON.stringify({ jobs: [{ childSessionID: childId }] }));
   return jobsPath;
 }
+
+test("request attachment suppression reads only informational done, never blocking asks/errors", async () => {
+  const jobsPath = primeDelegateJob("ses_request_bound");
+  _resetPushState();
+  let attachmentReads = 0;
+  const seen = [];
+  setDesktopSink((payload) => seen.push(payload));
+  setRequestAttachmentReader(() => { attachmentReads++; return true; });
+  try {
+    await firePush({ type: "session.status", properties: { sessionID: "ses_request_bound", status: { type: "busy" } } });
+    await firePush({ type: "session.idle", properties: { sessionID: "ses_request_bound" } });
+    assert.equal(attachmentReads, 1);
+    await firePush({ type: "permission.asked", properties: { sessionID: "ses_request_bound", id: "permission" } });
+    await firePush({ type: "session.error", properties: { sessionID: "ses_request_bound", error: { name: "ApiError", message: "synthetic failure" } } });
+    assert.equal(attachmentReads, 1);
+    // The existing router already suppresses background-job errors; B must
+    // leave that policy alone, while still delivering the blocking permission.
+    assert.deepEqual(seen.map((payload) => payload.kind), ["permission"]);
+  } finally { setRequestAttachmentReader(null); rmSync(jobsPath, { force: true }); _resetPushState(); }
+});
 
 test("firePush REGRESSION: firing the same event twice → ONE notification (BET-1044)", async () => {
   const jobsPath = primeDelegateJob("ses_dup1");

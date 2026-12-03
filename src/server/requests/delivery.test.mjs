@@ -60,3 +60,23 @@ test("unknown send never launches again, including a new tool call id", async (t
   await assert.rejects(w.delivery.dispatch({ tool: "agent_handoff", input: { ...w.body, callID: "second" }, launch }), /pending/i);
   assert.equal(launches, 1);
 });
+
+test("restart adoption reads matching job, child and exact prompt; a missing store never proves another launch safe", async (t) => {
+  const w = await world(t); w.classify();
+  let launches = 0;
+  const result = await w.delivery.dispatch({ tool: "agent_handoff", input: w.body, launch: async () => { currentRequestLaunch().beginLaunch(); launches++; throw new Error("lost send acknowledgement"); } });
+  const op = w.store.resolvePending(result.operationId);
+  let childReads = 0, promptReads = 0, childFound = false;
+  const reopened = createRequestDelivery({ store: w.store, path: join(w.root, "state.sqlite"),
+    readJobs: async () => [{ id: op.jobId, inputHash: w.delivery.journal.operationHash(op.operationId), childSessionID: op.childSessionId, requestTracking: { operationId: op.operationId }, launch: { messageId: op.launchMessageId } }],
+    readChild: async () => { childReads++; return { state: childFound ? "found" : "unknown" }; },
+    readPrompt: async (sid, mid) => { promptReads++; assert.equal(sid, op.childSessionId); assert.equal(mid, op.launchMessageId); return { state: "found" }; },
+  });
+  t.after(() => reopened.close());
+  await reopened.reconcile();
+  assert.equal(w.store.resolvePending(op.operationId).status, "unknown");
+  assert.equal(childReads, 1); assert.equal(promptReads, 1);
+  childFound = true; await reopened.reconcile();
+  assert.equal(w.store.resolvePending(op.operationId).status, "started");
+  assert.equal(launches, 1);
+});

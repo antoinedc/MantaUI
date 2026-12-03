@@ -18,6 +18,13 @@ export async function cleanTree(directory) {
 export function createSnapshots({ root = statePath("requests", "snapshots"), journal }) {
   async function copy(directory, dest, commitSha) {
     await mkdir(root, { recursive: true, mode: 0o700 });
+    let exists = false;
+    try { await lstat(dest); exists = true; } catch (e) { if (e.code !== "ENOENT") throw e; }
+    if (exists) {
+      const observed = await cleanTree(dest);
+      if (observed.commitSha !== commitSha) throw new Error("An interrupted snapshot has different output; refusing to replace it");
+      return observed;
+    }
     await git(directory, ["worktree", "add", "--detach", dest, commitSha]);
     return cleanTree(dest);
   }

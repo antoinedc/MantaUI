@@ -42,7 +42,18 @@ export function createDeliveryJournal(store, path = statePath("requests", "state
   }
   return {
     get(kind, id) { const row = open().prepare("SELECT data FROM request_delivery WHERE kind=? AND id=?").get(kind, id); return row ? JSON.parse(row.data) : null; },
-    put(kind, id, data) { open().prepare("INSERT INTO request_delivery VALUES (?,?,?) ON CONFLICT(kind,id) DO UPDATE SET data=excluded.data").run(kind, id, JSON.stringify(data)); return data; },
+    operationHash(id) { return open().prepare("SELECT input_hash FROM operation WHERE id=?").get(id)?.input_hash ?? null; },
+    hasUnknownLaunch(request, revision) { return !!open().prepare("SELECT 1 FROM operation WHERE request_id=? AND request_revision=? AND status='unknown' LIMIT 1").get(request.requestId, revision); },
+    put(kind, id, data) {
+      const d = open(), serialized = JSON.stringify(data), old = d.prepare("SELECT data FROM request_delivery WHERE kind=? AND id=?").get(kind, id);
+      if (old?.data === serialized) return data;
+      d.prepare("INSERT INTO request_delivery VALUES (?,?,?) ON CONFLICT(kind,id) DO UPDATE SET data=excluded.data").run(kind, id, serialized);
+      if (["projection", "notification", "notify-policy"].includes(kind)) {
+        d.prepare("UPDATE meta SET revision=revision+1 WHERE id=1").run();
+        if (data.request) d.prepare("UPDATE request SET record_revision=record_revision+1 WHERE id=? AND project_slug=?").run(data.request.requestId, data.request.projectSlug);
+      }
+      return data;
+    },
     rows(kind) { return open().prepare("SELECT data FROM request_delivery WHERE kind=? ORDER BY rowid").all(kind).map((r) => JSON.parse(r.data)); },
     transaction(fn) { const d = open(); d.exec("BEGIN IMMEDIATE"); try { const out = fn(); d.exec("COMMIT"); return out; } catch (e) { d.exec("ROLLBACK"); throw e; } },
     // Narrow extension of the v1 store: original invocation/intent/input_hash
@@ -103,10 +114,11 @@ export function createDeliveryJournal(store, path = statePath("requests", "state
   };
 }
 
-export function createRequestDelivery({ store, path, listMessages, readJobs, readPrompt, repositoryOf, snapshots: suppliedSnapshots, snapshotRoot, now = Date.now }) {
+export function createRequestDelivery({ store, path, listMessages, readJobs, readChild, readPrompt, repositoryOf, snapshots: suppliedSnapshots, snapshotRoot, now = Date.now }) {
   const journal = createDeliveryJournal(store, path);
   const snapshots = suppliedSnapshots ?? createSnapshots({ root: snapshotRoot, journal });
   const owners = new Set();
+  let onChanged = () => {};
   let beforeReview = null;
   const keyOf = (b) => canonical([b.sessionID, b.messageID, b.callID]);
   function contextOrNull(sessionId) {
@@ -151,7 +163,7 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
       }
       const checkout = revision ? await snapshots.prepare({ operation: op, revision, input: rec.input }) : null;
       if (revision && !checkout) refuse("unavailable", "The immutable revision checkout could not be prepared", 503);
-      const ticket = { operation: op, requestTracking: tracking(op, effectiveInput), verified: rec.verified, tool: rec.tool, input: rec.input, checkout, delivery: api,
+      const ticket = { operation: op, inputHash: journal.operationHash(op.operationId), requestTracking: tracking(op, effectiveInput), verified: rec.verified, tool: rec.tool, input: rec.input, checkout, delivery: api,
         beginLaunch() { op = store.transitionOperation(op.operationId, "launching"); },
       };
       const res = await active.run(ticket, () => launch(rec.input));
@@ -174,6 +186,7 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
       op = store.transitionOperation(op.operationId, "started");
       const reply = { ...res, ok: true, status: "started", ...op };
       journal.put("dispatch", rec.key, { ...rec, reply });
+      onChanged(op.request);
       return reply;
     } catch (e) {
       if (op.status === "launching") {
@@ -294,6 +307,7 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
       refuse("invalid_input", "Unknown observation kind");
     }
     journal.put("observation", key, { hash: digest(input), reply });
+    onChanged(a.request);
     return reply;
   }
   async function afterJobEnded(job) {
@@ -342,10 +356,12 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     if (["launching", "unknown"].includes(op.status)) store.transitionOperation(op.operationId, "started");
     store.transitionOperation(op.operationId, "terminal");
     journal.put("terminal", job.id, { at, complete: true, keepCheckout });
+    onChanged(t.request);
     return { keepCheckout };
   }
   const api = {
     dispatch, journal, snapshots, observe, jobPrepared, afterJobEnded, validateDirectory,
+    setOnChanged(callback) { onChanged = callback; },
     setBeforeReview(hook) { beforeReview = hook; },
     async resume(job, launch) {
       const rec = journal.reserveResume(job);
@@ -353,7 +369,7 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
       if (owners.has(operation.operationId) || operation.status !== "prepared") return unknown(operation);
       owners.add(operation.operationId);
       try {
-        const ticket = { operation, requestTracking: rec.requestTracking, delivery: api, checkout: job.requestReviewCheckout ?? null,
+        const ticket = { operation, inputHash: journal.operationHash(operation.operationId), requestTracking: rec.requestTracking, delivery: api, checkout: job.requestReviewCheckout ?? null,
           beginLaunch() { operation = store.transitionOperation(operation.operationId, "launching"); } };
         const result = await active.run(ticket, launch);
         if (!result?.ok && operation.status === "prepared") { store.transitionOperation(operation.operationId, "never_started"); return result; }
@@ -383,12 +399,15 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
         if ((rec.reply && rec.reply.code !== "START_UNKNOWN") || owners.has(rec.operationId)) continue;
         const op = store.resolvePending(rec.operationId);
         if (["pending_binding", "prepared"].includes(op.status)) { if (launch[rec.tool]) await launchRecord(rec, launch[rec.tool]); continue; }
-        if (!["launching", "unknown"].includes(op.status) || !readJobs || !readPrompt) continue;
+        if (!["launching", "unknown"].includes(op.status) || !readJobs || !readPrompt || !readChild) continue;
         const jobs = await readJobs(); // strict: a failed read cannot establish absence
-        const job = jobs.find((j) => j.id === op.jobId && j.requestTracking?.operationId === op.operationId && j.childSessionID === op.childSessionId && j.launch?.messageId === op.launchMessageId);
-        if (!job) continue;
-        const prompt = await readPrompt(op.childSessionId, op.launchMessageId);
-        if (prompt?.state !== "found") continue;
+        const job = jobs.find((j) => j.id === op.jobId && j.inputHash === journal.operationHash(op.operationId) && j.requestTracking?.operationId === op.operationId && j.childSessionID === op.childSessionId && j.launch?.messageId === op.launchMessageId);
+        const [child, prompt] = await Promise.all([readChild(op.childSessionId), readPrompt(op.childSessionId, op.launchMessageId)]);
+        if (!job || child?.state !== "found" || prompt?.state !== "found") {
+          if (op.status === "launching") store.transitionOperation(op.operationId, "unknown");
+          journal.put("launch-recovery", op.operationId, { state: "unknown", jobSeen: !!job, child: child?.state ?? "unknown", prompt: prompt?.state ?? "unknown", reason: "The exact launch couldn't be confirmed; no second job or prompt was started" });
+          continue;
+        }
         if (op.status === "launching") store.transitionOperation(op.operationId, "unknown");
         const started = store.transitionOperation(op.operationId, "started");
         journal.put(rec.family, rec.key, { ...rec, reply: { ok: true, status: "started", ...started } });
