@@ -134,6 +134,6 @@ try {
     assert(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await p.screenshot({ path: `out/request-shots/${width}-chat.png`, fullPage: true });
     assert.deepEqual(errors, []); await application.close(); application = null;
-    console.log(`PASS ${width}: real React Fleet/chat, private iframe controls, keyboard close/focus, exact CSV save/Reveal, revision history/evidence, reconnect, off retention, no overflow`);
+    console.log(`PASS ${width}: real React Fleet/chat, private iframe controls, keyboard close/focus, exact CSV save/Reveal, revision history/evidence, reconnect, no tracking control, no overflow`);
   }
 } finally { await application?.close(); await new Promise(ok => server.close(ok)); }
