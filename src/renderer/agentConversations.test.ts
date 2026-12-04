@@ -69,6 +69,12 @@ describe("lists", () => {
     expect(sidebarConversations(five.slice(0, 3)).more).toBe(0);
     expect(sidebarConversations([]).shown).toEqual([]);
   });
+
+  it("expanded, the sidebar shows every conversation in order, and still reports how many the collapsed list hides", () => {
+    const five = ["1", "2", "3", "4", "5"].map((i) => c(i));
+    expect(sidebarConversations(five, true)).toEqual({ shown: five, more: 2 });
+    expect(sidebarConversations(five.slice(0, 3), true)).toEqual({ shown: five.slice(0, 3), more: 0 });
+  });
   it("a session belongs to the conversation it is the live end OR an earlier part of (a handed-off conversation is one entry)", () => {
     const list = [c("new", "manta", { earlierIds: ["old1", "old2"], parts: 3 }), c("other")];
     expect(conversationOfSession(list, "new")?.id).toBe("new");
