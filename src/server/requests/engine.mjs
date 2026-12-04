@@ -9,7 +9,7 @@ import { isDeepStrictEqual } from "node:util";
 const relevant = new Set(["session.inbox.delivered", "session.inbox.cancelled", "session.step.ended", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"]);
 const noBackend = () => refuse("unavailable", "Request tracking is unavailable on this box", 503);
 
-export function createRequestsEngine({ store = createRequestStore(), oc, origins, resolveScope, classifySession, resolveWriter, generate, hint = () => {}, now = Date.now, warn = console.warn, timeoutMs = 20_000 } = {}) {
+export function createRequestsEngine({ store = createRequestStore(), oc, origins, resolveScope, classifySession, resolveWriter, generate, hint = () => {}, now = Date.now, warn = console.warn, timeoutMs = 20_000, trackWaitMs = 2_000 } = {}) {
   const active = new Map(), again = new Map(), failures = new Map(), tracking = new Map();
   const adapters = { artifacts: null, delivery: null };
   const retryTimers = new Map();
@@ -188,13 +188,13 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
   // is selected by a client — and records the boundary: earlier messages are
   // never read. A conversation left off by the removed control is turned back
   // on with a fresh boundary. Cheap and idempotent once a conversation is on.
-  function track(sid) {
+  function track(sid, since = null) {
     const current = enrollment(sid);
     if (current?.enabled) return Promise.resolve(current);
-    if (!tracking.has(sid)) tracking.set(sid, begin(sid, current).finally(() => tracking.delete(sid)));
+    if (!tracking.has(sid)) tracking.set(sid, begin(sid, current, since).finally(() => tracking.delete(sid)));
     return tracking.get(sid);
   }
-  async function begin(sid, current) {
+  async function begin(sid, current, since) {
     let projectSlug = current?.project_slug;
     if (!projectSlug) {
       if (typeof resolveScope !== "function") refuse("tracking_unavailable", "Request tracking is unavailable on this box", 503);
@@ -202,7 +202,7 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
       if (!scope.tracked) return null;
       projectSlug = scope.projectSlug;
     }
-    store.enroll({ sessionId: sid, projectSlug, enabled: true });
+    store.enroll({ sessionId: sid, projectSlug, enabled: true, sinceAt: since });
     failures.delete(sid);
     const e = enrollment(sid);
     // Ticket lifetimes are process-local. Observe every committed enrollment
@@ -229,7 +229,17 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
       } catch (e) { if (e?.code === "idempotency_conflict") throw e; fault(input?.sessionId, e); return input; }
     },
     async beforePrompt({ sessionId, messageId, text, origin, mayRecord }) {
-      if (origin !== "user" || !text || !(await track(sessionId))) return;
+      if (origin !== "user" || !text) return;
+      // The boundary is just before this message. Resolving the scope (session, folder, git) never holds the send for
+      // long: past trackWaitMs the message goes out and tracking starts as soon as the scope resolves, from this boundary.
+      const since = now(), started = track(sessionId, since);
+      let timer;
+      const settled = await Promise.race([started, new Promise((resolve) => { timer = setTimeout(resolve, trackWaitMs, undefined); timer.unref?.(); })]).finally(() => clearTimeout(timer));
+      if (settled === undefined) {
+        started.then((e) => { if (e) schedule(sessionId); }, (error) => fault(sessionId, error));
+        return;
+      }
+      if (!settled) return; // not an ordinary conversation: nothing to track
       if (!store.intake(messageId)) store.reserveHuman({ sessionId, messageId, text, createdAt: now() });
       store.confirmHuman({ sessionId, messageId, positive: mayRecord, acceptance: "reserved" });
     },

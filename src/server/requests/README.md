@@ -46,7 +46,10 @@ outside any repository is the registry's `box` pseudo-project, which holds
 personal chats. No client input decides scope. An unreadable fact throws a safe
 `tracking_unavailable`: the send still succeeds, the conversation read reports
 tracking `error`, `requests:retry` tries again, and the next human message does
-too. Tracking starts at that message; earlier history is never read.
+too. Tracking starts at that message; earlier history is never read. The scope
+lookup never holds a send for more than `trackWaitMs` (2 s): past that the
+message goes out and tracking starts when the scope resolves, from the same
+boundary (the moment before that message), so that first ask is not lost.
 
 `store.enroll` remains the internal scope record (idempotent per conversation,
 persisted across restart). Its `enabled:false` path is only reachable for a

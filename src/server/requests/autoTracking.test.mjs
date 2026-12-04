@@ -16,7 +16,7 @@ import { execGitRunner, makeRepo, tmpDir } from "../knowledge/testHelpers.mjs";
 
 const intent = (text) => ({ v: 1, intents: [{ kind: "new", span: { start: 0, end: text.length, quote: text }, requestId: null, title: text, reason: "synthetic", resolvesIntakeId: null, notify: null }] });
 
-async function world(t, { classify = () => "led", directories = {}, identify } = {}) {
+async function world(t, { classify = () => "led", directories = {}, identify, trackWaitMs, scopeGate = null } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "request-auto-"));
   const git = execGitRunner();
   const registry = createProjectRegistry({ resolver: createIdentityResolver({ git, cacheMs: 0 }), load: async () => emptyRegistry(), save: async () => {} });
@@ -42,11 +42,11 @@ async function world(t, { classify = () => "led", directories = {}, identify } =
       return { id };
     },
   };
-  const scope = createScopeResolver({ classifySession: async (sid) => w.classify(sid), readSession: (sid) => oc.readSession(sid), identify: async (d) => (w.identifyFails ? null : (identify ?? ((x) => registry.identify(x)))(d)) });
+  const scope = createScopeResolver({ classifySession: async (sid) => { await scopeGate; return w.classify(sid); }, readSession: (sid) => oc.readSession(sid), identify: async (d) => (w.identifyFails ? null : (identify ?? ((x) => registry.identify(x)))(d)) });
   let store, service;
   const open = () => {
     store = createRequestStore({ path: join(dir, "requests", "state.sqlite"), now });
-    service = createRequestsEngine({ store, oc, origins: { getRecord: (id) => w.origins.get(id) }, resolveScope: scope, classifySession: async (sid) => w.classify(sid), resolveWriter: async () => ({ providerID: "fixture", modelID: "scripted" }),
+    service = createRequestsEngine({ store, oc, origins: { getRecord: (id) => w.origins.get(id) }, resolveScope: scope, trackWaitMs, classifySession: async (sid) => w.classify(sid), resolveWriter: async () => ({ providerID: "fixture", modelID: "scripted" }),
       generate: async ({ instruction }) => { w.modelCalls++; const p = JSON.parse(instruction.split("PACKET=")[1]); return p.source.userMessageId ? JSON.stringify(intent(p.source.text)) : JSON.stringify({ v: 1, answers: [], unassignedReceiptIds: [] }); },
       now, warn: (...e) => w.errors.push(e) });
     w.service = service; w.store = store; w.handlers = buildHandlers(stubRpcDeps({ oc, requests: service }));
@@ -216,4 +216,18 @@ test("the production engine is wired with the box-side scope resolver (agents cl
   assert.match(wiring, /classifySession: \(sid\) => agentsEngine\.classifySession\(sid\)/);
   assert.match(wiring, /readSession: \(sid\) => oc\.readSession\(sid\)/);
   assert.match(wiring, /knowledgeEngine\.registry\?\.identify\(directory\)/);
+});
+
+test("a slow scope lookup never holds the send; tracking starts when it resolves, from that message", async (t) => {
+  const { alpha } = await projects();
+  let open; const scopeGate = new Promise((resolve) => { open = resolve; });
+  const w = await world(t, { directories: { s: alpha }, scopeGate, trackWaitMs: 10 });
+  const sent = await w.handlers["opencode:prompt"]({ sessionId: "s", text: "Make the mockup", messageID: "h1" });
+  assert.ok(sent, "the message was sent while the scope lookup was still pending");
+  assert.equal(w.store.enrollment("s"), null, "the scope hadn't resolved yet");
+  open(); await new Promise((r) => setTimeout(r, 100)); await w.service.idle();
+  assert.equal(w.store.enrollment("s")?.enabled, 1);
+  await w.deliver("h1", "s");
+  assert.deepEqual((await w.handlers["requests:conversation"]({ sessionId: "s" })).requests.map((r) => r.source.span.quote), ["Make the mockup"], "the first message is not lost to the slow lookup");
+  assert.deepEqual(w.errors, []);
 });

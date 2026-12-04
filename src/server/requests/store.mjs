@@ -427,18 +427,20 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
     readEvidence({ request, cursor = null, limit = 20 }) { if (!Number.isInteger(limit) || limit < 1 || limit > 50) refuse("invalid_input", "Invalid page size"); return journalPage(selected(request), cursor, limit); },
     readHistory({ request, cursor = null, limit = 20 }) { if (!Number.isInteger(limit) || limit < 1 || limit > 20) refuse("invalid_input", "Invalid page size"); const r = selected(request), filter = canonical({ channel: "history", request }), p = pageCursor(cursor, filter, limit); const rows = all("SELECT * FROM request_answer WHERE request_id=? AND seq>? ORDER BY seq LIMIT ?", r.id, p.last, limit + 1); return { v: 1, projectionRevision: p.revision, asOf: p.asOf, items: rows.slice(0, limit).map(answerRead), nextCursor: rows.length > limit ? signCursor({ ...p, v: 1, filter, limit, last: rows[limit - 1].seq }) : null }; },
     // Called only after enrollment/registry/chain checks in the engine.
-    enroll({ sessionId, projectSlug, enabled: on }) {
+    // `sinceAt` (optional) is the boundary: the moment just before the first message this scope tracks.
+    enroll({ sessionId, projectSlug, enabled: on, sinceAt = null }) {
       requireString(sessionId, 200);
+      if (sinceAt !== null && !Number.isSafeInteger(sinceAt)) refuse("invalid_input", "Invalid enrollment");
       if (typeof projectSlug !== "string" || !SLUG_RE.test(projectSlug) || typeof on !== "boolean") refuse("invalid_input", "Invalid enrollment");
       return tx(() => {
         let e = enrollmentOf(sessionId);
         if (e && e.project_slug !== projectSlug) refuse("REVISION_CONFLICT", "This conversation is enrolled for another project", 409);
         if (!e) {
-          e = { id: mint("enr"), root_session: sessionId, project_slug: projectSlug, since_at: now(), enabled: Number(on) };
+          e = { id: mint("enr"), root_session: sessionId, project_slug: projectSlug, since_at: sinceAt ?? now(), enabled: Number(on) };
           run("INSERT INTO enrollment VALUES (?,?,?,?,?)", e.id, sessionId, projectSlug, Number(on), e.since_at);
           run("INSERT INTO session_scope VALUES (?,?)", sessionId, e.id);
         } else if (Boolean(e.enabled) !== on) {
-          if (on) e.since_at = now();
+          if (on) e.since_at = sinceAt ?? now();
           run("UPDATE enrollment SET enabled=?,since_at=? WHERE id=?", Number(on), e.since_at, e.id);
         }
         if (!on) {
