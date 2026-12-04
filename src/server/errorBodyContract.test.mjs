@@ -1,14 +1,13 @@
 // errorBodyContract.test.mjs — BET-1460 wiring gate.
 //
 // index.mjs cannot be imported (it boots the server on import), so the
-// 500-body contract is asserted by a source scan, the same pattern as
-// ctoSweeperWiring.test.mjs:
+// 500-body contract is asserted by a source scan:
 //
 //   - every remaining `respondJson(res, 500, String(e?.message ?? e))` site
 //     in index.mjs must be a class-2 route, carrying the
 //     `class-2 (BET-1460)` marker comment within the 3 lines above it;
 //   - every class-1 route writes its 500 through respondSafe500 (imported
-//     from safeApiError.mjs) — 21 CTO-family sites in index.mjs plus the
+//     from safeApiError.mjs): the /hook handler in index.mjs and the
 //     upload handler extracted into uploadRoute.mjs.
 //
 // This is the regression gate: a new route that reaches for raw
@@ -40,19 +39,11 @@ test("wiring: every remaining raw 500 in index.mjs is an annotated class-2 route
   }
 });
 
-test("wiring: class-1 CTO routes write their 500 through respondSafe500 (BET-1460)", () => {
+test("wiring: index.mjs imports the safe-500 writer and keeps the upload 500 in uploadRoute.mjs (BET-1460)", () => {
   assert.match(
     indexSource,
-    /import \{ CTO_SAFE_500_MESSAGE, (?:HOOK_SAFE_500_MESSAGE, )?respondSafe500 \} from "\.\/safeApiError\.mjs"/,
+    /import \{ HOOK_SAFE_500_MESSAGE, respondSafe500 \} from "\.\/safeApiError\.mjs"/,
     "index.mjs must import the safe-500 writer",
-  );
-  // 20 CTO-family routes in index.mjs (19 conversions + /api/cto/cards/dismiss;
-  // upload lives in uploadRoute.mjs and is asserted in its own test).
-  const uses = indexSource.match(/respondSafe500\(res, "cto\//g) ?? [];
-  assert.equal(
-    uses.length,
-    20,
-    "expected exactly the 20 CTO-family class-1 routes through respondSafe500",
   );
   assert.ok(
     !indexSource.includes('respondSafe500(res, "upload"'),

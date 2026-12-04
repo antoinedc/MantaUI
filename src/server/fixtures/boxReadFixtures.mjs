@@ -3,7 +3,7 @@
 // Pure test infrastructure: no production imports, no network, no state. `fakeBoxDeps()` is what the server's real engines
 // would answer (tmux projects, opencode sessions/messages/models, usage snapshots, stopped store, message search, config,
 // git); every context_* service just echoes the arguments it was forwarded. The golden file
-// (boxReadGolden.json) was recorded from the former `/api/cto` read gateway with exactly these deps and calls.
+// (boxReadGolden.json) was recorded from the read gateway box_read replaced, with exactly these deps and calls.
 
 export const FIXED_NOW = 1_700_000_100_000;
 
