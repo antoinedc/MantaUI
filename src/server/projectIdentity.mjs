@@ -1,8 +1,7 @@
 // projectIdentity.mjs — what the box's project/session reads (boxRead.mjs) and the control tools share:
 // the stable error vocabulary and THE project identity surface.
 //
-// PROJECT IDENTITY — THE DURABLE KEY (docs/cto-implementation-map.md §4/§4.1,
-// adopted per PR #1516's probe). A project IS a tmux session (name + resolved
+// PROJECT IDENTITY — THE DURABLE KEY (adopted per PR #1516's probe). A project IS a tmux session (name + resolved
 // cwd, per tmux.mjs `listProjects`); its DURABLE key is a Manta-minted
 // `projectId`, persisted ONCE on the `~/.manta/config.json` `projects[]`
 // record — `{tmuxSession, defaultCwd, projectId, opencodeProjectId?}`. No

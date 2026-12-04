@@ -73,6 +73,7 @@ import {
   createProjectIdentityAdapter,
   defaultObserveOpencodeProjectId,
 } from "./projectIdentity.mjs";
+import { createBoxReadOps, controlToolRegistrar, registerProjectSessionReadTools } from "./boxRead.mjs";
 import { resolveProjectCwd as defaultResolveProjectCwd } from "./projectCwd.mjs";
 import { resolveCwdOrThrow } from "./tmux.mjs";
 import { createSessionUnderAllocator } from "./sessionNaming.mjs";
@@ -108,8 +109,7 @@ const RECEIPT_OWNER = "cto-manta-tools";
 
 // Sessions-list bound: the global opencode session enumeration is bounded
 // server-side, truncation always visible.
-export const SESSIONS_LIST_DEFAULT_LIMIT = 50;
-export const SESSIONS_LIST_MAX_LIMIT = 200;
+export { SESSIONS_LIST_DEFAULT_LIMIT, SESSIONS_LIST_MAX_LIMIT } from "./boxRead.mjs";
 
 // tmux-safe session/window names: no whitespace, no "." or ":" (target
 // syntax). tmux would accept more, but these are the names every later
@@ -538,107 +538,19 @@ export function createCtoMantaControl({
 
 
   // -------------------------------------------------------------------------
-  // Shared read primitives (reads ONLY — no dispatch anywhere downstream)
+  // Shared read primitives and the reads themselves: ONE implementation, boxRead.mjs — fed with this store's control
+  // records so the archive flag / model override / revision keep showing (reads ONLY — no dispatch downstream).
   // -------------------------------------------------------------------------
-
-  async function liveProjects() {
-    return listProjects();
-  }
-
-  function projectRow(project, data) {
-    const record = data ? projectRecordOf(data, project.tmuxSession) : null;
-    return {
-      name: project.tmuxSession,
-      cwd: project.defaultCwd,
-      attached: !!project.attached,
-      mantaOwned: !!project.mantaOwned,
-      windows: (project.windows ?? []).map((w) => ({
-        index: w.index,
-        name: w.name,
-        chat: typeof w.opencodeSessionId === "string" && !!w.opencodeSessionId,
-        sessionID: w.opencodeSessionId ?? null,
-        owner: w.owner ?? "user",
-        worktreePath: w.worktreePath ?? null,
-      })),
-      archived: record ? record.archived === true : false,
-      control: record ? { revision: record.revision, archived: record.archived === true, archivedAt: record.archivedAt ?? null } : null,
-    };
-  }
-
-  function isDirty(porcelain) {
-    return String(porcelain ?? "")
-      .split("\n")
-      .some((line) => line.trim().length > 0);
-  }
-
-  // Live window holding an opencode session, or null.
-  function liveWindowFor(projects, sessionId) {
-    for (const p of projects) {
-      for (const w of p?.windows ?? []) {
-        if (w?.opencodeSessionId === sessionId) return { project: p, window: w };
-      }
-    }
-    return null;
-  }
-
-  // The global session enumeration (one bounded opencode call). Returns
-  // `{ ok, items }`; ok:false means the source is unavailable — callers that
-  // NEED existence proof throw provider_unavailable (fail closed).
-  async function sessionItems() {
-    try {
-      const items = await listSessions();
-      return { ok: true, items: Array.isArray(items) ? items : [] };
-    } catch (error) {
-      return { ok: false, error: toControlError(error) };
-    }
-  }
-
-  function sessionSummary(item) {
-    if (!item) return null;
-    return {
-      title: typeof item?.title === "string" ? item.title : null,
-      cost: typeof item?.cost === "number" ? item.cost : null,
-      tokens: item?.tokens ?? null,
-      updated: item?.time?.updated ?? null,
-      directory: typeof item?.directory === "string" ? item.directory : null,
-      model: item?.info?.providerID && item?.info?.modelID ? `${item.info.providerID}/${item.info.modelID}` : null,
-    };
-  }
-
-  // Resolve a session across all three sources (live window, opencode item,
-  // control record). Exists in NONE → target_not_found. When the opencode
-  // enumeration is unavailable and the session is not provably known
-  // otherwise, fail closed with provider_unavailable.
-  async function resolveSession(sessionId) {
-    assertNonEmptyString(sessionId, "session");
-    const projects = await liveProjects();
-    const live = liveWindowFor(projects, sessionId);
-    const data = await withControl(store, (d) => ({ save: null, value: d }));
-    const record = data.sessions?.[sessionId] ?? null;
-    if (live || record) {
-      const { ok, items, error } = await sessionItems();
-      const item = ok ? items.find((s) => s?.id === sessionId) ?? null : null;
-      if (!ok && !live) {
-        // A control-record-only session with no opencode proof: the record
-        // may predate a deletion. Surface the source failure, not a guess.
-        throw controlError("provider_unavailable", `cannot verify session "${sessionId}": ${error.message}`, { retrySafe: true });
-      }
-      return { sessionId, live, record, item, projects };
-    }
-    const { ok, items, error } = await sessionItems();
-    if (!ok) {
-      throw controlError("provider_unavailable", `cannot verify session "${sessionId}": ${error.message}`, { retrySafe: true });
-    }
-    const item = items.find((s) => s?.id === sessionId) ?? null;
-    if (!item) {
-      throw controlError(
-        "target_not_found",
-        `no session "${sessionId}" is live, recorded, or present in opencode history`,
-        { retrySafe: false },
-      );
-    }
-    return { sessionId, live: null, record: null, item, projects };
-  }
+  const reads = createBoxReadOps({
+    listProjects,
+    listSessions,
+    configGet,
+    gitStatus,
+    now,
+    resolveProject,
+    readControl: () => withControl(store, (d) => ({ save: null, value: d })),
+  });
+  const { liveProjects, sessionItems, sessionSummary, resolveSession, isDirty, projectsList, projectsInspect, sessionsList, sessionsInspect, sessionsUsage } = reads;
 
   // Model/effort validation → the durable override shape. A caller-named
   // model is matched against the box's model catalog (the same shared fuzzy
@@ -671,39 +583,6 @@ export function createCtoMantaControl({
   // -------------------------------------------------------------------------
   // projects family
   // -------------------------------------------------------------------------
-
-  async function projectsList({ query, includeArchived = true } = {}) {
-    const projects = await liveProjects();
-    const data = await withControl(store, (d) => ({ save: null, value: d }));
-    let rows = projects.map((p) => projectRow(p, data));
-    if (typeof query === "string" && query.trim()) {
-      const q = query.trim().toLowerCase();
-      rows = rows.filter((r) => r.name.toLowerCase().includes(q) || String(r.cwd ?? "").toLowerCase().includes(q));
-    }
-    if (!includeArchived) rows = rows.filter((r) => !r.archived);
-    return {
-      ok: true,
-      data: {
-        projects: rows,
-        total: rows.length,
-        observedAt: new Date(now()).toISOString(),
-        identity: "tmux-session", // the PROVEN Manta-side identity (see header)
-      },
-    };
-  }
-
-  async function projectsInspect({ project } = {}) {
-    const projects = await liveProjects();
-    const { project: resolved } = await resolveProject(projects, project, { persist: false });
-    const data = await withControl(store, (d) => ({ save: null, value: d }));
-    let dirty = null;
-    try {
-      dirty = isDirty(await gitStatus(resolved.defaultCwd));
-    } catch {
-      dirty = null; // non-git dir or git missing — visible as null, never a guess
-    }
-    return { ok: true, data: { ...projectRow(resolved, data), git: { dirty } } };
-  }
 
   async function projectsCreate(input) {
     return runOperation({
@@ -947,108 +826,6 @@ export function createCtoMantaControl({
   // -------------------------------------------------------------------------
   // sessions family
   // -------------------------------------------------------------------------
-
-  async function sessionsList({ project, includeArchived = true, limit = SESSIONS_LIST_DEFAULT_LIMIT } = {}) {
-    const bounded = Math.max(1, Math.min(SESSIONS_LIST_MAX_LIMIT, Math.floor(Number(limit) || SESSIONS_LIST_DEFAULT_LIMIT)));
-    const projects = await liveProjects();
-    const data = await withControl(store, (d) => ({ save: null, value: d }));
-    const { ok, items } = await sessionItems();
-    const itemsById = new Map(ok ? items.filter((s) => s?.id).map((s) => [s.id, s]) : []);
-    let rows = [];
-    const seen = new Set();
-    for (const p of projects) {
-      for (const w of p?.windows ?? []) {
-        if (typeof w?.opencodeSessionId !== "string" || !w.opencodeSessionId) continue;
-        seen.add(w.opencodeSessionId);
-        rows.push({ sessionId: w.opencodeSessionId, project: p.tmuxSession, windowIndex: w.index, windowName: w.name, live: true });
-      }
-    }
-    for (const [sessionId, record] of Object.entries(data.sessions ?? {})) {
-      if (seen.has(sessionId)) {
-        const row = rows.find((r) => r.sessionId === sessionId);
-        row.archived = record.archived === true;
-        continue;
-      }
-      rows.push({ sessionId, project: record.window?.project ?? null, windowIndex: record.window?.windowIndex ?? null, windowName: null, live: false, archived: record.archived === true });
-    }
-    for (const item of itemsById.values()) {
-      if (seen.has(item.id)) continue;
-      seen.add(item.id);
-      rows.push({ sessionId: item.id, project: null, windowIndex: null, windowName: null, live: false, archived: false });
-    }
-    rows = rows.map((r) => {
-      const record = data.sessions?.[r.sessionId] ?? null;
-      const summary = sessionSummary(itemsById.get(r.sessionId));
-      return {
-        sessionID: r.sessionId,
-        project: r.project ?? null,
-        windowIndex: r.windowIndex ?? null,
-        windowName: r.windowName ?? null,
-        live: !!r.live,
-        archived: r.archived === true || (record ? record.archived === true : false),
-        model: record?.model ?? null,
-        revision: record?.revision ?? null,
-        title: summary?.title ?? null,
-      };
-    });
-    if (project !== undefined) {
-      const { project: resolved } = await resolveProject(projects, project, { persist: false });
-      rows = rows.filter((r) => r.project === resolved.tmuxSession);
-    }
-    if (!includeArchived) rows = rows.filter((r) => !r.archived);
-    rows.sort((a, b) => (a.live === b.live ? a.sessionID.localeCompare(b.sessionID) : a.live ? -1 : 1));
-    return {
-      ok: true,
-      data: {
-        sessions: rows.slice(0, bounded),
-        total: rows.length,
-        truncated: rows.length > bounded,
-        observedAt: new Date(now()).toISOString(),
-        identity: "tmux-session",
-      },
-    };
-  }
-
-  async function sessionsInspect({ session } = {}) {
-    const resolved = await resolveSession(session);
-    const data = await withControl(store, (d) => ({ save: null, value: d }));
-    const record = data.sessions?.[resolved.sessionId] ?? null;
-    const summary = sessionSummary(resolved.item);
-    return {
-      ok: true,
-      data: {
-        sessionID: resolved.sessionId,
-        project: resolved.live?.project.tmuxSession ?? record?.window?.project ?? null,
-        windowIndex: resolved.live?.window.index ?? record?.window?.windowIndex ?? null,
-        windowName: resolved.live?.window.name ?? null,
-        owner: resolved.live?.window.owner ?? null,
-        worktreePath: resolved.live?.window.worktreePath ?? null,
-        live: !!resolved.live,
-        archived: record ? record.archived === true : false,
-        revision: record?.revision ?? null,
-        model: record?.model ?? null,
-        title: summary?.title ?? null,
-        directory: summary?.directory ?? null,
-        cost: summary?.cost ?? null,
-        tokens: summary?.tokens ?? null,
-        updated: summary?.updated ?? null,
-      },
-    };
-  }
-
-  async function sessionsUsage({ session } = {}) {
-    const resolved = await resolveSession(session);
-    const summary = sessionSummary(resolved.item);
-    return {
-      ok: true,
-      data: {
-        sessionID: resolved.sessionId,
-        cost: summary?.cost ?? null,
-        tokens: summary?.tokens ?? null,
-        updated: summary?.updated ?? null,
-      },
-    };
-  }
 
   async function sessionsCreate(input) {
     return runOperation({
@@ -1484,44 +1261,11 @@ function defaultGitStatus(cwd) {
 // same rule the `watch` tool already established).
 // ---------------------------------------------------------------------------
 
-const READ_TOOLS = new Set(["projects_list", "projects_inspect", "sessions_list", "sessions_inspect", "sessions_usage"]);
-
 export function registerCtoMantaControlTools(register, control) {
-  const def = (name, description, params, run) =>
-    register({
-      name,
-      description,
-      params,
-      mode: READ_TOOLS.has(name) ? "auto" : "confirm",
-      run: async (_ctx, args) => {
-        try {
-          return await run(args ?? {});
-        } catch (error) {
-          const err = toControlError(error);
-          return { ok: false, code: err.code, retrySafe: err.retrySafe, error: err.message };
-        }
-      },
-    });
+  registerProjectSessionReadTools(register, control);
+  const def = controlToolRegistrar(register, "confirm");
 
-  def(
-    "projects_list",
-    "List the box's projects (a project IS a tmux session: name + resolved cwd — the proven Manta-side identity). " +
-      "Per project: cwd, windows (chat flag, opencode session id, owner user/job), archived flag, mantaOwned. " +
-      "Optional substring query; includeArchived:false hides archived. Read-only.",
-    {
-      query: { type: "string", description: "Optional substring filter on name/cwd." },
-      includeArchived: { type: "boolean", description: "Include archived projects (default true)." },
-    },
-    (args) => control.projectsList(args),
-  );
 
-  def(
-    "projects_inspect",
-    "Inspect ONE project by its exact tmux session name: windows with stamps, control record (revision, archived), " +
-      "git dirty state. Fails CLOSED on unknown/renamed/ambiguous names — never infers a target. Read-only.",
-    { project: { type: "string", description: "The exact tmux session name." } },
-    (args) => control.projectsInspect(args),
-  );
 
   def(
     "projects_create",
@@ -1574,32 +1318,8 @@ export function registerCtoMantaControlTools(register, control) {
     (args) => control.projectsRemove(args),
   );
 
-  def(
-    "sessions_list",
-    "List sessions: live chat windows (by project), control-record sessions (created bare / archived), and the " +
-      "opencode enumeration — with the durable model override, archived flag and title. Optional project filter. Read-only.",
-    {
-      project: { type: "string", description: "Optional exact project (tmux session) filter." },
-      includeArchived: { type: "boolean", description: "Include archived sessions (default true)." },
-      limit: { type: "number", description: "Max rows (default 50, max 200); truncated flag when cut." },
-    },
-    (args) => control.sessionsList(args),
-  );
 
-  def(
-    "sessions_inspect",
-    "Inspect ONE session: project/window placement, durable model override, archive/revision state, title, cost and " +
-      "token totals. Read-only.",
-    { session: { type: "string", description: "The opencode session id." } },
-    (args) => control.sessionsInspect(args),
-  );
 
-  def(
-    "sessions_usage",
-    "Per-session cost and token totals (input/output) as opencode reports them. Read-only.",
-    { session: { type: "string", description: "The opencode session id." } },
-    (args) => control.sessionsUsage(args),
-  );
 
   def(
     "sessions_create",

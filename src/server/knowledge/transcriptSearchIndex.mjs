@@ -47,7 +47,7 @@
 //   • EVIDENCE, BOUNDED AND HONEST. Extraction walks the part JSON with
 //     explicit scalar/node/depth bounds and REPORTS every omission (incl.
 //     depth caps) instead of silently dropping the 33rd scalar. Eligible
-//     classes mirror the P1a-reviewed contract (ctoContext
+//     classes mirror the P1a-reviewed contract (boxReadContext
 //     `partCandidates`): text parts contribute `$.text` only
 //     (synthetic/ignored excluded); tool parts contribute tool name /
 //     `state.input` / `state.output` scalars. Reasoning and metadata are
@@ -207,7 +207,7 @@ function sha256(s) {
 
 // ---------------------------------------------------------------------------
 // Bounded evidence extraction — mirrors the P1a eligibility contract
-// (ctoContext ELIGIBLE_PATH_CLASSES) with EXPLICIT, REPORTED bounds.
+// (boxReadContext ELIGIBLE_PATH_CLASSES) with EXPLICIT, REPORTED bounds.
 // ---------------------------------------------------------------------------
 
 // text → $.text only; tool → $.tool + $.state.input + $.state.output
@@ -316,7 +316,7 @@ export function createTranscriptSearchIndex(deps = {}) {
   const uncovered = () => ({ mode: "fts-index", indexedParts: null, eventual: true });
   // `supported:false` means THIS BOX cannot perform the operation at all
   // (no node:sqlite, no source database, or a closed instance) — the same
-  // contract ctoContext uses. Explicit failure statuses (corrupt/busy/
+  // contract boxReadContext uses. Explicit failure statuses (corrupt/busy/
   // error/unowned) leave supported:true: the runtime is capable, the
   // operation failed for the stated reason.
   const operationSupported = (status) => status !== "unsupported" && status !== "source_unavailable" && status !== "index_closed";

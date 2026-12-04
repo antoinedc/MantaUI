@@ -1,8 +1,7 @@
-// ctoContext.mjs — passive read-only historical context over opencode's own
-// SQLite store (unified-CTO spec §4.2, P1a slice: the three source-read
-// operations — session discovery, bounded text/tool-evidence search, and the
-// message neighborhood — contract-only until the tool/UI wiring lands in a
-// later phase; nothing here is exposed through rpc/tools/UI yet).
+// boxReadContext.mjs — passive read-only historical context over opencode's own
+// SQLite store: the three source-read operations — session discovery, bounded
+// text/tool-evidence search, and the message neighborhood — behind box_read's
+// `context_projects` / `context_search` / `context_around` verbs (boxRead.mjs).
 //
 // Invariants this module owns:
 //   • READ-ONLY. The only I/O is the shared read-only handle from
@@ -13,8 +12,8 @@
 //   • OBSERVED IDENTITIES ONLY. Filters and outputs carry opencode's own
 //     `project_id` / `workspace_id` verbatim as observed values, each marked
 //     `projectMapping:"unmapped"` — the Manta-workspace mapping is explicitly
-//     unresolved and id semantics are UNVERIFIED
-//     (docs/cto-implementation-map.md §4); a DB projectID is NEVER surfaced
+//     unresolved and id semantics are UNVERIFIED;
+//     a DB projectID is NEVER surfaced
 //     under a name like `workspaceId`, and no checkout/repo/worktree
 //     semantics are inferred from it.
 //   • NO SIDE EFFECTS. No prompt sends, no tmux/window/job creation, no
@@ -45,10 +44,10 @@
 import { getDb, getDbOpenFailure, PART_SQL, MESSAGE_SQL } from "./opencodeDb.mjs";
 import { runDbTask } from "./dbOffload.mjs";
 
-// Wall-clock budget of one ctoSearch scan (runs in the db worker, off the event loop).
-export const CTO_SEARCH_BUDGET_MS = 20_000;
+// Wall-clock budget of one contextSearch scan (runs in the db worker, off the event loop).
+export const CONTEXT_SEARCH_BUDGET_MS = 20_000;
 
-export const CTO_CONTEXT_LIMITS = Object.freeze({
+export const CONTEXT_LIMITS = Object.freeze({
   searchHitsDefault: 20,
   searchHitsMax: 50,
   sessionsDefault: 20,
@@ -174,7 +173,7 @@ function exactBoundField(result, obj, field, markerObj, prefix, sourceBytes) {
   while (lo <= hi) {
     const mid = (lo + hi) >> 1;
     stampBound(obj, field, fitText(val, mid).text, markerObj, prefix, sourceBytes);
-    if (serializedBytes(result) <= CTO_CONTEXT_LIMITS.textBudgetBytes) {
+    if (serializedBytes(result) <= CONTEXT_LIMITS.textBudgetBytes) {
       best = obj[field];
       lo = mid + 1;
     } else {
@@ -187,7 +186,7 @@ function exactBoundField(result, obj, field, markerObj, prefix, sourceBytes) {
 function compactToBudget(result, units) {
   // `units`: drop-order list (tail first) of { fields: [{obj, field,
   // sourceBytes?, markerObj?, prefix?}], pop: () => void }.
-  if (serializedBytes(result) <= CTO_CONTEXT_LIMITS.textBudgetBytes) return;
+  if (serializedBytes(result) <= CONTEXT_LIMITS.textBudgetBytes) return;
   result.truncated = true; // any compaction is an honest cut — reported
   const allFields = units
     .flatMap((u) => u.fields)
@@ -220,7 +219,7 @@ function compactToBudget(result, units) {
     .filter((f) => !protectedSet.has(f))
     .sort((a, b) => byteLen(b.obj[b.field]) - byteLen(a.obj[a.field]));
   for (const f of bySize) {
-    if (serializedBytes(result) <= CTO_CONTEXT_LIMITS.textBudgetBytes) return;
+    if (serializedBytes(result) <= CONTEXT_LIMITS.textBudgetBytes) return;
     const val = f.obj[f.field];
     const { markerObj, prefix } = markerOf(f);
     const best = exactBoundField(result, f.obj, f.field, markerObj, prefix, srcOf(f));
@@ -238,10 +237,10 @@ function compactToBudget(result, units) {
   // fields — the requested anchor part's evidence — give last). Rounds
   // re-measure the completed response until it fits or nothing is left.
   let guard = 64;
-  while (serializedBytes(result) > CTO_CONTEXT_LIMITS.textBudgetBytes && guard-- > 0) {
+  while (serializedBytes(result) > CONTEXT_LIMITS.textBudgetBytes && guard-- > 0) {
     const live = allFields.filter((f) => f.obj[f.field] !== "" && !protectedSet.has(f));
     if (live.length === 0) break;
-    const over = serializedBytes(result) - CTO_CONTEXT_LIMITS.textBudgetBytes;
+    const over = serializedBytes(result) - CONTEXT_LIMITS.textBudgetBytes;
     const total = live.reduce((n, f) => n + byteLen(f.obj[f.field]), 0);
     for (const f of live) {
       const val = f.obj[f.field];
@@ -255,7 +254,7 @@ function compactToBudget(result, units) {
   // units (canDrop:false, e.g. the requested anchor part's evidence) are
   // skipped, never omitted.
   for (const unit of units) {
-    if (serializedBytes(result) <= CTO_CONTEXT_LIMITS.textBudgetBytes) return;
+    if (serializedBytes(result) <= CONTEXT_LIMITS.textBudgetBytes) return;
     if (unit.canDrop === false) continue;
     unit.pop();
     result.truncated = true;
@@ -264,7 +263,7 @@ function compactToBudget(result, units) {
   // Phase 4 — last resort: bound the PROTECTED fields themselves (the
   // requested evidence is bounded, never omitted).
   for (const f of allFields) {
-    if (serializedBytes(result) <= CTO_CONTEXT_LIMITS.textBudgetBytes) return;
+    if (serializedBytes(result) <= CONTEXT_LIMITS.textBudgetBytes) return;
     if (!protectedSet.has(f)) continue;
     const val = f.obj[f.field];
     if (typeof val !== "string" || val === "") continue;
@@ -326,7 +325,7 @@ function sessionRecord(row) {
 }
 
 function queryFailed(e) {
-  console.error("[ctoContext] source read failed:", e?.message ?? e);
+  console.error("[boxReadContext] source read failed:", e?.message ?? e);
   return envelope("source_unavailable", { detail: `source read failed: ${e?.message ?? e}`, hits: [], sessions: [], messages: [], nextCursor: null, truncated: false, omittedCount: 0 });
 }
 
@@ -340,7 +339,7 @@ function queryFailed(e) {
 // — even a fully-discarded page continues the walk. A smaller window with
 // nothing omitted means the source is exhausted — the walk ends here.
 function finishPage(result, { earlyBreak, rows, emitted, timeKey, idKey, emittedTimeKey, emittedIdKey }) {
-  const windowFull = rows.length === CTO_CONTEXT_LIMITS.scanLimit;
+  const windowFull = rows.length === CONTEXT_LIMITS.scanLimit;
   const anyOmitted = emitted.length < rows.length;
   const lastEmitted = emitted[emitted.length - 1];
   const lastConsumed = rows[rows.length - 1];
@@ -364,7 +363,7 @@ function finishPage(result, { earlyBreak, rows, emitted, timeKey, idKey, emitted
 //    is the only thing consulted).
 // ---------------------------------------------------------------------------
 
-export async function ctoListSessions({
+export async function contextProjects({
   projectId,
   directory,
   includeArchived = true,
@@ -375,11 +374,11 @@ export async function ctoListSessions({
   if (hasForbiddenWorkspaceKey(rest)) {
     return invalidInput("project identity mapping is unresolved; pass observed projectId/directory, never a Manta workspace key");
   }
-  const cap = clampLimit(limit, CTO_CONTEXT_LIMITS.sessionsDefault, CTO_CONTEXT_LIMITS.sessionsMax);
+  const cap = clampLimit(limit, CONTEXT_LIMITS.sessionsDefault, CONTEXT_LIMITS.sessionsMax);
   let cur = null;
   if (cursor != null) {
     const d = decodeCursor(cursor);
-    if (!d.ok) return invalidInput("cursor is not a valid ctoContext cursor");
+    if (!d.ok) return invalidInput("cursor is not a valid context cursor");
     cur = d;
   }
 
@@ -403,7 +402,7 @@ export async function ctoListSessions({
       params.push(cur.t, cur.t, cur.i);
     }
     const sql = `SELECT ${SESSION_COLS} FROM session_v2 ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY time_updated DESC, id DESC LIMIT ?`;
-    const rows = db.prepare(sql).all(...params, CTO_CONTEXT_LIMITS.scanLimit);
+    const rows = db.prepare(sql).all(...params, CONTEXT_LIMITS.scanLimit);
 
     const result = { ...envelope("ok"), sessions: [], truncated: false, omittedCount: 0, nextCursor: null };
     let earlyBreak = false;
@@ -433,7 +432,7 @@ export async function ctoListSessions({
         })),
       );
       finishPage(result, page);
-      if (serializedBytes(result) <= CTO_CONTEXT_LIMITS.textBudgetBytes) break;
+      if (serializedBytes(result) <= CONTEXT_LIMITS.textBudgetBytes) break;
     }
     return result;
   } catch (e) {
@@ -626,17 +625,17 @@ function buildHit(row, part, msg, q, query) {
   return { hit, fieldBytes: byteLen(matched) };
 }
 
-export async function ctoSearch({ query, projectId, directory, sessionId, limit, cursor, budgetMs, ...rest } = {}) {
+export async function contextSearch({ query, projectId, directory, sessionId, limit, cursor, budgetMs, ...rest } = {}) {
   if (hasForbiddenWorkspaceKey(rest)) {
     return invalidInput("project identity mapping is unresolved; pass observed projectId/directory/sessionId, never a Manta workspace key");
   }
   const q = typeof query === "string" ? query : "";
   if (q.trim() === "") return invalidInput("query must be a non-empty string");
-  const cap = clampLimit(limit, CTO_CONTEXT_LIMITS.searchHitsDefault, CTO_CONTEXT_LIMITS.searchHitsMax);
+  const cap = clampLimit(limit, CONTEXT_LIMITS.searchHitsDefault, CONTEXT_LIMITS.searchHitsMax);
   let cur = null;
   if (cursor != null) {
     const d = decodeCursor(cursor);
-    if (!d.ok) return invalidInput("cursor is not a valid ctoContext cursor");
+    if (!d.ok) return invalidInput("cursor is not a valid context cursor");
     cur = d;
   }
 
@@ -681,11 +680,11 @@ export async function ctoSearch({ query, projectId, directory, sessionId, limit,
     const scan = await runDbTask("windowedRows", {
       sql,
       params,
-      limit: CTO_CONTEXT_LIMITS.scanLimit,
+      limit: CONTEXT_LIMITS.scanLimit,
       sessionId: sessionId ?? undefined,
       windowMessages: 50,
       // A caller may only SHORTEN the budget, never extend it.
-      budgetMs: Math.min(Number.isFinite(budgetMs) ? budgetMs : CTO_SEARCH_BUDGET_MS, CTO_SEARCH_BUDGET_MS),
+      budgetMs: Math.min(Number.isFinite(budgetMs) ? budgetMs : CONTEXT_SEARCH_BUDGET_MS, CONTEXT_SEARCH_BUDGET_MS),
     });
     const rows = scan.rows;
 
@@ -727,7 +726,7 @@ export async function ctoSearch({ query, projectId, directory, sessionId, limit,
         })),
       );
       finishPage(result, page);
-      if (serializedBytes(result) <= CTO_CONTEXT_LIMITS.textBudgetBytes) break;
+      if (serializedBytes(result) <= CONTEXT_LIMITS.textBudgetBytes) break;
     }
     if (!scan.complete && !scan.limited) {
       // Budget exhausted before the history was: say so, and make the rest reachable.
@@ -787,8 +786,8 @@ function buildPartItem(row) {
   if (isTool) {
     item.tool = { name: typeof part.tool === "string" ? part.tool : null, status: part.state?.status ?? null };
   }
-  if (byteLen(item.text) > CTO_CONTEXT_LIMITS.partEvidenceMaxBytes) {
-    const fit = fitText(item.text, CTO_CONTEXT_LIMITS.partEvidenceMaxBytes);
+  if (byteLen(item.text) > CONTEXT_LIMITS.partEvidenceMaxBytes) {
+    const fit = fitText(item.text, CONTEXT_LIMITS.partEvidenceMaxBytes);
     item.text = fit.text;
     item.textTruncated = true;
     item.textSourceBytes = fit.sourceBytes;
@@ -798,11 +797,11 @@ function buildPartItem(row) {
 }
 
 const MSG_COLS = "id, time_created, time_updated, role";
-const PART_READ_LIMIT = CTO_CONTEXT_LIMITS.partsPerMessageMax + 1; // +1 detects overflow
+const PART_READ_LIMIT = CONTEXT_LIMITS.partsPerMessageMax + 1; // +1 detects overflow
 // When anchored at a partId, the part window is centered: this many parts on
 // EACH side of the anchor part (+ the part itself) — all keyset reads, never
 // a full unbounded load.
-const PART_ANCHOR_SIDE = Math.floor((CTO_CONTEXT_LIMITS.partsPerMessageMax - 1) / 2);
+const PART_ANCHOR_SIDE = Math.floor((CONTEXT_LIMITS.partsPerMessageMax - 1) / 2);
 
 function messageRecord(row, { anchor = false } = {}) {
   return {
@@ -814,7 +813,7 @@ function messageRecord(row, { anchor = false } = {}) {
   };
 }
 
-export async function ctoAround({ sessionId, messageId, partId, before, after } = {}) {
+export async function contextAround({ sessionId, messageId, partId, before, after } = {}) {
   if (typeof sessionId !== "string" || sessionId === "" || typeof messageId !== "string" || messageId === "") {
     return invalidInput("sessionId and messageId are required source references");
   }
@@ -826,8 +825,8 @@ export async function ctoAround({ sessionId, messageId, partId, before, after } 
   // at most 39 neighbors per request (spec §4.2). `after` absorbs whatever
   // slack `before` could not use, so an over-ask fills the cap when the
   // source allows it.
-  const maxNeighbors = CTO_CONTEXT_LIMITS.aroundMessagesMax - 1;
-  const useBefore = Math.min(clampCount(before ?? CTO_CONTEXT_LIMITS.aroundBeforeDefault, CTO_CONTEXT_LIMITS.aroundBeforeDefault, maxNeighbors), maxNeighbors);
+  const maxNeighbors = CONTEXT_LIMITS.aroundMessagesMax - 1;
+  const useBefore = Math.min(clampCount(before ?? CONTEXT_LIMITS.aroundBeforeDefault, CONTEXT_LIMITS.aroundBeforeDefault, maxNeighbors), maxNeighbors);
 
   const db = await getDb();
   if (!db) return sourceUnavailable();
@@ -861,7 +860,7 @@ export async function ctoAround({ sessionId, messageId, partId, before, after } 
           .all(sessionId, anchorRow.time_created ?? 0, anchorRow.time_created ?? 0, anchorRow.id, useBefore)
       : [];
     const useAfter = Math.min(
-      clampCount(after ?? CTO_CONTEXT_LIMITS.aroundAfterDefault, CTO_CONTEXT_LIMITS.aroundAfterDefault, maxNeighbors),
+      clampCount(after ?? CONTEXT_LIMITS.aroundAfterDefault, CONTEXT_LIMITS.aroundAfterDefault, maxNeighbors),
       maxNeighbors - beforeRows.length,
     );
     const afterRows = useAfter > 0
@@ -915,8 +914,8 @@ export async function ctoAround({ sessionId, messageId, partId, before, after } 
         const fetched = db
           .prepare(`SELECT id, time_created, data FROM ${PART_SQL} WHERE message_id = ? ORDER BY time_created ASC, id ASC LIMIT ?`)
           .all(rec.id, PART_READ_LIMIT);
-        readCapped = fetched.length > CTO_CONTEXT_LIMITS.partsPerMessageMax;
-        itemsSource = readCapped ? fetched.slice(0, CTO_CONTEXT_LIMITS.partsPerMessageMax) : fetched;
+        readCapped = fetched.length > CONTEXT_LIMITS.partsPerMessageMax;
+        itemsSource = readCapped ? fetched.slice(0, CONTEXT_LIMITS.partsPerMessageMax) : fetched;
       }
       rec.parts = [];
       for (const partRow of itemsSource) {
