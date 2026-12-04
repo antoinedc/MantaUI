@@ -2818,8 +2818,8 @@ const agentSuggestions = createAgentSuggestions({
   publish: (evt) => bus.publish(evt),
 });
 const agentsEngine = createAgentsEngine({
-  requestDelivery: requestDeliveryBridge,
   suggestions: agentSuggestions,
+  requestDelivery: requestDeliveryBridge,
   successorOf: (sid) => handoffEngine.successorOf(sid), // a conversation continued after a handoff is one entry in its agent's list
   chainOf: (sid) => handoffEngine.chainOf(sid), // … and deleting it deletes every part of the chain
   projectSummaries: {
