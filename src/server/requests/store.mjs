@@ -362,7 +362,10 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
     precedingAssistantText(sessionId, humanMessageId) {
       const human = get("SELECT created_at FROM request_message_scope WHERE session_id=? AND message_id=? AND type='user'", sessionId, humanMessageId);
       if (!human) return null;
-      const earlier = all("SELECT message_id,type FROM request_message_scope WHERE session_id=? AND (created_at<? OR (created_at=? AND message_id<?)) ORDER BY created_at DESC,message_id DESC LIMIT 50", sessionId, human.created_at, human.created_at, humanMessageId);
+      // Nothing before the enrollment's current boundary: re-enabling tracking moves it forward without clearing earlier rows.
+      const e = enrollmentOf(sessionId);
+      if (!e) return null;
+      const earlier = all("SELECT message_id,type FROM request_message_scope WHERE session_id=? AND created_at>=? AND (created_at<? OR (created_at=? AND message_id<?)) ORDER BY created_at DESC,message_id DESC LIMIT 50", sessionId, e.since_at, human.created_at, human.created_at, humanMessageId);
       for (const m of earlier) {
         if (m.type === "user" && get("SELECT 1 AS x FROM source WHERE message_id=? AND session_id=? AND state='delivered'", m.message_id, sessionId)) return null;
         if (m.type !== "assistant") continue;

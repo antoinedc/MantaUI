@@ -12,12 +12,14 @@ const noBackend = () => refuse("unavailable", "Request tracking is unavailable o
 // fence. Strip exactly that wrapper before the strict parse (anything else around the JSON is still refused there).
 export function unfence(raw) { const m = typeof raw === "string" ? /^\s*```(?:json)?[ \t]*\n([\s\S]*?)\n\s*```\s*$/.exec(raw) : null; return m ? m[1] : raw; }
 
-// The lead's last reply goes to the attribution model as a bounded excerpt: its tail, where a proposal ends up (never split a surrogate pair).
+// The lead's last reply goes to the attribution model as a bounded excerpt: its tail, where a proposal ends up, at most
+// PRECEDING_ASSISTANT_MAX UTF-8 bytes and never splitting a character.
 export function excerpt(text) {
-  if (text.length <= PRECEDING_ASSISTANT_MAX) return text;
-  let tail = text.slice(-PRECEDING_ASSISTANT_MAX);
-  if (/^[\uDC00-\uDFFF]/.test(tail)) tail = tail.slice(1);
-  return tail;
+  const bytes = Buffer.from(text, "utf8");
+  if (bytes.length <= PRECEDING_ASSISTANT_MAX) return text;
+  let start = bytes.length - PRECEDING_ASSISTANT_MAX;
+  while ((bytes[start] & 0xc0) === 0x80) start++; // skip continuation bytes: begin on a character boundary
+  return bytes.subarray(start).toString("utf8");
 }
 
 export function createRequestsEngine({ store = createRequestStore(), oc, origins, resolveScope, classifySession, resolveWriter, generate, hint = () => {}, now = Date.now, warn = console.warn, timeoutMs = 20_000, trackWaitMs = 2_000 } = {}) {

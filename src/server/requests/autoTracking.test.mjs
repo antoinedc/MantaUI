@@ -7,7 +7,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequestStore } from "./store.mjs";
-import { createRequestsEngine, unfence } from "./engine.mjs";
+import { createRequestsEngine, excerpt, unfence } from "./engine.mjs";
 import { createScopeResolver } from "./scope.mjs";
 import { buildHandlers } from "../rpc.mjs";
 import { stubRpcDeps } from "../fixtures/rpcStubDeps.mjs";
@@ -313,4 +313,32 @@ test("the excerpt is the lead's own reply text only, bounded to its last 2 KiB, 
   assert.ok(long.endsWith(excerpt.text), "the tail of the reply is kept: that is where the proposal is");
   assert.ok(!JSON.stringify(seen.at(-1)).includes("TOOL-OUTPUT-SECRET"), "no tool output reaches the attribution model");
   assert.ok(!JSON.stringify(seen.at(-1)).includes("different conversation"));
+});
+
+test("a reply from before the tracking boundary is never the excerpt for the first ask after tracking is re-enabled", async (t) => {
+  const { alpha } = await projects();
+  const seen = [], w = await world(t, { directories: { s: alpha }, script: approving(seen) });
+  const slug = (await w.registry.identify(alpha)).slug;
+  await w.ask("s", "Why didn't the writer retry?", "h1");
+  await w.reply("a1", "s", proposal);
+  w.time += 10; w.store.enroll({ sessionId: "s", projectSlug: slug, enabled: false });
+  w.time += 10;
+  await w.ask("s", "ok", "h2");
+  assert.equal(w.store.enrollment("s").enabled, 1);
+  assert.ok(w.store.enrollment("s").since_at > 1000, "the boundary moved past the old reply");
+  assert.equal(seen.at(-1).source.text, "ok");
+  assert.equal(seen.at(-1).precedingAssistant, undefined, "the pre-boundary reply isn't carried");
+  assert.equal((await w.handlers["requests:conversation"]({ sessionId: "s" })).requests.length, 0, "so the first 'ok' approves nothing");
+});
+
+test("the excerpt is capped at 2,048 UTF-8 bytes, keeps the tail and never splits a character", () => {
+  for (const unit of ["界", "🙂", "é", "a"]) {
+    const text = `start-${unit.repeat(3000)}-end`;
+    const out = excerpt(text);
+    assert.ok(Buffer.byteLength(out) <= 2048, `${unit}: ${Buffer.byteLength(out)} bytes`);
+    assert.ok(Buffer.byteLength(out) > 2048 - 4, `${unit}: keeps as much of the tail as fits`);
+    assert.ok(text.endsWith(out), `${unit}: a true tail`);
+    assert.ok(!out.includes("\uFFFD") && Buffer.from(out, "utf8").toString("utf8") === out, `${unit}: valid text`);
+  }
+  assert.equal(excerpt("short reply"), "short reply");
 });

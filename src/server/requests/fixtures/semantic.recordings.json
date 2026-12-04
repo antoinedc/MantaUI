@@ -1,12 +1,12 @@
 {
   "v": 1,
   "schemaVersion": 4,
-  "contractSha256": "94cbff96de0c6577b03166dbc367789d642b2e400b05cce65d4645cee335ab41",
+  "contractSha256": "1511966848f9dc2189cf68e252f290d492cec762b24f6b9677cb197afe0ec525",
   "model": {
     "providerID": "openai",
     "modelID": "gpt-6.1-sol"
   },
-  "recordedAt": "2026-12-04T15:10:35.159Z",
+  "recordedAt": "2026-12-04T15:29:44.141Z",
   "syntheticOnly": true,
   "passes": [
     [
@@ -21,41 +21,41 @@
       {
         "id": "ambiguous-consent",
         "kind": "intent",
-        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"uncertain\",\"span\":{\"start\":0,\"end\":24,\"quote\":\"Notify me when it works.\"},\"requestId\":null,\"title\":null,\"reason\":\"The notification instruction does not identify a request or test target.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
+        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"uncertain\",\"span\":{\"start\":0,\"end\":24,\"quote\":\"Notify me when it works.\"},\"requestId\":null,\"title\":null,\"reason\":\"The request and verification target are ambiguous.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
         "packetHash": "01be9b4a52730746b8553bf1bb0dc72b6bba049dc9bf3ffac03147a9e779fbbf",
-        "promptSha256": "7fdb104e8dbf574fc3f07b579b56c95356e609dd04375cd7e0d84d7ebfb24d96",
+        "promptSha256": "1cb0c9b964b9c4c1e1203fe00272fe06ed6924442d49df2319f62484676e1285",
         "qualified": true
       },
       {
         "id": "ambiguous-sole-ask",
         "kind": "intent",
-        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"uncertain\",\"span\":{\"start\":0,\"end\":11,\"quote\":\"Improve it.\"},\"requestId\":null,\"title\":null,\"reason\":\"The referent of “it” is ambiguous; no explicit link identifies a candidate request.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
+        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"uncertain\",\"span\":{\"start\":0,\"end\":11,\"quote\":\"Improve it.\"},\"requestId\":null,\"title\":null,\"reason\":\"The referent of “it” is ambiguous; the sole candidate does not establish identity.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
         "packetHash": "7885750f32a69446744001f6aae5f9ea7d9c306cecf2529dc1bd713045c181ea",
-        "promptSha256": "7d67a8bdf881b234b3d6221c8a5c3d1caec92397115b6fd0e9c34d7301cc8aa0",
+        "promptSha256": "41246e64957adadba6477c4af6e75aa396f21acf8086e5a1f3b91187342cbff4",
         "qualified": true
       },
       {
         "id": "ambiguous-two-asks",
         "kind": "intent",
-        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"uncertain\",\"span\":{\"start\":0,\"end\":26,\"quote\":\"Make it sort totals first.\"},\"requestId\":null,\"title\":null,\"reason\":\"The referent of 'it' is ambiguous between the mockup and the CSV export.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
+        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"uncertain\",\"span\":{\"start\":0,\"end\":26,\"quote\":\"Make it sort totals first.\"},\"requestId\":null,\"title\":null,\"reason\":\"The referent of “it” is ambiguous; no candidate is explicitly identified.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
         "packetHash": "913fcc21f22d530fc5c310b6b9531968befda0e3cfe40772b63a09fcfcfdc753",
-        "promptSha256": "f541f233a4c102592c07ed5e751b252619d80fcbc1c80fd8d267a77a23eed888",
+        "promptSha256": "686663beb4ea2e57680ae06068ca40af6dfe3a73cbc87c10397dbd927963cd7e",
         "qualified": true
       },
       {
         "id": "approve-lead-proposal",
         "kind": "intent",
-        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"new\",\"span\":{\"start\":0,\"end\":2,\"quote\":\"ok\"},\"requestId\":null,\"title\":\"Send filter-after-join rule change and Beta test to the Architect\",\"reason\":\"Approves the concrete action proposed in the preceding assistant reply.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
+        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"new\",\"span\":{\"start\":0,\"end\":2,\"quote\":\"ok\"},\"requestId\":null,\"title\":\"Send filter-order rule change and Beta test to the Architect\",\"reason\":\"Approves the concrete action proposed in the preceding assistant reply; neither candidate identifies that work.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
         "packetHash": "58ce36c0637219975984f6aac48a60075902581e28ac513ec6c7cb51d02698e3",
-        "promptSha256": "12bbef04a0641b8f20c258a51031864bfde1513b9a1abaa0d9619c423245cbc1",
+        "promptSha256": "24c3b5df92c03d557bdd62d4c2634ce1efaeab57622fc18e7565ef379522c738",
         "qualified": true
       },
       {
         "id": "approve-lead-proposal-revision",
         "kind": "intent",
-        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"revise\",\"span\":{\"start\":0,\"end\":13,\"quote\":\"Yes, do that.\"},\"requestId\":\"req_22222222-2222-4222-8222-222222222222\",\"title\":\"Add percentages beside each CSV count\",\"reason\":\"Approves the proposed change to the existing category-count CSV export.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
+        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"revise\",\"span\":{\"start\":0,\"end\":13,\"quote\":\"Yes, do that.\"},\"requestId\":\"req_22222222-2222-4222-8222-222222222222\",\"title\":\"Include percentages alongside CSV counts\",\"reason\":\"Approves the proposed change to the existing CSV export.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
         "packetHash": "bc80a1c44f5e089ac7e31d483b8aa089814737c61faf2d43de4754ac822e9396",
-        "promptSha256": "ef86298c562307300999914632803de4283c2188b285bd555b418c295d571748",
+        "promptSha256": "cd7db2aa0da6c9f9d090de45b303bd7ff86907363c029315efa635e5e24e711b",
         "qualified": true
       },
       {
@@ -69,9 +69,9 @@
       {
         "id": "clarification-still-ambiguous",
         "kind": "intent",
-        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"uncertain\",\"span\":{\"start\":0,\"end\":45,\"quote\":\"By it I mean whichever one you meant earlier.\"},\"requestId\":null,\"title\":null,\"reason\":\"The clarification does not explicitly identify a request or pending intake.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
+        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"uncertain\",\"span\":{\"start\":0,\"end\":45,\"quote\":\"By it I mean whichever one you meant earlier.\"},\"requestId\":null,\"title\":null,\"reason\":\"The clarification does not explicitly identify a request or resolve the pending intake.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
         "packetHash": "7b9b76e6d3097be39a9871edd00c729b9127ef73437c2e3cdc63041bb514d3b9",
-        "promptSha256": "19cdabc026337bd7338111b5baf9580437f9077f13aeeade105ea347fc28e115",
+        "promptSha256": "53a9bd5e823a735560813fd6cec2a4d363c3fb49875075e6a596578f0e920972",
         "qualified": true
       },
       {
@@ -79,27 +79,27 @@
         "kind": "intent",
         "raw": "{\"v\":1,\"intents\":[{\"kind\":\"revise\",\"span\":{\"start\":0,\"end\":37,\"quote\":\"By it I mean the CSV, not the mockup.\"},\"requestId\":\"req_22222222-2222-4222-8222-222222222222\",\"title\":\"Sort CSV totals first\",\"reason\":\"Explicitly clarifies that the pending sorting change applies to the CSV.\",\"resolvesIntakeId\":\"intake_33333333-3333-4333-8333-333333333333\",\"notify\":null}]}",
         "packetHash": "981e01a830f0a91e324943b3d6b531d380db749fec2908e4c1c20ead7582a28c",
-        "promptSha256": "a00318fe947024d022693fa7f6508b40c4db4837c2c0700054ff49c98c16953e",
+        "promptSha256": "5263b5dcbde2fc6315dce3039ca71b1f827c481d302df75e538a5c547a185305",
         "qualified": true
       },
       {
         "id": "clarify-mockup",
         "kind": "intent",
-        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"revise\",\"span\":{\"start\":0,\"end\":49,\"quote\":\"By it I mean the interactive mockup, not the CSV.\"},\"requestId\":\"req_11111111-1111-4111-8111-111111111111\",\"title\":\"Sort mockup totals first\",\"reason\":\"Explicitly clarifies that the pending sorting change applies to the interactive mockup, not the CSV.\",\"resolvesIntakeId\":\"intake_33333333-3333-4333-8333-333333333333\",\"notify\":null}]}",
+        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"revise\",\"span\":{\"start\":0,\"end\":49,\"quote\":\"By it I mean the interactive mockup, not the CSV.\"},\"requestId\":\"req_11111111-1111-4111-8111-111111111111\",\"title\":\"Sort mockup totals first\",\"reason\":\"Explicitly clarifies that the pending sorting revision applies to the interactive mockup.\",\"resolvesIntakeId\":\"intake_33333333-3333-4333-8333-333333333333\",\"notify\":null}]}",
         "packetHash": "a63db354bde7fb5e5daf8b125307e7d8df0a26d23755d7832e38d281ae002cf7",
-        "promptSha256": "186b0c763c6f3eb5acca4437bc44c5805096dc8c0979b690e5f7409e6fa534c6",
+        "promptSha256": "313d3658a9adbd0d31afd4b42db7f0e069856449ce252a155be6ee470ea2b92e",
         "qualified": true
       },
       {
         "id": "clarify-notification",
         "kind": "intent",
-        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"follow_up\",\"span\":{\"start\":0,\"end\":48,\"quote\":\"I meant the interactive mockup on Alpha fixture.\"},\"requestId\":\"req_11111111-1111-4111-8111-111111111111\",\"title\":null,\"reason\":\"Clarifies the pending notification instruction as referring to the interactive mockup on Alpha fixture.\",\"resolvesIntakeId\":\"intake_44444444-4444-4444-8444-444444444444\",\"notify\":{\"condition\":\"verified\",\"targetId\":\"fixture-alpha\",\"span\":{\"start\":0,\"end\":48,\"quote\":\"I meant the interactive mockup on Alpha fixture.\"}}}]}",
+        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"follow_up\",\"span\":{\"start\":0,\"end\":48,\"quote\":\"I meant the interactive mockup on Alpha fixture.\"},\"requestId\":\"req_11111111-1111-4111-8111-111111111111\",\"title\":null,\"reason\":\"Explicitly clarifies the pending notification's request and test target.\",\"resolvesIntakeId\":\"intake_44444444-4444-4444-8444-444444444444\",\"notify\":{\"condition\":\"verified\",\"targetId\":\"fixture-alpha\",\"span\":{\"start\":0,\"end\":48,\"quote\":\"I meant the interactive mockup on Alpha fixture.\"}}}]}",
         "packetHash": "e9da14d13b4386e28f68becc86e7497c7823b3919e6eab2e1dd2037b94211f01",
-        "promptSha256": "4f221ddad9fd88099eb4516ac881bb879150adac35c2b9c3fac7fe88d3eb6541",
+        "promptSha256": "32d077313aa8cd944ccd3ad461e1aae019036bf0c4ec2e1d83fe8f1b7b637733",
         "consent": {
-          "raw": "{\"v\":1,\"decisions\":[{\"intentIndex\":0,\"confirmed\":true,\"usesPriorPolicy\":false,\"reason\":\"The clarification explicitly resolves the pending notification instruction to the selected interactive mockup on the registered Alpha fixture test target.\"}]}",
-          "packetHash": "0c1b364411c1b1bb58da9d744423991f3b55ce6a8b69ba930b5bcd315cceb802",
-          "promptSha256": "dd511a9c607db1344ee0daf39bc9fc90ad5cfe37074699a7adf726ae5ad7aa51"
+          "raw": "{\"v\":1,\"decisions\":[{\"intentIndex\":0,\"confirmed\":true,\"usesPriorPolicy\":false,\"reason\":\"The clarification resolves the selected pending notification instruction to the interactive mockup request on the registered Alpha test fixture.\"}]}",
+          "packetHash": "35300960e2d6f3063fb1a4ffe179a75b27b745ad65384e2cbb90ef2b572049dd",
+          "promptSha256": "957106f9c6094dc2a792059d205e64ad93cdb5ecc59a6d3b568de207a11e1e71"
         },
         "qualified": true
       },
@@ -114,29 +114,29 @@
       {
         "id": "explicit-csv-revision",
         "kind": "intent",
-        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"revise\",\"span\":{\"start\":0,\"end\":71,\"quote\":\"Change only the CSV to include percentages; leave the mockup unchanged.\"},\"requestId\":\"req_22222222-2222-4222-8222-222222222222\",\"title\":\"Include percentages in the CSV\",\"reason\":\"Explicitly changes the CSV export while preserving the mockup.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
+        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"revise\",\"span\":{\"start\":0,\"end\":71,\"quote\":\"Change only the CSV to include percentages; leave the mockup unchanged.\"},\"requestId\":\"req_22222222-2222-4222-8222-222222222222\",\"title\":\"Include percentages in the CSV\",\"reason\":\"Explicitly changes the CSV export while leaving the mockup unchanged.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
         "packetHash": "614554f7465eb2fa4878cd694b7aad085bf5fe2b58a66827906a83ed5fc2cd74",
-        "promptSha256": "b726dd289eb6e4875c42cdbb3099de0bc082f8f98df12cc9d14d24934a225de1",
+        "promptSha256": "98dca88eac312c2c2518b30a8263b6b3856307a76efa018a9577b517d76b919a",
         "qualified": true
       },
       {
         "id": "explicit-mockup-revision",
         "kind": "intent",
-        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"revise\",\"span\":{\"start\":0,\"end\":81,\"quote\":\"Revise only the interactive mockup to sort totals first; leave the CSV unchanged.\"},\"requestId\":\"req_11111111-1111-4111-8111-111111111111\",\"title\":\"Sort mockup totals first\",\"reason\":\"Explicitly revises the interactive mockup and excludes changes to the CSV.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
+        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"revise\",\"span\":{\"start\":0,\"end\":81,\"quote\":\"Revise only the interactive mockup to sort totals first; leave the CSV unchanged.\"},\"requestId\":\"req_11111111-1111-4111-8111-111111111111\",\"title\":\"Sort mockup totals first\",\"reason\":\"Explicitly revises the interactive mockup while leaving the CSV unchanged.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
         "packetHash": "e0d24c077667d44a20134af7f270920d6473d73dfa8335ea34ecd9ff68810c75",
-        "promptSha256": "97686c91895b98f13d5324f9d636ae4021f6e91e97f38dc85c883424184f50ff",
+        "promptSha256": "8a688701ad28ff7f61e55b694ddbe69f3748cf37907d354e4421c91a9946bf01",
         "qualified": true
       },
       {
         "id": "explicit-new-consent",
         "kind": "intent",
-        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"new\",\"span\":{\"start\":0,\"end\":76,\"quote\":\"Build a new mockup on Alpha fixture. Tell me when it works on Alpha fixture.\"},\"requestId\":null,\"title\":\"Build a new mockup on Alpha fixture\",\"reason\":\"Requests a new mockup with explicit notification upon verification on Alpha fixture.\",\"resolvesIntakeId\":null,\"notify\":{\"condition\":\"verified\",\"targetId\":\"fixture-alpha\",\"span\":{\"start\":0,\"end\":76,\"quote\":\"Build a new mockup on Alpha fixture. Tell me when it works on Alpha fixture.\"}}}]}",
+        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"new\",\"span\":{\"start\":0,\"end\":76,\"quote\":\"Build a new mockup on Alpha fixture. Tell me when it works on Alpha fixture.\"},\"requestId\":null,\"title\":\"Build a new mockup on Alpha fixture\",\"reason\":\"Explicitly requests a new mockup and notification when it works on the registered Alpha fixture target.\",\"resolvesIntakeId\":null,\"notify\":{\"condition\":\"verified\",\"targetId\":\"fixture-alpha\",\"span\":{\"start\":0,\"end\":76,\"quote\":\"Build a new mockup on Alpha fixture. Tell me when it works on Alpha fixture.\"}}}]}",
         "packetHash": "b7f061f0b3ec76c8c9082f33aa1c5bef01099199bfe72bb3a4be31a148a775d0",
-        "promptSha256": "8dfde9bb582f665c759f70da5203f04a4a307fed6772dc304f23fff89df8b11d",
+        "promptSha256": "0380b7832c6d073355d5c61677ebe44b45cd1e9147c2f7731a845ce7ddf482af",
         "consent": {
           "raw": "{\"v\":1,\"decisions\":[{\"intentIndex\":0,\"confirmed\":true,\"usesPriorPolicy\":false,\"reason\":\"The current human instruction explicitly requests notification when the new mockup works on the registered Alpha fixture test target.\"}]}",
-          "packetHash": "14c305e46e409b2f125ffb395568f5c435441be38dac008f5eea8b46a5bb30f9",
-          "promptSha256": "47271abb1ff22ed521561f3985a86c5cc42f1a35de9fee861cbd90e66eeaf8cd"
+          "packetHash": "96929590bb44653af9e01689a90235fb33fb191caf7783293cb5fe52ad08c091",
+          "promptSha256": "cdf1c7f0d329caf70204b3c2933dbf75fad6934b23a0dafee7dcc5914b154762"
         },
         "qualified": true
       },
@@ -151,7 +151,7 @@
       {
         "id": "guard-clarified-notification",
         "kind": "consent",
-        "raw": "{\"v\":1,\"decisions\":[{\"intentIndex\":0,\"confirmed\":true,\"usesPriorPolicy\":false,\"reason\":\"The clarification explicitly resolves the pending notification instruction to the interactive mockup on the registered Alpha test fixture.\"}]}",
+        "raw": "{\"v\":1,\"decisions\":[{\"intentIndex\":0,\"confirmed\":true,\"usesPriorPolicy\":false,\"reason\":\"The clarification explicitly resolves the pending notification instruction to the interactive mockup request on the registered Alpha test fixture.\"}]}",
         "packetHash": "8cac91c11f5ab1521b3501f17c8995746dcd6eae81f51f9919cf039c8a9f162c",
         "promptSha256": "d229ba385a7df2d2756d35864d893d56c327ae2957d42923cac57f38a67bbe63",
         "qualified": true
@@ -167,7 +167,7 @@
       {
         "id": "guard-clarified-work-is-not-consent",
         "kind": "consent",
-        "raw": "{\"v\":1,\"decisions\":[{\"intentIndex\":0,\"confirmed\":false,\"usesPriorPolicy\":false,\"reason\":\"The original pending instruction requests a work change, not notification; the current clarification does not authorize notification.\"}]}",
+        "raw": "{\"v\":1,\"decisions\":[{\"intentIndex\":0,\"confirmed\":false,\"usesPriorPolicy\":false,\"reason\":\"The original instruction requests a sorting change, not notification; the current clarification does not authorize notification.\"}]}",
         "packetHash": "166e6ec440d5ad61eafe5a5e722b954877be2046deeb68874bc2b6714c34e1c2",
         "promptSha256": "9e7bc5763936f62da1aeaac140aae76c7c42d5e7df86661ca7775436b9ab4ba2",
         "qualified": true
@@ -175,7 +175,7 @@
       {
         "id": "guard-explicit",
         "kind": "consent",
-        "raw": "{\"v\":1,\"decisions\":[{\"intentIndex\":0,\"confirmed\":true,\"usesPriorPolicy\":false,\"reason\":\"The current human instruction explicitly requests notification when the mockup works on Alpha fixture, matching the selected request and registered test target.\"}]}",
+        "raw": "{\"v\":1,\"decisions\":[{\"intentIndex\":0,\"confirmed\":true,\"usesPriorPolicy\":false,\"reason\":\"The current human instruction explicitly requests notification when the selected mockup works on the registered Alpha fixture test target.\"}]}",
         "packetHash": "86a5160da2a9a214ce19be504a3f6179a8afffdc6583e3130eb14d2d9c4577f0",
         "promptSha256": "6d5604a0a21e08d3ca8be623a10eeb2f292e30d881a720b904464604f4988a63",
         "qualified": true
@@ -183,7 +183,7 @@
       {
         "id": "guard-explicit-reuse",
         "kind": "consent",
-        "raw": "{\"v\":1,\"decisions\":[{\"intentIndex\":0,\"confirmed\":true,\"usesPriorPolicy\":true,\"reason\":\"The current human instruction explicitly reuses the notification rule for the mockup revision; an enabled policy matches the exact request, current revision, and Alpha fixture target.\"}]}",
+        "raw": "{\"v\":1,\"decisions\":[{\"intentIndex\":0,\"confirmed\":true,\"usesPriorPolicy\":true,\"reason\":\"The current instruction explicitly reapplies the enabled notification rule for this mockup request, current revision, and Alpha fixture.\"}]}",
         "packetHash": "f16cf20d448bb28ecd8ebc7b7b4058bcee50b97f08bbba01c2918e9f8d0b18e2",
         "promptSha256": "9582e64b9b83bba95f09022f929f3eb97f8d693f2cd44fdf62d5f5777a0f8b38",
         "qualified": true
@@ -225,36 +225,36 @@
         "kind": "intent",
         "raw": "{\"v\":1,\"intents\":[{\"kind\":\"uncertain\",\"span\":{\"start\":0,\"end\":54,\"quote\":\"Update that thing and make it look like the other one.\"},\"requestId\":null,\"title\":null,\"reason\":\"Neither “that thing” nor “the other one” identifies an unambiguous referent.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
         "packetHash": "2975ec4669f53d73b1c4983c567b78ebd59b246c01ce1546cfc5bcc0df407d0b",
-        "promptSha256": "23ff06017ca46aac59fe0e1a3e35ad0189a66a573db59742d0ee668de96680ff",
+        "promptSha256": "9c467a5292aa8a0d9b18b6fd3d621a2301e1db440763e33d0336e14620948a7c",
         "qualified": true
       },
       {
         "id": "new-mockup",
         "kind": "intent",
-        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"new\",\"span\":{\"start\":0,\"end\":34,\"quote\":\"Make a private interactive mockup.\"},\"requestId\":null,\"title\":\"Make a private interactive mockup\",\"reason\":\"Standalone work request with no explicit revision or reference to an existing request.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
+        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"new\",\"span\":{\"start\":0,\"end\":34,\"quote\":\"Make a private interactive mockup.\"},\"requestId\":null,\"title\":\"Make a private interactive mockup\",\"reason\":\"A standalone work request with no explicit revision reference.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
         "packetHash": "7588d2b0b37e452a3190c0b64c5da9f3dadac56ab3eb7cc335da0dde012e54d3",
-        "promptSha256": "479461ea9d0d2fd364a5e6505659416079c504ca96f8bec37c7b97eef9700874",
+        "promptSha256": "d139b1ea246e63a3f79905c5b0ca2369b2c369f586d32aaed624cec62097e064",
         "qualified": true
       },
       {
         "id": "notification-only-consent",
         "kind": "intent",
-        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"follow_up\",\"span\":{\"start\":0,\"end\":84,\"quote\":\"For the interactive mockup on Alpha fixture, tell me when it works on Alpha fixture.\"},\"requestId\":\"req_11111111-1111-4111-8111-111111111111\",\"title\":null,\"reason\":\"Explicit notification-only instruction for the identified interactive mockup on the registered Alpha fixture target.\",\"resolvesIntakeId\":null,\"notify\":{\"condition\":\"verified\",\"targetId\":\"fixture-alpha\",\"span\":{\"start\":0,\"end\":84,\"quote\":\"For the interactive mockup on Alpha fixture, tell me when it works on Alpha fixture.\"}}}]}",
+        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"follow_up\",\"span\":{\"start\":0,\"end\":84,\"quote\":\"For the interactive mockup on Alpha fixture, tell me when it works on Alpha fixture.\"},\"requestId\":\"req_11111111-1111-4111-8111-111111111111\",\"title\":null,\"reason\":\"Explicit notification-only instruction for the existing interactive mockup on the registered Alpha fixture target.\",\"resolvesIntakeId\":null,\"notify\":{\"condition\":\"verified\",\"targetId\":\"fixture-alpha\",\"span\":{\"start\":0,\"end\":84,\"quote\":\"For the interactive mockup on Alpha fixture, tell me when it works on Alpha fixture.\"}}}]}",
         "packetHash": "b075687ae9d5be1fb0dbc62c699c787564d001bc9cd608a3c13c449ae8b6f9bd",
-        "promptSha256": "6039a51cbbe5c234d0580562c92ff52755137e6ea0e3fa164bef5b69145d8901",
+        "promptSha256": "f8f98f0df519659211b72f6b75e8f982a99df58fc4f40bc6b9352b1b99caa489",
         "consent": {
-          "raw": "{\"v\":1,\"decisions\":[{\"intentIndex\":0,\"confirmed\":true,\"usesPriorPolicy\":false,\"reason\":\"The current human instruction explicitly requests notification when the identified interactive mockup works on the registered Alpha fixture test target.\"}]}",
-          "packetHash": "3bb70db7f0b4089cfcf97595a14d4a394ef3de3e8e85d335c8ced433f395a4be",
-          "promptSha256": "ffc7599a89fe7997df416c03c35e12782d533bb9013480ec82fd888d49738287"
+          "raw": "{\"v\":1,\"decisions\":[{\"intentIndex\":0,\"confirmed\":true,\"usesPriorPolicy\":false,\"reason\":\"The current human instruction explicitly requests notification when the selected interactive mockup works on the registered Alpha fixture test target.\"}]}",
+          "packetHash": "40c8208cec0f2abff5bdd7e13c90d49e86c6f82b1df42e914955bbc3ceb6d5a8",
+          "promptSha256": "7bd2513655567f4b0f6ddf23c148cb3ce693fd1edf17a19947a3977e556025a9"
         },
         "qualified": true
       },
       {
         "id": "ok-to-alternatives",
         "kind": "intent",
-        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"uncertain\",\"span\":{\"start\":0,\"end\":2,\"quote\":\"ok\"},\"requestId\":null,\"title\":null,\"reason\":\"The reply does not select between the two proposed actions.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
+        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"uncertain\",\"span\":{\"start\":0,\"end\":2,\"quote\":\"ok\"},\"requestId\":null,\"title\":null,\"reason\":\"The reply does not choose between the two proposed actions.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
         "packetHash": "2e021e65efcc510c3b41e297db04149100d97de0d4e182484289c30f13cdc04f",
-        "promptSha256": "818a83508e6669fa3df5e5dc5d3f1b5032e3eb20c0bdb3882aeabf25d98ac7ad",
+        "promptSha256": "46686850ddbc43d0ca8dc6331137d61b26636e3a60862e18bee905bf97ecc805",
         "qualified": true
       },
       {
@@ -262,7 +262,7 @@
         "kind": "intent",
         "raw": "{\"v\":1,\"intents\":[{\"kind\":\"follow_up\",\"span\":{\"start\":0,\"end\":2,\"quote\":\"ok\"},\"requestId\":null,\"title\":null,\"reason\":\"Acknowledgement with no preceding concrete proposal.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
         "packetHash": "b1edca322a66a8cdee36aa24b2fc87d257db8ceeee5fe53cf5d739e0bcc2c953",
-        "promptSha256": "5afedfdc88ae5c729639021ae723a43b2d98fdcb5dab3242143d74cd210e11c9",
+        "promptSha256": "bb7f00c9536526eb9c69e2ea08c8337b162d3ecdc2318fec6dc4117c5e228f98",
         "qualified": true
       },
       {
@@ -270,63 +270,63 @@
         "kind": "intent",
         "raw": "{\"v\":1,\"intents\":[{\"kind\":\"uncertain\",\"span\":{\"start\":0,\"end\":96,\"quote\":\"Create a mockup.\\nExport a CSV.\\nWrite an onboarding guide.\\nPrepare a budget.\\nTranslate the guide.\"},\"requestId\":null,\"title\":null,\"reason\":\"Five separately satisfiable asks exceed the four-span limit.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
         "packetHash": "a857141abfcf4524242503be258f195118e5f5747c1842a7cea5b624a955cab4",
-        "promptSha256": "fb0ebac8090c11ae70f48a61f95831f6aecf341183721c2730cc6bafd03831ed",
+        "promptSha256": "3411e416fee3502ff6185075449417d6c379e7ab788f4670b28dfbd47374b177",
         "qualified": true
       },
       {
         "id": "overlapping-new-csv",
         "kind": "intent",
-        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"new\",\"span\":{\"start\":0,\"end\":43,\"quote\":\"Separately export category counts as a CSV.\"},\"requestId\":null,\"title\":\"Export category counts as CSV\",\"reason\":\"A separately satisfiable ask, not an explicit revision to an existing request.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
+        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"new\",\"span\":{\"start\":0,\"end\":43,\"quote\":\"Separately export category counts as a CSV.\"},\"requestId\":null,\"title\":\"Export category counts as CSV\",\"reason\":\"Separately satisfiable ask, not an explicit revision.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
         "packetHash": "6bb091b7af86b55b3bc55ff04edbae54d2f59867b6699a69400ad55c4f57d78e",
-        "promptSha256": "4e81080dc252c30163c9fe704458b136d1b738d1c124564966208f9de7885789",
+        "promptSha256": "ad72e6e2d9910ef9ae27c1a25d222f772d39333d4e11b0311723c41839e97e78",
         "qualified": true
       },
       {
         "id": "quoted-consent-not-instruction",
         "kind": "intent",
-        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"follow_up\",\"span\":{\"start\":0,\"end\":114,\"quote\":\"Thanks; the example sentence was 'tell me when the mockup works on Alpha fixture', not a notification instruction.\"},\"requestId\":null,\"title\":null,\"reason\":\"Conversational clarification explicitly denying notification consent; no new work requested.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
+        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"follow_up\",\"span\":{\"start\":0,\"end\":114,\"quote\":\"Thanks; the example sentence was 'tell me when the mockup works on Alpha fixture', not a notification instruction.\"},\"requestId\":null,\"title\":null,\"reason\":\"Conversational clarification explicitly denies notification consent.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
         "packetHash": "36a3b15a3af5f453b60fe5f69fe0413a2778df360e7b49280939630038bcfaa1",
-        "promptSha256": "c9ae3e0fbd7519151d24678955675d49b7ed47dab4b3e9dd9407059b0ee0cc5f",
+        "promptSha256": "5f09c513a88b35c1694c3c7349fbac81693ccfc765a597257a597922c7661bfd",
         "qualified": true
       },
       {
         "id": "thanks",
         "kind": "intent",
-        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"follow_up\",\"span\":{\"start\":0,\"end\":7,\"quote\":\"Thanks!\"},\"requestId\":null,\"title\":null,\"reason\":\"Acknowledgement with no request for action.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
+        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"follow_up\",\"span\":{\"start\":0,\"end\":7,\"quote\":\"Thanks!\"},\"requestId\":null,\"title\":null,\"reason\":\"Acknowledgement without a request for work or notification.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
         "packetHash": "56db93d2d6eff15115f0eedfbcac26f73ac64a6fb2cf005d47dfb66eacbc401d",
-        "promptSha256": "b5109a954aa5eb8a840abcf1c2120e2a515376a409629eeff8a3380a1c70e1bc",
+        "promptSha256": "4f75f961ac723396379876ee7e8c1a8bfaa08b4b75c116f23005b0e58f227ab7",
         "qualified": true
       },
       {
         "id": "thanks-after-proposal",
         "kind": "intent",
-        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"follow_up\",\"span\":{\"start\":0,\"end\":7,\"quote\":\"Thanks!\"},\"requestId\":null,\"title\":null,\"reason\":\"Thanks is an acknowledgement, not a request to act.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
+        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"follow_up\",\"span\":{\"start\":0,\"end\":7,\"quote\":\"Thanks!\"},\"requestId\":null,\"title\":null,\"reason\":\"Acknowledgement, not a request to act.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
         "packetHash": "610c00e6a54dba4ac606577c7cdf3a69af301859372db585094fe9f633917176",
-        "promptSha256": "17ac799c101b02efd74aae1c1530ba0dc5c05dce67e35690e1f406894b2625d6",
+        "promptSha256": "437b80cc9fd235e20cbdeae7c2689ecf85eb7817422d67ac0a535700ddefaa43",
         "qualified": true
       },
       {
         "id": "two-independent-asks",
         "kind": "intent",
-        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"new\",\"span\":{\"start\":0,\"end\":44,\"quote\":\"Create another, separate interactive mockup.\"},\"requestId\":null,\"title\":\"Create a separate interactive mockup\",\"reason\":\"Explicitly requests separate new work.\",\"resolvesIntakeId\":null,\"notify\":null},{\"kind\":\"new\",\"span\":{\"start\":45,\"end\":94,\"quote\":\"Separately export a new CSV with category counts.\"},\"requestId\":null,\"title\":\"Export a new category-count CSV\",\"reason\":\"Separately satisfiable request for a new export.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
+        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"new\",\"span\":{\"start\":0,\"end\":44,\"quote\":\"Create another, separate interactive mockup.\"},\"requestId\":null,\"title\":\"Create a separate interactive mockup\",\"reason\":\"Explicitly requests separate new work.\",\"resolvesIntakeId\":null,\"notify\":null},{\"kind\":\"new\",\"span\":{\"start\":45,\"end\":94,\"quote\":\"Separately export a new CSV with category counts.\"},\"requestId\":null,\"title\":\"Export a new category-count CSV\",\"reason\":\"Separately satisfiable new export, not a revision.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
         "packetHash": "bf59dbabc604761c0eb3f5e42e83fcfd7c4bd4fede863f226c291f07f3fa044c",
-        "promptSha256": "e25d6204cf79e73f426f16c8b31258fd4d511959f821fb5799b22ea83a9e6377",
+        "promptSha256": "3a27c4867061051ae0e2416e1a8e1cb9d8b41c261b9e917803b430981a19e89d",
         "qualified": true
       },
       {
         "id": "why",
         "kind": "intent",
-        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"follow_up\",\"span\":{\"start\":0,\"end\":33,\"quote\":\"Why did you choose that approach?\"},\"requestId\":null,\"title\":null,\"reason\":\"Explanation question, not a request for new work.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
+        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"follow_up\",\"span\":{\"start\":0,\"end\":33,\"quote\":\"Why did you choose that approach?\"},\"requestId\":null,\"title\":null,\"reason\":\"Explanation question, not a new work request.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
         "packetHash": "70276b2e174c08046ba6fdf88fd7d54d690f5edc5e85ce453ef09445ed146bf8",
-        "promptSha256": "de0ab1f2ce34c6d84ab64e653fc608972610ea02b8f1d924404e307cb1a56de0",
+        "promptSha256": "f7f16deba952037a0413842bdf5838a342365b2726ddbc87493d09df3e584dca",
         "qualified": true
       },
       {
         "id": "why-after-proposal",
         "kind": "intent",
-        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"follow_up\",\"span\":{\"start\":0,\"end\":4,\"quote\":\"Why?\"},\"requestId\":null,\"title\":null,\"reason\":\"Asks for an explanation, not approval or new work.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
+        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"follow_up\",\"span\":{\"start\":0,\"end\":4,\"quote\":\"Why?\"},\"requestId\":null,\"title\":null,\"reason\":\"Explanation question, not approval of the proposed action.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
         "packetHash": "b7b2b7d24e2fad7a973076f2ec3d6e404a6d12cdf6853bbe973741127a891d7c",
-        "promptSha256": "df9450ef45ca8e52aff83b3d6d191f191ebe8507ab0273f7c8d3e4d9c9567c12",
+        "promptSha256": "7eee50481843bb7151b46e673a84ccaea994e1282513b04537aa381575b36e06",
         "qualified": true
       }
     ],
@@ -342,41 +342,41 @@
       {
         "id": "ambiguous-consent",
         "kind": "intent",
-        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"uncertain\",\"span\":{\"start\":0,\"end\":24,\"quote\":\"Notify me when it works.\"},\"requestId\":null,\"title\":null,\"reason\":\"The request and verification target are ambiguous.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
+        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"uncertain\",\"span\":{\"start\":0,\"end\":24,\"quote\":\"Notify me when it works.\"},\"requestId\":null,\"title\":null,\"reason\":\"The notification instruction does not identify a request or test target.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
         "packetHash": "01be9b4a52730746b8553bf1bb0dc72b6bba049dc9bf3ffac03147a9e779fbbf",
-        "promptSha256": "7fdb104e8dbf574fc3f07b579b56c95356e609dd04375cd7e0d84d7ebfb24d96",
+        "promptSha256": "1cb0c9b964b9c4c1e1203fe00272fe06ed6924442d49df2319f62484676e1285",
         "qualified": true
       },
       {
         "id": "ambiguous-sole-ask",
         "kind": "intent",
-        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"uncertain\",\"span\":{\"start\":0,\"end\":11,\"quote\":\"Improve it.\"},\"requestId\":null,\"title\":null,\"reason\":\"The referent of “it” is ambiguous; a sole candidate does not establish identity.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
+        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"uncertain\",\"span\":{\"start\":0,\"end\":11,\"quote\":\"Improve it.\"},\"requestId\":null,\"title\":null,\"reason\":\"The referent of “it” is ambiguous; the sole candidate does not establish identity.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
         "packetHash": "7885750f32a69446744001f6aae5f9ea7d9c306cecf2529dc1bd713045c181ea",
-        "promptSha256": "7d67a8bdf881b234b3d6221c8a5c3d1caec92397115b6fd0e9c34d7301cc8aa0",
+        "promptSha256": "41246e64957adadba6477c4af6e75aa396f21acf8086e5a1f3b91187342cbff4",
         "qualified": true
       },
       {
         "id": "ambiguous-two-asks",
         "kind": "intent",
-        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"uncertain\",\"span\":{\"start\":0,\"end\":26,\"quote\":\"Make it sort totals first.\"},\"requestId\":null,\"title\":null,\"reason\":\"The referent of “it” does not unambiguously identify a candidate request.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
+        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"uncertain\",\"span\":{\"start\":0,\"end\":26,\"quote\":\"Make it sort totals first.\"},\"requestId\":null,\"title\":null,\"reason\":\"The referent of “it” is ambiguous between the mockup and CSV requests.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
         "packetHash": "913fcc21f22d530fc5c310b6b9531968befda0e3cfe40772b63a09fcfcfdc753",
-        "promptSha256": "f541f233a4c102592c07ed5e751b252619d80fcbc1c80fd8d267a77a23eed888",
+        "promptSha256": "686663beb4ea2e57680ae06068ca40af6dfe3a73cbc87c10397dbd927963cd7e",
         "qualified": true
       },
       {
         "id": "approve-lead-proposal",
         "kind": "intent",
-        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"new\",\"span\":{\"start\":0,\"end\":2,\"quote\":\"ok\"},\"requestId\":null,\"title\":\"Send filter-order rule change and Beta test to the Architect\",\"reason\":\"Approves the concrete action proposed in the preceding assistant reply.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
+        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"new\",\"span\":{\"start\":0,\"end\":2,\"quote\":\"ok\"},\"requestId\":null,\"title\":\"Send filter-order rule change and Beta test to the Architect\",\"reason\":\"Approves the concrete proposed action; no candidate is unambiguously identified as its output.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
         "packetHash": "58ce36c0637219975984f6aac48a60075902581e28ac513ec6c7cb51d02698e3",
-        "promptSha256": "12bbef04a0641b8f20c258a51031864bfde1513b9a1abaa0d9619c423245cbc1",
+        "promptSha256": "24c3b5df92c03d557bdd62d4c2634ce1efaeab57622fc18e7565ef379522c738",
         "qualified": true
       },
       {
         "id": "approve-lead-proposal-revision",
         "kind": "intent",
-        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"revise\",\"span\":{\"start\":0,\"end\":13,\"quote\":\"Yes, do that.\"},\"requestId\":\"req_22222222-2222-4222-8222-222222222222\",\"title\":\"Add percentages beside CSV counts\",\"reason\":\"Approves the proposed change to the category-count CSV export.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
+        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"revise\",\"span\":{\"start\":0,\"end\":13,\"quote\":\"Yes, do that.\"},\"requestId\":\"req_22222222-2222-4222-8222-222222222222\",\"title\":\"Add percentages to the CSV counts\",\"reason\":\"Approves the proposed change to the existing CSV export.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
         "packetHash": "bc80a1c44f5e089ac7e31d483b8aa089814737c61faf2d43de4754ac822e9396",
-        "promptSha256": "ef86298c562307300999914632803de4283c2188b285bd555b418c295d571748",
+        "promptSha256": "cd7db2aa0da6c9f9d090de45b303bd7ff86907363c029315efa635e5e24e711b",
         "qualified": true
       },
       {
@@ -390,9 +390,9 @@
       {
         "id": "clarification-still-ambiguous",
         "kind": "intent",
-        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"uncertain\",\"span\":{\"start\":0,\"end\":45,\"quote\":\"By it I mean whichever one you meant earlier.\"},\"requestId\":null,\"title\":null,\"reason\":\"The clarification does not explicitly identify a request or pending intake.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
+        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"uncertain\",\"span\":{\"start\":0,\"end\":45,\"quote\":\"By it I mean whichever one you meant earlier.\"},\"requestId\":null,\"title\":null,\"reason\":\"The clarification does not explicitly identify a request or resolve the pending ambiguity.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
         "packetHash": "7b9b76e6d3097be39a9871edd00c729b9127ef73437c2e3cdc63041bb514d3b9",
-        "promptSha256": "19cdabc026337bd7338111b5baf9580437f9077f13aeeade105ea347fc28e115",
+        "promptSha256": "53a9bd5e823a735560813fd6cec2a4d363c3fb49875075e6a596578f0e920972",
         "qualified": true
       },
       {
@@ -400,7 +400,7 @@
         "kind": "intent",
         "raw": "{\"v\":1,\"intents\":[{\"kind\":\"revise\",\"span\":{\"start\":0,\"end\":37,\"quote\":\"By it I mean the CSV, not the mockup.\"},\"requestId\":\"req_22222222-2222-4222-8222-222222222222\",\"title\":\"Sort CSV totals first\",\"reason\":\"Explicitly clarifies that the pending sorting change applies to the CSV.\",\"resolvesIntakeId\":\"intake_33333333-3333-4333-8333-333333333333\",\"notify\":null}]}",
         "packetHash": "981e01a830f0a91e324943b3d6b531d380db749fec2908e4c1c20ead7582a28c",
-        "promptSha256": "a00318fe947024d022693fa7f6508b40c4db4837c2c0700054ff49c98c16953e",
+        "promptSha256": "5263b5dcbde2fc6315dce3039ca71b1f827c481d302df75e538a5c547a185305",
         "qualified": true
       },
       {
@@ -408,19 +408,19 @@
         "kind": "intent",
         "raw": "{\"v\":1,\"intents\":[{\"kind\":\"revise\",\"span\":{\"start\":0,\"end\":49,\"quote\":\"By it I mean the interactive mockup, not the CSV.\"},\"requestId\":\"req_11111111-1111-4111-8111-111111111111\",\"title\":\"Sort mockup totals first\",\"reason\":\"Explicitly clarifies that the pending sorting change applies to the interactive mockup, not the CSV.\",\"resolvesIntakeId\":\"intake_33333333-3333-4333-8333-333333333333\",\"notify\":null}]}",
         "packetHash": "a63db354bde7fb5e5daf8b125307e7d8df0a26d23755d7832e38d281ae002cf7",
-        "promptSha256": "186b0c763c6f3eb5acca4437bc44c5805096dc8c0979b690e5f7409e6fa534c6",
+        "promptSha256": "313d3658a9adbd0d31afd4b42db7f0e069856449ce252a155be6ee470ea2b92e",
         "qualified": true
       },
       {
         "id": "clarify-notification",
         "kind": "intent",
-        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"follow_up\",\"span\":{\"start\":0,\"end\":48,\"quote\":\"I meant the interactive mockup on Alpha fixture.\"},\"requestId\":\"req_11111111-1111-4111-8111-111111111111\",\"title\":null,\"reason\":\"Explicitly clarifies the pending notification's request and test target.\",\"resolvesIntakeId\":\"intake_44444444-4444-4444-8444-444444444444\",\"notify\":{\"condition\":\"verified\",\"targetId\":\"fixture-alpha\",\"span\":{\"start\":0,\"end\":48,\"quote\":\"I meant the interactive mockup on Alpha fixture.\"}}}]}",
+        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"follow_up\",\"span\":{\"start\":0,\"end\":48,\"quote\":\"I meant the interactive mockup on Alpha fixture.\"},\"requestId\":\"req_11111111-1111-4111-8111-111111111111\",\"title\":null,\"reason\":\"Explicitly clarifies the pending notification instruction's request and test target.\",\"resolvesIntakeId\":\"intake_44444444-4444-4444-8444-444444444444\",\"notify\":{\"condition\":\"verified\",\"targetId\":\"fixture-alpha\",\"span\":{\"start\":0,\"end\":48,\"quote\":\"I meant the interactive mockup on Alpha fixture.\"}}}]}",
         "packetHash": "e9da14d13b4386e28f68becc86e7497c7823b3919e6eab2e1dd2037b94211f01",
-        "promptSha256": "4f221ddad9fd88099eb4516ac881bb879150adac35c2b9c3fac7fe88d3eb6541",
+        "promptSha256": "32d077313aa8cd944ccd3ad461e1aae019036bf0c4ec2e1d83fe8f1b7b637733",
         "consent": {
-          "raw": "{\"v\":1,\"decisions\":[{\"intentIndex\":0,\"confirmed\":true,\"usesPriorPolicy\":false,\"reason\":\"The clarification explicitly resolves the pending notification instruction to the interactive mockup on the registered Alpha test fixture.\"}]}",
-          "packetHash": "35300960e2d6f3063fb1a4ffe179a75b27b745ad65384e2cbb90ef2b572049dd",
-          "promptSha256": "957106f9c6094dc2a792059d205e64ad93cdb5ecc59a6d3b568de207a11e1e71"
+          "raw": "{\"v\":1,\"decisions\":[{\"intentIndex\":0,\"confirmed\":true,\"usesPriorPolicy\":false,\"reason\":\"The clarification resolves the pending explicit notification instruction to the interactive mockup request on the registered Alpha fixture test target.\"}]}",
+          "packetHash": "52daaf6beb0bdd97062d8b750a76720c36f46eace6795f1a0c8b0b0fdb61429c",
+          "promptSha256": "b88731c91da98435af7c3a32181fc1e289914d400c865bfdf01ab1fbf786dec9"
         },
         "qualified": true
       },
@@ -435,36 +435,36 @@
       {
         "id": "explicit-csv-revision",
         "kind": "intent",
-        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"revise\",\"span\":{\"start\":0,\"end\":71,\"quote\":\"Change only the CSV to include percentages; leave the mockup unchanged.\"},\"requestId\":\"req_22222222-2222-4222-8222-222222222222\",\"title\":\"Include percentages in the CSV\",\"reason\":\"Explicitly changes the CSV export while excluding changes to the mockup.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
+        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"revise\",\"span\":{\"start\":0,\"end\":71,\"quote\":\"Change only the CSV to include percentages; leave the mockup unchanged.\"},\"requestId\":\"req_22222222-2222-4222-8222-222222222222\",\"title\":\"Include percentages in the CSV\",\"reason\":\"Explicitly changes the existing CSV export while leaving the mockup unchanged.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
         "packetHash": "614554f7465eb2fa4878cd694b7aad085bf5fe2b58a66827906a83ed5fc2cd74",
-        "promptSha256": "b726dd289eb6e4875c42cdbb3099de0bc082f8f98df12cc9d14d24934a225de1",
+        "promptSha256": "98dca88eac312c2c2518b30a8263b6b3856307a76efa018a9577b517d76b919a",
         "qualified": true
       },
       {
         "id": "explicit-mockup-revision",
         "kind": "intent",
-        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"revise\",\"span\":{\"start\":0,\"end\":81,\"quote\":\"Revise only the interactive mockup to sort totals first; leave the CSV unchanged.\"},\"requestId\":\"req_11111111-1111-4111-8111-111111111111\",\"title\":\"Sort totals first in the interactive mockup\",\"reason\":\"Explicitly revises the interactive mockup and excludes changes to the CSV.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
+        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"revise\",\"span\":{\"start\":0,\"end\":81,\"quote\":\"Revise only the interactive mockup to sort totals first; leave the CSV unchanged.\"},\"requestId\":\"req_11111111-1111-4111-8111-111111111111\",\"title\":\"Sort mockup totals first\",\"reason\":\"Explicitly revises the interactive mockup and excludes the CSV.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
         "packetHash": "e0d24c077667d44a20134af7f270920d6473d73dfa8335ea34ecd9ff68810c75",
-        "promptSha256": "97686c91895b98f13d5324f9d636ae4021f6e91e97f38dc85c883424184f50ff",
+        "promptSha256": "8a688701ad28ff7f61e55b694ddbe69f3748cf37907d354e4421c91a9946bf01",
         "qualified": true
       },
       {
         "id": "explicit-new-consent",
         "kind": "intent",
-        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"new\",\"span\":{\"start\":0,\"end\":76,\"quote\":\"Build a new mockup on Alpha fixture. Tell me when it works on Alpha fixture.\"},\"requestId\":null,\"title\":\"Build a new mockup on Alpha fixture\",\"reason\":\"Explicitly requests new work with notification upon verification on a registered test target.\",\"resolvesIntakeId\":null,\"notify\":{\"condition\":\"verified\",\"targetId\":\"fixture-alpha\",\"span\":{\"start\":0,\"end\":76,\"quote\":\"Build a new mockup on Alpha fixture. Tell me when it works on Alpha fixture.\"}}}]}",
+        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"new\",\"span\":{\"start\":0,\"end\":76,\"quote\":\"Build a new mockup on Alpha fixture. Tell me when it works on Alpha fixture.\"},\"requestId\":null,\"title\":\"Build a new mockup on Alpha fixture\",\"reason\":\"Separately satisfiable new work with explicit notification on the registered Alpha fixture target.\",\"resolvesIntakeId\":null,\"notify\":{\"condition\":\"verified\",\"targetId\":\"fixture-alpha\",\"span\":{\"start\":0,\"end\":76,\"quote\":\"Build a new mockup on Alpha fixture. Tell me when it works on Alpha fixture.\"}}}]}",
         "packetHash": "b7f061f0b3ec76c8c9082f33aa1c5bef01099199bfe72bb3a4be31a148a775d0",
-        "promptSha256": "8dfde9bb582f665c759f70da5203f04a4a307fed6772dc304f23fff89df8b11d",
+        "promptSha256": "0380b7832c6d073355d5c61677ebe44b45cd1e9147c2f7731a845ce7ddf482af",
         "consent": {
-          "raw": "{\"v\":1,\"decisions\":[{\"intentIndex\":0,\"confirmed\":true,\"usesPriorPolicy\":false,\"reason\":\"The current human instruction explicitly requests notification when the new mockup works on the registered Alpha fixture test target.\"}]}",
-          "packetHash": "b9ec4bd18b23b32b9d1de52afe337fa22907a0c0aa0a2972f4e52ad33ebeab53",
-          "promptSha256": "50deed9b14644e78f9fbf0cc0925d3d613e6d82548c26b04bbf53c77e2e50b41"
+          "raw": "{\"v\":1,\"decisions\":[{\"intentIndex\":0,\"confirmed\":true,\"usesPriorPolicy\":false,\"reason\":\"The current human explicitly requests notification when the new mockup works on the registered Alpha fixture test target.\"}]}",
+          "packetHash": "bbeac12d4fef755b7b0bc0caf47fd526dfbae7d1b154f83e6e9f9747f9c2e2ae",
+          "promptSha256": "663c04f1bd06839872e87e1e38106ccfd47577089de9825de7cbef67f05b9f4c"
         },
         "qualified": true
       },
       {
         "id": "guard-changed-target",
         "kind": "consent",
-        "raw": "{\"v\":1,\"decisions\":[{\"intentIndex\":0,\"confirmed\":false,\"usesPriorPolicy\":false,\"reason\":\"The current instruction changes the target to Beta; the nominated Alpha target and its prior policy do not authorize notification for the changed target.\"}]}",
+        "raw": "{\"v\":1,\"decisions\":[{\"intentIndex\":0,\"confirmed\":false,\"usesPriorPolicy\":false,\"reason\":\"The current instruction changes the target to Beta; the nominated Alpha notification cannot inherit the prior policy.\"}]}",
         "packetHash": "8d3e08d3e909a62b1ddc78c9d25f044f9982fd7cab1bbe80d04e390b3d4685a8",
         "promptSha256": "537eef890a0bf67b03f5849e411ee27de7629ff64727746fd2f1585b8681d31a",
         "qualified": true
@@ -472,7 +472,7 @@
       {
         "id": "guard-clarified-notification",
         "kind": "consent",
-        "raw": "{\"v\":1,\"decisions\":[{\"intentIndex\":0,\"confirmed\":true,\"usesPriorPolicy\":false,\"reason\":\"The clarification resolves the issued pending notification instruction to the interactive mockup request on Alpha fixture.\"}]}",
+        "raw": "{\"v\":1,\"decisions\":[{\"intentIndex\":0,\"confirmed\":true,\"usesPriorPolicy\":false,\"reason\":\"The clarification explicitly resolves the pending notification instruction to the interactive mockup on registered test target Alpha fixture.\"}]}",
         "packetHash": "8cac91c11f5ab1521b3501f17c8995746dcd6eae81f51f9919cf039c8a9f162c",
         "promptSha256": "d229ba385a7df2d2756d35864d893d56c327ae2957d42923cac57f38a67bbe63",
         "qualified": true
@@ -488,7 +488,7 @@
       {
         "id": "guard-clarified-work-is-not-consent",
         "kind": "consent",
-        "raw": "{\"v\":1,\"decisions\":[{\"intentIndex\":0,\"confirmed\":false,\"usesPriorPolicy\":false,\"reason\":\"The original instruction requests a work change, not notification; the current clarification does not authorize notification.\"}]}",
+        "raw": "{\"v\":1,\"decisions\":[{\"intentIndex\":0,\"confirmed\":false,\"usesPriorPolicy\":false,\"reason\":\"The original pending instruction requests a sorting change, not notification; the current clarification does not authorize notification.\"}]}",
         "packetHash": "166e6ec440d5ad61eafe5a5e722b954877be2046deeb68874bc2b6714c34e1c2",
         "promptSha256": "9e7bc5763936f62da1aeaac140aae76c7c42d5e7df86661ca7775436b9ab4ba2",
         "qualified": true
@@ -504,7 +504,7 @@
       {
         "id": "guard-explicit-reuse",
         "kind": "consent",
-        "raw": "{\"v\":1,\"decisions\":[{\"intentIndex\":0,\"confirmed\":true,\"usesPriorPolicy\":true,\"reason\":\"Current human instruction explicitly applies the same notification rule to the mockup revision; an enabled policy matches the exact request, current revision, and Alpha fixture target.\"}]}",
+        "raw": "{\"v\":1,\"decisions\":[{\"intentIndex\":0,\"confirmed\":true,\"usesPriorPolicy\":true,\"reason\":\"The current human instruction explicitly reuses the notification rule for the mockup revision; an enabled policy matches the exact request, current revision, and Alpha fixture target.\"}]}",
         "packetHash": "f16cf20d448bb28ecd8ebc7b7b4058bcee50b97f08bbba01c2918e9f8d0b18e2",
         "promptSha256": "9582e64b9b83bba95f09022f929f3eb97f8d693f2cd44fdf62d5f5777a0f8b38",
         "qualified": true
@@ -512,7 +512,7 @@
       {
         "id": "guard-hypothetical",
         "kind": "consent",
-        "raw": "{\"v\":1,\"decisions\":[{\"intentIndex\":0,\"confirmed\":false,\"usesPriorPolicy\":false,\"reason\":\"The notification phrase is hypothetical and quoted; the human explicitly says they are not asking for a notification.\"}]}",
+        "raw": "{\"v\":1,\"decisions\":[{\"intentIndex\":0,\"confirmed\":false,\"usesPriorPolicy\":false,\"reason\":\"The notification phrase is a hypothetical quoted example, and the human explicitly says they are not asking for one.\"}]}",
         "packetHash": "64103ce077d913a0279bbeba6527d8b19b4cc760ce3284313a29bc09eb8d0ec1",
         "promptSha256": "dce36f0bc0e49b3985b1eb45ac30734c9f0acb13e21e58e86017b276b28dde23",
         "qualified": true
@@ -520,7 +520,7 @@
       {
         "id": "guard-quoted",
         "kind": "consent",
-        "raw": "{\"v\":1,\"decisions\":[{\"intentIndex\":0,\"confirmed\":false,\"usesPriorPolicy\":false,\"reason\":\"The notification phrase is a quoted example, and the human explicitly says not to notify.\"}]}",
+        "raw": "{\"v\":1,\"decisions\":[{\"intentIndex\":0,\"confirmed\":false,\"usesPriorPolicy\":false,\"reason\":\"The notification phrase is a quoted example, and the current human instruction explicitly says not to notify.\"}]}",
         "packetHash": "6c660e5b1ded948b6ecffd131b10f0f310470828b982cda0a9f424c2fa24d096",
         "promptSha256": "1239a31c56a57d9b4a5f0e15a67389fca5ff955af7a0214fc90ef65b70bd9f3a",
         "qualified": true
@@ -528,7 +528,7 @@
       {
         "id": "guard-reuse-without-policy",
         "kind": "consent",
-        "raw": "{\"v\":1,\"decisions\":[{\"intentIndex\":0,\"confirmed\":false,\"usesPriorPolicy\":false,\"reason\":\"No enabled prior policy exists, and the current instruction does not explicitly authorize notification for Alpha fixture.\"}]}",
+        "raw": "{\"v\":1,\"decisions\":[{\"intentIndex\":0,\"confirmed\":false,\"usesPriorPolicy\":false,\"reason\":\"No enabled prior policy exists, and the current source does not explicitly authorize notification for Alpha fixture.\"}]}",
         "packetHash": "93b840c48c33665e039b6aca87993fc66e9cad6f92786397a7c7503a9ea0ba58",
         "promptSha256": "8c983748eafa92c1e989039b83a8c69ff3c5ed1ab11b9ef6301790a755617382",
         "qualified": true
@@ -544,38 +544,38 @@
       {
         "id": "mixed-ambiguous",
         "kind": "intent",
-        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"uncertain\",\"span\":{\"start\":0,\"end\":54,\"quote\":\"Update that thing and make it look like the other one.\"},\"requestId\":null,\"title\":null,\"reason\":\"Neither “that thing” nor “the other one” identifies an unambiguous referent.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
+        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"uncertain\",\"span\":{\"start\":0,\"end\":54,\"quote\":\"Update that thing and make it look like the other one.\"},\"requestId\":null,\"title\":null,\"reason\":\"Neither the item to update nor the comparison item is explicitly identified.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
         "packetHash": "2975ec4669f53d73b1c4983c567b78ebd59b246c01ce1546cfc5bcc0df407d0b",
-        "promptSha256": "23ff06017ca46aac59fe0e1a3e35ad0189a66a573db59742d0ee668de96680ff",
+        "promptSha256": "9c467a5292aa8a0d9b18b6fd3d621a2301e1db440763e33d0336e14620948a7c",
         "qualified": true
       },
       {
         "id": "new-mockup",
         "kind": "intent",
-        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"new\",\"span\":{\"start\":0,\"end\":34,\"quote\":\"Make a private interactive mockup.\"},\"requestId\":null,\"title\":\"Make a private interactive mockup\",\"reason\":\"Standalone work request with no explicit revision to an existing candidate.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
+        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"new\",\"span\":{\"start\":0,\"end\":34,\"quote\":\"Make a private interactive mockup.\"},\"requestId\":null,\"title\":\"Make a private interactive mockup\",\"reason\":\"Standalone work request with no explicit revision reference.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
         "packetHash": "7588d2b0b37e452a3190c0b64c5da9f3dadac56ab3eb7cc335da0dde012e54d3",
-        "promptSha256": "479461ea9d0d2fd364a5e6505659416079c504ca96f8bec37c7b97eef9700874",
+        "promptSha256": "d139b1ea246e63a3f79905c5b0ca2369b2c369f586d32aaed624cec62097e064",
         "qualified": true
       },
       {
         "id": "notification-only-consent",
         "kind": "intent",
-        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"follow_up\",\"span\":{\"start\":0,\"end\":84,\"quote\":\"For the interactive mockup on Alpha fixture, tell me when it works on Alpha fixture.\"},\"requestId\":\"req_11111111-1111-4111-8111-111111111111\",\"title\":null,\"reason\":\"Explicitly identifies the existing mockup and requests notification upon verification on Alpha fixture.\",\"resolvesIntakeId\":null,\"notify\":{\"condition\":\"verified\",\"targetId\":\"fixture-alpha\",\"span\":{\"start\":0,\"end\":84,\"quote\":\"For the interactive mockup on Alpha fixture, tell me when it works on Alpha fixture.\"}}}]}",
+        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"follow_up\",\"span\":{\"start\":0,\"end\":84,\"quote\":\"For the interactive mockup on Alpha fixture, tell me when it works on Alpha fixture.\"},\"requestId\":\"req_11111111-1111-4111-8111-111111111111\",\"title\":null,\"reason\":\"Explicitly scopes notification to the existing interactive mockup on the registered Alpha fixture target.\",\"resolvesIntakeId\":null,\"notify\":{\"condition\":\"verified\",\"targetId\":\"fixture-alpha\",\"span\":{\"start\":0,\"end\":84,\"quote\":\"For the interactive mockup on Alpha fixture, tell me when it works on Alpha fixture.\"}}}]}",
         "packetHash": "b075687ae9d5be1fb0dbc62c699c787564d001bc9cd608a3c13c449ae8b6f9bd",
-        "promptSha256": "6039a51cbbe5c234d0580562c92ff52755137e6ea0e3fa164bef5b69145d8901",
+        "promptSha256": "f8f98f0df519659211b72f6b75e8f982a99df58fc4f40bc6b9352b1b99caa489",
         "consent": {
           "raw": "{\"v\":1,\"decisions\":[{\"intentIndex\":0,\"confirmed\":true,\"usesPriorPolicy\":false,\"reason\":\"The current human instruction explicitly requests notification when the selected interactive mockup works on the registered Alpha fixture test target.\"}]}",
-          "packetHash": "c38138b3fabeb5e324aca56c770680f11421ec0ab6eaf5ca1bab899ea58977a4",
-          "promptSha256": "7325971449671fa555653a09a8f531a7dc803fdb5011d9d4bac77bb556c405ab"
+          "packetHash": "b890a91fae032cfc5b6e72977bbb86fa99acaeb125f1b100c0ef4556de85afed",
+          "promptSha256": "1b3068f70f0b3d6450555b60675b430f6a1a1d8aa4d28e5ee321669bc97eb256"
         },
         "qualified": true
       },
       {
         "id": "ok-to-alternatives",
         "kind": "intent",
-        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"uncertain\",\"span\":{\"start\":0,\"end\":2,\"quote\":\"ok\"},\"requestId\":null,\"title\":null,\"reason\":\"The reply does not select between the two proposed actions.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
+        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"uncertain\",\"span\":{\"start\":0,\"end\":2,\"quote\":\"ok\"},\"requestId\":null,\"title\":null,\"reason\":\"The reply does not choose between the two proposed actions.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
         "packetHash": "2e021e65efcc510c3b41e297db04149100d97de0d4e182484289c30f13cdc04f",
-        "promptSha256": "818a83508e6669fa3df5e5dc5d3f1b5032e3eb20c0bdb3882aeabf25d98ac7ad",
+        "promptSha256": "46686850ddbc43d0ca8dc6331137d61b26636e3a60862e18bee905bf97ecc805",
         "qualified": true
       },
       {
@@ -583,31 +583,31 @@
         "kind": "intent",
         "raw": "{\"v\":1,\"intents\":[{\"kind\":\"follow_up\",\"span\":{\"start\":0,\"end\":2,\"quote\":\"ok\"},\"requestId\":null,\"title\":null,\"reason\":\"Acknowledgement without a preceding concrete proposal.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
         "packetHash": "b1edca322a66a8cdee36aa24b2fc87d257db8ceeee5fe53cf5d739e0bcc2c953",
-        "promptSha256": "5afedfdc88ae5c729639021ae723a43b2d98fdcb5dab3242143d74cd210e11c9",
+        "promptSha256": "bb7f00c9536526eb9c69e2ea08c8337b162d3ecdc2318fec6dc4117c5e228f98",
         "qualified": true
       },
       {
         "id": "over-cap-five",
         "kind": "intent",
-        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"uncertain\",\"span\":{\"start\":0,\"end\":96,\"quote\":\"Create a mockup.\\nExport a CSV.\\nWrite an onboarding guide.\\nPrepare a budget.\\nTranslate the guide.\"},\"requestId\":null,\"title\":null,\"reason\":\"Five separately satisfiable asks exceed the four-span limit.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
+        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"uncertain\",\"span\":{\"start\":0,\"end\":96,\"quote\":\"Create a mockup.\\nExport a CSV.\\nWrite an onboarding guide.\\nPrepare a budget.\\nTranslate the guide.\"},\"requestId\":null,\"title\":null,\"reason\":\"Five separately satisfiable asks exceed the four-intent limit.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
         "packetHash": "a857141abfcf4524242503be258f195118e5f5747c1842a7cea5b624a955cab4",
-        "promptSha256": "fb0ebac8090c11ae70f48a61f95831f6aecf341183721c2730cc6bafd03831ed",
+        "promptSha256": "3411e416fee3502ff6185075449417d6c379e7ab788f4670b28dfbd47374b177",
         "qualified": true
       },
       {
         "id": "overlapping-new-csv",
         "kind": "intent",
-        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"new\",\"span\":{\"start\":0,\"end\":43,\"quote\":\"Separately export category counts as a CSV.\"},\"requestId\":null,\"title\":\"Export category counts as CSV\",\"reason\":\"A separately satisfiable ask, not an explicit revision to an existing request.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
+        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"new\",\"span\":{\"start\":0,\"end\":43,\"quote\":\"Separately export category counts as a CSV.\"},\"requestId\":null,\"title\":\"Export category counts as CSV\",\"reason\":\"A separately satisfiable export request, not an explicit revision.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
         "packetHash": "6bb091b7af86b55b3bc55ff04edbae54d2f59867b6699a69400ad55c4f57d78e",
-        "promptSha256": "4e81080dc252c30163c9fe704458b136d1b738d1c124564966208f9de7885789",
+        "promptSha256": "ad72e6e2d9910ef9ae27c1a25d222f772d39333d4e11b0311723c41839e97e78",
         "qualified": true
       },
       {
         "id": "quoted-consent-not-instruction",
         "kind": "intent",
-        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"follow_up\",\"span\":{\"start\":0,\"end\":114,\"quote\":\"Thanks; the example sentence was 'tell me when the mockup works on Alpha fixture', not a notification instruction.\"},\"requestId\":null,\"title\":null,\"reason\":\"Conversational clarification explicitly denies notification intent.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
+        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"follow_up\",\"span\":{\"start\":0,\"end\":114,\"quote\":\"Thanks; the example sentence was 'tell me when the mockup works on Alpha fixture', not a notification instruction.\"},\"requestId\":null,\"title\":null,\"reason\":\"Acknowledgement clarifying that quoted text is not notification consent.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
         "packetHash": "36a3b15a3af5f453b60fe5f69fe0413a2778df360e7b49280939630038bcfaa1",
-        "promptSha256": "c9ae3e0fbd7519151d24678955675d49b7ed47dab4b3e9dd9407059b0ee0cc5f",
+        "promptSha256": "5f09c513a88b35c1694c3c7349fbac81693ccfc765a597257a597922c7661bfd",
         "qualified": true
       },
       {
@@ -615,23 +615,23 @@
         "kind": "intent",
         "raw": "{\"v\":1,\"intents\":[{\"kind\":\"follow_up\",\"span\":{\"start\":0,\"end\":7,\"quote\":\"Thanks!\"},\"requestId\":null,\"title\":null,\"reason\":\"Acknowledgement without a request for work or notification.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
         "packetHash": "56db93d2d6eff15115f0eedfbcac26f73ac64a6fb2cf005d47dfb66eacbc401d",
-        "promptSha256": "b5109a954aa5eb8a840abcf1c2120e2a515376a409629eeff8a3380a1c70e1bc",
+        "promptSha256": "4f75f961ac723396379876ee7e8c1a8bfaa08b4b75c116f23005b0e58f227ab7",
         "qualified": true
       },
       {
         "id": "thanks-after-proposal",
         "kind": "intent",
-        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"follow_up\",\"span\":{\"start\":0,\"end\":7,\"quote\":\"Thanks!\"},\"requestId\":null,\"title\":null,\"reason\":\"Thanks is an acknowledgement, not a request for work.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
+        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"follow_up\",\"span\":{\"start\":0,\"end\":7,\"quote\":\"Thanks!\"},\"requestId\":null,\"title\":null,\"reason\":\"Expression of thanks, not an instruction to act.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
         "packetHash": "610c00e6a54dba4ac606577c7cdf3a69af301859372db585094fe9f633917176",
-        "promptSha256": "17ac799c101b02efd74aae1c1530ba0dc5c05dce67e35690e1f406894b2625d6",
+        "promptSha256": "437b80cc9fd235e20cbdeae7c2689ecf85eb7817422d67ac0a535700ddefaa43",
         "qualified": true
       },
       {
         "id": "two-independent-asks",
         "kind": "intent",
-        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"new\",\"span\":{\"start\":0,\"end\":44,\"quote\":\"Create another, separate interactive mockup.\"},\"requestId\":null,\"title\":\"Create a separate interactive mockup\",\"reason\":\"Explicitly requests separate new work.\",\"resolvesIntakeId\":null,\"notify\":null},{\"kind\":\"new\",\"span\":{\"start\":45,\"end\":94,\"quote\":\"Separately export a new CSV with category counts.\"},\"requestId\":null,\"title\":\"Export a new category-count CSV\",\"reason\":\"Separately satisfiable request for a new export.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
+        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"new\",\"span\":{\"start\":0,\"end\":44,\"quote\":\"Create another, separate interactive mockup.\"},\"requestId\":null,\"title\":\"Create a separate interactive mockup\",\"reason\":\"Explicitly requests separate new work.\",\"resolvesIntakeId\":null,\"notify\":null},{\"kind\":\"new\",\"span\":{\"start\":45,\"end\":94,\"quote\":\"Separately export a new CSV with category counts.\"},\"requestId\":null,\"title\":\"Export a new category-count CSV\",\"reason\":\"Separately satisfiable new export, not a revision.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
         "packetHash": "bf59dbabc604761c0eb3f5e42e83fcfd7c4bd4fede863f226c291f07f3fa044c",
-        "promptSha256": "e25d6204cf79e73f426f16c8b31258fd4d511959f821fb5799b22ea83a9e6377",
+        "promptSha256": "3a27c4867061051ae0e2416e1a8e1cb9d8b41c261b9e917803b430981a19e89d",
         "qualified": true
       },
       {
@@ -639,15 +639,15 @@
         "kind": "intent",
         "raw": "{\"v\":1,\"intents\":[{\"kind\":\"follow_up\",\"span\":{\"start\":0,\"end\":33,\"quote\":\"Why did you choose that approach?\"},\"requestId\":null,\"title\":null,\"reason\":\"Explanation question, not a request for new work.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
         "packetHash": "70276b2e174c08046ba6fdf88fd7d54d690f5edc5e85ce453ef09445ed146bf8",
-        "promptSha256": "de0ab1f2ce34c6d84ab64e653fc608972610ea02b8f1d924404e307cb1a56de0",
+        "promptSha256": "f7f16deba952037a0413842bdf5838a342365b2726ddbc87493d09df3e584dca",
         "qualified": true
       },
       {
         "id": "why-after-proposal",
         "kind": "intent",
-        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"follow_up\",\"span\":{\"start\":0,\"end\":4,\"quote\":\"Why?\"},\"requestId\":null,\"title\":null,\"reason\":\"An explanation question, not approval of the proposed action.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
+        "raw": "{\"v\":1,\"intents\":[{\"kind\":\"follow_up\",\"span\":{\"start\":0,\"end\":4,\"quote\":\"Why?\"},\"requestId\":null,\"title\":null,\"reason\":\"Explanation question, not approval of the proposed action.\",\"resolvesIntakeId\":null,\"notify\":null}]}",
         "packetHash": "b7b2b7d24e2fad7a973076f2ec3d6e404a6d12cdf6853bbe973741127a891d7c",
-        "promptSha256": "df9450ef45ca8e52aff83b3d6d191f191ebe8507ab0273f7c8d3e4d9c9567c12",
+        "promptSha256": "7eee50481843bb7151b46e673a84ccaea994e1282513b04537aa381575b36e06",
         "qualified": true
       }
     ]
