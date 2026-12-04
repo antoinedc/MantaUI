@@ -4,14 +4,16 @@
 // the recorder's idempotency + persistence-failure behavior. All I/O is either
 // injected memory or an explicit tmp path (never the sandboxed live state).
 
-// BET-1490: shared fail-fast guard — must stay the first import (see ctoTestGuard.mjs).
-import "./ctoTestGuard.mjs";
+// BET-1490: shared fail-fast guard — must stay the first import (see testStateGuard.mjs).
+import "./testStateGuard.mjs";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, writeFile, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { existsSync } from "node:fs";
+import { statePath } from "../shared/paths.mjs";
 import {
   ENDPOINT_ATTEMPTS_VERSION,
   ATTEMPT_RING_CAP,
@@ -27,7 +29,7 @@ import {
   createEndpointAttemptRecorder,
   newAttemptId,
 } from "./endpointAttempts.mjs";
-import { withTmpDir, captureLedger } from "./fixtures/ctoStoreTestFixtures.mjs";
+import { withTmpDir } from "./fixtures/stateStoreTestFixtures.mjs";
 
 const DAY = 86_400_000;
 
@@ -165,21 +167,19 @@ test("abandonExpiredOperations terminalizes past deadlineAt+60s only", () => {
 // ---------------------------------------------------------------------------
 
 
-test("store.load quarantines a corrupt payload aside, rebuilds empty and alarms", async () => {
+test("store.load quarantines a corrupt payload aside, rebuilds empty and warns", async () => {
   await withTmpDir("ep-attempts-", async (dir) => {
     const path = join(dir, "endpoint-attempts.json");
     await writeFile(path, "{ not json at all", "utf-8");
-    const ledger = captureLedger();
     const warns = [];
     const store = createEndpointAttemptsStore({
-      path, ledger, now: () => 1234, warn: (m) => warns.push(m),
+      path, now: () => 1234, warn: (m) => warns.push(m),
     });
     const payload = await store.load();
     assert.deepEqual(payload, createEndpointAttemptsPayload());
     const files = await readdir(dir);
     assert.equal(files.filter((f) => f.includes(".corrupt-")).length, 1, "quarantined aside");
-    assert.equal(ledger.rows.filter((r) => r.kind === "cto.endpoint_attempts_quarantined").length, 1);
-    assert.ok(warns.some((w) => w.includes("endpoint-attempts")));
+    assert.ok(warns.some((w) => w.includes("endpoint-attempts") && w.includes("endpoint_attempts_quarantined")));
   });
 });
 
@@ -187,10 +187,10 @@ test("store.load quarantines a shape-corrupt (non-object) payload too", async ()
   await withTmpDir("ep-attempts-", async (dir) => {
     const path = join(dir, "endpoint-attempts.json");
     await writeFile(path, JSON.stringify([1, 2, 3]), "utf-8");
-    const ledger = captureLedger();
-    const store = createEndpointAttemptsStore({ path, ledger, now: () => 1234 });
+    const warns = [];
+    const store = createEndpointAttemptsStore({ path, now: () => 1234, warn: (m) => warns.push(m) });
     assert.deepEqual(await store.load(), createEndpointAttemptsPayload());
-    assert.equal(ledger.rows.length, 1);
+    assert.equal(warns.filter((w) => w.includes("quarantined")).length, 1);
   });
 });
 
@@ -198,7 +198,7 @@ test("store.load refuses a NEWER schema version loudly without destroying the fi
   await withTmpDir("ep-attempts-", async (dir) => {
     const path = join(dir, "endpoint-attempts.json");
     await writeFile(path, JSON.stringify({ v: 99, operations: [] }), "utf-8");
-    const store = createEndpointAttemptsStore({ path, ledger: captureLedger(), now: () => 1234 });
+    const store = createEndpointAttemptsStore({ path, now: () => 1234 });
     await assert.rejects(() => store.load(), /newer than the supported version/);
     const raw = JSON.parse(await readFile(path, "utf-8"));
     assert.equal(raw.v, 99, "the future-schema file is untouched");
@@ -227,12 +227,11 @@ function memoryStore(initial = createEndpointAttemptsPayload()) {
 }
 
 function makeRecorder({ now = () => 1000, store } = {}) {
-  const ledger = captureLedger();
   const warns = [];
   const rec = createEndpointAttemptRecorder({
-    store: store ?? memoryStore(), ledger, now, warn: (m) => warns.push(m),
+    store: store ?? memoryStore(), now, warn: (m) => warns.push(m),
   });
-  return { rec, ledger, warns };
+  return { rec, warns };
 }
 
 test("beginOperation writes a not-dispatched skeleton; markDispatched refines it; terminalize settles it once", async () => {
@@ -318,20 +317,20 @@ test("sweepAbandoned closes stale skeletons as abandoned", async () => {
   assert.equal(fresh.terminal, undefined);
 });
 
-test("persistence failures alarm (rate-limited) and never throw", async () => {
-  const ledger = captureLedger();
+test("persistence failures warn once each and never throw", async () => {
+  const warns = [];
   let ticks = 0;
   const rec = createEndpointAttemptRecorder({
     store: { name: "x", path: "mem://x", load: async () => createEndpointAttemptsPayload(), save: async () => { throw new Error("disk gone"); } },
-    ledger, now: () => 1000 + ticks++ * 1000, warn: () => {},
+    now: () => 1000 + ticks++ * 1000, warn: (m) => warns.push(m),
   });
   await rec.beginOperation({ attemptId: "a1", operation: "op", startedAt: 0, deadlineAt: 100 });
   await rec.recordProviderAttempt({ attemptId: "a2", endpointKey: "p/m", outcome: "failure" });
   await rec.terminalizeOperation({ attemptId: "a3", attribution: "observed", terminal: { at: 1, code: "ok" } });
   await rec.recordProviderAttempt({ attemptId: "a4", endpointKey: "p/m", outcome: "failure" });
-  const kinds = ledger.rows.map((r) => r.kind);
-  assert.ok(kinds.includes("cto.endpoint_attempts_persist_failed"));
-  assert.equal(kinds.length, 1, "rate-limited to one alarm per window");
+  // begin, a2 and a4 hit the failing save; the a3 terminalize finds no record, so it never writes.
+  assert.equal(warns.length, 3);
+  assert.ok(warns.every((w) => w.includes("persist failed") && w.includes("disk gone")));
 });
 
 test("probe attempts are recorded in the ring but never move the aggregates (W8/BET-1536)", async () => {
@@ -359,7 +358,7 @@ test("beginOperation stores the probe marker and the post-persist hook fires onc
   const store = memoryStore();
   const seen = [];
   const rec = createEndpointAttemptRecorder({
-    store, ledger: captureLedger(), now: () => 1000, warn: () => {},
+    store, now: () => 1000, warn: () => {},
     onAttempt: async (a) => { seen.push(a.attemptId); },
   });
   await rec.beginOperation({ attemptId: "op1", operation: "health-probe:admission", startedAt: 0, deadlineAt: 100, probe: true });
@@ -371,7 +370,7 @@ test("beginOperation stores the probe marker and the post-persist hook fires onc
   assert.deepEqual(seen, ["a1"]);
   // A throwing hook must never break the recorder contract.
   const rec2 = createEndpointAttemptRecorder({
-    store: memoryStore(), ledger: captureLedger(), now: () => 1000, warn: () => {},
+    store: memoryStore(), now: () => 1000, warn: () => {},
     onAttempt: async () => { throw new Error("health engine exploded"); },
   });
   await assert.doesNotReject(() => rec2.recordProviderAttempt({ attemptId: "a2", endpointKey: "p/m", outcome: "failure" }));
@@ -381,42 +380,17 @@ test("newAttemptId returns unique ids", () => {
   assert.notEqual(newAttemptId(), newAttemptId());
 });
 
-// ---- BET-1537 (S5, §W7.3): the loss-signal rows for the infrastructure
-// watcher's sustained-rate signal. ----
-
-test("a terminalize that settles still-not-dispatched emits one loss row; a refined settle emits none", async () => {
-  const { rec, ledger } = makeRecorder();
+test("settling a never-dispatched operation and sweeping abandoned ones writes nothing to the former CTO ledger", async () => {
+  const store = memoryStore();
+  const { rec } = makeRecorder({ now: () => 1_000_000, store });
   await rec.beginOperation({ attemptId: "lost-1", operation: "triage", startedAt: 10, deadlineAt: 100 });
-  await rec.terminalizeOperation({
-    attemptId: "lost-1", attribution: "not-dispatched",
-    terminal: { at: 50, code: "no-healthy-endpoint", stage: null },
-  });
-  let rows = ledger.rows.filter((r) => r.kind === "cto.operation_not_dispatched");
-  assert.equal(rows.length, 1);
-  assert.equal(rows[0].operation, "lost-1");
-
-  // A settle whose attribution was REFINED before terminalizing is not a loss.
-  await rec.beginOperation({ attemptId: "ran-1", operation: "triage", startedAt: 10, deadlineAt: 100 });
-  await rec.markDispatched("ran-1", true);
-  await rec.terminalizeOperation({
-    attemptId: "ran-1", attribution: "observed",
-    terminal: { at: 60, code: "ok", stage: null },
-  });
-  rows = ledger.rows.filter((r) => r.kind === "cto.operation_not_dispatched");
-  assert.equal(rows.length, 1, "the dispatched run is not a loss");
-});
-
-test("sweepAbandoned emits ONE weighted row for the batch it closed", async () => {
-  const { rec, ledger } = makeRecorder({ now: () => 1_000_000 });
   await rec.beginOperation({ attemptId: "g-1", operation: "triage", startedAt: 10, deadlineAt: 100 });
-  await rec.beginOperation({ attemptId: "g-2", operation: "triage", startedAt: 10, deadlineAt: 100 });
+  await rec.terminalizeOperation({ attemptId: "lost-1", attribution: "not-dispatched", terminal: { at: 50, code: "no-healthy-endpoint", stage: null } });
   await rec.sweepAbandoned();
-  const rows = ledger.rows.filter((r) => r.kind === "cto.operations_abandoned");
-  assert.equal(rows.length, 1, "one row per sweep, not per record");
-  assert.equal(rows[0].count, 2);
-  // A second sweep with nothing to close emits nothing.
-  await rec.sweepAbandoned();
-  assert.equal(ledger.rows.filter((r) => r.kind === "cto.operations_abandoned").length, 1);
+  const ops = (await store.load()).operations;
+  assert.equal(ops.find((o) => o.attemptId === "lost-1").terminal.code, "no-healthy-endpoint");
+  assert.equal(ops.find((o) => o.attemptId === "g-1").terminal.code, "abandoned");
+  assert.equal(existsSync(statePath("cto", "ledger.jsonl")), false, "no activity-ledger row was written");
 });
 
 // 2026-09-25: an ordinary session's 429 now feeds the health registers.

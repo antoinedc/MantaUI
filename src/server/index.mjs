@@ -9,7 +9,7 @@
 import { createServer } from "node:http";
 import { startMemoryGauge } from "./memoryGauge.mjs";
 import { handleHeapSnapshotsAtBoot } from "./heapSnapshots.mjs";
-import { resolvePipelineSession, isInternalSession, internalSessionIds, noteInternalSessionDeleted, pruneInternalSessions } from "./internalSessions.mjs";
+import { resolvePipelineSession, isInternalSession, internalSessionIds, noteInternalSessionDeleted, pruneInternalSessions, migrateLegacyInternalSessions } from "./internalSessions.mjs";
 import { withInternalMarker } from "./internalSessionMarker.mjs";
 import { resolvePlanParent } from "./ctoAct.mjs";
 import { readSegmentEvidence } from "./ctoSegmentEvidence.mjs";
@@ -266,7 +266,7 @@ import { createPromptDelivery } from "./promptDelivery.mjs";
 import { createProductionHandoff } from "./handoff/wiring.mjs";
 import { createDeliveryBridge, registerRequestDelivery } from "./requests/registration.mjs";
 import { createHandoffHandler } from "./handoffRoute.mjs";
-import { createCtoBinding } from "./ctoBinding.mjs";
+import { createCtoBinding, withConversationRole } from "./ctoBinding.mjs";
 import { createCtoAdmission } from "./ctoAdmission.mjs";
 import { createCtoConversationService, authorizeCtoProjectMutation } from "./ctoConversation.mjs";
 import { createAgentsEngine } from "./agents.mjs";
@@ -863,6 +863,10 @@ const boxTimeZone = createBoxTimeZone({
     }),
 });
 await boxTimeZone.start();
+
+// The internal-sessions provenance store moved out of the former CTO folder: copy it across once, before
+// anything reads it (an existing new file is never overwritten, so booting again changes nothing).
+await migrateLegacyInternalSessions();
 
 // Scheduled-prompt engine: durable jobs in ~/.manta/schedule.json, fired
 // by re-submitting the stored prompt into its opencode session — the
@@ -3330,9 +3334,10 @@ startCtoAgentRecovery(maybeEnsureCtoAgent);
 
 // Internal creation provenance wins over tmux. Unknown ownership fails closed
 // and is retried; only positive tmux matches get a short bounded cache.
+const resolveConversationAwareSession = withConversationRole(resolvePipelineSession);
 async function resolveSessionInfo(sessionID) {
   try {
-    return await resolvePipelineSession(sessionID, tmux.listProjects);
+    return await resolveConversationAwareSession(sessionID, tmux.listProjects);
   } catch {
     return { owner: "unknown" };
   }
@@ -4238,16 +4243,20 @@ const stopCtoStoreSweeper = startCtoStoreSweeper({
   // `hooks` → createCtoStoreSweep: one sweeper, no second poller.
   hooks: [
     () => ctoAdmissionEngine.trimTerminal(),
-    // §4.3 (BET-1534): records past deadlineAt+60s with no terminal close as
-    // `abandoned` — a killed server's skeleton is an outcome, not a deletion.
-    () => endpointAttempts.sweepAbandoned(),
-    // W8 (BET-1536): the health registers' admission probes ride the SAME
-    // sweep timer (jittered ladder ≥ 5m fits the sweep cadence; bounded per
-    // tick) and the read-models get a periodic refresh belt.
-    () => providerHealth.engine.tick(),
   ],
 });
 void stopCtoStoreSweeper;
+
+// Endpoint-health upkeep, on its own timer (it used to ride the CTO store sweeper): §4.3 (BET-1534) records past
+// deadlineAt+60s with no terminal close as `abandoned` — a killed server's skeleton is an outcome, not a deletion —
+// and W8 (BET-1536) the health registers' admission probes (jittered ladder ≥ 5m, bounded per tick) plus a periodic
+// refresh of the read-models.
+const ENDPOINT_HEALTH_UPKEEP_INTERVAL_MS = 5 * 60 * 1000;
+const { stop: stopEndpointHealthUpkeep } = startPoller(async () => {
+  await endpointAttempts.sweepAbandoned();
+  await providerHealth.engine.tick();
+}, { intervalMs: ENDPOINT_HEALTH_UPKEEP_INTERVAL_MS, label: "endpoint-health-upkeep" });
+void stopEndpointHealthUpkeep;
 
 // On-call CTO inbound funnel (Issue 2): the single place a CTO-bound event
 // enters the box. Producers (the send_to_cto tool, the watcher poller, a

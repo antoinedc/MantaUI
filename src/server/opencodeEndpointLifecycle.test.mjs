@@ -5,8 +5,8 @@
 // from the CAUSATIVE row, §4.1a prompt-boundary semantics, §4.3 finalization
 // order, abandoned sweeps and concurrent survival.
 
-// BET-1490: shared fail-fast guard — must stay the first import (see ctoTestGuard.mjs).
-import "./ctoTestGuard.mjs";
+// BET-1490: shared fail-fast guard — must stay the first import (see testStateGuard.mjs).
+import "./testStateGuard.mjs";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
