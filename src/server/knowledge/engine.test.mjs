@@ -361,6 +361,14 @@ test("createKnowledgeEngine requires a config", () => {
   assert.throws(() => createKnowledgeEngine({}), /config/);
 });
 
+// A rig whose settings read works until `breakConfig()` — which also moves the clock past the memo of the last good read.
+async function flakyConfigRig() {
+  const clock = { t: 1_000 };
+  let broken = false;
+  const flaky = await rig({ over: { now: () => clock.t, config: { get: async () => { if (broken) throw new Error("config unreadable"); return {}; }, update: async () => {} } } });
+  return { flaky, breakConfig: () => { broken = true; clock.t += 60_000; } };
+}
+
 test("enablement tells 'explicitly off' from 'couldn't check': on, off, off when the runtime can't run it, unknown when the settings can't be read or the layer failed to start", async () => {
   const on = await rig();
   assert.equal(await on.engine.enablement(), "on");
@@ -371,12 +379,9 @@ test("enablement tells 'explicitly off' from 'couldn't check': on, off, off when
   const noSqlite = await rig({ over: { importSqlite: async () => { throw new Error("no sqlite"); } } });
   assert.equal(await noSqlite.engine.enablement(), "off", "unsupported runtime: there are no notes to serve");
   // the settings can't be read (the memo of the last read has expired): we can't tell
-  const clock = { t: 1_000 };
-  let broken = false;
-  const flaky = await rig({ over: { now: () => clock.t, config: { get: async () => { if (broken) throw new Error("config unreadable"); return {}; }, update: async () => {} } } });
+  const { flaky, breakConfig } = await flakyConfigRig();
   assert.equal(await flaky.engine.enablement(), "on");
-  broken = true;
-  clock.t += 60_000;
+  breakConfig();
   assert.equal(await flaky.engine.enablement(), "unknown");
   // the layer failed to start for another reason than the runtime: unknown, never "off"
   const brokenStore = await rig({ over: { git: { run: async () => { throw new Error("git is broken"); } } } });
@@ -390,12 +395,9 @@ test("pinForTask: a pin when the layer is on, {disabled:true} only when it is ex
   assert.match(m.slug, /^widget-/);
   const off = await rig({ stored: { enabled: false } });
   assert.deepEqual(await off.engine.pinForTask({ sessionID: "ses_task2", directory: off.repo, force: true }), { disabled: true });
-  const clock = { t: 1_000 };
-  let broken = false;
-  const flaky = await rig({ over: { now: () => clock.t, config: { get: async () => { if (broken) throw new Error("config unreadable"); return {}; }, update: async () => {} } } });
+  const { flaky, breakConfig } = await flakyConfigRig();
   await flaky.engine.start();
-  broken = true;
-  clock.t += 60_000;
+  breakConfig();
   await assert.rejects(flaky.engine.pinForTask({ sessionID: "ses_task3", directory: flaky.repo, force: true }), /couldn't check/i);
   const brokenStore = await rig({ over: { git: { run: async () => { throw new Error("git is broken"); } } } });
   await assert.rejects(brokenStore.engine.pinForTask({ sessionID: "ses_task4", directory: brokenStore.repo, force: true }), /couldn't check/i);

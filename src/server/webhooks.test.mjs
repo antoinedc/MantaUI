@@ -30,14 +30,17 @@ import {
 // ----------------------------------------------------------------------------
 
 test("isValidToken accepts 32 lowercase hex chars only", () => {
-  assert.equal(isValidToken("a".repeat(32)), true);
-  assert.equal(isValidToken("0123456789abcdef0123456789abcdef"), true);
-  assert.equal(isValidToken("A".repeat(32)), false); // uppercase
-  assert.equal(isValidToken("a".repeat(31)), false); // too short
-  assert.equal(isValidToken("a".repeat(33)), false); // too long
-  assert.equal(isValidToken("../etc/passwd"), false);
-  assert.equal(isValidToken(""), false);
-  assert.equal(isValidToken(null), false);
+  const cases = [
+    ["a".repeat(32), true],
+    ["0123456789abcdef0123456789abcdef", true],
+    ["A".repeat(32), false], // uppercase
+    ["a".repeat(31), false], // too short
+    ["a".repeat(33), false], // too long
+    ["../etc/passwd", false],
+    ["", false],
+    [null, false],
+  ];
+  for (const [token, valid] of cases) assert.equal(isValidToken(token), valid, String(token));
 });
 
 // ----------------------------------------------------------------------------

@@ -754,7 +754,7 @@ function findStampedWindow(projects, childSessionID) {
 // The tmux project that owns a directory: an exact match on a project's cwd or a window's
 // path wins; otherwise the most specific project path that contains the directory; last, a
 // window inside it (the same direction resolveForgeOwner matches). "/" never owns anything.
-function ownerByDirectory(projects, directory) {
+export function ownerByDirectory(projects, directory) {
   const dir = trimSlashes(directory);
   if (typeof dir !== "string" || !dir.startsWith("/")) return null;
   let best = null;

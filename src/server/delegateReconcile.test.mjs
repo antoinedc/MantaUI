@@ -24,6 +24,7 @@ import {
   CAP_ERROR,
 } from "./delegate.mjs";
 import { withInternalMarker, isMarkedInternal } from "./internalSessionMarker.mjs";
+import { jobStoreFakes, listProjectsFake, windowFakes, sessionReadFakes, sayAndFinish } from "./fixtures/delegateWorldFakes.mjs";
 
 const T0 = 1_700_000_000_000;
 const PARENT = "ses_parent";
@@ -53,13 +54,8 @@ function world({ jobs: seed = [], paths = [] } = {}) {
 
   const deps = {
     getWindowOption: async () => "job", // seeded and launched holders model job ownership
-    load: async () => jobs.map((j) => structuredClone(j)),
-    save: async (next) => {
-      jobs.splice(0, jobs.length, ...next.map((j) => structuredClone(j)));
-    },
-    publish: () => {},
-    now: () => state.now,
-    listProjects: async () => [{ tmuxSession: "proj", defaultCwd: REPO, windows: windows.map((x) => ({ ...x })) }],
+    ...jobStoreFakes({ jobs, state }),
+    listProjects: listProjectsFake({ windows, cwd: REPO }),
     newWindow: async (i) => {
       calls.window.push(i);
       if (fail.window) throw fail.window;
@@ -67,12 +63,7 @@ function world({ jobs: seed = [], paths = [] } = {}) {
       windows.push({ index: idx, opencodeSessionId: i.existingSessionId, paneCurrentPath: i.cwd });
       return { sessionId: i.existingSessionId, windowIndex: idx };
     },
-    stampOwner: async (...a) => calls.stamp.push(a),
-    killWindow: async (i) => {
-      calls.kill.push(i);
-      const at = windows.findIndex((x) => x.index === i.windowIndex);
-      if (at !== -1) windows.splice(at, 1);
-    },
+    ...windowFakes({ calls, windows }),
     gitRun: async (args) => {
       calls.git.push(args);
       if (args.includes("add")) {
@@ -88,16 +79,7 @@ function world({ jobs: seed = [], paths = [] } = {}) {
       return { removed: true };
     },
     pathExists: (p) => existing.has(p),
-    readSession: async (sid) => {
-      if (fail.readSession) throw fail.readSession;
-      const s = sessions.get(sid);
-      return s ? { state: "found", session: structuredClone(s) } : { state: "missing" };
-    },
-    listActiveIds: async () => {
-      if (fail.listActive) throw fail.listActive;
-      return [...active];
-    },
-    listChildSessions: async (sid) => [...sessions.values()].filter((s) => s.parentID === sid).map((s) => structuredClone(s)),
+    ...sessionReadFakes({ sessions, active, fail }),
     listRawTimeline: async (sid, { type } = {}) => {
       if (fail.listTimeline) throw fail.listTimeline;
       return (timelines.get(sid) ?? []).filter((r) => !type || r.type === type);
@@ -143,15 +125,7 @@ function world({ jobs: seed = [], paths = [] } = {}) {
       return jobs;
     },
     job: (id) => jobs.find((j) => j.id === id),
-    say(sid, text) {
-      messages.set(sid, [{ info: { role: "assistant" }, parts: [{ type: "text", text }] }]);
-    },
-    finish(sid, outcome, idleAt = state.now) {
-      const s = sessions.get(sid);
-      s.outcome = outcome;
-      s.time = { ...(s.time ?? {}), idle: idleAt };
-      active.delete(sid);
-    },
+    ...sayAndFinish({ messages, sessions, active, state }),
   };
 }
 

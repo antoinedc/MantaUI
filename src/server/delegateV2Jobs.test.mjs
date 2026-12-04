@@ -6,6 +6,7 @@
 // call is a fake over one in-memory world; nothing live.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { jobStoreFakes, listProjectsFake, windowFakes, sayAndFinish, timelineFakes } from "./fixtures/delegateWorldFakes.mjs";
 import {
   startJob,
   resumeJob,
@@ -91,13 +92,8 @@ function world({ jobs: seed = [], git = true } = {}) {
   const deps = {
     getWindowOption: async () => "job", // seeded and launched holders model job ownership
     sleep: async () => {},
-    load: async () => jobs.map((j) => structuredClone(j)),
-    save: async (next) => {
-      jobs.splice(0, jobs.length, ...next.map((j) => structuredClone(j)));
-    },
-    publish: () => {},
-    now: () => state.now,
-    listProjects: async () => [{ tmuxSession: "proj", defaultCwd: REPO, windows: windows.map((x) => ({ ...x })) }],
+    ...jobStoreFakes({ jobs, state }),
+    listProjects: listProjectsFake({ windows, cwd: REPO }),
     newWindow: async (i) => {
       calls.window.push(i);
       storeAt("window");
@@ -106,12 +102,7 @@ function world({ jobs: seed = [], git = true } = {}) {
       windows.push({ index: idx, opencodeSessionId: i.existingSessionId, paneCurrentPath: i.cwd });
       return { sessionId: i.existingSessionId ?? "ses_legacy_made", windowIndex: idx };
     },
-    stampOwner: async (...a) => calls.stamp.push(a),
-    killWindow: async (i) => {
-      calls.kill.push(i);
-      const at = windows.findIndex((x) => x.index === i.windowIndex);
-      if (at !== -1) windows.splice(at, 1);
-    },
+    ...windowFakes({ calls, windows }),
     gitAddWorktree: async ({ cwd, name }) => {
       calls.addWorktree.push({ cwd, name });
       if (!state.git || fail.addWorktree) throw fail.addWorktree ?? new Error("not a git repository");
@@ -134,8 +125,7 @@ function world({ jobs: seed = [], git = true } = {}) {
     },
     listActiveIds: async () => [...active],
     listChildSessions: async (sid) => [...sessions.values()].filter((s) => s.parentID === sid).map((s) => structuredClone(s)),
-    listRawTimeline: async (sid, { type } = {}) => (timelines.get(sid) ?? []).filter((r) => !type || r.type === type),
-    listInbox: async (sid) => inboxes.get(sid) ?? [],
+    ...timelineFakes({ timelines, inboxes }),
     createChildSession: async (input) => {
       calls.create.push(input);
       storeAt("create");
@@ -198,18 +188,9 @@ function world({ jobs: seed = [], git = true } = {}) {
       return jobs;
     },
     job: (id) => jobs.find((j) => j.id === id),
-    say(sid, text) {
-      messages.set(sid, [{ info: { role: "assistant" }, parts: [{ type: "text", text }] }]);
-    },
+    ...sayAndFinish({ messages, sessions, active, state }),
     setMessages(sid, list) {
       messages.set(sid, list);
-    },
-    // a child that ended with `outcome`
-    finish(sid, outcome, idleAt = state.now) {
-      const s = sessions.get(sid);
-      s.outcome = outcome;
-      s.time = { ...(s.time ?? {}), idle: idleAt };
-      active.delete(sid);
     },
   };
 }
@@ -4237,14 +4218,7 @@ for (const [label, pin] of [
     const w = world();
     w.deps.pinTimeoutMs = 50;
     w.deps.pinKnowledgeSession = pin;
-    const res = await startJob(chatTask(), w.deps);
-    assert.equal(res.ok, false);
-    assert.equal(res.error, PIN_REFUSED);
-    nothingLeft(w);
-    assert.equal(w.calls.send.length, 0, "nothing was sent to the task");
-    assert.deepEqual(w.calls.del, [w.calls.create[0].id]);
-    assert.equal(w.calls.kill.length, 1, "the window was closed");
-    assert.equal(w.records.size, 0, "no result message: the task never existed");
+    await assertPinRefusedLaunch(w);
   });
 }
 
@@ -4396,11 +4370,8 @@ async function knowledgeWorld({ stored, readable = () => true, clock = { t: 1_00
   return { w, engine, clock };
 }
 
-test("AC-5.3b the knowledge SETTINGS can't be read: the launch is refused like any failed pin — no prompt, record, child, window and worktree removed", async () => {
-  let readable = true;
-  const { w, clock, engine } = await knowledgeWorld({ readable: () => readable });
-  readable = false;
-  clock.t += 60_000; // the memo of the last good read has expired: the box really can't tell
+// A launch whose knowledge pin was refused: the sentence is returned and nothing of the task is left behind.
+async function assertPinRefusedLaunch(w) {
   const res = await startJob(chatTask(), w.deps);
   assert.equal(res.ok, false);
   assert.equal(res.error, PIN_REFUSED);
@@ -4408,7 +4379,15 @@ test("AC-5.3b the knowledge SETTINGS can't be read: the launch is refused like a
   assert.equal(w.calls.send.length, 0, "nothing was sent to the task");
   assert.deepEqual(w.calls.del, [w.calls.create[0].id]);
   assert.equal(w.calls.kill.length, 1, "the window was closed");
-  assert.equal(w.records.size, 0);
+  assert.equal(w.records.size, 0, "no result message: the task never existed");
+}
+
+test("AC-5.3b the knowledge SETTINGS can't be read: the launch is refused like any failed pin — no prompt, record, child, window and worktree removed", async () => {
+  let readable = true;
+  const { w, clock, engine } = await knowledgeWorld({ readable: () => readable });
+  readable = false;
+  clock.t += 60_000; // the memo of the last good read has expired: the box really can't tell
+  await assertPinRefusedLaunch(w);
   await engine.stop();
 });
 

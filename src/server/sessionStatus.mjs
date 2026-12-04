@@ -24,7 +24,7 @@
 // Reads (a session's parent / title / directory, the inline-`task` classification) happen in background passes
 // that call `recompute()`; `annotateProjects` itself stays synchronous.
 
-import { completionOwnerOf } from "./delegate.mjs";
+import { completionOwnerOf, ownerByDirectory as delegateOwnerByDirectory } from "./delegate.mjs";
 import { isMarkedInternal } from "./internalSessionMarker.mjs";
 import { displayTitle } from "./jobTitle.mjs";
 
@@ -216,29 +216,13 @@ const jobsSignature = (list) =>
     .sort()
     .join("|");
 
-const trimSlashes = (p) => (typeof p === "string" && p.length > 1 ? p.replace(/\/+$/, "") : p);
-
 /**
- * The tmux project that owns a directory: an exact match on a project's cwd or a window's path wins; otherwise the most
- * specific project path that contains the directory; last, a window inside it. "/" owns nothing. (The same direction
- * delegate.mjs's `ownerByDirectory` matches; kept here so the tree needs nothing from delegate's internals.)
+ * The tmux project that owns a directory (delegate.mjs's `ownerByDirectory`: an exact match on a project's cwd or a window's
+ * path wins; otherwise the most specific project path that contains the directory; last, a window inside it. "/" owns nothing),
+ * as its session name.
  */
 export function ownerByDirectory(projects, directory) {
-  const dir = trimSlashes(directory);
-  if (typeof dir !== "string" || !dir.startsWith("/")) return null;
-  let best = null;
-  for (const p of Array.isArray(projects) ? projects : []) {
-    const paths = [p.defaultCwd, ...(p.windows || []).map((w) => w?.paneCurrentPath)].map(trimSlashes);
-    for (const pp of paths) {
-      if (typeof pp !== "string" || !pp.startsWith("/") || pp === "/") continue;
-      let score = 0;
-      if (pp === dir) score = 1_000_000 + pp.length;
-      else if (dir.startsWith(pp + "/")) score = pp.length;
-      else if (pp.startsWith(dir + "/")) score = 1;
-      if (score > 0 && (!best || score > best.score)) best = { score, tmuxSession: p.tmuxSession };
-    }
-  }
-  return best ? best.tmuxSession : null;
+  return delegateOwnerByDirectory(projects, directory)?.tmuxSession ?? null;
 }
 
 /**

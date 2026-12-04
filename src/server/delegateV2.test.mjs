@@ -4,6 +4,7 @@
 // fake over one in-memory "world"; no live anything.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { listProjectsFake, windowFakes, sessionReadFakes, sayAndFinish, timelineFakes } from "./fixtures/delegateWorldFakes.mjs";
 import {
   startCommandJob,
   settleV2Job,
@@ -73,28 +74,16 @@ function world({ parent = {}, jobs: seed = [] } = {}) {
     },
     publish: (e) => published.push(e),
     now: () => state.now,
-    listProjects: async () => [{ tmuxSession: "proj", defaultCwd: "/repo", windows: windows.map((x) => ({ ...x })) }],
+    listProjects: listProjectsFake({ windows, cwd: "/repo" }),
     newWindow: async (i) => {
       calls.window.push(i);
       const idx = state.nextWindow++;
       windows.push({ index: idx, opencodeSessionId: i.existingSessionId, paneCurrentPath: i.cwd });
       return { sessionId: i.existingSessionId, windowIndex: idx };
     },
-    stampOwner: async (...a) => calls.stamp.push(a),
-    killWindow: async (i) => {
-      calls.kill.push(i);
-      const at = windows.findIndex((x) => x.index === i.windowIndex);
-      if (at !== -1) windows.splice(at, 1);
-    },
-    readSession: async (sid) => {
-      if (fail.readSession) throw fail.readSession;
-      const s = sessions.get(sid);
-      return s ? { state: "found", session: structuredClone(s) } : { state: "missing" };
-    },
-    listActiveIds: async () => [...active],
-    listChildSessions: async (sid) => [...sessions.values()].filter((s) => s.parentID === sid).map((s) => structuredClone(s)),
-    listRawTimeline: async (sid, { type } = {}) => (timelines.get(sid) ?? []).filter((r) => !type || r.type === type),
-    listInbox: async (sid) => inboxes.get(sid) ?? [],
+    ...windowFakes({ calls, windows }),
+    ...sessionReadFakes({ sessions, active, fail }),
+    ...timelineFakes({ timelines, inboxes }),
     createChildSession: async (input) => {
       calls.create.push(input);
       if (fail.create) throw fail.create;
@@ -138,16 +127,7 @@ function world({ parent = {}, jobs: seed = [] } = {}) {
     },
     job: (id) => jobs.find((j) => j.id === id),
     setNow: (n) => { state.now = n; },
-    say(sid, text) {
-      messages.set(sid, [{ info: { role: "assistant" }, parts: [{ type: "text", text }] }]);
-    },
-    // a child session that ended with `outcome` at `idleAt`
-    finish(sid, outcome, idleAt = state.now) {
-      const s = sessions.get(sid);
-      s.outcome = outcome;
-      s.time = { ...(s.time ?? {}), idle: idleAt };
-      active.delete(sid);
-    },
+    ...sayAndFinish({ messages, sessions, active, state }),
   };
 }
 

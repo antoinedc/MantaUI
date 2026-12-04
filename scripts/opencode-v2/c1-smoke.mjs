@@ -27,6 +27,7 @@ import { startSandbox } from "./sandbox.mjs";
 import { startFakeMantaServer } from "./fake-manta-server.mjs";
 import { startMockAnthropic } from "./mock-anthropic.mjs";
 import { createChecker } from "./smoke-check.mjs";
+import { ocReadDeps } from "./oc-read-deps.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_DIR = join(HERE, "..", "..", "docs", "opencode-plugins-v2", "manta");
@@ -100,11 +101,7 @@ const engine = delegateMod.createDelegateEngine({
   readProgress: async () => null,
   listMessages: (sid) => oc.listMessages(sid),
   abortSession: (sid) => oc.abortSession(sid),
-  readSession: (sid) => oc.readSession(sid),
-  listActiveIds: () => oc.listActiveSessionIds(),
-  listChildSessions: (sid) => oc.listChildSessions(sid),
-  listRawTimeline: (sid, o) => oc.listRawTimeline(sid, o),
-  listInbox: (sid) => oc.listInbox(sid),
+  ...ocReadDeps(oc),
   createChildSession: (i) => oc.createSession(i),
   // Stage C1: delegate jobs — a REAL git worktree (a sibling of the sandbox repo, so inside the
   // sandbox dir), the real move + direct opening prompt.

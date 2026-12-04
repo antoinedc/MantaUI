@@ -735,6 +735,16 @@ test("tick stamps a legacy one-shot with a FUTURE cron date and lets it survive"
 // Timezone switch (boxTimeZone.mjs sets process.env.TZ at runtime)
 // ----------------------------------------------------------------------------
 
+// Runs a module script in a child process started under TZ=UTC; resolves to the JSON on its last output line.
+function runUtcScript(script) {
+  const out = execFileSync(process.execPath, ["--input-type=module", "-e", script], {
+    env: { ...process.env, TZ: "UTC" },
+    cwd: new URL("../..", import.meta.url).pathname,
+    encoding: "utf8",
+  });
+  return JSON.parse(out.trim().split("\n").pop());
+}
+
 test("a TZ switch between two instants in the SAME wall minute fires a recurring job once (dedupe key is wall-clock)", () => {
   // TZ is process-wide and sticky, so this runs in a child process: nothing can leak into the suite.
   const script = `
@@ -756,12 +766,7 @@ test("a TZ switch between two instants in the SAME wall minute fires a recurring
     await tick();
     console.log(JSON.stringify({ afterFirst, total: fired }));
   `;
-  const out = execFileSync(process.execPath, ["--input-type=module", "-e", script], {
-    env: { ...process.env, TZ: "UTC" },
-    cwd: new URL("../..", import.meta.url).pathname,
-    encoding: "utf8",
-  });
-  assert.deepEqual(JSON.parse(out.trim().split("\n").pop()), { afterFirst: 1, total: 1 });
+  assert.deepEqual(runUtcScript(script), { afterFirst: 1, total: 1 });
 });
 
 test("cron is evaluated in the process TZ: the same instant matches 09:00 only in the zone where it is 09:00", () => {
@@ -773,12 +778,7 @@ test("cron is evaluated in the process TZ: the same instant matches 09:00 only i
     const paris = cronMatches("0 9 * * *", at);
     console.log(JSON.stringify({ utc, paris }));
   `;
-  const out = execFileSync(process.execPath, ["--input-type=module", "-e", script], {
-    env: { ...process.env, TZ: "UTC" },
-    cwd: new URL("../..", import.meta.url).pathname,
-    encoding: "utf8",
-  });
-  assert.deepEqual(JSON.parse(out.trim().split("\n").pop()), { utc: false, paris: true });
+  assert.deepEqual(runUtcScript(script), { utc: false, paris: true });
 });
 
 // ----------------------------------------------------------------------------
