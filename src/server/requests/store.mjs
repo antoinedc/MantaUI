@@ -356,6 +356,22 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
     noteUnfinished(sessionId, messageId, pending) { return tx(() => pending ? run("INSERT OR IGNORE INTO request_unfinished VALUES (?,?)", sessionId, messageId) : run("DELETE FROM request_unfinished WHERE session_id=? AND message_id=?", sessionId, messageId)); },
     answerContext(sessionId, messageId, candidates) { return tx(() => { const old = get("SELECT data FROM request_answer_context WHERE session_id=? AND message_id=?", sessionId, messageId); if (old) return parse(old.data); run("INSERT INTO request_answer_context VALUES (?,?,?)", sessionId, messageId, json(candidates)); return candidates; }); },
     completed(sessionId) { return all("SELECT data FROM request_completed WHERE session_id=? ORDER BY rowid DESC LIMIT 100", sessionId).map((r) => parse(r.data)); },
+    // The lead's own reply text immediately before a delivered human message: the nearest earlier completed assistant message of
+    // this session that has text, with no other delivered human message in between. Assistant text parts only (captureAssistant
+    // keeps nothing else), so no tool input/output ever reaches it. Null when there is none, or when the timeline can't show it.
+    precedingAssistantText(sessionId, humanMessageId) {
+      const human = get("SELECT created_at FROM request_message_scope WHERE session_id=? AND message_id=? AND type='user'", sessionId, humanMessageId);
+      if (!human) return null;
+      const earlier = all("SELECT message_id,type FROM request_message_scope WHERE session_id=? AND (created_at<? OR (created_at=? AND message_id<?)) ORDER BY created_at DESC,message_id DESC LIMIT 50", sessionId, human.created_at, human.created_at, humanMessageId);
+      for (const m of earlier) {
+        if (m.type === "user" && get("SELECT 1 AS x FROM source WHERE message_id=? AND session_id=? AND state='delivered'", m.message_id, sessionId)) return null;
+        if (m.type !== "assistant") continue;
+        const done = get("SELECT data FROM request_completed WHERE session_id=? AND message_id=?", sessionId, m.message_id);
+        const text = done ? parse(done.data).parts.map((p) => p.text).join("\n") : "";
+        if (text.trim()) return { messageId: m.message_id, text };
+      }
+      return null;
+    },
     unclassified(sessionId) { const e = enrollmentOf(sessionId); return e ? all("SELECT * FROM source WHERE enrollment_id=? AND state='delivered' AND classification IS NULL ORDER BY created_at,message_id LIMIT 21", e.id) : []; },
     pendingClarifications(sessionId) { const e = enrollmentOf(sessionId); return e ? all("SELECT c.*,s.text FROM request_clarification c JOIN source s ON s.message_id=c.message_id WHERE c.enrollment_id=? AND c.request_id IS NULL ORDER BY s.created_at,c.message_id,c.start LIMIT 21", e.id).map((c) => ({ intakeId: c.id, sourceSpan: { userMessageId: c.message_id, start: c.start, end: c.end, quote: c.quote }, text: c.text })) : []; },
     hasUncertain(sessionId) { const e = enrollmentOf(sessionId); return Boolean(e && get("SELECT 1 FROM request_clarification WHERE enrollment_id=? AND request_id IS NULL LIMIT 1", e.id)); },

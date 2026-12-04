@@ -16,7 +16,7 @@ import { execGitRunner, makeRepo, tmpDir } from "../knowledge/testHelpers.mjs";
 
 const intent = (text) => ({ v: 1, intents: [{ kind: "new", span: { start: 0, end: text.length, quote: text }, requestId: null, title: text, reason: "synthetic", resolvesIntakeId: null, notify: null }] });
 
-async function world(t, { classify = () => "human", directories = {}, identify, trackWaitMs, scopeGate = null, fence = false } = {}) {
+async function world(t, { classify = () => "human", directories = {}, identify, trackWaitMs, scopeGate = null, fence = false, script = null } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "request-auto-"));
   const git = execGitRunner();
   const registry = createProjectRegistry({ resolver: createIdentityResolver({ git, cacheMs: 0 }), load: async () => emptyRegistry(), save: async () => {} });
@@ -47,7 +47,7 @@ async function world(t, { classify = () => "human", directories = {}, identify, 
   const open = () => {
     store = createRequestStore({ path: join(dir, "requests", "state.sqlite"), now });
     service = createRequestsEngine({ store, oc, origins: { getRecord: (id) => w.origins.get(id) }, resolveScope: scope, trackWaitMs, classifySession: async (sid) => (w.classify(sid) === "human" ? "led" : "not-led"), resolveWriter: async () => ({ providerID: "fixture", modelID: "scripted" }),
-      generate: async ({ instruction }) => { w.modelCalls++; const p = JSON.parse(instruction.split("PACKET=")[1]); const out = p.source.userMessageId ? JSON.stringify(intent(p.source.text)) : JSON.stringify({ v: 1, answers: [], unassignedReceiptIds: [] }); return fence ? "```json\n" + out + "\n```" : out; },
+      generate: async ({ instruction }) => { w.modelCalls++; const p = JSON.parse(instruction.split("PACKET=")[1]); const out = script && p.source.userMessageId ? JSON.stringify(script(p)) : p.source.userMessageId ? JSON.stringify(intent(p.source.text)) : JSON.stringify({ v: 1, answers: [], unassignedReceiptIds: [] }); return fence ? "```json\n" + out + "\n```" : out; },
       now, warn: (...e) => w.errors.push(e) });
     w.service = service; w.store = store; w.handlers = buildHandlers(stubRpcDeps({ oc, requests: service }));
   };
@@ -59,6 +59,12 @@ async function world(t, { classify = () => "human", directories = {}, identify, 
     await service.observeRaw({ type: "session.inbox.delivered", data: { sessionID: sid, inboxID: id } }); await service.idle();
   };
   w.ask = async (sid, text, id) => { await w.handlers["opencode:prompt"]({ sessionId: sid, text, messageID: id }); await service.idle(); await w.deliver(id, sid); };
+  // A finished assistant message (its text parts, plus a tool part that must never reach the attribution model).
+  w.reply = async (id, sid, text) => {
+    w.time += 100;
+    w.rows.set(sid, [...canonical(sid), { info: { id, role: "assistant", time: { created: w.time, completed: w.time + 1 } }, parts: [{ type: "tool", id: `${id}:tool`, callID: `${id}:call`, tool: "bash", state: { status: "completed", output: "TOOL-OUTPUT-SECRET" } }, { type: "text", id: `${id}:text`, text }] }]);
+    await service.observeRaw({ type: "session.step.ended", data: { sessionID: sid } }); await service.idle();
+  };
   w.registry = registry; w.oc = oc;
   t.after(async () => { await service.idle(); service.stop(); store.close(); rmSync(dir, { recursive: true, force: true }); });
   return w;
@@ -247,4 +253,64 @@ test("a slow scope lookup never holds the send; tracking starts when it resolves
   await w.deliver("h1", "s");
   assert.deepEqual((await w.handlers["requests:conversation"]({ sessionId: "s" })).requests.map((r) => r.source.span.quote), ["Make the mockup"], "the first message is not lost to the slow lookup");
   assert.deepEqual(w.errors, []);
+});
+
+// The lead proposes work and the human only says "ok": the approval is the ask. A scripted writer stands in for the attribution
+// model and follows the contract (approval of a proposal in packet.precedingAssistant → new, titled from the proposal).
+const proposal = "The cause is the missing retry. I'll send this rule change to the Architect: retry the writer once on a fenced reply.";
+const approving = (seen) => (p) => {
+  seen.push(p);
+  const approved = p.precedingAssistant && /^(ok|go ahead)$/i.test(p.source.text);
+  const intent = approved ? { kind: "new", title: "Send the retry rule change to the Architect" } : { kind: "follow_up", title: null };
+  return { v: 1, intents: [{ ...intent, span: { start: 0, end: p.source.text.length, quote: p.source.text }, requestId: null, reason: "synthetic", resolvesIntakeId: null, notify: null }] };
+};
+
+test("a lead proposal followed by 'ok' becomes one request, titled from the proposal, that a handoff can bind to", async (t) => {
+  const { alpha } = await projects();
+  const seen = [], w = await world(t, { directories: { s: alpha }, script: approving(seen) });
+  await w.ask("s", "Why didn't the writer retry?", "h1");
+  assert.equal((await w.handlers["requests:conversation"]({ sessionId: "s" })).requests.length, 0, "a question is not an ask");
+  await w.reply("a1", "s", proposal);
+  await w.ask("s", "ok", "h2");
+
+  const read = await w.handlers["requests:conversation"]({ sessionId: "s" });
+  assert.deepEqual(read.requests.map((r) => [r.title, r.source.span.quote]), [["Send the retry rule change to the Architect", "ok"]]);
+  assert.equal(seen.at(-1).precedingAssistant.text, proposal);
+  assert.equal(seen.at(-1).precedingAssistant.messageId, "a1");
+  assert.equal(seen[0].precedingAssistant, undefined, "nothing precedes the first message");
+  // The approving message is a resolved source a dispatch can select (what the lead reads through request_context).
+  const context = w.store.context({ sessionId: "s" });
+  const delivered = context.delivered.find((d) => d.userMessageId === "h2");
+  assert.equal(delivered.classification, "resolved");
+  assert.equal(delivered.spans.length, 1);
+  assert.equal(delivered.spans[0].request.requestId, read.requests[0].request.requestId);
+  assert.deepEqual(w.errors, []);
+});
+
+test("'ok', 'thanks' and 'why?' with nothing actionable to approve create no request", async (t) => {
+  const { alpha } = await projects();
+  const seen = [], w = await world(t, { directories: { s: alpha }, script: approving(seen) });
+  await w.ask("s", "ok", "h1");
+  await w.reply("a1", "s", proposal);
+  await w.ask("s", "Thanks!", "h2");
+  await w.ask("s", "Why?", "h3");
+  assert.equal((await w.handlers["requests:conversation"]({ sessionId: "s" })).requests.length, 0);
+  assert.equal(seen[0].precedingAssistant, undefined, "a plain 'ok' with no lead reply before it carries no excerpt");
+  assert.equal(seen[1].precedingAssistant.text, proposal);
+  assert.equal(seen[2].precedingAssistant, undefined, "only the reply right before a human message counts, not one an earlier human message already answered");
+});
+
+test("the excerpt is the lead's own reply text only, bounded to its last 2 KiB, and never crosses a session", async (t) => {
+  const { alpha } = await projects();
+  const seen = [], w = await world(t, { directories: { s: alpha, other: alpha }, script: approving(seen) });
+  await w.ask("s", "Look into the retry", "h1");
+  await w.reply("a0", "other", "A different conversation's reply");
+  const long = `${"filler ".repeat(600)}Proposal: send the retry rule to the Architect.`;
+  await w.reply("a1", "s", long);
+  await w.ask("s", "ok", "h2");
+  const excerpt = seen.at(-1).precedingAssistant;
+  assert.equal(excerpt.text.length, 2048);
+  assert.ok(long.endsWith(excerpt.text), "the tail of the reply is kept: that is where the proposal is");
+  assert.ok(!JSON.stringify(seen.at(-1)).includes("TOOL-OUTPUT-SECRET"), "no tool output reaches the attribution model");
+  assert.ok(!JSON.stringify(seen.at(-1)).includes("different conversation"));
 });

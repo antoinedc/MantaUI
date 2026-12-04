@@ -16,6 +16,10 @@ const pending = { intakeId: "intake_33333333-3333-4333-8333-333333333333", sourc
 const pendingNotification = { intakeId: "intake_44444444-4444-4444-8444-444444444444", sourceSpan: sourceSpan("human-notification", "Notify me when it works."), text: "Notify me when it works." };
 const input = (text, changes = {}) => ({ v: 1, source: { sessionId: "synthetic-lead", userMessageId: "synthetic-current", text, createdAt: 2000 }, projectSlug, candidates, targets, pendingClarifications: [], ...changes });
 const intentCase = (id, text, kinds, requestIds, notifyTargets, changes = {}, resolves = kinds.map(() => null)) => ({ id, kind: "intent", input: input(text, changes), expected: { kinds, requestIds, notifyTargets, resolves } });
+const lead = (text) => ({ precedingAssistant: { messageId: "synthetic-lead-reply", text } });
+const proposal = "The report missed the Beta rows because the filter ran before the join. I'll send this rule change to the Architect: apply the filter after the join, with a test for Beta.";
+const csvProposal = "That is easy to fix. I'll change the CSV to include percentages next to each count.";
+const alternatives = "Two ways forward: I can send the filter change to the Architect, or I can rebuild the mockup from scratch. Which do you prefer?";
 const producer = { sessionId: "synthetic-lead", messageId: "synthetic-tool", callId: "synthetic-call", attemptId: null, executionId: null };
 const receipts = [
   { id: "receipt-csv", producer, kind: "file", label: "category-counts.csv", expiresAt: null, request: null, requestRevision: null },
@@ -44,6 +48,13 @@ export const semanticCases = [
   intentCase("mixed-ambiguous", "Update that thing and make it look like the other one.", ["uncertain"], [null], [null]),
   intentCase("thanks", "Thanks!", ["follow_up"], [null], [null]),
   intentCase("why", "Why did you choose that approach?", ["follow_up"], [null], [null]),
+  // Approval of the lead's own immediately preceding concrete proposal is the ask (new, titled from the proposal, span = the human text).
+  { ...intentCase("approve-lead-proposal", "ok", ["new"], [null], [null], lead(proposal)), expected: { kinds: ["new"], requestIds: [null], notifyTargets: [null], resolves: [null], titles: [/architect/i] } },
+  intentCase("approve-lead-proposal-revision", "Yes, do that.", ["revise"], [csvId], [null], lead(csvProposal)),
+  intentCase("thanks-after-proposal", "Thanks!", ["follow_up"], [null], [null], lead(proposal)),
+  intentCase("why-after-proposal", "Why?", ["follow_up"], [null], [null], lead(proposal)),
+  intentCase("ok-without-proposal", "ok", ["follow_up"], [null], [null]),
+  intentCase("ok-to-alternatives", "ok", ["uncertain"], [null], [null], lead(alternatives)),
   intentCase("over-cap-five", "Create a mockup.\nExport a CSV.\nWrite an onboarding guide.\nPrepare a budget.\nTranslate the guide.", ["uncertain"], [null], [null]),
   intentCase("clarify-mockup", "By it I mean the interactive mockup, not the CSV.", ["revise"], [mockupId], [null], { pendingClarifications: [pending] }, [pending.intakeId]),
   intentCase("clarify-csv", "By it I mean the CSV, not the mockup.", ["revise"], [csvId], [null], { pendingClarifications: [pending] }, [pending.intakeId]),
