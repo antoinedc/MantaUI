@@ -304,7 +304,19 @@ iOS: none. If wanted, a comment-only cleanup PR can ride with S3.
 2. **Knowledge regressions** from moving the runner and search index. Mitigation: knowledge end-to-end test must pass unchanged.
 3. **Stale installed tools** if the plugin installer does not delete removed files. Mitigation: S4 criterion; check the installer's manifest sync before building.
 
-## 11. Open questions
+## 11. Decisions by the user (2026-12-04) — these override the sections above
+
+- **Q1:** keep the read tool, named **`box_read`**.
+- **Q2:** `send_to_cto` non-blocker kinds are **dropped**; blockers → `notify urgent:true`.
+- **Q3: delete now, don't archive.** Overrides section 6 and D17: on first boot S2 copies `internal-sessions.json`
+  out (D12), then **deletes** `~/.manta/cto/` and `~/.manta-uploads/__manta_cto_conversation__/` (no
+  `~/.manta/retired/` archive). D17 (blackboard import) is **removed** with the rest (facts were already imported on
+  this box). The 33 CTO sessions in opencode's store are deleted on this box by the lead after S2 ships (one-off,
+  not server code).
+- **Q4:** done — the checkout is on origin/main and `fix/cto-worker-autonomy` is deleted locally and on origin
+  (both its unique commits had landed via #1539).
+
+## 11a. Original open questions (answered above)
 
 - **Q1 (blocking for S4): name of the kept read-only tool (D6).** (a) **`box_read`** (recommended: neutral, says
   "read-only, this box"); (b) `history` (narrower than what it does — usage and git too); (c) keep the name `cto` and
