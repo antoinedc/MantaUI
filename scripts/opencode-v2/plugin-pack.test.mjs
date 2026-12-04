@@ -11,9 +11,10 @@
 
 import { after, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { installV2Plugins } from "../../src/server/upgradeV2Prepare.mjs";
+import { createBoxRead } from "../../src/server/boxRead.mjs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { z } from "zod";
@@ -74,10 +75,10 @@ after(async () => {
 const V2_ONLY = ["agent_change", "agent_handoff", "agent_projects", "agent_propose", "agent_read", "agent_start_task", "agent_trial", "agent_trial_read", "agent_trial_wait", "handoff", "knowledge_note", "knowledge_read", "knowledge_search", "request_context", "request_observe", "research_fetch", "research_library_find", "research_library_save", "research_read", "research_search", "routine_create", "routine_delete", "routine_list", "routine_report", "routine_run", "routine_update", "session_link", "session_unlink", "skills_installed", "todo_write"];
 
 describe("tool inventory", () => {
-  test("V1 inventory is the 46 tools the spec names", async () => {
+  test("V1 inventory is the 43 tools the spec names", async () => {
     const inv = await parseV1Inventory();
-    assert.equal(inv.length, 46);
-    assert.equal(new Set(inv.map((i) => i.name)).size, 46, "V1 names are unique");
+    assert.equal(inv.length, 43);
+    assert.equal(new Set(inv.map((i) => i.name)).size, 43, "V1 names are unique");
   });
 
   test("V1 name derivation: <file>_<export> unless the export is already the full name", () => {
@@ -86,8 +87,7 @@ describe("tool inventory", () => {
     assert.equal(v1ToolName("secrets", "provide"), "secrets_provide");
     assert.equal(v1ToolName("webhook", "remove"), "webhook_remove");
     assert.equal(v1ToolName("notify", "notify"), "notify");
-    assert.equal(v1ToolName("cto", "cto"), "cto");
-    assert.equal(v1ToolName("cto-fact", "cto_fact"), "cto_fact");
+    assert.equal(v1ToolName("box-read", "box_read"), "box_read");
     assert.equal(v1ToolName("media", "media_show"), "media_show");
     assert.equal(v1ToolName("manta-app", "manta_compact_session"), "manta_compact_session");
     assert.equal(v1ToolName("delegate", "delegate_list"), "delegate_list");
@@ -103,7 +103,7 @@ describe("tool inventory", () => {
       V2_ONLY,
       "V2 adds exactly todo_write, handoff and the routines tools",
     );
-    assert.equal(v2.allTools.length, 46 + V2_ONLY.length);
+    assert.equal(v2.allTools.length, 43 + V2_ONLY.length);
     assert.ok(!v2Names.has("todowrite"), "todowrite is reserved by V2");
   });
 
@@ -111,6 +111,67 @@ describe("tool inventory", () => {
     for (const t of v2.allTools) {
       if (V2_ONLY.includes(t.name)) continue;
       assert.ok(v1.tools[t.name], `V1 module for ${t.name}`);
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The CTO tools are gone; box_read replaces the old `cto` read tool
+// ---------------------------------------------------------------------------
+
+const RETIRED_TOOL_NAMES = ["cto", "cto_fact", "cto_verdict", "send_to_cto"];
+
+describe("retired CTO tools / box_read", () => {
+  test("neither the V1 inventory nor the V2 pack offers a CTO tool", async () => {
+    const names = [...(await parseV1Inventory()).map((i) => i.name), ...v2.allTools.map((t) => t.name)];
+    for (const retired of RETIRED_TOOL_NAMES) assert.ok(!names.includes(retired), `${retired} is retired`);
+    assert.ok(names.filter((n) => n === "box_read").length === 2, "box_read is in both V1 and V2");
+  });
+
+  test("no tool source file under docs/ keeps a CTO tool", async () => {
+    for (const dir of [join(PLUGIN_SRC, "manta", "tools"), join(HERE, "..", "..", "docs", "opencode-tools")]) {
+      const files = await readdir(dir);
+      for (const f of ["cto.ts", "cto-fact.ts", "cto-verdict.ts", "send-to-cto.ts"]) assert.ok(!files.includes(f), `${dir}/${f}`);
+      assert.ok(files.includes("box-read.ts"), `${dir}/box-read.ts`);
+    }
+  });
+
+  test("box_read's description names no CTO and its verbs are exactly the server's kept read verbs", () => {
+    const tool = v2.allTools.find((t) => t.name === "box_read");
+    assert.doesNotMatch(tool.description, /\bcto\b/i);
+    assert.doesNotMatch(tool.input.properties.tool.description, /\bcto\b/i);
+    const listed = tool.input.properties.tool.description.replace(/^.*One of: /, "").replace(/\.$/, "").split(", ").sort();
+    const served = createBoxRead({}).tools.map((t) => t.name).sort();
+    assert.deepEqual(listed, served);
+    assert.equal(served.length, 23);
+    assert.equal(tool.input.properties.approve, undefined, "reads need no confirmation argument");
+  });
+
+  test("a dropped verb answers 'not available' with the replacement (knowledge_note / notify), not an exception", async () => {
+    const tool = v2.allTools.find((t) => t.name === "box_read");
+    const calls = installFakeFetch();
+    const out = JSON.parse(await tool.execute({ tool: "read_inbox", args: {} }, CTX));
+    assert.equal(calls[0].url, "http://manta.test/api/box-read");
+    assert.equal(out.ok, false);
+    assert.match(out.error, /not available/);
+    assert.match(out.error, /knowledge_note/);
+    assert.match(out.error, /notify/);
+  });
+
+  test("the installer removes the retired tool files from an installed copy of the plugin", async () => {
+    const config = await mkdtemp(join(tmpdir(), "manta-stale-install-"));
+    try {
+      const tools = join(config, "plugins", "manta", "tools");
+      await mkdir(tools, { recursive: true });
+      for (const f of ["cto.ts", "cto-fact.ts", "cto-verdict.ts", "send-to-cto.ts"]) await writeFile(join(tools, f), "// stale copy\n");
+      const out = await installV2Plugins({ srcDir: PLUGIN_SRC, configDir: config });
+      assert.equal(out.changed, true);
+      const left = await readdir(tools);
+      for (const f of ["cto.ts", "cto-fact.ts", "cto-verdict.ts", "send-to-cto.ts"]) assert.ok(!left.includes(f), `${f} removed`);
+      await access(join(tools, "box-read.ts"));
+      assert.match(await readFile(join(tools, "index.ts"), "utf8"), /box-read\.ts/);
+    } finally {
+      await rm(config, { recursive: true, force: true });
     }
   });
 });
@@ -172,8 +233,7 @@ describe("input schema parity (V2 JSON Schema vs the V1 zod args)", () => {
     const by = (n) => v2.allTools.find((t) => t.name === n).input;
     assert.deepEqual([...by("schedule_create").required].sort(), ["cron", "prompt", "recurring"]);
     assert.deepEqual([...by("delegate").required], ["prompt"]);
-    assert.deepEqual([...by("cto").required].sort(), ["args", "tool"]);
-    assert.deepEqual([...by("cto_verdict").required].sort(), ["id", "type", "verdict"]);
+    assert.deepEqual([...by("box_read").required].sort(), ["args", "tool"]);
     assert.equal(by("media_begin").properties.kind.enum.join(), "image,video");
     assert.equal(by("schedule_list").required, undefined);
   });
@@ -255,8 +315,6 @@ const SCENARIOS = [
   ["progress_report", {}, only("POST /api/progress", { status: 200, body: { ok: false } })],
   ["send_file", { path: "/tmp/export.csv", notify: true, ttlHours: 2 }],
   ["send_file", { path: "/tmp/export.csv" }, only("POST /api/outbox/push", { status: 200, body: { row: {} } })],
-  ["send_to_cto", { message: "blocked on CI" }],
-  ["send_to_cto", { message: "fyi", kind: "fyi", refs: ["BET-1"], tag: "t" }],
   ["serve_page", { subdomain: "preview", filePath: "/tmp/p/index.html" }],
   ["serve_page", { subdomain: "preview", filePath: "/tmp/p/index.html", ttlHours: 0 }],
   ["serve_page", { subdomain: "preview", filePath: "/tmp/p/index.html", ttlHours: 6 }],
@@ -297,16 +355,11 @@ const SCENARIOS = [
   ["manta_switch_model", { query: "nomodel" }],
   ["manta_rename_session", { name: "new name" }],
   ["manta_list_sessions", {}],
-  ["cto", { tool: "list_sessions", args: {} }],
-  ["cto", { tool: "work_dispatch", args: { a: 1 }, approve: "ap_1" }],
-  ["cto", { tool: "x", args: {} }, () => ({ status: 409, body: { ok: false, error: "denied", code: "plan_mode", retrySafe: true } })],
-  ["cto", { tool: "x", args: {} }, () => ({ status: 500, body: {} })],
-  ["cto_fact", { project: "p", kind: "status", statement: "s", refs: ["abc123"], valid_until: "2027-01-01", supersedes: "f1" }],
-  ["cto_fact", { project: "p", kind: "status", statement: "s" }],
-  ["cto_fact", { project: "p", kind: "blocker", statement: "s", refs: ["r"] }, only("POST /api/cto/facts", { status: 200, body: { queued: true, proposalId: "p9" } })],
-  ["cto_verdict", { type: "fact", id: "f1", verdict: "accept" }],
-  ["cto_verdict", { type: "fact", id: "f1", verdict: "dismiss", class: "proj", sender: { sessionID: "ses_x" }, never: true }],
-  ["cto_verdict", { type: "fact", id: "f1", verdict: "open" }, only("POST /api/cto/verdict", { status: 200, body: {} })],
+  ["box_read", { tool: "list_sessions", args: {} }],
+  ["box_read", { tool: "context_search", args: { query: "retry" } }],
+  ["box_read", { tool: "read_inbox", args: {} }],
+  ["box_read", { tool: "x", args: {} }, () => ({ status: 409, body: { ok: false, error: "denied", code: "plan_mode", retrySafe: true } })],
+  ["box_read", { tool: "x", args: {} }, () => ({ status: 500, body: {} })],
   ["resource_snapshot", {}],
   ["resource_snapshot", {}, only("GET /api/resource-snapshot", { status: 200, body: { capturedAt: "t", status: "critical", memory: {}, cpu: {}, disk: {}, containers: { available: false } } })],
   ["resource_snapshot", {}, err(503, "snapshot unavailable")],
