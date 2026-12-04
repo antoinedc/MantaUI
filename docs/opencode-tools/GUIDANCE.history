@@ -10,6 +10,7 @@
 ## MantaUI background delegation	70539f99969a283230068c091181bed3ad3d55f8908b80dcf3ab2d875fd1e366
 ## MantaUI background delegation	744800bff7080cfdfd8d5c3e8084b4dd233b38a019e94381e7492126a587d350
 ## MantaUI background delegation	7d9d2ec56b649a8dccc36784ed3c7673787ee2b35eff686b1bf9a5e179c26842
+## MantaUI background delegation	80482f422832e075f49c1b3f9ee6a6d784aa8b6a8bec07e3e0c9146cee6ba04c
 ## MantaUI background delegation	b2c2d2c38b9ab584d4258d7af889d7474e0a94957d32e525198214e6f0fee070
 ## MantaUI background delegation	d9a69f0b3484b52ab650818bd5dd64a13c220fee38bf3daa33b6cf1d30d7289c
 ## MantaUI forge rules	2df58d4dfcc3b1296e89fe8249779802bd92f6421e740baf1147e27fcdd3f39b
@@ -20,6 +21,7 @@
 ## MantaUI inline widgets — sizing is a hard constraint	935297de36832761daf8bcbe94356cadeab9afc35d1e02943c426026ffeac53b
 ## MantaUI plugins	38b6e06982f1220c68f202041a6511e08cf17c03484161d37fd6bd2ff919ef7d
 ## MantaUI plugins	a904dac037d068c475f560c8cd0da328b4747d9f1ae9f13445cd417a325beaee
+## Shared auth module — `manta-auth.ts`	311f4cad5d5e40f1ae615f8118cb2fae856317b607512e8f24f248a8acfa8349
 ## Shared auth module — `manta-auth.ts`	9bbcc48e468608605a6ec6bf299380d42aecc3fe6d8732cdf20a35f404b9ab92
 ## bui inbound webhooks	ae2dbd5c21d36744fffa7705ff84c6644ad0759641a8ca52062c4c9ca5c13640
 ## bui inbound webhooks	c600fd651ab66bf9942e9e76c4a4ab8467a464a6eae125d45d385245514f6be5
@@ -55,6 +57,7 @@
 ## manta secrets	7331ce90fc9b09920ee17e79fb3babc757523549dee76f84fedb18055db3714d
 ## manta send-file	3bcd3bd4e97ae39386c5eabcdcc90d26523f258ce404323ae357259ebbba8eec
 ## manta send-file	4fd8555feaa9737c9a88ea385f25e95886309090dd586f0b06b0860c6a31b526
+## manta send-file	a3d7bb0cd0c0e25a01526fd9de09e9c42280de32ea19f0b6075b163018f5bc47
 ## manta send-file	f91a8afa996b6e8ea959f44cf7c481f2d69806aa9e8c54af47c08f791e018619
 ## manta serve page	5d300ee2b286f2e598603c7fcbd8785b81225e25a69f250e610a3752a52747b9
 ## manta serve page	81713211b6295d9dbc1cbeeae9ee8a72e49ec6b2794da3a238dd13ebf32a5afc

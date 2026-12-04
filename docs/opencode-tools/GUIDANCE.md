@@ -10,10 +10,12 @@
 
 ## Shared auth module — `manta-auth.ts`
 
-Every MantaUI tool (`docs/opencode-tools/*.ts`) reaches manta-server's
+MantaUI tools reach manta-server's
 `/api/*` routes with `Authorization: Bearer <box_token>` (M1 auth gate). The
 `boxToken()` / `authHeaders()` helpers are **one shared source**,
-`docs/opencode-tools/manta-auth.ts` (BET-1330). Tools import them:
+`docs/opencode-tools/manta-auth.ts` (BET-1330) for legacy tools that still use
+it. The shared delegate, serve-page and send-file implementations use the
+V2 pack's `lib/server.ts` instead. Legacy tools import their helpers with:
 
 ```ts
 import { boxToken, authHeaders } from "./manta-auth";
@@ -463,12 +465,9 @@ confirm — a *non-draft* pull request is allowed that way. The **never merge**
 prohibition is absolute and unweakened; nothing here gives an agent a path to
 create a PR, only the human-facing app is confirmed by the human's click.)
 
-**Install/update is a COPY, never a symlink.** Copy
-`docs/opencode-tools/delegate.ts` to `~/.config/opencode/tools/delegate.ts`
-**and** `docs/opencode-tools/manta-auth.ts` to
-`~/.config/opencode/tools/manta-auth.ts` (the shared `./manta-auth` import)
-and run `systemctl --user restart opencode-serve`. A symlinked tool fails
-to resolve `@opencode-ai/plugin` and silently never registers.
+Manta installs the V2 plugin automatically. For a standalone V1 install,
+see `docs/opencode-tools/INSTALL.md` (copy the registrars and shared modules,
+never symlink them).
 
 ## MantaUI app control
 
@@ -522,13 +521,8 @@ It is NOT a one-shot mailbox:
   (default 7 days, or `ttlHours:0` for no expiry), then the box's sweep removes
   it, so users can re-download any time before then.
 
-Install: `cp <repo>/docs/opencode-tools/send-file.ts
-~/.config/opencode/tools/send-file.ts` and `cp
-<repo>/docs/opencode-tools/manta-auth.ts
-~/.config/opencode/tools/manta-auth.ts` (the shared `./manta-auth` import),
-then restart `opencode-serve`.
-**Install/update is a COPY, never a symlink** (same `@opencode-ai/plugin`
-resolution gotcha as the other manta tools).
+Manta installs this tool with the V2 plugin. For a standalone V1 install,
+see `docs/opencode-tools/INSTALL.md`.
 
 ## manta todo hygiene
 

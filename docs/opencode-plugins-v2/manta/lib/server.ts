@@ -40,8 +40,8 @@ export function authHeaders(body?: unknown): Record<string, string> {
 }
 
 /** JSON request to manta-server; same error semantics as the V1 `call`. */
-export async function call(method: string, path: string, body?: unknown): Promise<any> {
-  const res = await fetch(`${serverUrl()}${path}`, {
+export async function call(method: string, path: string, body?: unknown, baseUrl = serverUrl()): Promise<any> {
+  const res = await fetch(`${baseUrl}${path}`, {
     method,
     headers: authHeaders(body),
     body: body ? JSON.stringify(body) : undefined,

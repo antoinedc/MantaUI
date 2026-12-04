@@ -4,47 +4,32 @@
 // stored project, and `agent_projects` for the lead. Fakes for opencode, the delegate and the project registry; real folders; nothing live.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile, readFile, symlink, rm, cp, realpath } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, readFile, symlink, rm, realpath } from "node:fs/promises";
 import fsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { createAgentsEngine, HANDOFF_NEEDS_PROJECT, OWN_CHAT_ONLY } from "./agents.mjs";
 import { createDelegateEngine } from "./delegate.mjs";
 import { validateEntry, projectPatterns } from "./projectActions.mjs";
 import { MODES } from "../shared/autonomyShared.mjs";
 import { renderLearned } from "./agentLearning.mjs";
-import { fakeConfigWriter } from "./fixtures/agentConfigFake.mjs";
-
-const REAL_TEMPLATES = fileURLToPath(new URL("./agentTemplates", import.meta.url));
-const AGENT = (name, isolation = "worktree") => `---\nname: ${name}\ndescription: Does ${name} things.\nisolation: ${isolation}\n---\nYou are ${name}.\n`;
+import { agentProjectEngineDeps, makeAgentProjectFixture, projectRegistry, checkUntrackedLaunches, RONDA, MANTAUI, ATLAS } from "./fixtures/agentProjectFixture.mjs";
 
 const LEAD_SES = "ses_lead"; // Manta's own conversation (its folder is ~/.manta/agents/manta/home)
 const PROJ_SES = "ses_mantaui"; // an ordinary chat in the MantaUI project
-const RONDA = "ronda-0f9e8d7c6b";
-const MANTAUI = "mantaui-1a2b3c4d5e";
-const ATLAS = "atlas-2233445566";
 
-async function fixture({ makeDelegate, isGitRepo } = {}) {
+async function fixture({ makeDelegate, isGitRepo, requestDelivery } = {}) {
   const base = await mkdtemp(join(tmpdir(), "agents-handoff-project-"));
   const home = join(base, "home");
   const root = join(home, ".manta", "agents"); // where the box keeps them: inside Manta's own folders
-  const templatesDir = join(base, "templates");
   await mkdir(root, { recursive: true });
-  await mkdir(join(templatesDir, "dev"), { recursive: true });
-  await writeFile(join(templatesDir, "dev", "agent.md"), AGENT("Dev"));
-  for (const t of ["manta", "architect"]) await cp(join(REAL_TEMPLATES, t), join(templatesDir, t), { recursive: true });
-  const folders = {};
-  for (const [slug, dir] of [[RONDA, "ronda"], [MANTAUI, "mantaui"], [ATLAS, "atlas"]]) {
-    await mkdir(join(base, "projects", dir), { recursive: true });
-    folders[slug] = await realpath(join(base, "projects", dir));
-  }
+  const { templatesDir, folders, dirSlug } = await makeAgentProjectFixture(base, { canonicalFolders: true });
   const world = {
     projects: new Map([
       [RONDA, { slug: RONDA, displayName: "Ronda", paths: [folders[RONDA]] }],
       [MANTAUI, { slug: MANTAUI, displayName: "MantaUI", paths: [folders[MANTAUI]] }],
     ]),
-    dirSlug: new Map(Object.entries(folders).map(([slug, dir]) => [dir, slug])),
+    dirSlug,
     messages: {},
     sessions: {
       [LEAD_SES]: { id: LEAD_SES, directory: join(root, "manta", "home") },
@@ -81,31 +66,22 @@ async function fixture({ makeDelegate, isGitRepo } = {}) {
     loadRecordsStrict: async () => world.records.map((j) => structuredClone(j)),
     settleSeat: async () => ({ ok: true }),
   };
-  const config = { cfg: { agent: {} }, edits: [], reloads: 0 };
+  const baseDeps = agentProjectEngineDeps(world);
   const engine = createAgentsEngine({
+    ...baseDeps,
+    requestDelivery,
     root,
     home,
     templatesDir,
     fs: recordingFs,
     isGitRepo: isGitRepo ?? (async () => true),
-    editConfig: fakeConfigWriter(config),
-    reload: async () => ({ ok: true, reloaded: true }),
-    log: { warn: () => {} },
-    retryDelayMs: 0,
     oc: {
-      listMessages: async (sid) => world.messages[sid] ?? [],
-      readSession: async (sid) => (world.sessions[sid] ? { state: "found", session: world.sessions[sid] } : { state: "missing" }),
-      sessionExists: async (id) => !!world.sessions[id],
+      ...baseDeps.oc,
       listQuestions: async () => [],
     },
     delegate,
     tmux: { listProjects: async () => [], newWindow: async () => ({ windowIndex: 3 }), newSession: async () => ({ windowIndex: 0 }), restampSessionId: async () => {} },
-    registry: {
-      identify: async (d) => (world.dirSlug.has(d) ? { slug: world.dirSlug.get(d) } : null),
-      list: async () => [...world.projects.values()].map((p) => ({ ...p, paths: [...p.paths] })),
-      get: async (slug) => (world.projects.has(slug) ? { ...world.projects.get(slug), paths: [...world.projects.get(slug).paths] } : null),
-      lookup: async (d) => (world.dirSlug.has(d) ? { slug: world.dirSlug.get(d) } : null),
-    },
+    registry: projectRegistry(world),
     jobSessionState: async (sid, o) => (typeof delegate.jobSessionState === "function" ? delegate.jobSessionState(sid, o) : "none"), // the real delegate answers for a job's session
     isCtoSessionStrict: async () => false,
     configGet: async () => ({ chatAutoAllow: true }),
@@ -149,6 +125,13 @@ const writeMemory = async (f) => {
   await writeFile(join(f.root, ".learned", "dev", `${RONDA}.md`), renderLearned([{ id: "lr_aaaaaaaa", rule: "RONDA-RULE use pnpm", createdAt: 1 }]));
   await writeFile(join(f.root, ".learned", "dev", `${MANTAUI}.md`), renderLearned([{ id: "lr_cccccccc", rule: "MANTAUI-RULE use npm", createdAt: 1 }]));
 };
+
+test("boot-registered handoff launches exactly once outside pilot and after opt-out", async (t) => {
+  await checkUntrackedLaunches(t, fixture, {
+    sessionId: PROJ_SES, projectSlug: MANTAUI,
+    launch: (f) => f.engine.handoff(hCall(f, {}, PROJ_SES)), jobCount: (f) => started(f).length,
+  });
+});
 
 test("the lead's own conversation + a project: the task runs in that project's verified folder with that project's context", async () => {
   const f = await fixture();

@@ -46,8 +46,8 @@ export const HOOK_SAFE_500_MESSAGE = "The box could not process this webhook del
  * @param {string} userMessage  The safe literal body (see the constants).
  * @param {unknown} error  The caught underlying error (Error or thrown value).
  */
-export function respondSafe500(res, route, userMessage, error) {
+export function respondSafe500(res, route, userMessage, error, fields = {}) {
   console.warn(`[api/${route}] 500 → safe body:`, error?.message ?? error);
   res.writeHead(500, { "content-type": "application/json" });
-  res.end(JSON.stringify({ error: userMessage }));
+  res.end(JSON.stringify({ ...fields, error: userMessage }));
 }

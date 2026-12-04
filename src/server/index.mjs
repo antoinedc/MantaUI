@@ -116,7 +116,7 @@ import { createSessionLinks, createSessionLinkActions } from "./sessionLinks.mjs
 import { createQuestionsDecorator } from "./questionsDecorator.mjs";
 import { runBoundaryOf } from "./transcriptRuns.mjs";
 import { providerStateLabel } from "../shared/providerHealthLabel.mjs";
-import { startOutboxPoller, pushArtifact, createArtifactSweep } from "./outbox.mjs";
+import { startOutboxPoller, createArtifactSweep } from "./outbox.mjs";
 import { startUploadCleanupPoller } from "./uploads.mjs";
 import {
   uploadVoiceNote,
@@ -188,9 +188,6 @@ import {
 } from "./progress.mjs";
 import {
   startCleanupPoller,
-  registerPage,
-  unregisterPage,
-  listPages,
   readPage,
   pageResponseHeaders,
   isValidSubdomain,
@@ -210,6 +207,10 @@ import { createProjectSummaries, createSummaryStore, shouldObserve } from "./pro
 import { normalizeChecklist } from "./jobProgressView.mjs";
 import { getSection } from "./knowledge/pages.mjs";
 import { createFleetHint } from "./fleetHints.mjs";
+import { createRequestsEngine } from "./requests/engine.mjs";
+import { registerRequestArtifacts } from "./requests/artifactsIntegration.mjs";
+import { createRequestStore } from "./requests/store.mjs";
+import { createRequestsRoute } from "./requests/routes.mjs";
 import { upsertStopped, markStoppedRan, bumpStoppedAttempts, listStopped, removeStopped } from "./stoppedStore.mjs";
 import { createStoppedReconciler } from "./stoppedReconcile.mjs";
 import { createUsageStopEngine } from "./usageStopEnroll.mjs";
@@ -262,6 +263,7 @@ import { setSecret, deleteSecret, listSecrets, provideSecret, loadSecretsStrict 
 import { resourceSnapshot } from "./resourceSnapshot.mjs";
 import { createPromptDelivery } from "./promptDelivery.mjs";
 import { createProductionHandoff } from "./handoff/wiring.mjs";
+import { createDeliveryBridge, registerRequestDelivery } from "./requests/registration.mjs";
 import { createHandoffHandler } from "./handoffRoute.mjs";
 import { createCtoBinding } from "./ctoBinding.mjs";
 import { createCtoAdmission } from "./ctoAdmission.mjs";
@@ -652,7 +654,10 @@ onModelCatalogRefreshed(() => void summaryModel.reconcile());
 // that arrives mid-transition is held, never lost or reordered. Its collaborators
 // that are built later in the boot (delegate engine, CTO conversation, the
 // constraint store) are reached lazily.
+let requestDeliveryRegistration = null;
+const requestDeliveryBridge = createDeliveryBridge(() => requestDeliveryRegistration);
 const handoffEngine = createProductionHandoff({
+  requestDelivery: requestDeliveryBridge,
   oc,
   tmux,
   configGet: () => local.configGet(),
@@ -661,7 +666,10 @@ const handoffEngine = createProductionHandoff({
   isCtoConversationSession: (sid) => ctoConversation.isConversationSession(sid),
   contextLimitFor,
   onLinksChanged: () => sessionStatusRef.current?.linksChanged(),
-  onConversationReplaced: (pred, succ) => agentsEngine.conversationReplaced(pred, succ),
+  onConversationReplaced: async (pred, succ) => {
+    await requestsEngine?.successor(pred, succ);
+    await agentsEngine.conversationReplaced(pred, succ);
+  },
   constraints: { snapshot: () => optimizerConstraints.snapshot() },
   extractConstraints: (sid, opts) => extractAndStoreConstraints(sid, opts),
   // Cold-cache handoff (spec B1): the Summary model ONLY when its status is `ok`
@@ -699,6 +707,8 @@ const handoffEngine = createProductionHandoff({
 // anything can send one (the CTO admission tick below may dispatch at boot); the SAME instance is
 // the knowledge engine's evidence check (`isUserAuthoredRef`).
 const promptOrigins = createPromptOrigins();
+// Set after the registry/agents are ready; no request DB is opened merely by import.
+let requestsEngine = null;
 // Background work budget (spec 2026-11-17 §8, §17.16): "has the user started a turn lately" rides the one chokepoint
 // every prompt passes through (a `user` origin is set only by a human's send — desktop or phone). Background sessions
 // are excluded by `noteUserPrompt`, assigned where the budget is created (it needs engines built further down). 0 after a restart.
@@ -1453,6 +1463,7 @@ const projectActions = createProjectActions({
   },
 });
 const delegateEngine = createDelegateEngine({
+  requestDelivery: requestDeliveryBridge,
   autonomyPolicy,
   projectActions,
   // a task started, paused, resumed or stopped is also a hint for the Fleet page (the client debounces its refetch)
@@ -1673,7 +1684,7 @@ const sessionLinkAction = createSessionLinkActions({ store: sessionLinks, readSe
 push.setSessionProjectsReader(() => syncState.snapshot().projects ?? []);
 bus.subscribe((evt) => sessionStatus.observe(evt));
 // a session starting or stopping work, or a progress report, changes the Fleet page without any job event: one throttled hint
-const fleetHint = createFleetHint({ publish: () => bus.publish({ kind: "agentFleet", payload: {} }) });
+const fleetHint = createFleetHint({ publish: () => bus.publish({ kind: "agentFleet", payload: {} }), intervalMs: 1000 });
 bus.subscribe((evt) => fleetHint.observe(evt));
 // Boot reconciliation of pre-C2 records (a job from before every job ran on the V2
 // engine): a `running` one is failed "interrupted by upgrade" and reports its one
@@ -2808,6 +2819,7 @@ const agentSuggestions = createAgentSuggestions({
 });
 const agentsEngine = createAgentsEngine({
   suggestions: agentSuggestions,
+  requestDelivery: requestDeliveryBridge,
   successorOf: (sid) => handoffEngine.successorOf(sid), // a conversation continued after a handoff is one entry in its agent's list
   chainOf: (sid) => handoffEngine.chainOf(sid), // … and deleting it deletes every part of the chain
   projectSummaries: {
@@ -2990,10 +3002,42 @@ startPoller(() => researchLibrary.sweepUsed(), { intervalMs: 5 * 60_000, label: 
 // Issue #1684: the live Claude Code version claim — manta-claude-max re-reads
 // this file per request, so a CLI update never needs an opencode restart.
 const claudeCliVersionSync = createClaudeCliVersionSync();
+const requestHint = () => fleetHint.observe({ kind: "progress.updated" });
+requestsEngine = createRequestsEngine({
+  store: createRequestStore({ onCommit: requestHint }), oc, origins: promptOrigins,
+  registry: { get: async (slug) => (await knowledgeEngine.registry?.get?.(slug)) ?? null },
+  classifySession: (sid) => agentsEngine.classifySession(sid),
+  resolveWriter: (sid) => summaryModel.resolveCheapWriter(sid),
+  generate: ({ instruction, model, signal }) => oc.generateTextStrict({ instruction, model: { providerID: model.providerID, modelID: model.modelID }, signal }),
+  hint: requestHint,
+});
+oc.setRequestObserver(requestsEngine);
+requestDeliveryRegistration = registerRequestDelivery({
+  core: requestsEngine, oc, delegate: delegateEngine, agents: agentsEngine, configGet: () => local.configGet(),
+  repositoryOf: (directory) => knowledgeEngine.registry.lookup(directory),
+  registerProject: (directory) => knowledgeEngine.registry.identify(directory), hint: requestHint,
+  sendNotification: async (event) => {
+    await push.fireNotify({ message: event.message, sessionID: requestsEngine.store.detail(event.request).request.source.sessionId, tag: event.eventId });
+    // The existing router has no receipt query. Its successful return isn't
+    // evidence a device accepted it, so do not mark accepted or resend.
+    return { state: "unknown" };
+  },
+});
+const requestsRoute = createRequestsRoute({ service: requestsEngine, readJsonBody: (req) => readJsonBody(req), respondJson });
+const requestArtifacts = registerRequestArtifacts({
+  service: requestsEngine, oc, authEngine, getBaseUrl: publicBaseUrl,
+  getProject: async (slug) => (await knowledgeEngine.registry?.get?.(slug)) ?? null,
+  readJsonBody: (req) => readJsonBody(req), respondJson, publish: BUS_PUBLISH_DEPS.publish,
+});
+startPoller(() => requestArtifacts.sweep(), { intervalMs: 5 * 60_000, label: "request-artifacts-sweep" });
+process.once("exit", () => requestArtifacts.dispose());
+push.setRequestAttachmentReader((sid) => requestDeliveryRegistration.delivery.isDurablyAttached(sid));
+startPoller(() => requestsEngine.reconnect(), { intervalMs: 60_000, label: "requests-reconcile", immediate: false });
 rpcHandlers = buildHandlers({
   usageCalibration,
   agents: agentsEngine,
   suggestions: agentSuggestions,
+  requests: requestsEngine,
   researchSources,
   routines: routinesEngine,
   knowledge: knowledgeEngine,
@@ -4481,6 +4525,7 @@ async function resyncAfterReconnect() {
 
 // eslint-disable-next-line no-unused-vars
 const stopOpencodePump = oc.subscribeEvents((raw) => {
+  requestsEngine.observeRaw(raw).catch((e) => console.warn("[requests] event bookkeeping failed:", e?.code ?? "unavailable"));
   // (installation.update-available no longer exists on V2; the forwarder stays
   // inert and dedup-gated, so it is a no-op for every event.)
   const forwardedUpdate = forwardOpencodeUpdate(raw);
@@ -4554,6 +4599,7 @@ const stopOpencodePump = oc.subscribeEvents((raw) => {
     streamInterp.inboxDisconnected();
   },
   onConnect: ({ reconnect }) => {
+    requestsEngine.reconnect().catch((e) => console.warn("[requests] reconnect failed:", e?.code ?? "unavailable"));
     // opencode may have restarted outside Manta: its provider catalogue is no longer trustworthy.
     if (reconnect) oc.invalidateProvidersCache({ restarted: true });
     // Every connect (the first too) then reconciles with opencode: after a restart the box knows no sessions yet, so
@@ -4856,6 +4902,9 @@ const handleRequest = async (req, res) => {
   // token in an Authorization header, never a cookie.
   res.setHeader("Access-Control-Allow-Headers", "*, Authorization");
   res.setHeader("Access-Control-Max-Age", "600");
+  // Exact private ticket GETs and ticket preflights run before generic CORS,
+  // bearer and upgrade gates; the handler removes inherited grants/cookies.
+  if (await requestArtifacts.beforeAuth(req, res, url)) return;
   // Minting a pairing code is never a cross-origin request: no CORS grant on this route, so a page can't pass the preflight
   // that its custom header would need (and the response is never readable by a page).
   if (path === "/auth/pair") {
@@ -5154,12 +5203,15 @@ const handleRequest = async (req, res) => {
   }
   if (req.method === "POST" && path.startsWith("/rpc/")) {
     const channel = decodeURIComponent(path.slice("/rpc/".length));
+    if (await requestArtifacts.proxyRpc(req, res, channel, rpcHandlers)) return;
     return handleRpcRequest(rpcHandlers, channel, req, res);
   }
 
   if (req.method === "GET" && path === "/api/projects") {
     return projectsHandler(req, res);
   }
+  if (await requestsRoute(req, res, url)) return;
+  if (await requestArtifacts.tools(req, res, url)) return;
 
   if (req.method === "POST" && path === "/api/upload") {
     return uploadHandler(req, res, url);
@@ -5174,35 +5226,6 @@ const handleRequest = async (req, res) => {
 
   if (req.method === "GET" && path === "/api/download") {
     return handleDownload(req, res, url);
-  }
-
-  // ---------- Push a file as a workspace artifact (send_file tool) ----------
-  // POST /api/outbox/push { filePath, sessionID, ttlHours?, messageID?, notify? }
-  // `notify: true` (only when the user explicitly asked for the file) makes the
-  // outbox scanner toast it once; otherwise it lands silently in the panel.
-  // Copies the AI-generated file into ~/.manta-outbox/<sessionID>/ so it shows
-  // in the artifacts panel's Files tab (workspace-linked, TTL'd, not deleted
-  // on download) and announces it via the outbox scanner's agentFile toast.
-  // `messageID` stamps the calling opencode turn on the file so the Artifacts
-  // panel's "Jump to message" works; absent/non-string values are ignored.
-  if (req.method === "POST" && path === "/api/outbox/push") {
-    let body;
-    try {
-      body = await readBody(req);
-    } catch {
-      return respondJson(res, 400, { error: "invalid JSON body" });
-    }
-    const result = await pushArtifact(body?.filePath, body?.sessionID, {
-      ttlHours: body?.ttlHours,
-      announce: body?.notify === true,
-      messageID:
-        typeof body?.messageID === "string" && body.messageID.trim()
-          ? body.messageID
-          : undefined,
-    });
-    return result.ok
-      ? respondJson(res, 200, { ok: true, row: result.row })
-      : respondJson(res, 400, { error: result.error });
   }
 
   // ---------- Voice notes (BET-834) ----------
@@ -5696,12 +5719,12 @@ const handleRequest = async (req, res) => {
             return;
           }
           const body = await readJsonBody(req);
-          const result = await delegateEngine.continueJob(id, { prompt: body?.prompt, sessionID: body?.sessionID });
+          const result = await requestDeliveryRegistration.dispatch("delegate_send", { ...body, id });
           if (!result.ok) {
             respondJson(res, result.status ?? 500, { error: result.error });
             return;
           }
-          respondJson(res, 200, { ok: true, job: result.job });
+          respondJson(res, 200, result);
           return;
         }
         if (action === "extend") {
@@ -5751,23 +5774,12 @@ const handleRequest = async (req, res) => {
       if (req.method === "POST") {
         const body = await readJsonBody(req);
         // BET-418 §A: trust mode (chatAutoAllow) skips the approval card.
-        const cfg = await local.configGet();
-        const trustMode = !!cfg?.chatAutoAllow;
-        const result = await delegateEngine.startJobWithApproval({
-          prompt: body?.prompt,
-          model: body?.model,
-          subagent_type: body?.subagent_type,
-          parentSessionID: body?.sessionID,
-          parentDirectory: body?.directory,
-          tools: body?.tools,
-          maxDurationMinutes: body?.maxDurationMinutes,
-          trustMode,
-        });
+        const result = await requestDeliveryRegistration.dispatch("delegate", body);
         if (!result.ok) {
           respondJson(res, 400, { error: result.error });
           return;
         }
-        respondJson(res, 200, { ok: true, id: result.job.id, job: result.job });
+        respondJson(res, 200, { ...result, ...(result.job ? { id: result.job.id } : {}) });
         return;
       }
       if (req.method === "GET") {
@@ -6025,65 +6037,7 @@ const handleRequest = async (req, res) => {
     return;
   }
 
-  // ---------- Serve page (web page hosting) ----------
-  // POST   /api/serve-page        body {subdomain, filePath, ttlHours, sessionID}
-  //                             → {ok, url, subdomain, expiresAt} (400 bad request)
-  // GET    /api/serve-page        → {pages:[{subdomain, url, expiresAt, ...}]}
-  // DELETE /api/serve-page?subdomain= → {deleted:bool}
-  // Created by the remote AI's global opencode `serve_page` tool. Source files
-  // are copied into ~/.manta/pages/<subdomain>/index.html and served from
-  // manta-server itself at GET /pages/<subdomain> under the box's own
-  // published hostname. Pages expire after TTL (default 24h).
-  if (path === "/api/serve-page") {
-    try {
-      const baseUrl = publicBaseUrl();
-      if (req.method === "POST") {
-        const body = await readJsonBody(req);
-        const result = await registerPage(
-          {
-            subdomain: body?.subdomain,
-            filePath: body?.filePath,
-            ttlHours: body?.ttlHours,
-            sessionID: body?.sessionID,
-          },
-          { ...BUS_PUBLISH_DEPS, baseUrl },
-        );
-        if (!result.ok) {
-          respondJson(res, 400, { error: result.error });
-          return;
-        }
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(
-          JSON.stringify({
-            url: result.url,
-            subdomain: result.subdomain,
-            expiresAt: result.expiresAt,
-          }),
-        );
-        return;
-      }
-      if (req.method === "GET") {
-        const pages = listPages({ baseUrl });
-        respondJson(res, 200, { pages });
-        return;
-      }
-      if (req.method === "DELETE") {
-        const subdomain = url.searchParams.get("subdomain");
-        if (!subdomain) {
-          respondJson(res, 400, { error: "subdomain is required" });
-          return;
-        }
-        const result = await unregisterPage(subdomain, BUS_PUBLISH_DEPS);
-        respondJson(res, 200, { deleted: result.deleted });
-        return;
-      }
-      respondJson(res, 405, { error: "method not allowed" });
-    } catch (e) {
-      // class-2 (BET-1460): serve-page opencode tool — relays the message to the model.
-      respondJson(res, 500, { error: String(e?.message ?? e) });
-    }
-    return;
-  }
+  // ---------- Serve page: registered above through requestArtifacts.tools ----------
 
   // ---------- Single-HTML plan publish (BET-987) ----------
   // POST /api/plan-render  body {sessionID, file}

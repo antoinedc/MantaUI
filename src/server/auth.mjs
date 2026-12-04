@@ -31,7 +31,7 @@
 // the mobile QR scanner (M3) are separate issues; they consume /auth/pair +
 // /auth/claim built here.
 
-import { randomBytes, randomInt, timingSafeEqual } from "node:crypto";
+import { randomBytes, randomInt, timingSafeEqual, createHash } from "node:crypto";
 import { statePath } from "../shared/paths.mjs";
 import { readJsonSync, writeJsonAtomic, createMutex } from "./jsonStore.mjs";
 import { createDeviceRegistry, DEVICES_STORE_PATH, DEVICE_IDLE_TTL_MS, saveDevicesRaw } from "./devices.mjs";
@@ -656,6 +656,22 @@ export function createAuthEngine({
     return devices.listDevices(currentToken);
   }
 
+  // Private resource capabilities retain only a credential hash and the
+  // existing device reference. No bearer token escapes this auth owner.
+  const epochOf = (device) => device && !device.revoked
+    ? createHash("sha256").update(device.token).digest("hex") : null;
+  function principalFor(authorization) {
+    const token = parseBearer(authorization);
+    const device = token && devices.authorize(token);
+    if (!device) return null;
+    maybePersistDevices();
+    return { principalId: device.device_id, epoch: epochOf(device) };
+  }
+  function credentialEpoch(principalId) {
+    if (devices.sweepIdleExpired().length) maybePersistDevices(true);
+    return epochOf(devices.getDevice(principalId));
+  }
+
   return {
     box_id: auth.box_id,
     enforce,
@@ -665,6 +681,8 @@ export function createAuthEngine({
     check,
     revoke,
     listDevices,
+    principalFor,
+    credentialEpoch,
     // exposed for /auth/status and tests
     hasActivePairing: () => pairing.hasActive(),
     clearPairing: () => pairing.clear(),

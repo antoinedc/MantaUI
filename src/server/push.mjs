@@ -687,6 +687,8 @@ async function dispatchNotification(payload, now = Date.now()) {
  *
  * @param {{message:string, title?:string, urgent?:boolean, sessionID?:string, tag?:string, routineRunId?:string}} args
  */
+let requestAttachmentReader = null;
+export function setRequestAttachmentReader(reader) { requestAttachmentReader = reader; }
 export async function fireNotify({ message, title, urgent, sessionID, tag, routineRunId } = {}) {
   const sid = typeof sessionID === "string" ? sessionID : null;
   const label = await resolveSessionLabel(sid);
@@ -961,6 +963,9 @@ export async function firePush(evt) {
     if (type === "session.error" && sid) _pending.delete(sid);
 
     if (!payload) return;
+    if (payload.kind === "done" && requestAttachmentReader) {
+      if (await requestAttachmentReader(sid)) return;
+    }
 
     // Suppress an unresolvable notification: no tmux window stamps this
     // sessionID (label is null), so it's a SUBAGENT child session (it inherited

@@ -1,0 +1,38 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { checkedPacket, extractionInstruction, parseExtraction } from "./extraction.mjs";
+import { semanticCases } from "./fixtures/semantic.cases.mjs";
+
+test("the extractor supplies exact UTF-16 whole-source and line coordinates instead of asking the model to count", () => {
+  const c = semanticCases.find((c) => c.id === "new-mockup");
+  const input = checkedPacket("intent", { ...c.input, source: { ...c.input.source, text: "A😀\nB" } });
+  const instruction = extractionInstruction("intent", input);
+  const line = instruction.split("\n").find((s) => s.startsWith("COORDINATES="));
+  assert.ok(line, "copyable coordinates are part of the qualified prompt");
+  assert.deepEqual(JSON.parse(line.slice("COORDINATES=".length)), { whole: { start: 0, end: 5 }, lines: [{ start: 0, end: 3 }, { start: 4, end: 5 }] });
+});
+
+test("notification nominations reject foreign targets, invented requests, inexact or cross-intent source spans and unknown fields", () => {
+  const c = semanticCases.find((c) => c.id === "explicit-new-consent"), p = checkedPacket("intent", c.input), text = p.source.text;
+  const base = { v: 1, intents: [{ kind: "new", span: { start: 0, end: text.length, quote: text }, requestId: null, title: "Mockup", reason: "Synthetic worked example", resolvesIntakeId: null, notify: { condition: "verified", targetId: "fixture-alpha", span: { start: 0, end: text.length, quote: text } } }] };
+  const mutations = [
+    (v) => { v.intents[0].notify.targetId = "foreign-target"; },
+    (v) => { v.intents[0].kind = "follow_up"; v.intents[0].requestId = "foreign-request"; },
+    (v) => { v.intents[0].notify.span.quote = "Forged consent"; },
+    (v) => { v.intents[0].span.end = 5; v.intents[0].span.quote = text.slice(0, 5); },
+    (v) => { v.intents[0].notify.path = "/not-an-ingestion-api"; },
+  ];
+  for (const mutate of mutations) { const value = structuredClone(base); mutate(value); assert.throws(() => parseExtraction("intent", value, p)); }
+  assert.deepEqual(parseExtraction("intent", base, p), base);
+});
+
+test("consent assessments must cover every nomination once and cannot inherit an absent, foreign or stale policy", () => {
+  const c = semanticCases.find((c) => c.id === "guard-explicit-reuse"), p = checkedPacket("consent", c.input);
+  const accepted = { v: 1, decisions: [{ intentIndex: 0, confirmed: true, usesPriorPolicy: true, reason: "Current explicit same-rule instruction" }] };
+  assert.deepEqual(parseExtraction("consent", accepted, p), accepted);
+  for (const decisions of [[], [accepted.decisions[0], accepted.decisions[0]], [{ ...accepted.decisions[0], intentIndex: 1 }], [{ ...accepted.decisions[0], permission: "deploy" }]]) assert.throws(() => parseExtraction("consent", { v: 1, decisions }, p), { code: "invalid_input" });
+  for (const change of [(q) => { q.priorPolicies = []; }, (q) => { q.priorPolicies[0].request.requestId = "foreign"; }, (q) => { q.priorPolicies[0].requestRevision = 99; }, (q) => { q.priorPolicies[0].targetId = "fixture-beta"; }]) {
+    const packet = structuredClone(p); change(packet);
+    assert.throws(() => parseExtraction("consent", accepted, packet), { code: "SOURCE_AMBIGUOUS" });
+  }
+});

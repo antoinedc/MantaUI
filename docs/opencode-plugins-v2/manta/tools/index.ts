@@ -18,6 +18,7 @@ import { tools as planRender } from "./plan-render.ts";
 import { tools as plugins } from "./plugins.ts";
 import { tools as progress } from "./progress.ts";
 import { tools as research } from "./research.ts";
+import { tools as requests } from "./requests.ts";
 import { tools as resourceSnapshot } from "./resource-snapshot.ts";
 import { tools as routines } from "./routines.ts";
 import { tools as schedule } from "./schedule.ts";
@@ -47,6 +48,7 @@ export const allTools: ToolDef[] = [
   ...plugins,
   ...progress,
   ...research,
+  ...requests,
   ...resourceSnapshot,
   ...routines,
   ...schedule,

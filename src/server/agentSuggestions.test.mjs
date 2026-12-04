@@ -3,8 +3,15 @@
 // Fakes for the store, the model, opencode and the clock; nothing live.
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import ts from "typescript";
 import { createAgentSuggestions } from "./agentSuggestions.mjs";
+import { buildHandlers, dispatch } from "./rpc.mjs";
+import { stubRpcDeps } from "./fixtures/rpcStubDeps.mjs";
+import { createRequestsEngine } from "./requests/engine.mjs";
+import { createRequestStore } from "./requests/store.mjs";
 
 const DAY = 86_400_000;
 const CHAT = "ses_manta_1";
@@ -701,11 +708,43 @@ describe("wiring on the box (existing boxes converge with no manual step)", () =
     assert.match(index, /const agentSuggestions = createAgentSuggestions\(/);
     assert.match(index, /summaryModel\.resolveCheapWriter\(sessionId\)/);
     assert.match(index, /createAgentsEngine\(\{\s*suggestions: agentSuggestions,/);
-    assert.match(index, /buildHandlers\(\{\s*usageCalibration,\s*agents: agentsEngine,\s*suggestions: agentSuggestions,/);
+    // Named dependencies have no ordering requirement. Inspect the actual
+    // startup call, not comments or a different object elsewhere in the entry.
+    const source = ts.createSourceFile("index.mjs", index, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+    const assignment = source.statements.find((s) => ts.isExpressionStatement(s) && ts.isBinaryExpression(s.expression) && s.expression.left.getText(source) === "rpcHandlers");
+    const call = assignment?.expression.right;
+    assert.ok(call && ts.isCallExpression(call) && call.expression.getText(source) === "buildHandlers", "startup must build the RPC handlers");
+    const deps = call.arguments[0];
+    assert.ok(deps && ts.isObjectLiteralExpression(deps), "startup must supply named RPC dependencies");
+    const bindings = new Map(deps.properties.map((p) => [p.name?.getText(source), ts.isShorthandPropertyAssignment(p) ? p.name.text : ts.isPropertyAssignment(p) ? p.initializer.getText(source) : null]));
+    assert.equal(bindings.get("usageCalibration"), "usageCalibration");
+    assert.equal(bindings.get("agents"), "agentsEngine");
+    assert.equal(bindings.get("suggestions"), "agentSuggestions");
+    assert.equal(bindings.get("requests"), "requestsEngine");
     assert.match(index, /screen: async \(text, sessionId\) => \(await researchEngine\.outsideCheck\(/, "labels are screened by the research layer's outside-query check");
     assert.match(index, /createAgentSuggestions\(\{[\s\S]*?sendPrompt: \(args\) => handoffEngine\.admitPrompt\(args\),/, "the accept message goes through the handoff admission seam");
     assert.match(index, /agentSuggestions\.recover\(\{ boot: true \}\)/);
     assert.match(index, /startPoller\(\(\) => agentSuggestions\.sweep\(\), \{ intervalMs: 60_000/);
+  });
+
+  test("the real RPC dispatcher keeps suggestions and request reads independently connected", async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "suggestions-request-rpc-"));
+    const store = createRequestStore({ path: join(dir, "requests.sqlite") });
+    const requests = createRequestsEngine({ store });
+    t.after(() => { requests.stop(); store.close(); rmSync(dir, { recursive: true, force: true }); });
+    const b = box();
+    await three(b);
+    const handlers = buildHandlers(stubRpcDeps({ oc: {}, requests, suggestions: b.engine }));
+    const suggestions = await dispatch(handlers, "agents:suggestions", [{ sessionId: CHAT }]);
+    assert.equal(suggestions.offers.length, 1);
+    assert.equal(suggestions.offers[0].label, "weekly release notes");
+    const capabilities = await dispatch(handlers, "requests:capabilities", [{}]);
+    assert.equal(capabilities.supported, true);
+    assert.deepEqual(capabilities.features, { answers: true, delivery: false });
+    const read = await dispatch(handlers, "requests:list", [{ projectSlug: null }]);
+    assert.deepEqual(read.requests, []);
+    assert.equal(read.tracking.state, "off");
+    assert.equal((await dispatch(handlers, "agents:suggestions", [{ sessionId: CHAT }])).offers.length, 1);
   });
 
   test("the stores are created on first use under the agents folder, and the setting defaults to on when the key is absent", () => {

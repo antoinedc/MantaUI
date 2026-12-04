@@ -86,6 +86,9 @@ export function createProductionHandoff(p) {
     ownership: {
       // §6.3: jobs the predecessor started follow it; a running job whose OWN session was replaced keeps running there.
       repoint: async (pred, succ) => {
+        // Request scope follows only this verified engine-owned replacement,
+        // never a bare parentID. A failed durable write must be retried.
+        await p.requestDelivery?.repoint(pred, succ);
         await p.delegate().repointSessions({ fromSessionId: pred, toSessionId: succ });
         // an agent's conversation continues in the successor: its chat record follows (the commit is automatic, so a failure is logged, never thrown into it)
         try {

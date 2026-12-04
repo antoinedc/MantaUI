@@ -15,6 +15,7 @@ import {
   firePush,
   setDesktopPresence,
   setDesktopSink,
+  setRequestAttachmentReader,
   cancelDeferredMobileForSession,
   cancelAllDeferredMobile,
   _deferredMobileTags,
@@ -828,25 +829,24 @@ test("deferred: desktop present parks the mobile push; going away flushes it", a
   _resetPushState();
 });
 
-test("deferred: a lower idle heartbeat (user returns) cancels ALL parked deliveries", async () => {
+async function parkTwoMobileDeliveries() {
   _resetPushState();
   setDesktopSink(() => {});
   setDesktopPresence({ idleSeconds: 5, lockedSeconds: null }); // present
   await fireNotify({ message: "x", sessionID: "ses_a" });
   await fireNotify({ message: "y", sessionID: "ses_b" });
   assert.equal(_deferredMobileTags().length, 2);
+}
+
+test("deferred: a lower idle heartbeat (user returns) cancels ALL parked deliveries", async () => {
+  await parkTwoMobileDeliveries();
   setDesktopPresence({ idleSeconds: 0, lockedSeconds: null }); // fresh input
   assert.deepEqual(_deferredMobileTags(), []);
   _resetPushState();
 });
 
 test("deferred: answering one session cancels only its parked delivery", async () => {
-  _resetPushState();
-  setDesktopSink(() => {});
-  setDesktopPresence({ idleSeconds: 5, lockedSeconds: null }); // present
-  await fireNotify({ message: "x", sessionID: "ses_a" });
-  await fireNotify({ message: "y", sessionID: "ses_b" });
-  assert.equal(_deferredMobileTags().length, 2);
+  await parkTwoMobileDeliveries();
   cancelDeferredMobileForSession("ses_a");
   assert.deepEqual(_deferredMobileTags(), ["notify-ses_b"]);
   _resetPushState();
@@ -1471,6 +1471,26 @@ function primeDelegateJob(childId) {
   writeFileSync(jobsPath, JSON.stringify({ jobs: [{ childSessionID: childId }] }));
   return jobsPath;
 }
+
+test("request attachment suppression reads only informational done, never blocking asks/errors", async () => {
+  const jobsPath = primeDelegateJob("ses_request_bound");
+  _resetPushState();
+  let attachmentReads = 0;
+  const seen = [];
+  setDesktopSink((payload) => seen.push(payload));
+  setRequestAttachmentReader(() => { attachmentReads++; return true; });
+  try {
+    await firePush({ type: "session.status", properties: { sessionID: "ses_request_bound", status: { type: "busy" } } });
+    await firePush({ type: "session.idle", properties: { sessionID: "ses_request_bound" } });
+    assert.equal(attachmentReads, 1);
+    await firePush({ type: "permission.asked", properties: { sessionID: "ses_request_bound", id: "permission" } });
+    await firePush({ type: "session.error", properties: { sessionID: "ses_request_bound", error: { name: "ApiError", message: "synthetic failure" } } });
+    assert.equal(attachmentReads, 1);
+    // The existing router already suppresses background-job errors; B must
+    // leave that policy alone, while still delivering the blocking permission.
+    assert.deepEqual(seen.map((payload) => payload.kind), ["permission"]);
+  } finally { setRequestAttachmentReader(null); rmSync(jobsPath, { force: true }); _resetPushState(); }
+});
 
 test("firePush REGRESSION: firing the same event twice → ONE notification (BET-1044)", async () => {
   const jobsPath = primeDelegateJob("ses_dup1");

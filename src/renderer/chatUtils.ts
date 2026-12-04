@@ -4323,3 +4323,12 @@ export function describeCatchUpPill(args: { state: CatchUpPillState }): CatchUpP
 /** Shown in the send-error strip when a catch-up fails while a send is held. */
 export const CATCH_UP_HELD_FAILED_COPY =
   "Not sent: couldn't load the latest steps. Retry, or press Enter to send anyway.";
+/** A network failure after posting is not evidence that the box rejected the
+ * prompt. Keep the existing send flow, but never label that uncertainty sent. */
+export function uncertainChatSendCopy(error: unknown): string | null {
+  const e = error as { name?: string; message?: string } | null;
+  const message = e?.message ?? String(error);
+  return ["AbortError", "TimeoutError"].includes(e?.name ?? "") || /failed to fetch|fetch failed|networkerror|network request failed|couldn't confirm this was sent/i.test(message)
+    ? "Couldn't confirm this was sent — check pending messages"
+    : null;
+}

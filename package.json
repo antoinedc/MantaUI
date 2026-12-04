@@ -48,6 +48,7 @@
     "@opencode/client": "2.0.30",
     "@secretlint/core": "14.0.1",
     "@uiw/react-codemirror": "^4.25.12",
+    "ajv": "8.20.0",
     "async-mutex": "0.5.0",
     "croner": "^10.0.1",
     "diff": "9.0.0",
@@ -84,7 +85,7 @@
     "unist-util-visit": "^5.1.0",
     "unpdf": "^2.2.2",
     "web-push": "^3.6.7",
-    "ws": "^8.20.1",
+    "ws": "^8.23.1",
     "yaml": "^2.9.0"
   },
   "devDependencies": {

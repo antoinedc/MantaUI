@@ -5,25 +5,19 @@
 // (with real symlinks) for the folder checks; nothing live.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile, readFile, readdir, symlink, rm, cp, realpath } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, readFile, readdir, symlink, rm, realpath } from "node:fs/promises";
 import fsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { createAgentsEngine, buildAgentChatBrief, CHAT_PROJECTS_PAGE, OWN_CHAT_ONLY, HANDOFF_BUSY } from "./agents.mjs";
 import { CAP_ERROR } from "./delegate.mjs";
 import { MODES } from "../shared/autonomyShared.mjs";
 import { renderLearned } from "./agentLearning.mjs";
-import { fakeConfigWriter } from "./fixtures/agentConfigFake.mjs";
+import { agentProjectEngineDeps, makeAgentProjectFixture, projectRegistry, checkUntrackedLaunches, RONDA, MANTAUI, ATLAS, agentMarkdown as AGENT } from "./fixtures/agentProjectFixture.mjs";
 
-const REAL_TEMPLATES = fileURLToPath(new URL("./agentTemplates", import.meta.url));
-const AGENT = (name, isolation = "worktree", extra = "") => `---\nname: ${name}\ndescription: Does ${name} things.\nisolation: ${isolation}\n${extra}---\nYou are ${name}.\n`;
 const BAL = MODES.balanced;
 
 const SES = "ses_devchat"; // Dev's conversation
-const RONDA = "ronda-0f9e8d7c6b";
-const MANTAUI = "mantaui-1a2b3c4d5e";
-const ATLAS = "atlas-2233445566";
 const CONVERSATION_NOTICE = "The conversation said MANTAUI-SECRET-TEXT";
 
 /**
@@ -35,26 +29,15 @@ async function fixture(extra = {}) {
   const base = await mkdtemp(join(tmpdir(), "agents-chat-tasks-"));
   const root = join(base, "agents");
   const home = join(base, "home");
-  const templatesDir = join(base, "templates");
   await mkdir(join(home, ".manta"), { recursive: true });
-  await mkdir(join(templatesDir, "dev"), { recursive: true });
-  await mkdir(join(templatesDir, "scout"), { recursive: true });
-  await writeFile(join(templatesDir, "dev", "agent.md"), AGENT("Dev"));
-  await writeFile(join(templatesDir, "scout", "agent.md"), AGENT("Scout", "none"));
-  for (const t of ["manta", "architect"]) await cp(join(REAL_TEMPLATES, t), join(templatesDir, t), { recursive: true });
-
-  const folders = {};
-  for (const [slug, dir] of [[RONDA, "ronda"], [MANTAUI, "mantaui"], [ATLAS, "atlas"]]) {
-    folders[slug] = join(base, "projects", dir);
-    await mkdir(folders[slug], { recursive: true });
-  }
+  const { templatesDir, folders, dirSlug } = await makeAgentProjectFixture(base, { scout: true });
   const world = {
     // the registry: slug → { displayName, paths[] } (paths oldest first, as the real registry keeps them)
     projects: new Map([
       [RONDA, { slug: RONDA, canonicalId: "github.com/acme/ronda", displayName: "Ronda", paths: [folders[RONDA]] }],
       [MANTAUI, { slug: MANTAUI, canonicalId: "github.com/acme/mantaui", displayName: "MantaUI", paths: [folders[MANTAUI]] }],
     ]),
-    dirSlug: new Map(), // real folder → the project it identifies as
+    dirSlug,
     messages: {},
     sessions: { [SES]: { id: SES, directory: join(root, "dev", "home") } },
     questions: {},
@@ -72,7 +55,6 @@ async function fixture(extra = {}) {
     projectsList: null,
   };
   const calls = { startJob: [], startApproval: [], continueJob: [], lookup: [], identify: [], count: [], settle: [], reads: [], createSession: [], restamp: [] };
-  for (const [slug, folder] of Object.entries(folders)) world.dirSlug.set(await realpath(folder), slug);
 
   const recordingFs = { ...fsPromises, readFile: async (p, ...a) => (calls.reads.push(String(p)), fsPromises.readFile(p, ...a)) };
 
@@ -134,27 +116,22 @@ async function fixture(extra = {}) {
     },
   };
 
-  const config = { cfg: { agent: {} }, edits: [], reloads: 0 };
+  const baseDeps = agentProjectEngineDeps(world);
   const engine = createAgentsEngine({
+    ...baseDeps,
     root,
     home,
     templatesDir,
     fs: recordingFs,
     isGitRepo: async () => true,
-    editConfig: fakeConfigWriter(config),
-    reload: async () => ({ ok: true, reloaded: true }),
-    log: { warn: () => {} },
-    retryDelayMs: 0,
     oc: {
-      listMessages: async (sid) => world.messages[sid] ?? [],
-      readSession: async (sid) => (world.sessions[sid] ? { state: "found", session: world.sessions[sid] } : { state: "missing" }),
+      ...baseDeps.oc,
       createSession: async (i) => {
         calls.createSession.push(i);
         const id = `ses_new${calls.createSession.length}`;
         world.sessions[id] = { id, directory: i.directory };
         return { id };
       },
-      sessionExists: async (id) => !!world.sessions[id],
       listQuestions: async (sid) => {
         if (world.questionsFail.has(sid)) throw new Error("opencode down");
         return world.questions[sid] ?? [];
@@ -167,12 +144,7 @@ async function fixture(extra = {}) {
       newSession: async () => ({ windowIndex: 0 }),
       restampSessionId: async (...a) => void calls.restamp.push(a),
     },
-    registry: {
-      identify: async (d) => (calls.identify.push(d), world.dirSlug.has(d) ? { slug: world.dirSlug.get(d) } : null),
-      list: async () => world.projectsList ?? [...world.projects.values()].map((p) => ({ ...p, paths: [...p.paths] })),
-      get: async (slug) => (world.projects.has(slug) ? { ...world.projects.get(slug), paths: [...world.projects.get(slug).paths] } : null),
-      lookup: async (d) => (calls.lookup.push(d), world.dirSlug.has(d) ? { slug: world.dirSlug.get(d) } : null),
-    },
+    registry: projectRegistry(world, calls),
     jobSessionState: async () => "none",
     isCtoSessionStrict: async () => false,
     configGet: async () => world.cfg,
@@ -201,6 +173,13 @@ function projectsCall(f, over = {}, msg = {}) {
   put(f, body, "agent_projects", Object.hasOwn(body, "offset") ? { offset: body.offset } : {}, msg);
   return body;
 }
+
+test("boot-registered specialist start launches exactly once outside pilot and after opt-out", async (t) => {
+  await checkUntrackedLaunches(t, fixture, {
+    sessionId: SES, projectSlug: RONDA,
+    launch: (f) => f.engine.chatStart(startCall(f)), jobCount: (f) => f.world.records.length,
+  });
+});
 function put(f, body, tool, input, { agent = "agent-dev", providerID = "anthropic", modelID = "claude-sonnet-5-5", status = "running" } = {}) {
   const list = (f.world.messages[body.sessionID] ??= []);
   list.push({
@@ -701,14 +680,19 @@ test("AC-6.1/6.2/6.3/6.5 a project without a seat: the seat file appears only on
   }
 });
 
+async function startWaitingForApproval(f) {
+  f.world.cfg = { chatAutoAllow: false };
+  const { promise, resolve: open } = Promise.withResolvers();
+  f.world.gate = promise;
+  const pending = f.engine.chatStart(startCall(f));
+  await until(() => f.calls.startApproval.length === 1);
+  return { pending, open };
+}
+
 test("AC-6.1/6.4 while the launch waits on the approval card NO seat file exists; a refusal at any point (declined, cap, ownership recheck, start failure) never writes one", async () => {
   const f = await fixture();
   try {
-    f.world.cfg = { chatAutoAllow: false };
-    let open;
-    f.world.gate = new Promise((r) => (open = r));
-    const pending = f.engine.chatStart(startCall(f));
-    await until(() => f.calls.startApproval.length === 1);
+    const { pending, open } = await startWaitingForApproval(f);
     assert.equal(await readOr(seatFile(f)), null, "nothing is written before the launch is confirmed");
     open();
     assert.equal((await pending).ok, true);
@@ -881,11 +865,7 @@ test("AC-7.8 after the opening prompt was accepted but before the seat was writt
 test("a start waiting on the approval card does not stop a New conversation; the launch completes on approval and belongs to the conversation it came from", async () => {
   const f = await fixture();
   try {
-    f.world.cfg = { chatAutoAllow: false };
-    let open;
-    f.world.gate = new Promise((r) => (open = r));
-    const pending = f.engine.chatStart(startCall(f));
-    await until(() => f.calls.startApproval.length === 1);
+    const { pending, open } = await startWaitingForApproval(f);
     const made = await f.engine.clearChat({ slug: "dev" });
     assert.equal(made.sessionId, "ses_new1", "not refused");
     open();

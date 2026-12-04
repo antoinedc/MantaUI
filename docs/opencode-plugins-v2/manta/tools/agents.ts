@@ -20,6 +20,7 @@
 import { call } from "../lib/server.ts";
 import { arr, input, noInput, obj, oneOf, str } from "../lib/schema.ts";
 import type { ToolDef } from "../lib/types.ts";
+import { requestArgs, requestFields, requestOptional } from "../lib/requestFields.ts";
 
 const nullableStr = (description: string): Record<string, unknown> => ({ type: ["string", "null"], description });
 
@@ -151,8 +152,9 @@ export const tools: ToolDef[] = [
           "Optional: where the task runs, the project's id from agent_projects (not its name). Empty: the project of this chat. " +
             "Required in your own conversation, which has no project. A fix round (continueJob) stays in its task's project.",
         ),
+        ...requestFields(),
       },
-      ["continueJob", "model", "project"],
+      ["continueJob", "model", "project", ...requestOptional],
     ),
     async execute(args, context) {
       let res: any;
@@ -167,11 +169,13 @@ export const tools: ToolDef[] = [
           ...(args.continueJob ? { continueJob: args.continueJob } : {}),
           ...(args.model ? { model: args.model } : {}),
           ...(args.project ? { project: args.project } : {}),
+          ...requestArgs(args),
         });
       } catch (e: any) {
         return `Not handed off: ${e?.message ?? e}`;
       }
       if (res?.ok === true) {
+        if (res.status === "pending_binding") return `Request binding pending (operation ${res.operationId}); no job has started. Manta will reconcile this operation; do not launch another.`;
         const independent = args.agent.replace(/^@/, "").toLowerCase() === "architect"
           ? ", except for today's independent work alongside an Architect consultation. Never guess its result."
           : ".";
@@ -235,8 +239,9 @@ export const tools: ToolDef[] = [
           "The self-contained brief: goal, why, done when, output wanted, scope (in / out), decisions made in this conversation. The task has NOT seen this conversation.",
         ),
         continueJob: str("Optional: the id of a FINISHED task you started from this conversation, to send it another round (same session and branch)."),
+        ...requestFields(),
       },
-      ["continueJob"],
+      ["continueJob", ...requestOptional],
     ),
     async execute(args, context) {
       let res: any;
@@ -249,12 +254,14 @@ export const tools: ToolDef[] = [
           title: args.title,
           brief: args.brief,
           ...(args.continueJob ? { continueJob: args.continueJob } : {}),
+          ...requestArgs(args),
         });
       } catch (e: any) {
         return `Not started: ${e?.message ?? e}`;
       }
       if (res?.ok === true) {
         const where = res.branch ? `branch ${res.branch}` : "read-only in its folder";
+        if (res.status === "pending_binding") return `Request binding pending (operation ${res.operationId}); no job has started. Manta will reconcile this operation; do not launch another.`;
         const seat = res.seatAdded ? ` You now have a seat in ${res.project?.name}.` : "";
         return `Started "${String(args.title).trim().slice(0, 80)}" in ${res.project?.name} (task ${res.jobId}, ${where}).${seat} Its result will arrive as a later message; tell the user in one line which project you picked and stop.`;
       }
