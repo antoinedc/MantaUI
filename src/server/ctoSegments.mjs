@@ -46,7 +46,7 @@ import { join } from "node:path";
 import { engineStateStore, segmentsStore, ledgerStore, patchEngineState } from "./ctoStores.mjs";
 import { isUserPromptEvent } from "./ctoEvidence.mjs";
 import { validateProposalList } from "./ctoJournal.mjs";
-import { safeSummaryCode } from "./ctoRunOutcome.mjs";
+import { safeSummaryCode } from "./runOutcome.mjs";
 
 export const DEFAULT_G_MINUTES = 45;
 export const G_MIN = 20;

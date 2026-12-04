@@ -27,7 +27,7 @@ import { startPoller } from "./startPoller.mjs";
 import { createOcClient, statusError, plainError } from "./opencodeClient.mjs";
 import { beginInternalSession } from "./internalSessions.mjs";
 import { withInternalMarker } from "./internalSessionMarker.mjs";
-import { assistantCompletion, classifyModelErrorCode } from "./ctoRunOutcome.mjs";
+import { assistantCompletion, classifyModelErrorCode } from "./runOutcome.mjs";
 import { endpointKey } from "../shared/endpointKey.mjs";
 import { createCommandCorrelator, createOriginStore, mintPromptId, stampCommandOrigins } from "./commandOrigins.mjs";
 import { endpointAttempts, newAttemptId } from "./endpointAttempts.mjs";

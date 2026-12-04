@@ -1,5 +1,5 @@
 // transcriptIndexWorker.mjs — the worker_thread side of transcriptIndex.mjs: hosts ONE
-// ctoSearchIndex instance on its own thread, so the synchronous node:sqlite work (index
+// transcriptSearchIndex instance on its own thread, so the synchronous node:sqlite work (index
 // writes, FTS5 `optimize` during eviction — 20-60 s per GB — and the FTS queries) never
 // blocks manta-server's event loop.
 //
@@ -15,13 +15,13 @@
 
 import { parentPort, workerData } from "node:worker_threads";
 import { _setOffloadMode } from "./dbOffload.mjs";
-import { createCtoSearchIndex } from "./ctoSearchIndex.mjs";
+import { createTranscriptSearchIndex } from "./knowledge/transcriptSearchIndex.mjs";
 
 // The source reads run on this thread; the offload pool would only spawn nested workers.
 _setOffloadMode("inline");
 
 const { role = "search", path, maxBytes } = workerData ?? {};
-const index = createCtoSearchIndex({
+const index = createTranscriptSearchIndex({
   path,
   ...(Number.isFinite(maxBytes) ? { maxBytes } : {}),
   readOnly: role === "search",

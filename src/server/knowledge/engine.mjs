@@ -58,7 +58,7 @@ const disabled = (reason = "Shared knowledge is off.") => new KnowledgeError("di
  *   getSession(id) → session|null            {directory, parentID, agent, metadata, projectID}
  *   isCtoSession(id) → boolean               ctoConversation.isConversationSession
  *   listSessionsPage({afterId, limit})       history backfill source (default: opencode's session_v2)
- *   searchTranscripts({query, directories, anyTerms, limit}) → {hits, truncated}   [INTEGRATION: ctoSearchIndex]
+ *   searchTranscripts({query, directories, anyTerms, limit}) → {hits, truncated}   [INTEGRATION: transcriptSearchIndex]
  *   isManagedSession(sessionID) → boolean   a session that is the child of a Manta-owned background job (never inherits its parent's project)
  *   readMessages({sessionID, messageIDs, radius}) → [{id, role, text, at}] | null
  *   isUserAuthoredRef(ref, {sessionID}) → boolean                                   [INTEGRATION: prompt origins]

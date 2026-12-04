@@ -1,8 +1,8 @@
-// ctoSearchIndex.mjs — the Manta-owned SQLite FTS5 search index over
-// opencode's read-only source (unified-CTO spec §4.1/§4.3, P1b1 RESCOPED
-// slice: safe index lifecycle + bounded refresh + FIRST-PAGE search only,
-// as a factory module API. No tool, no UI, no poller wiring, no pagination —
-// a `cursor` argument is explicitly rejected until P1b2).
+// transcriptSearchIndex.mjs — the Manta-owned SQLite FTS5 search index over
+// opencode's read-only source: the engine behind the knowledge transcript search
+// (transcriptIndex.mjs runs it on worker threads). Safe index lifecycle + bounded
+// refresh + FIRST-PAGE search only, as a factory module API (a `cursor` argument
+// is explicitly rejected).
 //
 // Invariants:
 //   • READ-ONLY SOURCE. Evidence is read through the shared `opencodeDb.mjs`
@@ -12,7 +12,7 @@
 //     `close()` (ops after close fail `index_closed`). The connection
 //     factory is injectable (tests count opens/closes).
 //   • DISPOSABLE, NEVER DESTRUCTIVE. The index lives at
-//     `statePath("cto", "search-index.sqlite")` by default (injectable path)
+//     `statePath("knowledge", "search-index.sqlite")` by default (injectable path)
 //     so the `MANTA_STATE_HOME` sandbox covers it. Open failures classify as
 //     retryable `index_busy` or explicit `index_corrupt` (quick_check /
 //     foreign schema version) and the file is RETAINED — this module never
@@ -98,16 +98,16 @@ import { existsSync, mkdirSync, realpathSync } from "node:fs";
 // path for every not-yet-existing file.
 import { dirname, join } from "node:path";
 import { createHash } from "node:crypto";
-import { statePath } from "../shared/paths.mjs";
-import { getDb, getDbOpenFailure, resolveDbPath, PART_SQL, MESSAGE_SQL, partExists } from "./opencodeDb.mjs";
-import { runOnHandle } from "./dbOffload.mjs";
+import { statePath } from "../../shared/paths.mjs";
+import { getDb, getDbOpenFailure, resolveDbPath, PART_SQL, MESSAGE_SQL, partExists } from "../opencodeDb.mjs";
+import { runOnHandle } from "../dbOffload.mjs";
 
 // Wall-clock budget of one sync batch's windowed source reads (db worker, off the event loop).
 const SYNC_READ_BUDGET_MS = 30_000;
-import { internalSessionIds } from "./internalSessions.mjs";
-import { ftsMatchExpression, ftsAnyTermExpression } from "./ftsQuery.mjs";
+import { internalSessionIds } from "../internalSessions.mjs";
+import { ftsMatchExpression, ftsAnyTermExpression } from "../ftsQuery.mjs";
 
-export const CTO_SEARCH_INDEX_LIMITS = Object.freeze({
+export const TRANSCRIPT_SEARCH_INDEX_LIMITS = Object.freeze({
   // One sync re-reads AT MOST `limit` rows PER STREAM (clamped server-side).
   syncBatchDefault: 200,
   syncBatchMax: 500,
@@ -169,7 +169,7 @@ const DDL = `
 `;
 
 function defaultIndexPath() {
-  return statePath("cto", INDEX_FILENAME);
+  return statePath("knowledge", INDEX_FILENAME);
 }
 
 // Test-only: the resolved default path (asserts sandbox coverage).
@@ -181,7 +181,7 @@ async function defaultLoadSqlite() {
   try {
     return await import("node:sqlite");
   } catch (e) {
-    console.warn("[ctoSearchIndex] node:sqlite unavailable:", e?.message ?? e);
+    console.warn("[transcriptSearchIndex] node:sqlite unavailable:", e?.message ?? e);
     return null;
   }
 }
@@ -276,7 +276,7 @@ function extractEvidence(part, limits) {
  *
  * @param {object} [deps]
  * @param {string} [deps.path]  index file path (default
- *   `statePath("cto", "search-index.sqlite")`).
+ *   `statePath("knowledge", "search-index.sqlite")`).
  * @param {() => Promise<string[] | Set<string>>} [deps.provenanceFilter]
  *   resolves internal-ephemeral session IDs (established provenance, never
  *   titles); defaults to the existing `internalSessions` registry. A thrown
@@ -293,13 +293,13 @@ function extractEvidence(part, limits) {
  *   waits for a writer — a long FTS5 `optimize` included. Default off (rollback journal, as before).
  * @param {number} [deps.busyTimeoutMs]  SQLite busy timeout on the owned connection (0 = none).
  */
-export function createCtoSearchIndex(deps = {}) {
+export function createTranscriptSearchIndex(deps = {}) {
   const {
     path = defaultIndexPath(),
     provenanceFilter = internalSessionIds,
     now = Date.now,
     sqliteModule,
-    maxBytes = CTO_SEARCH_INDEX_LIMITS.maxIndexBytes,
+    maxBytes = TRANSCRIPT_SEARCH_INDEX_LIMITS.maxIndexBytes,
     readOnly = false,
     wal = false,
     busyTimeoutMs = 0,
@@ -625,7 +625,7 @@ export function createCtoSearchIndex(deps = {}) {
   }
 
   function upsertSession(row, excluded) {
-    const title = row.title == null ? null : cutUtf8(row.title, CTO_SEARCH_INDEX_LIMITS.sessionTitleMaxBytes).text;
+    const title = row.title == null ? null : cutUtf8(row.title, TRANSCRIPT_SEARCH_INDEX_LIMITS.sessionTitleMaxBytes).text;
     const provenance = excluded.has(row.id) ? "internal" : "unclassified";
     db.prepare(
       `INSERT INTO indexed_sessions (id, parent_id, project_id, workspace_id, directory, title, archived,
@@ -664,10 +664,10 @@ export function createCtoSearchIndex(deps = {}) {
     } catch {
       part = null;
     }
-    const extraction = extractEvidence(part, CTO_SEARCH_INDEX_LIMITS);
+    const extraction = extractEvidence(part, TRANSCRIPT_SEARCH_INDEX_LIMITS);
     // Depth caps are invisible in the candidate list — persist them.
     const omitted = extraction.omittedScalars + extraction.omittedNodes + (extraction.depthCapped ? 1 : 0);
-    let budget = CTO_SEARCH_INDEX_LIMITS.partEvidenceMaxBytes;
+    let budget = TRANSCRIPT_SEARCH_INDEX_LIMITS.partEvidenceMaxBytes;
     let truncated = false;
     const evRows = [];
     for (const c of extraction.candidates) {
@@ -675,7 +675,7 @@ export function createCtoSearchIndex(deps = {}) {
         truncated = true;
         break;
       }
-      const cap = Math.min(CTO_SEARCH_INDEX_LIMITS.fieldEvidenceMaxBytes, budget);
+      const cap = Math.min(TRANSCRIPT_SEARCH_INDEX_LIMITS.fieldEvidenceMaxBytes, budget);
       const cut = cutUtf8(c.text, cap);
       if (cut.truncated || byteLen(c.text) > cap) truncated = true;
       budget -= byteLen(cut.text);
@@ -723,7 +723,7 @@ export function createCtoSearchIndex(deps = {}) {
     
     const pRows = db
       .prepare("SELECT part_id, rowid AS rid FROM indexed_parts WHERE rowid > ? ORDER BY rowid ASC LIMIT ?")
-      .all(verify.part, CTO_SEARCH_INDEX_LIMITS.deleteReconcileMax);
+      .all(verify.part, TRANSCRIPT_SEARCH_INDEX_LIMITS.deleteReconcileMax);
     for (const p of pRows) {
       if (!partExists(src, p.part_id)) {
         db.prepare("DELETE FROM indexed_evidence WHERE part_id = ?").run(p.part_id);
@@ -732,17 +732,17 @@ export function createCtoSearchIndex(deps = {}) {
       }
     }
     // Full cycle reached (fewer rows than the batch) → wrap to the start.
-    next.part = pRows.length < CTO_SEARCH_INDEX_LIMITS.deleteReconcileMax ? 0 : pRows[pRows.length - 1].rid;
+    next.part = pRows.length < TRANSCRIPT_SEARCH_INDEX_LIMITS.deleteReconcileMax ? 0 : pRows[pRows.length - 1].rid;
     const liveSession = src.prepare("SELECT 1 AS x FROM session_v2 WHERE id = ?");
     const sRows = db
       .prepare("SELECT id, rowid AS rid FROM indexed_sessions WHERE rowid > ? ORDER BY rowid ASC LIMIT ?")
-      .all(verify.session, CTO_SEARCH_INDEX_LIMITS.sessionVerifyMax);
+      .all(verify.session, TRANSCRIPT_SEARCH_INDEX_LIMITS.sessionVerifyMax);
     for (const s of sRows) {
       if (liveSession.get(s.id) == null) {
         db.prepare("DELETE FROM indexed_sessions WHERE id = ?").run(s.id);
       }
     }
-    next.session = sRows.length < CTO_SEARCH_INDEX_LIMITS.sessionVerifyMax ? 0 : sRows[sRows.length - 1].rid;
+    next.session = sRows.length < TRANSCRIPT_SEARCH_INDEX_LIMITS.sessionVerifyMax ? 0 : sRows[sRows.length - 1].rid;
     db.prepare("INSERT INTO index_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(
       "verify",
       JSON.stringify(next),
@@ -791,7 +791,7 @@ export function createCtoSearchIndex(deps = {}) {
       d.exec("DELETE FROM temp.evict_sessions");
       d.exec("DELETE FROM temp.evict_parts");
       const totalParts = d.prepare("SELECT count(*) AS n FROM indexed_parts").get().n;
-      const share = Math.min(1, (live - maxBytes * CTO_SEARCH_INDEX_LIMITS.evictTargetRatio) / live);
+      const share = Math.min(1, (live - maxBytes * TRANSCRIPT_SEARCH_INDEX_LIMITS.evictTargetRatio) / live);
       const wantParts = Math.max(1, Math.ceil(totalParts * share));
       let newest = 0;
       let gathered = 0;
@@ -843,7 +843,7 @@ export function createCtoSearchIndex(deps = {}) {
       } catch {
         /* the owned connection stays; the next sync retries */
       }
-      console.error("[ctoSearchIndex] size-cap eviction failed (nothing committed):", e?.message ?? e);
+      console.error("[transcriptSearchIndex] size-cap eviction failed (nothing committed):", e?.message ?? e);
       return none;
     }
   }
@@ -884,7 +884,7 @@ export function createCtoSearchIndex(deps = {}) {
       if (closed) return closedEnvelope("sync");
       const base = baseEnvelope();
       if (readOnly) return { ...failEnvelope("invalid_input", "this index instance is read-only; sync on the writer"), scanned: zeroCounts(), sweep: null };
-      const batch = clampLimit(limit, CTO_SEARCH_INDEX_LIMITS.syncBatchDefault, CTO_SEARCH_INDEX_LIMITS.syncBatchMax);
+      const batch = clampLimit(limit, TRANSCRIPT_SEARCH_INDEX_LIMITS.syncBatchDefault, TRANSCRIPT_SEARCH_INDEX_LIMITS.syncBatchMax);
       const resolveProvenance = provenanceOverride ?? provenanceFilter;
 
       let excluded;
@@ -962,7 +962,7 @@ export function createCtoSearchIndex(deps = {}) {
           /* the owned connection stays; the next call retries cleanly */
         }
         const status = classifyError(e);
-        console.error(`[ctoSearchIndex] sync batch failed (${status}, nothing committed):`, e?.message ?? e);
+        console.error(`[transcriptSearchIndex] sync batch failed (${status}, nothing committed):`, e?.message ?? e);
         return { ...base, status, detail: `sync batch failed: ${e?.message ?? e}`, coverage: uncovered(), scanned: zeroCounts(), sweep: null };
       }
     },
@@ -991,12 +991,12 @@ export function createCtoSearchIndex(deps = {}) {
       // matches nothing (a caller that resolved "no allowed projects" must see no hits).
       let dirSet = null;
       if (directories != null) {
-        if (!Array.isArray(directories) || directories.length > CTO_SEARCH_INDEX_LIMITS.searchDirectoriesMax) {
-          return { ...base, status: "invalid_input", detail: `directories must be an array of at most ${CTO_SEARCH_INDEX_LIMITS.searchDirectoriesMax} paths`, coverage: uncovered(), hits: [], truncated: false, omittedCount: 0 };
+        if (!Array.isArray(directories) || directories.length > TRANSCRIPT_SEARCH_INDEX_LIMITS.searchDirectoriesMax) {
+          return { ...base, status: "invalid_input", detail: `directories must be an array of at most ${TRANSCRIPT_SEARCH_INDEX_LIMITS.searchDirectoriesMax} paths`, coverage: uncovered(), hits: [], truncated: false, omittedCount: 0 };
         }
         dirSet = [...new Set(directories.filter((d) => typeof d === "string" && d !== ""))];
       }
-      const cap = clampLimit(limit, CTO_SEARCH_INDEX_LIMITS.searchHitsDefault, CTO_SEARCH_INDEX_LIMITS.searchHitsMax);
+      const cap = clampLimit(limit, TRANSCRIPT_SEARCH_INDEX_LIMITS.searchHitsDefault, TRANSCRIPT_SEARCH_INDEX_LIMITS.searchHitsMax);
 
       // The registry is resolved ALWAYS (authoritative labels + uniform
       // fail-closed), and used to FILTER unless the caller opts in.
@@ -1026,10 +1026,10 @@ export function createCtoSearchIndex(deps = {}) {
         ].filter(([has]) => has);
         const where = ["indexed_evidence MATCH ?", ...filters.map(([, f]) => f)];
         const params = [parsed.expr, ...filters.map(([, , v]) => v)];
-        const window = CTO_SEARCH_INDEX_LIMITS.searchScanWindow;
+        const window = TRANSCRIPT_SEARCH_INDEX_LIMITS.searchScanWindow;
         const sql = `
           SELECT indexed_evidence.part_id AS part_id, indexed_evidence.field AS field,
-                 snippet(indexed_evidence, 0, '', '', '…', ${CTO_SEARCH_INDEX_LIMITS.snippetTokens}) AS snip,
+                 snippet(indexed_evidence, 0, '', '', '…', ${TRANSCRIPT_SEARCH_INDEX_LIMITS.snippetTokens}) AS snip,
                  indexed_parts.session_id AS session_id, indexed_parts.message_id AS message_id,
                  indexed_parts.source_time AS source_time,
                  indexed_messages.role AS role,
@@ -1080,7 +1080,7 @@ export function createCtoSearchIndex(deps = {}) {
         let omittedCount = Math.max(0, raw.length - filteredInternal - hits.length);
         let truncated = omittedCount > 0 || raw.length >= window;
         const serialized = () => byteLen(JSON.stringify({ hits }));
-        while (hits.length > 0 && serialized() > CTO_SEARCH_INDEX_LIMITS.responseBudgetBytes) {
+        while (hits.length > 0 && serialized() > TRANSCRIPT_SEARCH_INDEX_LIMITS.responseBudgetBytes) {
           hits.pop();
           omittedCount++;
           truncated = true;
@@ -1088,7 +1088,7 @@ export function createCtoSearchIndex(deps = {}) {
         return { ...base, status: "ok", coverage, hits, truncated, omittedCount };
       } catch (e) {
         const status = classifyError(e);
-        console.error(`[ctoSearchIndex] search failed (${status}):`, e?.message ?? e);
+        console.error(`[transcriptSearchIndex] search failed (${status}):`, e?.message ?? e);
         return { ...base, status, detail: `search failed: ${e?.message ?? e}`, coverage: uncovered(), hits: [], truncated: false, omittedCount: 0 };
       }
     },

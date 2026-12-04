@@ -1,7 +1,7 @@
 import "./ctoTestGuard.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { assistantCompletion, safeSummaryCode } from "./ctoRunOutcome.mjs";
+import { assistantCompletion, safeSummaryCode } from "./runOutcome.mjs";
 import { createInternalSessions } from "./internalSessions.mjs";
 import { runEphemeral } from "./ctoSessions.mjs";
 import { createToolRegistry } from "./ctoToolRegistry.mjs";
