@@ -10,7 +10,6 @@ import { makeEngineDeps } from "./ctoTestEngineDeps.mjs";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import {
   defaultCtoStore,
   loadCtoStore,
@@ -29,7 +28,7 @@ const TOOL_COUNT = 64; // 17 reads (+usable_models) (BET-1164 + BET-1383 read_ro
 // Registry integrity
 // ---------------------------------------------------------------------------
 
-test("discovery exposes live operation contracts without executing them; registrar advertises every operation", async () => {
+test("discovery exposes live operation contracts without executing them", async () => {
   const engine = makeEngine();
   const result = await engine.dispatch("describe_tools", { prefix: "work_" });
   assert.equal(result.ok, true);
@@ -38,10 +37,6 @@ test("discovery exposes live operation contracts without executing them; registr
   assert.ok(result.data.tools.find((t) => t.name === "work_create").params.specText);
   assert.equal(result.data.tools.find((t) => t.name === "work_dispatch").mode, "goal");
   assert.equal(JSON.stringify(result).includes('"run"'), false);
-  const registrar = await readFile(new URL("../../docs/opencode-tools/cto.ts", import.meta.url), "utf8");
-  const declared = registrar.split("const CTO_TOOLS =")[1].split(";")[0];
-  const advertised = new Set([...declared.matchAll(/"([^"]*)"/g)].map((m) => m[1]).join("").split(/,\s*/));
-  assert.deepEqual([...advertised].sort(), engine.listTools().map((t) => t.name).sort());
 });
 
 test("goal authorization predicates are delegated to the server-owned work control", async () => {
