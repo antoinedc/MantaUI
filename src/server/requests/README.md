@@ -17,6 +17,39 @@ sweep. Handoff's verified successor callback extends the enrollment chain.
 positive origin and acceptance are distinct from canonical delivery.
 Attribution never blocks a subsequent ordinary send or launches a job.
 
+## Tracking never blocks a launch
+
+`agent_handoff`, `agent_start_task`, `delegate` and `delegate_send` go through
+`delivery.dispatch`, which is **never** a gate: no source span is needed, nothing
+is refused or parked for tracking, and a launch never waits for classification
+(spec §4.4). `store.attachTarget` picks the request, first match wins: the
+caller's valid source (its latest revision if it moved on) → the named request →
+the most recent ask about the named `project` → the most recent ask → an
+**implicit request** from the latest delivered human message (reused for later
+launches from it; classification's first `new` ask for that message adopts it,
+same ID; one later read as a revision or follow-up stays a separate entry) →
+**untracked**. Untracked means the work starts with its tracking fields
+dropped; the reason goes to the log (`[requests] <tool> launched untracked`),
+onto the job record (`requestUntracked.reason`) and into the reply
+(`tracking.state: "untracked"`). Stage defaults to `develop`, or `review` when
+the agent's name matches review. A reservation or tracked preparation that
+fails before the launch boundary also falls back to untracked; an unconfirmed
+launch past it stays `START_UNKNOWN` and is never relaunched.
+
+Still refused, because none of it is tracking: the launch path's own
+permission/ownership checks (incl. `continueJob`), resuming an unknown, foreign
+or changed `resumeOperationId`, and a different input under a replayed call key.
+An identical replay returns the first result.
+
+Classification failures are logged and retried after 5 s, 30 s, 2 min, 5 min,
+given up after five attempts (an ask becomes "no request"; an answer or consent
+check is skipped), and never hold up later messages. The same per-message
+intent call labels each `new`/`revise` ask with one known project or none
+(`request_label`, per request, independent of the conversation's project; an
+explicit handoff project wins and inference never overwrites it; unknown slugs
+are dropped). The label is never a gate. Answer attribution never uses the
+newest or only request as identity.
+
 `engine.mjs` owns automatic tracking scope, chronological intake/extraction, completed and
 unfinished source snapshots, answer bundles and receipt association.
 `routes.mjs` owns authenticated `requests:*` RPC validation and model-only
@@ -159,7 +192,7 @@ advertising combined delivery support. No viewer route is auth-exempt now.
   and file modes, short transactions, no OpenCode DB writes or job-store reads.
 - Enrollment/successor identity, reserved vs delivered positive-human intake,
   exact UTF-16 intent spans, stable request IDs and numeric human revisions.
-- Pending source binding, persisted operation/attempt/child/prompt/result IDs,
+- Pending source binding (store level; live dispatch no longer parks on it, see above), persisted operation/attempt/child/prompt/result IDs,
   conflicting-input refusal, unresolved-operation exclusion and unknown states.
 - Durable evidence journal and explicit reference edges. Agent context is
   limited to an enrolled chain, or one bound attempt plus its input closure;
