@@ -119,7 +119,10 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
       throw e;
     }
   }
-  async function attribute(sid) {
+  // A source whose attribution fails (or is waiting out its backoff) is skipped, never holding later sources: its own retry
+  // timer brings it back. Returns the IDs it deferred so the caller doesn't spin on them.
+  async function attribute(sid, deferred = new Set()) {
+    const isolated = async (id, run) => { try { await run(); } catch (e) { if (e instanceof RequestError && e.code === "tracking_unavailable" && /^Tracking is partial/.test(e.message)) throw e; deferred.add(id); deferred.error ??= e; } };
     for (const s of store.unclassified(sid)) {
       const candidates = candidateRows(sid);
       if (candidates.partial) refuse("tracking_unavailable", "Tracking is partial — too many relevant requests", 503);
@@ -129,18 +132,18 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
       const reply = store.precedingAssistantText(sid, s.message_id);
       const projects = await knownProjects();
       const packet = { v: 1, source: { sessionId: s.session_id, userMessageId: s.message_id, text: s.text, createdAt: s.created_at }, ...(reply ? { precedingAssistant: { messageId: reply.messageId, text: excerpt(reply.text) } } : {}), projectSlug: enrollment(sid).project_slug, candidates: candidates.rows.map(({ sourceCreatedAt, ...r }) => ({ ...r, currentFinding: null })), targets, pendingClarifications, ...(projects.length ? { projects } : {}) };
-      await extraction("intent", sid, s.message_id, packet, async (output, _key, acceptedPacket) => {
+      await isolated(s.message_id, () => extraction("intent", sid, s.message_id, packet, async (output, _key, acceptedPacket) => {
         const confirmed = new Set();
         if (output.intents.some((i) => i.notify)) {
           const priorPolicies = acceptedPacket.candidates.flatMap((c) => { const policy = store.notifyPolicy(c.request, c.requestRevision); return policy ? [{ request: c.request, ...policy }] : []; });
           const assessment = await extraction("consent", sid, s.message_id, { v: 1, packet: acceptedPacket, intents: output.intents, priorPolicies }, () => {});
           for (const decision of assessment.decisions) if (decision.confirmed && targets.some((t) => t.targetId === output.intents[decision.intentIndex].notify?.targetId && t.environment === "test")) confirmed.add(decision.intentIndex);
         }
-        const proposals = output.intents.map((i, index) => ({ kind: i.kind, span: i.span, ...(i.title != null ? { title: i.title } : {}), ...(i.requestId != null ? { requestId: i.requestId } : {}), ...(i.resolvesIntakeId != null && (i.kind !== "follow_up" || confirmed.has(index)) ? { resolvesIntakeId: i.resolvesIntakeId } : {}), notify: confirmed.has(index) ? i.notify : null, ...(i.project && i.kind !== "uncertain" ? { project: i.project } : {}) }));
+        const proposals = output.intents.map((i, index) => ({ kind: i.kind, span: i.span, ...(i.title != null ? { title: i.title } : {}), ...(i.requestId != null ? { requestId: i.requestId } : {}), ...(i.resolvesIntakeId != null && (i.kind !== "follow_up" || confirmed.has(index)) ? { resolvesIntakeId: i.resolvesIntakeId } : {}), notify: confirmed.has(index) ? i.notify : null, ...(output.project && i.kind !== "uncertain" ? { project: output.project } : {}) }));
         await adapters.delivery?.beforeClassification?.({ source: acceptedPacket.source, proposals });
         const accepted = store.classify({ sessionId: sid, messageId: s.message_id, targetIds: targets.map((t) => t.targetId), intents: proposals });
         await adapters.delivery?.onClassification?.({ sessionId: sid, source: acceptedPacket.source, intents: accepted, proposals });
-      });
+      }));
     }
     for (const source of store.completed(sid).reverse()) {
       const candidates = candidateRows(sid);
@@ -150,7 +153,7 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
       const requests = store.answerContext(sid, source.messageId, candidates.rows.filter((r) => r.sourceCreatedAt <= source.completedAt).map(({ sourceCreatedAt, sourceSpans, ...r }) => ({ ...r, userSources: sourceSpans })));
       const packet = { v: 1, source: { sessionId: sid, messageId: source.messageId, parts: source.parts }, requests, receipts: receipts.map((r) => ({ id: r.id, producer: r.producer, kind: r.kind, label: r.label, expiresAt: r.expiresAt, request: r.request ?? null, requestRevision: r.requestRevision ?? null })) };
       if (!packet.requests.length) continue;
-      await extraction("answer", sid, source.messageId, packet, (output, key) => store.saveAnswers({ key, sessionId: sid, source, answers: output.answers }));
+      await isolated(source.messageId, () => extraction("answer", sid, source.messageId, packet, (output, key) => store.saveAnswers({ key, sessionId: sid, source, answers: output.answers })));
     }
     if (store.hasUncertain(sid)) store.setTracking(sid, "partial", "Tracking needs clarification — continue in chat");
     return store.hasUncertain(sid);
@@ -195,10 +198,14 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
       // records never enter the semantic queue and cannot hold it hostage.
       store.setCheckpoint(sid, { at: created, id }, page.hasMore ? "catching_up" : "current");
     }
-    const partial = await attribute(sid);
+    const deferred = new Set();
+    const partial = await attribute(sid, deferred);
     failures.delete(sid);
-    const catchingUp = page.hasMore || store.unclassified(sid).length > 0;
-    if (!partial) store.setTracking(sid, catchingUp ? "catching_up" : "current", catchingUp ? "Catching up on requests" : null);
+    // Deferred sources come back on their own retry timer; rescheduling for them now would spin.
+    const catchingUp = page.hasMore || store.unclassified(sid).some((s) => !deferred.has(s.message_id));
+    // A deferred source still shows as a tracking error (later sources went ahead regardless).
+    if (deferred.error) fault(sid, deferred.error);
+    else if (!partial) store.setTracking(sid, catchingUp ? "catching_up" : "current", catchingUp ? "Catching up on requests" : null);
     if (catchingUp) schedule(sid);
   }
   function captureAssistant(sid, record, m) {

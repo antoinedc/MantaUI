@@ -292,3 +292,22 @@ test("one conversation, two messages about two different projects: a cross-proje
   assert.equal(tenanture.request.requestId, byTitle("Tenant login").requestId);
   assert.deepEqual(w.store.requestProjects(byTitle("Seeded table")), ["pilot-1234567890", "ronda-0a1b2c3d4e"], "neither request was relabelled");
 });
+
+test("resume only continues this caller's own operation with the same input: unknown, foreign or changed IDs start nothing", async (t) => {
+  const w = await world(t); w.classify();
+  let launches = 0;
+  const launch = async () => { currentRequestLaunch()?.beginLaunch(); launches++; return { ok: true }; };
+  const first = await w.delivery.dispatch({ tool: "agent_handoff", input: w.body, launch });
+  assert.equal(launches, 1);
+  await assert.rejects(w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, resumeOperationId: "op_unknown" }, "unknown"), launch }), { code: "not_found" });
+  w.store.enroll({ sessionId: "other", projectSlug: "pilot-1234567890", enabled: true });
+  const foreignArgs = { ...w.args, resumeOperationId: first.operationId };
+  w.messages.push({ info: { id: "other-assistant", role: "assistant" }, parts: [{ type: "tool", tool: "agent_handoff", callID: "foreign", state: { status: "running", input: foreignArgs, time: { start: 11 } } }] });
+  await assert.rejects(w.delivery.dispatch({ tool: "agent_handoff", input: { ...foreignArgs, sessionID: "other", messageID: "other-assistant", callID: "foreign" }, launch }), { code: "not_found" });
+  await assert.rejects(w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, brief: "Changed", resumeOperationId: first.operationId }, "changed"), launch }), { code: "idempotency_conflict" });
+  await assert.rejects(w.delivery.dispatch({ tool: "delegate", input: { sessionID: "stranger", messageID: "m", callID: "c", prompt: "x", resumeOperationId: "op_unknown" }, launch }), { code: "not_found" }, "even outside a tracked conversation");
+  assert.equal(launches, 1, "nothing new was launched");
+  const same = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, resumeOperationId: first.operationId }, "same"), launch });
+  assert.equal(same.operationId, first.operationId);
+  assert.equal(launches, 1);
+});

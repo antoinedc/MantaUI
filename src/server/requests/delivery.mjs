@@ -251,19 +251,21 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
       if ((prior ?? priorUntracked).hash !== hash) refuse("idempotency_conflict", "This operation input changed", 409);
       return prior ? launchRecord(prior, launch, fallback) : priorUntracked.reply;
     }
+    // Resuming names an existing operation of this caller: an unknown, foreign or changed one is refused and starts nothing
+    // (an idempotency check, not a tracking gate: "unknown is not a new launch").
+    if (input.resumeOperationId) {
+      const original = journal.rows("dispatch").find((r) => r.operationId === input.resumeOperationId && r.input.sessionID === input.sessionID);
+      if (!original) refuse("not_found", "That operation isn't known to this conversation; nothing was started", 404);
+      const withoutResume = (b) => { const out = publicInput(b); delete out.resumeOperationId; return out; };
+      if (canonical(withoutResume(original.input)) !== canonical(withoutResume(input))) refuse("idempotency_conflict", "The resumed operation input changed", 409);
+      await verifyRequestCall(listMessages, tool, input);
+      return launchRecord(original, launch, fallback);
+    }
     const asked = TRACKING_FIELDS.some((k) => input[k] !== undefined);
     if (!ctx || !ctx.enabled) return asked ? fallback("this conversation isn't tracked") : launch(input);
     if (ctx.attempt) return fallback("the caller is itself a tracked task");
     let verified;
     try { verified = await verifyRequestCall(listMessages, tool, input); } catch (e) { return fallback(`the calling tool couldn't be verified (${e?.message ?? "error"})`); }
-    if (input.resumeOperationId) {
-      const original = journal.rows("dispatch").find((r) => r.operationId === input.resumeOperationId && r.input.sessionID === input.sessionID);
-      const withoutResume = (b) => { const out = publicInput(b); delete out.resumeOperationId; return out; };
-      if (original) {
-        if (canonical(withoutResume(original.input)) !== canonical(withoutResume(input))) refuse("idempotency_conflict", "The resumed operation input changed", 409);
-        return launchRecord(original, launch, fallback);
-      }
-    }
     let rec;
     try {
       let hint = { source: input.source, requestId: input.requestId, stage: input.stage };

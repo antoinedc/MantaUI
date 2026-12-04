@@ -345,15 +345,34 @@ test("the excerpt is capped at 2,048 UTF-8 bytes, keeps the tail and never split
 
 // Root cause of the stuck Fleet tracking: one message whose attribution kept failing used up its three tries within a minute,
 // after which every reconcile pass threw before recording any later message as delivered, so nothing after it was tracked.
-test("a message whose attribution keeps failing never stops later messages; it is given up after bounded retries", async (t) => {
+test("a failing message never delays later ones: they are delivered and classified at once, before its next retry", async (t) => {
   const { alpha } = await projects();
   const w = await world(t, { directories: { s: alpha }, script: (p) => { if (p.source.text === "boom") throw new Error("provider unavailable"); return intent(p.source.text); } });
   await w.ask("s", "boom", "h1");
+  const key = w.store.extractionForSource({ sessionId: "s", kind: "intent", sourceId: "h1" });
+  const retryAt = w.store.extraction(key).next_at;
   await w.ask("s", "Make the page", "h2");
-  assert.equal(w.store.intake("h2").state, "delivered", "a later message is recorded as delivered while an earlier one is failing");
-  for (let i = 0; i < 8 && w.store.unclassified("s").length; i++) { w.time += 10 * 60_000; await w.service.reconnect(); await w.service.idle(); }
-  assert.equal(w.store.unclassified("s").length, 0, "the failing message is given up, not retried forever");
-  assert.deepEqual((await w.handlers["requests:conversation"]({ sessionId: "s" })).requests.map((r) => r.source.span.quote), ["Make the page"]);
+  assert.ok(w.time < retryAt, "still before the failed message's next retry");
+  assert.equal(w.store.intake("h2").state, "delivered");
+  assert.deepEqual(w.store.readList({ sessionId: "s" }).requests.map((r) => r.objective), ["Make the page"], "the later ask is classified immediately");
+  assert.deepEqual(w.store.unclassified("s").map((s) => s.message_id), ["h1"]);
+});
+
+test("a failing message is retried after 5s, 30s, 2m and 5m, then given up with the cause logged", async (t) => {
+  const { alpha } = await projects();
+  const w = await world(t, { directories: { s: alpha }, script: (p) => { if (p.source.text === "boom") throw new Error("provider unavailable"); return intent(p.source.text); } });
+  await w.ask("s", "boom", "h1");
+  const row = () => w.store.extraction(w.store.extractionForSource({ sessionId: "s", kind: "intent", sourceId: "h1" }));
+  const delays = [row().next_at - w.time];
+  for (let i = 0; i < 6 && w.store.unclassified("s").length; i++) {
+    w.time = row().next_at - 1; await w.service.reconnect(); await w.service.idle();
+    assert.equal(row().attempts, delays.length, "no retry before its time");
+    w.time = row().next_at; await w.service.reconnect(); await w.service.idle();
+    if (!row().done) delays.push(row().next_at - w.time);
+  }
+  assert.deepEqual(delays.slice(0, 4), [5_000, 30_000, 120_000, 300_000]);
+  assert.equal(w.store.unclassified("s").length, 0, "given up after bounded retries, never forever");
+  assert.equal(row().attempts, 5);
   assert.ok(w.errors.some((e) => /gave up attributing intent/.test(String(e[0]))), "giving up is logged");
   assert.ok(w.errors.some((e) => /attribution failed/.test(String(e[0])) && /provider unavailable/.test(e.join(" "))), "each failure is logged with its cause");
 });
@@ -363,7 +382,7 @@ test("the per-message attribution receives the known projects and stores the lab
   const seen = [];
   const w = await world(t, { directories: { s: alpha },
     listProjects: async () => [{ slug: "ronda-0a1b2c3d4e", name: "Ronda", brief: "Customer research chat" }, { slug: "x".repeat(70), name: "too long" }],
-    script: (p) => { seen.push(p); const out = intent(p.source.text); out.intents[0].project = p.source.text.includes("Ronda") ? "ronda-0a1b2c3d4e" : "unknown-9999999999"; return out; } });
+    script: (p) => { seen.push(p); const out = intent(p.source.text); out.project = p.source.text.includes("Ronda") ? "ronda-0a1b2c3d4e" : "unknown-9999999999"; return out; } });
   await w.ask("s", "Check the Ronda funnel", "h1");
   await w.ask("s", "Clean up old Docker images", "h2");
   assert.deepEqual(seen[0].projects, [{ slug: "ronda-0a1b2c3d4e", name: "Ronda", brief: "Customer research chat" }]);

@@ -71,10 +71,10 @@ export const semanticCases = [
   intentCase("ambiguous-consent", "Notify me when it works.", ["uncertain"], [null], [null]),
   intentCase("clarify-notification", "I meant the interactive mockup on Alpha fixture.", ["follow_up"], [mockupId], ["fixture-alpha"], { pendingClarifications: [pendingNotification] }, [pendingNotification.intakeId]),
   intentCase("quoted-consent-not-instruction", "Thanks; the example sentence was 'tell me when the mockup works on Alpha fixture', not a notification instruction.", ["follow_up"], [null], [null]),
-  // Project label: the same call names the one known project each ask is about; null when box-wide or unsure.
-  { ...intentCase("project-named", "Check where new users drop off in Ronda's signup funnel.", ["new"], [null], [null], { projects }), expected: { kinds: ["new"], requestIds: [null], notifyTargets: [null], resolves: [null], project: ["ronda-0a1b2c3d4e"] } },
-  { ...intentCase("project-implied", "Fix the Tenanture login bug where tenants get logged out after a lease upload.", ["new"], [null], [null], { projects }), expected: { kinds: ["new"], requestIds: [null], notifyTargets: [null], resolves: [null], project: ["tenanture-1b2c3d4e5f"] } },
-  { ...intentCase("project-box-wide", "Clean up the old Docker images on this machine.", ["new"], [null], [null], { projects }), expected: { kinds: ["new"], requestIds: [null], notifyTargets: [null], resolves: [null], project: [null] } },
+  // Project label: the same call names the one known project the message is about; null when box-wide or unsure.
+  { ...intentCase("project-named", "Check where new users drop off in Ronda's signup funnel.", ["new"], [null], [null], { projects }), expected: { kinds: ["new"], requestIds: [null], notifyTargets: [null], resolves: [null], project: "ronda-0a1b2c3d4e" } },
+  { ...intentCase("project-implied", "Fix the Tenanture login bug where tenants get logged out after a lease upload.", ["new"], [null], [null], { projects }), expected: { kinds: ["new"], requestIds: [null], notifyTargets: [null], resolves: [null], project: "tenanture-1b2c3d4e5f" } },
+  { ...intentCase("project-box-wide", "Clean up the old Docker images on this machine.", ["new"], [null], [null], { projects }), expected: { kinds: ["new"], requestIds: [null], notifyTargets: [null], resolves: [null], project: null } },
   answerCase("csv-finding-and-file", "CSV result: Alpha has two rows, more than Beta.", [{ requestId: csvId, coverage: "answer", receipts: ["receipt-csv"], findingIncludes: "Alpha has two rows, more than Beta." }], ["receipt-mockup"]),
   answerCase("ambiguous-answer", "It is ready.", [], ["receipt-csv", "receipt-mockup"]),
   answerCase("missing-requested-file", "CSV category finding: Alpha has two rows, more than Beta. The CSV file is not created yet.", [{ requestId: csvId, coverage: "partial", receipts: [], findingIncludes: "Alpha has two rows, more than Beta." }], [], []),

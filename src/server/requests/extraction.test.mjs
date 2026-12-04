@@ -57,14 +57,16 @@ test("the consent assessment never sees the lead's reply excerpt, only the human
   assert.ok(checkedPacket("intent", c.input).precedingAssistant, "the intent packet keeps it");
 });
 
-test("project label: the packet lists the known projects; an unknown slug becomes no project", () => {
+test("project label: one per message at the top level; an unknown slug becomes no project; per-intent projects are refused", () => {
   const c = semanticCases.find((c) => c.id === "project-implied"), p = checkedPacket("intent", c.input), text = p.source.text;
   assert.match(extractionInstruction("intent", p), /PACKET\.projects/);
-  const ask = (project) => ({ v: 1, intents: [{ kind: "new", span: { start: 0, end: text.length, quote: text }, requestId: null, title: "Login", reason: "r", resolvesIntakeId: null, notify: null, ...(project === undefined ? {} : { project }) }] });
-  assert.equal(parseExtraction("intent", ask("tenanture-1b2c3d4e5f"), p).intents[0].project, "tenanture-1b2c3d4e5f");
-  assert.equal(parseExtraction("intent", ask("invented-0000000000"), p).intents[0].project, null);
-  assert.equal(parseExtraction("intent", ask(null), p).intents[0].project, null);
-  assert.equal(parseExtraction("intent", ask(), p).intents[0].project, undefined, "an older output without a label stays valid");
-  assert.throws(() => parseExtraction("intent", ask(["tenanture-1b2c3d4e5f"]), p), "one project per ask, not a list");
+  const intent = { kind: "new", span: { start: 0, end: text.length, quote: text }, requestId: null, title: "Login", reason: "r", resolvesIntakeId: null, notify: null };
+  const out = (project) => ({ v: 1, ...(project === undefined ? {} : { project }), intents: [intent] });
+  assert.equal(parseExtraction("intent", out("tenanture-1b2c3d4e5f"), p).project, "tenanture-1b2c3d4e5f");
+  assert.equal(parseExtraction("intent", out("invented-0000000000"), p).project, null);
+  assert.equal(parseExtraction("intent", out(null), p).project, null);
+  assert.equal(parseExtraction("intent", out(), p).project, undefined, "an older output without a label stays valid");
+  assert.throws(() => parseExtraction("intent", out(["tenanture-1b2c3d4e5f"]), p), "one project, not a list");
+  assert.throws(() => parseExtraction("intent", { v: 1, intents: [{ ...intent, project: "tenanture-1b2c3d4e5f" }] }, p), "no per-intent project");
   assert.throws(() => checkedPacket("intent", { ...c.input, projects: [{ slug: "x", name: "y" }] }), { code: "invalid_input" });
 });
