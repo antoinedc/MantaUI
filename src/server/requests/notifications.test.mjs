@@ -68,10 +68,14 @@ for (const outcome of ["accepted", "not_sent", "throw"]) test(`durable opt-out f
 for (const outcome of ["accepted", "not_sent", "unknown"]) test(`durable suppression during a late ${outcome} receipt lookup cannot acknowledge or resubmit the cancelled event`, async (t) => {
   const w = await durableWorld(t), [a, b] = w.facts, entered = deferred(), release = deferred(), sent = [];
   const send = async (event) => { sent.push(event.request.requestId); throw new Error("synthetic lost receipt"); };
-  let engine = w.engine({ send, lookup: async () => { entered.resolve(); await release.promise; return { state: outcome }; } });
+  let engine = w.engine({ send });
   engine.commit(a); await engine.flush(); // A is uncertain; B has not been queued yet.
+  assert.deepEqual(sent, [a.request.requestId], "the first flush must attempt delivery before looking for a receipt");
+  engine = w.engine({ send, lookup: async () => { entered.resolve(); await release.promise; return { state: outcome }; } });
   engine.commit(b);
-  const flushing = engine.flush(); await entered.promise;
+  const flushing = engine.flush();
+  const lookedUp = await Promise.race([entered.promise.then(() => true), flushing.then(() => false)]);
+  assert.ok(lookedUp, "the flush must look up the uncertain receipt");
   w.optOutAndBack();
   const suppressed = [engine.read(a), engine.read(b)];
   release.resolve(); await flushing;
