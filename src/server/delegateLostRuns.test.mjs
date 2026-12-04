@@ -85,7 +85,6 @@ function world(jobOver = {}) {
       calls.synth.push({ sid, body });
     },
     deliver: async () => ({ delivered: true }),
-    isCtoConversationSession: async () => false,
     openCommandWindows: () => [],
     listProjects: async () => [],
     killWindow: async () => {},

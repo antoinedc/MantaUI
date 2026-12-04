@@ -64,7 +64,6 @@ async function world({ labelGate = null, suggestions = "real" } = {}) {
       loadRecordsStrict: async () => w.records ?? [],
     },
     jobSessionState: async () => "none",
-    isCtoSessionStrict: async () => false,
     configGet: async () => ({ chatAutoAllow: true }),
     registry: { identify: async () => ({ slug: "proj-0123456789" }) },
   });

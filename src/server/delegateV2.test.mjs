@@ -53,7 +53,7 @@ function world({ parent = {}, jobs: seed = [] } = {}) {
   const messages = new Map(); // sid -> [{info, parts}] (for the result text)
   const windows = [{ index: 0, opencodeSessionId: PARENT, paneCurrentPath: "/repo" }];
   const fail = { create: null, run: null, synth: null, readSession: null };
-  const state = { now: T0, nextWindow: 5, cto: false, openWindows: [] };
+  const state = { now: T0, nextWindow: 5, openWindows: [] };
 
   sessions.set(PARENT, {
     id: PARENT,
@@ -115,7 +115,6 @@ function world({ parent = {}, jobs: seed = [] } = {}) {
       if (fail.synth) throw fail.synth;
     },
     deliver: async (a) => calls.deliver.push(a),
-    isCtoConversationSession: async () => state.cto,
     listMessages: async (sid) => messages.get(sid) ?? [],
     clearProgress: async () => {},
     openCommandWindows: () => state.openWindows,
@@ -527,18 +526,6 @@ test("a 404 from the parent marks the result abandoned (no retry, prunable)", as
   await retryPendingDeliveries(w.deps);
   await retryPendingDeliveries(w.deps);
   assert.equal(w.calls.synth.length, 1, "stopped retrying");
-});
-
-test("the CTO conversation as parent never gets N7: it keeps promptDelivery", async () => {
-  const w = world();
-  w.state.cto = true;
-  const job = seedWrapped(w);
-  await finishV2Job(w.job(job.id), "failed", "boom", w.deps);
-  assert.equal(w.calls.synth.length, 0);
-  assert.equal(w.calls.deliver.length, 1);
-  assert.equal(w.calls.deliver[0].sessionId, PARENT);
-  assert.match(w.calls.deliver[0].text, /Error: boom/);
-  assert.equal(w.job(job.id).completionDelivery, "delivered");
 });
 
 test("completionOwner opencode: Manta NEVER posts a result and never marks anything pending", async () => {

@@ -145,13 +145,12 @@ test("isPublicAssetPath only exempts the favicon (web/PWA client retired, BET-55
 // query-param token fallback — /events + /pty (BET-51; /pty re-added in BET-158)
 // ----------------------------------------------------------------------------
 
-test("queryTokenAllowedForPath allows /events, /pty and /call", () => {
+test("queryTokenAllowedForPath allows /events and /pty only", () => {
   assert.equal(queryTokenAllowedForPath("/events"), true);
   // BET-158: /pty is back (binary-safe terminal WS that the relay bridges).
   assert.equal(queryTokenAllowedForPath("/pty"), true);
-  // BET-1166: /call is the on-call CTO voice window WS (browser WS cannot set an
-  // Authorization header, so it uses the ?token= fallback like /events + /pty).
-  assert.equal(queryTokenAllowedForPath("/call"), true);
+  // the retired voice-call WS no longer takes a query token
+  assert.equal(queryTokenAllowedForPath("/call"), false);
   // every other route must present a real Bearer header
   assert.equal(queryTokenAllowedForPath("/api/projects"), false);
   assert.equal(queryTokenAllowedForPath("/rpc/tmux"), false);

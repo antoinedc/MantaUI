@@ -42,7 +42,6 @@ async function fixture({ level = "tell", changeLevel = "ask" } = {}) {
     registry: { identify: async (dir) => (projects[dir] ? { slug: projects[dir] } : null), list: async () => [] },
     oc: { listMessages: async () => w.messages, readSession: async () => ({ state: "found", session: { id: "ses_chat", directory: "/repo" } }) },
     jobSessionState: async () => "none",
-    isCtoSessionStrict: async () => false,
     configGet: async () => ({ chatAutoAllow: true }),
     listApprovedModels: async () => ["anthropic/claude-sonnet-5-5"],
     delegate: { loadRecordsStrict: async () => w.jobs, loadRecords: async () => w.jobs, startJob: async (a) => (w.started.push(a), { ok: true, job: { id: "job_x" } }) },

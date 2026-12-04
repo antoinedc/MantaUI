@@ -1,4 +1,4 @@
-// Stage C1: `delegate` background jobs on the V2 engine (every job except the CTO's):
+// Stage C1: `delegate` background jobs on the V2 engine (every job):
 // create → move → window → send, undo on a definite refusal and NEVER on an unknown
 // outcome, raw-outcome completion (interrupted → paused / stopped / failed), pause at
 // a tool boundary, resume as a fresh child, the one N7 result per job through every
@@ -69,7 +69,7 @@ function world({ jobs: seed = [], git = true } = {}) {
   const windows = [{ index: 0, opencodeSessionId: PARENT, paneCurrentPath: REPO }];
   const records = new Map(); // parent synthetic records, deduped by id like V2 does (U2)
   const fail = { create: null, move: null, send: null, window: null, synth: [], dirty: false, addWorktree: null };
-  const state = { now: T0, nextWindow: 5, cto: false, ctoResult: undefined, git, moveLag: 0, pendingMove: null, readPolls: 0 };
+  const state = { now: T0, nextWindow: 5, git, moveLag: 0, pendingMove: null, readPolls: 0 };
   const storeAt = (label) => log.push({ label, store: jobs.map((j) => ({ ...j })) });
 
   // V2 applies a move as an inbox item run by an execution of its own, so the child's
@@ -175,9 +175,7 @@ function world({ jobs: seed = [], git = true } = {}) {
     },
     deliver: async (a) => {
       calls.deliver.push(a);
-      return state.ctoResult;
     },
-    isCtoConversationSession: async () => state.cto,
     listMessages: async (sid) => messages.get(sid) ?? [],
     clearProgress: async () => {},
     openCommandWindows: () => [],
@@ -1279,7 +1277,7 @@ test("C1 race: a stop and a completion at once → exactly one result", async ()
 });
 
 // ---------------------------------------------------------------------------
-// N7 delivery: retry after a failed POST, after a boot mid-delivery; the CTO conversation
+// N7 delivery: retry after a failed POST, after a boot mid-delivery
 // ---------------------------------------------------------------------------
 
 test("C1 N7 retry: a refused POST leaves the result pending; the retry posts the SAME id and there is one parent record", async () => {
@@ -1340,39 +1338,6 @@ test("C1 N7: a parent that no longer exists (404) abandons the delivery once, ne
   assert.equal(w.calls.synth.length, 1);
 });
 
-test("C1 N7 CTO conversation parent: goes through promptDelivery with a stable ctoKey, never N7; a refusal retries under the SAME key", async () => {
-  const w = world();
-  w.state.cto = true;
-  const id = await start(w);
-  w.state.ctoResult = { delivered: false, queued: false, rejected: true, error: "admission busy" };
-  w.finish(w.job(id).childSessionID, "succeeded", T0 + 1);
-  await settleV2Job(w.job(id), w.deps);
-  assert.equal(w.calls.synth.length, 0, "never an N7 post for the CTO conversation");
-  assert.equal(w.calls.deliver.length, 1);
-  assert.equal(w.calls.deliver[0].ctoKey, w.job(id).completionMessageId, "the job's result id is the admission dedupe identity");
-  assert.equal(w.calls.deliver[0].sessionId, PARENT);
-  assert.equal(w.job(id).completionDelivery, "pending", "an explicit refusal is not delivered");
-  w.state.ctoResult = { delivered: false, queued: true, ctoId: "x" };
-  await retryPendingDeliveries(w.deps);
-  assert.equal(w.calls.deliver.length, 2);
-  assert.equal(w.calls.deliver[1].ctoKey, w.calls.deliver[0].ctoKey);
-  assert.equal(w.calls.deliver[1].text, w.calls.deliver[0].text, "admission refuses the same id with different text, so the text is a pure function of the record");
-  assert.equal(w.job(id).completionDelivery, "delivered");
-  await retryPendingDeliveries(w.deps);
-  assert.equal(w.calls.deliver.length, 2);
-});
-
-test("C1 N7 CTO conversation parent: a deduped (already settled) admission result counts as delivered", async () => {
-  const w = world();
-  w.state.cto = true;
-  const id = await start(w);
-  // admission replaying a settled record for this id: nothing is queued, and nothing is lost
-  w.state.ctoResult = { delivered: false, queued: false, deduped: true, ctoStatus: "completed" };
-  w.finish(w.job(id).childSessionID, "succeeded", T0 + 1);
-  await settleV2Job(w.job(id), w.deps);
-  assert.equal(w.job(id).completionDelivery, "delivered");
-});
-
 test("C1: the activity poller leaves a launch that has no child yet alone", async () => {
   const w = world();
   w.fail.create = netErr();
@@ -1388,28 +1353,25 @@ test("C1: the activity poller leaves a launch that has no child yet alone", asyn
 });
 
 // ---------------------------------------------------------------------------
-// Stage C2: the CTO's own workers run on the V2 engine (actor "cto"), and the
-// pre-C2 records a box can still hold are settled once, at boot.
+// Stage C2: a job whose parent has no tmux window, and the pre-C2 records a box can still hold are
+// settled once, at boot.
 // ---------------------------------------------------------------------------
 
-const CTO = "ses_cto";
-const CTO_HOME = "/home/cto";
+const HEADLESS = "ses_headless";
+const HEADLESS_HOME = "/home/headless";
 
-// A world where the parent is the headless CTO conversation: a session that exists
-// in opencode but has NO tmux window (so the workspace can only come from targetProject),
-// and which sits in the CTO's own directory, not in the repository a worker is sent to.
-function ctoWorld(opts) {
+// A world where the parent is a headless session: one that exists in opencode but has NO tmux window
+// (so the workspace can only come from targetProject), and which sits in its own directory, not in the
+// repository a worker is sent to.
+function headlessWorld(opts) {
   const w = world(opts);
-  w.sessions.set(CTO, { id: CTO, directory: CTO_HOME, agent: "build" });
-  w.state.cto = true;
+  w.sessions.set(HEADLESS, { id: HEADLESS, directory: HEADLESS_HOME, agent: "build" });
   w.projectReads = 0;
   const listProjects = w.deps.listProjects;
   w.deps.listProjects = async () => {
     w.projectReads++;
     return listProjects();
   };
-  w.terminal = [];
-  w.deps.onJobTerminal = async (job) => w.terminal.push({ id: job.id, status: job.status });
   // like the real create: the child sits at its parent's location
   w.deps.createChildSession = async (i) => {
     w.calls.create.push(i);
@@ -1420,59 +1382,46 @@ function ctoWorld(opts) {
   return w;
 }
 
-// What ctoWorkTools hands startJob for a tracked-work dispatch (and a review).
-const ctoInput = (extra = {}) => ({
+// A job dispatched into another project's repository from a headless parent.
+const headlessInput = (extra = {}) => ({
   prompt: "Implement the parser change",
   name: "fix the bug",
-  parentSessionID: CTO,
+  parentSessionID: HEADLESS,
   parentDirectory: REPO,
   targetProject: "proj",
   isolationRequired: true,
-  correlation: { kind: "work", workId: "w1", receiptId: "r1", op: "work.dispatch" },
-  actor: "cto",
+  actor: "agent",
   sweepAllowanceMs: 3_600_000,
   permission: [{ permission: "*", pattern: "**", action: "deny" }, { permission: "bash", pattern: "**", action: "allow" }],
   ...extra,
 });
-const ctoStart = async (w, extra) => {
-  const res = await startJob(ctoInput(extra), w.deps);
+const headlessStart = async (w, extra) => {
+  const res = await startJob(headlessInput(extra), w.deps);
   assert.equal(res.ok, true, JSON.stringify(res));
   return res.job.id;
 };
-// the CTO conversation hears of a job exactly once, through admission (never a synthetic)
-const ctoOneResult = (w, id, status) => {
-  assert.equal(w.calls.deliver.length, 1, "exactly one delivery to admission");
-  assert.equal(w.calls.synth.length, 0, "never an N7 post into the CTO conversation");
-  const d = w.calls.deliver[0];
-  assert.equal(d.sessionId, CTO);
-  assert.equal(d.ctoKey, w.job(id).completionMessageId, "the job's result id is the admission dedupe identity");
-  assert.match(d.text, new RegExp(`^\\[background job "[^"]*" ${status}\\]`));
-  assert.equal(w.job(id).completionDelivery, "delivered");
-};
-
-test("C2 startJob: a CTO job is a V2 child, with everything the CTO relies on persisted", async () => {
-  const w = ctoWorld();
-  const id = await ctoStart(w);
+test("C2 startJob: a job from a headless parent is a V2 child, with everything persisted", async () => {
+  const w = headlessWorld();
+  const id = await headlessStart(w);
   const job = w.job(id);
   assert.equal(job.engine, "v2");
   assert.equal(job.completionOwner, "manta");
-  assert.equal(job.actor, "cto");
+  assert.equal(job.actor, "agent");
   assert.equal(job.origin, "delegate");
-  assert.deepEqual(job.correlation, { kind: "work", workId: "w1", receiptId: "r1", op: "work.dispatch" });
   assert.equal(job.sweepAllowanceMs, 3_600_000);
   assert.equal(job.tmuxSession, "proj", "the window goes where targetProject says");
-  assert.equal(w.projectReads, 0, "a windowless CTO conversation is never looked up in tmux");
-  assert.equal(job.parentSessionID, CTO);
+  assert.equal(w.projectReads, 0, "a windowless parent is never looked up in tmux");
+  assert.equal(job.parentSessionID, HEADLESS);
   assert.equal(job.worktree, WT);
   assert.equal(job.branch, "job/fix-the-bug");
   assert.equal(job.baseSha, "abc123");
-  assert.deepEqual(job.permission, ctoInput().permission, "the preflight ruleset is kept for a resume");
+  assert.deepEqual(job.permission, headlessInput().permission, "the preflight ruleset is kept for a resume");
   assert.equal(job.status, "running");
   assert.equal(job.launchState, "running");
 
-  assert.equal(w.calls.create[0].parentID, CTO);
+  assert.equal(w.calls.create[0].parentID, HEADLESS);
   assert.deepEqual(w.calls.create[0].permission, [...job.permission, { permission: "question", pattern: "*", action: "deny" }]);
-  assert.deepEqual(w.calls.move, [{ sid: job.childSessionID, directory: WT }], "moved from the CTO's directory into the worktree");
+  assert.deepEqual(w.calls.move, [{ sid: job.childSessionID, directory: WT }], "moved from the parent's directory into the worktree");
   assert.equal(w.calls.window[0].sessionName, "proj");
   assert.equal(w.calls.window[0].existingSessionId, job.childSessionID);
   assert.equal(w.calls.send[0].sessionId, job.childSessionID);
@@ -1480,85 +1429,83 @@ test("C2 startJob: a CTO job is a V2 child, with everything the CTO relies on pe
 });
 
 test("C2 startJob: isolationRequired never falls back to the repository — the refusal creates nothing and leaves no record", async () => {
-  const w = ctoWorld({ git: false });
-  const res = await startJob(ctoInput(), w.deps);
+  const w = headlessWorld({ git: false });
+  const res = await startJob(headlessInput(), w.deps);
   assert.equal(res.ok, false);
   assert.equal(res.code, "worktree_failed");
   assert.match(res.error, /refusing to fall back to the original repository directory/);
   assert.deepEqual([w.calls.create, w.calls.move, w.calls.window, w.calls.send].map((c) => c.length), [0, 0, 0, 0]);
-  assert.equal(w.jobs.length, 0, "no correlated job for the reconciler to adopt");
+  assert.equal(w.jobs.length, 0, "no job for the reconciler to adopt");
 });
 
-test("C2 startJob: the cap refuses with the exact CAP_ERROR the CTO maps to capacity_wait", async () => {
+test("C2 startJob: the cap refuses with the exact CAP_ERROR", async () => {
   const running = Array.from({ length: MAX_RUNNING_JOBS }, (_, i) => ({ id: `cap${i}`, name: "x", parentSessionID: "ses_other", childSessionID: `ses_cap${i}`, status: "running", origin: "delegate" }));
-  const w = ctoWorld({ jobs: running });
-  const res = await startJob(ctoInput(), w.deps);
+  const w = headlessWorld({ jobs: running });
+  const res = await startJob(headlessInput(), w.deps);
   assert.equal(res.ok, false);
   assert.equal(res.error, CAP_ERROR);
   assert.equal(w.calls.addWorktree.length, 0);
 });
 
 test("C2 startJob: a child created away from the job's directory is moved there even with no worktree", async () => {
-  const w = ctoWorld({ git: false });
-  const res = await startJob(ctoInput({ isolationRequired: false }), w.deps);
+  const w = headlessWorld({ git: false });
+  const res = await startJob(headlessInput({ isolationRequired: false }), w.deps);
   assert.equal(res.ok, true);
   assert.equal(res.job.worktree, null);
   assert.equal(res.job.executionDirectory, REPO);
-  assert.deepEqual(w.calls.move, [{ sid: res.job.childSessionID, directory: REPO }], "the CTO conversation sits in the CTO's directory");
+  assert.deepEqual(w.calls.move, [{ sid: res.job.childSessionID, directory: REPO }], "the headless parent sits in its own directory");
 });
 
 test("C2 startJob: a child created AT the job's directory is not moved (a trailing slash is the same place)", async () => {
-  const w = ctoWorld({ git: false });
-  w.sessions.get(CTO).directory = `${REPO}/`;
-  const res = await startJob(ctoInput({ isolationRequired: false }), w.deps);
+  const w = headlessWorld({ git: false });
+  w.sessions.get(HEADLESS).directory = `${REPO}/`;
+  const res = await startJob(headlessInput({ isolationRequired: false }), w.deps);
   assert.equal(res.ok, true);
   assert.deepEqual(w.calls.move, []);
 });
 
-test("C2 exactly one result — done (through admission; the work coordinator hears the outcome once)", async () => {
-  const w = ctoWorld();
-  const id = await ctoStart(w);
+test("C2 exactly one result — done (one N7 record, the worktree cleaned up, a repeated outcome adds nothing)", async () => {
+  const w = headlessWorld();
+  const id = await headlessStart(w);
   const child = w.job(id).childSessionID;
   w.say(child, "implemented");
   w.finish(child, "succeeded", T0 + 1);
   await createDelegateEngine(w.deps).observeRaw(raw("session.execution.succeeded", child));
   await createDelegateEngine(w.deps).observeRaw(raw("session.execution.succeeded", child));
-  ctoOneResult(w, id, "done");
-  assert.match(w.calls.deliver[0].text, /implemented/);
-  assert.deepEqual(w.terminal, [{ id, status: "done" }]);
+  oneResult(w, id, "completed");
+  assert.match([...w.records.values()][0].body.text, /implemented/);
   assert.deepEqual(w.calls.rmWorktree.map((r) => r.path), [WT], "a finished worker's clean worktree is cleaned up");
   await retryPendingDeliveries(w.deps);
-  assert.equal(w.calls.deliver.length, 1);
+  assert.equal(w.records.size, 1);
 });
 
 test("C2 exactly one result — failed", async () => {
-  const w = ctoWorld();
-  const id = await ctoStart(w);
+  const w = headlessWorld();
+  const id = await headlessStart(w);
   const child = w.job(id).childSessionID;
   w.finish(child, "failed", T0 + 1);
   await createDelegateEngine(w.deps).observeRaw(raw("session.execution.failed", child, { error: { message: "boom" } }));
-  ctoOneResult(w, id, "failed");
-  assert.match(w.calls.deliver[0].text, /Error: boom/);
-  assert.deepEqual(w.terminal, [{ id, status: "failed" }]);
+  oneResult(w, id, "failed");
+  assert.match([...w.records.values()][0].body.text, /Error: boom/);
 });
 
 test("C2 exactly one result — stopped (the cancel path: abort, one `stopped` result, a late outcome adds nothing)", async () => {
-  const w = ctoWorld();
-  const id = await ctoStart(w);
+  const w = headlessWorld();
+  const id = await headlessStart(w);
   const child = w.job(id).childSessionID;
   assert.equal((await stopJob(id, w.deps)).ok, true);
   assert.deepEqual(w.calls.abort, [child]);
   w.finish(child, "interrupted", T0 + 1);
   await createDelegateEngine(w.deps).observeRaw(raw("session.execution.interrupted", child));
-  ctoOneResult(w, id, "stopped");
+  oneResult(w, id, "cancelled");
   assert.equal(w.job(id).status, "stopped");
   assert.equal((await stopJob(id, w.deps)).ok, false);
-  assert.equal(w.calls.deliver.length, 1);
+  assert.equal(w.records.size, 1);
 });
 
-test("C2 exactly one result — timed out on the job's OWN allowance (the overnight window), the child interrupted", async () => {
-  const w = ctoWorld();
-  const id = await ctoStart(w, { sweepAllowanceMs: 90 * 60_000 });
+test("C2 exactly one result — timed out on the job's OWN allowance, the child interrupted", async () => {
+  const w = headlessWorld();
+  const id = await headlessStart(w, { sweepAllowanceMs: 90 * 60_000 });
   const child = w.job(id).childSessionID;
   w.state.now = T0 + 89 * 60_000;
   await sweepDelegateJobs(w.deps);
@@ -1571,84 +1518,51 @@ test("C2 exactly one result — timed out on the job's OWN allowance (the overni
   w.finish(child, "interrupted", T0 + 92 * 60_000);
   await createDelegateEngine(w.deps).observeRaw(raw("session.execution.interrupted", child));
   await sweepDelegateJobs(w.deps);
-  ctoOneResult(w, id, "failed");
-  assert.deepEqual(w.terminal, [{ id, status: "failed" }]);
+  oneResult(w, id, "failed");
 });
 
 test("C2 exactly one result — paused → resumed → done: the pause and the resume emit nothing", async () => {
-  const w = ctoWorld();
-  const id = await ctoStart(w);
+  const w = headlessWorld();
+  const id = await headlessStart(w);
   const child = w.job(id).childSessionID;
   assert.equal((await pauseJob(id, w.deps)).ok, true);
   await observeEvent(toolDone(child), w.deps);
   w.finish(child, "interrupted", T0 + 3);
   await createDelegateEngine(w.deps).observeRaw(raw("session.execution.interrupted", child));
   assert.equal(w.job(id).status, "paused");
-  assert.equal(w.calls.deliver.length, 0, "a pause is not an outcome");
-  assert.deepEqual(w.terminal, [], "the work coordinator is told nothing yet");
+  assert.equal(w.records.size, 0, "a pause is not an outcome");
 
   const resumed = await resumeJob(id, w.deps);
   assert.equal(resumed.ok, true);
   assert.equal(w.job(id).attempt, 2);
-  assert.equal(w.job(id).tmuxSession, "proj", "the persisted workspace is reused: the CTO conversation owns no window to look up");
-  assert.equal(w.calls.deliver.length, 0);
+  assert.equal(w.job(id).tmuxSession, "proj", "the persisted workspace is reused: the headless parent owns no window to look up");
+  assert.equal(w.records.size, 0);
   const child2 = w.job(id).childSessionID;
   assert.notEqual(child2, child);
-  assert.equal(w.calls.create[1].parentID, CTO);
-  assert.deepEqual(w.calls.create[1].permission, [...ctoInput().permission, { permission: "question", pattern: "*", action: "deny" }], "the resumed child is scoped exactly like the first");
+  assert.equal(w.calls.create[1].parentID, HEADLESS);
+  assert.deepEqual(w.calls.create[1].permission, [...headlessInput().permission, { permission: "question", pattern: "*", action: "deny" }], "the resumed child is scoped exactly like the first");
   w.say(child2, "finished on attempt two");
   w.finish(child2, "succeeded", T0 + 9);
   await createDelegateEngine(w.deps).observeRaw(raw("session.execution.succeeded", child2));
-  ctoOneResult(w, id, "done");
-  assert.deepEqual(w.terminal, [{ id, status: "done" }]);
+  oneResult(w, id, "completed");
 });
 
-test("C2 admission is never bypassed: a tracked-work job goes through admission even when classifying the parent fails open", async () => {
-  const w = ctoWorld();
-  w.state.cto = false; // the conversation store was unreadable: the classifier says "ordinary session"
-  const id = await ctoStart(w);
-  w.finish(w.job(id).childSessionID, "succeeded", T0 + 1);
-  await settleV2Job(w.job(id), w.deps);
-  assert.equal(w.calls.synth.length, 0, "no straight post into the CTO conversation");
-  assert.equal(w.calls.deliver.length, 1);
-  assert.equal(w.calls.deliver[0].ctoKey, w.job(id).completionMessageId);
-});
-
-test("C2 admission is never bypassed: a classifier that cannot answer leaves the result pending, then it is delivered once", async () => {
-  const w = ctoWorld();
-  const id = await ctoStart(w, { correlation: null });
-  w.deps.isCtoConversationSession = async () => {
-    throw new Error("binding store down");
-  };
-  w.finish(w.job(id).childSessionID, "succeeded", T0 + 1);
-  await settleV2Job(w.job(id), w.deps);
-  assert.equal(w.job(id).status, "done");
-  assert.equal(w.job(id).completionDelivery, "pending");
-  assert.equal(w.calls.synth.length, 0, "never a guess at N7");
-  assert.equal(w.calls.deliver.length, 0);
-  w.deps.isCtoConversationSession = async () => true;
-  await retryPendingDeliveries(w.deps);
-  ctoOneResult(w, id, "done");
-});
-
-test("C2 a CTO job whose parent is NOT the CTO conversation (a plan / overnight job in a project session) gets N7 like any other", async () => {
-  const w = ctoWorld();
-  w.state.cto = false;
-  const id = await ctoStart(w, { parentSessionID: PARENT, correlation: null, targetProject: undefined, isolationRequired: false });
-  assert.equal(w.job(id).actor, "cto");
+test("C2 a job whose parent has its own window takes its workspace from that window", async () => {
+  const w = headlessWorld();
+  const id = await headlessStart(w, { parentSessionID: PARENT, targetProject: undefined, isolationRequired: false });
+  assert.equal(w.job(id).actor, "agent");
   assert.equal(w.job(id).tmuxSession, "proj", "its workspace comes from the parent's own window");
   w.finish(w.job(id).childSessionID, "succeeded", T0 + 1);
   await createDelegateEngine(w.deps).observeRaw(raw("session.execution.succeeded", w.job(id).childSessionID));
   oneResult(w, id, "completed");
-  assert.deepEqual(w.terminal, [{ id, status: "done" }]);
 });
 
-test("C2 an overnight preempt (pauseJob with the engine's own default store access) parks a CTO job at its next tool boundary", async () => {
-  const w = ctoWorld();
-  const id = await ctoStart(w, { correlation: null, actor: "cto", parentSessionID: PARENT });
+test("C2 a pause flagged through the module's own pauseJob (the engine's default store access) parks a job at its next tool boundary", async () => {
+  const w = headlessWorld();
+  const id = await headlessStart(w, { parentSessionID: PARENT });
   const child = w.job(id).childSessionID;
   const { pauseJob: bare } = await import("./delegate.mjs");
-  // the preempt flags the job through the module's own pauseJob (no engine deps) …
+  // the pause flags the job through the module's own pauseJob (no engine deps) …
   assert.equal((await bare(id, { load: w.deps.load, save: w.deps.save })).ok, true);
   // … and the pump's tool boundary does the interrupt
   await createDelegateEngine(w.deps).observeEvent(toolDone(child));
@@ -1678,8 +1592,6 @@ const legacyWorld = (jobs) => {
 
 test("C2 boot: a legacy running job is failed \"interrupted by upgrade\", its child interrupted, and it reports its ONE result", async () => {
   const w = legacyWorld([legacyRecord()]);
-  const terminal = [];
-  w.deps.onJobTerminal = async (j) => terminal.push(j.status);
   const res = await reconcileJobsOnBoot(w.deps);
   assert.deepEqual(res, { ok: true, reconciled: 1 });
   const job = w.job("leg00001");
@@ -1695,25 +1607,11 @@ test("C2 boot: a legacy running job is failed \"interrupted by upgrade\", its ch
   assert.equal(rec.body.metadata.state, "failed");
   assert.match(rec.body.text, /interrupted by upgrade/);
   assert.equal(job.completionDelivery, "delivered");
-  assert.deepEqual(terminal, ["failed"]);
   assert.deepEqual(w.calls.rmWorktree.map((r) => r.path), [WT], "its worktree is cleaned up like any finished job's");
   // a second boot, and the sweeper's own pass, add nothing
   assert.deepEqual(await reconcileJobsOnBoot(w.deps), { ok: true, reconciled: 0 });
   await sweepDelegateJobs(w.deps);
   assert.equal(w.records.size, 1);
-  assert.deepEqual(terminal, ["failed"]);
-});
-
-test("C2 boot: a legacy running job of the CTO conversation reports through admission, once", async () => {
-  const w = legacyWorld([legacyRecord({ actor: "cto", parentSessionID: CTO, correlation: { kind: "work", workId: "w1", receiptId: "r1", op: "work.dispatch" } })]);
-  w.state.cto = true;
-  await reconcileJobsOnBoot(w.deps);
-  assert.equal(w.job("leg00001").status, "failed");
-  assert.equal(w.calls.synth.length, 0);
-  assert.equal(w.calls.deliver.length, 1);
-  assert.equal(w.calls.deliver[0].sessionId, CTO);
-  assert.equal(w.calls.deliver[0].ctoKey, w.job("leg00001").completionMessageId);
-  assert.match(w.calls.deliver[0].text, /interrupted by upgrade/);
 });
 
 test("C2 boot: the boot call and the sweeper's first tick overlapping settle a legacy job once", async () => {
@@ -1840,7 +1738,7 @@ test("liveness: a launched job is born with the ceiling, extension and progress 
   assert.ok(w.deps.liveness.ownsSession(j.childSessionID), "the backstop knows the job's session from the start");
 });
 
-test("liveness: maxDurationMinutes sets the ceiling (and the prompt's wording); an invalid one refuses the job; the CTO's allowance is a ceiling too", async () => {
+test("liveness: maxDurationMinutes sets the ceiling (and the prompt's wording); an invalid one refuses the job; a sweep allowance is a ceiling too", async () => {
   const w = liveWorld();
   const id = await start(w, { maxDurationMinutes: 150 });
   assert.equal(w.job(id).ceilingMs, 150 * MIN);
@@ -2094,7 +1992,7 @@ test("continuation: a new round resets every liveness / progress field of the re
   assert.deepEqual(next.jobProgress.usage, { tokens: 0, costUsd: null, costPartial: false });
 });
 
-test("a legacy running record (none of the new fields) is given them at first touch and keeps the CTO allowance as its ceiling", async () => {
+test("a legacy running record (none of the new fields) is given them at first touch and keeps its sweep allowance as its ceiling", async () => {
   const w = liveWorld({ jobs: [{
     id: "aaaa1111", name: "old", status: "running", engine: "v2", completionOwner: "manta", childSessionID: "ses_child", parentSessionID: PARENT,
     startedAt: T0, launchState: "running", submittedAt: T0, sweepAllowanceMs: 90 * MIN, origin: "delegate", launch: { text: "x" },
@@ -3864,7 +3762,6 @@ const gateWorld = (log, over = {}) => {
     ...over,
   });
   w.deps.cancelInboxItem = async (sid, iid) => { log.push(["cancel", iid]); };
-  w.deps.onJobTerminal = async () => log.push(["terminal"]);
   w.deps.afterJobEnded = async () => log.push(["after"]);
   w.deps.clearProgress = async () => log.push(["clear"]);
   return w;
@@ -3889,7 +3786,7 @@ test("ending gate: a steered answer left unconsumed in the inbox is cancelled an
   const w = gateWorld(log);
   const t = await gateTask(w, { inbox: [...STEERED, { id: "msg_other", type: "user" }] });
   await t.end();
-  assert.deepEqual(log, [["cancel", "msg_steer"], ["mark", ["tq_1"]], ["terminal"], ["after"], ["clear"], ["settled", "deferred"]]);
+  assert.deepEqual(log, [["cancel", "msg_steer"], ["mark", ["tq_1"]], ["after"], ["clear"], ["settled", "deferred"]]);
   const j = w.job(t.id);
   assert.equal(j.status, "done");
   assert.equal(j.ending, true);
@@ -4079,13 +3976,6 @@ test("deliverResult:false: finishing writes `not-needed`, posts nothing (not thr
   assert.equal(j.completionDelivery, "not-needed");
   assert.deepEqual(results(w), { records: 0, deliveries: 0 });
   assert.equal(w.calls.rmWorktree.length, 1, "the worktree is cleaned up as for any finished job");
-  // a CTO-conversation parent gets nothing either
-  const c = world();
-  c.state.cto = true;
-  const cid = await start(c, { deliverResult: false });
-  c.finish(c.job(cid).childSessionID, "succeeded", T0 + 1);
-  await createDelegateEngine(c.deps).observeRaw(raw("session.execution.succeeded", c.job(cid).childSessionID));
-  assert.deepEqual(results(c), { records: 0, deliveries: 0 });
   assert.equal(await retryPendingDeliveries(w.deps), 0);
 });
 
@@ -4503,7 +4393,6 @@ async function knowledgeWorld({ stored, readable = () => true, clock = { t: 1_00
     git: execGitRunner(dir),
     config: { get: async () => { if (!readable()) throw new Error("config unreadable"); return { knowledge: stored }; }, update: async () => {} },
     now: () => clock.t,
-    isCtoSession: async () => false,
     loadLint: async () => ({ preset: { meta: { id: "p" } }, lintSource: async () => ({ messages: [] }) }),
     secretValues: () => [],
     fireNotify: async () => {},

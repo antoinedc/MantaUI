@@ -63,12 +63,24 @@ test("config:update ignores the retired caps (an older desktop's save still succ
   assert.deepEqual(updates.at(-1), {});
 });
 
-test("config:update also strips the retired caps from the STORED config on any write (spec §9)", async () => {
+// The retired CTO feature's settings (spec 2026-12-04-remove-cto): the `cto` block and the top-level `cto*` keys.
+const RETIRED = [
+  "ctoAmbientCap", "ctoAmbientCapUsd", "ctoNightCapUsd",
+  "cto", "ctoEnabled", "ctoTier", "ctoDigestPush", "ctoAutonomyThreshold", "ctoStyle", "ctoHouseRules", "ctoOvernight",
+];
+
+test("config:update also strips the retired settings from the STORED config on any write (spec §9)", async () => {
   const { handlers, removals } = rig();
   await dispatch(handlers, "config:update", [{ handoffMode: "off" }]);
-  assert.deepEqual(removals.at(-1), ["ctoAmbientCap", "ctoAmbientCapUsd", "ctoNightCapUsd"]);
+  assert.deepEqual(removals.at(-1), RETIRED);
   await dispatch(handlers, "config:update", [{ ctoNightCapUsd: 1 }]);
-  assert.deepEqual(removals.at(-1), ["ctoAmbientCap", "ctoAmbientCapUsd", "ctoNightCapUsd"], "even a write that carried only a retired key");
+  assert.deepEqual(removals.at(-1), RETIRED, "even a write that carried only a retired key");
+});
+
+test("config:update ignores the retired CTO settings, dotted writes into the cto block included, and keeps the rest of the patch", async () => {
+  const { handlers, updates } = rig();
+  await dispatch(handlers, "config:update", [{ ctoEnabled: true, ctoStyle: "executive", ctoHouseRules: "x", ctoTier: "high", ctoOvernight: {}, "cto.enabled": true, "cto.model": "m", handoffMode: "off" }]);
+  assert.deepEqual(updates, [{ handoffMode: "off" }]);
 });
 
 test("background:status reaches the budget; an unwired box answers 503", async () => {

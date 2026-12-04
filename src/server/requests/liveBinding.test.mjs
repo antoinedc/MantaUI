@@ -93,7 +93,7 @@ for (const registered of [false, true]) test(registered ? "registered core HTTP/
     sendChildPrompt: async (input) => { messages.set(input.sessionId, []); },
     newWindow: async () => ({ windowIndex: ++seq }), stampOwner: async () => {},
     listMessages: async (id) => messages.get(id) ?? [], clearProgress: async () => {},
-    postSynthetic: async () => {}, isCtoSession: async () => false, killWindow: async () => {},
+    postSynthetic: async () => {}, killWindow: async () => {},
     getWindowOption: async () => "job",
   };
   const delegate = createDelegateEngine(deps);
@@ -105,7 +105,7 @@ for (const registered of [false, true]) test(registered ? "registered core HTTP/
     delegate, requestDelivery: delivery, tmux: { listProjects: deps.listProjects },
     registry: { identify: async () => ({ slug: target.projectSlug }), lookup: async () => ({ slug: target.projectSlug }), get: async () => ({ slug: target.projectSlug, displayName: "Pilot", paths: [target.directory] }), list: async () => [{ slug: target.projectSlug, displayName: "Pilot", paths: [target.directory] }] },
     configGet: deps.configGet, autonomyPolicy: deps.autonomyPolicy,
-    isCtoSessionStrict: async () => false, jobSessionState: async () => "none", isGitRepo: async () => true,
+    jobSessionState: async () => "none", isGitRepo: async () => true,
     log: { warn: () => {} },
   });
   await agents.init();

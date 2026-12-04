@@ -1,6 +1,6 @@
 // backgroundModelRunner.test.mjs — the neutral background model runner the shared knowledge runs on:
 // knowledge task classes only, an active set of its own, a reaper that only owns `knowledge:` titles, and no
-// writes into the former CTO folder. Hermetic: injected oc / resolver / stores.
+// ledger or folder of its own. Hermetic: injected oc / resolver / stores.
 
 import "./testStateGuard.mjs";
 import { test } from "node:test";
@@ -23,7 +23,7 @@ import { allow, fakeStore } from "./backgroundModelRunnerFixtures.mjs";
 const OPUS = { providerID: "anthropic", modelID: "claude-opus-4" };
 const memoryStore = fakeStore;
 
-test("the runner knows exactly the knowledge classes; a CTO class is an unknown class", async () => {
+test("the runner knows exactly the knowledge classes; a class that is not a knowledge class is unknown", async () => {
   assert.deepEqual(Object.keys(TASK_CLASSES).sort(), [
     "agent-learning", "curator-notes", "curator-rules", "curator-skills",
     "knowledge-actions", "knowledge-capture", "knowledge-corrections", "knowledge-trial",
@@ -50,7 +50,7 @@ test("a run titles its headless session knowledge:<class>, keeps its id in the a
   assert.deepEqual(activeStore.peek().activeEphemeral, []);
 });
 
-test("the default active set lives in ~/.manta/background-runner.json and a run writes nothing under the former CTO folder", async () => {
+test("the default active set lives in ~/.manta/background-runner.json ", async () => {
   const oc = {
     async runEphemeralSession(opts) {
       await opts.onCreated("sid-default");
@@ -61,7 +61,6 @@ test("the default active set lives in ~/.manta/background-runner.json and a run 
   };
   await runEphemeral({ taskClass: "curator-notes", deps: { oc, resolveModel: async () => OPUS, preflight: allow } });
   assert.deepEqual((await activeSessionsStore.load()).activeEphemeral, []);
-  assert.equal(existsSync(statePath("cto")), false, "nothing was written under ~/.manta/cto");
 });
 
 test("the routing agent label is neutral: background:<class>", async () => {
@@ -93,7 +92,6 @@ test("without an observer a run reports nothing anywhere (no ledger dependency)"
   const oc = { async runEphemeralSession() { return { text: "x", sid: "s" }; } };
   const out = await runEphemeral({ taskClass: "knowledge-capture", deps: { oc, activeStore: memoryStore(), resolveModel: async () => OPUS, preflight: allow } });
   assert.equal(out.ok, undefined);
-  assert.equal(existsSync(statePath("cto", "ledger.jsonl")), false);
 });
 
 test("assembleContext defaults to the knowledge classes' budgets", () => {
@@ -109,7 +107,7 @@ test("the reaper owns `knowledge:` titles by default: it sweeps old orphans, spa
     { id: "orphan", title: "knowledge:curator-notes", time: { created: old } },
     { id: "live", title: "knowledge:knowledge-capture", time: { created: old } },
     { id: "fresh", title: "knowledge:knowledge-capture", time: { created: now - 1000 } },
-    { id: "foreign", title: "cto:gatekeeper", time: { created: old } },
+    { id: "foreign", title: "other:gatekeeper", time: { created: old } },
     { id: "human", title: "Fix the bug", time: { created: old } },
   ];
   assert.deepEqual(selectReapCandidates({ sessions, activeSet: ["live"], nowMs: now }), ["orphan"]);

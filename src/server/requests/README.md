@@ -39,7 +39,7 @@ Nothing enrolls a conversation. The first positively human message of an
 ordinary led conversation calls `engine.track(sessionId)` from `beforePrompt`
 (the real prompt chokepoint). `scope.mjs` `createScopeResolver` decides the
 scope on the box: `agents.conversationKind` must say `human` (Manta's lead chats,
-an agent's own conversation and the CTO conversation; live jobs, routine runs in
+and an agent's own conversation; live jobs, routine runs in
 flight, subagents and other internal sessions are `machine` and stay untracked), then the session's own folder from
 OpenCode goes through the project registry (`identify`) to one slug — a folder
 outside any repository is the registry's `box` pseudo-project, which holds

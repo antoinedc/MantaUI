@@ -33,9 +33,8 @@ export const SESSIONS_LIST_DEFAULT_LIMIT = 50;
 export const SESSIONS_LIST_MAX_LIMIT = 200;
 
 // ---------------------------------------------------------------------------
-// Project + session reads. The ONE implementation behind box_read's `projects_*` / `sessions_*` verbs (and behind
-// the former CTO control tools' reads): `readControl` supplies the optional control records (archive flag, model
-// override, revision) the CTO's mutation tools kept; with none — the default — those fields read as empty.
+// Project + session reads. The ONE implementation behind box_read's `projects_*` / `sessions_*` verbs: `readControl` supplies the optional control records (archive flag, model
+// override, revision); with none — the default — those fields read as empty.
 // ---------------------------------------------------------------------------
 
 export function createBoxReadOps({
@@ -999,7 +998,7 @@ export function registerBoxReadCoreTools(register, deps = {}) {
 // The engine: the registry + dispatch seam behind POST /api/box-read
 // ---------------------------------------------------------------------------
 
-// Verbs the former "cto" read tool had that box_read does not: asked for, they answer why and where to go instead.
+// Verbs of the read tool box_read replaced that it does not have: asked for, they answer why and where to go instead.
 const FORMER_FACT_AND_BLOCKER_VERBS = ["read_inbox", "read_facts", "read_profile", "read_toolregistry", "read_rollups", "read_ledger", "watch", "unwatch", "list_watches"];
 const FORMER_CONTROL_VERBS = ["projects_create", "projects_update", "projects_archive", "projects_remove", "sessions_create", "sessions_configure", "sessions_fork", "sessions_compact", "sessions_archive", "sessions_remove"];
 

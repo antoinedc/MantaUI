@@ -1,6 +1,6 @@
 // Where the lead leads. Manta leads EVERY chat except: a routine run's chat while the run is not over, a background job's session while the
-// job lives (running or paused), a subagent's session, any other internal session (trials, forge, knowledge), an agent's own conversation
-// and the CTO conversation. Once a run or a job has ended, whoever continues in its session is in an ordinary chat: `agent_handoff`,
+// job lives (running or paused), a subagent's session, any other internal session (trials, forge, knowledge) and an agent's own conversation.
+// Once a run or a job has ended, whoever continues in its session is in an ordinary chat: `agent_handoff`,
 // `agent_projects` and the lead brief work there. A not-led answer that changes when the work ends is VOLATILE (the lead brief says
 // `cache:false`, so the plugin asks again) and is answered from memory. Fakes for opencode, the delegate, the project registry and the
 // routines engine; real folders; nothing live.
@@ -61,7 +61,6 @@ async function fixture() {
     factsThrow: false,
     jobsThrow: false,
     failNextRead: false,
-    cto: false,
     records: [],
     seq: 0,
   };
@@ -125,7 +124,6 @@ async function fixture() {
       get: async (slug) => (slug === RONDA ? { slug: RONDA, displayName: "Ronda", paths: [rondaDir] } : null),
       lookup: async (d) => (d === rondaDir ? { slug: RONDA } : null),
     },
-    isCtoSessionStrict: async (sid) => world.cto && sid === "ses_cto",
     configGet: async () => ({ chatAutoAllow: true }),
     autonomyPolicy: async () => MODES.balanced,
     listApprovedModels: async () => ["anthropic/claude-sonnet-5-5"],
@@ -273,14 +271,9 @@ test("a subagent's session stays refused (not volatile: nothing reliable says it
   }
 });
 
-test("the CTO conversation and an agent's own conversation stay as they were: not led", async () => {
+test("an agent's own conversation stays as it was: not led", async () => {
   const f = await fixture();
   try {
-    f.world.cto = true;
-    f.world.sessions.ses_cto = { id: "ses_cto", directory: f.rondaDir };
-    assert.equal(await f.engine.classifySession("ses_cto"), "not-led");
-    assert.deepEqual(await f.engine.handoff(hCall(f, "ses_cto")), { ok: false, error: because("this is the CTO conversation") });
-    assert.deepEqual(await f.engine.leadBrief("ses_cto"), PLAIN_EMPTY);
     f.world.sessions.ses_dev = { id: "ses_dev", directory: join(f.base, "home", ".manta", "agents", "dev", "home") };
     assert.equal(await f.engine.classifySession("ses_dev"), "not-led");
   } finally {
@@ -289,20 +282,17 @@ test("the CTO conversation and an agent's own conversation stay as they were: no
 });
 
 // Request tracking (spec §4.2) follows who TALKS in a session, not who leads it: every assistant conversation a person types into is
-// "human" (Manta's lead chats, an agent's own conversation, the CTO conversation); the box's own sessions are "machine".
-test("conversationKind: lead chats, an agent's own conversation and the CTO conversation are human; live jobs, runs in flight, subagents and internal sessions are machine", async () => {
+// "human" (Manta's lead chats, an agent's own conversation); the box's own sessions are "machine".
+test("conversationKind: lead chats and an agent's own conversation are human; live jobs, runs in flight, subagents and internal sessions are machine", async () => {
   const f = await fixture();
   try {
     const kind = (sid) => f.engine.conversationKind(sid);
     f.world.sessions.ses_lead = { id: "ses_lead", directory: f.rondaDir };
     f.world.sessions.ses_dev = { id: "ses_dev", directory: join(f.base, "home", ".manta", "agents", "dev", "home") };
-    f.world.sessions.ses_cto = { id: "ses_cto", directory: f.rondaDir };
     f.world.sessions.ses_sub = { id: "ses_sub", directory: f.rondaDir, parentID: "ses_starter" };
     f.world.sessions.ses_internal = { id: "ses_internal", directory: f.rondaDir, metadata: { manta: { internal: true } } };
-    f.world.cto = true;
     assert.equal(await kind("ses_lead"), "human");
     assert.equal(await kind("ses_dev"), "human", "an agent's own conversation");
-    assert.equal(await kind("ses_cto"), "human", "the CTO conversation");
     assert.equal(await kind(RUN_SES), "human", "a finished run's chat is an ordinary chat");
     f.world.runs[RUN_ID] = { status: "running", ended: false, sessionID: RUN_SES };
     assert.equal(await kind(RUN_SES), "machine", "a run in flight");
@@ -322,15 +312,14 @@ test("conversationKind: lead chats, an agent's own conversation and the CTO conv
 
 // The same classification, end to end: a person's message through the real rpc send and the real V2 sender, the real prompt-origin store and
 // timeline reader, the REAL agents classification and the real request handlers. Only opencode's HTTP wire is scripted.
-test("real ingress with the real classification: a person's ask in an agent's own conversation or the CTO conversation is tracked; live tasks, subagents and internal sessions are not; machine text is never an ask", async () => {
+test("real ingress with the real classification: a person's ask in an agent's own conversation is tracked; live tasks, subagents and internal sessions are not; machine text is never an ask", async () => {
   const f = await fixture();
   const dir = await mkdtemp(join(tmpdir(), "agents-ingress-"));
   const SLUG = { [f.rondaDir]: "ronda-0f9e8d7c6b" };
   const agentHome = join(f.base, "home", ".manta", "agents", "dev", "home");
-  f.world.cto = true; f.world.jobs[JOB_SES] = "live";
+  f.world.jobs[JOB_SES] = "live";
   f.world.sessions.ses_lead = { id: "ses_lead", directory: f.rondaDir };
   f.world.sessions.ses_dev = { id: "ses_dev", directory: agentHome };
-  f.world.sessions.ses_cto = { id: "ses_cto", directory: f.rondaDir };
   f.world.sessions.ses_sub = { id: "ses_sub", directory: f.rondaDir, parentID: "ses_starter" };
   f.world.sessions.ses_internal = { id: "ses_internal", directory: f.rondaDir, metadata: { manta: { internal: true } } };
   const timeline = {};
@@ -354,19 +343,17 @@ test("real ingress with the real classification: a person's ask in an agent's ow
     return new Response("missing", { status: 404 });
   });
   try {
-    const asks = { ses_lead: "Add dark mode", ses_dev: "Dev, review the pricing copy", ses_cto: "CTO, what next", [JOB_SES]: "typed into a live task", ses_sub: "typed into a subagent", ses_internal: "typed into an internal session" };
+    const asks = { ses_lead: "Add dark mode", ses_dev: "Dev, review the pricing copy", [JOB_SES]: "typed into a live task", ses_sub: "typed into a subagent", ses_internal: "typed into an internal session" };
     for (const sid of Object.keys(asks)) await handlers["opencode:prompt"]({ sessionId: sid, text: asks[sid], messageID: `msg_${sid}`, delivery: "steer" });
-    // delegated work reporting back into the agent's conversation, and the CTO's own background delivery: no human origin
+    // delegated work reporting back into the agent's conversation: no human origin
     await sendPrompt({ sessionId: "ses_dev", text: "Task finished: reviewed", messageID: "msg_result", delivery: "steer" });
-    await sendPrompt({ sessionId: "ses_cto", text: "Background: check-up ran", messageID: "msg_bg", delivery: "steer" });
     for (const sid of Object.keys(asks)) await engine.observeRaw({ type: "session.inbox.delivered", data: { sessionID: sid, inboxID: `msg_${sid}` } });
     await engine.reconnect(); await engine.idle();
     const quotes = async (sid) => (await handlers["requests:conversation"]({ sessionId: sid })).requests.map((r) => [r.request.projectSlug, r.source.span.quote]);
     assert.deepEqual(await quotes("ses_lead"), [["ronda-0f9e8d7c6b", asks.ses_lead]]);
     assert.deepEqual(await quotes("ses_dev"), [["box-0123456789", asks.ses_dev]]);
-    assert.deepEqual(await quotes("ses_cto"), [["ronda-0f9e8d7c6b", asks.ses_cto]]);
     for (const sid of [JOB_SES, "ses_sub", "ses_internal"]) assert.equal(store.enrollment(sid), null, `${sid} is not a conversation a person has`);
-    assert.equal(attributions, 3);
+    assert.equal(attributions, 2);
   } finally {
     _setOcTransport(null); _resetSessionDirectoryCache(); setRequestObserver(null); setPromptOrigins(null);
     await engine.idle(); engine.stop(); store.close(); origins.close();
@@ -424,7 +411,6 @@ test("without a routines engine a routine run's chat is unknown; without a way t
       oc: { listMessages: async () => [], readSession: async (sid) => ({ state: "found", session: f.world.sessions[sid] }) },
       delegate: { loadRecords: async () => [], loadRecordsStrict: async () => [] },
       tmux: {},
-      isCtoSessionStrict: async () => false,
       autonomyPolicy: async () => MODES.balanced,
       syncState: { refreshNow: async () => {} },
       ...extra,

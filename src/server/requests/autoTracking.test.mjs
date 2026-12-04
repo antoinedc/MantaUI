@@ -147,18 +147,18 @@ test("a new conversation in an already-registered project joins that project", a
 
 test("internal and unproven messages never become asks or open tracking", async (t) => {
   const { alpha } = await projects();
-  const w = await world(t, { directories: { job: alpha, lead: alpha, cto: alpha } });
+  const w = await world(t, { directories: { job: alpha, lead: alpha, internal: alpha } });
   w.classify = (sid) => (sid === "lead" ? "human" : "machine");
-  // A background job's, the CTO's or any other non-conversation session never opens tracking, even for typed text.
+  // A background job's or any other non-conversation session never opens tracking, even for typed text.
   await w.ask("job", "Typed into a live background job", "typed-job");
-  await w.ask("cto", "Typed into an internal conversation", "typed-cto");
+  await w.ask("internal", "Typed into an internal conversation", "typed-internal");
   // A job result, a scheduled follow-up, an app-generated plan: not the user's own message.
   await w.handlers["opencode:prompt"]({ sessionId: "lead", text: "Job finished: here is the result", messageID: "result", appGenerated: true });
   await w.deliver("result", "lead");
   await w.service.reconnect(); await w.service.idle();
   assert.equal(w.store.sessions({ enabledOnly: false }).length, 0);
   assert.equal(w.modelCalls, 0);
-  for (const sid of ["job", "cto"]) assert.equal((await w.handlers["requests:conversation"]({ sessionId: sid })).tracking.state, "current", "an excluded session is not a tracking failure");
+  for (const sid of ["job", "internal"]) assert.equal((await w.handlers["requests:conversation"]({ sessionId: sid })).tracking.state, "current", "an excluded session is not a tracking failure");
 
   // The conversation is still ordinary: its next typed message is tracked, and the earlier job text is not an ask.
   await w.ask("lead", "Please add dark mode", "real");

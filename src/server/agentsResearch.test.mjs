@@ -215,8 +215,6 @@ async function promptFixture() {
     delegate: { startJob: async (i) => (calls.push(i), { ok: true, job: { id: `j${calls.length}` } }), startJobWithApproval: async (i) => (calls.push(i), { ok: true, job: { id: "jw" } }), loadRecordsStrict: async () => [] },
     tmux: { listProjects: async () => [] },
     jobSessionState: async () => "none",
-    isCtoSessionStrict: async () => false,
-    isCtoSession: async () => false,
     delegateView: { assertWritable: async () => {} },
   });
   await engine.init();
@@ -304,8 +302,6 @@ async function chatWorld({ rows = [MINE, ...ROWS], sessions = {} } = {}) {
     delegate: { loadRecordsStrict: async () => [] },
     tmux: { listProjects: async () => [] },
     jobSessionState: async (id) => (id === "ses_task" ? "live" : "none"),
-    isCtoSessionStrict: async () => false,
-    isCtoSession: async () => false,
     delegateView: { assertWritable: async () => {} },
     registry: { identify: async (dir) => (dir === "/repo/site" ? { slug: "site" } : null) },
     autonomyPolicy: async () => ({}),
