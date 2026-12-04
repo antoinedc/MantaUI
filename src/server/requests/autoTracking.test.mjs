@@ -7,7 +7,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequestStore } from "./store.mjs";
-import { createRequestsEngine } from "./engine.mjs";
+import { createRequestsEngine, unfence } from "./engine.mjs";
 import { createScopeResolver } from "./scope.mjs";
 import { buildHandlers } from "../rpc.mjs";
 import { stubRpcDeps } from "../fixtures/rpcStubDeps.mjs";
@@ -16,7 +16,7 @@ import { execGitRunner, makeRepo, tmpDir } from "../knowledge/testHelpers.mjs";
 
 const intent = (text) => ({ v: 1, intents: [{ kind: "new", span: { start: 0, end: text.length, quote: text }, requestId: null, title: text, reason: "synthetic", resolvesIntakeId: null, notify: null }] });
 
-async function world(t, { classify = () => "human", directories = {}, identify, trackWaitMs, scopeGate = null } = {}) {
+async function world(t, { classify = () => "human", directories = {}, identify, trackWaitMs, scopeGate = null, fence = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "request-auto-"));
   const git = execGitRunner();
   const registry = createProjectRegistry({ resolver: createIdentityResolver({ git, cacheMs: 0 }), load: async () => emptyRegistry(), save: async () => {} });
@@ -47,7 +47,7 @@ async function world(t, { classify = () => "human", directories = {}, identify, 
   const open = () => {
     store = createRequestStore({ path: join(dir, "requests", "state.sqlite"), now });
     service = createRequestsEngine({ store, oc, origins: { getRecord: (id) => w.origins.get(id) }, resolveScope: scope, trackWaitMs, classifySession: async (sid) => (w.classify(sid) === "human" ? "led" : "not-led"), resolveWriter: async () => ({ providerID: "fixture", modelID: "scripted" }),
-      generate: async ({ instruction }) => { w.modelCalls++; const p = JSON.parse(instruction.split("PACKET=")[1]); return p.source.userMessageId ? JSON.stringify(intent(p.source.text)) : JSON.stringify({ v: 1, answers: [], unassignedReceiptIds: [] }); },
+      generate: async ({ instruction }) => { w.modelCalls++; const p = JSON.parse(instruction.split("PACKET=")[1]); const out = p.source.userMessageId ? JSON.stringify(intent(p.source.text)) : JSON.stringify({ v: 1, answers: [], unassignedReceiptIds: [] }); return fence ? "```json\n" + out + "\n```" : out; },
       now, warn: (...e) => w.errors.push(e) });
     w.service = service; w.store = store; w.handlers = buildHandlers(stubRpcDeps({ oc, requests: service }));
   };
@@ -116,6 +116,23 @@ test("an existing conversation is tracked from its next human message without re
   const read = await w.handlers["requests:conversation"]({ sessionId: "old" });
   assert.deepEqual(read.requests.map((r) => r.source.span.quote), ["Now add a footer"]);
   assert.equal(w.modelCalls, 1, "one attribution call, for the new message only");
+});
+
+test("a writer that wraps its JSON in a Markdown code fence is still read: the ask becomes a request on the first try", async (t) => {
+  const { alpha } = await projects();
+  const w = await world(t, { directories: { s: alpha }, fence: true });
+  await w.ask("s", "Now add a footer", "m1");
+  const read = await w.handlers["requests:conversation"]({ sessionId: "s" });
+  assert.deepEqual(read.requests.map((r) => r.source.span.quote), ["Now add a footer"]);
+  assert.equal(read.tracking.state, "current");
+  assert.equal(w.modelCalls, 1, "read on the first call, no retries");
+});
+
+test("unfence strips exactly one surrounding fence and leaves anything else to the strict parse", () => {
+  assert.equal(unfence("```json\n{\"v\":1}\n```"), "{\"v\":1}");
+  assert.equal(unfence("```\n{\"v\":1}\n```\n"), "{\"v\":1}");
+  assert.equal(unfence("{\"v\":1}"), "{\"v\":1}");
+  assert.equal(unfence("Here:\n```json\n{}\n```"), "Here:\n```json\n{}\n```");
 });
 
 test("a new conversation in an already-registered project joins that project", async (t) => {
