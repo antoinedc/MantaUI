@@ -390,6 +390,7 @@ test("settling a never-dispatched operation and sweeping abandoned ones writes n
   const ops = (await store.load()).operations;
   assert.equal(ops.find((o) => o.attemptId === "lost-1").terminal.code, "no-healthy-endpoint");
   assert.equal(ops.find((o) => o.attemptId === "g-1").terminal.code, "abandoned");
+  await new Promise((resolve) => setTimeout(resolve, 50)); // a ledger append would have been fire-and-forget
   assert.equal(existsSync(statePath("cto", "ledger.jsonl")), false, "no activity-ledger row was written");
 });
 
