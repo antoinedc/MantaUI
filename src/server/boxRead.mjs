@@ -1101,7 +1101,7 @@ function runGit(args, cwd, { timeoutMs = 10_000 } = {}) {
   });
 }
 
-async function remoteGitStatus(cwd) {
+export async function remoteGitStatus(cwd) {
   return runGit(["-C", cwd, "status", "--porcelain"], cwd);
 }
 async function remoteGitBranch(cwd) {

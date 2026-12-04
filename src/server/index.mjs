@@ -228,6 +228,7 @@ import { SUBSCRIPTION_PROVIDERS } from "./subscriptionProviders.mjs";
 import { endpointSummary as routingEndpointSummary, providerTokenTotals, ROUTING_LEDGER_WINDOW_MS, fetchLedgerRows, latestLedgerRowsBySession } from "./modelLedger.mjs";
 import * as appControl from "./appControl.mjs";
 import * as cto from "./cto.mjs";
+import { createBoxRead } from "./boxRead.mjs";
 import * as ctoEngine from "./ctoEngine.mjs";
 import { createCtoWorkControl } from "./ctoWorkTools.mjs";
 import { createCtoWorkReconciler } from "./ctoWorkReconcile.mjs";
@@ -3244,6 +3245,26 @@ const { stop: stopWidgetCleanup } = startWidgetCleanupPoller();
 // restarts opencode only when the config changed. Idempotent + fire-and-forget
 // so a failure here never blocks or fails server startup.
 void ensureMantaPlanAgent().catch((e) => console.error("[manta-plan] ensure failed:", e));
+
+// box_read: the read-only "history & usage" gateway every agent session uses (cross-session reads, plan usage,
+// context state, box facts, git). Built lazily once, wired to the box's real engines — all read-only. Its `dispatch`
+// seam is what the `/api/box-read` route consumes.
+let boxReadInstance = null;
+function getBoxRead() {
+  boxReadInstance ??= createBoxRead({
+    listProjects: () => tmux.listProjects(),
+    listSessions: (dir) => oc.listSessions(dir),
+    listMessages: (sid, opts) => oc.listMessages(sid, opts),
+    listModels: () => oc.listModels(),
+    getSessionAgent: (sid) => oc.getSessionAgent(sid),
+    listSnapshots,
+    usableModels: ({ candidates } = {}) => usableModelsNow({ candidates, configGet: () => local.configGet() }),
+    listStopped,
+    searchMessages,
+    configGet: () => local.configGet(),
+  });
+  return boxReadInstance;
+}
 
 // On-call CTO (BET-1164): build the engine lazily once, wired to the box's
 // real engines (all read-only). The engine's `dispatch` seam is what the
@@ -7153,6 +7174,28 @@ const handleRequest = async (req, res) => {
       respondJson(res, 405, { error: "method not allowed" });
     } catch (e) {
       // class-2 (BET-1460): send-to-cto opencode tool — relays the message to the model.
+      respondJson(res, 500, { error: String(e?.message ?? e) });
+    }
+    return;
+  }
+
+  // ---------- box_read ----------
+  // POST /api/box-read  body {tool, args, sessionID, directory}
+  //   → 200 {ok:true, data} or 400 {ok:false, error}.
+  // The read-only history & usage belt (src/server/boxRead.mjs), called by the global `box_read` opencode tool.
+  // dispatch wraps every verb so a quiet box / bad engine returns a structured error, never a throw. Nothing here
+  // writes state or needs a confirmation: every verb is a read.
+  if (path === "/api/box-read") {
+    try {
+      if (req.method === "POST") {
+        const body = await readJsonBody(req);
+        const result = await getBoxRead().dispatch(body?.tool, body?.args ?? {}, { sessionID: body?.sessionID, cwd: body?.directory });
+        respondJson(res, result.ok ? 200 : 400, result);
+        return;
+      }
+      respondJson(res, 405, { error: "method not allowed" });
+    } catch (e) {
+      // class-2 (BET-1460): box_read opencode tool — relays the message to the model.
       respondJson(res, 500, { error: String(e?.message ?? e) });
     }
     return;

@@ -73,7 +73,7 @@ import {
   createProjectIdentityAdapter,
   defaultObserveOpencodeProjectId,
 } from "./projectIdentity.mjs";
-import { createBoxReadOps, controlToolRegistrar, registerProjectSessionReadTools } from "./boxRead.mjs";
+import { createBoxReadOps, controlToolRegistrar, registerProjectSessionReadTools, remoteGitStatus as defaultGitStatus } from "./boxRead.mjs";
 import { resolveProjectCwd as defaultResolveProjectCwd } from "./projectCwd.mjs";
 import { resolveCwdOrThrow } from "./tmux.mjs";
 import { createSessionUnderAllocator } from "./sessionNaming.mjs";
@@ -1237,20 +1237,6 @@ function lazyTmux() {
 }
 function lazyLocal() {
   return new Proxy({}, { get: (_t, prop) => async (...args) => (await import("./local.mjs"))[prop](...args) });
-}
-
-// Default git porcelain reader — matches the engine's gitStatus dep contract
-// (porcelain stdout string; a non-git dir or missing git yields "").
-function defaultGitStatus(cwd) {
-  return new Promise((resolve, reject) => {
-    execFile("git", ["-C", cwd, "status", "--porcelain"], { timeout: 10_000 }, (error, stdout) => {
-      if (error) {
-        reject(new Error(error.stderr?.trim() || error.message));
-        return;
-      }
-      resolve(String(stdout ?? ""));
-    });
-  });
 }
 
 // ---------------------------------------------------------------------------
