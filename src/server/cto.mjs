@@ -44,7 +44,7 @@ import {
 import { makeWatcher as buildWatcher, validatePredicate } from "./ctoWatchers.mjs";
 // The read verbs every agent session uses (what's running, transcripts, git, models, usage, historical context, plus
 // the project/session reads) are box_read's — the CTO engine registers the same code.
-import { registerBoxReadCoreTools, remoteGitStatus } from "./boxRead.mjs";
+import { createToolRegistry, registerBoxReadCoreTools, remoteGitStatus } from "./boxRead.mjs";
 // P4 (spec §7): the `projects` + `sessions` control-tool families. Composed
 // from the ENGINE's own read deps (so engine tests inherit their fakes);
 // write deps default to the real server operations inside the factory.
@@ -139,16 +139,7 @@ export function createCtoEngine(deps = {}) {
     now = () => Date.now(),
   } = deps;
 
-  const tools = [];
-  const register = (def) => {
-    tools.push({
-      name: def.name,
-      description: def.description,
-      params: def.params ?? {},
-      mode: def.mode ?? "auto",
-      run: def.run,
-    });
-  };
+  const { tools, register, registerDescribeTools } = createToolRegistry();
 
   // BET-1398: resolve the standing-query watcher registry. The adaptive
   // engine's persistent, event-driven engine is preferred; standalone, fall
@@ -481,17 +472,10 @@ export function createCtoEngine(deps = {}) {
   // -------------------------------------------------------------------------
   // Dispatch
   // -------------------------------------------------------------------------
-  register({
-    name: "describe_tools",
+  const byName = registerDescribeTools({
     description: "Discover the live CTO operations and their argument contracts before calling them. Read-only; never dispatches work.",
-    params: { prefix: { type: "string", description: "Optional name prefix, e.g. work_, projects_, sessions_, context_." } },
-    run: async (_ctx, args) => ({
-      ok: true,
-      data: { tools: tools.filter((t) => t.name.startsWith(args?.prefix ?? ""))
-        .map(({ name, description, params, mode }) => ({ name, description, params, mode })) },
-    }),
+    prefixExample: "work_, projects_, sessions_, context_",
   });
-  const byName = new Map(tools.map((t) => [t.name, t]));
 
   // The in-conversation confirmation loop (Issue 2's gate wiring). A confirm-
   // or goal-scoped tool that is not in `trustedActions` (and not already approved)

@@ -1015,28 +1015,44 @@ function notAvailableAnswer(name) {
 }
 
 /**
+ * An empty tool registry: `register({name, description, params?, mode?, run})` appends to `tools`;
+ * `registerDescribeTools({description, prefixExample})` adds the `describe_tools` verb (it lists `tools`, optionally
+ * by name prefix) and returns the finished name → tool map.
+ */
+export function createToolRegistry() {
+  const tools = [];
+  const register = (def) => {
+    tools.push({ name: def.name, description: def.description, params: def.params ?? {}, mode: def.mode ?? "auto", run: def.run });
+  };
+  const registerDescribeTools = ({ description, prefixExample }) => {
+    register({
+      name: "describe_tools",
+      description,
+      params: { prefix: { type: "string", description: `Optional name prefix, e.g. ${prefixExample}.` } },
+      run: async (_ctx, args) => ({
+        ok: true,
+        data: { tools: tools.filter((t) => t.name.startsWith(args?.prefix ?? "")).map(({ name, description: d, params, mode }) => ({ name, description: d, params, mode })) },
+      }),
+    });
+    return new Map(tools.map((t) => [t.name, t]));
+  };
+  return { tools, register, registerDescribeTools };
+}
+
+/**
  * createBoxRead(deps) → the read-only verb registry + dispatch. `deps` are the core verbs' deps plus the project/session
  * reads' (`observeOpencodeProjectId`, `readControl`, …).
  *
  * @returns {{tools: Array<object>, listTools: Function, dispatch: Function}}
  */
 export function createBoxRead(deps = {}) {
-  const tools = [];
-  const register = (def) => {
-    tools.push({ name: def.name, description: def.description, params: def.params ?? {}, mode: def.mode ?? "auto", run: def.run });
-  };
+  const { tools, register, registerDescribeTools } = createToolRegistry();
   registerBoxReadCoreTools(register, deps);
   registerProjectSessionReadTools(register, createBoxReadOps(deps));
-  register({
-    name: "describe_tools",
+  const byName = registerDescribeTools({
     description: "Discover this tool's operations and their argument contracts. Read-only.",
-    params: { prefix: { type: "string", description: "Optional name prefix, e.g. projects_, sessions_, context_." } },
-    run: async (_ctx, args) => ({
-      ok: true,
-      data: { tools: tools.filter((t) => t.name.startsWith(args?.prefix ?? "")).map(({ name, description, params, mode }) => ({ name, description, params, mode })) },
-    }),
+    prefixExample: "projects_, sessions_, context_",
   });
-  const byName = new Map(tools.map((t) => [t.name, t]));
 
   async function dispatch(name, args, ctx = {}) {
     const def = byName.get(String(name ?? ""));
