@@ -15,7 +15,7 @@ import { rm } from "node:fs/promises";
 import { savePages } from "./servePage.mjs";
 import { snapshotFrom, saveTopology, planRestore, TOPOLOGY_PATH } from "./topology.mjs";
 import { statePath } from "../shared/paths.mjs";
-import { existsSync, mkdtempSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
 import {
@@ -2220,19 +2220,6 @@ test("config:update defers the doctrine restart while the box is busy and report
     "the response tells the client the restart is pending (visible state)");
   assert.equal(applyConfigCalls[0]?.ctoDoctrineRestartPending, undefined,
     "the transient flag never rides the synced config delta");
-});
-
-test("config:update with an effort (ctoTier) change saves it and writes no activity-ledger row", async () => {
-  const handlers = buildHandlers({
-    local: {
-      configGet: async () => ({ ctoTier: "low" }),
-      configUpdate: async (patch) => ({ ctoTier: "low", ...patch }),
-    },
-    syncState: { applyConfig: () => {} },
-  });
-  const next = await handlers["config:update"]({ ctoTier: "high" });
-  assert.equal(next.ctoTier, "high", "the new tier is saved");
-  assert.equal(existsSync(statePath("cto", "ledger.jsonl")), false, "no activity-ledger row was written");
 });
 
 test("config:get reports the pending doctrine restart so a reload shows the truth", async () => {

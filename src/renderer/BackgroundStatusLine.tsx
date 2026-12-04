@@ -1,6 +1,6 @@
 // One line of background-work budget status plus a "Background work settings" link that opens Settings at the budget card.
-// Used by the Knowledge card and the CTO pane (spec 2026-11-17-background-work-budget.md §10); the words come
-// from backgroundWorkFormat so they match the card and the CTO thrifty banner.
+// Used by the Knowledge card (spec 2026-11-17-background-work-budget.md §10); the words come
+// from backgroundWorkFormat so they match the Settings card.
 
 import { LABEL_CLS } from "./Field";
 import { DEFAULT_SUBJECT, shareLine, summaryLine } from "./backgroundWorkFormat";
@@ -29,7 +29,7 @@ export function BackgroundStatusLine({
 }: {
   /** A small heading shown above the line, only when there is a line to show. */
   label?: string;
-  /** Who is waiting in a paused sentence: "Knowledge", "The CTO"; the default is "Background work". */
+  /** Who is waiting in a paused sentence: "Knowledge"; the default is "Background work". */
   subject?: string;
   state: BackgroundStatusState;
   onRetry?: () => void;

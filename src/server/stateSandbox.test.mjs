@@ -24,8 +24,6 @@ import { STORE_PATH as AUTH_STORE_PATH } from "./auth.mjs";
 import { STORE_PATH as USAGE_STOP_STORE_PATH } from "./stoppedStore.mjs";
 import { STORE_PATH as MODEL_PREFS_STORE_PATH } from "./modelPrefs.mjs";
 import { cardsStore, ledgerStore } from "./ctoStores.mjs";
-import { internalSessionsStore } from "./internalSessions.mjs";
-import { activeSessionsStore } from "./backgroundModelRunner.mjs";
 import { CREDENTIALS_PATH } from "./claudeAuth.mjs";
 
 test("the test run has a sandboxed state home", () => {
@@ -71,9 +69,6 @@ test("store paths resolve inside the sandbox, not the live box", () => {
   for (const [label, path] of [
     ["cto cards", cardsStore.path],
     ["cto ledger", ledgerStore.path],
-    // The stores that moved out of the CTO folder must stay sandboxed too.
-    ["internal sessions", internalSessionsStore.path],
-    ["background runner", activeSessionsStore.path],
   ]) {
     assert.ok(
       path.startsWith(sandbox + sep),

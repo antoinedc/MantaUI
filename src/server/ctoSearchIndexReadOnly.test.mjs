@@ -1,4 +1,4 @@
-// A search-only (`readOnly`) transcriptSearchIndex instance over an index another instance writes — the
+// A search-only (`readOnly`) ctoSearchIndex instance over an index another instance writes — the
 // shape the knowledge subsystem runs across two threads (transcriptIndex.mjs).
 
 import test from "node:test";
@@ -6,8 +6,8 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createTranscriptSearchIndex } from "./transcriptSearchIndex.mjs";
-import { createFixtureDb, sqliteAvailable, withFixtureDb } from "../fixtures/opencodeV2DbFixture.mjs";
+import { createCtoSearchIndex } from "./ctoSearchIndex.mjs";
+import { createFixtureDb, sqliteAvailable, withFixtureDb } from "./fixtures/opencodeV2DbFixture.mjs";
 
 let DatabaseSync = null;
 try {
@@ -29,8 +29,8 @@ test("a read-only instance never creates the index, never syncs, and answers onc
   const dir = mkdtempSync(join(tmpdir(), "manta-ro-index-"));
   const path = join(dir, "idx.sqlite");
   const fixture = await createFixtureDb(SEED);
-  const reader = createTranscriptSearchIndex({ path, readOnly: true, provenanceFilter: NO_FILTER });
-  const writer = createTranscriptSearchIndex({ path, wal: true, busyTimeoutMs: 1000, provenanceFilter: NO_FILTER });
+  const reader = createCtoSearchIndex({ path, readOnly: true, provenanceFilter: NO_FILTER });
+  const writer = createCtoSearchIndex({ path, wal: true, busyTimeoutMs: 1000, provenanceFilter: NO_FILTER });
   try {
     await withFixtureDb(fixture, async () => {
       const early = await reader.search({ query: "pnpm" });
@@ -67,7 +67,7 @@ test("a foreign database at the path is never opened by a read-only instance eit
   const f = new DatabaseSync(path);
   f.exec("CREATE TABLE x (a); INSERT INTO x VALUES (1)");
   f.close();
-  const reader = createTranscriptSearchIndex({ path, readOnly: true, provenanceFilter: NO_FILTER });
+  const reader = createCtoSearchIndex({ path, readOnly: true, provenanceFilter: NO_FILTER });
   try {
     const r = await reader.search({ query: "anything" });
     assert.equal(r.status, "unowned_index");

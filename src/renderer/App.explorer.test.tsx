@@ -29,13 +29,6 @@ vi.mock("./ChatPanel", () => ({
   ),
 }));
 vi.mock("./Terminal", () => ({ Terminal: () => <div data-testid="terminal" /> }));
-vi.mock("./CtoPanel", () => ({
-  CtoPanel: () => (
-    <div data-testid="cto">
-      <SidebarRevealButton />
-    </div>
-  ),
-}));
 vi.mock("./RoutinesRoot", () => ({
   RoutinesRoot: () => (
     <div data-testid="routines">
@@ -195,7 +188,7 @@ describe("⌘B sidebar + the pinned toggle", () => {
     expect(q("aside")!.hasAttribute("inert")).toBe(true);
   });
 
-  it("a restore control exists exactly once on a chat pane, a terminal pane (the App titlebar), the CTO pane and Routines — outside the inert sidebar", async () => {
+  it("a restore control exists exactly once on a chat pane, a terminal pane (the App titlebar) and Routines — outside the inert sidebar", async () => {
     act(() => store.setSidebarHidden(true)); // hidden is the case that needs a restore control
     await mountApp();
     const check = (where: string) => {
@@ -215,16 +208,12 @@ describe("⌘B sidebar + the pinned toggle", () => {
     expect(q('[data-testid="terminal"]')).not.toBeNull();
     check("terminal");
 
-    // CTO and Routines panes are opened from the (inert while hidden) sidebar,
+    // The Routines pane is opened from the (inert while hidden) sidebar,
     // so reveal it, click through, and hide it again. (From a chat window: over
-    // a terminal window the App titlebar stays up above the CTO pane's own header.)
+    // a terminal window the App titlebar stays up above the pane's own header.)
     await act(async () => {
       await useStore.getState().setActive("p", 0);
     });
-    act(() => store.setSidebarHidden(false));
-    click(q('[aria-label="Open the CTO overview"]'));
-    act(() => store.setSidebarHidden(true));
-    check("cto");
     act(() => store.setSidebarHidden(false));
     click(q('[aria-label="Open Routines"]'));
     act(() => store.setSidebarHidden(true));

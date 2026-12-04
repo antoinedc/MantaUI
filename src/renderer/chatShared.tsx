@@ -84,9 +84,8 @@ export type ResolvedAgentMention = {
  * dropped: the user removed it, and sending a stale offset would mis-slice the
  * message server-side.
  *
- * Shared deliberately — both the session composer and the CTO conversation
- * submit through it, so the two surfaces can never drift on what "@agent"
- * means on the wire.
+ * Shared deliberately — every composer submits through it, so surfaces can
+ * never drift on what "@agent" means on the wire.
  */
 export function resolveAgentMentions(
   text: string,
@@ -611,13 +610,10 @@ export function MetaBadge({
 
 // ===== Permission / question card reply glue =====
 //
-// The two chat surfaces — ChatPanel's session view and CtoChat's CTO
-// conversation — render the SAME PermissionCard/QuestionCard over the SAME
-// useSseBus accessors, so their reply handlers were line-identical except for
-// how each surface reaches those accessors. One implementation here; each
-// surface binds its own accessors once via these factories. (Kept OUT of
-// useSseBus: the CTO surface passes its OWN setSendError, not the bus's, and
-// the handlers are card glue, not SSE state.)
+// ChatPanel's session view renders the PermissionCard/QuestionCard over the
+// useSseBus accessors; the reply handlers live here as factories that bind
+// those accessors once. (Kept OUT of useSseBus: the handlers are card glue,
+// not SSE state.)
 //
 // Behaviour contract preserved verbatim from the handlers this replaces — do
 // not "simplify" any step away:

@@ -30,8 +30,8 @@ import { createKnowledgeStore } from "./knowledge/store.mjs";
 import { createSecretScanner } from "./knowledge/secretScan.mjs";
 import { execGitRunner, fakeLint, tmpDir } from "./knowledge/testHelpers.mjs";
 import { curatorRig } from "./knowledge/curatorRig.mjs";
-import { runEphemeral } from "./backgroundModelRunner.mjs";
-import { allow, fakeStore } from "./backgroundModelRunnerFixtures.mjs";
+import { runEphemeral } from "./ctoSessions.mjs";
+import { allow, fakeEngineState } from "./ctoSessionsFixtures.mjs";
 
 const SECRET = "FIXTURE-SECRET-VALUE-123";
 const entry = (kind, command, file = null, what = "x") => validateEntry({ kind, command, what, file });
@@ -627,7 +627,7 @@ function realRunner(replies) {
       deps: {
         oc,
         preflight: allow,
-        activeStore: fakeStore(),
+        engineState: fakeEngineState(),
         ledger: { append: async () => {} },
         resolveModel: async ({ tier }) => (seen.tiers.push(tier), { providerID: "p", modelID: tier }),
         ...a.deps,

@@ -1,4 +1,4 @@
-// boxReadContext.test.mjs — P1a contract tests for the passive read-only
+// ctoContext.test.mjs — P1a contract tests for the passive read-only
 // historical-context service (unified-CTO spec §4.2 slice; contract-only —
 // nothing is exposed through rpc/tools/UI yet, and these tests pin exactly
 // that: zero prompt/window/job side effects on read).
@@ -31,7 +31,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { contextProjects, contextSearch, contextAround, CONTEXT_LIMITS } from "./boxReadContext.mjs";
+import { ctoListSessions, ctoSearch, ctoAround, CTO_CONTEXT_LIMITS } from "./ctoContext.mjs";
 import { _resetDbHandle, _setSqliteModuleOverride } from "./opencodeDb.mjs";
 import { createFixtureDb, sqliteAvailable, withFixtureDb, partId as pid, rawPart } from "./fixtures/opencodeV2DbFixture.mjs";
 
@@ -133,7 +133,7 @@ async function tableNames(dbPath) {
 test("listSessions: discovers ALL historical sessions including the archived child, with observed identity passthrough", async (t) => {
   if (!hasSqlite) return t.skip("node:sqlite unavailable on this runtime");
   await withFixture(seedRows(), async () => {
-    const res = await contextProjects({});
+    const res = await ctoListSessions({});
     assert.equal(res.supported, true);
     assert.equal(res.status, "ok");
     assert.equal(res.coverage.mode, "direct-source");
@@ -157,20 +157,20 @@ test("listSessions: discovers ALL historical sessions including the archived chi
     assert.equal(child.title, "child worker");
     assert.equal(child.directory, "/repo-a");
     for (const s of res.sessions) assert.equal(s.projectMapping, "unmapped");
-    assert.ok(serializedBytes(res) <= CONTEXT_LIMITS.textBudgetBytes, "serialized response stays within the 24 KiB budget");
+    assert.ok(serializedBytes(res) <= CTO_CONTEXT_LIMITS.textBudgetBytes, "serialized response stays within the 24 KiB budget");
   });
 });
 
 test("listSessions: filters by observed projectId/directory, includeArchived excludes closed, forbidden workspace key rejected", async (t) => {
   if (!hasSqlite) return t.skip("node:sqlite unavailable on this runtime");
   await withFixture(seedRows(), async () => {
-    const bOnly = await contextProjects({ projectId: "prj_b" });
+    const bOnly = await ctoListSessions({ projectId: "prj_b" });
     assert.deepEqual(bOnly.sessions.map((s) => s.id), ["s_b"]);
-    const dirB = await contextProjects({ directory: "/repo-b" });
+    const dirB = await ctoListSessions({ directory: "/repo-b" });
     assert.deepEqual(dirB.sessions.map((s) => s.id), ["s_b"]);
-    const live = await contextProjects({ includeArchived: false });
+    const live = await ctoListSessions({ includeArchived: false });
     assert.ok(!live.sessions.some((s) => s.archived), "includeArchived:false must exclude closed sessions");
-    const forbidden = await contextProjects({ workspaceId: "prj_a" });
+    const forbidden = await ctoListSessions({ workspaceId: "prj_a" });
     assert.equal(forbidden.status, "invalid_input", "a Manta workspace key must be rejected, never reinterpreted");
   });
 });
@@ -186,14 +186,14 @@ test("listSessions: server-side limit clamp + keyset cursor pagination with zero
   }));
   await withFixture({ sessions: [...seedRows().sessions, ...extra], messages: [], parts: [] }, async () => {
     // 10 + 51 = 61 seeded sessions.
-    const forced = await contextProjects({ limit: 100000 });
-    assert.ok(forced.sessions.length <= CONTEXT_LIMITS.sessionsMax, "caller limit must be clamped server-side");
+    const forced = await ctoListSessions({ limit: 100000 });
+    assert.ok(forced.sessions.length <= CTO_CONTEXT_LIMITS.sessionsMax, "caller limit must be clamped server-side");
     assert.equal(forced.truncated, true, "more rows existed than the cap allowed");
 
     const seen = [];
     let cursor = null;
     for (let page = 0; page < 20; page++) {
-      const res = await contextProjects({ limit: 5, cursor });
+      const res = await ctoListSessions({ limit: 5, cursor });
       for (const s of res.sessions) seen.push(s.id);
       cursor = res.nextCursor;
       if (!cursor) break;
@@ -214,10 +214,10 @@ test("listSessions: huge titles/directories are bounded on the SERIALIZED respon
     timeUpdated: T + 3000 - i,
   }));
   await withFixture({ sessions: huge, messages: [], parts: [] }, async () => {
-    const res = await contextProjects({ limit: CONTEXT_LIMITS.sessionsMax });
+    const res = await ctoListSessions({ limit: CTO_CONTEXT_LIMITS.sessionsMax });
     assert.equal(res.status, "ok");
     assert.equal(res.truncated, true, "budget bounds must set the aggregate truncation flag");
-    assert.ok(serializedBytes(res) <= CONTEXT_LIMITS.textBudgetBytes, "the ACTUAL serialized response must stay within 24 KiB");
+    assert.ok(serializedBytes(res) <= CTO_CONTEXT_LIMITS.textBudgetBytes, "the ACTUAL serialized response must stay within 24 KiB");
     for (const s of res.sessions) {
       assert.ok(s.id, "emitted sessions always keep their stable id");
       if (s.titleTruncated) {
@@ -244,9 +244,9 @@ test("listSessions: an escape-heavy 30000-newline FIRST title is bounded (or ski
     timeUpdated: T + 90 - i,
   }));
   await withFixture({ sessions: [huge, ...older], messages: [], parts: [] }, async () => {
-    const page1 = await contextProjects({ limit: CONTEXT_LIMITS.sessionsMax });
+    const page1 = await ctoListSessions({ limit: CTO_CONTEXT_LIMITS.sessionsMax });
     assert.equal(page1.status, "ok");
-    assert.ok(serializedBytes(page1) <= CONTEXT_LIMITS.textBudgetBytes, "the ACTUAL serialized response must stay within 24 KiB");
+    assert.ok(serializedBytes(page1) <= CTO_CONTEXT_LIMITS.textBudgetBytes, "the ACTUAL serialized response must stay within 24 KiB");
     assert.equal(page1.truncated, true, "bounding the escape-heavy title is reported");
     const bounded = page1.sessions.find((s) => s.id === "s_nl");
     assert.ok(bounded, "the oversized first item is RETURNED bounded, not dropped");
@@ -258,7 +258,7 @@ test("listSessions: an escape-heavy 30000-newline FIRST title is bounded (or ski
     const seen = new Set();
     let cursor = null;
     for (let page = 0; page < 10; page++) {
-      const res = await contextProjects({ limit: CONTEXT_LIMITS.sessionsMax, cursor });
+      const res = await ctoListSessions({ limit: CTO_CONTEXT_LIMITS.sessionsMax, cursor });
       for (const s of res.sessions) seen.add(s.id);
       cursor = res.nextCursor;
       if (!cursor) break;
@@ -274,10 +274,10 @@ test("around: 40 normal 1000-char messages stay within the serialized budget —
   await withFixture(
     { sessions: [{ id: "s_k", projectId: "prj_a", directory: "/repo-a", timeUpdated: T }], messages, parts },
     async () => {
-      const res = await contextAround({ sessionId: "s_k", messageId: "mk20", before: 9999, after: 9999 });
+      const res = await ctoAround({ sessionId: "s_k", messageId: "mk20", before: 9999, after: 9999 });
       assert.equal(res.status, "ok");
-      assert.equal(res.messages.length, CONTEXT_LIMITS.aroundMessagesMax, "the 40-message cap includes the anchor");
-      assert.ok(serializedBytes(res) <= CONTEXT_LIMITS.textBudgetBytes, "the ACTUAL serialized response (all markers + record overhead) must stay within 24 KiB");
+      assert.equal(res.messages.length, CTO_CONTEXT_LIMITS.aroundMessagesMax, "the 40-message cap includes the anchor");
+      assert.ok(serializedBytes(res) <= CTO_CONTEXT_LIMITS.textBudgetBytes, "the ACTUAL serialized response (all markers + record overhead) must stay within 24 KiB");
       assert.equal(res.truncated, true, "bounding to fit the budget is reported");
       const anchorMsg = res.messages.find((m) => m.anchor === true);
       assert.equal(anchorMsg.id, "mk20");
@@ -316,13 +316,13 @@ test("search: serializer-independent decoded matching — raw JSON \\u00e9, esca
     }
     const { withFixtureDb } = await import("./fixtures/opencodeV2DbFixture.mjs");
     await withFixtureDb(fixture, async () => {
-      const cafe = await contextSearch({ query: "café" });
+      const cafe = await ctoSearch({ query: "café" });
       assert.equal(cafe.hits.length, 1, "a \\u00e9-escaped store must match the decoded query");
       assert.equal(cafe.hits[0].partId, pid("p_cafe"));
-      const slash = await contextSearch({ query: "a/b" });
+      const slash = await ctoSearch({ query: "a/b" });
       assert.equal(slash.hits.length, 1, "an escaped-solidus store must match the decoded query");
       assert.equal(slash.hits[0].partId, pid("p_slash"));
-      const surr = await contextSearch({ query: "\u{1F600} done" });
+      const surr = await ctoSearch({ query: "\u{1F600} done" });
       assert.equal(surr.hits.length, 1, "a surrogate-pair-escaped store must match the decoded query");
       assert.equal(surr.hits[0].partId, pid("p_surr"));
       assert.equal(surr.hits[0].tool.matchedField, "output");
@@ -350,29 +350,29 @@ test("around: a partId anchor reaches evidence beyond the first bounded part rea
     { sessions: [{ id: "s_deep", projectId: "prj_a", directory: "/repo-a", timeUpdated: T }], messages, parts },
     async () => {
       // The search hit exists and names the part beyond the first read.
-      const hit = await contextSearch({ query: "decisive result 51", sessionId: "s_deep" });
+      const hit = await ctoSearch({ query: "decisive result 51", sessionId: "s_deep" });
       assert.equal(hit.hits.length, 1);
       assert.equal(hit.hits[0].partId, pid("p_deep50"));
 
       // WITHOUT the partId anchor: the first bounded read caps at 50 and
       // reports the omission (the gap this contract closes).
-      const plain = await contextAround({ sessionId: "s_deep", messageId: "m_deep", before: 0, after: 0 });
+      const plain = await ctoAround({ sessionId: "s_deep", messageId: "m_deep", before: 0, after: 0 });
       assert.equal(plain.messages[0].partsOmitted, true);
       assert.ok(!plain.messages[0].parts.some((p) => p.partId === pid("p_deep50")), "the 51st part is genuinely beyond the plain bounded read");
 
       // WITH the partId anchor: the decisive tool result is retrievable,
       // centered, without loading all 60 parts.
-      const anchored = await contextAround({ sessionId: "s_deep", messageId: "m_deep", partId: pid("p_deep50"), before: 0, after: 0 });
+      const anchored = await ctoAround({ sessionId: "s_deep", messageId: "m_deep", partId: pid("p_deep50"), before: 0, after: 0 });
       assert.equal(anchored.status, "ok");
       assert.equal(anchored.session.anchorPartId, pid("p_deep50"));
       const decisive = anchored.messages[0].parts.find((p) => p.partId === pid("p_deep50"));
       assert.ok(decisive, "the hit's evidence is fetchable across the part boundary");
       assert.match(decisive.text, /decisive result 51/);
       assert.equal(decisive.tool.name, "bash");
-      assert.ok(anchored.messages[0].parts.length <= CONTEXT_LIMITS.partsPerMessageMax);
+      assert.ok(anchored.messages[0].parts.length <= CTO_CONTEXT_LIMITS.partsPerMessageMax);
 
       // Unknown part reference is honest.
-      const missing = await contextAround({ sessionId: "s_deep", messageId: "m_deep", partId: "p_nope" });
+      const missing = await ctoAround({ sessionId: "s_deep", messageId: "m_deep", partId: "p_nope" });
       assert.equal(missing.status, "reference_expired");
       assert.match(missing.detail, /part p_nope not found/);
     },
@@ -387,7 +387,7 @@ test("around: a partId anchor reaches evidence beyond the first bounded part rea
 test("search: the decision that exists only in the CLOSED child session is found with stable source IDs (U03)", async (t) => {
   if (!hasSqlite) return t.skip("node:sqlite unavailable on this runtime");
   await withFixture(seedRows(), async () => {
-    const res = await contextSearch({ query: "lease-based locking" });
+    const res = await ctoSearch({ query: "lease-based locking" });
     assert.equal(res.status, "ok");
     assert.equal(res.hits.length, 1);
     const hit = res.hits[0];
@@ -399,10 +399,10 @@ test("search: the decision that exists only in the CLOSED child session is found
     assert.match(hit.snippet.match, /lease-based locking/);
     assert.equal(hit.projectMapping, "unmapped");
     // Searching the project must NOT exclude its historical child.
-    const scoped = await contextSearch({ query: "lease-based locking", projectId: "prj_a" });
+    const scoped = await ctoSearch({ query: "lease-based locking", projectId: "prj_a" });
     assert.equal(scoped.hits.length, 1);
     assert.equal(scoped.hits[0].sessionId, "s_child");
-    const other = await contextSearch({ query: "lease-based locking", projectId: "prj_b" });
+    const other = await ctoSearch({ query: "lease-based locking", projectId: "prj_b" });
     assert.deepEqual(other.hits, []);
   });
 });
@@ -410,7 +410,7 @@ test("search: the decision that exists only in the CLOSED child session is found
 test("search: tool evidence is retrievable and its field identified (U05), with tool name/status", async (t) => {
   if (!hasSqlite) return t.skip("node:sqlite unavailable on this runtime");
   await withFixture(seedRows(), async () => {
-    const byOutput = await contextSearch({ query: "42 passing" });
+    const byOutput = await ctoSearch({ query: "42 passing" });
     assert.equal(byOutput.hits.length, 1);
     assert.equal(byOutput.hits[0].kind, "tool");
     assert.equal(byOutput.hits[0].sessionId, "s_child");
@@ -419,7 +419,7 @@ test("search: tool evidence is retrievable and its field identified (U05), with 
     assert.equal(byOutput.hits[0].tool.name, "bash");
     assert.equal(byOutput.hits[0].tool.status, "completed");
     assert.equal(byOutput.hits[0].tool.matchedField, "output");
-    const byInput = await contextSearch({ query: "npm test" });
+    const byInput = await ctoSearch({ query: "npm test" });
     assert.equal(byInput.hits.length, 1);
     assert.equal(byInput.hits[0].tool.matchedField, "input");
   });
@@ -431,11 +431,11 @@ test("search: decoded evidence with quotes/backslashes/newlines stays reachable 
   // a quote as \". The raw-only LIKE pattern (real backslash/quote) missed
   // those — candidate selection must also try the JSON-escaped query form.
   await withFixture(seedRows(), async () => {
-    const winPath = await contextSearch({ query: "C:\\store\\db" });
+    const winPath = await ctoSearch({ query: "C:\\store\\db" });
     assert.equal(winPath.status, "ok");
     assert.equal(winPath.hits.length, 1, "the Windows path literal must match its JSON-escaped storage");
     assert.equal(winPath.hits[0].partId, pid("p_decision"));
-    const quoted = await contextSearch({ query: 'she said "lease it"' });
+    const quoted = await ctoSearch({ query: 'she said "lease it"' });
     assert.equal(quoted.hits.length, 1, "a quoted phrase must match its JSON-escaped storage");
     assert.equal(quoted.hits[0].partId, pid("p_decision"));
   });
@@ -445,7 +445,7 @@ test("search: decoded evidence with quotes/backslashes/newlines stays reachable 
     parts: [{ id: "p_nl", messageId: "m_nl", sessionId: "s_nl", timeCreated: T, data: { type: "text", text: "line1\nline2 secret" } }],
   };
   await withFixture(nlSeed, async () => {
-    const res = await contextSearch({ query: "line1\nline2" });
+    const res = await ctoSearch({ query: "line1\nline2" });
     assert.equal(res.hits.length, 1, "a query containing a real newline must match its JSON-escaped storage");
     assert.equal(res.hits[0].partId, pid("p_nl"));
   });
@@ -474,12 +474,12 @@ test("search: a scan window FULL of discarded candidates advances the cursor and
       parts: [...synthParts, realPart],
     },
     async () => {
-      const page1 = await contextSearch({ query: "needle", sessionId: "s_child" });
+      const page1 = await ctoSearch({ query: "needle", sessionId: "s_child" });
       assert.equal(page1.status, "ok");
       assert.deepEqual(page1.hits, [], "all 800 scanned candidates are discarded by the decoded filter");
       assert.equal(page1.truncated, true, "a full scan window must be reported as cut, never a false clean end");
       assert.ok(page1.nextCursor, "the cursor must advance past the last CONSUMED candidate");
-      const page2 = await contextSearch({ query: "needle", sessionId: "s_child", cursor: page1.nextCursor });
+      const page2 = await ctoSearch({ query: "needle", sessionId: "s_child", cursor: page1.nextCursor });
       assert.equal(page2.hits.length, 1, "the older real match becomes reachable");
       assert.equal(page2.hits[0].partId, pid("p_real"));
       assert.equal(page2.nextCursor, null, "the source is exhausted after it");
@@ -496,14 +496,14 @@ test("search: the 24 KiB returned-text budget is enforced server-side with omitt
     // A 6900-char query matches the 7000-char output runs and makes each
     // snippet span its whole field — cumulative snippets overflow the 24 KiB
     // call budget, so the tail hits must be cut and reported.
-    const res = await contextSearch({ query: "xxx".repeat(2300), limit: CONTEXT_LIMITS.searchHitsMax });
+    const res = await ctoSearch({ query: "xxx".repeat(2300), limit: CTO_CONTEXT_LIMITS.searchHitsMax });
     assert.equal(res.status, "ok");
     const cut = res.hits.find((h) => h.matchTruncated === true);
     assert.ok(cut, "a snippet that does not fit the call budget must be cut and reported");
     assert.equal(cut.tool.matchedField, "output");
     assert.equal(cut.matchSourceBytes, 7000, "omitted-size metadata names the FULL matched field");
     assert.ok(cut.sessionId && cut.messageId && cut.partId, "cut hits keep their stable IDs");
-    assert.ok(serializedBytes(res) <= CONTEXT_LIMITS.textBudgetBytes, "the ACTUAL serialized response must stay within 24 KiB");
+    assert.ok(serializedBytes(res) <= CTO_CONTEXT_LIMITS.textBudgetBytes, "the ACTUAL serialized response must stay within 24 KiB");
     assert.equal(res.truncated, true, "a cut sets the aggregate truncation flag");
   });
   // (b) Many big-output candidates: the hit cap cuts the page and the result
@@ -517,31 +517,31 @@ test("search: the 24 KiB returned-text budget is enforced server-side with omitt
     data: { type: "tool", tool: "bash", state: { status: "completed", output: `xxx-${i}-${bigOutput(6 * 1024)}` } },
   }));
   await withFixture({ sessions: seedRows().sessions, messages: [...seedRows().messages, ...many], parts: [...seedRows().parts, ...manyParts] }, async () => {
-    const res = await contextSearch({ query: "xxx", limit: CONTEXT_LIMITS.searchHitsMax });
+    const res = await ctoSearch({ query: "xxx", limit: CTO_CONTEXT_LIMITS.searchHitsMax });
     assert.equal(res.status, "ok");
     assert.equal(res.truncated, true, "the hit cap cut candidate rows — reported, not silent");
-    assert.equal(res.hits.length, CONTEXT_LIMITS.searchHitsMax);
+    assert.equal(res.hits.length, CTO_CONTEXT_LIMITS.searchHitsMax);
     assert.equal(res.omittedCount, 15, "65 candidates (60 new + 5 seeded big parts) − 50 emitted");
     for (const h of res.hits) {
       assert.equal(h.kind, "tool");
       assert.ok(serializedBytes(h) < 600, "every emitted hit stays bounded (window + fields)");
       assert.ok(h.sessionId && h.messageId && h.partId, "stable IDs intact");
     }
-    assert.ok(serializedBytes(res) <= CONTEXT_LIMITS.textBudgetBytes, "the ACTUAL serialized response must stay within 24 KiB");
+    assert.ok(serializedBytes(res) <= CTO_CONTEXT_LIMITS.textBudgetBytes, "the ACTUAL serialized response must stay within 24 KiB");
   });
 });
 
 test("search: hit limit clamp + keyset cursor pagination over a needle series with zero duplication", async (t) => {
   if (!hasSqlite) return t.skip("node:sqlite unavailable on this runtime");
   await withFixture(seedRows(), async () => {
-    const forced = await contextSearch({ query: "needle", limit: 99999 });
-    assert.ok(forced.hits.length <= CONTEXT_LIMITS.searchHitsMax, "caller limit must be clamped server-side");
+    const forced = await ctoSearch({ query: "needle", limit: 99999 });
+    assert.ok(forced.hits.length <= CTO_CONTEXT_LIMITS.searchHitsMax, "caller limit must be clamped server-side");
 
     const seen = [];
     let cursor = null;
     let pages = 0;
     for (let page = 0; page < 10; page++) {
-      const res = await contextSearch({ query: "needle", sessionId: "s_child", limit: 3, cursor });
+      const res = await ctoSearch({ query: "needle", sessionId: "s_child", limit: 3, cursor });
       pages++;
       for (const h of res.hits) seen.push(h.partId);
       cursor = res.nextCursor;
@@ -557,7 +557,7 @@ test("search: hit limit clamp + keyset cursor pagination over a needle series wi
       Array.from({ length: 7 }, (_, i) => pid(`p_needle${i}`)).sort(),
       "pagination must cover every matching part exactly once",
     );
-    const bad = await contextSearch({ query: "needle", cursor: "%%%not-a-cursor%%%" });
+    const bad = await ctoSearch({ query: "needle", cursor: "%%%not-a-cursor%%%" });
     assert.equal(bad.status, "invalid_input");
   });
 });
@@ -570,7 +570,7 @@ test("search: hit limit clamp + keyset cursor pagination over a needle series wi
 test("around: returns the exact chronological neighborhood with stable IDs, anchor flagged, tool evidence bounded per part", async (t) => {
   if (!hasSqlite) return t.skip("node:sqlite unavailable on this runtime");
   await withFixture(seedRows(), async () => {
-    const res = await contextAround({ sessionId: "s_child", messageId: "mc2", before: 1, after: 1 });
+    const res = await ctoAround({ sessionId: "s_child", messageId: "mc2", before: 1, after: 1 });
     assert.equal(res.status, "ok");
     assert.equal(res.session.projectId, "prj_a");
     assert.equal(res.session.projectMapping, "unmapped");
@@ -586,19 +586,19 @@ test("around: returns the exact chronological neighborhood with stable IDs, anch
     assert.equal(toolMsg.parts[0].tool.name, "bash");
     assert.match(toolMsg.parts[0].text, /42 passing/, "the tool RESULT is the primary evidence (U05)");
     assert.equal(res.messages[0].anchor, false);
-    assert.ok(serializedBytes(res) <= CONTEXT_LIMITS.textBudgetBytes);
+    assert.ok(serializedBytes(res) <= CTO_CONTEXT_LIMITS.textBudgetBytes);
   });
 });
 
 test("around: before/after ZERO is valid (anchor only) and the 40-message cap INCLUDES the anchor", async (t) => {
   if (!hasSqlite) return t.skip("node:sqlite unavailable on this runtime");
   await withFixture(seedRows(), async () => {
-    const zero = await contextAround({ sessionId: "s_child", messageId: "mc2", before: 0, after: 0 });
+    const zero = await ctoAround({ sessionId: "s_child", messageId: "mc2", before: 0, after: 0 });
     assert.equal(zero.status, "ok");
     assert.deepEqual(zero.messages.map((m) => m.id), ["mc2"], "zero neighbors = exactly the anchor, not the default 5");
     assert.equal(zero.truncated, false);
 
-    const oneSide = await contextAround({ sessionId: "s_child", messageId: "mc2", before: 0, after: 2 });
+    const oneSide = await ctoAround({ sessionId: "s_child", messageId: "mc2", before: 0, after: 2 });
     assert.deepEqual(oneSide.messages.map((m) => m.id), ["mc2", "mc3", "mbig0"], "after:0-adjacent asymmetry honored");
 
     // A session with 50 messages: over-asking must fill exactly 40
@@ -608,9 +608,9 @@ test("around: before/after ZERO is valid (anchor only) and the 40-message cap IN
     await withFixture(
       { sessions: [{ id: "s_wide", projectId: "prj_a", directory: "/repo-a", timeUpdated: T }], messages: wideMessages, parts: wideParts },
       async () => {
-        const clamped = await contextAround({ sessionId: "s_wide", messageId: "mw25", before: 9999, after: 9999 });
-        assert.ok(clamped.messages.length <= CONTEXT_LIMITS.aroundMessagesMax, "the 40-message cap includes the anchor");
-        assert.equal(clamped.messages.length, CONTEXT_LIMITS.aroundMessagesMax, "over-asking fills exactly 40 (39 neighbors + anchor)");
+        const clamped = await ctoAround({ sessionId: "s_wide", messageId: "mw25", before: 9999, after: 9999 });
+        assert.ok(clamped.messages.length <= CTO_CONTEXT_LIMITS.aroundMessagesMax, "the 40-message cap includes the anchor");
+        assert.equal(clamped.messages.length, CTO_CONTEXT_LIMITS.aroundMessagesMax, "over-asking fills exactly 40 (39 neighbors + anchor)");
         assert.equal(clamped.messages.filter((m) => m.anchor).length, 1, "the anchor is one of the 40");
         assert.equal(clamped.messages.map((m) => m.id)[0], "mw0", "neighbors reach back to the session start");
         const beforeCount = clamped.messages.filter((m) => Number(m.id.slice(2)) < 25).length;
@@ -628,10 +628,10 @@ test("around: a MB tool output is cut per part with omitted-size metadata, part 
   // (a) The seeded 7 KiB outputs exceed the global 24 KiB budget — the tail
   // of the neighborhood is dropped and counted, the anchor survives.
   await withFixture(seedRows(), async () => {
-    const res = await contextAround({ sessionId: "s_child", messageId: "mc2", before: 0, after: 8 });
+    const res = await ctoAround({ sessionId: "s_child", messageId: "mc2", before: 0, after: 8 });
     assert.equal(res.status, "ok");
     assert.equal(res.truncated, true, "huge outputs exceed the 24 KiB call budget — bounding is reported");
-    assert.ok(serializedBytes(res) <= CONTEXT_LIMITS.textBudgetBytes);
+    assert.ok(serializedBytes(res) <= CTO_CONTEXT_LIMITS.textBudgetBytes);
     assert.ok(res.messages.every((m) => Array.isArray(m.parts)), "every message keeps its stable id and a parts array");
     // Every message keeps its stable ID even when its evidence was dropped;
     // the anchor's own evidence survives (budget priority).
@@ -641,7 +641,7 @@ test("around: a MB tool output is cut per part with omitted-size metadata, part 
     const bigCut = res.messages.flatMap((m) => m.parts).find((p) => p.textTruncated === true && p.textSourceBytes === 7000);
     assert.ok(bigCut, "the big outputs were bounded with omitted-size metadata naming the full field");
     assert.match(anchorMsg.parts[0].text, /lease-based locking/, "the anchor keeps its evidence (budget priority)");
-    assert.ok(serializedBytes(res) <= CONTEXT_LIMITS.textBudgetBytes, "the ACTUAL serialized response must stay within 24 KiB");
+    assert.ok(serializedBytes(res) <= CTO_CONTEXT_LIMITS.textBudgetBytes, "the ACTUAL serialized response must stay within 24 KiB");
   });
   // (b) A MB tool output (per-part cap) and a 60-part message (bounded part
   // read) in a dedicated session, so the budget cannot exhaust first.
@@ -657,21 +657,21 @@ test("around: a MB tool output is cut per part with omitted-size metadata, part 
       parts: [mbPart, ...manyParts],
     },
     async () => {
-      const res = await contextAround({ sessionId: "s_mb", messageId: "m_mb", before: 0, after: 1 });
+      const res = await ctoAround({ sessionId: "s_mb", messageId: "m_mb", before: 0, after: 1 });
       assert.equal(res.status, "ok");
       // MB output: per-part cap with honest omitted-size metadata.
       const mbItem = res.messages[0].parts[0];
       assert.equal(mbItem.partId, pid("p_mb"));
       assert.equal(mbItem.textTruncated, true);
       assert.equal(mbItem.textSourceBytes, 1_000_000);
-      assert.ok(encoder.encode(mbItem.text).length <= CONTEXT_LIMITS.partEvidenceMaxBytes);
+      assert.ok(encoder.encode(mbItem.text).length <= CTO_CONTEXT_LIMITS.partEvidenceMaxBytes);
       // Many parts: the per-message part read is bounded and reported.
       const manyMsg = res.messages[1];
       assert.equal(manyMsg.id, "m_many");
       assert.equal(manyMsg.partsOmitted, true, "a part read past the bound is reported, not silently dropped");
-      assert.ok(manyMsg.parts.length <= CONTEXT_LIMITS.partsPerMessageMax);
+      assert.ok(manyMsg.parts.length <= CTO_CONTEXT_LIMITS.partsPerMessageMax);
       assert.equal(res.truncated, true);
-      assert.ok(serializedBytes(res) <= CONTEXT_LIMITS.textBudgetBytes, "the ACTUAL serialized response must stay within 24 KiB");
+      assert.ok(serializedBytes(res) <= CTO_CONTEXT_LIMITS.textBudgetBytes, "the ACTUAL serialized response must stay within 24 KiB");
     },
   );
 });
@@ -679,15 +679,15 @@ test("around: a MB tool output is cut per part with omitted-size metadata, part 
 test("around: unknown session and unknown message return distinct reference_expired reasons, never a fake result", async (t) => {
   if (!hasSqlite) return t.skip("node:sqlite unavailable on this runtime");
   await withFixture(seedRows(), async () => {
-    const noSession = await contextAround({ sessionId: "ses_nope", messageId: "mc2" });
+    const noSession = await ctoAround({ sessionId: "ses_nope", messageId: "mc2" });
     assert.equal(noSession.supported, true);
     assert.equal(noSession.status, "reference_expired");
     assert.match(noSession.detail, /session ses_nope not found/);
     assert.deepEqual(noSession.messages, []);
-    const noMessage = await contextAround({ sessionId: "s_child", messageId: "msg_nope" });
+    const noMessage = await ctoAround({ sessionId: "s_child", messageId: "msg_nope" });
     assert.equal(noMessage.status, "reference_expired");
     assert.match(noMessage.detail, /message msg_nope not found/);
-    const bad = await contextAround({ sessionId: "", messageId: "mc2" });
+    const bad = await ctoAround({ sessionId: "", messageId: "mc2" });
     assert.equal(bad.status, "invalid_input");
   });
 });
@@ -711,9 +711,9 @@ test("around: compaction removes the INTENDED records — the requested anchor m
     { sessions: [{ id: "s_r", projectId: "prj_a", directory: "/repo-a", timeUpdated: T }], messages, parts },
     async () => {
       const requestedPart = pid("pr_mr7_49");
-      const res = await contextAround({ sessionId: "s_r", messageId: "mr7", partId: requestedPart });
+      const res = await ctoAround({ sessionId: "s_r", messageId: "mr7", partId: requestedPart });
       assert.equal(res.status, "ok");
-      assert.ok(serializedBytes(res) <= CONTEXT_LIMITS.textBudgetBytes, "the ACTUAL serialized response must stay within 24 KiB");
+      assert.ok(serializedBytes(res) <= CTO_CONTEXT_LIMITS.textBudgetBytes, "the ACTUAL serialized response must stay within 24 KiB");
       assert.equal(res.truncated, true, "compaction happened and is reported");
       const anchorMsg = res.messages.find((m) => m.id === "mr7");
       assert.ok(anchorMsg, "the ANCHOR message must survive compaction");
@@ -755,12 +755,12 @@ test("search: object-shaped state.input with alternate stored serializer escapes
     }
     const { withFixtureDb } = await import("./fixtures/opencodeV2DbFixture.mjs");
     await withFixtureDb(fixture, async () => {
-      const cafe = await contextSearch({ query: "café" });
+      const cafe = await ctoSearch({ query: "café" });
       assert.equal(cafe.hits.length, 1, "a nested \u00e9-escaped object input must match the decoded query");
       assert.equal(cafe.hits[0].partId, pid("p_objcafe"));
       assert.equal(cafe.hits[0].tool.matchedField, "input");
       assert.match(cafe.hits[0].snippet.match, /café/);
-      const path = await contextSearch({ query: "C:\\Users\\dev" });
+      const path = await ctoSearch({ query: "C:\\Users\\dev" });
       assert.equal(path.hits.length, 1, "a nested Windows path in an object input must match the decoded query");
       assert.equal(path.hits[0].partId, pid("p_objpath"));
       assert.equal(path.hits[0].tool.matchedField, "input");
@@ -783,13 +783,13 @@ test("around: a single MB output propagates its per-part cut to the aggregate tr
   try {
     const { withFixtureDb } = await import("./fixtures/opencodeV2DbFixture.mjs");
     await withFixtureDb(f, async () => {
-      const res = await contextAround({ sessionId: "s_one", messageId: "m_one", before: 0, after: 0 });
+      const res = await ctoAround({ sessionId: "s_one", messageId: "m_one", before: 0, after: 0 });
       assert.equal(res.status, "ok");
       const item = res.messages[0].parts[0];
       assert.equal(item.textTruncated, true, "the per-part cap flagged the item");
       assert.equal(item.textSourceBytes, 1_000_000);
       assert.equal(res.truncated, true, "the item-level cut MUST propagate to the aggregate flag — no early return may hide it");
-      assert.ok(serializedBytes(res) <= CONTEXT_LIMITS.textBudgetBytes);
+      assert.ok(serializedBytes(res) <= CTO_CONTEXT_LIMITS.textBudgetBytes);
     });
   } finally {
     f.close();
@@ -817,13 +817,13 @@ test("search: the matched atom comes from SQL json_tree — hits beyond every JS
   await withFixture(
     { sessions: [{ id: "s_cap", projectId: "prj_a", directory: "/repo-a", timeUpdated: T }], messages, parts },
     async () => {
-      const res = await contextSearch({ query: "the decisive thirty third scalar" });
+      const res = await ctoSearch({ query: "the decisive thirty third scalar" });
       assert.equal(res.status, "ok");
       assert.equal(res.hits.length, 1, "the true hit beyond every cap is found on this page — no cursor-then-exhaustion");
       assert.equal(res.hits[0].partId, pid("p_cap"));
       assert.equal(res.hits[0].tool.matchedField, "input", "the candidate evidence stays tied to its part+field");
       assert.match(res.hits[0].snippet.match, /thirty third/);
-      const deepRes = await contextSearch({ query: "deeply nested decisive token" });
+      const deepRes = await ctoSearch({ query: "deeply nested decisive token" });
       assert.equal(deepRes.hits.length, 1, "a match beyond the old depth cap is reachable");
       assert.equal(deepRes.hits[0].partId, pid("p_deep"));
       assert.equal(deepRes.hits[0].tool.matchedField, "input");
@@ -851,9 +851,9 @@ test("around: protected anchor text is trimmed only AFTER neighbors are relieved
   await withFixture(
     { sessions: [{ id: "s_tail", projectId: "prj_a", directory: "/repo-a", timeUpdated: T }], messages, parts },
     async () => {
-      const res = await contextAround({ sessionId: "s_tail", messageId: "m_anchor", partId: pid("p_anchor"), before: 25, after: 0 });
+      const res = await ctoAround({ sessionId: "s_tail", messageId: "m_anchor", partId: pid("p_anchor"), before: 25, after: 0 });
       assert.equal(res.status, "ok");
-      assert.ok(serializedBytes(res) <= CONTEXT_LIMITS.textBudgetBytes, "the ACTUAL serialized response must stay within 24 KiB");
+      assert.ok(serializedBytes(res) <= CTO_CONTEXT_LIMITS.textBudgetBytes, "the ACTUAL serialized response must stay within 24 KiB");
       const anchorMsg = res.messages.find((m) => m.id === "m_anchor");
       assert.ok(anchorMsg, "the anchor message survives");
       const anchorPart = anchorMsg.parts.find((p) => p.partId === pid("p_anchor"));
@@ -898,21 +898,21 @@ test("search: eligibility restricts atoms BEFORE first-pick — metadata, reason
     }
     const { withFixtureDb } = await import("./fixtures/opencodeV2DbFixture.mjs");
     await withFixtureDb(fixture, async () => {
-      const txtmeta = await contextSearch({ query: "metadatum-only token" });
+      const txtmeta = await ctoSearch({ query: "metadatum-only token" });
       assert.deepEqual(txtmeta.hits, [], "text-part metadata atoms are not eligible — no hit");
-      const reason = await contextSearch({ query: "reasoning-only token" });
+      const reason = await ctoSearch({ query: "reasoning-only token" });
       assert.deepEqual(reason.hits, [], "reasoning parts are not eligible — no hit");
-      const shared = await contextSearch({ query: "done" });
+      const shared = await ctoSearch({ query: "done" });
       assert.equal(shared.hits.length, 1, "the tool part is found via its REAL output");
       assert.equal(shared.hits[0].partId, pid("p_shadow"));
       assert.equal(shared.hits[0].tool.matchedField, "output", "the metadata atom never shadows the legitimate output");
       assert.match(shared.hits[0].snippet.match, /done/);
       assert.match(shared.hits[0].snippet.pre + shared.hits[0].snippet.match, /real output/, "the snippet comes from state.output, not the metadata");
-      const shadowOnly = await contextSearch({ query: "shadowed" });
+      const shadowOnly = await ctoSearch({ query: "shadowed" });
       assert.deepEqual(shadowOnly.hits, [], "a term only in state.metadata.output is not searchable — declared non-eligible");
-      const summary = await contextSearch({ query: "summary-only token" });
+      const summary = await ctoSearch({ query: "summary-only token" });
       assert.deepEqual(summary.hits, [], "inputSummary is not a descendant of state.input — no hit");
-      const legit = await contextSearch({ query: "npm test", sessionId: "s_elig" });
+      const legit = await ctoSearch({ query: "npm test", sessionId: "s_elig" });
       assert.equal(legit.hits.length, 1, "the legitimate input remains reachable");
       assert.equal(legit.hits[0].partId, pid("p_summary"));
       assert.equal(legit.hits[0].tool.matchedField, "input");
@@ -952,14 +952,14 @@ test("search: descendant eligibility needs the exact prefix AND the boundary —
     }
     const { withFixtureDb } = await import("./fixtures/opencodeV2DbFixture.mjs");
     await withFixtureDb(fixture, async () => {
-      const alone = await contextSearch({ query: "decoy-only token" });
+      const alone = await ctoSearch({ query: "decoy-only token" });
       assert.deepEqual(alone.hits, [], "the same-offset decoy is not an eligible input descendant — no hit");
-      const shared = await contextSearch({ query: "done" });
+      const shared = await ctoSearch({ query: "done" });
       assert.equal(shared.hits.length, 1, "the part is found via its REAL output");
       assert.equal(shared.hits[0].partId, pid("p_real"));
       assert.equal(shared.hits[0].tool.matchedField, "output", "the decoy atom never shadows the legitimate output");
       assert.match(shared.hits[0].snippet.pre + shared.hits[0].snippet.match, /real output/, "the snippet comes from state.output, not the decoy");
-      const toplevel = await contextSearch({ query: "toplevel-only token" });
+      const toplevel = await ctoSearch({ query: "toplevel-only token" });
       assert.deepEqual(toplevel.hits, [], "the EXACT top-level $.metadata.xy.note decoy is ineligible — no hit");
     });
   } finally {
@@ -978,13 +978,13 @@ test("degradation: a missing source answers exactly source_unavailable on a sqli
   try {
     process.env.MANTA_OPENCODE_DB = "/nonexistent/cto-p1a/opencode.db";
     _resetDbHandle();
-    const res = await contextProjects({});
+    const res = await ctoListSessions({});
     assert.equal(res.supported, false);
     assert.equal(res.status, "source_unavailable", "a missing DB file is source_unavailable, distinct from unsupported");
     assert.deepEqual(res.sessions, []);
-    const search = await contextSearch({ query: "x" });
+    const search = await ctoSearch({ query: "x" });
     assert.equal(search.status, "source_unavailable");
-    const around = await contextAround({ sessionId: "s", messageId: "m" });
+    const around = await ctoAround({ sessionId: "s", messageId: "m" });
     assert.equal(around.status, "source_unavailable");
   } finally {
     if (prevDb === undefined) delete process.env.MANTA_OPENCODE_DB;
@@ -1002,13 +1002,13 @@ test("degradation: a runtime without node:sqlite answers exactly unsupported —
   try {
     process.env.MANTA_OPENCODE_DB = "/nonexistent/cto-p1a/opencode.db";
     _resetDbHandle();
-    const res = await contextProjects({});
+    const res = await ctoListSessions({});
     assert.equal(res.supported, false);
     assert.equal(res.status, "unsupported", "no node:sqlite is unsupported even when the DB path is also missing");
     assert.match(res.detail, /node:sqlite/);
-    const search = await contextSearch({ query: "x" });
+    const search = await ctoSearch({ query: "x" });
     assert.equal(search.status, "unsupported");
-    const around = await contextAround({ sessionId: "s", messageId: "m" });
+    const around = await ctoAround({ sessionId: "s", messageId: "m" });
     assert.equal(around.status, "unsupported");
   } finally {
     _setSqliteModuleOverride(null);
@@ -1021,13 +1021,13 @@ test("degradation: a runtime without node:sqlite answers exactly unsupported —
 test("U27: an empty source answers status ok WITH coverage — no fabricated activity claim", async (t) => {
   if (!hasSqlite) return t.skip("node:sqlite unavailable on this runtime");
   await withFixture({}, async () => {
-    const res = await contextProjects({});
+    const res = await ctoListSessions({});
     assert.equal(res.status, "ok");
     assert.deepEqual(res.sessions, []);
     assert.equal(res.coverage.mode, "direct-source");
     assert.equal(res.truncated, false);
     assert.equal(res.nextCursor, null);
-    const search = await contextSearch({ query: "anything" });
+    const search = await ctoSearch({ query: "anything" });
     assert.equal(search.status, "ok");
     assert.deepEqual(search.hits, []);
   });
@@ -1045,9 +1045,9 @@ test("U04: passive reads observe ZERO side effects — no fetch/prompt dispatch,
     await withFixture(seedRows(), async (fixture) => {
       const beforeTables = await tableNames(fixture.dbPath);
       const beforeRows = fixture.rowCount("session_v2") + fixture.rowCount("session_message");
-      assert.equal((await contextProjects({})).status, "ok");
-      assert.equal((await contextSearch({ query: "lease" })).status, "ok");
-      assert.equal((await contextAround({ sessionId: "s_child", messageId: "mc2" })).status, "ok");
+      assert.equal((await ctoListSessions({})).status, "ok");
+      assert.equal((await ctoSearch({ query: "lease" })).status, "ok");
+      assert.equal((await ctoAround({ sessionId: "s_child", messageId: "mc2" })).status, "ok");
       const afterRows = fixture.rowCount("session_v2") + fixture.rowCount("session_message");
       assert.equal(afterRows, beforeRows, "a passive read must leave source row counts unchanged");
       assert.deepEqual(await tableNames(fixture.dbPath), beforeTables, "no table/index may be created in the source DB (no index modification)");
@@ -1058,21 +1058,21 @@ test("U04: passive reads observe ZERO side effects — no fetch/prompt dispatch,
   }
 });
 
-test("contextSearch: a scan that runs out of time budget degrades to truncated + a cursor that resumes (never a hang, never a silent end)", async (t) => {
+test("ctoSearch: a scan that runs out of time budget degrades to truncated + a cursor that resumes (never a hang, never a silent end)", async (t) => {
   if (!hasSqlite) return t.skip("node:sqlite unavailable on this runtime");
   await withFixture(seedRows(), async () => {
-    const starved = await contextSearch({ query: "lease", budgetMs: -1 });
+    const starved = await ctoSearch({ query: "lease", budgetMs: -1 });
     assert.equal(starved.status, "ok");
     assert.equal(starved.truncated, true, "the budget ran out before the history did — said so");
     assert.deepEqual(starved.hits, []);
     assert.equal(typeof starved.nextCursor, "string", "and the rest is reachable");
 
-    const resumed = await contextSearch({ query: "lease", cursor: starved.nextCursor });
+    const resumed = await ctoSearch({ query: "lease", cursor: starved.nextCursor });
     assert.ok(resumed.hits.length >= 1, "resuming from the cursor reads the history that was left");
-    const full = await contextSearch({ query: "lease" });
+    const full = await ctoSearch({ query: "lease" });
     assert.deepEqual(resumed.hits.map((h) => h.partId), full.hits.map((h) => h.partId));
     // a caller can only shorten the budget, never extend it
-    const huge = await contextSearch({ query: "lease", budgetMs: 1e12 });
+    const huge = await ctoSearch({ query: "lease", budgetMs: 1e12 });
     assert.deepEqual(huge.hits.map((h) => h.partId), full.hits.map((h) => h.partId));
   });
 });

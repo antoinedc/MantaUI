@@ -66,14 +66,6 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { lockForStore, mantaControlStore } from "./ctoStores.mjs";
 import { canonicalArgsHash } from "./ctoWork.mjs";
-import {
-  controlError,
-  toControlError,
-  assertNonEmptyString,
-  createProjectIdentityAdapter,
-  defaultObserveOpencodeProjectId,
-} from "./projectIdentity.mjs";
-import { createBoxReadOps, controlToolRegistrar, registerProjectSessionReadTools, remoteGitStatus as defaultGitStatus } from "./boxRead.mjs";
 import { resolveProjectCwd as defaultResolveProjectCwd } from "./projectCwd.mjs";
 import { resolveCwdOrThrow } from "./tmux.mjs";
 import { createSessionUnderAllocator } from "./sessionNaming.mjs";
@@ -88,18 +80,6 @@ import {
 } from "./opencode.mjs";
 import { loadJobs as loadDelegateJobsDefault } from "./delegate.mjs";
 
-// The error vocabulary and the identity surface moved to projectIdentity.mjs (shared with the box's read tools);
-// the CTO's work tools and tests keep importing them from here.
-export {
-  controlError,
-  toControlError,
-  createProjectIdentityAdapter,
-  defaultObserveOpencodeProjectId,
-  resolveProjectIdentity,
-  planCacheAdoption,
-  directoriesNeedingObservation,
-} from "./projectIdentity.mjs";
-
 // Lease TTL for in_flight receipts: these effects are tmux/opencode HTTP
 // calls (seconds), so a 2-minute protection window is generous. An in_flight
 // receipt past its lease means its owner died mid-effect → unknown.
@@ -109,12 +89,39 @@ const RECEIPT_OWNER = "cto-manta-tools";
 
 // Sessions-list bound: the global opencode session enumeration is bounded
 // server-side, truncation always visible.
-export { SESSIONS_LIST_DEFAULT_LIMIT, SESSIONS_LIST_MAX_LIMIT } from "./boxRead.mjs";
+export const SESSIONS_LIST_DEFAULT_LIMIT = 50;
+export const SESSIONS_LIST_MAX_LIMIT = 200;
 
 // tmux-safe session/window names: no whitespace, no "." or ":" (target
 // syntax). tmux would accept more, but these are the names every later
 // `tmux:<sess>:<idx>` target is built from — keep them unambiguous.
 const SAFE_NAME_RE = /^[^\s.:][^\s.:]*$/;
+
+// ---------------------------------------------------------------------------
+// Errors — stable code + retry-safety on every failure (spec §7).
+// ---------------------------------------------------------------------------
+
+export function controlError(code, message, { retrySafe = false, details } = {}) {
+  const error = new Error(message);
+  error.code = code;
+  error.retrySafe = retrySafe;
+  if (details !== undefined) error.details = details;
+  return error;
+}
+
+// Map a raw external (tmux/opencode) error to the stable code set. opencode
+// errors carry `.status` when the HTTP call completed: a definitive 4xx is
+// not retryable, everything else (5xx, network, unknown) is. Anything not
+// carrying a recognizable caller-error shape becomes provider_unavailable.
+// Exported so the §7 `work` family (ctoWorkTools.mjs) maps its raw errors
+// through the SAME one mapper — never a second error-shaping implementation.
+export function toControlError(error) {
+  if (error && error.code && typeof error.retrySafe === "boolean") return error;
+  const message = String(error?.message ?? error);
+  const status = typeof error?.status === "number" ? error.status : null;
+  const retrySafe = status === null || status >= 500 || status === 429;
+  return controlError("provider_unavailable", message, { retrySafe });
+}
 
 // resolveCwdOrThrow's rejection ("working directory does not exist: …") is a
 // caller-target problem, not a provider outage.
@@ -134,6 +141,12 @@ function mapModelResolutionError(error) {
     return controlError("unsupported", message, { retrySafe: false });
   }
   return controlError(`provider_unavailable`, `model catalog unavailable: ${message}`, { retrySafe: true });
+}
+
+function assertNonEmptyString(value, label) {
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw controlError("unsupported", `${label} must be a non-empty string`);
+  }
 }
 
 function assertSafeName(value, label) {
@@ -362,6 +375,353 @@ export function createOperationRunner({
 // below is the single production I/O wrapper.
 // ---------------------------------------------------------------------------
 
+// A persisted identity record's checkout anchor is usable for rebind matching
+// only when it names a SPECIFIC path — never "~" (a window-less session's
+// listProjects fallback) or empty.
+const UNBINDABLE_DIRS = new Set(["", "~"]);
+
+function rebindAnchor(record) {
+  const dir = record?.defaultCwd;
+  return typeof dir === "string" && !UNBINDABLE_DIRS.has(dir) ? dir : null;
+}
+
+// Orphaned = its name matches no live session (a rename moved the session
+// away from the name this record was keyed by).
+function recordIsOrphaned(record, projects) {
+  const name = record?.tmuxSession;
+  return typeof name === "string" && name.length > 0 && !projects.some((p) => p?.tmuxSession === name);
+}
+
+// Repository-identity contradiction (§4.1 failure mode 4): the record's cached
+// opencode project id and a LIVE observation for the same directory both exist
+// and differ → the path now hosts a different repository (remote-less
+// recreation forks the id [PROVEN]; a remote attach migrates it [PROVEN]).
+// A rename plus an identity change observed together is unresolvable from
+// Manta's signals — the rebind is REFUSED, not guessed.
+function rebindContradicted(record, observedId) {
+  return (
+    typeof record?.opencodeProjectId === "string" &&
+    record.opencodeProjectId.length > 0 &&
+    typeof observedId === "string" &&
+    observedId.length > 0 &&
+    observedId !== record.opencodeProjectId
+  );
+}
+
+// Directories the rebind gate could need an opencode project-id observation
+// for: every orphaned record's anchor, plus every live session that matches no
+// record (a first-sight mint may rebind from an orphan anchored there, or may
+// stamp a fresh cache). Bounded; empty in steady state.
+export function directoriesNeedingObservation(projects, records) {
+  const list = Array.isArray(projects) ? projects : [];
+  const recs = Array.isArray(records) ? records : [];
+  const dirs = new Set();
+  for (const r of recs) {
+    const anchor = rebindAnchor(r);
+    if (anchor && recordIsOrphaned(r, list)) dirs.add(anchor);
+  }
+  const named = new Set(recs.map((r) => r?.tmuxSession).filter((n) => typeof n === "string" && n.length > 0));
+  for (const p of list) {
+    const dir = typeof p?.defaultCwd === "string" ? p.defaultCwd : null;
+    if (dir && !UNBINDABLE_DIRS.has(dir) && !named.has(p.tmuxSession)) dirs.add(dir);
+  }
+  return [...dirs];
+}
+
+// First-sight reconcile for a live project that matches NO record: rebind the
+// unique orphaned record anchored at the same checkout (rename recognition,
+// §4.1), else mint a new project. Appends to the persist plan.
+function planAdoptOrMint(project, records, projects, identity, plan) {
+  const dir = typeof project?.defaultCwd === "string" ? project.defaultCwd : null;
+  const observed = dir != null ? identity.observed?.get(dir) ?? null : null;
+  const orphans =
+    dir == null
+      ? []
+      : records.filter((r) => rebindAnchor(r) === dir && recordIsOrphaned(r, projects));
+  if (orphans.length === 1 && !rebindContradicted(orphans[0], observed)) {
+    const orphan = orphans[0];
+    const rebound = {
+      ...orphan,
+      tmuxSession: project.tmuxSession,
+      defaultCwd: dir,
+      ...(observed ? { opencodeProjectId: observed } : {}),
+    };
+    plan.upserts.push(rebound);
+    plan.removes.push(orphan.tmuxSession);
+    return { projectId: orphan.projectId, record: rebound };
+  }
+  const record = {
+    tmuxSession: project.tmuxSession,
+    defaultCwd: dir ?? "",
+    projectId: identity.newId(),
+    ...(observed ? { opencodeProjectId: observed } : {}),
+  };
+  plan.upserts.push(record);
+  return { projectId: record.projectId, record };
+}
+
+// Refresh reconcile for a live project that DOES match a record by name:
+// refresh the cwd cache, mint the id IN PLACE when the record predates the
+// durable key (migration — never a new project), and ADOPT a mismatched
+// opencode id cache (§4.1: "on mismatch, adopt the new value — Manta follows
+// rather than fights").
+function planRefresh(record, project, identity, plan) {
+  const dir = typeof project?.defaultCwd === "string" ? project.defaultCwd : null;
+  const changes = {};
+  let changed = false;
+  if (dir != null && dir !== record.defaultCwd) {
+    changes.defaultCwd = dir;
+    changed = true;
+  }
+  let projectId = record.projectId;
+  if (typeof projectId !== "string" || projectId.length === 0) {
+    projectId = identity.newId();
+    changes.projectId = projectId;
+    changed = true;
+  }
+  const observed = dir != null ? identity.observed?.get(dir) ?? null : null;
+  if (observed && observed !== record.opencodeProjectId) {
+    changes.opencodeProjectId = observed;
+    changed = true;
+  }
+  if (!changed) return { projectId, record };
+  const refreshed = { ...record, ...changes };
+  plan.upserts.push(refreshed);
+  return { projectId, record: refreshed };
+}
+
+/**
+ * THE identity surface (§4.1). Resolves a target that is either a live tmux
+ * session name or a Manta-minted durable `projectId`, and — when an identity
+ * context is supplied — reconciles the config records against live state:
+ * minting on first sight, migrating id-less records in place, rebinding
+ * renamed records, and adopting moved caches. Pure: all I/O arrives via the
+ * injected context.
+ *
+ *   identity = { records, observed?: Map<dir, opencodeProjectId|null>, newId }
+ *
+ * Returns `{ project }` unchanged for a bare call; with a context it returns
+ * `{ project, projectId, record, changed, persistPlan }` where persistPlan is
+ * `{ upserts: [record…], removes: [tmuxSession…] }`.
+ *
+ * Resolution order: exact live name → durable key / stale record name → the
+ * historical case-insensitive guards → target_not_found. The rebind matcher
+ * keys on the CHECKOUT DIRECTORY (the only signal a rename leaves behind) and
+ * refuses on repository-identity contradiction — fail closed, never guessed.
+ */
+export function resolveProjectIdentity(projects, name, identity = null) {
+  if (typeof name !== "string" || name.trim().length === 0) {
+    throw controlError("unsupported", "project must be a non-empty string");
+  }
+  const target = name.trim();
+  const list = Array.isArray(projects) ? projects : [];
+  const exact = list.filter((p) => p?.tmuxSession === target);
+  if (exact.length === 1) {
+    const project = exact[0];
+    if (!identity) return { project };
+    const plan = { upserts: [], removes: [] };
+    const records = Array.isArray(identity.records) ? identity.records : [];
+    const existing = records.find((r) => r?.tmuxSession === project.tmuxSession) ?? null;
+    const reconciled = existing
+      ? planRefresh(existing, project, identity, plan)
+      : planAdoptOrMint(project, records, list, identity, plan);
+    return {
+      project,
+      projectId: reconciled.projectId,
+      record: reconciled.record,
+      changed: plan.upserts.length > 0 || plan.removes.length > 0,
+      persistPlan: plan,
+    };
+  }
+  if (exact.length > 1) {
+    throw controlError("target_ambiguous", `project "${target}" matches ${exact.length} live sessions`);
+  }
+
+  if (identity) {
+    const plan = { upserts: [], removes: [] };
+    const records = Array.isArray(identity.records) ? identity.records : [];
+    // The durable key is authoritative: a projectId match wins over a stale
+    // record-name match (legacy envelopes that still carry a tmux name).
+    const byId = records.filter((r) => typeof r?.projectId === "string" && r.projectId === target);
+    const candidates = byId.length > 0 ? byId : records.filter((r) => r?.tmuxSession === target);
+    if (candidates.length === 1) {
+      const record = candidates[0];
+      // The record may still be live-claimed under its own name — the durable
+      // key resolves straight to it (the common case; nothing to rebind).
+      // planRefresh keeps this path's reconcile identical to a name match.
+      const own = list.filter((p) => p?.tmuxSession === record.tmuxSession);
+      if (own.length === 1) {
+        const reconciled = planRefresh(record, own[0], identity, plan);
+        return {
+          project: own[0],
+          projectId: reconciled.projectId,
+          record: reconciled.record,
+          changed: plan.upserts.length > 0 || plan.removes.length > 0,
+          persistPlan: plan,
+        };
+      }
+      // Orphaned: the rebind matcher. Unclaimed live sessions at the record's
+      // checkout — a session that already carries its OWN record belongs to
+      // that identity, never to this one.
+      const anchor = rebindAnchor(record);
+      // A CONTESTED anchor — more than one orphaned record anchored at the
+      // same checkout — cannot tell which of them the renamed session was.
+      // Whoever resolved first would silently win the checkout; that is a
+      // guess, so fail closed instead (§4.1: the rename rule never guesses).
+      const contested = records.filter((r) => r !== record && rebindAnchor(r) === anchor && recordIsOrphaned(r, list));
+      if (contested.length > 0) {
+        throw controlError(
+          "target_ambiguous",
+          `project "${target}" is keyed to checkout ${anchor}, where ${contested.length + 1} orphaned identity records ` +
+            `anchor the same path (${[record.tmuxSession, ...contested.map((r) => r.tmuxSession)].map((n) => `"${n}"`).join(", ")}) — ` +
+            `which of them renamed is not decidable; re-issue against the live session name`,
+          { retrySafe: false, details: { storedCheckout: anchor } },
+        );
+      }
+      const unclaimed = anchor
+        ? list.filter(
+            (p) =>
+              p?.defaultCwd === anchor &&
+              !records.some((r) => r?.tmuxSession === p.tmuxSession),
+          )
+        : [];
+      if (unclaimed.length === 1) {
+        const observed = identity.observed?.get(anchor) ?? null;
+        if (rebindContradicted(record, observed)) {
+          throw controlError(
+            "target_not_found",
+            `project "${target}" is keyed to checkout ${anchor}, but that path now hosts a different ` +
+              `repository (cached ${record.opencodeProjectId}, observed ${observed}) — a rename observed ` +
+              `together with a repository-identity change is not recoverable; re-issue against the live session`,
+            { retrySafe: false, details: { storedCheckout: anchor, cachedRepositoryId: record.opencodeProjectId, observedRepositoryId: observed } },
+          );
+        }
+        const rebound = {
+          ...record,
+          tmuxSession: unclaimed[0].tmuxSession,
+          defaultCwd: anchor,
+          ...(observed ? { opencodeProjectId: observed } : {}),
+        };
+        plan.upserts.push(rebound);
+        plan.removes.push(record.tmuxSession);
+        return {
+          project: unclaimed[0],
+          projectId: record.projectId,
+          record: rebound,
+          changed: true,
+          persistPlan: plan,
+        };
+      }
+      if (unclaimed.length === 0) {
+        throw controlError(
+          "target_not_found",
+          `project "${target}" is keyed to checkout ${anchor ?? record?.defaultCwd ?? "?"}, which matches no ` +
+            `live session (the checkout may have moved together with the rename, or the session is gone)`,
+          { retrySafe: false, details: { storedCheckout: anchor } },
+        );
+      }
+      throw controlError(
+        "target_ambiguous",
+        `project "${target}" is keyed to checkout ${anchor}, where ${unclaimed.length} live sessions now sit: ` +
+          unclaimed.map((p) => `"${p.tmuxSession}"`).join(", ") + " — refusing to guess which one holds the key",
+        { retrySafe: false, details: { storedCheckout: anchor } },
+      );
+    }
+    if (candidates.length > 1) {
+      throw controlError("target_ambiguous", `project key "${target}" matches ${candidates.length} identity records`);
+    }
+  }
+
+  const ci = list.filter(
+    (p) => typeof p?.tmuxSession === "string" && p.tmuxSession.toLowerCase() === target.toLowerCase(),
+  );
+  if (ci.length === 1) {
+    throw controlError(
+      "target_changed",
+      `project "${target}" was renamed — its current name is "${ci[0].tmuxSession}" ` +
+        `(fail closed; re-issue with the current name)`,
+      { retrySafe: false, details: { currentName: ci[0].tmuxSession } },
+    );
+  }
+  if (ci.length > 1) {
+    throw controlError(
+      "target_ambiguous",
+      `project "${target}" case-insensitively matches ${ci.length} sessions: ` +
+        ci.map((p) => `"${p.tmuxSession}"`).join(", "),
+      { retrySafe: false },
+    );
+  }
+  throw controlError(
+    "target_not_found",
+    `no project named "${target}" exists on this box (targets are never inferred ` +
+      `from the current directory or the first project)`,
+    { retrySafe: false },
+  );
+}
+
+// Cache-adoption plan (§4.1): a live observation that differs from the
+// record's cached opencode id is ADOPTED — opencode has already migrated its
+// sessions; Manta follows rather than fights. Pure.
+export function planCacheAdoption(record, observedOpencodeProjectId) {
+  if (!record || typeof record.tmuxSession !== "string" || record.tmuxSession.length === 0) return null;
+  if (typeof observedOpencodeProjectId !== "string" || observedOpencodeProjectId.length === 0) return null;
+  if (observedOpencodeProjectId === record.opencodeProjectId) return null;
+  return { upserts: [{ ...record, opencodeProjectId: observedOpencodeProjectId }], removes: [] };
+}
+
+// The single I/O wrapper around the identity surface. Loads the config
+// records, observes what the rebind gate could need (bounded — usually zero
+// directories), resolves, and persists the plan. `persist: false` (reads)
+// resolves identically but writes nothing.
+export function createProjectIdentityAdapter({ configGet, observeOpencodeProjectId, persistProjectIdentity, newId }) {
+  return async function resolveProject(projects, target, { persist = true } = {}) {
+    const cfg = await configGet();
+    const records = Array.isArray(cfg?.projects) ? cfg.projects : [];
+    const observed = new Map();
+    for (const dir of directoriesNeedingObservation(projects, records)) {
+      let value = null;
+      try {
+        value = await observeOpencodeProjectId(dir);
+      } catch {
+        value = null;
+      }
+      observed.set(dir, value);
+    }
+    const outcome = resolveProjectIdentity(projects, target, { records, observed, newId });
+    if (persist && outcome.changed && outcome.persistPlan) {
+      await persistProjectIdentity(outcome.persistPlan);
+    }
+    // Cache adoption for the RESOLVED project: the rebind gate observes only
+    // orphan candidates, so a name-matched record's stale cache refreshes
+    // here — one bounded read, persisted only on mismatch.
+    if (persist && outcome.project && outcome.record) {
+      const dir = outcome.project.defaultCwd;
+      if (typeof dir === "string" && dir.length > 0) {
+        let live = null;
+        try {
+          live = await observeOpencodeProjectId(dir);
+        } catch {
+          live = null;
+        }
+        const adoption = planCacheAdoption(outcome.record, live);
+        if (adoption) await persistProjectIdentity(adoption);
+      }
+    }
+    return outcome;
+  };
+}
+
+// Production default observer: the read-only opencode DB lookup by directory.
+// Null on any failure — an unobservable id never blocks or guesses. Exported
+// so the work family composes the SAME default (one observer, one semantics).
+export async function defaultObserveOpencodeProjectId(directory) {
+  try {
+    return await (await import("./opencodeDb.mjs")).lookupProjectIdByDirectory(directory);
+  } catch {
+    return null;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Control-record + receipt store plumbing — same shape as ctoWork's envelope
 // adapter: load-strict under the shared per-path lock (one mutex per real
@@ -538,19 +898,107 @@ export function createCtoMantaControl({
 
 
   // -------------------------------------------------------------------------
-  // Shared read primitives and the reads themselves: ONE implementation, boxRead.mjs — fed with this store's control
-  // records so the archive flag / model override / revision keep showing (reads ONLY — no dispatch downstream).
+  // Shared read primitives (reads ONLY — no dispatch anywhere downstream)
   // -------------------------------------------------------------------------
-  const reads = createBoxReadOps({
-    listProjects,
-    listSessions,
-    configGet,
-    gitStatus,
-    now,
-    resolveProject,
-    readControl: () => withControl(store, (d) => ({ save: null, value: d })),
-  });
-  const { liveProjects, sessionItems, sessionSummary, resolveSession, isDirty, projectsList, projectsInspect, sessionsList, sessionsInspect, sessionsUsage } = reads;
+
+  async function liveProjects() {
+    return listProjects();
+  }
+
+  function projectRow(project, data) {
+    const record = data ? projectRecordOf(data, project.tmuxSession) : null;
+    return {
+      name: project.tmuxSession,
+      cwd: project.defaultCwd,
+      attached: !!project.attached,
+      mantaOwned: !!project.mantaOwned,
+      windows: (project.windows ?? []).map((w) => ({
+        index: w.index,
+        name: w.name,
+        chat: typeof w.opencodeSessionId === "string" && !!w.opencodeSessionId,
+        sessionID: w.opencodeSessionId ?? null,
+        owner: w.owner ?? "user",
+        worktreePath: w.worktreePath ?? null,
+      })),
+      archived: record ? record.archived === true : false,
+      control: record ? { revision: record.revision, archived: record.archived === true, archivedAt: record.archivedAt ?? null } : null,
+    };
+  }
+
+  function isDirty(porcelain) {
+    return String(porcelain ?? "")
+      .split("\n")
+      .some((line) => line.trim().length > 0);
+  }
+
+  // Live window holding an opencode session, or null.
+  function liveWindowFor(projects, sessionId) {
+    for (const p of projects) {
+      for (const w of p?.windows ?? []) {
+        if (w?.opencodeSessionId === sessionId) return { project: p, window: w };
+      }
+    }
+    return null;
+  }
+
+  // The global session enumeration (one bounded opencode call). Returns
+  // `{ ok, items }`; ok:false means the source is unavailable — callers that
+  // NEED existence proof throw provider_unavailable (fail closed).
+  async function sessionItems() {
+    try {
+      const items = await listSessions();
+      return { ok: true, items: Array.isArray(items) ? items : [] };
+    } catch (error) {
+      return { ok: false, error: toControlError(error) };
+    }
+  }
+
+  function sessionSummary(item) {
+    if (!item) return null;
+    return {
+      title: typeof item?.title === "string" ? item.title : null,
+      cost: typeof item?.cost === "number" ? item.cost : null,
+      tokens: item?.tokens ?? null,
+      updated: item?.time?.updated ?? null,
+      directory: typeof item?.directory === "string" ? item.directory : null,
+      model: item?.info?.providerID && item?.info?.modelID ? `${item.info.providerID}/${item.info.modelID}` : null,
+    };
+  }
+
+  // Resolve a session across all three sources (live window, opencode item,
+  // control record). Exists in NONE → target_not_found. When the opencode
+  // enumeration is unavailable and the session is not provably known
+  // otherwise, fail closed with provider_unavailable.
+  async function resolveSession(sessionId) {
+    assertNonEmptyString(sessionId, "session");
+    const projects = await liveProjects();
+    const live = liveWindowFor(projects, sessionId);
+    const data = await withControl(store, (d) => ({ save: null, value: d }));
+    const record = data.sessions?.[sessionId] ?? null;
+    if (live || record) {
+      const { ok, items, error } = await sessionItems();
+      const item = ok ? items.find((s) => s?.id === sessionId) ?? null : null;
+      if (!ok && !live) {
+        // A control-record-only session with no opencode proof: the record
+        // may predate a deletion. Surface the source failure, not a guess.
+        throw controlError("provider_unavailable", `cannot verify session "${sessionId}": ${error.message}`, { retrySafe: true });
+      }
+      return { sessionId, live, record, item, projects };
+    }
+    const { ok, items, error } = await sessionItems();
+    if (!ok) {
+      throw controlError("provider_unavailable", `cannot verify session "${sessionId}": ${error.message}`, { retrySafe: true });
+    }
+    const item = items.find((s) => s?.id === sessionId) ?? null;
+    if (!item) {
+      throw controlError(
+        "target_not_found",
+        `no session "${sessionId}" is live, recorded, or present in opencode history`,
+        { retrySafe: false },
+      );
+    }
+    return { sessionId, live: null, record: null, item, projects };
+  }
 
   // Model/effort validation → the durable override shape. A caller-named
   // model is matched against the box's model catalog (the same shared fuzzy
@@ -583,6 +1031,39 @@ export function createCtoMantaControl({
   // -------------------------------------------------------------------------
   // projects family
   // -------------------------------------------------------------------------
+
+  async function projectsList({ query, includeArchived = true } = {}) {
+    const projects = await liveProjects();
+    const data = await withControl(store, (d) => ({ save: null, value: d }));
+    let rows = projects.map((p) => projectRow(p, data));
+    if (typeof query === "string" && query.trim()) {
+      const q = query.trim().toLowerCase();
+      rows = rows.filter((r) => r.name.toLowerCase().includes(q) || String(r.cwd ?? "").toLowerCase().includes(q));
+    }
+    if (!includeArchived) rows = rows.filter((r) => !r.archived);
+    return {
+      ok: true,
+      data: {
+        projects: rows,
+        total: rows.length,
+        observedAt: new Date(now()).toISOString(),
+        identity: "tmux-session", // the PROVEN Manta-side identity (see header)
+      },
+    };
+  }
+
+  async function projectsInspect({ project } = {}) {
+    const projects = await liveProjects();
+    const { project: resolved } = await resolveProject(projects, project, { persist: false });
+    const data = await withControl(store, (d) => ({ save: null, value: d }));
+    let dirty = null;
+    try {
+      dirty = isDirty(await gitStatus(resolved.defaultCwd));
+    } catch {
+      dirty = null; // non-git dir or git missing — visible as null, never a guess
+    }
+    return { ok: true, data: { ...projectRow(resolved, data), git: { dirty } } };
+  }
 
   async function projectsCreate(input) {
     return runOperation({
@@ -826,6 +1307,108 @@ export function createCtoMantaControl({
   // -------------------------------------------------------------------------
   // sessions family
   // -------------------------------------------------------------------------
+
+  async function sessionsList({ project, includeArchived = true, limit = SESSIONS_LIST_DEFAULT_LIMIT } = {}) {
+    const bounded = Math.max(1, Math.min(SESSIONS_LIST_MAX_LIMIT, Math.floor(Number(limit) || SESSIONS_LIST_DEFAULT_LIMIT)));
+    const projects = await liveProjects();
+    const data = await withControl(store, (d) => ({ save: null, value: d }));
+    const { ok, items } = await sessionItems();
+    const itemsById = new Map(ok ? items.filter((s) => s?.id).map((s) => [s.id, s]) : []);
+    let rows = [];
+    const seen = new Set();
+    for (const p of projects) {
+      for (const w of p?.windows ?? []) {
+        if (typeof w?.opencodeSessionId !== "string" || !w.opencodeSessionId) continue;
+        seen.add(w.opencodeSessionId);
+        rows.push({ sessionId: w.opencodeSessionId, project: p.tmuxSession, windowIndex: w.index, windowName: w.name, live: true });
+      }
+    }
+    for (const [sessionId, record] of Object.entries(data.sessions ?? {})) {
+      if (seen.has(sessionId)) {
+        const row = rows.find((r) => r.sessionId === sessionId);
+        row.archived = record.archived === true;
+        continue;
+      }
+      rows.push({ sessionId, project: record.window?.project ?? null, windowIndex: record.window?.windowIndex ?? null, windowName: null, live: false, archived: record.archived === true });
+    }
+    for (const item of itemsById.values()) {
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      rows.push({ sessionId: item.id, project: null, windowIndex: null, windowName: null, live: false, archived: false });
+    }
+    rows = rows.map((r) => {
+      const record = data.sessions?.[r.sessionId] ?? null;
+      const summary = sessionSummary(itemsById.get(r.sessionId));
+      return {
+        sessionID: r.sessionId,
+        project: r.project ?? null,
+        windowIndex: r.windowIndex ?? null,
+        windowName: r.windowName ?? null,
+        live: !!r.live,
+        archived: r.archived === true || (record ? record.archived === true : false),
+        model: record?.model ?? null,
+        revision: record?.revision ?? null,
+        title: summary?.title ?? null,
+      };
+    });
+    if (project !== undefined) {
+      const { project: resolved } = await resolveProject(projects, project, { persist: false });
+      rows = rows.filter((r) => r.project === resolved.tmuxSession);
+    }
+    if (!includeArchived) rows = rows.filter((r) => !r.archived);
+    rows.sort((a, b) => (a.live === b.live ? a.sessionID.localeCompare(b.sessionID) : a.live ? -1 : 1));
+    return {
+      ok: true,
+      data: {
+        sessions: rows.slice(0, bounded),
+        total: rows.length,
+        truncated: rows.length > bounded,
+        observedAt: new Date(now()).toISOString(),
+        identity: "tmux-session",
+      },
+    };
+  }
+
+  async function sessionsInspect({ session } = {}) {
+    const resolved = await resolveSession(session);
+    const data = await withControl(store, (d) => ({ save: null, value: d }));
+    const record = data.sessions?.[resolved.sessionId] ?? null;
+    const summary = sessionSummary(resolved.item);
+    return {
+      ok: true,
+      data: {
+        sessionID: resolved.sessionId,
+        project: resolved.live?.project.tmuxSession ?? record?.window?.project ?? null,
+        windowIndex: resolved.live?.window.index ?? record?.window?.windowIndex ?? null,
+        windowName: resolved.live?.window.name ?? null,
+        owner: resolved.live?.window.owner ?? null,
+        worktreePath: resolved.live?.window.worktreePath ?? null,
+        live: !!resolved.live,
+        archived: record ? record.archived === true : false,
+        revision: record?.revision ?? null,
+        model: record?.model ?? null,
+        title: summary?.title ?? null,
+        directory: summary?.directory ?? null,
+        cost: summary?.cost ?? null,
+        tokens: summary?.tokens ?? null,
+        updated: summary?.updated ?? null,
+      },
+    };
+  }
+
+  async function sessionsUsage({ session } = {}) {
+    const resolved = await resolveSession(session);
+    const summary = sessionSummary(resolved.item);
+    return {
+      ok: true,
+      data: {
+        sessionID: resolved.sessionId,
+        cost: summary?.cost ?? null,
+        tokens: summary?.tokens ?? null,
+        updated: summary?.updated ?? null,
+      },
+    };
+  }
 
   async function sessionsCreate(input) {
     return runOperation({
@@ -1239,6 +1822,20 @@ function lazyLocal() {
   return new Proxy({}, { get: (_t, prop) => async (...args) => (await import("./local.mjs"))[prop](...args) });
 }
 
+// Default git porcelain reader — matches the engine's gitStatus dep contract
+// (porcelain stdout string; a non-git dir or missing git yields "").
+function defaultGitStatus(cwd) {
+  return new Promise((resolve, reject) => {
+    execFile("git", ["-C", cwd, "status", "--porcelain"], { timeout: 10_000 }, (error, stdout) => {
+      if (error) {
+        reject(new Error(error.stderr?.trim() || error.message));
+        return;
+      }
+      resolve(String(stdout ?? ""));
+    });
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Tool registration — the production composition boundary. Each operation is
 // ONE tool with an ACTION-SPECIFIC params schema (discriminated by the family
@@ -1247,11 +1844,44 @@ function lazyLocal() {
 // same rule the `watch` tool already established).
 // ---------------------------------------------------------------------------
 
+const READ_TOOLS = new Set(["projects_list", "projects_inspect", "sessions_list", "sessions_inspect", "sessions_usage"]);
+
 export function registerCtoMantaControlTools(register, control) {
-  registerProjectSessionReadTools(register, control);
-  const def = controlToolRegistrar(register, "confirm");
+  const def = (name, description, params, run) =>
+    register({
+      name,
+      description,
+      params,
+      mode: READ_TOOLS.has(name) ? "auto" : "confirm",
+      run: async (_ctx, args) => {
+        try {
+          return await run(args ?? {});
+        } catch (error) {
+          const err = toControlError(error);
+          return { ok: false, code: err.code, retrySafe: err.retrySafe, error: err.message };
+        }
+      },
+    });
 
+  def(
+    "projects_list",
+    "List the box's projects (a project IS a tmux session: name + resolved cwd — the proven Manta-side identity). " +
+      "Per project: cwd, windows (chat flag, opencode session id, owner user/job), archived flag, mantaOwned. " +
+      "Optional substring query; includeArchived:false hides archived. Read-only.",
+    {
+      query: { type: "string", description: "Optional substring filter on name/cwd." },
+      includeArchived: { type: "boolean", description: "Include archived projects (default true)." },
+    },
+    (args) => control.projectsList(args),
+  );
 
+  def(
+    "projects_inspect",
+    "Inspect ONE project by its exact tmux session name: windows with stamps, control record (revision, archived), " +
+      "git dirty state. Fails CLOSED on unknown/renamed/ambiguous names — never infers a target. Read-only.",
+    { project: { type: "string", description: "The exact tmux session name." } },
+    (args) => control.projectsInspect(args),
+  );
 
   def(
     "projects_create",
@@ -1304,8 +1934,32 @@ export function registerCtoMantaControlTools(register, control) {
     (args) => control.projectsRemove(args),
   );
 
+  def(
+    "sessions_list",
+    "List sessions: live chat windows (by project), control-record sessions (created bare / archived), and the " +
+      "opencode enumeration — with the durable model override, archived flag and title. Optional project filter. Read-only.",
+    {
+      project: { type: "string", description: "Optional exact project (tmux session) filter." },
+      includeArchived: { type: "boolean", description: "Include archived sessions (default true)." },
+      limit: { type: "number", description: "Max rows (default 50, max 200); truncated flag when cut." },
+    },
+    (args) => control.sessionsList(args),
+  );
 
+  def(
+    "sessions_inspect",
+    "Inspect ONE session: project/window placement, durable model override, archive/revision state, title, cost and " +
+      "token totals. Read-only.",
+    { session: { type: "string", description: "The opencode session id." } },
+    (args) => control.sessionsInspect(args),
+  );
 
+  def(
+    "sessions_usage",
+    "Per-session cost and token totals (input/output) as opencode reports them. Read-only.",
+    { session: { type: "string", description: "The opencode session id." } },
+    (args) => control.sessionsUsage(args),
+  );
 
   def(
     "sessions_create",

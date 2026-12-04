@@ -23,28 +23,12 @@
 // issues that consume them; this layer only fixes the durability contract.
 
 import { readFileSync, existsSync, readdirSync } from "node:fs";
-import { readFile, writeFile, appendFile, mkdir, rm, readdir, stat } from "node:fs/promises";
+import { readFile, writeFile, appendFile, mkdir, rm, readdir, stat, rename } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { statePath } from "../shared/paths.mjs";
 import { readJsonSync, writeJsonAtomic, createMutex } from "./jsonStore.mjs";
 import { startPoller } from "./startPoller.mjs";
-import {
-  CURRENT_VERSION,
-  MIGRATIONS,
-  migrateStore,
-  readJson,
-  defaultPayload,
-  createJsonStore,
-  lockForStore,
-  patchStore,
-  createQuarantinedJsonStore,
-} from "./storeKit.mjs";
-import { internalSessionsStore } from "./internalSessions.mjs";
-
-// The generic storage kit lives in storeKit.mjs (shared with endpoint health, endpoint
-// attempts and internal sessions); the CTO stores keep importing it from here.
-export { CURRENT_VERSION, MIGRATIONS, migrateStore, createJsonStore, lockForStore, patchStore, createQuarantinedJsonStore, internalSessionsStore };
 
 const MODE = 0o600;
 const DAY_MS = 86_400_000;
@@ -57,11 +41,66 @@ export function ctoPath(...parts) {
   return statePath("cto", ...parts);
 }
 
+// ---------------------------------------------------------------------------
+// Schema versioning (§13.2)
+// ---------------------------------------------------------------------------
+
+export const CURRENT_VERSION = 1;
+
+// Forward-migration table: `{ [fromVersion]: (payload) => payload }`. Migrates
+// a payload one version at a time from its stored `v` up to CURRENT_VERSION.
+// Empty today (v1 is the first schema); later schema bumps register a step
+// here plus a unit test. The harness is what this issue ships.
+export const MIGRATIONS = Object.freeze({});
+
+/**
+ * Validate + forward-migrate a store payload. Returns the (possibly migrated)
+ * payload. Throws naming the store (per §13.2) when:
+ *   - `v` is newer than CURRENT_VERSION (never silently truncate), or
+ *   - `v` is present but not a positive integer, or
+ *   - a migration step is missing for a stored version.
+ * A payload with no `v` is treated as v1.
+ */
+export function migrateStore(name, data) {
+  if (data === null || data === undefined) return data;
+  const rawV = data && typeof data === "object" && "v" in data ? data.v : 1;
+  if (typeof rawV !== "number" || !Number.isInteger(rawV) || rawV < 1) {
+    throw new Error(
+      `store "${name}" has invalid schema version ${JSON.stringify(data.v)} (expected a positive integer)`,
+    );
+  }
+  if (rawV > CURRENT_VERSION) {
+    throw new Error(
+      `store "${name}" has schema version ${rawV}, which is newer than the supported version ` +
+        `${CURRENT_VERSION} — refusing to read (never silently truncate)`,
+    );
+  }
+  let migrated = data;
+  for (let v = rawV; v < CURRENT_VERSION; v++) {
+    const step = MIGRATIONS[v];
+    if (!step) {
+      throw new Error(`store "${name}": no migration path from schema version ${v}`);
+    }
+    migrated = step(migrated);
+  }
+  return migrated;
+}
 
 // ---------------------------------------------------------------------------
 // Small shared helpers
 // ---------------------------------------------------------------------------
 
+async function readJson(path, fallback) {
+  try {
+    return JSON.parse(await readFile(path, "utf-8"));
+  } catch {
+    return fallback;
+  }
+}
+
+function defaultPayload() {
+  return { v: CURRENT_VERSION };
+}
 
 // Blocks path traversal through user-supplied store ids (project, tool,
 // rollup/digest id). Rollups validate `level` separately against the closed set.
@@ -74,38 +113,101 @@ function assertSafeName(value, label) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Single-file JSON stores (atomic jsonStore writes, mode 0600)
+// ---------------------------------------------------------------------------
 
-export const inboxStore = createJsonStore("inbox", ctoPath("inbox.json"));
+// A strict store's parsed payload must be a JSON OBJECT: a top-level null,
+// array or string is CORRUPTION (fail loudly naming the store), never the
+// store's empty/default value — silently reading `null` as "unbound" would
+// let a caller create a duplicate durable resource (P3a1 review blocker 5).
+// Only a MISSING file initializes the default payload.
+function parseStrictStorePayload(name, parsed) {
+  if (parsed === null || Array.isArray(parsed) || typeof parsed !== "object") {
+    const kind = parsed === null ? "null" : Array.isArray(parsed) ? "array" : typeof parsed;
+    throw new Error(`store "${name}" payload is corrupt (top-level ${kind}) — refusing to read`);
+  }
+  return parsed;
+}
+
+function createCtoJsonStore(name, path, { strict = false } = {}) {
+  return {
+    name,
+    path,
+    stamp: async () => {
+      try {
+        const s = await stat(path);
+        return `${s.ino}:${s.size}:${s.mtimeMs}:${s.ctimeMs}`;
+      } catch (error) {
+        if (error.code === "ENOENT") return "missing";
+        throw error;
+      }
+    },
+    migrate: (data) => migrateStore(name, data),
+    loadSync: () => {
+      if (strict) {
+        try {
+          return migrateStore(name, parseStrictStorePayload(name, JSON.parse(readFileSync(path, "utf-8"))));
+        } catch (error) {
+          if (error.code === "ENOENT") return defaultPayload();
+          throw error;
+        }
+      }
+      const raw = readJsonSync(path, null);
+      return raw === null ? defaultPayload() : migrateStore(name, raw);
+    },
+    load: async () => {
+      if (strict) {
+        try {
+          return migrateStore(name, parseStrictStorePayload(name, JSON.parse(await readFile(path, "utf-8"))));
+        } catch (error) {
+          if (error.code === "ENOENT") return defaultPayload();
+          throw error;
+        }
+      }
+      const raw = await readJson(path, null);
+      return raw === null ? defaultPayload() : migrateStore(name, raw);
+    },
+    save: async (data) => {
+      await writeJsonAtomic(path, JSON.stringify({ ...data, v: CURRENT_VERSION }, null, 2), {
+        mode: MODE,
+      });
+    },
+  };
+}
+
+export const inboxStore = createCtoJsonStore("inbox", ctoPath("inbox.json"));
 // BET-1516 (§9.1): the pending-findings queue — a blocker (an inbox blocker
 // note, or a worker ask promoted past the §10.3 threshold) waits here to
 // ENTER THE PIPELINE on the next engine tick, instead of riding evidence only
 // at a rollup-close breakpoint (the §9.2-v2 bypass). Payload shape:
 // `{ findings: [...] }`, drained to empty by the engine's card tick; the
 // retention rule below only bounds undrained residue.
-export const findingsStore = createJsonStore("findings", ctoPath("findings.json"));
+export const findingsStore = createCtoJsonStore("findings", ctoPath("findings.json"));
 // BET-1517 (§9.1/§9.2): the resolution-plan store — the TRIAGE stage's output.
 // Payload shape: `{ records: { <findingId>: { findingId, finding, plans,
 // triagedAt } } }` keyed by content-hash finding id, so a re-triage of the
 // same finding UPSERTS instead of appending. Owned by ctoTriage.mjs; the gate
 // stage (later issue) consumes records from here.
-export const plansStore = createJsonStore("plans", ctoPath("plans.json"));
-export const cardsStore = createJsonStore("cards", ctoPath("cards.json"));
-export const profileStore = createJsonStore("profile", ctoPath("profile.json"));
-export const journalStore = createJsonStore("journal", ctoPath("journal.json"));
-export const toolRegistryStore = createJsonStore("tool-registry", ctoPath("tool-registry.json"));
-export const toolUsageStore = createJsonStore("tool-usage", ctoPath("tool-usage.json"));
-export const verdictsStore = createJsonStore("verdicts", ctoPath("verdicts.json"));
-export const budgetStore = createJsonStore("budget", ctoPath("budget.json"));
+export const plansStore = createCtoJsonStore("plans", ctoPath("plans.json"));
+export const cardsStore = createCtoJsonStore("cards", ctoPath("cards.json"));
+export const profileStore = createCtoJsonStore("profile", ctoPath("profile.json"));
+export const journalStore = createCtoJsonStore("journal", ctoPath("journal.json"));
+export const toolRegistryStore = createCtoJsonStore("tool-registry", ctoPath("tool-registry.json"));
+export const toolUsageStore = createCtoJsonStore("tool-usage", ctoPath("tool-usage.json"));
+export const verdictsStore = createCtoJsonStore("verdicts", ctoPath("verdicts.json"));
+export const budgetStore = createCtoJsonStore("budget", ctoPath("budget.json"));
 // BET-1398 standing-query watchers (supersedes the cto.json watcher poller).
 // Payload shape: `{ watchers: [{ id, patternSignature, predicate, source,
 // created, lastHit, hits, retired? }] }`. Owned by ctoWatchers.mjs.
-export const watchersStore = createJsonStore("watchers", ctoPath("watchers.json"));
-export const engineStateStore = createJsonStore("engine-state", ctoPath("engine-state.json"));
+export const watchersStore = createCtoJsonStore("watchers", ctoPath("watchers.json"));
+export const engineStateStore = createCtoJsonStore("engine-state", ctoPath("engine-state.json"));
 // Ownership tombstones are never swept: deleting a session is not permission
 // to reinterpret a late event as human activity. Corrupt/unreadable = fail closed.
+export const internalSessionsStore = createCtoJsonStore("internal-sessions", ctoPath("internal-sessions.json"), { strict: true });
 // Independent of registry transactions: reserve before spend, persist results
 // before cards/registry writes. A failed scan cannot erase a model attempt.
-export const toolClassificationStore = createJsonStore("tool-classification", ctoPath("tool-classification.json"), { strict: true });
+export const toolClassificationStore = createCtoJsonStore("tool-classification", ctoPath("tool-classification.json"), { strict: true });
 // (BET-1518) the trust ladder's trust.json store is deleted with the ladder —
 // calibration.json replaced it (§9.5, below).
 // BET-1519: the §9.4 cto.resolve ledger — one entry per plan execution
@@ -118,19 +220,19 @@ export const toolClassificationStore = createJsonStore("tool-classification", ct
 // by scanning rows, so a re-triage can never re-arm the cap. Owned by the
 // executor driver (ctoAct.mjs) and read by the §14-7 health rows. Readers
 // tolerate the bare `{ v: 1 }` default payload (entries ?? []).
-export const resolveStore = createJsonStore("resolve", ctoPath("resolve.json"));
+export const resolveStore = createCtoJsonStore("resolve", ctoPath("resolve.json"));
 // BET-1521: the §9.5 calibration store — per-class last-30 outcome windows
 // (`{ classes: { <cls>: { successes, outcomes } } }`), Beta(1,1) prior.
 // Owned by the gate/calibration engine (BET-1518); read by the §10.5
 // calibration table. Readers tolerate the bare `{ v: 1 }` default.
-export const calibrationStore = createJsonStore("calibration", ctoPath("calibration.json"));
+export const calibrationStore = createCtoJsonStore("calibration", ctoPath("calibration.json"));
 // P3a1 (unified-cto-spec §3.1): the durable singleton CTO conversation
 // binding — binding generation, current/previous session ids, and the
 // reserve-before-create operation marker that recovers a role session whose
 // create landed but whose bind was lost to a crash. Strict: a corrupt
 // binding must fail loudly — silently reading it as "unbound" would create
 // a duplicate role session.
-export const bindingStore = createJsonStore("binding", ctoPath("binding.json"), { strict: true });
+export const bindingStore = createCtoJsonStore("binding", ctoPath("binding.json"), { strict: true });
 // P3a2 (unified-cto-spec §8.3): the durable CTO conversation admission queue
 // — one record per submitted prompt (human or background), its stable event
 // ID + canonical request hash persisted BEFORE any send, and the
@@ -140,14 +242,14 @@ export const bindingStore = createJsonStore("binding", ctoPath("binding.json"), 
 // loudly — the corrupt file is never silently reset or overwritten (a
 // missing file still initializes the default). Per-record shape is
 // additionally validated by ctoAdmission's normalizeAdmissionPayload.
-export const admissionStore = createJsonStore("admission", ctoPath("admission.json"), { strict: true });
+export const admissionStore = createCtoJsonStore("admission", ctoPath("admission.json"), { strict: true });
 // P4 (unified-cto-spec §7): the `projects` + `sessions` control families'
 // durable bookkeeping — per-resource control records (archive flags, the
 // server-owned model/effort override, revisions) and the operation receipts
 // that make every mutation idempotent. Owned by ctoMantaTools.mjs. STRICT:
 // a corrupt payload fails loudly — silently reading it as empty would break
 // receipt replay (double-executing an external effect).
-export const mantaControlStore = createJsonStore("manta-control", ctoPath("manta-control.json"), { strict: true });
+export const mantaControlStore = createCtoJsonStore("manta-control", ctoPath("manta-control.json"), { strict: true });
 
 // ---------------------------------------------------------------------------
 // BET-1425 engine-state write hygiene, generalized in BET-1464 (defect 3) —
@@ -180,6 +282,59 @@ export const mantaControlStore = createJsonStore("manta-control", ctoPath("manta
 // byte-identical regeneration from touching the file at all.
 // ---------------------------------------------------------------------------
 
+// One mutex per store path (BET-1464 defect 3): the five CTO writer files
+// (cards/watchers/trust/budget/tool-registry) each serialize on their own
+// key. Keyed by the real path so two wrapper instances around the same file
+// still serialize; injected test stores without a path fall back to the
+// object identity (over-serialization is always safe, under-serialization
+// is not).
+//
+// Exported (P2a, unified-cto-spec §8.1): ctoWork.mjs builds per-envelope
+// store adapters keyed by the envelope's own file path and reuses THIS lock
+// map — one serialization primitive per path box-wide, never two.
+const storeWriteLocks = new Map();
+
+export function lockForStore(store) {
+  const key =
+    typeof store?.path === "string" && store.path
+      ? store.path
+      : typeof store?.name === "string" && store.name
+        ? `name:${store.name}`
+        : (store ?? ":anon:");
+  let lock = storeWriteLocks.get(key);
+  if (!lock) {
+    lock = createMutex();
+    storeWriteLocks.set(key, lock);
+  }
+  return lock;
+}
+
+export async function patchStore(store, mutation) {
+  if (!store || typeof store.load !== "function" || typeof store.save !== "function") {
+    throw new Error("patchStore requires a store with load and save");
+  }
+  if (
+    typeof mutation !== "function" &&
+    (mutation === null || typeof mutation !== "object" || Array.isArray(mutation))
+  ) {
+    throw new Error("store patch must be a plain object or a (fresh) => patch function");
+  }
+  return lockForStore(store).runExclusive(async () => {
+    const fresh = (await store.load()) ?? {};
+    const patch = typeof mutation === "function" ? await mutation(fresh) : mutation;
+    if (patch === null || typeof patch !== "object" || Array.isArray(patch)) {
+      throw new Error("store patch must resolve to a plain object");
+    }
+    const next = { ...fresh };
+    for (const [key, value] of Object.entries(patch)) {
+      if (value === undefined) delete next[key];
+      else next[key] = value;
+    }
+    if (Object.keys(patch).length === 0) return fresh; // pure no-op: no save
+    await store.save(next);
+    return next;
+  });
+}
 
 // Engine-state's thin re-expression over the store-agnostic patchStore — the
 // original BET-1425 seam, unchanged for its callers.
@@ -187,6 +342,83 @@ export async function patchEngineState(mutation, { engineState = engineStateStor
   return patchStore(engineState, mutation);
 }
 
+// ---------------------------------------------------------------------------
+// Quarantined versioned JSON store — the shared load/quarantine/alarm/save
+// dance for the CTO state stores (endpoint-attempts, endpoint-health). One
+// factory, one contract (BET-1536 review cycle 2: the two stores had drifted
+// into copy-paste): a missing file reads as the empty payload; a CORRUPT
+// payload is renamed aside (`<path>.corrupt-<ts>.json`), alarmed
+// (rate-limited) and rebuilt empty; a NEWER schema `v` is refused LOUDLY
+// (never silently truncate — §13.2; the validator must phrase it exactly
+// "newer than the supported version"); writes are atomic 0600. Callers keep
+// their own schema (createPayload/validate) and their own alarm kind.
+// ---------------------------------------------------------------------------
+
+export function createQuarantinedJsonStore({
+  path,
+  name,
+  createPayload,
+  validate,
+  alarmKind,
+  ledger = ledgerStore,
+  warn = (msg) => console.warn(msg),
+  now = Date.now,
+  mode = 0o600,
+  alarmRateLimitMs = 300_000,
+} = {}) {
+  let lastAlarm = -Infinity;
+
+  async function alarm(kind, detail) {
+    warn(`[${name}] ${kind}: ${detail}`);
+    if (now() - lastAlarm < alarmRateLimitMs) return;
+    lastAlarm = now();
+    try {
+      await ledger.append({ actor: "cto", ts: now(), kind, detail });
+    } catch { /* the alarm must never break the writer */ }
+  }
+
+  async function quarantine(raw) {
+    const aside = `${path}.corrupt-${now()}.json`;
+    try {
+      await rename(path, aside);
+    } catch (e) {
+      await alarm(alarmKind, `rename failed (${e?.message ?? e}); rebuilding empty`);
+    }
+    await alarm(
+      alarmKind,
+      `payload quarantined aside ${aside}${raw ? ` (${raw.length} bytes)` : ""}; rebuilt empty`,
+    );
+    return createPayload();
+  }
+
+  return {
+    name,
+    path,
+    async load() {
+      let raw = null;
+      try {
+        raw = await readFile(path, "utf-8");
+      } catch {
+        return createPayload();
+      }
+      let data;
+      try {
+        data = JSON.parse(raw);
+      } catch {
+        return quarantine(raw);
+      }
+      try {
+        return validate(data);
+      } catch (e) {
+        if (String(e?.message ?? e).includes("newer than the supported version")) throw e;
+        return quarantine(raw);
+      }
+    },
+    async save(data) {
+      await writeJsonAtomic(path, JSON.stringify(data, null, 2), { mode });
+    },
+  };
+}
 
 // ---------------------------------------------------------------------------
 // Single-level directory JSON stores: one file per id, e.g. `facts/<project>.json`

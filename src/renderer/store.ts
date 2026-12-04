@@ -414,10 +414,6 @@ type State = {
   // built-in default (whisper-large-v3-turbo).
   groqApiKey: string;
   voiceTranscriptionModel: string;
-  openaiApiKey: string;
-  // On-call CTO feature (BET-1166). Nested block mirrors AppConfig#cto; the
-  // call window + settings read it off the store.
-  cto: AppConfig["cto"];
   // Model routing (BET-1215). Nested block mirrors AppConfig#modelRouting;
   // Settings reads it off the store (config-only — no wiring yet).
   modelRouting: AppConfig["modelRouting"];
@@ -452,8 +448,8 @@ type State = {
   // the sense that navigating to a real session (setActive) clears it.
   activeDraftId: string | null;
   // Bumped on every user navigation to a session or a draft (setActive / createDraft /
-  // setActiveDraft) — even onto the one already active — so full-pane views (CTO,
-  // Routines) can step aside. Selection state alone can't say "the user clicked the
+  // setActiveDraft) — even onto the one already active — so full-pane views
+  // (Routines, Agents) can step aside. Selection state alone can't say "the user clicked the
   // session that was already selected".
   navSeq: number;
   drafts: NewSessionDraft[];
@@ -469,9 +465,8 @@ type State = {
   // sessionName -> windowIndex -> status
   status: Record<string, Record<number, WindowStatusUI>>;
   // opencode sessionId -> accumulated cost (USD), read off the same
-  // `opencodeListSessions` response as the `lastMessageAt` backfill. Feeds the
-  // CTO panel's Now-rail `project · cost · elapsed` line (§10.4). Absent when
-  // the box hasn't reported a cost yet — the renderer omits the segment.
+  // `opencodeListSessions` response as the `lastMessageAt` backfill. Absent when
+  // the box hasn't reported a cost yet.
   sessionCost: Record<string, number | undefined>;
   // Background-delegation jobs keyed by childSessionID (BET-381). Drives the
   // sidebar's per-row activity second line (desktop + mobile). Fed by the
@@ -885,8 +880,6 @@ export const useStore = create<State>((set, get) => ({
   cacheTtl: "5m",
   groqApiKey: "",
   voiceTranscriptionModel: "",
-  openaiApiKey: "",
-  cto: undefined,
   modelRouting: undefined,
   shareAnalytics: true,
   theme: "system",
@@ -1180,8 +1173,6 @@ export const useStore = create<State>((set, get) => ({
       cacheTtl: c.cacheTtl === "1h" ? "1h" : "5m",
       groqApiKey: c.groqApiKey ?? "",
       voiceTranscriptionModel: c.voiceTranscriptionModel ?? "",
-      openaiApiKey: c.openaiApiKey ?? "",
-      cto: c.cto ? { ...c.cto } : undefined,
       modelRouting: c.modelRouting ? { ...c.modelRouting } : undefined,
       shareAnalytics: c.shareAnalytics ?? true,
       pinnedWindows: Array.isArray(c.pinnedWindows) ? c.pinnedWindows : [],

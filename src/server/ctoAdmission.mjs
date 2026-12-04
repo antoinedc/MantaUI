@@ -147,7 +147,7 @@
 import { createHash, randomUUID } from "node:crypto";
 
 import { admissionStore, patchStore } from "./ctoStores.mjs";
-import { assistantCompletion } from "./runOutcome.mjs";
+import { assistantCompletion } from "./ctoRunOutcome.mjs";
 
 // ---------------------------------------------------------------------------
 // Public constants + error type (the stable contract surface)

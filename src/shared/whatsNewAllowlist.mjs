@@ -23,7 +23,7 @@ export const WHATS_NEW_ICONS = Object.freeze([
 
 export const WHATS_NEW_DEFAULT_ICON = "sparkles";
 
-// SETTING_SECTIONS in settingsSchema.ts minus "cto" (build-gated). A test pins
+// SETTING_SECTIONS in settingsSchema.ts. A test pins
 // this list to that one so a section added or removed there fails loudly here.
 export const WHATS_NEW_SETTINGS_SECTIONS = Object.freeze([
   "general",

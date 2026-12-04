@@ -1,12 +1,12 @@
 // ===== useComposerController =====
 //
-// The ONE reusable composer container (BET — CTO full composer). Everything in
+// The ONE reusable composer container. Everything in
 // `ChatPanel` that existed SOLELY to feed `<Composer>` — the input value +
 // prompt history, the @-mention / command typeahead, voice, attachments (upload
 // lifecycle, drop, paste, pending screenshots), model selection / override /
 // routing / effort / Auto, plan mode, and the `chatAutoAllow` trust toggle —
-// lives here, so both `ChatPanel` and `CtoChat` reach the SAME code path
-// through the SAME components instead of each hand-rolling a lookalike.
+// lives here, so a surface reaches the composer through the SAME components
+// instead of hand-rolling a lookalike.
 //
 // WHY A HOOK (not a container component): the divergent pieces — how a send is
 // assembled, whether a running turn queues client-side or server-side, what the
@@ -22,22 +22,12 @@
 // PARAMETERISED OVER EXACTLY WHAT DIFFERS, AND NOTHING ELSE:
 //   - `submit` / `abort` / `running` / `refreshing` / `sendError` — the send
 //     transport and its status, host-owned. A session composer wires these to
-//     opencode (messages sent mid-turn are steered into it and listed from the box's inbox); the CTO conversation wires them to the
-//     durable server-side admission seam (docs/cto-admission-contract.md).
-//     The CTO chat can use the SAME send CALL as a session because
-//     `src/server/ctoConversation.mjs` already reroutes an `opencode:prompt`
-//     aimed at the CTO session through the admission queue — but its rich
-//     per-state errors are host-owned, so `sendError` is supplied, not owned.
-//   - Pending-message semantics (the ONE real divergence). A session composer
-//     pops the newest pending (inbox) message back into the box (`onQueuePop`).
-//     The CTO conversation's queue is SERVER-owned by the admission engine and
-//     deliberately NOT client-drainable — its `onQueuePop` is omitted and it
-//     renders the server's queue projection as pending bubbles itself. This
-//     hook keeps that difference explicit.
+//     opencode (messages sent mid-turn are steered into it and listed from the box's inbox);
+//     `sendError` is supplied by the host, not owned.
+//   - Pending-message semantics. A session composer pops the newest pending
+//     (inbox) message back into the box (`onQueuePop`).
 //   - `historyScope` — prompt history is keyed by tmux session + window index
-//     (`historyKey` in chatShared). The CTO conversation has NO tmux window, so
-//     the host supplies a stable SYNTHETIC scope (a reserved sentinel session
-//     name that cannot collide with a real project's window key).
+//     (`historyKey` in chatShared).
 //   - `uploadProjectName` — the SSH/HTTP upload target for drop/paste/
 //     screenshot attachments. A session uses its tmux project; a surface with
 //     none passes null and the upload paths early-return (no chip is stranded).
@@ -78,44 +68,20 @@ import { useVoice, type Voice } from "./useVoice";
 import type { VoiceNoteRecord } from "../../shared/types";
 import type { PendingVoiceNote } from "../VoiceNote";
 
-// The prompt-history key scope. Real windows carry an integer window index; the
-// CTO conversation, which has none, supplies a reserved sentinel `tmuxSession`
-// (see CTO_HISTORY_SCOPE) so its `manta:window:<sentinel>:0:history` key can
-// never collide with a real project's window key.
+// The prompt-history key scope: the owning tmux session + window index.
 export type HistoryScope = {
   tmuxSession: string | null;
   windowIndex: number | null;
 };
 
-// A stable synthetic history scope for the ONE CTO conversation. `tmuxSession`
-// is a sentinel that is NOT a valid tmux/project session name (real ones are
-// project directory names — never this literal), so the resulting history key
-// cannot collide with any real window's key. windowIndex 0 completes the key.
-export const CTO_HISTORY_SCOPE: HistoryScope = {
-  tmuxSession: "__manta_cto_conversation__",
-  windowIndex: 0,
-};
-
-// The CTO conversation's upload target. `uploadProjectName` is NOT a project
-// lookup — POST /api/upload treats it as an opaque `session` label, validated
-// against /^[A-Za-z0-9._-]+$/ and used as the batch directory name under
-// ~/.manta-uploads (see uploadRoute.mjs). So a surface with no tmux project
-// does not need a server change to upload; it needs a stable label. This one
-// matches the history sentinel so both of the CTO conversation's box-side
-// namespaces read as obviously the same surface, and neither can collide with
-// a real project's (a project label is a directory name, never this literal).
-export const CTO_UPLOAD_SCOPE = "__manta_cto_conversation__";
-
 export type ComposerControllerConfig = {
   // The opencode session id this composer targets. Model choice + effort are
-  // keyed by it (the same box-backed store the session composer uses), so the
-  // CTO surface's picks persist on every device exactly like a session's.
+  // keyed by it (the box-backed store), so the picks persist on every device.
   sessionId: string;
   // The transcript — prompt history is derived from its user turns and the
   // composer's model-name pill reads the last assistant model from it.
   messages: OpencodeMessage[] | null;
-  // Where prompt history is keyed. Session: the owning tmux window. CTO:
-  // CTO_HISTORY_SCOPE.
+  // Where prompt history is keyed: the owning tmux window.
   historyScope: HistoryScope;
   // The upload target for drop / paste / screenshot attachments (SSH project
   // name). null → no target; the upload paths early-return so no chip strands.
@@ -126,16 +92,14 @@ export type ComposerControllerConfig = {
   // by the host — kept OUT of this hook so it breaks no ordering (useSseBus,
   // which produces `running`, is constructed AFTER this hook).
   refreshing: boolean;
-  // The generic composer send-error surface. Owned by the host so a surface
-  // with richer send errors (the CTO admission seam) routes them through the
-  // same banner. The controller only WRITES it (attachment upload gate); it
+  // The generic composer send-error surface, owned by the host. The controller only WRITES it (attachment upload gate); it
   // never renders it.
   sendError: string | null;
   setSendError: (v: string | null) => void;
   // Optional: the entry point the voice take→send flow submits through, in place
   // of the raw `submitRef`. A host that holds sends during a session catch-up
-  // (ChatPanel) passes a hold-aware one; absent (the CTO conversation) voice
-  // submits through `submitRef` exactly as before.
+  // (ChatPanel) passes a hold-aware one; absent, voice submits through
+  // `submitRef`.
   voiceSubmitRef?: React.RefObject<() => void>;
   // The resource toolbar (⏰ schedules / 🔑 secrets / 🪝 webhooks). Host-owned
   // because each surface opens its own panels.
@@ -145,10 +109,8 @@ export type ComposerControllerConfig = {
   onWebhooks: () => void;
   // Pop the newest pending message back into the box. Session: wired to the
   // pending-message inbox, returning true IFF there was an item to cancel.
-  // CTO: omitted entirely (the queue is server-owned and not client-drainable).
-  // Either way the shared ArrowUp gesture falls through to prompt history
-  // when nothing was popped — a surface with nothing pending never swallows
-  // the keypress.
+  // The shared ArrowUp gesture falls through to prompt history when nothing
+  // was popped — a surface with nothing pending never swallows the keypress.
   onQueuePop?: () => boolean;
   // Only the ACTIVE panel renders pending screenshots + drives the OS detector
   // toast. A hidden/secondary surface passes false so it neither shows nor
@@ -165,7 +127,7 @@ export type ComposerControllerConfig = {
   setPendingVoiceNote?: (p: PendingVoiceNote | null) => void;
   setVoiceNotes?: React.Dispatch<React.SetStateAction<VoiceNoteRecord[]>>;
   // cwd for the @-file typeahead search (opencode /find/file is directory
-  // scoped). "" disables file search (the CTO conversation has no cwd).
+  // scoped). "" disables file search.
   cwd?: string;
   // The optimizer savings pill value + routing preset label, host-derived
   // (they read session/routing state the host owns). Optional.
@@ -175,21 +137,6 @@ export type ComposerControllerConfig = {
   // from. Supplied by the host (it reads the store) so the hook does not add a
   // second store subscription for it.
   configDefaultModel: ModelSelection | null;
-  // Accessible name for the message field, threaded to InputArea. Session:
-  // undefined (placeholder-named). CTO: "Message the CTO".
-  textareaAriaLabel?: string;
-  // Host-computed placeholder override (the CTO admission-seam copy). Session:
-  // undefined (the two-state session placeholder is used).
-  placeholderOverride?: string;
-  // OPTIONAL controlled input. A session lets the controller OWN the input
-  // (useState) — omit both. The CTO conversation instead owns the input in its
-  // OUTER component because its admission send path restores the draft on a
-  // definitive / stale-generation rejection (docs/cto-admission-contract.md) and
-  // that restore must survive the inner remount on a rebind — so it passes the
-  // value + setter in and the controller becomes a controlled consumer of them.
-  // Both must be supplied together or neither.
-  inputValue?: string;
-  setInputValue?: React.Dispatch<React.SetStateAction<string>>;
 };
 
 // Everything the controller owns and the host's own send path reads. Returned
@@ -311,8 +258,6 @@ type ComposerRenderProps = {
   onQueuePop: () => void;
   onPaste: (e: React.ClipboardEvent<HTMLTextAreaElement>) => void;
   refreshing: boolean;
-  textareaAriaLabel?: string;
-  placeholderOverride?: string;
 };
 
 export function useComposerController(config: ComposerControllerConfig): ComposerController {
@@ -335,8 +280,6 @@ export function useComposerController(config: ComposerControllerConfig): Compose
     optSavingPct,
     presetLabel,
     configDefaultModel,
-    textareaAriaLabel,
-    placeholderOverride,
     refreshing,
   } = config;
 
@@ -350,19 +293,8 @@ export function useComposerController(config: ComposerControllerConfig): Compose
   const groqApiKey = useStore((s) => s.groqApiKey);
 
   // ---- Input value + the send-ref the SSE bus / voice drives ----
-  // The input is EITHER controller-owned (a session) OR host-controlled (the
-  // CTO conversation — see the config comment on inputValue). A hook must call
-  // useState unconditionally, so the internal state always exists; when the host
-  // supplies controlled input, the controller reads/writes THOSE instead. This
-  // keeps the surface a single code path — the only difference is who holds the
-  // string.
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const [ownInput, setOwnInput] = useState("");
-  const controlled = config.inputValue !== undefined && config.setInputValue !== undefined;
-  const input = controlled ? (config.inputValue as string) : ownInput;
-  const setInput = (controlled ? config.setInputValue! : setOwnInput) as React.Dispatch<
-    React.SetStateAction<string>
-  >;
+  const [input, setInput] = useState("");
   const submitRef = useRef<(textOverride?: string, attachmentsOverride?: Attachment[]) => void>(() => {});
 
   // ---- Model catalog (shared module cache — no per-session flash) ----
@@ -698,16 +630,13 @@ export function useComposerController(config: ComposerControllerConfig): Compose
     // with InputArea): cancel the newest pending message when the surface HAS
     // one; otherwise the honest gesture is prompt history — exactly what the
     // same keypress does when idle. Never a swallowed no-op that also steals
-    // history from a surface whose queue is server-owned (the CTO) or with
-    // nothing pending (a session).
+    // history from a session with nothing pending.
     onQueuePop: () => {
       if (onQueuePop?.() === true) return;
       navigateHistory(-1);
     },
     onPaste,
     refreshing,
-    textareaAriaLabel,
-    placeholderOverride,
   };
 
   return {

@@ -1,4 +1,4 @@
-// transcriptSearchIndex.test.mjs — P1b1 (RESCOPED) acceptance tests: safe index
+// ctoSearchIndex.test.mjs — P1b1 (RESCOPED) acceptance tests: safe index
 // lifecycle + bounded cyclic refresh + FIRST-PAGE search only.
 //
 // Parent-review blockers pinned here: (1) internal part indexed BEFORE its
@@ -30,14 +30,14 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { statePath } from "../../shared/paths.mjs";
+import { statePath } from "../shared/paths.mjs";
 import {
-  TRANSCRIPT_SEARCH_INDEX_LIMITS,
-  createTranscriptSearchIndex,
+  CTO_SEARCH_INDEX_LIMITS,
+  createCtoSearchIndex,
   _defaultSearchIndexPath,
   _setSyncFault,
-} from "./transcriptSearchIndex.mjs";
-import { ftsAnyTermExpression, ftsMatchExpression, FTS_ANY_TERM_MAX } from "../ftsQuery.mjs";
+} from "./ctoSearchIndex.mjs";
+import { ftsAnyTermExpression, ftsMatchExpression, FTS_ANY_TERM_MAX } from "./ftsQuery.mjs";
 import {
   createFixtureDb,
   sqliteAvailable,
@@ -48,7 +48,7 @@ import {
   dropTrailingParts,
   setMessage,
   deleteSession,
-} from "../fixtures/opencodeV2DbFixture.mjs";
+} from "./fixtures/opencodeV2DbFixture.mjs";
 
 // Guarded dynamic import — the file must LOAD (and skip cleanly) on Node 20.
 let DatabaseSync = null;
@@ -104,7 +104,7 @@ async function withIndexSource(seed, fn, instanceOpts = {}) {
   const indexPath = instanceOpts.path ?? uniqueIndexPath();
   let instance = null;
   try {
-    instance = createTranscriptSearchIndex({ path: indexPath, ...instanceOpts });
+    instance = createCtoSearchIndex({ path: indexPath, ...instanceOpts });
     return await withFixtureDb(fixture, () => fn(fixture, instance, indexPath));
   } finally {
     if (instance) instance.close();
@@ -180,7 +180,7 @@ const BASE_SEED = {
 const BASE_INDEXABLE = 3; // pText, pTool, pRetro
 
 test("default index path resolves under the sandboxed Manta state home", () => {
-  assert.equal(_defaultSearchIndexPath(), statePath("knowledge", "search-index.sqlite"));
+  assert.equal(_defaultSearchIndexPath(), statePath("cto", "search-index.sqlite"));
 });
 
 test("sync indexes eligible evidence; first-page search ranks, enriches, keeps closed/child sessions, leaves the source untouched, never fetches", async (t) => {
@@ -336,7 +336,7 @@ test("registry failure fails sync AND search closed; deletion reconciles bounded
     const sync = await idx.sync({ provenanceFilter: NO_FILTER });
     assert.equal(sync.status, "ok");
     assert.ok(sync.scanned.parts.removed >= 1, "bounded reconcile removed the orphan");
-    assert.ok(sync.scanned.verifiedParts <= TRANSCRIPT_SEARCH_INDEX_LIMITS.deleteReconcileMax + TRANSCRIPT_SEARCH_INDEX_LIMITS.sessionVerifyMax, "reconcile is bounded");
+    assert.ok(sync.scanned.verifiedParts <= CTO_SEARCH_INDEX_LIMITS.deleteReconcileMax + CTO_SEARCH_INDEX_LIMITS.sessionVerifyMax, "reconcile is bounded");
     assert.equal((await idx.search({ query: "leasebot" })).hits.filter((h) => h.partId === pid("pText")).length, 0);
   });
 });
@@ -376,14 +376,14 @@ test("corrupt index is explicit and RETAINED: no auto-unlink, no destructive ret
   const fixture = await createFixtureDb(BASE_SEED);
   try {
     await withFixtureDb(fixture, async () => {
-      const idx = createTranscriptSearchIndex({ path, provenanceFilter: NO_FILTER });
+      const idx = createCtoSearchIndex({ path, provenanceFilter: NO_FILTER });
       assert.equal((await idx.sync()).status, "ok");
       idx.close();
 
       writeFileSync(path, Buffer.from("garbage that is not a database ".repeat(40)));
       const bytes = readFileSync(path);
 
-      const idx2 = createTranscriptSearchIndex({ path, provenanceFilter: NO_FILTER });
+      const idx2 = createCtoSearchIndex({ path, provenanceFilter: NO_FILTER });
       try {
         const r1 = await idx2.sync();
         assert.equal(r1.status, "index_corrupt", "explicit status, not a silent rebuild");
@@ -460,7 +460,7 @@ test("one owned connection: reused across every operation, closed exactly once, 
 
       // Reopening an EXISTING index validates ownership READ-ONLY first
       // (probe + writable), without growing handles per op.
-      const reopened = createTranscriptSearchIndex({ path: idxPath, provenanceFilter: NO_FILTER, sqliteModule: counted });
+      const reopened = createCtoSearchIndex({ path: idxPath, provenanceFilter: NO_FILTER, sqliteModule: counted });
       try {
         assert.equal((await reopened.sync({ provenanceFilter: NO_FILTER })).status, "ok");
         assert.equal(opens(), 3, "reopen = read-only ownership probe + owned writable");
@@ -514,16 +514,16 @@ test("cursor is explicitly rejected; results are bounded with honest truncation 
     assert.ok(!("nextCursor" in rejected));
 
     const overLimit = await idx.search({ query: "pageword", limit: 9999, provenanceFilter: NO_FILTER });
-    assert.ok(overLimit.hits.length <= TRANSCRIPT_SEARCH_INDEX_LIMITS.searchHitsMax, "search limit clamps to 50");
+    assert.ok(overLimit.hits.length <= CTO_SEARCH_INDEX_LIMITS.searchHitsMax, "search limit clamps to 50");
     assert.ok(overLimit.hits.length < 60, "the byte budget dropped tail hits before the cap");
     assert.equal(overLimit.truncated, true, "honest: more matches existed than returned");
     assert.equal(overLimit.omittedCount, 60 - overLimit.hits.length, "every unreturned match is counted, not hidden");
-    assert.ok(Buffer.byteLength(JSON.stringify(overLimit)) <= TRANSCRIPT_SEARCH_INDEX_LIMITS.responseBudgetBytes, "serialized response honors the budget");
+    assert.ok(Buffer.byteLength(JSON.stringify(overLimit)) <= CTO_SEARCH_INDEX_LIMITS.responseBudgetBytes, "serialized response honors the budget");
     assert.ok(!("nextCursor" in overLimit), "bounded results, not fake pagination");
 
     const bigSync = await idx.sync({ limit: 9999, provenanceFilter: NO_FILTER });
     assert.equal(bigSync.status, "ok");
-    assert.ok(bigSync.scanned.parts.scanned <= TRANSCRIPT_SEARCH_INDEX_LIMITS.syncBatchMax, "sync limit clamps to 500/stream");
+    assert.ok(bigSync.scanned.parts.scanned <= CTO_SEARCH_INDEX_LIMITS.syncBatchMax, "sync limit clamps to 500/stream");
   });
 });
 
@@ -645,7 +645,7 @@ test("source path (or any foreign database) as index path is NEVER written: expl
       const beforeSchema = new DS(fixture.dbPath).prepare("SELECT name, sql FROM sqlite_master ORDER BY name").all();
 
       // (a) the SOURCE path itself as the index path
-      const idx = createTranscriptSearchIndex({ path: fixture.dbPath, provenanceFilter: NO_FILTER });
+      const idx = createCtoSearchIndex({ path: fixture.dbPath, provenanceFilter: NO_FILTER });
       try {
         const r = await idx.sync();
         assert.equal(r.status, "unowned_index", "refuses to open the source writable");
@@ -664,7 +664,7 @@ test("source path (or any foreign database) as index path is NEVER written: expl
       fdb.prepare("INSERT INTO user_data VALUES (42)").run();
       fdb.close();
       const foreignBefore = readFileSync(foreignPath);
-      const idx2 = createTranscriptSearchIndex({ path: foreignPath, provenanceFilter: NO_FILTER });
+      const idx2 = createCtoSearchIndex({ path: foreignPath, provenanceFilter: NO_FILTER });
       try {
         const r = await idx2.sync();
         assert.equal(r.status, "unowned_index", "foreign DB without the Manta marker is never written");
@@ -711,7 +711,7 @@ test("singleflight init: concurrent ops share ONE handle; close during the await
       const opens2 = () => counted2.counts.opens;
       const closes2 = () => counted2.counts.closes;
       const slowPath = uniqueIndexPath();
-      const slow = createTranscriptSearchIndex({
+      const slow = createCtoSearchIndex({
         path: slowPath,
         provenanceFilter: NO_FILTER,
         sqliteModule: async () => {
@@ -751,7 +751,7 @@ test("incompleteness persists per document and is reported index-wide (even on z
   const fixture = await createFixtureDb(seed);
   try {
     await withFixtureDb(fixture, async () => {
-      const idx = createTranscriptSearchIndex({ path, provenanceFilter: NO_FILTER });
+      const idx = createCtoSearchIndex({ path, provenanceFilter: NO_FILTER });
       try {
         const sync = await idx.sync();
         assert.equal(sync.status, "ok");
@@ -780,7 +780,7 @@ test("incompleteness persists per document and is reported index-wide (even on z
         idx.close();
 
         // New instance on the same path: metadata reloaded from disk.
-        const idx2 = createTranscriptSearchIndex({ path, provenanceFilter: NO_FILTER });
+        const idx2 = createCtoSearchIndex({ path, provenanceFilter: NO_FILTER });
         try {
           const st2 = await idx2.status();
           assert.equal(st2.counts.incompleteParts, 1, "per-document incompleteness survives reopen");
@@ -801,11 +801,11 @@ test("unsupported needs no fixture DB: injected null module (and a failing sourc
   const missingDb = join(tmpdir(), `manta-p1b1-missing-${process.pid}-${Date.now()}.db`);
   const prev = process.env.MANTA_OPENCODE_DB;
   process.env.MANTA_OPENCODE_DB = missingDb; // §14 canary: never the live home DB
-  const { _resetDbHandle } = await import("../opencodeDb.mjs");
+  const { _resetDbHandle } = await import("./opencodeDb.mjs");
   _resetDbHandle();
   const path = uniqueIndexPath();
   try {
-    const idx = createTranscriptSearchIndex({ path, sqliteModule: null });
+    const idx = createCtoSearchIndex({ path, sqliteModule: null });
     try {
       const search = await idx.search({ query: "staging" });
       assert.equal(search.supported, false);
@@ -819,7 +819,7 @@ test("unsupported needs no fixture DB: injected null module (and a failing sourc
     // A MISSING source degrades to source_unavailable (distinct from
     // unsupported) — on a runtime WITHOUT node:sqlite the whole stack is
     // unsupported first (the source check reports the same root cause).
-    const idx2 = createTranscriptSearchIndex({ path: uniqueIndexPath(), provenanceFilter: NO_FILTER });
+    const idx2 = createCtoSearchIndex({ path: uniqueIndexPath(), provenanceFilter: NO_FILTER });
     try {
       const sync = await idx2.sync();
       assert.equal(sync.supported, false);

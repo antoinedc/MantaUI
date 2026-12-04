@@ -1,6 +1,6 @@
 // ftsQuery.mjs — the ONE literal-query policy for building FTS5 MATCH
 // expressions out of a user search string (shared helper; consumed by
-// knowledge/transcriptSearchIndex.mjs and reusable by any future FTS surface).
+// ctoSearchIndex.mjs and reusable by any future FTS surface).
 //
 // POLICY — the user's query is LITERAL TEXT, never an FTS5 query-language
 // expression. FTS5's MATCH syntax treats `*` (prefix), `"` (phrases),
@@ -33,7 +33,7 @@
 // expression. A punctuation-only term yields zero tokens and simply matches
 // nothing inside the OR.
 //
-// Pure: no I/O, no imports. Pinned by knowledge/transcriptSearchIndex.test.mjs.
+// Pure: no I/O, no imports. Pinned by ctoSearchIndex.test.mjs.
 
 /**
  * Build the MATCH expression for a literal user query.

@@ -240,7 +240,6 @@ export const SecretsCard = memo(function SecretsCard({
   secrets,
   error,
   sessionId,
-  prefillKey,
   onSave,
   onUpdate,
   onDelete,
@@ -249,11 +248,6 @@ export const SecretsCard = memo(function SecretsCard({
   secrets: SecretMeta[];
   error: string | null;
   sessionId: string;
-  /** BET-1437: vault KEY NAME to pre-fill (deep-linked from a CTO probe
-      blocker). The card treats the fix as a rotation: the key lands in the
-      add/update form (save is an upsert), the input gets an accent ring, a
-      matching existing row is highlighted, and the value input is focused. */
-  prefillKey?: string | null;
   onSave: (input: {
     key: string;
     value: string;
@@ -270,32 +264,11 @@ export const SecretsCard = memo(function SecretsCard({
   const [scope, setScope] = useState<SecretScope>("shared");
   const [hint, setHint] = useState("");
   const [saving, setSaving] = useState(false);
-  const [showAdd, setShowAdd] = useState(!!prefillKey);
+  const [showAdd, setShowAdd] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
-  const valueRef = useRef<HTMLInputElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
-  const focusPending = useRef(false);
-
-  // Deep-link pre-fill (BET-1437). Re-runs when the hint changes (the card
-  // mounts only when open, so this fires once per open in practice). The add
-  // form now sits behind "+ Add secret", so open it first; its value input
-  // does not exist until the next commit when it was collapsed.
-  useEffect(() => {
-    if (!prefillKey) return;
-    setQuery("");
-    setKey(prefillKey);
-    setShowAdd(true);
-    if (valueRef.current) valueRef.current.focus();
-    else focusPending.current = true;
-  }, [prefillKey]);
-  useEffect(() => {
-    if (showAdd && focusPending.current && valueRef.current) {
-      valueRef.current.focus();
-      focusPending.current = false;
-    }
-  }, [showAdd]);
 
   const keyValid = isValidSecretKey(key);
   const canSave = keyValid && value.length > 0 && !saving;
@@ -369,15 +342,10 @@ export const SecretsCard = memo(function SecretsCard({
               spellCheck={false}
               autoCapitalize="off"
               autoCorrect="off"
-              autoFocus={!prefillKey}
+              autoFocus
               className={`min-w-0 flex-1 rounded-xs border bg-bg px-2 py-1 font-mono text-text outline-none ${
                 key && !keyValid ? "border-danger/60" : "border-border"
               }`}
-              style={
-                prefillKey
-                  ? { borderColor: "rgb(var(--accent-rgb) / 0.7)" }
-                  : undefined
-              }
             />
             <select
               value={scope}
@@ -391,7 +359,6 @@ export const SecretsCard = memo(function SecretsCard({
             </select>
           </div>
           <input
-            ref={valueRef}
             value={value}
             onChange={(e) => setValue(e.target.value)}
             onKeyDown={(e) => {
@@ -508,14 +475,6 @@ export const SecretsCard = memo(function SecretsCard({
                     key={s.id}
                     onDoubleClick={() => { setConfirmingId(null); setEditingId(s.id); }}
                     className="group flex items-center gap-2 rounded-xs px-1 -mx-1 py-1 hover:bg-fill focus-within:bg-fill"
-                    style={
-                      s.key === prefillKey
-                        ? {
-                            backgroundColor: "rgb(var(--accent-rgb) / 0.08)",
-                            boxShadow: "inset 2px 0 0 rgb(var(--accent-rgb) / 0.53)",
-                          }
-                        : undefined
-                    }
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">

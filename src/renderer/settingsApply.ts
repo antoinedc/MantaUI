@@ -55,7 +55,7 @@ export function useApplySetting(pushToast: (t: ToastItem) => void) {
 }
 
 /**
- * Read a possibly-dotted path (e.g. "cto.enabled") from an object. Flat keys
+ * Read a possibly-dotted path (e.g. "parent.child") from an object. Flat keys
  * return the value directly.
  */
 function readStorePath(root: Record<string, unknown>, key: string): unknown {

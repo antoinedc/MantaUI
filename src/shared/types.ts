@@ -240,11 +240,6 @@ export type AppConfig = {
   // manta credentials (ssh identity path, opencode auth). Settings UI shows
   // a masked password input. Absent → mic button is hidden in the UI.
   groqApiKey?: string;
-  // ----- On-call CTO (BET-1166) -----
-  // OpenAI API key for the Realtime voice transport. Stored on the box (like
-  // groqApiKey) and never reaches the renderer — the call window relays audio
-  // through the box's /call WS. Absent → the call window can't start a call.
-  openaiApiKey?: string;
   // ----- Analytics (BET-217) -----
   // When true (the default), this instance ships console.* output + a handful
   // of structured events to Axiom for remote debugging. When false, the
@@ -288,80 +283,18 @@ export type AppConfig = {
   // render. Rides the generic configGet/configUpdate path — no dedicated IPC
   // channel. Absent/empty = no pins.
   pinnedWindows?: string[];
-  // ----- On-call CTO (BET-1164) -----
-  // The "on-call CTO" feature: a deterministic read-only tool belt (the `cto`
-  // engine's dispatch surface) surfaced as an opencode agent + voice window.
-  // This issue (1/3) wires ONLY `enabled`; the rest of the shape is defined
-  // now (with the engine/store) so the later issues (2 = inbound feed, 3 =
-  // call window + voice) just plumb through fields already agreed. Absent =
-  // the whole feature off.
-  cto?: {
-    // Master switch. False (the default) until the feature is shipped — with
-    // it off the box never registers the `cto` agent nor wires the engine.
-    enabled?: boolean;
-    // Transport for voice narration of tool boundaries (Issue 3). "realtime"
-    // (default) = the eventual walkie-talkie transport; "groq" = TTS via Groq.
-    transport?: "realtime" | "groq";
-    // The model the `cto` agent runs on (Issue 3). Absent → opencode default.
-    model?: string;
-    // Voice/narration model id (Issue 3).
-    voice?: string;
-    // Tool names the user has allowed to run without narration/confirm
-    // (Issue 2, the inbound feed's trusted set). Absent/empty = none trusted.
-    trustedActions?: string[];
-    // Whether the call window listens continuously (Issue 3). Default false.
-    alwaysListening?: boolean;
-  };
-  // ----- Adaptive CTO (BET-1376) -----
-  // Top-level master switch for the background engine. DISTINCT from the
-  // nested on-call CTO `cto.enabled` above (that gates the voice call window /
-  // read belt). Default false until the system is shipped. With it OFF the
-  // engine reports `disabled` and starts no work.
-  ctoEnabled?: boolean;
-  // Adaptive CTO (BET-1386): the §12.1 / D12 user effort dial — Low / Medium
-  // / High. Defaults to Low. Enforcement (which feature classes run) rides the
-  // engine in a later effort-routing issue; the setting itself persists here.
-  ctoTier?: "low" | "medium" | "high";
-  // Adaptive CTO (BET-1386): push the pre-generated digest to the phone (§5.5
-  // notify). Off by default.
-  ctoDigestPush?: boolean;
-  // Adaptive CTO (BET-1405): the §11 Overnight-work switch — gates the entire
-  // overnight pool; only visible/effective at High (§10.5 card 1). Default off.
-  ctoOvernight?: boolean;
-  // Background work budget (spec 2026-11-17): ONE budget for shared knowledge
-  // and the background CTO. `level` is the share of plan quota windows background
-  // work may use; `dailyCapUsd` (0–100) is the cap on pay-per-token API keys.
-  // The CTO's old ambient/night caps and knowledge's daily cap are retired.
+  // Background work budget (spec 2026-11-17): ONE budget for shared knowledge.
+  // `level` is the share of plan quota windows background work may use;
+  // `dailyCapUsd` (0–100) is the cap on pay-per-token API keys.
   // A partial object is merged by the box.
   backgroundWork?: { level?: "off" | "light" | "normal"; dailyCapUsd?: number; runWhenBusy?: boolean };
-  // Adaptive CTO (BET-1521, §9.3/§9.4): the autonomy threshold τ (0..1,
-  // default 0.7) — act on its own when the candidate's confidence clears this
-  // bar. The Settings τ control writes it; the gate + calibration read it.
-  ctoAutonomyThreshold?: number;
   // Agents Phase 3: autonomy settings (spec 2026-11-23-agents-phase3-autonomy.md). Read/written through
   // agents:autonomy-get / agents:autonomy-set only.
   agentAutonomy?: AgentAutonomy;
-  // On-call CTO operating doctrine (BET-1164 follow-up, docs/opencode/skills/
-  // cto/prompt.md + src/server/ctoDoctrine.mjs): the preset governing the
-  // on-call CTO agent's tone/initiative/reporting — never its read-only
-  // guardrails. Default "executive". Changing this re-materializes the
-  // agent's prompt and restarts opencode (see rpc.mjs `config:update` +
-  // providers.createCtoDoctrineRestarter — the restart is DEFERRED while any
-  // opencode session is mid-turn, applied on the next idle poll).
-  ctoStyle?: "executive" | "balanced" | "handson";
-  // Free-text house rules appended verbatim, last, on top of the preset
-  // above — refine the doctrine but can never remove a guardrail. Default "".
-  ctoHouseRules?: string;
   // The desktop's IANA timezone as last reported on the presence heartbeat; the
   // box adopts it (src/server/boxTimeZone.mjs). Server-owned — never written by
   // the client. null/absent until a desktop has reported one.
   boxTimeZone?: string | null;
-  // TRANSIENT, server-computed projection — never persisted by the client
-  // and never written via config:update. True while a deferred doctrine
-  // restart is queued (box was busy at save time); the config:get /
-  // config:update responses report it so the UI can show "applies when the
-  // box is idle". Absent on boxes without the manager.
-  ctoDoctrineRestartPending?: boolean;
   // ----- Manta Optimizer (BET-1342 / Phase 2) -----
   // Master switch for the optimizer. DEFAULT FALSE. Opt-in: with it OFF the
   // optimizer changes nothing. It does NOT gate Automatic Manta Routing —
@@ -389,9 +322,6 @@ export type AppConfig = {
       }
     >;
   };
-  // Position/size of the floating on-call CTO window (BET-1166). Persisted so
-  // the window remembers where the user parked it across runs.
-  callWindowBounds?: { x?: number; y?: number; width: number; height: number };
 };
 
 // ----- Live tmux state -----
@@ -1640,17 +1570,6 @@ export const IPC = {
   // that session, else shows it via the Notification API + deep-links on click.
   desktopNotify: "desktop:notify",
 
-  // ---- on-call CTO voice window (BET-1166) ----
-  // Renderer → main controls for the floating call window. `show` reveals it
-  // (creating it on first use), `park` hides it while keeping the window
-  // alive, `hangup` destroys it. `callGetConfig` returns the {serverUrl,
-  // boxToken} the call renderer needs to open its /call WS (no second
-  // transport, no API key — audio + events ride the /call WS).
-  callWindowShow: "call:window-show",
-  callWindowPark: "call:window-park",
-  callWindowHangup: "call:window-hangup",
-  callGetConfig: "call:get-config",
-
   // ---- opencode chat-mode ----
   // Fetch a session's transcript (one-shot HTTP call on the remote).
   // args[1] is an optional {limit} — opencode returns the chronological TAIL.
@@ -1680,8 +1599,7 @@ export const IPC = {
   // runs pending STEERING input (interrupt?resume=true); queued prompts stay parked.
   opencodeAbort: "opencode:abort",
   // The session's pending user messages (V2 inbox), as the box interpreter's
-  // snapshot `{epoch, rev, items}` — never a raw pass-through. Refused for the
-  // CTO conversation session.
+  // snapshot `{epoch, rev, items}` — never a raw pass-through.
   opencodeInbox: "opencode:inbox",
   // Cancel one pending inbox item; the outcome is decided from authoritative
   // evidence only (`cancelled` | `delivered` | `unknown`).
@@ -2924,16 +2842,10 @@ export type DelegateJob = {
   // worktree; false when a dirty worktree kept both (record is retained so
   // the window stays recognisable as a job). Undefined for pre-§B records.
   cleanedUp?: boolean;
-  // §8.1: present on jobs started by the CTO's work tools ({kind:"work", ...}).
-  // Those workers open as ordinary, writable sessions (the user can talk to
-  // them); plain delegate jobs stay read-only.
-  correlation?: { kind?: string; workId?: string } | null;
   // P4 — all optional, absent on records from before Stage B.
   // "delegate" | "subagent" | "command" (a background slash command, wrapped or V2-native)
   // | "observed" (a session Manta only watches — started by a script or another tool).
   origin?: string;
-  // "cto" marks CTO-dispatched jobs.
-  actor?: string;
   // "v2" = a real V2 child session; absent / "legacy" = the pre-V2 engine.
   engine?: "v2" | "legacy";
   completionOwner?: DelegateCompletionOwner;
@@ -3011,7 +2923,7 @@ export type DelegateJobProgressView = {
 };
 
 // delegate:job-for-session — the box decides whether a session is a read-only
-// background job (a CTO work worker is not) and writes the bar's copy.
+// background job and writes the bar's copy.
 export type DelegateJobView = {
   id: string;
   status: string;

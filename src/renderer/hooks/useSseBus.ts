@@ -139,8 +139,7 @@ export type SseBus = {
   // user comes back.
   openAuthReconnect: () => void;
   // The session's pending user messages (V2 inbox), oldest first, from the
-  // box's `inbox` frame under the K3 acceptance rule. Always [] for a surface
-  // that opts out (the CTO conversation: its inbox is admission-owned).
+  // box's `inbox` frame under the K3 acceptance rule.
   inboxItems: OpencodeInboxItem[];
   // Re-read the snapshot (opencode:inbox) under the same acceptance rule.
   refreshInbox: () => void;
@@ -212,9 +211,6 @@ export function useSseBus(params: {
     field: string;
     text: string;
   }) => number;
-  // Whether this surface has a V2 inbox to show. Default true; the CTO
-  // conversation passes false (its opencode:inbox is refused by design).
-  inbox?: boolean;
   // Plan-mode honesty sync (BET-949). Called when opencode reports its own
   // agent switching (plan_enter/plan_exit tool parts, session.next.agent.
   // switched) so the composer chip never claims a mode the next turn won't run.
@@ -233,7 +229,6 @@ export function useSseBus(params: {
     isActiveRef,
     refetchOwedWhileInactive,
     applyStreamFlush,
-    inbox: inboxEnabled = true,
     setPlanOn,
   } = params;
 
@@ -261,8 +256,8 @@ export function useSseBus(params: {
   }, []);
   const authReconnect = authReconnectState?.label ?? null;
   const [inboxItems, setInboxItems] = useState<OpencodeInboxItem[]>([]);
-  // The current session's inbox re-seed (set by the frame effect below, a
-  // no-op when the surface has no inbox). `refreshInbox` calls through it.
+  // The current session's inbox re-seed (set by the frame effect below).
+  // `refreshInbox` calls through it.
   const inboxFetchRef = useRef<() => void>(() => {});
   const [permissions, setPermissions] = useState<PermissionRequest[]>([]);
   const [questions, setQuestions] = useState<QuestionRequest[]>([]);
@@ -455,13 +450,9 @@ export function useSseBus(params: {
         });
     };
     setInboxItems([]);
-    if (inboxEnabled) {
-      tracker = createInboxTracker(setInboxItems);
-      inboxFetchRef.current = fetchInbox;
-      fetchInbox();
-    } else {
-      inboxFetchRef.current = () => {};
-    }
+    tracker = createInboxTracker(setInboxItems);
+    inboxFetchRef.current = fetchInbox;
+    fetchInbox();
 
     // Initial fetch. Arm `refreshing` here (not just in scheduleRefetch) so the
     // ambient loading divider shows during the REAL transcript load when a
@@ -851,7 +842,7 @@ export function useSseBus(params: {
       if (compactionClearTimer.current) clearTimeout(compactionClearTimer.current);
       if (compactionNoticeTimer.current) clearTimeout(compactionNoticeTimer.current);
     };
-  }, [sessionId, inboxEnabled]);
+  }, [sessionId]);
 
   // Same acceptance rule as the seed fetch (it IS the seed fetch), so a late
   // answer for another session or from before a resync is dropped.

@@ -5,13 +5,13 @@
 // from the CAUSATIVE row, §4.1a prompt-boundary semantics, §4.3 finalization
 // order, abandoned sweeps and concurrent survival.
 
-// BET-1490: shared fail-fast guard — must stay the first import (see testStateGuard.mjs).
-import "./testStateGuard.mjs";
+// BET-1490: shared fail-fast guard — must stay the first import (see ctoTestGuard.mjs).
+import "./ctoTestGuard.mjs";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { runSynchronousSession, _setOcTransport } from "./opencode.mjs";
-import { classifyModelErrorCode, safeSummaryCode } from "./runOutcome.mjs";
+import { classifyModelErrorCode, safeSummaryCode } from "./ctoRunOutcome.mjs";
 import { createEndpointAttemptsPayload, createEndpointAttemptRecorder } from "./endpointAttempts.mjs";
 
 // ---------------------------------------------------------------------------
@@ -415,19 +415,20 @@ test("a model failure with failing cleanup keeps both truths separate", async ()
   assert.equal(op.cleanupCode, "cleanup-error");
 });
 
-test("a persistence failure skips neither cleanup nor the result, and warns", async () => {
-  const warns = [];
+test("a persistence failure skips neither cleanup nor the result, and alarms", async () => {
+  const ledgerRows = [];
   const failingRecorder = createEndpointAttemptRecorder({
     store: { name: "x", path: "mem://x", load: async () => createEndpointAttemptsPayload(), save: async () => { throw new Error("disk gone"); } },
+    ledger: { append: async (r) => { ledgerRows.push(r); return true; } },
     now: () => 1000,
-    warn: (m) => warns.push(m),
+    warn: () => {},
   });
   const t = happyTransport();
   const result = await run({ transport: t, recorder: failingRecorder, model: PINNED });
   assert.equal(result.ok, true, "the caller's result is untouched");
   const deletes = t.calls.filter((c) => c.method === "DELETE");
   assert.equal(deletes.length, 1, "cleanup still ran");
-  assert.equal(warns.filter((w) => w.includes("persist failed")).length >= 1, true);
+  assert.equal(ledgerRows.filter((r) => r.kind === "cto.endpoint_attempts_persist_failed").length >= 1, true);
 });
 
 // ---------------------------------------------------------------------------

@@ -376,7 +376,7 @@ describe("KnowledgeCard", () => {
         byWork: [
           { workType: "knowledge-capture", calls: 10, usd: 0.1, tokens: 120_000 },
           { workType: "knowledge-tidy", calls: 4, usd: 0.2, tokens: 80_000 },
-          { workType: "cto-ambient", calls: 99, usd: 1, tokens: 9_000_000 },
+          { workType: "agent-trial", calls: 99, usd: 1, tokens: 9_000_000 },
         ],
         ...over,
       });

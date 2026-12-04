@@ -356,7 +356,7 @@ export function SecretsSettings({ onNavigated, addKey, onAddKeyUsed }: {
                         g.kind === "window" ? (
                           <Button tone="ghost" onClick={() => void openChat(g)}>Open chat ↗</Button>
                         ) : g.kind === "found" ? (
-                          <MetaBadge title="This chat still exists but has no open window (e.g. the On-call CTO conversation) — its secrets are live">no open window</MetaBadge>
+                          <MetaBadge title="This chat still exists but has no open window (e.g. a background job) — its secrets are live">no open window</MetaBadge>
                         ) : g.kind === "missing" ? (
                           <>
                             <MetaBadge title="opencode no longer has this chat">chat closed</MetaBadge>

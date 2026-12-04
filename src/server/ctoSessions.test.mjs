@@ -23,7 +23,7 @@ import {
   createEphemeralReaper,
   runEphemeral,
 } from "./ctoSessions.mjs";
-import { allow, fakeEngineState } from "./backgroundModelRunnerFixtures.mjs";
+import { allow, fakeEngineState } from "./ctoSessionsFixtures.mjs";
 
 // The resolveModel is injected in unit tests; modelID carries the ROUTER tier
 // so the cascade's escalation is observable without touching the real router.
@@ -574,9 +574,9 @@ test("a `cheapest` class is routed with the economy ordering whatever preset the
   await resolve("knowledge-actions");
   await resolve("knowledge-capture");
   assert.equal(seen[0].policy.preset, "economy");
-  assert.equal(seen[0].policy.perAgent["background:knowledge-actions"], "fast", "still the class's own band");
+  assert.equal(seen[0].policy.perAgent["cto:knowledge-actions"], "fast", "still the class's own band");
   assert.equal(seen[1].policy.preset, "performance", "an ordinary nano class is untouched");
-  assert.equal(seen[1].policy.perAgent["background:knowledge-capture"], "fast");
+  assert.equal(seen[1].policy.perAgent["cto:knowledge-capture"], "fast");
 });
 
 test("real router: the project-actions scan takes the cheapest model of the fast band, not its highest-quality one", async () => {
@@ -723,7 +723,7 @@ test("strict resolution: a deep winner is returned, priced, and the router is as
   const got = await resolveWith(fakeRoute({ model: OPUS, trace: winnerTrace(0.85) }, seen), "curator-rules", { listModels: async () => catalog });
   assert.deepEqual(got, { ...OPUS, cost: { input: 5, output: 25 } });
   assert.equal(seen[0].withTrace, true);
-  assert.equal(seen[0].policy.perAgent["background:curator-rules"], "deep");
+  assert.equal(seen[0].policy.perAgent["cto:curator-rules"], "deep");
   assert.equal(seen[0].contextTokens, 24000);
 });
 

@@ -113,8 +113,8 @@ export function listChatWindows(projects: Project[]): ChatWindowOption[] {
 export type ProjectGroup = { project: string; items: SecretMeta[] };
 /** What we know about a session group's chat:
  *  - "window":  an open tmux window carries it.
- *  - "found":   no window, but opencode still has the session (the On-call CTO
- *               conversation, background jobs) — its secrets are live.
+ *  - "found":   no window, but opencode still has the session (e.g.
+ *               background jobs) — its secrets are live.
  *  - "missing": no window and opencode answered 404 — the chat is gone.
  *  - "unknown": no window and we couldn't tell (lookup failed / not loaded). */
 export type SessionKind = "window" | "found" | "missing" | "unknown";

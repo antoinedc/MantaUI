@@ -400,7 +400,7 @@ describe("useTranscriptState catch-up", () => {
     ts = null;
   });
 
-  it("starts idle and stays inert unless catchUp() is called (CtoChat-style use)", async () => {
+  it("starts idle and stays inert unless catchUp() is called (a surface that never catches up)", async () => {
     deferredFetches();
     h = mount(<Probe sessionId="ses_a" isActive />);
     await h.flush();
