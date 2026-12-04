@@ -21,7 +21,7 @@ const mutations = [
   ["snapshot crash adoption", "src/server/requests/snapshots.mjs", "if (exists) {", "if (false) {", ["src/server/requests/snapshots.test.mjs"]],
   ["target process lease", "src/server/requests/fixture.mjs", 'if (previous && !previous.released && await alive(previous))', 'if (false)', ["src/server/requests/fixture.test.mjs"]],
   ["freshness failure gate", "src/server/requests/fixture.mjs", 'freshnessCache.set(targetId, { state: "stale", at: now(), reason: "The test target or its verification evidence couldn\'t be confirmed" });', '', ["src/server/requests/fixture.test.mjs"]],
-  ["binding entry", "src/server/requests/delivery.mjs", "const ctx = contextOrNull(input.sessionID);", "return launch(input); const ctx = contextOrNull(input.sessionID);", ["src/server/requests/delivery.test.mjs"]],
+  ["binding entry", "src/server/requests/delivery.mjs", "const key = keyOf(input), hash = digest({ tool, input }), call = { tool, input, launch, key, hash };", "return launch(input); const key = keyOf(input), hash = digest({ tool, input }), call = { tool, input, launch, key, hash };", ["src/server/requests/delivery.test.mjs"]],
   ["reservation before git", "src/server/delegate.mjs", "jobs.push(reservation);\n      await save(jobs);", "jobs.push(reservation);", ["src/server/requests/liveBinding.test.mjs"]],
   ["pre-review C1 barrier", "src/server/requests/delivery.mjs", 'if (revision && beforeReview && store.reviewerIsIndependent(op.attemptId, revision.id))', "if (false)", ["src/server/requests/liveBinding.test.mjs"]],
   ["clean snapshot inputs", "src/server/requests/snapshots.mjs", 'if (await git(directory, ["status", "--porcelain", "--untracked-files=all", "--ignored"]))', "if (false)", ["src/server/requests/snapshots.test.mjs"]],
