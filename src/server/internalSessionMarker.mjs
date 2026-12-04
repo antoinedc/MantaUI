@@ -3,8 +3,8 @@
 // `metadata.manta.internal = true`, so the active-session reconciler
 // (delegate.mjs) never adopts such a helper session as an observed job.
 //
-// The stamp is MERGED into whatever metadata the creator already passes (the CTO
-// binding's identity marker must survive untouched).
+// The stamp is MERGED into whatever metadata the creator already passes
+// (it must survive untouched).
 
 /** Agents opencode runs its own housekeeping sessions on. */
 export const INTERNAL_AGENTS = new Set(["title", "compaction", "summary"]);

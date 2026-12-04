@@ -3,7 +3,7 @@
 Copy the tool files rather than symlinking them, so OpenCode resolves its
 `@opencode-ai/plugin` dependency from the installed config directory.
 
-For `delegate`, `send_file`, and `serve_page` (including their companion tools),
+For `box_read`, `delegate`, `send_file`, and `serve_page` (including their companion tools),
 run the following from the source tree or extracted box package:
 
 ```sh

@@ -1,6 +1,6 @@
 // projectCwd.mjs — THE sole project-cwd resolver, extracted verbatim from
 // rpc.mjs's buildHandlers closure (BET-120 precedence, unchanged behavior) so
-// the §7 control-tool families (ctoMantaTools.mjs) and the RPC handlers share
+// the box_read tool and the RPC handlers share
 // ONE implementation. Do not reimplement this anywhere; call it.
 //
 // Precedence (BET-120):

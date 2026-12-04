@@ -210,12 +210,12 @@ async function activeRemove(sid, { activeStore }) {
  *   hook; every run reports its estimated token cost (default no-op). The caller wires it to the budget.
  * @returns {Promise<{text:string, taskClass:string, tier:string}>}
  */
-export async function runEphemeral({ taskClass, operation, context = [], directory = "~", deps = {} } = {}) {
+export async function runEphemeral({ taskClass, context = [], directory = "~", deps = {} } = {}) {
   const meta = getTaskClass(taskClass, deps.taskClasses);
   if (meta.resolutionOnly) {
     throw new Error(`runEphemeral: task class "${taskClass}" only resolves a model (use resolveModelForClass)`);
   }
-  const op = ["segment-summary", "segment-one-liner", "tool-classification"].includes(operation) ? operation : taskClass;
+  const op = taskClass;
   const record = async (phase, code, reason) => {
     if (typeof deps.onOperation !== "function") return;
     try {

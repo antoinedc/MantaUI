@@ -33,9 +33,8 @@ export const SESSIONS_LIST_DEFAULT_LIMIT = 50;
 export const SESSIONS_LIST_MAX_LIMIT = 200;
 
 // ---------------------------------------------------------------------------
-// Project + session reads. The ONE implementation behind box_read's `projects_*` / `sessions_*` verbs (and behind
-// the former CTO control tools' reads): `readControl` supplies the optional control records (archive flag, model
-// override, revision) the CTO's mutation tools kept; with none — the default — those fields read as empty.
+// Project + session reads. The ONE implementation behind box_read's `projects_*` / `sessions_*` verbs: `readControl` supplies the optional control records (archive flag, model
+// override, revision); with none — the default — those fields read as empty.
 // ---------------------------------------------------------------------------
 
 export function createBoxReadOps({
@@ -998,21 +997,6 @@ export function registerBoxReadCoreTools(register, deps = {}) {
 // The engine: the registry + dispatch seam behind POST /api/box-read
 // ---------------------------------------------------------------------------
 
-// Verbs the former "cto" read tool had that box_read does not: asked for, they answer why and where to go instead.
-const FORMER_FACT_AND_BLOCKER_VERBS = ["read_inbox", "read_facts", "read_profile", "read_toolregistry", "read_rollups", "read_ledger", "watch", "unwatch", "list_watches"];
-const FORMER_CONTROL_VERBS = ["projects_create", "projects_update", "projects_archive", "projects_remove", "sessions_create", "sessions_configure", "sessions_fork", "sessions_compact", "sessions_archive", "sessions_remove"];
-
-function notAvailableAnswer(name) {
-  if (FORMER_FACT_AND_BLOCKER_VERBS.includes(name)) {
-    return `${name} is not available in box_read. Project facts live in shared knowledge: use knowledge_search to read them and knowledge_note to record one; to raise a blocker use notify with urgent:true.`;
-  }
-  if (name === "list_projects") return "list_projects is not available in box_read: use projects_list.";
-  if (FORMER_CONTROL_VERBS.includes(name) || /^work_/.test(name)) {
-    return `${name} is not available in box_read, which is read-only.`;
-  }
-  return null;
-}
-
 /**
  * An empty tool registry: `register({name, description, params?, mode?, run})` appends to `tools`;
  * `registerDescribeTools({description, prefixExample})` adds the `describe_tools` verb (it lists `tools`, optionally
@@ -1056,7 +1040,7 @@ export function createBoxRead(deps = {}) {
   async function dispatch(name, args, ctx = {}) {
     const def = byName.get(String(name ?? ""));
     if (!def) {
-      return { ok: false, error: notAvailableAnswer(name) ?? `unknown box_read tool: ${name} (known: ${tools.map((t) => t.name).join(", ")})` };
+      return { ok: false, error: `unknown box_read tool: ${name} (known: ${tools.map((t) => t.name).join(", ")})` };
     }
     try {
       return await def.run(ctx, args ?? {});

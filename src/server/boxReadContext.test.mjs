@@ -1,7 +1,6 @@
 // boxReadContext.test.mjs — P1a contract tests for the passive read-only
-// historical-context service (unified-CTO spec §4.2 slice; contract-only —
-// nothing is exposed through rpc/tools/UI yet, and these tests pin exactly
-// that: zero prompt/window/job side effects on read).
+// historical-context service (contract-only: these tests pin zero
+// prompt/window/job side effects on read).
 //
 // Covered acceptance (spec §14 IDs, contract-only):
 //   U03 — a historical decision that lives only in a CLOSED CHILD session is
@@ -976,7 +975,7 @@ test("degradation: a missing source answers exactly source_unavailable on a sqli
   const prevDb = process.env.MANTA_OPENCODE_DB;
   _resetDbHandle();
   try {
-    process.env.MANTA_OPENCODE_DB = "/nonexistent/cto-p1a/opencode.db";
+    process.env.MANTA_OPENCODE_DB = "/nonexistent/box-read-context/opencode.db";
     _resetDbHandle();
     const res = await contextProjects({});
     assert.equal(res.supported, false);
@@ -1000,7 +999,7 @@ test("degradation: a runtime without node:sqlite answers exactly unsupported —
   _resetDbHandle();
   _setSqliteModuleOverride({ __importError: new Error("Cannot find module 'node:sqlite' (simulated Node 20)") });
   try {
-    process.env.MANTA_OPENCODE_DB = "/nonexistent/cto-p1a/opencode.db";
+    process.env.MANTA_OPENCODE_DB = "/nonexistent/box-read-context/opencode.db";
     _resetDbHandle();
     const res = await contextProjects({});
     assert.equal(res.supported, false);

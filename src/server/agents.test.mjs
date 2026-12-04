@@ -85,7 +85,7 @@ test("slugForName: lowercases, dashes, truncates, and numbers collisions", () =>
 });
 
 test("slugForName: a reserved name is refused", () => {
-  for (const name of ["Build", "plan", "General", "CTO", "manta-plan"]) assert.throws(() => slugForName(name), /reserved/);
+  for (const name of ["Build", "plan", "General", "manta-plan"]) assert.throws(() => slugForName(name), /reserved/);
 });
 
 test("compileAgentPrompt: the role prompt, plus a skills index only when there are skills", () => {
@@ -187,7 +187,6 @@ async function fixture(extra = {}) {
     projects: [],
     messages: [],
     messagesFail: false,
-    cto: false,
     writableError: null,
     startResult: { ok: true, job: { id: "job1" } },
     sessions: new Set(),
@@ -237,7 +236,6 @@ async function fixture(extra = {}) {
         if (world.writableError) throw world.writableError;
       },
     },
-    isCtoSession: async () => world.cto,
     syncState: { refreshNow: async () => calls.refresh++ },
     ...extra,
   });
@@ -468,7 +466,7 @@ test("create: no isolation given = its own branch", async () => {
   }
 });
 
-test("dispatch: refusals are sentences — unknown / invalid agent, CTO conversation, read-only job, empty text, a refused start", async () => {
+test("dispatch: refusals are sentences — unknown / invalid agent, read-only job, empty text, a refused start", async () => {
   const f = await fixture();
   try {
     await f.engine.init();
@@ -479,9 +477,6 @@ test("dispatch: refusals are sentences — unknown / invalid agent, CTO conversa
     await assert.rejects(d({ slug: "broken" }), /No agent named @broken/);
     await assert.rejects(d({ text: "   " }), /what you want @dev to do/);
     await assert.rejects(d({ directory: "" }), /folder/);
-    f.world.cto = true;
-    await assert.rejects(d(), /@agent mentions aren't available here/);
-    f.world.cto = false;
     f.world.writableError = Object.assign(new Error("This is a background job — it can't take messages"), { rpcStatus: 409 });
     await assert.rejects(d(), /can't take messages/);
     f.world.writableError = null;
@@ -604,8 +599,6 @@ async function leadFixture({ installLead = true, extra = {}, delegateOver = {} }
     readState: "found",
     managed: false,
     managedThrows: false,
-    ctoStrict: false,
-    ctoThrows: false,
     trust: true,
     records: [],
     recordsThrow: false,
@@ -676,10 +669,6 @@ async function leadFixture({ installLead = true, extra = {}, delegateOver = {} }
     jobSessionState: async () => {
       if (w.managedThrows) throw new Error("jobs store unreadable");
       return w.jobState ?? (w.managed ? "live" : "none");
-    },
-    isCtoSessionStrict: async () => {
-      if (w.ctoThrows) throw new Error("binding unreadable");
-      return w.ctoStrict;
     },
     configGet: async () => ({ chatAutoAllow: w.trust }),
     ...extra,
@@ -823,9 +812,6 @@ test("classifySession: the truth table", async () => {
     assert.equal(await kind(), "led", "a finished job's session carries its starter's parentID: that is not a subagent");
     f.w.session = { id: "ses_chat", directory: "/repo" };
     f.w.jobState = undefined;
-    f.w.ctoStrict = true;
-    assert.equal(await kind(), "not-led", "the CTO conversation");
-    f.w.ctoStrict = false;
 
     f.w.session = { id: "ses_chat", directory: join(f.root, "dev", "home") };
     assert.equal(await kind(), "not-led", "a specialist's own chat");
@@ -845,17 +831,14 @@ test("classifySession: the truth table", async () => {
     f.w.managedThrows = true;
     assert.equal(await kind(), "unknown", "an unreadable jobs store is not 'not managed'");
     f.w.managedThrows = false;
-    f.w.ctoThrows = true;
-    assert.equal(await kind(), "unknown", "an unreadable CTO binding is not 'not the CTO'");
-    f.w.ctoThrows = false;
     assert.equal(await kind(), "led");
   } finally {
     await f.cleanup();
   }
 });
 
-test("classifySession: with the strict readers not wired the answer is unknown, never led", async () => {
-  const f = await leadFixture({ extra: { jobSessionState: null, isCtoSessionStrict: null } });
+test("classifySession: with the job-state reader not wired the answer is unknown, never led", async () => {
+  const f = await leadFixture({ extra: { jobSessionState: null } });
   try {
     assert.equal(await f.engine.classifySession("ses_chat"), "unknown");
   } finally {
@@ -1789,9 +1772,6 @@ test("agent_change: only a led chat in a build-style mode — not-led, specialis
     f.w.managed = true;
     assert.deepEqual(await run(f, chg()), notLedBecause("this is a background task's session and the task is still running"));
     f.w.managed = false;
-    f.w.ctoStrict = true;
-    assert.deepEqual(await run(f, chg()), notLedBecause("this is the CTO conversation"));
-    f.w.ctoStrict = false;
     const keep = f.w.session;
     f.w.session = { id: "ses_chat", directory: join(f.root, "dev", "home") }; // a specialist's own chat
     assert.deepEqual(await run(f, chg()), notLedBecause("this is an agent's own conversation"));

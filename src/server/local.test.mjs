@@ -476,14 +476,14 @@ test("createScratchProject: empty root and empty name each reject with the state
 });
 
 test("configUpdate({remove}) drops the named stored keys, and a patch in the same call can still set them", async () => {
-  await configUpdate({ ctoNightCapUsd: 3, ctoAmbientCap: 2, keepMe: "x" });
-  assert.equal((await configGet()).ctoNightCapUsd, 3);
-  await configUpdate({ keepMe: "y" }, { remove: ["ctoNightCapUsd", "ctoAmbientCap", "ctoAmbientCapUsd"] });
+  await configUpdate({ retiredCapA: 3, retiredCapB: 2, keepMe: "x" });
+  assert.equal((await configGet()).retiredCapA, 3);
+  await configUpdate({ keepMe: "y" }, { remove: ["retiredCapA", "retiredCapB", "retiredCapC"] });
   const cfg = await configGet();
-  assert.equal("ctoNightCapUsd" in cfg, false);
-  assert.equal("ctoAmbientCap" in cfg, false);
+  assert.equal("retiredCapA" in cfg, false);
+  assert.equal("retiredCapB" in cfg, false);
   assert.equal(cfg.keepMe, "y");
-  await configUpdate({ ctoNightCapUsd: 5 }, { remove: ["ctoNightCapUsd"] });
-  assert.equal((await configGet()).ctoNightCapUsd, 5, "removal happens before the patch");
-  await configUpdate({}, { remove: ["ctoNightCapUsd", "keepMe"] });
+  await configUpdate({ retiredCapA: 5 }, { remove: ["retiredCapA"] });
+  assert.equal((await configGet()).retiredCapA, 5, "removal happens before the patch");
+  await configUpdate({}, { remove: ["retiredCapA", "keepMe"] });
 });

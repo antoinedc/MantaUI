@@ -146,7 +146,6 @@ async function fixture(extra = {}) {
     },
     registry: projectRegistry(world, calls),
     jobSessionState: async () => "none",
-    isCtoSessionStrict: async () => false,
     configGet: async () => world.cfg,
     autonomyPolicy: async () => world.policy,
     listApprovedModels: async () => world.approvedModels,
@@ -205,7 +204,7 @@ const until = async (cond) => {
 // US-7: the tools work only in the agent's own conversation
 // ---------------------------------------------------------------------------
 
-test("AC-7.1 any other session — a project chat, Manta's chat, the CTO conversation, a routine run — gets the refusal and nothing is created", async () => {
+test("AC-7.1 any other session — a project chat, Manta's chat, a routine run — gets the refusal and nothing is created", async () => {
   const f = await fixture();
   try {
     f.world.sessions.ses_project = { id: "ses_project", directory: f.folders[RONDA] };

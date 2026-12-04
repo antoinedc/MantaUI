@@ -115,11 +115,11 @@ describe("groupSecrets", () => {
     meta({ id: "7", key: "G", scope: "session", sessionID: "ses_a" }),
     meta({ id: "8", key: "H", scope: "session", sessionID: "ses_a" }),
     meta({ id: "9", key: "I", scope: "session", sessionID: "ses_gone1" }),
-    meta({ id: "10", key: "J", scope: "session", sessionID: "ses_cto" }),
+    meta({ id: "10", key: "J", scope: "session", sessionID: "ses_bg" }),
     meta({ id: "11", key: "K", scope: "session", sessionID: "ses_flaky" }),
   ];
   const info = {
-    ses_cto: { state: "found" as const, title: "On-call CTO" },
+    ses_bg: { state: "found" as const, title: "Background job" },
     ses_gone1: { state: "missing" as const, title: null },
     ses_gone2: { state: "missing" as const, title: null },
     ses_flaky: { state: "unknown" as const, title: null },
@@ -139,11 +139,11 @@ describe("groupSecrets", () => {
     expect(byId("ses_a").items.map((s) => s.id)).toEqual(["7", "8"]);
   });
   it("no window + found: titled by the session, no window", () => {
-    expect(byId("ses_cto")).toMatchObject({ kind: "found", label: "On-call CTO", window: null, titled: true });
+    expect(byId("ses_bg")).toMatchObject({ kind: "found", label: "Background job", window: null, titled: true });
   });
   it("found without a title falls back to the short id", () => {
-    const g2 = groupSecrets(all, projects, { ses_cto: { state: "found", title: null } });
-    expect(g2.sessions.find((s) => s.sessionID === "ses_cto")).toMatchObject({ kind: "found", label: "ses_cto", titled: false });
+    const g2 = groupSecrets(all, projects, { ses_bg: { state: "found", title: null } });
+    expect(g2.sessions.find((s) => s.sessionID === "ses_bg")).toMatchObject({ kind: "found", label: "ses_bg", titled: false });
   });
   it("no window + missing (404): closed chat", () => {
     expect(byId("ses_gone1")).toMatchObject({ kind: "missing", label: "ses_gone1", window: null });
@@ -152,17 +152,17 @@ describe("groupSecrets", () => {
     expect(byId("ses_flaky").kind).toBe("unknown");
     const none = groupSecrets(all, projects);
     expect(none.sessions.find((s) => s.sessionID === "ses_gone1")!.kind).toBe("unknown");
-    expect(none.sessions.find((s) => s.sessionID === "ses_cto")!.kind).toBe("unknown");
+    expect(none.sessions.find((s) => s.sessionID === "ses_bg")!.kind).toBe("unknown");
   });
   it("orders windowed, then found, then the rest (by id)", () => {
     expect(g.sessions.map((s) => s.sessionID)).toEqual([
-      "ses_a", "ses_b", "ses_cto", "ses_flaky", "ses_gone1", "ses_gone2",
+      "ses_a", "ses_b", "ses_bg", "ses_flaky", "ses_gone1", "ses_gone2",
     ]);
   });
   it("while the tmux listing is still loading, 'found' degrades to unknown but 'missing' holds", () => {
     const loading = groupSecrets(all, [], info, false);
     const kinds = Object.fromEntries(loading.sessions.map((s) => [s.sessionID, s.kind]));
-    expect(kinds.ses_cto).toBe("unknown");
+    expect(kinds.ses_bg).toBe("unknown");
     expect(kinds.ses_gone1).toBe("missing");
     expect(kinds.ses_a).toBe("missing"); // no windows known, server says 404
   });
@@ -177,11 +177,11 @@ describe("sessionsWithoutWindow", () => {
       meta({ id: "1", key: "A", scope: "session", sessionID: "ses_z" }),
       meta({ id: "2", key: "B", scope: "session", sessionID: "ses_z" }),
       meta({ id: "3", key: "C", scope: "session", sessionID: "ses_a" }), // has a window
-      meta({ id: "4", key: "D", scope: "session", sessionID: "ses_cto" }),
+      meta({ id: "4", key: "D", scope: "session", sessionID: "ses_bg" }),
       meta({ id: "5", key: "E", scope: "shared" }),
     ];
-    expect(sessionsWithoutWindow(all, projects)).toEqual(["ses_cto", "ses_z"]);
-    expect(sessionsWithoutWindow(all, [])).toEqual(["ses_a", "ses_cto", "ses_z"]);
+    expect(sessionsWithoutWindow(all, projects)).toEqual(["ses_bg", "ses_z"]);
+    expect(sessionsWithoutWindow(all, [])).toEqual(["ses_a", "ses_bg", "ses_z"]);
   });
 });
 

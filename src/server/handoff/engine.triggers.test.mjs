@@ -69,7 +69,7 @@ test("suggest mode makes a ready card and never starts; off mode does nothing", 
   assert.equal(o.generateCalls.length, 0);
 });
 
-test("a window is required to take over in auto mode; a CTO conversation is never handed off", async () => {
+test("a window is required to take over in auto mode; an excluded session is never handed off", async () => {
   const w = createWorld();
   w.addSession("ses_p");
   w.engine = w.build();

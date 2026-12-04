@@ -7,6 +7,7 @@ import { mkdtemp, mkdir, writeFile, readFile, rm, cp, access, readdir } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { agentTemplatesBase } from "./fixtures/agentTemplatesDir.mjs";
 import { createAgentsEngine, buildDispatchPrompt, buildArchitectContext, fleetRecapEntries, pruneChangeRecords, CHANGE_MAX, LEARNED_CHANGE_MAX } from "./agents.mjs";
 import { parseLearned, quoteHash, ALL_SCOPE } from "./agentLearning.mjs";
 import { fakeConfigWriter } from "./fixtures/agentConfigFake.mjs";
@@ -17,11 +18,7 @@ const exists = (p) => access(p).then(() => true, () => false);
 const T0 = Date.parse("2026-11-27T10:00:00Z");
 
 async function fixture({ level = "tell", changeLevel = "ask" } = {}) {
-  const base = await mkdtemp(join(tmpdir(), "agents-learned-"));
-  const root = join(base, "agents");
-  const templatesDir = join(base, "templates");
-  await mkdir(templatesDir, { recursive: true });
-  for (const t of ["dev", "manta", "architect"]) await cp(join(REAL_TEMPLATES, t), join(templatesDir, t), { recursive: true });
+  const { base, root, templatesDir } = await agentTemplatesBase("agents-learned-", REAL_TEMPLATES);
   const w = { level, changeLevel, clock: T0, started: [], pubs: [], policyThrows: false, jobs: [], messages: [] };
   const projects = { "/proj/site": "site", "/proj/blog": "blog" };
   const engine = createAgentsEngine({
@@ -42,7 +39,6 @@ async function fixture({ level = "tell", changeLevel = "ask" } = {}) {
     registry: { identify: async (dir) => (projects[dir] ? { slug: projects[dir] } : null), list: async () => [] },
     oc: { listMessages: async () => w.messages, readSession: async () => ({ state: "found", session: { id: "ses_chat", directory: "/repo" } }) },
     jobSessionState: async () => "none",
-    isCtoSessionStrict: async () => false,
     configGet: async () => ({ chatAutoAllow: true }),
     listApprovedModels: async () => ["anthropic/claude-sonnet-5-5"],
     delegate: { loadRecordsStrict: async () => w.jobs, loadRecords: async () => w.jobs, startJob: async (a) => (w.started.push(a), { ok: true, job: { id: "job_x" } }) },

@@ -66,8 +66,6 @@ const handoffFixture = (calls, world) =>
         loadRecordsStrict: async () => [],
       },
       jobSessionState: async () => "none",
-      isCtoSessionStrict: async () => false,
-      isCtoSession: async () => false,
       delegateView: { assertWritable: async () => {} },
     },
   });
@@ -103,12 +101,19 @@ test("the Architect template stays short and tells it to look for existing skill
   assert.match(skill, /anthropics\/skills/);
 });
 
-test("the Architect's templates tell it, as process, to look for proven skills first, take only what fits, respect licences and write its own only when nothing suitable exists, saying why", async () => {
+// The Architect's real template texts (agent.md and its authoring / research skills) and a whitespace flattener.
+async function architectTemplates() {
   const read = (...p) => readFile(join(REAL_TEMPLATES, "architect", ...p), "utf-8");
-  const main = await read("agent.md");
-  const authoring = await read("skills", "authoring", "SKILL.md");
-  const research = await read("skills", "research", "SKILL.md");
-  const flat = (t) => t.replace(/\s+/g, " ");
+  return {
+    main: await read("agent.md"),
+    authoring: await read("skills", "authoring", "SKILL.md"),
+    research: await read("skills", "research", "SKILL.md"),
+    flat: (t) => t.replace(/\s+/g, " "),
+  };
+}
+
+test("the Architect's templates tell it, as process, to look for proven skills first, take only what fits, respect licences and write its own only when nothing suitable exists, saying why", async () => {
+  const { main, authoring, research, flat } = await architectTemplates();
   const m = flat(main);
   assert.match(m, /research_search` source `skills`/, "the skills registry is searched");
   assert.match(m, /`skills_installed`/, "what is installed on this box is looked at");
@@ -1007,11 +1012,7 @@ test("the Outcome line says what the proposal rested on: topic, source count and
 });
 
 test("the Architect's templates: the fit check names the library entries it rests on; a thin one means more research, then asking the user — no conclusions", async () => {
-  const read = (...p) => readFile(join(REAL_TEMPLATES, "architect", ...p), "utf-8");
-  const main = await read("agent.md");
-  const authoring = await read("skills", "authoring", "SKILL.md");
-  const research = await read("skills", "research", "SKILL.md");
-  const flat = (t) => t.replace(/\s+/g, " ");
+  const { main, authoring, research, flat } = await architectTemplates();
   const step = flat(main.match(/\n\d+\. \*\*Fit check\.?\*\*[\s\S]*?(?=\n\d+\. |\n## )/)?.[0] ?? "");
   assert.match(step, /naming the library entries it rests on/i);
   assert.match(step, /`basis`/);
@@ -2088,7 +2089,6 @@ async function sourcesFixture({ scanner, secretsStore = [] } = {}) {
       oc: { readSession: async () => ({ state: "found", session: { id: "ses_chat", directory: "/repo" } }), listMessages: async () => w.messages },
       delegate: { loadRecordsStrict: async () => [] },
       jobSessionState: async () => "none",
-      isCtoSessionStrict: async () => false,
       loadSecretsStrict: async () => {
         if (secretsStore === "throw") throw new Error("unreadable");
         return secretsStore;
@@ -2327,8 +2327,6 @@ test("a handoff into an unseated project creates the seat (added by handoff) and
         loadRecordsStrict: async () => [],
       },
       jobSessionState: async () => "none",
-      isCtoSessionStrict: async () => false,
-      isCtoSession: async () => false,
       delegateView: { assertWritable: async () => {} },
       registry: { identify: async (d) => (d === "/repo/site" ? { slug: "site-aaaaaaaaaa" } : null), list: async () => [{ slug: "site-aaaaaaaaaa", displayName: "Site" }] },
     },
@@ -3009,8 +3007,6 @@ test("a task started in a project carries that project in the Architect's brief 
       oc: { readSession: async () => ({ state: "found", session: { id: "ses_chat", directory: "/repo/shop" } }), listMessages: async () => [] },
       delegate: { startJob: async (i) => (calls2.push(i), { ok: true, job: { id: "j1" } }), loadRecordsStrict: async () => [] },
       jobSessionState: async () => "none",
-      isCtoSessionStrict: async () => false,
-      isCtoSession: async () => false,
       delegateView: { assertWritable: async () => {} },
     },
   });

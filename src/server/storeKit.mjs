@@ -2,7 +2,7 @@
 // crash-safe, versioned, serialized read-modify-write files: endpoint health, endpoint
 // attempts and the internal-sessions provenance store.
 //
-// Conventions (born in the former CTO storage layer, kept unchanged):
+// Conventions:
 //   - JSON stores write atomically via jsonStore (temp file + rename), mode 0600.
 //   - Every JSON payload carries `v` (current = CURRENT_VERSION); loads run the payload
 //     through migrateStore(). A payload with a `v` NEWER than the supported version
@@ -139,16 +139,14 @@ export function createJsonStore(name, path, { strict = false } = {}) {
   };
 }
 
-// One mutex per store path (BET-1464 defect 3): the five CTO writer files
-// (cards/watchers/trust/budget/tool-registry) each serialize on their own
+// One mutex per store path (BET-1464 defect 3): each store file serializes on its own
 // key. Keyed by the real path so two wrapper instances around the same file
 // still serialize; injected test stores without a path fall back to the
 // object identity (over-serialization is always safe, under-serialization
 // is not).
 //
-// Exported (P2a, unified-cto-spec §8.1): ctoWork.mjs builds per-envelope
-// store adapters keyed by the envelope's own file path and reuses THIS lock
-// map — one serialization primitive per path box-wide, never two.
+// Exported so any store adapter keyed by a file path reuses THIS lock map —
+// one serialization primitive per path box-wide, never two.
 const storeWriteLocks = new Map();
 
 export function lockForStore(store) {

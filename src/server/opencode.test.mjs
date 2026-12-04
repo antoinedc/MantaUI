@@ -347,12 +347,12 @@ test("createSession leaves an already-absolute directory untouched", async () =>
 });
 
 test("createSession forwards the metadata marker and rejects a non-object one", async () => {
-  const calls = await withV2({ "POST /api/session": { data: SESSION({ metadata: { role: "cto" } }) } }, async () => {
-    const s = await createSession({ directory: "/w", metadata: { role: "cto" } });
-    assert.deepEqual(s.metadata, { role: "cto" });
+  const calls = await withV2({ "POST /api/session": { data: SESSION({ metadata: { role: "probe" } }) } }, async () => {
+    const s = await createSession({ directory: "/w", metadata: { role: "probe" } });
+    assert.deepEqual(s.metadata, { role: "probe" });
     await assert.rejects(createSession({ directory: "/w", metadata: [1] }), /plain object/);
   });
-  assert.deepEqual(calls[0].body.metadata, { role: "cto" });
+  assert.deepEqual(calls[0].body.metadata, { role: "probe" });
 });
 
 test("createSession translates the Manta permission ruleset to V2 rules (catch-all deny FIRST, bash→shell)", async () => {
@@ -888,7 +888,7 @@ test("ordinary chat RPC through the real V2 sender and canonical timeline tracks
   } finally { await engine.idle(); engine.stop(); setRequestObserver(null); setPromptOrigins(null); store.close(); origins.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
-// ---- automatic request tracking through the real ingress: rpc `opencode:prompt` / the CTO admission's send → the real V2 sender → the
+// ---- automatic request tracking through the real ingress: rpc `opencode:prompt` → the real V2 sender → the
 // real prompt-origin store → the real timeline reader → the real `requests:*` handlers. Only opencode's HTTP wire is scripted. ----
 
 const SLUGS = { "/work/proj": "proj-0123456789", "/agents/dev/home": "box-0123456789" };
@@ -921,33 +921,29 @@ function trackingIngress(sessions) {
   return w;
 }
 
-test("real ingress: a person's ask is tracked in an agent's own conversation, the CTO conversation and a lead chat, each in its own scope; machine events and delegated work are not requests", async () => {
-  const w = trackingIngress({ ses_lead: ["human", "/work/proj"], ses_dev: ["human", "/agents/dev/home"], ses_cto: ["human", "/work/proj"], ses_job: ["machine", "/work/proj"] });
+test("real ingress: a person's ask is tracked in an agent's own conversation and a lead chat, each in its own scope; machine events and delegated work are not requests", async () => {
+  const w = trackingIngress({ ses_lead: ["human", "/work/proj"], ses_dev: ["human", "/agents/dev/home"], ses_job: ["machine", "/work/proj"] });
   try {
-    const asks = { ses_lead: "Add dark mode to the settings page", ses_dev: "Dev, please review the pricing copy", ses_cto: "CTO, what should we build next", ses_job: "Typed into a live background task" };
+    const asks = { ses_lead: "Add dark mode to the settings page", ses_dev: "Dev, please review the pricing copy", ses_job: "Typed into a live background task" };
     for (const sid of Object.keys(asks)) w.expect(sid, `msg_${sid}`);
-    w.expect("ses_dev", "msg_machine"); w.expect("ses_cto", "msg_background");
+    w.expect("ses_dev", "msg_machine");
     await withV2(w.routes, async (calls) => {
       // The desktop's send (the one `opencode:prompt` stamps `user`) into a lead chat, an agent's own conversation and a live job's session.
       for (const sid of ["ses_lead", "ses_dev", "ses_job"]) await w.handlers["opencode:prompt"]({ sessionId: sid, text: asks[sid], messageID: `msg_${sid}`, delivery: "steer" });
-      // The CTO conversation sends through its admission queue, which stamps a human send `user` and a background one nothing.
-      await sendPrompt({ sessionId: "ses_cto", text: asks.ses_cto, messageID: "msg_ses_cto", origin: "user", delivery: "steer" });
-      // Machine-generated: a delegated task's result landing in the agent's conversation, and a CTO background delivery.
+      // Machine-generated: a delegated task's result landing in the agent's conversation.
       await sendPrompt({ sessionId: "ses_dev", text: "Task finished: the review is done", messageID: "msg_machine", delivery: "steer" });
-      await sendPrompt({ sessionId: "ses_cto", text: "Background: weekly check-up ran", messageID: "msg_background", delivery: "steer" });
       for (const sid of Object.keys(asks)) await w.engine.observeRaw({ type: "session.inbox.delivered", data: { sessionID: sid, inboxID: `msg_${sid}` } });
       await w.engine.reconnect(); await w.engine.idle();
-      assert.equal(calls.filter((c) => c.method === "POST").length, 6, "every message was sent; tracking never held or changed a send");
+      assert.equal(calls.filter((c) => c.method === "POST").length, 4, "every message was sent; tracking never held or changed a send");
     });
     const slug = async (sid) => (await w.read(sid)).requests.map((r) => [r.request.projectSlug, r.source.span.quote]);
     assert.deepEqual(await slug("ses_lead"), [[SLUGS["/work/proj"], asks.ses_lead]]);
     assert.deepEqual(await slug("ses_dev"), [[SLUGS["/agents/dev/home"], asks.ses_dev]], "the specialist's conversation is personal scope, and only the person's ask is a request");
-    assert.deepEqual(await slug("ses_cto"), [[SLUGS["/work/proj"], asks.ses_cto]], "the CTO conversation's human ask, not its background delivery");
     assert.equal(w.store.enrollment("ses_job"), null, "a live background task's session is never tracked");
     assert.deepEqual(w.store.pendingScopes(), [], "nothing is left waiting: a machine session is settled as not tracked");
-    assert.equal(w.calls, 3, "one attribution per human ask; none for machine messages");
-    assert.equal((await w.handlers["requests:list"]({ projectSlug: null })).requests.length, 3);
-    assert.equal((await w.handlers["requests:list"]({ projectSlug: SLUGS["/work/proj"] })).requests.length, 2);
+    assert.equal(w.calls, 2, "one attribution per human ask; none for machine messages");
+    assert.equal((await w.handlers["requests:list"]({ projectSlug: null })).requests.length, 2);
+    assert.equal((await w.handlers["requests:list"]({ projectSlug: SLUGS["/work/proj"] })).requests.length, 1);
   } finally { await w.close(); }
 });
 
@@ -2180,18 +2176,18 @@ test("lastUsedModel: the newest assistant message that names a model, else null"
 });
 
 // ---------------------------------------------------------------------------
-// the throwaway SESSION primitive (still a real session: CTO ephemerals, health probes)
+// the throwaway SESSION primitive (still a real session: background runs, health probes)
 // ---------------------------------------------------------------------------
 
 test("headless primitive records provenance before prompt and returns safe structured errors", async () => {
   const { runSynchronousSession } = await import("./opencode.mjs");
-  const { resolvePipelineSession } = await import("./internalSessions.mjs");
+  const { isInternalSession } = await import("./internalSessions.mjs");
   let deleted = false;
   await withMockFetch(async (url, opts) => {
     const u = String(url);
     if (opts?.method === "DELETE") { deleted = true; return new Response(null, { status: 204 }); }
     if (u.endsWith("/prompt")) {
-      assert.equal((await resolvePipelineSession("internal-error", async () => [])).owner, "cto");
+      assert.equal(await isInternalSession("internal-error"), true);
       return new Response("SECRET provider response", { status: 503 });
     }
     if (opts?.method === "POST" && u.endsWith("/api/session")) return json({ data: { id: "internal-error" } });
@@ -2203,7 +2199,7 @@ test("headless primitive records provenance before prompt and returns safe struc
     assert.ok(!JSON.stringify(result).includes("SECRET"));
   });
   assert.equal(deleted, true);
-  assert.equal((await resolvePipelineSession("internal-error", async () => [])).owner, "cto");
+  assert.equal(await isInternalSession("internal-error"), true);
 });
 
 test("headless primitive: denyTools creates the session with every tool denied; without it the create body carries no ruleset", async () => {

@@ -20,8 +20,6 @@ import { parse, modify, applyEdits } from "jsonc-parser";
 import { reconcileSubagents, AGENT_PACKAGE_PREFIX } from "../shared/subagentSync.mjs";
 import { reloadOpencodeConfig, listOpencodeModels } from "./opencodeAdmin.mjs";
 import { invalidateProvidersCache } from "./opencode.mjs";
-import { statePath, uploadRoot } from "../shared/paths.mjs";
-import { composeCtoPrompt } from "./ctoDoctrine.mjs";
 
 // ---------------------------------------------------------------------------
 // Pure helpers (ported from src/main/providers.ts)
@@ -167,7 +165,7 @@ let editChain = Promise.resolve();
 
 /**
  * THE single opencode.jsonc writer. Everything that changes the config — provider
- * endpoints, subagents, references, skill registries, cache TTL, the CTO agents —
+ * endpoints, subagents, references, skill registries, cache TTL —
  * goes through here, so there is exactly one place that reads, edits, writes
  * and reloads.
  *
@@ -388,7 +386,7 @@ export function upsertAgentBlock(cfg, input) {
 // `model` string are projected — this filters out opencode's built-in agents
 // (which have no model in config) so the UI never renders/clobbers them.
 // Primary roles are not subagents: disabling their model for task workers
-// must never delete the CTO (or a user's primary agent).
+// must never delete a user's primary agent.
 export function readAgentBlocks(cfg) {
   const agents = getAgentMap(cfg);
   return Object.entries(agents)
@@ -419,9 +417,8 @@ async function readRemoteConfig() {
   return parsed;
 }
 
-// BET-1395 (Adaptive CTO §7.1-3): the tool scan's config-surface seam reads
-// opencode.jsonc for MCP servers — same reader, exported so the scan doesn't
-// grow a second jsonc parser.
+// The parsed opencode.jsonc, for readers outside this module (the background budget's price lookup
+// and the like) — same reader, so there is no second jsonc parser.
 export async function readOpencodeConfig() {
   return readRemoteConfig();
 }
@@ -902,9 +899,8 @@ export function mantaPlanPromptPath(fromMetaUrl = import.meta.url) {
   return fileURLToPath(new URL(MANTA_PLAN_PROMPT_REL, fromMetaUrl));
 }
 
-// Assemble a primary-agent block object. Shared by the manta-plan and cto
-// agents — both are the same "a selectable primary agent with a file-based
-// prompt + permission block" shape; only the content differs. `model` is left
+// Assemble a primary-agent block object (a selectable primary agent with a
+// file-based prompt + permission block). `model` is left
 // unset (inherit the session default) unless provided.
 function agentBlock({ name, description, permission, promptPath, model }) {
   const block = {
@@ -941,8 +937,7 @@ export function mantaPlanAgentBlock(promptPath) {
  * Shared installer/ensurer core for a box-side opencode agent block.
  * Idempotent (a no-op diff when the named block already exists) and never
  * throws — I/O failures log and return `{ ok:false }` so the startup
- * wire-in can fire-and-forget. Both ensureMantaPlanAgent and ensureCtoAgent
- * delegate here; keep them thin wrappers. The write is hot-applied by V2's
+ * wire-in can fire-and-forget. ensureMantaPlanAgent delegates here; keep it a thin wrapper. The write is hot-applied by V2's
  * config reload — there is no restart to defer or fail.
  *
  * @param {object} o
@@ -1008,302 +1003,6 @@ export async function ensureMantaPlanAgent(deps = {}) {
     logPrefix: "ensureMantaPlanAgent",
     log,
   });
-}
-
-// ---------------------------------------------------------------------------
-// On-call CTO agent (BET-1164, issue 1/3)
-// ---------------------------------------------------------------------------
-// A `cto` primary agent carrying the deterministic read tool belt (exposed to
-// opencode as the global `cto` custom tool — see docs/opencode-tools/cto.ts);
-// this block just gives the agent a prompt + makes it selectable as a normal
-// chat session. Mirrors the manta-plan block/ensurer below.
-export const CTO_AGENT_NAME = "cto";
-
-// Committed under docs/ so it exists at the same relative location in a dev
-// checkout and a release tarball (both re-materialize the full source tree).
-const CTO_PROMPT_REL = "../../docs/opencode/skills/cto/prompt.md";
-
-export function ctoPromptPath(fromMetaUrl = import.meta.url) {
-  return fileURLToPath(new URL(CTO_PROMPT_REL, fromMetaUrl));
-}
-
-export function ctoAgentBlock(promptPath, model) {
-  return agentBlock({
-    name: CTO_AGENT_NAME,
-    description:
-      "CTO orchestrator: discover project context, dispatch tracked work into project workers, verify delivery and report outcomes.",
-    // Fail closed for implementation tools AND future tools. In particular,
-    // task/delegate would bypass explicit project targeting and work tracking.
-    permission: {
-      "*": "deny",
-      cto_cto: "allow",
-      "cto-fact_cto_fact": "allow",
-      "cto-verdict_cto_verdict": "allow",
-      notify_notify: "allow",
-      // Only this conversation's uploads need direct filesystem access.
-      // Gather project context through the gateway, not arbitrary secret files.
-      read: { "*": "deny", [`${uploadRoot()}/__manta_cto_conversation__/**`]: "allow" },
-      external_directory: { "*": "deny", [`${uploadRoot()}/__manta_cto_conversation__/**`]: "allow" },
-      question: "allow",
-      todowrite: "allow",
-    },
-    promptPath,
-    model,
-  });
-}
-
-/**
- * Best-effort installer/ensurer for the box-side `cto` / `cto-plan` primary
- * agent blocks in opencode.jsonc. Reconciles the managed role boundary and
- * never throws — failures log and return `{ ok:false }` so the startup
- * wire-in can fire-and-forget.
- *
- * WHY EACH BLOCK IS WRITTEN WHOLE: a `permission` object is evaluated by
- * opencode as an ORDERED rule list, last match wins, so
- * `{"*":"deny", question:"allow"}` allows `question` while the reverse order
- * denies it — the comparison below is therefore deliberately order-sensitive.
- * A leaf-by-leaf merge cannot repair a block whose keys are in the wrong order,
- * so a differing block is replaced as a whole, in the desired key order, and
- * the file loader preserves that order (stable: the next boot sees no
- * difference).
- *
- * All changed agents are folded into ONE edit, ONE file write and ONE config
- * reload (V2 hot-applies it; no opencode restart exists to defer). When
- * nothing differs it is a pure read (no write, no reload).
- *
- * @param {object} [deps]
- * @param {() => Promise<string>} [deps.readText]  opencode.jsonc text ("" / "{}" when absent)
- * @param {(text: string) => Promise<void>} [deps.writeText]  atomic write of the file
- * @param {() => Promise<{ok: boolean, reloaded?: boolean, error?: string}>} [deps.reload]
- * @param {string} [deps.promptPath]
- * @param {string} [deps.model]
- * @param {{warn?: Function, error?: Function}} [deps.log]
- * @returns {Promise<{ok: boolean, changed: boolean, reason?: string, error?: string}>}
- */
-export async function ensureCtoAgent(deps = {}) {
-  const {
-    // The agent block points at the MATERIALIZED prompt (this doctrine work),
-    // not the committed file directly — see "CTO operating doctrine" below.
-    // `materializeCtoPrompt` guarantees this fixed path always holds SOME
-    // valid prompt content (the composed doctrine, or the committed prompt
-    // verbatim as a fallback) before this block is ever written, so the
-    // agent is never pointed at a file that doesn't exist yet.
-    promptPath = ctoMaterializedPromptPath(),
-    model,
-    log = console,
-    ...editDeps
-  } = deps;
-  // Reconcile both role variants. Planning retains the local capability
-  // boundary; the gateway separately refuses project mutations in plan turns.
-  const r = await editConfig((cfg) => {
-    const edits = [];
-    for (const name of [CTO_AGENT_NAME, `${CTO_AGENT_NAME}-plan`]) {
-      const existing = cfg?.agent?.[name];
-      const desired = ctoAgentBlock(promptPath, existing?.model ?? model);
-      desired.name = name;
-      desired.disable = false; // the server-owned role follows cto.enabled
-      if (name.endsWith("-plan")) {
-        desired.description = "CTO planning: discuss scope and propose a plan; project mutations are disabled.";
-        desired.prompt += "\n\nPLAN ONLY: discuss scope and propose a plan. Do not dispatch implementation or mutate projects.";
-      }
-      const { name: _name, ...managed } = desired;
-      if (existing && Object.entries(managed).every(([key, value]) => JSON.stringify(existing[key]) === JSON.stringify(value))) {
-        continue;
-      }
-      // Replace the WHOLE block so key order in the file equals desired order.
-      // Unmanaged keys of an existing block (e.g. options) are carried over.
-      const value = { ...managed };
-      for (const [key, v] of Object.entries(existing ?? {})) {
-        if (!(key in value)) value[key] = v;
-      }
-      edits.push({ path: ["agent", name], value });
-    }
-    return edits;
-  }, editDeps);
-  if (!r.ok) {
-    log.warn?.("[providers] ensureCtoAgent: reconciliation failed:", r.error);
-    return { ok: false, changed: r.changed === true, reason: r.error === UNPARSEABLE_CONFIG_MSG ? "unreadable" : undefined, error: r.error };
-  }
-  return { ok: true, changed: r.changed };
-}
-
-// Startup-only recovery. Stop on convergence (or feature disabled); failed
-// attempts retry without overlapping and without needing a server restart.
-export function startCtoAgentRecovery(ensure, { setTimer = setTimeout, clearTimer = clearTimeout, retryMs = 30000 } = {}) {
-  let stopped = false;
-  let timer = null;
-  const run = async () => {
-    if (stopped) return;
-    let ready = false;
-    try { ready = await ensure(); } catch (error) {
-      console.warn("[cto] agent recovery failed:", error);
-    }
-    if (!ready && !stopped) {
-      timer = setTimer(run, retryMs);
-      timer?.unref?.();
-    }
-  };
-  const started = run();
-  return { started, stop() { stopped = true; if (timer) clearTimer(timer); } };
-}
-
-// ---------------------------------------------------------------------------
-// CTO operating doctrine — materializing the effective prompt (BET-1164
-// follow-up: "give the CTO an explicit, user-customisable operating
-// doctrine"). See ctoDoctrine.mjs's header for the full design rationale;
-// this section is purely the I/O wrapper around its pure `composeCtoPrompt`.
-//
-// THE CUSTOMISATION SEAM. `ensureCtoAgent`'s agent block used to point
-// straight at the committed `docs/opencode/skills/cto/prompt.md` — a file a
-// user edit has nowhere to live (it is versioned source, identical in every
-// checkout). This section fixes that: the effective prompt (committed base +
-// precedence note + the selected doctrine preset + the user's house rules)
-// is composed and written to a FIXED box-side path under the CTO state root
-// (`~/.manta/cto/prompt.md`, resolved through the shared `statePath()` used
-// by every other CTO store — see ctoStores.mjs/ctoProbes.mjs), and the agent
-// block references THAT path instead. Editing the doctrine is then just:
-// rewrite this file, then reload opencode's config so its `{file:...}`
-// reference is re-read (V2 reloads live — no restart, nothing in flight dies).
-//
-// NON-THROWING, BEST-EFFORT, NEVER LEAVE THE AGENT WITHOUT A PROMPT. Like
-// `ensureCtoAgent`/`ensureMantaPlanAgent`, every step here degrades instead
-// of throwing. Specifically: if composing or writing the FULL doctrine fails
-// for any reason (a bad style value cannot cause this — `composeCtoPrompt`
-// normalizes defensively — but a disk/permission failure can), this function
-// falls back to writing the COMMITTED prompt verbatim to the same fixed
-// path, so the agent block (which always points here) still has a valid,
-// safe prompt to run with. Only a total inability to write to disk at all
-// leaves the file unchanged, which is reported back as `{ ok:false }` for
-// the caller to log — exactly like every other ensure* helper in this file.
-
-export function ctoMaterializedPromptPath() {
-  return statePath("cto", "prompt.md");
-}
-
-/**
- * Materialize the effective CTO prompt at the fixed box-side path
- * `ctoMaterializedPromptPath()`. Pure composition (`composeCtoPrompt`) plus
- * injectable I/O so this is testable without touching the real filesystem.
- *
- * @param {object} [deps]
- * @param {string} [deps.style] one of ctoDoctrine.CTO_STYLES; anything else
- *   (including undefined) composes as the default preset.
- * @param {string} [deps.houseRules] free text, appended verbatim when non-empty.
- * @param {string} [deps.basePromptPath] defaults to the committed prompt.md.
- * @param {string} [deps.outputPath] defaults to ctoMaterializedPromptPath().
- * @param {(p: string, enc: string) => Promise<string>} [deps.readFile]
- * @param {(p: string, data: string) => Promise<void>} [deps.writeFile]
- * @param {(p: string, opts?: object) => Promise<void>} [deps.mkdir]
- * @param {{warn?: Function, error?: Function}} [deps.log]
- * @returns {Promise<{ok: boolean, fellBack: boolean, path: string, error?: string}>}
- */
-export async function materializeCtoPrompt(deps = {}) {
-  const {
-    style,
-    houseRules,
-    basePromptPath = ctoPromptPath(),
-    outputPath = ctoMaterializedPromptPath(),
-    readFile: read = readFile,
-    writeFile: write = writeFile,
-    mkdir: makeDir = mkdir,
-    log = console,
-  } = deps;
-  let base;
-  try {
-    base = await read(basePromptPath, "utf8");
-  } catch (e) {
-    // The committed base prompt is source-tree data that should always be
-    // present; if it truly isn't, there is nothing safe to compose OR fall
-    // back to — report failure rather than writing an empty/garbage prompt.
-    log.error?.("[cto-doctrine] could not read the committed base prompt:", e);
-    return { ok: false, fellBack: false, path: outputPath, error: String(e?.message ?? e) };
-  }
-  try {
-    await makeDir(dirname(outputPath), { recursive: true });
-  } catch {
-    // best-effort — the write below will surface any real failure
-  }
-  try {
-    const composed = composeCtoPrompt({ basePrompt: base, style, houseRules });
-    await write(outputPath, composed);
-    return { ok: true, fellBack: false, path: outputPath };
-  } catch (e) {
-    log.error?.("[cto-doctrine] composing/writing the doctrine failed, falling back to the committed prompt:", e);
-    try {
-      await write(outputPath, base);
-      return { ok: false, fellBack: true, path: outputPath, error: String(e?.message ?? e) };
-    } catch (e2) {
-      log.error?.("[cto-doctrine] fallback write also failed — the agent's existing prompt file (if any) is left untouched:", e2);
-      return { ok: false, fellBack: false, path: outputPath, error: String(e2?.message ?? e2) };
-    }
-  }
-}
-
-/**
- * Re-materialize the doctrine prompt AND reload opencode's config so the CTO
- * agent's `{file:...}` reference is re-read. Called whenever the user changes
- * `ctoStyle`/`ctoHouseRules` (see rpc.mjs's `config:update`), and once at
- * startup before the agent block is first installed (see index.mjs's
- * `maybeEnsureCtoAgent`) so the fixed prompt path has real content before
- * anything references it.
- *
- * Best-effort/non-throwing throughout, matching every other ensure* helper:
- * a failed reload is logged, not thrown, and never undoes the file write
- * (the new prompt still takes effect at the next config reload or start).
- *
- * @param {object} [deps] forwarded to materializeCtoPrompt, plus:
- * @param {() => Promise<{ok: boolean, reloaded?: boolean, error?: string}>} [deps.reload]
- * @returns {Promise<{ok: boolean, fellBack: boolean, path: string, reloaded: boolean, error?: string}>}
- */
-async function reloadAfterDoctrine(reload, log) {
-  try {
-    const r = await reload();
-    if (!r?.ok) log.warn?.("[cto-doctrine] config reload after doctrine change failed:", r?.error);
-    return r?.ok === true && r.reloaded !== false;
-  } catch (e) {
-    log.warn?.("[cto-doctrine] config reload after doctrine change threw:", e);
-    return false;
-  }
-}
-
-export async function refreshCtoDoctrine(deps = {}) {
-  const { reload = reloadOpencodeConfig, log = console, ...materializeDeps } = deps;
-  const result = await materializeCtoPrompt({ ...materializeDeps, log });
-  const reloaded = await reloadAfterDoctrine(reload, log);
-  return { ...result, reloaded };
-}
-
-/**
- * The doctrine applier. It used to be a DEFERRING RESTARTER: a doctrine edit had
- * to restart opencode, which kills every in-flight turn box-wide, so the restart
- * was parked until the box was idle and the config responses carried a
- * "pending" flag. V2 applies a config reload live and a reload never touches a
- * running turn, so there is nothing to defer: `refresh()` writes the file and
- * reloads at once, `isPending()` is always false and `tick()` is a no-op. The
- * `{refresh, tick, isPending}` shape and the `anyBusy` dep are kept only so the
- * wiring in index.mjs / rpc.mjs (and the `ctoDoctrineRestartPending` field the
- * UI reads) keep working unchanged until they are cleaned up.
- *
- * @param {object} [deps] materializeCtoPrompt deps (style/houseRules come per
- *        call), plus:
- * @param {() => Promise<{ok: boolean, reloaded?: boolean, error?: string}>} [deps.reload]
- * @param {() => boolean} [deps.anyBusy] ignored (kept for wiring compatibility)
- * @returns {{refresh, tick, isPending}}
- */
-export function createCtoDoctrineRestarter(deps = {}) {
-  // eslint-disable-next-line no-unused-vars
-  const { reload = reloadOpencodeConfig, anyBusy = null, log = console, ...materializeDeps } = deps;
-
-  async function refresh({ style, houseRules } = {}) {
-    // The FILE is written first and unconditionally — the edit is saved even
-    // if the reload fails (the new prompt then applies at the next reload/start).
-    const result = await materializeCtoPrompt({ ...materializeDeps, style, houseRules, log });
-    if (!result.ok) log.warn?.("[cto-doctrine] materialize failed; reloading config anyway");
-    const reloaded = await reloadAfterDoctrine(reload, log);
-    return { ...result, reloaded, pending: false };
-  }
-
-  return { refresh, tick: async () => ({ applied: false }), isPending: () => false };
 }
 
 // ---------------------------------------------------------------------------

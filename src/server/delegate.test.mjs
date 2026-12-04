@@ -33,12 +33,12 @@ import {
 import { familyKey } from "../shared/modelGuide.mjs";
 import { createJobLiveness } from "./jobLiveness.mjs";
 
-// Every job — the CTO's workers included — runs on the V2 engine. This file covers
+// Every job runs on the V2 engine. This file covers
 // the engine's shared plumbing (model routing at spawn, the cap, retention, cleanup,
 // approvals, the activity poller …) through a harness whose V2 launch calls are
-// fakes; the launch itself, completion and the CTO's own jobs are in
+// fakes; the launch itself, completion is in
 // delegateV2Jobs.test.mjs. These inputs say who they are.
-const startJob = (input, deps) => startJobEngine({ actor: "cto", ...input }, deps);
+const startJob = (input, deps) => startJobEngine({ actor: "agent", ...input }, deps);
 
 // Shared routing-test fixtures (BET-1535 Block 3: one factory, no per-file
 // re-derivations for the duplication gate to flag).
@@ -121,7 +121,7 @@ const CAP_ERROR =
 // {providerID, id, status} fixtures are eligible, exactly as the box's wiring
 // will when it lands. Without these the router honestly reports "no usable
 // endpoint" and returns the incumbent. The factory lives in
-// fixtures/routingTestFixtures.mjs (shared with ctoSessions.test.mjs).
+// fixtures/routingTestFixtures.mjs (shared with backgroundModelRunner.runs.test.mjs).
 
 // ----------------------------------------------------------------------------
 // 1. buildJobPrompt — with and without a worktree
@@ -152,30 +152,6 @@ test("buildJobPrompt omits the git paragraph when there is no worktree", () => {
   assert.ok(out.includes("You are running as a background job."));
   assert.ok(!out.includes("git worktree"));
   assert.ok(!out.includes("Commit your work to that branch"));
-  assert.ok(out.includes("When you are done, end with a short summary"));
-});
-
-test("buildJobPrompt is unchanged-by-default (no facts injected)", () => {
-  const base = buildJobPrompt({ prompt: "Fix it", worktree: "/wt", branch: "b" });
-  const noFacts = buildJobPrompt({ prompt: "Fix it", worktree: "/wt", branch: "b", facts: undefined });
-  const emptyFacts = buildJobPrompt({ prompt: "Fix it", worktree: "/wt", branch: "b", facts: "" });
-  assert.equal(noFacts, base);
-  assert.equal(emptyFacts, base);
-  assert.ok(!base.includes("CTO blackboard"));
-});
-
-test("buildJobPrompt appends the facts section when the caller supplies one", () => {
-  const expected = "- [blocker] build is red (2h)\n- [decision] moved to postgres (5h)";
-  const out = buildJobPrompt({
-    prompt: "Investigate the deploy",
-    worktree: "/wt",
-    branch: "b",
-    facts: expected,
-  });
-  assert.ok(out.includes("Relevant project context (from the CTO blackboard):"));
-  assert.ok(out.includes(expected));
-  // the git/background contract paragraph is untouched
-  assert.ok(out.includes("never merge"));
   assert.ok(out.includes("When you are done, end with a short summary"));
 });
 
@@ -688,7 +664,7 @@ test("startJob leaves the link null when none is provided", async () => {
 
 // BET-1377: @manta-owner. startJob stamps the created window's owner as "job"
 // (absent ⇒ "user"), so listProjects can tell a delegate job's window from a
-// user's window for the CTO digest. Best-effort — a stamp failure must not
+// user's window. Best-effort — a stamp failure must not
 // fail the job start.
 test("startJob stamps the new window's owner as job (BET-1377)", async () => {
   const h = startHarness("child_owner", 4);
@@ -1163,8 +1139,8 @@ test("chooseSubagentModel withTrace returns { model, trace }; without it the bar
   const args = {
     incumbent: null,
     catalog,
-    policy: { perAgent: { "cto:t": "deep" } },
-    agent: "cto:t",
+    policy: { perAgent: { "bg:t": "deep" } },
+    agent: "bg:t",
     nowMs: 1_700_000_000_000,
     services: routingServicesFor(catalog),
   };
@@ -1182,8 +1158,8 @@ test("chooseSubagentModel withTrace: an empty target band widens and says so; a 
   const widened = chooseSubagentModel({
     incumbent: null,
     catalog,
-    policy: { perAgent: { "cto:t": "deep" } },
-    agent: "cto:t",
+    policy: { perAgent: { "bg:t": "deep" } },
+    agent: "bg:t",
     nowMs: 1_700_000_000_000,
     services: routingServicesFor(catalog),
     withTrace: true,
@@ -2414,7 +2390,7 @@ function approvalInput(over = {}) {
     parentSessionID: "ses_p",
     parentDirectory: "/proj",
     tools: [{ permission: "bash", pattern: "pytest *" }],
-    actor: "cto",
+    actor: "agent",
     ...over,
   };
 }
@@ -2477,7 +2453,7 @@ test("§A4: a job omitting bash receives the catch-all deny at the session-creat
     parentSessionID: "ses_p",
     parentDirectory: "/proj",
     tools: [{ permission: "write", pattern: "**/*.md" }], // NO bash-allow
-    actor: "cto",
+    actor: "agent",
     trustMode: true, // skip the card; we are testing the ruleset, not approval
   });
   assert.equal(res.ok, true);
@@ -2708,14 +2684,14 @@ test("resumeJob starts a fresh session in the SAME worktree with resume context"
   assert.ok(h.delivered[0].text.includes("step 3 of 5"));
 });
 
-test("resumeJob reuses the persisted target workspace when the parent CTO session is windowless", async () => {
+test("resumeJob reuses the persisted target workspace when the parent session is windowless", async () => {
   const job = {
-    ...runningObserverJob(), id: "paused-cto", status: "paused", pausedAt: 1,
-    parentSessionID: "windowless-cto", tmuxSession: "target-project",
+    ...runningObserverJob(), id: "paused-wl", status: "paused", pausedAt: 1,
+    parentSessionID: "windowless-parent", tmuxSession: "target-project",
     worktree: "/repo/tracked-work", branch: "tracked-work",
   };
   const h = harness([job]);
-  // no window anywhere belongs to the CTO conversation
+  // no window anywhere belongs to the parent session
   h.deps.listProjects = async () => [{ tmuxSession: "target-project", windows: [{ index: 1, opencodeSessionId: "child" }] }];
   const newWindows = [];
   h.deps.newWindow = async (input) => {
@@ -2723,19 +2699,19 @@ test("resumeJob reuses the persisted target workspace when the parent CTO sessio
     return { sessionId: input.existingSessionId, windowIndex: 7 };
   };
 
-  const res = await resumeJob("paused-cto", h.deps);
+  const res = await resumeJob("paused-wl", h.deps);
 
   assert.equal(res.ok, true, JSON.stringify(res));
-  assert.equal(newWindows[0].sessionName, "target-project", "the workspace the job was dispatched into, not a lookup of the CTO's own window");
+  assert.equal(newWindows[0].sessionName, "target-project", "the workspace the job was dispatched into, not a lookup of the parent's own window");
   assert.equal(newWindows[0].cwd, "/repo/tracked-work");
   assert.equal(res.job.tmuxSession, "target-project");
   assert.equal(res.job.status, "running");
 });
 
-test("sweeper uses the job's sweepAllowanceMs (CTO overnight), not the 30-min default", async () => {
+test("sweeper uses the job's sweepAllowanceMs, not the 30-min default", async () => {
   const started = 1_700_000_000_000;
   const h = harness([{
-    ...runningObserverJob(), id: "cto", startedAt: started, actor: "cto",
+    ...runningObserverJob(), id: "allowed", startedAt: started, actor: "agent",
     sweepAllowanceMs: 24 * 60 * 60_000,
   }], started + 31 * 60_000);
   h.deps.gitRun = async () => ({ stdout: "" });
@@ -2747,7 +2723,7 @@ test("sweeper uses the job's sweepAllowanceMs (CTO overnight), not the 30-min de
 test("sweeper fails a job past its sweepAllowanceMs with an allowance-accurate message", async () => {
   const started = 1_700_000_000_000;
   const h = harness([{
-    ...runningObserverJob(), id: "cto2", startedAt: started, actor: "cto",
+    ...runningObserverJob(), id: "allowed2", startedAt: started, actor: "agent",
     sweepAllowanceMs: 5 * 60_000,
   }], started + 10 * 60_000);
   h.deps.gitRun = async () => ({ stdout: "" });
@@ -2849,170 +2825,4 @@ test("observeEvent: a finished tool of a session no running job owns is decided 
   await observeEvent({ type: "message.part.updated", properties: { sessionID: "ses_job", part: done } }, deps);
   assert.equal(loads, 1, "the running job's own session still looks the job up");
   assert.deepEqual(aborts, ["ses_job"], "and a pausing job is still interrupted at its tool boundary");
-});
-
-// ----------------------------------------------------------------------------
-// Background work budget (spec 2026-11-17 §17.14): overnight jobs are booked INCREMENTALLY against the shared budget
-// ----------------------------------------------------------------------------
-
-const BUDGET_T0 = 1_700_000_000_000;
-
-function budgetedJob(over = {}) {
-  return {
-    ...runningObserverJob(),
-    id: "jb",
-    childSessionID: "child-b",
-    startedAt: BUDGET_T0 - 1000,
-    createdAt: BUDGET_T0 - 1000,
-    budgetWorkType: "cto-overnight",
-    requestedModel: "anthropic/claude-opus-4",
-    jobProgress: { label: "", modelState: null, checklist: null, reported: null, planRevision: 0, milestones: [], files: null, usage: { tokens: 0, costUsd: null, costPartial: false } },
-    ...over,
-  };
-}
-
-// The REAL liveness engine, reconstructed, so a sweep folds exactly what the activity tap saw.
-function budgetLiveness(h) {
-  const lv = createJobLiveness({ now: () => BUDGET_T0 });
-  lv.syncRoots(h.jobs);
-  for (const j of h.jobs) if (lv.get(j.id)) lv.applyReconstruction(j.id, lv.get(j.id).generation, {});
-  let n = 0;
-  lv.step = (sessionId, tokens, cost) => lv.observe({ type: "step", sessionId, eventId: `e${++n}`, tokens, ...(cost === undefined ? {} : { cost }) });
-  return lv;
-}
-
-test("overnight budget: a sweep books the usage delta past the cursor and advances it; a restart does not double count", async () => {
-  const job = budgetedJob();
-  const h = harness([job]);
-  const booked = [];
-  const recordBackgroundUsage = async (c) => { booked.push(c); };
-  const liveness = budgetLiveness(h);
-  const deps = { ...h.deps, liveness, recordBackgroundUsage };
-
-  liveness.step("child-b", { input: 700, output: 300 }, 0.5);
-  await sweepDelegateJobs(deps);
-  assert.equal(booked.length, 1);
-  assert.deepEqual(booked[0], { workType: "cto-overnight", model: "anthropic/claude-opus-4", usage: 1000, usd: 0.5, inLedger: true });
-  assert.deepEqual(h.jobs[0].budgetRecorded, { tokens: 1000, usd: 0.5 });
-
-  liveness.step("child-b", { input: 300, output: 100 }, 0.2);
-  await sweepDelegateJobs(deps);
-  assert.equal(booked.length, 2, "only the new delta");
-  assert.equal(booked[1].usage, 400);
-  assert.ok(Math.abs(booked[1].usd - 0.2) < 1e-9);
-
-  // "restart": a fresh engine over the SAME store, nothing new folded → nothing is booked again
-  const after = { ...h.deps, liveness: budgetLiveness(h), recordBackgroundUsage };
-  await sweepDelegateJobs(after);
-  assert.equal(booked.length, 2, "the persisted cursor survives a restart: no double count");
-});
-
-test("overnight budget: the terminal transition books the rest once; a second finish books nothing", async () => {
-  const job = budgetedJob({ jobProgress: { ...budgetedJob().jobProgress, usage: { tokens: 500, costUsd: 0.1, costPartial: false } }, budgetRecorded: { tokens: 300, usd: 0.06 } });
-  const h = harness([job]);
-  const booked = [];
-  const liveness = budgetLiveness(h);
-  liveness.step("child-b", { input: 150, output: 50 }, 0.05);
-  const deps = { ...h.deps, liveness, recordBackgroundUsage: async (c) => { booked.push(c); }, clearProgress: async () => {} };
-  await finishV2Job(job, "failed", "stopped", deps);
-  assert.equal(booked.length, 1);
-  // usage 500 + 200 folded = 700 tokens; cursor 300 → 400 booked. cost 0.15 − 0.06 = 0.09.
-  assert.equal(booked[0].usage, 400);
-  assert.ok(Math.abs(booked[0].usd - 0.09) < 1e-9);
-  assert.equal(h.jobs[0].budgetRecorded.tokens, 700);
-  const again = await finishV2Job(job, "failed", "again", deps);
-  assert.equal(again.alreadyTerminal, true);
-  assert.equal(booked.length, 1);
-});
-
-test("overnight budget: a partial cost is not booked as usd (the budget prices the tokens, cache-read weighted); a job without a budget work type is never booked", async () => {
-  const partial = budgetedJob({ id: "jp", childSessionID: "child-p" });
-  const plain = { ...runningObserverJob(), id: "jn", childSessionID: "child-n", startedAt: BUDGET_T0 - 1000 };
-  const h = harness([partial, plain]);
-  const booked = [];
-  const liveness = budgetLiveness(h);
-  liveness.step("child-p", { input: 900 }); // no cost on the record: partial
-  liveness.observe({ type: "step", sessionId: "child-n", eventId: "z", tokens: { input: 900 }, cost: 1 });
-  const deps = { ...h.deps, liveness, recordBackgroundUsage: async (c) => { booked.push(c); } };
-  await sweepDelegateJobs(deps);
-  assert.equal(booked.length, 1);
-  assert.equal(booked[0].usd, undefined);
-  const kinds = booked[0].usage;
-  assert.equal(kinds.input + kinds.output + kinds.cacheRead + kinds.cacheWrite, 900, "the window side still counts every token");
-  assert.ok(kinds.cacheRead > 0.8 * 900, "cache reads dominate the estimated split — not a bare 90/10 input/output");
-  assert.deepEqual(h.jobs[0].budgetRecorded, { tokens: 900, usd: 0 }, "the usd cursor does not move for an unknown cost");
-  assert.equal(h.jobs[1].budgetRecorded ?? null, null);
-});
-
-test("overnight budget: a known complete cost is booked as usd once; tokens never re-price it (no double count, cost 0 included)", async () => {
-  const job = budgetedJob();
-  const h = harness([job]);
-  const booked = [];
-  const liveness = budgetLiveness(h);
-  const deps = { ...h.deps, liveness, recordBackgroundUsage: async (c) => { booked.push(c); } };
-  liveness.step("child-b", { input: 500, cacheRead: 5000 }, 0); // a free step: cost 0, tokens still count against windows
-  await sweepDelegateJobs(deps);
-  assert.equal(booked.length, 1);
-  assert.deepEqual([booked[0].usd, booked[0].usage], [0, 5500]);
-  liveness.step("child-b", { input: 100 }, 0.3);
-  await sweepDelegateJobs(deps);
-  assert.equal(booked.length, 2);
-  assert.ok(Math.abs(booked[1].usd - 0.3) < 1e-9, "only the new cost, not the whole first cost again");
-  assert.equal(booked[1].usage, 100);
-  assert.deepEqual(h.jobs[0].budgetRecorded.tokens, 5600);
-});
-
-test("overnight budget: the cursor advances only AFTER the record; a record that never lands leaves the delta for the next sweep", async () => {
-  const job = budgetedJob();
-  const h = harness([job]);
-  const liveness = budgetLiveness(h);
-  let seenCursorDuringRecord = "unset";
-  const recordBackgroundUsage = async () => { seenCursorDuringRecord = h.jobs[0].budgetRecorded ?? null; };
-  const deps = { ...h.deps, liveness, recordBackgroundUsage };
-  liveness.step("child-b", { input: 70 }, 0.1);
-  await sweepDelegateJobs(deps);
-  assert.equal(seenCursorDuringRecord, null, "not advanced while the record is being made");
-  assert.deepEqual(h.jobs[0].budgetRecorded, { tokens: 70, usd: 0.1 });
-
-  liveness.step("child-b", { input: 30 }, 0.05);
-  await sweepDelegateJobs({ ...deps, recordBackgroundUsage: async () => { throw new Error("budget not ready"); } });
-  assert.deepEqual(h.jobs[0].budgetRecorded, { tokens: 70, usd: 0.1 }, "a failed record does not consume the delta");
-  const booked = [];
-  await sweepDelegateJobs({ ...deps, recordBackgroundUsage: async (c) => { booked.push(c); } });
-  assert.equal(booked.length, 1);
-  assert.equal(booked[0].usage, 30);
-});
-
-test("overnight budget: a job with no budget work type never touches the jobs store for booking", async () => {
-  const plain = { ...runningObserverJob(), id: "jn2", childSessionID: "child-n2", startedAt: BUDGET_T0 - 1000 };
-  const h = harness([plain]);
-  const liveness = budgetLiveness(h);
-  liveness.step("child-n2", { input: 5 }, 1);
-  let loads = 0;
-  const load = async () => { loads += 1; return h.deps.load(); };
-  await sweepDelegateJobs({ ...h.deps, load, liveness, recordBackgroundUsage: async () => { throw new Error("must not be called"); } });
-  const loadsWith = loads;
-  loads = 0;
-  const h2 = harness([{ ...plain, budgetWorkType: "cto-overnight" }]);
-  const lv2 = budgetLiveness(h2);
-  lv2.step("child-n2", { input: 5 }, 1);
-  const load2 = async () => { loads += 1; return h2.deps.load(); };
-  await sweepDelegateJobs({ ...h2.deps, load: load2, liveness: lv2, recordBackgroundUsage: async () => {} });
-  assert.ok(loadsWith < loads, `an unbudgeted job loads the store less (${loadsWith} vs ${loads})`);
-});
-
-test("overnight budget: a failing record never breaks the sweep, and startJob stamps budgetWorkType + an empty cursor", async () => {
-  const job = budgetedJob();
-  const h = harness([job]);
-  const liveness = budgetLiveness(h);
-  liveness.step("child-b", { input: 10 });
-  const deps = { ...h.deps, liveness, recordBackgroundUsage: async () => { throw new Error("down"); } };
-  await sweepDelegateJobs(deps);
-  assert.equal(h.jobs[0].status, "running");
-
-  const s = startHarness("child_budget");
-  const res = await startJobEngine({ actor: "cto", prompt: "p", parentSessionID: "parent", parentDirectory: "/repo", budgetWorkType: "cto-overnight" }, s.deps);
-  assert.equal(res.ok, true);
-  assert.equal(res.job.budgetWorkType, "cto-overnight");
-  assert.equal(res.job.budgetRecorded, null);
 });

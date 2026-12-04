@@ -19,11 +19,8 @@ import {
   sessionInfoFor,
   SESSION_INFO_MAX,
   listSecrets,
-  listSecretKeys,
   sortSecretMetas,
   provideSecret,
-  provideSecretForCto,
-  ctoSecretEntry,
 } from "./secrets.mjs";
 
 // ----------------------------------------------------------------------------
@@ -465,9 +462,8 @@ test("provideSecret fails for a key not visible to the session", async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-// A provide writes the 0600 file and returns its path — and nothing else: no usage row goes to any store
-// (the former CTO tool-usage store had no reader outside the CTO).
-test("provideSecret provides the secret as before and writes no tool-usage row", async () => {
+// A provide writes the 0600 file and returns its path — and nothing else.
+test("provideSecret provides the secret as before", async () => {
   const { dir } = await tmpStore();
   const store = [
     { id: "1", key: "STRIPE_KEY", value: "sk_live_x", scope: "shared", sessionID: null, hint: "pay" },
@@ -477,110 +473,23 @@ test("provideSecret provides the secret as before and writes no tool-usage row",
   assert.equal(r.key, "STRIPE_KEY");
   assert.equal(r.hint, "pay");
   assert.equal(await readFile(r.path, "utf-8"), "sk_live_x");
-  assert.equal(existsSync(statePath("cto", "tool-usage.json")), false, "no usage row was written");
   await rm(dir, { recursive: true, force: true });
 });
 
 // ----------------------------------------------------------------------------
-// listSecretKeys — the Adaptive CTO's §7.4 access-grant reader. Its whole
-// contract is "key names, nothing else", because a key's presence IS the
-// authorization: anything wider travelling down that path would be a value
-// one refactor away from a log line.
+// provideSecret scope behavior
 // ----------------------------------------------------------------------------
 
-test("listSecretKeys returns KEY NAMES ONLY — no value, no hint, no metadata of any kind", () => {
-  const store = [
-    { id: "1", key: "NORDVPN_TOKEN", value: "super-secret-value", scope: "shared", sessionID: null, project: null, hint: "vpn" },
-    { id: "2", key: "GITHUB_TOKEN", value: "ghp_another_secret", scope: "session", sessionID: "ses_1", project: null, hint: "" },
-  ];
-  const keys = listSecretKeys({ load: () => store });
-  assert.deepEqual(keys, ["GITHUB_TOKEN", "NORDVPN_TOKEN"], "sorted key names");
-  for (const k of keys) assert.equal(typeof k, "string", "every element is a bare string");
-  // The structural guarantee: no value can be reached through this return.
-  const serialized = JSON.stringify(keys);
-  assert.equal(serialized.includes("super-secret-value"), false);
-  assert.equal(serialized.includes("ghp_another_secret"), false);
-  assert.equal(serialized.includes("vpn"), false, "not even the hint travels");
-});
-
-test("listSecretKeys grants EVERY key in the store — no scope split (the approved rule)", () => {
-  const store = [
-    { id: "1", key: "SHARED_ONE", value: "a", scope: "shared" },
-    { id: "2", key: "SESSION_ONE", value: "b", scope: "session", sessionID: "ses_1" },
-    { id: "3", key: "PROJECT_ONE", value: "c", scope: "project", project: "manta" },
-    { id: "4", key: "SHARED_ONE", value: "d", scope: "session", sessionID: "ses_2" },
-    { id: "5", value: "no key", scope: "shared" },
-    null,
-  ];
-  // ALL keys currently in the store grant the CTO full use — shared,
-  // project-scoped and session-scoped alike, no distinction (explicitly
-  // approved). Scope still governs the ORDINARY secret tools; the CTO's own
-  // materialization goes through provideSecretForCto. Dedupe + junk
-  // tolerance unchanged.
-  assert.deepEqual(listSecretKeys({ load: () => store }), ["PROJECT_ONE", "SESSION_ONE", "SHARED_ONE"]);
-});
-
-// ----------------------------------------------------------------------------
-// ctoSecretEntry / provideSecretForCto — the CTO's privileged materialization.
-// The approved grant rule: EVERY key in the store grants the CTO full use
-// (listSecretKeys above, no scope split). These pin the ONE deliberately-
-// authorized widening that makes scoped grants usable: a deterministic
-// duplicate-name pick (durable tier first) on the credential-use path only —
-// ordinary secret_list / secret_provide scope behavior is unchanged.
-// ----------------------------------------------------------------------------
-
-const CTO_STORE = [
+const SCOPE_STORE = [
   { id: "a", key: "GITHUB_TOKEN", value: "durable-shared-value", scope: "shared", sessionID: null, project: null, hint: "user's durable PAT" },
   { id: "b", key: "GITHUB_TOKEN", value: "scratch-session-value", scope: "session", sessionID: "ses_9", project: null, hint: "scratch copy a chat stored" },
   { id: "c", key: "DEPLOY_KEY", value: "project-value", scope: "project", sessionID: null, project: "manta", hint: "" },
 ];
 
-test("ctoSecretEntry resolves a session- or project-scoped key — the approved all-store grant", () => {
-  // Scoped-only stores resolve (the ordinary resolver without context cannot).
-  assert.equal(ctoSecretEntry([{ id: "x", key: "DEPLOY_KEY", value: "v", scope: "project", project: "manta" }], "DEPLOY_KEY")?.value, "v");
-  assert.equal(ctoSecretEntry([{ id: "y", key: "S_KEY", value: "v", scope: "session", sessionID: "ses_1" }], "S_KEY")?.value, "v");
-  assert.equal(ctoSecretEntry(CTO_STORE, "DEPLOY_KEY")?.scope, "project");
-  assert.equal(ctoSecretEntry(CTO_STORE, "MISSING"), null);
-  assert.equal(ctoSecretEntry(CTO_STORE, "bad key"), null, "invalid names resolve to nothing");
-});
-
-test("duplicate names pick the durable credential, deterministically — never an unrelated copy", () => {
-  // shared > project > session, then the stable owner/id tiebreak — the same
-  // pick under any store order.
-  const reversed = [...CTO_STORE].reverse();
-  for (const store of [CTO_STORE, reversed]) {
-    const picked = ctoSecretEntry(store, "GITHUB_TOKEN");
-    assert.equal(picked.id, "a", "the durable shared entry wins over a scratch session copy");
-    assert.equal(picked.value, "durable-shared-value");
-  }
-  // Removing the durable tier falls through, one tier at a time.
-  const noShared = ctoSecretEntry(CTO_STORE.filter((s) => s.scope !== "shared"), "GITHUB_TOKEN");
-  assert.equal(noShared?.id, "b", "the only remaining entry — the session copy — resolves");
-});
-
-test("provideSecretForCto materializes a scoped credential; the value never crosses the return", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "manta-cto-secret-"));
-  try {
-    const load = () => CTO_STORE;
-    // A PROJECT-scoped key materializes for the CTO...
-    const r = await provideSecretForCto({ key: "DEPLOY_KEY", dir }, { load });
-    assert.equal(r.ok, true);
-    assert.equal(r.key, "DEPLOY_KEY");
-    assert.ok(r.path.startsWith(dir), "materialized under the injected dir");
-    assert.equal(r.value, undefined, "the value never crosses the return");
-    assert.equal(JSON.stringify(r).includes("project-value"), false);
-    // ...and the duplicate-name pick uses the DURABLE credential's value.
-    const r2 = await provideSecretForCto({ key: "GITHUB_TOKEN", dir }, { load });
-    assert.equal(await readFile(r2.path, "utf-8"), "durable-shared-value", "not the unrelated session scratch copy");
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
 test("ordinary provideSecret scope behavior is UNCHANGED — a session-less call cannot see scoped entries", async () => {
   const dir = await mkdtemp(join(tmpdir(), "manta-ordinary-"));
   try {
-    const load = () => CTO_STORE;
+    const load = () => SCOPE_STORE;
     const scoped = await provideSecret({ key: "GITHUB_TOKEN", dir }, { load });
     assert.equal(scoped.ok, true);
     assert.equal(await readFile(scoped.path, "utf-8"), "durable-shared-value", "session-less provide = shared tier, as always");
@@ -811,7 +720,7 @@ test("includeAll listing reports overrides: null on every row", () => {
 
 test("sessionInfoFor maps the three states and takes the title only from a found session", async () => {
   const reads = {
-    ses_found: { state: "found", session: { title: "On-call CTO" } },
+    ses_found: { state: "found", session: { title: "Some chat" } },
     ses_untitled: { state: "found", session: { title: "" } },
     ses_notitle: { state: "found", session: {} },
     ses_gone: { state: "missing" },
@@ -821,7 +730,7 @@ test("sessionInfoFor maps the three states and takes the title only from a found
   };
   const out = await sessionInfoFor(Object.keys(reads), async (id) => reads[id]);
   assert.deepEqual(out, {
-    ses_found: { state: "found", title: "On-call CTO" },
+    ses_found: { state: "found", title: "Some chat" },
     ses_untitled: { state: "found", title: null },
     ses_notitle: { state: "found", title: null },
     ses_gone: { state: "missing", title: null },
