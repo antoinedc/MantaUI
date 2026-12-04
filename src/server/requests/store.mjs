@@ -546,9 +546,6 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
         }
         if (!Array.isArray(intents) || intents.length > 4) refuse("invalid_input", "Too many request intents");
         let lastEnd = 0, adopted = false;
-        // One project per message: every request from it gets the same label; conflicting labels mean none.
-        const labels = new Set((Array.isArray(intents) ? intents : []).map((i) => i?.project).filter((p) => p != null));
-        const messageProject = labels.size === 1 ? [...labels][0] : null;
         const resolved = intents.map((i) => {
           requireObject(i, ["kind", "span", "title", "requestId", "resolvesIntakeId", "notify", "project"], ["kind", "span"]);
           requireObject(i.span, ["start", "end", "quote"]);
@@ -600,7 +597,7 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
             run("UPDATE request SET revision=?,record_revision=record_revision+1,title=?,objective=?,source_span=?,source_session=?,updated_at=? WHERE id=?", revision, i.title, objective, json(span), s.session_id, now(), id);
           }
           run("INSERT INTO request_revision VALUES (?,?,?,?,?,?)", id, revision, json(span), s.session_id, i.title, objective);
-          labelProject(id, messageProject);
+          labelProject(id, i.project);
           if (clarification) run("UPDATE request_clarification SET request_id=?,request_revision=?,resolver_message_id=?,resolver_span=? WHERE id=? AND request_id IS NULL", id, revision, messageId, json(span), clarification.id);
           saveConsent(get("SELECT * FROM request WHERE id=?", id), s, i, targetIds);
           return { ...i, requestId: id, requestRevision: revision };

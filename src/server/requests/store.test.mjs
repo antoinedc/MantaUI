@@ -391,18 +391,14 @@ test("a request's project is its own, an explicit project wins over inference an
   assert.deepEqual(s.requestProjects(ref), ["box-0123456789", "mantaui-2c3d4e5f60"]);
 });
 
-test("one project per message: a two-ask message labels both requests the same, and conflicting labels mean none", (t) => {
+test("one message with two asks can store each under its own project", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "request-labels-"));
   const s = createRequestStore({ path: join(dir, "state.sqlite"), now: () => 10 });
   t.after(() => { s.close(); rmSync(dir, { recursive: true, force: true }); });
   s.enroll({ sessionId: "lead", projectSlug: "box-0123456789", enabled: true });
-  const two = (id, a, b) => {
-    const text = "Fix signup\nAdd export";
-    s.reserveHuman({ sessionId: "lead", messageId: id, text, createdAt: 10 }); s.delivered({ sessionId: "lead", messageId: id, origin: "user" });
-    return s.classify({ sessionId: "lead", messageId: id, intents: [{ kind: "new", title: "Signup", span: { start: 0, end: 10, quote: "Fix signup" }, project: a }, { kind: "new", title: "Export", span: { start: 11, end: 21, quote: "Add export" }, project: b }] })
-      .map((r) => s.requestProjects({ projectSlug: "box-0123456789", requestId: r.requestId }));
-  };
-  assert.deepEqual(two("same", "ronda-0a1b2c3d4e", "ronda-0a1b2c3d4e"), [["box-0123456789", "ronda-0a1b2c3d4e"], ["box-0123456789", "ronda-0a1b2c3d4e"]]);
-  assert.deepEqual(two("conflict", "ronda-0a1b2c3d4e", "tenanture-1b2c3d4e5f"), [["box-0123456789"], ["box-0123456789"]], "conflicting projects in one message are normalised to none");
-  assert.deepEqual(two("partial", "ronda-0a1b2c3d4e", undefined), [["box-0123456789", "ronda-0a1b2c3d4e"], ["box-0123456789", "ronda-0a1b2c3d4e"]], "the message's one project labels every request from it");
+  const text = "Fix signup\nAdd export";
+  s.reserveHuman({ sessionId: "lead", messageId: "two", text, createdAt: 10 }); s.delivered({ sessionId: "lead", messageId: "two", origin: "user" });
+  const projects = s.classify({ sessionId: "lead", messageId: "two", intents: [{ kind: "new", title: "Signup", span: { start: 0, end: 10, quote: "Fix signup" }, project: "ronda-0a1b2c3d4e" }, { kind: "new", title: "Export", span: { start: 11, end: 21, quote: "Add export" }, project: "tenanture-1b2c3d4e5f" }] })
+    .map((r) => s.requestProjects({ projectSlug: "box-0123456789", requestId: r.requestId }));
+  assert.deepEqual(projects, [["box-0123456789", "ronda-0a1b2c3d4e"], ["box-0123456789", "tenanture-1b2c3d4e5f"]]);
 });

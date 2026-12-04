@@ -382,7 +382,7 @@ test("the per-message attribution receives the known projects and stores the lab
   const seen = [];
   const w = await world(t, { directories: { s: alpha },
     listProjects: async () => [{ slug: "ronda-0a1b2c3d4e", name: "Ronda", brief: "Customer research chat" }, { slug: "x".repeat(70), name: "too long" }],
-    script: (p) => { seen.push(p); const out = intent(p.source.text); out.project = p.source.text.includes("Ronda") ? "ronda-0a1b2c3d4e" : "unknown-9999999999"; return out; } });
+    script: (p) => { seen.push(p); const out = intent(p.source.text); out.intents[0].project = p.source.text.includes("Ronda") ? "ronda-0a1b2c3d4e" : "unknown-9999999999"; return out; } });
   await w.ask("s", "Check the Ronda funnel", "h1");
   await w.ask("s", "Clean up old Docker images", "h2");
   assert.deepEqual(seen[0].projects, [{ slug: "ronda-0a1b2c3d4e", name: "Ronda", brief: "Customer research chat" }]);
