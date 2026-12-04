@@ -1,7 +1,7 @@
 import "./ctoTestGuard.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { assistantCompletion, safeSummaryCode } from "./ctoRunOutcome.mjs";
+import { assistantCompletion, safeSummaryCode } from "./runOutcome.mjs";
 import { createInternalSessions } from "./internalSessions.mjs";
 import { runEphemeral } from "./ctoSessions.mjs";
 import { createToolRegistry } from "./ctoToolRegistry.mjs";
@@ -39,7 +39,7 @@ test("ownership caches and singleflight bound repeated reads, but new internal p
   const store = mem({ v: 1, ids: [] });
   const load = store.load;
   store.load = async () => { loads++; return load(); };
-  const a = createInternalSessions({ store, now: () => time, report: async () => {} });
+  const a = createInternalSessions({ store, now: () => time });
   const projects = async () => { tmux++; return []; };
   await Promise.all(Array.from({ length: 20 }, () => a.resolvePipelineSession("missing", projects)));
   assert.equal(loads, 1);
@@ -54,15 +54,12 @@ test("ownership caches and singleflight bound repeated reads, but new internal p
   assert.equal(tmux, 2);
 });
 
-test("a hung creation fence is bounded and produces one deduplicated safe diagnostic", async () => {
-  const reports = [];
-  const a = createInternalSessions({ store: mem({ v: 1, ids: [] }), barrierMs: 5, report: (row) => reports.push(row) });
+test("a hung creation fence is bounded and keeps failing closed", async () => {
+  const a = createInternalSessions({ store: mem({ v: 1, ids: [] }), barrierMs: 5 });
   const release = a.beginInternalSession();
   for (let n = 0; n < 2; n++) {
     await assert.rejects(a.resolvePipelineSession("human", async () => assert.fail("must fail closed")), /provenance-timeout/);
   }
-  assert.equal(reports.length, 1);
-  assert.equal(reports[0].kind, "cto.provenance_unavailable");
   await release();
   assert.equal((await a.resolvePipelineSession("human", async () => [])).owner, "unknown");
 });

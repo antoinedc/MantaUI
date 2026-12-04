@@ -184,6 +184,19 @@ export function _resetConversationRoleCache() {
 }
 
 /**
+ * The CTO pipeline's session classifier: the durable conversation is recognized from the binding
+ * record BEFORE the generic internal-session/tmux classification of `resolve` (internalSessions.mjs
+ * `resolvePipelineSession`), so a human CEO message (cto_conversation) stays distinct from the CTO's
+ * own ephemeral inference sessions. A corrupt binding store fails closed (throws).
+ */
+export function withConversationRole(resolve, reader = readConversationRole) {
+  return async (sessionID, listProjects) => {
+    if (sessionID && (await reader(sessionID))) return { owner: "cto", role: CONVERSATION_ROLE };
+    return resolve(sessionID, listProjects);
+  };
+}
+
+/**
  * The CURRENT durable conversation session id, or null — one uncached store
  * read (no 5s window). This is the distinct-provenance seam the DB reader
  * uses: rows from this session are role-classified (assistant CTO content

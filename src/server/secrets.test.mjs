@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, stat, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { existsSync } from "node:fs";
+import { statePath } from "../shared/paths.mjs";
 import {
   isValidKey,
   isValidScope,
@@ -22,7 +24,6 @@ import {
   provideSecret,
   provideSecretForCto,
   ctoSecretEntry,
-  recordSecretUsage,
 } from "./secrets.mjs";
 
 // ----------------------------------------------------------------------------
@@ -464,51 +465,20 @@ test("provideSecret fails for a key not visible to the session", async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-// BET-1395 (Adaptive CTO §7.1 channel 1): every successful provide appends a
-// {channel:"secret", key, sessionID, project, ts} row to the tool-usage
-// store — exact usage, zero parsing, zero value exposure. Best-effort: a
-// failing usage writer never breaks or blocks the provide.
-test("provideSecret records usage on the tool-usage ledger (channel 1)", async () => {
+// A provide writes the 0600 file and returns its path — and nothing else: no usage row goes to any store
+// (the former CTO tool-usage store had no reader outside the CTO).
+test("provideSecret provides the secret as before and writes no tool-usage row", async () => {
   const { dir } = await tmpStore();
   const store = [
-    { id: "1", key: "STRIPE_KEY", value: "sk_live_x", scope: "shared", sessionID: null, hint: "" },
+    { id: "1", key: "STRIPE_KEY", value: "sk_live_x", scope: "shared", sessionID: null, hint: "pay" },
   ];
-  const load = () => store;
-  const recorded = [];
-  const recordUsage = async (input) => {
-    recorded.push(input);
-  };
-
-  const r = await provideSecret({ key: "STRIPE_KEY", sessionID: "ses_1", project: "manta", dir }, { load, recordUsage });
+  const r = await provideSecret({ key: "STRIPE_KEY", sessionID: "ses_1", project: "manta", dir }, { load: () => store });
   assert.equal(r.ok, true);
-  assert.deepEqual(recorded, [{ key: "STRIPE_KEY", sessionID: "ses_1", project: "manta" }]);
-
-  // The value never reaches the usage row (the writer decides what to store;
-  // the provide hands over only non-secret fields).
-  const r2 = await provideSecret({ key: "STRIPE_KEY", sessionID: "ses_2", dir }, { load, recordUsage: async () => { throw new Error("ledger down"); } });
-  assert.equal(r2.ok, true, "a failing usage writer must not break the provide");
-  assert.equal(recorded.length, 1);
+  assert.equal(r.key, "STRIPE_KEY");
+  assert.equal(r.hint, "pay");
+  assert.equal(await readFile(r.path, "utf-8"), "sk_live_x");
+  assert.equal(existsSync(statePath("cto", "tool-usage.json")), false, "no usage row was written");
   await rm(dir, { recursive: true, force: true });
-});
-
-test("recordSecretUsage appends to the A1 tool-usage store (never the value)", async () => {
-  const { toolUsageStore } = await import("./ctoStores.mjs");
-  await recordSecretUsage({ key: "GITHUB_PAT", sessionID: "ses_a", project: "p", ts: 123 });
-  await recordSecretUsage({ key: "has space?", sessionID: null, project: null, ts: 124 });
-  const payload = await toolUsageStore.load();
-  const rows = (payload?.rows ?? []).slice(-2);
-  // `identity` is deliberately null: the row records WHICH KEY was provided,
-  // and the registry names the tool from `secret:<KEY>` with the same matcher
-  // the §7.4 grant uses. Deciding it here too would be a second copy of that
-  // rule, free to drift from the one that authorizes.
-  assert.deepEqual(
-    rows.map((r) => [r.channel, r.identity, r.detail, r.ts, r.project]),
-    [
-      ["secret", null, "secret:GITHUB_PAT", 123, "p"],
-      ["secret", null, "secret:has space?", 124, null],
-    ],
-  );
-  for (const r of rows) assert.equal(r.value, undefined, "the secret value must never be recorded");
 });
 
 // ----------------------------------------------------------------------------
@@ -755,7 +725,7 @@ test("updateSecret removes the stale materialized file on rename and on value ch
   try {
     const m = memStore(seed());
     const deps = { load: m.load, save: m.save, dir };
-    await provideSecret({ key: "OPENAI_API_KEY", dir }, { load: m.load, recordUsage: null });
+    await provideSecret({ key: "OPENAI_API_KEY", dir }, { load: m.load });
     const file = join(dir, "OPENAI_API_KEY");
     assert.equal(await readFile(file, "utf-8"), "sk_1");
 
@@ -765,7 +735,7 @@ test("updateSecret removes the stale materialized file on rename and on value ch
     await updateSecret("b", { value: "sk_2" }, deps);
     await assert.rejects(() => stat(file), /ENOENT/, "value change removes the old file");
 
-    await provideSecret({ key: "OPENAI_API_KEY", dir }, { load: m.load, recordUsage: null });
+    await provideSecret({ key: "OPENAI_API_KEY", dir }, { load: m.load });
     assert.equal(await readFile(file, "utf-8"), "sk_2");
     await updateSecret("b", { key: "OPENAI_KEY_2" }, deps);
     await assert.rejects(() => stat(file), /ENOENT/, "rename removes the file at the old name");
@@ -778,7 +748,7 @@ test("updateSecret removes the old session-scoped materialized file at its own p
   const { dir } = await tmpStore();
   try {
     const m = memStore(seed());
-    await provideSecret({ key: "GITHUB_PAT", sessionID: "ses_1", dir }, { load: m.load, recordUsage: null });
+    await provideSecret({ key: "GITHUB_PAT", sessionID: "ses_1", dir }, { load: m.load });
     const file = join(dir, "sessions", "ses_1", "GITHUB_PAT");
     assert.equal(await readFile(file, "utf-8"), "ghp_s");
     await updateSecret("c", { value: "ghp_s2" }, { load: m.load, save: m.save, dir });
@@ -903,7 +873,7 @@ test("sessionInfoFor tolerates a non-array input", async () => {
 });
 
 // --- tiny file-backed helpers for the round-trip tests above ---
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { writeFile as writeFileP } from "node:fs/promises";
 function listFromFile(path) {
   try {

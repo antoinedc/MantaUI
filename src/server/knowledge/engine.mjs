@@ -24,7 +24,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { startPoller } from "../startPoller.mjs";
-import { estimateTokens as defaultEstimateTokens } from "../ctoSessions.mjs";
+import { estimateTokens as defaultEstimateTokens } from "../backgroundModelRunner.mjs";
 import { KnowledgeError, isKnowledgeError } from "./errors.mjs";
 import { createGitRunner } from "./gitRunner.mjs";
 import { createIdentityResolver, createProjectRegistry, emptyRegistry } from "./identity.mjs";
@@ -58,7 +58,7 @@ const disabled = (reason = "Shared knowledge is off.") => new KnowledgeError("di
  *   getSession(id) → session|null            {directory, parentID, agent, metadata, projectID}
  *   isCtoSession(id) → boolean               ctoConversation.isConversationSession
  *   listSessionsPage({afterId, limit})       history backfill source (default: opencode's session_v2)
- *   searchTranscripts({query, directories, anyTerms, limit}) → {hits, truncated}   [INTEGRATION: ctoSearchIndex]
+ *   searchTranscripts({query, directories, anyTerms, limit}) → {hits, truncated}   [INTEGRATION: transcriptSearchIndex]
  *   isManagedSession(sessionID) → boolean   a session that is the child of a Manta-owned background job (never inherits its parent's project)
  *   readMessages({sessionID, messageIDs, radius}) → [{id, role, text, at}] | null
  *   isUserAuthoredRef(ref, {sessionID}) → boolean                                   [INTEGRATION: prompt origins]
@@ -72,7 +72,7 @@ const disabled = (reason = "Shared knowledge is off.") => new KnowledgeError("di
  *   onSettingsChanged({prev, next})          downgrade cleanup hook                  [curator layer]
  *   secretValues() / loadLint()              secret scanner overrides (tests)
  *   fireNotify({message, title, tag})        push.fireNotify
- *   estimateTokens(text)                     default: ctoSessions.estimateTokens
+ *   estimateTokens(text)                     default: backgroundModelRunner.estimateTokens
  *   runEphemeral / resolveModelForClass      the CTO task-class runner, carried for the curator [INTEGRATION: runner]
  *
  * The curator layer (curator.mjs, tidy.mjs, undo.mjs, globalBlock.mjs) is wired here. Each part is OFF when

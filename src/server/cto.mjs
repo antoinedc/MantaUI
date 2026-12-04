@@ -26,12 +26,10 @@
 //     provider). dispatch returns `{ok:false, error}` instead of throwing for
 //     engine-level failures, and the tools guard empty inputs.
 
-import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { promises as fsp } from "node:fs";
 import { statePath } from "../shared/paths.mjs";
 import { readJsonSync, writeJsonAtomic } from "./jsonStore.mjs";
-import { describeModel } from "../shared/modelGuide.mjs";
 import { createSeenIdFilter } from "./seenIds.mjs";
 import {
   rollupsStore,
@@ -44,12 +42,9 @@ import {
   patchStore,
 } from "./ctoStores.mjs";
 import { makeWatcher as buildWatcher, validatePredicate } from "./ctoWatchers.mjs";
-// P1c (spec §4.2): the passive project-context read verbs default to the REAL
-// ctoContext source-read service (P1a) — bounded direct reads over opencode's
-// own store. Defaults keep index.mjs wiring-free; tests may inject fakes.
-// ctoContext's dependency graph contains no prompt dispatch / session or
-// window creation (opencodeDb only).
-import { ctoListSessions, ctoSearch, ctoAround } from "./ctoContext.mjs";
+// The read verbs every agent session uses (what's running, transcripts, git, models, usage, historical context, plus
+// the project/session reads) are box_read's — the CTO engine registers the same code.
+import { createToolRegistry, registerBoxReadCoreTools, remoteGitStatus } from "./boxRead.mjs";
 // P4 (spec §7): the `projects` + `sessions` control-tool families. Composed
 // from the ENGINE's own read deps (so engine tests inherit their fakes);
 // write deps default to the real server operations inside the factory.
@@ -127,18 +122,9 @@ export function createCtoEngine(deps = {}) {
   const {
     listProjects = async () => [],
     listSessions = async () => [],
-    listMessages = async () => [],
     listModels = async () => [],
-    getSessionAgent = async () => null,
-    listSnapshots = () => [],
-    usableModels = null, // ({ candidates }) => [{ model, usable, reason, resetsAt }]
-    listStopped = async () => ({ records: [], lastLooked: null }),
-    searchMessages = async () => ({ supported: false, hits: [] }),
     configGet = async () => ({}),
     gitStatus = remoteGitStatus,
-    gitBranch = remoteGitBranch,
-    gitLog = remoteGitLog,
-    isPlanAgent = (name) => name === "plan" || name === "manta-plan",
     // BET-1398 standing-query watchers (supersedes the cto.json poller). Empty
     // default keeps the read gateway resolving standalone; index.mjs wires this
     // to the adaptive engine's event-driven `watchers`.
@@ -149,26 +135,11 @@ export function createCtoEngine(deps = {}) {
     readFacts = null,
     readProfile = null,
     readToolRegistry = null,
-    // P1c (§4.2): the passive context verbs. Defaults ARE the ctoContext
-    // service (see the import above) — the production composition is
-    // wiring-free; tests override to fake the source service.
-    contextProjects = ctoListSessions,
-    contextSearch = ctoSearch,
-    contextAround = ctoAround,
     loadInbox = async () => inboxStore.load(),
     now = () => Date.now(),
   } = deps;
 
-  const tools = [];
-  const register = (def) => {
-    tools.push({
-      name: def.name,
-      description: def.description,
-      params: def.params ?? {},
-      mode: def.mode ?? "auto",
-      run: def.run,
-    });
-  };
+  const { tools, register, registerDescribeTools } = createToolRegistry();
 
   // BET-1398: resolve the standing-query watcher registry. The adaptive
   // engine's persistent, event-driven engine is preferred; standalone, fall
@@ -195,143 +166,9 @@ export function createCtoEngine(deps = {}) {
     };
   }
 
-  // Best-effort branch resolver: one git call per distinct directory, cached.
-  // Shared by list_sessions / list_projects so the per-project git state is
-  // computed once, never per window.
-  function makeBranchResolver() {
-    const cache = new Map();
-    return async function branchFor(dir) {
-      if (!dir) return null;
-      if (!cache.has(dir)) {
-        let branch = null;
-        try {
-          branch = (await gitBranch(dir)) ?? null;
-        } catch {
-          branch = null;
-        }
-        cache.set(dir, branch);
-      }
-      return cache.get(dir);
-    };
-  }
-
-  // -------------------------------------------------------------------------
-  // What's running — list_sessions / list_projects
-  // -------------------------------------------------------------------------
-  // Build a per-chat-session info map (model + directory) in one pass over
-  // listSessions per distinct owning directory, so a session is never
-  // queried per-window. Plan mode is resolved per chat window via
-  // getSessionAgent (the same seed the plan-mode toggle uses).
-  async function sessionInfoMap(projects) {
-    const dirs = [];
-    for (const p of projects) {
-      for (const w of p?.windows ?? []) {
-        const d = w?.paneCurrentPath || p?.defaultCwd;
-        if (typeof d === "string" && d && !dirs.includes(d)) dirs.push(d);
-      }
-    }
-    const info = new Map();
-    const sessionsById = new Map();
-    await Promise.all(
-      dirs.map(async (dir) => {
-        let sessions;
-        try {
-          sessions = await listSessions(dir);
-        } catch {
-          sessions = [];
-        }
-        for (const s of Array.isArray(sessions) ? sessions : []) {
-          if (!s?.id) continue;
-          sessionsById.set(s.id, s);
-          if (!info.has(s.id)) {
-            info.set(s.id, {
-              model: s?.info?.providerID && s?.info?.modelID ? `${s.info.providerID}/${s.info.modelID}` : null,
-              directory: dir,
-            });
-          }
-        }
-      }),
-    );
-    return { info, sessionsById };
-  }
-
-  async function summarizeProjects(raw) {
-    const projects = Array.isArray(raw) ? raw : [];
-    const { info } = await sessionInfoMap(projects);
-    const branchFor = makeBranchResolver();
-    return Promise.all(
-      projects.map(async (p) => ({
-        tmuxSession: p?.tmuxSession,
-        defaultCwd: p?.defaultCwd,
-        branch: await branchFor(p?.defaultCwd),
-        windows: await Promise.all(
-          (p?.windows ?? []).map(async (w) => ({
-            index: w?.index,
-            name: w?.name,
-            active: !!w?.active,
-            chat: typeof w?.opencodeSessionId === "string" && !!w?.opencodeSessionId,
-            sessionID: w?.opencodeSessionId ?? null,
-            model: w?.opencodeSessionId ? (info.get(w.opencodeSessionId)?.model ?? null) : null,
-            branch: w?.opencodeSessionId ? await branchFor(w?.paneCurrentPath || p?.defaultCwd) : await branchFor(p?.defaultCwd),
-          })),
-        ),
-      })),
-    );
-  }
-
-  register({
-    name: "list_sessions",
-    description:
-      "List what is running on the box: every project (tmux session) and its windows, " +
-      "with whether each window is a chat session, its session model, and plan-mode " +
-      "state. Read-only. Empty box returns []. Use this first to see the layout.",
-    params: {},
-    run: async (ctx, args) => {
-      const projects = await listProjects();
-      const { info, sessionsById } = await sessionInfoMap(projects);
-      const branchFor = makeBranchResolver();
-
-      const sessions = [];
-      for (const p of Array.isArray(projects) ? projects : []) {
-        for (const w of p?.windows ?? []) {
-          if (typeof w?.opencodeSessionId !== "string" || !w.opencodeSessionId) continue;
-          const sid = w.opencodeSessionId;
-          const info_ = info.get(sid) ?? {};
-          const s = sessionsById.get(sid);
-          sessions.push({
-            sessionID: sid,
-            workspace: p?.tmuxSession,
-            window: `${w?.index}${w?.name ? `:${w.name}` : ""}`,
-            model: info_.model ?? null,
-            planMode: !!isPlanAgent(await safeAgent(sid)),
-            branch: await branchFor(info_.directory ?? w?.paneCurrentPath ?? p?.defaultCwd),
-            directory: info_.directory ?? w?.paneCurrentPath ?? p?.defaultCwd ?? null,
-            cost: s?.cost ?? null,
-            tokens: s?.tokens ?? null,
-            updated: s?.time?.updated ?? null,
-          });
-        }
-      }
-      return {
-        ok: true,
-        data: {
-          projects: await summarizeProjects(projects),
-          sessions,
-          isEmpty: sessions.length === 0 && projects.length === 0,
-        },
-      };
-    },
-  });
-
-  // getSessionAgent is best-effort (never throws); wrap defensively so a
-  // transient opencode blip never fails the whole listing.
-  async function safeAgent(sid) {
-    try {
-      return await getSessionAgent(sid);
-    } catch {
-      return null;
-    }
-  }
+  // The core read verbs — what's running, transcripts, git, models, usage, plan mode, config, historical context —
+  // are box_read's (boxRead.mjs). The CTO engine serves the same verbs through the same code.
+  const { summarizeProjects } = registerBoxReadCoreTools(register, { ...deps, now });
 
   register({
     name: "list_projects",
@@ -341,180 +178,6 @@ export function createCtoEngine(deps = {}) {
       "Read-only. Empty box returns [].",
     params: {},
     run: async () => ({ ok: true, data: { projects: await summarizeProjects(await listProjects()) } }),
-  });
-
-  // -------------------------------------------------------------------------
-  // Transcripts — read_transcript / search_messages
-  // -------------------------------------------------------------------------
-  register({
-    name: "read_transcript",
-    description:
-      "Read the conversation of a chat session (sessionID from list_sessions). Returns " +
-      "a BOUNDED window: the most recent messages with role, token counts, time and a " +
-      "truncated text preview (content is real, capped — never fabricated). Use to " +
-      "understand what a session is working on.",
-    params: {
-      sessionID: { type: "string", description: "The opencode session id." },
-      maxMessages: { type: "number", description: "Most recent N messages to return (default 30, max 100)." },
-    },
-    run: async (ctx, args) => {
-      const sid = String(args?.sessionID ?? "");
-      if (!sid) return { ok: false, error: "sessionID is required" };
-      const limit = clampInt(args?.maxMessages, 30, 1, 100);
-      let messages;
-      try {
-        messages = await listMessages(sid, { limit });
-      } catch (e) {
-        return { ok: false, error: `could not read transcript: ${e?.message ?? e}` };
-      }
-      const arr = Array.isArray(messages) ? messages : [];
-      const recent = arr.slice(-limit).map((m) => ({
-        role: m?.info?.role ?? null,
-        tokens: m?.tokens ?? null,
-        time: m?.time ?? null,
-        preview: previewText(m),
-      }));
-      return {
-        ok: true,
-        data: {
-          sessionID: sid,
-          count: arr.length,
-          truncated: arr.length > limit,
-          messages: recent,
-        },
-      };
-    },
-  });
-
-  register({
-    name: "search_messages",
-    description:
-      "Search chat transcripts across every chat-mode window on the box using the same " +
-      "engine as the ⌘F palette. Returns matches with snippet context grouped by session. " +
-      "Read-only. An unsupported box (no node:sqlite) returns hits: [].",
-    params: { query: { type: "string", description: "The search text." } },
-    run: async (ctx, args) => {
-      const q = String(args?.query ?? "");
-      if (!q.trim()) return { ok: true, data: { query: q, hits: [] } };
-      const projects = await listProjects();
-      const sessionIds = [];
-      for (const p of Array.isArray(projects) ? projects : []) {
-        for (const w of p?.windows ?? []) {
-          if (typeof w?.opencodeSessionId === "string" && w.opencodeSessionId) sessionIds.push(w.opencodeSessionId);
-        }
-      }
-      let res;
-      try {
-        res = await searchMessages({ query: q, sessionIds });
-      } catch (e) {
-        return { ok: false, error: `search failed: ${e?.message ?? e}` };
-      }
-      return { ok: true, data: { query: q, supported: !!res?.supported, hits: res?.hits ?? [] } };
-    },
-  });
-
-  // -------------------------------------------------------------------------
-  // Git — git_status / git_branch / git_log
-  // -------------------------------------------------------------------------
-  async function resolveCwd(ctx, args) {
-    if (typeof args?.cwd === "string" && args.cwd) return args.cwd;
-    if (typeof ctx?.cwd === "string" && ctx.cwd) return ctx.cwd;
-    const projects = await listProjects();
-    const first = (Array.isArray(projects) ? projects : []).find((p) => p?.defaultCwd);
-    return first?.defaultCwd ?? null;
-  }
-
-  register({
-    name: "git_status",
-    description:
-      "Pending (uncommitted) changes in a project: git status --porcelain output and a " +
-      "change count. cwd defaults to the caller's or the first box project. Read-only.",
-    params: { cwd: { type: "string", description: "Optional repo directory." } },
-    run: async (ctx, args) => {
-      const cwd = await resolveCwd(ctx, args);
-      if (!cwd) return { ok: true, data: { cwd: null, status: null, count: 0 } };
-      let porcelain;
-      try {
-        porcelain = await gitStatus(cwd);
-      } catch (e) {
-        return { ok: false, error: `git status failed: ${e?.message ?? e}` };
-      }
-      const count = (porcelain ?? "").split("\n").filter((l) => l.length > 0).length;
-      return { ok: true, data: { cwd, status: porcelain ?? "", count } };
-    },
-  });
-
-  register({
-    name: "git_branch",
-    description:
-      "The current git branch of a project. cwd defaults like git_status. Read-only.",
-    params: { cwd: { type: "string", description: "Optional repo directory." } },
-    run: async (ctx, args) => {
-      const cwd = await resolveCwd(ctx, args);
-      if (!cwd) return { ok: true, data: { cwd: null, branch: null } };
-      let branch = null;
-      try {
-        branch = (await gitBranch(cwd)) ?? null;
-      } catch {
-        branch = null;
-      }
-      return { ok: true, data: { cwd, branch } };
-    },
-  });
-
-  register({
-    name: "git_log",
-    description:
-      "Recent git history of a project (default 10 commits, one line each with hash, " +
-      "author and subject). cwd defaults like git_status. Read-only.",
-    params: {
-      cwd: { type: "string", description: "Optional repo directory." },
-      n: { type: "number", description: "Number of commits (default 10, max 50)." },
-    },
-    run: async (ctx, args) => {
-      const cwd = await resolveCwd(ctx, args);
-      if (!cwd) return { ok: true, data: { cwd: null, log: null } };
-      const n = clampInt(args?.n, 10, 1, 50);
-      let log;
-      try {
-        log = await gitLog(cwd, { n, oneline: true });
-      } catch (e) {
-        return { ok: false, error: `git log failed: ${e?.message ?? e}` };
-      }
-      return { ok: true, data: { cwd, log: log ?? "" } };
-    },
-  });
-
-  // -------------------------------------------------------------------------
-  // Models / usage / stopped / per-session cost / context / plan mode / config
-  // -------------------------------------------------------------------------
-  register({
-    name: "list_models",
-    description:
-      "The models available on this box (from opencode /provider filtered to connected), " +
-      "each with its context-window limit and a rough capability tier (fast/balanced/deep). " +
-      "Read-only.",
-    params: {},
-    run: async () => {
-      let models;
-      try {
-        models = await listModels();
-      } catch {
-        models = [];
-      }
-      const data = (Array.isArray(models) ? models : []).map((m) => {
-        const cat = describeModel(m?.providerID, m?.id);
-        return {
-          providerID: m?.providerID,
-          modelID: m?.id,
-          name: m?.name ?? m?.id ?? null,
-          contextLimit: m?.limit?.context ?? null,
-          tier: cat?.tier ?? null,
-          blurb: cat?.blurb ?? null,
-        };
-      });
-      return { ok: true, data: { models: data } };
-    },
   });
 
   register({
@@ -600,45 +263,6 @@ export function createCtoEngine(deps = {}) {
   });
 
   register({
-    name: "get_usage",
-    description:
-      "The box's subscription plan usage (quota/credits/limits per provider) from the " +
-      "already-polled usage cache — never triggers a new poll. Read-only. An untouched " +
-      "or unsupported provider simply returns no snapshot.",
-    params: {},
-    run: async () => {
-      let snaps;
-      try {
-        snaps = listSnapshots();
-      } catch (e) {
-        return { ok: false, error: `usage read failed: ${e?.message ?? e}` };
-      }
-      return { ok: true, data: { snapshots: (Array.isArray(snaps) ? snaps : []).map((s) => ({ ...s })) } };
-    },
-  });
-
-  register({
-    name: "usable_models",
-    description:
-      "Which models can take a turn RIGHT NOW. For each candidate returns {model, usable, reason, " +
-      "resetsAt}: unusable when its plan usage limit is reached, its account is rate-limited/out of " +
-      "credit/unauthorized, or its endpoint is dead — the same checks the router applies. `resetsAt` " +
-      "(epoch ms) is when an exhausted plan recovers, when known. `candidates` = optional list of " +
-      "\"provider/model\" ids; omitted → every routable model. Read-only.",
-    params: { candidates: null },
-    run: async (_ctx, args) => {
-      if (typeof usableModels !== "function") return { ok: false, error: "usable_models is not wired" };
-      const candidates = Array.isArray(args?.candidates) ? args.candidates.filter((c) => typeof c === "string" && c) : undefined;
-      try {
-        const rows = await usableModels({ candidates });
-        return { ok: true, data: { models: rows, usable: rows.filter((r) => r.usable).map((r) => r.model) } };
-      } catch (e) {
-        return { ok: false, error: `usable_models failed: ${e?.message ?? e}` };
-      }
-    },
-  });
-
-  register({
     name: "read_facts",
     description:
       "Read the Adaptive CTO's Blackboard facts for one project (spec §4.5/§6, BET-1399). " +
@@ -703,225 +327,6 @@ export function createCtoEngine(deps = {}) {
       } catch (e) {
         return { ok: false, error: `tool registry read failed: ${e?.message ?? e}` };
       }
-    },
-  });
-
-  // -------------------------------------------------------------------------
-  // Passive project context (P1c, spec §4.2) — context_projects / search / around
-  // -------------------------------------------------------------------------
-  // THIN registrars over the ctoContext service: caller args are forwarded
-  // VERBATIM so every validation (observed-id filters, the forbidden Manta
-  // workspace key, cursor shape, server-side limits, the 24 KiB serialized
-  // budget) comes from the ONE existing implementation — no duplicate
-  // helpers here. Outputs are the ctoContext envelope itself: {status,
-  // coverage, observedAt, ...rows, nextCursor, truncated, omittedCount}.
-  // `status` (not a bare ok:false) is the deliberate contract: it keeps
-  // ok / invalid_input / unsupported / source_unavailable /
-  // reference_expired DISTINCT for the model, and coverage honestly reports
-  // direct-source reads with indexed:false (the P1b index is NOT wired here).
-  // All identities are OBSERVED source ids (opencode's own project_id /
-  // session / message / part) carried with projectMapping:"unmapped" — a DB
-  // projectID is never a Manta workspace id.
-  register({
-    name: "context_projects",
-    description:
-      "Passive historical session discovery over opencode's OWN SQLite store (spec §4.2) " +
-      "— ALL sessions including closed/archived and child workers; no live window needed. " +
-      "Filters use OBSERVED source ids: projectId/directory (a Manta workspace key is " +
-      "rejected — mapping is unmapped), optional includeArchived/limit/cursor. Returns " +
-      "sessions with stable source ids, projectId (semantics unverified), " +
-      "projectMapping:'unmapped', coverage and observedAt. Read-only.",
-    params: {
-      projectId: { type: "string", description: "Observed opencode project_id filter (NOT a Manta workspace id)." },
-      directory: { type: "string", description: "Exact session directory filter." },
-      includeArchived: { type: "boolean", description: "Include archived/closed sessions (default true)." },
-      limit: { type: "number", description: "Max sessions per page (default 20, max 50)." },
-      cursor: { type: "string", description: "nextCursor from a previous page." },
-    },
-    run: async (ctx, args) => ({ ok: true, data: await contextProjects(args ?? {}) }),
-  });
-
-  register({
-    name: "context_search",
-    description:
-      "Bounded newest-first text + tool-evidence search over opencode's OWN store (spec " +
-      "§4.2, direct source reads — no FTS/ranking index) — hits with stable session/message/part " +
-      "source ids and snippets; finds closed/archived " +
-      "child sessions too. query required; optional observed projectId/directory/sessionId " +
-      "filters, limit (default 20, max 50) and cursor. Envelope status distinguishes " +
-      "ok/invalid_input/unsupported/source_unavailable; truncation carries omitted-size " +
-      "metadata, never silent. Read-only.",
-    params: {
-      query: { type: "string", description: "The search text (non-empty)." },
-      projectId: { type: "string", description: "Observed opencode project_id filter (NOT a Manta workspace id)." },
-      directory: { type: "string", description: "Exact session directory filter." },
-      sessionId: { type: "string", description: "Restrict to one observed source session id." },
-      limit: { type: "number", description: "Max hits per page (default 20, max 50)." },
-      cursor: { type: "string", description: "nextCursor from a previous page." },
-    },
-    run: async (ctx, args) => ({ ok: true, data: await contextSearch(args ?? {}) }),
-  });
-
-  register({
-    name: "context_around",
-    description:
-      "The chronological text/tool-evidence neighborhood of one message over opencode's " +
-      "OWN store (spec §4.2) — before/after bounded (default 5 each, 40 messages incl. the " +
-      "anchor), stable ids, per-part evidence capped with omitted-size metadata. " +
-      "sessionId + messageId (observed source ids from context_search hits) required; " +
-      "partId centers the anchor message's part window on that exact part. Read-only.",
-    params: {
-      sessionId: { type: "string", description: "Observed source session id." },
-      messageId: { type: "string", description: "Observed source message id (the anchor)." },
-      partId: { type: "string", description: "Optional observed part id to center the anchor's part window on." },
-      before: { type: "number", description: "Messages before the anchor (default 5, max 39; 0 = anchor only)." },
-      after: { type: "number", description: "Messages after the anchor (default 5, max 39)." },
-    },
-    run: async (ctx, args) => ({ ok: true, data: await contextAround(args ?? {}) }),
-  });
-
-  register({
-    name: "usage_stopped",
-    description:
-      "Conversations the box stopped because a plan-usage limit was hit (the durable " +
-      "stopped-store). Returns the records + the last-looked timestamp. Read-only.",
-    params: {},
-    run: async () => {
-      let res;
-      try {
-        res = await listStopped();
-      } catch (e) {
-        return { ok: false, error: `stopped-store read failed: ${e?.message ?? e}` };
-      }
-      return { ok: true, data: { records: res?.records ?? [], lastLooked: res?.lastLooked ?? null } };
-    },
-  });
-
-  register({
-    name: "session_usage",
-    description:
-      "Per-session cost and token totals (input/output) for a chat session, read off the " +
-      "opencode session list item. Read-only.",
-    params: { sessionID: { type: "string", description: "The opencode session id." } },
-    run: async (ctx, args) => {
-      const sid = String(args?.sessionID ?? "");
-      if (!sid) return { ok: false, error: "sessionID is required" };
-      const { sessionsById } = await sessionInfoMap(await listProjects());
-      const s = sessionsById.get(sid);
-      if (!s) return { ok: false, error: `no such session: ${sid}` };
-      return {
-        ok: true,
-        data: {
-          sessionID: sid,
-          cost: s?.cost ?? null,
-          tokens: s?.tokens ?? null,
-          updated: s?.time?.updated ?? null,
-        },
-      };
-    },
-  });
-
-  register({
-    name: "context_state",
-    description:
-      "The context state of a chat session: its model's context-window limit, the last " +
-      "message's token usage, how long the session has been idle, and the configured " +
-      "cache TTL (the same inputs the UI context pill uses). Read-only.",
-    params: { sessionID: { type: "string", description: "The opencode session id." } },
-    run: async (ctx, args) => {
-      const sid = String(args?.sessionID ?? "");
-      if (!sid) return { ok: false, error: "sessionID is required" };
-      const { info, sessionsById } = await sessionInfoMap(await listProjects());
-      const s = sessionsById.get(sid);
-      const info_ = info.get(sid) ?? {};
-      let models = [];
-      try {
-        models = await listModels();
-      } catch {
-        models = [];
-      }
-      const model = models.find((m) => m?.providerID === info_?.model?.split("/")[0] && m?.id === info_?.model?.split("/")[1]);
-      let messages = [];
-      try {
-        messages = await listMessages(sid, { limit: 1 });
-      } catch {
-        messages = [];
-      }
-      const last = (Array.isArray(messages) ? messages : []).slice(-1)[0];
-      const lastTime = last?.time ?? s?.time?.updated ?? null;
-      const idleMs = typeof lastTime === "number" && lastTime > 0 ? Math.max(0, now() - lastTime) : null;
-      let cfg = {};
-      try {
-        cfg = (await configGet()) ?? {};
-      } catch {
-        cfg = {};
-      }
-      return {
-        ok: true,
-        data: {
-          sessionID: sid,
-          model: info_?.model ?? null,
-          contextLimit: model?.limit?.context ?? null,
-          lastTokens: last?.tokens ?? null,
-          idleMs,
-          cacheTtlMs: cacheTtlMs(cfg?.cacheTtl),
-        },
-      };
-    },
-  });
-
-  register({
-    name: "session_plan_mode",
-    description:
-      "Whether a chat session is in plan mode (its active agent is the plan agent). " +
-      "Read-only.",
-    params: { sessionID: { type: "string", description: "The opencode session id." } },
-    run: async (ctx, args) => {
-      const sid = String(args?.sessionID ?? "");
-      if (!sid) return { ok: false, error: "sessionID is required" };
-      const agent = await safeAgent(sid);
-      return { ok: true, data: { sessionID: sid, planMode: !!isPlanAgent(agent), agent } };
-    },
-  });
-
-  const SECRET_KEYS = new Set(["groqApiKey", "boxToken", "apiKey", "token", "secret", "secretKey"]);
-
-  function stripSecrets(obj) {
-    if (!obj || typeof obj !== "object") return obj;
-    if (Array.isArray(obj)) return obj.map(stripSecrets);
-    const out = {};
-    for (const [k, v] of Object.entries(obj)) {
-      if (SECRET_KEYS.has(k)) continue;
-      out[k] = v && typeof v === "object" ? stripSecrets(v) : v;
-    }
-    return out;
-  }
-
-  function pickPath(obj, path) {
-    if (!path) return obj;
-    return String(path).split(".").reduce((acc, key) => (acc && typeof acc === "object" ? acc[key] : undefined), obj);
-  }
-
-  register({
-    name: "get_config",
-    description:
-      "Read this box's config.json. With no path returns the whole config with secret " +
-      "fields scrubbed; with a dot path (e.g. \"defaultModel\") returns just that value. " +
-      "Never returns secrets. Read-only.",
-    params: { path: { type: "string", description: "Optional dot-path into the config." } },
-    run: async (ctx, args) => {
-      let cfg;
-      try {
-        cfg = (await configGet()) ?? {};
-      } catch (e) {
-        return { ok: false, error: `config read failed: ${e?.message ?? e}` };
-      }
-      let value = pickPath(cfg, args?.path);
-      if (args?.path) {
-        value = value && typeof value === "object" ? stripSecrets(value) : value;
-        return { ok: true, data: { path: args.path, value: value ?? null } };
-      }
-      return { ok: true, data: { config: stripSecrets(cfg) } };
     },
   });
 
@@ -1067,17 +472,10 @@ export function createCtoEngine(deps = {}) {
   // -------------------------------------------------------------------------
   // Dispatch
   // -------------------------------------------------------------------------
-  register({
-    name: "describe_tools",
+  const byName = registerDescribeTools({
     description: "Discover the live CTO operations and their argument contracts before calling them. Read-only; never dispatches work.",
-    params: { prefix: { type: "string", description: "Optional name prefix, e.g. work_, projects_, sessions_, context_." } },
-    run: async (_ctx, args) => ({
-      ok: true,
-      data: { tools: tools.filter((t) => t.name.startsWith(args?.prefix ?? ""))
-        .map(({ name, description, params, mode }) => ({ name, description, params, mode })) },
-    }),
+    prefixExample: "work_, projects_, sessions_, context_",
   });
-  const byName = new Map(tools.map((t) => [t.name, t]));
 
   // The in-conversation confirmation loop (Issue 2's gate wiring). A confirm-
   // or goal-scoped tool that is not in `trustedActions` (and not already approved)
@@ -1185,67 +583,6 @@ export function createCtoEngine(deps = {}) {
     listPendingConfirms: () =>
       [...pendingConfirms.entries()].map(([id, p]) => ({ id, tool: p.tool, approved: p.approved })),
   };
-}
-
-// ---------------------------------------------------------------------------
-// Small local helpers (pure)
-// ---------------------------------------------------------------------------
-
-function clampInt(v, dflt, min, max) {
-  const n = Number(v);
-  if (!Number.isFinite(n)) return dflt;
-  return Math.max(min, Math.min(max, Math.floor(n)));
-}
-
-function cacheTtlMs(ttl) {
-  if (ttl === "5m") return 5 * 60_000;
-  if (ttl === "1h") return 60 * 60_000;
-  return null;
-}
-
-// First meaningful text from an opencode message part, capped. Real content,
-// never invented — just bounded for the transcript tool.
-function previewText(m) {
-  if (!m || !Array.isArray(m.parts)) return null;
-  let text = "";
-  for (const p of m.parts) {
-    if (p?.type === "text" && typeof p.text === "string") text += p.text;
-    if (text.length >= 500) break;
-  }
-  text = text.trim();
-  return text ? (text.length > 500 ? `${text.slice(0, 500)}…` : text) : null;
-}
-
-// ---------------------------------------------------------------------------
-// Default git I/O (injectable). Uses a plain spawn with a short timeout;
-// index.mjs may inject the same engines as the rest of the box instead.
-// ---------------------------------------------------------------------------
-
-function runGit(args, cwd, { timeoutMs = 10_000 } = {}) {
-  return new Promise((resolve, reject) => {
-    execFile("git", args, { cwd, timeout: timeoutMs }, (err, stdout) => {
-      if (err) {
-        const e = new Error(err.stderr?.trim() || err.message);
-        e.status = err.code;
-        reject(e);
-        return;
-      }
-      resolve(String(stdout ?? ""));
-    });
-  });
-}
-
-async function remoteGitStatus(cwd) {
-  return runGit(["-C", cwd, "status", "--porcelain"], cwd);
-}
-async function remoteGitBranch(cwd) {
-  const out = await runGit(["-C", cwd, "branch", "--show-current"], cwd);
-  return out.trim() || null;
-}
-async function remoteGitLog(cwd, { n = 10, oneline = true } = {}) {
-  const args = ["-C", cwd, "log", `--max-count=${n}`];
-  if (oneline) args.push("--oneline");
-  return runGit(args, cwd);
 }
 
 // ---------------------------------------------------------------------------
