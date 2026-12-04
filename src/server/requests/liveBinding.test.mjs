@@ -19,6 +19,11 @@ import { createRequestsEngine } from "./engine.mjs";
 import { registerRequestDelivery } from "./registration.mjs";
 import { createRequestsRoute, buildRequestHandlers } from "./routes.mjs";
 import { createServer } from "node:http";
+import { createAuthEngine } from "../auth.mjs";
+import { createDeviceRegistry } from "../devices.mjs";
+import { registerRequestArtifacts } from "./artifactsIntegration.mjs";
+import { createDeliverables } from "./deliverables.mjs";
+import { pushArtifact } from "../outbox.mjs";
 
 for (const registered of [false, true]) test(registered ? "registered core HTTP/RPC request completes review/fix/re-review, approved activation, verifier, reconnect and one logical completion" : "agent handoff reserves jobs before git; C1 review/fix/C2 reads scoped IDs without a human supplying them", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "request-live-"));
@@ -29,7 +34,11 @@ for (const registered of [false, true]) test(registered ? "registered core HTTP/
   await writeFile(join(templates, "reviewer", "agent.md"), "---\nname: Reviewer\ndescription: Review exact trees.\nisolation: none\n---\nReview the input; never edit it.\n");
   const store = createRequestStore({ path: join(root, "state.sqlite"), now: () => 10 });
   const messages = new Map(), sessions = new Map(); let jobs = [], seq = 0;
-  let registration, core, rpc, server, api, completionSends = 0;
+  let registration, artifacts, core, rpc, server, api, completionSends = 0;
+  const token = "ab".repeat(16);
+  const authEngine = createAuthEngine({ auth: { box_id: "cd".repeat(16), box_token: token }, devices: createDeviceRegistry({ load: () => null, save: async () => {} }), saveAuth: async () => {} });
+  const readJsonBody = async (req) => { let text = ""; for await (const chunk of req) text += chunk; return JSON.parse(text); };
+  const respondJson = (res, status, body) => { res.writeHead(status); res.end(JSON.stringify(body)); };
   let releaseAttribution, markClassificationStarted, delivered;
   const classificationHold = new Promise((resolve) => { releaseAttribution = resolve; });
   const classificationStarted = new Promise((resolve) => { markClassificationStarted = resolve; });
@@ -46,6 +55,10 @@ for (const registered of [false, true]) test(registered ? "registered core HTTP/
       generate: async ({ instruction }) => {
         if (instruction.startsWith("Independently")) return JSON.stringify({ explicit: true, quote: notifyQuote });
         const packet = JSON.parse(instruction.split("PACKET=")[1]);
+        if (packet.packet) {
+          assert.equal(packet.intents[0].notify.targetId, packet.packet.targets[0].targetId);
+          return JSON.stringify({ v: 1, decisions: [{ intentIndex: 0, confirmed: true, usesPriorPolicy: false, reason: "Synthetic independent source assessment" }] });
+        }
         if (packet.source.userMessageId) { markClassificationStarted(); await classificationHold; }
         return JSON.stringify(packet.source.userMessageId ? { v: 1, intents: [{ kind: "new", span: { start: 0, end: packet.source.text.length, quote: packet.source.text }, requestId: null, title: "Sort seeded table", reason: "Scripted scoped attribution", resolvesIntakeId: null, notify: { condition: "verified", targetId: packet.targets[0].targetId, span: { start: packet.source.text.indexOf(notifyQuote), end: packet.source.text.indexOf(notifyQuote) + notifyQuote.length, quote: notifyQuote } } }] } : { v: 1, answers: [], unassignedReceiptIds: [] });
       },
@@ -98,22 +111,28 @@ for (const registered of [false, true]) test(registered ? "registered core HTTP/
   await agents.init();
   if (registered) {
     rpc = buildRequestHandlers(core);
-    const route = createRequestsRoute({ service: core, readJsonBody: async (req) => { let text = ""; for await (const chunk of req) text += chunk; return JSON.parse(text); }, respondJson: (res, status, body) => { res.writeHead(status); res.end(JSON.stringify(body)); } });
+    artifacts = registerRequestArtifacts({ service: core, oc: transport, authEngine, getBaseUrl: () => `http://127.0.0.1:${server.address().port}`, getProject: async (slug) => ({ slug }), store: createDeliverables({ root: join(root, "artifacts") }), readJsonBody, respondJson,
+      pushFile: (path, sid, opts) => pushArtifact(path, sid, { ...opts, root: join(root, "outbox") }) });
+    assert.equal(core.adapter("delivery"), registration.adapter, "artifact registration cannot replace B");
+    const route = createRequestsRoute({ service: core, readJsonBody, respondJson });
     server = createServer(async (req, res) => {
-      if (req.headers.authorization !== "Bearer synthetic-auth") { res.writeHead(401).end(); return; }
       const url = new URL(req.url, "http://local");
       try {
+        if (await artifacts.beforeAuth(req, res, url)) return;
+        const gate = authEngine.authorize({ method: req.method, path: url.pathname, authorization: req.headers.authorization });
+        if (!gate.ok) { respondJson(res, gate.status, { error: gate.error }); return; }
         if (await route(req, res, url)) return;
+        if (await artifacts.tools(req, res, url)) return;
         let body = ""; for await (const chunk of req) body += chunk;
         const result = url.pathname === "/api/agents/handoff" ? await agents.handoff(JSON.parse(body)) : await rpc[decodeURIComponent(url.pathname.slice(5))](JSON.parse(body));
         res.writeHead(200).end(JSON.stringify(result));
       } catch (e) { res.writeHead(e.status ?? 500).end(JSON.stringify({ error: e.message })); }
     });
     await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-    api = async (path, body = undefined) => { const res = await fetch(`http://127.0.0.1:${server.address().port}${path}`, { method: body === undefined ? "GET" : "POST", headers: { authorization: "Bearer synthetic-auth" }, body: body === undefined ? undefined : JSON.stringify(body) }); const result = await res.json(); assert.equal(res.status, 200, JSON.stringify(result)); return result; };
+    api = async (path, body = undefined) => { const res = await fetch(`http://127.0.0.1:${server.address().port}${path}`, { method: body === undefined ? "GET" : "POST", headers: { authorization: `Bearer ${token}` }, body: body === undefined ? undefined : JSON.stringify(body) }); const result = await res.json(); assert.equal(res.status, 200, JSON.stringify(result)); return result; };
     await api("/rpc/requests:enroll", { sessionId: "lead", projectSlug: target.projectSlug, enabled: true, mutationId: "enable" });
   } else store.enroll({ sessionId: "lead", projectSlug: target.projectSlug, enabled: true });
-  t.after(async () => { if (registered && delivery.journal.get("server", target.targetId)) await fixture.stop(target.targetId); if (server) await new Promise((resolve) => server.close(resolve)); core?.stop(); delivery.close(); store.close(); await rm(root, { recursive: true, force: true }); });
+  t.after(async () => { if (registered && delivery.journal.get("server", target.targetId)) await fixture.stop(target.targetId); if (server) await new Promise((resolve) => server.close(resolve)); core?.stop(); artifacts?.dispose(); delivery.close(); store.close(); await rm(root, { recursive: true, force: true }); });
   const quote = registered ? `Build and review seeded table on ${target.targetId}; ${notifyQuote}` : "Build and review seeded table";
   if (registered) {
     await core.beforePrompt({ sessionId: "lead", messageId: "human", text: quote, origin: "user", mayRecord: true });
@@ -162,6 +181,18 @@ for (const registered of [false, true]) test(registered ? "registered core HTTP/
   await writeFile(join(dev.executionDirectory, "index.html"), fixtureHtml());
   await git(dev.executionDirectory, ["add", "."]);
   await git(dev.executionDirectory, ["-c", "user.name=Dev test", "-c", "user.email=dev@test.invalid", "commit", "-qm", "Sort both ways"]);
+  if (registered) {
+    const path = join(dev.executionDirectory, "index.html");
+    const invocation = call("send_file", dev.childSessionID, { path });
+    messages.get(dev.childSessionID).at(-1).info.sessionID = dev.childSessionID;
+    await api("/api/outbox/push", { filePath: path, sessionID: dev.childSessionID, messageID: invocation.messageID, callID: invocation.callID });
+    const receipt = artifacts.store.forProducer({ sessionId: dev.childSessionID, messageId: invocation.messageID, callId: invocation.callID });
+    assert.equal(receipt.producer.attemptId, dev.requestTracking.attemptId);
+    const resolved = await api(`/api/requests/${request.requestId}/artifacts/${receipt.id}/resolve`, { projectSlug: request.projectSlug, requestRevision: 1, historical: true });
+    const bytes = await fetch(`http://127.0.0.1:${server.address().port}${resolved.contentPath}`, { headers: { authorization: `Bearer ${token}` } });
+    assert.equal(bytes.status, 200);
+    assert.equal(await bytes.text(), fixtureHtml(), "registered child receipt preserves exact committed bytes");
+  }
   await finishV2Job(dev, "done", null, deps);
   const ctx2 = await context(call("request_context", "lead", {}));
   const original = ctx2.eligible.revisions[0];

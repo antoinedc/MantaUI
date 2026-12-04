@@ -10,6 +10,7 @@ import { createRequestsEngine } from "../../src/server/requests/engine.mjs";
 import { createRequestStore } from "../../src/server/requests/store.mjs";
 import { createDeliverables } from "../../src/server/requests/deliverables.mjs";
 import { registerRequestArtifacts } from "../../src/server/requests/artifactsIntegration.mjs";
+import { registerRequestDelivery } from "../../src/server/requests/registration.mjs";
 import { createRequestsRoute } from "../../src/server/requests/routes.mjs";
 import { buildHandlers, handleRpcRequest } from "../../src/server/rpc.mjs";
 import { stubRpcDeps } from "../../src/server/fixtures/rpcStubDeps.mjs";
@@ -33,13 +34,14 @@ export async function realServer(root, { generate: generateOverride } = {}) {
   const cert = await readFile(join(root, "cert.pem"));
   const messages = [], origins = new Map(), pending = new Map(), receiptForSource = new Map();
   const errors = [], calls = [], tickets = [];
-  let time = Date.now(), service, store, artifacts, base, modelCalls = 0, upgrade = false;
+  let time = Date.now(), service, store, artifacts, delivery, base, modelCalls = 0, upgrade = false;
   const now = () => time;
   const getProject = async (slug) => slug === PROJECT ? { slug } : null;
   const respondJson = (res, status, value) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(value)); };
   async function readJsonBody(req) { let text = ""; for await (const chunk of req) text += chunk; return JSON.parse(text); }
   const authEngine = createAuthEngine({ auth: { box_id: "cd".repeat(16), box_token: TOKEN }, now, saveAuth: async () => {}, devices: createDeviceRegistry({ load: () => null, save: async () => {}, now }) });
   const oc = {
+    listMessages: async () => messages,
     listMessagesSince: async (_sid, { after, max }) => {
       const selected = messages.filter((m) => !after || m.info.time.created > after.at || m.info.time.created === after.at && m.info.id > after.id).slice(0, max);
       return { messages: selected, records: selected.map((m) => ({ id: m.info.id, type: m.info.role, createdAt: m.info.time.created, toolCallIds: m.parts.filter((p) => p.type === "tool").map((p) => p.callID) })), hasMore: false, olderNotRead: false };
@@ -73,6 +75,9 @@ export async function realServer(root, { generate: generateOverride } = {}) {
     service = createRequestsEngine({ store, oc, origins: { getRecord: (id) => origins.get(id) }, registry: { get: getProject }, classifySession: async () => "led", resolveWriter: async () => ({ providerID: "acceptance-only", modelID: "scripted" }), generate, now, warn: (...args) => errors.push(args) });
   }
   function attachArtifacts() {
+    delivery = registerRequestDelivery({ core: service, path: join(root, "core.sqlite"), oc,
+      delegate: { loadRecordsStrict: async () => [] }, registerProject: async () => ({ slug: PROJECT }),
+      fixtureRoot: join(root, "runner"), projectsRoot: join(root, "projects"), snapshotRoot: join(root, "snapshots"), now });
     artifacts = registerRequestArtifacts({ service, oc, authEngine, now, getBaseUrl: () => base, getProject,
       store: createDeliverables({ root: join(root, "deliveries"), now }), readJsonBody, respondJson,
       pushFile: (path, sid, opts) => pushArtifact(path, sid, { ...opts, root: join(root, "outbox") }) });
@@ -141,7 +146,7 @@ export async function realServer(root, { generate: generateOverride } = {}) {
     await service.observeRaw({ type: "session.execution.succeeded", data: { sessionID: "ses_chat" } }); await service.idle();
     return receipt;
   }
-  return { base, cert, calls, errors, owner, rpc, human, tickets, authEngine, service: () => service, setUpgrade: (value) => { upgrade = value; },
+  return { base, cert, calls, errors, owner, rpc, human, tickets, authEngine, service: () => service, delivery: () => delivery, setUpgrade: (value) => { upgrade = value; },
     async seed() {
       // Enrollment is exercised by the renderer before any ask is delivered.
       assert(store.enrollment("ses_chat")?.enabled);
@@ -156,7 +161,7 @@ export async function realServer(root, { generate: generateOverride } = {}) {
     },
     async revise() { await human("msg_revised", REVISE); },
     async completeRevision() { await answer("answer_v2", "msg_revised", "Revised: totals first and inline confirmation.", "table.html", HTML(2)); },
-    async restart() { const n = modelCalls; await service.idle(); service.stop(); artifacts.dispose(); store.close(); openCore(); attachArtifacts(); await service.reconnect(); assert.equal(modelCalls, n, "Core restart reuses accepted extraction outputs"); },
-    async close() { await service.idle(); service.stop(); artifacts.dispose(); store.close(); server.closeAllConnections(); await new Promise((ok) => server.close(ok)); },
+    async restart() { const n = modelCalls; await service.idle(); service.stop(); artifacts.dispose(); delivery.close(); store.close(); openCore(); attachArtifacts(); await service.reconnect(); assert.equal(modelCalls, n, "Core restart reuses accepted extraction outputs"); },
+    async close() { await service.idle(); service.stop(); artifacts.dispose(); delivery.close(); store.close(); server.closeAllConnections(); await new Promise((ok) => server.close(ok)); },
   };
 }

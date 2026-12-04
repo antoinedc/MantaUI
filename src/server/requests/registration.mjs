@@ -4,7 +4,7 @@ import { createRequestDelivery, TRACKING_FIELDS } from "./delivery.mjs";
 import { createFixtureController } from "./fixture.mjs";
 import { createDeliveryProjection } from "./projection.mjs";
 import { RequestError, requireObject } from "./errors.mjs";
-import { consentChecker } from "./consent.mjs";
+import { isDeepStrictEqual } from "node:util";
 
 export function createDeliveryBridge(read) {
   return new Proxy({}, { get: (_target, method) => (...args) => {
@@ -22,7 +22,14 @@ export function registerRequestDelivery({ core, path, oc, delegate, agents, repo
     listMessages: (id, opts) => oc.listMessages(id, opts), readJobs: () => delegate.loadRecordsStrict(),
     readChild: (sid) => oc.readSession(sid), readPrompt: (sid, mid) => oc.readMessageStrict(sid, mid), repositoryOf, snapshotRoot, now });
   const fixture = createFixtureController({ store: core.store, delivery, registerProject, root: fixtureRoot, projectsRoot, now });
-  const projection = createDeliveryProjection({ store: core.store, journal: delivery.journal, verifyConsent: verifyConsent ?? consentChecker(core), send: sendNotification, freshness: (id) => fixture.freshness(id), now });
+  // The qualified core already durably accepted the independent assessment.
+  // B consumes that exact policy, never a second assessor or raw nomination.
+  const acceptedConsent = ({ request, requestRevision, targetId, sourceSpan, clarificationSpan }) => {
+    const policy = core.store.notifyPolicy(request, requestRevision);
+    return policy?.enabled === true && policy.condition === "verified" && policy.targetId === targetId
+      && isDeepStrictEqual(policy.sourceSpan, sourceSpan) && isDeepStrictEqual(policy.clarificationSpan, clarificationSpan);
+  };
+  const projection = createDeliveryProjection({ store: core.store, journal: delivery.journal, verifyConsent: verifyConsent ?? acceptedConsent, send: sendNotification, freshness: (id) => fixture.freshness(id), now });
   delivery.setBeforeReview(fixture.beforeReview);
   delivery.setOnChanged(() => hint());
   const launch = {
@@ -31,16 +38,20 @@ export function registerRequestDelivery({ core, path, oc, delegate, agents, repo
     delegate_send: (body) => delegate.continueJob(body.id, { prompt: body.prompt, sessionID: body.sessionID }),
   };
   const classificationKey = (source) => `${source.sessionId}:${source.userMessageId}`;
-  const classify = (source, proposals) => core.store.classify({ sessionId: source.sessionId, messageId: source.userMessageId, intents: proposals.map((i) => ({ kind: i.kind, span: i.span, ...(i.title != null ? { title: i.title } : {}), ...(i.requestId != null ? { requestId: i.requestId } : {}) })) });
+  const classify = (source, proposals) => core.store.classify({ sessionId: source.sessionId, messageId: source.userMessageId,
+    targetIds: adapter.listTargets({ sessionId: source.sessionId, projectSlug: core.store.enrollment(source.sessionId)?.project_slug }).map((t) => t.targetId), intents: proposals });
   async function applyClassification({ source, intents, proposals = [] }) {
     for (let i = 0; i < intents.length; i++) {
       const accepted = intents[i], proposed = proposals[i];
-      if (!accepted.requestId || !["new", "revise"].includes(proposed?.kind)) continue;
+      if (!accepted.requestId || !["new", "revise", "follow_up"].includes(proposed?.kind)) continue;
       const e = core.store.enrollment(source.sessionId), request = { projectSlug: e.project_slug, requestId: accepted.requestId };
       if (accepted.requestRevision !== core.store.detail(request).request.requestRevision) continue;
       if (proposed.notify) {
         try {
-          await projection.setNotifyPolicy({ request, requestRevision: accepted.requestRevision, targetId: proposed.notify.targetId, sourceSpan: { userMessageId: source.userMessageId, ...proposed.notify.span } });
+          const policy = core.store.notifyPolicy(request, accepted.requestRevision);
+          await projection.setNotifyPolicy({ request, requestRevision: accepted.requestRevision, targetId: proposed.notify.targetId,
+            sourceSpan: policy?.sourceSpan ?? { userMessageId: source.userMessageId, ...proposed.notify.span },
+            ...(policy?.clarificationSpan ? { clarificationSpan: policy.clarificationSpan } : {}) });
         } catch (e) {
           if (!(e instanceof RequestError) || e.code !== "invalid_input") throw e;
           delivery.journal.put("consent-refusal", accepted.requestId, { request, reason: "Completion consent wasn't independently confirmed" });
@@ -81,11 +92,11 @@ export function registerRequestDelivery({ core, path, oc, delegate, agents, repo
       currentAttemptIds: row.attempts.current.filter((a) => ["prepared", "launching", "started"].includes(a.status)).map((a) => a.attemptId),
       pendingOperationIds: row.attempts.current.filter((a) => ["prepared", "launching", "unknown"].includes(a.status)).map((a) => a.operationId) },
       notify: { eventId: notify?.eventId ?? null, state: notify?.state ?? "none" },
-      ...(row.enrollment ? { notifyPolicy: facts.notifyPolicy } : {}) };
+    };
   };
   const adapter = {
     supported: true,
-    targets(sid) { const e = core.store.enrollment(sid); return delivery.journal.rows("target").filter((t) => t.projectSlug === e?.project_slug).map((t) => ({ targetId: t.targetId, name: "Seeded table fixture", environment: "test" })); },
+    listTargets({ sessionId, projectSlug }) { const e = core.store.enrollment(sessionId); return delivery.journal.rows("target").filter((t) => t.projectSlug === e?.project_slug && t.projectSlug === projectSlug).map((t) => ({ targetId: t.targetId, name: "Seeded table fixture", environment: "test" })); },
     beforeClassification({ source, proposals }) {
       const key = classificationKey(source);
       if (!delivery.journal.get("classification", key)) delivery.journal.put("classification", key, { source, proposals, state: "pending" });

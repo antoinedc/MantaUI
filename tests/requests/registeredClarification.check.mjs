@@ -86,7 +86,7 @@ test("registered HTTPS clarification revises only the intended overlapping ask, 
 
 test("registered HTTPS clarified consent needs independent confirmation, keeps both sources and never leaks into the overlapping ask or next revision", async (t) => {
   const ambiguous = "Notify me when it works.";
-  const clarify = "I mean the private interactive mockup on Alpha fixture, not the CSV.";
+  const clarify = "I mean the private interactive mockup on Seeded table fixture, not the CSV.";
   const packets = [];
   let confirmed = false;
   const { fixture: f, mockup, csv } = await world(t, (packet) => {
@@ -102,12 +102,8 @@ test("registered HTTPS clarified consent needs independent confirmation, keeps b
         { condition: "verified", targetId: packet.targets[0].targetId, span: { start: 0, end: clarify.length, quote: clarify } });
     }
   });
-  // Test-boundary target enumeration only. No B registration/dispatch,
-  // verifier, delivery fixture or notification sender is implemented here.
-  f.service().registerAdapters({ delivery: { listTargets: ({ projectSlug }) => {
-    assert.equal(projectSlug, PROJECT);
-    return [{ targetId: "fixture-alpha", name: "Alpha fixture", environment: "test" }];
-  } } });
+  const target = await f.delivery().fixture.prepare();
+  assert.equal(target.projectSlug, PROJECT);
   await f.human("msg_notify", ambiguous);
   assert.equal((await conversation(f)).tracking.state, "partial");
   await f.human("msg_declined", clarify);
@@ -118,7 +114,9 @@ test("registered HTTPS clarified consent needs independent confirmation, keeps b
   assert.equal((await conversation(f)).tracking.state, "current");
   const consented = await detail(f, mockup.request);
   assert.equal(consented.requestRevision, 1, "notification-only clarification cannot revise work");
-  assert.deepEqual(consented.notifyPolicy, { enabled: true, sourceSpan: { userMessageId: "msg_notify", start: 0, end: ambiguous.length, quote: ambiguous }, clarificationSpan: { userMessageId: "msg_confirmed", start: 0, end: clarify.length, quote: clarify }, requestRevision: 1, targetId: "fixture-alpha", condition: "verified" });
+  assert.deepEqual(consented.notifyPolicy, { enabled: true, sourceSpan: { userMessageId: "msg_notify", start: 0, end: ambiguous.length, quote: ambiguous }, clarificationSpan: { userMessageId: "msg_confirmed", start: 0, end: clarify.length, quote: clarify }, requestRevision: 1, targetId: target.targetId, condition: "verified" });
+  assert.equal(f.delivery().delivery.journal.get("target-request", target.targetId).request.requestId, mockup.request.requestId);
+  assert.equal(f.delivery().projection.project(mockup.request).delivery.notifyPolicy.sourceVerified, true);
   assert.equal(packets.length, 2, "each new clarification gets its own independent assessment");
   for (const packet of packets) {
     assert.equal(packet.packet.source.text, clarify);

@@ -47,7 +47,7 @@ test("boot finishes a classification-to-consent split write without regenerating
   const source = { sessionId: "lead", userMessageId: "human", text, createdAt: 1 };
   const proposals = [{ kind: "new", span: { start: 0, end: text.length, quote: text }, title: "Sort seeded table", notify: { condition: "verified", targetId: target.targetId, span: { start: 0, end: text.length, quote: text } } }];
   await core.adapter("delivery").beforeClassification({ source, proposals });
-  const intents = store.classify({ sessionId: "lead", messageId: "human", intents: proposals.map(({ notify, ...intent }) => intent) });
+  const intents = store.classify({ sessionId: "lead", messageId: "human", targetIds: [target.targetId], intents: proposals });
   // Isolated crash after core commit, before delivery/consent acknowledgement.
   registration.close(); registration = registerRequestDelivery(options);
   await assert.doesNotReject(registration.reconnect(), "a newly bound target with no build must project as working");
@@ -56,4 +56,31 @@ test("boot finishes a classification-to-consent split write without regenerating
   assert.equal(registration.delivery.journal.get("target-request", target.targetId).request.requestId, request.requestId);
   await registration.reconnect();
   assert.equal(store.readList({ projectSlug: target.projectSlug }).requests.length, 1);
+});
+
+test("registered B consumes only the core's current accepted consent and refuses foreign targets, sources or clarification spans without another model", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "request-canonical-consent-"));
+  const path = join(root, "state.sqlite"), store = createRequestStore({ path, now: () => 1 });
+  // No model is supplied: a second independent call cannot silently succeed.
+  const core = createRequestsEngine({ store });
+  const registration = registerRequestDelivery({ core, path, fixtureRoot: join(root, "runner"), projectsRoot: join(root, "projects"), registerProject: async () => ({ slug: "pilot-1234567890" }), oc: {}, delegate: { loadRecordsStrict: async () => [] } });
+  t.after(async () => { registration.close(); core.stop(); store.close(); await rm(root, { recursive: true, force: true }); });
+  const target = await registration.fixture.prepare();
+  store.enroll({ sessionId: "lead", projectSlug: target.projectSlug, enabled: true });
+  const text = "Build on the named fixture and tell me when it works";
+  const span = { start: 0, end: text.length, quote: text };
+  store.reserveHuman({ sessionId: "lead", messageId: "human", text, createdAt: 1 });
+  store.delivered({ sessionId: "lead", messageId: "human", origin: "user" });
+  const intents = store.classify({ sessionId: "lead", messageId: "human", targetIds: [target.targetId], intents: [{ kind: "new", title: "Sort seeded table", span, notify: { condition: "verified", targetId: target.targetId, span } }] });
+  const request = { projectSlug: target.projectSlug, requestId: intents[0].requestId };
+  const input = { request, requestRevision: 1, targetId: target.targetId, sourceSpan: { userMessageId: "human", ...span } };
+  await assert.doesNotReject(registration.projection.setNotifyPolicy(input));
+  for (const foreign of [{ targetId: "target_foreign" }, { sourceSpan: { ...input.sourceSpan, quote: "Build", end: 5 } }, { clarificationSpan: input.sourceSpan }]) {
+    await assert.rejects(registration.projection.setNotifyPolicy({ ...input, ...foreign }), { code: "invalid_input" });
+  }
+  const revised = "Revise only the seeded mockup";
+  store.reserveHuman({ sessionId: "lead", messageId: "revision", text: revised, createdAt: 2 });
+  store.delivered({ sessionId: "lead", messageId: "revision", origin: "user" });
+  store.classify({ sessionId: "lead", messageId: "revision", intents: [{ kind: "revise", requestId: request.requestId, title: "Revised table", span: { start: 0, end: revised.length, quote: revised } }] });
+  await assert.rejects(registration.projection.setNotifyPolicy({ ...input, requestRevision: 2 }), { code: "invalid_input" });
 });

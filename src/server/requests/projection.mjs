@@ -47,12 +47,12 @@ export function createDeliveryProjection({ store, journal, verifyConsent, send, 
   return {
     notifications,
     read(request) { const delivery = journal.get("projection", keyOf(request)); return delivery ? { delivery, notify: notifications.read(delivery) } : null; },
-    async setNotifyPolicy({ request, requestRevision, targetId, sourceSpan }) {
+    async setNotifyPolicy({ request, requestRevision, targetId, sourceSpan, clarificationSpan }) {
       const r = store.detail(request).request;
       const ctx = store.context({ sessionId: r.source.sessionId });
       const source = ctx.delivered.find((d) => d.userMessageId === sourceSpan?.userMessageId);
-      if (requestRevision !== r.requestRevision || !source || source.text.slice(sourceSpan.start, sourceSpan.end) !== sourceSpan.quote || typeof verifyConsent !== "function" || await verifyConsent({ request, requestRevision, objective: r.objective, requestSource: r.source.span, targetId, sourceSpan, source: { ...source, sessionId: r.source.sessionId } }) !== true) refuse("invalid_input", "Positive scoped completion consent could not be verified");
-      journal.put("notify-policy", keyOf(request), { enabled: true, sourceVerified: true, requestRevision, targetId, sourceSpan, condition: "verified" });
+      if (requestRevision !== r.requestRevision || !source || source.text.slice(sourceSpan.start, sourceSpan.end) !== sourceSpan.quote || typeof verifyConsent !== "function" || await verifyConsent({ request, requestRevision, objective: r.objective, requestSource: r.source.span, targetId, sourceSpan, clarificationSpan, source: { ...source, sessionId: r.source.sessionId } }) !== true) refuse("invalid_input", "Positive scoped completion consent could not be verified");
+      journal.put("notify-policy", keyOf(request), { enabled: true, sourceVerified: true, requestRevision, targetId, sourceSpan, ...(clarificationSpan ? { clarificationSpan } : {}), condition: "verified" });
     },
     project(request) {
       const facts = derive(request), key = keyOf(request);
