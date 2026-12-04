@@ -10,7 +10,6 @@ import type { AgentChange, AgentFleet, AgentInfo, AgentProfile as Profile } from
 import { resetPackageAgentsForTest } from "../packageAgents";
 import { installMockApi, mount, resetStore, type Harness, type MockApi } from "../testHarness";
 import { AgentProfile } from "./AgentProfile";
-import type { ProfileTab } from "./agentsView";
 import { buttonIn, changeRecord, clickEl } from "./agentsTestFixtures";
 
 const NOW = 1_800_000_000_000;
@@ -80,7 +79,7 @@ describe("AgentProfile", () => {
     h = null;
   });
 
-  async function open(overrides: Record<string, unknown> = {}, slug = "seo", openOn?: ProfileTab) {
+  async function open(overrides: Record<string, unknown> = {}, slug = "seo") {
     ({ api } = installMockApi({
       agentsProfile: () => Promise.resolve(profile()),
       agentsHistory: () => Promise.resolve(HISTORY),
@@ -91,7 +90,7 @@ describe("AgentProfile", () => {
       agentsAutonomyGet: () => Promise.resolve({ mode: "balanced", overrides: {}, effective: { learn_preference: "tell" } }),
       ...overrides,
     }));
-    h = mount(<AgentProfile slug={slug} tab={openOn} onBack={onBack} onOpenWindow={onOpenWindow} />);
+    h = mount(<AgentProfile slug={slug} onBack={onBack} onOpenWindow={onOpenWindow} />);
     await h.flush();
     await h.flush();
   }
@@ -268,12 +267,13 @@ describe("AgentProfile", () => {
       expect(tab("Overview").getAttribute("aria-selected")).toBe("true");
     });
 
-    it("the sidebar's 'All N conversations' opens the Conversations tab, which lists this agent's conversations", async () => {
+    it("the Conversations tab lists this agent's conversations only", async () => {
       const conversations = [
         { id: "ses_1", slug: "seo", title: "Fix the sitemap", createdAt: 1, updatedAt: NOW - DAY, parts: 1, earlierIds: [], projects: [{ slug: "site", name: "Site" }] },
         { id: "ses_2", slug: "dev", title: "Not SEO's", createdAt: 1, updatedAt: NOW - DAY, parts: 1, earlierIds: [], projects: [] },
       ];
-      await open({ agentsConversations: () => Promise.resolve({ conversations }) }, "seo", "conversations");
+      await open({ agentsConversations: () => Promise.resolve({ conversations }) });
+      await click(tab("Conversations"));
       expect(tab("Conversations").getAttribute("aria-selected")).toBe("true");
       expect(panel("Conversations").hidden).toBe(false);
       expect(qa('[data-testid="conversation-row"]').map((r) => r.getAttribute("data-id"))).toEqual(["ses_1"]);

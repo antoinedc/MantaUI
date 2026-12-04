@@ -6,7 +6,7 @@
 //    an alert); the Conversations row carries no number (Fleet and Needs you already count).
 //  - An agent with conversations (everyone but the Architect) is a disclosure: its row opens its NEWEST conversation, the chevron
 //    lists the three newest (newest first, each with the project of the tasks it started as a muted label), then "All N conversations"
-//    (its profile's Conversations tab) and "New conversation". Closed, the row carries ONE roll-up dot — the most urgent of its
+//    (lists every one inline; the row then reads "Show less") and "New conversation". Closed, the row carries ONE roll-up dot — the most urgent of its
 //    conversations'. The conversations are the agents' windows in the hidden "manta-agents" tmux session, listed here because the
 //    rail hides that session.
 //  - An agent without conversation data (the Architect, an invalid agent, a box that can't list them) opens its PROFILE.
@@ -157,10 +157,10 @@ function ConversationRow({ c, agentName, state, status, selected, last, onOpen }
   );
 }
 
-/** A quiet text row under an agent ("All N conversations", "New conversation"): same indent as a conversation, no dot. */
-function KidAction({ label, icon, testId, title, onClick }: { label: string; icon?: React.ReactNode; testId: string; title?: string; onClick: () => void }) {
+/** A quiet text row under an agent ("All N conversations" / "Show less", "New conversation"): same indent as a conversation, no dot. */
+function KidAction({ label, icon, testId, title, expanded, controls, onClick }: { label: string; icon?: React.ReactNode; testId: string; title?: string; expanded?: boolean; controls?: string; onClick: () => void }) {
   return (
-    <button type="button" data-rail-row="" data-testid={testId} title={title} onClick={onClick} className={KID_BASE}>
+    <button type="button" data-rail-row="" data-testid={testId} title={title} aria-expanded={expanded} aria-controls={controls} onClick={onClick} className={KID_BASE}>
       <span className="flex w-[7px] shrink-0 items-center justify-center text-text-faint group-hover:text-text">{icon}</span>
       <span className="min-w-0 flex-1 truncate text-label font-medium text-text-faint group-hover:text-text">{label}</span>
     </button>
@@ -168,7 +168,8 @@ function KidAction({ label, icon, testId, title, onClick }: { label: string; ico
 }
 
 /**
- * An agent that has conversations: the row (chevron · badge · name · roll-up dot) and, when open, its three newest conversations. The
+ * An agent that has conversations: the row (chevron · badge · name · roll-up dot) and, when open, its three newest conversations (all of
+ * them after "All N conversations", back to three after "Show less"; kept while the chevron is closed and reopened, gone on reload). The
  * row opens the newest conversation (or starts the first); the chevron only discloses the list.
  */
 function AgentWithConversations({
@@ -177,17 +178,16 @@ function AgentWithConversations({
   open,
   onToggle,
   profileSelected,
-  onOpenProfile,
 }: {
   agent: AgentInfo;
   conversations: SidebarConversations;
   open: boolean;
   onToggle: () => void;
   profileSelected: boolean;
-  onOpenProfile: (tab?: "conversations") => void;
 }) {
+  const [showAll, setShowAll] = useState(false);
   const list = conversationsOf(conversations.list, agent.slug);
-  const { shown, more } = sidebarConversations(list);
+  const { shown, more } = sidebarConversations(list, showAll);
   const states = list.map((c) => conversationState(conversations.statusOf(c.id)));
   const roll = rollUp(states);
   const selectedHere = list.some((c) => c.id === conversations.selectedId);
@@ -251,7 +251,15 @@ function AgentWithConversations({
               onOpen={() => conversations.onOpen(agent.slug, c.id)}
             />
           ))}
-          {more > 0 && <KidAction testId="agent-all-conversations" label={`All ${list.length} conversations`} onClick={() => onOpenProfile("conversations")} />}
+          {more > 0 && (
+            <KidAction
+              testId="agent-conversations-toggle"
+              label={showAll ? "Show less" : `All ${list.length} conversations`}
+              expanded={showAll}
+              controls={listId}
+              onClick={() => setShowAll((v) => !v)}
+            />
+          )}
           <KidAction testId="agent-new-conversation" label="New conversation" icon={<Plus size={11} aria-hidden="true" />} title={`Starts a fresh conversation with ${label}; the others stay listed`} onClick={() => conversations.onNew(agent.slug)} />
         </div>
       )}
@@ -388,7 +396,6 @@ export function AgentsSection({
               open={openSlugs.has(a.slug)}
               onToggle={() => toggle(a.slug)}
               profileSelected={view?.page === "profile" && view.slug === a.slug}
-              onOpenProfile={(tab) => onOpenView({ page: "profile", slug: a.slug, ...(tab ? { tab } : {}) })}
             />
           ) : (
             <AgentRow key={a.slug} agent={a} selected={view?.page === "profile" && view.slug === a.slug} onOpen={() => onOpenView({ page: "profile", slug: a.slug })} />

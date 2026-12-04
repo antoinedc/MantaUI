@@ -19,9 +19,9 @@ export const SEAT_BRIEF_MAX = 4000;
 
 /**
  * null = closed. Needs you is its own page (Fleet redesign): the Fleet page, the Needs you page, the Conversations page, or one agent's
- * profile (`tab`: which tab it opens on — "All N conversations" in the sidebar lands on its Conversations tab).
+ * profile (always opens on its Overview).
  */
-export type AgentsView = null | { page: "fleet" } | { page: "needs" } | { page: "conversations" } | { page: "profile"; slug: string; tab?: ProfileTab };
+export type AgentsView = null | { page: "fleet" } | { page: "needs" } | { page: "conversations" } | { page: "profile"; slug: string };
 
 export type ProfileTab = "overview" | "conversations" | "skills" | "seats" | "learned" | "history" | "research" | "settings";
 const TAB_LABEL: Record<ProfileTab, string> = {
