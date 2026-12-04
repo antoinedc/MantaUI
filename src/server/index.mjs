@@ -712,10 +712,9 @@ await boxTimeZone.start();
 
 // The internal-sessions provenance store moved out of the retired CTO's folder: copy it across once, before
 // anything reads it (an existing new file is never overwritten, so booting again changes nothing). Only after
-// that copy has finished is the retired feature's data deleted, and its agent block dropped from opencode.jsonc.
+// that copy has finished is the retired feature's data deleted.
 await migrateLegacyInternalSessions();
 await removeLegacyCtoData();
-void removeLegacyCtoAgents();
 
 // Scheduled-prompt engine: durable jobs in ~/.manta/schedule.json, fired
 // by re-submitting the stored prompt into its opencode session — the
@@ -3018,6 +3017,8 @@ const { stop: stopWidgetCleanup } = startWidgetCleanupPoller();
 // restarts opencode only when the config changed. Idempotent + fire-and-forget
 // so a failure here never blocks or fails server startup.
 void ensureMantaPlanAgent().catch((e) => console.error("[manta-plan] ensure failed:", e));
+// The retired CTO feature's agent blocks leave opencode.jsonc (a no-op once they are gone: no write, no reload).
+void removeLegacyCtoAgents();
 
 // box_read: the read-only "history & usage" gateway every agent session uses (cross-session reads, plan usage,
 // context state, box facts, git). Built lazily once, wired to the box's real engines — all read-only. Its `dispatch`
