@@ -42,8 +42,6 @@ export interface RequestDetail extends RequestRow {
 }
 export interface RequestDetailRead { v: 1; asOf: number; projectionRevision: number; tracking: RequestTracking; request: RequestDetail }
 export interface RequestPage<T> { v: 1; asOf: number; projectionRevision: number; items: T[]; nextCursor: string | null }
-export interface RequestEnrollmentInput { sessionId: string; projectSlug: string; enabled: boolean; mutationId: string }
-export interface RequestEnrollmentReply { v: 1; ok: true; enrollment: { id: string; sessionIds: string[]; projectSlug: string; enabled: boolean; sinceMessageId: string | null; sinceAt: number } }
 export interface RequestListInput { projectSlug: string | null; cursor?: string | null; limit?: number }
 export interface RequestConversationInput { sessionId: string; cursor?: string | null; limit?: number }
 export interface RequestPageInput { request: RequestRef; cursor?: string | null; limit?: number }

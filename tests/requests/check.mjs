@@ -65,7 +65,6 @@ try {
       }
       const channel = decodeURIComponent(u.pathname.slice(5)), input = body.args[0];
       if (channel === "requests:capabilities") value = cap;
-      else if (channel === "requests:enroll") { off = !input.enabled; revision++; value = { v: 1, ok: true, enrollment: { id: "enr1", sessionIds: ["ses_chat"], projectSlug: "fixture", enabled: !off, sinceMessageId: null, sinceAt: 1 } }; }
       else if (channel === "requests:viewer-status") value = { v: 1, state: off ? "revoked" : "served", error: null };
       else if (channel === "requests:detail") value = { v: 1, projectionRevision: revision, asOf: 10, tracking: { state: off ? "off" : "current", message: null }, request: { ...rows.find(r => r.request.requestId === input.request.requestId), objective: "Make a self-contained table", enrollment: { id: "enr1", enabled: !off, projectSlug: "fixture" } } };
       else if (channel === "requests:history") value = { v: 1, projectionRevision: revision, asOf: 10, items: [mockup.currentAnswer], nextCursor: null };
@@ -126,8 +125,7 @@ try {
     await p.getByRole("button", { name: "Chat surface" }).click();
     await p.getByText("Original unrelated conversation stays visible", { exact: true }).waitFor();
     assert.equal(await p.locator("article").count(), 2);
-    await p.getByRole("button", { name: "Track requests", exact: true }).click(); await p.getByRole("button", { name: "Stop tracking", exact: true }).click();
-    await p.getByRole("dialog").getByText("Tracking off. Retained answers and evidence are still available.", { exact: true }).waitFor(); await p.getByRole("dialog").getByRole("button", { name: "Close", exact: true }).click();
+    assert.equal(await p.getByRole("button", { name: "Track requests", exact: true }).count(), 0, "there is no control to start or stop tracking");
     assert.equal(await p.locator("article").count(), 2);
     fail = true; await p.evaluate(() => window.requestTest.reconnect());
     await p.getByText("Couldn't refresh — showing the last report", { exact: true }).waitFor(); assert.equal(await p.locator("article").count(), 2);

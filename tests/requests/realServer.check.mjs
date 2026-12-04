@@ -21,11 +21,6 @@ try {
   const errors = []; p.on("pageerror", (e) => errors.push(e.message));
   await p.goto(fixture.base + "/tests/requests/index.html?real=1");
   await p.getByRole("button", { name: "Chat surface" }).click();
-  await p.getByRole("button", { name: "Track requests", exact: true }).click();
-  await p.getByRole("combobox", { name: "Registered project" }).selectOption(PROJECT);
-  await p.getByRole("button", { name: "Start tracking", exact: true }).click();
-  await p.getByText("Tracking started. Earlier messages won't be included.", { exact: true }).waitFor();
-  await p.getByRole("dialog").getByRole("button", { name: "Close", exact: true }).click();
   const initial = await fixture.seed();
   const mockup = initial.find((r) => r.source.span.userMessageId === "msg_ask"), csv = initial.find((r) => r.source.span.userMessageId === "msg_csv");
   const resolveArtifact = async (row, historical = false) => {
@@ -110,12 +105,12 @@ try {
   const currentView = await currentResolve.json();
   assert.equal(currentView.artifact.label, first.artifact.label, "same filename is not revision identity");
   assert.notEqual(currentView.artifact.sha256, first.artifact.sha256);
-  await fixture.rpc("requests:enroll", { sessionId: "ses_chat", projectSlug: PROJECT, enabled: false, mutationId: "off" });
+  await fixture.legacyOff();
   await p.evaluate(() => window.requestTest.reconnect());
   await p.getByText("Tracking off · Retained answers and evidence are still available.", { exact: true }).first().waitFor();
   assert.equal((await fixture.owner(new URL(currentView.viewer.url).pathname, { token: null })).status, 404);
   assert.equal((await fixture.owner(currentView.contentPath)).status, 200, "off retains exact byte reads");
-  await fixture.rpc("requests:enroll", { sessionId: "ses_chat", projectSlug: PROJECT, enabled: true, mutationId: "on" });
+  await fixture.service().track("ses_chat");
   assert.equal((await fixture.owner(new URL(currentView.viewer.url).pathname, { token: null })).status, 404, "off/on cannot revive a ticket");
   const fresh = await (await resolveArtifact(current)).json();
   fixture.setUpgrade(true);
@@ -131,7 +126,7 @@ try {
   await p.getByRole("dialog").getByRole("alert").waitFor();
   assert.equal(await p.locator("iframe").count(), 0, "revoked auth cannot open a new viewer");
   await escape(); await p.getByRole("dialog").waitFor({ state: "detached" });
-  assert(fixture.calls.includes("requests:enroll") && fixture.calls.includes("requests:evidence") && fixture.calls.includes("requests:viewer-status"));
+  assert(!fixture.calls.includes("requests:enroll") && fixture.calls.includes("requests:evidence") && fixture.calls.includes("requests:viewer-status"));
   assert.deepEqual(errors, []); assert.deepEqual(fixture.errors, []);
   console.log("PASS registered HTTPS UAT A + production preload/IPC: tool capture, auth-scoped viewer/download, exact CSV/finding, same-name revision isolation/history, native keyboard, durable restart/reconnect, enrollment/auth revocation, upgrade ticket boundary, nested evidence, narrow/wide");
   console.log("Boundary: synthetic OpenCode timeline/model and project identity; no live provider, signed installation, external proxy or native Finder/Explorer presentation.");

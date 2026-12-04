@@ -83,6 +83,13 @@ describe("SessionHeader session menu launcher entries (BET-467)", () => {
     expect(text).toContain("Opencode");
   });
 
+  it("has no request-tracking action: every conversation is tracked on the box, nothing to turn on", async () => {
+    h = mount(<ChatPanel {...PROPS} onModeChange={() => {}} />);
+    await h!.flush();
+    openMenu(h!);
+    expect(bodyText()).not.toContain("Track requests");
+  });
+
   it("switching a launcher calls onModeChange with the tui:<id> mode", async () => {
     let changed: unknown = null;
     h = mount(

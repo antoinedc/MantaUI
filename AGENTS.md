@@ -84,6 +84,33 @@ terminal did nothing at all. It now dispatches the `PREVIEW_PATH_EVENT` window
 event, which App turns into the artifact preview overlay for that path (its own
 loading / error / Download states). Keep it a real action.
 
+## NEVER ADD A CONTROL OR WORKFLOW STEP THE USER DIDN'T APPROVE
+
+**Build only the user-facing controls and workflow steps the user requested or
+approved.** A menu action, dialog, toggle, setting, confirmation, "enable this
+first" step or any other extra interaction is part of the product only when the
+user approved it. A team-authored spec, a review finding, a design mockup or a
+pilot constraint is NOT user approval.
+
+- If a feature seems to need an extra interaction, STOP: say why, propose it,
+  and get the user's approval before it goes into a spec, a brief or the code.
+  Never ship it first and ask later.
+- Prefer the behaviour that needs no interaction. If the box can decide
+  something authoritatively (which project a conversation belongs to, whether a
+  message came from a person), it decides; it does not ask the user to opt in,
+  pick, or confirm.
+- A spec that lists an extra control or step the user did not approve is wrong:
+  mark it as an unapproved proposal, not as scope.
+- Carry this rule into every implementation brief and review. A reviewer treats
+  an unapproved control or step as a blocking finding.
+
+**Origin (2026-12-04):** the Fleet request pilot shipped a "Track requests"
+conversation-menu action and an enrolment dialog that no approved spec had asked
+for, so tracking silently did nothing in every conversation nobody had opted in.
+The user's correction: no manual tracking, every project and conversation tracked
+automatically. Request tracking is now automatic on the box
+(`src/server/requests/scope.mjs`, `engine.mjs` `track`).
+
 ## Layout
 
 - `src/server/` — **the core.** Node HTTP+WS server that runs **on the Linux

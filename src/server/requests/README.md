@@ -17,7 +17,7 @@ sweep. Handoff's verified successor callback extends the enrollment chain.
 positive origin and acceptance are distinct from canonical delivery.
 Attribution never blocks a subsequent ordinary send or launches a job.
 
-`engine.mjs` owns enrollment, chronological intake/extraction, completed and
+`engine.mjs` owns automatic tracking scope, chronological intake/extraction, completed and
 unfinished source snapshots, answer bundles and receipt association.
 `routes.mjs` owns authenticated `requests:*` RPC validation and model-only
 context/observation routing; the existing box auth gate is unchanged.
@@ -32,6 +32,27 @@ producer identity is retained. Canonical assistant tool-call IDs plus a
 verified consumed-human segment, not a mapper parent ID or latest filename,
 make an ordinary receipt eligible for attribution. Unfinished assistant IDs
 are explicitly reread after the chronological scan has passed them.
+
+## Automatic tracking (no enrollment call)
+
+Nothing enrolls a conversation. The first positively human message of an
+ordinary led conversation calls `engine.track(sessionId)` from `beforePrompt`
+(the real prompt chokepoint). `scope.mjs` `createScopeResolver` decides the
+scope on the box: `agents.classifySession` must say `led` (live jobs, routine
+runs, subagents, the CTO conversation, agents' own chats and other internal
+sessions are `not-led` and stay untracked), then the session's own folder from
+OpenCode goes through the project registry (`identify`) to one slug — a folder
+outside any repository is the registry's `box` pseudo-project, which holds
+personal chats. No client input decides scope. An unreadable fact throws a safe
+`tracking_unavailable`: the send still succeeds, the conversation read reports
+tracking `error`, `requests:retry` tries again, and the next human message does
+too. Tracking starts at that message; earlier history is never read.
+
+`store.enroll` remains the internal scope record (idempotent per conversation,
+persisted across restart). Its `enabled:false` path is only reachable for a
+conversation left off by the removed control: `track` turns it back on with a
+fresh boundary, and notification events suppressed meanwhile stay suppressed.
+There is no `requests:enroll` channel and no client UI for any of this.
 
 ## Clarification and notification consent
 
@@ -179,7 +200,7 @@ recorded semantic qualification remains distinct from installed desktop UAT.
 5. Evidence-backed delivery reducer and independent trusted fixture helper,
    exact-build human confirmation, C1 review barrier, all pinned checks,
    target-generation/lease receipts, notification outbox and uncertainty.
-6. V5 Fleet/chat request surfaces, honest capability/enrollment controls,
+6. V5 Fleet/chat request surfaces, honest capability states (no enrollment control exists),
    shared connection-generation fencing, retained details/history and feedback.
 7. Packaged candidate diagnostics, automatic upgrade/install tests, real
    runtime/desktop security gates and one matched candidate for founder A/B.

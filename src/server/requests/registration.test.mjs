@@ -10,14 +10,14 @@ import { createRequestsRoute } from "./routes.mjs";
 import { createServer } from "node:http";
 import { createRequestNotifications } from "./notifications.mjs";
 
-test("enrollment opt-out durably cancels queued completion before any read or flush, including reenrollment", async (t) => {
+test("a legacy opt-out durably cancels queued completion before any read or flush, including automatic re-enrollment", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "request-opt-out-")), path = join(root, "state.sqlite");
   let store = createRequestStore({ path, now: () => 1 });
-  let core = createRequestsEngine({ store, classifySession: async () => "led", registry: { get: async (slug) => ({ slug }) } });
+  let core = createRequestsEngine({ store, classifySession: async () => "led", resolveScope: async () => ({ tracked: true, projectSlug: "pilot-1234567890" }) });
   let registration = registerRequestDelivery({ core, path, oc: {}, delegate: {} });
   t.after(async () => { registration.close(); core.stop(); store.close(); await rm(root, { recursive: true, force: true }); });
   const projectSlug = "pilot-1234567890";
-  await core.enroll({ sessionId: "lead", projectSlug, enabled: true, mutationId: "on" }); await core.idle();
+  await core.track("lead"); await core.idle();
   store.reserveHuman({ sessionId: "lead", messageId: "h", text: "Build", createdAt: 1 }); store.delivered({ sessionId: "lead", messageId: "h", origin: "user" });
   const [i] = store.classify({ sessionId: "lead", messageId: "h", intents: [{ kind: "new", title: "Build", span: { start: 0, end: 5, quote: "Build" } }] });
   const request = { projectSlug, requestId: i.requestId };
@@ -25,8 +25,9 @@ test("enrollment opt-out durably cancels queued completion before any read or fl
   let sends = 0;
   let notifications = createRequestNotifications({ journal: registration.delivery.journal, current: () => facts, send: async () => { sends++; return { state: "accepted" }; } });
   const pending = notifications.commit(facts); assert.equal(pending.state, "pending");
-  await core.enroll({ sessionId: "lead", projectSlug, enabled: false, mutationId: "off" });
-  await core.enroll({ sessionId: "lead", projectSlug, enabled: true, mutationId: "again" }); await core.idle();
+  // Left off by the removed control (store level), then turned back on by the conversation's next ask.
+  store.enroll({ sessionId: "lead", projectSlug, enabled: false });
+  await core.track("lead"); await core.idle();
   registration.close(); core.stop(); store.close();
   store = createRequestStore({ path, now: () => 1 }); core = createRequestsEngine({ store }); registration = registerRequestDelivery({ core, path, oc: {}, delegate: {} });
   notifications = createRequestNotifications({ journal: registration.delivery.journal, current: () => facts, send: async () => { sends++; return { state: "accepted" }; } });

@@ -9,8 +9,8 @@ import { isDeepStrictEqual } from "node:util";
 const relevant = new Set(["session.inbox.delivered", "session.inbox.cancelled", "session.step.ended", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"]);
 const noBackend = () => refuse("unavailable", "Request tracking is unavailable on this box", 503);
 
-export function createRequestsEngine({ store = createRequestStore(), oc, origins, registry, classifySession, resolveWriter, generate, hint = () => {}, now = Date.now, warn = console.warn, timeoutMs = 20_000 } = {}) {
-  const active = new Map(), again = new Map(), failures = new Map();
+export function createRequestsEngine({ store = createRequestStore(), oc, origins, resolveScope, classifySession, resolveWriter, generate, hint = () => {}, now = Date.now, warn = console.warn, timeoutMs = 20_000 } = {}) {
+  const active = new Map(), again = new Map(), failures = new Map(), tracking = new Map();
   const adapters = { artifacts: null, delivery: null };
   const retryTimers = new Map();
   let sweepOffset = 0;
@@ -40,6 +40,8 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
   };
   function enrollment(sid) { return store.enrollment(sid); }
   function withTrackingFailure(read, scope = {}) {
+    // A conversation whose tracking couldn't start has no enrollment to carry the failure.
+    if (scope.sessionId && !enrollment(scope.sessionId) && failures.has(scope.sessionId)) return { ...read, tracking: { state: "error", message: failures.get(scope.sessionId) } };
     for (const [sid, message] of failures) {
       const e = enrollment(sid);
       if (!e?.enabled || scope.projectSlug && scope.projectSlug !== e.project_slug || scope.enrollmentId && scope.enrollmentId !== e.id) continue;
@@ -181,6 +183,33 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
     }).finally(() => { active.delete(key); again.delete(key); });
     active.set(key, job); return job;
   }
+  // Every ordinary conversation is tracked from its first human message. The box
+  // resolves the project from the session's own folder (resolveScope) — nothing
+  // is selected by a client — and records the boundary: earlier messages are
+  // never read. A conversation left off by the removed control is turned back
+  // on with a fresh boundary. Cheap and idempotent once a conversation is on.
+  function track(sid) {
+    const current = enrollment(sid);
+    if (current?.enabled) return Promise.resolve(current);
+    if (!tracking.has(sid)) tracking.set(sid, begin(sid, current).finally(() => tracking.delete(sid)));
+    return tracking.get(sid);
+  }
+  async function begin(sid, current) {
+    let projectSlug = current?.project_slug;
+    if (!projectSlug) {
+      if (typeof resolveScope !== "function") refuse("tracking_unavailable", "Request tracking is unavailable on this box", 503);
+      const scope = await resolveScope(sid);
+      if (!scope.tracked) return null;
+      projectSlug = scope.projectSlug;
+    }
+    store.enroll({ sessionId: sid, projectSlug, enabled: true });
+    failures.delete(sid);
+    const e = enrollment(sid);
+    // Ticket lifetimes are process-local. Observe every committed enrollment
+    // transition before another request can use an old ticket.
+    await adapters.artifacts?.onEnrollment?.(e);
+    return e;
+  }
   const service = {
     store,
     checkConsent: (sid, instruction) => model("consent", null, sid, instruction),
@@ -189,18 +218,7 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
       try { store.available(); return { v: 1, supported: true, enabled: store.sessions().length > 0, features: { answers: true, delivery: adapters.delivery?.supported === true }, viewer: adapters.artifacts?.viewerCapabilities?.() ?? { supported: false, reason: "Private artifact viewing is not available on this build" } }; }
       catch { return { v: 1, supported: false, enabled: false, features: { answers: false, delivery: false }, reason: "Request tracking is unavailable on this box" }; }
     },
-    async enroll(input) {
-      requireObject(input, ["sessionId", "projectSlug", "enabled", "mutationId"]); requireString(input.mutationId, 200);
-      if (await classifySession(input.sessionId) !== "led") refuse("permission", "Only an ordinary led conversation can enroll", 403);
-      const project = await registry.get(input.projectSlug); if (!project || project.slug !== input.projectSlug) refuse("not_found", "Project not found", 404);
-      const result = store.mutation(`enroll:${input.mutationId}`, input, () => store.enroll(input));
-      // Ticket lifetimes are process-local. Observe every committed enrollment
-      // transition synchronously before another request can use an old ticket,
-      // including disable/re-enable within the same clock millisecond.
-      await adapters.artifacts?.onEnrollment?.(store.enrollment(input.sessionId));
-      if (input.enabled) { store.setTracking(input.sessionId, "catching_up", "Catching up on requests"); schedule(input.sessionId); }
-      return { v: 1, ok: true, enrollment: { ...result, sessionIds: store.sessions({ enabledOnly: false }).filter((s) => s.id === result.id).map((s) => s.sessionId), sinceMessageId: null } };
-    },
+    track,
     reserveSend(input) {
       try {
         if (input?.origin !== "user" || !enrollment(input.sessionId)?.enabled) return input;
@@ -211,7 +229,7 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
       } catch (e) { if (e?.code === "idempotency_conflict") throw e; fault(input?.sessionId, e); return input; }
     },
     async beforePrompt({ sessionId, messageId, text, origin, mayRecord }) {
-      if (origin !== "user" || !enrollment(sessionId)?.enabled || !text) return;
+      if (origin !== "user" || !text || !(await track(sessionId))) return;
       if (!store.intake(messageId)) store.reserveHuman({ sessionId, messageId, text, createdAt: now() });
       store.confirmHuman({ sessionId, messageId, positive: mayRecord, acceptance: "reserved" });
     },
@@ -229,7 +247,7 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
       return schedule(sid);
     },
     async reconnect() { const sessions = store.sessions(); const batch = [...sessions.slice(sweepOffset), ...sessions.slice(0, sweepOffset)].slice(0, 20); if (sessions.length) sweepOffset = (sweepOffset + batch.length) % sessions.length; for (const s of batch) await schedule(s.sessionId); await adapters.delivery?.reconnect?.(); },
-    retry({ sessionId, mutationId }) { requireString(mutationId, 200); if (!enrollment(sessionId)?.enabled) refuse("not_enrolled", "Request tracking is off for this conversation", 403); const pending = active.has(enrollment(sessionId).id); store.resetExtractions(sessionId); schedule(sessionId); return { v: 1, ok: true, state: pending ? "already_pending" : "scheduled" }; },
+    async retry({ sessionId, mutationId }) { requireString(mutationId, 200); if (!(await track(sessionId))) refuse("not_enrolled", "Request tracking doesn't apply to this conversation", 403); const pending = active.has(enrollment(sessionId).id); store.resetExtractions(sessionId); schedule(sessionId); return { v: 1, ok: true, state: pending ? "already_pending" : "scheduled" }; },
     list(input) { adapters.delivery?.beforeRead?.(input); const read = withTrackingFailure(store.readList(input), input); return adapters.delivery?.enrich?.(read) ?? read; },
     conversation({ sessionId, ...input }) { adapters.delivery?.beforeRead?.({ ...input, sessionId }); const read = withTrackingFailure(store.readList({ ...input, sessionId }), { sessionId }); return adapters.delivery?.enrich?.(read) ?? read; },
     detail({ request }) { adapters.delivery?.beforeRead?.({ request }); const read = store.readDetail(request); const result = withTrackingFailure(read, { enrollmentId: read.request.enrollment.id }); return adapters.delivery?.enrich?.(result) ?? result; },

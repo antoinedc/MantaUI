@@ -839,12 +839,12 @@ function originRecorder() {
   return { rows, record: (r) => { rows.push(r); return true; } };
 }
 
-test("ordinary chat RPC through the real V2 sender and canonical timeline enrolls and retains an answer without any job", async () => {
+test("ordinary chat RPC through the real V2 sender and canonical timeline tracks its first ask and retains an answer without any job", async () => {
   const dir = mkdtempSync(join(tmpdir(), "requests-v2-")), timeline = [];
   const origins = createPromptOrigins({ path: join(dir, "origins.sqlite") });
   const store = createRequestStore({ path: join(dir, "requests", "state.sqlite"), now: () => 1000 });
   const ask = "Tell me the category with the most rows", finding = "Alpha has two rows, more than Beta.";
-  const engine = createRequestsEngine({ store, origins, oc: { listMessagesSince, getMessage }, registry: { get: async () => ({ slug: "pilot-0123456789" }) }, classifySession: async () => "led", resolveWriter: async () => ({ providerID: "fixture", modelID: "scripted" }), now: () => 1000,
+  const engine = createRequestsEngine({ store, origins, oc: { listMessagesSince, getMessage }, resolveScope: async () => ({ tracked: true, projectSlug: "pilot-0123456789" }), classifySession: async () => "led", resolveWriter: async () => ({ providerID: "fixture", modelID: "scripted" }), now: () => 1000,
     generate: async ({ instruction }) => {
       const p = JSON.parse(instruction.split("PACKET=")[1]);
       return JSON.stringify(p.source.userMessageId ? { v: 1, intents: [{ kind: "new", span: { start: 0, end: ask.length, quote: ask }, requestId: null, title: "Category finding", reason: "Synthetic expected attribution", resolvesIntakeId: null, notify: null }] } : { v: 1, answers: [{ request: p.requests[0].request, requestRevision: 1, findings: [{ partId: p.source.parts[0].partId, start: 0, end: finding.length, quote: finding }], receiptIds: [], coverage: "answer" }], unassignedReceiptIds: [] });
@@ -860,7 +860,6 @@ test("ordinary chat RPC through the real V2 sender and canonical timeline enroll
       "GET /api/session/ses_a/message": () => ({ data: [...timeline].reverse(), cursor: { next: null } }),
       "POST /api/session/ses_a/prompt": ({ body }) => { assert.ok(["msg_real", "msg_fault"].includes(body.id)); timeline.push({ id: body.id, type: "user", text: body.text, time: { created: body.id === "msg_real" ? 1100 : 1500 } }); return { data: {} }; },
     }, async (calls) => {
-      await handlers["requests:enroll"]({ sessionId: "ses_a", projectSlug: "pilot-0123456789", enabled: true, mutationId: "enable" });
       await handlers["opencode:prompt"]({ sessionId: "ses_a", text: ask, messageID: "msg_real", delivery: "steer" });
       await engine.observeRaw({ type: "session.inbox.delivered", data: { sessionID: "ses_a", inboxID: "msg_real" } });
       timeline.push({ id: "msg_report", type: "assistant", agent: "build", time: { created: 1200, completed: 1300 }, content: [{ type: "text", id: "part_report", text: finding }] });

@@ -43,7 +43,7 @@ async function world(t) {
     },
   };
   const store = createRequestStore({ path: join(root, "requests.sqlite"), now: () => time });
-  service = createRequestsEngine({ store, oc, origins: { getRecord: (id) => origins.get(id) }, registry: { get: async (slug) => slug === PROJECT ? { slug } : null }, classifySession: async () => "led", now: () => time,
+  service = createRequestsEngine({ store, oc, origins: { getRecord: (id) => origins.get(id) }, resolveScope: async () => ({ tracked: true, projectSlug: PROJECT }), classifySession: async () => "led", now: () => time,
     resolveWriter: async () => ({ providerID: "fixture", modelID: "scripted" }),
     generate: async ({ instruction }) => {
       const p = JSON.parse(instruction.split("PACKET=")[1]);
@@ -100,7 +100,7 @@ async function world(t) {
     await service.observeRaw({ type: "session.execution.succeeded", data: { sessionID: "lead" } });
   };
   t.after(async () => { server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); await service.idle(); service.stop(); artifacts.dispose(); store.close(); await rm(root, { recursive: true, force: true }); });
-  await rpc("requests:enroll", { sessionId: "lead", projectSlug: PROJECT, enabled: true, mutationId: "enroll" });
+  await service.track("lead");
   return { root, service, store, artifacts, rows, oc, authEngine, base, owner, rpc, deliver, start, finish, advance: (ms) => { time += ms; }, setUpgrade: (v) => { upgrade = v; } };
 }
 
@@ -237,21 +237,25 @@ test("registered private tickets bypass only exact GET auth and upgrade gates wi
   assert.equal((await fetch(w.base + path)).status, 404);
 });
 
+// Nothing in the product turns a conversation off any more; a conversation left off by the removed control is
+// reproduced at the store, as the old route did, and turned back on by its next ask (service.track).
+const legacyOff = (w) => { w.store.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: false }); return w.artifacts.adapter.onEnrollment(w.store.enrollment("lead")); };
+
 test("registered enrollment disable and same-millisecond re-enable permanently revoke existing tickets", async (t) => {
   const w = await world(t); await w.deliver("h1", "Make the private mockup");
   const output = await captured(w); const result = await (await resolve(w, output)).json();
-  await w.rpc("requests:enroll", { sessionId: "lead", projectSlug: PROJECT, enabled: false, mutationId: "off" });
+  await legacyOff(w);
   assert.equal(await (await w.owner(result.contentPath)).text(), HTML1);
   const off = await (await resolve(w, output)).json(); assert.equal(off.viewer, null);
-  await w.rpc("requests:enroll", { sessionId: "lead", projectSlug: PROJECT, enabled: true, mutationId: "on" });
+  await w.service.track("lead");
   assert.equal((await fetch(w.base + ticketPath(result))).status, 404);
   assert.equal((await w.rpc("requests:viewer-status", { request: output.row.request, viewId: result.viewer.viewId })).state, "revoked");
   const fresh = await (await resolve(w, output)).json();
   assert.equal((await fetch(w.base + ticketPath(fresh))).status, 200);
   // No delivery resolve/status/read between these transitions; polling the
   // final boolean or wall clock cannot notice this disable.
-  await w.rpc("requests:enroll", { sessionId: "lead", projectSlug: PROJECT, enabled: false, mutationId: "quick-off" });
-  await w.rpc("requests:enroll", { sessionId: "lead", projectSlug: PROJECT, enabled: true, mutationId: "quick-on" });
+  await legacyOff(w);
+  await w.service.track("lead");
   assert.equal((await fetch(w.base + ticketPath(fresh))).status, 404);
 });
 

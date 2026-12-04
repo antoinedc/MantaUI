@@ -16,7 +16,6 @@ async function world(t, generate) {
   let fixture;
   t.after(async () => { try { await fixture?.close(); } finally { await rm(root, { recursive: true, force: true }); } });
   fixture = await realServer(root, { generate });
-  await fixture.rpc("requests:enroll", { sessionId: "ses_chat", projectSlug: PROJECT, enabled: true, mutationId: "enroll" });
   const rows = await fixture.seed();
   return { fixture, mockup: rows.find((r) => r.source.span.userMessageId === "msg_ask"), csv: rows.find((r) => r.source.span.userMessageId === "msg_csv") };
 }

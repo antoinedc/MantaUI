@@ -1,0 +1,209 @@
+// Automatic request tracking: every human ask in every ordinary conversation is
+// tracked from its first message, with the project taken from the session's own
+// folder on the box. No client call, setting or selection is involved.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createRequestStore } from "./store.mjs";
+import { createRequestsEngine } from "./engine.mjs";
+import { createScopeResolver } from "./scope.mjs";
+import { buildHandlers } from "../rpc.mjs";
+import { stubRpcDeps } from "../fixtures/rpcStubDeps.mjs";
+import { createIdentityResolver, createProjectRegistry, emptyRegistry } from "../knowledge/identity.mjs";
+import { execGitRunner, makeRepo, tmpDir } from "../knowledge/testHelpers.mjs";
+
+const intent = (text) => ({ v: 1, intents: [{ kind: "new", span: { start: 0, end: text.length, quote: text }, requestId: null, title: text, reason: "synthetic", resolvesIntakeId: null, notify: null }] });
+
+async function world(t, { classify = () => "led", directories = {}, identify } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "request-auto-"));
+  const git = execGitRunner();
+  const registry = createProjectRegistry({ resolver: createIdentityResolver({ git, cacheMs: 0 }), load: async () => emptyRegistry(), save: async () => {} });
+  const w = { time: 1000, modelCalls: 0, rows: new Map(), origins: new Map(), pending: new Map(), errors: [], directories, classify, identifyFails: false };
+  const now = () => w.time;
+  const canonical = (sid) => w.rows.get(sid) ?? [];
+  const oc = {
+    listMessagesSince: async (sid, { after, max }) => {
+      const messages = canonical(sid).filter((m) => !after || m.info.time.created > after.at || (m.info.time.created === after.at && m.info.id > after.id)).slice(0, max);
+      return { messages, records: messages.map((m) => ({ id: m.info.id, type: m.info.role, createdAt: m.info.time.created, toolCallIds: [] })), hasMore: false, olderNotRead: false };
+    },
+    getMessage: async (sid, id) => canonical(sid).find((m) => m.info.id === id) ?? null,
+    readSession: async (sid) => (w.directories[sid] ? { state: "found", session: { id: sid, directory: w.directories[sid] } } : { state: "missing" }),
+    // Mirrors opencode.mjs observeRequest: bookkeeping failures never fail the send, they invalidate the tracking read.
+    sendPrompt: async (input) => {
+      const id = input.messageID ?? `msg_${w.pending.size}_${input.text.length}`;
+      const fact = { sessionId: input.sessionId, messageId: id, text: input.text, origin: input.origin, mayRecord: true };
+      const observe = async (method, extra = {}) => { try { await w.service[method]({ ...fact, ...extra }); } catch (e) { w.service.onError(fact, e); } };
+      await observe("beforePrompt");
+      w.pending.set(id, input);
+      if (input.origin === "user") w.origins.set(id, { sessionID: input.sessionId, origin: "user" });
+      await observe("afterPrompt", { outcome: "accepted" });
+      return { id };
+    },
+  };
+  const scope = createScopeResolver({ classifySession: async (sid) => w.classify(sid), readSession: (sid) => oc.readSession(sid), identify: async (d) => (w.identifyFails ? null : (identify ?? ((x) => registry.identify(x)))(d)) });
+  let store, service;
+  const open = () => {
+    store = createRequestStore({ path: join(dir, "requests", "state.sqlite"), now });
+    service = createRequestsEngine({ store, oc, origins: { getRecord: (id) => w.origins.get(id) }, resolveScope: scope, classifySession: async (sid) => w.classify(sid), resolveWriter: async () => ({ providerID: "fixture", modelID: "scripted" }),
+      generate: async ({ instruction }) => { w.modelCalls++; const p = JSON.parse(instruction.split("PACKET=")[1]); return p.source.userMessageId ? JSON.stringify(intent(p.source.text)) : JSON.stringify({ v: 1, answers: [], unassignedReceiptIds: [] }); },
+      now, warn: (...e) => w.errors.push(e) });
+    w.service = service; w.store = store; w.handlers = buildHandlers(stubRpcDeps({ oc, requests: service }));
+  };
+  open();
+  w.reopen = async () => { await service.idle(); service.stop(); store.close(); open(); await service.reconnect(); await service.idle(); };
+  w.deliver = async (id, sid) => {
+    const p = w.pending.get(id); w.time += 100;
+    w.rows.set(sid, [...canonical(sid), { info: { id, role: "user", time: { created: w.time } }, parts: [{ type: "text", id: `${id}:text`, text: p.text }] }]); w.pending.delete(id);
+    await service.observeRaw({ type: "session.inbox.delivered", data: { sessionID: sid, inboxID: id } }); await service.idle();
+  };
+  w.ask = async (sid, text, id) => { await w.handlers["opencode:prompt"]({ sessionId: sid, text, messageID: id }); await service.idle(); await w.deliver(id, sid); };
+  w.registry = registry; w.oc = oc;
+  t.after(async () => { await service.idle(); service.stop(); store.close(); rmSync(dir, { recursive: true, force: true }); });
+  return w;
+}
+
+async function projects() {
+  const alpha = await makeRepo({ remote: "https://github.com/acme/alpha.git" });
+  const beta = await makeRepo({ remote: "https://github.com/acme/beta.git" });
+  const personal = await tmpDir("request-personal-");
+  return { alpha, beta, personal };
+}
+
+test("a cold first ask in two projects and a projectless chat is tracked with no enrollment call, each in its own project", async (t) => {
+  const { alpha, beta, personal } = await projects();
+  const w = await world(t, { directories: { sA: alpha, sB: beta, sP: personal } });
+  assert.equal(w.handlers["requests:enroll"], undefined, "there is no enrollment channel to call");
+  assert.equal(w.store.sessions({ enabledOnly: false }).length, 0, "nothing is tracked before a human sends something");
+  for (const read of [await w.handlers["requests:list"]({ projectSlug: null }), await w.handlers["requests:conversation"]({ sessionId: "sA" })]) {
+    assert.deepEqual([read.requests.length, read.tracking], [0, { state: "current", message: null }], "a conversation nobody has asked in yet is not reported as tracking off");
+  }
+
+  await w.ask("sA", "Make a landing page for Alpha", "hA");
+  await w.ask("sB", "Export the Beta numbers as CSV", "hB");
+  await w.ask("sP", "Remind me what to buy", "hP");
+
+  const a = await w.handlers["requests:conversation"]({ sessionId: "sA" });
+  const b = await w.handlers["requests:conversation"]({ sessionId: "sB" });
+  const p = await w.handlers["requests:conversation"]({ sessionId: "sP" });
+  assert.deepEqual([a.requests.length, b.requests.length, p.requests.length], [1, 1, 1]);
+  const slug = (r) => r.requests[0].request.projectSlug;
+  assert.equal(slug(a), (await w.registry.lookup(alpha)).slug);
+  assert.equal(slug(b), (await w.registry.lookup(beta)).slug);
+  assert.equal(slug(p), (await w.registry.lookup(personal)).slug, "a chat outside any repository is tracked under the box project");
+  assert.equal(new Set([slug(a), slug(b), slug(p)]).size, 3);
+  assert.equal(a.tracking.state, "current");
+
+  // No cross-project leak: a project's list holds only its own asks; the Fleet-wide list holds all three.
+  assert.deepEqual((await w.handlers["requests:list"]({ projectSlug: slug(a) })).requests.map((r) => r.source.span.quote), ["Make a landing page for Alpha"]);
+  assert.deepEqual((await w.handlers["requests:list"]({ projectSlug: slug(b) })).requests.map((r) => r.source.span.quote), ["Export the Beta numbers as CSV"]);
+  assert.equal((await w.handlers["requests:list"]({ projectSlug: null })).requests.length, 3);
+  assert.deepEqual((await w.handlers["requests:conversation"]({ sessionId: "sA" })).requests.map((r) => r.source.span.quote), ["Make a landing page for Alpha"]);
+  assert.deepEqual(w.errors, []);
+});
+
+test("an existing conversation is tracked from its next human message without replaying earlier history", async (t) => {
+  const { alpha } = await projects();
+  const w = await world(t, { directories: { old: alpha } });
+  w.time = 5000;
+  w.rows.set("old", [{ info: { id: "earlier", role: "user", time: { created: 100 } }, parts: [{ type: "text", id: "e:t", text: "An ask from before tracking existed" }] }]);
+  w.origins.set("earlier", { sessionID: "old", origin: "user" });
+  await w.service.reconnect(); await w.service.idle();
+  assert.equal(w.store.sessions({ enabledOnly: false }).length, 0, "a sweep never adopts an untracked conversation");
+
+  await w.ask("old", "Now add a footer", "now");
+  const read = await w.handlers["requests:conversation"]({ sessionId: "old" });
+  assert.deepEqual(read.requests.map((r) => r.source.span.quote), ["Now add a footer"]);
+  assert.equal(w.modelCalls, 1, "one attribution call, for the new message only");
+});
+
+test("a new conversation in an already-registered project joins that project", async (t) => {
+  const { alpha } = await projects();
+  const w = await world(t, { directories: { one: alpha, two: alpha } });
+  await w.ask("one", "First chat ask", "h1");
+  await w.ask("two", "Second chat ask", "h2");
+  const slugs = (await w.handlers["requests:list"]({ projectSlug: null })).requests.map((r) => r.request.projectSlug);
+  assert.equal(slugs.length, 2);
+  assert.equal(new Set(slugs).size, 1);
+});
+
+test("internal and unproven messages never become asks or open tracking", async (t) => {
+  const { alpha } = await projects();
+  const w = await world(t, { directories: { job: alpha, lead: alpha, cto: alpha } });
+  w.classify = (sid) => (sid === "lead" ? "led" : "not-led");
+  // A background job's, the CTO's or any other non-conversation session never opens tracking, even for typed text.
+  await w.ask("job", "Typed into a live background job", "typed-job");
+  await w.ask("cto", "Typed into an internal conversation", "typed-cto");
+  // A job result, a scheduled follow-up, an app-generated plan: not the user's own message.
+  await w.handlers["opencode:prompt"]({ sessionId: "lead", text: "Job finished: here is the result", messageID: "result", appGenerated: true });
+  await w.deliver("result", "lead");
+  await w.service.reconnect(); await w.service.idle();
+  assert.equal(w.store.sessions({ enabledOnly: false }).length, 0);
+  assert.equal(w.modelCalls, 0);
+
+  // The conversation is still ordinary: its next typed message is tracked, and the earlier job text is not an ask.
+  await w.ask("lead", "Please add dark mode", "real");
+  const read = await w.handlers["requests:conversation"]({ sessionId: "lead" });
+  assert.deepEqual(read.requests.map((r) => r.source.span.quote), ["Please add dark mode"]);
+  // A message that reaches an already tracked chat without human origin (a job result) is not an ask either.
+  const calls = w.modelCalls;
+  await w.oc.sendPrompt({ sessionId: "lead", text: "Job finished: a second result", messageID: "result-2", origin: "unknown" });
+  await w.deliver("result-2", "lead");
+  assert.equal((await w.handlers["requests:conversation"]({ sessionId: "lead" })).requests.length, 1);
+  assert.equal(w.modelCalls, calls);
+});
+
+test("restart and reconnect keep one enrollment and one request per ask; a later ask joins the same enrollment", async (t) => {
+  const { alpha } = await projects();
+  const w = await world(t, { directories: { s: alpha } });
+  await w.ask("s", "Make the mockup", "h1");
+  const enrollment = w.store.enrollment("s").id;
+  const before = await w.handlers["requests:conversation"]({ sessionId: "s" });
+  const calls = w.modelCalls;
+
+  await w.reopen(); await w.service.reconnect(); await w.service.idle();
+  const after = await w.handlers["requests:conversation"]({ sessionId: "s" });
+  assert.deepEqual(after.requests, before.requests);
+  assert.equal(w.modelCalls, calls, "a restart replays accepted attribution, it does not ask the model again");
+  assert.equal(w.store.sessions({ enabledOnly: false }).length, 1);
+
+  await w.ask("s", "Also a CSV please", "h2");
+  assert.equal(w.store.enrollment("s").id, enrollment);
+  assert.equal(w.store.sessions({ enabledOnly: false }).length, 1);
+  assert.equal((await w.handlers["requests:conversation"]({ sessionId: "s" })).requests.length, 2);
+  assert.deepEqual(w.errors, []);
+});
+
+test("a conversation whose project cannot be resolved still sends; tracking says so and starts once it can", async (t) => {
+  const { alpha } = await projects();
+  const w = await world(t, { directories: { s: alpha } });
+  w.identifyFails = true;
+  const sent = await w.handlers["opencode:prompt"]({ sessionId: "s", text: "Make the mockup", messageID: "h1" });
+  assert.ok(sent, "the message was still sent");
+  assert.equal(w.store.enrollment("s"), null, "no guessed project, no enrollment");
+  const read = await w.handlers["requests:conversation"]({ sessionId: "s" });
+  assert.equal(read.tracking.state, "error");
+  assert.equal(read.requests.length, 0);
+
+  w.identifyFails = false;
+  const retried = await w.handlers["requests:retry"]({ sessionId: "s", mutationId: "again" });
+  assert.equal(retried.ok, true);
+  assert.equal(w.store.enrollment("s").project_slug, (await w.registry.lookup(alpha)).slug);
+  await w.service.idle();
+  assert.notEqual((await w.handlers["requests:conversation"]({ sessionId: "s" })).tracking.state, "error");
+});
+
+test("a conversation left off by the removed control is turned back on at its next ask with a fresh boundary", async (t) => {
+  const { alpha } = await projects();
+  const w = await world(t, { directories: { s: alpha } });
+  const slug = (await w.registry.identify(alpha)).slug;
+  w.store.enroll({ sessionId: "s", projectSlug: slug, enabled: true });
+  w.time += 10; w.store.enroll({ sessionId: "s", projectSlug: slug, enabled: false });
+  assert.equal(w.store.enrollment("s").enabled, 0);
+  w.time += 10;
+  await w.ask("s", "Back to work: add a footer", "h1");
+  assert.equal(w.store.enrollment("s").enabled, 1);
+  assert.equal(w.store.enrollment("s").since_at, 1020, "the boundary is the moment tracking resumed, not the old one");
+  assert.deepEqual((await w.handlers["requests:conversation"]({ sessionId: "s" })).requests.map((r) => r.source.span.quote), ["Back to work: add a footer"]);
+});
