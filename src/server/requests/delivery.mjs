@@ -8,7 +8,11 @@ import { RequestError, refuse, requireObject } from "./errors.mjs";
 import { cleanTree, createSnapshots } from "./snapshots.mjs";
 
 const active = new AsyncLocalStorage();
+const untrackedActive = new AsyncLocalStorage();
 export const currentRequestLaunch = () => active.getStore();
+/** `{ reason }` while a launch runs untracked because no request could be attached (shown on the job). */
+export const currentUntrackedLaunch = () => untrackedActive.getStore();
+const STAGES = ["design", "develop", "review", "deploy", "verify"];
 export const TRACKING_FIELDS = ["source", "requestId", "requestRevision", "stage", "inputEvidenceIds", "resumeOperationId"];
 const metadata = ["sessionID", "messageID", "callID", "directory"];
 export function canonical(value) {
@@ -114,7 +118,7 @@ export function createDeliveryJournal(store, path = statePath("requests", "state
   };
 }
 
-export function createRequestDelivery({ store, path, listMessages, readJobs, readChild, readPrompt, repositoryOf, snapshots: suppliedSnapshots, snapshotRoot, now = Date.now }) {
+export function createRequestDelivery({ store, path, listMessages, readJobs, readChild, readPrompt, repositoryOf, snapshots: suppliedSnapshots, snapshotRoot, now = Date.now, warn = console.warn }) {
   const journal = createDeliveryJournal(store, path);
   const snapshots = suppliedSnapshots ?? createSnapshots({ root: snapshotRoot, journal });
   const owners = new Set();
@@ -131,13 +135,26 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     if (required.some((k) => !evidence.some((e) => e.kind === k))) refuse("invalid_input", `The ${op.stage} stage requires its exact input evidence`);
     return evidence;
   }
-  const tracking = (op, input) => ({ request: op.request, requestRevision: op.requestRevision, operationId: op.operationId, attemptId: op.attemptId, stage: op.stage, inputEvidenceIds: input.inputEvidenceIds ?? [] });
-  async function launchRecord(rec, launch) {
+  const tracking = (op, input) => ({ request: op.request, requestRevision: op.requestRevision, operationId: op.operationId, attemptId: op.attemptId, stage: op.stage, inputEvidenceIds: input.inputEvidenceIds ?? [], ...(input.project ? { targetProject: input.project } : {}) });
+  // `fallback(reason)` (a live call only) launches the same work untracked when the reservation can't carry it; a recovery
+  // pass has no live call and never launches untracked work on its own.
+  async function settleUntracked(rec, fallback, reason) {
+    const reply = await fallback(reason);
+    journal.put("dispatch", rec.key, { ...rec, untracked: reason, reply });
+    return reply;
+  }
+  async function launchRecord(rec, launch, fallback = null) {
     if (rec.reply && rec.reply.code !== "START_UNKNOWN") return rec.reply;
     let op = store.resolvePending(rec.operationId);
-    if (op.status === "pending_binding") return { ok: true, status: op.status, operationId: op.operationId };
+    if (op.status === "pending_binding") {
+      if (!fallback) return { ok: true, status: op.status, operationId: op.operationId };
+      store.abandonPending(op.operationId);
+      return settleUntracked(rec, fallback, "the request's classification is still pending");
+    }
     if (op.status === "never_started") {
-      const reply = journal.get("dispatch-refusal", op.operationId) ?? { ok: false, code: "not_enrolled", error: "Tracking is off; nothing was started", launchState: "never_started", operationId: op.operationId };
+      const refusal = journal.get("dispatch-refusal", op.operationId);
+      if (fallback) return settleUntracked(rec, fallback, refusal?.error ?? "the request reservation couldn't be bound");
+      const reply = refusal ?? { ok: false, code: "not_enrolled", error: "Tracking is off; nothing was started", launchState: "never_started", operationId: op.operationId };
       journal.put("dispatch", rec.key, { ...rec, reply });
       return reply;
     }
@@ -195,6 +212,8 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
       }
       if (op.status === "prepared") {
         store.transitionOperation(op.operationId, "never_started");
+        // Nothing was launched yet: the tracked preparation failed, so the work starts untracked instead of being refused.
+        if (fallback) return settleUntracked(rec, fallback, `the tracked launch couldn't be prepared (${e?.message ?? "error"})`);
         const reply = { ok: false, code: e.code ?? "unavailable", error: e instanceof RequestError ? e.message : "The immutable fixture input couldn't be prepared; continue in chat", operationId: op.operationId, launchState: "never_started" };
         journal.put("dispatch", rec.key, { ...rec, reply });
         return reply;
@@ -203,43 +222,81 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     } finally { owners.delete(op.operationId); }
   }
   function unknown(op) { return { ok: false, code: "START_UNKNOWN", operationId: op.operationId, retryable: true, error: "Couldn't confirm this started. Manta is checking; it hasn't started another" }; }
+  // Tracking never stands in the way of a launch (user rule): when no request can be attached, the work starts untracked and
+  // the reason is logged and stamped on the job. Only non-tracking checks refuse (the launch path's own permission/ownership
+  // checks, and a replay of the same call with a different input).
+  async function launchUntracked({ tool, input, launch, key, hash }, reason) {
+    warn(`[requests] ${tool} launched untracked: ${reason}`);
+    const plain = { ...input };
+    for (const k of TRACKING_FIELDS) delete plain[k];
+    const res = await untrackedActive.run({ reason }, () => launch(plain));
+    const reply = res && typeof res === "object" ? { ...res, tracking: { state: "untracked", reason } } : res;
+    if (key && reply?.ok) { try { journal.put("dispatch-untracked", key, { hash, reason, reply }); } catch (e) { warn("[requests] couldn't record an untracked launch:", e?.code ?? e?.message); } }
+    return reply;
+  }
+  const defaultStage = (input) => (/review/i.test(String(input.agent || input.subagent_type || "")) ? "review" : "develop");
   async function dispatch({ tool, input, launch }) {
-    const key = keyOf(input), prior = journal.get("dispatch", key);
-    if (prior) {
-      if (prior.hash !== digest({ tool, input })) refuse("idempotency_conflict", "This operation input changed", 409);
-      return launchRecord(prior, launch);
+    const key = keyOf(input), hash = digest({ tool, input }), call = { tool, input, launch, key, hash };
+    const fallback = (reason) => launchUntracked(call, reason);
+    let prior, priorUntracked, ctx;
+    try {
+      prior = journal.get("dispatch", key);
+      priorUntracked = prior ? null : journal.get("dispatch-untracked", key);
+      ctx = contextOrNull(input.sessionID);
+    } catch (e) {
+      return fallback(`the tracking store is unavailable (${e?.code ?? e?.message ?? "error"})`);
     }
-    const ctx = contextOrNull(input.sessionID);
-    if ((!ctx || !ctx.enabled) && !TRACKING_FIELDS.some((k) => input[k] !== undefined)) return launch(input);
-    if (!ctx || ctx.attempt) refuse("NOT_BOUND", "Tracked launches require the enrolled lead conversation", 403);
-    if (input.project && input.project !== ctx.projectSlug) refuse("not_found", "Request project not found", 404);
-    const verified = await verifyRequestCall(listMessages, tool, input);
+    // An identical replay returns what the first call got; the same call with a different input is still refused.
+    if (prior || priorUntracked) {
+      if ((prior ?? priorUntracked).hash !== hash) refuse("idempotency_conflict", "This operation input changed", 409);
+      return prior ? launchRecord(prior, launch, fallback) : priorUntracked.reply;
+    }
+    const asked = TRACKING_FIELDS.some((k) => input[k] !== undefined);
+    if (!ctx || !ctx.enabled) return asked ? fallback("this conversation isn't tracked") : launch(input);
+    if (ctx.attempt) return fallback("the caller is itself a tracked task");
+    let verified;
+    try { verified = await verifyRequestCall(listMessages, tool, input); } catch (e) { return fallback(`the calling tool couldn't be verified (${e?.message ?? "error"})`); }
     if (input.resumeOperationId) {
       const original = journal.rows("dispatch").find((r) => r.operationId === input.resumeOperationId && r.input.sessionID === input.sessionID);
       const withoutResume = (b) => { const out = publicInput(b); delete out.resumeOperationId; return out; };
-      if (!original || canonical(withoutResume(original.input)) !== canonical(withoutResume(input))) refuse("idempotency_conflict", "The resumed operation input changed", 409);
-      return launchRecord(original, launch);
+      if (original) {
+        if (canonical(withoutResume(original.input)) !== canonical(withoutResume(input))) refuse("idempotency_conflict", "The resumed operation input changed", 409);
+        return launchRecord(original, launch, fallback);
+      }
     }
-    let acceptedInput = input;
-    let continuationOperationId = null;
-    const continues = input.continueJob || (tool === "delegate_send" ? input.id : null);
-    if (continues) {
-      if (!readJobs) refuse("unavailable", "Tracked continuation ownership couldn't be checked", 503);
-      const old = (await readJobs()).find((j) => j.id === continues && j.parentSessionID === input.sessionID && !["running", "paused"].includes(j.status));
-      if (!old?.requestTracking) refuse("NOT_BOUND", "That task isn't an owned finished request attempt", 403);
-      const previous = [...journal.rows("dispatch"), ...journal.rows("resume")].find((r) => r.operationId === old.requestTracking.operationId);
-      if (!previous) refuse("NOT_BOUND", "That task's request source is unavailable", 403);
-      continuationOperationId = old.requestTracking.operationId;
-      const r = store.detail(old.requestTracking.request).request;
-      if (!input.source && r.requestRevision !== old.requestTracking.requestRevision) refuse("REVISION_CONFLICT", "A newer revision exists. Open the latest request", 409);
-      acceptedInput = { ...input, source: input.source ?? previous.acceptedInput?.source ?? previous.input?.source ?? store.resolvePending(previous.operationId).source, stage: input.stage ?? old.requestTracking.stage, requestId: old.requestTracking.request.requestId };
+    let rec;
+    try {
+      let hint = { source: input.source, requestId: input.requestId, stage: input.stage };
+      let continuationOperationId = null;
+      const continues = input.continueJob || (tool === "delegate_send" ? input.id : null);
+      if (continues && readJobs) {
+        try {
+          const old = (await readJobs()).find((j) => j.id === continues && j.parentSessionID === input.sessionID && !["running", "paused"].includes(j.status));
+          const previous = old?.requestTracking && [...journal.rows("dispatch"), ...journal.rows("resume")].find((r) => r.operationId === old.requestTracking.operationId);
+          if (previous) {
+            continuationOperationId = old.requestTracking.operationId;
+            hint = { source: input.source ?? previous.acceptedInput?.source ?? previous.input?.source, requestId: input.requestId ?? old.requestTracking.request.requestId, stage: input.stage ?? old.requestTracking.stage };
+          }
+        } catch (e) { warn("[requests] couldn't read the continued task:", e?.code ?? e?.message); }
+      }
+      const before = Number.isSafeInteger(verified.startedAt) ? verified.startedAt : now();
+      const target = store.attachTarget({ sessionId: input.sessionID, source: hint.source, requestId: hint.requestId, before, project: input.project || null, title: input.title || "" });
+      if (!target.requestId) return fallback(target.reason);
+      const stage = STAGES.includes(hint.stage) ? hint.stage : defaultStage(input);
+      const acceptedInput = { ...input, source: target.source, stage, requestId: target.requestId, requestRevision: target.requestRevision };
+      const facts = { key, hash, tool, input, acceptedInput, verified, attachedBy: target.why };
+      try {
+        const op = store.reserveOperation({ sessionId: input.sessionID, messageId: input.messageID, callId: input.callID, agent: input.agent || input.subagent_type || "general", stage, source: target.source, requestId: target.requestId, requestRevision: target.requestRevision, inputEvidenceIds: input.inputEvidenceIds, continuationOperationId, dispatchRecord: facts, intent: { tool, input: publicInput(input) }, direct: true });
+        rec = { ...facts, operationId: op.operationId };
+      } catch (e) {
+        // A reservation that did commit (a stop right after it) is the call's operation: continue it rather than start another.
+        rec = journal.get("dispatch", key);
+        if (!rec) return fallback(`no request could take this launch (${e?.message ?? "error"})`);
+      }
+    } catch (e) {
+      return fallback(`tracking failed (${e?.message ?? "error"})`);
     }
-    const human = store.intake(acceptedInput.source?.userMessageId ?? "");
-    if (!human || human.enrollment_id !== ctx.enrollmentId || human.state !== "delivered" || !Number.isSafeInteger(verified.startedAt) || human.created_at > verified.startedAt) refuse("REQUEST_REQUIRED", "Read request_context and select a human source delivered before this dispatch step");
-    const facts = { key, hash: digest({ tool, input }), tool, input, acceptedInput, verified };
-    const op = store.reserveOperation({ sessionId: input.sessionID, messageId: input.messageID, callId: input.callID, agent: input.agent || input.subagent_type || "general", stage: acceptedInput.stage, source: acceptedInput.source, requestId: acceptedInput.requestId, requestRevision: acceptedInput.requestRevision, inputEvidenceIds: acceptedInput.inputEvidenceIds, continuationOperationId, dispatchRecord: facts, intent: { tool, input: publicInput(input) } });
-    const rec = { ...facts, operationId: op.operationId };
-    return launchRecord(rec, launch);
+    return launchRecord(rec, launch, fallback);
   }
   function record(t, sourceKey, kind, summary, payload, at) {
     return store.recordEvidence({ ...t, sourceKey, kind, summary, payload, observedAt: at });
@@ -258,7 +315,10 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
   }
   async function validateDirectory(directory, tracking) {
     const repo = await repositoryOf?.(directory);
-    if (!repo || repo.slug !== tracking.request.projectSlug || typeof repo.canonicalId !== "string") refuse("not_found", "The execution folder isn't the enrolled request project", 404);
+    // A request may be about another project than its conversation's (an explicit handoff project, or the inferred one).
+    let allowed = [tracking.request.projectSlug, tracking.targetProject];
+    try { allowed = [...allowed, ...store.requestProjects(tracking.request)]; } catch { /* the labels are optional */ }
+    if (!repo || !allowed.includes(repo.slug) || typeof repo.canonicalId !== "string") refuse("not_found", "The execution folder isn't the enrolled request project", 404);
     return { projectSlug: repo.slug, canonicalIdAtCapture: repo.canonicalId };
   }
   async function observe(input) {
@@ -401,6 +461,7 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
         try {
           const op = store.resolvePending(rec.operationId);
           if (op.status === "never_started") { if (rec.family === "dispatch") await launchRecord(rec, launch[rec.tool]); continue; }
+          // Only reservations made by an older build can still be waiting to bind: they launch once bound, as their caller was told.
           if (["pending_binding", "prepared"].includes(op.status)) { if (launch[rec.tool]) await launchRecord(rec, launch[rec.tool]); continue; }
           if (!["launching", "unknown"].includes(op.status) || !readJobs || !readPrompt || !readChild) continue;
           const jobs = await readJobs(); // strict: a failed read cannot establish absence

@@ -30,7 +30,7 @@
 // reconciler) are track-only: they never count toward the cap and never get a result posted.
 
 import { randomBytes, randomUUID } from "node:crypto";
-import { currentRequestLaunch, TRACKING_FIELDS } from "./requests/delivery.mjs";
+import { currentRequestLaunch, currentUntrackedLaunch, TRACKING_FIELDS } from "./requests/delivery.mjs";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -5267,6 +5267,8 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
     const job = {
       id: jobId,
       ...(tracked ? { requestTracking: tracked.requestTracking, inputHash: tracked.inputHash, requestReviewCheckout: tracked.checkout ?? null, cleanedUp: false } : {}),
+      // started without a request because none could be attached (the work is never held for tracking)
+      ...(!tracked && currentUntrackedLaunch() ? { requestUntracked: { reason: currentUntrackedLaunch().reason } } : {}),
       name,
       ...initialTitle(input, prompt),
       prompt,

@@ -16,7 +16,7 @@ import { execGitRunner, makeRepo, tmpDir } from "../knowledge/testHelpers.mjs";
 
 const intent = (text) => ({ v: 1, intents: [{ kind: "new", span: { start: 0, end: text.length, quote: text }, requestId: null, title: text, reason: "synthetic", resolvesIntakeId: null, notify: null }] });
 
-async function world(t, { classify = () => "human", directories = {}, identify, trackWaitMs, scopeGate = null, fence = false, script = null } = {}) {
+async function world(t, { classify = () => "human", directories = {}, identify, trackWaitMs, scopeGate = null, fence = false, script = null, listProjects } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "request-auto-"));
   const git = execGitRunner();
   const registry = createProjectRegistry({ resolver: createIdentityResolver({ git, cacheMs: 0 }), load: async () => emptyRegistry(), save: async () => {} });
@@ -46,7 +46,7 @@ async function world(t, { classify = () => "human", directories = {}, identify, 
   let store, service;
   const open = () => {
     store = createRequestStore({ path: join(dir, "requests", "state.sqlite"), now });
-    service = createRequestsEngine({ store, oc, origins: { getRecord: (id) => w.origins.get(id) }, resolveScope: scope, trackWaitMs, classifySession: async (sid) => (w.classify(sid) === "human" ? "led" : "not-led"), resolveWriter: async () => ({ providerID: "fixture", modelID: "scripted" }),
+    service = createRequestsEngine({ store, oc, origins: { getRecord: (id) => w.origins.get(id) }, resolveScope: scope, trackWaitMs, listProjects, classifySession: async (sid) => (w.classify(sid) === "human" ? "led" : "not-led"), resolveWriter: async () => ({ providerID: "fixture", modelID: "scripted" }),
       generate: async ({ instruction }) => { w.modelCalls++; const p = JSON.parse(instruction.split("PACKET=")[1]); const out = script && p.source.userMessageId ? JSON.stringify(script(p)) : p.source.userMessageId ? JSON.stringify(intent(p.source.text)) : JSON.stringify({ v: 1, answers: [], unassignedReceiptIds: [] }); return fence ? "```json\n" + out + "\n```" : out; },
       now, warn: (...e) => w.errors.push(e) });
     w.service = service; w.store = store; w.handlers = buildHandlers(stubRpcDeps({ oc, requests: service }));
@@ -341,4 +341,40 @@ test("the excerpt is capped at 2,048 UTF-8 bytes, keeps the tail and never split
     assert.ok(!out.includes("\uFFFD") && Buffer.from(out, "utf8").toString("utf8") === out, `${unit}: valid text`);
   }
   assert.equal(excerpt("short reply"), "short reply");
+});
+
+// Root cause of the stuck Fleet tracking: one message whose attribution kept failing used up its three tries within a minute,
+// after which every reconcile pass threw before recording any later message as delivered, so nothing after it was tracked.
+test("a message whose attribution keeps failing never stops later messages; it is given up after bounded retries", async (t) => {
+  const { alpha } = await projects();
+  const w = await world(t, { directories: { s: alpha }, script: (p) => { if (p.source.text === "boom") throw new Error("provider unavailable"); return intent(p.source.text); } });
+  await w.ask("s", "boom", "h1");
+  await w.ask("s", "Make the page", "h2");
+  assert.equal(w.store.intake("h2").state, "delivered", "a later message is recorded as delivered while an earlier one is failing");
+  for (let i = 0; i < 8 && w.store.unclassified("s").length; i++) { w.time += 10 * 60_000; await w.service.reconnect(); await w.service.idle(); }
+  assert.equal(w.store.unclassified("s").length, 0, "the failing message is given up, not retried forever");
+  assert.deepEqual((await w.handlers["requests:conversation"]({ sessionId: "s" })).requests.map((r) => r.source.span.quote), ["Make the page"]);
+  assert.ok(w.errors.some((e) => /gave up attributing intent/.test(String(e[0]))), "giving up is logged");
+  assert.ok(w.errors.some((e) => /attribution failed/.test(String(e[0])) && /provider unavailable/.test(e.join(" "))), "each failure is logged with its cause");
+});
+
+test("the per-message attribution receives the known projects and stores the labels it returns", async (t) => {
+  const { alpha } = await projects();
+  const seen = [];
+  const w = await world(t, { directories: { s: alpha },
+    listProjects: async () => [{ slug: "ronda-0a1b2c3d4e", name: "Ronda", brief: "Customer research chat" }, { slug: "x".repeat(70), name: "too long" }],
+    script: (p) => { seen.push(p); const out = intent(p.source.text); out.intents[0].project = p.source.text.includes("Ronda") ? "ronda-0a1b2c3d4e" : "unknown-9999999999"; return out; } });
+  await w.ask("s", "Check the Ronda funnel", "h1");
+  await w.ask("s", "Clean up old Docker images", "h2");
+  assert.deepEqual(seen[0].projects, [{ slug: "ronda-0a1b2c3d4e", name: "Ronda", brief: "Customer research chat" }]);
+  const [ronda, docker] = ["Check the Ronda funnel", "Clean up old Docker images"].map((q) => w.store.readList({ sessionId: "s" }).requests.find((r) => r.objective === q).request);
+  assert.deepEqual(w.store.requestProjects(ronda), [ronda.projectSlug, "ronda-0a1b2c3d4e"], "the known slug labels the request");
+  assert.deepEqual(w.store.requestProjects(docker), [docker.projectSlug], "an unknown slug is dropped: the request stays under the conversation's project");
+});
+
+test("an unreadable project list never blocks attribution", async (t) => {
+  const { alpha } = await projects();
+  const w = await world(t, { directories: { s: alpha }, listProjects: async () => { throw new Error("registry down"); } });
+  await w.ask("s", "Make the page", "h1");
+  assert.equal(w.store.readList({ sessionId: "s" }).requests.length, 1);
 });

@@ -717,6 +717,8 @@ function changeInputMatches(given, b) {
 }
 
 // What verifyInvocation checks per tool: the tool's name, the two refusal sentences and the input comparison.
+// Without request delivery on this box, tracking fields are dropped: tracking never refuses a launch.
+const withoutTracking = (input) => { const out = { ...input }; for (const k of TRACKING_FIELDS) delete out[k]; return out; };
 const HANDOFF_VERIFY = {
   tool: "agent_handoff",
   couldnt: "Couldn't verify this handoff; try again",
@@ -2649,9 +2651,8 @@ export function createAgentsEngine({
    * (`{ ok:false, error }`) for the tool to relay; only unexpected failures throw.
    */
   async function handoff(input) {
-    if (!requestDelivery && TRACKING_FIELDS.some((k) => input?.[k] !== undefined)) return { ok: false, code: "unavailable", error: "Request-bound handoff isn't connected on this box" };
     if (requestDelivery && !currentRequestLaunch()) return requestDelivery.dispatch({ tool: "agent_handoff", input, launch: launchHandoff });
-    return launchHandoff(input);
+    return launchHandoff(requestDelivery ? input : withoutTracking(input));
   }
   async function launchHandoff(input) {
     const b = {
@@ -3102,9 +3103,8 @@ export function createAgentsEngine({
 
   /** `agent_start_task`: the conversation's agent starts (or continues) a task in a project. Refusals are RETURNED as sentences. */
   async function chatStart(input) {
-    if (!requestDelivery && TRACKING_FIELDS.some((k) => input?.[k] !== undefined)) return { ok: false, code: "unavailable", error: "Request-bound tasks aren't connected on this box" };
     if (requestDelivery && !currentRequestLaunch()) return requestDelivery.dispatch({ tool: "agent_start_task", input, launch: launchChatStart });
-    return launchChatStart(input);
+    return launchChatStart(requestDelivery ? input : withoutTracking(input));
   }
   async function launchChatStart(input) {
     const b = {

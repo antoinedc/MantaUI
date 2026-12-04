@@ -3,10 +3,14 @@
 import { mintPromptId } from "../commandOrigins.mjs";
 import { createRequestStore } from "./store.mjs";
 import { RequestError, refuse, requireObject, requireString } from "./errors.mjs";
-import { checkedPacket, extractionInstruction, packetHash, parseExtraction, PRECEDING_ASSISTANT_MAX } from "./extraction.mjs";
+import { checkedPacket, extractionInstruction, packetHash, parseExtraction, PRECEDING_ASSISTANT_MAX, PROJECTS_MAX } from "./extraction.mjs";
 import { isDeepStrictEqual } from "node:util";
 
 const relevant = new Set(["session.inbox.delivered", "session.inbox.cancelled", "session.step.ended", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"]);
+// Attribution retries back off (a provider blip or a busy box must not exhaust a source within a minute) and stop at
+// MAX_ATTEMPTS, after which the source is skipped instead of holding the queue.
+const RETRY_DELAYS = [5_000, 30_000, 120_000, 300_000];
+const MAX_ATTEMPTS = 5;
 const noBackend = () => refuse("unavailable", "Request tracking is unavailable on this box", 503);
 // The configured writer is whichever cheap model the box picked; many of them wrap the requested JSON in one Markdown code
 // fence. Strip exactly that wrapper before the strict parse (anything else around the JSON is still refused there).
@@ -22,7 +26,7 @@ export function excerpt(text) {
   return bytes.subarray(start).toString("utf8");
 }
 
-export function createRequestsEngine({ store = createRequestStore(), oc, origins, resolveScope, classifySession, resolveWriter, generate, hint = () => {}, now = Date.now, warn = console.warn, timeoutMs = 20_000, trackWaitMs = 2_000 } = {}) {
+export function createRequestsEngine({ store = createRequestStore(), oc, origins, resolveScope, classifySession, resolveWriter, generate, listProjects = async () => [], hint = () => {}, now = Date.now, warn = console.warn, timeoutMs = 20_000, trackWaitMs = 2_000 } = {}) {
   const active = new Map(), again = new Map(), failures = new Map(), tracking = new Map();
   const adapters = { artifacts: null, delivery: null };
   const retryTimers = new Map();
@@ -63,6 +67,13 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
     }
     return read;
   }
+  // The known projects the per-message attribution may label an ask with (slug, name, one-line brief), bounded. Unreadable → none.
+  async function knownProjects() {
+    try {
+      const clip = (v, n) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim().slice(0, n) : "");
+      return ((await listProjects()) ?? []).filter((p) => typeof p?.slug === "string" && p.slug.length <= 63).slice(0, PROJECTS_MAX).map((p) => ({ slug: p.slug, name: clip(p.name, 80) || p.slug, brief: clip(p.brief, 160) }));
+    } catch (e) { warn("[requests] couldn't list the projects:", e?.code ?? e?.message ?? e); return []; }
+  }
   function candidateRows(sid) {
     const view = store.readList({ sessionId: sid, limit: 20 });
     return { rows: view.requests.map((r) => ({ request: r.request, requestRevision: r.requestRevision, objective: r.objective, sourceSpans: store.sourceSpans(r.request, r.requestRevision), sourceCreatedAt: r.source.createdAt })).sort((a, b) => a.request.requestId.localeCompare(b.request.requestId)), partial: Boolean(view.nextCursor) };
@@ -79,7 +90,16 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
     if (!saved) store.enqueue({ key, sessionId: sid, kind, sourceId, input: packet });
     let q = saved ?? store.extraction(key);
     if (q.done) return q.output;
-    if (q.attempts >= 3 || q.next_at > now()) refuse("tracking_unavailable", "Couldn't attribute this source. Retry tracking", 503);
+    // A source that keeps failing is given up rather than blocking every later message of the conversation for good: an
+    // intent becomes "no request", an answer or consent check is skipped.
+    if (q.attempts >= MAX_ATTEMPTS) {
+      warn(`[requests] gave up attributing ${kind} for ${sourceId} after ${q.attempts} attempts; continuing without it`);
+      const empty = kind === "intent" ? { v: 1, intents: [] } : kind === "consent" ? { v: 1, decisions: [] } : { v: 1, answers: [], unassignedReceiptIds: [] };
+      try { await apply(empty, key, packet); } catch (e) { warn(`[requests] couldn't record the skipped ${kind}:`, e?.code ?? e?.message ?? e); }
+      store.finishExtraction(key);
+      return empty;
+    }
+    if (q.next_at > now()) refuse("tracking_unavailable", "Couldn't attribute this source yet; retrying", 503);
     try {
       const output = q.output ?? parseExtraction(kind, unfence(await model(kind, packet, sid)), packet);
       // Commit the accepted output BEFORE applying it. Reconnect reuses this
@@ -89,9 +109,10 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
       store.finishExtraction(key);
       return output;
     } catch (e) {
-      const delay = q.attempts === 0 ? 5_000 : 30_000;
+      warn(`[requests] ${kind} attribution failed for ${sourceId} (attempt ${q.attempts + 1}):`, e?.code ?? "error", e?.message ?? e);
+      const delay = RETRY_DELAYS[Math.min(q.attempts, RETRY_DELAYS.length - 1)];
       store.failExtraction(key, delay);
-      if (q.attempts < 2 && !retryTimers.has(key)) {
+      if (!retryTimers.has(key)) {
         const timer = setTimeout(() => { retryTimers.delete(key); try { schedule(sid); } catch (error) { fault(sid, error); } }, delay);
         timer.unref?.(); retryTimers.set(key, timer);
       }
@@ -106,7 +127,8 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
       if (pendingClarifications.length > 20) refuse("tracking_unavailable", "Tracking is partial — too many unresolved clarifications", 503);
       const targets = (await adapters.delivery?.listTargets?.({ sessionId: sid, projectSlug: enrollment(sid).project_slug }) ?? []).map(({ targetId, name, environment }) => ({ targetId, name, environment }));
       const reply = store.precedingAssistantText(sid, s.message_id);
-      const packet = { v: 1, source: { sessionId: s.session_id, userMessageId: s.message_id, text: s.text, createdAt: s.created_at }, ...(reply ? { precedingAssistant: { messageId: reply.messageId, text: excerpt(reply.text) } } : {}), projectSlug: enrollment(sid).project_slug, candidates: candidates.rows.map(({ sourceCreatedAt, ...r }) => ({ ...r, currentFinding: null })), targets, pendingClarifications };
+      const projects = await knownProjects();
+      const packet = { v: 1, source: { sessionId: s.session_id, userMessageId: s.message_id, text: s.text, createdAt: s.created_at }, ...(reply ? { precedingAssistant: { messageId: reply.messageId, text: excerpt(reply.text) } } : {}), projectSlug: enrollment(sid).project_slug, candidates: candidates.rows.map(({ sourceCreatedAt, ...r }) => ({ ...r, currentFinding: null })), targets, pendingClarifications, ...(projects.length ? { projects } : {}) };
       await extraction("intent", sid, s.message_id, packet, async (output, _key, acceptedPacket) => {
         const confirmed = new Set();
         if (output.intents.some((i) => i.notify)) {
@@ -114,7 +136,7 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
           const assessment = await extraction("consent", sid, s.message_id, { v: 1, packet: acceptedPacket, intents: output.intents, priorPolicies }, () => {});
           for (const decision of assessment.decisions) if (decision.confirmed && targets.some((t) => t.targetId === output.intents[decision.intentIndex].notify?.targetId && t.environment === "test")) confirmed.add(decision.intentIndex);
         }
-        const proposals = output.intents.map((i, index) => ({ kind: i.kind, span: i.span, ...(i.title != null ? { title: i.title } : {}), ...(i.requestId != null ? { requestId: i.requestId } : {}), ...(i.resolvesIntakeId != null && (i.kind !== "follow_up" || confirmed.has(index)) ? { resolvesIntakeId: i.resolvesIntakeId } : {}), notify: confirmed.has(index) ? i.notify : null }));
+        const proposals = output.intents.map((i, index) => ({ kind: i.kind, span: i.span, ...(i.title != null ? { title: i.title } : {}), ...(i.requestId != null ? { requestId: i.requestId } : {}), ...(i.resolvesIntakeId != null && (i.kind !== "follow_up" || confirmed.has(index)) ? { resolvesIntakeId: i.resolvesIntakeId } : {}), notify: confirmed.has(index) ? i.notify : null, ...(i.project && i.kind !== "uncertain" ? { project: i.project } : {}) }));
         await adapters.delivery?.beforeClassification?.({ source: acceptedPacket.source, proposals });
         const accepted = store.classify({ sessionId: sid, messageId: s.message_id, targetIds: targets.map((t) => t.targetId), intents: proposals });
         await adapters.delivery?.onClassification?.({ sessionId: sid, source: acceptedPacket.source, intents: accepted, proposals });
@@ -159,7 +181,9 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
           // Finish earlier completed sources before a later delivered ask can
           // revise their candidate identities. A reconnect page can contain
           // an entire old-answer → human-revision → new-answer sequence.
-          await attribute(sid);
+          // An attribution failure (retried on its own timer) never stops
+          // this later message from being recorded as delivered.
+          try { await attribute(sid); } catch (error) { warn("[requests] attribution is behind:", error?.code ?? error?.message ?? error); }
           if (!intake) store.reserveHuman({ sessionId: sid, messageId: id, text, createdAt: created });
           store.confirmDelivered({ sessionId: sid, messageId: id, text, createdAt: created, positive: true });
           human = true;

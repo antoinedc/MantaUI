@@ -20,6 +20,11 @@ const lead = (text) => ({ precedingAssistant: { messageId: "synthetic-lead-reply
 const proposal = "The report missed the Beta rows because the filter ran before the join. I'll send this rule change to the Architect: apply the filter after the join, with a test for Beta.";
 const csvProposal = "That is easy to fix. I'll change the CSV to include percentages next to each count.";
 const alternatives = "Two ways forward: I can send the filter change to the Architect, or I can rebuild the mockup from scratch. Which do you prefer?";
+const projects = [
+  { slug: "ronda-0a1b2c3d4e", name: "Ronda", brief: "Customer research chat product" },
+  { slug: "tenanture-1b2c3d4e5f", name: "Tenanture", brief: "Rental leasing assistant" },
+  { slug: "mantaui-2c3d4e5f60", name: "MantaUI", brief: "Agent fleet desktop and mobile app" },
+];
 const producer = { sessionId: "synthetic-lead", messageId: "synthetic-tool", callId: "synthetic-call", attemptId: null, executionId: null };
 const receipts = [
   { id: "receipt-csv", producer, kind: "file", label: "category-counts.csv", expiresAt: null, request: null, requestRevision: null },
@@ -66,6 +71,10 @@ export const semanticCases = [
   intentCase("ambiguous-consent", "Notify me when it works.", ["uncertain"], [null], [null]),
   intentCase("clarify-notification", "I meant the interactive mockup on Alpha fixture.", ["follow_up"], [mockupId], ["fixture-alpha"], { pendingClarifications: [pendingNotification] }, [pendingNotification.intakeId]),
   intentCase("quoted-consent-not-instruction", "Thanks; the example sentence was 'tell me when the mockup works on Alpha fixture', not a notification instruction.", ["follow_up"], [null], [null]),
+  // Project label: the same call names the one known project each ask is about; null when box-wide or unsure.
+  { ...intentCase("project-named", "Check where new users drop off in Ronda's signup funnel.", ["new"], [null], [null], { projects }), expected: { kinds: ["new"], requestIds: [null], notifyTargets: [null], resolves: [null], project: ["ronda-0a1b2c3d4e"] } },
+  { ...intentCase("project-implied", "Fix the Tenanture login bug where tenants get logged out after a lease upload.", ["new"], [null], [null], { projects }), expected: { kinds: ["new"], requestIds: [null], notifyTargets: [null], resolves: [null], project: ["tenanture-1b2c3d4e5f"] } },
+  { ...intentCase("project-box-wide", "Clean up the old Docker images on this machine.", ["new"], [null], [null], { projects }), expected: { kinds: ["new"], requestIds: [null], notifyTargets: [null], resolves: [null], project: [null] } },
   answerCase("csv-finding-and-file", "CSV result: Alpha has two rows, more than Beta.", [{ requestId: csvId, coverage: "answer", receipts: ["receipt-csv"], findingIncludes: "Alpha has two rows, more than Beta." }], ["receipt-mockup"]),
   answerCase("ambiguous-answer", "It is ready.", [], ["receipt-csv", "receipt-mockup"]),
   answerCase("missing-requested-file", "CSV category finding: Alpha has two rows, more than Beta. The CSV file is not created yet.", [{ requestId: csvId, coverage: "partial", receipts: [], findingIncludes: "Alpha has two rows, more than Beta." }], [], []),
