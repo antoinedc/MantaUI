@@ -46,3 +46,13 @@ test("consent assessments must cover every nomination once and cannot inherit an
     assert.throws(() => parseExtraction("consent", accepted, packet), { code: "SOURCE_AMBIGUOUS" });
   }
 });
+
+test("the consent assessment never sees the lead's reply excerpt, only the human's words", () => {
+  const c = semanticCases.find((c) => c.id === "approve-lead-proposal"), lead = c.input.precedingAssistant.text;
+  const intents = [{ kind: "follow_up", span: { start: 0, end: 2, quote: "ok" }, requestId: null, title: null, reason: "synthetic", resolvesIntakeId: null, notify: null }];
+  const consent = checkedPacket("consent", { v: 1, packet: c.input, intents, priorPolicies: [] });
+  assert.equal(consent.packet.precedingAssistant, undefined);
+  assert.equal(consent.packet.source.text, "ok");
+  assert.ok(!extractionInstruction("consent", consent).includes(lead), "the instruction sent to the consent assessor has no excerpt");
+  assert.ok(checkedPacket("intent", c.input).precedingAssistant, "the intent packet keeps it");
+});

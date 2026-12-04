@@ -3,7 +3,7 @@
 import { mintPromptId } from "../commandOrigins.mjs";
 import { createRequestStore } from "./store.mjs";
 import { RequestError, refuse, requireObject, requireString } from "./errors.mjs";
-import { checkedPacket, extractionInstruction, packetHash, parseExtraction } from "./extraction.mjs";
+import { checkedPacket, extractionInstruction, packetHash, parseExtraction, PRECEDING_ASSISTANT_MAX } from "./extraction.mjs";
 import { isDeepStrictEqual } from "node:util";
 
 const relevant = new Set(["session.inbox.delivered", "session.inbox.cancelled", "session.step.ended", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"]);
@@ -11,6 +11,16 @@ const noBackend = () => refuse("unavailable", "Request tracking is unavailable o
 // The configured writer is whichever cheap model the box picked; many of them wrap the requested JSON in one Markdown code
 // fence. Strip exactly that wrapper before the strict parse (anything else around the JSON is still refused there).
 export function unfence(raw) { const m = typeof raw === "string" ? /^\s*```(?:json)?[ \t]*\n([\s\S]*?)\n\s*```\s*$/.exec(raw) : null; return m ? m[1] : raw; }
+
+// The lead's last reply goes to the attribution model as a bounded excerpt: its tail, where a proposal ends up, at most
+// PRECEDING_ASSISTANT_MAX UTF-8 bytes and never splitting a character.
+export function excerpt(text) {
+  const bytes = Buffer.from(text, "utf8");
+  if (bytes.length <= PRECEDING_ASSISTANT_MAX) return text;
+  let start = bytes.length - PRECEDING_ASSISTANT_MAX;
+  while ((bytes[start] & 0xc0) === 0x80) start++; // skip continuation bytes: begin on a character boundary
+  return bytes.subarray(start).toString("utf8");
+}
 
 export function createRequestsEngine({ store = createRequestStore(), oc, origins, resolveScope, classifySession, resolveWriter, generate, hint = () => {}, now = Date.now, warn = console.warn, timeoutMs = 20_000, trackWaitMs = 2_000 } = {}) {
   const active = new Map(), again = new Map(), failures = new Map(), tracking = new Map();
@@ -95,7 +105,8 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
       const pendingClarifications = store.pendingClarifications(sid);
       if (pendingClarifications.length > 20) refuse("tracking_unavailable", "Tracking is partial — too many unresolved clarifications", 503);
       const targets = (await adapters.delivery?.listTargets?.({ sessionId: sid, projectSlug: enrollment(sid).project_slug }) ?? []).map(({ targetId, name, environment }) => ({ targetId, name, environment }));
-      const packet = { v: 1, source: { sessionId: s.session_id, userMessageId: s.message_id, text: s.text, createdAt: s.created_at }, projectSlug: enrollment(sid).project_slug, candidates: candidates.rows.map(({ sourceCreatedAt, ...r }) => ({ ...r, currentFinding: null })), targets, pendingClarifications };
+      const reply = store.precedingAssistantText(sid, s.message_id);
+      const packet = { v: 1, source: { sessionId: s.session_id, userMessageId: s.message_id, text: s.text, createdAt: s.created_at }, ...(reply ? { precedingAssistant: { messageId: reply.messageId, text: excerpt(reply.text) } } : {}), projectSlug: enrollment(sid).project_slug, candidates: candidates.rows.map(({ sourceCreatedAt, ...r }) => ({ ...r, currentFinding: null })), targets, pendingClarifications };
       await extraction("intent", sid, s.message_id, packet, async (output, _key, acceptedPacket) => {
         const confirmed = new Set();
         if (output.intents.some((i) => i.notify)) {
