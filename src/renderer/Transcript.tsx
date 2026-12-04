@@ -529,8 +529,8 @@ export type TranscriptProps = {
   motionStateRef: React.MutableRefObject<EntryMotionState | null>;
   // Filled by Transcript with a message-id → visible-row locator (see
   // locateVisibleRow). ChatPanel's jump-to-message paths read it; null until
-  // the first render. Optional: surfaces with no jump-to-message (the CTO
-  // chat) don't pass one.
+  // the first render. Optional: surfaces with no jump-to-message don't
+  // pass one.
   rowLocatorRef?: React.MutableRefObject<((messageId: string) => RowLocation | null) | null>;
 };
 

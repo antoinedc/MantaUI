@@ -66,8 +66,6 @@ const handoffFixture = (calls, world) =>
         loadRecordsStrict: async () => [],
       },
       jobSessionState: async () => "none",
-      isCtoSessionStrict: async () => false,
-      isCtoSession: async () => false,
       delegateView: { assertWritable: async () => {} },
     },
   });
@@ -2088,7 +2086,6 @@ async function sourcesFixture({ scanner, secretsStore = [] } = {}) {
       oc: { readSession: async () => ({ state: "found", session: { id: "ses_chat", directory: "/repo" } }), listMessages: async () => w.messages },
       delegate: { loadRecordsStrict: async () => [] },
       jobSessionState: async () => "none",
-      isCtoSessionStrict: async () => false,
       loadSecretsStrict: async () => {
         if (secretsStore === "throw") throw new Error("unreadable");
         return secretsStore;
@@ -2327,8 +2324,6 @@ test("a handoff into an unseated project creates the seat (added by handoff) and
         loadRecordsStrict: async () => [],
       },
       jobSessionState: async () => "none",
-      isCtoSessionStrict: async () => false,
-      isCtoSession: async () => false,
       delegateView: { assertWritable: async () => {} },
       registry: { identify: async (d) => (d === "/repo/site" ? { slug: "site-aaaaaaaaaa" } : null), list: async () => [{ slug: "site-aaaaaaaaaa", displayName: "Site" }] },
     },
@@ -3009,8 +3004,6 @@ test("a task started in a project carries that project in the Architect's brief 
       oc: { readSession: async () => ({ state: "found", session: { id: "ses_chat", directory: "/repo/shop" } }), listMessages: async () => [] },
       delegate: { startJob: async (i) => (calls2.push(i), { ok: true, job: { id: "j1" } }), loadRecordsStrict: async () => [] },
       jobSessionState: async () => "none",
-      isCtoSessionStrict: async () => false,
-      isCtoSession: async () => false,
       delegateView: { assertWritable: async () => {} },
     },
   });

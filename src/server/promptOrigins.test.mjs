@@ -38,7 +38,7 @@ test("the default store file lives under the sandboxed Manta state home", () => 
 });
 
 test("origins are a closed set; anything else normalizes to unknown, never user", () => {
-  assert.deepEqual([...PROMPT_ORIGINS], ["user", "schedule", "webhook", "peer", "job", "routine", "cto", "plugin", "unknown"]);
+  assert.deepEqual([...PROMPT_ORIGINS], ["user", "schedule", "webhook", "peer", "job", "routine", "plugin", "unknown"]);
   for (const o of PROMPT_ORIGINS) assert.equal(normalizeOrigin(o), o);
   for (const bad of [undefined, null, "", "USER", "human", "user ", 7, {}]) assert.equal(normalizeOrigin(bad), "unknown");
 });

@@ -15,8 +15,7 @@
 // EVERY job is `engine:"v2"` (opencode-v2-next, Stage C): a real V2 child
 // session, completing from the child's RAW execution outcome (observeRaw →
 // settleV2Job) and reporting exactly ONE result to its parent — as a V2
-// synthetic (N7) for an ordinary parent, or through promptDelivery + the CTO
-// admission redirect when the parent is the CTO conversation. observeEvent (the
+// synthetic (N7). observeEvent (the
 // lifecycle-adapted stream) is kept only to adopt background `task` subagents
 // and to find a pausing job's tool-step boundary. There is no other completion
 // path: a record with no `engine` can only be a leftover of a pre-C2 box and
@@ -254,12 +253,8 @@ function genId() {
  * omitted entirely when `worktree` is null (parent cwd was not a repo). Do not
  * add anything else and do not make it configurable.
  */
-export function buildJobPrompt({ prompt, worktree, branch, facts, ceilingMs, readOnly = false, allowPr = true, autonomy = "", specialist = false }) {
+export function buildJobPrompt({ prompt, worktree, branch, ceilingMs, readOnly = false, allowPr = true, autonomy = "", specialist = false }) {
   const head = String(prompt ?? "").trim();
-  const factsSection =
-    facts && String(facts).trim().length > 0
-      ? "\n\n---\nRelevant project context (from the CTO blackboard):\n" + String(facts).trim() + "\n"
-      : "";
   const limit = formatDuration(Number.isFinite(ceilingMs) && ceilingMs > 0 ? ceilingMs : DEFAULT_CEILING_MS);
   // A read-only job (an agent with isolation "none") changes nothing, so there is nothing to commit.
   const budget =
@@ -295,8 +290,7 @@ export function buildJobPrompt({ prompt, worktree, branch, facts, ceilingMs, rea
           : "When you are done, end with your answer: a short summary of what you found and recommend."
         : specialist
           ? "When you are done, write a short summary of what you changed and why."
-          : "When you are done, end with a short summary of what you changed and why.") +
-      factsSection
+          : "When you are done, end with a short summary of what you changed and why.")
     );
   }
   return (
@@ -315,8 +309,7 @@ export function buildJobPrompt({ prompt, worktree, branch, facts, ceilingMs, rea
         "Never merge, never force-push, and never touch any other checkout.\n\n") +
     autonomySection +
     budget +
-    (specialist ? "When you are done, write a short summary of what you changed and why." : "When you are done, end with a short summary of what you changed and why.") +
-    factsSection
+    (specialist ? "When you are done, write a short summary of what you changed and why." : "When you are done, end with a short summary of what you changed and why.")
   );
 }
 
@@ -961,7 +954,6 @@ export async function adoptExistingSession(input, deps = {}) {
         origin,
         link: null,
         actor: "user",
-        correlation: null,
         sweepAllowanceMs: null,
         permission: null,
         status: "running",
@@ -1125,7 +1117,7 @@ function unroutableError(structured, src) {
  * this wrapper THROWS `Error` with `.code = "no-healthy-endpoint"` and
  * `.excluded` (endpoint keys) so the caller fails its operation instead of
  * dispatching on a model the router knows is dead. startJob refuses the spawn
- * before any window exists; the CTO's defaultResolveModel lets it fail the run.
+ * before any window exists.
  *
  * @param {object} [input]
  * @param {object|null} [input.incumbent]  the model the code would have used today
@@ -1243,7 +1235,7 @@ export function chooseSubagentModel({
   console.log(describeDecision(decision, { surface: "sub", agent }));
   // BET-1535 (S3): a no-healthy-endpoint verdict is a typed failure, not a
   // model. It must reach the operation — the spawn refuses (before any window
-  // exists) and the CTO resolver fails the run — instead of silently
+  // exists) — instead of silently
   // substituting the incumbent (possibly the excluded endpoint) or the box
   // default. The never-throw contract covers routing EXCEPTIONS only (caught
   // above, incumbent returned); the verdict propagates as a typed error the
@@ -1303,9 +1295,7 @@ async function runAdmit(admit, jobs, ...extra) {
   }
 }
 
-// The job name — an explicit `name` (e.g. the work item's objective, so CTO
-// workers aren't all "you-are-the-implementation") wins over the first words of
-// the prompt.
+// The job name — an explicit `name` wins over the first words of the prompt.
 function jobNameFor(input, prompt) {
   return (typeof input?.name === "string" && slugifyProjectName(input.name.trim().split(/\s+/).slice(0, 6).join(" "))) ||
     deriveName(prompt);
@@ -1402,8 +1392,7 @@ async function prepareWorktree({ input, name, parentDirectory }, deps) {
  *        unmatchable value fails the delegation loudly naming candidates.
  *        `modelHint` — optional SUGGESTED model (same forms as `model`). Unlike
  *        `model` it does NOT switch Auto off: it is the router's incumbent, so
- *        usage-aware routing may replace it. Used by the CTO for models it
- *        chose itself (only a user-named model is passed as `model`).
+ *        usage-aware routing may replace it (only a user-named model is passed as `model`).
  *        `subagent_type` (BET-1275 11a) — the job's own intent declaration; Auto
  *        routing applies this agent's tier floor instead of a hardcoded
  *        "general". Absent/blank maps to "general".
@@ -1486,8 +1475,8 @@ export async function startJob(input, deps = {}) {
     requestedModel = `${deliverModel.providerID}/${deliverModel.modelID}`;
   }
 
-  // A model HINT (distinct from a named model): a caller's own suggestion —
-  // e.g. the CTO picking a worker model on its own initiative — that Auto
+  // A model HINT (distinct from a named model): a caller's own suggestion
+  // that Auto
   // routing may override. It is NOT the off switch. It becomes the router's
   // incumbent, so with routing off (or no survivor) the job runs on it exactly
   // as a named model would, and with routing on the usage-aware router decides
@@ -1613,7 +1602,7 @@ export async function startJob(input, deps = {}) {
 
   const effectiveModel = input?.model ? deliverModel : routedModel;
 
-  // Every job — the CTO's workers included — is a real V2 child session moved
+  // Every job is a real V2 child session moved
   // into its worktree, completing from raw execution outcomes.
   return wireResult(await startJobV2({ input, prompt, parentSessionID, parentDirectory, requestedModel, effectiveModel }, deps));
 }
@@ -2279,7 +2268,7 @@ async function withRunningJob(id, deps, fn, { allowPaused = false } = {}) {
 //
 // Then, for EVERY job (not only the Architect's), `afterJobEnded(job)` — the one hook a consumer such as the routines engine uses to settle a run
 // from its task. It runs here, after the Architect's proposals were released, because this is the one place both terminal paths
-// (`finishV2Job` and `stopJob`) go through; `onJobTerminal` is not that place (`stopJob` never calls it, and it runs before the release).
+// (`finishV2Job` and `stopJob`) go through.
 async function notifyJobEnded(job, deps) {
   if (job.requestTracking) {
     if (!deps.requestDelivery) throw new Error("Request evidence must be retained before the job result is delivered");
@@ -2374,10 +2363,7 @@ export async function stopJob(id, deps = {}, { error: stopError } = {}) {
  * force defaults to false. If gitRemoveWorktree returns {removed:false,
  * reason:"dirty"}, keep the worktree AND keep the job record, and return that
  * reason so the UI can explain it. The engine's own paths NEVER pass
- * force: true; the ONLY caller allowed to is the §12 CTO cleanup override
- * (ctoWorkTools workCleanup with overrideDirty:true — the user explicitly
- * accepted destroying uncommitted changes and the file list is preserved as
- * evidence first).
+ * force: true.
  */
 export async function deleteJob(id, deps = {}, opts = {}) {
   const { load = loadJobs } = deps;
@@ -2540,8 +2526,7 @@ async function cancelPendingHandoffOf(id, statuses, deps = {}) {
 
 /**
  * @returns {Promise<number>} the box-wide count of currently `running` jobs.
- * Paused jobs are excluded (they do not consume a cap slot). Exposed for the
- * CTO engine's own sub-cap accounting, which needs the global running read.
+ * Paused jobs are excluded (they do not consume a cap slot).
  */
 export async function runningJobCount(deps = {}) {
   const { load = loadJobs } = deps;
@@ -2696,15 +2681,14 @@ export async function resumeJob(id, deps = {}) {
 // ---------------------------------------------------------------------------
 // Boot reconciliation of pre-C2 records
 //
-// Before Stage C2 a CTO-dispatched job was a legacy record (no `engine`) that
+// Before Stage C2 a job was a legacy record (no `engine`) that
 // completed from the idle/busy event pairing — a path that no longer exists. A
 // box upgraded while one was unfinished leaves it in the store, once:
 //   • `running` → `failed: "interrupted by upgrade"`. Nothing can finish it any
 //     more, and its child may still be spending. It is made V2-shaped, its child
 //     interrupted, and it ends through the SAME terminal transition every job
 //     uses (finishV2Job) — so a Manta-owned job reports its one result to its
-//     parent exactly as before (through admission for the CTO conversation, N7
-//     otherwise), the CTO's work envelope hears its outcome (onJobTerminal), and
+//     parent exactly as before (N7), and
 //     the worktree is cleaned up like any finished job's.
 //   • `paused` → upgraded IN PLACE to a V2 paused record, so the user can still
 //     resume it (on the V2 path: a fresh child in the same worktree).
@@ -3363,7 +3347,6 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
   if (guardSkipped) return { ok: true, skipped: "guard" };
   if (paused) {
     pauseInterrupts.delete(paused.id);
-    await recordBudgetSpend(paused, deps); // outside the jobs lock (§17.14)
     // an Architect's round that is parked stops the trial runs it started (they cost money and hold a copy of a project), as when it ends
     if (paused.architect && typeof deps.onJobPaused === "function") {
       try {
@@ -3375,17 +3358,9 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
     return { ok: true, paused: true, status: "paused" };
   }
   if (!updated) return { ok: true, alreadyTerminal: true };
-  await recordBudgetSpend(updated, deps); // the final record catches the rest (§5.4)
   const endedAs = updated.status;
   if (segment) void deps.livenessLog.appendSegment(segment);
 
-  if (typeof deps.onJobTerminal === "function") {
-    try {
-      await deps.onJobTerminal(updated);
-    } catch (e) {
-      console.warn(`[delegate] onJobTerminal failed for ${updated.id}:`, e?.message ?? e);
-    }
-  }
   await notifyJobEnded(updated, deps);
   if (updated.childSessionID) {
     try {
@@ -3635,11 +3610,10 @@ export function buildResultSynthetic(job) {
  * steers a running parent turn), `resume:true`, the job's persisted
  * `completionMessageId` (a retry after an uncertain POST admits once). Marks the
  * record `delivered` on success and `abandoned` when the parent is gone (404);
- * any other failure leaves it `pending` for the next retry (sweep / boot). A CTO
- * conversation parent keeps the admission path (`deliver`), never N7.
+ * any other failure leaves it `pending` for the next retry (sweep / boot).
  */
 export async function deliverJobResult(id, deps = {}) {
-  const { load = loadJobs, postSynthetic, deliver, isCtoConversationSession } = deps;
+  const { load = loadJobs, postSynthetic } = deps;
   if (deliveringIds.has(id)) return { ok: true, skipped: "in-flight" };
   deliveringIds.add(id);
   try {
@@ -3652,53 +3626,6 @@ export async function deliverJobResult(id, deps = {}) {
     const markIfPending = (completionDelivery) =>
       patchJob(id, { completionDelivery }, deps, { onlyIf: (j) => j.completionDelivery === "pending" });
 
-    // Which route is decided from facts, never guessed: the CTO's tracked-work
-    // workers (correlation.kind "work") are dispatched with the CTO conversation
-    // as their completion parent, so they ALWAYS go through admission — even when
-    // classifying the session fails open (the conversation store unreadable),
-    // which would otherwise post their result straight into the CTO conversation
-    // past its admission queue. Anything else asks the classifier, and a
-    // classifier that cannot answer leaves the result pending for the next retry
-    // rather than risking the wrong route.
-    let cto = job.correlation?.kind === "work";
-    if (!cto) {
-      try {
-        cto = !!(await isCtoConversationSession?.(job.parentSessionID));
-      } catch (e) {
-        console.warn(`[delegate] could not classify the parent of ${id} (will retry):`, e?.message ?? e);
-        return { ok: false, error: String(e?.message ?? e) };
-      }
-    }
-    if (cto) {
-      // The CTO conversation keeps promptDelivery + its admission redirect. The
-      // job's persisted `completionMessageId` is the admission dedupe identity
-      // (`ctoKey`), so a retry of this very result — after a refusal, or a boot
-      // mid-delivery — is recognised and admitted once, whatever the text.
-      //
-      // Marking `delivered` after this call is safe because `deliver` NEVER
-      // rejects (promptDelivery.mjs: the redirect and every send failure are
-      // caught inside it) and says what happened in its RESULT: a redirect result
-      // means admission durably holds the result (queued, or already settled under
-      // that id, `deduped`); only an explicit refusal (`rejected`, or neither
-      // delivered nor queued) leaves the record `pending` for the next retry.
-      let outcome;
-      try {
-        outcome = await deliver?.({ sessionId: job.parentSessionID, text: buildCompletionText(job), ctoKey: job.completionMessageId });
-      } catch (e) {
-        console.warn(`[delegate] completion delivery failed for ${id}:`, e?.message ?? e);
-        return { ok: false, error: String(e?.message ?? e) };
-      }
-      if (outcome && (outcome.rejected === true || (outcome.delivered === false && outcome.queued === false && !outcome.deduped))) {
-        if (!loggedDeliveryFailures.has(id)) {
-          loggedDeliveryFailures.add(id);
-          console.warn(`[delegate] result delivery for ${id} to the CTO conversation was refused (will retry):`, outcome.error ?? "not queued");
-        }
-        return { ok: false, error: String(outcome.error ?? "not queued") };
-      }
-      loggedDeliveryFailures.delete(id);
-      await markIfPending("delivered");
-      return { ok: true, delivered: true };
-    }
     if (typeof postSynthetic !== "function") return { ok: false, error: "no synthetic poster" };
     try {
       await postSynthetic(job.parentSessionID, buildResultSynthetic(job));
@@ -3728,7 +3655,7 @@ export async function deliverJobResult(id, deps = {}) {
 /** Retry every result still `pending` (the sweeper tick and boot). Sequential; a failure never stops the rest. */
 export async function retryPendingDeliveries(deps = {}) {
   const { load = loadJobs } = deps;
-  if (typeof deps.postSynthetic !== "function" && typeof deps.deliver !== "function") return 0;
+  if (typeof deps.postSynthetic !== "function") return 0;
   const pending = (await load()).filter((j) => isTerminal(j) && j.completionDelivery === "pending");
   for (const j of pending) {
     try {
@@ -4503,7 +4430,6 @@ function continueRefusal(jobs, id, { prompt, sessionID }, deps) {
   const chain = typeof deps.replacementChain === "function" ? deps.replacementChain(job.parentSessionID) : null;
   const mine = typeof sessionID === "string" && !!sessionID && (sessionID === job.parentSessionID || (Array.isArray(chain) && chain.includes(sessionID)));
   if (!mine) return { ok: false, status: 403, error: "that job belongs to another session" };
-  if (job.correlation) return { ok: false, status: 403, error: "that job is managed by the CTO" };
   if (job.supersededBy && jobs.some((j) => j.id === job.supersededBy)) {
     const newest = newestRecordFor(jobs, job.childSessionID);
     const eligible = newest && newest.origin !== "observed" && completionOwnerOf(newest) === "manta";
@@ -4635,7 +4561,6 @@ async function continueJobRecord(id, input, deps) {
         ...inherited,
         ...(namedModel ? { model: `${namedModel.providerID}/${namedModel.modelID}`, requestedModel: `${namedModel.providerID}/${namedModel.modelID}` } : {}),
         ...livenessFieldsAtLaunch(baseCeiling),
-        budgetRecorded: null, // the successor's usage restarts at 0: so does its cursor
         id: genId(),
         attempt: (old.attempt ?? 1) + 1,
         continues: old.id,
@@ -4995,7 +4920,6 @@ export async function startCommandJob(input, deps = {}) {
       origin: "command",
       link: null,
       actor: "user",
-      correlation: null,
       sweepAllowanceMs: null,
       permission: null,
       status: "running",
@@ -5107,7 +5031,7 @@ function livenessFieldsAtLaunch(ceilingMs) {
 
 // ---- delegate jobs on V2 (Stage C1) ---------------------------------------
 //
-// Every job — the CTO's workers included — is a real V2
+// Every job is a real V2
 // child session: created under the parent with a client-minted id, moved into the
 // job's worktree, given a window, and sent its opening prompt. It completes from the
 // child's raw execution outcome (settleV2Job — the same evaluator B's wrapped runs
@@ -5359,7 +5283,6 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       origin: "delegate",
       link: input?.link ?? null,
       actor: input?.actor ?? "user",
-      correlation: input?.correlation ?? null,
       sweepAllowanceMs: input?.sweepAllowanceMs ?? null,
       permission: jobPermission,
       ...(specialist
@@ -5393,10 +5316,6 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       ...(input?.isolation === "worktree" || input?.isolation === "none" ? { isolation: input.isolation } : {}),
       ...(input?.requestedBy === "manta" ? { requestedBy: "manta" } : {}),
       ...(input?.allowPr === false ? { allowPr: false } : {}),
-      // Background work budget (spec 2026-11-17 §17.14): set for overnight dispatches (`actor:"cto"` alone does not
-      // identify them). The cursor is what has already been booked against the shared budget.
-      budgetWorkType: typeof input?.budgetWorkType === "string" && input.budgetWorkType ? input.budgetWorkType : null,
-      budgetRecorded: null,
       status: "running",
       activity: null,
       createdAt: t,
@@ -5544,8 +5463,7 @@ async function launchDelegate(job, deps) {
   // held back until the move has landed and that execution is over: otherwise its
   // outcome would read as the job finishing.
   // Where the child actually IS decides whether it needs moving: a parent that is
-  // not at the job's own directory (the CTO conversation, which sits wherever the
-  // CTO does, not in the repository a worker is dispatched into) puts it elsewhere.
+  // not at the job's own directory puts it elsewhere.
   const childDirectory = (typeof created?.directory === "string" && created.directory) || job.parentDirectory;
   const trimSlash = (d) => (d.length > 1 ? d.replace(/\/+$/, "") : d);
   if (job.executionDirectory && trimSlash(job.executionDirectory) !== trimSlash(childDirectory)) {
@@ -5908,7 +5826,7 @@ const modelStringOf = (m) => (m?.providerID && (m.id ?? m.modelID) ? `${m.provid
 
 /**
  * @param {object} deps readSession, listActiveIds, listProjects, listRawTimeline, load, now, plus
- *   the optional predicates isInternalSession / isCtoConversationSession / deferSettlement, and
+ *   the optional predicates isInternalSession / deferSettlement, and
  *   everything adoptExistingSession needs.
  * @returns {{ reconcile: () => Promise<{adopted:number}|{skipped:string}>, seenCount: () => number }}
  */
@@ -5966,7 +5884,7 @@ export function createActiveSessionReconciler(deps = {}) {
     // d. Manta's own helper sessions
     if (isMarkedInternal(session)) return skip(sid);
     try {
-      if ((await deps.isInternalSession?.(sid)) || (await deps.isCtoConversationSession?.(sid))) return skip(sid);
+      if (await deps.isInternalSession?.(sid)) return skip(sid);
     } catch {
       return false; // a provenance store that can't answer fails closed
     }
@@ -6346,95 +6264,6 @@ async function judgeLiveness(job, deps) {
   await endChild(res);
 }
 
-/**
- * How a job's tokens split when its cost is unknown or partial (so the budget cannot price them from the session's own
- * cost and the real per-kind split is not kept on the job). A tool-using agent session is dominated by cache reads
- * (the same context re-sent every step), which are billed at a tenth of the input rate: pricing a bare total 90/10
- * input/output (the budget's default for a size-only estimate) would charge several times what such a job costs.
- * The mix is an approximation, deliberately on the high side for output. Fractions sum to 1.
- */
-const BUDGET_PARTIAL_MIX = Object.freeze({ cacheRead: 0.9, cacheWrite: 0.05, output: 0.03, input: 0.02 });
-
-function estimateTokenKinds(total) {
-  const t = Math.max(0, Math.round(total));
-  const cacheRead = Math.round(t * BUDGET_PARTIAL_MIX.cacheRead);
-  const cacheWrite = Math.round(t * BUDGET_PARTIAL_MIX.cacheWrite);
-  const output = Math.round(t * BUDGET_PARTIAL_MIX.output);
-  return { input: Math.max(0, t - cacheRead - cacheWrite - output), output, cacheRead, cacheWrite };
-}
-
-const budgetBooking = new Map(); // jobId → the booking in flight (bookings of one job run one after another)
-
-/**
- * Book a job's spend against the shared background budget (spec 2026-11-17 §5.4, §17.14), INCREMENTALLY: the delta of
- * `jobProgress.usage` past the persisted cursor `budgetRecorded {tokens, usd}`. Only jobs started as budgeted work
- * (`budgetWorkType`, the overnight dispatches) are booked; any other job returns before the jobs lock is touched.
- * The delta is computed under the jobs lock, RECORDED outside it (record never throws), and the cursor is advanced
- * only AFTER the record — a crash in between re-books one delta on the next sweep rather than losing it. Bookings of
- * one job are serialised so a sweep and the terminal transition never read the same cursor.
- *   - Cost known and complete: the session's own cost is the money (`usd`, never negative); the tokens then only count
- *     against the plan windows, and the usd cursor moves to the new total.
- *   - Cost unknown or partial: no usd is booked and the usd cursor stays put; the tokens are priced by the budget from
- *     an estimated per-kind split (`BUDGET_PARTIAL_MIX`, cache-read weighted).
- * `inLedger: true`: the job's session persists, so the model ledger counts it. Never throws.
- */
-function recordBudgetSpend(job, deps) {
-  if (!job?.budgetWorkType || typeof deps.recordBackgroundUsage !== "function") return Promise.resolve();
-  const prev = budgetBooking.get(job.id) ?? Promise.resolve();
-  const run = prev.then(() => bookBudgetSpend(job.id, deps));
-  const tail = run.finally(() => {
-    if (budgetBooking.get(job.id) === tail) budgetBooking.delete(job.id);
-  });
-  budgetBooking.set(job.id, tail);
-  return run;
-}
-
-async function bookBudgetSpend(jobId, deps) {
-  const { load = loadJobs, save = saveJobs } = deps;
-  try {
-    const claim = await jobsLock.runExclusive(async () => {
-      const jobs = (await load()) ?? [];
-      const job = jobs.find((j) => j.id === jobId);
-      if (!job || !job.budgetWorkType) return null;
-      const usage = job.jobProgress?.usage ?? {};
-      const cursor = job.budgetRecorded ?? {};
-      const cursorTokens = Math.max(0, Number(cursor.tokens) || 0);
-      const cursorUsd = Math.max(0, Number(cursor.usd) || 0);
-      const tokens = Math.max(0, Math.round(Number(usage.tokens) || 0));
-      const cost = typeof usage.costUsd === "number" && Number.isFinite(usage.costUsd) ? usage.costUsd : null;
-      const complete = cost !== null && !usage.costPartial;
-      const dTokens = tokens - cursorTokens;
-      const dUsd = complete ? Math.max(0, cost - cursorUsd) : 0;
-      if (dTokens <= 0 && !(dUsd > 0)) return null;
-      return {
-        next: { tokens: Math.max(tokens, cursorTokens), usd: complete ? Math.max(cost, cursorUsd) : cursorUsd },
-        booking: {
-          workType: job.budgetWorkType,
-          model: job.launch?.model ?? job.requestedModel ?? job.model ?? null,
-          usage: complete ? Math.max(0, dTokens) : estimateTokenKinds(dTokens),
-          ...(complete ? { usd: dUsd } : {}),
-          inLedger: true,
-        },
-      };
-    });
-    if (!claim) return;
-    await deps.recordBackgroundUsage(claim.booking);
-    await jobsLock.runExclusive(async () => {
-      const jobs = (await load()) ?? [];
-      const idx = jobs.findIndex((j) => j.id === jobId);
-      if (idx === -1) return;
-      const cur = jobs[idx].budgetRecorded ?? {};
-      jobs[idx] = {
-        ...jobs[idx],
-        budgetRecorded: { tokens: Math.max(claim.next.tokens, Number(cur.tokens) || 0), usd: Math.max(claim.next.usd, Number(cur.usd) || 0) },
-      };
-      await save(jobs);
-    });
-  } catch (e) {
-    console.warn(`[delegate] booking ${jobId} against the background budget failed:`, e?.message ?? e);
-  }
-}
-
 /** Fold usage / the last-progress time / the file count into a running job's record (once a sweep, at most one write). */
 async function refreshJobProgress(job, deps) {
   const clock = deps.now ?? (() => Date.now());
@@ -6453,7 +6282,6 @@ async function refreshJobProgress(job, deps) {
     if (jp === cur.jobProgress && !lastChanged) return null;
     return { jobProgress: jp, ...(lastChanged ? { lastProgressAt: last } : {}) };
   });
-  await recordBudgetSpend(job, deps); // outside the jobs lock (§17.14)
 }
 
 async function sweepLiveness(skipIds, deps) {

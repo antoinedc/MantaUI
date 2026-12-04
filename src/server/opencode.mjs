@@ -322,8 +322,8 @@ export async function createSession({ directory, title = "", permission, metadat
   // An already-V2 ruleset (a session's own `permissions`, copied verbatim to a
   // child) wins over the Manta-spelled one.
   if (Array.isArray(permissions) && permissions.length > 0) body.permissions = permissions;
-  // P3a1 (unified-cto-spec §3.1): a free-form `metadata` object stamped at
-  // create — the role-session identity marker; it round-trips verbatim through
+  // A free-form `metadata` object stamped at
+  // create — a session identity marker; it round-trips verbatim through
   // GET /api/session/{id}. Only plain objects are forwarded.
   if (metadata !== undefined) {
     if (metadata === null || typeof metadata !== "object" || Array.isArray(metadata)) {
@@ -834,12 +834,12 @@ function fileInputs(attachments) {
  * session inbox and returns immediately; the response streams via the event
  * stream). The model/agent are session state in V2 (see syncSessionControls).
  *
- * `messageID` (P3a2, unified-cto-spec §8.3) is the caller-supplied identity:
+ * `messageID` is the caller-supplied identity:
  * opencode persists it verbatim as the user message id (V2 also treats it as an
  * idempotency key — re-posting the same id never enqueues twice), readable back
  * via getMessage/listMessages — the delivery receipt.
  *
- * `signal` (P3a2) bounds the call through the ACTUAL transport. Aborting the
+ * `signal` bounds the call through the ACTUAL transport. Aborting the
  * client request does NOT prove the server didn't accept; the admission layer
  * classifies an abort as uncertainty (unknown), never a refusal.
  *
@@ -910,8 +910,8 @@ export async function abortSession(sessionId, { signal } = {}) {
 /**
  * Interrupt with an explicit resume policy. `resume:true` is the USER's Stop:
  * V2 ends the turn, then runs pending STEERING input while queued prompts stay
- * parked. Every internal caller (seat retry, delegate pause, admission, usage
- * stop, CTO) keeps `abortSession` (resume=false).
+ * parked. Every internal caller (seat retry, delegate pause, usage
+ * stop) keeps `abortSession` (resume=false).
  * @param {string} sessionId
  * @param {{ resume?: boolean, signal?: AbortSignal }} [opts]
  */
@@ -1145,8 +1145,8 @@ export async function sessionExists(sessionId) {
 }
 
 /**
- * Read one session record with an EXPLICIT three-state outcome. The durable
- * CTO binding (ctoBinding.mjs) needs the distinction sessionExists collapses:
+ * Read one session record with an EXPLICIT three-state outcome. Callers that
+ * need the distinction sessionExists collapses read it here:
  * only a definitive 404 proves absence; anything else is "unknown" and must
  * never be read as "gone". Returns the FULL record (including `metadata`) so
  * callers can verify an identity marker stamped at create.
@@ -1508,13 +1508,13 @@ const DENY_ALL_TOOLS = Object.freeze([Object.freeze({ action: "*", resource: "*"
  * rather than error.
  *
  * Unlike generateText this runs a REAL session (an agent, tools, a pinned
- * model), which the Adaptive CTO's ephemeral sessions (BET-1378) and the W8
+ * model), which the background model runner's sessions (BET-1378) and the W8
  * health probes need — so it stays. It is the ONE create→prompt→poll→read→
  * delete primitive; a second copy must not be built.
  *
  * `onCreated(sid)` (optional) is awaited right AFTER create and BEFORE the
  * prompt is sent, so a caller that must track the session while it runs (the
- * CTO's `activeEphemeral` set, BET-1378) can record it before the model
+ * runner's `activeEphemeral` set, BET-1378) can record it before the model
  * starts, and clean it up in its own finally around this call.
  *
  * Parameters (one options object):
@@ -3402,10 +3402,8 @@ export async function listReferences() {
  * Invoke a slash command inside a session (POST /api/session/{id}/command
  * {name, text}); the expanded template arrives as the next user message.
  *
- * P3a3 (spec §8.3): the CTO admission queue admits slash commands too. V2's
- * command route takes no message id, so — unlike a prompt — a command carries
- * no delivery receipt; the admission engine's reconciliation treats it as
- * unknown (never resent), the safe direction.
+ * V2's command route takes no message id, so — unlike a prompt — a command
+ * carries no delivery receipt.
  *
  * `noSync` skips the model/agent sync (N2): a command whose definition always
  * runs in the background makes its own child session, and the parent's

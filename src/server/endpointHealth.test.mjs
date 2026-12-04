@@ -651,14 +651,13 @@ test("raiseSelfDoubtAlarm warns, naming every excluded candidate", async () => {
   });
 });
 
-test("a provider failure updates the state files and writes nothing to the former CTO ledger", async () => {
+test("a provider failure updates the state files", async () => {
   await withTmpDir("ep-health-", async (dir) => {
     const h = makeHarness(dir);
     await h.record(attempt({ endpointKey: "anthropic/claude-y", httpStatus: 404, attemptId: "gone" }));
     await h.engine.raiseSelfDoubtAlarm({ excluded: ["anthropic/claude-y"] });
     assert.equal(h.engine.register.endpoints["anthropic/claude-y"].notFound.reason.httpStatus, 404, "the register updated");
     assert.equal(JSON.parse(await readFile(h.attemptsPath, "utf-8")).endpoints["anthropic/claude-y"].attempts.length, 1, "the attempts store updated");
-    assert.equal(existsSync(statePath("cto", "ledger.jsonl")), false, "no activity-ledger row was written");
   });
 });
 

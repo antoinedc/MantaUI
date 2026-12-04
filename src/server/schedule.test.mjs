@@ -300,7 +300,6 @@ test("tick fires a job with no kind as prompt (regression for legacy store jobs)
   assert.deepEqual(h.promptSent[0], {
     sessionId: "ses_abc",
     text: "check the deploy",
-    ctoKey: "sched:legacy1:2026-08-18T09:01",
     coalesceKey: "sched:legacy1",
   });
   assert.equal(h.notifySent.length, 0);
@@ -367,39 +366,34 @@ test("tick fires a due recurring job and stamps lastFiredMinute", async () => {
   assert.deepEqual(h.sent[0], {
     sessionId: "ses_abc",
     text: "check the deploy",
-    ctoKey: "sched:job1:2026-06-20T15:05",
     coalesceKey: "sched:job1",
   });
   assert.equal(h.jobs.length, 1, "recurring job survives");
   assert.equal(h.jobs[0].lastFiredMinute, "2026-06-20T15:05");
 });
 
-test("fired prompt carries coalesceKey sched:<jobId> alongside the unchanged ctoKey", async () => {
+test("fired prompt carries coalesceKey sched:<jobId>", async () => {
   const now = localDate(2026, 6, 20, 15, 5);
   const h = harness([baseJob], now);
   const { tick } = createScheduler(h.deps);
   await tick();
   assert.equal(h.sent[0].coalesceKey, "sched:job1");
-  assert.equal(h.sent[0].ctoKey, "sched:job1:2026-06-20T15:05");
 });
 
-test("each firing minute carries a NEW ctoKey occurrence identity (same text never dedupes recurring fires)", async () => {
+test("every firing minute delivers again (the same text never dedupes recurring fires)", async () => {
   const now = localDate(2026, 6, 20, 15, 5); // matches */5
   const h = harness([{ ...baseJob, lastFiredMinute: "2026-06-20T15:00" }], now);
   const { tick } = createScheduler(h.deps);
   await tick();
-  assert.equal(h.sent[0].ctoKey, "sched:job1:2026-06-20T15:05");
-  // Advance one firing interval: same job, same prompt text — the identity
-  // must be the minute key, so a CTO-conversation delivery is a NEW
-  // occurrence (the content-hash defect made this fire once ever).
+  assert.equal(h.sent.length, 1);
+  // Advance one firing interval: same job, same prompt text — it fires again.
   const next = localDate(2026, 6, 20, 15, 10);
   h.deps.now = () => next;
   h.deps.load = async () => h.jobs.map((j) => ({ ...j }));
   const { tick: tick2 } = createScheduler(h.deps);
   await tick2();
   assert.equal(h.sent.length, 2);
-  assert.equal(h.sent[1].ctoKey, "sched:job1:2026-06-20T15:10");
-  assert.equal(h.sent[1].text, h.sent[0].text, "identical text, distinct occurrence identity");
+  assert.equal(h.sent[1].text, h.sent[0].text, "identical text, delivered again");
 });
 
 test("tick does NOT fire a job that isn't due this minute", async () => {
@@ -516,7 +510,6 @@ test("tick fires a job whose directory exists (regression)", async () => {
   assert.deepEqual(h.sent[0], {
     sessionId: "ses_abc",
     text: "check the deploy",
-    ctoKey: "sched:job1:2026-06-20T15:05",
     coalesceKey: "sched:job1",
   });
 });
@@ -572,7 +565,6 @@ test("tick processes a mix of live and dead-cwd jobs correctly", async () => {
   assert.deepEqual(h.sent[0], {
     sessionId: "ses_abc",
     text: "check the deploy",
-    ctoKey: "sched:live1:2026-06-20T15:05",
     coalesceKey: "sched:live1",
   });
   // Both jobs survive: live with stamped minute, dead auto-disabled.

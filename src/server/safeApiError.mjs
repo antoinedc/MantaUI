@@ -7,7 +7,7 @@
 // every respondJson(res, 500) site in index.mjs, splitting them by CONSUMER:
 //
 //   class 1 — routes whose 500 body can reach an END USER's screen (the chat
-//             panel's attachment chips, the CTO pane's toasts and load-error
+//             panel's attachment chips and load-error
 //             states, the iOS composer): the body carries a SAFE LITERAL and
 //             the underlying error goes to console.warn server-side with a
 //             `[api/<route>]` tag for log shipping. Every class-1 route MUST
@@ -29,8 +29,6 @@
 // review-visible event. Keep them human, reason-shaped (the calling UI
 // already prefixes the action, e.g. "Couldn't load the ledger: …").
 export const UPLOAD_SAFE_500_MESSAGE = "Couldn't save the upload on the box.";
-export const CTO_SAFE_500_MESSAGE =
-  "The box's assistant service hit an unexpected error.";
 // /hook/<token> is the ONE externally-reachable unauthenticated route: a
 // third-party forge sender reads the body. Refusal causes there carry
 // absolute box paths (review finding, P3a3 round 3).
@@ -42,7 +40,7 @@ export const HOOK_SAFE_500_MESSAGE = "The box could not process this webhook del
  *
  * @param {import("node:http").ServerResponse} res
  * @param {string} route  Short route tag for the console line only
- *                        (e.g. "cto/verdict", "upload"). Never sent.
+ *                        (e.g. "hook", "upload"). Never sent.
  * @param {string} userMessage  The safe literal body (see the constants).
  * @param {unknown} error  The caught underlying error (Error or thrown value).
  */

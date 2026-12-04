@@ -157,7 +157,6 @@ try {
       posted.push({ sid, body });
       return oc.postSynthetic(sid, body);
     },
-    isCtoConversationSession: async () => false,
     openCommandWindows: () => [],
     oc,
   });

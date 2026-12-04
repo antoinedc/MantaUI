@@ -380,7 +380,7 @@ test("newAttemptId returns unique ids", () => {
   assert.notEqual(newAttemptId(), newAttemptId());
 });
 
-test("settling a never-dispatched operation and sweeping abandoned ones writes nothing to the former CTO ledger", async () => {
+test("settling a never-dispatched operation and sweeping abandoned ones records the outcomes on the attempts store alone", async () => {
   const store = memoryStore();
   const { rec } = makeRecorder({ now: () => 1_000_000, store });
   await rec.beginOperation({ attemptId: "lost-1", operation: "triage", startedAt: 10, deadlineAt: 100 });
@@ -390,8 +390,6 @@ test("settling a never-dispatched operation and sweeping abandoned ones writes n
   const ops = (await store.load()).operations;
   assert.equal(ops.find((o) => o.attemptId === "lost-1").terminal.code, "no-healthy-endpoint");
   assert.equal(ops.find((o) => o.attemptId === "g-1").terminal.code, "abandoned");
-  await new Promise((resolve) => setTimeout(resolve, 50)); // a ledger append would have been fire-and-forget
-  assert.equal(existsSync(statePath("cto", "ledger.jsonl")), false, "no activity-ledger row was written");
 });
 
 // 2026-09-25: an ordinary session's 429 now feeds the health registers.

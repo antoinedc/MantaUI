@@ -405,7 +405,7 @@ const flushAll = async (h) => {
   await h.st.settleBackground();
 };
 
-function graphHarness({ projects, parents = {}, jobRecords = [], chains = {}, succ = {}, active = [], isCto, isInternal, links = {} } = {}) {
+function graphHarness({ projects, parents = {}, jobRecords = [], chains = {}, succ = {}, active = [], isInternal, links = {} } = {}) {
   const calls = { parent: [], changed: 0 };
   const clock = { t: 1_000_000 };
   const state = { projects, jobs: jobRecords, fail: false, links };
@@ -429,7 +429,6 @@ function graphHarness({ projects, parents = {}, jobRecords = [], chains = {}, su
     successorOf: (sid) => succ[sid] ?? null,
     linkOf: (sid) => state.links[sid],
     linkEndpoints: () => Object.entries(state.links).flatMap(([c, l]) => [c, l.parent].filter(Boolean)),
-    isCtoConversationSession: isCto,
     isInternalSession: isInternal,
     now: () => clock.t,
     // the session list is re-read at once, as index.mjs's syncState.refreshNow does
@@ -689,7 +688,6 @@ function treeHarness({ projects, sessions = {}, timelines = {}, jobRecords = [],
     linkOf: (sid) => state.links[sid],
     linkEndpoints: () => Object.entries(state.links).flatMap(([c, l]) => [c, l.parent].filter(Boolean)),
     pendingAskSessionIds: () => state.asks,
-    isCtoConversationSession: special?.cto,
     isInternalSession: special?.internal,
     chainOf: (sid) => chains[sid] ?? [sid],
     successorOf: (sid) => succ[sid] ?? null,
@@ -971,23 +969,20 @@ test("tree: a parent whose root lies in another project makes the child a root o
   assert.ok(!flatNodes(h.tree("p")).concat(flatNodes(h.tree("q"))).some((n) => n.key === "L"), "no project owns L's directory");
 });
 
-test("tree: exclusions — internal marker, the CTO conversation, a provenance-internal session never show; edges pass through them", async () => {
+test("tree: exclusions — internal marker and a provenance-internal session never show", async () => {
   const h = treeHarness({
     projects: [pj("p", [w(1, "D")])],
-    active: ["M", "C", "I", "K"],
+    active: ["M", "I"],
     sessions: {
       D: {},
       M: { directory: "/work/p", metadata: { manta: { internal: true } } },
-      C: { directory: "/work/p" },
       I: { directory: "/work/p" },
-      K: { directory: "/work/p", parentID: "C" },
     },
-    special: { cto: async (sid) => sid === "C", internal: async (sid) => sid === "I" },
-    jobRecords: [delegateRec("k", "K", "C", { tmuxSession: "p" })],
+    special: { internal: async (sid) => sid === "I" },
   });
   await h.boot();
-  assert.equal(show(h.tree()), "w1 v:K", "K (a job of the CTO conversation) is a root; C is not a row");
-  const failing = treeHarness({ projects: [pj("p", [w(1, "D")])], active: ["X"], sessions: { D: {}, X: { directory: "/work/p" } }, special: { cto: async () => { throw new Error("store down"); } } });
+  assert.equal(show(h.tree()), "w1", "neither M nor I is a row");
+  const failing = treeHarness({ projects: [pj("p", [w(1, "D")])], active: ["X"], sessions: { D: {}, X: { directory: "/work/p" } }, special: { internal: async () => { throw new Error("store down"); } } });
   await failing.boot();
   assert.equal(show(failing.tree()), "w1", "a provenance store that cannot answer fails closed");
 });
@@ -1222,7 +1217,6 @@ test("tree: production wiring supplies session reads, exclusions, pending asks a
     "readSession: (sid) => oc.readSession(sid)",
     "listRawTimeline: (sid, opts) => oc.listRawTimeline(sid, opts)",
     "isHandoffSuccessor: (sid) => handoffEngine.isSuccessor(sid)",
-    "isCtoConversationSession: (sid) => ctoConversation.isConversationSession(sid)",
     "isInternalSession: (sid) => isInternalSession(sid)",
     "pendingAskSessionIds: () => streamInterp.knownSessionIds()",
     "state?.questions?.length > 0 || state?.permissions?.length > 0",

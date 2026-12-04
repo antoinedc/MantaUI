@@ -10,7 +10,7 @@ import { createJsonStore, patchStore } from "./storeKit.mjs";
 export const INTERNAL_SESSIONS_PATH = statePath("internal-sessions.json");
 export const internalSessionsStore = createJsonStore("internal-sessions", INTERNAL_SESSIONS_PATH, { strict: true });
 
-// The store used to live in the former CTO folder. One-time, idempotent copy: when the new file does
+// The store used to live in the retired CTO feature's folder. One-time, idempotent copy: when the new file does
 // not exist yet and the old one does, the old bytes are copied over untouched (a corrupt file stays
 // corrupt, so the store keeps failing closed). Never overwrites an existing new file, never removes
 // the old one. Returns "copied" | "exists" | "absent".
@@ -36,16 +36,12 @@ export async function migrateLegacyInternalSessions({ from = LEGACY_INTERNAL_SES
   }
 }
 
-// What a tombstoned session resolves to. The values are what the CTO ingest still keys on until it is removed.
-const INTERNAL_OWNER = () => ({ owner: "cto", role: "cto_internal" });
-
 const generations = new WeakMap();
 export function createInternalSessions({ store = internalSessionsStore, now = Date.now, barrierMs = 250,
   readAttempts = 3 } = {}) {
   const creating = new Set();
   const internal = new Set();
-  const owners = new Map();
-  let snapshot, loading, projectsFlight;
+  let snapshot, loading;
 
   // ---- durable registration: group commit -------------------------------------------------------------------------
   // Every registration used to read and rewrite the WHOLE id list (287 KB at 7.5k ids). Registrations that arrive while
@@ -108,8 +104,8 @@ export function createInternalSessions({ store = internalSessionsStore, now = Da
   }
 
   // One read attempt: barrier on in-flight registrations (a read that precedes
-  // a still-queued registration could fail OPEN — classify a cto-internal
-  // session as a pipeline session — so the wait is load-bearing), then the
+  // a still-queued registration could fail OPEN — treat an internal
+  // session as a human one — so the wait is load-bearing), then the
   // shared load flight, then the writer/read generation check.
   async function readInternalSessionIdsOnce() {
     await bounded(Promise.all([...creating]));
@@ -158,28 +154,6 @@ export function createInternalSessions({ store = internalSessionsStore, now = Da
   async function isInternalSession(sid) {
     if (internal.has(sid)) return true;
     return (await internalSessionIds()).has(sid);
-  }
-
-  async function resolvePipelineSession(sessionID, listProjects) {
-    if (!sessionID) return { owner: "unknown" };
-    if (await isInternalSession(sessionID)) return INTERNAL_OWNER();
-    const cached = owners.get(sessionID);
-    if (cached && cached.until > now()) return cached.info;
-    if (!projectsFlight) projectsFlight = Promise.resolve().then(listProjects).finally(() => { projectsFlight = null; });
-    const projects = await bounded(projectsFlight);
-    if (await isInternalSession(sessionID)) return INTERNAL_OWNER();
-    let info = { owner: "unknown" };
-    for (const p of projects ?? []) {
-      const w = (p.windows ?? []).find((w) => w.opencodeSessionId === sessionID);
-      if (w) {
-        // A viewer window ("view") is the user's own: the CTO pipeline classifies it as user.
-        info = { owner: !w.owner || w.owner === "view" ? "user" : w.owner, project: p.tmuxSession, cwd: w.paneCurrentPath ?? p.defaultCwd };
-        break;
-      }
-    }
-    owners.set(sessionID, { info, until: now() + (info.owner === "unknown" ? 1000 : 5000) });
-    if (owners.size > 4096) owners.delete(owners.keys().next().value);
-    return info;
   }
 
   // ---- bounding the id list ---------------------------------------------------------------------------------------
@@ -257,7 +231,7 @@ export function createInternalSessions({ store = internalSessionsStore, now = Da
     return { checked: answers.size, removed: dropped.size };
   }
 
-  return { beginInternalSession, isInternalSession, resolvePipelineSession, internalSessionIds, noteDeleted, pruneOnce };
+  return { beginInternalSession, isInternalSession, internalSessionIds, noteDeleted, pruneOnce };
 }
 
-export const { beginInternalSession, isInternalSession, resolvePipelineSession, internalSessionIds, noteDeleted: noteInternalSessionDeleted, pruneOnce: pruneInternalSessions } = createInternalSessions();
+export const { beginInternalSession, isInternalSession, internalSessionIds, noteDeleted: noteInternalSessionDeleted, pruneOnce: pruneInternalSessions } = createInternalSessions();

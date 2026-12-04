@@ -25,10 +25,8 @@ const stubDeps = () => ({
 });
 
 const JOB_SID = "ses_job";
-const WORK_SID = "ses_work";
 const jobs = [
-  { id: "j1", name: "a", childSessionID: JOB_SID, parentSessionID: "ses_p", status: "running", model: null, activity: "x", correlation: null, attempt: 1, createdAt: 1 },
-  { id: "j2", name: "b", childSessionID: WORK_SID, parentSessionID: "ses_p", status: "running", model: null, activity: "y", correlation: { kind: "work" }, attempt: 1, createdAt: 1 },
+  { id: "j1", name: "a", childSessionID: JOB_SID, parentSessionID: "ses_p", status: "running", model: null, activity: "x", attempt: 1, createdAt: 1 },
 ];
 
 function rig({ cancelResult = { outcome: "cancelled" } } = {}) {
@@ -53,11 +51,6 @@ function rig({ cancelResult = { outcome: "cancelled" } } = {}) {
     setInboxDelivery: async (sid, id, d) => (log.push(["setInboxDelivery", sid, id, d]), { outcome: "changed" }),
   };
   const handoff = { admitPrompt: async (i) => (log.push(["admitPrompt", i]), { ok: true }), guardCommand: (sid) => ({ target: sid }) };
-  const ctoConversation = {
-    isConversationSession: async () => false,
-    admitDirect: async (i) => log.push(["admitDirect", i]),
-    admitCommand: async (i) => log.push(["admitCommand", i]),
-  };
   const delegateView = createDelegateView({
     loadJobs: async () => jobs,
     listProjects: async () => [],
@@ -73,7 +66,6 @@ function rig({ cancelResult = { outcome: "cancelled" } } = {}) {
     oc,
     streamInterp,
     handoff,
-    ctoConversation,
     delegate,
     delegateView,
     backgroundCommandNames: async () => new Set(), // never reach a live opencode
@@ -121,13 +113,11 @@ for (const [channel, argsFor, downstream] of GUARDED) {
     assert.deepEqual(log, [], "nothing reached the downstream fakes");
   });
 
-  test(`${channel}: an ordinary session and a work job reach the existing route`, async () => {
-    for (const sid of ["ses_ordinary", WORK_SID]) {
-      const { handlers, log } = rig();
-      const r = await call(handlers, channel, argsFor(sid));
-      assert.equal(r.status, 200, `${channel} ${sid}`);
-      assert.equal(log.filter((l) => downstream.includes(l[0])).length, 1, `${channel} ${sid}: downstream called once`);
-    }
+  test(`${channel}: an ordinary session reaches the existing route`, async () => {
+    const { handlers, log } = rig();
+    const r = await call(handlers, channel, argsFor("ses_ordinary"));
+    assert.equal(r.status, 200, channel);
+    assert.equal(log.filter((l) => downstream.includes(l[0])).length, 1, `${channel}: downstream called once`);
   });
 }
 
@@ -152,7 +142,6 @@ test("delegate:job-for-session answers the view for a job and {readOnly:false} o
   const a = await dispatch(handlers, "delegate:job-for-session", [{ sessionId: JOB_SID }]);
   assert.equal(a.readOnly, true);
   assert.equal(a.job.id, "j1");
-  assert.deepEqual(await dispatch(handlers, "delegate:job-for-session", [{ sessionId: WORK_SID }]), { readOnly: false });
   assert.deepEqual(await dispatch(handlers, "delegate:job-for-session", [{ sessionId: "nope" }]), { readOnly: false });
   await assert.rejects(dispatch(handlers, "delegate:job-for-session", [{}]), /sessionId is required/);
 });

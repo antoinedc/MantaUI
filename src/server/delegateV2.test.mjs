@@ -45,7 +45,7 @@ function world({ parent = {}, jobs: seed = [] } = {}) {
   const jobs = seed.map((j) => ({ ...j }));
   const saves = [];
   const published = [];
-  const calls = { create: [], run: [], window: [], kill: [], del: [], synth: [], deliver: [], stamp: [] };
+  const calls = { create: [], run: [], window: [], kill: [], del: [], synth: [], stamp: [] };
   const sessions = new Map();
   const active = new Set();
   const inboxes = new Map();
@@ -53,7 +53,7 @@ function world({ parent = {}, jobs: seed = [] } = {}) {
   const messages = new Map(); // sid -> [{info, parts}] (for the result text)
   const windows = [{ index: 0, opencodeSessionId: PARENT, paneCurrentPath: "/repo" }];
   const fail = { create: null, run: null, synth: null, readSession: null };
-  const state = { now: T0, nextWindow: 5, cto: false, openWindows: [] };
+  const state = { now: T0, nextWindow: 5, openWindows: [] };
 
   sessions.set(PARENT, {
     id: PARENT,
@@ -114,8 +114,6 @@ function world({ parent = {}, jobs: seed = [] } = {}) {
       calls.synth.push({ sid, body });
       if (fail.synth) throw fail.synth;
     },
-    deliver: async (a) => calls.deliver.push(a),
-    isCtoConversationSession: async () => state.cto,
     listMessages: async (sid) => messages.get(sid) ?? [],
     clearProgress: async () => {},
     openCommandWindows: () => state.openWindows,
@@ -529,18 +527,6 @@ test("a 404 from the parent marks the result abandoned (no retry, prunable)", as
   assert.equal(w.calls.synth.length, 1, "stopped retrying");
 });
 
-test("the CTO conversation as parent never gets N7: it keeps promptDelivery", async () => {
-  const w = world();
-  w.state.cto = true;
-  const job = seedWrapped(w);
-  await finishV2Job(w.job(job.id), "failed", "boom", w.deps);
-  assert.equal(w.calls.synth.length, 0);
-  assert.equal(w.calls.deliver.length, 1);
-  assert.equal(w.calls.deliver[0].sessionId, PARENT);
-  assert.match(w.calls.deliver[0].text, /Error: boom/);
-  assert.equal(w.job(job.id).completionDelivery, "delivered");
-});
-
 test("completionOwner opencode: Manta NEVER posts a result and never marks anything pending", async () => {
   const w = world();
   const job = seedWrapped(w, { completionOwner: "opencode", origin: "command", submittedAt: null, completionMessageId: null });
@@ -550,7 +536,6 @@ test("completionOwner opencode: Manta NEVER posts a result and never marks anyth
   assert.equal(w.job(job.id).completionDelivery, null);
   assert.equal(w.job(job.id).completionMessageId, null);
   assert.equal(w.calls.synth.length, 0);
-  assert.equal(w.calls.deliver.length, 0);
   await retryPendingDeliveries(w.deps);
   assert.equal(w.calls.synth.length, 0);
 });
@@ -561,7 +546,7 @@ test("stopping an opencode-owned job posts nothing either (opencode reports its 
   const res = await stopJob(job.id, w.deps);
   assert.equal(res.ok, true);
   assert.equal(w.job(job.id).status, "stopped");
-  assert.equal(w.calls.synth.length + w.calls.deliver.length, 0);
+  assert.equal(w.calls.synth.length, 0);
 });
 
 test("first terminal transition wins: stop, then a late raw outcome → one stopped result, no second", async () => {
@@ -1008,7 +993,7 @@ test("an adopted native-command row completes from the raw outcome (no result or
   await engine.observeRaw(rawExec("session.execution.succeeded", "ses_nat"));
   const j = w.jobs.find((x) => x.childSessionID === "ses_nat");
   assert.equal(j.status, "done");
-  assert.equal(w.calls.synth.length + w.calls.deliver.length, 0);
+  assert.equal(w.calls.synth.length, 0);
   assert.equal(w.calls.kill.length, 0, "adoption never created a window");
   assert.equal(j.cleanedUp, true);
 });

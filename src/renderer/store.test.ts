@@ -1259,7 +1259,7 @@ describe("applyConfig cacheTtl coercion", () => {
   });
 });
 
-// Full-pane views (CTO, Routines) close on ANY navigation, including onto the session
+// Full-pane views (Routines, Agents) close on ANY navigation, including onto the session
 // that was already active — so every navigation bumps navSeq, even a no-op selection.
 describe("navSeq", () => {
   it("bumps on setActive (also onto the already-active window), createDraft and setActiveDraft", () => {

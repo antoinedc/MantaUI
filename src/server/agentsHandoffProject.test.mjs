@@ -83,7 +83,6 @@ async function fixture({ makeDelegate, isGitRepo, requestDelivery } = {}) {
     tmux: { listProjects: async () => [], newWindow: async () => ({ windowIndex: 3 }), newSession: async () => ({ windowIndex: 0 }), restampSessionId: async () => {} },
     registry: projectRegistry(world),
     jobSessionState: async (sid, o) => (typeof delegate.jobSessionState === "function" ? delegate.jobSessionState(sid, o) : "none"), // the real delegate answers for a job's session
-    isCtoSessionStrict: async () => false,
     configGet: async () => ({ chatAutoAllow: true }),
     autonomyPolicy: async () => MODES.balanced,
     listApprovedModels: async () => ["anthropic/claude-sonnet-5-5"],
@@ -433,8 +432,6 @@ function realDelegate({ home, folders, world }, opts) {
     sendChildPrompt: async (i) => void rec.send.push(i),
     deleteSession: async (sid) => (rec.del.push(sid), sessions.delete(sid)),
     postSynthetic: async () => {},
-    deliver: async () => undefined,
-    isCtoConversationSession: async () => false,
     listMessages: async () => [],
     clearProgress: async () => {},
     openCommandWindows: () => [],

@@ -282,11 +282,11 @@ export function parseSessions(sessStdout, winStdout, owned = new Set()) {
       // absolute path is stamped on `@manta-worktree-path`. Empty/null = not
       // a worktree window — clean-on-close must skip it.
       worktreePath: wtRaw ? wtRaw : null,
-      // @manta-owner — who owns this window: "user", "cto", "job" or "view" (a
+      // @manta-owner — who owns this window: "user", "job" or "view" (a
       // window opened only to look at a session; the box closes it once the
       // session finishes, until the user types into it). Absent (nothing stamped
       // it) or unrecognized ⇒ "user"; never backfilled. Only delegate.mjs stamps
-      // "job" and only sessions:materialize stamps "view"; nothing stamps "cto" yet.
+      // "job" and only sessions:materialize stamps "view".
       owner: resolveOwner(ownerRaw),
       // @manta-view-armed — a viewer window (owner "view") has been seen with work in its session; only an armed
       // window is ever closed by the box. Survives a restart because it lives on the window.
@@ -301,12 +301,12 @@ export function parseSessions(sessStdout, winStdout, owned = new Set()) {
 
 // Resolve a window's `@manta-owner` stamp to a canonical owner value. The
 // option is absent until something explicitly stamps it (delegate.mjs stamps
-// "job"; nothing stamps "cto" yet), so empty / unrecognized values fall back
+// "job"), so empty / unrecognized values fall back
 // to "user" rather than erroring or backfilling the option. Pure + exported
 // for tests.
 export function resolveOwner(raw) {
   const v = typeof raw === "string" ? raw.trim() : "";
-  return v === "cto" || v === "job" || v === "view" ? v : "user";
+  return v === "job" || v === "view" ? v : "user";
 }
 
 // True iff a tmux invocation failed because there is genuinely no tmux server
@@ -849,15 +849,14 @@ export async function stampWorktreePath(sessionName, windowIndex, path) {
 
 /**
  * Stamp (or update) the @manta-owner user-option on a tmux window — which
- * actor owns the window: "user", "cto", "job" or "view". Mirrors the
+ * actor owns the window: "user", "job" or "view". Mirrors the
  * restampSessionId pattern with its own option name so the stamps never
  * collide. Absent option ⇒ "user" (see resolveOwner); nothing backfills it.
- * delegate.mjs stamps "job" on the windows it creates; nothing stamps "cto"
- * yet, so "cto" is reserved for future use.
+ * delegate.mjs stamps "job" on the windows it creates.
  *
  * @param {string} sessionName
  * @param {number} windowIndex
- * @param {"user"|"cto"|"job"|"view"} owner
+ * @param {"user"|"job"|"view"} owner
  */
 export async function stampOwner(sessionName, windowIndex, owner) {
   await setWindowOption(sessionName, windowIndex, "@manta-owner", owner);

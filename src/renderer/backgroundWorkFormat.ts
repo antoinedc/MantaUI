@@ -1,6 +1,6 @@
 // Pure copy + formatting for the background work budget (spec 2026-11-17-background-work-budget.md
-// §10, with §17.20/§17.21, and the follow-ups spec §2): the Settings card, the one-line status in the Knowledge card and the CTO
-// pane, and the CTO thrifty banner all speak through these helpers, so the words never drift.
+// §10, with §17.20/§17.21, and the follow-ups spec §2): the Settings card, and the one-line status in the Knowledge card
+// all speak through these helpers, so the words never drift.
 
 import { formatTokens } from "../shared/formatTokens.mjs";
 import type {
@@ -39,7 +39,7 @@ export const LEVEL_SHARES: Readonly<Record<"light" | "normal", { weekly: number;
 /** Help under the override, quoting the CURRENT level's shares. */
 export const runWhenBusyHelp = (level: "light" | "normal"): string =>
   `Background work still stays within its share (${LEVEL_SHARES[level].weekly}% of a week and ${LEVEL_SHARES[level].short}% of a 5-hour window on ${levelLabel(level)}), but no longer waits when your own usage is high.`;
-/** What the Knowledge card, the CTO pane and the Settings card call themselves in a paused sentence. */
+/** What the Knowledge card and the Settings card call themselves in a paused sentence. */
 export const DEFAULT_SUBJECT = "Background work";
 
 // ---- the cap input ----------------------------------------------------------------------------
@@ -203,7 +203,7 @@ export type CopyContext = {
   dailyCapUsd: number;
   now?: number;
   fmt?: TimeFormat;
-  /** Who is waiting: "Knowledge", "The CTO" or the default "Background work". */
+  /** Who is waiting: "Knowledge" or the default "Background work". */
   subject?: string;
   /** The subject reads as a plural ("Larger jobs are waiting"). */
   plural?: boolean;
@@ -297,8 +297,6 @@ const WORK_LABELS: Record<string, string> = {
   "knowledge-trial": "Skill trial",
   "knowledge-actions": "Project action pages",
   "agent-learning": "Learning from corrections",
-  "cto-overnight": "Overnight work",
-  "cto-backfill": "History backfill",
 };
 
 export function workTypeLabel(workType: string): string {
@@ -345,7 +343,7 @@ export function statusRows(status: BudgetStatus, now: number = Date.now(), fmt: 
 }
 
 /**
- * The one-line status the Knowledge card and the CTO pane show: the first refusal in words (the subject is who is
+ * The one-line status the Knowledge card shows: the first refusal in words (the subject is who is
  * waiting), else the usage in plan or dollar terms. Null when the status has nothing to say (no providers).
  */
 export function summaryLine(status: BudgetStatus, subject: string = DEFAULT_SUBJECT, now: number = Date.now(), fmt: TimeFormat = {}): StatusRow | null {
@@ -366,35 +364,6 @@ export function summaryLine(status: BudgetStatus, subject: string = DEFAULT_SUBJ
   return bits.length > 0 ? { id: "usage", tone: "info", text: bits.join(" · ") } : null;
 }
 
-/** The refusal behind the CTO's thrifty mode, in words: a cap refusal when there is one, else the first refusal. */
-export function thriftyReasonText(status: BudgetStatus | null, subject: string = DEFAULT_SUBJECT, now: number = Date.now(), fmt: TimeFormat = {}): string | null {
-  if (!status) return null;
-  const cap = status.dailyCapUsd;
-  const candidates: { p: BudgetPaused; plan?: BudgetPlanStatus }[] = [];
-  if (status.payg.paused) candidates.push({ p: status.payg.paused });
-  for (const plan of status.plans) if (plan.paused) candidates.push({ p: plan.paused, plan });
-  const pick = candidates.find((c) => c.p.reason === "usd-cap" || c.p.reason === "level-cap") ?? candidates[0];
-  return pick ? pausedCopy(pick.p, { plan: pick.plan, dailyCapUsd: cap, now, fmt, subject }) : null;
-}
-
-const THRIFTY_GENERIC = "The CTO is limiting background work to stay inside its budget.";
-
-/**
- * The thrifty banner's sentence. The budget's own words only when the CTO went thrifty because the budget refused a call
- * (`cap_hit`) AND that refusal still stands; a watchdog thrifty, an older box (no reason), an unreadable budget or a
- * cause that has cleared all get the generic line — a refusal that is not the cause must not be shown as the cause.
- */
-export function thriftyBannerText(
-  thriftyReason: string | null | undefined,
-  status: BudgetStatus | null,
-  subject: string = DEFAULT_SUBJECT,
-  now: number = Date.now(),
-  fmt: TimeFormat = {},
-): string {
-  if (thriftyReason !== "cap_hit") return THRIFTY_GENERIC;
-  return thriftyReasonText(status, subject, now, fmt) ?? THRIFTY_GENERIC;
-}
-
 /** The work types of each subsystem (the server's WORK_CLASS keys, partitioned): not every one shares a name prefix. */
 export const KNOWLEDGE_WORK_TYPES: readonly string[] = [
   "knowledge-capture",
@@ -406,11 +375,10 @@ export const KNOWLEDGE_WORK_TYPES: readonly string[] = [
   "knowledge-trial",
   "knowledge-actions",
 ];
-export const CTO_WORK_TYPES: readonly string[] = ["cto-ambient", "cto-overnight", "cto-backfill"];
 /** The agents' own background work: an Architect's trial runs of a drafted agent, and the reading of a finished task for the user's corrections (Architect v2). */
 export const AGENT_WORK_TYPES: readonly string[] = ["agent-trial", "agent-learning"];
 
-/** "Knowledge work today: 14 calls · 1.2M tokens" for the given work types (KNOWLEDGE_WORK_TYPES / CTO_WORK_TYPES). */
+/** "Knowledge work today: 14 calls · 1.2M tokens" for the given work types (KNOWLEDGE_WORK_TYPES / AGENT_WORK_TYPES). */
 export function shareLine(status: BudgetStatus, workTypes: readonly string[], noun: string): string | null {
   const mine = status.byWork.filter((w) => workTypes.includes(w.workType));
   const calls = mine.reduce((n, w) => n + (Number(w.calls) || 0), 0);

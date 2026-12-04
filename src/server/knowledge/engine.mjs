@@ -2,7 +2,7 @@
 // every foundation module, owns the lifecycle and the pollers, and exposes the
 // operations the HTTP routes and RPC channels call.
 //
-// INDEPENDENT of the CTO engine (`ctoEnabled`): its own settings, budget, pollers.
+// its own settings, budget, pollers.
 // Without Node 24 (`node:sqlite`) the subsystem is off and says why (`status()`).
 //
 // The layers built on top of this foundation (curator, capture, correction detector,
@@ -56,7 +56,6 @@ const disabled = (reason = "Shared knowledge is off.") => new KnowledgeError("di
  *   config {get(), update(patch)}            local.configGet / configUpdate
  *   dir, git, importSqlite, now, log
  *   getSession(id) → session|null            {directory, parentID, agent, metadata, projectID}
- *   isCtoSession(id) → boolean               ctoConversation.isConversationSession
  *   listSessionsPage({afterId, limit})       history backfill source (default: opencode's session_v2)
  *   searchTranscripts({query, directories, anyTerms, limit}) → {hits, truncated}   [INTEGRATION: transcriptSearchIndex]
  *   isManagedSession(sessionID) → boolean   a session that is the child of a Manta-owned background job (never inherits its parent's project)
@@ -73,7 +72,7 @@ const disabled = (reason = "Shared knowledge is off.") => new KnowledgeError("di
  *   secretValues() / loadLint()              secret scanner overrides (tests)
  *   fireNotify({message, title, tag})        push.fireNotify
  *   estimateTokens(text)                     default: backgroundModelRunner.estimateTokens
- *   runEphemeral / resolveModelForClass      the CTO task-class runner, carried for the curator [INTEGRATION: runner]
+ *   runEphemeral / resolveModelForClass      the background model runner, carried for the curator [INTEGRATION: runner]
  *
  * The curator layer (curator.mjs, tidy.mjs, undo.mjs, globalBlock.mjs) is wired here. Each part is OFF when
  * its dep is absent and `status().parts` says so — never a crash:
@@ -88,7 +87,7 @@ const disabled = (reason = "Shared knowledge is off.") => new KnowledgeError("di
  *   refResolves(ref) → boolean|null          tidy re-verification override (default: messages, pages and files)
  *   curatorMs                                curator poll interval (default 60 s)
  *   createParts(foundation) → parts          wiring.mjs `createKnowledgeParts` bound to its collaborators: capture,
- *                                            corrections, repoWriter, skills + trial, blackboard import, weekly notice
+ *                                            corrections, repoWriter, skills + trial, weekly notice
  */
 export function createKnowledgeEngine(deps = {}) {
   const { config } = deps;
@@ -178,7 +177,7 @@ export function createKnowledgeEngine(deps = {}) {
         },
       });
       const changes = createChangeLog({ state, now });
-      const sessionMap = createSessionMap({ state, registry, getSession: deps.getSession, isCtoSession: deps.isCtoSession, isManagedSession: deps.isManagedSession, listSessionsPage: deps.listSessionsPage ?? defaultListSessionsPage, now, log });
+      const sessionMap = createSessionMap({ state, registry, getSession: deps.getSession, isManagedSession: deps.isManagedSession, listSessionsPage: deps.listSessionsPage ?? defaultListSessionsPage, now, log });
       const queue = createQueue({
         state,
         scanner,
@@ -205,7 +204,6 @@ export function createKnowledgeEngine(deps = {}) {
         settings,
         estimateTokens,
         getSession: deps.getSession,
-        isCtoSession: deps.isCtoSession,
         isActive: async () => {
           const e = await enabledState();
           return e.enabled && !e.observeOnly;
@@ -219,7 +217,7 @@ export function createKnowledgeEngine(deps = {}) {
       const pageIndex = createPageIndex({ state, store, now });
       const search = createSearch({ state, store, registry, sessionMap, settings, searchTranscripts: deps.searchTranscripts, readMessages: deps.readMessages, scanner });
       const briefingsDir = join(dir, ".briefings");
-      // The parts on top of the foundation (capture, corrections, repository writes, skills, blackboard import,
+      // The parts on top of the foundation (capture, corrections, repository writes, skills,
       // the weekly notice): built by the composition root's factory from the handles that exist only now.
       const parts =
         deps.createParts?.({ state, store, registry, sessionMap, queue, budget, changes, scanner, settings, git, dir, now, log, isKnowledgeRunActive: () => c?.layer?.curator.isBusy() === true }) ?? null;
@@ -583,15 +581,6 @@ export function createKnowledgeEngine(deps = {}) {
     refreshDerived: scheduleDerived,
     settings,
     deps,
-    /** The live `cto_fact` mirror (§5.4): enqueue the proposal as a note. Never throws. */
-    mirrorCtoFact: async (fact) => {
-      try {
-        await ready();
-        return c?.parts ? await c.parts.mirrorCtoFact(fact) : { enqueued: false, reason: "off" };
-      } catch {
-        return { enqueued: false, reason: "failed" };
-      }
-    },
     /** Run one curator batch for a project now (the same path the timer takes). */
     async runCurator(slug, opts) {
       const ctx = await requireOn();

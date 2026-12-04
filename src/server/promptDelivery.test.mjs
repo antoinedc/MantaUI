@@ -314,7 +314,7 @@ test("15. incident: 25 deliveries with one coalesceKey → one waiting item (new
   const results = [];
   for (let i = 0; i < 25; i++) {
     results.push(
-      await engine.deliver({ sessionId: "s1", text: `tick ${i}`, coalesceKey: "sched:j1", ctoKey: `sched:j1:${i}` }),
+      await engine.deliver({ sessionId: "s1", text: `tick ${i}`, coalesceKey: "sched:j1" }),
     );
   }
   assert.deepEqual(results[0], { delivered: false, queued: true });
@@ -515,7 +515,6 @@ test("22e. stale sweep with an empty queue still releases the busy mark", async 
   time.advance(601_000);
   await engine.sweepStale();
   assert.equal(engine.isBusy("s1"), false);
-  assert.equal(engine.anyBusy(), false);
 });
 
 test("23. no getSessionStatus injected → sweep is a no-op and nothing throws", async () => {
@@ -589,7 +588,6 @@ test("26. F3: session.deleted clears busy, queue, awaiting-start and its timer",
     assert.equal(time.pendingTimeouts(), 1);
     engine.observeEvent({ type: "session.deleted", properties: shape });
     assert.equal(engine.isBusy("s1"), false);
-    assert.equal(engine.anyBusy(), false);
     assert.equal(time.pendingTimeouts(), 0);
     boundary(engine, "s1");
     await tick();
@@ -609,19 +607,6 @@ test("27. resolveTarget: a delivery to a replaced session is keyed by, sent to a
   assert.equal(engine.isBusy("old"), false);
   // an unredirected delivery keeps the historical result shape (no deliveredTo)
   assert.deepEqual(await engine.deliver({ sessionId: "other", text: "x" }), { delivered: true, queued: false });
-});
-
-test("28. resolveTarget runs before the cto redirect", async () => {
-  const seen = [];
-  const { engine } = makeEngine({
-    resolveTarget: () => ({ target: "live" }),
-    redirect: async (a) => {
-      seen.push(a.sessionId);
-      return null;
-    },
-  });
-  await engine.deliver({ sessionId: "dead", text: "x" });
-  assert.deepEqual(seen, ["live"]);
 });
 
 test("29. an item queued under a session that is replaced while it waits is re-keyed to the live session at drain time", async () => {

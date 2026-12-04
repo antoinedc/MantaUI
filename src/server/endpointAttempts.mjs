@@ -304,7 +304,7 @@ export function createEndpointAttemptRecorder({
 }
 
 // An ordinary session's failed assistant turn → a provider attempt for the
-// health registers (2026-09-25: a CTO turn 429'd 37 times on an exhausted
+// health registers (2026-09-25: an agent turn 429'd 37 times on an exhausted
 // plan, and the registers — fed only by the server's own internal runs —
 // still reported the endpoint healthy). Only account-level refusals (402
 // out of credit, 429 usage/rate limit) are folded; anything else is left to

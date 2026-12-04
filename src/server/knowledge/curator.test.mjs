@@ -379,7 +379,7 @@ test("rule changes that were applied but not yet handed to the repository surviv
   await r.engine.stop();
 });
 
-test("the engine's own timer runs the curator (independent of the CTO engine) and stop() waits for a batch in flight", async () => {
+test("the engine's own timer runs the curator and stop() waits for a batch in flight", async () => {
   const r = await rigWith({ over: { curatorMs: 25 }, runner: async (_a, _c, rig) => (await new Promise((res) => setTimeout(res, 60)), rig.decide([])) });
   const slug = await r.slugOf("ses_one");
   for (let i = 0; i < 5; i++) await r.note(slug, "ses_one", "howto", `timer fact ${i}`, [`msg:ses_one/msg_${i + 1}`]);

@@ -55,7 +55,7 @@ import { previousEntryLabel, type PreviousSessionEntry } from "./handoff";
 
 // Auto-handoff wiring for the header (spec §9): the "Hand off" button in the
 // context popover and the "Previous sessions" group in the ⋯ menu. Optional so
-// callers that have no handoff (tests, the CTO surface) render byte-identically.
+// callers that have no handoff (tests) render byte-identically.
 export interface SessionHeaderHandoff {
   previous: PreviousSessionEntry[];
   onOpenPrevious: (id: string) => void;

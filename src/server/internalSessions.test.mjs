@@ -14,7 +14,7 @@ import {
   LEGACY_INTERNAL_SESSIONS_PATH,
 } from "./internalSessions.mjs";
 
-test("durable production store excludes late internal events after restart despite a user tmux match", async () => {
+test("durable production store still knows an internal session after a restart", async () => {
   const first = createInternalSessions();
   await first.beginInternalSession()("restart-internal");
   const child = execFileSync(process.execPath, ["--input-type=module", "-e", `
@@ -23,8 +23,7 @@ test("durable production store excludes late internal events after restart despi
   `], { encoding: "utf8" });
   assert.equal(child.trim(), "true", "a new process loads durable provenance without memory caches");
   const restarted = createInternalSessions();
-  const projects = async () => [{ tmuxSession: "work", windows: [{ opencodeSessionId: "restart-internal", owner: "user" }] }];
-  assert.equal((await restarted.resolvePipelineSession("restart-internal", projects)).owner, "cto");
+  assert.equal(await restarted.isInternalSession("restart-internal"), true);
 });
 
 test("concurrent durable writers preserve all IDs and persistence failure prevents successful creation", async () => {
@@ -38,15 +37,13 @@ test("concurrent durable writers preserve all IDs and persistence failure preven
   await assert.rejects(broken.beginInternalSession()("failed-write"), /disk-full/);
 });
 
-test("corrupt provenance after restart fails closed instead of returning human ownership", async () => {
+test("corrupt provenance after restart fails closed instead of answering \"not internal\"", async () => {
   const prior = await internalSessionsStore.load();
   try {
     await writeFile(internalSessionsStore.path, "not-json", { mode: 0o600 });
     assert.throws(() => internalSessionsStore.loadSync());
     const restart = createInternalSessions();
-    await assert.rejects(restart.resolvePipelineSession("late", async () => {
-      assert.fail("must not consult tmux when provenance is unreadable");
-    }));
+    await assert.rejects(restart.isInternalSession("late"));
   } finally { await internalSessionsStore.save(prior); }
 });
 
@@ -124,20 +121,8 @@ test("BET-1541: a genuinely stuck store fails closed within the retry budget", a
   }
 });
 
-test("a viewer window (owner view) is the user's own for the pipeline; job / unstamped keep their meaning", async () => {
-  const is = createInternalSessions();
-  const projects = async () => [{ tmuxSession: "work", windows: [
-    { opencodeSessionId: "viewed", owner: "view" },
-    { opencodeSessionId: "jobbed", owner: "job" },
-    { opencodeSessionId: "bare" },
-  ] }];
-  assert.equal((await is.resolvePipelineSession("viewed", projects)).owner, "user");
-  assert.equal((await is.resolvePipelineSession("jobbed", projects)).owner, "job");
-  assert.equal((await is.resolvePipelineSession("bare", projects)).owner, "user");
-});
-
 // ---------------------------------------------------------------------------
-// The store moved out of the former CTO folder: ~/.manta/internal-sessions.json, filled once from the old file.
+// The store moved out of the retired CTO feature's folder: ~/.manta/internal-sessions.json, filled once from the old file.
 // ---------------------------------------------------------------------------
 
 test("the store lives at ~/.manta/internal-sessions.json, not in the former CTO folder", () => {
