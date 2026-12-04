@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import { statePath } from "../../shared/paths.mjs";
 import { RequestError, refuse, requireObject } from "./errors.mjs";
-import { cleanTree, createSnapshots } from "./snapshots.mjs";
+import { cleanTree, createSnapshots, git } from "./snapshots.mjs";
 
 const active = new AsyncLocalStorage();
 const untrackedActive = new AsyncLocalStorage();
@@ -59,21 +59,6 @@ export function createDeliveryJournal(store, path = statePath("requests", "state
     },
     rows(kind) { return open().prepare("SELECT data FROM request_delivery WHERE kind=? ORDER BY rowid").all(kind).map((r) => JSON.parse(r.data)); },
     transaction(fn) { const d = open(); d.exec("BEGIN IMMEDIATE"); try { const out = fn(); d.exec("COMMIT"); return out; } catch (e) { d.exec("ROLLBACK"); throw e; } },
-    // Narrow extension of the v1 store: original invocation/intent/input_hash
-    // is NEVER rewritten. Only the reserved attempt's effective input closure
-    // changes, with the separate collector-owned provenance saved atomically.
-    effectiveInputs(op, ids, provenance) {
-      const d = open(); d.exec("BEGIN IMMEDIATE");
-      try {
-        const row = d.prepare("SELECT status,attempt_id,request_id,request_revision FROM operation WHERE id=?").get(op.operationId);
-        if (!row || row.status !== "prepared" || row.attempt_id !== op.attemptId) refuse("OPERATION_PENDING", "The effective launch input is already frozen", 409);
-        for (const id of ids) if (!d.prepare("SELECT 1 FROM evidence WHERE id=? AND request_id=? AND request_revision=?").get(id, row.request_id, row.request_revision)) refuse("not_found", "Effective input evidence not found", 404);
-        d.prepare("UPDATE attempt SET inputs=? WHERE id=?").run(JSON.stringify(ids), op.attemptId);
-        d.prepare("INSERT INTO request_delivery VALUES ('effective-launch',?,?) ON CONFLICT(kind,id) DO NOTHING").run(op.operationId, JSON.stringify(provenance));
-        d.prepare("UPDATE meta SET revision=revision+1 WHERE id=1").run();
-        d.exec("COMMIT");
-      } catch (e) { d.exec("ROLLBACK"); throw e; }
-    },
     rebindExecution(attemptId, predecessor, successor) {
       const d = open(); d.exec("BEGIN IMMEDIATE");
       try {
@@ -100,7 +85,6 @@ export function createDeliveryJournal(store, path = statePath("requests", "state
         const old = a && d.prepare("SELECT * FROM operation WHERE id=?").get(a.operation_id);
         const r = a && d.prepare("SELECT r.revision,e.enabled FROM request r JOIN enrollment e ON e.id=r.enrollment_id WHERE r.id=?").get(a.request_id);
         if (!old || !r?.enabled || r.revision !== a.request_revision) refuse("REVISION_CONFLICT", "Tracking is off or this paused attempt has an older request revision", 409);
-        if (d.prepare("SELECT 1 FROM operation WHERE request_id=? AND request_revision=? AND agent=? AND id<>? AND status IN ('prepared','launching','started','unknown')").get(a.request_id, a.request_revision, a.agent, old.id)) refuse("OPERATION_PENDING", "Another operation must settle before this request can resume", 409);
         const id = (prefix) => `${prefix}_${randomUUID()}`;
         const operationId = id("op"), attemptId = id("att"), childSessionId = id("ses"), launchMessageId = id("msg");
         d.prepare("UPDATE operation SET status='terminal' WHERE id=?").run(old.id);
@@ -117,12 +101,11 @@ export function createDeliveryJournal(store, path = statePath("requests", "state
   };
 }
 
-export function createRequestDelivery({ store, path, listMessages, readJobs, readChild, readPrompt, repositoryOf, snapshots: suppliedSnapshots, snapshotRoot, now = Date.now, warn = console.warn }) {
+export function createRequestDelivery({ store, path, listMessages, readJobs, readChild, readPrompt, repositoryOf, isLed = async () => false, snapshots: suppliedSnapshots, snapshotRoot, now = Date.now, warn = console.warn }) {
   const journal = createDeliveryJournal(store, path);
   const snapshots = suppliedSnapshots ?? createSnapshots({ root: snapshotRoot, journal });
   const owners = new Set();
   let onChanged = () => {};
-  let beforeReview = null;
   const keyOf = (b) => canonical([b.sessionID, b.messageID, b.callID]);
   function contextOrNull(sessionId) {
     try { return store.context({ sessionId }); } catch (e) { if (e.code === "not_found") return null; throw e; }
@@ -160,23 +143,12 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     const acceptedInput = rec.acceptedInput ?? rec.input;
     owners.add(op.operationId);
     try {
-      let evidence = inputsFor(op, acceptedInput);
-      // An attempt launched on a code version gets that exact revision's checkout, prepared BEFORE it starts.
-      let effectiveInput = acceptedInput;
-      let revision = evidence.find((e) => e.kind === "revision");
-      if (revision && beforeReview) {
-        let timeout;
-        const effective = await Promise.race([beforeReview({ operation: op, revision }), new Promise((_, reject) => { timeout = setTimeout(() => reject(new RequestError("unavailable", "The fixture review barrier timed out; nothing was launched", 503)), 60_000); timeout.unref(); })]).finally(() => clearTimeout(timeout));
-        if (effective) {
-          const ids = [...new Set([...(acceptedInput.inputEvidenceIds ?? []).filter((id) => id !== revision.id), effective.revision.id, effective.faultEvidenceId])];
-          journal.effectiveInputs(op, ids, { nominatedRevisionEvidenceId: revision.id, effectiveRevisionEvidenceId: effective.revision.id, faultEvidenceId: effective.faultEvidenceId });
-          effectiveInput = { ...acceptedInput, inputEvidenceIds: ids };
-          evidence = inputsFor(op, effectiveInput); revision = effective.revision;
-        }
-      }
-      const checkout = revision ? await snapshots.prepare({ operation: op, revision, input: rec.input }) : null;
-      if (revision && !checkout) refuse("unavailable", "The immutable revision checkout could not be prepared", 503);
-      const ticket = { operation: op, inputHash: journal.operationHash(op.operationId), requestTracking: tracking(op, effectiveInput), verified: rec.verified, tool: rec.tool, input: rec.input, checkout, delivery: api,
+      const evidence = inputsFor(op, acceptedInput);
+      // A launch that names a code version starts from exactly that version, in a fresh checkout prepared BEFORE it starts.
+      const codeVersion = evidence.find((e) => e.kind === "code-version");
+      const checkout = codeVersion ? await snapshots.prepare({ operation: op, revision: codeVersion, input: rec.input }) : null;
+      if (codeVersion && !checkout) refuse("unavailable", "The code version's checkout could not be prepared", 503);
+      const ticket = { operation: op, inputHash: journal.operationHash(op.operationId), requestTracking: tracking(op, acceptedInput), verified: rec.verified, tool: rec.tool, input: rec.input, checkout, delivery: api,
         beginLaunch() { op = store.transitionOperation(op.operationId, "launching"); },
       };
       const res = await active.run(ticket, () => launch(rec.input));
@@ -211,7 +183,7 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
         store.transitionOperation(op.operationId, "never_started");
         // Nothing was launched yet: the tracked preparation failed, so the work starts untracked instead of being refused.
         if (fallback) return settleUntracked(rec, fallback, `the tracked launch couldn't be prepared (${e?.message ?? "error"})`);
-        const reply = { ok: false, code: e.code ?? "unavailable", error: e instanceof RequestError ? e.message : "The immutable fixture input couldn't be prepared; continue in chat", operationId: op.operationId, launchState: "never_started" };
+        const reply = { ok: false, code: e.code ?? "unavailable", error: e instanceof RequestError ? e.message : "The request input couldn't be prepared; continue in chat", operationId: op.operationId, launchState: "never_started" };
         journal.put("dispatch", rec.key, { ...rec, reply });
         return reply;
       }
@@ -306,7 +278,8 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     if (!op || op.childSessionId !== job.childSessionID || op.jobId !== job.id || op.launchMessageId !== job.launch?.messageId) refuse("NOT_BOUND", "The job doesn't match its durable request reservation", 403);
     const before = await cleanTree(job.executionDirectory);
     const repo = await validateDirectory(job.parentDirectory, t);
-    if (job.requestReviewCheckout && before.treeSha !== job.requestReviewCheckout.treeSha) refuse("changed", "The job checkout differs from its input revision", 409);
+    const named = job.requestCheckout ?? job.requestReviewCheckout; // the older name of the same persisted field
+    if (named && before.treeSha !== named.treeSha) refuse("changed", "The job checkout differs from its input revision", 409);
     journal.put("job", job.id, { jobId: job.id, childSessionId: job.childSessionID, tracking: t, repo, before, directory: job.executionDirectory, at: now() });
     journal.put("session-binding", job.childSessionID, { jobId: job.id, attemptId: t.attemptId, operationId: t.operationId });
   }
@@ -318,55 +291,44 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     if (!repo || !allowed.includes(repo.slug) || typeof repo.canonicalId !== "string") refuse("not_found", "The execution folder isn't the enrolled request project", 404);
     return { projectSlug: repo.slug, canonicalIdAtCapture: repo.canonicalId };
   }
-  async function observe(input) {
-    requireObject(input, ["sessionID", "messageID", "callID", "attemptId", "kind", "evidence"]);
-    const key = keyOf(input), prior = journal.get("observation", key);
-    await verifyRequestCall(listMessages, "request_observe", input, { replay: !!prior });
+  const REPORT_FIELDS = ["sessionID", "messageID", "callID", "directory", "text", "label", "requestId", "codeVersionId", "refersTo"];
+  const ONLY_WORK_OR_LEAD = "Only tracked work or Manta's lead can report on a request";
+  // A report is the agent's own words about its work: free text, an optional label in its own words, optionally the code version it is
+  // about and earlier reports it refers to. Nothing here reads an agent's name or role, compares who wrote what, or asks for a next step.
+  async function report(input) {
+    requireObject(input, REPORT_FIELDS, ["sessionID", "messageID", "callID", "text"]);
+    const key = keyOf(input), prior = journal.get("report", key);
+    const verified = await verifyRequestCall(listMessages, "request_report", input, { replay: !!prior });
     if (prior) {
-      if (prior.hash !== digest(input)) refuse("SOURCE_CONFLICT", "The observed tool input changed", 409);
+      if (prior.hash !== digest(input)) refuse("SOURCE_CONFLICT", "The reported tool input changed", 409);
       return prior.reply;
     }
-    const ctx = store.context({ sessionId: input.sessionID }), a = ctx.attempt;
-    if (!a || a.attemptId !== input.attemptId || a.status !== "started") refuse("NOT_BOUND", "A current bound attempt is required", 403);
-    const request = store.detail(a.request).request;
-    if (request.requestRevision !== a.requestRevision) refuse("REVISION_CONFLICT", "A newer revision exists. Open the latest request", 409);
-    const evidence = input.evidence;
-    const at = now();
-    const t = { request: a.request, requestRevision: a.requestRevision, attemptId: a.attemptId };
-    const revision = evidence?.revisionEvidenceId ? store.scopedEvidence({ sessionId: input.sessionID, request: a.request, requestRevision: a.requestRevision, ids: [evidence.revisionEvidenceId] }).find((e) => e.kind === "revision") : null;
-    let reply;
-    if (input.kind === "review") {
-      requireObject(evidence, ["revisionEvidenceId", "verdict", "findingTexts", "resolvedFindingEvidenceIds"]);
-      if (!revision || !a.inputEvidenceIds.includes(revision.id) || !["approved", "changes-required", "unknown"].includes(evidence.verdict) || !Array.isArray(evidence.findingTexts) || evidence.findingTexts.length > 10 || evidence.findingTexts.some((s) => typeof s !== "string" || !s.trim() || s.length > 300) || !Array.isArray(evidence.resolvedFindingEvidenceIds)) refuse("invalid_input", "Review requires its exact revision, verdict and scoped findings");
-      if (!store.reviewerIsIndependent(a.attemptId, revision.id)) refuse("invalid_input", "A review must come from a different agent than the one that produced that revision");
-      if (evidence.verdict === "approved" && evidence.findingTexts.length) refuse("invalid_input", "An approval cannot contain unresolved findings");
-      const prepared = journal.rows("job").find((j) => j.childSessionId === input.sessionID && j.tracking.attemptId === a.attemptId);
-      if (!prepared) refuse("NOT_BOUND", "The checkout this attempt ran in wasn't recorded", 403);
-      const after = await cleanTree(prepared.directory);
-      if (after.treeSha !== prepared.before.treeSha || after.treeSha !== revision.payload.treeSha) refuse("changed", "The reviewed tree changed", 409);
-      // Nomination is supporting evidence, not an approval. The terminal
-      // collector captures the final tree before committing the review.
-      const event = record(t, `review-nomination:${key}`, "milestone", "Review submitted; waiting for its final clean-tree check", { revisionEvidenceId: revision.id, verdict: evidence.verdict }, at);
-      journal.put("review-nomination", a.attemptId, { ...input, at });
-      reply = { v: 1, ok: true, eventId: event.id, state: "pending_terminal", projectionRevision: store.detail(a.request).projectionRevision };
-    } else if (input.kind === "finding") {
-      requireObject(evidence, ["revisionEvidenceId", "text"]);
-      if (!revision || typeof evidence.text !== "string" || !evidence.text.trim() || evidence.text.length > 8192) refuse("invalid_input", "A scoped revision and finding text are required");
-      const event = record(t, `finding:${key}`, "finding", evidence.text.slice(0, 300), { revisionEvidenceId: revision.id, text: evidence.text }, at);
-      reply = { v: 1, ok: true, eventId: event.id, projectionRevision: store.detail(a.request).projectionRevision };
-    } else if (input.kind === "fixture-run") {
-      requireObject(evidence, ["runId"]);
-      const run = journal.get("verifier", evidence.runId);
-      if (run?.state !== "completed") refuse("invalid_input", "A completed independent fixture run is required");
-      const page = store.evidence({ request: a.request, limit: 50 });
-      const event = page.items.map((e) => e.item).find((e) => e.id === run.evidenceId && e.requestRevision === a.requestRevision && e.payload.runId === evidence.runId && a.inputEvidenceIds.includes(e.payload.deploymentEvidenceId) && a.inputEvidenceIds.includes(e.payload.checkPlanId));
-      if (!event) refuse("not_found", "The fixture run isn't in this attempt's scoped inputs", 404);
-      reply = { v: 1, ok: true, eventId: event.id, projectionRevision: page.projectionRevision };
-    } else {
-      refuse("invalid_input", "Unknown observation kind");
+    const { text, label = null, codeVersionId = null, refersTo = [] } = input;
+    if (typeof text !== "string" || !text.trim() || Buffer.byteLength(text) > 8192) refuse("invalid_input", "A report needs text of at most 8 KiB");
+    if (label !== null && (typeof label !== "string" || !label.trim() || label.length > 40 || /[\u0000-\u001f\u007f]/.test(label))) refuse("invalid_input", "A report label is plain text of 1 to 40 characters");
+    if (!Array.isArray(refersTo) || refersTo.some((id) => typeof id !== "string")) refuse("invalid_input", "A report can only refer to earlier report IDs");
+    const ctx = contextOrNull(input.sessionID);
+    if (!ctx || (!ctx.attempt && !(await isLed(input.sessionID)))) refuse("NOT_BOUND", ONLY_WORK_OR_LEAD, 403);
+    const scope = store.scopeForReport({ sessionId: input.sessionID, requestId: input.requestId });
+    const version = codeVersionId === null ? null : store.codeVersion(scope.request, codeVersionId);
+    if (codeVersionId !== null && !version) refuse("invalid_input", "That code version isn't part of this request");
+    // Two plain facts about the reporting work's own checkout, taken now: it began on the named code version, and it still is
+    // what it began as. A lead has no checkout, so neither applies to it.
+    const prepared = scope.attemptId ? journal.rows("job").find((j) => j.childSessionId === input.sessionID && j.tracking.attemptId === scope.attemptId) : null;
+    const startedFromCodeVersion = version && prepared ? prepared.before.commitSha === version.payload.commitSha : null;
+    let checkoutUnchanged = null;
+    if (prepared) {
+      try { const tree = await cleanTree(prepared.directory); checkoutUnchanged = tree.commitSha === prepared.before.commitSha && tree.treeSha === prepared.before.treeSha; }
+      catch (e) { if (!String(e?.message).startsWith("Commit all output")) throw e; checkoutUnchanged = false; }
     }
-    journal.put("observation", key, { hash: digest(input), reply });
-    onChanged(a.request);
+    const at = now();
+    const label1 = label?.trim() ?? null;
+    const first = text.split("\n").find((l) => l.trim())?.trim().slice(0, 300) ?? "";
+    const saved = store.recordEvidence({ request: scope.request, requestRevision: scope.requestRevision, attemptId: scope.attemptId, sourceKey: `report:${key}`, kind: "report", summary: first,
+      payload: { text, label: label1, codeVersionId, refersTo, agent: scope.agent ?? (verified.callerAgent || null), startedFromCodeVersion, checkoutUnchanged }, observedAt: at });
+    const reply = { v: 1, ok: true, reportId: saved.id };
+    journal.put("report", key, { hash: digest(input), reply });
+    onChanged(scope.request);
     return reply;
   }
   async function afterJobEnded(job) {
@@ -377,43 +339,23 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     const at = journal.get("terminal", job.id)?.at ?? now();
     journal.put("terminal", job.id, { at, complete: false });
     const t = job.requestTracking;
-    // Facts only, no order of steps: the committed code version this job left (when it left a new one), and the verdict
-    // the job's agent reported on the exact revision it was given (when it reported one).
-    const inputRevision = t.inputEvidenceIds.length ? store.scopedEvidence({ sessionId: job.childSessionID, request: t.request, requestRevision: t.requestRevision, ids: t.inputEvidenceIds }).find((e) => e.kind === "revision") : undefined;
-    if (job.status === "done") {
-      try {
-        const tree = await cleanTree(job.executionDirectory);
-        // The job ended on the commit it was given: it authored no new code version.
-        if (tree.commitSha !== inputRevision?.payload.commitSha) {
-          const snapshot = await snapshots.capture({ directory: job.executionDirectory, key: job.id });
-          record(t, `revision:${job.id}`, "revision", "Committed output captured before cleanup", { repo: prepared.repo, commitSha: snapshot.commitSha, treeSha: snapshot.treeSha, dirty: false, snapshotReceiptId: snapshot.snapshotReceiptId }, at);
-        }
-      } catch (e) {
-        if (!e.message.startsWith("Commit all output")) throw e;
-        record(t, `revision-unavailable:${job.id}`, "milestone", "Output isn't a clean committed snapshot; no code version was recorded", { reason: "uncommitted-or-unavailable-output" }, at);
+    // Facts only. A code version is recorded when the job left a commit its checkout didn't have when it started — a job that ended on
+    // the commit it began on (a plan, a read, a report) produced none. Uncommitted output is a plain fact, never a blocker.
+    try {
+      const tree = await cleanTree(job.executionDirectory);
+      if (tree.commitSha !== prepared.before.commitSha) {
+        const snapshot = await snapshots.capture({ directory: job.executionDirectory, key: job.id });
+        record(t, `code-version:${job.id}`, "code-version", "Committed output captured before cleanup", { repo: prepared.repo, commitSha: snapshot.commitSha, treeSha: snapshot.treeSha, dirty: false, snapshotReceiptId: snapshot.snapshotReceiptId }, at);
+      }
+    } catch (e) {
+      if (job.status !== "done" && !String(e?.message).startsWith("Commit all output")) warn("[requests] couldn't read the ended job's checkout:", e?.code ?? e?.message);
+      else if (!String(e?.message).startsWith("Commit all output")) throw e;
+      else {
+        const [head, dirty] = await Promise.all([git(job.executionDirectory, ["rev-parse", "HEAD"]), git(job.executionDirectory, ["status", "--porcelain", "--untracked-files=all"])]);
+        if (dirty || head !== prepared.before.commitSha) record(t, `ended-uncommitted:${job.id}`, "ended-uncommitted", "Ended with uncommitted changes; no code version was recorded", { reason: "uncommitted-or-unavailable-output" }, at);
       }
     }
-    const nomination = journal.get("review-nomination", t.attemptId);
-    if (nomination) {
-      const ev = nomination.evidence;
-      const revision = store.scopedEvidence({ sessionId: job.childSessionID, request: t.request, requestRevision: t.requestRevision, ids: [ev.revisionEvidenceId] }).find((e) => e.kind === "revision");
-      if (!revision) refuse("not_found", "The exact review input is unavailable", 404);
-      let after;
-      try { after = await cleanTree(prepared.directory); } catch (e) {
-        if (!e.message.startsWith("Commit all output")) throw e;
-      }
-      const unchanged = job.status === "done" && after?.treeSha === prepared.before.treeSha && after?.treeSha === revision.payload.treeSha;
-      if (!unchanged) {
-        record(t, `review-unavailable:${job.id}`, "milestone", "Review not confirmed on an unchanged clean tree", { revisionEvidenceId: revision.id, status: "unknown" }, at);
-      } else {
-        const findingEvidenceIds = [];
-        for (const [i, text] of ev.findingTexts.entries()) findingEvidenceIds.push(record(t, `review-finding:${job.id}:${i}`, "finding", text, { revisionEvidenceId: revision.id, text }, at).id);
-        record(t, `review:${job.id}`, "review", `Independent review: ${ev.verdict}`, { revisionEvidenceId: revision.id, reviewerAttemptId: t.attemptId,
-          reviewedTreeShaBefore: prepared.before.treeSha, reviewedTreeShaAfter: after.treeSha,
-          verdict: ev.verdict, findingEvidenceIds, resolvedFindingEvidenceIds: ev.resolvedFindingEvidenceIds }, at);
-      }
-    }
-    record(t, `terminal:${job.id}`, "terminal", "Execution ended; this alone does not establish delivery", { jobId: job.id, childSessionId: job.childSessionID, status: job.status, endedBlocked: !!job.endedBlocked }, at);
+    record(t, `work-ended:${job.id}`, "work-ended", `Work ended (${job.status})`, { jobId: job.id, childSessionId: job.childSessionID, status: job.status, endedBlocked: !!job.endedBlocked }, at);
     const op = store.resolvePending(t.operationId);
     if (op.status === "launching") store.transitionOperation(op.operationId, "unknown");
     if (["launching", "unknown"].includes(op.status)) store.transitionOperation(op.operationId, "started");
@@ -422,16 +364,15 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     onChanged(t.request);
   }
   const api = {
-    dispatch, journal, snapshots, observe, jobPrepared, afterJobEnded, validateDirectory,
+    dispatch, journal, snapshots, report, jobPrepared, afterJobEnded, validateDirectory,
     setOnChanged(callback) { onChanged = callback; },
-    setBeforeReview(hook) { beforeReview = hook; },
     async resume(job, launch) {
       const rec = journal.reserveResume(job);
       let operation = store.resolvePending(rec.operationId);
       if (owners.has(operation.operationId) || operation.status !== "prepared") return unknown(operation);
       owners.add(operation.operationId);
       try {
-        const ticket = { operation, inputHash: journal.operationHash(operation.operationId), requestTracking: rec.requestTracking, delivery: api, checkout: job.requestReviewCheckout ?? null,
+        const ticket = { operation, inputHash: journal.operationHash(operation.operationId), requestTracking: rec.requestTracking, delivery: api, checkout: job.requestCheckout ?? job.requestReviewCheckout ?? null,
           beginLaunch() { operation = store.transitionOperation(operation.operationId, "launching"); } };
         const result = await active.run(ticket, launch);
         if (!result?.ok && operation.status === "prepared") { store.transitionOperation(operation.operationId, "never_started"); return result; }

@@ -2829,14 +2829,7 @@ requestsEngine = createRequestsEngine({
 oc.setRequestObserver(requestsEngine);
 requestDeliveryRegistration = registerRequestDelivery({
   core: requestsEngine, oc, delegate: delegateEngine, agents: agentsEngine, configGet: () => local.configGet(),
-  repositoryOf: (directory) => knowledgeEngine.registry.lookup(directory),
-  registerProject: (directory) => knowledgeEngine.registry.identify(directory), hint: requestHint,
-  sendNotification: async (event) => {
-    await push.fireNotify({ message: event.message, sessionID: requestsEngine.store.detail(event.request).request.source.sessionId, tag: event.eventId });
-    // The existing router has no receipt query. Its successful return isn't
-    // evidence a device accepted it, so do not mark accepted or resend.
-    return { state: "unknown" };
-  },
+  repositoryOf: (directory) => knowledgeEngine.registry.lookup(directory), hint: requestHint,
 });
 const requestsRoute = createRequestsRoute({ service: requestsEngine, readJsonBody: (req) => readJsonBody(req), respondJson });
 const requestArtifacts = registerRequestArtifacts({

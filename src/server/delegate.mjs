@@ -5239,10 +5239,7 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
         : basePermission;
     if (tracked) jobPermission = [...(jobPermission ?? []),
       { permission: "request_context", pattern: "*", action: "allow" },
-      { permission: "request_observe", pattern: "*", action: "allow" },
-      { permission: "bash", pattern: "*request-pilot.mjs*", action: "deny" },
-      { permission: "bash", pattern: "*request-pilot/activate.mjs*", action: "deny" },
-      { permission: "bash", pattern: "*request-pilot/serve.mjs*", action: "deny" },
+      { permission: "request_report", pattern: "*", action: "allow" },
     ];
     // THE execution directory, resolved once and persisted: the worktree, or the
     // parent's own directory when none could be made and isolation isn't required.
@@ -5261,12 +5258,12 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       allowPr: input?.allowPr !== false,
       autonomy: specialist ? taskPromptSection(autonomyNow, project.promptEntries) : "",
       specialist,
-    }) + (tracked ? `\n\nRequest-bound attempt ${tracked.requestTracking.attemptId}.\nCall request_context for the fresh scoped input IDs. Commit every output before ending; uncommitted output cannot be recorded. If you check a code version that request_context lists as an input, report your verdict with request_observe naming that exact revision (and the finding IDs you resolved), and leave that checkout unedited. A finished job is not verified delivery. This binding grants no permissions and never authorizes publication or deployment.\n` : "");
+    }) + (tracked ? `\n\nRequest-bound attempt ${tracked.requestTracking.attemptId}.\nrequest_context lists this request's scoped inputs. Output that isn't committed is not recorded as a code version. This binding grants no permissions and never authorizes publication or deployment.\n` : "");
     const contextReport = await taskContextReport({ input, prompt, launchText, directory: executionDirectory, now: t, deps });
     const jobId = tracked?.operation.jobId ?? genId();
     const job = {
       id: jobId,
-      ...(tracked ? { requestTracking: tracked.requestTracking, inputHash: tracked.inputHash, requestReviewCheckout: tracked.checkout ?? null, cleanedUp: false } : {}),
+      ...(tracked ? { requestTracking: tracked.requestTracking, inputHash: tracked.inputHash, requestCheckout: tracked.checkout ?? null, cleanedUp: false } : {}),
       // started without a request because none could be attached (the work is never held for tracking)
       ...(!tracked && currentUntrackedLaunch() ? { requestUntracked: { reason: currentUntrackedLaunch().reason } } : {}),
       name,
@@ -5718,11 +5715,8 @@ async function registerV2Resume(jobs, idx, job, prepared, deps) {
   try {
     if (tracked) updated.permission = [...(updated.permission ?? []),
       { permission: "request_context", pattern: "*", action: "allow" },
-      { permission: "request_observe", pattern: "*", action: "allow" },
-      ...(updated.requestReviewCheckout ? [{ permission: "external_directory", pattern: `${updated.executionDirectory}/**`, action: "allow" }] : []),
-      { permission: "bash", pattern: "*request-pilot.mjs*", action: "deny" },
-      { permission: "bash", pattern: "*request-pilot/activate.mjs*", action: "deny" },
-      { permission: "bash", pattern: "*request-pilot/serve.mjs*", action: "deny" },
+      { permission: "request_report", pattern: "*", action: "allow" },
+      ...((updated.requestCheckout ?? updated.requestReviewCheckout) ? [{ permission: "external_directory", pattern: `${updated.executionDirectory}/**`, action: "allow" }] : []),
     ];
     if (tracked) await tracked.delivery.jobPrepared(updated);
     await save(jobs);

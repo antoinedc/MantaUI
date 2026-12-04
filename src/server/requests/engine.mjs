@@ -128,21 +128,13 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
       if (candidates.partial) refuse("tracking_unavailable", "Tracking is partial — too many relevant requests", 503);
       const pendingClarifications = store.pendingClarifications(sid);
       if (pendingClarifications.length > 20) refuse("tracking_unavailable", "Tracking is partial — too many unresolved clarifications", 503);
-      const targets = (await adapters.delivery?.listTargets?.({ sessionId: sid, projectSlug: enrollment(sid).project_slug }) ?? []).map(({ targetId, name, environment }) => ({ targetId, name, environment }));
       const reply = store.precedingAssistantText(sid, s.message_id);
       const projects = await knownProjects();
-      const packet = { v: 1, source: { sessionId: s.session_id, userMessageId: s.message_id, text: s.text, createdAt: s.created_at }, ...(reply ? { precedingAssistant: { messageId: reply.messageId, text: excerpt(reply.text) } } : {}), projectSlug: enrollment(sid).project_slug, candidates: candidates.rows.map(({ sourceCreatedAt, ...r }) => ({ ...r, currentFinding: null })), targets, pendingClarifications, ...(projects.length ? { projects } : {}) };
-      await isolated(s.message_id, () => extraction("intent", sid, s.message_id, packet, async (output, _key, acceptedPacket) => {
-        const confirmed = new Set();
-        if (output.intents.some((i) => i.notify)) {
-          const priorPolicies = acceptedPacket.candidates.flatMap((c) => { const policy = store.notifyPolicy(c.request, c.requestRevision); return policy ? [{ request: c.request, ...policy }] : []; });
-          const assessment = await extraction("consent", sid, s.message_id, { v: 1, packet: acceptedPacket, intents: output.intents, priorPolicies }, () => {});
-          for (const decision of assessment.decisions) if (decision.confirmed && targets.some((t) => t.targetId === output.intents[decision.intentIndex].notify?.targetId && t.environment === "test")) confirmed.add(decision.intentIndex);
-        }
-        const proposals = output.intents.map((i, index) => ({ kind: i.kind, span: i.span, ...(i.title != null ? { title: i.title } : {}), ...(i.requestId != null ? { requestId: i.requestId } : {}), ...(i.resolvesIntakeId != null && (i.kind !== "follow_up" || confirmed.has(index)) ? { resolvesIntakeId: i.resolvesIntakeId } : {}), notify: confirmed.has(index) ? i.notify : null, ...(i.project && i.kind !== "uncertain" ? { project: i.project } : {}) }));
-        await adapters.delivery?.beforeClassification?.({ source: acceptedPacket.source, proposals });
-        const accepted = store.classify({ sessionId: sid, messageId: s.message_id, targetIds: targets.map((t) => t.targetId), intents: proposals });
-        await adapters.delivery?.onClassification?.({ sessionId: sid, source: acceptedPacket.source, intents: accepted, proposals });
+      const packet = { v: 1, source: { sessionId: s.session_id, userMessageId: s.message_id, text: s.text, createdAt: s.created_at }, ...(reply ? { precedingAssistant: { messageId: reply.messageId, text: excerpt(reply.text) } } : {}), projectSlug: enrollment(sid).project_slug, candidates: candidates.rows.map(({ sourceCreatedAt, ...r }) => ({ ...r, currentFinding: null })), targets: [], pendingClarifications, ...(projects.length ? { projects } : {}) };
+      // Completion notification is not tracking's: the packet never carries a notification target, so no intent can nominate one.
+      await isolated(s.message_id, () => extraction("intent", sid, s.message_id, packet, async (output) => {
+        const proposals = output.intents.map((i) => ({ kind: i.kind, span: i.span, ...(i.title != null ? { title: i.title } : {}), ...(i.requestId != null ? { requestId: i.requestId } : {}), ...(i.resolvesIntakeId != null ? { resolvesIntakeId: i.resolvesIntakeId } : {}), ...(i.project && i.kind !== "uncertain" ? { project: i.project } : {}) }));
+        store.classify({ sessionId: sid, messageId: s.message_id, intents: proposals });
       }));
     }
     for (const source of store.completed(sid).reverse()) {
@@ -257,11 +249,11 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
   }
   const service = {
     store,
-    checkConsent: (sid, instruction) => model("consent", null, sid, instruction),
+    isLed: async (sid) => (await classifySession(sid)) === "led",
     registerAdapters(next) { requireObject(next, ["artifacts", "delivery"], []); Object.assign(adapters, next); hint(); },
     capabilities() {
-      try { store.available(); return { v: 1, supported: true, enabled: store.sessions().length > 0, features: { answers: true, delivery: adapters.delivery?.supported === true }, viewer: adapters.artifacts?.viewerCapabilities?.() ?? { supported: false, reason: "Private artifact viewing is not available on this build" } }; }
-      catch { return { v: 1, supported: false, enabled: false, features: { answers: false, delivery: false }, reason: "Request tracking is unavailable on this box" }; }
+      try { store.available(); return { v: 1, supported: true, enabled: store.sessions().length > 0, features: { answers: true, delivery: false, work: adapters.delivery?.supported === true }, viewer: adapters.artifacts?.viewerCapabilities?.() ?? { supported: false, reason: "Private artifact viewing is not available on this build" } }; }
+      catch { return { v: 1, supported: false, enabled: false, features: { answers: false, delivery: false, work: false }, reason: "Request tracking is unavailable on this box" }; }
     },
     track,
     reserveSend(input) {
@@ -314,9 +306,9 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
       }
       const sessions = store.sessions(); const batch = [...sessions.slice(sweepOffset), ...sessions.slice(0, sweepOffset)].slice(0, 20); if (sessions.length) sweepOffset = (sweepOffset + batch.length) % sessions.length; for (const s of batch) await schedule(s.sessionId); await adapters.delivery?.reconnect?.(); },
     async retry({ sessionId, mutationId }) { requireString(mutationId, 200); if (!(await track(sessionId))) refuse("not_enrolled", "Request tracking doesn't apply to this conversation", 403); const pending = active.has(enrollment(sessionId).id); store.resetExtractions(sessionId); schedule(sessionId); return { v: 1, ok: true, state: pending ? "already_pending" : "scheduled" }; },
-    list(input) { adapters.delivery?.beforeRead?.(input); const read = withTrackingFailure(store.readList(input), input); return adapters.delivery?.enrich?.(read) ?? read; },
-    conversation({ sessionId, ...input }) { adapters.delivery?.beforeRead?.({ ...input, sessionId }); const read = withTrackingFailure(store.readList({ ...input, sessionId }), { sessionId }); return adapters.delivery?.enrich?.(read) ?? read; },
-    detail({ request }) { adapters.delivery?.beforeRead?.({ request }); const read = store.readDetail(request); const result = withTrackingFailure(read, { enrollmentId: read.request.enrollment.id }); return adapters.delivery?.enrich?.(result) ?? result; },
+    list(input) { return withTrackingFailure(store.readList(input), input); },
+    conversation({ sessionId, ...input }) { return withTrackingFailure(store.readList({ ...input, sessionId }), { sessionId }); },
+    detail({ request }) { const read = store.readDetail(request); return withTrackingFailure(read, { enrollmentId: read.request.enrollment.id }); },
     history(input) { return store.readHistory(input); }, evidence(input) { return store.readEvidence(input); },
     onError(fact, error) { fault(fact.sessionId, error); },
     async registerReceipt(receipt) { const result = store.registerReceipt(receipt); if (enrollment(receipt.producer.sessionId)?.enabled) await schedule(receipt.producer.sessionId); return result; },
