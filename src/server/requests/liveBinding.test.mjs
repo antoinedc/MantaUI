@@ -194,6 +194,14 @@ for (const registered of [false, true]) test(registered ? "registered core HTTP/
     assert.equal(await bytes.text(), fixtureHtml(), "registered child receipt preserves exact committed bytes");
   }
   await finishV2Job(dev, "done", null, deps);
+  const countAfterTerminal = jobs.length;
+  const duplicate = call("agent_handoff", "lead", { agent: "dev", title: "Sort seeded table", brief: "Implement both directions", stage: "develop", source });
+  if (registered) {
+    const refused = await fetch(`http://127.0.0.1:${server.address().port}/api/agents/handoff`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify(duplicate) });
+    assert.equal(refused.status, 409);
+    assert.match((await refused.json()).error, /already finished/);
+  } else await assert.rejects(handoff(duplicate), { code: "ROUND_REQUIRED" });
+  assert.equal(jobs.length, countAfterTerminal, "a fresh registered call ID cannot relaunch completed work");
   const ctx2 = await context(call("request_context", "lead", {}));
   const original = ctx2.eligible.revisions[0];
   const reviewInput = { agent: "reviewer", title: "Review C1", brief: "Review exact input", stage: "review", source, inputEvidenceIds: [original.id] };
@@ -213,10 +221,17 @@ for (const registered of [false, true]) test(registered ? "registered core HTTP/
   assert.equal(await git(reviewer.executionDirectory, ["rev-parse", "HEAD^{tree}"]), c1.payload.treeSha);
   await observe(call("request_observe", reviewer.childSessionID, { attemptId: rc.attempt.attemptId, kind: "review", evidence: { revisionEvidenceId: c1.id, verdict: "changes-required", findingTexts: ["Descending order is ascending"], resolvedFindingEvidenceIds: [] } }));
   await finishV2Job(reviewer, "done", null, deps);
+  for (let n = 0; n < 21; n++) store.recordEvidence({ request, requestRevision: 1, sourceKey: `displacement-${n}`, kind: "milestone", summary: "Unrelated newer observation", payload: { index: n }, observedAt: 10 });
+  store.close(); // reopen the durable evidence store, not a retained in-memory page
   // A resumed lead obtains all fix inputs through the real request_context tool boundary.
   const resumed = await context(call("request_context", "lead", {}));
-  const finding = resumed.eligible.findings[0];
-  const review = resumed.eligible.evidence.find((e) => e.kind === "review");
+  assert.ok(resumed.nextCursor);
+  assert.equal(resumed.eligible.findings.length, 0, "21 newer entries displace C1 from the initial page");
+  const older = await context(call("request_context", "lead", { cursor: resumed.nextCursor }));
+  assert.equal(older.projectionRevision, resumed.projectionRevision);
+  const finding = older.eligible.findings[0];
+  const review = older.eligible.evidence.find((e) => e.kind === "review");
+  assert.ok(finding && review, "the continuation page must return the displaced C1 finding and its review");
   const fix = await handoff(call("agent_handoff", "lead", { agent: "dev", title: "Fix descending", brief: "Fix the scoped review finding and commit", continueJob: dev.id, source, stage: "develop", inputEvidenceIds: [c1.id, review.id, finding.id] }));
   assert.equal(fix.ok, true, JSON.stringify({ result: fix, dispatch: delivery.journal.rows("dispatch").at(-1), jobs: jobs.map((j) => ({ id: j.id, status: j.status, completionDelivery: j.completionDelivery })) }));
   dev = jobs.find((j) => j.id === fix.jobId);
@@ -230,11 +245,15 @@ for (const registered of [false, true]) test(registered ? "registered core HTTP/
   const rereview = await handoff(call("agent_handoff", "lead", { agent: "reviewer", title: "Review C2", brief: "Review fixed revision and resolve C1 finding", source, stage: "review", inputEvidenceIds: [c2.id, review.id, finding.id] }));
   assert.equal(rereview.ok, true, JSON.stringify(rereview));
   const finalReviewer = jobs.find((j) => j.id === rereview.jobId);
-  await observe(call("request_observe", finalReviewer.childSessionID, { attemptId: finalReviewer.requestTracking.attemptId, kind: "review", evidence: { revisionEvidenceId: c2.id, verdict: "approved", findingTexts: [], resolvedFindingEvidenceIds: [finding.id] } }));
-  await finishV2Job(finalReviewer, "done", null, deps);
+  for (let n = 0; n < 21; n++) store.recordEvidence({ request, requestRevision: 1, attemptId: finalReviewer.requestTracking.attemptId, sourceKey: `review-displacement-${n}`, kind: "milestone", summary: "New review observation", payload: { index: n }, observedAt: 10 });
+  assert.equal(store.context({ sessionId: finalReviewer.childSessionID }).eligible.revisions.length, 0);
+  await assert.doesNotReject(observe(call("request_observe", finalReviewer.childSessionID, { attemptId: finalReviewer.requestTracking.attemptId, kind: "review", evidence: { revisionEvidenceId: c2.id, verdict: "approved", findingTexts: [], resolvedFindingEvidenceIds: [finding.id] } })));
+  await assert.doesNotReject(finishV2Job(finalReviewer, "done", null, deps));
   const final = await context(call("request_context", "lead", {}));
   assert.equal(final.requests.length, 1);
-  assert.equal(final.eligible.findings[0].status, "resolved");
+  let finalEvidence = final;
+  while (!finalEvidence.eligible.findings.length && finalEvidence.nextCursor) finalEvidence = await context(call("request_context", "lead", { cursor: finalEvidence.nextCursor }));
+  assert.equal(finalEvidence.eligible.findings[0].status, "resolved");
   assert.equal(final.requests[0].request.requestId, request.requestId);
   assert.equal(final.requests[0].requestRevision, 1);
   if (registered) {
@@ -253,7 +272,9 @@ for (const registered of [false, true]) test(registered ? "registered core HTTP/
   delivery.repoint("lead", "resumed-lead");
   const afterPrune = await delivery.context(call("request_context", "resumed-lead", {}));
   assert.equal(afterPrune.requests[0].request.requestId, request.requestId);
-  assert.equal(afterPrune.eligible.findings[0].status, "resolved");
+  let retained = afterPrune;
+  while (!retained.eligible.findings.length && retained.nextCursor) retained = await delivery.context(call("request_context", "resumed-lead", { cursor: retained.nextCursor }));
+  assert.equal(retained.eligible.findings[0].status, "resolved");
   if (registered) {
     await core.idle(); core.stop(); delivery.close(); store.close();
     const restartedStore = createRequestStore({ path: join(root, "state.sqlite"), now: () => 10 });

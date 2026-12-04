@@ -85,11 +85,37 @@ export function createDeliverableRoutes({ store, authenticate, authorizeReceipt,
     }
     return { v: 1, ok: true, artifact: artifactWire(r), contentPath, checkedAt: now(), viewer };
   }
+  async function targetView(query, principal, { readTarget, authorizeTarget }) {
+    if (!principal || typeof principal.epoch !== "string") refuse("unauthorized", "Unauthorized", 401);
+    const facts = await authorizeTarget(query, principal);
+    if (!facts?.enabled || typeof facts.scopeEpoch !== "string") refuse("not_found", "Test target not found", 404);
+    const opened = await readTarget();
+    const value = await getBaseUrl(), base = URL.canParse(value) ? new URL(value) : null;
+    if (base?.protocol !== "https:" || base.username || base.password) refuse("unavailable", "Private interactive viewing requires this box's HTTPS connection", 503);
+    clean();
+    if (views.size >= 1000) refuse("unavailable", "Too many open previews. Close one and try again", 503);
+    const ticket = randomBytes(32).toString("base64url");
+    const view = { viewId: `view_${randomUUID()}`, query: structuredClone(query), principal: { epoch: principal.epoch, principalId: principal.principalId },
+      target: { readTarget, authorizeTarget, manifest: opened.manifest }, sha256: digest(opened.bytes), scopeEpoch: facts.scopeEpoch,
+      expiresAt: now() + 60_000, state: "awaiting_load", error: null };
+    tickets.set(digest(ticket), view); views.set(view.viewId, view);
+    return { v: 1, viewer: { viewId: view.viewId, url: `${base.origin}/api/requests/view/${ticket}`, expiresAt: view.expiresAt } };
+  }
+  async function targetBytes(view) {
+    const facts = await view.target.authorizeTarget(view.query, view.principal);
+    if (!facts?.enabled || facts.scopeEpoch !== view.scopeEpoch) refuse("not_found", "Test target not found", 404);
+    const opened = await view.target.readTarget();
+    if (JSON.stringify(opened.manifest) !== JSON.stringify(view.target.manifest) || digest(opened.bytes) !== view.sha256) refuse("not_found", "The test target changed. Open it again", 404);
+    const after = await view.target.authorizeTarget(view.query, view.principal);
+    if (!after?.enabled || after.scopeEpoch !== view.scopeEpoch) refuse("not_found", "Test target not found", 404);
+    return opened;
+  }
   async function validateView(view) {
     if (view.state === "revoked") return false;
     if (now() >= view.expiresAt) { view.state = "expired"; view.error = "This preview expired. Try again"; return false; }
     try {
       if (await getAuthEpoch(view.principal) !== view.principal.epoch) { view.state = "revoked"; view.error = "This preview is no longer available"; return false; }
+      if (view.target) { await targetBytes(view); return true; }
       const { r, facts } = await scope(view.query, view.principal);
       if (!facts.enabled || facts.scopeEpoch !== view.scopeEpoch || r.sha256 !== view.sha256) { view.state = "revoked"; view.error = "This preview is no longer available"; return false; }
       return true;
@@ -104,7 +130,7 @@ export function createDeliverableRoutes({ store, authenticate, authorizeReceipt,
     clean();
     const view = views.get(viewId);
     if (!principal || !view || !same(request, view.query.request) || principal.epoch !== view.principal.epoch || principal.principalId !== view.principal.principalId) refuse("not_found", "This preview is no longer available", 404);
-    if (await validateView(view)) {
+    if (await validateView(view) && !view.target) {
       try {
         const opened = await store.openReceipt(view.query.receiptId);
         await opened.handle.close();
@@ -146,7 +172,14 @@ export function createDeliverableRoutes({ store, authenticate, authorizeReceipt,
         const view = tickets.get(digest(url.pathname.split("/").at(-1)));
         if (!view || !(await validateView(view))) { invalidView(res); return true; }
         try {
-          await sendBytes(res, view.query.receiptId, true, async () => { if (!await validateView(view)) refuse("unavailable", "Preview unavailable", 404); });
+          if (view.target) {
+            const opened = await targetBytes(view);
+            // Same opaque-origin sandbox as historical artifacts; no public
+            // page, external fetch grant, cookie or widening of script rights.
+            if (await getAuthEpoch(view.principal) !== view.principal.epoch) refuse("not_found", "Preview unavailable", 404);
+            res.writeHead(200, { ...sandboxedHtmlHeaders(PRIVATE_DELIVERY_CSP), "Content-Length": opened.bytes.length, ETag: `"${view.sha256}"` });
+            res.end(opened.bytes);
+          } else await sendBytes(res, view.query.receiptId, true, async () => { if (!await validateView(view)) refuse("unavailable", "Preview unavailable", 404); });
           view.state = "served";
         }
         catch (e) { view.state = "failed"; view.error = "Couldn't open this preview. Try again"; throw e; }
@@ -174,5 +207,5 @@ export function createDeliverableRoutes({ store, authenticate, authorizeReceipt,
     }
     return true;
   }
-  return { handle, resolve, viewerStatus, dispose() { tickets.clear(); views.clear(); } };
+  return { handle, resolve, targetView, viewerStatus, dispose() { tickets.clear(); views.clear(); } };
 }

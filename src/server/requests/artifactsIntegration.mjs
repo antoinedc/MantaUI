@@ -91,6 +91,16 @@ export function registerRequestArtifacts({ service, oc, authEngine, getBaseUrl, 
     },
   });
   const adapter = { handle: registration.handle, onEnrollment,
+    targetView(input, { readTarget }, principal) {
+      return registration.targetView(input, principal, { readTarget, authorizeTarget: async (query) => {
+        const project = await getProject(query.request.projectSlug);
+        if (project?.slug !== query.request.projectSlug) refuse("not_found", "Test target not found", 404);
+        const detail = service.store.readDetail(query.request).request;
+        const e = service.store.enrollment(detail.source.sessionId);
+        if (!e || e.id !== detail.enrollment.id || !e.enabled || detail.requestRevision !== query.requestRevision) refuse("not_found", "Test target not found", 404);
+        return { enabled: true, scopeEpoch: onEnrollment(e) };
+      } });
+    },
     viewerCapabilities() {
       const base = getBaseUrl();
       if (!URL.canParse(base) || new URL(base).protocol !== "https:") return { supported: false, reason: "Private interactive viewing requires this box's HTTPS connection" };
@@ -108,11 +118,11 @@ export function registerRequestArtifacts({ service, oc, authEngine, getBaseUrl, 
       return false;
     },
     async proxyRpc(req, res, channel, handlers) {
-      if (channel !== "requests:viewer-status") return false;
+      if (!["requests:viewer-status", "requests:target-view"].includes(channel)) return false;
       const principal = authenticate(req);
-      const scoped = buildRequestHandlers({ adapter: () => ({ viewerStatus: (input) => registration.viewerStatus(input, principal) }) });
+      const scoped = buildRequestHandlers({ adapter: () => ({ viewerStatus: (input) => registration.viewerStatus(input, principal), targetView: (input) => service.adapter("delivery").targetView(input, principal) }) });
       // The core validator/serializer still owns the RPC envelope. Only this
-      // request's viewer-status callback captures its verified device identity.
+      // request's viewer callbacks capture its verified device identity.
       await handleRpcRequest({ ...handlers, [channel]: scoped[channel] }, channel, req, res);
       return true;
     },

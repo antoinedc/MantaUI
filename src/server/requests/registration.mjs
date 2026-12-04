@@ -113,10 +113,15 @@ export function registerRequestDelivery({ core, path, oc, delegate, agents, repo
       for (const ref of refs) projection.project(ref);
     },
     enrich(read) { return read.requests ? { ...read, requests: read.requests.map(wireRow) } : read.request ? { ...read, request: wireRow(read.request) } : read; },
-    async targetView(input) {
+    async targetView(input, principal) {
       const artifacts = core.adapter("artifacts");
       if (typeof artifacts.targetView !== "function") throw new RequestError("unavailable", "Private test-target viewing is not available on this build", 503);
-      return artifacts.targetView(input, { readTarget: () => fixture.readTarget(input) });
+      return artifacts.targetView(input, { readTarget: async () => {
+        await fixture.refresh(input.targetId);
+        const facts = projection.project(input.request).delivery;
+        if (!facts.verified || facts.targetId !== input.targetId || facts.requestRevision !== input.requestRevision) throw new RequestError("not_found", "The current test target could not be verified", 404);
+        return fixture.readTarget(input);
+      } }, principal);
     },
     async handle(req, res, url) {
       if (url.pathname !== "/api/requests/fixture/prepare") return false;
