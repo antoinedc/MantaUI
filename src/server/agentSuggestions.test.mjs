@@ -743,7 +743,7 @@ describe("wiring on the box (existing boxes converge with no manual step)", () =
     assert.deepEqual(capabilities.features, { answers: true, delivery: false });
     const read = await dispatch(handlers, "requests:list", [{ projectSlug: null }]);
     assert.deepEqual(read.requests, []);
-    assert.equal(read.tracking.state, "off");
+    assert.equal(read.tracking.state, "current");
     assert.equal((await dispatch(handlers, "agents:suggestions", [{ sessionId: CHAT }])).offers.length, 1);
   });
 
