@@ -472,12 +472,7 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
           run("UPDATE enrollment SET enabled=?,since_at=? WHERE id=?", Number(on), e.since_at, e.id);
         }
         if (!on) {
-          // Opt-out is a durable cancellation, not a transient flush predicate.
-          // This lives in the enrollment transaction so even off/on between two
-          // reads (or a process stop) cannot resurrect the queued event.
-          run(`UPDATE request_delivery SET data=json_set(data,'$.state','suppressed')
-            WHERE kind='notification' AND json_extract(data,'$.state') IN ('pending','sending','send_unknown')
-            AND json_extract(data,'$.request.requestId') IN (SELECT id FROM request WHERE enrollment_id=?)`, e.id);
+          // Opt-out durably cancels what hasn't started, inside the enrollment transaction.
           run("UPDATE operation SET status='never_started' WHERE enrollment_id=? AND status='pending_binding'", e.id);
           run("UPDATE source SET state='cancelled' WHERE enrollment_id=? AND classification IS NULL AND state<>'cancelled'", e.id);
         }

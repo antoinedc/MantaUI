@@ -27,7 +27,8 @@ function assertDomainProjection(example, output) {
       intakes.set(pending.intakeId, created.intakeId);
     }
     human(p.source.userMessageId, p.source.text, p.source.createdAt);
-    const accepted = store.classify({ sessionId: p.source.sessionId, messageId: p.source.userMessageId, targetIds: p.targets.map((t) => t.targetId), intents: output.intents.map(({ reason, ...i }) => ({ ...i, requestId: i.requestId ? ids.get(i.requestId) : null, resolvesIntakeId: i.resolvesIntakeId ? intakes.get(i.resolvesIntakeId) : null })) });
+    // Completion notification is not tracking's: a recorded nomination (and the follow-up that only existed to clarify one) never reaches the store.
+    store.classify({ sessionId: p.source.sessionId, messageId: p.source.userMessageId, intents: output.intents.map(({ reason, notify, ...i }) => ({ ...i, requestId: i.requestId ? ids.get(i.requestId) : null, resolvesIntakeId: i.resolvesIntakeId && i.kind !== "follow_up" ? intakes.get(i.resolvesIntakeId) : null })) });
     const read = store.readList({ sessionId: p.source.sessionId });
     assert.equal(read.requests.length, p.candidates.length + example.expected.kinds.filter((k) => k === "new").length, `${example.id}: no invented requests`);
     for (const candidate of p.candidates) {
@@ -36,15 +37,6 @@ function assertDomainProjection(example, output) {
       assert.equal(actual.requestRevision, 1 + revised, `${example.id}: only the intended issued ask may be revised`);
     }
     if (example.expected.kinds.includes("uncertain")) assert.equal(store.hasUncertain(p.source.sessionId), true, `${example.id}: ambiguity remains unassigned`);
-    for (const [index, target] of example.expected.notifyTargets.entries()) if (target) {
-      const request = { projectSlug: p.projectSlug, requestId: accepted[index].requestId }, policy = store.readDetail(request).request.notifyPolicy;
-      assert.equal(policy.targetId, target, `${example.id}: only the nominated registered target`);
-      assert.equal(policy.requestRevision, accepted[index].requestRevision);
-      if (output.intents[index].resolvesIntakeId) {
-        assert.equal(policy.sourceSpan.userMessageId, p.pendingClarifications.find((c) => c.intakeId === output.intents[index].resolvesIntakeId).sourceSpan.userMessageId);
-        assert.equal(policy.clarificationSpan.userMessageId, p.source.userMessageId);
-      }
-    }
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
 }
 test("two independently recorded OpenAI passes qualify the current prompt/schema on synthetic intent, ambiguity, revision, answer and consent cases offline", () => {
