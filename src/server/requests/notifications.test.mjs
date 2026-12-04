@@ -1,6 +1,86 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createRequestNotifications } from "./notifications.mjs";
+import { createRequestStore } from "./store.mjs";
+import { createDeliveryJournal } from "./delivery.mjs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const deferred = () => {
+  let resolve;
+  const promise = new Promise((done) => { resolve = done; });
+  return { promise, resolve };
+};
+
+async function durableWorld(t) {
+  const root = await mkdtemp(join(tmpdir(), "request-notify-race-")), path = join(root, "state.sqlite");
+  let store, journal;
+  const open = () => { store = createRequestStore({ path, now: () => 1 }); journal = createDeliveryJournal(store, path); };
+  open();
+  t.after(async () => { journal.close(); store.close(); await rm(root, { recursive: true, force: true }); });
+  const enrollment = { sessionId: "lead", projectSlug: "pilot-1234567890" };
+  store.enroll({ ...enrollment, enabled: true });
+  const facts = ["A", "B"].map((name) => {
+    store.reserveHuman({ sessionId: "lead", messageId: name, text: name, createdAt: 1 });
+    store.delivered({ sessionId: "lead", messageId: name, origin: "user" });
+    const [intent] = store.classify({ sessionId: "lead", messageId: name, intents: [{ kind: "new", title: name, span: { start: 0, end: 1, quote: name } }] });
+    return { request: { projectSlug: enrollment.projectSlug, requestId: intent.requestId }, requestRevision: 1, targetId: `target_${name}`, verificationEvidenceId: `verified_${name}`, checkedAt: 1 };
+  });
+  const current = (request) => {
+    const fact = facts.find((f) => f.request.requestId === request.requestId);
+    return { ...fact, enabled: Boolean(store.enrollment("lead").enabled), verified: true, notifyPolicy: { enabled: true, sourceVerified: true, requestRevision: 1, targetId: fact.targetId, condition: "verified" } };
+  };
+  return {
+    facts, engine: (options) => createRequestNotifications({ journal, current, ...options }),
+    optOutAndBack() { store.enroll({ ...enrollment, enabled: false }); store.enroll({ ...enrollment, enabled: true }); },
+    reopen() { journal.close(); store.close(); open(); },
+  };
+}
+
+for (const outcome of ["accepted", "not_sent", "throw"]) test(`durable opt-out fences an unsent batch entry and a late ${outcome} transport result across restart`, async (t) => {
+  const w = await durableWorld(t), [a, b] = w.facts, entered = deferred(), release = deferred(), sent = [];
+  const send = async (event) => {
+    sent.push(event.request.requestId);
+    entered.resolve();
+    await release.promise;
+    if (outcome === "throw") throw new Error("synthetic late transport failure");
+    return { state: outcome };
+  };
+  let engine = w.engine({ send });
+  const first = engine.commit(a), second = engine.commit(b);
+  const flushing = engine.flush();
+  await entered.promise; // A has crossed transport; B has never been submitted.
+  assert.deepEqual(sent, [a.request.requestId]);
+  w.optOutAndBack(); // no intervening read/flush, same clock millisecond
+  const suppressed = [engine.read(a), engine.read(b)];
+  assert.deepEqual(suppressed.map((e) => e.state), ["suppressed", "suppressed"]);
+  release.resolve(); await flushing;
+  assert.deepEqual(sent, [a.request.requestId], "the stale batch must never submit B");
+  assert.deepEqual([engine.read(a), engine.read(b)], suppressed, "the late result must not overwrite cancellation");
+  w.reopen(); engine = w.engine({ send });
+  await engine.flush();
+  assert.deepEqual(sent, [a.request.requestId]);
+  assert.equal(engine.commit(a).eventId, first.eventId); assert.equal(engine.commit(b).eventId, second.eventId);
+  assert.deepEqual([engine.read(a), engine.read(b)], suppressed);
+});
+
+for (const outcome of ["accepted", "not_sent", "unknown"]) test(`durable suppression during a late ${outcome} receipt lookup cannot acknowledge or resubmit the cancelled event`, async (t) => {
+  const w = await durableWorld(t), [a, b] = w.facts, entered = deferred(), release = deferred(), sent = [];
+  const send = async (event) => { sent.push(event.request.requestId); throw new Error("synthetic lost receipt"); };
+  let engine = w.engine({ send, lookup: async () => { entered.resolve(); await release.promise; return { state: outcome }; } });
+  engine.commit(a); await engine.flush(); // A is uncertain; B has not been queued yet.
+  engine.commit(b);
+  const flushing = engine.flush(); await entered.promise;
+  w.optOutAndBack();
+  const suppressed = [engine.read(a), engine.read(b)];
+  release.resolve(); await flushing;
+  assert.deepEqual(sent, [a.request.requestId]);
+  assert.deepEqual([engine.read(a), engine.read(b)], suppressed);
+  w.reopen(); engine = w.engine({ send }); await engine.flush();
+  assert.deepEqual(sent, [a.request.requestId]);
+  assert.deepEqual([engine.read(a), engine.read(b)], suppressed);
+});
 
 test("one logical completion event; lost acknowledgement stays unknown and is never blindly sent again", async () => {
   const rows = new Map();
