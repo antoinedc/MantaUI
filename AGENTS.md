@@ -472,11 +472,9 @@ require-confirm toast the user hasn't answered isn't re-offered every 3s.
   a manta-native opencode tool like `serve_page`). It POSTs the file path + its
   `context.sessionID` to `POST /api/outbox/push`, which copies the file into
   `~/.manta-outbox/<sessionID>/` (workspace-linked) and hands it a TTL (default
-  7 days, or `ttlHours:0` for never). Install on the remote opencode host:
-  `cp <repo>/docs/opencode-tools/send-file.ts ~/.config/opencode/tools/send-file.ts`
-  plus the shared `manta-auth.ts` module it imports
-  (`cp <repo>/docs/opencode-tools/manta-auth.ts ~/.config/opencode/tools/manta-auth.ts`),
-  then restart `opencode-serve`. The legacy `/send-file` markdown command
+  7 days, or `ttlHours:0` for never). The installed V2 plugin and the standalone
+  V1 registrar share the implementation; see `docs/opencode-tools/INSTALL.md`
+  for the standalone copy layout. The legacy `/send-file` markdown command
   (`docs/opencode-commands/send-file.md`) still works for a bare `cp` to the
   root, but that path is NOT workspace-linked.
 - **Mobile** has no Mac Downloads folder (the server IS the box). A server-side
@@ -878,13 +876,9 @@ running the MantaUI UI). Built for design previews / demos / mockups that openco
 generates on the box. Follows the same "MantaUI tools" pattern as the scheduler
 (`docs/manta-tools-scheduler.md`). Key facts:
 
-- **Global opencode tool**, `docs/opencode-tools/serve-page.ts`, **COPIED** (not
-  symlinked — same `@opencode-ai/plugin` import-resolution gotcha as schedule)
-  to `~/.config/opencode/tools/serve-page.ts`, **plus the shared `manta-auth.ts`
-  module it imports** (`→ ~/.config/opencode/tools/manta-auth.ts`). Three named exports → tools
-  `serve_page`, `stop_page`, `list_pages`. Guidance appended to
-  `~/.config/opencode/AGENTS.md` from `docs/opencode-tools/GUIDANCE.md`.
-  **Install/update = `systemctl --user restart opencode-serve`.**
+- **OpenCode tool** — the V2 plugin installs automatically. For standalone V1,
+  see `docs/opencode-tools/INSTALL.md` (copy, not symlink). Three tools:
+  `serve_page`, `stop_page`, `list_pages`.
 - **Thin registrar** — `fetch`es manta-server `127.0.0.1:8787/api/serve-page`
   (same box, no SSH hop), returns the public URL immediately. No long-running
   work in `execute`.
@@ -1171,16 +1165,10 @@ difference between those two is the worktree. When writing user-facing copy
 prefer **"background job"** for the `delegate` kind — the rail row, branch
 and worktree all belong to it.
 
-- **Global opencode tool**, `docs/opencode-tools/delegate.ts`, **COPIED** (not
-  symlinked — same `@opencode-ai/plugin` gotcha) to
-  `~/.config/opencode/tools/delegate.ts`, **plus the shared `manta-auth.ts` module
-  it imports** (`→ ~/.config/opencode/tools/manta-auth.ts`). Four exports → `delegate`,
-  `delegate_list`, `delegate_send`, `delegate_stop` (the V2 plugin twin,
-  `docs/opencode-plugins-v2/manta/tools/delegate.ts`, carries the same four and
-  is the installed one; keep the two in sync). Guidance appended to
-  `~/.config/opencode/AGENTS.md` from `docs/opencode-tools/GUIDANCE.md`
-  (## MantaUI background delegation). **Install/update =
-  `systemctl --user restart opencode-serve`.**
+- **OpenCode tool** — the installed V2 plugin and standalone V1 registrar
+  share the implementation (`docs/opencode-tools/INSTALL.md`). Five tools:
+  `delegate`, `delegate_list`, `delegate_send`, `delegate_stop`, `delegate_extend`.
+  Guidance comes from `docs/opencode-tools/GUIDANCE.md`.
 - **Thin registrar** — `fetch`es manta-server (no SSH hop). `delegate` POSTs
   `/api/delegate {prompt, model?, sessionID, directory}` → `{ok, id, job}`;
   `delegate_list` GETs `/api/delegate?sessionID=`; `delegate_stop` POSTs

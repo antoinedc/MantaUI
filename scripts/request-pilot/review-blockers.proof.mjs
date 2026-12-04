@@ -1,25 +1,10 @@
 // Explicit take-the-fix-out checks. Run only on a disposable Freestyle VM:
 // node --test scripts/request-pilot/review-blockers.proof.mjs
 // Every mutation is confined to a synthetic copy, never the source worktree.
-import { before, after, test } from "node:test";
-import assert from "node:assert/strict";
-import { mkdtemp, mkdir, cp, readFile, writeFile, rm, symlink } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
-const exec = promisify(execFile), source = fileURLToPath(new URL("../../", import.meta.url));
-const env = { ...process.env }; delete env.NODE_TEST_CONTEXT;
-let root;
-before(async () => {
-  root = await mkdtemp(join(tmpdir(), "fleet-blocker-proof-"));
-  for (const file of ["src/server", "src/shared", "scripts", "docs/opencode-tools", "docs/opencode-plugins-v2", "package.json"]) {
-    await mkdir(dirname(join(root, file)), { recursive: true }); await cp(join(source, file), join(root, file), { recursive: true });
-  }
-  await symlink(join(source, "node_modules"), join(root, "node_modules"));
-});
-after(async () => { if (root) await rm(root, { recursive: true, force: true }); });
+import { test } from "node:test";
+import { mutationProof } from "./proofFixture.mjs";
+
+const prove = mutationProof("fleet-blocker-proof-");
 const mutations = [
   ["1 handoff callback", "src/server/agents.mjs", 'input, launch: launchHandoff', 'input, launch: handoff', "src/server/agentsHandoffProject.test.mjs", "boot-registered"],
   ["1 specialist callback", "src/server/agents.mjs", 'input, launch: launchChatStart', 'input, launch: chatStart', "src/server/agentsChatTasks.test.mjs", "boot-registered"],
@@ -37,17 +22,6 @@ const mutations = [
   ["6 registered active target", "src/server/requests/artifactsIntegration.mjs", 'return registration.targetView(input, principal,', 'return registration.missingTargetView(input, principal,', "src/server/requests/fixture.test.mjs", "operator entry"],
   ["7 durable opt-out", "src/server/requests/store.mjs", "WHERE kind='notification' AND json_extract(data,'$.state')", "WHERE kind='no-notification' AND json_extract(data,'$.state')", "src/server/requests/registration.test.mjs", "enrollment opt-out"],
 ];
-for (const [name, file, from, to, target, pattern] of mutations) test(`red without ${name}, green after restoration`, async () => {
-  const path = join(root, file), original = await readFile(path, "utf8");
-  assert.ok(original.includes(from), `Proof mutation matches ${file}`);
-  const args = ["--import", "./scripts/testSandbox.mjs", "--test", `--test-name-pattern=${pattern}`, target];
-  await writeFile(path, original.replace(from, to));
-  let red;
-  try { await exec(process.execPath, args, { cwd: root, env, timeout: 60_000, maxBuffer: 2 * 1024 * 1024 }); }
-  catch (e) { red = `${e.stdout}\n${e.stderr}`; }
-  finally { await writeFile(path, original); }
-  assert.ok(red, `Removing ${name} must fail`);
-  assert.doesNotMatch(red, /ERR_MODULE_NOT_FOUND|SyntaxError/);
-  assert.match(red, /ERR_ASSERTION|AssertionError/);
-  await exec(process.execPath, args, { cwd: root, env, timeout: 60_000, maxBuffer: 2 * 1024 * 1024 });
-});
+for (const [name, file, from, to, target, pattern] of mutations) {
+  test(`red without ${name}, green after restoration`, () => prove({ name, file, from, to, targets: [target], pattern, timeout: 60_000 }));
+}

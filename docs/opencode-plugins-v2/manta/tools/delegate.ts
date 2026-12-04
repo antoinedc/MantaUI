@@ -3,7 +3,7 @@
 // (src/server/delegate.mjs). The "you do NOT have the result yet" return string
 // is load-bearing — do not soften it.
 
-import { call } from "../lib/server.ts";
+import { call as serverCall } from "../lib/server.ts";
 import { arr, input, noInput, obj, str } from "../lib/schema.ts";
 import type { ToolDef } from "../lib/types.ts";
 import { requestArgs, requestFields, requestOptional } from "../lib/requestFields.ts";
@@ -37,8 +37,8 @@ function describeJob(j: any): string {
   return lines.join("\n");
 }
 
-export const tools: ToolDef[] = [
-  {
+export const createTools = (call = serverCall) => ({
+  delegate: {
     name: "delegate",
     description: [
       "Run a piece of work in the background — in its own session, git worktree and",
@@ -155,7 +155,7 @@ export const tools: ToolDef[] = [
       );
     },
   },
-  {
+  delegate_list: {
     name: "delegate_list",
     description: [
       "List the background jobs belonging to THIS session (jobs it started, plus any",
@@ -179,7 +179,7 @@ export const tools: ToolDef[] = [
       return `Background jobs (${jobs.length}):\n` + lines.join("\n");
     },
   },
-  {
+  delegate_send: {
     name: "delegate_send",
     description: [
       "Start another round of work in one of YOUR background jobs that has finished —",
@@ -222,7 +222,7 @@ export const tools: ToolDef[] = [
       );
     },
   },
-  {
+  delegate_extend: {
     name: "delegate_extend",
     description: [
       "Give one of YOUR running background jobs more time. A job is stopped when it",
@@ -265,7 +265,7 @@ export const tools: ToolDef[] = [
       return `Extended "${job.name ?? args.id}" by ${args.minutes} min — it can now run until ${hh}:${mm} (box time).`;
     },
   },
-  {
+  delegate_stop: {
     name: "delegate_stop",
     description: [
       "Stop a running background job by id. Aborts the job's opencode session, marks",
@@ -281,4 +281,6 @@ export const tools: ToolDef[] = [
       return `Stopped background job "${args.id}".`;
     },
   },
-];
+} satisfies Record<string, ToolDef>);
+
+export const tools: ToolDef[] = Object.values(createTools());

@@ -1,119 +1,15 @@
-// manta-native `delegate` tool — global opencode custom tool.
-//
-// Install on the opencode host (the Linux box that runs manta-server + opencode):
-//   mkdir -p ~/.config/opencode/tools
-//   cp <repo>/docs/opencode-tools/delegate.ts ~/.config/opencode/tools/delegate.ts
-//   cp <repo>/docs/opencode-tools/manta-auth.ts ~/.config/opencode/tools/manta-auth.ts
-// then `systemctl --user restart opencode-serve` so opencode re-scans tools/.
-//
-// This tool is a THIN registrar. It POSTs the request to manta-server
-// (127.0.0.1:8787, same box — no SSH hop), which owns the background job
-// engine (`src/server/delegate.mjs`): it creates a git worktree + a new
-// chat-mode tmux window + opencode session, injects the prompt, detects
-// completion from the opencode event stream, and delivers the result back to
-// THIS (parent) session as a later message — WITHOUT blocking the current
-// reply. execute() returns promptly; manta-server owns the lifecycle.
-//
-// This file is a COPY, never a symlink: opencode resolves a tool's imports
-// relative to the file's REAL path, so a symlink back into the repo (no
-// node_modules there) fails to resolve `@opencode-ai/plugin` and the tool
-// silently never registers. Copy it into ~/.config/opencode/tools/.
-//
-// See docs/opencode-tools/GUIDANCE.md (## MantaUI background delegation) for the
-// background-vs-blocking rule and the general "manta tools" pattern
-// (docs/manta-tools-scheduler.md).
-
+// OpenCode V1 named tool exports. For a standalone copy, see INSTALL.md.
 import { tool } from "@opencode-ai/plugin";
-import { requestArgs, requestFields } from "./request-fields";
-import { join } from "node:path";
-import { boxToken, authHeaders } from "./manta-auth";
+import { createTools } from "../opencode-plugins-v2/manta/tools/delegate.ts";
+import { call, serverUrl } from "../opencode-plugins-v2/manta/lib/server.ts";
+import { requestFields } from "./request-fields";
 
-const MANTA_SERVER = process.env.MANTA_SERVER_URL || "http://127.0.0.1:8787";
-
-// manta-server enforces `Authorization: Bearer <box_token>` on every /api route
-// (M1 auth gate — src/server/auth.mjs). These tools run on the SAME box as the
-// same user as manta-server, so they read the token straight from the server's
-// own auth store (~/.manta/auth.json, 0600). Re-read on every call (one
-// tiny local file) so a token rotation never requires an opencode-serve
-// restart. MANTA_BOX_TOKEN env overrides for tests/dev.
-
+const baseUrl = serverUrl(); // V1 resolves its target when the tools load.
+const definitions = createTools((method, path, body) => call(method, path, body, baseUrl));
 const z = tool.schema;
 
-async function call(method: string, path: string, body?: unknown): Promise<any> {
-  const res = await fetch(`${MANTA_SERVER}${path}`, {
-    method,
-    headers: authHeaders(body),
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  const text = await res.text();
-  let json: any = {};
-  try {
-    json = text ? JSON.parse(text) : {};
-  } catch {
-    json = { error: text };
-  }
-  if (!res.ok) {
-    throw new Error(json?.error || `manta-server ${res.status}`);
-  }
-  return json;
-}
-
-function humanMs(ms: number): string {
-  const total = Math.max(0, Math.round(ms / 60_000));
-  const h = Math.floor(total / 60);
-  const m = total % 60;
-  return h > 0 ? (m > 0 ? `${h}h ${m}m` : `${h}h`) : `${m}m`;
-}
-
-// One job as a line, plus (when the box sent a progress `view`) a status line and the last milestones.
-function describeJob(j: any): string {
-  const parts = [`${j?.id ?? ""}`, `"${j?.name ?? ""}"`, j?.status ?? "?"];
-  if (j?.branch) parts.push(`branch=${j.branch}`);
-  if (j?.worktree) parts.push(`worktree`);
-  if (Number(j?.attempt) > 1) parts.push(`round ${j.attempt}`);
-  const lines = [parts.join(" ")];
-  const v = j?.view;
-  if (v && typeof v === "object") {
-    const bits = [String(v.state ?? "")];
-    if (v.headline) bits.push(`"${v.headline}"`);
-    if (v.steps) bits.push(`steps ${v.steps.done}/${v.steps.total}`);
-    if (v.startedAt != null) bits.push(`elapsed ${humanMs((v.endedAt ?? v.asOf) - v.startedAt)}`);
-    if (v.lastProgressAt != null && v.asOf - v.lastProgressAt >= 3 * 60_000) bits.push(`quiet ${humanMs(v.asOf - v.lastProgressAt)}`);
-    if (v.ceilingAt != null) bits.push(`time left ${humanMs(v.ceilingAt - v.asOf)}`);
-    lines.push(`  ${bits.filter(Boolean).join(" · ")}`);
-    const ms = Array.isArray(v.milestones) ? v.milestones.slice(0, 3) : [];
-    if (ms.length > 0) lines.push(`  milestones: ${ms.map((m: any) => m.text).join(" | ")}`);
-  }
-  return lines.join("\n");
-}
-
 export const delegate = tool({
-  description: [
-    "Run a piece of work in the background — in its own session, git worktree and",
-    "branch — and get its result back automatically as a later message. This is",
-    "THE way to hand work to another agent on this box: the user sees every job as",
-    "a row in the sidebar and can open or stop it. Use it whenever the work",
-    "doesn't block what you do next and it edits files: implementing a feature or",
-    "fix, a refactor, a test-suite run-and-fix, an investigation that must not",
-    "touch your checkout. Split independent pieces into parallel jobs (up to ten",
-    "at once); each one is a full model session, so don't start jobs whose result",
-    "you won't use. Prefer it over driving opencode sessions yourself (scripts",
-    "calling opencode's HTTP API, wait-for-idle scripts, sleep/poll loops, tmux):",
-    "that work has no managed launch (no worktree, no permission scoping) and its",
-    "result is never delivered to you — Manta can only show it. Use the built-in",
-    "`task` tool instead when you need the",
-    "answer before you can continue (foreground), or for read-only research",
-    "(`background: true`). The job starts with NO knowledge of this conversation:",
-    "put the goal, paths, constraints and what \"done\" looks like in the prompt.",
-    "When a job of yours has finished and you want another round from the same",
-    "worker (a fix round after review, the next milestone), use `delegate_send`",
-    "with its id — it keeps the job's context, worktree and branch. This call",
-    "returns IMMEDIATELY and you do NOT have the result yet — it arrives on its",
-    "own; do not report or guess it before then, and do not poll. A background job",
-    "cannot start background jobs of its own. A job is stopped after 4 hours of work",
-    "(`maxDurationMinutes` sets another limit, 10 to 720) or after 15 minutes with no",
-    "progress; give a job you started more time with `delegate_extend`.",
-  ].join(" "),
+  description: definitions.delegate.description,
   args: {
     prompt: z
       .string()
@@ -186,70 +82,20 @@ export const delegate = tool({
       ),
     ...requestFields(),
   },
-  async execute(args, context) {
-    const res = await call("POST", "/api/delegate", {
-      prompt: args.prompt,
-      model: args.model,
-      subagent_type: args.subagent_type,
-      tools: args.tools,
-      maxDurationMinutes: args.maxDurationMinutes,
-      sessionID: context.sessionID,
-      directory: context.directory,
-      messageID: context.messageID,
-      callID: (context as any).callID ?? (context as any).id,
-      ...requestArgs(args),
-    });
-    const name = res?.job?.name ?? res?.name ?? "background";
-    if (res?.status === "pending_binding") return `Request binding pending (operation ${res.operationId}); no job has started. Do not start another.`;
-    const id = res?.job?.id ?? res?.id ?? "";
-    if (res && res.ok === false) {
-      // The job was declined (user picked "Not now") or the approval timed out.
-      // Surface the reason so the model does not retry blindly.
-      return `Background job "${name}" was not started: ${res?.error ?? "declined"}.`;
-    }
-    return (
-      `Started background job "${name}" (id ${id}). It runs in its own session and\n` +
-      "worktree; the main conversation is not blocked. You do NOT have its results yet\n" +
-      "— they will arrive as a separate message when it finishes. Do not report or\n" +
-      "guess its findings before then."
-    );
+  execute: (args, context) => {
+    const identity = context as typeof context & { callID?: string; id?: string };
+    return definitions.delegate.execute(args, { ...context, callID: identity.callID ?? identity.id });
   },
 });
 
 export const delegate_list = tool({
-  description: [
-    "List the background jobs belonging to THIS session (jobs it started, plus any",
-    "still running). Use this to answer a user's \"what's running?\" / \"what",
-    "background jobs did I start?\" question — NOT to wait for a job to finish.",
-    "Completion arrives on its own as a separate later message, so do not call this",
-    "in a poll loop. Each entry has id, name, status (running/done/failed/stopped),",
-    "branch, worktree, activity, and timestamps; a running job also shows its",
-    "progress (state, headline, steps, milestones, time left). To see what a running",
-    "job is actually doing, use `peers_inspect` on that session.",
-  ].join(" "),
+  description: definitions.delegate_list.description,
   args: {},
-  async execute(_args, context) {
-    const res = await call(
-      "GET",
-      `/api/delegate?sessionID=${encodeURIComponent(context.sessionID ?? "")}`,
-    );
-    const jobs = (Array.isArray(res?.jobs) ? res.jobs : []).filter((j: any) => !j?.supersededBy);
-    if (jobs.length === 0) return "No background jobs for this session.";
-    const lines = jobs.map(describeJob);
-    return `Background jobs (${jobs.length}):\n` + lines.join("\n");
-  },
+  execute: definitions.delegate_list.execute,
 });
 
 export const delegate_send = tool({
-  description: [
-    "Start another round of work in one of YOUR background jobs that has finished —",
-    "a fix round after a review, the next milestone, a follow-up question. The job",
-    "keeps its session, context, worktree and branch, so this is cheaper and",
-    "better than starting a new job for the same work. Only works once the job's",
-    "previous result has reached you (while it is still working, wait for that",
-    "result). The new round's result comes back to you automatically as a later",
-    "message — do not poll. Returns immediately; you do NOT have the result yet.",
-  ].join(" "),
+  description: definitions.delegate_send.description,
   args: {
     id: z
       .string()
@@ -262,58 +108,14 @@ export const delegate_send = tool({
       ),
     ...requestFields(),
   },
-  async execute(args, context) {
-    let res: any;
-    try {
-      res = await call("POST", `/api/delegate/${encodeURIComponent(args.id)}/send`, {
-        prompt: args.prompt,
-        sessionID: context.sessionID,
-        messageID: context.messageID,
-        callID: (context as any).callID ?? (context as any).id,
-        ...requestArgs(args),
-      });
-    } catch (e: any) {
-      return `Could not send to background job "${args.id}": ${e?.message ?? e}.`;
-    }
-    const name = res?.job?.name ?? args.id;
-    if (res?.status === "pending_binding") return `Request binding pending (operation ${res.operationId}); no job has started. Do not start another.`;
-    if (res?.ok === false) return `Could not send to background job "${args.id}": ${res.error}.`;
-    const id = res?.job?.id ?? "";
-    return (
-      `Sent another round to background job "${name}" (id ${id}). You do NOT have its\n` +
-      "result yet — it will arrive as a separate message when this round finishes. Do\n" +
-      "not report or guess it before then."
-    );
-  },
-});
-
-export const delegate_stop = tool({
-  description: [
-    "Stop a running background job by id. Aborts the job's opencode session, marks",
-    "it `stopped`, and delivers a short completion notice to this session. The job's",
-    "tmux window and git worktree are kept (use the UI to delete them). Only stops",
-    "jobs that are currently `running`. Find the id with `delegate_list`.",
-  ].join(" "),
-  args: {
-    id: z
-      .string()
-      .describe("The background job id (8-char hex) to stop, from `delegate_list`."),
-  },
-  async execute(args) {
-    await call("POST", `/api/delegate/${encodeURIComponent(args.id)}/stop`);
-    return `Stopped background job "${args.id}".`;
+  execute: (args, context) => {
+    const identity = context as typeof context & { callID?: string; id?: string };
+    return definitions.delegate_send.execute(args, { ...context, callID: identity.callID ?? identity.id });
   },
 });
 
 export const delegate_extend = tool({
-  description: [
-    "Give one of YOUR running background jobs more time. A job is stopped when it",
-    "reaches its time limit (`delegate_list` shows the time left). Use this when a",
-    "job is making real progress but will not finish before then: add 15 to 480",
-    "minutes with a short reason (a job can have 12 hours at most). It does nothing",
-    "for a job that is stalled or finished, and you cannot extend another session's",
-    "job.",
-  ].join(" "),
+  description: definitions.delegate_extend.description,
   args: {
     id: z.string().describe("The id of the running background job to extend, from `delegate_list`."),
     minutes: z
@@ -328,21 +130,15 @@ export const delegate_extend = tool({
       .max(200)
       .describe("Why the job needs more time, in a short sentence (1 to 200 characters)."),
   },
-  async execute(args, context) {
-    let res: any;
-    try {
-      res = await call("POST", `/api/delegate/${encodeURIComponent(args.id)}/extend`, {
-        minutes: args.minutes,
-        reason: args.reason,
-        sessionID: context.sessionID,
-      });
-    } catch (e: any) {
-      return String(e?.message ?? e);
-    }
-      const job = res?.job ?? {};
-      const until = new Date(Number(job.startedAt) + Number(job.ceilingMs));
-      const hh = String(until.getHours()).padStart(2, "0");
-      const mm = String(until.getMinutes()).padStart(2, "0");
-      return `Extended "${job.name ?? args.id}" by ${args.minutes} min — it can now run until ${hh}:${mm} (box time).`;
+  execute: definitions.delegate_extend.execute,
+});
+
+export const delegate_stop = tool({
+  description: definitions.delegate_stop.description,
+  args: {
+    id: z
+      .string()
+      .describe("The background job id (8-char hex) to stop, from `delegate_list`."),
   },
+  execute: definitions.delegate_stop.execute,
 });

@@ -829,25 +829,24 @@ test("deferred: desktop present parks the mobile push; going away flushes it", a
   _resetPushState();
 });
 
-test("deferred: a lower idle heartbeat (user returns) cancels ALL parked deliveries", async () => {
+async function parkTwoMobileDeliveries() {
   _resetPushState();
   setDesktopSink(() => {});
   setDesktopPresence({ idleSeconds: 5, lockedSeconds: null }); // present
   await fireNotify({ message: "x", sessionID: "ses_a" });
   await fireNotify({ message: "y", sessionID: "ses_b" });
   assert.equal(_deferredMobileTags().length, 2);
+}
+
+test("deferred: a lower idle heartbeat (user returns) cancels ALL parked deliveries", async () => {
+  await parkTwoMobileDeliveries();
   setDesktopPresence({ idleSeconds: 0, lockedSeconds: null }); // fresh input
   assert.deepEqual(_deferredMobileTags(), []);
   _resetPushState();
 });
 
 test("deferred: answering one session cancels only its parked delivery", async () => {
-  _resetPushState();
-  setDesktopSink(() => {});
-  setDesktopPresence({ idleSeconds: 5, lockedSeconds: null }); // present
-  await fireNotify({ message: "x", sessionID: "ses_a" });
-  await fireNotify({ message: "y", sessionID: "ses_b" });
-  assert.equal(_deferredMobileTags().length, 2);
+  await parkTwoMobileDeliveries();
   cancelDeferredMobileForSession("ses_a");
   assert.deepEqual(_deferredMobileTags(), ["notify-ses_b"]);
   _resetPushState();

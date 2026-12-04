@@ -1,12 +1,12 @@
 // V2 twin of docs/opencode-tools/send-file.ts → send_file. Thin registrar over
 // POST /api/outbox/push; stamps the calling messageID on the artifact.
 
-import { call } from "../lib/server.ts";
+import { call as serverCall } from "../lib/server.ts";
 import { bool, input, num, str } from "../lib/schema.ts";
 import type { ToolDef } from "../lib/types.ts";
 
-export const tools: ToolDef[] = [
-  {
+export const createTools = (call = serverCall) => ({
+  send_file: {
     name: "send_file",
     description: [
       "Send a file from this box to the user's machine and record it as a",
@@ -59,4 +59,6 @@ export const tools: ToolDef[] = [
       return `Sent ${result.row?.name ?? "file"} to the user's machine (${ttl}). It is in the Artifacts panel Files tab for this conversation.`;
     },
   },
-];
+} satisfies Record<string, ToolDef>);
+
+export const tools: ToolDef[] = Object.values(createTools());

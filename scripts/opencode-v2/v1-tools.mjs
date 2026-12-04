@@ -2,7 +2,9 @@
 // name set (parsed from source), and the real V1 tool objects (imported through
 // the stubbed `@opencode-ai/plugin`).
 
-import { readdir, readFile } from "node:fs/promises";
+import { cp, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { transpileTree } from "./ts-loader.mjs";
@@ -47,13 +49,22 @@ export async function parseV1Inventory() {
  */
 export async function loadV1Tools() {
   const inventory = await parseV1Inventory();
-  const { dir, cleanup } = await transpileTree(V1_DIR, {
-    rewrite: (code) => code.replace(/from\s+"@opencode-ai\/plugin"/g, `from "${STUB_URL}"`),
-  });
+  const config = await mkdtemp(join(tmpdir(), "manta-v1-install-"));
+  let tree;
+  try {
+    await cp(V1_DIR, join(config, "tools"), { recursive: true });
+    execFileSync("bash", [join(V1_DIR, "install-shared-tools.sh"), config]);
+    tree = await transpileTree(config, {
+      rewrite: (code) => code.replace(/from\s+"@opencode-ai\/plugin"/g, `from "${STUB_URL}"`),
+    });
+  } finally {
+    await rm(config, { recursive: true, force: true });
+  }
+  const { dir, cleanup } = tree;
   const tools = {};
   const files = [...new Set(inventory.map((i) => i.file))];
   for (const f of files) {
-    const mod = await import(pathToFileURL(join(dir, f.replace(/\.ts$/, ".mjs"))).href);
+    const mod = await import(pathToFileURL(join(dir, "tools", f.replace(/\.ts$/, ".mjs"))).href);
     for (const item of inventory.filter((i) => i.file === f)) tools[item.name] = mod[item.exportName];
   }
   return { tools, inventory, cleanup };

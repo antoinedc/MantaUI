@@ -12,6 +12,7 @@ import { createDeliverables } from "../../src/server/requests/deliverables.mjs";
 import { registerRequestArtifacts } from "../../src/server/requests/artifactsIntegration.mjs";
 import { registerRequestDelivery } from "../../src/server/requests/registration.mjs";
 import { createRequestsRoute } from "../../src/server/requests/routes.mjs";
+import { finishEarlyRequest } from "../../src/server/fixtures/requestHttpFixture.mjs";
 import { buildHandlers, handleRpcRequest } from "../../src/server/rpc.mjs";
 import { stubRpcDeps } from "../../src/server/fixtures/rpcStubDeps.mjs";
 import { createAuthEngine } from "../../src/server/auth.mjs";
@@ -90,11 +91,9 @@ export async function realServer(root, { generate: generateOverride } = {}) {
     try {
       const url = new URL(req.url, base ?? "https://127.0.0.1");
       if (url.pathname.startsWith("/api/requests/view/") && req.method === "GET") tickets.push(url.pathname);
-      if (await artifacts.beforeAuth(req, res, url)) return;
-      if (url.pathname.startsWith("/rpc/") || url.pathname.startsWith("/api/") || url.pathname.startsWith("/auth/")) {
-        const gate = authEngine.authorize({ method: req.method, path: url.pathname, authorization: req.headers.authorization });
-        if (!gate.ok) { respondJson(res, gate.status, { error: gate.error }); return; }
-        if (await upgradeRoutes.handle(req, res, url.pathname)) return;
+      const protectedRoute = url.pathname.startsWith("/rpc/") || url.pathname.startsWith("/api/") || url.pathname.startsWith("/auth/");
+      if (await finishEarlyRequest({ req, res, url, artifacts, authEngine, upgradeRoutes, respondJson, protectedRoute })) return;
+      if (protectedRoute) {
         if (url.pathname.startsWith("/rpc/")) {
           const channel = decodeURIComponent(url.pathname.slice(5)); calls.push(channel);
           const handlers = buildHandlers(stubRpcDeps({ oc, requests: service }));

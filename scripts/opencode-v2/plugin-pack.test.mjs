@@ -11,6 +11,9 @@
 
 import { after, describe, test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { installV2Plugins } from "../../src/server/upgradeV2Prepare.mjs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { z } from "zod";
@@ -19,7 +22,7 @@ import { loadV1Tools, parseV1Inventory, v1ToolName } from "./v1-tools.mjs";
 import { cannedResponse } from "./fake-manta-server.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const PLUGIN_DIR = join(HERE, "..", "..", "docs", "opencode-plugins-v2", "manta");
+const PLUGIN_SRC = join(HERE, "..", "..", "docs", "opencode-plugins-v2");
 const TOKEN = "ab12".repeat(8); // 32 hex chars, built so no key-shaped literal sits in the source
 const CTX = { sessionID: "ses_test123", messageID: "msg_test456", directory: "/work/proj" };
 
@@ -47,7 +50,10 @@ function installFakeFetch(handler = cannedResponse) {
 }
 
 const v1 = await loadV1Tools();
-const v2Tree = await transpileTree(PLUGIN_DIR, {
+const v2Config = await mkdtemp(join(tmpdir(), "manta-v2-install-"));
+const { installed } = await installV2Plugins({ srcDir: PLUGIN_SRC, configDir: v2Config });
+assert.ok(installed.includes("manta"));
+const v2Tree = await transpileTree(join(v2Config, "plugins", "manta"), {
   rewrite: (code) =>
     code.replace(
       /from\s+"@opencode\/plugin"/g,
@@ -61,6 +67,7 @@ after(async () => {
   globalThis.fetch = realFetch;
   await v1.cleanup();
   await v2Tree.cleanup();
+  await rm(v2Config, { recursive: true, force: true });
 });
 
 // Tools that never had a V1 file: V2 introduced them (routines: spec 2026-10-30; knowledge: spec 2026-11-16; agent_handoff: agents phase 2; agent_change: agents phase 4; agent_propose and research_*: agents phase 5A; agent_trial*: Architect v2; research_library_*: the research library).

@@ -59,13 +59,19 @@ test("additive delivery registration keeps sibling artifacts and routes fixed fi
   assert.equal(artifactCalls, 1);
 });
 
-test("boot finishes a classification-to-consent split write without regenerating the accepted intent", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "request-consent-recovery-"));
+async function consentFixture(t, prefix, overrides = {}) {
+  const root = await mkdtemp(join(tmpdir(), prefix));
   const path = join(root, "state.sqlite"), store = createRequestStore({ path, now: () => 1 });
-  const core = createRequestsEngine({ store });
-  const options = { core, path, fixtureRoot: join(root, "runner"), projectsRoot: join(root, "projects"), registerProject: async () => ({ slug: "pilot-1234567890" }), oc: {}, delegate: { loadRecordsStrict: async () => [] }, verifyConsent: async () => true };
+  const core = createRequestsEngine({ store }); // no model: consent cannot be independently regenerated
+  const options = { core, path, fixtureRoot: join(root, "runner"), projectsRoot: join(root, "projects"), registerProject: async () => ({ slug: "pilot-1234567890" }), oc: {}, delegate: { loadRecordsStrict: async () => [] }, ...overrides };
   let registration = registerRequestDelivery(options);
   t.after(async () => { registration.close(); core.stop(); store.close(); await rm(root, { recursive: true, force: true }); });
+  const restart = () => { registration.close(); registration = registerRequestDelivery(options); return registration; };
+  return { store, core, registration, restart };
+}
+
+test("boot finishes a classification-to-consent split write without regenerating the accepted intent", async (t) => {
+  const { store, core, registration, restart } = await consentFixture(t, "request-consent-recovery-", { verifyConsent: async () => true });
   const target = await registration.fixture.prepare();
   store.enroll({ sessionId: "lead", projectSlug: target.projectSlug, enabled: true });
   const text = "Build on the named fixture and tell me when it works";
@@ -76,22 +82,17 @@ test("boot finishes a classification-to-consent split write without regenerating
   await core.adapter("delivery").beforeClassification({ source, proposals });
   const intents = store.classify({ sessionId: "lead", messageId: "human", targetIds: [target.targetId], intents: proposals });
   // Isolated crash after core commit, before delivery/consent acknowledgement.
-  registration.close(); registration = registerRequestDelivery(options);
-  await assert.doesNotReject(registration.reconnect(), "a newly bound target with no build must project as working");
+  const recovered = restart();
+  await assert.doesNotReject(recovered.reconnect(), "a newly bound target with no build must project as working");
   const request = { projectSlug: target.projectSlug, requestId: intents[0].requestId };
-  assert.equal(registration.projection.project(request).delivery.notifyPolicy.sourceVerified, true);
-  assert.equal(registration.delivery.journal.get("target-request", target.targetId).request.requestId, request.requestId);
-  await registration.reconnect();
+  assert.equal(recovered.projection.project(request).delivery.notifyPolicy.sourceVerified, true);
+  assert.equal(recovered.delivery.journal.get("target-request", target.targetId).request.requestId, request.requestId);
+  await recovered.reconnect();
   assert.equal(store.readList({ projectSlug: target.projectSlug }).requests.length, 1);
 });
 
 test("registered B consumes only the core's current accepted consent and refuses foreign targets, sources or clarification spans without another model", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "request-canonical-consent-"));
-  const path = join(root, "state.sqlite"), store = createRequestStore({ path, now: () => 1 });
-  // No model is supplied: a second independent call cannot silently succeed.
-  const core = createRequestsEngine({ store });
-  const registration = registerRequestDelivery({ core, path, fixtureRoot: join(root, "runner"), projectsRoot: join(root, "projects"), registerProject: async () => ({ slug: "pilot-1234567890" }), oc: {}, delegate: { loadRecordsStrict: async () => [] } });
-  t.after(async () => { registration.close(); core.stop(); store.close(); await rm(root, { recursive: true, force: true }); });
+  const { store, registration } = await consentFixture(t, "request-canonical-consent-");
   const target = await registration.fixture.prepare();
   store.enroll({ sessionId: "lead", projectSlug: target.projectSlug, enabled: true });
   const text = "Build on the named fixture and tell me when it works";

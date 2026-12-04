@@ -139,6 +139,14 @@ test("restart adoption reads matching job, child and exact prompt; a missing sto
   assert.equal(launches, 1);
 });
 
+function reopenDelivery(t, root) {
+  const path = join(root, "state.sqlite");
+  const reopened = createRequestStore({ path, now: () => 10 });
+  const delivery = createRequestDelivery({ store: reopened, path });
+  t.after(() => { delivery.close(); reopened.close(); });
+  return { reopened, delivery };
+}
+
 test("recovery refuses an unresolved selector once and still launches unrelated pending work", async (t) => {
   const w = await world(t);
   const launch = async () => { currentRequestLaunch().beginLaunch(); return { ok: true }; };
@@ -154,9 +162,7 @@ test("recovery refuses an unresolved selector once and still launches unrelated 
   w.store.classify({ sessionId: "lead", messageId: "second", intents: [{ kind: "new", title: text, span: { start: 0, end: text.length, quote: text } }] });
   w.delivery.close(); w.store.close(); // synthetic restart, no live state
   let launches = 0;
-  const reopened = createRequestStore({ path: join(w.root, "state.sqlite"), now: () => 10 });
-  const delivery = createRequestDelivery({ store: reopened, path: join(w.root, "state.sqlite") });
-  t.after(() => { delivery.close(); reopened.close(); });
+  const { reopened, delivery } = reopenDelivery(t, w.root);
   await assert.doesNotReject(delivery.reconcile({ launch: { agent_handoff: async () => { currentRequestLaunch().beginLaunch(); launches++; return { ok: true }; } } }));
   let disposition;
   assert.doesNotThrow(() => { disposition = reopened.resolvePending(bad.operationId); });
@@ -174,9 +180,7 @@ test("reservation and verified dispatch facts survive a stop at the old split-wr
   w.store.reserveOperation = reserve;
   w.delivery.close(); w.store.close();
   let launches = 0;
-  const reopened = createRequestStore({ path: join(w.root, "state.sqlite"), now: () => 10 });
-  const delivery = createRequestDelivery({ store: reopened, path: join(w.root, "state.sqlite") });
-  t.after(() => { delivery.close(); reopened.close(); });
+  const { delivery } = reopenDelivery(t, w.root);
   assert.equal(delivery.journal.rows("dispatch").length, 1);
   await delivery.reconcile({ launch: { agent_handoff: async () => { currentRequestLaunch().beginLaunch(); launches++; return { ok: true }; } } });
   await delivery.reconcile();

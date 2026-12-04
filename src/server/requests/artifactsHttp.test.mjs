@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { createRequestStore } from "./store.mjs";
 import { createRequestsEngine } from "./engine.mjs";
 import { createRequestsRoute } from "./routes.mjs";
+import { finishEarlyRequest } from "../fixtures/requestHttpFixture.mjs";
 import { buildHandlers, handleRpcRequest } from "../rpc.mjs";
 import { stubRpcDeps } from "../fixtures/rpcStubDeps.mjs";
 import { createAuthEngine } from "../auth.mjs";
@@ -67,10 +68,7 @@ async function world(t) {
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, "http://isolated.invalid");
     res.setHeader("Access-Control-Allow-Origin", "*");
-    if (await artifacts.beforeAuth(req, res, url)) return;
-    const gate = authEngine.authorize({ method: req.method, path: url.pathname, authorization: req.headers.authorization });
-    if (!gate.ok) { respondJson(res, gate.status, { error: gate.error }); return; }
-    if (await upgradeRoutes.handle(req, res, url.pathname)) return;
+    if (await finishEarlyRequest({ req, res, url, artifacts, authEngine, upgradeRoutes, respondJson })) return;
     if (url.pathname.startsWith("/rpc/")) {
       const channel = decodeURIComponent(url.pathname.slice(5));
       if (await artifacts.proxyRpc(req, res, channel, handlers)) return;
