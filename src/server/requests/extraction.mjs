@@ -58,7 +58,11 @@ PACKET=${JSON.stringify(input)}`;
 function exact(text, s) { return s.end > s.start && s.end <= text.length && text.slice(s.start, s.end) === s.quote; }
 export function parseExtraction(kind, raw, packet) {
   let value;
-  try { value = typeof raw === "string" ? JSON.parse(raw) : raw; } catch { refuse("invalid_input", "Tracking couldn't read the attribution result"); }
+  try {
+    // Some writers wrap an otherwise exact JSON response in a Markdown fence.
+    const fenced = typeof raw === "string" && /^```(?:json)?[ \t]*\r?\n([\s\S]*)\r?\n```$/i.exec(raw.trim());
+    value = typeof raw === "string" ? JSON.parse(fenced ? fenced[1] : raw) : raw;
+  } catch { refuse("invalid_input", "Tracking couldn't read the attribution result"); }
   if (kind === "consent") {
     if (!consentValidator(value)) refuse("invalid_input", "Tracking couldn't validate the consent assessment");
     const nominations = packet.intents.flatMap((i, index) => i.notify ? [index] : []), seen = new Set();

@@ -3,6 +3,16 @@ import assert from "node:assert/strict";
 import { checkedPacket, extractionInstruction, parseExtraction } from "./extraction.mjs";
 import { semanticCases } from "./fixtures/semantic.cases.mjs";
 
+test("accepts one whole fenced JSON reply while rejecting extra prose and invalid content", () => {
+  const packet = checkedPacket("intent", semanticCases.find((c) => c.id === "new-mockup").input);
+  const json = '{"v":1,"intents":[]}';
+  const wrap = (s) => `\`\`\`json\n${s}\n\`\`\``;
+  assert.deepEqual(parseExtraction("intent", wrap(json), packet), JSON.parse(json));
+  for (const raw of [wrap(json) + "\nExplanation", "Example:\n" + wrap(json), wrap('{"v":1}'), wrap(json) + "\n" + wrap(json)]) {
+    assert.throws(() => parseExtraction("intent", raw, packet));
+  }
+});
+
 test("the extractor supplies exact UTF-16 whole-source and line coordinates instead of asking the model to count", () => {
   const c = semanticCases.find((c) => c.id === "new-mockup");
   const input = checkedPacket("intent", { ...c.input, source: { ...c.input.source, text: "A😀\nB" } });
