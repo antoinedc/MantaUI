@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { transpileTree } from "./ts-loader.mjs";
 import { loadV1Tools } from "./v1-tools.mjs";
 
-test("real tool twins forward every tracking input and actual call identity; pending never reports a started job", async (t) => {
+test("real tool twins forward every tracking input and actual call identity; pending never reports a started job; request_report forwards its words and identity", async (t) => {
   process.env.MANTA_SERVER_URL = "http://manta.test";
   process.env.MANTA_BOX_TOKEN = "ab".repeat(16);
   const tree = await transpileTree(fileURLToPath(new URL("../../docs/opencode-plugins-v2/manta", import.meta.url)));
@@ -38,9 +38,10 @@ test("real tool twins forward every tracking input and actual call identity; pen
   assert.deepEqual(Object.fromEntries(url.searchParams), { sessionID: "caller", messageID: "message", callID: "actual-call" });
   await allTools.find((tool) => tool.name === "request_context").execute({ cursor: "issued.signature" }, ctx);
   assert.deepEqual(Object.fromEntries(new URL(calls.at(-1).url).searchParams), { sessionID: "caller", messageID: "message", callID: "actual-call", cursor: "issued.signature" });
-  const evidence = { revisionEvidenceId: "ev_C2", verdict: "approved", findingTexts: [], resolvedFindingEvidenceIds: ["ev_C1_finding"] };
-  await allTools.find((tool) => tool.name === "request_observe").execute({ attemptId: "att_issued", kind: "review", evidence }, ctx);
-  assert.deepEqual(calls.at(-1).body, { attemptId: "att_issued", kind: "review", evidence, sessionID: "caller", messageID: "message", callID: "actual-call" });
+  const report = { text: "Sorts both ways now.", label: "approved", codeVersionId: "ev_v2", refersTo: ["ev_note"], requestId: "req_issued" };
+  await allTools.find((tool) => tool.name === "request_report").execute(report, ctx);
+  assert.deepEqual(calls.at(-1).body, { ...report, sessionID: "caller", messageID: "message", callID: "actual-call" });
+  assert.equal(allTools.some((tool) => tool.name === "request_observe"), false, "the old observe tool is gone");
 });
 
 test("no tool offers a workflow stage, and no tool text assumes one", async (t) => {
@@ -57,5 +58,8 @@ test("no tool offers a workflow stage, and no tool text assumes one", async (t) 
   }
   for (const tool of allTools) {
     assert.doesNotMatch(JSON.stringify(tool.input) + tool.description, /default develop|review for a reviewer|\bstage\b/i, `${tool.name} states no workflow assumption`);
+  }
+  for (const tool of allTools.filter((t) => t.name.startsWith("request_"))) {
+    assert.doesNotMatch(JSON.stringify(tool.input) + tool.description, /verdict|approved|changes[- ]required|reviewer|finding|\bphase\b/i, `${tool.name} offers no review vocabulary`);
   }
 });

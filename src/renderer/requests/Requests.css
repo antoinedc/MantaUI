@@ -5,6 +5,8 @@
 .request-list p{margin:6px 0;max-width:68ch;overflow-wrap:anywhere;white-space:pre-wrap}
 .request-row{padding:16px 0;border-top:1px solid var(--border);min-width:0}
 .request-meta{color:var(--tx3);font-size:13px;overflow-wrap:anywhere}
+.request-work p{margin:4px 0}
+.request-list p.request-oneline,.request-list h3.request-oneline,.request-list summary.request-oneline{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
 .request-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-block:8px}
 .request-list button{white-space:normal;overflow-wrap:anywhere;max-width:100%}
 .request-list summary{cursor:pointer;padding:6px 0;color:var(--tx3);font-size:14px}

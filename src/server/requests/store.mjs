@@ -238,7 +238,8 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
   }
   function evidenceRead(ev) {
     const r = get("SELECT * FROM request WHERE id=?", ev.request_id);
-    return { ...parse(ev.data), id: ev.id, request: refOf(r), requestRevision: ev.request_revision, attemptId: ev.attempt_id, kind: ev.kind, recordedAt: ev.recorded_at, sequence: ev.seq };
+    const agent = ev.attempt_id ? get("SELECT agent FROM attempt WHERE id=?", ev.attempt_id)?.agent ?? null : null;
+    return { ...parse(ev.data), id: ev.id, request: refOf(r), requestRevision: ev.request_revision, attemptId: ev.attempt_id, agent, kind: ev.kind, recordedAt: ev.recorded_at, sequence: ev.seq };
   }
   function attemptRead(a) {
     const r = get("SELECT * FROM request WHERE id=?", a.request_id);
@@ -294,7 +295,7 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
     return {
       running: attempts.filter((a) => RUNNING.has(a.status)).map((a) => ({ attemptId: a.id, agent: a.agent, startedAt: a.started_at ?? null })),
       finishedCount: attempts.filter((a) => a.status === "terminal").length,
-      latestCodeVersion: version ? { id: version.id, commitSha: parse(version.data).payload?.commitSha ?? null, attemptId: version.attempt_id, recordedAt: version.recorded_at } : null,
+      latestCodeVersion: version ? { id: version.id, commitSha: parse(version.data).payload?.commitSha ?? null, attemptId: version.attempt_id, agent: version.attempt_id ? get("SELECT agent FROM attempt WHERE id=?", version.attempt_id)?.agent ?? null : null, recordedAt: version.recorded_at } : null,
       latestReport,
       unknownStart: Boolean(get("SELECT 1 AS x FROM operation WHERE request_id=? AND status='unknown' LIMIT 1", r.id)),
     };
