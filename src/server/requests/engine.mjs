@@ -8,6 +8,9 @@ import { isDeepStrictEqual } from "node:util";
 
 const relevant = new Set(["session.inbox.delivered", "session.inbox.cancelled", "session.step.ended", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"]);
 const noBackend = () => refuse("unavailable", "Request tracking is unavailable on this box", 503);
+// The configured writer is whichever cheap model the box picked; many of them wrap the requested JSON in one Markdown code
+// fence. Strip exactly that wrapper before the strict parse (anything else around the JSON is still refused there).
+export function unfence(raw) { const m = typeof raw === "string" ? /^\s*```(?:json)?[ \t]*\n([\s\S]*?)\n\s*```\s*$/.exec(raw) : null; return m ? m[1] : raw; }
 
 export function createRequestsEngine({ store = createRequestStore(), oc, origins, resolveScope, classifySession, resolveWriter, generate, hint = () => {}, now = Date.now, warn = console.warn, timeoutMs = 20_000, trackWaitMs = 2_000 } = {}) {
   const active = new Map(), again = new Map(), failures = new Map(), tracking = new Map();
@@ -68,7 +71,7 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
     if (q.done) return q.output;
     if (q.attempts >= 3 || q.next_at > now()) refuse("tracking_unavailable", "Couldn't attribute this source. Retry tracking", 503);
     try {
-      const output = q.output ?? parseExtraction(kind, await model(kind, packet, sid), packet);
+      const output = q.output ?? parseExtraction(kind, unfence(await model(kind, packet, sid)), packet);
       // Commit the accepted output BEFORE applying it. Reconnect reuses this
       // exact result even if applying the projection was interrupted.
       store.acceptExtraction(key, output);
