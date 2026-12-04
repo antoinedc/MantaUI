@@ -4,6 +4,8 @@
 // would answer (tmux projects, opencode sessions/messages/models, usage snapshots, stopped store, message search, config,
 // git); every context_* service just echoes the arguments it was forwarded. The golden file
 // (boxReadGolden.json) was recorded from the former `/api/cto` read gateway with exactly these deps and calls.
+// The three get_config calls that target a secret key directly were added with the fix that scrubs the config
+// before the path is resolved (the former gateway returned the raw scalar); their golden answer is `value: null`.
 
 export const FIXED_NOW = 1_700_000_100_000;
 
@@ -133,6 +135,9 @@ export const GOLDEN_CALLS = [
   { tool: "get_config", args: { path: "defaultModel" } },
   { tool: "get_config", args: { path: "nested" } },
   { tool: "get_config", args: { path: "missing.key" } },
+  { tool: "get_config", args: { path: "groqApiKey" } },
+  { tool: "get_config", args: { path: "nested.token" } },
+  { tool: "get_config", args: { path: "nested.list.0.apiKey" } },
   { tool: "projects_list", args: {} },
   { tool: "projects_list", args: { query: "man" } },
   { tool: "projects_list", args: { includeArchived: false } },

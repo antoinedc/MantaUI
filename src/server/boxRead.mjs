@@ -983,12 +983,11 @@ export function registerBoxReadCoreTools(register, deps = {}) {
       } catch (e) {
         return { ok: false, error: `config read failed: ${e?.message ?? e}` };
       }
-      let value = pickPath(cfg, args?.path);
-      if (args?.path) {
-        value = value && typeof value === "object" ? stripSecrets(value) : value;
-        return { ok: true, data: { path: args.path, value: value ?? null } };
-      }
-      return { ok: true, data: { config: stripSecrets(cfg) } };
+      // Scrub the WHOLE config before resolving the path: a path that lands directly on a secret key (a scalar)
+      // must find nothing, exactly like an absent key.
+      const scrubbed = stripSecrets(cfg);
+      if (args?.path) return { ok: true, data: { path: args.path, value: pickPath(scrubbed, args.path) ?? null } };
+      return { ok: true, data: { config: scrubbed } };
     },
   });
 

@@ -51,6 +51,19 @@ test("until it is removed, the old /api/cto engine answers every kept verb as be
   for (const g of golden) assert.deepEqual(await engine.dispatch(g.tool, g.args, g.ctx ?? {}), g.result, label(g));
 });
 
+test("security: get_config never returns a secret — whole config, object path, or a path straight to a scalar secret", async () => {
+  const box = createBoxRead(fakeBoxDeps());
+  const answers = [await box.dispatch("get_config", {}), await box.dispatch("get_config", { path: "nested" })];
+  for (const path of ["groqApiKey", "boxToken", "nested.token", "nested.list.0.apiKey"]) {
+    const out = await box.dispatch("get_config", { path });
+    assert.deepEqual(out, { ok: true, data: { path, value: null } }, path);
+    answers.push(out);
+  }
+  assert.doesNotMatch(JSON.stringify(answers), /SECRET-/);
+  assert.equal((await box.dispatch("get_config", { path: "nested.keep" })).data.value, 1, "non-secret scalars still resolve");
+  assert.equal((await box.dispatch("get_config", { path: "nested.list.0.ok" })).data.value, true);
+});
+
 test("describe_tools lists exactly the kept verbs, and no description names the CTO", async () => {
   const box = createBoxRead(fakeBoxDeps());
   const out = await box.dispatch("describe_tools", {});

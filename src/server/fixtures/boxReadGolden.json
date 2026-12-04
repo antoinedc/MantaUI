@@ -755,6 +755,45 @@
     }
   },
   {
+    "tool": "get_config",
+    "args": {
+      "path": "groqApiKey"
+    },
+    "result": {
+      "ok": true,
+      "data": {
+        "path": "groqApiKey",
+        "value": null
+      }
+    }
+  },
+  {
+    "tool": "get_config",
+    "args": {
+      "path": "nested.token"
+    },
+    "result": {
+      "ok": true,
+      "data": {
+        "path": "nested.token",
+        "value": null
+      }
+    }
+  },
+  {
+    "tool": "get_config",
+    "args": {
+      "path": "nested.list.0.apiKey"
+    },
+    "result": {
+      "ok": true,
+      "data": {
+        "path": "nested.list.0.apiKey",
+        "value": null
+      }
+    }
+  },
+  {
     "tool": "projects_list",
     "args": {},
     "result": {
