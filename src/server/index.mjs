@@ -9,7 +9,7 @@
 import { createServer } from "node:http";
 import { startMemoryGauge } from "./memoryGauge.mjs";
 import { handleHeapSnapshotsAtBoot } from "./heapSnapshots.mjs";
-import { resolvePipelineSession, isInternalSession, internalSessionIds, noteInternalSessionDeleted, pruneInternalSessions } from "./internalSessions.mjs";
+import { resolvePipelineSession, isInternalSession, internalSessionIds, noteInternalSessionDeleted, pruneInternalSessions, migrateLegacyInternalSessions } from "./internalSessions.mjs";
 import { withInternalMarker } from "./internalSessionMarker.mjs";
 import { resolvePlanParent } from "./ctoAct.mjs";
 import { readSegmentEvidence } from "./ctoSegmentEvidence.mjs";
@@ -228,6 +228,7 @@ import { SUBSCRIPTION_PROVIDERS } from "./subscriptionProviders.mjs";
 import { endpointSummary as routingEndpointSummary, providerTokenTotals, ROUTING_LEDGER_WINDOW_MS, fetchLedgerRows, latestLedgerRowsBySession } from "./modelLedger.mjs";
 import * as appControl from "./appControl.mjs";
 import * as cto from "./cto.mjs";
+import { createBoxRead } from "./boxRead.mjs";
 import * as ctoEngine from "./ctoEngine.mjs";
 import { createCtoWorkControl } from "./ctoWorkTools.mjs";
 import { createCtoWorkReconciler } from "./ctoWorkReconcile.mjs";
@@ -242,7 +243,8 @@ import { endpointAttempts, setOnProviderAttempt, attemptFromAssistantError } fro
 import * as ctoOvernight from "./ctoOvernight.mjs";
 import { computeHealthStats } from "./ctoHealth.mjs";
 import { composeProfileRender } from "./ctoProfile.mjs";
-import { runEphemeral, createCtoRunner, createEphemeralReaper, setDefaultResolveReaders as ctoSetDefaultResolveReaders, resolveCtoTurnModel, usableModelsNow, resolveModelForClass, KNOWLEDGE_TITLE_PREFIX } from "./ctoSessions.mjs";
+import { runEphemeral, createEphemeralReaper, setDefaultResolveReaders, usableModelsNow, resolveModelForClass, KNOWLEDGE_TITLE_PREFIX } from "./backgroundModelRunner.mjs";
+import { runEphemeral as ctoRunEphemeral, createCtoRunner, createEphemeralReaper as createCtoEphemeralReaper, resolveCtoTurnModel } from "./ctoSessions.mjs";
 import { createCtoDigest, STALE_MS } from "./ctoDigest.mjs";
 import { createCtoSuggest } from "./ctoSuggest.mjs";
 // BET-1519: the per-class act executors are retired — ctoAct.mjs is now the
@@ -266,7 +268,7 @@ import { createPromptDelivery } from "./promptDelivery.mjs";
 import { createProductionHandoff } from "./handoff/wiring.mjs";
 import { createDeliveryBridge, registerRequestDelivery } from "./requests/registration.mjs";
 import { createHandoffHandler } from "./handoffRoute.mjs";
-import { createCtoBinding } from "./ctoBinding.mjs";
+import { createCtoBinding, withConversationRole } from "./ctoBinding.mjs";
 import { createCtoAdmission } from "./ctoAdmission.mjs";
 import { createCtoConversationService, authorizeCtoProjectMutation } from "./ctoConversation.mjs";
 import { createAgentsEngine } from "./agents.mjs";
@@ -864,6 +866,10 @@ const boxTimeZone = createBoxTimeZone({
 });
 await boxTimeZone.start();
 
+// The internal-sessions provenance store moved out of the former CTO folder: copy it across once, before
+// anything reads it (an existing new file is never overwritten, so booting again changes nothing).
+await migrateLegacyInternalSessions();
+
 // Scheduled-prompt engine: durable jobs in ~/.manta/schedule.json, fired
 // by re-submitting the stored prompt into its opencode session — the
 // scheduled work then streams into the user's open ChatPanel as a new turn.
@@ -1321,7 +1327,7 @@ providerHealth.deliverSnapshots(listSnapshots());
 // routing:choose — one buildRoutingServices assembly, one set of readers. Until
 // this registration the CTO built its services with health/quota/telemetry all
 // null (the path that picked a dead endpoint 363 times).
-ctoSetDefaultResolveReaders({
+setDefaultResolveReaders({
   providerHealthState: (providerID) => providerHealth.state(providerID),
   endpointHealthSnapshot: () => providerHealth.engine.endpointSnapshot(),
   endpointHealth: providerHealth.engine,
@@ -3240,6 +3246,26 @@ const { stop: stopWidgetCleanup } = startWidgetCleanupPoller();
 // so a failure here never blocks or fails server startup.
 void ensureMantaPlanAgent().catch((e) => console.error("[manta-plan] ensure failed:", e));
 
+// box_read: the read-only "history & usage" gateway every agent session uses (cross-session reads, plan usage,
+// context state, box facts, git). Built lazily once, wired to the box's real engines — all read-only. Its `dispatch`
+// seam is what the `/api/box-read` route consumes.
+let boxReadInstance = null;
+function getBoxRead() {
+  boxReadInstance ??= createBoxRead({
+    listProjects: () => tmux.listProjects(),
+    listSessions: (dir) => oc.listSessions(dir),
+    listMessages: (sid, opts) => oc.listMessages(sid, opts),
+    listModels: () => oc.listModels(),
+    getSessionAgent: (sid) => oc.getSessionAgent(sid),
+    listSnapshots,
+    usableModels: ({ candidates } = {}) => usableModelsNow({ candidates, configGet: () => local.configGet() }),
+    listStopped,
+    searchMessages,
+    configGet: () => local.configGet(),
+  });
+  return boxReadInstance;
+}
+
 // On-call CTO (BET-1164): build the engine lazily once, wired to the box's
 // real engines (all read-only). The engine's `dispatch` seam is what the
 // `/api/cto` route (and, later, issues 2/3) consume. Building lazily keeps it
@@ -3330,9 +3356,10 @@ startCtoAgentRecovery(maybeEnsureCtoAgent);
 
 // Internal creation provenance wins over tmux. Unknown ownership fails closed
 // and is retried; only positive tmux matches get a short bounded cache.
+const resolveConversationAwareSession = withConversationRole(resolvePipelineSession);
 async function resolveSessionInfo(sessionID) {
   try {
-    return await resolvePipelineSession(sessionID, tmux.listProjects);
+    return await resolveConversationAwareSession(sessionID, tmux.listProjects);
   } catch {
     return { owner: "unknown" };
   }
@@ -3350,7 +3377,7 @@ async function ctoBoxDefaultModel() {
   return dm?.providerID && dm?.modelID ? { providerID: dm.providerID, modelID: dm.modelID } : null;
 }
 const ctoRunner = createCtoRunner({
-  runEphemeral,
+  runEphemeral: ctoRunEphemeral,
   oc: { runEphemeralSession: oc.runSynchronousSession },
   configGet: () => local.configGet(),
   resolveDefaultModel: ctoBoxDefaultModel,
@@ -3358,7 +3385,7 @@ const ctoRunner = createCtoRunner({
   reportCost: (c) => adaptiveCto.reportAmbientSpend(c),
 });
 const ctoBackfillRunner = createCtoRunner({
-  runEphemeral,
+  runEphemeral: ctoRunEphemeral,
   oc: { runEphemeralSession: oc.runSynchronousSession },
   configGet: () => local.configGet(),
   resolveDefaultModel: ctoBoxDefaultModel,
@@ -3483,7 +3510,7 @@ async function segmentOneLiner(data = {}, run = ctoRunner) {
 
 // §3.1 ephemeral-session reaper (BET-1378): sweeps orphaned `cto:` sessions.
 // Same `oc` adapter as the seams, adapted to the reaper's list/delete contract.
-const ctoEphemeralReaper = createEphemeralReaper({
+const ctoEphemeralReaper = createCtoEphemeralReaper({
   oc: { listSessions: oc.listSessions, deleteSession: oc.deleteSessionRaw },
 });
 
@@ -4238,16 +4265,20 @@ const stopCtoStoreSweeper = startCtoStoreSweeper({
   // `hooks` → createCtoStoreSweep: one sweeper, no second poller.
   hooks: [
     () => ctoAdmissionEngine.trimTerminal(),
-    // §4.3 (BET-1534): records past deadlineAt+60s with no terminal close as
-    // `abandoned` — a killed server's skeleton is an outcome, not a deletion.
-    () => endpointAttempts.sweepAbandoned(),
-    // W8 (BET-1536): the health registers' admission probes ride the SAME
-    // sweep timer (jittered ladder ≥ 5m fits the sweep cadence; bounded per
-    // tick) and the read-models get a periodic refresh belt.
-    () => providerHealth.engine.tick(),
   ],
 });
 void stopCtoStoreSweeper;
+
+// Endpoint-health upkeep, on its own timer (it used to ride the CTO store sweeper): §4.3 (BET-1534) records past
+// deadlineAt+60s with no terminal close as `abandoned` — a killed server's skeleton is an outcome, not a deletion —
+// and W8 (BET-1536) the health registers' admission probes (jittered ladder ≥ 5m, bounded per tick) plus a periodic
+// refresh of the read-models.
+const ENDPOINT_HEALTH_UPKEEP_INTERVAL_MS = 5 * 60 * 1000;
+const { stop: stopEndpointHealthUpkeep } = startPoller(async () => {
+  await endpointAttempts.sweepAbandoned();
+  await providerHealth.engine.tick();
+}, { intervalMs: ENDPOINT_HEALTH_UPKEEP_INTERVAL_MS, label: "endpoint-health-upkeep" });
+void stopEndpointHealthUpkeep;
 
 // On-call CTO inbound funnel (Issue 2): the single place a CTO-bound event
 // enters the box. Producers (the send_to_cto tool, the watcher poller, a
@@ -7143,6 +7174,28 @@ const handleRequest = async (req, res) => {
       respondJson(res, 405, { error: "method not allowed" });
     } catch (e) {
       // class-2 (BET-1460): send-to-cto opencode tool — relays the message to the model.
+      respondJson(res, 500, { error: String(e?.message ?? e) });
+    }
+    return;
+  }
+
+  // ---------- box_read ----------
+  // POST /api/box-read  body {tool, args, sessionID, directory}
+  //   → 200 {ok:true, data} or 400 {ok:false, error}.
+  // The read-only history & usage belt (src/server/boxRead.mjs), called by the global `box_read` opencode tool.
+  // dispatch wraps every verb so a quiet box / bad engine returns a structured error, never a throw. Nothing here
+  // writes state or needs a confirmation: every verb is a read.
+  if (path === "/api/box-read") {
+    try {
+      if (req.method === "POST") {
+        const body = await readJsonBody(req);
+        const result = await getBoxRead().dispatch(body?.tool, body?.args ?? {}, { sessionID: body?.sessionID, cwd: body?.directory });
+        respondJson(res, result.ok ? 200 : 400, result);
+        return;
+      }
+      respondJson(res, 405, { error: "method not allowed" });
+    } catch (e) {
+      // class-2 (BET-1460): box_read opencode tool — relays the message to the model.
       respondJson(res, 500, { error: String(e?.message ?? e) });
     }
     return;

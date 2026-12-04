@@ -1,7 +1,6 @@
-// fixtures/ctoStoreTestFixtures.mjs — shared CTO-store test fixtures (BET-1536
+// fixtures/stateStoreTestFixtures.mjs — shared state-store test fixtures (BET-1536
 // review cycle 2, Block 1: the strict duplication gate flagged the tmp-dir
-// harness + ledger capture repeated across endpointAttempts.test.mjs and
-// endpointHealth.test.mjs).
+// harness repeated across endpointAttempts.test.mjs and endpointHealth.test.mjs).
 //
 // Pure test infrastructure: no production imports, no network, no state.
 
@@ -17,10 +16,4 @@ export async function withTmpDir(prefix, fn) {
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
-}
-
-/** An in-memory cto-ledger double that records every appended row. */
-export function captureLedger() {
-  const rows = [];
-  return { rows, append: async (row) => { rows.push(row); return true; } };
 }

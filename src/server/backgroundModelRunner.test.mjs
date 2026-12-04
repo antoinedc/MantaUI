@@ -1,0 +1,126 @@
+// backgroundModelRunner.test.mjs — the neutral background model runner the shared knowledge runs on:
+// knowledge task classes only, an active set of its own, a reaper that only owns `knowledge:` titles, and no
+// writes into the former CTO folder. Hermetic: injected oc / resolver / stores.
+
+import "./testStateGuard.mjs";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { statePath } from "../shared/paths.mjs";
+import {
+  TASK_CLASSES,
+  KNOWLEDGE_TITLE_PREFIX,
+  activeSessionsStore,
+  assembleContext,
+  createEphemeralReaper,
+  getTaskClass,
+  runEphemeral,
+  selectReapCandidates,
+} from "./backgroundModelRunner.mjs";
+import { allow, fakeStore } from "./backgroundModelRunnerFixtures.mjs";
+
+const OPUS = { providerID: "anthropic", modelID: "claude-opus-4" };
+const memoryStore = fakeStore;
+
+test("the runner knows exactly the knowledge classes; a CTO class is an unknown class", async () => {
+  assert.deepEqual(Object.keys(TASK_CLASSES).sort(), [
+    "agent-learning", "curator-notes", "curator-rules", "curator-skills",
+    "knowledge-actions", "knowledge-capture", "knowledge-corrections", "knowledge-trial",
+  ]);
+  for (const name of ["ambient-summarize", "gatekeeper", "worthiness", "digest-compose", "suggest", "triage", "spawn"]) {
+    assert.throws(() => getTaskClass(name), /unknown task class/, name);
+  }
+  await assert.rejects(runEphemeral({ taskClass: "gatekeeper", deps: { oc: {}, resolveModel: async () => OPUS, preflight: allow } }), /unknown task class "gatekeeper"/);
+});
+
+test("a run titles its headless session knowledge:<class>, keeps its id in the active set while it runs and drops it after", async () => {
+  const activeStore = memoryStore();
+  const seen = [];
+  const oc = {
+    async runEphemeralSession(opts) {
+      await opts.onCreated("sid-1");
+      seen.push({ title: opts.title, active: [...(activeStore.peek().activeEphemeral ?? [])] });
+      return { text: "answer", sid: "sid-1" };
+    },
+  };
+  const out = await runEphemeral({ taskClass: "knowledge-capture", context: [{ priority: 1, text: "hello" }], deps: { oc, activeStore, resolveModel: async () => OPUS, preflight: allow } });
+  assert.equal(out.text, "answer");
+  assert.deepEqual(seen, [{ title: "knowledge:knowledge-capture", active: ["sid-1"] }]);
+  assert.deepEqual(activeStore.peek().activeEphemeral, []);
+});
+
+test("the default active set lives in ~/.manta/background-runner.json and a run writes nothing under the former CTO folder", async () => {
+  const oc = {
+    async runEphemeralSession(opts) {
+      await opts.onCreated("sid-default");
+      const mid = JSON.parse(await readFile(statePath("background-runner.json"), "utf-8"));
+      assert.deepEqual(mid.activeEphemeral, ["sid-default"]);
+      return { text: "ok", sid: "sid-default" };
+    },
+  };
+  await runEphemeral({ taskClass: "curator-notes", deps: { oc, resolveModel: async () => OPUS, preflight: allow } });
+  assert.deepEqual((await activeSessionsStore.load()).activeEphemeral, []);
+  assert.equal(existsSync(statePath("cto")), false, "nothing was written under ~/.manta/cto");
+});
+
+test("the routing agent label is neutral: background:<class>", async () => {
+  const seen = [];
+  const { defaultResolveModel } = await import("./backgroundModelRunner.mjs");
+  await defaultResolveModel(
+    { taskClass: "knowledge-capture", tier: "nano", meta: getTaskClass("knowledge-capture"), configGet: async () => ({}) },
+    { listModels: async () => [], route: (args) => { seen.push(args); return null; } },
+  );
+  assert.equal(seen[0].agent, "background:knowledge-capture");
+  assert.equal(seen[0].policy.perAgent["background:knowledge-capture"], "fast");
+});
+
+test("onOperation observes every attempt and outcome; a throwing observer never changes the run", async () => {
+  const events = [];
+  const oc = { async runEphemeralSession() { return { text: "fine", sid: "s" }; } };
+  const base = { oc, activeStore: memoryStore(), resolveModel: async () => OPUS, preflight: allow, validate: async () => true };
+  const out = await runEphemeral({ taskClass: "knowledge-corrections", deps: { ...base, onOperation: async (e) => { events.push(e); } } });
+  assert.equal(out.text, "fine");
+  assert.deepEqual(events.map((e) => [e.phase, e.operation, e.taskClass, e.code]), [
+    ["attempt", "knowledge-corrections", "knowledge-corrections", null],
+    ["outcome", "knowledge-corrections", "knowledge-corrections", "ok"],
+  ]);
+  const again = await runEphemeral({ taskClass: "knowledge-corrections", deps: { ...base, onOperation: async () => { throw new Error("observer down"); } } });
+  assert.equal(again.text, "fine");
+});
+
+test("without an observer a run reports nothing anywhere (no ledger dependency)", async () => {
+  const oc = { async runEphemeralSession() { return { text: "x", sid: "s" }; } };
+  const out = await runEphemeral({ taskClass: "knowledge-capture", deps: { oc, activeStore: memoryStore(), resolveModel: async () => OPUS, preflight: allow } });
+  assert.equal(out.ok, undefined);
+  assert.equal(existsSync(statePath("cto", "ledger.jsonl")), false);
+});
+
+test("assembleContext defaults to the knowledge classes' budgets", () => {
+  const big = "x".repeat(8000 * 4 + 40);
+  const text = assembleContext([{ priority: 1, text: big }], { taskClass: "knowledge-capture" });
+  assert.equal(text.length, 8000 * 4, "a lone overflowing block is truncated to the class budget");
+});
+
+test("the reaper owns `knowledge:` titles by default: it sweeps old orphans, spares the active set, recent and foreign sessions", async () => {
+  const now = 10_000_000;
+  const old = now - 31 * 60_000;
+  const sessions = [
+    { id: "orphan", title: "knowledge:curator-notes", time: { created: old } },
+    { id: "live", title: "knowledge:knowledge-capture", time: { created: old } },
+    { id: "fresh", title: "knowledge:knowledge-capture", time: { created: now - 1000 } },
+    { id: "foreign", title: "cto:gatekeeper", time: { created: old } },
+    { id: "human", title: "Fix the bug", time: { created: old } },
+  ];
+  assert.deepEqual(selectReapCandidates({ sessions, activeSet: ["live"], nowMs: now }), ["orphan"]);
+  const deleted = [];
+  const reaper = createEphemeralReaper({
+    activeStore: memoryStore({ activeEphemeral: ["live"] }),
+    listSessions: async () => sessions,
+    deleteSession: async (id) => { deleted.push(id); },
+    now: () => now,
+  });
+  assert.deepEqual(await reaper.tick(), ["orphan"]);
+  assert.deepEqual(deleted, ["orphan"]);
+  assert.equal(KNOWLEDGE_TITLE_PREFIX, "knowledge:");
+});
