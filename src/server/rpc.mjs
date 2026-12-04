@@ -1927,7 +1927,7 @@ export function buildHandlers({
     // {model, usable, reason, resetsAt}; omitted candidates → the routable
     // catalogue. Same checks as the router's hard exclusions.
     "routing:usable-models": async (input) => {
-      const { usableModelsNow } = await import("./ctoSessions.mjs");
+      const { usableModelsNow } = await import("./backgroundModelRunner.mjs");
       const candidates = Array.isArray(input?.candidates) ? input.candidates : undefined;
       return usableModelsNow({ candidates, configGet: () => local.configGet() });
     },

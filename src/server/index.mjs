@@ -242,7 +242,8 @@ import { endpointAttempts, setOnProviderAttempt, attemptFromAssistantError } fro
 import * as ctoOvernight from "./ctoOvernight.mjs";
 import { computeHealthStats } from "./ctoHealth.mjs";
 import { composeProfileRender } from "./ctoProfile.mjs";
-import { runEphemeral, createCtoRunner, createEphemeralReaper, setDefaultResolveReaders as ctoSetDefaultResolveReaders, resolveCtoTurnModel, usableModelsNow, resolveModelForClass, KNOWLEDGE_TITLE_PREFIX } from "./ctoSessions.mjs";
+import { runEphemeral, createEphemeralReaper, setDefaultResolveReaders, usableModelsNow, resolveModelForClass, KNOWLEDGE_TITLE_PREFIX } from "./backgroundModelRunner.mjs";
+import { runEphemeral as ctoRunEphemeral, createCtoRunner, createEphemeralReaper as createCtoEphemeralReaper, resolveCtoTurnModel } from "./ctoSessions.mjs";
 import { createCtoDigest, STALE_MS } from "./ctoDigest.mjs";
 import { createCtoSuggest } from "./ctoSuggest.mjs";
 // BET-1519: the per-class act executors are retired — ctoAct.mjs is now the
@@ -1325,7 +1326,7 @@ providerHealth.deliverSnapshots(listSnapshots());
 // routing:choose — one buildRoutingServices assembly, one set of readers. Until
 // this registration the CTO built its services with health/quota/telemetry all
 // null (the path that picked a dead endpoint 363 times).
-ctoSetDefaultResolveReaders({
+setDefaultResolveReaders({
   providerHealthState: (providerID) => providerHealth.state(providerID),
   endpointHealthSnapshot: () => providerHealth.engine.endpointSnapshot(),
   endpointHealth: providerHealth.engine,
@@ -3355,7 +3356,7 @@ async function ctoBoxDefaultModel() {
   return dm?.providerID && dm?.modelID ? { providerID: dm.providerID, modelID: dm.modelID } : null;
 }
 const ctoRunner = createCtoRunner({
-  runEphemeral,
+  runEphemeral: ctoRunEphemeral,
   oc: { runEphemeralSession: oc.runSynchronousSession },
   configGet: () => local.configGet(),
   resolveDefaultModel: ctoBoxDefaultModel,
@@ -3363,7 +3364,7 @@ const ctoRunner = createCtoRunner({
   reportCost: (c) => adaptiveCto.reportAmbientSpend(c),
 });
 const ctoBackfillRunner = createCtoRunner({
-  runEphemeral,
+  runEphemeral: ctoRunEphemeral,
   oc: { runEphemeralSession: oc.runSynchronousSession },
   configGet: () => local.configGet(),
   resolveDefaultModel: ctoBoxDefaultModel,
@@ -3488,7 +3489,7 @@ async function segmentOneLiner(data = {}, run = ctoRunner) {
 
 // §3.1 ephemeral-session reaper (BET-1378): sweeps orphaned `cto:` sessions.
 // Same `oc` adapter as the seams, adapted to the reaper's list/delete contract.
-const ctoEphemeralReaper = createEphemeralReaper({
+const ctoEphemeralReaper = createCtoEphemeralReaper({
   oc: { listSessions: oc.listSessions, deleteSession: oc.deleteSessionRaw },
 });
 

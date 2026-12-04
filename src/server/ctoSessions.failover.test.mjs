@@ -8,7 +8,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { runEphemeral } from "./ctoSessions.mjs";
 import { runFailureClass } from "./runOutcome.mjs";
-import { allow, fakeEngineState } from "./ctoSessionsFixtures.mjs";
+import { allow, fakeEngineState } from "./backgroundModelRunnerFixtures.mjs";
 
 function fakeLedger() {
   const rows = [];
