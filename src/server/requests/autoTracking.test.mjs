@@ -3,7 +3,7 @@
 // folder on the box. No client call, setting or selection is involved.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequestStore } from "./store.mjs";
@@ -141,6 +141,7 @@ test("internal and unproven messages never become asks or open tracking", async 
   await w.service.reconnect(); await w.service.idle();
   assert.equal(w.store.sessions({ enabledOnly: false }).length, 0);
   assert.equal(w.modelCalls, 0);
+  for (const sid of ["job", "cto"]) assert.equal((await w.handlers["requests:conversation"]({ sessionId: sid })).tracking.state, "current", "an excluded session is not a tracking failure");
 
   // The conversation is still ordinary: its next typed message is tracked, and the earlier job text is not an ask.
   await w.ask("lead", "Please add dark mode", "real");
@@ -206,4 +207,13 @@ test("a conversation left off by the removed control is turned back on at its ne
   assert.equal(w.store.enrollment("s").enabled, 1);
   assert.equal(w.store.enrollment("s").since_at, 1020, "the boundary is the moment tracking resumed, not the old one");
   assert.deepEqual((await w.handlers["requests:conversation"]({ sessionId: "s" })).requests.map((r) => r.source.span.quote), ["Back to work: add a footer"]);
+});
+
+test("the production engine is wired with the box-side scope resolver (agents classification, session folder, project registry)", () => {
+  const index = readFileSync(new URL("../index.mjs", import.meta.url), "utf8");
+  const wiring = index.slice(index.indexOf("requestsEngine = createRequestsEngine({"), index.indexOf("oc.setRequestObserver(requestsEngine)"));
+  assert.match(wiring, /resolveScope: createScopeResolver\(\{/);
+  assert.match(wiring, /classifySession: \(sid\) => agentsEngine\.classifySession\(sid\)/);
+  assert.match(wiring, /readSession: \(sid\) => oc\.readSession\(sid\)/);
+  assert.match(wiring, /knowledgeEngine\.registry\?\.identify\(directory\)/);
 });

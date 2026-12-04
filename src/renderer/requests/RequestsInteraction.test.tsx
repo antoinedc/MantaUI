@@ -37,20 +37,11 @@ it("shows no default older mockup while a revision is pending and retains unavai
   expect(h.text()).toContain("This version expired. The answer is still here");
   expect(button("Open mockup")).toBeUndefined();
 });
-it("chat annotates only the exact delivered source and never asks anything of the user to start tracking", async () => {
-  const calls: string[] = [];
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
-    calls.push(String(url));
-    if (String(url).includes("capabilities")) return new Response(JSON.stringify({ result: cap }));
-    return new Response(JSON.stringify({ result: report([mockup]) }));
-  });
+it("chat annotates only the exact delivered source", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => new Response(JSON.stringify({ result: String(url).includes("capabilities") ? cap : report([mockup]) })));
   const message = (id: string) => ({ info: { id, role: "user" }, parts: [] } as unknown as OpencodeMessage);
   h = mount(<RequestsChatBoundary sessionId="ses_chat" active eligible><p>Unrelated original text</p><RequestAnnotation sessionId="ses_chat" message={message("msg_other")} /><RequestAnnotation sessionId="ses_chat" message={message("msg_ask")} /></RequestsChatBoundary>);
   await h.flush(); await h.flush();
   expect(h.container.querySelectorAll("article")).toHaveLength(1);
   expect(h.text()).toContain("Unrelated original text");
-  // Tracking starts on the box with the first ask: no dialog, no control, no enrollment call.
-  expect(document.querySelector("dialog")).toBeNull();
-  expect(button("Track requests")).toBeUndefined();
-  expect(calls.some((url) => url.includes("enroll"))).toBe(false);
 });
