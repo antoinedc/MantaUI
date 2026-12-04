@@ -38,15 +38,20 @@ are explicitly reread after the chronological scan has passed them.
 Nothing enrolls a conversation. The first positively human message of an
 ordinary led conversation calls `engine.track(sessionId)` from `beforePrompt`
 (the real prompt chokepoint). `scope.mjs` `createScopeResolver` decides the
-scope on the box: `agents.classifySession` must say `led` (live jobs, routine
-runs, subagents, the CTO conversation, agents' own chats and other internal
-sessions are `not-led` and stay untracked), then the session's own folder from
+scope on the box: `agents.conversationKind` must say `human` (Manta's lead chats,
+an agent's own conversation and the CTO conversation; live jobs, routine runs in
+flight, subagents and other internal sessions are `machine` and stay untracked), then the session's own folder from
 OpenCode goes through the project registry (`identify`) to one slug — a folder
 outside any repository is the registry's `box` pseudo-project, which holds
 personal chats. No client input decides scope. An unreadable fact throws a safe
-`tracking_unavailable`: the send still succeeds, the conversation read reports
-tracking `error`, `requests:retry` tries again, and the next human message does
-too. Tracking starts at that message; earlier history is never read. The scope
+`tracking_unavailable`: the send still succeeds and the conversation read reports
+tracking `error`. The ask is recovered, not dropped: `beforePrompt` first writes a
+durable `request_scope_pending` marker (the earliest boundary per conversation),
+and `reconnect()` (boot, OpenCode reconnect, the 60 s sweep), `requests:retry` and
+the next ask all retry the scope. `store.enroll` consumes the marker and starts at
+its boundary, so the ask is read from the conversation itself — exactly once,
+across restarts, with no new ask and no guessed project. Earlier history is never
+read. The scope
 lookup never holds a send for more than `trackWaitMs` (2 s): past that the
 message goes out and tracking starts when the scope resolves, from the same
 boundary (the moment before that message), so that first ask is not lost.

@@ -99,6 +99,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequestsEngine } from "./requests/engine.mjs";
 import { createRequestStore } from "./requests/store.mjs";
+import { createScopeResolver } from "./requests/scope.mjs";
 import { createPromptOrigins } from "./promptOrigins.mjs";
 import { buildHandlers } from "./rpc.mjs";
 import { stubRpcDeps } from "./fixtures/rpcStubDeps.mjs";
@@ -885,6 +886,124 @@ test("ordinary chat RPC through the real V2 sender and canonical timeline tracks
       } finally { store.reserveHuman = reserve; store.setTracking = tracking; }
     });
   } finally { await engine.idle(); engine.stop(); setRequestObserver(null); setPromptOrigins(null); store.close(); origins.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ---- automatic request tracking through the real ingress: rpc `opencode:prompt` / the CTO admission's send → the real V2 sender → the
+// real prompt-origin store → the real timeline reader → the real `requests:*` handlers. Only opencode's HTTP wire is scripted. ----
+
+const SLUGS = { "/work/proj": "proj-0123456789", "/agents/dev/home": "box-0123456789" };
+function trackingIngress(sessions) {
+  const dir = mkdtempSync(join(tmpdir(), "requests-ingress-"));
+  const w = { dir, clock: 1000, calls: 0, identifyFails: false, timeline: {}, kinds: {}, directories: {} };
+  for (const [sid, [kind, directory]] of Object.entries(sessions)) { w.kinds[sid] = kind; w.directories[sid] = directory; w.timeline[sid] = []; }
+  w.origins = createPromptOrigins({ path: join(dir, "origins.sqlite") });
+  w.routes = {};
+  for (const sid of Object.keys(sessions)) {
+    w.routes[`GET /api/session/${sid}`] = { data: SESSION({ id: sid }) };
+    w.routes[`GET /api/session/${sid}/message`] = () => ({ data: [...w.timeline[sid]].reverse(), cursor: { next: null } });
+    w.routes[`POST /api/session/${sid}/prompt`] = ({ body }) => { w.timeline[sid].push({ id: body.id, type: "user", text: body.text, time: { created: w.clock + 100 } }); return { data: {} }; };
+  }
+  w.expect = (sid, id) => { w.routes[`GET /api/session/${sid}/message/${id}`] = new Response("missing", { status: 404 }); };
+  w.open = () => {
+    w.store = createRequestStore({ path: join(dir, "requests", "state.sqlite"), now: () => w.clock });
+    w.engine = createRequestsEngine({ store: w.store, origins: w.origins, oc: { listMessagesSince, getMessage }, now: () => w.clock,
+      resolveScope: createScopeResolver({ conversationKind: async (sid) => w.kinds[sid] ?? "machine", readSession: async (sid) => ({ state: "found", session: { directory: w.directories[sid] } }),
+        identify: async (d) => { if (w.identifyFails) throw new Error("registry unavailable /private/path"); return SLUGS[d] ? { slug: SLUGS[d] } : null; }, warn: () => {} }),
+      classifySession: async (sid) => (w.kinds[sid] === "human" ? "led" : "not-led"), resolveWriter: async () => ({ providerID: "fixture", modelID: "scripted" }),
+      generate: async ({ instruction }) => { w.calls++; const p = JSON.parse(instruction.split("PACKET=")[1]); return JSON.stringify(p.source.userMessageId ? { v: 1, intents: [{ kind: "new", span: { start: 0, end: p.source.text.length, quote: p.source.text }, requestId: null, title: p.source.text, reason: "Synthetic expected attribution", resolvesIntakeId: null, notify: null }] } : { v: 1, answers: [], unassignedReceiptIds: [] }); } });
+    setRequestObserver(w.engine);
+    w.handlers = buildHandlers(stubRpcDeps({ oc: { sendPrompt }, requests: w.engine }));
+  };
+  w.restart = async () => { await w.engine.idle(); w.engine.stop(); w.store.close(); w.open(); };
+  w.read = (sid) => w.handlers["requests:conversation"]({ sessionId: sid });
+  w.close = async () => { await w.engine.idle(); w.engine.stop(); setRequestObserver(null); setPromptOrigins(null); w.store.close(); w.origins.close(); rmSync(dir, { recursive: true, force: true }); };
+  setPromptOrigins(w.origins); w.open();
+  return w;
+}
+
+test("real ingress: a person's ask is tracked in an agent's own conversation, the CTO conversation and a lead chat, each in its own scope; machine events and delegated work are not requests", async () => {
+  const w = trackingIngress({ ses_lead: ["human", "/work/proj"], ses_dev: ["human", "/agents/dev/home"], ses_cto: ["human", "/work/proj"], ses_job: ["machine", "/work/proj"] });
+  try {
+    const asks = { ses_lead: "Add dark mode to the settings page", ses_dev: "Dev, please review the pricing copy", ses_cto: "CTO, what should we build next", ses_job: "Typed into a live background task" };
+    for (const sid of Object.keys(asks)) w.expect(sid, `msg_${sid}`);
+    w.expect("ses_dev", "msg_machine"); w.expect("ses_cto", "msg_background");
+    await withV2(w.routes, async (calls) => {
+      // The desktop's send (the one `opencode:prompt` stamps `user`) into a lead chat, an agent's own conversation and a live job's session.
+      for (const sid of ["ses_lead", "ses_dev", "ses_job"]) await w.handlers["opencode:prompt"]({ sessionId: sid, text: asks[sid], messageID: `msg_${sid}`, delivery: "steer" });
+      // The CTO conversation sends through its admission queue, which stamps a human send `user` and a background one nothing.
+      await sendPrompt({ sessionId: "ses_cto", text: asks.ses_cto, messageID: "msg_ses_cto", origin: "user", delivery: "steer" });
+      // Machine-generated: a delegated task's result landing in the agent's conversation, and a CTO background delivery.
+      await sendPrompt({ sessionId: "ses_dev", text: "Task finished: the review is done", messageID: "msg_machine", delivery: "steer" });
+      await sendPrompt({ sessionId: "ses_cto", text: "Background: weekly check-up ran", messageID: "msg_background", delivery: "steer" });
+      for (const sid of Object.keys(asks)) await w.engine.observeRaw({ type: "session.inbox.delivered", data: { sessionID: sid, inboxID: `msg_${sid}` } });
+      await w.engine.reconnect(); await w.engine.idle();
+      assert.equal(calls.filter((c) => c.method === "POST").length, 6, "every message was sent; tracking never held or changed a send");
+    });
+    const slug = async (sid) => (await w.read(sid)).requests.map((r) => [r.request.projectSlug, r.source.span.quote]);
+    assert.deepEqual(await slug("ses_lead"), [[SLUGS["/work/proj"], asks.ses_lead]]);
+    assert.deepEqual(await slug("ses_dev"), [[SLUGS["/agents/dev/home"], asks.ses_dev]], "the specialist's conversation is personal scope, and only the person's ask is a request");
+    assert.deepEqual(await slug("ses_cto"), [[SLUGS["/work/proj"], asks.ses_cto]], "the CTO conversation's human ask, not its background delivery");
+    assert.equal(w.store.enrollment("ses_job"), null, "a live background task's session is never tracked");
+    assert.deepEqual(w.store.pendingScopes(), [], "nothing is left waiting: a machine session is settled as not tracked");
+    assert.equal(w.calls, 3, "one attribution per human ask; none for machine messages");
+    assert.equal((await w.handlers["requests:list"]({ projectSlug: null })).requests.length, 3);
+    assert.equal((await w.handlers["requests:list"]({ projectSlug: SLUGS["/work/proj"] })).requests.length, 2);
+  } finally { await w.close(); }
+});
+
+test("real ingress: an ask sent while the project can't be resolved is recovered once it can, exactly once, across restart, without another ask or old history", async () => {
+  const w = trackingIngress({ ses_a: ["human", "/work/proj"] });
+  try {
+    // A human message from before tracking existed: its origin is on record, but it is history and must stay history.
+    w.timeline.ses_a.push({ id: "msg_old", type: "user", text: "An ask from long before", time: { created: 500 } });
+    w.origins.record({ messageID: "msg_old", sessionID: "ses_a", origin: "user" });
+    w.expect("ses_a", "msg_first"); w.identifyFails = true;
+    await withV2(w.routes, async (calls) => {
+      await w.handlers["opencode:prompt"]({ sessionId: "ses_a", text: "Make the pricing page", messageID: "msg_first", delivery: "steer" });
+      await w.engine.observeRaw({ type: "session.inbox.delivered", data: { sessionID: "ses_a", inboxID: "msg_first" } }); await w.engine.idle();
+      assert.equal(calls.filter((c) => c.method === "POST").length, 1, "the ask was sent; chat was never blocked");
+      assert.equal(w.store.enrollment("ses_a"), null, "no guessed project");
+      assert.equal((await w.read("ses_a")).tracking.state, "error");
+      assert.equal(w.store.pendingScopes().length, 1);
+      // Still failing, including across a restart: still pending, nothing invented.
+      w.clock = 5000; await w.engine.reconnect(); await w.restart(); await w.engine.reconnect(); await w.engine.idle();
+      assert.equal(w.store.enrollment("ses_a"), null); assert.equal(w.store.pendingScopes().length, 1);
+      assert.equal((await w.read("ses_a")).tracking.state, "error", "the failure is shown again after a restart");
+      assert.equal(w.calls, 0);
+      // The project resolves. The sweep alone recovers the ask: nobody sends anything else.
+      w.identifyFails = false; await w.engine.reconnect(); await w.engine.idle();
+      const view = await w.read("ses_a");
+      assert.equal(w.store.enrollment("ses_a").project_slug, SLUGS["/work/proj"]);
+      assert.equal(w.store.enrollment("ses_a").since_at, 1000, "the boundary is the ask itself, not the moment the lookup recovered");
+      assert.deepEqual(view.requests.map((r) => r.source.span.quote), ["Make the pricing page"], "the earlier history was not imported");
+      assert.equal(view.tracking.state, "current");
+      assert.equal(w.store.pendingScopes().length, 0);
+      assert.equal(calls.filter((c) => c.method === "POST").length, 1, "recovery sent nothing");
+      // Exactly once: more sweeps and another restart add no request, scope or attribution.
+      const before = w.calls;
+      await w.engine.reconnect(); await w.restart(); await w.engine.reconnect(); await w.engine.reconnect(); await w.engine.idle();
+      assert.deepEqual((await w.read("ses_a")).requests.map((r) => r.source.span.quote), ["Make the pricing page"]);
+      assert.equal(w.store.sessions({ enabledOnly: false }).length, 1);
+      assert.equal(w.calls, before);
+    });
+  } finally { await w.close(); }
+});
+
+test("real ingress: a later ask after the lookup recovers keeps the first ask's boundary, so neither is lost", async () => {
+  const w = trackingIngress({ ses_a: ["human", "/work/proj"] });
+  try {
+    w.expect("ses_a", "msg_first"); w.expect("ses_a", "msg_second"); w.identifyFails = true;
+    await withV2(w.routes, async () => {
+      await w.handlers["opencode:prompt"]({ sessionId: "ses_a", text: "Make the pricing page", messageID: "msg_first", delivery: "steer" });
+      w.clock = 2000; w.identifyFails = false;
+      await w.handlers["opencode:prompt"]({ sessionId: "ses_a", text: "Also the contact page", messageID: "msg_second", delivery: "steer" });
+      await w.engine.idle();
+      for (const id of ["msg_first", "msg_second"]) await w.engine.observeRaw({ type: "session.inbox.delivered", data: { sessionID: "ses_a", inboxID: id } });
+      await w.engine.idle();
+      assert.deepEqual((await w.read("ses_a")).requests.map((r) => r.source.span.quote).sort(), ["Also the contact page", "Make the pricing page"]);
+      assert.equal(w.store.enrollment("ses_a").since_at, 1000);
+    });
+  } finally { await w.close(); }
 });
 
 test("the live V2 prompt chokepoint reserves request proof before POST and distinguishes accepted, refused and unknown", async () => {

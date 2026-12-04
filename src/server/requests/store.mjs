@@ -79,6 +79,7 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
         CREATE TABLE IF NOT EXISTS request_clarification (id TEXT PRIMARY KEY,enrollment_id TEXT NOT NULL,message_id TEXT NOT NULL,start INTEGER NOT NULL,end INTEGER NOT NULL,quote TEXT NOT NULL,request_id TEXT,request_revision INTEGER,resolver_message_id TEXT,resolver_span TEXT,UNIQUE(message_id,start,end));
         CREATE INDEX IF NOT EXISTS request_clarification_scope ON request_clarification(enrollment_id,request_id);
         CREATE TABLE IF NOT EXISTS request_notify_policy (request_id TEXT NOT NULL,request_revision INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(request_id,request_revision));
+        CREATE TABLE IF NOT EXISTS request_scope_pending (session_id TEXT PRIMARY KEY, since_at INTEGER NOT NULL, message_id TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS request_unfinished (session_id TEXT NOT NULL,message_id TEXT NOT NULL,PRIMARY KEY(session_id,message_id));
         CREATE TABLE IF NOT EXISTS request_segment (session_id TEXT PRIMARY KEY, segment_id TEXT);
         CREATE TABLE IF NOT EXISTS request_message_scope (session_id TEXT NOT NULL,message_id TEXT NOT NULL,segment_id TEXT,type TEXT NOT NULL,tool_calls TEXT NOT NULL,created_at INTEGER NOT NULL,PRIMARY KEY(session_id,message_id));
@@ -427,6 +428,12 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
     readEvidence({ request, cursor = null, limit = 20 }) { if (!Number.isInteger(limit) || limit < 1 || limit > 50) refuse("invalid_input", "Invalid page size"); return journalPage(selected(request), cursor, limit); },
     readHistory({ request, cursor = null, limit = 20 }) { if (!Number.isInteger(limit) || limit < 1 || limit > 20) refuse("invalid_input", "Invalid page size"); const r = selected(request), filter = canonical({ channel: "history", request }), p = pageCursor(cursor, filter, limit); const rows = all("SELECT * FROM request_answer WHERE request_id=? AND seq>? ORDER BY seq LIMIT ?", r.id, p.last, limit + 1); return { v: 1, projectionRevision: p.revision, asOf: p.asOf, items: rows.slice(0, limit).map(answerRead), nextCursor: rows.length > limit ? signCursor({ ...p, v: 1, filter, limit, last: rows[limit - 1].seq }) : null }; },
     // Called only after enrollment/registry/chain checks in the engine.
+    // A human ask was sent in a conversation whose project wasn't known yet. The EARLIEST such moment is kept; the scope, once resolved,
+    // starts there (enroll consumes it), so that ask is recovered from the conversation itself — never guessed, never replayed twice.
+    // Plain statements, not tx(): bookkeeping that must not move the read watermark or wake clients.
+    notePendingScope(sessionId, sinceAt, messageId) { requireString(sessionId, 200); requireString(messageId, 200); if (!Number.isSafeInteger(sinceAt)) refuse("invalid_input", "Invalid boundary"); run("INSERT OR IGNORE INTO request_scope_pending VALUES (?,?,?)", sessionId, sinceAt, messageId); },
+    pendingScopes(limit = 20) { return all("SELECT session_id AS sessionId,since_at AS sinceAt,message_id AS messageId FROM request_scope_pending ORDER BY rowid LIMIT ?", limit); },
+    clearPendingScope(sessionId) { run("DELETE FROM request_scope_pending WHERE session_id=?", sessionId); },
     // `sinceAt` (optional) is the boundary: the moment just before the first message this scope tracks.
     enroll({ sessionId, projectSlug, enabled: on, sinceAt = null }) {
       requireString(sessionId, 200);
@@ -434,6 +441,10 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
       if (typeof projectSlug !== "string" || !SLUG_RE.test(projectSlug) || typeof on !== "boolean") refuse("invalid_input", "Invalid enrollment");
       return tx(() => {
         let e = enrollmentOf(sessionId);
+        if (on) {
+          const pending = get("SELECT since_at FROM request_scope_pending WHERE session_id=?", sessionId);
+          if (pending) { sinceAt = Math.min(pending.since_at, sinceAt ?? pending.since_at); run("DELETE FROM request_scope_pending WHERE session_id=?", sessionId); }
+        }
         if (e && e.project_slug !== projectSlug) refuse("REVISION_CONFLICT", "This conversation is enrolled for another project", 409);
         if (!e) {
           e = { id: mint("enr"), root_session: sessionId, project_slug: projectSlug, since_at: sinceAt ?? now(), enabled: Number(on) };

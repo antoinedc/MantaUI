@@ -3009,7 +3009,7 @@ requestsEngine = createRequestsEngine({
   // Every ordinary conversation is tracked from its first human message; its project is the registered project of the
   // session's own folder, read here on the box.
   resolveScope: createScopeResolver({
-    classifySession: (sid) => agentsEngine.classifySession(sid),
+    conversationKind: (sid) => agentsEngine.conversationKind(sid),
     readSession: (sid) => oc.readSession(sid),
     identify: async (directory) => {
       await knowledgeEngine.ready?.();

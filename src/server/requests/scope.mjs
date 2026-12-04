@@ -8,22 +8,24 @@ import { RequestError, refuse } from "./errors.mjs";
 const COULD_NOT = "Request tracking couldn't start for this conversation. Retry tracking";
 
 /**
- * `classifySession(id)` → "led" | "not-led" | "unknown" (agents.mjs)
+ * `conversationKind(id)` → "human" | "machine" | "unknown" (agents.mjs): a conversation a person talks to — Manta's lead chats, an agent's own
+ * conversation, the CTO conversation — or one the box runs for itself
  * `readSession(id)` → `{ state: "found", session: { directory } }` (opencode.mjs)
  * `identify(directory)` → `{ slug }` | null (the project registry)
  *
- * Resolves to `{ tracked: false }` for a session that is not an ordinary
- * conversation (a live job, a routine run, a subagent, the CTO conversation, an
- * agent's own chat) and `{ tracked: true, projectSlug }` otherwise. A fact that
+ * Resolves to `{ tracked: false }` for a machine session (a live job, a routine
+ * run in flight, a subagent, an internal session) and `{ tracked: true,
+ * projectSlug }` for a human conversation. Whether a message in it is a
+ * person's is decided separately, by its recorded origin. A fact that
  * can't be read throws a safe RequestError (the cause goes to the server log):
  * guessing a project is how asks leak across projects.
  */
-export function createScopeResolver({ classifySession, readSession, identify, warn = console.warn }) {
+export function createScopeResolver({ conversationKind, readSession, identify, warn = console.warn }) {
   return async function resolveScope(sessionId) {
     try {
-      const kind = await classifySession(sessionId);
-      if (kind === "not-led") return { tracked: false };
-      if (kind !== "led") refuse("tracking_unavailable", COULD_NOT, 503);
+      const kind = await conversationKind(sessionId);
+      if (kind === "machine") return { tracked: false };
+      if (kind !== "human") refuse("tracking_unavailable", COULD_NOT, 503);
       const read = await readSession(sessionId);
       const directory = read?.state === "found" ? read.session?.directory : null;
       if (typeof directory !== "string" || directory === "") refuse("tracking_unavailable", COULD_NOT, 503);

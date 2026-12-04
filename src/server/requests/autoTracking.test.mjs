@@ -16,7 +16,7 @@ import { execGitRunner, makeRepo, tmpDir } from "../knowledge/testHelpers.mjs";
 
 const intent = (text) => ({ v: 1, intents: [{ kind: "new", span: { start: 0, end: text.length, quote: text }, requestId: null, title: text, reason: "synthetic", resolvesIntakeId: null, notify: null }] });
 
-async function world(t, { classify = () => "led", directories = {}, identify, trackWaitMs, scopeGate = null } = {}) {
+async function world(t, { classify = () => "human", directories = {}, identify, trackWaitMs, scopeGate = null } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "request-auto-"));
   const git = execGitRunner();
   const registry = createProjectRegistry({ resolver: createIdentityResolver({ git, cacheMs: 0 }), load: async () => emptyRegistry(), save: async () => {} });
@@ -42,11 +42,11 @@ async function world(t, { classify = () => "led", directories = {}, identify, tr
       return { id };
     },
   };
-  const scope = createScopeResolver({ classifySession: async (sid) => { await scopeGate; return w.classify(sid); }, readSession: (sid) => oc.readSession(sid), identify: async (d) => (w.identifyFails ? null : (identify ?? ((x) => registry.identify(x)))(d)) });
+  const scope = createScopeResolver({ conversationKind: async (sid) => { await scopeGate; return w.classify(sid); }, readSession: (sid) => oc.readSession(sid), identify: async (d) => (w.identifyFails ? null : (identify ?? ((x) => registry.identify(x)))(d)) });
   let store, service;
   const open = () => {
     store = createRequestStore({ path: join(dir, "requests", "state.sqlite"), now });
-    service = createRequestsEngine({ store, oc, origins: { getRecord: (id) => w.origins.get(id) }, resolveScope: scope, trackWaitMs, classifySession: async (sid) => w.classify(sid), resolveWriter: async () => ({ providerID: "fixture", modelID: "scripted" }),
+    service = createRequestsEngine({ store, oc, origins: { getRecord: (id) => w.origins.get(id) }, resolveScope: scope, trackWaitMs, classifySession: async (sid) => (w.classify(sid) === "human" ? "led" : "not-led"), resolveWriter: async () => ({ providerID: "fixture", modelID: "scripted" }),
       generate: async ({ instruction }) => { w.modelCalls++; const p = JSON.parse(instruction.split("PACKET=")[1]); return p.source.userMessageId ? JSON.stringify(intent(p.source.text)) : JSON.stringify({ v: 1, answers: [], unassignedReceiptIds: [] }); },
       now, warn: (...e) => w.errors.push(e) });
     w.service = service; w.store = store; w.handlers = buildHandlers(stubRpcDeps({ oc, requests: service }));
@@ -131,7 +131,7 @@ test("a new conversation in an already-registered project joins that project", a
 test("internal and unproven messages never become asks or open tracking", async (t) => {
   const { alpha } = await projects();
   const w = await world(t, { directories: { job: alpha, lead: alpha, cto: alpha } });
-  w.classify = (sid) => (sid === "lead" ? "led" : "not-led");
+  w.classify = (sid) => (sid === "lead" ? "human" : "machine");
   // A background job's, the CTO's or any other non-conversation session never opens tracking, even for typed text.
   await w.ask("job", "Typed into a live background job", "typed-job");
   await w.ask("cto", "Typed into an internal conversation", "typed-cto");
@@ -209,11 +209,11 @@ test("a conversation left off by the removed control is turned back on at its ne
   assert.deepEqual((await w.handlers["requests:conversation"]({ sessionId: "s" })).requests.map((r) => r.source.span.quote), ["Back to work: add a footer"]);
 });
 
-test("the production engine is wired with the box-side scope resolver (agents classification, session folder, project registry)", () => {
+test("the production engine is wired with the box-side scope resolver (agents conversation kind, session folder, project registry)", () => {
   const index = readFileSync(new URL("../index.mjs", import.meta.url), "utf8");
   const wiring = index.slice(index.indexOf("requestsEngine = createRequestsEngine({"), index.indexOf("oc.setRequestObserver(requestsEngine)"));
   assert.match(wiring, /resolveScope: createScopeResolver\(\{/);
-  assert.match(wiring, /classifySession: \(sid\) => agentsEngine\.classifySession\(sid\)/);
+  assert.match(wiring, /conversationKind: \(sid\) => agentsEngine\.conversationKind\(sid\)/);
   assert.match(wiring, /readSession: \(sid\) => oc\.readSession\(sid\)/);
   assert.match(wiring, /knowledgeEngine\.registry\?\.identify\(directory\)/);
 });

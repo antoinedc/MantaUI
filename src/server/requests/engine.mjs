@@ -199,7 +199,7 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
     if (!projectSlug) {
       if (typeof resolveScope !== "function") refuse("tracking_unavailable", "Request tracking is unavailable on this box", 503);
       const scope = await resolveScope(sid);
-      if (!scope.tracked) return null;
+      if (!scope.tracked) { store.clearPendingScope(sid); return null; }
       projectSlug = scope.projectSlug;
     }
     store.enroll({ sessionId: sid, projectSlug, enabled: true, sinceAt: since });
@@ -232,7 +232,11 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
       if (origin !== "user" || !text) return;
       // The boundary is just before this message. Resolving the scope (session, folder, git) never holds the send for
       // long: past trackWaitMs the message goes out and tracking starts as soon as the scope resolves, from this boundary.
-      const since = now(), started = track(sessionId, since);
+      const since = now();
+      // Durable BEFORE the lookup: if the scope can't be resolved now (or the box restarts first), this ask is still recovered
+      // from the conversation once it can — the marker is the boundary, consumed when tracking starts.
+      if (!enrollment(sessionId)) store.notePendingScope(sessionId, since, messageId);
+      const started = track(sessionId, since);
       let timer;
       const settled = await Promise.race([started, new Promise((resolve) => { timer = setTimeout(resolve, trackWaitMs, undefined); timer.unref?.(); })]).finally(() => clearTimeout(timer));
       if (settled === undefined) {
@@ -256,7 +260,14 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
       if (event.type === "session.inbox.cancelled" && event.data?.inboxID && store.intake(event.data.inboxID)) store.confirmHuman({ sessionId: sid, messageId: event.data.inboxID, acceptance: "cancelled" });
       return schedule(sid);
     },
-    async reconnect() { const sessions = store.sessions(); const batch = [...sessions.slice(sweepOffset), ...sessions.slice(0, sweepOffset)].slice(0, 20); if (sessions.length) sweepOffset = (sweepOffset + batch.length) % sessions.length; for (const s of batch) await schedule(s.sessionId); await adapters.delivery?.reconnect?.(); },
+    async reconnect() {
+      // Asks sent while a conversation's scope couldn't be resolved: try again, with no new ask needed. Still failing → stays pending
+      // (and shows the tracking error again after a restart); resolved → tracking starts at the recorded boundary.
+      for (const p of store.pendingScopes(20)) {
+        try { if (await track(p.sessionId, p.sinceAt)) await schedule(p.sessionId); }
+        catch (e) { fault(p.sessionId, e); }
+      }
+      const sessions = store.sessions(); const batch = [...sessions.slice(sweepOffset), ...sessions.slice(0, sweepOffset)].slice(0, 20); if (sessions.length) sweepOffset = (sweepOffset + batch.length) % sessions.length; for (const s of batch) await schedule(s.sessionId); await adapters.delivery?.reconnect?.(); },
     async retry({ sessionId, mutationId }) { requireString(mutationId, 200); if (!(await track(sessionId))) refuse("not_enrolled", "Request tracking doesn't apply to this conversation", 403); const pending = active.has(enrollment(sessionId).id); store.resetExtractions(sessionId); schedule(sessionId); return { v: 1, ok: true, state: pending ? "already_pending" : "scheduled" }; },
     list(input) { adapters.delivery?.beforeRead?.(input); const read = withTrackingFailure(store.readList(input), input); return adapters.delivery?.enrich?.(read) ?? read; },
     conversation({ sessionId, ...input }) { adapters.delivery?.beforeRead?.({ ...input, sessionId }); const read = withTrackingFailure(store.readList({ ...input, sessionId }), { sessionId }); return adapters.delivery?.enrich?.(read) ?? read; },
