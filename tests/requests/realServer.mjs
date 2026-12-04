@@ -27,7 +27,7 @@ export const EXPORT = "Separately give me a CSV and the category finding";
 export const REVISE = "Revise only the mockup: put totals first and confirm inline; leave the CSV unchanged";
 const HTML = (version) => `<!doctype html><html lang="en"><meta charset="utf-8"><title>Private revision ${version}</title><p>Private revision ${version}</p>${version === 2 ? '<p id="total">Total: 45</p>' : ''}<table><tbody><tr><td>Alpha</td><td>10</td></tr><tr><td>Beta</td><td>30</td></tr><tr><td>Alpha</td><td>5</td></tr></tbody></table><button id="confirm">Confirm selection</button><p id="status" role="status"></p><script>document.getElementById('confirm').onclick=()=>document.getElementById('status').textContent='Selection confirmed in revision ${version}'</script></html>`;
 
-export async function realServer(root) {
+export async function realServer(root, { generate: generateOverride } = {}) {
   await mkdir(root, { recursive: true });
   execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", join(root, "key.pem"), "-out", join(root, "cert.pem"), "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1"], { stdio: "ignore" });
   const cert = await readFile(join(root, "cert.pem"));
@@ -56,6 +56,8 @@ export async function realServer(root) {
   const generate = async ({ instruction }) => {
     modelCalls++;
     const packet = JSON.parse(instruction.split("PACKET=")[1]);
+    const overridden = await generateOverride?.(packet);
+    if (overridden !== undefined) return overridden;
     if (packet.source.userMessageId) {
       const text = packet.source.text, revise = text === REVISE;
       return JSON.stringify({ v: 1, intents: [{ kind: revise ? "revise" : "new", span: { start: 0, end: text.length, quote: text }, requestId: revise ? packet.candidates.find((r) => r.sourceSpans[0].userMessageId === "msg_ask").request.requestId : null, title: text === EXPORT ? "Table export" : "Table mockup", reason: "Isolated acceptance attribution", resolvesIntakeId: null, notify: null }] });
@@ -139,7 +141,7 @@ export async function realServer(root) {
     await service.observeRaw({ type: "session.execution.succeeded", data: { sessionID: "ses_chat" } }); await service.idle();
     return receipt;
   }
-  return { base, cert, calls, errors, owner, rpc, tickets, authEngine, service: () => service, setUpgrade: (value) => { upgrade = value; },
+  return { base, cert, calls, errors, owner, rpc, human, tickets, authEngine, service: () => service, setUpgrade: (value) => { upgrade = value; },
     async seed() {
       // Enrollment is exercised by the renderer before any ask is delivered.
       assert(store.enrollment("ses_chat")?.enabled);
