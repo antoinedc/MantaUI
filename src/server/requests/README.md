@@ -1,5 +1,13 @@
 # Request pilot backend — not the combined shipped feature
 
+> **Correction 2026-12-04 (founder): no hard-coded workflow; only the manta, architect and dev agents are built in.**
+> Request tracking has no stages (design / develop / review / deploy / verify), no guess that an agent is a reviewer from its name,
+> and no per-step required inputs. It records facts: a job's committed code version (only when the job left a new one), its
+> finished state, and a review verdict an agent reports through `request_observe` on the exact revision it was given (allowed from
+> any bound attempt; the reviewer must be a different agent than the revision's author). Schema 2 dropped the `stage` columns;
+> an existing store migrates on open and keeps every other column. Spec:
+> `docs/superpowers/specs/2026-12-03-request-centric-fleet-pilot.md`.
+
 This directory implements request persistence and the **live A bookkeeping backend** for
 `docs/superpowers/specs/2026-12-03-request-centric-fleet-pilot.md`.
 The box advertises `answers:true` when its store is available, but not
@@ -31,8 +39,8 @@ same ID; one later read as a revision or follow-up stays a separate entry) →
 **untracked**. Untracked means the work starts with its tracking fields
 dropped; the reason goes to the log (`[requests] <tool> launched untracked`),
 onto the job record (`requestUntracked.reason`) and into the reply
-(`tracking.state: "untracked"`). Stage defaults to `develop`, or `review` when
-the agent's name matches review. A reservation or tracked preparation that
+(`tracking.state: "untracked"`). There is no stage: a launch is work attached
+to a request, nothing more. A reservation or tracked preparation that
 fails before the launch boundary also falls back to untracked; an unconfirmed
 launch past it stays `START_UNKNOWN` and is never relaunched.
 
