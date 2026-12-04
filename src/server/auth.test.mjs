@@ -158,7 +158,7 @@ test("queryTokenAllowedForPath allows /events and /pty only", () => {
   assert.equal(queryTokenAllowedForPath("/"), false);
   assert.equal(queryTokenAllowedForPath("/events/../api/projects"), false);
   // exactly the three paths, nothing more
-  assert.deepEqual([...QUERY_TOKEN_PATHS].sort(), ["/call", "/events", "/pty"]);
+  assert.deepEqual([...QUERY_TOKEN_PATHS].sort(), ["/events", "/pty"]);
 });
 
 test("authorizationForRequest: header always wins on any route", () => {

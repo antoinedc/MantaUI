@@ -1228,12 +1228,12 @@ describe("WebSocket gate in upgrade mode", () => {
       ws.on("error", () => {});
     });
 
-  test("while running: /pty and /call are refused with HTTP 503 {error,upgrade:true} before the handshake; /events is allowed", async () => {
+  test("while running: /pty and any other WS route are refused with HTTP 503 {error,upgrade:true} before the handshake; /events is allowed", async () => {
     const box = makeBox({ crashOn: "opencode.stop" });
     const m = await bootWedgedInStop(box);
     const srv = await wsServer(m);
     try {
-      for (const p of ["/pty?session=a", "/call", "/anything-else"]) {
+      for (const p of ["/pty?session=a", "/other-ws", "/anything-else"]) {
         const r = await attempt(srv.port, p);
         assert.equal(r.refused, true, p);
         assert.equal(r.status, 503, p);
@@ -1247,14 +1247,14 @@ describe("WebSocket gate in upgrade mode", () => {
     }
   });
 
-  test("when not upgrading, /pty and /call connect normally", async () => {
+  test("when not upgrading, /pty and other WS routes connect normally", async () => {
     const box = makeBox({ prepare: { migrationNeeded: false, passwordCreated: false } });
     const m = createUpgradeV2(box.deps);
     await m.boot();
     const srv = await wsServer(m);
     try {
       assert.deepEqual(await attempt(srv.port, "/pty"), { refused: false, message: "hello /pty" });
-      assert.deepEqual(await attempt(srv.port, "/call"), { refused: false, message: "hello /call" });
+      assert.deepEqual(await attempt(srv.port, "/other-ws"), { refused: false, message: "hello /other-ws" });
     } finally {
       await srv.close();
     }
@@ -1266,6 +1266,5 @@ describe("WebSocket gate in upgrade mode", () => {
     assert.ok(h.indexOf("authEngine.authorize") < h.indexOf("upgradeRoutes.refuseWebSocket(socket, url.pathname)"));
     assert.ok(h.indexOf("upgradeRoutes.refuseWebSocket") < h.indexOf('url.pathname === "/events"'));
     assert.ok(h.indexOf("upgradeRoutes.refuseWebSocket") < h.indexOf('url.pathname === "/pty"'));
-    assert.ok(h.indexOf("upgradeRoutes.refuseWebSocket") < h.indexOf('url.pathname === "/call"'));
   });
 });

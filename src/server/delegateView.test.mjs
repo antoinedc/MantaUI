@@ -224,9 +224,8 @@ test("assertWritable throws the 409 error for a read-only job session", async ()
   );
 });
 
-test("assertWritable lets a work job, an ordinary session and a missing id through", async () => {
-  const { v } = view([job({ correlation: { kind: "work" } })]);
-  await v.assertWritable("ses_child");
+test("assertWritable lets an ordinary session and a missing id through", async () => {
+  const { v } = view([job()]);
   await v.assertWritable("ses_ordinary");
   await v.assertWritable(undefined);
 });
