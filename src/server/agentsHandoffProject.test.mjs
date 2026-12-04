@@ -13,8 +13,7 @@ import { createDelegateEngine } from "./delegate.mjs";
 import { validateEntry, projectPatterns } from "./projectActions.mjs";
 import { MODES } from "../shared/autonomyShared.mjs";
 import { renderLearned } from "./agentLearning.mjs";
-import { fakeConfigWriter } from "./fixtures/agentConfigFake.mjs";
-import { makeAgentProjectFixture, projectRegistry, checkUntrackedLaunches, RONDA, MANTAUI, ATLAS } from "./fixtures/agentProjectFixture.mjs";
+import { agentProjectEngineDeps, makeAgentProjectFixture, projectRegistry, checkUntrackedLaunches, RONDA, MANTAUI, ATLAS } from "./fixtures/agentProjectFixture.mjs";
 
 const LEAD_SES = "ses_lead"; // Manta's own conversation (its folder is ~/.manta/agents/manta/home)
 const PROJ_SES = "ses_mantaui"; // an ordinary chat in the MantaUI project
@@ -67,22 +66,17 @@ async function fixture({ makeDelegate, isGitRepo, requestDelivery } = {}) {
     loadRecordsStrict: async () => world.records.map((j) => structuredClone(j)),
     settleSeat: async () => ({ ok: true }),
   };
-  const config = { cfg: { agent: {} }, edits: [], reloads: 0 };
+  const baseDeps = agentProjectEngineDeps(world);
   const engine = createAgentsEngine({
+    ...baseDeps,
     requestDelivery,
     root,
     home,
     templatesDir,
     fs: recordingFs,
     isGitRepo: isGitRepo ?? (async () => true),
-    editConfig: fakeConfigWriter(config),
-    reload: async () => ({ ok: true, reloaded: true }),
-    log: { warn: () => {} },
-    retryDelayMs: 0,
     oc: {
-      listMessages: async (sid) => world.messages[sid] ?? [],
-      readSession: async (sid) => (world.sessions[sid] ? { state: "found", session: world.sessions[sid] } : { state: "missing" }),
-      sessionExists: async (id) => !!world.sessions[id],
+      ...baseDeps.oc,
       listQuestions: async () => [],
     },
     delegate,

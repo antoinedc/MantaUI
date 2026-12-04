@@ -13,8 +13,7 @@ import { createAgentsEngine, buildAgentChatBrief, CHAT_PROJECTS_PAGE, OWN_CHAT_O
 import { CAP_ERROR } from "./delegate.mjs";
 import { MODES } from "../shared/autonomyShared.mjs";
 import { renderLearned } from "./agentLearning.mjs";
-import { fakeConfigWriter } from "./fixtures/agentConfigFake.mjs";
-import { makeAgentProjectFixture, projectRegistry, checkUntrackedLaunches, RONDA, MANTAUI, ATLAS, agentMarkdown as AGENT } from "./fixtures/agentProjectFixture.mjs";
+import { agentProjectEngineDeps, makeAgentProjectFixture, projectRegistry, checkUntrackedLaunches, RONDA, MANTAUI, ATLAS, agentMarkdown as AGENT } from "./fixtures/agentProjectFixture.mjs";
 
 const BAL = MODES.balanced;
 
@@ -117,27 +116,22 @@ async function fixture(extra = {}) {
     },
   };
 
-  const config = { cfg: { agent: {} }, edits: [], reloads: 0 };
+  const baseDeps = agentProjectEngineDeps(world);
   const engine = createAgentsEngine({
+    ...baseDeps,
     root,
     home,
     templatesDir,
     fs: recordingFs,
     isGitRepo: async () => true,
-    editConfig: fakeConfigWriter(config),
-    reload: async () => ({ ok: true, reloaded: true }),
-    log: { warn: () => {} },
-    retryDelayMs: 0,
     oc: {
-      listMessages: async (sid) => world.messages[sid] ?? [],
-      readSession: async (sid) => (world.sessions[sid] ? { state: "found", session: world.sessions[sid] } : { state: "missing" }),
+      ...baseDeps.oc,
       createSession: async (i) => {
         calls.createSession.push(i);
         const id = `ses_new${calls.createSession.length}`;
         world.sessions[id] = { id, directory: i.directory };
         return { id };
       },
-      sessionExists: async (id) => !!world.sessions[id],
       listQuestions: async (sid) => {
         if (world.questionsFail.has(sid)) throw new Error("opencode down");
         return world.questions[sid] ?? [];

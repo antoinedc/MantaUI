@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { cp, mkdir, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { fakeConfigWriter } from "./agentConfigFake.mjs";
 import { createRequestStore } from "../requests/store.mjs";
 import { createRequestDelivery } from "../requests/delivery.mjs";
 
@@ -43,6 +44,21 @@ export function projectRegistry(world, calls = {}) {
     lookup: async (dir) => { calls.lookup?.push(dir); return identify(dir); },
     list: async () => world.projectsList ?? [...world.projects.values()].map(copy),
     get: async (slug) => world.projects.has(slug) ? copy(world.projects.get(slug)) : null,
+  };
+}
+
+export function agentProjectEngineDeps(world) {
+  const config = { cfg: { agent: {} }, edits: [], reloads: 0 };
+  return {
+    editConfig: fakeConfigWriter(config),
+    reload: async () => ({ ok: true, reloaded: true }),
+    log: { warn: () => {} },
+    retryDelayMs: 0,
+    oc: {
+      listMessages: async (sid) => world.messages[sid] ?? [],
+      readSession: async (sid) => world.sessions[sid] ? { state: "found", session: world.sessions[sid] } : { state: "missing" },
+      sessionExists: async (id) => !!world.sessions[id],
+    },
   };
 }
 
