@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequestStore } from "./store.mjs";
-import { createRequestDelivery, currentRequestLaunch } from "./delivery.mjs";
+import { createRequestDelivery, currentRequestLaunch, currentUntrackedLaunch } from "./delivery.mjs";
 
 async function world(t) {
   const root = await mkdtemp(join(tmpdir(), "request-delivery-"));
@@ -17,36 +17,128 @@ async function world(t) {
   const args = { agent: "dev", title: "Sort table", brief: "Implement both directions", source, stage: "develop" };
   const body = { ...args, sessionID: "lead", messageID: "assistant", callID: "call" };
   const messages = [{ info: { id: "assistant", role: "assistant", agent: "build" }, parts: [{ type: "tool", tool: "agent_handoff", callID: "call", state: { status: "running", input: args, time: { start: 11 } } }] }];
-  const delivery = createRequestDelivery({ store, path: join(root, "state.sqlite"), listMessages: async () => messages });
+  const warnings = [];
+  const delivery = createRequestDelivery({ store, path: join(root, "state.sqlite"), listMessages: async () => messages, warn: (...a) => warnings.push(a.join(" ")) });
   t.after(() => { delivery.close(); store.close(); });
   const classify = () => store.classify({ sessionId: "lead", messageId: "human", intents: [{ kind: "new", span: { start: 0, end: 22, quote: source.quote }, title: "Sort table" }] });
-  return { store, delivery, messages, args, body, classify, root };
+  return { store, delivery, messages, args, body, classify, root, warnings };
 }
 
-test("dispatch holds pending source then resumes once, replaying completed calls before consume", async (t) => {
+// Another live tool call of the lead with these exact arguments.
+function call(w, args, callID) {
+  w.messages[0].parts.push({ type: "tool", tool: "agent_handoff", callID, state: { status: "running", input: args, time: { start: 11 } } });
+  return { ...args, sessionID: "lead", messageID: "assistant", callID };
+}
+const trackedLaunch = (counter) => async (input) => { counter.inputs.push(input); if (currentRequestLaunch()) currentRequestLaunch().beginLaunch(); else counter.untracked.push(currentUntrackedLaunch()?.reason); return { ok: true }; };
+const counter = () => ({ inputs: [], untracked: [] });
+
+test("a pending classification never holds a launch: it attaches to an implicit request the classification later adopts", async (t) => {
   const w = await world(t);
-  let launches = 0;
-  const launch = async (input) => { currentRequestLaunch().beginLaunch(); launches++; assert.equal(input.brief, w.args.brief); return { ok: true, jobId: "reserved" }; };
-  const pending = await w.delivery.dispatch({ tool: "agent_handoff", input: w.body, launch });
-  assert.equal(pending.status, "pending_binding");
-  assert.equal(launches, 0);
+  const c = counter();
+  const started = await w.delivery.dispatch({ tool: "agent_handoff", input: w.body, launch: trackedLaunch(c) });
+  assert.equal(started.status, "started", JSON.stringify(started));
+  assert.equal(c.inputs.length, 1);
+  assert.equal(c.untracked.length, 0);
+  assert.equal(w.store.detail(started.request).request.title, "Sort table", "the task title names the implicit request");
   w.classify();
-  w.messages[0].parts[0].state.status = "completed";
-  await w.delivery.reconcile({ launch: { agent_handoff: launch } });
-  const replay = await w.delivery.dispatch({ tool: "agent_handoff", input: w.body, launch });
-  assert.equal(replay.status, "started");
-  assert.equal(launches, 1);
-  assert.equal(replay.operationId, pending.operationId);
-  await assert.rejects(w.delivery.dispatch({ tool: "agent_handoff", input: { ...w.body, brief: "Changed" }, launch }), /input|call/i);
+  const read = w.store.readList({ sessionId: "lead" });
+  assert.equal(read.requests.length, 1, "the classification adopts the implicit request instead of duplicating it");
+  assert.equal(read.requests[0].request.requestId, started.request.requestId);
+  const replay = await w.delivery.dispatch({ tool: "agent_handoff", input: w.body, launch: trackedLaunch(c) });
+  assert.equal(replay.operationId, started.operationId);
+  assert.equal(c.inputs.length, 1, "an identical replay never launches again");
+  await assert.rejects(w.delivery.dispatch({ tool: "agent_handoff", input: { ...w.body, brief: "Changed" }, launch: trackedLaunch(c) }), /input|call/i);
 });
 
-test("source/stage and exact invocation are required, not the sole open request", async (t) => {
+test("missing source and stage attach to the latest ask with the default stage", async (t) => {
   const w = await world(t); w.classify();
-  let launches = 0;
-  const launch = async () => { launches++; return { ok: true }; };
-  await assert.rejects(w.delivery.dispatch({ tool: "agent_handoff", input: { ...w.body, source: undefined }, launch }), /call|source|request/i);
-  await assert.rejects(w.delivery.dispatch({ tool: "agent_handoff", input: { ...w.body, stage: undefined }, launch }), /call|stage|request/i);
-  assert.equal(launches, 0);
+  const c = counter();
+  const { source: _s, stage: _st, ...args } = w.args;
+  const result = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, args, "no-source"), launch: trackedLaunch(c) });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.stage, "develop");
+  assert.equal(result.request.requestId, w.store.readList({ sessionId: "lead" }).requests[0].request.requestId);
+  const review = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...args, agent: "reviewer", title: "Review it" }, "reviewer"), launch: trackedLaunch(c) });
+  assert.equal(c.inputs.length, 2, "a review without its revision evidence still starts");
+  assert.ok(review.ok);
+});
+
+test("a follow-up-only latest message ('status?') attaches the work to the earlier ask", async (t) => {
+  const w = await world(t); w.classify();
+  w.store.reserveHuman({ sessionId: "lead", messageId: "status", text: "status?", createdAt: 10 });
+  w.store.delivered({ sessionId: "lead", messageId: "status", origin: "user" });
+  w.store.classify({ sessionId: "lead", messageId: "status", intents: [{ kind: "follow_up", span: { start: 0, end: 7, quote: "status?" } }] });
+  const c = counter();
+  const result = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, source: { userMessageId: "status", start: 0, end: 7, quote: "status?" } }, "status-call"), launch: trackedLaunch(c) });
+  assert.equal(result.status, "started");
+  assert.equal(result.request.requestId, w.store.readList({ sessionId: "lead" }).requests[0].request.requestId);
+});
+
+test("a stale revision, a pre-enrollment source and a cross-project target all attach and launch", async (t) => {
+  const w = await world(t); w.classify();
+  const first = w.store.readList({ sessionId: "lead" }).requests[0];
+  const text = "Also sort descending";
+  w.store.reserveHuman({ sessionId: "lead", messageId: "revise", text, createdAt: 10 });
+  w.store.delivered({ sessionId: "lead", messageId: "revise", origin: "user" });
+  w.store.classify({ sessionId: "lead", messageId: "revise", intents: [{ kind: "revise", requestId: first.request.requestId, title: "Sort both ways", span: { start: 0, end: text.length, quote: text } }] });
+  const c = counter();
+  const stale = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, requestRevision: 1 }, "stale"), launch: trackedLaunch(c) });
+  assert.equal(stale.status, "started", JSON.stringify(stale));
+  assert.equal(stale.requestRevision, 2, "a revision conflict attaches to the latest revision");
+  const before = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, title: "Old ask", stage: "design", source: { userMessageId: "before-enrollment", start: 0, end: 3, quote: "old" } }, "pre-enrollment"), launch: trackedLaunch(c) });
+  assert.equal(before.ok, true, JSON.stringify(before));
+  const cross = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, title: "In another project", project: "other-0123456789", stage: "verify" }, "cross"), launch: trackedLaunch(c) });
+  assert.equal(cross.ok, true, JSON.stringify(cross));
+  assert.equal(c.inputs.length, 3);
+  const crossDesign = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, title: "Cross design", project: "other-0123456789", stage: "deploy", agent: "ops" }, "cross-2"), launch: trackedLaunch(c) });
+  assert.equal(crossDesign.ok, true);
+  const attached = w.delivery.journal.rows("dispatch").find((r) => r.input.callID === "cross-2");
+  assert.ok(attached, "the cross-project handoff is tracked");
+  assert.deepEqual(w.store.requestProjects({ projectSlug: "pilot-1234567890", requestId: attached.acceptedInput.requestId }), ["pilot-1234567890", "other-0123456789"], "the explicit project labels the request");
+  assert.equal(w.store.context({ sessionId: "lead" }).requests.find((r) => r.request.requestId === attached.acceptedInput.requestId).project, "other-0123456789");
+  const tracking = { request: { projectSlug: "pilot-1234567890", requestId: attached.acceptedInput.requestId }, targetProject: "other-0123456789" };
+  const delivery = createRequestDelivery({ store: w.store, path: join(w.root, "state.sqlite"), repositoryOf: async (dir) => ({ slug: dir, canonicalId: `path:${dir}` }) });
+  t.after(() => delivery.close());
+  assert.equal((await delivery.validateDirectory("other-0123456789", tracking)).projectSlug, "other-0123456789", "the handoff's project folder is accepted");
+  await assert.rejects(delivery.validateDirectory("unrelated-0123456789", tracking), { code: "not_found" });
+});
+
+test("nothing to attach, an untracked conversation or a failing store: the work starts untracked and says why", async (t) => {
+  const w = await world(t);
+  w.store.enroll({ sessionId: "empty", projectSlug: "pilot-1234567890", enabled: true });
+  const c = counter();
+  const lone = { ...w.args, title: "Lone" };
+  w.messages.push({ info: { id: "empty-assistant", role: "assistant" }, parts: [{ type: "tool", tool: "agent_handoff", callID: "empty-call", state: { status: "running", input: lone, time: { start: 11 } } }] });
+  const body = { ...lone, sessionID: "empty", messageID: "empty-assistant", callID: "empty-call" };
+  const nothing = await w.delivery.dispatch({ tool: "agent_handoff", input: body, launch: trackedLaunch(c) });
+  assert.equal(nothing.ok, true);
+  assert.equal(nothing.tracking.state, "untracked");
+  assert.match(c.untracked[0], /no delivered human message/);
+  assert.equal(c.inputs[0].source, undefined, "tracking fields are dropped from an untracked launch");
+  assert.ok(w.warnings.some((m) => /untracked/.test(m)), "the reason is logged");
+  const replay = await w.delivery.dispatch({ tool: "agent_handoff", input: body, launch: trackedLaunch(c) });
+  assert.equal(c.inputs.length, 1, "an untracked launch replays without a second launch");
+  assert.equal(replay.tracking.state, "untracked");
+  const stranger = await w.delivery.dispatch({ tool: "delegate", input: { sessionID: "stranger", messageID: "m", callID: "c", prompt: "x", source: w.args.source, stage: "develop" }, launch: trackedLaunch(c) });
+  assert.equal(stranger.ok, true);
+  assert.equal(c.inputs.at(-1).stage, undefined);
+  w.store.context = () => { throw new Error("database is locked"); };
+  const broken = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, title: "Broken store" }, "broken"), launch: trackedLaunch(c) });
+  assert.equal(broken.ok, true);
+  assert.match(broken.tracking.reason, /store is unavailable/);
+});
+
+test("a tracked preparation that throws before launch starts the work untracked instead of refusing", async (t) => {
+  const w = await world(t); w.classify();
+  const c = counter();
+  let calls = 0;
+  const launch = async (input) => { calls++; if (currentRequestLaunch()) throw Object.assign(new Error("The execution folder isn't the enrolled request project"), { code: "not_found" }); return trackedLaunch(c)(input); };
+  const result = await w.delivery.dispatch({ tool: "agent_handoff", input: w.body, launch });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.tracking.state, "untracked");
+  assert.equal(calls, 2);
+  assert.equal((await w.delivery.dispatch({ tool: "agent_handoff", input: w.body, launch })).tracking.state, "untracked");
+  assert.equal(calls, 2, "replay returns the untracked reply");
 });
 
 test("opt-out restores generic delegation but preserves tracked invocation replay", async (t) => {
@@ -61,37 +153,45 @@ test("opt-out restores generic delegation but preserves tracked invocation repla
   assert.equal(tracked, 1); assert.equal(legacy, 1);
 });
 
-test("unknown send never launches again, including a new tool call id", async (t) => {
+test("an unknown send never relaunches on replay; a new tool call from the lead still starts", async (t) => {
   const w = await world(t); w.classify();
   let launches = 0;
-  const launch = async () => { currentRequestLaunch().beginLaunch(); launches++; throw new Error("lost acknowledgement"); };
+  const launch = async () => { launches++; if (currentRequestLaunch()) { currentRequestLaunch().beginLaunch(); throw new Error("lost acknowledgement"); } return { ok: true }; };
   const first = await w.delivery.dispatch({ tool: "agent_handoff", input: w.body, launch });
   assert.equal(first.code, "START_UNKNOWN");
   assert.equal((await w.delivery.dispatch({ tool: "agent_handoff", input: w.body, launch })).code, "START_UNKNOWN");
-  w.messages[0].parts.push({ ...w.messages[0].parts[0], callID: "second" });
-  await assert.rejects(w.delivery.dispatch({ tool: "agent_handoff", input: { ...w.body, callID: "second" }, launch }), /pending/i);
   assert.equal(launches, 1);
+  const second = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, w.args, "second"), launch });
+  assert.equal(second.ok, true);
+  assert.equal(second.tracking.state, "untracked");
+  assert.equal(launches, 2);
 });
 
-test("a new call ID cannot relaunch terminal work without an authorized new round", async (t) => {
+async function classifiedFirstLaunch(t) {
   const w = await world(t); w.classify();
   let launches = 0;
-  const launch = async () => { currentRequestLaunch().beginLaunch(); launches++; return { ok: true }; };
+  const launch = async () => { currentRequestLaunch()?.beginLaunch(); launches++; return { ok: true }; };
   const first = await w.delivery.dispatch({ tool: "agent_handoff", input: w.body, launch });
+  return { w, launch, first, count: () => launches };
+}
+
+test("a new call after finished work starts (untracked without a new round); a fix with new evidence is tracked", async (t) => {
+  const { w, launch, first, count } = await classifiedFirstLaunch(t);
   w.store.transitionOperation(first.operationId, "terminal");
   w.messages[0].parts.push({ ...w.messages[0].parts[0], callID: "fresh-call" });
-  await assert.rejects(w.delivery.dispatch({ tool: "agent_handoff", input: { ...w.body, callID: "fresh-call" }, launch }), { code: "ROUND_REQUIRED" });
-  assert.equal(launches, 1);
+  assert.equal((await w.delivery.dispatch({ tool: "agent_handoff", input: { ...w.body, callID: "fresh-call" }, launch })).tracking.state, "untracked");
+  assert.equal(count(), 2);
   const finding = w.store.recordEvidence({ request: first.request, requestRevision: 1, sourceKey: "support", kind: "finding", summary: "Fix required", payload: { text: "descending is ascending" }, observedAt: 10 });
   const args = { ...w.args, inputEvidenceIds: [finding.id] };
   w.messages[0].parts.push({ ...w.messages[0].parts[0], callID: "fix-call", state: { status: "running", input: args, time: { start: 11 } } });
   const fix = await w.delivery.dispatch({ tool: "agent_handoff", input: { ...w.body, callID: "fix-call", inputEvidenceIds: [finding.id] }, launch });
   assert.equal(fix.ok, true);
-  assert.equal(launches, 2);
+  assert.equal(fix.status, "started");
+  assert.equal(count(), 3);
   w.store.transitionOperation(fix.operationId, "terminal");
   w.messages[0].parts.push({ ...w.messages[0].parts.at(-1), callID: "reuse-finding" });
-  await assert.rejects(w.delivery.dispatch({ tool: "agent_handoff", input: { ...w.body, callID: "reuse-finding", inputEvidenceIds: [finding.id] }, launch }), { code: "ROUND_REQUIRED" });
-  assert.equal(launches, 2);
+  assert.equal((await w.delivery.dispatch({ tool: "agent_handoff", input: { ...w.body, callID: "reuse-finding", inputEvidenceIds: [finding.id] }, launch })).tracking.state, "untracked");
+  assert.equal(count(), 4);
 });
 
 test("scoped context pages recover displaced durable evidence after restart and dispatch accepts its exact ID", async (t) => {
@@ -147,42 +247,69 @@ function reopenDelivery(t, root) {
   return { reopened, delivery };
 }
 
-test("recovery refuses an unresolved selector once and still launches unrelated pending work", async (t) => {
+test("a reservation left waiting by an older build launches once when it binds, and a live replay never waits", async (t) => {
   const w = await world(t);
-  const launch = async () => { currentRequestLaunch().beginLaunch(); return { ok: true }; };
-  const bad = await w.delivery.dispatch({ tool: "agent_handoff", input: w.body, launch });
-  const text = "Build second";
-  w.store.reserveHuman({ sessionId: "lead", messageId: "second", text, createdAt: 10 });
-  w.store.delivered({ sessionId: "lead", messageId: "second", origin: "user" });
-  const args = { ...w.args, source: { userMessageId: "second", start: 0, end: text.length, quote: text } };
-  const body = { ...args, sessionID: "lead", messageID: "second-assistant", callID: "second-call" };
-  w.messages.push({ info: { id: body.messageID, role: "assistant" }, parts: [{ type: "tool", tool: "agent_handoff", callID: body.callID, state: { status: "running", input: args, time: { start: 11 } } }] });
-  const good = await w.delivery.dispatch({ tool: "agent_handoff", input: body, launch });
-  w.store.classify({ sessionId: "lead", messageId: "human", intents: [{ kind: "new", title: "First", span: { start: 0, end: 9, quote: w.args.source.quote.slice(0, 9) } }, { kind: "new", title: "Other", span: { start: 10, end: 22, quote: w.args.source.quote.slice(10) } }] });
-  w.store.classify({ sessionId: "lead", messageId: "second", intents: [{ kind: "new", title: text, span: { start: 0, end: text.length, quote: text } }] });
-  w.delivery.close(); w.store.close(); // synthetic restart, no live state
+  const facts = { key: JSON.stringify(["lead", "assistant", "call"]), hash: null, tool: "agent_handoff", input: w.body, acceptedInput: w.body, verified: {} };
+  const pending = w.store.reserveOperation({ sessionId: "lead", messageId: "assistant", callId: "call", agent: "dev", stage: "develop", source: w.args.source, dispatchRecord: facts, intent: { tool: "agent_handoff" } });
+  assert.equal(pending.status, "pending_binding");
+  w.classify();
   let launches = 0;
-  const { reopened, delivery } = reopenDelivery(t, w.root);
-  await assert.doesNotReject(delivery.reconcile({ launch: { agent_handoff: async () => { currentRequestLaunch().beginLaunch(); launches++; return { ok: true }; } } }));
-  let disposition;
-  assert.doesNotThrow(() => { disposition = reopened.resolvePending(bad.operationId); });
-  assert.equal(disposition.status, "never_started");
-  assert.equal(reopened.resolvePending(good.operationId).status, "started");
-  await delivery.reconcile();
+  const launch = async () => { currentRequestLaunch()?.beginLaunch(); launches++; return { ok: true }; };
+  await w.delivery.reconcile({ launch: { agent_handoff: launch } });
+  await w.delivery.reconcile({ launch: { agent_handoff: launch } });
   assert.equal(launches, 1);
+  assert.equal(w.store.resolvePending(pending.operationId).status, "started");
 });
 
 test("reservation and verified dispatch facts survive a stop at the old split-write boundary", async (t) => {
   const w = await world(t); w.classify();
   const reserve = w.store.reserveOperation;
   w.store.reserveOperation = (input) => { reserve(input); throw new Error("synthetic stop after reservation commit"); };
-  await assert.rejects(w.delivery.dispatch({ tool: "agent_handoff", input: w.body, launch: async () => { throw new Error("not reached"); } }), /synthetic stop/);
+  let launches = 0;
+  const result = await w.delivery.dispatch({ tool: "agent_handoff", input: w.body, launch: async () => { currentRequestLaunch().beginLaunch(); launches++; return { ok: true }; } });
+  assert.equal(result.status, "started", "the committed reservation is the call's operation: it launches once, tracked");
   w.store.reserveOperation = reserve;
   w.delivery.close(); w.store.close();
-  let launches = 0;
   const { delivery } = reopenDelivery(t, w.root);
   assert.equal(delivery.journal.rows("dispatch").length, 1);
   await delivery.reconcile({ launch: { agent_handoff: async () => { currentRequestLaunch().beginLaunch(); launches++; return { ok: true }; } } });
   await delivery.reconcile();
   assert.equal(launches, 1);
+});
+
+test("one conversation, two messages about two different projects: a cross-project handoff attaches to the right request", async (t) => {
+  const w = await world(t);
+  w.store.classify({ sessionId: "lead", messageId: "human", intents: [{ kind: "new", span: { start: 0, end: 22, quote: "Build the seeded table" }, title: "Seeded table", project: "ronda-0a1b2c3d4e" }] });
+  const text = "Fix the tenant login";
+  w.store.reserveHuman({ sessionId: "lead", messageId: "tenant", text, createdAt: 10 });
+  w.store.delivered({ sessionId: "lead", messageId: "tenant", origin: "user" });
+  w.store.classify({ sessionId: "lead", messageId: "tenant", intents: [{ kind: "new", span: { start: 0, end: text.length, quote: text }, title: "Tenant login", project: "tenanture-1b2c3d4e5f" }] });
+  const requests = w.store.readList({ sessionId: "lead" }).requests;
+  const byTitle = (title) => requests.find((r) => r.title === title).request;
+  assert.deepEqual(w.store.requestProjects(byTitle("Seeded table")), ["pilot-1234567890", "ronda-0a1b2c3d4e"]);
+  assert.deepEqual(w.store.requestProjects(byTitle("Tenant login")), ["pilot-1234567890", "tenanture-1b2c3d4e5f"]);
+  const c = counter();
+  const { source: _s, ...args } = w.args;
+  const ronda = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...args, title: "Ronda work", project: "ronda-0a1b2c3d4e" }, "to-ronda"), launch: trackedLaunch(c) });
+  assert.equal(ronda.status, "started", JSON.stringify(ronda));
+  assert.equal(ronda.request.requestId, byTitle("Seeded table").requestId, "the older ask about that project, not the newest message");
+  const tenanture = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...args, title: "Tenanture work", project: "tenanture-1b2c3d4e5f", agent: "ops" }, "to-tenanture"), launch: trackedLaunch(c) });
+  assert.equal(tenanture.request.requestId, byTitle("Tenant login").requestId);
+  assert.deepEqual(w.store.requestProjects(byTitle("Seeded table")), ["pilot-1234567890", "ronda-0a1b2c3d4e"], "neither request was relabelled");
+});
+
+test("resume only continues this caller's own operation with the same input: unknown, foreign or changed IDs start nothing", async (t) => {
+  const { w, launch, first, count } = await classifiedFirstLaunch(t);
+  assert.equal(count(), 1);
+  await assert.rejects(w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, resumeOperationId: "op_unknown" }, "unknown"), launch }), { code: "not_found" });
+  w.store.enroll({ sessionId: "other", projectSlug: "pilot-1234567890", enabled: true });
+  const foreignArgs = { ...w.args, resumeOperationId: first.operationId };
+  w.messages.push({ info: { id: "other-assistant", role: "assistant" }, parts: [{ type: "tool", tool: "agent_handoff", callID: "foreign", state: { status: "running", input: foreignArgs, time: { start: 11 } } }] });
+  await assert.rejects(w.delivery.dispatch({ tool: "agent_handoff", input: { ...foreignArgs, sessionID: "other", messageID: "other-assistant", callID: "foreign" }, launch }), { code: "not_found" });
+  await assert.rejects(w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, brief: "Changed", resumeOperationId: first.operationId }, "changed"), launch }), { code: "idempotency_conflict" });
+  await assert.rejects(w.delivery.dispatch({ tool: "delegate", input: { sessionID: "stranger", messageID: "m", callID: "c", prompt: "x", resumeOperationId: "op_unknown" }, launch }), { code: "not_found" }, "even outside a tracked conversation");
+  assert.equal(count(), 1, "nothing new was launched");
+  const same = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, resumeOperationId: first.operationId }, "same"), launch });
+  assert.equal(same.operationId, first.operationId);
+  assert.equal(count(), 1);
 });

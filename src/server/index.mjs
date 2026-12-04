@@ -2818,6 +2818,12 @@ requestsEngine = createRequestsEngine({
   classifySession: (sid) => agentsEngine.classifySession(sid),
   resolveWriter: (sid) => summaryModel.resolveCheapWriter(sid),
   generate: ({ instruction, model, signal }) => oc.generateTextStrict({ instruction, model: { providerID: model.providerID, modelID: model.modelID }, signal }),
+  // The projects an ask may concern, labelled by the same per-message attribution call (slug, name, the Fleet summary's title).
+  listProjects: async () => {
+    await knowledgeEngine.ready?.();
+    const [projects, summaries] = await Promise.all([knowledgeEngine.registry?.list?.() ?? [], projectSummariesWriter?.viewAll().catch(() => ({})) ?? {}]);
+    return (projects ?? []).map((p) => ({ slug: p.slug, name: p.displayName || p.name || p.slug, brief: summaries?.[p.slug]?.title ?? "" }));
+  },
   hint: requestHint,
 });
 oc.setRequestObserver(requestsEngine);

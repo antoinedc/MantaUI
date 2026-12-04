@@ -366,3 +366,41 @@ test("enrollment uses registry slugs, never a project title as identity", (t) =>
   assert.throws(() => s.enroll({ sessionId: "lead", projectSlug: "pilot", enabled: true }), { code: "invalid_input" });
   assert.equal(s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true }).projectSlug, PROJECT);
 });
+
+function boxStore(t) {
+  const dir = mkdtempSync(join(tmpdir(), "request-labels-"));
+  const s = createRequestStore({ path: join(dir, "state.sqlite"), now: () => 10 });
+  t.after(() => { s.close(); rmSync(dir, { recursive: true, force: true }); });
+  s.enroll({ sessionId: "lead", projectSlug: "box-0123456789", enabled: true });
+  return s;
+}
+
+test("a request's project is its own, an explicit project wins over inference and never relabels another project's ask", (t) => {
+  const s = boxStore(t);
+  const ask = (id, text, project) => { s.reserveHuman({ sessionId: "lead", messageId: id, text, createdAt: 10 }); s.delivered({ sessionId: "lead", messageId: id, origin: "user" }); return s.classify({ sessionId: "lead", messageId: id, intents: [{ kind: "new", title: text, span: { start: 0, end: text.length, quote: text }, project }] })[0]; };
+  const r = ask("h", "Fix ronda signup", "ronda-0a1b2c3d4e");
+  const ref = { projectSlug: "box-0123456789", requestId: r.requestId };
+  assert.deepEqual(s.requestProjects(ref), ["box-0123456789", "ronda-0a1b2c3d4e"]);
+  const bad = ask("h2", "Something", "not a slug");
+  assert.deepEqual(s.requestProjects({ projectSlug: "box-0123456789", requestId: bad.requestId }), ["box-0123456789"], "an invalid label is ignored");
+  const other = s.attachTarget({ sessionId: "lead", project: "tenanture-1b2c3d4e5f" });
+  assert.equal(other.requestId, bad.requestId, "no request about that project: the most recent ask, never a refusal");
+  assert.equal(s.context({ sessionId: "lead" }).requests.find((x) => x.request.requestId === bad.requestId).project, "tenanture-1b2c3d4e5f", "an unlabelled ask takes the explicit project");
+  const explicit = s.attachTarget({ sessionId: "lead", requestId: r.requestId, project: "mantaui-2c3d4e5f60" });
+  assert.equal(explicit.requestId, r.requestId);
+  assert.deepEqual(s.requestProjects(ref), ["box-0123456789", "mantaui-2c3d4e5f60"], "the explicit project replaces the inferred one");
+  // a later inference never overrides an explicit project
+  const text = "Also sort descending";
+  s.reserveHuman({ sessionId: "lead", messageId: "h3", text, createdAt: 10 }); s.delivered({ sessionId: "lead", messageId: "h3", origin: "user" });
+  s.classify({ sessionId: "lead", messageId: "h3", intents: [{ kind: "revise", requestId: r.requestId, title: "Sort", span: { start: 0, end: text.length, quote: text }, project: "ronda-0a1b2c3d4e" }] });
+  assert.deepEqual(s.requestProjects(ref), ["box-0123456789", "mantaui-2c3d4e5f60"]);
+});
+
+test("one message with two asks can store each under its own project", (t) => {
+  const s = boxStore(t);
+  const text = "Fix signup\nAdd export";
+  s.reserveHuman({ sessionId: "lead", messageId: "two", text, createdAt: 10 }); s.delivered({ sessionId: "lead", messageId: "two", origin: "user" });
+  const projects = s.classify({ sessionId: "lead", messageId: "two", intents: [{ kind: "new", title: "Signup", span: { start: 0, end: 10, quote: "Fix signup" }, project: "ronda-0a1b2c3d4e" }, { kind: "new", title: "Export", span: { start: 11, end: 21, quote: "Add export" }, project: "tenanture-1b2c3d4e5f" }] })
+    .map((r) => s.requestProjects({ projectSlug: "box-0123456789", requestId: r.requestId }));
+  assert.deepEqual(projects, [["box-0123456789", "ronda-0a1b2c3d4e"], ["box-0123456789", "tenanture-1b2c3d4e5f"]]);
+});

@@ -10,7 +10,8 @@ export function createDeliveryBridge(read) {
   return new Proxy({}, { get: (_target, method) => (...args) => {
     const adapter = read();
     if (!adapter) {
-      if (method === "dispatch" && !TRACKING_FIELDS.some((key) => args[0].input?.[key] !== undefined)) return args[0].launch(args[0].input);
+      // Tracking still starting never holds a launch: the work starts untracked.
+      if (method === "dispatch") { const plain = { ...args[0].input }; for (const key of TRACKING_FIELDS) delete plain[key]; return args[0].launch(plain); }
       throw new RequestError("unavailable", "Request delivery is still starting. Try again", 503);
     }
     return adapter.delivery[method](...args);

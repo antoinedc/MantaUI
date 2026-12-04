@@ -89,6 +89,7 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
         CREATE TABLE IF NOT EXISTS request_answer (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, request_id TEXT NOT NULL, request_revision INTEGER NOT NULL, source_key TEXT NOT NULL UNIQUE, data TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS request_answer_scope ON request_answer(request_id,seq);
         CREATE TABLE IF NOT EXISTS request_mutation (id TEXT PRIMARY KEY, input_hash TEXT NOT NULL, result TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS request_label (request_id TEXT PRIMARY KEY, implicit INTEGER NOT NULL DEFAULT 0, project TEXT, explicit INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS request_journal (seq INTEGER PRIMARY KEY AUTOINCREMENT, request_id TEXT NOT NULL, type TEXT NOT NULL, item_id TEXT NOT NULL, UNIQUE(type,item_id));`);
       // Older v1 checkpoints already contain immutable uncertain outputs. Add
       // server-issued selectors without rewriting their accepted JSON/hash.
@@ -172,6 +173,14 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
     const r = get("SELECT * FROM request WHERE id=? AND enrollment_id=?", matches[0].requestId, e.id);
     if (!r || r.revision !== matches[0].requestRevision) refuse("REVISION_CONFLICT", "A newer revision exists. Open the latest request", 409);
     return r;
+  }
+  // The project a request is about, independent of its conversation's enrollment project. A label only, never identity or a
+  // gate; none means the enrollment's project. An explicit project (a handoff naming one) always wins over inference.
+  const projectOf = (requestId) => get("SELECT project FROM request_label WHERE request_id=?", requestId)?.project ?? null;
+  function labelProject(requestId, project, { explicit = false } = {}) {
+    if (typeof project !== "string" || !SLUG_RE.test(project)) return;
+    if (!explicit && get("SELECT explicit FROM request_label WHERE request_id=?", requestId)?.explicit) return;
+    run("INSERT INTO request_label(request_id,project,explicit) VALUES (?,?,?) ON CONFLICT(request_id) DO UPDATE SET project=excluded.project,explicit=MAX(explicit,excluded.explicit)", requestId, project, Number(explicit));
   }
   function resolvedIntents(source) {
     return parse(source.classification).map((i) => {
@@ -536,9 +545,9 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
           return previous;
         }
         if (!Array.isArray(intents) || intents.length > 4) refuse("invalid_input", "Too many request intents");
-        let lastEnd = 0;
+        let lastEnd = 0, adopted = false;
         const resolved = intents.map((i) => {
-          requireObject(i, ["kind", "span", "title", "requestId", "resolvesIntakeId", "notify"], ["kind", "span"]);
+          requireObject(i, ["kind", "span", "title", "requestId", "resolvesIntakeId", "notify", "project"], ["kind", "span"]);
           requireObject(i.span, ["start", "end", "quote"]);
           exactSpan(s.text, { ...i.span, userMessageId: messageId });
           if (i.span.start < lastEnd || !["new", "revise", "follow_up", "uncertain"].includes(i.kind)) refuse("invalid_input", "Invalid intent spans");
@@ -568,7 +577,16 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
           const span = { ...i.span, userMessageId: messageId };
           let id, revision;
           const objective = clarification ? `${clarification.quote}\n${i.span.quote}` : i.span.quote;
-          if (i.kind === "new") {
+          // A launch that couldn't wait for this classification made an implicit request from this same message: the first new
+          // ask adopts it (same ID, so the work already attached to it stays attached) instead of minting a duplicate.
+          const implicit = i.kind === "new" && !adopted ? get("SELECT r.* FROM request r JOIN request_label l ON l.request_id=r.id WHERE r.enrollment_id=? AND l.implicit=1 AND json_extract(r.source_span,'$.userMessageId')=? ORDER BY r.created_at LIMIT 1", e.id, messageId) : null;
+          if (implicit) {
+            if (i.requestId != null) refuse("invalid_input", "New request IDs are server assigned");
+            adopted = true; id = implicit.id; revision = implicit.revision;
+            run("UPDATE request SET record_revision=record_revision+1,title=?,objective=?,source_span=?,updated_at=? WHERE id=?", i.title, objective, json(span), now(), id);
+            run("DELETE FROM request_revision WHERE request_id=? AND revision=?", id, revision);
+            run("UPDATE request_label SET implicit=0 WHERE request_id=?", id);
+          } else if (i.kind === "new") {
             if (i.requestId != null) refuse("invalid_input", "New request IDs are server assigned");
             id = mint("req"); revision = 1;
             run("INSERT INTO request VALUES (?,?,?,?,?,?,?,?,?,?,?)", id, e.id, e.project_slug, revision, 1, i.title, objective, json(span), s.session_id, s.created_at, now());
@@ -579,6 +597,7 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
             run("UPDATE request SET revision=?,record_revision=record_revision+1,title=?,objective=?,source_span=?,source_session=?,updated_at=? WHERE id=?", revision, i.title, objective, json(span), s.session_id, now(), id);
           }
           run("INSERT INTO request_revision VALUES (?,?,?,?,?,?)", id, revision, json(span), s.session_id, i.title, objective);
+          labelProject(id, i.project);
           if (clarification) run("UPDATE request_clarification SET request_id=?,request_revision=?,resolver_message_id=?,resolver_span=? WHERE id=? AND request_id IS NULL", id, revision, messageId, json(span), clarification.id);
           saveConsent(get("SELECT * FROM request WHERE id=?", id), s, i, targetIds);
           return { ...i, requestId: id, requestRevision: revision };
@@ -680,7 +699,7 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
       // continuation stream. Oversized evidence fails loudly.
       const evidence = bounded(evidenceRows.map(evidenceRead));
       if (evidenceRows.length && !evidence.length) refuse("unavailable", "This evidence is too large for request context", 503);
-      const eligibleRequests = bounded(requests.map((r) => ({ request: refOf(r), requestRevision: r.revision, title: r.title, sourceSpans: requestSpans(r.id, own?.request_revision ?? r.revision, Boolean(own)) })));
+      const eligibleRequests = bounded(requests.map((r) => ({ request: refOf(r), requestRevision: r.revision, title: r.title, project: projectOf(r.id), sourceSpans: requestSpans(r.id, own?.request_revision ?? r.revision, Boolean(own)) })));
       return {
         v: 1, projectionRevision: page.revision, asOf: page.asOf, enrollmentId: e.id, projectSlug: e.project_slug, enabled: Boolean(e.enabled),
         nextCursor: evidence.length < evidenceRows.length && evidence.length ? signCursor({ ...page, v: 1, filter, limit: 20, last: evidence.at(-1).sequence }) : null,
@@ -693,7 +712,8 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
         eligible: { revisions: bounded(evidence.filter((ev) => ev.kind === "revision")), attempts: bounded(attempts.map(attemptRead)), evidence, findings: bounded(evidence.filter((ev) => ev.kind === "finding")) }, partial,
       };
     },
-    reserveOperation({ sessionId, messageId, callId, agent, stage, source, inputEvidenceIds = [], requestId, requestRevision, continuationOperationId = null, dispatchRecord = null, intent = {} }) {
+    // `direct`: the server already chose the request (attachTarget); bind to it without re-reading the source's classification.
+    reserveOperation({ sessionId, messageId, callId, agent, stage, source, inputEvidenceIds = [], requestId, requestRevision, continuationOperationId = null, dispatchRecord = null, intent = {}, direct = false }) {
       requireString(agent, 100);
       if (!STAGES.includes(stage)) refuse("REQUEST_REQUIRED", "Call request_context and pass source and stage");
       requireString(messageId, 200); requireString(callId, 200);
@@ -711,7 +731,12 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
           return operation(prior);
         }
         enabled(e);
-        const r = resolveSource(e, source);
+        let r;
+        if (direct) {
+          r = get("SELECT * FROM request WHERE id=? AND enrollment_id=?", requestId, e.id);
+          if (!r) refuse("not_found", "Request not found", 404);
+          if (requestRevision && r.revision !== requestRevision) refuse("REVISION_CONFLICT", "A newer revision exists. Open the latest request", 409);
+        } else r = resolveSource(e, source);
         const duplicate = get("SELECT * FROM operation WHERE enrollment_id=? AND source_span=? AND agent=? AND stage=? AND status IN ('pending_binding','prepared','launching','started','unknown')", e.id, json(source), agent, stage);
         if (duplicate) refuse("OPERATION_PENDING", `An operation is already pending (${duplicate.id})`, 409);
         const id = mint("op");
@@ -722,6 +747,61 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
         return result;
       });
     },
+    // Best-effort choice of the request a launch attaches to; never a refusal. In order: the caller's source (its latest revision
+    // when it moved on), the caller's request, the most recent human ask carrying a new/revise request (one for the named project
+    // first), else an implicit request made from the latest delivered human message. `{ reason }` when nothing can attach.
+    attachTarget({ sessionId, source = null, requestId = null, before = null, project = null, title: titleText = "" }) {
+      return tx(() => {
+        const e = enrollmentOf(sessionId);
+        if (!e?.enabled) return { reason: "tracking is off for this conversation" };
+        // An explicit project labels the chosen request (it wins over inference), except a fallback ask already about another project.
+        const pick = (r, why, chosen = true) => {
+          if (project && (chosen || !projectOf(r.id))) labelProject(r.id, project, { explicit: true });
+          return { requestId: r.id, requestRevision: r.revision, source: parse(r.source_span), why };
+        };
+        const requestOf = (id) => (typeof id === "string" ? get("SELECT * FROM request WHERE id=? AND enrollment_id=?", id, e.id) : null);
+        const asksOf = (s) => resolvedIntents(s).filter((i) => i.kind !== "follow_up" && i.requestId);
+        const usable = (s) => s && s.enrollment_id === e.id && s.state === "delivered" && (before == null || s.created_at <= before);
+        if (source && typeof source.userMessageId === "string") {
+          const s = get("SELECT * FROM source WHERE message_id=?", source.userMessageId);
+          if (usable(s) && s.classification) {
+            const asks = asksOf(s), exact = asks.filter((i) => i.span.start === source.start && i.span.end === source.end);
+            const chosen = exact.length === 1 ? exact[0] : asks.length === 1 ? asks[0] : null;
+            const r = requestOf(chosen?.requestId);
+            if (r) return pick(r, r.revision === chosen.requestRevision ? "the caller's source" : "the latest revision of the caller's request");
+          }
+        }
+        const named = requestOf(requestId);
+        if (named) return pick(named, "the caller's request");
+        const recent = all("SELECT * FROM source WHERE enrollment_id=? AND state='delivered' AND (? IS NULL OR created_at<=?) ORDER BY created_at DESC,message_id DESC LIMIT 50", e.id, before, before);
+        if (project) {
+          for (const s of recent) for (const i of s.classification ? asksOf(s).reverse() : []) {
+            const r = requestOf(i.requestId);
+            if (r && projectOf(r.id) === project) return pick(r, "the most recent request about that project");
+          }
+        }
+        let latest = recent[0];
+        for (const s of recent) {
+          // The newest unclassified ask may be the real one: its work must not land on an older request.
+          if (!s.classification) { latest = s; break; }
+          const r = requestOf(asksOf(s).at(-1)?.requestId);
+          if (r) return pick(r, "the most recent human ask", false);
+        }
+        if (!latest?.text) return { reason: "no delivered human message to attach to" };
+        const existing = get("SELECT r.* FROM request r JOIN request_label l ON l.request_id=r.id WHERE r.enrollment_id=? AND l.implicit=1 AND json_extract(r.source_span,'$.userMessageId')=? ORDER BY r.created_at LIMIT 1", e.id, latest.message_id);
+        if (existing) return pick(existing, "the implicit request of the latest human message", false);
+        const span = { userMessageId: latest.message_id, start: 0, end: latest.text.length, quote: latest.text };
+        const title = (typeof titleText === "string" && titleText.trim() ? titleText : latest.text).trim().slice(0, 120);
+        const id = mint("req");
+        run("INSERT INTO request VALUES (?,?,?,?,?,?,?,?,?,?,?)", id, e.id, e.project_slug, 1, 1, title, latest.text, json(span), latest.session_id, latest.created_at, now());
+        run("INSERT INTO request_revision VALUES (?,?,?,?,?,?)", id, 1, json(span), latest.session_id, title, latest.text);
+        run("INSERT INTO request_label(request_id,implicit) VALUES (?,1)", id);
+        return pick(get("SELECT * FROM request WHERE id=?", id), "an implicit request from the latest human message");
+      });
+    },
+    // A reservation that can no longer bind is abandoned so its launch can go ahead untracked.
+    abandonPending(operationId) { return tx(() => run("UPDATE operation SET status='never_started' WHERE id=? AND status='pending_binding'", operationId)); },
+    requestProjects(ref) { const r = selected(ref), p = projectOf(r.id); return p && p !== r.project_slug ? [r.project_slug, p] : [r.project_slug]; },
     resolvePending(operationId) {
       return tx(() => {
         const o = get("SELECT * FROM operation WHERE id=?", operationId);

@@ -11,7 +11,7 @@ import { createDelegateEngine, startJob, finishV2Job, resumeJob } from "../deleg
 import { fakeConfigWriter } from "../fixtures/agentConfigFake.mjs";
 import { MODES } from "../../shared/autonomyShared.mjs";
 import { createRequestStore } from "./store.mjs";
-import { createRequestDelivery } from "./delivery.mjs";
+import { createRequestDelivery, currentUntrackedLaunch } from "./delivery.mjs";
 import { createFixtureController } from "./fixture.mjs";
 import { git } from "./snapshots.mjs";
 import { fixtureHtml } from "../../../scripts/request-pilot/fixture.mjs";
@@ -80,8 +80,11 @@ for (const registered of [false, true]) test(registered ? "registered core HTTP/
     gitRun: async (args) => ({ stdout: await git(args[1], args.slice(2)) }),
     gitAddWorktree: async ({ cwd }) => {
       // This assertion is at the real side-effect boundary, not a store-only simulation.
-      assert.equal(jobs.at(-1).launchState, "request-reserved");
-      assert.ok(jobs.at(-1).requestTracking.operationId);
+      // A tracked launch reserves before any git effect; an untracked one has no reservation.
+      if (!currentUntrackedLaunch()) {
+        assert.equal(jobs.at(-1).launchState, "request-reserved");
+        assert.ok(jobs.at(-1).requestTracking.operationId);
+      }
       const path = join(root, `worktree-${++seq}`), branch = `task-${seq}`;
       await git(cwd, ["worktree", "add", "-b", branch, path]); return { path, branch };
     },
@@ -154,15 +157,20 @@ for (const registered of [false, true]) test(registered ? "registered core HTTP/
   const handoff = (input) => registered ? api("/api/agents/handoff", input) : agents.handoff(input);
   const context = (input) => registered ? api(`/api/requests/context?${new URLSearchParams(input)}`) : delivery.context(input);
   const observe = (input) => registered ? api("/api/requests/observe", input) : delivery.observe(input);
-  assert.equal((await handoff(first)).status, "pending_binding");
-  assert.equal(jobs.length, 0);
+  // The classification is still running: the handoff never waits for it. It starts at once on an implicit request made from
+  // the human message, which the classification then adopts.
+  const launched = await handoff(first);
+  assert.equal(launched.ok, true, JSON.stringify(launched));
+  assert.equal(jobs.length, 1);
   if (registered) {
     releaseAttribution();
     await delivered;
     await core.idle();
   } else store.classify({ sessionId: "lead", messageId: "human", intents: [{ kind: "new", span: { start: 0, end: quote.length, quote }, title: "Sort seeded table" }] });
   const ctx1 = await context(call("request_context", "lead", {}));
+  assert.equal(ctx1.requests.length, 1, "the classification adopted the implicit request");
   const request = ctx1.requests[0].request;
+  assert.equal(jobs[0].requestTracking.request.requestId, request.requestId);
   await fixture.bind({ targetId: target.targetId, request });
   await delivery.reconcile({ launch: { agent_handoff: agents.handoff } });
   assert.equal(jobs.length, 1);
@@ -196,19 +204,22 @@ for (const registered of [false, true]) test(registered ? "registered core HTTP/
   await finishV2Job(dev, "done", null, deps);
   const countAfterTerminal = jobs.length;
   const duplicate = call("agent_handoff", "lead", { agent: "dev", title: "Sort seeded table", brief: "Implement both directions", stage: "develop", source });
-  if (registered) {
-    const refused = await fetch(`http://127.0.0.1:${server.address().port}/api/agents/handoff`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify(duplicate) });
-    assert.equal(refused.status, 409);
-    assert.match((await refused.json()).error, /already finished/);
-  } else await assert.rejects(handoff(duplicate), { code: "ROUND_REQUIRED" });
-  assert.equal(jobs.length, countAfterTerminal, "a fresh registered call ID cannot relaunch completed work");
+  // A fresh call for finished work without a new round is never refused for tracking: it starts, untracked.
+  const again = await handoff(duplicate);
+  assert.equal(again.ok, true, JSON.stringify(again));
+  assert.equal(jobs.length, countAfterTerminal + 1);
+  const untracked = jobs.find((j) => j.id === again.jobId);
+  assert.equal(untracked.requestTracking, undefined);
+  assert.match(untracked.requestUntracked.reason, /finished/);
   const ctx2 = await context(call("request_context", "lead", {}));
   const original = ctx2.eligible.revisions[0];
   const reviewInput = { agent: "reviewer", title: "Review C1", brief: "Review exact input", stage: "review", source, inputEvidenceIds: [original.id] };
   let reviewResult = await handoff(call("agent_handoff", "lead", reviewInput));
   if (!registered) {
-    assert.equal(reviewResult.launchState, "never_started");
-    assert.equal(jobs.length, 1, "the fault barrier failed before any reviewer launch");
+    // The fault barrier crashed before the tracked reviewer launch: the review still starts, untracked.
+    assert.equal(reviewResult.ok, true, JSON.stringify(reviewResult));
+    assert.equal(reviewResult.tracking.state, "untracked");
+    assert.equal(jobs.find((j) => j.id === reviewResult.jobId).requestTracking, undefined);
     const faultOperationId = delivery.journal.get("fault-reservation", request.requestId).operationId;
     reviewResult = await handoff(call("agent_handoff", "lead", reviewInput));
     assert.equal(delivery.journal.get("fault", request.requestId).operationId, faultOperationId, "recovery finishes the original C1 snapshot, not another injection");
