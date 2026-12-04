@@ -97,9 +97,34 @@ Heavy work runs only on disposable `dev-manta-*` Freestyle VMs using
   `FLEET_VIEW_BROWSER=1 node --import ./scripts/testSandbox.mjs --test src/server/requests/fixture.test.mjs`.
 - Final gates: `npm run typecheck`; `npm test`; `git diff --check`.
 
-Final results are recorded in the accompanying handoff after those gates finish.
+## Observed results
+
+- Targeted requests/tool gate: **66 passed**, zero failures.
+- Earlier broader related gate, including both full agents test files: **130
+  passed**; its one failing aggregate-context-budget test was fixed by paging
+  evidence first without imposing an extra 32 KiB item limit. The subsequent
+  targeted gate and full suite both include that test and pass it.
+- Take-the-fix-out gate: **15 passed**. Every removed guard failed its relevant
+  assertion and restoration returned green. An earlier proof run caught two
+  tests reporting a domain throw rather than an assertion; the tests now use
+  `doesNotReject`, and the proof's assertion requirement was not relaxed.
+- Chromium private-ticket gate: **1 passed** (both sorts, reload-default,
+  revocation/scope/generation checks). Screenshot rendered and inspected.
+- `npm run typecheck`: **exit 0**, including all three tsc projects and ESLint.
+- `npm test`: **exit 0**; Vitest **6,832 passed / 8 skipped**, Node
+  **10,725 passed / 47 skipped**, zero failures. Full suite run once on Freestyle.
+- After starting that final VM snapshot, the registered terminal-job-count
+  assertion and its mutation target were strengthened. Follow-up
+  `requests/liveBinding.test.mjs`: **2 passed**; registered remove-the-round-guard
+  proof: **1 passed**. No production source changed after the full-run snapshot.
+- `git diff --check`: clean. No new dependency and no new skipped test.
+
 Raw logs/screenshots are retained under the worktree's ignored
-`out/fleet-blockers/` directory, not committed as generated artifacts.
+`out/fleet-blockers/` directory, not committed as generated artifacts:
+`final-vm/out/fleet-blockers/{proof,browser,typecheck,full-test}.log`,
+`final-vm/out/fleet-blockers/private-target.png`, and
+`registered-round/out/fleet-blockers/{registered-round,registered-round-proof}.log`.
+The runner returned exit 0 and deleted both final VMs.
 
 ## Boundaries
 
