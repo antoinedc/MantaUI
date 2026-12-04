@@ -1,12 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequestStore } from "./store.mjs";
+import { git } from "./snapshots.mjs";
 import { createRequestDelivery, currentRequestLaunch, currentUntrackedLaunch } from "./delivery.mjs";
 
-async function world(t) {
+async function world(t, options = {}) {
   const root = await mkdtemp(join(tmpdir(), "request-delivery-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const store = createRequestStore({ path: join(root, "state.sqlite"), now: () => 10 });
@@ -18,7 +19,7 @@ async function world(t) {
   const body = { ...args, sessionID: "lead", messageID: "assistant", callID: "call" };
   const messages = [{ info: { id: "assistant", role: "assistant", agent: "build" }, parts: [{ type: "tool", tool: "agent_handoff", callID: "call", state: { status: "running", input: args, time: { start: 11 } } }] }];
   const warnings = [];
-  const delivery = createRequestDelivery({ store, path: join(root, "state.sqlite"), listMessages: async () => messages, warn: (...a) => warnings.push(a.join(" ")) });
+  const delivery = createRequestDelivery({ store, path: join(root, "state.sqlite"), listMessages: async () => messages, warn: (...a) => warnings.push(a.join(" ")), ...options });
   t.after(() => { delivery.close(); store.close(); });
   const classify = () => store.classify({ sessionId: "lead", messageId: "human", intents: [{ kind: "new", span: { start: 0, end: 22, quote: source.quote }, title: "Sort table" }] });
   return { store, delivery, messages, args, body, classify, root, warnings };
@@ -313,4 +314,55 @@ test("resume only continues this caller's own operation with the same input: unk
   const same = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, resumeOperationId: first.operationId }, "same"), launch });
   assert.equal(same.operationId, first.operationId);
   assert.equal(count(), 1);
+});
+
+test("the pre-review barrier only fires for a launch that could be an independent review of that revision", async (t) => {
+  const prepared = [];
+  const w = await world(t, { snapshots: { prepare: async ({ revision }) => { prepared.push(revision.id); return { directory: "/synthetic" }; } } });
+  w.classify();
+  const launch = async () => { currentRequestLaunch()?.beginLaunch(); return { ok: true }; };
+  const first = await w.delivery.dispatch({ tool: "agent_handoff", input: w.body, launch });
+  const revision = w.store.recordEvidence({ request: first.request, requestRevision: 1, attemptId: first.attemptId, sourceKey: "revision-dev", kind: "revision", summary: "Committed output", payload: { commitSha: "c0", treeSha: "t0" }, observedAt: 10 });
+  w.store.transitionOperation(first.operationId, "terminal");
+  const finding = w.store.recordEvidence({ request: first.request, requestRevision: 1, sourceKey: "support", kind: "finding", summary: "More to do", payload: { text: "handle the empty table" }, observedAt: 10 });
+  const barrier = [];
+  w.delivery.setBeforeReview(async ({ operation }) => { barrier.push(operation.operationId); return null; });
+  // Another development task by the same agent, launched on that revision before any review: the real revision, no barrier.
+  const second = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, title: "More work", inputEvidenceIds: [revision.id, finding.id] }, "second-dev"), launch });
+  assert.equal(second.status, "started", JSON.stringify(second));
+  assert.deepEqual(barrier, [], "the fault barrier never saw a launch by the agent that wrote the revision");
+  assert.deepEqual(prepared, [revision.id], "it was launched on the real revision");
+  w.store.transitionOperation(second.operationId, "terminal");
+  // A launch by a different agent on the same revision is the one the barrier is for.
+  const review = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, agent: "checker", title: "Review it", inputEvidenceIds: [revision.id] }, "review"), launch });
+  assert.equal(review.status, "started", JSON.stringify(review));
+  assert.deepEqual(barrier, [review.operationId]);
+});
+
+test("a task that finishes without leaving a different commit than its prepared checkout records no revision; one that commits does", async (t) => {
+  const repo = join(await mkdtemp(join(tmpdir(), "request-delivery-repo-")), "r");
+  t.after(() => rm(join(repo, ".."), { recursive: true, force: true }));
+  await mkdir(repo);
+  const g = (...args) => git(repo, ["-c", "user.name=T", "-c", "user.email=t@example.invalid", ...args]);
+  await g("init", "-q"); await writeFile(join(repo, "a.txt"), "one\n"); await g("add", "."); await g("commit", "-qm", "seed");
+  const root = await mkdtemp(join(tmpdir(), "request-delivery-snap-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const w = await world(t, { snapshotRoot: join(root, "snapshots"), repositoryOf: async () => ({ slug: "pilot-1234567890", canonicalId: "path:synthetic" }) });
+  w.classify();
+  const revisions = (request) => w.store.evidence({ request, limit: 50 }).items.map((e) => e.item).filter((e) => e.kind === "revision");
+  async function runTask(callID, change, inputEvidenceIds) {
+    const started = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, title: callID, ...(inputEvidenceIds ? { inputEvidenceIds } : {}) }, callID), launch: async () => { currentRequestLaunch()?.beginLaunch(); return { ok: true }; } });
+    assert.equal(started.status, "started", JSON.stringify(started));
+    const job = { id: started.jobId, childSessionID: started.childSessionId, launch: { messageId: started.launchMessageId }, parentDirectory: repo, executionDirectory: repo, status: "done",
+      requestTracking: { request: started.request, requestRevision: started.requestRevision, operationId: started.operationId, attemptId: started.attemptId, inputEvidenceIds: [] } };
+    await w.delivery.jobPrepared(job);
+    await change?.();
+    await w.delivery.afterJobEnded(job);
+    return started.request;
+  }
+  const request = await runTask("plan-only");
+  assert.deepEqual(revisions(request), [], "a plan or report that changed nothing is not a new code version");
+  const finding = w.store.recordEvidence({ request, requestRevision: 1, sourceKey: "support", kind: "finding", summary: "More to do", payload: { text: "change a.txt" }, observedAt: 10 });
+  await runTask("with-commit", async () => { await writeFile(join(repo, "a.txt"), "two\n"); await g("add", "."); await g("commit", "-qm", "change"); }, [finding.id]);
+  assert.equal(revisions(request).length, 1, "a task that left a new commit records it");
 });

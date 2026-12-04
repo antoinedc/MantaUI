@@ -164,7 +164,9 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
       // An attempt launched on a code version gets that exact revision's checkout, prepared BEFORE it starts.
       let effectiveInput = acceptedInput;
       let revision = evidence.find((e) => e.kind === "revision");
-      if (revision && beforeReview) {
+      // The fixture's one-shot fault belongs to a launch that could review that revision: its attempt must be independent of the
+      // one that wrote it (the same fact request_observe enforces). Any other launch on a revision gets the real revision.
+      if (revision && beforeReview && store.reviewerIsIndependent(op.attemptId, revision.id)) {
         let timeout;
         const effective = await Promise.race([beforeReview({ operation: op, revision }), new Promise((_, reject) => { timeout = setTimeout(() => reject(new RequestError("unavailable", "The fixture review barrier timed out; nothing was launched", 503)), 60_000); timeout.unref(); })]).finally(() => clearTimeout(timeout));
         if (effective) {
@@ -383,8 +385,8 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     if (job.status === "done") {
       try {
         const tree = await cleanTree(job.executionDirectory);
-        // The job ended on the commit it was given: it authored no new code version.
-        if (tree.commitSha !== inputRevision?.payload.commitSha) {
+        // The job ended on the commit its checkout was prepared on (or the revision it was given): it authored no new code version.
+        if (tree.commitSha !== prepared.before.commitSha && tree.commitSha !== inputRevision?.payload.commitSha) {
           const snapshot = await snapshots.capture({ directory: job.executionDirectory, key: job.id });
           record(t, `revision:${job.id}`, "revision", "Committed output captured before cleanup", { repo: prepared.repo, commitSha: snapshot.commitSha, treeSha: snapshot.treeSha, dirty: false, snapshotReceiptId: snapshot.snapshotReceiptId }, at);
         }
