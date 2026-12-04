@@ -21,7 +21,6 @@ async function rig({ stored, sessions = {}, over = {}, repoRemote = "https://git
     git: execGitRunner(dir),
     config: { get: async () => cfg, update: async (p) => (updates.push(p), (cfg = { ...cfg, ...p })) },
     getSession: async (id) => sessions[id] ?? { directory: repo },
-    isCtoSession: async () => false,
     loadLint: fakeLint,
     secretValues: () => [],
     fireNotify: async (n) => notes.push(n),
@@ -35,7 +34,7 @@ async function rig({ stored, sessions = {}, over = {}, repoRemote = "https://git
 }
 const started = (id, extra = {}) => ({ type: "session.execution.started", data: { sessionID: id, ...extra } });
 
-test("start creates the git store and state, reports `on`, and the engine does not depend on the CTO engine", async () => {
+test("start creates the git store and state, reports `on`", async () => {
   const { engine, dir } = await rig();
   const s = await engine.start();
   assert.equal(s.state, "on");

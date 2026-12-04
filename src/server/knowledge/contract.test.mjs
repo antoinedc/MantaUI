@@ -64,7 +64,6 @@ async function rig({ sessions = {}, over = {}, repoRemote = "https://github.com/
     git: execGitRunner(dir),
     config: { get: async () => cfg, update: async (p) => (cfg = { ...cfg, ...p }) },
     getSession: async (id) => (id in sessions ? sessions[id] : { directory: repo }),
-    isCtoSession: async () => false,
     loadLint: fakeLint,
     secretValues: () => [],
     fireNotify: async (n) => notes.push(n),
@@ -342,7 +341,7 @@ describe("engine wiring (index.mjs adapters)", { skip }, () => {
     assert.equal(a.notes[0].tag, "knowledge-upgrade");
     // a second start over the same store (a restart) does not notify again
     const notes = [];
-    const again = createKnowledgeEngine({ dir: a.dir, git: execGitRunner(a.dir), config: { get: async () => ({}), update: async () => {} }, getSession: async () => null, isCtoSession: async () => false, loadLint: fakeLint, secretValues: () => [], fireNotify: async (n) => notes.push(n), maintenanceMs: 3_600_000, log: () => {}, listSessionsPage: async () => [] });
+    const again = createKnowledgeEngine({ dir: a.dir, git: execGitRunner(a.dir), config: { get: async () => ({}), update: async () => {} }, getSession: async () => null, loadLint: fakeLint, secretValues: () => [], fireNotify: async (n) => notes.push(n), maintenanceMs: 3_600_000, log: () => {}, listSessionsPage: async () => [] });
     engines.push(again);
     await again.start();
     assert.equal(notes.length, 0);

@@ -54,7 +54,6 @@ function fakes(over = {}) {
     configGet: async () => ({ handoffMode: "suggest" }),
     publish: (e) => published.push(e),
     delegate: () => delegate,
-    isCtoConversationSession: async (sid) => sid === "ses_cto",
     contextLimitFor: () => 1_000_000,
     constraints: { snapshot: async () => ({ sessions: { ses_p: { constraints: ["no emojis"], at: 5 } } }) },
     extractConstraints: async (sid, opts) => void calls.push(["extract", sid, opts]),
@@ -173,7 +172,7 @@ test("a failed send handoff tells the delegate engine to re-settle; held-message
   assert.ok(f.calls.some((c) => c[0] === "reconcileV2"));
 });
 
-test("the mode comes from config handoffMode (garbage → the suggest default); CTO conversations and running job sessions are recognised", async () => {
+test("the mode comes from config handoffMode (garbage → the suggest default)", async () => {
   const f = fakes({ configGet: async () => ({ handoffMode: "nonsense" }) });
   const engine = createProductionHandoff(f.p);
   engine.observeEvent({ type: "session.next.step.ended", properties: { sessionID: "ses_p", tokens: { input: 1000, cache: { read: 0, write: 0 } }, providerID: "anthropic", modelID: "claude-opus-4-8" } });

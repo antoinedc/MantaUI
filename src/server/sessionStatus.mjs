@@ -304,8 +304,7 @@ const boundMap = (m, cap) => {
  * @param {(fn: () => void, ms: number) => unknown} [d.setTimer]  hydration retry timer
  * @param {(sid: string) => string[]} [d.chainOf]  handoff replacement chain of a session (all members; default: just itself)
  * @param {(sid: string) => string|null} [d.successorOf]  the session that replaced `sid`, one step
- * @param {(sid: string) => Promise<boolean>} [d.isCtoConversationSession]  the CTO conversation is never a row
- * @param {(sid: string) => Promise<boolean>} [d.isInternalSession]  neither is a Manta-internal session
+ * @param {(sid: string) => Promise<boolean>} [d.isInternalSession]  a Manta-internal session is never a row
  * @param {(a: {project: string, windowIndex: number, sessionId: string}) => Promise<{closed: boolean}>} [d.closeViewWindow]
  *   closes one viewer window (`@manta-owner=view`) whose session has been finished for LINGER_MS; it re-checks the window and
  *   the session under the session's resource lock. Absent → viewer windows are never closed by the box.
@@ -324,7 +323,7 @@ export function createSessionStatus(d) {
   let placement = new Map(); // `${project}\0${sid}` -> last confidently projected parentWindowIndex
   // ---- the tree's own state (all keyed by session id or conversation key; bounded) ----
   const info = new Map(); // sid -> { title, directory, internal } from the one session read per candidate
-  const special = new Map(); // sid -> boolean: the CTO conversation or a provenance-internal session (decided once)
+  const special = new Map(); // sid -> boolean: a provenance-internal session (decided once)
   const inlineState = new Map(); // sid -> { state: "inline"|"no"|"unsure", reads }: is it an inline foreground `task` child?
   const gateAt = new Map(); // sid -> when its last background gate evaluation started
   const gateAttempts = new Map(); // sid -> consecutive evaluations that could not conclude
@@ -696,8 +695,8 @@ export function createSessionStatus(d) {
   }
 
   /**
-   * Is a WINDOWLESS node eligible to be a row? "ok" | "excluded" | "unknown". Exclusions (spec §2): marked internal, the CTO
-   * conversation, a provenance-internal session, an uncommitted handoff successor, an inline foreground `task` child. A
+   * Is a WINDOWLESS node eligible to be a row? "ok" | "excluded" | "unknown". Exclusions (spec §2): marked internal,
+   * a provenance-internal session, an uncommitted handoff successor, an inline foreground `task` child. A
    * child of a live job record is exempt (the record is the row). `need` collects the sessions a background read would resolve.
    */
   function gateOf(node, graph, need) {
@@ -717,7 +716,7 @@ export function createSessionStatus(d) {
       return liveJob ? "ok" : "unknown";
     }
     if (inf.internal) return "excluded";
-    if (d.isCtoConversationSession || d.isInternalSession) {
+    if (d.isInternalSession) {
       const s = special.get(node);
       if (s === undefined) {
         need.add(node);
@@ -1410,9 +1409,9 @@ export function createSessionStatus(d) {
       }
       if (!info.has(sid)) return false; // no session reader wired: a windowless session can never be proven eligible
     }
-    if ((d.isCtoConversationSession || d.isInternalSession) && !special.has(sid)) {
+    if (d.isInternalSession && !special.has(sid)) {
       try {
-        const v = (await d.isCtoConversationSession?.(sid)) || (await d.isInternalSession?.(sid));
+        const v = await d.isInternalSession(sid);
         special.set(sid, !!v);
         boundMap(special, MAX_TREE_STATE);
       } catch {

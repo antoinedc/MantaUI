@@ -107,7 +107,6 @@ test("the client send and command rpc handlers run the resolver before anything 
 // one must be a deliberate decision made here.
 const USER_ORIGIN_SITES = {
   "rpc.mjs": { count: 1, why: "the opencode:prompt handler: the one place a client's send becomes user-authored (a client can only lower it)" },
-  "ctoAdmission.mjs": { count: 1, why: "the CTO conversation's dispatch: a HUMAN-origin submission (typed by the user in the CTO conversation, the origin set by the admission engine itself) is user-authored; background submissions are never" },
 };
 
 test("only the allow-listed sites stamp a prompt origin of user (shared-knowledge §9.2)", () => {
@@ -127,10 +126,9 @@ test("only the allow-listed sites stamp a prompt origin of user (shared-knowledg
   const problems = [];
   for (const [rel, n] of Object.entries(seen)) {
     const want = USER_ORIGIN_SITES[rel];
-    if (!want) problems.push(`${rel}: ${n} site(s) that can stamp a prompt origin of "user" — only the opencode:prompt handler and the CTO admission may; add it to USER_ORIGIN_SITES with the reason only if it is truly user-typed`);
+    if (!want) problems.push(`${rel}: ${n} site(s) that can stamp a prompt origin of "user" — only the opencode:prompt handler may; add it to USER_ORIGIN_SITES with the reason only if it is truly user-typed`);
     else if (want.count !== n) problems.push(`${rel}: expected ${want.count} stamping site(s), found ${n} (${want.why})`);
   }
   for (const rel of Object.keys(USER_ORIGIN_SITES)) if (!seen[rel]) problems.push(`${rel}: listed but no stamping site found — update the table`);
   assert.deepEqual(problems, []);
-  assert.match(read("ctoAdmission.mjs"), /origin: claimed\.origin === "human" \? "user" : undefined/, "admission stamps user only for a human submission");
 });

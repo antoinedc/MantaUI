@@ -52,7 +52,7 @@ import { createSecretScanner, MIN_SECRET_LENGTH } from "./knowledge/secretScan.m
 
 export const AGENTS_TMUX_SESSION = "manta-agents";
 export const SLUG_RE = /^[a-z][a-z0-9-]{0,30}$/;
-export const RESERVED_SLUGS = ["build", "plan", "general", "explore", "compaction", "title", "summary", "cto", "manta-plan"];
+export const RESERVED_SLUGS = ["build", "plan", "general", "explore", "compaction", "title", "summary", "manta-plan"];
 export const NAME_MAX = 40;
 export const DESCRIPTION_MAX = 200;
 export const ROUTING_MAX = 200; // use_when / not_for
@@ -755,7 +755,6 @@ const NOT_LED_WHY = {
   subagent: "this chat is a subagent's session",
   internal: "this is one of Manta's own background sessions",
   task: "this is a background task's session and the task is still running",
-  cto: "this is the CTO conversation",
   agentChat: "this is an agent's own conversation",
   runLive: "this is a routine run's chat and the run is still going",
   runGone: "this is a routine run's chat, and its run is no longer on this box",
@@ -1214,8 +1213,6 @@ async function readJsonOptional(fs, path) {
  * @param {object} deps.tmux            { listProjects, newWindow, newSession }
  * @param {object} [deps.registry]      { identify(directory) → { slug } | null }
  * @param {object} [deps.delegateView]  { assertWritable(sessionId) }
- * @param {(sessionId:string)=>Promise<boolean>} [deps.isCtoSession]
- * @param {(sessionId:string)=>Promise<boolean>} [deps.isCtoSessionStrict]  throws when the CTO binding can't be read
  * @param {(sessionId:string, opts?:{memoryOnly?:boolean})=>Promise<"live"|"ended"|"none"|null>} [deps.jobSessionState]    a Manta-owned job's child session: live (running / paused), ended, or none; throws on an unreadable store; `memoryOnly` answers "live" or null from memory alone
  * @param {()=>Promise<{chatAutoAllow?:boolean}>} [deps.configGet]           the box trust setting is read here, never from a request
  * @param {()=>Promise<object>} [deps.autonomyPolicy]  the user's CURRENT autonomy policy `{kind: level}`, read strictly (throws when the settings can't be read)
@@ -1239,8 +1236,6 @@ export function createAgentsEngine({
   tmux,
   registry = null,
   delegateView = null,
-  isCtoSession = null,
-  isCtoSessionStrict = null,
   jobSessionState = null,
   configGet = null,
   autonomyPolicy = async () => autonomy.DEFAULT_POLICY,
@@ -2325,7 +2320,6 @@ export function createAgentsEngine({
     const agent = await find(slug);
     if (!agent) throw new AgentError(`No agent named @${slug}`);
     if (agent.info.role === "lead") throw new AgentError(LEAD_REFUSAL);
-    if (isCtoSession && (await isCtoSession(sessionId))) throw new AgentError("@agent mentions aren't available here");
     if (!text) throw new AgentError(`Write what you want @${slug} to do`);
     if (!directory) throw new AgentError("This chat has no folder to start the task in");
     await delegateView?.assertWritable(sessionId);
@@ -2450,7 +2444,7 @@ export function createAgentsEngine({
    * is known, for the refusal to say. `volatile: true` (not-led only): the answer changes on its own when the work ends — a routine run's
    * chat while the run works, a background job's session while the job lives — so nothing may remember it as "never led".
    * The lead leads every chat except: a live routine run's or live job's session (once it has ended, anyone may continue in it), a
-   * subagent's session, any other internal session (trials, forge, knowledge), an agent's own conversation and the CTO conversation.
+   * subagent's session, any other internal session (trials, forge, knowledge), and an agent's own conversation.
    * `read` is a session read the caller already made.
    */
   async function classify(sessionID, lead, read = null) {
@@ -2496,13 +2490,7 @@ export function createAgentsEngine({
       const owner = dir.slice(rootDir.length + 1).split("/")[0];
       if (!lead || owner !== lead.slug) return { kind: "not-led", session, why: NOT_LED_WHY.agentChat };
     }
-    if (!jobSessionState || !isCtoSessionStrict) return { kind: "unknown" }; // not wired: never guess
-    try {
-      if (await isCtoSessionStrict(sessionID)) return { kind: "not-led", session, why: NOT_LED_WHY.cto };
-    } catch (e) {
-      log.warn?.(`[agents] couldn't classify ${sessionID}: ${e?.message ?? e}`);
-      return { kind: "unknown" };
-    }
+    if (!jobSessionState) return { kind: "unknown" }; // not wired: never guess
     return { kind: "led", session };
   }
 
@@ -2512,7 +2500,7 @@ export function createAgentsEngine({
 
   /**
    * Is this a conversation a PERSON talks to (request tracking, spec §4.2)? "human" — Manta's lead chats and every other assistant
-   * conversation a person types into: an agent's own conversation and the CTO conversation included. "machine" — live background jobs,
+   * conversation a person types into: an agent's own conversation included. "machine" — live background jobs,
    * routine runs in flight, subagents and Manta's other internal sessions. "unknown" — a fact couldn't be read. Whether a message in a
    * human conversation is itself a person's is decided separately, by its recorded origin.
    */
@@ -2520,7 +2508,7 @@ export function createAgentsEngine({
     const c = await classify(sessionID, await leadEntry());
     if (c.kind === "unknown") return "unknown";
     if (c.kind === "led") return "human";
-    return c.why === NOT_LED_WHY.agentChat || c.why === NOT_LED_WHY.cto ? "human" : "machine";
+    return c.why === NOT_LED_WHY.agentChat ? "human" : "machine";
   }
 
   /** `{ status: "ok", text }` (empty when the chat is not led or there is no lead) or `{ status: "unknown" }` (retry; `reason: "autonomy"` when the settings couldn't be read). */

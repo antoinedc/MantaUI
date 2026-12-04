@@ -44,7 +44,6 @@ async function rig({ messages = [], session = { title: "fix the build" }, userAu
     readSince: async ({ after }) => store.messages.filter((m) => !after || m.at > after.at || (m.at === after.at && m.id > after.id)),
     isUserAuthored: (id) => userAuthored.includes(id),
     getSession: async () => session,
-    isCtoSession: async (id) => id === "ses_cto",
     ...over,
   });
   return { cap, state, queue, marked, runs, costs, store, mapped, seenPrompts, advance: (ms) => (t += ms), setBudget: (v) => (budgetOk = v) };
@@ -124,19 +123,16 @@ test("compaction start captures at once with ≥ 1 new user message", async () =
   assert.equal((await r.queue.list(SLUG)).length >= 1, true);
 });
 
-test("exclusions: unmapped, CTO conversation, internal marker, routine, curator and knowledge:-titled sessions are never captured", async () => {
+test("exclusions: unmapped, internal marker, routine, curator and knowledge:-titled sessions are never captured", async () => {
   const cases = [
     ["ses_unmapped", { title: "x" }],
-    ["ses_cto", { title: "x" }],
     ["ses_1", { title: "x", metadata: { manta: { internal: true } } }],
     ["ses_1", { title: "x", metadata: { manta: { routineId: "r1" } } }],
     ["ses_1", { title: "x", metadata: { manta: { knowledgeTrial: "t1" } } }],
     ["ses_1", { title: "knowledge:curator-notes" }],
-    ["ses_1", { title: "cto:digest-compose" }],
   ];
   for (const [id, session] of cases) {
     const r = await rig({ messages: four(), answer: ANSWER, session });
-    r.mapped.ses_cto = { slug: SLUG };
     r.mapped.ses_unmapped = undefined;
     r.cap.observeRaw(ev("session.execution.started", id));
     r.advance(11 * MIN);
@@ -365,12 +361,6 @@ test("R3-S2: a failing session lookup skips this tick (fail closed) and keeps th
   assert.ok(r.cap._tracked("ses_1"));
   broken = false;
   assert.equal((await r.cap.tick()).captured, 1);
-  // isCtoSession failing is the same
-  const r2 = await rig({ messages: four(), answer: ANSWER, over: { isCtoSession: async () => { throw new Error("x"); } } });
-  r2.cap.observeRaw(ev("session.execution.started"));
-  r2.advance(11 * MIN);
-  assert.equal((await r2.cap.captureSession("ses_1")).skipped, "lookup-failed");
-  assert.equal(r2.runs.length, 0);
 });
 
 // ---- catching up on a long span (spec 2026-11-17-background-budget-followups §5) ----------------------------
