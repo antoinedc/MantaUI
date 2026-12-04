@@ -1,0 +1,1420 @@
+[
+  {
+    "tool": "list_sessions",
+    "args": {},
+    "result": {
+      "ok": true,
+      "data": {
+        "projects": [
+          {
+            "tmuxSession": "manta",
+            "defaultCwd": "/work/manta",
+            "branch": "main",
+            "windows": [
+              {
+                "index": 0,
+                "name": "shell",
+                "active": true,
+                "chat": false,
+                "sessionID": null,
+                "model": null,
+                "branch": "main"
+              },
+              {
+                "index": 1,
+                "name": "chat",
+                "active": false,
+                "chat": true,
+                "sessionID": "ses_a",
+                "model": "anthropic/claude-sonnet-4",
+                "branch": "main"
+              }
+            ]
+          },
+          {
+            "tmuxSession": "ethernal",
+            "defaultCwd": "/work/ethernal",
+            "branch": "feat/x",
+            "windows": [
+              {
+                "index": 2,
+                "name": "worker",
+                "active": false,
+                "chat": true,
+                "sessionID": "ses_job",
+                "model": "anthropic/claude-opus-4",
+                "branch": "feat/x"
+              }
+            ]
+          },
+          {
+            "tmuxSession": "Manta",
+            "defaultCwd": "/work/manta-two",
+            "branch": null,
+            "windows": []
+          },
+          {
+            "tmuxSession": "idle",
+            "defaultCwd": "/work/idle",
+            "branch": null,
+            "windows": []
+          }
+        ],
+        "sessions": [
+          {
+            "sessionID": "ses_a",
+            "workspace": "manta",
+            "window": "1:chat",
+            "model": "anthropic/claude-sonnet-4",
+            "planMode": true,
+            "branch": "main",
+            "directory": "/work/manta",
+            "cost": 0.25,
+            "tokens": {
+              "input": 1200,
+              "output": 300
+            },
+            "updated": 2000
+          },
+          {
+            "sessionID": "ses_job",
+            "workspace": "ethernal",
+            "window": "2:worker",
+            "model": "anthropic/claude-opus-4",
+            "planMode": false,
+            "branch": "feat/x",
+            "directory": "/work/ethernal",
+            "cost": 0.01,
+            "tokens": {
+              "input": 10,
+              "output": 5
+            },
+            "updated": 2500
+          }
+        ],
+        "isEmpty": false
+      }
+    }
+  },
+  {
+    "tool": "read_transcript",
+    "args": {
+      "sessionID": "ses_a"
+    },
+    "result": {
+      "ok": true,
+      "data": {
+        "sessionID": "ses_a",
+        "count": 3,
+        "truncated": false,
+        "messages": [
+          {
+            "role": "user",
+            "tokens": null,
+            "time": 1100,
+            "preview": "export crashes on large files"
+          },
+          {
+            "role": "assistant",
+            "tokens": {
+              "input": 500,
+              "output": 80
+            },
+            "time": 1200,
+            "preview": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…"
+          },
+          {
+            "role": "assistant",
+            "tokens": {
+              "input": 900,
+              "output": 120
+            },
+            "time": 1900,
+            "preview": null
+          }
+        ]
+      }
+    }
+  },
+  {
+    "tool": "read_transcript",
+    "args": {
+      "sessionID": "ses_a",
+      "maxMessages": 2
+    },
+    "result": {
+      "ok": true,
+      "data": {
+        "sessionID": "ses_a",
+        "count": 2,
+        "truncated": false,
+        "messages": [
+          {
+            "role": "assistant",
+            "tokens": {
+              "input": 500,
+              "output": 80
+            },
+            "time": 1200,
+            "preview": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…"
+          },
+          {
+            "role": "assistant",
+            "tokens": {
+              "input": 900,
+              "output": 120
+            },
+            "time": 1900,
+            "preview": null
+          }
+        ]
+      }
+    }
+  },
+  {
+    "tool": "read_transcript",
+    "args": {
+      "sessionID": "ses_job"
+    },
+    "result": {
+      "ok": true,
+      "data": {
+        "sessionID": "ses_job",
+        "count": 0,
+        "truncated": false,
+        "messages": []
+      }
+    }
+  },
+  {
+    "tool": "read_transcript",
+    "args": {
+      "sessionID": "ses_missing"
+    },
+    "result": {
+      "ok": false,
+      "error": "could not read transcript: session not found"
+    }
+  },
+  {
+    "tool": "read_transcript",
+    "args": {},
+    "result": {
+      "ok": false,
+      "error": "sessionID is required"
+    }
+  },
+  {
+    "tool": "search_messages",
+    "args": {
+      "query": "export"
+    },
+    "result": {
+      "ok": true,
+      "data": {
+        "query": "export",
+        "supported": true,
+        "hits": [
+          {
+            "sessionId": "ses_a",
+            "snippet": "…export…"
+          },
+          {
+            "sessionId": "ses_job",
+            "snippet": "…export…"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "tool": "search_messages",
+    "args": {
+      "query": "   "
+    },
+    "result": {
+      "ok": true,
+      "data": {
+        "query": "   ",
+        "hits": []
+      }
+    }
+  },
+  {
+    "tool": "git_status",
+    "args": {
+      "cwd": "/work/manta"
+    },
+    "result": {
+      "ok": true,
+      "data": {
+        "cwd": "/work/manta",
+        "status": " M src/a.mjs\n?? notes.md\n",
+        "count": 2
+      }
+    }
+  },
+  {
+    "tool": "git_status",
+    "args": {
+      "cwd": "/work/ethernal"
+    },
+    "result": {
+      "ok": true,
+      "data": {
+        "cwd": "/work/ethernal",
+        "status": "",
+        "count": 0
+      }
+    }
+  },
+  {
+    "tool": "git_status",
+    "args": {
+      "cwd": "/nowhere"
+    },
+    "result": {
+      "ok": false,
+      "error": "git status failed: not a git repository"
+    }
+  },
+  {
+    "tool": "git_status",
+    "args": {},
+    "result": {
+      "ok": true,
+      "data": {
+        "cwd": "/work/manta",
+        "status": " M src/a.mjs\n?? notes.md\n",
+        "count": 2
+      }
+    }
+  },
+  {
+    "tool": "git_status",
+    "args": {},
+    "ctx": {
+      "cwd": "/work/ethernal"
+    },
+    "result": {
+      "ok": true,
+      "data": {
+        "cwd": "/work/ethernal",
+        "status": "",
+        "count": 0
+      }
+    }
+  },
+  {
+    "tool": "git_branch",
+    "args": {
+      "cwd": "/work/manta"
+    },
+    "result": {
+      "ok": true,
+      "data": {
+        "cwd": "/work/manta",
+        "branch": "main"
+      }
+    }
+  },
+  {
+    "tool": "git_branch",
+    "args": {},
+    "result": {
+      "ok": true,
+      "data": {
+        "cwd": "/work/manta",
+        "branch": "main"
+      }
+    }
+  },
+  {
+    "tool": "git_log",
+    "args": {
+      "cwd": "/work/manta"
+    },
+    "result": {
+      "ok": true,
+      "data": {
+        "cwd": "/work/manta",
+        "log": "abc1234 fix the thing\ndef5678 add the other"
+      }
+    }
+  },
+  {
+    "tool": "git_log",
+    "args": {
+      "cwd": "/work/manta",
+      "n": 1
+    },
+    "result": {
+      "ok": true,
+      "data": {
+        "cwd": "/work/manta",
+        "log": "abc1234 fix the thing"
+      }
+    }
+  },
+  {
+    "tool": "git_log",
+    "args": {
+      "cwd": "/work/manta",
+      "n": 999
+    },
+    "result": {
+      "ok": true,
+      "data": {
+        "cwd": "/work/manta",
+        "log": "abc1234 fix the thing\ndef5678 add the other"
+      }
+    }
+  },
+  {
+    "tool": "git_log",
+    "args": {
+      "cwd": "/nowhere"
+    },
+    "result": {
+      "ok": false,
+      "error": "git log failed: not a git repository"
+    }
+  },
+  {
+    "tool": "list_models",
+    "args": {},
+    "result": {
+      "ok": true,
+      "data": {
+        "models": [
+          {
+            "providerID": "anthropic",
+            "modelID": "claude-sonnet-4",
+            "name": "Claude Sonnet 4",
+            "contextLimit": 200000,
+            "tier": "balanced",
+            "blurb": "Balanced model for everyday coding and feature work."
+          },
+          {
+            "providerID": "anthropic",
+            "modelID": "claude-opus-4",
+            "name": "claude-opus-4",
+            "contextLimit": 1000000,
+            "tier": "deep",
+            "blurb": "Deep-reasoning model for complex architectural work."
+          }
+        ]
+      }
+    }
+  },
+  {
+    "tool": "get_usage",
+    "args": {},
+    "result": {
+      "ok": true,
+      "data": {
+        "snapshots": [
+          {
+            "provider": "claude",
+            "usedPct": 12,
+            "resetsAt": 1700000999000
+          }
+        ]
+      }
+    }
+  },
+  {
+    "tool": "usable_models",
+    "args": {},
+    "result": {
+      "ok": true,
+      "data": {
+        "models": [
+          {
+            "model": "anthropic/claude-sonnet-4",
+            "usable": true,
+            "reason": null,
+            "resetsAt": null
+          },
+          {
+            "model": "anthropic/claude-opus-4",
+            "usable": false,
+            "reason": "plan-exhausted",
+            "resetsAt": 1700000999000
+          }
+        ],
+        "usable": [
+          "anthropic/claude-sonnet-4"
+        ]
+      }
+    }
+  },
+  {
+    "tool": "usable_models",
+    "args": {
+      "candidates": [
+        "anthropic/claude-sonnet-4"
+      ]
+    },
+    "result": {
+      "ok": true,
+      "data": {
+        "models": [
+          {
+            "model": "anthropic/claude-sonnet-4",
+            "usable": true,
+            "reason": null,
+            "resetsAt": null
+          }
+        ],
+        "usable": [
+          "anthropic/claude-sonnet-4"
+        ]
+      }
+    }
+  },
+  {
+    "tool": "context_projects",
+    "args": {
+      "directory": "/work/manta",
+      "limit": 5
+    },
+    "result": {
+      "ok": true,
+      "data": {
+        "status": "ok",
+        "service": "projects",
+        "args": {
+          "directory": "/work/manta",
+          "limit": 5
+        }
+      }
+    }
+  },
+  {
+    "tool": "context_projects",
+    "args": {},
+    "result": {
+      "ok": true,
+      "data": {
+        "status": "ok",
+        "service": "projects",
+        "args": {}
+      }
+    }
+  },
+  {
+    "tool": "context_search",
+    "args": {
+      "query": "pnpm",
+      "projectId": "p1",
+      "limit": 3,
+      "cursor": "c"
+    },
+    "result": {
+      "ok": true,
+      "data": {
+        "status": "ok",
+        "service": "search",
+        "args": {
+          "query": "pnpm",
+          "projectId": "p1",
+          "limit": 3,
+          "cursor": "c"
+        }
+      }
+    }
+  },
+  {
+    "tool": "context_around",
+    "args": {
+      "sessionId": "ses_a",
+      "messageId": "m1",
+      "before": 2,
+      "after": 4
+    },
+    "result": {
+      "ok": true,
+      "data": {
+        "status": "ok",
+        "service": "around",
+        "args": {
+          "sessionId": "ses_a",
+          "messageId": "m1",
+          "before": 2,
+          "after": 4
+        }
+      }
+    }
+  },
+  {
+    "tool": "usage_stopped",
+    "args": {},
+    "result": {
+      "ok": true,
+      "data": {
+        "records": [
+          {
+            "sessionID": "ses_job",
+            "at": 1700000000000
+          }
+        ],
+        "lastLooked": 1700000050000
+      }
+    }
+  },
+  {
+    "tool": "session_usage",
+    "args": {
+      "sessionID": "ses_a"
+    },
+    "result": {
+      "ok": true,
+      "data": {
+        "sessionID": "ses_a",
+        "cost": 0.25,
+        "tokens": {
+          "input": 1200,
+          "output": 300
+        },
+        "updated": 2000
+      }
+    }
+  },
+  {
+    "tool": "session_usage",
+    "args": {
+      "sessionID": "ses_nope"
+    },
+    "result": {
+      "ok": false,
+      "error": "no such session: ses_nope"
+    }
+  },
+  {
+    "tool": "session_usage",
+    "args": {},
+    "result": {
+      "ok": false,
+      "error": "sessionID is required"
+    }
+  },
+  {
+    "tool": "context_state",
+    "args": {
+      "sessionID": "ses_a"
+    },
+    "result": {
+      "ok": true,
+      "data": {
+        "sessionID": "ses_a",
+        "model": "anthropic/claude-sonnet-4",
+        "contextLimit": 200000,
+        "lastTokens": {
+          "input": 900,
+          "output": 120
+        },
+        "idleMs": 1700000098100,
+        "cacheTtlMs": 300000
+      }
+    }
+  },
+  {
+    "tool": "context_state",
+    "args": {
+      "sessionID": "ses_nope"
+    },
+    "result": {
+      "ok": true,
+      "data": {
+        "sessionID": "ses_nope",
+        "model": null,
+        "contextLimit": null,
+        "lastTokens": null,
+        "idleMs": null,
+        "cacheTtlMs": 300000
+      }
+    }
+  },
+  {
+    "tool": "context_state",
+    "args": {},
+    "result": {
+      "ok": false,
+      "error": "sessionID is required"
+    }
+  },
+  {
+    "tool": "session_plan_mode",
+    "args": {
+      "sessionID": "ses_a"
+    },
+    "result": {
+      "ok": true,
+      "data": {
+        "sessionID": "ses_a",
+        "planMode": true,
+        "agent": "plan"
+      }
+    }
+  },
+  {
+    "tool": "session_plan_mode",
+    "args": {
+      "sessionID": "ses_job"
+    },
+    "result": {
+      "ok": true,
+      "data": {
+        "sessionID": "ses_job",
+        "planMode": false,
+        "agent": "build"
+      }
+    }
+  },
+  {
+    "tool": "session_plan_mode",
+    "args": {},
+    "result": {
+      "ok": false,
+      "error": "sessionID is required"
+    }
+  },
+  {
+    "tool": "get_config",
+    "args": {},
+    "result": {
+      "ok": true,
+      "data": {
+        "config": {
+          "defaultModel": {
+            "providerID": "anthropic",
+            "modelID": "claude-sonnet-4"
+          },
+          "cacheTtl": "5m",
+          "nested": {
+            "keep": 1,
+            "list": [
+              {
+                "ok": true
+              }
+            ]
+          },
+          "projects": []
+        }
+      }
+    }
+  },
+  {
+    "tool": "get_config",
+    "args": {
+      "path": "defaultModel"
+    },
+    "result": {
+      "ok": true,
+      "data": {
+        "path": "defaultModel",
+        "value": {
+          "providerID": "anthropic",
+          "modelID": "claude-sonnet-4"
+        }
+      }
+    }
+  },
+  {
+    "tool": "get_config",
+    "args": {
+      "path": "nested"
+    },
+    "result": {
+      "ok": true,
+      "data": {
+        "path": "nested",
+        "value": {
+          "keep": 1,
+          "list": [
+            {
+              "ok": true
+            }
+          ]
+        }
+      }
+    }
+  },
+  {
+    "tool": "get_config",
+    "args": {
+      "path": "missing.key"
+    },
+    "result": {
+      "ok": true,
+      "data": {
+        "path": "missing.key",
+        "value": null
+      }
+    }
+  },
+  {
+    "tool": "projects_list",
+    "args": {},
+    "result": {
+      "ok": true,
+      "data": {
+        "projects": [
+          {
+            "name": "manta",
+            "cwd": "/work/manta",
+            "attached": false,
+            "mantaOwned": true,
+            "windows": [
+              {
+                "index": 0,
+                "name": "shell",
+                "chat": false,
+                "sessionID": null,
+                "owner": "user",
+                "worktreePath": null
+              },
+              {
+                "index": 1,
+                "name": "chat",
+                "chat": true,
+                "sessionID": "ses_a",
+                "owner": "user",
+                "worktreePath": null
+              }
+            ],
+            "archived": false,
+            "control": null
+          },
+          {
+            "name": "ethernal",
+            "cwd": "/work/ethernal",
+            "attached": true,
+            "mantaOwned": true,
+            "windows": [
+              {
+                "index": 2,
+                "name": "worker",
+                "chat": true,
+                "sessionID": "ses_job",
+                "owner": "job",
+                "worktreePath": "/work/ethernal"
+              }
+            ],
+            "archived": false,
+            "control": null
+          },
+          {
+            "name": "Manta",
+            "cwd": "/work/manta-two",
+            "attached": false,
+            "mantaOwned": false,
+            "windows": [],
+            "archived": false,
+            "control": null
+          },
+          {
+            "name": "idle",
+            "cwd": "/work/idle",
+            "attached": false,
+            "mantaOwned": false,
+            "windows": [],
+            "archived": false,
+            "control": null
+          }
+        ],
+        "total": 4,
+        "observedAt": "2023-11-14T22:15:00.000Z",
+        "identity": "tmux-session"
+      }
+    }
+  },
+  {
+    "tool": "projects_list",
+    "args": {
+      "query": "man"
+    },
+    "result": {
+      "ok": true,
+      "data": {
+        "projects": [
+          {
+            "name": "manta",
+            "cwd": "/work/manta",
+            "attached": false,
+            "mantaOwned": true,
+            "windows": [
+              {
+                "index": 0,
+                "name": "shell",
+                "chat": false,
+                "sessionID": null,
+                "owner": "user",
+                "worktreePath": null
+              },
+              {
+                "index": 1,
+                "name": "chat",
+                "chat": true,
+                "sessionID": "ses_a",
+                "owner": "user",
+                "worktreePath": null
+              }
+            ],
+            "archived": false,
+            "control": null
+          },
+          {
+            "name": "Manta",
+            "cwd": "/work/manta-two",
+            "attached": false,
+            "mantaOwned": false,
+            "windows": [],
+            "archived": false,
+            "control": null
+          }
+        ],
+        "total": 2,
+        "observedAt": "2023-11-14T22:15:00.000Z",
+        "identity": "tmux-session"
+      }
+    }
+  },
+  {
+    "tool": "projects_list",
+    "args": {
+      "includeArchived": false
+    },
+    "result": {
+      "ok": true,
+      "data": {
+        "projects": [
+          {
+            "name": "manta",
+            "cwd": "/work/manta",
+            "attached": false,
+            "mantaOwned": true,
+            "windows": [
+              {
+                "index": 0,
+                "name": "shell",
+                "chat": false,
+                "sessionID": null,
+                "owner": "user",
+                "worktreePath": null
+              },
+              {
+                "index": 1,
+                "name": "chat",
+                "chat": true,
+                "sessionID": "ses_a",
+                "owner": "user",
+                "worktreePath": null
+              }
+            ],
+            "archived": false,
+            "control": null
+          },
+          {
+            "name": "ethernal",
+            "cwd": "/work/ethernal",
+            "attached": true,
+            "mantaOwned": true,
+            "windows": [
+              {
+                "index": 2,
+                "name": "worker",
+                "chat": true,
+                "sessionID": "ses_job",
+                "owner": "job",
+                "worktreePath": "/work/ethernal"
+              }
+            ],
+            "archived": false,
+            "control": null
+          },
+          {
+            "name": "Manta",
+            "cwd": "/work/manta-two",
+            "attached": false,
+            "mantaOwned": false,
+            "windows": [],
+            "archived": false,
+            "control": null
+          },
+          {
+            "name": "idle",
+            "cwd": "/work/idle",
+            "attached": false,
+            "mantaOwned": false,
+            "windows": [],
+            "archived": false,
+            "control": null
+          }
+        ],
+        "total": 4,
+        "observedAt": "2023-11-14T22:15:00.000Z",
+        "identity": "tmux-session"
+      }
+    }
+  },
+  {
+    "tool": "projects_inspect",
+    "args": {
+      "project": "manta"
+    },
+    "result": {
+      "ok": true,
+      "data": {
+        "name": "manta",
+        "cwd": "/work/manta",
+        "attached": false,
+        "mantaOwned": true,
+        "windows": [
+          {
+            "index": 0,
+            "name": "shell",
+            "chat": false,
+            "sessionID": null,
+            "owner": "user",
+            "worktreePath": null
+          },
+          {
+            "index": 1,
+            "name": "chat",
+            "chat": true,
+            "sessionID": "ses_a",
+            "owner": "user",
+            "worktreePath": null
+          }
+        ],
+        "archived": false,
+        "control": null,
+        "git": {
+          "dirty": true
+        }
+      }
+    }
+  },
+  {
+    "tool": "projects_inspect",
+    "args": {
+      "project": "Manta"
+    },
+    "result": {
+      "ok": true,
+      "data": {
+        "name": "Manta",
+        "cwd": "/work/manta-two",
+        "attached": false,
+        "mantaOwned": false,
+        "windows": [],
+        "archived": false,
+        "control": null,
+        "git": {
+          "dirty": null
+        }
+      }
+    }
+  },
+  {
+    "tool": "projects_inspect",
+    "args": {
+      "project": "ethernal"
+    },
+    "result": {
+      "ok": true,
+      "data": {
+        "name": "ethernal",
+        "cwd": "/work/ethernal",
+        "attached": true,
+        "mantaOwned": true,
+        "windows": [
+          {
+            "index": 2,
+            "name": "worker",
+            "chat": true,
+            "sessionID": "ses_job",
+            "owner": "job",
+            "worktreePath": "/work/ethernal"
+          }
+        ],
+        "archived": false,
+        "control": null,
+        "git": {
+          "dirty": false
+        }
+      }
+    }
+  },
+  {
+    "tool": "projects_inspect",
+    "args": {
+      "project": "ETHERNAL"
+    },
+    "result": {
+      "ok": false,
+      "code": "target_changed",
+      "retrySafe": false,
+      "error": "project \"ETHERNAL\" was renamed — its current name is \"ethernal\" (fail closed; re-issue with the current name)"
+    }
+  },
+  {
+    "tool": "projects_inspect",
+    "args": {
+      "project": "nope"
+    },
+    "result": {
+      "ok": false,
+      "code": "target_not_found",
+      "retrySafe": false,
+      "error": "no project named \"nope\" exists on this box (targets are never inferred from the current directory or the first project)"
+    }
+  },
+  {
+    "tool": "projects_inspect",
+    "args": {},
+    "result": {
+      "ok": false,
+      "code": "unsupported",
+      "retrySafe": false,
+      "error": "project must be a non-empty string"
+    }
+  },
+  {
+    "tool": "sessions_list",
+    "args": {},
+    "result": {
+      "ok": true,
+      "data": {
+        "sessions": [
+          {
+            "sessionID": "ses_a",
+            "project": "manta",
+            "windowIndex": 1,
+            "windowName": "chat",
+            "live": true,
+            "archived": false,
+            "model": null,
+            "revision": null,
+            "title": "Fix the export crash"
+          },
+          {
+            "sessionID": "ses_job",
+            "project": "ethernal",
+            "windowIndex": 2,
+            "windowName": "worker",
+            "live": true,
+            "archived": false,
+            "model": null,
+            "revision": null,
+            "title": "Worker run"
+          },
+          {
+            "sessionID": "ses_bare",
+            "project": null,
+            "windowIndex": null,
+            "windowName": null,
+            "live": false,
+            "archived": false,
+            "model": null,
+            "revision": null,
+            "title": "A bare session"
+          }
+        ],
+        "total": 3,
+        "truncated": false,
+        "observedAt": "2023-11-14T22:15:00.000Z",
+        "identity": "tmux-session"
+      }
+    }
+  },
+  {
+    "tool": "sessions_list",
+    "args": {
+      "project": "manta"
+    },
+    "result": {
+      "ok": true,
+      "data": {
+        "sessions": [
+          {
+            "sessionID": "ses_a",
+            "project": "manta",
+            "windowIndex": 1,
+            "windowName": "chat",
+            "live": true,
+            "archived": false,
+            "model": null,
+            "revision": null,
+            "title": "Fix the export crash"
+          }
+        ],
+        "total": 1,
+        "truncated": false,
+        "observedAt": "2023-11-14T22:15:00.000Z",
+        "identity": "tmux-session"
+      }
+    }
+  },
+  {
+    "tool": "sessions_list",
+    "args": {
+      "limit": 1
+    },
+    "result": {
+      "ok": true,
+      "data": {
+        "sessions": [
+          {
+            "sessionID": "ses_a",
+            "project": "manta",
+            "windowIndex": 1,
+            "windowName": "chat",
+            "live": true,
+            "archived": false,
+            "model": null,
+            "revision": null,
+            "title": "Fix the export crash"
+          }
+        ],
+        "total": 3,
+        "truncated": true,
+        "observedAt": "2023-11-14T22:15:00.000Z",
+        "identity": "tmux-session"
+      }
+    }
+  },
+  {
+    "tool": "sessions_list",
+    "args": {
+      "includeArchived": false
+    },
+    "result": {
+      "ok": true,
+      "data": {
+        "sessions": [
+          {
+            "sessionID": "ses_a",
+            "project": "manta",
+            "windowIndex": 1,
+            "windowName": "chat",
+            "live": true,
+            "archived": false,
+            "model": null,
+            "revision": null,
+            "title": "Fix the export crash"
+          },
+          {
+            "sessionID": "ses_job",
+            "project": "ethernal",
+            "windowIndex": 2,
+            "windowName": "worker",
+            "live": true,
+            "archived": false,
+            "model": null,
+            "revision": null,
+            "title": "Worker run"
+          },
+          {
+            "sessionID": "ses_bare",
+            "project": null,
+            "windowIndex": null,
+            "windowName": null,
+            "live": false,
+            "archived": false,
+            "model": null,
+            "revision": null,
+            "title": "A bare session"
+          }
+        ],
+        "total": 3,
+        "truncated": false,
+        "observedAt": "2023-11-14T22:15:00.000Z",
+        "identity": "tmux-session"
+      }
+    }
+  },
+  {
+    "tool": "sessions_list",
+    "args": {
+      "project": "ETHERNAL"
+    },
+    "result": {
+      "ok": false,
+      "code": "target_changed",
+      "retrySafe": false,
+      "error": "project \"ETHERNAL\" was renamed — its current name is \"ethernal\" (fail closed; re-issue with the current name)"
+    }
+  },
+  {
+    "tool": "sessions_list",
+    "args": {
+      "project": "nope"
+    },
+    "result": {
+      "ok": false,
+      "code": "target_not_found",
+      "retrySafe": false,
+      "error": "no project named \"nope\" exists on this box (targets are never inferred from the current directory or the first project)"
+    }
+  },
+  {
+    "tool": "sessions_inspect",
+    "args": {
+      "session": "ses_a"
+    },
+    "result": {
+      "ok": true,
+      "data": {
+        "sessionID": "ses_a",
+        "project": "manta",
+        "windowIndex": 1,
+        "windowName": "chat",
+        "owner": "user",
+        "worktreePath": null,
+        "live": true,
+        "archived": false,
+        "revision": null,
+        "model": null,
+        "title": "Fix the export crash",
+        "directory": "/work/manta",
+        "cost": 0.25,
+        "tokens": {
+          "input": 1200,
+          "output": 300
+        },
+        "updated": 2000
+      }
+    }
+  },
+  {
+    "tool": "sessions_inspect",
+    "args": {
+      "session": "ses_job"
+    },
+    "result": {
+      "ok": true,
+      "data": {
+        "sessionID": "ses_job",
+        "project": "ethernal",
+        "windowIndex": 2,
+        "windowName": "worker",
+        "owner": "job",
+        "worktreePath": "/work/ethernal",
+        "live": true,
+        "archived": false,
+        "revision": null,
+        "model": null,
+        "title": "Worker run",
+        "directory": "/work/ethernal",
+        "cost": 0.01,
+        "tokens": {
+          "input": 10,
+          "output": 5
+        },
+        "updated": 2500
+      }
+    }
+  },
+  {
+    "tool": "sessions_inspect",
+    "args": {
+      "session": "ses_bare"
+    },
+    "result": {
+      "ok": true,
+      "data": {
+        "sessionID": "ses_bare",
+        "project": null,
+        "windowIndex": null,
+        "windowName": null,
+        "owner": null,
+        "worktreePath": null,
+        "live": false,
+        "archived": false,
+        "revision": null,
+        "model": null,
+        "title": "A bare session",
+        "directory": "/work/other",
+        "cost": 0,
+        "tokens": {
+          "input": 0,
+          "output": 0
+        },
+        "updated": 3000
+      }
+    }
+  },
+  {
+    "tool": "sessions_inspect",
+    "args": {
+      "session": "ses_missing"
+    },
+    "result": {
+      "ok": false,
+      "code": "target_not_found",
+      "retrySafe": false,
+      "error": "no session \"ses_missing\" is live, recorded, or present in opencode history"
+    }
+  },
+  {
+    "tool": "sessions_inspect",
+    "args": {},
+    "result": {
+      "ok": false,
+      "code": "unsupported",
+      "retrySafe": false,
+      "error": "session must be a non-empty string"
+    }
+  },
+  {
+    "tool": "sessions_usage",
+    "args": {
+      "session": "ses_a"
+    },
+    "result": {
+      "ok": true,
+      "data": {
+        "sessionID": "ses_a",
+        "cost": 0.25,
+        "tokens": {
+          "input": 1200,
+          "output": 300
+        },
+        "updated": 2000
+      }
+    }
+  },
+  {
+    "tool": "sessions_usage",
+    "args": {
+      "session": "ses_bare"
+    },
+    "result": {
+      "ok": true,
+      "data": {
+        "sessionID": "ses_bare",
+        "cost": 0,
+        "tokens": {
+          "input": 0,
+          "output": 0
+        },
+        "updated": 3000
+      }
+    }
+  },
+  {
+    "tool": "sessions_usage",
+    "args": {
+      "session": "ses_missing"
+    },
+    "result": {
+      "ok": false,
+      "code": "target_not_found",
+      "retrySafe": false,
+      "error": "no session \"ses_missing\" is live, recorded, or present in opencode history"
+    }
+  }
+]
