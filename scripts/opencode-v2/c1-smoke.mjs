@@ -26,6 +26,7 @@ import { ensureBinary } from "./fetch-binary.mjs";
 import { startSandbox } from "./sandbox.mjs";
 import { startFakeMantaServer } from "./fake-manta-server.mjs";
 import { startMockAnthropic } from "./mock-anthropic.mjs";
+import { createChecker } from "./smoke-check.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_DIR = join(HERE, "..", "..", "docs", "opencode-plugins-v2", "manta");
@@ -40,11 +41,7 @@ if (!process.env.ANTHROPIC_API_KEY && !MOCK) {
   process.exit(0);
 }
 
-const results = [];
-function check(name, ok, detail = "") {
-  results.push({ name, ok: !!ok });
-  console.log(`${ok ? "  ok " : "FAIL "} ${name}${!ok && detail ? `\n       ${detail}` : ""}`);
-}
+const { results, check } = createChecker();
 const j = (v) => JSON.stringify(v)?.slice(0, 400);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -599,6 +596,13 @@ try {
   const assistantTexts = (tl) =>
     tl.filter((r) => r.type === "assistant").map((r) => (r.content ?? []).filter((c) => c.type === "text").map((c) => c.text).join(""));
   const wait = (label, pred, ms = 60_000) => until(label, pred, ms);
+  // The parent's timeline once the follow-up turn has settled, the position of the queued result in it, and the assistant turns before it.
+  const settledTimeline = async (parentId, resultId) => {
+    await sleep(1500);
+    const tl = await rawTl(parentId);
+    const at = tl.findIndex((r) => r.id === resultId);
+    return { tl, at, before: tl.slice(0, at).filter((r) => r.type === "assistant") };
+  };
   const loop = (n, tag = "b") => `Run exactly this shell command and nothing else: for i in ${Array.from({ length: n }, (_, k) => k + 1).join(" ")}; do echo ${tag}$i; sleep 1; done . Then reply with the single word done.`;
   // a parent conversation with its own permission ruleset and a window the engine can resolve
   async function newParent(opts = {}) {
@@ -693,10 +697,7 @@ try {
     const enq = rawOf("session.inbox.enqueued", (d) => d.sessionID === p.id && d.inboxID === res.job.completionMessageId);
     check("(12) the result was enqueued as `queue` while the parent was still busy", parentBusyWhenChildDone && enq.length === 1 && enq[0].raw.data.item.delivery === "queue", j(enq.map((e) => e.raw.data.item)));
     await until("(12) the parent finished its loop turn and the follow-up", async () => rawOf("session.inbox.delivered", (d) => d.sessionID === p.id && d.inboxID === res.job.completionMessageId).length === 1 && !(await oc.listActiveSessionIds()).includes(p.id), 120_000);
-    await sleep(1500);
-    const tl = await rawTl(p.id);
-    const at = tl.findIndex((r) => r.id === res.job.completionMessageId);
-    const before = tl.slice(0, at).filter((r) => r.type === "assistant");
+    const { tl, at, before } = await settledTimeline(p.id, res.job.completionMessageId);
     const after = tl.slice(at + 1).filter((r) => r.type === "assistant");
     const finalBefore = assistantTexts(before).at(-1) ?? "";
     console.log(`  [12] parent timeline: ${tl.map((r) => r.type + (r.type === "synthetic" ? `(${r.metadata?.source ?? "reminder"})` : "")).join(" → ")}; executions started: ${execStarts(p.id).length}`);
@@ -875,10 +876,7 @@ try {
     const enq = rawOf("session.inbox.enqueued", (d) => d.sessionID === p.id && d.inboxID === res.job.completionMessageId);
     check("(17b) the result was enqueued as `queue` while the parent was still busy", busyWhenDone && enq.length === 1 && enq[0].raw.data.item.delivery === "queue", j(enq.map((e) => e.raw.data.item)));
     await until("(17b) the parent finished its loop turn and the follow-up", async () => rawOf("session.inbox.delivered", (d) => d.sessionID === p.id && d.inboxID === res.job.completionMessageId).length === 1 && !(await oc.listActiveSessionIds()).includes(p.id), 120_000);
-    await sleep(1500);
-    const tl = await rawTl(p.id);
-    const at = tl.findIndex((r) => r.id === res.job.completionMessageId);
-    const before = tl.slice(0, at).filter((r) => r.type === "assistant");
+    const { tl, at, before } = await settledTimeline(p.id, res.job.completionMessageId);
     check("(U1 busy) the result landed AFTER the busy parent's turn (its tool step and its final answer precede it), then ONE reply", at > 0 && before.some((r) => (r.content ?? []).some((c) => c.type === "tool")) && /done/.test(assistantTexts(before).at(-1) ?? "") && repliesAfter(tl, tl[at].id).length === 1, `at=${at} replies=${repliesAfter(tl, tl[at]?.id).length}`);
     check("(17b) one result, posted once, no legacy notice", resultsIn(tl, res.job.id).length === 1 && postedByManta === 1 && legacyDeliveries === 0);
   }

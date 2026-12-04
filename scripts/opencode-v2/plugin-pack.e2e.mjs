@@ -27,6 +27,7 @@ import { ensureBinary } from "./fetch-binary.mjs";
 import { startSandbox } from "./sandbox.mjs";
 import { startFakeMantaServer } from "./fake-manta-server.mjs";
 import { parseV1Inventory } from "./v1-tools.mjs";
+import { createChecker } from "./smoke-check.mjs";
 import { OPENCODE_V2_VERSION } from "./version.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -42,11 +43,7 @@ if (!process.env.ANTHROPIC_API_KEY) {
 }
 
 // ---------------------------------------------------------------- reporting
-const results = [];
-function check(name, ok, detail = "") {
-  results.push({ name, ok: !!ok });
-  console.log(`${ok ? "  ok " : "FAIL "} ${name}${!ok && detail ? `\n       ${detail}` : ""}`);
-}
+const { results, check } = createChecker();
 const j = (v) => JSON.stringify(v) ?? "undefined";
 
 // -------------------------------------------------------------- API helpers
