@@ -56,7 +56,7 @@ function world(t, over = {}) {
   }
   function open() {
     store = createRequestStore({ path: join(dir, "requests", "state.sqlite"), now, onCommit: () => w.hints++ });
-    service = createRequestsEngine({ store, oc, origins: { getRecord: (id) => w.origins.get(id) }, registry: { get: async (slug) => slug === PROJECT ? { slug } : null }, classifySession: async () => "led", resolveWriter: async () => ({ providerID: "fixture", modelID: "scripted" }), generate, now, hint: () => w.hints++, warn: (...e) => w.errors.push(e) });
+    service = createRequestsEngine({ store, oc, origins: { getRecord: (id) => w.origins.get(id) }, resolveScope: async () => ({ tracked: true, projectSlug: PROJECT }), classifySession: async () => "led", resolveWriter: async () => ({ providerID: "fixture", modelID: "scripted" }), generate, now, hint: () => w.hints++, warn: (...e) => w.errors.push(e) });
     if (over.adapters) service.registerAdapters(over.adapters);
     w.service = service; w.store = store;
     w.handlers = buildHandlers(stubRpcDeps({ oc, requests: service }));
@@ -80,7 +80,7 @@ function world(t, over = {}) {
 
 test("ordinary RPC chat creates two overlapping requests, bundles receipts/findings, revises only one and rehydrates without another reply", async (t) => {
   const w = world(t);
-  await w.handlers["requests:enroll"]({ sessionId: "lead", projectSlug: PROJECT, enabled: true, mutationId: "enroll" });
+  await w.service.track("lead");
   await w.handlers["opencode:prompt"]({ sessionId: "lead", text: MOCKUP, messageID: "h1" });
   await w.handlers["opencode:prompt"]({ sessionId: "lead", text: CSV, messageID: "h2", delivery: "steer" });
   await w.service.idle();
@@ -115,7 +115,7 @@ test("ordinary RPC chat creates two overlapping requests, bundles receipts/findi
 
 test("cancelled, app-generated and unknown-origin input creates no request and never stalls later ordinary chat", async (t) => {
   const w = world(t);
-  await w.handlers["requests:enroll"]({ sessionId: "lead", projectSlug: PROJECT, enabled: true, mutationId: "e" });
+  await w.service.track("lead");
   await w.handlers["opencode:prompt"]({ sessionId: "lead", text: MOCKUP, messageID: "cancelled" });
   await w.service.observeRaw({ type: "session.inbox.cancelled", data: { sessionID: "lead", inboxID: "cancelled" } }); w.pending.delete("cancelled");
   await w.handlers["opencode:prompt"]({ sessionId: "lead", text: "Generated plan", messageID: "generated", appGenerated: true }); await w.deliver("generated");
@@ -137,7 +137,7 @@ test("an incomplete timeline holds its checkpoint; reconnect repairs it and a fa
     const messages = (w?.rows.get(sid) ?? []).filter((m) => !after || m.info.time.created > after.at).slice(0, max);
     return { messages, records: messages.map((m) => ({ id: m.info.id, type: m.info.role, createdAt: m.info.time.created, toolCallIds: [] })), hasMore: false, olderNotRead: gap };
   } } });
-  await w.handlers["requests:enroll"]({ sessionId: "lead", projectSlug: PROJECT, enabled: true, mutationId: "e" });
+  await w.service.track("lead");
   await w.handlers["opencode:prompt"]({ sessionId: "lead", text: MOCKUP, messageID: "h1" }); await w.deliver("h1");
   assert.equal(w.store.checkpoint("lead").after, null);
   assert.equal((await w.handlers["requests:conversation"]({ sessionId: "lead" })).tracking.state, "partial");
@@ -154,7 +154,7 @@ test("an incomplete timeline holds its checkpoint; reconnect repairs it and a fa
 
 test("agent context is fresh and requires the actual live empty-input request_context call", async (t) => {
   const w = world(t);
-  await w.handlers["requests:enroll"]({ sessionId: "lead", projectSlug: PROJECT, enabled: true, mutationId: "e" });
+  await w.service.track("lead");
   await w.handlers["opencode:prompt"]({ sessionId: "lead", text: MOCKUP, messageID: "h1" }); await w.deliver("h1");
   const input = { sessionID: "lead", messageID: "context-call", callID: "actual-call" };
   await assert.rejects(w.service.agentContext(input), { code: "NOT_BOUND" });
@@ -168,7 +168,7 @@ test("agent context is fresh and requires the actual live empty-input request_co
 
 test("a malformed model result cannot attach an answer or receipt to a sibling request", async (t) => {
   const w = world(t, { generate: async (p) => p.source.userMessageId ? JSON.stringify(intent(p.source.text)) : JSON.stringify({ v: 1, answers: [{ request: { projectSlug: "foreign-0123456789", requestId: "not-issued" }, requestRevision: 1, findings: [{ partId: p.source.parts[0].partId, start: 0, end: F1.length, quote: F1 }], receiptIds: ["mockup"], coverage: "answer" }], unassignedReceiptIds: [] }) });
-  await w.handlers["requests:enroll"]({ sessionId: "lead", projectSlug: PROJECT, enabled: true, mutationId: "e" });
+  await w.service.track("lead");
   await w.handlers["opencode:prompt"]({ sessionId: "lead", text: MOCKUP, messageID: "h1" }); await w.deliver("h1");
   await w.receipt("mockup", "a1"); await w.answer("a1", F1);
   const read = await w.handlers["requests:conversation"]({ sessionId: "lead" });
@@ -183,7 +183,7 @@ test("a slow attribution model cannot block an ordinary overlapping steer send",
   const started = new Promise((resolve) => { entered = resolve; });
   const reply = new Promise((resolve) => { release = resolve; });
   const w = world(t, { generate: async (p) => { entered(); return reply; } });
-  await w.handlers["requests:enroll"]({ sessionId: "lead", projectSlug: PROJECT, enabled: true, mutationId: "e" });
+  await w.service.track("lead");
   await w.handlers["opencode:prompt"]({ sessionId: "lead", text: MOCKUP, messageID: "h1" });
   const processing = w.deliver("h1"); await started;
   let accepted = false;
@@ -195,7 +195,7 @@ test("a slow attribution model cannot block an ordinary overlapping steer send",
 
 test("a private receipt from an earlier tool step joins the final finding through canonical membership, retaining its original producer", async (t) => {
   const w = world(t);
-  await w.handlers["requests:enroll"]({ sessionId: "lead", projectSlug: PROJECT, enabled: true, mutationId: "e" });
+  await w.service.track("lead");
   await w.handlers["opencode:prompt"]({ sessionId: "lead", text: MOCKUP, messageID: "h1" }); await w.deliver("h1");
   await w.receipt("mockup", "tool-message");
   w.time += 100;
@@ -210,7 +210,7 @@ test("a private receipt from an earlier tool step joins the final finding throug
 
 test("reconnect rereads unfinished assistant IDs instead of losing their later completion behind a bookmark", async (t) => {
   const w = world(t);
-  await w.handlers["requests:enroll"]({ sessionId: "lead", projectSlug: PROJECT, enabled: true, mutationId: "e" });
+  await w.service.track("lead");
   await w.handlers["opencode:prompt"]({ sessionId: "lead", text: MOCKUP, messageID: "h1" }); await w.deliver("h1");
   const row = { info: { id: "streaming", role: "assistant", time: { created: ++w.time } }, parts: [{ id: "streaming:text", type: "text", text: "not complete" }] };
   w.rows.get("lead").push(row);
@@ -223,7 +223,7 @@ test("reconnect rereads unfinished assistant IDs instead of losing their later c
 
 test("an admitted successor retains enrollment, its actual source and scoped history while tracking is off", async (t) => {
   const w = world(t);
-  await w.handlers["requests:enroll"]({ sessionId: "lead", projectSlug: PROJECT, enabled: true, mutationId: "e" });
+  await w.service.track("lead");
   await w.service.successor("lead", "successor");
   // The intake is reserved on the old chat; the normal admission owner sends
   // it to the recorded successor without changing its message identity.
@@ -233,21 +233,21 @@ test("an admitted successor retains enrollment, its actual source and scoped his
   const before = await w.handlers["requests:conversation"]({ sessionId: "lead" });
   assert.equal(before.requests.length, 1);
   assert.equal(before.requests[0].source.sessionId, "successor");
-  assert.equal((await w.handlers["requests:conversation"]({ sessionId: "foreign" })).tracking.state, "off");
-  await w.handlers["requests:enroll"]({ sessionId: "successor", projectSlug: PROJECT, enabled: false, mutationId: "off" });
+  assert.equal((await w.handlers["requests:conversation"]({ sessionId: "foreign" })).tracking.state, "current");
+  w.store.enroll({ sessionId: "successor", projectSlug: PROJECT, enabled: false });
   const retained = await w.handlers["requests:conversation"]({ sessionId: "successor" });
   assert.equal(retained.tracking.state, "off");
   assert.deepEqual(retained.requests, before.requests);
   assert.equal((await w.handlers["requests:detail"]({ request: before.requests[0].request })).request.currentAnswer.finding, F1);
   const foreign = await w.handlers["requests:conversation"]({ sessionId: "foreign" });
   assert.deepEqual(foreign.requests, []);
-  assert.equal(foreign.tracking.state, "off");
+  assert.equal(foreign.tracking.state, "current");
   await assert.rejects(w.handlers["requests:detail"]({ request: { ...before.requests[0].request, projectSlug: "foreign-0123456789" } }), { code: "not_found" });
 });
 
 test("public list pagination pins its scope and watermark, and expired receipt metadata remains readable", async (t) => {
   const w = world(t);
-  await w.handlers["requests:enroll"]({ sessionId: "lead", projectSlug: PROJECT, enabled: true, mutationId: "e" });
+  await w.service.track("lead");
   for (const [id, text] of [["h1", MOCKUP], ["h2", CSV]]) { await w.handlers["opencode:prompt"]({ sessionId: "lead", text, messageID: id }); await w.deliver(id); }
   const first = await w.handlers["requests:list"]({ projectSlug: PROJECT, limit: 1 });
   const second = await w.handlers["requests:list"]({ projectSlug: PROJECT, limit: 1, cursor: first.nextCursor });
@@ -267,7 +267,7 @@ test("public list pagination pins its scope and watermark, and expired receipt m
 
 test("one reconnect page retains the earlier answer before applying a later delivered human revision", async (t) => {
   const w = world(t);
-  await w.handlers["requests:enroll"]({ sessionId: "lead", projectSlug: PROJECT, enabled: true, mutationId: "e" });
+  await w.service.track("lead");
   await w.service.idle();
   for (const id of ["h1", "h3"]) w.origins.set(id, { sessionID: "lead", origin: "user" });
   w.rows.set("lead", [
@@ -300,7 +300,7 @@ test("an ambiguous ordinary revision stays unassigned until clarification select
     }
     return JSON.stringify(intent(text));
   } });
-  await w.handlers["requests:enroll"]({ sessionId: "lead", projectSlug: PROJECT, enabled: true, mutationId: "e" });
+  await w.service.track("lead");
   for (const [id, text] of [["h1", MOCKUP], ["h2", CSV], ["h3", ambiguous]]) { await w.handlers["opencode:prompt"]({ sessionId: "lead", text, messageID: id }); await w.deliver(id); }
   const unresolved = await w.handlers["requests:conversation"]({ sessionId: "lead" });
   assert.equal(unresolved.tracking.state, "partial");
@@ -342,7 +342,7 @@ test("completion consent needs an independent source check, follows only its req
     return JSON.stringify(out);
   } });
   w.service.registerAdapters({ delivery: { listTargets: () => [{ targetId: "fixture-alpha", name: "Alpha fixture", environment: "test" }, { targetId: "fixture-beta", name: "Beta fixture", environment: "test" }] } });
-  await w.handlers["requests:enroll"]({ sessionId: "lead", projectSlug: PROJECT, enabled: true, mutationId: "e" });
+  await w.service.track("lead");
   const send = async (id, text) => { await w.handlers["opencode:prompt"]({ sessionId: "lead", text, messageID: id }); await w.deliver(id); };
   await send("h1", first);
   let list = await w.handlers["requests:conversation"]({ sessionId: "lead" });
@@ -385,7 +385,7 @@ test("accepted intent and independent consent outputs survive an isolated pre-ap
     out.intents[0].notify = { condition: "verified", targetId: "fixture-alpha", span: { start: 0, end: text.length, quote: text } };
     return JSON.stringify(out);
   } });
-  await w.handlers["requests:enroll"]({ sessionId: "lead", projectSlug: PROJECT, enabled: true, mutationId: "e" });
+  await w.service.track("lead");
   const classify = w.store.classify;
   w.store.classify = () => { throw new Error("isolated pre-application failure"); };
   await w.handlers["opencode:prompt"]({ sessionId: "lead", text, messageID: "h1" }); await w.deliver("h1");
@@ -416,7 +416,7 @@ test("an ambiguous notification is clarified using both delivered human spans wi
     }
     return JSON.stringify(intent(p.source.text));
   } });
-  await w.handlers["requests:enroll"]({ sessionId: "lead", projectSlug: PROJECT, enabled: true, mutationId: "e" });
+  await w.service.track("lead");
   const send = async (id, text) => { await w.handlers["opencode:prompt"]({ sessionId: "lead", text, messageID: id }); await w.deliver(id); };
   await send("h1", MOCKUP); await send("h2", CSV); await send("h3", ambiguous);
   assert.equal((await w.handlers["requests:conversation"]({ sessionId: "lead" })).tracking.state, "partial");

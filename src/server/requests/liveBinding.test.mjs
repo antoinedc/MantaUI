@@ -50,7 +50,7 @@ for (const registered of [false, true]) test(registered ? "registered core HTTP/
     listMessagesSince: async (sid, { after }) => { const rows = (messages.get(sid) ?? []).filter((m) => m.info.time?.created > after.at || m.info.time?.created === after.at && m.info.id > after.id); return { messages: rows, records: rows.map((m) => ({ id: m.info.id, type: m.info.role, createdAt: m.info.time.created, toolCallIds: m.parts.filter((p) => p.type === "tool").map((p) => p.callID) })), hasMore: false, olderNotRead: false }; },
   };
   if (registered) {
-    core = createRequestsEngine({ store, oc: transport, origins: { getRecord: (id) => id === "human" ? { sessionID: "lead", origin: "user" } : null }, registry: { get: async (slug) => ({ slug }) }, classifySession: async () => "led", now: () => 10,
+    core = createRequestsEngine({ store, oc: transport, origins: { getRecord: (id) => id === "human" ? { sessionID: "lead", origin: "user" } : null }, resolveScope: async () => ({ tracked: true, projectSlug: target.projectSlug }), classifySession: async () => "led", now: () => 10,
       resolveWriter: async () => ({ providerID: "fixture", modelID: "scripted" }),
       generate: async ({ instruction }) => {
         if (instruction.startsWith("Independently")) return JSON.stringify({ explicit: true, quote: notifyQuote });
@@ -130,7 +130,7 @@ for (const registered of [false, true]) test(registered ? "registered core HTTP/
     });
     await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
     api = async (path, body = undefined) => { const res = await fetch(`http://127.0.0.1:${server.address().port}${path}`, { method: body === undefined ? "GET" : "POST", headers: { authorization: `Bearer ${token}` }, body: body === undefined ? undefined : JSON.stringify(body) }); const result = await res.json(); assert.equal(res.status, 200, JSON.stringify(result)); return result; };
-    await api("/rpc/requests:enroll", { sessionId: "lead", projectSlug: target.projectSlug, enabled: true, mutationId: "enable" });
+    await core.track("lead");
   } else store.enroll({ sessionId: "lead", projectSlug: target.projectSlug, enabled: true });
   t.after(async () => { if (registered && delivery.journal.get("server", target.targetId)) await fixture.stop(target.targetId); if (server) await new Promise((resolve) => server.close(resolve)); core?.stop(); artifacts?.dispose(); delivery.close(); store.close(); await rm(root, { recursive: true, force: true }); });
   const quote = registered ? `Build and review seeded table on ${target.targetId}; ${notifyQuote}` : "Build and review seeded table";
@@ -278,7 +278,7 @@ for (const registered of [false, true]) test(registered ? "registered core HTTP/
   if (registered) {
     await core.idle(); core.stop(); delivery.close(); store.close();
     const restartedStore = createRequestStore({ path: join(root, "state.sqlite"), now: () => 10 });
-    const restartedCore = createRequestsEngine({ store: restartedStore, oc: transport, classifySession: async () => "led", origins: { getRecord: () => null }, registry: { get: async (slug) => ({ slug }) }, now: () => 10, resolveWriter: async () => ({ providerID: "fixture", modelID: "scripted" }), generate: async () => { throw new Error("a restart must not regenerate accepted attribution"); } });
+    const restartedCore = createRequestsEngine({ store: restartedStore, oc: transport, classifySession: async () => "led", origins: { getRecord: () => null }, resolveScope: async () => ({ tracked: true, projectSlug: target.projectSlug }), now: () => 10, resolveWriter: async () => ({ providerID: "fixture", modelID: "scripted" }), generate: async () => { throw new Error("a restart must not regenerate accepted attribution"); } });
     const restarted = registerRequestDelivery({ core: restartedCore, path: join(root, "state.sqlite"), fixtureRoot: join(root, "runner"), projectsRoot: join(root, "projects"), snapshotRoot: join(root, "snapshots"), oc: transport, delegate: { loadRecordsStrict: async () => jobs }, sendNotification: async () => { completionSends++; return { state: "accepted" }; } });
     t.after(() => { restarted.close(); restartedCore.stop(); restartedStore.close(); });
     assert.equal(restartedCore.detail({ request }).request.delivery.freshness, "reconciling");

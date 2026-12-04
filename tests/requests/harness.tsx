@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import "../../src/renderer/index.css";
 import { useStore } from "../../src/renderer/store";
 import { FleetPage } from "../../src/renderer/agents/FleetPage";
-import { OPEN_TRACKING, RequestAnnotation, RequestChatStatus, RequestsChatBoundary } from "../../src/renderer/requests/RequestsChat";
+import { RequestAnnotation, RequestChatStatus, RequestsChatBoundary } from "../../src/renderer/requests/RequestsChat";
 import type { OpencodeMessage } from "../../src/shared/types";
 const fleetHints = new Set<() => void>(), streams = new Set<(ev: { sub: string }) => void>();
 const realServer = new URLSearchParams(location.search).has("real");
@@ -27,7 +27,6 @@ function Harness() {
   return <div className="bg-bg text-text" style={{ height: "100dvh", display: "flex", flexDirection: "column" }}>
     <nav className="request-actions"><button onClick={() => setChat(false)}>Fleet surface</button><button onClick={() => setChat(true)}>Chat surface</button><button onClick={() => document.documentElement.dataset.theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark"}>Theme</button></nav>
     <div style={{ flex: 1, minHeight: 0 }}>{chat ? <RequestsChatBoundary active eligible sessionId="ses_chat"><div className="request-list" style={{ padding: 20, height: "100%", overflow: "auto" }}>
-      <button onClick={() => window.dispatchEvent(new CustomEvent(OPEN_TRACKING, { detail: { sessionId: "ses_chat" } }))}>Track requests</button>
       <RequestChatStatus sessionId="ses_chat" messages={messages} active />
       <p>Original unrelated conversation stays visible</p>
       {messages.map((m) => <div key={m.info.id}><p>You · {m.info.id}</p><RequestAnnotation message={m} sessionId="ses_chat" /></div>)}

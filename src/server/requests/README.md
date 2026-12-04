@@ -17,7 +17,7 @@ sweep. Handoff's verified successor callback extends the enrollment chain.
 positive origin and acceptance are distinct from canonical delivery.
 Attribution never blocks a subsequent ordinary send or launches a job.
 
-`engine.mjs` owns enrollment, chronological intake/extraction, completed and
+`engine.mjs` owns automatic tracking scope, chronological intake/extraction, completed and
 unfinished source snapshots, answer bundles and receipt association.
 `routes.mjs` owns authenticated `requests:*` RPC validation and model-only
 context/observation routing; the existing box auth gate is unchanged.
@@ -32,6 +32,35 @@ producer identity is retained. Canonical assistant tool-call IDs plus a
 verified consumed-human segment, not a mapper parent ID or latest filename,
 make an ordinary receipt eligible for attribution. Unfinished assistant IDs
 are explicitly reread after the chronological scan has passed them.
+
+## Automatic tracking (no enrollment call)
+
+Nothing enrolls a conversation. The first positively human message of an
+ordinary led conversation calls `engine.track(sessionId)` from `beforePrompt`
+(the real prompt chokepoint). `scope.mjs` `createScopeResolver` decides the
+scope on the box: `agents.conversationKind` must say `human` (Manta's lead chats,
+an agent's own conversation and the CTO conversation; live jobs, routine runs in
+flight, subagents and other internal sessions are `machine` and stay untracked), then the session's own folder from
+OpenCode goes through the project registry (`identify`) to one slug — a folder
+outside any repository is the registry's `box` pseudo-project, which holds
+personal chats. No client input decides scope. An unreadable fact throws a safe
+`tracking_unavailable`: the send still succeeds and the conversation read reports
+tracking `error`. The ask is recovered, not dropped: `beforePrompt` first writes a
+durable `request_scope_pending` marker (the earliest boundary per conversation),
+and `reconnect()` (boot, OpenCode reconnect, the 60 s sweep), `requests:retry` and
+the next ask all retry the scope. `store.enroll` consumes the marker and starts at
+its boundary, so the ask is read from the conversation itself — exactly once,
+across restarts, with no new ask and no guessed project. Earlier history is never
+read. The scope
+lookup never holds a send for more than `trackWaitMs` (2 s): past that the
+message goes out and tracking starts when the scope resolves, from the same
+boundary (the moment before that message), so that first ask is not lost.
+
+`store.enroll` remains the internal scope record (idempotent per conversation,
+persisted across restart). Its `enabled:false` path is only reachable for a
+conversation left off by the removed control: `track` turns it back on with a
+fresh boundary, and notification events suppressed meanwhile stay suppressed.
+There is no `requests:enroll` channel and no client UI for any of this.
 
 ## Clarification and notification consent
 
@@ -179,7 +208,7 @@ recorded semantic qualification remains distinct from installed desktop UAT.
 5. Evidence-backed delivery reducer and independent trusted fixture helper,
    exact-build human confirmation, C1 review barrier, all pinned checks,
    target-generation/lease receipts, notification outbox and uncertainty.
-6. V5 Fleet/chat request surfaces, honest capability/enrollment controls,
+6. V5 Fleet/chat request surfaces, honest capability states (no enrollment control exists),
    shared connection-generation fencing, retained details/history and feedback.
 7. Packaged candidate diagnostics, automatic upgrade/install tests, real
    runtime/desktop security gates and one matched candidate for founder A/B.

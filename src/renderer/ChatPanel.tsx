@@ -114,7 +114,7 @@ import { RoutineRunContext, type RoutineRunBinding, type RoutineRunContextValue 
 import { RoutineReportCard, RoutineRunBar, routineHeaderChrome } from "./RoutineRunParts";
 import { hasReportView } from "./routinesData";
 import { SessionHeader } from "./SessionHeader";
-import { OPEN_TRACKING, RequestChatStatus, RequestsChatBoundary } from "./requests/RequestsChat";
+import { RequestChatStatus, RequestsChatBoundary } from "./requests/RequestsChat";
 import { ConvertToRoutineModal, followupFromJob } from "./ConvertToRoutineModal";
 import { Modal } from "./Modal";
 import { ConnectGithubPanel } from "./ConnectGithub";
@@ -3663,7 +3663,6 @@ export function ChatPanel({
         </div>
       </Modal>
       <SessionHeader
-        onTrackRequests={requestsEligible ? () => window.dispatchEvent(new CustomEvent(OPEN_TRACKING, { detail: { sessionId } })) : undefined}
         sessionId={sessionId}
         branch={branch}
         ctxBreakdown={ctxBreakdown}

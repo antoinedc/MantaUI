@@ -73,7 +73,7 @@ export async function realServer(root, { generate: generateOverride } = {}) {
   };
   function openCore() {
     store = createRequestStore({ path: join(root, "core.sqlite"), now });
-    service = createRequestsEngine({ store, oc, origins: { getRecord: (id) => origins.get(id) }, registry: { get: getProject }, classifySession: async () => "led", resolveWriter: async () => ({ providerID: "acceptance-only", modelID: "scripted" }), generate, now, warn: (...args) => errors.push(args) });
+    service = createRequestsEngine({ store, oc, origins: { getRecord: (id) => origins.get(id) }, resolveScope: async () => ({ tracked: true, projectSlug: PROJECT }), classifySession: async () => "led", resolveWriter: async () => ({ providerID: "acceptance-only", modelID: "scripted" }), generate, now, warn: (...args) => errors.push(args) });
   }
   function attachArtifacts() {
     delivery = registerRequestDelivery({ core: service, path: join(root, "core.sqlite"), oc,
@@ -145,11 +145,15 @@ export async function realServer(root, { generate: generateOverride } = {}) {
     await service.observeRaw({ type: "session.execution.succeeded", data: { sessionID: "ses_chat" } }); await service.idle();
     return receipt;
   }
-  return { base, cert, calls, errors, owner, rpc, human, tickets, authEngine, service: () => service, delivery: () => delivery, setUpgrade: (value) => { upgrade = value; },
+  // A conversation left off by the removed control (store level), and the ask that turns it back on.
+  const legacyOff = async () => { store.enroll({ sessionId: "ses_chat", projectSlug: PROJECT, enabled: false }); await service.adapter("artifacts").onEnrollment(store.enrollment("ses_chat")); };
+  return { base, cert, calls, errors, owner, rpc, human, tickets, authEngine, legacyOff, service: () => service, delivery: () => delivery, setUpgrade: (value) => { upgrade = value; },
     async seed() {
-      // Enrollment is exercised by the renderer before any ask is delivered.
+      // Nothing enrolls this conversation: its first human ask does, on the box.
+      assert.equal(store.enrollment("ses_chat"), null);
+      await human("msg_ask", ASK);
       assert(store.enrollment("ses_chat")?.enabled);
-      await human("msg_ask", ASK); await human("msg_csv", EXPORT);
+      await human("msg_csv", EXPORT);
       await answer("answer_v1", "msg_ask", "Open the private interactive table.", "table.html", HTML(1));
       await answer("answer_csv", "msg_csv", FINDING, "rows.csv", CSV_BYTES);
       const rows = service.conversation({ sessionId: "ses_chat" }).requests;

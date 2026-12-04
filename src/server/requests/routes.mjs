@@ -2,7 +2,7 @@ import { RequestError, refuse, requireObject, requireString } from "./errors.mjs
 
 export const UNSUPPORTED_REQUESTS = Object.freeze({ v: 1, supported: false, enabled: false, features: { answers: false, delivery: false }, reason: "Request tracking is unavailable on this box" });
 const channels = {
-  capabilities: ["capabilities", [], []], enroll: ["enroll", ["sessionId", "projectSlug", "enabled", "mutationId"]],
+  capabilities: ["capabilities", [], []],
   list: ["list", ["projectSlug", "cursor", "limit"], ["projectSlug"]], conversation: ["conversation", ["sessionId", "cursor", "limit"], ["sessionId"]],
   detail: ["detail", ["request"]], history: ["history", ["request", "cursor", "limit"], ["request"]], evidence: ["evidence", ["request", "cursor", "limit"], ["request"]],
   retry: ["retry", ["sessionId", "mutationId"]], "viewer-status": ["viewerStatus", ["request", "viewId"]], "target-view": ["targetView", ["request", "targetId", "requestRevision"]],

@@ -211,6 +211,7 @@ import { createRequestsEngine } from "./requests/engine.mjs";
 import { registerRequestArtifacts } from "./requests/artifactsIntegration.mjs";
 import { createRequestStore } from "./requests/store.mjs";
 import { createRequestsRoute } from "./requests/routes.mjs";
+import { createScopeResolver } from "./requests/scope.mjs";
 import { upsertStopped, markStoppedRan, bumpStoppedAttempts, listStopped, removeStopped } from "./stoppedStore.mjs";
 import { createStoppedReconciler } from "./stoppedReconcile.mjs";
 import { createUsageStopEngine } from "./usageStopEnroll.mjs";
@@ -3005,7 +3006,16 @@ const claudeCliVersionSync = createClaudeCliVersionSync();
 const requestHint = () => fleetHint.observe({ kind: "progress.updated" });
 requestsEngine = createRequestsEngine({
   store: createRequestStore({ onCommit: requestHint }), oc, origins: promptOrigins,
-  registry: { get: async (slug) => (await knowledgeEngine.registry?.get?.(slug)) ?? null },
+  // Every ordinary conversation is tracked from its first human message; its project is the registered project of the
+  // session's own folder, read here on the box.
+  resolveScope: createScopeResolver({
+    conversationKind: (sid) => agentsEngine.conversationKind(sid),
+    readSession: (sid) => oc.readSession(sid),
+    identify: async (directory) => {
+      await knowledgeEngine.ready?.();
+      return knowledgeEngine.registry?.identify(directory) ?? null;
+    },
+  }),
   classifySession: (sid) => agentsEngine.classifySession(sid),
   resolveWriter: (sid) => summaryModel.resolveCheapWriter(sid),
   generate: ({ instruction, model, signal }) => oc.generateTextStrict({ instruction, model: { providerID: model.providerID, modelID: model.modelID }, signal }),

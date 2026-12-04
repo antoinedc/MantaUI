@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { installMockApi, mount, type Harness } from "../testHarness";
 import type { OpencodeMessage } from "../../shared/types";
 import { RequestCard } from "./RequestDetails";
-import { OPEN_TRACKING, RequestAnnotation, RequestsChatBoundary } from "./RequestsChat";
+import { RequestAnnotation, RequestsChatBoundary } from "./RequestsChat";
 import { cap, csv, mockup, report } from "./fixtures.test-support";
 let h: Harness | null = null;
 const button = (label: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === label)!;
@@ -13,7 +13,7 @@ beforeEach(() => {
   localStorage.setItem("manta_server", "https://box.example"); localStorage.setItem("manta_token", crypto.randomUUID());
   HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
   HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); };
-  installMockApi({ agentsProjects: async () => [{ slug: "fixture", name: "Fixture table" }] });
+  installMockApi();
 });
 afterEach(() => { h?.unmount(); h = null; window.__mantaPreload = null; vi.restoreAllMocks(); });
 it("keeps finding and an exact receipt-scoped save together, with destination and visible Reveal failure", async () => {
@@ -37,25 +37,11 @@ it("shows no default older mockup while a revision is pending and retains unavai
   expect(h.text()).toContain("This version expired. The answer is still here");
   expect(button("Open mockup")).toBeUndefined();
 });
-it("chat annotates only the exact delivered source and enrollment retries reuse their mutation id", async () => {
-  const mutations: string[] = []; let fail = true;
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
-    if (String(url).includes("capabilities")) return new Response(JSON.stringify({ result: cap }));
-    if (String(url).includes("requests%3Aenroll")) {
-      mutations.push(JSON.parse(String(init?.body)).args[0].mutationId);
-      if (fail) { fail = false; return new Response(JSON.stringify({ v: 1, ok: false, code: "unavailable" }), { status: 503 }); }
-      return new Response(JSON.stringify({ result: { v: 1, ok: true, enrollment: { id: "enr1", sessionIds: ["ses_chat"], projectSlug: "fixture", enabled: true, sinceMessageId: null, sinceAt: 1 } } }));
-    }
-    return new Response(JSON.stringify({ result: report([mockup]) }));
-  });
+it("chat annotates only the exact delivered source", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => new Response(JSON.stringify({ result: String(url).includes("capabilities") ? cap : report([mockup]) })));
   const message = (id: string) => ({ info: { id, role: "user" }, parts: [] } as unknown as OpencodeMessage);
   h = mount(<RequestsChatBoundary sessionId="ses_chat" active eligible><p>Unrelated original text</p><RequestAnnotation sessionId="ses_chat" message={message("msg_other")} /><RequestAnnotation sessionId="ses_chat" message={message("msg_ask")} /></RequestsChatBoundary>);
   await h.flush(); await h.flush();
   expect(h.container.querySelectorAll("article")).toHaveLength(1);
   expect(h.text()).toContain("Unrelated original text");
-  await act(async () => { window.dispatchEvent(new CustomEvent(OPEN_TRACKING, { detail: { sessionId: "ses_chat" } })); });
-  await h.flush();
-  // An existing request locks the enrollment to its recorded project. The action is off, never a project retarget.
-  await click("Stop tracking"); await click("Stop tracking");
-  expect(mutations).toHaveLength(2); expect(mutations[0]).toBe(mutations[1]);
 });

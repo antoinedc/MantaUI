@@ -32,7 +32,6 @@ export type RequestRow = {
 export type Tracking = { state: "current" | "catching_up" | "partial" | "error" | "off"; message: string | null };
 export type ReadMeta = { v: 1; asOf: number; projectionRevision: number };
 export type RequestRead = ReadMeta & { tracking: Tracking; requests: RequestRow[]; nextCursor: string | null };
-export type Enrollment = { id: string; sessionIds: string[]; projectSlug: string; enabled: boolean; sinceMessageId: string | null; sinceAt: number };
 export type JournalItem = {
   type: "evidence" | "attempt"; sequence: number;
   item: {
@@ -43,7 +42,7 @@ export type JournalItem = {
   };
 };
 export type Detail = RequestRow & {
-  enrollment: Pick<Enrollment, "id" | "enabled" | "projectSlug">; objective: string;
+  enrollment: { id: string; enabled: boolean; projectSlug: string }; objective: string;
   // §8 doesn't name the embedded pages. Use the dedicated history/evidence
   // channels rather than guessing those keys.
 };

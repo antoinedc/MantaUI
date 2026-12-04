@@ -2510,6 +2510,19 @@ export function createAgentsEngine({
     return (await classify(sessionID, await leadEntry())).kind;
   }
 
+  /**
+   * Is this a conversation a PERSON talks to (request tracking, spec §4.2)? "human" — Manta's lead chats and every other assistant
+   * conversation a person types into: an agent's own conversation and the CTO conversation included. "machine" — live background jobs,
+   * routine runs in flight, subagents and Manta's other internal sessions. "unknown" — a fact couldn't be read. Whether a message in a
+   * human conversation is itself a person's is decided separately, by its recorded origin.
+   */
+  async function conversationKind(sessionID) {
+    const c = await classify(sessionID, await leadEntry());
+    if (c.kind === "unknown") return "unknown";
+    if (c.kind === "led") return "human";
+    return c.why === NOT_LED_WHY.agentChat || c.why === NOT_LED_WHY.cto ? "human" : "machine";
+  }
+
   /** `{ status: "ok", text }` (empty when the chat is not led or there is no lead) or `{ status: "unknown" }` (retry; `reason: "autonomy"` when the settings couldn't be read). */
   async function leadBrief(sessionID) {
     // The plugin asks this on EVERY model request of a session whose answer can still change (a live job's or live routine run's session):
@@ -8296,6 +8309,7 @@ export function createAgentsEngine({
     registeredFoldersOf,
     leadBrief,
     classifySession,
+    conversationKind,
     routineAgent,
     scan,
     readAgentSnapshot,

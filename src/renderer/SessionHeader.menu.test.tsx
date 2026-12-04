@@ -83,6 +83,13 @@ describe("SessionHeader session menu launcher entries (BET-467)", () => {
     expect(text).toContain("Opencode");
   });
 
+  it("has no request-tracking action: every conversation is tracked on the box, nothing to turn on", async () => {
+    h = mount(<ChatPanel {...PROPS} onModeChange={() => {}} />);
+    await h!.flush();
+    openMenu(h!);
+    expect(bodyText()).not.toContain("Track requests");
+  });
+
   it("switching a launcher calls onModeChange with the tui:<id> mode", async () => {
     let changed: unknown = null;
     h = mount(
@@ -179,6 +186,29 @@ describe("Context pill stale-cache Clear confirms (BET-968)", () => {
     h = null;
   });
 
+  // A header whose prompt cache went stale (the popover then offers Clear session); `onClear` is what the confirmed Clear calls.
+  function mountStaleHeader(onClear: () => void) {
+    return mountSessionHeader({
+      ctxBreakdown: {
+        freshInput: 1,
+        cacheRead: 1,
+        cacheWrite: 1,
+        totalInput: 100,
+        pct: 12,
+        hasLimit: true,
+        segments: [],
+      },
+      ctxLimit: 200000,
+      staleCache: {
+        isStale: true,
+        idleMs: 3_600_000,
+        staleTokens: 344_000,
+        ttlMs: 3_600_000,
+      },
+      onClear,
+    });
+  }
+
   function openPopover() {
     const trigger = h!.container.querySelector<HTMLButtonElement>(
       "button.manta-ctx-pill",
@@ -203,25 +233,7 @@ describe("Context pill stale-cache Clear confirms (BET-968)", () => {
 
   it("popover Clear opens the confirm instead of calling onClear immediately", () => {
     let cleared = 0;
-    h = mountSessionHeader({
-      ctxBreakdown: {
-        freshInput: 1,
-        cacheRead: 1,
-        cacheWrite: 1,
-        totalInput: 100,
-        pct: 12,
-        hasLimit: true,
-        segments: [],
-      },
-      ctxLimit: 200000,
-      staleCache: {
-        isStale: true,
-        idleMs: 3_600_000,
-        staleTokens: 344_000,
-        ttlMs: 3_600_000,
-      },
-      onClear: () => cleared++,
-    });
+    h = mountStaleHeader(() => cleared++);
     openPopover();
 
     // The popover's stale-block "Clear session" button.
@@ -238,25 +250,7 @@ describe("Context pill stale-cache Clear confirms (BET-968)", () => {
 
   it("confirming the popover Clear calls onClear exactly once", () => {
     let cleared = 0;
-    h = mountSessionHeader({
-      ctxBreakdown: {
-        freshInput: 1,
-        cacheRead: 1,
-        cacheWrite: 1,
-        totalInput: 100,
-        pct: 12,
-        hasLimit: true,
-        segments: [],
-      },
-      ctxLimit: 200000,
-      staleCache: {
-        isStale: true,
-        idleMs: 3_600_000,
-        staleTokens: 344_000,
-        ttlMs: 3_600_000,
-      },
-      onClear: () => cleared++,
-    });
+    h = mountStaleHeader(() => cleared++);
     openPopover();
 
     const clearBtn = [...document.body.querySelectorAll<HTMLButtonElement>("button")].find(
