@@ -1,14 +1,14 @@
 import { call } from "../lib/server.ts";
-import { arr, input, noInput, obj, oneOf, str } from "../lib/schema.ts";
+import { arr, input, obj, oneOf, str } from "../lib/schema.ts";
 import type { ToolDef } from "../lib/types.ts";
 
 export const tools: ToolDef[] = [
   {
     name: "request_context",
-    description: "Read fresh scoped human source spans, request revisions, attempts and durable evidence before a tracked dispatch. Use only issued IDs; partial means omitted, not absent. A bound child sees only its own inputs. This read does not launch or authorize work.",
-    input: noInput(),
-    async execute(_args, context) {
-      return JSON.stringify(await call("GET", `/api/requests/context?${new URLSearchParams({ sessionID: context.sessionID, messageID: context.messageID ?? "", callID: context.callID ?? "" })}`));
+    description: "Read fresh scoped human source spans, request revisions, attempts and durable evidence before a tracked dispatch. Follow nextCursor with cursor until exhausted; partial means omitted, not absent. A stale cursor requires restarting from the first page. Use only issued IDs. A bound child sees only its own inputs. This read does not launch or authorize work.",
+    input: input({ cursor: str("The nextCursor from the preceding scoped context page; omit for a fresh read.") }, ["cursor"]),
+    async execute(args, context) {
+      return JSON.stringify(await call("GET", `/api/requests/context?${new URLSearchParams({ sessionID: context.sessionID, messageID: context.messageID ?? "", callID: context.callID ?? "", ...(typeof args.cursor === "string" ? { cursor: args.cursor } : {}) })}`));
     },
   },
   {

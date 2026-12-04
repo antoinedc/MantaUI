@@ -125,13 +125,8 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     try { return store.context({ sessionId }); } catch (e) { if (e.code === "not_found") return null; throw e; }
   }
   function inputsFor(op, input) {
-    const ctx = store.context({ sessionId: input.sessionID });
     const ids = input.inputEvidenceIds ?? [];
-    const evidence = ids.map((id) => {
-      const ev = ctx.eligible.evidence.find((e) => e.id === id && e.request.requestId === op.request.requestId && e.requestRevision === op.requestRevision);
-      if (!ev) refuse("not_found", "Evidence not found in the scoped context", 404);
-      return ev;
-    });
+    const evidence = store.scopedEvidence({ sessionId: input.sessionID, request: op.request, requestRevision: op.requestRevision, ids });
     const required = { review: ["revision"], deploy: ["review", "build"], verify: ["deployment", "check-plan"] }[op.stage] ?? [];
     if (required.some((k) => !evidence.some((e) => e.kind === k))) refuse("invalid_input", `The ${op.stage} stage requires its exact input evidence`);
     return evidence;
@@ -141,7 +136,11 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     if (rec.reply && rec.reply.code !== "START_UNKNOWN") return rec.reply;
     let op = store.resolvePending(rec.operationId);
     if (op.status === "pending_binding") return { ok: true, status: op.status, operationId: op.operationId };
-    if (op.status === "never_started") return { ok: false, code: "not_enrolled", error: "Tracking is off; nothing was started", launchState: "never_started", operationId: op.operationId };
+    if (op.status === "never_started") {
+      const reply = journal.get("dispatch-refusal", op.operationId) ?? { ok: false, code: "not_enrolled", error: "Tracking is off; nothing was started", launchState: "never_started", operationId: op.operationId };
+      journal.put("dispatch", rec.key, { ...rec, reply });
+      return reply;
+    }
     if (owners.has(op.operationId)) return { ok: false, code: "OPERATION_PENDING", operationId: op.operationId, error: "This operation is being reconciled" };
     if (op.status !== "prepared") return unknown(op);
     const acceptedInput = rec.acceptedInput ?? rec.input;
@@ -205,15 +204,15 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
   }
   function unknown(op) { return { ok: false, code: "START_UNKNOWN", operationId: op.operationId, retryable: true, error: "Couldn't confirm this started. Manta is checking; it hasn't started another" }; }
   async function dispatch({ tool, input, launch }) {
-    const ctx = contextOrNull(input.sessionID);
-    if (!ctx && !TRACKING_FIELDS.some((k) => input[k] !== undefined)) return launch(input);
-    if (!ctx || ctx.attempt) refuse("NOT_BOUND", "Tracked launches require the enrolled lead conversation", 403);
-    if (input.project && input.project !== ctx.projectSlug) refuse("not_found", "Request project not found", 404);
     const key = keyOf(input), prior = journal.get("dispatch", key);
     if (prior) {
       if (prior.hash !== digest({ tool, input })) refuse("idempotency_conflict", "This operation input changed", 409);
       return launchRecord(prior, launch);
     }
+    const ctx = contextOrNull(input.sessionID);
+    if ((!ctx || !ctx.enabled) && !TRACKING_FIELDS.some((k) => input[k] !== undefined)) return launch(input);
+    if (!ctx || ctx.attempt) refuse("NOT_BOUND", "Tracked launches require the enrolled lead conversation", 403);
+    if (input.project && input.project !== ctx.projectSlug) refuse("not_found", "Request project not found", 404);
     const verified = await verifyRequestCall(listMessages, tool, input);
     if (input.resumeOperationId) {
       const original = journal.rows("dispatch").find((r) => r.operationId === input.resumeOperationId && r.input.sessionID === input.sessionID);
@@ -222,6 +221,7 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
       return launchRecord(original, launch);
     }
     let acceptedInput = input;
+    let continuationOperationId = null;
     const continues = input.continueJob || (tool === "delegate_send" ? input.id : null);
     if (continues) {
       if (!readJobs) refuse("unavailable", "Tracked continuation ownership couldn't be checked", 503);
@@ -229,15 +229,16 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
       if (!old?.requestTracking) refuse("NOT_BOUND", "That task isn't an owned finished request attempt", 403);
       const previous = [...journal.rows("dispatch"), ...journal.rows("resume")].find((r) => r.operationId === old.requestTracking.operationId);
       if (!previous) refuse("NOT_BOUND", "That task's request source is unavailable", 403);
+      continuationOperationId = old.requestTracking.operationId;
       const r = store.detail(old.requestTracking.request).request;
       if (!input.source && r.requestRevision !== old.requestTracking.requestRevision) refuse("REVISION_CONFLICT", "A newer revision exists. Open the latest request", 409);
       acceptedInput = { ...input, source: input.source ?? previous.acceptedInput?.source ?? previous.input?.source ?? store.resolvePending(previous.operationId).source, stage: input.stage ?? old.requestTracking.stage, requestId: old.requestTracking.request.requestId };
     }
-    const human = ctx.delivered.find((d) => d.userMessageId === acceptedInput.source?.userMessageId);
-    if (!human || !Number.isSafeInteger(verified.startedAt) || human.createdAt > verified.startedAt) refuse("REQUEST_REQUIRED", "Read request_context and select a human source delivered before this dispatch step");
-    const op = store.reserveOperation({ sessionId: input.sessionID, messageId: input.messageID, callId: input.callID, agent: input.agent || input.subagent_type || "general", stage: acceptedInput.stage, source: acceptedInput.source, requestId: acceptedInput.requestId, requestRevision: acceptedInput.requestRevision, inputEvidenceIds: acceptedInput.inputEvidenceIds, intent: { tool, input: publicInput(input) } });
-    const rec = { key, hash: digest({ tool, input }), operationId: op.operationId, tool, input, acceptedInput, verified };
-    journal.put("dispatch", key, rec);
+    const human = store.intake(acceptedInput.source?.userMessageId ?? "");
+    if (!human || human.enrollment_id !== ctx.enrollmentId || human.state !== "delivered" || !Number.isSafeInteger(verified.startedAt) || human.created_at > verified.startedAt) refuse("REQUEST_REQUIRED", "Read request_context and select a human source delivered before this dispatch step");
+    const facts = { key, hash: digest({ tool, input }), tool, input, acceptedInput, verified };
+    const op = store.reserveOperation({ sessionId: input.sessionID, messageId: input.messageID, callId: input.callID, agent: input.agent || input.subagent_type || "general", stage: acceptedInput.stage, source: acceptedInput.source, requestId: acceptedInput.requestId, requestRevision: acceptedInput.requestRevision, inputEvidenceIds: acceptedInput.inputEvidenceIds, continuationOperationId, dispatchRecord: facts, intent: { tool, input: publicInput(input) } });
+    const rec = { ...facts, operationId: op.operationId };
     return launchRecord(rec, launch);
   }
   function record(t, sourceKey, kind, summary, payload, at) {
@@ -275,7 +276,7 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     const evidence = input.evidence;
     const at = now();
     const t = { request: a.request, requestRevision: a.requestRevision, attemptId: a.attemptId };
-    const revision = ctx.eligible.evidence.find((e) => e.id === evidence?.revisionEvidenceId && e.kind === "revision");
+    const revision = evidence?.revisionEvidenceId ? store.scopedEvidence({ sessionId: input.sessionID, request: a.request, requestRevision: a.requestRevision, ids: [evidence.revisionEvidenceId] }).find((e) => e.kind === "revision") : null;
     let reply;
     if (input.kind === "review") {
       requireObject(evidence, ["revisionEvidenceId", "verdict", "findingTexts", "resolvedFindingEvidenceIds"]);
@@ -331,8 +332,7 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     }
     if (t.stage === "review") {
       const nomination = journal.get("review-nomination", t.attemptId);
-      const ctx = store.context({ sessionId: job.childSessionID });
-      const revision = ctx.eligible.evidence.find((e) => e.kind === "revision" && t.inputEvidenceIds.includes(e.id));
+      const revision = store.scopedEvidence({ sessionId: job.childSessionID, request: t.request, requestRevision: t.requestRevision, ids: t.inputEvidenceIds }).find((e) => e.kind === "revision");
       if (!revision) refuse("not_found", "The exact review input is unavailable", 404);
       let after;
       try { after = await cleanTree(prepared.directory); } catch (e) {
@@ -393,25 +393,34 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
       if (binding) journal.put("session-binding", successor, binding);
     },
     isDurablyAttached(sessionId) { return !!journal.get("session-binding", sessionId); },
-    async context(input) { await verifyRequestCall(listMessages, "request_context", input); return store.context({ sessionId: input.sessionID }); },
+    async context(input) { await verifyRequestCall(listMessages, "request_context", input); return store.context({ sessionId: input.sessionID, cursor: input.cursor }); },
     async reconcile({ launch = {} } = {}) {
+      const results = [];
       for (const rec of [...journal.rows("dispatch").map((r) => ({ ...r, family: "dispatch" })), ...journal.rows("resume").map((r) => ({ ...r, family: "resume" }))]) {
         if ((rec.reply && rec.reply.code !== "START_UNKNOWN") || owners.has(rec.operationId)) continue;
-        const op = store.resolvePending(rec.operationId);
-        if (["pending_binding", "prepared"].includes(op.status)) { if (launch[rec.tool]) await launchRecord(rec, launch[rec.tool]); continue; }
-        if (!["launching", "unknown"].includes(op.status) || !readJobs || !readPrompt || !readChild) continue;
-        const jobs = await readJobs(); // strict: a failed read cannot establish absence
-        const job = jobs.find((j) => j.id === op.jobId && j.inputHash === journal.operationHash(op.operationId) && j.requestTracking?.operationId === op.operationId && j.childSessionID === op.childSessionId && j.launch?.messageId === op.launchMessageId);
-        const [child, prompt] = await Promise.all([readChild(op.childSessionId), readPrompt(op.childSessionId, op.launchMessageId)]);
-        if (!job || child?.state !== "found" || prompt?.state !== "found") {
+        try {
+          const op = store.resolvePending(rec.operationId);
+          if (op.status === "never_started") { if (rec.family === "dispatch") await launchRecord(rec, launch[rec.tool]); continue; }
+          if (["pending_binding", "prepared"].includes(op.status)) { if (launch[rec.tool]) await launchRecord(rec, launch[rec.tool]); continue; }
+          if (!["launching", "unknown"].includes(op.status) || !readJobs || !readPrompt || !readChild) continue;
+          const jobs = await readJobs(); // strict: a failed read cannot establish absence
+          const job = jobs.find((j) => j.id === op.jobId && j.inputHash === journal.operationHash(op.operationId) && j.requestTracking?.operationId === op.operationId && j.childSessionID === op.childSessionId && j.launch?.messageId === op.launchMessageId);
+          const [child, prompt] = await Promise.all([readChild(op.childSessionId), readPrompt(op.childSessionId, op.launchMessageId)]);
+          if (!job || child?.state !== "found" || prompt?.state !== "found") {
+            if (op.status === "launching") store.transitionOperation(op.operationId, "unknown");
+            journal.put("launch-recovery", op.operationId, { state: "unknown", jobSeen: !!job, child: child?.state ?? "unknown", prompt: prompt?.state ?? "unknown", reason: "The exact launch couldn't be confirmed; no second job or prompt was started" });
+            continue;
+          }
           if (op.status === "launching") store.transitionOperation(op.operationId, "unknown");
-          journal.put("launch-recovery", op.operationId, { state: "unknown", jobSeen: !!job, child: child?.state ?? "unknown", prompt: prompt?.state ?? "unknown", reason: "The exact launch couldn't be confirmed; no second job or prompt was started" });
-          continue;
+          const started = store.transitionOperation(op.operationId, "started");
+          journal.put(rec.family, rec.key, { ...rec, reply: { ok: true, status: "started", ...started } });
+        } catch (e) {
+          const result = { operationId: rec.operationId, state: "unresolved", code: e.code ?? "unavailable", reason: "This operation couldn't be reconciled; no replacement was launched" };
+          journal.put("launch-recovery", rec.operationId, result);
+          results.push(result);
         }
-        if (op.status === "launching") store.transitionOperation(op.operationId, "unknown");
-        const started = store.transitionOperation(op.operationId, "started");
-        journal.put(rec.family, rec.key, { ...rec, reply: { ok: true, status: "started", ...started } });
       }
+      return results;
     },
     close() { journal.close(); },
   };

@@ -2621,7 +2621,10 @@ export function createAgentsEngine({
    */
   async function handoff(input) {
     if (!requestDelivery && TRACKING_FIELDS.some((k) => input?.[k] !== undefined)) return { ok: false, code: "unavailable", error: "Request-bound handoff isn't connected on this box" };
-    if (requestDelivery && !currentRequestLaunch()) return requestDelivery.dispatch({ tool: "agent_handoff", input, launch: handoff });
+    if (requestDelivery && !currentRequestLaunch()) return requestDelivery.dispatch({ tool: "agent_handoff", input, launch: launchHandoff });
+    return launchHandoff(input);
+  }
+  async function launchHandoff(input) {
     const b = {
       sessionID: typeof input?.sessionID === "string" ? input.sessionID : "",
       messageID: typeof input?.messageID === "string" ? input.messageID : "",
@@ -3089,7 +3092,10 @@ export function createAgentsEngine({
   /** `agent_start_task`: the conversation's agent starts (or continues) a task in a project. Refusals are RETURNED as sentences. */
   async function chatStart(input) {
     if (!requestDelivery && TRACKING_FIELDS.some((k) => input?.[k] !== undefined)) return { ok: false, code: "unavailable", error: "Request-bound tasks aren't connected on this box" };
-    if (requestDelivery && !currentRequestLaunch()) return requestDelivery.dispatch({ tool: "agent_start_task", input, launch: chatStart });
+    if (requestDelivery && !currentRequestLaunch()) return requestDelivery.dispatch({ tool: "agent_start_task", input, launch: launchChatStart });
+    return launchChatStart(input);
+  }
+  async function launchChatStart(input) {
     const b = {
       sessionID: typeof input?.sessionID === "string" ? input.sessionID : "",
       messageID: typeof input?.messageID === "string" ? input.messageID : "",

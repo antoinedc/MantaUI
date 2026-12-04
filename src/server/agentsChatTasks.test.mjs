@@ -15,6 +15,8 @@ import { CAP_ERROR } from "./delegate.mjs";
 import { MODES } from "../shared/autonomyShared.mjs";
 import { renderLearned } from "./agentLearning.mjs";
 import { fakeConfigWriter } from "./fixtures/agentConfigFake.mjs";
+import { createRequestStore } from "./requests/store.mjs";
+import { createRequestDelivery } from "./requests/delivery.mjs";
 
 const REAL_TEMPLATES = fileURLToPath(new URL("./agentTemplates", import.meta.url));
 const AGENT = (name, isolation = "worktree", extra = "") => `---\nname: ${name}\ndescription: Does ${name} things.\nisolation: ${isolation}\n${extra}---\nYou are ${name}.\n`;
@@ -201,6 +203,23 @@ function projectsCall(f, over = {}, msg = {}) {
   put(f, body, "agent_projects", Object.hasOwn(body, "offset") ? { offset: body.offset } : {}, msg);
   return body;
 }
+
+test("boot-registered specialist start launches exactly once outside pilot and after opt-out", async (t) => {
+  let delivery, dispatches = 0;
+  const f = await fixture({ requestDelivery: { dispatch: (input) => { assert.equal(++dispatches, 1, "dispatch must not re-enter itself"); return delivery.dispatch(input); } } });
+  const path = join(f.base, "requests.sqlite"), store = createRequestStore({ path });
+  delivery = createRequestDelivery({ store, path });
+  t.after(async () => { delivery.close(); store.close(); await f.cleanup(); });
+  for (const off of [false, true]) {
+    if (off) { store.enroll({ sessionId: SES, projectSlug: RONDA, enabled: true }); store.enroll({ sessionId: SES, projectSlug: RONDA, enabled: false }); }
+    dispatches = 0;
+    const before = f.world.records.length;
+    const result = await f.engine.chatStart(startCall(f));
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(f.world.records.length, before + 1);
+    assert.equal(store.list({}).requests.length, 0);
+  }
+});
 function put(f, body, tool, input, { agent = "agent-dev", providerID = "anthropic", modelID = "claude-sonnet-5-5", status = "running" } = {}) {
   const list = (f.world.messages[body.sessionID] ??= []);
   list.push({

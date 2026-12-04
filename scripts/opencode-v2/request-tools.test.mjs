@@ -36,6 +36,8 @@ test("real tool twins forward every tracking input and actual call identity; pen
   await allTools.find((tool) => tool.name === "request_context").execute({}, ctx);
   const url = new URL(calls.at(-1).url);
   assert.deepEqual(Object.fromEntries(url.searchParams), { sessionID: "caller", messageID: "message", callID: "actual-call" });
+  await allTools.find((tool) => tool.name === "request_context").execute({ cursor: "issued.signature" }, ctx);
+  assert.deepEqual(Object.fromEntries(new URL(calls.at(-1).url).searchParams), { sessionID: "caller", messageID: "message", callID: "actual-call", cursor: "issued.signature" });
   const evidence = { revisionEvidenceId: "ev_C2", verdict: "approved", findingTexts: [], resolvedFindingEvidenceIds: ["ev_C1_finding"] };
   await allTools.find((tool) => tool.name === "request_observe").execute({ attemptId: "att_issued", kind: "review", evidence }, ctx);
   assert.deepEqual(calls.at(-1).body, { attemptId: "att_issued", kind: "review", evidence, sessionID: "caller", messageID: "message", callID: "actual-call" });

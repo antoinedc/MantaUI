@@ -4,6 +4,7 @@ import { mintPromptId } from "../commandOrigins.mjs";
 import { createRequestStore } from "./store.mjs";
 import { RequestError, refuse, requireObject, requireString } from "./errors.mjs";
 import { checkedPacket, extractionInstruction, packetHash, parseExtraction } from "./extraction.mjs";
+import { isDeepStrictEqual } from "node:util";
 
 const relevant = new Set(["session.inbox.delivered", "session.inbox.cancelled", "session.step.ended", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"]);
 const noBackend = () => refuse("unavailable", "Request tracking is unavailable on this box", 503);
@@ -238,12 +239,13 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
     updateReceiptAvailability(id, availability, checkedAt) { return store.updateReceiptAvailability(id, availability, checkedAt); },
     receiptForRequest(input) { return store.receiptForRequest(input); },
     async agentContext(input) {
-      requireObject(input, ["sessionID", "messageID", "callID"]); for (const key of ["sessionID", "messageID", "callID"]) requireString(input[key], 200);
-      const context = store.context({ sessionId: input.sessionID });
+      requireObject(input, ["sessionID", "messageID", "callID", "cursor"], ["sessionID", "messageID", "callID"]); for (const key of ["sessionID", "messageID", "callID"]) requireString(input[key], 200);
+      if (input.cursor !== undefined) requireString(input.cursor, 4096);
+      const context = store.context({ sessionId: input.sessionID, cursor: input.cursor });
       if (!context.attempt && await classifySession(input.sessionID) !== "led") refuse("NOT_BOUND", "Only an enrolled lead or bound attempt can read request context", 403);
       const m = await oc.getMessage(input.sessionID, input.messageID);
       const part = m?.info?.role === "assistant" && m.parts?.find((p) => p.type === "tool" && p.tool === "request_context" && p.callID === input.callID && p.state?.status === "running");
-      if (!part || !part.state?.input || Object.keys(part.state.input).length) refuse("NOT_BOUND", "Couldn't verify this request_context invocation", 403);
+      if (!part || !isDeepStrictEqual(part.state?.input, input.cursor === undefined ? {} : { cursor: input.cursor })) refuse("NOT_BOUND", "Couldn't verify this request_context invocation", 403);
       return context;
     },
     adapter(name) { return adapters[name] ?? noBackend(); },

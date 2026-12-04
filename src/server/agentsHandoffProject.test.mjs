@@ -15,6 +15,8 @@ import { validateEntry, projectPatterns } from "./projectActions.mjs";
 import { MODES } from "../shared/autonomyShared.mjs";
 import { renderLearned } from "./agentLearning.mjs";
 import { fakeConfigWriter } from "./fixtures/agentConfigFake.mjs";
+import { createRequestStore } from "./requests/store.mjs";
+import { createRequestDelivery } from "./requests/delivery.mjs";
 
 const REAL_TEMPLATES = fileURLToPath(new URL("./agentTemplates", import.meta.url));
 const AGENT = (name, isolation = "worktree") => `---\nname: ${name}\ndescription: Does ${name} things.\nisolation: ${isolation}\n---\nYou are ${name}.\n`;
@@ -25,7 +27,7 @@ const RONDA = "ronda-0f9e8d7c6b";
 const MANTAUI = "mantaui-1a2b3c4d5e";
 const ATLAS = "atlas-2233445566";
 
-async function fixture({ makeDelegate, isGitRepo } = {}) {
+async function fixture({ makeDelegate, isGitRepo, requestDelivery } = {}) {
   const base = await mkdtemp(join(tmpdir(), "agents-handoff-project-"));
   const home = join(base, "home");
   const root = join(home, ".manta", "agents"); // where the box keeps them: inside Manta's own folders
@@ -83,6 +85,7 @@ async function fixture({ makeDelegate, isGitRepo } = {}) {
   };
   const config = { cfg: { agent: {} }, edits: [], reloads: 0 };
   const engine = createAgentsEngine({
+    requestDelivery,
     root,
     home,
     templatesDir,
@@ -149,6 +152,22 @@ const writeMemory = async (f) => {
   await writeFile(join(f.root, ".learned", "dev", `${RONDA}.md`), renderLearned([{ id: "lr_aaaaaaaa", rule: "RONDA-RULE use pnpm", createdAt: 1 }]));
   await writeFile(join(f.root, ".learned", "dev", `${MANTAUI}.md`), renderLearned([{ id: "lr_cccccccc", rule: "MANTAUI-RULE use npm", createdAt: 1 }]));
 };
+
+test("boot-registered handoff launches exactly once outside pilot and after opt-out", async (t) => {
+  let delivery, dispatches = 0;
+  const f = await fixture({ requestDelivery: { dispatch: (input) => { assert.equal(++dispatches, 1, "dispatch must not re-enter itself"); return delivery.dispatch(input); } } });
+  const path = join(f.base, "requests.sqlite"), store = createRequestStore({ path });
+  delivery = createRequestDelivery({ store, path });
+  t.after(async () => { delivery.close(); store.close(); await f.cleanup(); });
+  for (const off of [false, true]) {
+    if (off) { store.enroll({ sessionId: PROJ_SES, projectSlug: MANTAUI, enabled: true }); store.enroll({ sessionId: PROJ_SES, projectSlug: MANTAUI, enabled: false }); }
+    dispatches = 0;
+    const result = await f.engine.handoff(hCall(f, {}, PROJ_SES));
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(started(f).length, off ? 2 : 1);
+    assert.equal(store.list({}).requests.length, 0);
+  }
+});
 
 test("the lead's own conversation + a project: the task runs in that project's verified folder with that project's context", async () => {
   const f = await fixture();

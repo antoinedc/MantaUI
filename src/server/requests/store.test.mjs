@@ -122,6 +122,21 @@ function evidence(s, h, op, kind, sourceKey, payload = {}) {
   return s.recordEvidence({ request: h.ref, requestRevision: 1, attemptId: op.attemptId, kind, sourceKey, summary: `${kind} observed`, payload, observedAt: 1_000 });
 }
 
+test("child context serializes only owned slices of a shared human message with original offsets", (t) => {
+  const { store: s } = world(t);
+  s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true });
+  const text = "Make the mockup. Export PRIVATE-SIBLING CSV";
+  s.reserveHuman({ sessionId: "lead", messageId: "shared", text, createdAt: 1000 });
+  s.delivered({ sessionId: "lead", messageId: "shared", origin: "user" });
+  const a = { start: 0, end: 16, quote: "Make the mockup." }, b = { start: 17, end: text.length, quote: text.slice(17) };
+  s.classify({ sessionId: "lead", messageId: "shared", intents: [{ kind: "new", title: "Mockup", span: a }, { kind: "new", title: "CSV", span: b }] });
+  const op = reserve(s, { source: { userMessageId: "shared", ...b } });
+  const child = s.context({ sessionId: op.childSessionId });
+  assert.equal(child.delivered[0].text, b.quote);
+  assert.deepEqual(child.delivered[0].spans[0], { ...b, userMessageId: "shared", request: op.request, requestRevision: 1 });
+  assert.equal(JSON.stringify(child).includes(a.quote), false);
+});
+
 test("a bound child cannot read a sibling request's evidence, IDs, sources or attempts", (t) => {
   const { store: s } = world(t);
   s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true });
@@ -136,6 +151,7 @@ test("a bound child cannot read a sibling request's evidence, IDs, sources or at
   assert.ok(!JSON.stringify(context).includes(evB.id));
   assert.ok(!JSON.stringify(context).includes(opB.attemptId));
   assert.ok(!JSON.stringify(context).includes(b.ref.requestId));
+  assert.throws(() => s.scopedEvidence({ sessionId: opA.childSessionId, request: b.ref, requestRevision: 1, ids: [evB.id] }), { code: "not_found" });
 });
 
 test("review evidence follows its explicit revision inputs, not a sibling attempt in the same request", (t) => {
@@ -152,6 +168,7 @@ test("review evidence follows its explicit revision inputs, not a sibling attemp
   const context = s.context({ sessionId: fix.childSessionId });
   assert.deepEqual(new Set(context.eligible.evidence.map((r) => r.id)), new Set([finding.id, c1.id]));
   assert.ok(!JSON.stringify(context).includes(unrelated.id));
+  assert.throws(() => s.scopedEvidence({ sessionId: fix.childSessionId, request: h.ref, requestRevision: 1, ids: [unrelated.id] }), { code: "not_found" });
 });
 
 test("an old child retains its own ask revision and cannot learn the revised source", (t) => {
@@ -191,7 +208,7 @@ test("the resumed lead can select C1 findings, fix inputs and explicit C2 resolu
   const source = context.requests[0].sourceSpans[0];
   const dev2 = s.reserveOperation({ sessionId: "resumed-lead", messageId: "assistant-2", callId: "fix", agent: "dev", stage: "develop", source, inputEvidenceIds: [inputReview.id, open.id] });
   const c2 = evidence(s, h, dev2, "revision", "c2", { treeSha: "2".repeat(40), dirty: false }); finish(s, dev2);
-  const review2op = s.reserveOperation({ sessionId: "resumed-lead", messageId: "assistant-3", callId: "re-review", agent: "reviewer", stage: "review", source, inputEvidenceIds: [c2.id] });
+  const review2op = s.reserveOperation({ sessionId: "resumed-lead", messageId: "assistant-3", callId: "re-review", agent: "reviewer", stage: "review", source, inputEvidenceIds: [c2.id, inputReview.id] });
   const review2 = evidence(s, h, review2op, "review", "review-c2", { revisionEvidenceId: c2.id, reviewedTreeShaBefore: "2".repeat(40), reviewedTreeShaAfter: "2".repeat(40), verdict: "approved", findingEvidenceIds: [], resolvedFindingEvidenceIds: [open.id] });
   s = w.reopen();
   const after = s.context({ sessionId: "resumed-lead" });
@@ -213,7 +230,7 @@ test("a C2 review cannot close a same-request finding that was not an input to i
   const r1 = evidence(s, h, review, "review", "r1", { revisionEvidenceId: c1.id, reviewedTreeShaBefore: "1".repeat(40), reviewedTreeShaAfter: "1".repeat(40), verdict: "changes-required", findingEvidenceIds: [f1.id, f2.id] }); finish(s, review);
   const fix = reserve(s, h, "dev", "develop", [f1.id, r1.id], "fix");
   const c2 = evidence(s, h, fix, "revision", "c2", { treeSha: "2".repeat(40), dirty: false }); finish(s, fix);
-  const r2 = reserve(s, h, "reviewer", "review", [c2.id], "r2");
+  const r2 = reserve(s, h, "reviewer", "review", [c2.id, r1.id], "r2");
   assert.throws(() => evidence(s, h, r2, "review", "bad-resolution", { revisionEvidenceId: c2.id, reviewedTreeShaBefore: "2".repeat(40), reviewedTreeShaAfter: "2".repeat(40), verdict: "approved", findingEvidenceIds: [], resolvedFindingEvidenceIds: [f2.id] }), { code: "not_found" });
   assert.ok(s.context({ sessionId: "lead" }).eligible.findings.every((f) => f.status === "open"));
 });

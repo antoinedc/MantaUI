@@ -7,7 +7,7 @@ import { dirname } from "node:path";
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { statePath } from "../../shared/paths.mjs";
 import { SLUG_RE } from "../knowledge/identity.mjs";
-import { refuse, requireObject, requireString } from "./errors.mjs";
+import { RequestError, refuse, requireObject, requireString } from "./errors.mjs";
 
 export const REQUEST_SCHEMA_VERSION = 1;
 const STAGES = ["design", "develop", "review", "deploy", "verify"];
@@ -67,7 +67,8 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
       d.prepare("SELECT revision,cursor_key FROM meta WHERE id=1").get();
       // Additive pilot tables: existing v1 checkpoint stores converge on first
       // open. Never touch the OpenCode database or reset an existing journal.
-      d.exec(`CREATE TABLE IF NOT EXISTS request_tracking (enrollment_id TEXT PRIMARY KEY, state TEXT NOT NULL, message TEXT);
+      d.exec(`CREATE TABLE IF NOT EXISTS request_delivery (kind TEXT NOT NULL,id TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(kind,id));
+        CREATE TABLE IF NOT EXISTS request_tracking (enrollment_id TEXT PRIMARY KEY, state TEXT NOT NULL, message TEXT);
         CREATE TABLE IF NOT EXISTS request_checkpoint (session_id TEXT PRIMARY KEY, bookmark TEXT, coverage TEXT NOT NULL DEFAULT 'current');
         CREATE TABLE IF NOT EXISTS request_intake_fact (message_id TEXT PRIMARY KEY, positive_user INTEGER NOT NULL DEFAULT 0, acceptance TEXT NOT NULL DEFAULT 'reserved');
         CREATE TABLE IF NOT EXISTS request_extraction (job_key TEXT PRIMARY KEY, enrollment_id TEXT NOT NULL, kind TEXT NOT NULL, source_id TEXT NOT NULL, input TEXT NOT NULL, output TEXT, attempts INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL DEFAULT 0, done INTEGER NOT NULL DEFAULT 0);
@@ -208,9 +209,14 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
   function bind(o, r) {
     const intent = parse(o.intent);
     if ((intent.requestId && intent.requestId !== r.id) || (intent.requestRevision && intent.requestRevision !== r.revision)) refuse("REVISION_CONFLICT", "A newer revision exists. Open the latest request", 409);
-    evidenceOf(r, intent.inputEvidenceIds ?? []);
+    const inputs = evidenceOf(r, intent.inputEvidenceIds ?? []);
     const other = get(`SELECT id FROM operation WHERE id<>? AND request_id=? AND request_revision=? AND stage=? AND agent=? AND status IN ('prepared','launching','started','unknown')`, o.id, r.id, r.revision, o.stage, o.agent);
     if (other) refuse("OPERATION_PENDING", "This request already has a pending operation", 409);
+    const ended = all("SELECT o.id,a.inputs FROM operation o JOIN attempt a ON a.id=o.attempt_id WHERE o.request_id=? AND o.request_revision=? AND o.stage=? AND o.agent=? AND o.status='terminal'", r.id, r.revision, o.stage, o.agent);
+    if (ended.length && !ended.some((p) => p.id === intent.continuationOperationId)) {
+      const used = new Set(ended.flatMap((p) => parse(p.inputs)));
+      if (!inputs.some((ev) => ["finding", "review"].includes(ev.kind) && !used.has(ev.id))) refuse("ROUND_REQUIRED", "This work already finished; name its owned continuation or new supporting finding/review evidence", 409);
+    }
     const attemptId = mint("att"), child = mint("ses");
     run("INSERT INTO attempt VALUES (?,?,?,?,?,?,?,?,?)", attemptId, o.id, r.id, r.revision, child, o.stage, o.agent, json(intent.inputEvidenceIds ?? []), "prepared");
     run("INSERT OR IGNORE INTO request_journal(request_id,type,item_id) VALUES (?,'attempt',?)", r.id, attemptId);
@@ -261,6 +267,14 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
     if (!a) refuse("not_found", "Request context not found", 404);
     const r = get("SELECT * FROM request WHERE id=?", a.request_id);
     return { enrollment: get("SELECT * FROM enrollment WHERE id=?", r.enrollment_id), attempt: a };
+  }
+  function visibleEvidence(e, own, before = Number.MAX_SAFE_INTEGER, limit = 21) {
+    return own ? all(`WITH RECURSIVE visible(id) AS (
+      SELECT value FROM json_each(?) UNION SELECT id FROM evidence WHERE attempt_id=?
+      UNION SELECT er.referenced_id FROM evidence_ref er JOIN visible v ON v.id=er.evidence_id
+    ) SELECT ev.* FROM evidence ev JOIN visible v ON v.id=ev.id
+      WHERE ev.request_id=? AND ev.request_revision=? AND ev.seq<? ORDER BY ev.seq DESC LIMIT ?`, own.inputs, own.id, own.request_id, own.request_revision, before, limit)
+      : all("SELECT ev.* FROM evidence ev JOIN request r ON r.id=ev.request_id WHERE r.enrollment_id=? AND ev.seq<? ORDER BY ev.seq DESC LIMIT ?", e.id, before, limit);
   }
   function signCursor(payload) {
     const body = Buffer.from(json(payload)).toString("base64url");
@@ -428,6 +442,12 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
           run("UPDATE enrollment SET enabled=?,since_at=? WHERE id=?", Number(on), e.since_at, e.id);
         }
         if (!on) {
+          // Opt-out is a durable cancellation, not a transient flush predicate.
+          // This lives in the enrollment transaction so even off/on between two
+          // reads (or a process stop) cannot resurrect the queued event.
+          run(`UPDATE request_delivery SET data=json_set(data,'$.state','suppressed')
+            WHERE kind='notification' AND json_extract(data,'$.state') IN ('pending','sending','send_unknown')
+            AND json_extract(data,'$.request.requestId') IN (SELECT id FROM request WHERE enrollment_id=?)`, e.id);
           run("UPDATE operation SET status='never_started' WHERE enrollment_id=? AND status='pending_binding'", e.id);
           run("UPDATE source SET state='cancelled' WHERE enrollment_id=? AND classification IS NULL AND state<>'cancelled'", e.id);
         }
@@ -588,8 +608,23 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
         return evidenceRead(get("SELECT * FROM evidence WHERE id=?", id));
       });
     },
-    context({ sessionId }) {
+    scopedEvidence({ sessionId, request, requestRevision, ids }) {
+      const { enrollment: e, attempt: own } = scoped(sessionId), r = selected(request);
+      if (r.enrollment_id !== e.id || own && (own.request_id !== r.id || own.request_revision !== requestRevision)) refuse("not_found", "Evidence not found", 404);
+      if (!Array.isArray(ids) || ids.length > 50 || new Set(ids).size !== ids.length) refuse("invalid_input", "Invalid evidence selection");
+      return ids.map((id) => {
+        const ev = get("SELECT * FROM evidence WHERE id=? AND request_id=? AND request_revision=?", id, r.id, requestRevision);
+        if (!ev || own && !get(`WITH RECURSIVE visible(id) AS (
+          SELECT value FROM json_each(?) UNION SELECT id FROM evidence WHERE attempt_id=?
+          UNION SELECT er.referenced_id FROM evidence_ref er JOIN visible v ON v.id=er.evidence_id
+        ) SELECT 1 FROM visible WHERE id=?`, own.inputs, own.id, id)) refuse("not_found", "Evidence not found in the scoped context", 404);
+        return evidenceRead(ev);
+      });
+    },
+    context({ sessionId, cursor = null }) {
       const { enrollment: e, attempt: own } = scoped(sessionId);
+      const filter = canonical(["context", sessionId, e.id, own?.id ?? null]);
+      const page = pageCursor(cursor, filter, 20);
       const requests = own ? all("SELECT r.id,r.project_slug,rr.revision,rr.title FROM request r JOIN request_revision rr ON rr.request_id=r.id WHERE r.id=? AND rr.revision=?", own.request_id, own.request_revision) : all("SELECT * FROM request WHERE enrollment_id=? ORDER BY updated_at DESC,id LIMIT 21", e.id);
       const sources = own
         ? all("SELECT * FROM source WHERE message_id IN (SELECT value FROM json_each(?)) ORDER BY created_at DESC,message_id", json(requestSpans(own.request_id, own.request_revision, true).map((s) => s.userMessageId)))
@@ -607,25 +642,26 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
         }
         return out;
       };
-      const eligibleRequests = bounded(requests.map((r) => ({ request: refOf(r), requestRevision: r.revision, title: r.title, sourceSpans: requestSpans(r.id, own?.request_revision ?? r.revision) })));
-      const evidenceRows = own
-        ? all(`WITH RECURSIVE visible(id) AS (
-            SELECT value FROM json_each(?)
-            UNION SELECT id FROM evidence WHERE attempt_id=?
-            UNION SELECT er.referenced_id FROM evidence_ref er JOIN visible v ON v.id=er.evidence_id
-          ) SELECT ev.* FROM evidence ev JOIN visible v ON v.id=ev.id
-          WHERE ev.request_id=? AND ev.request_revision=? ORDER BY ev.seq DESC LIMIT 21`, own.inputs, own.id, own.request_id, own.request_revision)
-        : all("SELECT ev.* FROM evidence ev JOIN request r ON r.id=ev.request_id WHERE r.enrollment_id=? ORDER BY ev.seq DESC LIMIT 21", e.id);
+      const evidenceRows = visibleEvidence(e, own, page.last || Number.MAX_SAFE_INTEGER);
       if (evidenceRows.length > 20) partial = true;
+      // Page evidence first so busy source/request lists cannot starve the
+      // continuation stream. Oversized evidence fails loudly.
       const evidence = bounded(evidenceRows.map(evidenceRead));
+      if (evidenceRows.length && !evidence.length) refuse("unavailable", "This evidence is too large for request context", 503);
+      const eligibleRequests = bounded(requests.map((r) => ({ request: refOf(r), requestRevision: r.revision, title: r.title, sourceSpans: requestSpans(r.id, own?.request_revision ?? r.revision, Boolean(own)) })));
       return {
-        v: 1, projectionRevision: watermark(), asOf: now(), enrollmentId: e.id, projectSlug: e.project_slug, enabled: Boolean(e.enabled),
-        delivered: bounded(sources.map((s) => { const intents = s.classification ? resolvedIntents(s).filter((i) => !own || i.requestId === own.request_id && i.requestRevision === own.request_revision) : []; return { userMessageId: s.message_id, text: s.text, createdAt: s.created_at, classification: !s.classification ? "pending" : intents.some((i) => i.kind === "uncertain" && !i.requestId) ? "uncertain" : "resolved", spans: intents.map((i) => ({ ...i.span, request: i.requestId ? { projectSlug: e.project_slug, requestId: i.requestId } : null, requestRevision: i.requestRevision })) }; })),
+        v: 1, projectionRevision: page.revision, asOf: page.asOf, enrollmentId: e.id, projectSlug: e.project_slug, enabled: Boolean(e.enabled),
+        nextCursor: evidence.length < evidenceRows.length && evidence.length ? signCursor({ ...page, v: 1, filter, limit: 20, last: evidence.at(-1).sequence }) : null,
+        delivered: bounded(sources.flatMap((s) => {
+          if (own) return requestSpans(own.request_id, own.request_revision, true).filter((span) => span.userMessageId === s.message_id).map((span) => ({ userMessageId: s.message_id, text: s.text.slice(span.start, span.end), createdAt: s.created_at, classification: "resolved", spans: [{ ...span, request: { projectSlug: e.project_slug, requestId: own.request_id }, requestRevision: own.request_revision }] }));
+          const intents = s.classification ? resolvedIntents(s) : [];
+          return [{ userMessageId: s.message_id, text: s.text, createdAt: s.created_at, classification: !s.classification ? "pending" : intents.some((i) => i.kind === "uncertain" && !i.requestId) ? "uncertain" : "resolved", spans: intents.map((i) => ({ ...i.span, request: i.requestId ? { projectSlug: e.project_slug, requestId: i.requestId } : null, requestRevision: i.requestRevision })) }];
+        })),
         requests: eligibleRequests, operations: bounded(operations.map(operation)), attempt: own ? attemptRead(own) : null,
         eligible: { revisions: bounded(evidence.filter((ev) => ev.kind === "revision")), attempts: bounded(attempts.map(attemptRead)), evidence, findings: bounded(evidence.filter((ev) => ev.kind === "finding")) }, partial,
       };
     },
-    reserveOperation({ sessionId, messageId, callId, agent, stage, source, inputEvidenceIds = [], requestId, requestRevision, intent = {} }) {
+    reserveOperation({ sessionId, messageId, callId, agent, stage, source, inputEvidenceIds = [], requestId, requestRevision, continuationOperationId = null, dispatchRecord = null, intent = {} }) {
       requireString(agent, 100);
       if (!STAGES.includes(stage)) refuse("REQUEST_REQUIRED", "Call request_context and pass source and stage");
       requireString(messageId, 200); requireString(callId, 200);
@@ -634,7 +670,7 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
       return tx(() => {
         const e = enrollmentOf(sessionId);
         if (!e) refuse("not_enrolled", "Conversation isn't enrolled", 403);
-        const full = { agent, stage, source, inputEvidenceIds, requestId: requestId ?? null, requestRevision: requestRevision ?? null, intent };
+        const full = { agent, stage, source, inputEvidenceIds, requestId: requestId ?? null, requestRevision: requestRevision ?? null, ...(continuationOperationId ? { continuationOperationId } : {}), intent };
         const key = json([sessionId, messageId, callId]);
         const h = hash(full);
         const prior = get("SELECT * FROM operation WHERE producer_key=?", key);
@@ -649,7 +685,9 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
         const id = mint("op");
         run("INSERT INTO operation (id,producer_key,input_hash,enrollment_id,source_span,intent,agent,stage,status) VALUES (?,?,?,?,?,?,?,?,?)", id, key, h, e.id, json(source), json(full), agent, stage, "pending_binding");
         const o = get("SELECT * FROM operation WHERE id=?", id);
-        return r ? bind(o, r) : operation(o);
+        const result = r ? bind(o, r) : operation(o);
+        if (dispatchRecord) run("INSERT INTO request_delivery VALUES ('dispatch',?,?)", dispatchRecord.key, json({ ...dispatchRecord, operationId: id }));
+        return result;
       });
     },
     resolvePending(operationId) {
@@ -657,9 +695,17 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
         const o = get("SELECT * FROM operation WHERE id=?", operationId);
         if (!o) refuse("not_found", "Operation not found", 404);
         if (o.status !== "pending_binding") return operation(o);
-        const e = get("SELECT * FROM enrollment WHERE id=?", o.enrollment_id); enabled(e);
-        const r = resolveSource(e, parse(o.source_span));
-        return r ? bind(o, r) : operation(o);
+        try {
+          const e = get("SELECT * FROM enrollment WHERE id=?", o.enrollment_id); enabled(e);
+          const r = resolveSource(e, parse(o.source_span));
+          return r ? bind(o, r) : operation(o);
+        } catch (e) {
+          if (!(e instanceof RequestError) || !["SOURCE_AMBIGUOUS", "REVISION_CONFLICT", "OPERATION_PENDING", "ROUND_REQUIRED", "not_enrolled", "not_found"].includes(e.code)) throw e;
+          const refusal = { ok: false, code: e.code, error: e.message, launchState: "never_started", operationId };
+          run("UPDATE operation SET status='never_started' WHERE id=?", o.id);
+          run("INSERT OR REPLACE INTO request_delivery VALUES ('dispatch-refusal',?,?)", o.id, json(refusal));
+          return operation(get("SELECT * FROM operation WHERE id=?", o.id));
+        }
       });
     },
     transitionOperation(operationId, status) {

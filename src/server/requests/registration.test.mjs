@@ -8,6 +8,33 @@ import { createRequestsEngine } from "./engine.mjs";
 import { registerRequestDelivery } from "./registration.mjs";
 import { createRequestsRoute } from "./routes.mjs";
 import { createServer } from "node:http";
+import { createRequestNotifications } from "./notifications.mjs";
+
+test("enrollment opt-out durably cancels queued completion before any read or flush, including reenrollment", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "request-opt-out-")), path = join(root, "state.sqlite");
+  let store = createRequestStore({ path, now: () => 1 });
+  let core = createRequestsEngine({ store, classifySession: async () => "led", registry: { get: async (slug) => ({ slug }) } });
+  let registration = registerRequestDelivery({ core, path, oc: {}, delegate: {} });
+  t.after(async () => { registration.close(); core.stop(); store.close(); await rm(root, { recursive: true, force: true }); });
+  const projectSlug = "pilot-1234567890";
+  await core.enroll({ sessionId: "lead", projectSlug, enabled: true, mutationId: "on" }); await core.idle();
+  store.reserveHuman({ sessionId: "lead", messageId: "h", text: "Build", createdAt: 1 }); store.delivered({ sessionId: "lead", messageId: "h", origin: "user" });
+  const [i] = store.classify({ sessionId: "lead", messageId: "h", intents: [{ kind: "new", title: "Build", span: { start: 0, end: 5, quote: "Build" } }] });
+  const request = { projectSlug, requestId: i.requestId };
+  const facts = { request, requestRevision: 1, targetId: "fixture", verificationEvidenceId: "verified", checkedAt: 1, enabled: true, verified: true, notifyPolicy: { enabled: true, sourceVerified: true, requestRevision: 1, targetId: "fixture", condition: "verified" } };
+  let sends = 0;
+  let notifications = createRequestNotifications({ journal: registration.delivery.journal, current: () => facts, send: async () => { sends++; return { state: "accepted" }; } });
+  const pending = notifications.commit(facts); assert.equal(pending.state, "pending");
+  await core.enroll({ sessionId: "lead", projectSlug, enabled: false, mutationId: "off" });
+  await core.enroll({ sessionId: "lead", projectSlug, enabled: true, mutationId: "again" }); await core.idle();
+  registration.close(); core.stop(); store.close();
+  store = createRequestStore({ path, now: () => 1 }); core = createRequestsEngine({ store }); registration = registerRequestDelivery({ core, path, oc: {}, delegate: {} });
+  notifications = createRequestNotifications({ journal: registration.delivery.journal, current: () => facts, send: async () => { sends++; return { state: "accepted" }; } });
+  await notifications.flush();
+  assert.equal(notifications.read(facts).state, "suppressed");
+  assert.equal(notifications.read(facts).eventId, pending.eventId);
+  assert.equal(sends, 0);
+});
 
 test("additive delivery registration keeps sibling artifacts and routes fixed fixture prepare through the core router", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "request-registration-"));
