@@ -8,7 +8,7 @@ import type { AgentConversation } from "../shared/types";
 import { dotFor } from "./rowStatus";
 import type { WindowStatusUI } from "./store";
 
-/** How many of an agent's conversations its sidebar rows list (the newest); the rest are one click away on its profile. */
+/** How many of an agent's conversations its sidebar rows list (the newest); "All N conversations" expands the rest inline. */
 export const SIDEBAR_CONVERSATIONS = 3;
 
 // ---- the project label (derived from the tasks a conversation started; never set by hand) ----
