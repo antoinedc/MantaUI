@@ -15,7 +15,7 @@ test("real tool twins forward every tracking input and actual call identity; pen
   t.after(async () => { globalThis.fetch = originalFetch; await tree.cleanup(); await v1.cleanup(); });
   const calls = [];
   globalThis.fetch = async (url, init) => { calls.push({ url: String(url), body: init?.body ? JSON.parse(init.body) : null }); return Response.json({ ok: true, status: "pending_binding", operationId: "op_issued" }); };
-  const tracking = { source: { userMessageId: "human", start: 0, end: 4, quote: "Sort" }, requestId: "req_issued", requestRevision: 1, stage: "review", inputEvidenceIds: ["ev_revision"], resumeOperationId: "op_issued" };
+  const tracking = { source: { userMessageId: "human", start: 0, end: 4, quote: "Sort" }, requestId: "req_issued", requestRevision: 1, inputEvidenceIds: ["ev_revision"], resumeOperationId: "op_issued" };
   const ctx = { sessionID: "caller", messageID: "message", callID: "actual-call", directory: "/synthetic" };
   for (const [name, args] of [["delegate", { prompt: "Review", ...tracking }], ["delegate_send", { id: "job_issued", prompt: "Fix", ...tracking }]]) {
     for (const tool of [v1.tools[name], allTools.find((tool) => tool.name === name)]) {
@@ -41,4 +41,21 @@ test("real tool twins forward every tracking input and actual call identity; pen
   const evidence = { revisionEvidenceId: "ev_C2", verdict: "approved", findingTexts: [], resolvedFindingEvidenceIds: ["ev_C1_finding"] };
   await allTools.find((tool) => tool.name === "request_observe").execute({ attemptId: "att_issued", kind: "review", evidence }, ctx);
   assert.deepEqual(calls.at(-1).body, { attemptId: "att_issued", kind: "review", evidence, sessionID: "caller", messageID: "message", callID: "actual-call" });
+});
+
+test("no tool offers a workflow stage, and no tool text assumes one", async (t) => {
+  const tree = await transpileTree(fileURLToPath(new URL("../../docs/opencode-plugins-v2/manta", import.meta.url)));
+  const { allTools } = await import(pathToFileURL(join(tree.dir, "tools", "index.mjs")).href);
+  const v1 = await loadV1Tools();
+  t.after(async () => { await tree.cleanup(); await v1.cleanup(); });
+  const tracked = ["delegate", "delegate_send", "agent_handoff", "agent_start_task"];
+  for (const name of tracked) {
+    const twin = allTools.find((tool) => tool.name === name);
+    assert.ok(twin.input.properties.inputEvidenceIds, `${name} still takes scoped inputs`);
+    assert.equal("stage" in twin.input.properties, false, `${name} (V2) has no stage parameter`);
+    if (v1.tools[name]) assert.equal("stage" in v1.tools[name].args, false, `${name} (V1) has no stage parameter`);
+  }
+  for (const tool of allTools) {
+    assert.doesNotMatch(JSON.stringify(tool.input) + tool.description, /default develop|review for a reviewer|\bstage\b/i, `${tool.name} states no workflow assumption`);
+  }
 });

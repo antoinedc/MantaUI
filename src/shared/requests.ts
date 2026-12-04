@@ -16,7 +16,7 @@ export interface RequestAnswer {
   observedAt: number; recordedAt: number; artifacts: RequestArtifact[]; coverage?: "answer" | "partial";
 }
 export interface RequestAttempt {
-  attemptId: string; operationId: string; requestRevision: number; stage: string;
+  attemptId: string; operationId: string; requestRevision: number;
   actor: "agent" | "fixture-operator" | "fixture-verifier"; status: string; jobId: string | null; sourceAvailable: boolean; revisionEvidenceId: string | null;
 }
 export interface RequestDelivery {

@@ -14,7 +14,7 @@ async function world(t) {
   store.reserveHuman({ sessionId: "lead", messageId: "human", text: "Build the seeded table", createdAt: 10 });
   store.delivered({ sessionId: "lead", messageId: "human", origin: "user" });
   const source = { userMessageId: "human", start: 0, end: 22, quote: "Build the seeded table" };
-  const args = { agent: "dev", title: "Sort table", brief: "Implement both directions", source, stage: "develop" };
+  const args = { agent: "dev", title: "Sort table", brief: "Implement both directions", source };
   const body = { ...args, sessionID: "lead", messageID: "assistant", callID: "call" };
   const messages = [{ info: { id: "assistant", role: "assistant", agent: "build" }, parts: [{ type: "tool", tool: "agent_handoff", callID: "call", state: { status: "running", input: args, time: { start: 11 } } }] }];
   const warnings = [];
@@ -50,16 +50,17 @@ test("a pending classification never holds a launch: it attaches to an implicit 
   await assert.rejects(w.delivery.dispatch({ tool: "agent_handoff", input: { ...w.body, brief: "Changed" }, launch: trackedLaunch(c) }), /input|call/i);
 });
 
-test("missing source and stage attach to the latest ask with the default stage", async (t) => {
+test("a launch with no source attaches to the latest ask; no stage is asked for or recorded", async (t) => {
   const w = await world(t); w.classify();
   const c = counter();
-  const { source: _s, stage: _st, ...args } = w.args;
+  const { source: _s, ...args } = w.args;
   const result = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, args, "no-source"), launch: trackedLaunch(c) });
   assert.equal(result.ok, true, JSON.stringify(result));
-  assert.equal(result.stage, "develop");
+  assert.equal("stage" in result, false, "the reply carries no stage");
+  assert.equal("stage" in w.store.context({ sessionId: "lead" }).operations[0], false, "the operation carries no stage");
   assert.equal(result.request.requestId, w.store.readList({ sessionId: "lead" }).requests[0].request.requestId);
   const review = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...args, agent: "reviewer", title: "Review it" }, "reviewer"), launch: trackedLaunch(c) });
-  assert.equal(c.inputs.length, 2, "a review without its revision evidence still starts");
+  assert.equal(c.inputs.length, 2, "an agent whose name says review is launched like any other, without a revision input");
   assert.ok(review.ok);
 });
 
@@ -85,12 +86,12 @@ test("a stale revision, a pre-enrollment source and a cross-project target all a
   const stale = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, requestRevision: 1 }, "stale"), launch: trackedLaunch(c) });
   assert.equal(stale.status, "started", JSON.stringify(stale));
   assert.equal(stale.requestRevision, 2, "a revision conflict attaches to the latest revision");
-  const before = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, title: "Old ask", stage: "design", source: { userMessageId: "before-enrollment", start: 0, end: 3, quote: "old" } }, "pre-enrollment"), launch: trackedLaunch(c) });
+  const before = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, title: "Old ask", source: { userMessageId: "before-enrollment", start: 0, end: 3, quote: "old" } }, "pre-enrollment"), launch: trackedLaunch(c) });
   assert.equal(before.ok, true, JSON.stringify(before));
-  const cross = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, title: "In another project", project: "other-0123456789", stage: "verify" }, "cross"), launch: trackedLaunch(c) });
+  const cross = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, title: "In another project", project: "other-0123456789" }, "cross"), launch: trackedLaunch(c) });
   assert.equal(cross.ok, true, JSON.stringify(cross));
   assert.equal(c.inputs.length, 3);
-  const crossDesign = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, title: "Cross design", project: "other-0123456789", stage: "deploy", agent: "ops" }, "cross-2"), launch: trackedLaunch(c) });
+  const crossDesign = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, title: "Cross design", project: "other-0123456789", agent: "ops" }, "cross-2"), launch: trackedLaunch(c) });
   assert.equal(crossDesign.ok, true);
   const attached = w.delivery.journal.rows("dispatch").find((r) => r.input.callID === "cross-2");
   assert.ok(attached, "the cross-project handoff is tracked");
@@ -119,9 +120,9 @@ test("nothing to attach, an untracked conversation or a failing store: the work 
   const replay = await w.delivery.dispatch({ tool: "agent_handoff", input: body, launch: trackedLaunch(c) });
   assert.equal(c.inputs.length, 1, "an untracked launch replays without a second launch");
   assert.equal(replay.tracking.state, "untracked");
-  const stranger = await w.delivery.dispatch({ tool: "delegate", input: { sessionID: "stranger", messageID: "m", callID: "c", prompt: "x", source: w.args.source, stage: "develop" }, launch: trackedLaunch(c) });
+  const stranger = await w.delivery.dispatch({ tool: "delegate", input: { sessionID: "stranger", messageID: "m", callID: "c", prompt: "x", source: w.args.source }, launch: trackedLaunch(c) });
   assert.equal(stranger.ok, true);
-  assert.equal(c.inputs.at(-1).stage, undefined);
+  assert.equal(c.inputs.at(-1).source, undefined, "an untracked launch drops the tracking fields");
   w.store.context = () => { throw new Error("database is locked"); };
   const broken = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, title: "Broken store" }, "broken"), launch: trackedLaunch(c) });
   assert.equal(broken.ok, true);
@@ -250,7 +251,7 @@ function reopenDelivery(t, root) {
 test("a reservation left waiting by an older build launches once when it binds, and a live replay never waits", async (t) => {
   const w = await world(t);
   const facts = { key: JSON.stringify(["lead", "assistant", "call"]), hash: null, tool: "agent_handoff", input: w.body, acceptedInput: w.body, verified: {} };
-  const pending = w.store.reserveOperation({ sessionId: "lead", messageId: "assistant", callId: "call", agent: "dev", stage: "develop", source: w.args.source, dispatchRecord: facts, intent: { tool: "agent_handoff" } });
+  const pending = w.store.reserveOperation({ sessionId: "lead", messageId: "assistant", callId: "call", agent: "dev", source: w.args.source, dispatchRecord: facts, intent: { tool: "agent_handoff" } });
   assert.equal(pending.status, "pending_binding");
   w.classify();
   let launches = 0;

@@ -11,7 +11,7 @@ export type Answer = {
   observedAt: number; recordedAt: number; artifacts: Artifact[];
 };
 export type Attempt = {
-  attemptId: string; operationId: string; requestRevision: number; stage: string; actor: string;
+  attemptId: string; operationId: string; requestRevision: number; actor: string;
   status: string; jobId: string | null; sourceAvailable: boolean; revisionEvidenceId: string | null;
 };
 export type Delivery = {
@@ -36,7 +36,7 @@ export type JournalItem = {
   type: "evidence" | "attempt"; sequence: number;
   item: {
     id?: string; requestRevision: number; attemptId?: string;
-    kind?: string; stage?: string; actor?: string; agent?: string; status?: string; summary?: string; availability?: string;
+    kind?: string; actor?: string; agent?: string; status?: string; summary?: string; availability?: string;
     sourceCreatedAt?: number | null; sourceCompletedAt?: number | null; observedAt?: number; recordedAt?: number;
     sourceAvailable?: boolean; payload?: Record<string, unknown>;
   };

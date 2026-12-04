@@ -9,8 +9,7 @@ import { statePath } from "../../shared/paths.mjs";
 import { SLUG_RE } from "../knowledge/identity.mjs";
 import { RequestError, refuse, requireObject, requireString } from "./errors.mjs";
 
-export const REQUEST_SCHEMA_VERSION = 1;
-const STAGES = ["design", "develop", "review", "deploy", "verify"];
+export const REQUEST_SCHEMA_VERSION = 2;
 const json = JSON.stringify;
 const parse = (value) => JSON.parse(value);
 const hash = (value) => createHash("sha256").update(canonical(value)).digest("hex");
@@ -52,17 +51,28 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
           CREATE TABLE request (id TEXT PRIMARY KEY, enrollment_id TEXT NOT NULL REFERENCES enrollment(id), project_slug TEXT NOT NULL, revision INTEGER NOT NULL, record_revision INTEGER NOT NULL, title TEXT NOT NULL, objective TEXT NOT NULL, source_span TEXT NOT NULL, source_session TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
           CREATE INDEX request_enrollment ON request(enrollment_id, updated_at DESC, id);
           CREATE TABLE request_revision (request_id TEXT NOT NULL REFERENCES request(id), revision INTEGER NOT NULL, source_span TEXT NOT NULL, source_session TEXT NOT NULL, title TEXT NOT NULL, objective TEXT NOT NULL, PRIMARY KEY(request_id,revision));
-          CREATE TABLE operation (id TEXT PRIMARY KEY, producer_key TEXT NOT NULL UNIQUE, input_hash TEXT NOT NULL, enrollment_id TEXT NOT NULL REFERENCES enrollment(id), request_id TEXT REFERENCES request(id), request_revision INTEGER, source_span TEXT NOT NULL, intent TEXT NOT NULL, agent TEXT NOT NULL, stage TEXT NOT NULL, status TEXT NOT NULL, attempt_id TEXT, child_session_id TEXT, job_id TEXT, launch_message_id TEXT, result_message_id TEXT);
-          CREATE INDEX operation_scope ON operation(enrollment_id,request_id,request_revision,stage,agent,status);
-          CREATE TABLE attempt (id TEXT PRIMARY KEY, operation_id TEXT NOT NULL UNIQUE REFERENCES operation(id), request_id TEXT NOT NULL REFERENCES request(id), request_revision INTEGER NOT NULL, session_id TEXT NOT NULL UNIQUE, stage TEXT NOT NULL, agent TEXT NOT NULL, inputs TEXT NOT NULL, status TEXT NOT NULL);
+          CREATE TABLE operation (id TEXT PRIMARY KEY, producer_key TEXT NOT NULL UNIQUE, input_hash TEXT NOT NULL, enrollment_id TEXT NOT NULL REFERENCES enrollment(id), request_id TEXT REFERENCES request(id), request_revision INTEGER, source_span TEXT NOT NULL, intent TEXT NOT NULL, agent TEXT NOT NULL, status TEXT NOT NULL, attempt_id TEXT, child_session_id TEXT, job_id TEXT, launch_message_id TEXT, result_message_id TEXT);
+          CREATE INDEX operation_scope ON operation(enrollment_id,request_id,request_revision,agent,status);
+          CREATE TABLE attempt (id TEXT PRIMARY KEY, operation_id TEXT NOT NULL UNIQUE REFERENCES operation(id), request_id TEXT NOT NULL REFERENCES request(id), request_revision INTEGER NOT NULL, session_id TEXT NOT NULL UNIQUE, agent TEXT NOT NULL, inputs TEXT NOT NULL, status TEXT NOT NULL);
           CREATE TABLE evidence (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, request_id TEXT NOT NULL REFERENCES request(id), request_revision INTEGER NOT NULL, attempt_id TEXT REFERENCES attempt(id), source_key TEXT NOT NULL UNIQUE, input_hash TEXT NOT NULL, kind TEXT NOT NULL, recorded_at INTEGER NOT NULL, data TEXT NOT NULL);
           CREATE INDEX evidence_request ON evidence(request_id,seq);
           CREATE TABLE evidence_ref (evidence_id TEXT NOT NULL REFERENCES evidence(id), referenced_id TEXT NOT NULL REFERENCES evidence(id), PRIMARY KEY(evidence_id,referenced_id));
           CREATE TABLE finding_resolution (finding_id TEXT PRIMARY KEY REFERENCES evidence(id), review_id TEXT NOT NULL REFERENCES evidence(id));
-          PRAGMA user_version=1;
+          PRAGMA user_version=2;
         `);
         d.prepare("INSERT INTO meta VALUES (1,0,?)").run(randomBytes(32).toString("hex"));
         d.exec("COMMIT");
+      }
+      if (version === 1) {
+        // Schema 2 retired the hard-coded workflow stage. Every other column of an existing row is kept; only the stage label goes.
+        // One transaction: a failure rolls back (the catch below closes the connection) and the store stays at version 1.
+        d.exec(`BEGIN IMMEDIATE;
+          DROP INDEX IF EXISTS operation_scope;
+          ALTER TABLE operation DROP COLUMN stage;
+          ALTER TABLE attempt DROP COLUMN stage;
+          CREATE INDEX operation_scope ON operation(enrollment_id,request_id,request_revision,agent,status);
+          PRAGMA user_version=2;
+          COMMIT;`);
       }
       d.prepare("SELECT revision,cursor_key FROM meta WHERE id=1").get();
       // Additive pilot tables: existing v1 checkpoint stores converge on first
@@ -160,7 +170,7 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
   function operation(o) {
     return {
       operationId: o.id, request: o.request_id ? { projectSlug: get("SELECT project_slug FROM enrollment WHERE id=?", o.enrollment_id).project_slug, requestId: o.request_id } : null,
-      requestRevision: o.request_revision, source: parse(o.source_span), stage: o.stage, status: o.status,
+      requestRevision: o.request_revision, source: parse(o.source_span), status: o.status,
       attemptId: o.attempt_id, childSessionId: o.child_session_id, jobId: o.job_id,
       launchMessageId: o.launch_message_id, resultMessageId: o.result_message_id,
     };
@@ -220,15 +230,15 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
     const intent = parse(o.intent);
     if ((intent.requestId && intent.requestId !== r.id) || (intent.requestRevision && intent.requestRevision !== r.revision)) refuse("REVISION_CONFLICT", "A newer revision exists. Open the latest request", 409);
     const inputs = evidenceOf(r, intent.inputEvidenceIds ?? []);
-    const other = get(`SELECT id FROM operation WHERE id<>? AND request_id=? AND request_revision=? AND stage=? AND agent=? AND status IN ('prepared','launching','started','unknown')`, o.id, r.id, r.revision, o.stage, o.agent);
+    const other = get(`SELECT id FROM operation WHERE id<>? AND request_id=? AND request_revision=? AND agent=? AND status IN ('prepared','launching','started','unknown')`, o.id, r.id, r.revision, o.agent);
     if (other) refuse("OPERATION_PENDING", "This request already has a pending operation", 409);
-    const ended = all("SELECT o.id,a.inputs FROM operation o JOIN attempt a ON a.id=o.attempt_id WHERE o.request_id=? AND o.request_revision=? AND o.stage=? AND o.agent=? AND o.status='terminal'", r.id, r.revision, o.stage, o.agent);
+    const ended = all("SELECT o.id,a.inputs FROM operation o JOIN attempt a ON a.id=o.attempt_id WHERE o.request_id=? AND o.request_revision=? AND o.agent=? AND o.status='terminal'", r.id, r.revision, o.agent);
     if (ended.length && !ended.some((p) => p.id === intent.continuationOperationId)) {
       const used = new Set(ended.flatMap((p) => parse(p.inputs)));
       if (!inputs.some((ev) => ["finding", "review"].includes(ev.kind) && !used.has(ev.id))) refuse("ROUND_REQUIRED", "This work already finished; name its owned continuation or new supporting finding/review evidence", 409);
     }
     const attemptId = mint("att"), child = mint("ses");
-    run("INSERT INTO attempt VALUES (?,?,?,?,?,?,?,?,?)", attemptId, o.id, r.id, r.revision, child, o.stage, o.agent, json(intent.inputEvidenceIds ?? []), "prepared");
+    run("INSERT INTO attempt (id,operation_id,request_id,request_revision,session_id,agent,inputs,status) VALUES (?,?,?,?,?,?,?,?)", attemptId, o.id, r.id, r.revision, child, o.agent, json(intent.inputEvidenceIds ?? []), "prepared");
     run("INSERT OR IGNORE INTO request_journal(request_id,type,item_id) VALUES (?,'attempt',?)", r.id, attemptId);
     run("UPDATE operation SET request_id=?,request_revision=?,status='prepared',attempt_id=?,child_session_id=?,job_id=?,launch_message_id=?,result_message_id=? WHERE id=?", r.id, r.revision, attemptId, child, mint("job"), mint("msg"), mint("msg"), o.id);
     return operation(get("SELECT * FROM operation WHERE id=?", o.id));
@@ -242,7 +252,7 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
   function reviewResolutions(r, requestRevision, attemptId, payload) {
     const reviewer = get("SELECT * FROM attempt WHERE id=? AND request_id=? AND request_revision=?", attemptId, r.id, requestRevision);
     const revision = get("SELECT * FROM evidence WHERE id=? AND request_id=? AND request_revision=? AND kind='revision'", payload.revisionEvidenceId, r.id, requestRevision);
-    if (!reviewer || reviewer.stage !== "review" || !revision || !parse(reviewer.inputs).includes(revision.id)) refuse("invalid_input", "Review must name its exact input revision");
+    if (!reviewer || !revision || !parse(reviewer.inputs).includes(revision.id)) refuse("invalid_input", "Review must name its exact input revision");
     const producer = get("SELECT * FROM attempt WHERE id=?", revision.attempt_id);
     const tree = parse(revision.data).payload;
     if (!producer || producer.id === reviewer.id || producer.agent === reviewer.agent || tree.dirty !== false || payload.reviewedTreeShaBefore !== tree.treeSha || payload.reviewedTreeShaAfter !== tree.treeSha) refuse("invalid_input", "An independent review of the unchanged clean tree is required");
@@ -267,7 +277,7 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
   }
   function attemptRead(a) {
     const r = get("SELECT * FROM request WHERE id=?", a.request_id);
-    return { attemptId: a.id, operationId: a.operation_id, request: refOf(r), requestRevision: a.request_revision, stage: a.stage, agent: a.agent, status: a.status, inputEvidenceIds: parse(a.inputs), sessionId: a.session_id };
+    return { attemptId: a.id, operationId: a.operation_id, request: refOf(r), requestRevision: a.request_revision, agent: a.agent, status: a.status, inputEvidenceIds: parse(a.inputs), sessionId: a.session_id };
   }
   function scoped(sessionId) {
     requireString(sessionId, 200);
@@ -713,16 +723,16 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
       };
     },
     // `direct`: the server already chose the request (attachTarget); bind to it without re-reading the source's classification.
-    reserveOperation({ sessionId, messageId, callId, agent, stage, source, inputEvidenceIds = [], requestId, requestRevision, continuationOperationId = null, dispatchRecord = null, intent = {}, direct = false }) {
+    reserveOperation({ sessionId, messageId, callId, agent, source, inputEvidenceIds = [], requestId, requestRevision, continuationOperationId = null, dispatchRecord = null, intent = {}, direct = false }) {
       requireString(agent, 100);
-      if (!STAGES.includes(stage)) refuse("REQUEST_REQUIRED", "Call request_context and pass source and stage");
+      if (!direct && !source) refuse("REQUEST_REQUIRED", "Call request_context and pass source");
       requireString(messageId, 200); requireString(callId, 200);
       // Only after verified invocation. Lookup itself is deliberately independent
       // of the runtime's consume-once fence (the engine must call it first).
       return tx(() => {
         const e = enrollmentOf(sessionId);
         if (!e) refuse("not_enrolled", "Conversation isn't enrolled", 403);
-        const full = { agent, stage, source, inputEvidenceIds, requestId: requestId ?? null, requestRevision: requestRevision ?? null, ...(continuationOperationId ? { continuationOperationId } : {}), intent };
+        const full = { agent, source, inputEvidenceIds, requestId: requestId ?? null, requestRevision: requestRevision ?? null, ...(continuationOperationId ? { continuationOperationId } : {}), intent };
         const key = json([sessionId, messageId, callId]);
         const h = hash(full);
         const prior = get("SELECT * FROM operation WHERE producer_key=?", key);
@@ -737,10 +747,10 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
           if (!r) refuse("not_found", "Request not found", 404);
           if (requestRevision && r.revision !== requestRevision) refuse("REVISION_CONFLICT", "A newer revision exists. Open the latest request", 409);
         } else r = resolveSource(e, source);
-        const duplicate = get("SELECT * FROM operation WHERE enrollment_id=? AND source_span=? AND agent=? AND stage=? AND status IN ('pending_binding','prepared','launching','started','unknown')", e.id, json(source), agent, stage);
+        const duplicate = get("SELECT * FROM operation WHERE enrollment_id=? AND source_span=? AND agent=? AND status IN ('pending_binding','prepared','launching','started','unknown')", e.id, json(source), agent);
         if (duplicate) refuse("OPERATION_PENDING", `An operation is already pending (${duplicate.id})`, 409);
         const id = mint("op");
-        run("INSERT INTO operation (id,producer_key,input_hash,enrollment_id,source_span,intent,agent,stage,status) VALUES (?,?,?,?,?,?,?,?,?)", id, key, h, e.id, json(source), json(full), agent, stage, "pending_binding");
+        run("INSERT INTO operation (id,producer_key,input_hash,enrollment_id,source_span,intent,agent,status) VALUES (?,?,?,?,?,?,?,?)", id, key, h, e.id, json(source), json(full), agent, "pending_binding");
         const o = get("SELECT * FROM operation WHERE id=?", id);
         const result = r ? bind(o, r) : operation(o);
         if (dispatchRecord) run("INSERT INTO request_delivery VALUES ('dispatch',?,?)", dispatchRecord.key, json({ ...dispatchRecord, operationId: id }));
@@ -801,6 +811,13 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
     },
     // A reservation that can no longer bind is abandoned so its launch can go ahead untracked.
     abandonPending(operationId) { return tx(() => run("UPDATE operation SET status='never_started' WHERE id=? AND status='pending_binding'", operationId)); },
+    /** The review independence rule, readable before a review is submitted: the reviewing attempt's agent is not the agent that produced the revision. */
+    reviewerIsIndependent(attemptId, revisionEvidenceId) {
+      const reviewer = get("SELECT id,agent FROM attempt WHERE id=?", attemptId);
+      const revision = get("SELECT attempt_id FROM evidence WHERE id=? AND kind='revision'", revisionEvidenceId);
+      const producer = revision?.attempt_id ? get("SELECT id,agent FROM attempt WHERE id=?", revision.attempt_id) : null;
+      return Boolean(reviewer && producer && producer.id !== reviewer.id && producer.agent !== reviewer.agent);
+    },
     requestProjects(ref) { const r = selected(ref), p = projectOf(r.id); return p && p !== r.project_slug ? [r.project_slug, p] : [r.project_slug]; },
     resolvePending(operationId) {
       return tx(() => {

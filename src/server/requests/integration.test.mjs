@@ -436,7 +436,7 @@ test("an ambiguous notification is clarified using both delivered human spans wi
   assert.equal(policy.enabled, true);
   assert.deepEqual(policy.sourceSpan, { userMessageId: "h3", start: 0, end: ambiguous.length, quote: ambiguous });
   assert.deepEqual(policy.clarificationSpan, { userMessageId: "h5", start: 0, end: clarification.length, quote: clarification });
-  assert.throws(() => w.store.reserveOperation({ sessionId: "lead", messageId: "assistant", callId: "not-a-work-source", agent: "dev", stage: "develop", source: policy.sourceSpan }), { code: "SOURCE_AMBIGUOUS" });
+  assert.throws(() => w.store.reserveOperation({ sessionId: "lead", messageId: "assistant", callId: "not-a-work-source", agent: "dev", source: policy.sourceSpan }), { code: "SOURCE_AMBIGUOUS" });
   const calls = w.modelCalls;
   await w.reopen();
   assert.equal(w.modelCalls, calls);

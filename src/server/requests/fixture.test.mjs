@@ -39,14 +39,14 @@ test("operator entry rejects no terminal/confirmation; actual activation and ind
   const request = { projectSlug: descriptor.projectSlug, requestId: intent.requestId };
   const source = { userMessageId: "human", start: 0, end: quote.length, quote };
   await controller.bind({ targetId: descriptor.targetId, request });
-  const dev = store.reserveOperation({ sessionId: "lead", messageId: "dev", callId: "dev", agent: "dev", stage: "develop", source });
+  const dev = store.reserveOperation({ sessionId: "lead", messageId: "dev", callId: "dev", agent: "dev", source });
   await writeFile(join(descriptor.directory, "index.html"), fixtureHtml());
   await git(descriptor.directory, ["add", "."]);
   await git(descriptor.directory, ["-c", "user.name=Dev fixture", "-c", "user.email=dev@example.invalid", "commit", "-qm", "Sort both ways"]);
   const snapshot = await delivery.snapshots.capture({ directory: descriptor.directory, key: "dev" });
   const revision = store.recordEvidence({ request, requestRevision: 1, attemptId: dev.attemptId, sourceKey: "revision-dev", kind: "revision", summary: "Committed output", observedAt: 10, payload: { ...snapshot, repo: { projectSlug: descriptor.projectSlug, canonicalIdAtCapture: "synthetic" } } });
   await assert.rejects(controller.build({ targetId: descriptor.targetId, request, revisionEvidenceId: revision.id }), /approved/i);
-  const reviewer = store.reserveOperation({ sessionId: "lead", messageId: "review", callId: "review", agent: "reviewer", stage: "review", source, inputEvidenceIds: [revision.id] });
+  const reviewer = store.reserveOperation({ sessionId: "lead", messageId: "review", callId: "review", agent: "reviewer", source, inputEvidenceIds: [revision.id] });
   store.recordEvidence({ request, requestRevision: 1, attemptId: reviewer.attemptId, sourceKey: "review", kind: "review", summary: "Fixture independent review", observedAt: 10, payload: { revisionEvidenceId: revision.id, reviewedTreeShaBefore: snapshot.treeSha, reviewedTreeShaAfter: snapshot.treeSha, verdict: "approved", findingEvidenceIds: [], resolvedFindingEvidenceIds: [] } });
   const build = await controller.build({ targetId: descriptor.targetId, request, revisionEvidenceId: revision.id });
   await assert.rejects(controller.run({ targetId: descriptor.targetId, terminal: { isTTY: false } }), /interactive terminal/i);

@@ -63,7 +63,7 @@ function notificationLabel(state: RequestRow["notify"]["state"]) {
 function EvidenceEntry({ item: entry }: { item: JournalItem }) {
   const item = entry.item;
   return <div className="request-row">
-    <h3>{item.kind ?? item.stage ?? "Attempt"}</h3><p>{item.summary ?? item.status}</p>
+    <h3>{item.kind ?? "Attempt"}</h3><p>{item.summary ?? item.status}</p>
     <p className="request-meta">Revision {item.requestRevision} · {item.actor ?? item.agent ?? entry.type}{item.attemptId ? ` · ${item.attemptId}` : ""}</p>
     <p className="request-meta"><ReportTime at={item.sourceCompletedAt ?? item.sourceCreatedAt} />{item.observedAt != null && <> · <ReportTime at={item.observedAt} label="Observed" /></>}</p>
     {item.recordedAt != null && <p className="request-meta"><ReportTime at={item.recordedAt} label="Recorded" /></p>}

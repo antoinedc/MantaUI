@@ -30,8 +30,8 @@ for (const registered of [false, true]) test(registered ? "registered core HTTP/
   const home = join(root, "home"), agentRoot = join(home, ".manta", "agents"), templates = join(root, "templates");
   await mkdir(templates, { recursive: true });
   for (const slug of ["dev", "manta", "architect"]) await cp(fileURLToPath(new URL(`../agentTemplates/${slug}`, import.meta.url)), join(templates, slug), { recursive: true });
-  await mkdir(join(templates, "reviewer"));
-  await writeFile(join(templates, "reviewer", "agent.md"), "---\nname: Reviewer\ndescription: Review exact trees.\nisolation: none\n---\nReview the input; never edit it.\n");
+  await mkdir(join(templates, "checker"));
+  await writeFile(join(templates, "checker", "agent.md"), "---\nname: Checker\ndescription: Check exact trees.\nisolation: none\n---\nReview the input; never edit it.\n");
   const store = createRequestStore({ path: join(root, "state.sqlite"), now: () => 10 });
   const messages = new Map(), sessions = new Map(); let jobs = [], seq = 0;
   let registration, artifacts, core, rpc, server, api, completionSends = 0;
@@ -148,7 +148,7 @@ for (const registered of [false, true]) test(registered ? "registered core HTTP/
     messages.set(sessionID, [...(messages.get(sessionID) ?? []), { info: { id: body.messageID, role: "assistant", agent: "build", time: { created: 11 } }, parts: [{ type: "tool", tool, callID: body.callID, state: { status: "running", input: args, time: { start: 11 } } }] }]);
     return body;
   }
-  const first = call("agent_handoff", "lead", { agent: "dev", title: "Sort seeded table", brief: "Implement both directions", stage: "develop", source });
+  const first = call("agent_handoff", "lead", { agent: "dev", title: "Sort seeded table", brief: "Implement both directions", source });
   if (registered) {
     messages.set("lead", [{ info: { id: "human", role: "user", time: { created: 10 } }, parts: [{ type: "text", id: "human:text", text: quote }] }, ...messages.get("lead")]);
     delivered = core.observeRaw({ type: "session.inbox.delivered", data: { sessionID: "lead", inboxID: "human" } });
@@ -203,7 +203,7 @@ for (const registered of [false, true]) test(registered ? "registered core HTTP/
   }
   await finishV2Job(dev, "done", null, deps);
   const countAfterTerminal = jobs.length;
-  const duplicate = call("agent_handoff", "lead", { agent: "dev", title: "Sort seeded table", brief: "Implement both directions", stage: "develop", source });
+  const duplicate = call("agent_handoff", "lead", { agent: "dev", title: "Sort seeded table", brief: "Implement both directions", source });
   // A fresh call for finished work without a new round is never refused for tracking: it starts, untracked.
   const again = await handoff(duplicate);
   assert.equal(again.ok, true, JSON.stringify(again));
@@ -213,7 +213,7 @@ for (const registered of [false, true]) test(registered ? "registered core HTTP/
   assert.match(untracked.requestUntracked.reason, /finished/);
   const ctx2 = await context(call("request_context", "lead", {}));
   const original = ctx2.eligible.revisions[0];
-  const reviewInput = { agent: "reviewer", title: "Review C1", brief: "Review exact input", stage: "review", source, inputEvidenceIds: [original.id] };
+  const reviewInput = { agent: "checker", title: "Review C1", brief: "Review exact input", source, inputEvidenceIds: [original.id] };
   let reviewResult = await handoff(call("agent_handoff", "lead", reviewInput));
   if (!registered) {
     // The fault barrier crashed before the tracked reviewer launch: the review still starts, untracked.
@@ -243,7 +243,7 @@ for (const registered of [false, true]) test(registered ? "registered core HTTP/
   const finding = older.eligible.findings[0];
   const review = older.eligible.evidence.find((e) => e.kind === "review");
   assert.ok(finding && review, "the continuation page must return the displaced C1 finding and its review");
-  const fix = await handoff(call("agent_handoff", "lead", { agent: "dev", title: "Fix descending", brief: "Fix the scoped review finding and commit", continueJob: dev.id, source, stage: "develop", inputEvidenceIds: [c1.id, review.id, finding.id] }));
+  const fix = await handoff(call("agent_handoff", "lead", { agent: "dev", title: "Fix descending", brief: "Fix the scoped review finding and commit", continueJob: dev.id, source, inputEvidenceIds: [c1.id, review.id, finding.id] }));
   assert.equal(fix.ok, true, JSON.stringify({ result: fix, dispatch: delivery.journal.rows("dispatch").at(-1), jobs: jobs.map((j) => ({ id: j.id, status: j.status, completionDelivery: j.completionDelivery })) }));
   dev = jobs.find((j) => j.id === fix.jobId);
   assert.equal(await git(dev.executionDirectory, ["rev-parse", "HEAD^{tree}"]), c1.payload.treeSha, "fix really starts from C1, not the original Dev checkout");
@@ -253,7 +253,7 @@ for (const registered of [false, true]) test(registered ? "registered core HTTP/
   await finishV2Job(dev, "done", null, deps);
   const c2ctx = await context(call("request_context", "lead", {}));
   const c2 = c2ctx.eligible.revisions[0];
-  const rereview = await handoff(call("agent_handoff", "lead", { agent: "reviewer", title: "Review C2", brief: "Review fixed revision and resolve C1 finding", source, stage: "review", inputEvidenceIds: [c2.id, review.id, finding.id] }));
+  const rereview = await handoff(call("agent_handoff", "lead", { agent: "checker", title: "Review C2", brief: "Review fixed revision and resolve C1 finding", source, inputEvidenceIds: [c2.id, review.id, finding.id] }));
   assert.equal(rereview.ok, true, JSON.stringify(rereview));
   const finalReviewer = jobs.find((j) => j.id === rereview.jobId);
   for (let n = 0; n < 21; n++) store.recordEvidence({ request, requestRevision: 1, attemptId: finalReviewer.requestTracking.attemptId, sourceKey: `review-displacement-${n}`, kind: "milestone", summary: "New review observation", payload: { index: n }, observedAt: 10 });

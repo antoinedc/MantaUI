@@ -3535,7 +3535,7 @@ async function finishV2CleanupLocked(job, deps) {
   if (live?.supersededBy) return;
   if (job.requestTracking) {
     if (!deps.requestDelivery) throw new Error("Request evidence must be retained before job cleanup");
-    if ((await deps.requestDelivery.afterJobEnded(live ?? job))?.keepCheckout) return;
+    await deps.requestDelivery.afterJobEnded(live ?? job);
   }
   await dropResumeRestore(job, deps, { heldSession: job.childSessionID });
   // A session Manta only observes never loses a worktree (a script may prompt it again): its
@@ -5261,7 +5261,7 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       allowPr: input?.allowPr !== false,
       autonomy: specialist ? taskPromptSection(autonomyNow, project.promptEntries) : "",
       specialist,
-    }) + (tracked ? `\n\nRequest-bound attempt ${tracked.requestTracking.attemptId}, stage ${tracked.requestTracking.stage}.\nCall request_context for the fresh scoped input IDs. Commit every output before ending; dirty or untracked inputs cannot be reviewed. Review only the prepared checkout, do not edit it, and call request_observe with the exact revision and explicit resolved finding IDs as your last action. A finished job is not verified delivery. This binding grants no permissions and never authorizes publication or deployment.\n` : "");
+    }) + (tracked ? `\n\nRequest-bound attempt ${tracked.requestTracking.attemptId}.\nCall request_context for the fresh scoped input IDs. Commit every output before ending; uncommitted output cannot be recorded. If you check a code version that request_context lists as an input, report your verdict with request_observe naming that exact revision (and the finding IDs you resolved), and leave that checkout unedited. A finished job is not verified delivery. This binding grants no permissions and never authorizes publication or deployment.\n` : "");
     const contextReport = await taskContextReport({ input, prompt, launchText, directory: executionDirectory, now: t, deps });
     const jobId = tracked?.operation.jobId ?? genId();
     const job = {
