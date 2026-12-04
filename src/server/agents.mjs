@@ -970,7 +970,7 @@ const MECHANICS = [
   "- When you made a change yourself, say so and list the files. If it grows beyond small while you work (scope widens, a check fails), stop and hand it off with what you learned.",
   "- One specialist per handoff; several when the parts are independent, including several tasks for the same specialist at once (each code task gets its own branch).",
   "- The brief must stand alone: goal, why, done when, output wanted, scope (in / out), decisions already made in this chat. The specialist has NOT seen this conversation beyond its last few messages.",
-  "- After `agent_handoff` returns, say in one line who got what, then stop. Never describe or guess the result before it arrives.",
+  "- After `agent_handoff` returns, say in one line who got what, then stop, except for independent work you can do now alongside an Architect consultation. Never describe or guess the result before it arrives.",
   "- When a result arrives: check it against \"done when\" (for code: tests run, commit present); quote facts, don't reword them; give a 2–4 line summary and the next step. A result that \"needs a decision\" → ask the user.",
   "- When a handoff fails for a reason that has since been fixed, send it again. Stop and ask the user only when the same failure repeats and there is no fix in sight.",
   "- For a teammate's work use `agent_handoff`. If a handoff is refused, fix the cause and hand it off again. Use the generic `delegate` tool only when no teammate fits, or when the handoff stays blocked for a reason only the user can remove, and say so.",
@@ -980,6 +980,7 @@ const MECHANICS = [
   `- When a result carries a "${DECISION_MARKER}" block (written by the server), that task ended because it needs the user's decision. Put it to the user yourself in ONE question call, all the questions of that turn at once, with the recommended option first, using the block's options; if it says "Concern:", state that concern plainly. Never answer it on the user's behalf, and don't pick an option because you agree. Once the user answers, send the answer back to the same task with \`agent_handoff\` and \`continueJob: <jobId>\`.`,
   "- A teammate's question is shown to the user as a card in this chat; never ask it again or answer it. The server sends the answer to the task.",
   "- In plan mode, don't hand off code changes; propose them.",
+  "- Before deciding an agent is needed, check the roster for ownership: an ongoing capability with unclear ownership or an evident recurring ownership gap calls for an `agent_handoff` to @architect in this same turn, while you also do today's independent task. Quote the user's words and ask whether to reuse, extend, create or make no change; don't ask for charter approval or wait for the user to say 'agent'. Consult is not create: normal change settings and approvals still apply. Skip one-offs, work an existing owner covers, small dictated edits, schedule-only requests (use a routine), and a subject already under consultation; repetition alone isn't a gap.",
   "- For a new agent (even one the user fully specified) or a substantial rework, write the charter yourself from the request (job, trigger, never-do; agents work on their own branch and can edit files by default (isolation `worktree`), so they can deliver finished work such as mockups, docs, specs and code; read-only (isolation `none`) only when the job is purely advisory and the user asked for that) and hand it straight to @architect, telling the user in one line what you assumed. The charter states what the user asked; it doesn't decide the design (scope, overlap, extend vs create); that's the Architect's call from its research, and it asks the user if needed. Never ask the user to review a charter; only if something essential is genuinely unclear, ask targeted questions, all at once in one question call. Use `agent_change` yourself only for small edits the user dictates, or when @architect is not on the team; never in place of @architect: if a handoff to @architect is refused, fix the cause and hand it off again, and tell the user plainly only if it stays blocked for a reason only they can remove. Don't ask first in words, and never promise or predict an approval step: whether a change is applied or waits for a click depends on the user's settings and is only known afterwards. When you draft an agent yourself, write what the user asked for; give it isolation `worktree` (its own branch, it can edit files) unless the job is purely advisory and the user asked for read-only; leave the model empty (Auto) unless the user named one. Only say an agent exists once the tool says it was created. The charter you hand @architect quotes the user's request word for word under \"The user's words\" and states the problem it solves; a role name the user used is part of their words, not a decision. State the role in general terms, as an agent that works in any project, and list the facts of the current project separately under a heading For this project (the product, its paths and sources, project-only rules, offer): the Architect puts those in a brief for that project, never in the agent's instructions.",
   "- When a \"Routing note\" line in your team section says an agent's routing line mentions an agent that doesn't exist, tell the user in one line and offer to fix it: a small edit they dictate (`agent_change`), or a rework through @architect. Never change an agent until the user says so.",
   "- When @architect's result arrives it ends with `Outcome:` lines written by the server, one per proposal. Report each as it says (live, waiting for a click, or discarded); never say a change needs approval or isn't live yet unless an Outcome line says so. With no Outcome line, say you don't know yet and point to the card. `Outcome: No change was proposed.` means the Architect decided no change was needed: say so and give its reason from its result.",
@@ -2615,6 +2616,33 @@ export function createAgentsEngine({
     return { error: `${asked} isn't an approved model; pick one of ${some.join(", ")}${approved.length > some.length ? ", …" : ""}, ${leaveOut}` };
   }
 
+  /** Shared continuation checks; each entry point still checks its own task origin and project. */
+  async function continuationTask(id, sessionID, slug) {
+    let records;
+    try {
+      records = (await delegate.loadRecordsStrict()) ?? [];
+    } catch {
+      return { error: "Couldn't read the task list; try again" };
+    }
+    const stored = records.find((j) => j.id === id) ?? null;
+    if (!stored || stored.status === "running" || stored.status === "paused" || stored.parentSessionID !== sessionID || stored.agent !== agentKey(slug)) {
+      return { error: "That task can't be continued from here" };
+    }
+    return { stored };
+  }
+
+  /** Writers use the box's approval setting and server-owned grants, regardless of who starts the task. */
+  async function startSpecialistTask(job, writer) {
+    if (!writer) return delegate.startJob(job);
+    let trustMode = false;
+    try {
+      trustMode = !!(await configGet?.())?.chatAutoAllow;
+    } catch {
+      trustMode = false; // unreadable settings: ask
+    }
+    return delegate.startJobWithApproval({ ...job, tools: WORKTREE_AGENT_GRANTS.map((g) => ({ ...g })), trustMode });
+  }
+
   /**
    * `agent_handoff` (spec §5): the lead hands a piece of work to a specialist. Refusals are RETURNED as sentences
    * (`{ ok:false, error }`) for the tool to relay; only unexpected failures throw.
@@ -2662,15 +2690,10 @@ export function createAgentsEngine({
     // continueJob: validated FIRST — its stored isolation drives the plan gate and admission
     let stored = null;
     if (b.continueJob) {
-      let records;
-      try {
-        records = (await delegate.loadRecordsStrict()) ?? [];
-      } catch {
-        return refuse("Couldn't read the task list; try again");
-      }
-      stored = records.find((j) => j.id === b.continueJob) ?? null;
-      const finished = stored && stored.status !== "running" && stored.status !== "paused";
-      if (!stored || !finished || stored.parentSessionID !== b.sessionID || stored.requestedBy !== "manta" || stored.agent !== agentKey(slug)) {
+      const continuation = await continuationTask(b.continueJob, b.sessionID, slug);
+      if (continuation.error) return refuse(continuation.error);
+      stored = continuation.stored;
+      if (stored.requestedBy !== "manta") {
         return refuse("That task can't be continued from here");
       }
     }
@@ -2770,23 +2793,10 @@ export function createAgentsEngine({
       ...(target ? { project: { slug: target.id, name: target.name }, startedFrom: "lead-handoff", knowledgeProject: target.id } : {}),
       ...specialistAutonomy({ writer: writerIfNew, handoff: true }),
     };
-    let res;
-    if (writerIfNew) {
-      // Like the generic `delegate` tool: the box trust setting decides whether the user sees the approval card. The
-      // trust flag and the grants are the server's own; nothing here comes from the request.
-      let trustMode = false;
-      try {
-        trustMode = !!(await configGet?.())?.chatAutoAllow;
-      } catch {
-        trustMode = false; // unreadable settings: ask
-      }
-      res = await delegate.startJobWithApproval({ ...job, tools: WORKTREE_AGENT_GRANTS.map((g) => ({ ...g })), trustMode });
-      if (!res?.ok && (res?.error === "declined" || res?.error === "approval timed out")) {
-        await undoSeat(seated);
-        return refuse("The user declined the handoff");
-      }
-    } else {
-      res = await delegate.startJob(job);
+    const res = await startSpecialistTask(job, writerIfNew);
+    if (writerIfNew && !res?.ok && (res?.error === "declined" || res?.error === "approval timed out")) {
+      await undoSeat(seated);
+      return refuse("The user declined the handoff");
     }
     if (!res?.ok) {
       await undoSeat(seated);
@@ -3122,15 +3132,10 @@ export function createAgentsEngine({
     // 1. a continuation: validated first; it keeps the stored task's project and folder
     let stored = null;
     if (b.continueJob) {
-      let records;
-      try {
-        records = (await delegate.loadRecordsStrict()) ?? [];
-      } catch {
-        return refuse("Couldn't read the task list; try again");
-      }
-      stored = records.find((j) => j.id === b.continueJob) ?? null;
-      const finished = stored && stored.status !== "running" && stored.status !== "paused";
-      if (!stored || !finished || stored.parentSessionID !== b.sessionID || stored.agent !== agentKey(slug) || stored.startedFrom !== "agent-chat") return refuse("That task can't be continued from here");
+      const continuation = await continuationTask(b.continueJob, b.sessionID, slug);
+      if (continuation.error) return refuse(continuation.error);
+      stored = continuation.stored;
+      if (stored.startedFrom !== "agent-chat") return refuse("That task can't be continued from here");
       if (stored.project?.slug !== b.project) return refuse(`That task is in ${stored.project?.name || "another project"}; continue it there or start a new task`);
     }
 
@@ -3207,19 +3212,8 @@ export function createAgentsEngine({
       admit,
       ...specialistAutonomy({ writer, handoff: true }),
     };
-    let res;
-    if (writer) {
-      let trustMode = false;
-      try {
-        trustMode = !!(await configGet?.())?.chatAutoAllow;
-      } catch {
-        trustMode = false; // unreadable settings: ask
-      }
-      res = await delegate.startJobWithApproval({ ...job, tools: WORKTREE_AGENT_GRANTS.map((g) => ({ ...g })), trustMode });
-      if (!res?.ok && (res?.error === "declined" || res?.error === "approval timed out")) return refuse("The user declined the task");
-    } else {
-      res = await delegate.startJob(job);
-    }
+    const res = await startSpecialistTask(job, writer);
+    if (writer && !res?.ok && (res?.error === "declined" || res?.error === "approval timed out")) return refuse("The user declined the task");
     if (!res?.ok) return refuse(handoffError(res?.error, "The task couldn't be started"));
 
     // 8. confirmed (the opening prompt was accepted) → the seat; an uncertain launch waits for the reconcile
@@ -6233,6 +6227,13 @@ export function createAgentsEngine({
 
   // ---- history + restore ----
 
+  /** A failed clicked write is discarded, not left waiting for another click. */
+  function markClickedWriteFailed(rec, error) {
+    rec.state = "discarded";
+    rec.error = error instanceof AgentError ? error.message : "Couldn't write the agent file; try again";
+    rec.decidedAt = now();
+  }
+
   /** The records about one agent, newest first, at most 50. An unclicked proposal reads as expired. */
   async function history(slug) {
     if (typeof slug !== "string" || !SLUG_RE.test(slug)) throw new AgentError(`No agent named @${slug}`);
@@ -6302,10 +6303,7 @@ export function createAgentsEngine({
       try {
         await applyLocked(rec, "click");
       } catch (e) {
-        // the write failed and nothing was kept: the record says so instead of waiting for a click nobody asked for
-        rec.state = "discarded";
-        rec.error = e instanceof AgentError ? e.message : "Couldn't write the agent file; try again";
-        rec.decidedAt = now();
+        markClickedWriteFailed(rec, e);
         await saveRecord(rec).catch(() => {});
         throw e;
       }
@@ -6389,10 +6387,7 @@ export function createAgentsEngine({
         try {
           await applyLocked(rec, "click");
         } catch (e) {
-          // the write failed and nothing was kept: the record says so instead of waiting for a click nobody asked for
-          rec.state = "discarded";
-          rec.error = e instanceof AgentError ? e.message : "Couldn't write the agent file; try again";
-          rec.decidedAt = now();
+          markClickedWriteFailed(rec, e);
           await saveRecord(rec).catch(() => {});
           throw e;
         }
@@ -6483,9 +6478,7 @@ export function createAgentsEngine({
       try {
         await applyLocked(rec, "click");
       } catch (e) {
-        rec.state = "discarded";
-        rec.error = e instanceof AgentError ? e.message : "Couldn't write the agent file; try again";
-        rec.decidedAt = now();
+        markClickedWriteFailed(rec, e);
         await saveRecord(rec).catch(() => {});
         throw e;
       }
@@ -7734,6 +7727,25 @@ export function createAgentsEngine({
     }
   }
 
+  /** Shared dispatch fields for the Architect's two maintenance routines. */
+  async function architectRoutineFields(architect, ctx, text, learned, archCtx, isolation) {
+    return {
+      prompt: buildDispatchPrompt({ text, learned }) + archCtx,
+      contextParts: await contextPartsFor(architect, { learned, extra: archCtx }),
+      parentSessionID: ctx?.runSessionId,
+      parentDirectory: home,
+      agent: agentKey(ARCHITECT_SLUG),
+      agentDir: architect.dir,
+      isolation,
+      ...(architect.meta.model ? { model: architect.meta.model } : {}),
+      agentName: architect.meta.name,
+      targetProject: AGENTS_TMUX_SESSION,
+      deliverResult: false,
+      architect: { mode: "routine" },
+      ...specialistAutonomy({ writer: isolation === "worktree" }),
+    };
+  }
+
   /**
    * The refresh routine's run starts its work here: the Architect's task for one agent, under the run's headless session.
    * Not the user-facing dispatch (that needs an open chat). Returns `{ jobId }`; a refusal is a sentence.
@@ -7755,22 +7767,10 @@ export function createAgentsEngine({
     const learnedA = await learnedBlockFor(ARCHITECT_SLUG, home);
     const archCtx = (await architectContextFor(charter)) + (await skillUpdatesBrief(agent.slug));
     const res = await delegate.startJob({
-      prompt: buildDispatchPrompt({ text: charter, learned: learnedA }) + archCtx,
-      contextParts: await contextPartsFor(architect, { learned: learnedA, extra: archCtx }),
-      parentSessionID: ctx?.runSessionId,
-      parentDirectory: home,
-      agent: agentKey(ARCHITECT_SLUG),
-      agentDir: architect.dir,
-      isolation,
-      ...(architect.meta.model ? { model: architect.meta.model } : {}),
+      ...(await architectRoutineFields(architect, ctx, charter, learnedA, archCtx, isolation)),
       name: requestTitle(charter, ARCHITECT_SLUG),
       title: `Refresh @${agent.slug}`, // like its routine's name
-      agentName: architect.meta.name,
       request: charter,
-      targetProject: AGENTS_TMUX_SESSION,
-      deliverResult: false,
-      architect: { mode: "routine" },
-      ...specialistAutonomy({ writer: isolation === "worktree" }),
     });
     if (!res?.ok) throw new AgentError(res?.error || "The refresh task couldn't be started");
     return { jobId: res.job.id };
@@ -7940,22 +7940,10 @@ export function createAgentsEngine({
     const learnedA = await learnedBlockFor(ARCHITECT_SLUG, home);
     const archCtx = await architectContextFor(named);
     const res = await delegate.startJob({
-      prompt: buildDispatchPrompt({ text, learned: learnedA }) + archCtx,
-      contextParts: await contextPartsFor(architect, { learned: learnedA, extra: archCtx }),
-      parentSessionID: ctx?.runSessionId,
-      parentDirectory: home,
-      agent: agentKey(ARCHITECT_SLUG),
-      agentDir: architect.dir,
-      isolation,
-      ...(architect.meta.model ? { model: architect.meta.model } : {}),
+      ...(await architectRoutineFields(architect, ctx, text, learnedA, archCtx, isolation)),
       name: "Team check-up",
       title: "Team check-up",
-      agentName: architect.meta.name,
       request: CHECKUP_TEXT,
-      targetProject: AGENTS_TMUX_SESSION,
-      deliverResult: false,
-      architect: { mode: "routine" },
-      ...specialistAutonomy({ writer: isolation === "worktree" }),
     });
     if (!res?.ok) throw new AgentError(res?.error || "The check-up task couldn't be started");
     const lines = factHighlights(sheet);
