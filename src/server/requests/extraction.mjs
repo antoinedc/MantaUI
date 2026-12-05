@@ -63,6 +63,10 @@ export function parseExtraction(kind, raw, packet) {
     // Project inference is a label, never a gate: unknown slugs are dropped, not refused.
     const known = new Set((packet.projects ?? []).map((p) => p.slug));
     for (const i of value.intents) if (i.project !== undefined && !known.has(i.project)) i.project = null;
+    // The prompt asks for a whole-source span on a follow_up, so a reply that also extracts an ask from the same text
+    // overlaps it. A follow_up carries no work and no request, so the ask already covers it: drop it, don't refuse the reply.
+    const overlaps = (a, b) => a.span.start < b.span.end && b.span.start < a.span.end;
+    value.intents = value.intents.filter((i) => i.kind !== "follow_up" || !value.intents.some((o) => o !== i && o.kind !== "follow_up" && overlaps(i, o)));
     let end = 0;
     for (const i of value.intents) {
       if (!exact(packet.source.text, i.span) || i.span.start < end) refuse("invalid_input", "Tracking couldn't verify the source spans");

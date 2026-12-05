@@ -23,14 +23,27 @@ test("the extractor supplies exact UTF-16 whole-source and line coordinates inst
 });
 
 test("an intent that still carries a notification nomination (a field the contract no longer has) is refused", () => {
-  const c = semanticCases.find((c) => c.id === "new-with-notify-sentence"), p = checkedPacket("intent", c.input), text = p.source.text;
+  const c = semanticCases.find((c) => c.id === "new-mockup"), p = checkedPacket("intent", c.input), text = p.source.text;
   const intent = { kind: "new", span: { start: 0, end: text.length, quote: text }, requestId: null, title: "Mockup", reason: "Synthetic worked example", resolvesIntakeId: null };
   assert.deepEqual(parseExtraction("intent", { v: 1, intents: [intent] }, p), { v: 1, intents: [intent] });
   assert.throws(() => parseExtraction("intent", { v: 1, intents: [{ ...intent, notify: null }] }, p), { code: "invalid_input" });
 });
 
+test("a follow_up span that overlaps an ask the same reply already extracted is dropped, not refused (the prompt asks for a whole-source follow_up span)", () => {
+  const input = { ...semanticCases.find((c) => c.id === "new-mockup").input }, text = "Build a mockup. Thanks for the quick look.";
+  const p = checkedPacket("intent", { ...input, source: { ...input.source, text } });
+  const ask = { kind: "new", span: { start: 0, end: 15, quote: text.slice(0, 15) }, requestId: null, title: "Mockup", reason: "r", resolvesIntakeId: null };
+  const chat = { kind: "follow_up", span: { start: 0, end: text.length, quote: text }, requestId: null, title: null, reason: "r", resolvesIntakeId: null };
+  assert.deepEqual(parseExtraction("intent", { v: 1, intents: [ask, chat] }, p).intents, [ask]);
+  assert.deepEqual(parseExtraction("intent", { v: 1, intents: [chat, ask] }, p).intents, [ask]);
+  assert.deepEqual(parseExtraction("intent", { v: 1, intents: [chat] }, p).intents, [chat], "a lone follow_up stays");
+  const tail = { ...chat, span: { start: 16, end: text.length, quote: text.slice(16) } };
+  assert.deepEqual(parseExtraction("intent", { v: 1, intents: [ask, tail] }, p).intents, [ask, tail], "a follow_up that does not overlap stays");
+  assert.throws(() => parseExtraction("intent", { v: 1, intents: [ask, { ...ask, span: { start: 5, end: 15, quote: text.slice(5, 15) } }] }, p), { code: "invalid_input" }, "overlapping asks are still refused");
+});
+
 test("there is no consent assessment and no notification target in the input: both are refused as invalid input", () => {
-  const c = semanticCases.find((c) => c.id === "new-with-notify-sentence");
+  const c = semanticCases.find((c) => c.id === "new-mockup");
   assert.throws(() => checkedPacket("consent", { v: 1, packet: c.input, intents: [], priorPolicies: [] }), { code: "invalid_input" });
   assert.throws(() => checkedPacket("intent", { ...c.input, targets: [] }), { code: "invalid_input" });
   assert.throws(() => parseExtraction("consent", { v: 1, decisions: [] }, checkedPacket("intent", c.input)));

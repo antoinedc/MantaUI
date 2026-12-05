@@ -52,7 +52,6 @@ export const semanticCases = [
   intentCase("clarify-mockup", "By it I mean the interactive mockup, not the CSV.", ["revise"], [mockupId], { pendingClarifications: [pending] }, [pending.intakeId]),
   intentCase("clarify-csv", "By it I mean the CSV, not the mockup.", ["revise"], [csvId], { pendingClarifications: [pending] }, [pending.intakeId]),
   intentCase("clarification-still-ambiguous", "By it I mean whichever one you meant earlier.", ["uncertain"], [null], { pendingClarifications: [pending] }),
-  intentCase("new-with-notify-sentence", "Build a new mockup on Alpha fixture. Tell me when it works on Alpha fixture.", ["new"], [null]),
   intentCase("thanks-quoting-an-example", "Thanks; the example sentence was 'tell me when the mockup works on Alpha fixture', not a notification instruction.", ["follow_up"], [null]),
   // Project label: the same call names the one known project each ask is about; null when box-wide or unsure.
   { ...intentCase("project-named", "Check where new users drop off in Ronda's signup funnel.", ["new"], [null], { projects }), expected: { kinds: ["new"], requestIds: [null], resolves: [null], project: ["ronda-0a1b2c3d4e"] } },
