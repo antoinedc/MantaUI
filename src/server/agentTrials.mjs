@@ -426,6 +426,57 @@ export function createAgentTrials({
     return { dir };
   }
 
+  /** Does a link anywhere under `top` resolve outside `root`? A link that can't be resolved counts as outside: nothing proves it stays. */
+  async function holdsLinkOutside(top, root) {
+    const stack = [top];
+    while (stack.length) {
+      const d = stack.pop();
+      for (const e of await fs.readdir(d, { withFileTypes: true })) {
+        const full = join(d, e.name);
+        if (e.isSymbolicLink()) {
+          const target = await fs.realpath(full).catch(() => null);
+          if (target === null || !(target === root || target.startsWith(root + sep))) return true;
+        } else if (e.isDirectory()) stack.push(full);
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Is the git data of a plain copy inside it? No `.git` is fine; a `.git` folder is checked for links that leave it; a `.git` file
+   * (a `gitdir:` pointer) or link must resolve inside the copy. `{ ok:true }` or `{ ok:false, reason }`.
+   */
+  async function privateGitMetadata(dir) {
+    const unsafe = { ok: false, reason: "The project's git data lives outside its folder; it can't be copied safely" };
+    try {
+      const root = await fs.realpath(dir);
+      const inside = (p) => p === root || p.startsWith(root + sep);
+      const gitPath = join(root, ".git");
+      let st;
+      try {
+        st = await fs.lstat(gitPath);
+      } catch (e) {
+        if (e?.code === "ENOENT") return { ok: true };
+        throw e;
+      }
+      if (st.isDirectory()) {
+        return (await holdsLinkOutside(gitPath, root)) ? unsafe : { ok: true };
+      }
+      if (!st.isFile()) return unsafe;
+      const m = /^gitdir:\s*(.+?)\s*$/m.exec(await fs.readFile(gitPath, "utf8"));
+      if (!m) return unsafe;
+      let target = resolve(root, m[1]);
+      try {
+        target = await fs.realpath(target);
+      } catch {
+        /* a pointer to nothing can't be written through; the path as written decides */
+      }
+      return inside(target) ? { ok: true } : unsafe;
+    } catch (e) {
+      return { ok: false, reason: `The copy of the project couldn't be checked for its git data (${String(e?.message ?? e).slice(0, 80)})` };
+    }
+  }
+
   /**
    * A copy of one checkout in a fresh folder of the private base: a standalone clone (default branch, no hardlinks, no remote, no
    * hooks) — or, for a folder with no commit to clone (no repository, or none yet), a plain copy of its files, links kept as they are.
@@ -466,6 +517,12 @@ export function createAgentTrials({
       await removeDir(dir);
       c.dir = null;
       return { error: `The copy of the project couldn't be made: ${String(e?.message ?? e).slice(0, 160)}`, sourceGone: !(await sourceExists(checkout).catch(() => true)) };
+    }
+    if (plain) {
+      // the link scan skips `.git` (in a worktree it is a pointer by design), so a plain copy proves its own git data is inside it:
+      // a `.git` pointer to a git dir elsewhere would make the "private" copy's git commands write the original's index
+      const meta = await privateGitMetadata(dir);
+      if (!meta.ok) return { dir, error: meta.reason };
     }
     const links = scanSymlinks(dir);
     if (!links.ok) return { dir, error: links.outside ? `The project holds a link that leaves it (${links.outside}); it can't be copied safely` : `The copy of the project couldn't be checked for links (${links.reason ?? "unknown"})` };

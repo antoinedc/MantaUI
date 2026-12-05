@@ -159,6 +159,8 @@ export function createIdentityResolver({ git, realpath = fsRealpath, isDirectory
     } catch {
       return null;
     }
+    // these folders are no project whatever git says about them (a home folder under version control is a dotfiles setup, not a project)
+    if (await isBox(dir)) return { ...BOX_PROJECT };
     // the three questions are independent: asked together (a cold lookup used to wait for four git runs one after another, and
     // the Fleet page asks about several folders at once); the answers are read in the same order as before
     const [top, wtOut, names] = await Promise.all([
@@ -166,7 +168,7 @@ export function createIdentityResolver({ git, realpath = fsRealpath, isDirectory
       gitOut(dir, ["worktree", "list", "--porcelain"]),
       gitOut(dir, ["remote"]),
     ]);
-    if (top === NOT_A_REPO) return (await isBox(dir)) ? { ...BOX_PROJECT } : plainFolderProject(dir);
+    if (top === NOT_A_REPO) return plainFolderProject(dir);
     if (top === TRANSIENT || String(top).trim() === "") return TRANSIENT;
     if (wtOut === TRANSIENT || wtOut === NOT_A_REPO) return TRANSIENT;
     const wt = parseMainWorktree(wtOut);

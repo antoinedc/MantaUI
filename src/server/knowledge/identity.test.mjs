@@ -103,6 +103,37 @@ test("resolve: the box user's home folder and Manta's own folders stay the `box`
   assert.equal((await r.resolve(handbook)).kind, "path", "a folder inside the home folder is its own project");
 });
 
+test("resolve: home, / and Manta's own folders are `box` also when git is set up in them (a dotfiles home); a folder inside is still its own project", async () => {
+  const home = await tmpDir("knowledge-home-git-");
+  const manta = join(home, ".manta");
+  await mkdir(manta, { recursive: true });
+  for (const dir of [home, manta]) {
+    await git.run(["init", "-q"], { cwd: dir });
+    await writeFile(join(dir, "f"), "x");
+    await git.run(["add", "-A"], { cwd: dir });
+    await git.run(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "first"], { cwd: dir });
+  }
+  const asked = [];
+  const spy = { run: (args, o) => (asked.push(o.cwd), git.run(args, o)) };
+  const r = createIdentityResolver({ git: spy, cacheMs: 0, home, isBoxFolder: (dir) => dir === manta });
+  for (const dir of [home, manta]) {
+    const x = await r.resolve(dir);
+    assert.equal(x.canonicalId, BOX_ID, dir);
+    assert.equal(x.kind, "box");
+  }
+  assert.deepEqual(asked, [], "git isn't asked about them at all");
+  // the filesystem root, even if git there answered as a repository
+  const everythingIsARepo = { run: async (args) => (args[0] === "rev-parse" ? "/\n" : args[0] === "worktree" ? "worktree /\n" : "") };
+  const root = await createIdentityResolver({ git: everythingIsARepo, cacheMs: 0, home }).resolve("/");
+  assert.equal(root.canonicalId, BOX_ID);
+  assert.equal(root.kind, "box");
+  // a folder inside the home folder that is a repository is its own project
+  const inner = join(home, "work");
+  await mkdir(inner);
+  await git.run(["init", "-q"], { cwd: inner });
+  assert.equal((await r.resolve(inner)).kind, "path");
+});
+
 test("registry: two plain folders are two projects; running git init in one later keeps it the same project", async () => {
   const reg = registry();
   const base = await tmpDir("knowledge-plains-");
