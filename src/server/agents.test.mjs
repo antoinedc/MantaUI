@@ -1336,7 +1336,7 @@ test("lead brief: says to leave the model empty by default and when to set one (
   try {
     const text = (await f.engine.leadBrief("ses_chat")).text.replace(/\s+/g, " ");
     assert.match(text, /By default leave `model` empty on `agent_handoff`: the agent's own model is used\./);
-    assert.match(text, /Set it .*when the user asks.*different model family.*independence.*review of work a Claude model wrote.*usage limit/);
+    assert.match(text, /Set it .*when the user asks.*different model family.*independence.*checking work another model wrote.*usage limit/);
     assert.match(text, /`continueJob`\) keeps the model the task last ran on unless you set a new one/);
   } finally {
     await f.cleanup();
