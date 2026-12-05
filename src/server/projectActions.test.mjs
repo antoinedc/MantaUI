@@ -255,10 +255,10 @@ test("insertEntries (curator): only NEW valid entries are added, one bullet each
 
 test("a command is kept by its form and by the cited file mentioning it, not by the tool's name", () => {
   // the same entry check the scan applies: a tool Manta has never heard of is as good as any
-  const e = validateEntry({ kind: "deploy", command: "kamal deploy", what: "ships the app", file: "config/deploy.yml" });
-  assert.deepEqual(e, { kind: "deploy", command: "kamal deploy", what: "ships the app", file: "config/deploy.yml" });
+  const e = validateEntry({ kind: "deploy", command: "kamal deploy", what: "ships the app", file: "DEPLOY.md" });
+  assert.deepEqual(e, { kind: "deploy", command: "kamal deploy", what: "ships the app", file: "DEPLOY.md" });
   assert.ok(blocks(projectPatterns([e]), "kamal deploy -d production"));
-  assert.ok(!blocks(projectPatterns([e]), "cat config/deploy.yml"));
+  assert.ok(!blocks(projectPatterns([e]), "cat DEPLOY.md"));
 });
 
 // ---- collectSources over a real folder ----
@@ -732,7 +732,7 @@ test("grounding: the cited file must mention what the command runs (path or name
     "scripts/up.sh": "# up.sh\necho up\n",
     "ops/run.sh": "curl -X POST https://api.example.com/deploy\n",
     "docs.txt": "x",
-    "config/deploy.yml": "# release: kamal deploy\nservice: web\n",
+    "DEPLOY.md": "Release by running kamal deploy from CI.\n",
   };
   const model = [
     { kind: "deploy", command: "git push origin production", what: "ok", file: ".github/workflows/deploy.yml" }, //   ref found
@@ -744,8 +744,8 @@ test("grounding: the cited file must mention what the command runs (path or name
     { kind: "deploy", command: "./scripts/down.sh", what: "no", file: "scripts/up.sh" },
     { kind: "deploy", command: "curl -X POST https://api.example.com/deploy", what: "ok", file: "ops/run.sh" },
     { kind: "deploy", command: "curl -X POST https://api.example.com/other", what: "no", file: "ops/run.sh" },
-    { kind: "deploy", command: "kamal deploy", what: "ok: a tool Manta keeps no list of", file: "config/deploy.yml" },
-    { kind: "deploy", command: "kamal rollback", what: "no", file: "config/deploy.yml" },
+    { kind: "deploy", command: "kamal deploy", what: "ok: a tool Manta keeps no list of", file: "DEPLOY.md" },
+    { kind: "deploy", command: "kamal rollback", what: "no", file: "DEPLOY.md" },
   ];
   const r = await rig({ files, run: answer(model) });
   await r.pa.forTask({ directory: r.projectDir });
