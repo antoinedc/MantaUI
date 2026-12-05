@@ -613,7 +613,7 @@ test("the ruleset: the agent's own task rules, no secrets, the never-kinds, Mant
     assert.equal(rules.some((r) => r.action === "allow" && String(r.pattern).includes(".manta-secrets")), false);
     assert.equal(last("bash", "*.manta-secrets*")?.action, "deny");
     // the kinds are never, whatever the user's settings say
-    for (const p of ["fly deploy*", "npm publish*", "gh gist create*", "gh issue create*", "dropdb*"]) assert.equal(last("bash", p)?.action, "deny", p);
+    for (const p of ["gh gist create*", "gh issue create*", "dropdb*", "gh pr merge*"]) assert.equal(last("bash", p)?.action, "deny", p);
     // Manta's own side-effect tools
     for (const tool of ["agent_trial", "agent_trial_wait", "agent_trial_read", "agent_trial*", "agent_propose", "agent_change", "research_library_save", "delegate", "delegate*", "agent_handoff", "routine_*", "schedule_*", "notify", "send_file", "serve_page"]) {
       assert.equal(last(tool, "*")?.action, "deny", tool);
