@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import { statePath } from "../../shared/paths.mjs";
 import { RequestError, refuse, requireObject } from "./errors.mjs";
-import { cleanTree, createSnapshots, git } from "./snapshots.mjs";
+import { createSnapshots, git, headOf } from "./snapshots.mjs";
 import { HAS_COMMIT, checkoutState, hasNothingToBranchFrom } from "../gitState.mjs";
 
 const active = new AsyncLocalStorage();
@@ -149,11 +149,21 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
       const codeVersion = evidence.find((e) => e.kind === "code-version");
       const checkout = codeVersion ? await snapshots.prepare({ operation: op, revision: codeVersion, input: rec.input }) : null;
       if (codeVersion && !checkout) refuse("unavailable", "The code version's checkout could not be prepared", 503);
+      // `abandonLaunch`: the launch took back everything it made before any child session existed, so nothing started. `tracking` says
+      // the cause was the tracking itself (not a refusal of the work), which starts the same work untracked.
+      let abandoned = null;
       const ticket = { operation: op, inputHash: journal.operationHash(op.operationId), requestTracking: tracking(op, acceptedInput), verified: rec.verified, tool: rec.tool, input: rec.input, checkout, delivery: api,
         beginLaunch() { op = store.transitionOperation(op.operationId, "launching"); },
+        abandonLaunch(info) { op = store.transitionOperation(op.operationId, "never_started"); abandoned = info; },
       };
       const res = await active.run(ticket, () => launch(rec.input));
       if (!res?.ok) {
+        if (abandoned) {
+          if (abandoned.tracking && fallback) return settleUntracked(rec, fallback, `the tracked launch couldn't be prepared (${abandoned.reason})`);
+          const reply = { ...res, ok: false, code: res?.code ?? "unavailable", operationId: op.operationId, launchState: "never_started", error: res?.error ?? abandoned.reason };
+          journal.put("dispatch", rec.key, { ...rec, reply });
+          return reply;
+        }
         if (op.status === "prepared") {
           store.transitionOperation(op.operationId, "never_started");
           const reply = { ...res, ok: false, code: res?.code ?? "permission", operationId: op.operationId, launchState: "never_started", error: res?.error ?? "The launch was refused before any effects" };
@@ -287,7 +297,8 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
   // Where the work starts from. A folder with no commit (no repository, or none yet) has no start to compare with: the work began with
   // no commit, so every commit it leaves is new. Never an error, and never a reason not to track.
   async function startOf(directory) {
-    return hasNothingToBranchFrom(await checkoutState((args) => git(directory, args))) ? { commitSha: null, treeSha: null, dirty: null } : cleanTree(directory);
+    // (The commit and tree it is on, as they are: a checkout that already holds untracked files or tracks a link is still a start.)
+    return hasNothingToBranchFrom(await checkoutState((args) => git(directory, args))) ? { commitSha: null, treeSha: null, dirty: null } : headOf(directory);
   }
   async function validateDirectory(directory, tracking) {
     const repo = await repositoryOf?.(directory);
@@ -324,8 +335,8 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     const startedFromCodeVersion = version && prepared ? prepared.before.commitSha === version.payload.commitSha : null;
     let checkoutUnchanged = null;
     if (prepared && prepared.before.commitSha !== null) {
-      try { const tree = await cleanTree(prepared.directory); checkoutUnchanged = tree.commitSha === prepared.before.commitSha && tree.treeSha === prepared.before.treeSha; }
-      catch (e) { if (!String(e?.message).startsWith("Commit all output")) throw e; checkoutUnchanged = false; }
+      const tree = await headOf(prepared.directory);
+      checkoutUnchanged = tree.commitSha === prepared.before.commitSha && tree.treeSha === prepared.before.treeSha && !(await git(prepared.directory, ["status", "--porcelain", "--untracked-files=all"]));
     }
     const at = now();
     const first = text.split("\n").find((l) => l.trim())?.trim().slice(0, 300) ?? "";
@@ -339,7 +350,15 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
   async function afterJobEnded(job) {
     if (!job.requestTracking) return;
     const prepared = journal.get("job", job.id);
-    if (!prepared || prepared.childSessionId !== job.childSessionID || prepared.tracking.attemptId !== job.requestTracking.attemptId) refuse("NOT_BOUND", "The terminal job has no verified request launch", 403);
+    if (!prepared) {
+      // Its launch was never bound (the tracked preparation stopped before a session existed): no start, no checkout and no work to
+      // record, and nothing here may hold back its result. What the request holds for it is settled as never started.
+      warn(`[requests] ${job.id} ended with no recorded launch; nothing to record`);
+      try { abandonReservation(job.requestTracking.operationId, "The task's launch was never completed; nothing was started"); }
+      catch (e) { warn(`[requests] couldn't settle the unstarted launch of ${job.id}:`, e?.code ?? e?.message); }
+      return;
+    }
+    if (prepared.childSessionId !== job.childSessionID || prepared.tracking.attemptId !== job.requestTracking.attemptId) refuse("NOT_BOUND", "The terminal job has no verified request launch", 403);
     if (journal.get("terminal", job.id)?.complete) return;
     const at = journal.get("terminal", job.id)?.at ?? now();
     journal.put("terminal", job.id, { at, complete: false });
@@ -370,8 +389,16 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     journal.put("terminal", job.id, { at, complete: true });
     onChanged(t.request);
   }
+  // A reservation that provably never created a session (no job was ever bound to it): its operation never started. Idempotent.
+  function abandonReservation(operationId, error) {
+    const op = store.resolvePending(operationId);
+    if (!["launching", "unknown"].includes(op.status)) return op;
+    const settled = store.transitionOperation(operationId, "never_started");
+    journal.put("dispatch-refusal", operationId, { ok: false, code: "never_started", error, launchState: "never_started", operationId });
+    return settled;
+  }
   const api = {
-    dispatch, journal, snapshots, report, jobPrepared, afterJobEnded, validateDirectory,
+    dispatch, journal, snapshots, report, jobPrepared, afterJobEnded, validateDirectory, abandonReservation,
     setOnChanged(callback) { onChanged = callback; },
     async resume(job, launch) {
       const rec = journal.reserveResume(job);
