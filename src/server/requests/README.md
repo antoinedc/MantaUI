@@ -68,8 +68,16 @@ launch past it stays `START_UNKNOWN` and is never relaunched.
 
 Still refused, because none of it is tracking: the launch path's own
 permission/ownership checks (incl. `continueJob`), resuming an unknown, foreign
-or changed `resumeOperationId`, and a different input under a replayed call key.
+or changed-intent `resumeOperationId`, and a different input under a replayed call key.
 An identical replay returns the first result.
+
+`resumeOperationId` retries an operation of the same conversation and runs its
+**stored** input (a reworded brief or title is ignored; a different agent, project,
+model or tool is refused). A launch that provably never started (refused before the
+launch boundary, e.g. a full box) is reopened under the same operation by one
+compare-and-swap and runs again, tracked, or untracked if tracking is off or can't
+carry it; anything started or unconfirmed is never relaunched. Spec:
+`docs/superpowers/specs/2026-12-05-dispatch-retries.md`.
 
 Classification failures are logged and retried after 5 s, 30 s, 2 min, 5 min,
 given up after five attempts (an ask becomes "no request"; an answer

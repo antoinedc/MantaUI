@@ -5,7 +5,7 @@ export const requestFields = () => ({
   requestId: z.string().optional().describe("Optional server-issued request ID from request_context."),
   requestRevision: z.number().int().min(1).optional().describe("Optional human ask revision from request_context; the latest is used when it moved on."),
   inputEvidenceIds: z.array(z.string()).optional().describe("Optional server-issued scoped inputs from request_context, such as a code version to start from, or an earlier report."),
-  resumeOperationId: z.string().optional().describe("Resume only this existing server-issued operation with identical intent; unknown is not a new launch."),
+  resumeOperationId: z.string().optional().describe("Retry this earlier operation of this conversation by its id (a launch refused because the box was full is retried as it was; an unconfirmed one is never started twice). The stored brief runs; a different agent, project or model is refused."),
 });
 const keys = ["source", "requestId", "requestRevision", "inputEvidenceIds", "resumeOperationId"];
 export const requestArgs = (args: Record<string, unknown>) => Object.fromEntries(keys.filter((k) => args[k] !== undefined).map((k) => [k, args[k]]));

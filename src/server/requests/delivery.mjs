@@ -120,10 +120,27 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
   // `fallback(reason)` (a live call only) launches the same work untracked when the reservation can't carry it; a recovery
   // pass has no live call and never launches untracked work on its own.
   async function settleUntracked(rec, fallback, reason) {
-    const reply = await fallback(reason);
-    journal.put("dispatch", rec.key, { ...rec, untracked: reason, reply });
-    return reply;
+    // Held while the untracked launch runs, so a retry arriving meanwhile sees it in flight instead of a never-started operation.
+    const held = !owners.has(rec.operationId);
+    if (held) owners.add(rec.operationId);
+    try {
+      // The untracked launch has no state of its own in the store (the operation stays never_started whatever it does), so the
+      // record carries it: an unconfirmed marker is written BEFORE any effect and only a returned answer replaces it. If it can't
+      // be written nothing is launched (the error surfaces); if the launch throws, or its answer can't be saved, the marker stays
+      // and the operation is never replayed.
+      const guard = unknown({ operationId: rec.operationId });
+      journal.put("dispatch", rec.key, { ...rec, untracked: reason, reply: guard });
+      let reply;
+      try { reply = await fallback(reason); } catch (e) {
+        warn("[requests] an untracked launch failed with its outcome unknown; it won't be replayed:", e?.code ?? e?.message ?? "error");
+        return guard;
+      }
+      try { journal.put("dispatch", rec.key, { ...rec, untracked: reason, reply }); } catch (e) { warn("[requests] couldn't record an untracked launch's answer; the operation stays unconfirmed:", e?.code ?? e?.message); }
+      return reply;
+    } finally { if (held) owners.delete(rec.operationId); }
   }
+  // What a person is told about a launch that never started and has no recorded reason. It never blames tracking: tracking can't refuse a launch.
+  const NEVER_STARTED = "This launch was refused before anything started, and the reason wasn't recorded. Retry it by its operation id";
   async function launchRecord(rec, launch, fallback = null) {
     if (rec.reply && rec.reply.code !== "START_UNKNOWN") return rec.reply;
     let op = store.resolvePending(rec.operationId);
@@ -133,9 +150,11 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
       return settleUntracked(rec, fallback, "the request's classification is still pending");
     }
     if (op.status === "never_started") {
+      // A record that still holds START_UNKNOWN here is an untracked launch whose outcome was never confirmed: not proof of anything.
+      if (rec.reply) return rec.reply;
       const refusal = journal.get("dispatch-refusal", op.operationId);
       if (fallback) return settleUntracked(rec, fallback, refusal?.error ?? "the request reservation couldn't be bound");
-      const reply = refusal ?? { ok: false, code: "not_enrolled", error: "Tracking is off; nothing was started", launchState: "never_started", operationId: op.operationId };
+      const reply = refusal ?? { ok: false, code: "never_started", error: NEVER_STARTED, launchState: "never_started", operationId: op.operationId };
       journal.put("dispatch", rec.key, { ...rec, reply });
       return reply;
     }
@@ -193,7 +212,7 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
       if (op.status === "prepared") {
         store.transitionOperation(op.operationId, "never_started");
         // Nothing was launched yet: the tracked preparation failed, so the work starts untracked instead of being refused.
-        if (fallback) return settleUntracked(rec, fallback, `the tracked launch couldn't be prepared (${e?.message ?? "error"})`);
+        if (fallback) return await settleUntracked(rec, fallback, `the tracked launch couldn't be prepared (${e?.message ?? "error"})`); // awaited: `finally` must not release the operation while the fallback runs
         const reply = { ok: false, code: e.code ?? "unavailable", error: e instanceof RequestError ? e.message : "The request input couldn't be prepared; continue in chat", operationId: op.operationId, launchState: "never_started" };
         journal.put("dispatch", rec.key, { ...rec, reply });
         return reply;
@@ -205,14 +224,58 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
   // Tracking never stands in the way of a launch (user rule): when no request can be attached, the work starts untracked and
   // the reason is logged and stamped on the job. Only non-tracking checks refuse (the launch path's own permission/ownership
   // checks, and a replay of the same call with a different input).
-  async function launchUntracked({ tool, input, launch, key, hash }, reason) {
+  // `resumed` ({ tool, input, verified }): the launch runs a retried operation's stored input; the launch path trusts this proof
+  // of the live retry call instead of re-reading a call whose input differs from the stored one.
+  async function launchUntracked({ tool, input, launch, key, hash }, reason, resumed = null) {
     warn(`[requests] ${tool} launched untracked: ${reason}`);
     const plain = { ...input };
     for (const k of TRACKING_FIELDS) delete plain[k];
-    const res = await untrackedActive.run({ reason }, () => launch(plain));
-    const reply = res && typeof res === "object" ? { ...res, tracking: { state: "untracked", reason } } : res;
+    // A launch path that marks its boundary (`startJob` arms the ticket and calls `beginLaunch` where its effects begin, as it does
+    // for a tracked launch) lets a refusal that came back before it say so: it provably started nothing, so a retry may run it again.
+    // A path that doesn't mark it is never assumed clean.
+    const ticket = { reason, armed: false, crossed: false, arm() { this.armed = true; }, beginLaunch() { this.crossed = true; }, ...(resumed ? { resumed } : {}) };
+    const res = await untrackedActive.run(ticket, () => launch(plain));
+    const refusedClean = res && typeof res === "object" && res.ok === false && ticket.armed && !ticket.crossed;
+    const reply = res && typeof res === "object" ? { ...res, ...(refusedClean ? { launchState: "never_started" } : {}), tracking: { state: "untracked", reason } } : res;
     if (key && reply?.ok) { try { journal.put("dispatch-untracked", key, { hash, reason, reply }); } catch (e) { warn("[requests] couldn't record an untracked launch:", e?.code ?? e?.message); } }
     return reply;
+  }
+  // ---- retrying an operation by its id (`resumeOperationId`)
+  // A retry names an operation of this conversation and runs ITS STORED input, never the retry's: the words of a brief (and a title)
+  // may be reworded by whoever retries, every other field that is given must be what was stored (a different agent, project, model or
+  // tool is a different launch and is refused). Tracking hints are ignored. The retry's own call is still verified like any live call.
+  const RETRY_TEXT_FIELDS = ["brief", "prompt", "title"];
+  const sameIntent = (stored, input) => Object.keys(publicInput(input))
+    .filter((k) => k !== "resumeOperationId" && !TRACKING_FIELDS.includes(k) && !RETRY_TEXT_FIELDS.includes(k))
+    .every((k) => canonical(stored[k]) === canonical(input[k]));
+  // Only an operation that PROVABLY never started may run again: its status says so (the launch boundary was never crossed) and its
+  // recorded reply, if any, is a clean refusal. A started reply, an unconfirmed launch and work that started untracked stay as they are.
+  // The first retry to reopen it wins (a compare-and-swap in the store); the reply that blocked it is dropped.
+  function reopenIfNeverStarted(rec) {
+    const op = store.resolvePending(rec.operationId);
+    const cleanRefusal = !rec.reply || (rec.reply.ok === false && rec.reply.launchState === "never_started");
+    if (op.status !== "never_started" || !cleanRefusal) return rec;
+    // The blocking reply is dropped first: if that can't be saved nothing changed, and a reopened operation never keeps a stale refusal.
+    const { reply: _refusal, untracked: _reason, ...fresh } = rec;
+    journal.put("dispatch", rec.key, fresh);
+    store.reopenNeverStarted(rec.operationId);
+    return fresh;
+  }
+  async function resumeOperation({ tool, input, launch }) {
+    const find = () => journal.rows("dispatch").find((r) => r.operationId === input.resumeOperationId && r.input.sessionID === input.sessionID);
+    const original = find();
+    if (!original) refuse("not_found", "That operation isn't known to this conversation; nothing was started", 404);
+    if (original.tool !== tool || !sameIntent(original.input, input)) refuse("idempotency_conflict", "The resumed operation input changed", 409);
+    const verified = await verifyRequestCall(listMessages, tool, input);
+    const reworded = RETRY_TEXT_FIELDS.some((k) => input[k] !== undefined && canonical(input[k]) !== canonical(original.input[k]));
+    // No await from here until the launch is claimed: of two retries, the second finds the first's claim.
+    const current = find() ?? original;
+    if (owners.has(current.operationId)) return { ok: false, code: "OPERATION_PENDING", operationId: current.operationId, error: "This operation is being reconciled" };
+    const rec = { ...reopenIfNeverStarted(current), verified };
+    const tracked = store.enrollment(input.sessionID)?.enabled;
+    const fallback = (reason) => launchUntracked({ tool, input: current.input, launch, key: current.key, hash: current.hash }, tracked ? reason : "tracking is off for this conversation", { tool, input: current.input, verified });
+    const reply = await launchRecord(rec, launch, fallback);
+    return reworded && reply && typeof reply === "object" ? { ...reply, resume: { usedOriginalInput: true } } : reply;
   }
   async function dispatch({ tool, input, launch }) {
     const key = keyOf(input), hash = digest({ tool, input }), call = { tool, input, launch, key, hash };
@@ -230,18 +293,10 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
       if ((prior ?? priorUntracked).hash !== hash) refuse("idempotency_conflict", "This operation input changed", 409);
       return prior ? launchRecord(prior, launch, fallback) : priorUntracked.reply;
     }
-    // Resuming names an existing operation of this caller: an unknown, foreign or changed one is refused and starts nothing
-    // (an idempotency check, not a tracking gate: "unknown is not a new launch").
-    if (input.resumeOperationId) {
-      const original = journal.rows("dispatch").find((r) => r.operationId === input.resumeOperationId && r.input.sessionID === input.sessionID);
-      if (!original) refuse("not_found", "That operation isn't known to this conversation; nothing was started", 404);
-      const withoutResume = (b) => { const out = publicInput(b); delete out.resumeOperationId; return out; };
-      if (canonical(withoutResume(original.input)) !== canonical(withoutResume(input))) refuse("idempotency_conflict", "The resumed operation input changed", 409);
-      await verifyRequestCall(listMessages, tool, input);
-      return launchRecord(original, launch, fallback);
-    }
+    if (input.resumeOperationId) return resumeOperation({ tool, input, launch });
     const asked = TRACKING_FIELDS.some((k) => input[k] !== undefined);
-    if (!ctx || !ctx.enabled) return asked ? fallback("this conversation isn't tracked") : launch(input);
+    // Absent and switched off are different facts; both leave the launch untracked, neither refuses it.
+    if (!ctx || !ctx.enabled) return asked ? fallback(ctx ? "tracking is off for this conversation" : "this conversation isn't tracked") : launch(input);
     if (ctx.attempt) return fallback("the caller is itself a tracked task");
     let verified;
     try { verified = await verifyRequestCall(listMessages, tool, input); } catch (e) { return fallback(`the calling tool couldn't be verified (${e?.message ?? "error"})`); }

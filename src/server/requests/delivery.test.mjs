@@ -310,7 +310,7 @@ test("one conversation, two messages about two different projects: a cross-proje
   assert.deepEqual(w.store.requestProjects(byTitle("Seeded table")), ["pilot-1234567890", "ronda-0a1b2c3d4e"], "neither request was relabelled");
 });
 
-test("resume only continues this caller's own operation with the same input: unknown, foreign or changed IDs start nothing", async (t) => {
+test("resume only continues this caller's own operation with the same intent: unknown, foreign or changed IDs start nothing", async (t) => {
   const { w, launch, first, count } = await classifiedFirstLaunch(t);
   assert.equal(count(), 1);
   await assert.rejects(w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, resumeOperationId: "op_unknown" }, "unknown"), launch }), { code: "not_found" });
@@ -318,12 +318,253 @@ test("resume only continues this caller's own operation with the same input: unk
   const foreignArgs = { ...w.args, resumeOperationId: first.operationId };
   w.messages.push({ info: { id: "other-assistant", role: "assistant" }, parts: [{ type: "tool", tool: "agent_handoff", callID: "foreign", state: { status: "running", input: foreignArgs, time: { start: 11 } } }] });
   await assert.rejects(w.delivery.dispatch({ tool: "agent_handoff", input: { ...foreignArgs, sessionID: "other", messageID: "other-assistant", callID: "foreign" }, launch }), { code: "not_found" });
-  await assert.rejects(w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, brief: "Changed", resumeOperationId: first.operationId }, "changed"), launch }), { code: "idempotency_conflict" });
+  await assert.rejects(w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, agent: "reviewer", resumeOperationId: first.operationId }, "changed"), launch }), { code: "idempotency_conflict" }, "a different agent is a different launch (a reworded brief is not: the stored one runs)");
   await assert.rejects(w.delivery.dispatch({ tool: "delegate", input: { sessionID: "stranger", messageID: "m", callID: "c", prompt: "x", resumeOperationId: "op_unknown" }, launch }), { code: "not_found" }, "even outside a tracked conversation");
   assert.equal(count(), 1, "nothing new was launched");
   const same = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, resumeOperationId: first.operationId }, "same"), launch });
   assert.equal(same.operationId, first.operationId);
   assert.equal(count(), 1);
+});
+
+// ---- retrying a launch that never started (a full box, then a free slot) -------------------------------------------------------------
+const FULL = "All background slots on this box are busy right now";
+// A box that refuses every launch until `open`; a refusal comes before the launch boundary, as the delegate's cap check does.
+function gate({ crossBeforeRefusing = false } = {}) {
+  const g = { open: false, inputs: [], untracked: [], started: 0 };
+  g.launch = async (input) => {
+    g.inputs.push(input);
+    const tracked = currentRequestLaunch();
+    currentUntrackedLaunch()?.arm?.(); // what delegate's startJob does at its entry
+    if (!g.open) { if (crossBeforeRefusing) (tracked ?? currentUntrackedLaunch())?.beginLaunch?.(); return { ok: false, error: FULL }; }
+    if (tracked) tracked.beginLaunch(); else g.untracked.push(currentUntrackedLaunch()?.reason);
+    g.started++;
+    return { ok: true };
+  };
+  return g;
+}
+const resumeCall = (w, op, over = {}, id = `retry-${Math.random()}`) => call(w, { ...w.args, ...over, resumeOperationId: op }, id);
+async function refusedFirst(t, options) {
+  const w = await world(t); w.classify();
+  const g = gate(options);
+  const first = await w.delivery.dispatch({ tool: "agent_handoff", input: w.body, launch: g.launch });
+  return { w, g, first };
+}
+
+test("a launch refused by a full box is retried by its operation id once a slot is free: the original brief runs, tracked, exactly once", async (t) => {
+  const { w, g, first } = await refusedFirst(t);
+  assert.equal(first.ok, false); assert.equal(first.launchState, "never_started");
+  assert.equal(w.store.resolvePending(first.operationId).status, "never_started");
+  g.open = true;
+  // the scheduled retry rewrote the brief (same intent, different wording): the stored brief is what runs
+  const retry = await w.delivery.dispatch({ tool: "agent_handoff", input: resumeCall(w, first.operationId, { brief: "Both directions, implemented" }), launch: g.launch });
+  assert.equal(retry.ok, true, JSON.stringify(retry));
+  assert.equal(retry.status, "started");
+  assert.equal(retry.operationId, first.operationId, "the same operation, not a second identity");
+  assert.equal(g.inputs.at(-1).brief, w.args.brief, "the persisted original input was launched");
+  assert.equal(g.started, 1); assert.deepEqual(g.untracked, [], "it stayed tracked");
+  assert.deepEqual(retry.resume, { usedOriginalInput: true });
+  assert.equal(w.store.resolvePending(first.operationId).status, "started");
+  // delivering the same retry again, or retrying a started operation, never launches again
+  const again = await w.delivery.dispatch({ tool: "agent_handoff", input: resumeCall(w, first.operationId), launch: g.launch });
+  assert.equal(again.operationId, first.operationId); assert.equal(g.started, 1);
+});
+
+test("a retry while the box is still full is refused again, harmlessly, and the operation stays retryable", async (t) => {
+  const { w, g, first } = await refusedFirst(t);
+  const stillFull = await w.delivery.dispatch({ tool: "agent_handoff", input: resumeCall(w, first.operationId), launch: g.launch });
+  assert.equal(stillFull.ok, false); assert.equal(stillFull.launchState, "never_started"); assert.match(stillFull.error, /busy/);
+  assert.equal(g.started, 0);
+  g.open = true;
+  assert.equal((await w.delivery.dispatch({ tool: "agent_handoff", input: resumeCall(w, first.operationId), launch: g.launch })).status, "started");
+  assert.equal(g.started, 1);
+});
+
+test("tracking turned off after the refusal never blocks the retry: the work starts untracked and nothing says tracking refused it", async (t) => {
+  const { w, g, first } = await refusedFirst(t);
+  w.store.enroll({ sessionId: "lead", projectSlug: "pilot-1234567890", enabled: false });
+  g.open = true;
+  const retry = await w.delivery.dispatch({ tool: "agent_handoff", input: resumeCall(w, first.operationId, { brief: "Reworded" }), launch: g.launch });
+  assert.equal(retry.ok, true, JSON.stringify(retry));
+  assert.equal(retry.tracking.state, "untracked");
+  assert.match(g.untracked[0], /tracking is off/i, "the reason names the real cause");
+  assert.equal(g.inputs.at(-1).brief, w.args.brief, "the original input, not the retry's wording");
+  assert.equal(g.inputs.at(-1).resumeOperationId, undefined);
+  assert.equal(g.started, 1);
+});
+
+test("an earlier build's false 'Tracking is off' reply on a never-started operation no longer blocks a retry", async (t) => {
+  const { w, g, first } = await refusedFirst(t);
+  const rec = w.delivery.journal.rows("dispatch").find((r) => r.operationId === first.operationId);
+  w.delivery.journal.put("dispatch", rec.key, { ...rec, reply: { ok: false, code: "not_enrolled", error: "Tracking is off; nothing was started", launchState: "never_started", operationId: first.operationId } });
+  g.open = true;
+  const retry = await w.delivery.dispatch({ tool: "agent_handoff", input: resumeCall(w, first.operationId), launch: g.launch });
+  assert.equal(retry.status, "started", JSON.stringify(retry));
+  assert.equal(g.started, 1);
+});
+
+test("the recovery sweep never tells a never-started launch that tracking is off", async (t) => {
+  const { w, g, first } = await refusedFirst(t);
+  const rec = w.delivery.journal.rows("dispatch").find((r) => r.operationId === first.operationId);
+  const { reply: _reply, ...bare } = rec;
+  w.delivery.journal.put("dispatch", rec.key, bare); // a refusal whose reply was never saved
+  await w.delivery.reconcile({ launch: { agent_handoff: g.launch } });
+  const saved = w.delivery.journal.rows("dispatch").find((r) => r.operationId === first.operationId).reply;
+  assert.doesNotMatch(saved.error, /tracking is off/i);
+  assert.equal(saved.launchState, "never_started");
+  g.open = true;
+  assert.equal((await w.delivery.dispatch({ tool: "agent_handoff", input: resumeCall(w, first.operationId), launch: g.launch })).status, "started");
+});
+
+test("two retries delivered together launch once", async (t) => {
+  const { w, g, first } = await refusedFirst(t);
+  g.open = true;
+  const slow = g.launch;
+  g.launch = async (input) => { await new Promise((r) => setTimeout(r, 20)); return slow(input); };
+  const both = await Promise.all([
+    w.delivery.dispatch({ tool: "agent_handoff", input: resumeCall(w, first.operationId, {}, "one"), launch: g.launch }),
+    w.delivery.dispatch({ tool: "agent_handoff", input: resumeCall(w, first.operationId, {}, "two"), launch: g.launch }),
+  ]);
+  assert.equal(g.started, 1, JSON.stringify(both));
+  assert.equal(both.filter((r) => r.status === "started").length >= 1, true);
+  assert.ok(both.every((r) => r.operationId === first.operationId));
+});
+
+test("a retry whose intent changed, or that isn't this conversation's verified call, starts nothing", async (t) => {
+  const { w, g, first } = await refusedFirst(t);
+  g.open = true;
+  const refuse = (input, expected, tool = "agent_handoff") => assert.rejects(w.delivery.dispatch({ tool, input, launch: g.launch }), expected);
+  await refuse(resumeCall(w, first.operationId, { agent: "reviewer" }), { code: "idempotency_conflict" });
+  await refuse(resumeCall(w, first.operationId, { project: "other-0123456789" }), { code: "idempotency_conflict" });
+  await refuse(resumeCall(w, first.operationId, { model: "x/y" }), { code: "idempotency_conflict" });
+  const cross = call(w, { prompt: "ordinary", resumeOperationId: first.operationId }, "other-tool"); w.messages[0].parts.at(-1).tool = "delegate";
+  await refuse(cross, { code: "idempotency_conflict" }, "delegate");
+  w.store.enroll({ sessionId: "other", projectSlug: "pilot-1234567890", enabled: true });
+  const args = { ...w.args, resumeOperationId: first.operationId };
+  w.messages.push({ info: { id: "other-assistant", role: "assistant" }, parts: [{ type: "tool", tool: "agent_handoff", callID: "foreign", state: { status: "running", input: args, time: { start: 11 } } }] });
+  await refuse({ ...args, sessionID: "other", messageID: "other-assistant", callID: "foreign" }, { code: "not_found" });
+  await refuse({ ...resumeCall(w, first.operationId), callID: "never-made" }, { code: "NOT_BOUND" });
+  assert.equal(g.started, 0);
+  assert.equal(w.store.resolvePending(first.operationId).status, "never_started", "the operation is untouched");
+});
+
+test("a refusal that crossed the launch boundary is never retried as if nothing had happened", async (t) => {
+  const { w, g, first } = await refusedFirst(t, { crossBeforeRefusing: true });
+  assert.equal(first.code, "START_UNKNOWN");
+  g.open = true;
+  const retry = await w.delivery.dispatch({ tool: "agent_handoff", input: resumeCall(w, first.operationId), launch: g.launch });
+  assert.equal(retry.code, "START_UNKNOWN");
+  assert.equal(g.started, 0);
+});
+
+test("work that fell back to untracked and was refused by a full box is retried by id; one that started untracked is not", async (t) => {
+  const w = await world(t); w.classify();
+  const g = gate();
+  const trackedFails = async (input) => { if (currentRequestLaunch()) throw Object.assign(new Error("checkout couldn't be prepared"), { code: "unavailable" }); return g.launch(input); };
+  const first = await w.delivery.dispatch({ tool: "agent_handoff", input: w.body, launch: trackedFails });
+  assert.equal(first.ok, false); assert.equal(first.launchState, "never_started", JSON.stringify(first));
+  const op = w.delivery.journal.rows("dispatch")[0].operationId;
+  g.open = true;
+  const retry = await w.delivery.dispatch({ tool: "agent_handoff", input: resumeCall(w, op, { brief: "Reworded" }), launch: trackedFails });
+  assert.equal(retry.ok, true, JSON.stringify(retry));
+  assert.equal(g.started, 1); assert.equal(g.inputs.at(-1).brief, w.args.brief);
+  assert.equal((await w.delivery.dispatch({ tool: "agent_handoff", input: resumeCall(w, op), launch: trackedFails })).ok, true);
+  assert.equal(g.started, 1, "a launch that started untracked is final");
+});
+
+test("a retry arriving while the operation's own untracked fallback is still running launches nothing", async (t) => {
+  const w = await world(t); w.classify();
+  const g = gate(); g.open = true;
+  let release;
+  const held = new Promise((r) => { release = r; });
+  const launch = async (input) => {
+    if (currentRequestLaunch()) throw Object.assign(new Error("checkout couldn't be prepared"), { code: "unavailable" }); // falls back to untracked
+    await held; return g.launch(input);
+  };
+  const first = w.delivery.dispatch({ tool: "agent_handoff", input: w.body, launch });
+  await new Promise((r) => setTimeout(r, 20));
+  const op = w.delivery.journal.rows("dispatch")[0].operationId;
+  const meanwhile = await w.delivery.dispatch({ tool: "agent_handoff", input: resumeCall(w, op), launch });
+  assert.equal(meanwhile.code, "OPERATION_PENDING");
+  release();
+  assert.equal((await first).ok, true);
+  assert.equal(g.started, 1, "the work started once");
+});
+
+// The reviewer's case: refused (full) → tracking off → the untracked launch starts, then its acknowledgement is lost.
+async function lostAckAfterRefusal(t) {
+  const { w, g, first } = await refusedFirst(t);
+  w.store.enroll({ sessionId: "lead", projectSlug: "pilot-1234567890", enabled: false });
+  let starts = 0, lose = true;
+  const launch = async (input) => {
+    currentUntrackedLaunch()?.arm?.(); currentUntrackedLaunch()?.beginLaunch?.(); // effects begin
+    starts++;
+    if (lose) throw new Error("lost acknowledgement");
+    return { ok: true };
+  };
+  return { w, g, first, launch, starts: () => starts, ack: () => { lose = false; } };
+}
+
+test("an untracked retry whose acknowledgement is lost is never started a second time: not by another retry, a recovery pass or a restart", async (t) => {
+  const { w, first, launch, starts, ack } = await lostAckAfterRefusal(t);
+  const lost = await w.delivery.dispatch({ tool: "agent_handoff", input: resumeCall(w, first.operationId, {}, "r1"), launch });
+  assert.equal(lost.code, "START_UNKNOWN", JSON.stringify(lost));
+  assert.equal(starts(), 1);
+  assert.equal(w.store.resolvePending(first.operationId).status, "never_started", "the store alone can't tell; the durable guard can");
+  ack();
+  assert.equal((await w.delivery.dispatch({ tool: "agent_handoff", input: resumeCall(w, first.operationId, {}, "r2"), launch })).code, "START_UNKNOWN");
+  await w.delivery.reconcile({ launch: { agent_handoff: launch } });
+  assert.equal(starts(), 1, "repeated retry and recovery start nothing");
+  // a restart: new store and delivery on the same files
+  w.delivery.close(); w.store.close();
+  const store = createRequestStore({ path: join(w.root, "state.sqlite"), now: () => 10 });
+  const delivery = createRequestDelivery({ store, path: join(w.root, "state.sqlite"), listMessages: async () => w.messages, warn: () => {}, repositoryOf: async () => ({ slug: "pilot-1234567890", canonicalId: "path:synthetic" }) });
+  t.after(() => { delivery.close(); store.close(); });
+  await delivery.reconcile({ launch: { agent_handoff: launch } });
+  const after = await delivery.dispatch({ tool: "agent_handoff", input: resumeCall(w, first.operationId, {}, "r3"), launch });
+  assert.equal(after.code, "START_UNKNOWN");
+  await delivery.reconcile({ launch: { agent_handoff: launch } });
+  assert.equal(starts(), 1, "still one start after the restart");
+  assert.equal(delivery.journal.rows("dispatch").find((r) => r.operationId === first.operationId).reply.code, "START_UNKNOWN", "recovery didn't turn the unconfirmed state into a clean refusal");
+});
+
+test("an untracked fallback that loses its acknowledgement on the first call is likewise never started twice", async (t) => {
+  const w = await world(t); w.classify();
+  let starts = 0;
+  const launch = async () => {
+    if (currentRequestLaunch()) throw Object.assign(new Error("checkout couldn't be prepared"), { code: "unavailable" });
+    currentUntrackedLaunch().arm(); currentUntrackedLaunch().beginLaunch(); starts++; throw new Error("lost acknowledgement");
+  };
+  const first = await w.delivery.dispatch({ tool: "agent_handoff", input: w.body, launch });
+  assert.equal(first.code, "START_UNKNOWN");
+  const op = w.delivery.journal.rows("dispatch")[0].operationId;
+  assert.equal((await w.delivery.dispatch({ tool: "agent_handoff", input: resumeCall(w, op), launch })).code, "START_UNKNOWN");
+  assert.equal((await w.delivery.dispatch({ tool: "agent_handoff", input: w.body, launch })).code, "START_UNKNOWN");
+  assert.equal(starts, 1);
+});
+
+test("when the durable guard can't be written, the untracked launch doesn't start, and a later retry may", async (t) => {
+  const { w, first, launch, starts, ack } = await lostAckAfterRefusal(t);
+  const put = w.delivery.journal.put;
+  w.delivery.journal.put = (kind, id, data) => { if (data?.reply?.code === "START_UNKNOWN") throw new Error("disk full"); return put(kind, id, data); }; // only the guard fails
+  await assert.rejects(w.delivery.dispatch({ tool: "agent_handoff", input: resumeCall(w, first.operationId, {}, "blocked"), launch }), /disk full/);
+  assert.equal(starts(), 0, "nothing started without a guard");
+  w.delivery.journal.put = put; ack();
+  const retry = await w.delivery.dispatch({ tool: "agent_handoff", input: resumeCall(w, first.operationId, {}, "after"), launch });
+  assert.equal(retry.ok, true, JSON.stringify(retry));
+  assert.equal(starts(), 1);
+});
+
+test("a request revised after the refusal: the retry attaches to its latest revision", async (t) => {
+  const { w, g, first } = await refusedFirst(t);
+  const text = "Also sort descending";
+  w.store.reserveHuman({ sessionId: "lead", messageId: "revise", text, createdAt: 10 });
+  w.store.delivered({ sessionId: "lead", messageId: "revise", origin: "user" });
+  w.store.classify({ sessionId: "lead", messageId: "revise", intents: [{ kind: "revise", requestId: w.store.context({ sessionId: "lead" }).requests[0].request.requestId, title: "Sort both ways", span: { start: 0, end: text.length, quote: text } }] });
+  g.open = true;
+  const retry = await w.delivery.dispatch({ tool: "agent_handoff", input: resumeCall(w, first.operationId), launch: g.launch });
+  assert.equal(retry.status, "started", JSON.stringify(retry));
+  assert.equal(retry.requestRevision, 2);
+  assert.deepEqual(g.untracked, []);
 });
 
 // ---- plain-fact reports and code versions -------------------------------------------------------------------------------------------
