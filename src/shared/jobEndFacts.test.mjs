@@ -1,0 +1,56 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { endLineOf, firstLine, runningCommandsOf, stillRunningText, commandsLines, isEndFactLine, COULDNT_CHECK_COMMANDS, END_LINE_MAX } from "./jobEndFacts.mjs";
+
+const report = (label, status = "completed") => ({ info: { role: "assistant" }, parts: [{ type: "tool", tool: "request_report", state: { status, input: { text: "t", ...(label === undefined ? {} : { label }) } } }] });
+const MIN = 60_000;
+
+test("the one-liner is the label of the agent's last completed request_report", () => {
+  const messages = [report("first label"), report("draft sent to Ana for review")];
+  assert.equal(endLineOf({ messages, resultText: "All set.\nMore." }), "draft sent to Ana for review");
+});
+
+test("a report that did not complete, or has no label, does not supply the line: the first line of the final message does", () => {
+  assert.equal(endLineOf({ messages: [report("never recorded", "error")], resultText: "\n\nSummary of the work\nrest" }), "Summary of the work");
+  assert.equal(endLineOf({ messages: [report(undefined)], resultText: "Researched three vendors.\nDetails below." }), "Researched three vendors.");
+  assert.equal(endLineOf({ messages: [], resultText: "" }), null);
+});
+
+test("the line is one plain line, cut with an ellipsis, with no markdown heading marker", () => {
+  assert.equal(firstLine("## A heading"), "A heading");
+  const long = firstLine("x".repeat(500));
+  assert.equal(long.length, END_LINE_MAX);
+  assert.ok(long.endsWith("…"));
+});
+
+test("only a running command that names the job's own session counts; an entry that names none is skipped; duplicates collapse", () => {
+  const shells = [
+    { id: "sh_1", status: "running", command: "npm test\n--watch", sessionID: "ses_job", startedAt: 1000 },
+    { id: "sh_1", status: "running", command: "npm test", sessionID: "ses_job", startedAt: 1000 },
+    { id: "sh_2", status: "running", command: "sleep 99", sessionID: "ses_other", startedAt: 1 },
+    { id: "sh_3", status: "running", command: "orphan", startedAt: 1 },
+    { id: "sh_4", status: "exited", command: "done already", sessionID: "ses_job", startedAt: 1 },
+  ];
+  assert.deepEqual(runningCommandsOf(shells, "ses_job"), [{ command: "npm test", startedAt: 1000 }]);
+});
+
+test("the still-running line names each command's age measured to the end of the job, shows three and counts the rest", () => {
+  const end = 100 * MIN;
+  const one = { running: [{ command: "npm test", startedAt: end - 12 * MIN }] };
+  assert.equal(stillRunningText(one, end), "Still running when it ended: `npm test` (started 12 min before it ended)");
+  assert.equal(stillRunningText({ running: [] }, end), null);
+  const many = { running: ["a", "b", "c", "d", "e"].map((command) => ({ command, startedAt: end - 61 * MIN })) };
+  assert.equal(stillRunningText(many, end), "Still running when it ended: `a` (started 1 h 1 min before it ended); `b` (started 1 h 1 min before it ended); `c` (started 1 h 1 min before it ended); and 2 more");
+});
+
+test("nothing running says nothing; a read that failed says so", () => {
+  assert.deepEqual(commandsLines(undefined, 1), []);
+  assert.deepEqual(commandsLines({ checked: true, running: [] }, 1), []);
+  assert.deepEqual(commandsLines({ checked: false, running: [] }, 1), [COULDNT_CHECK_COMMANDS]);
+});
+
+test("the task card recognises the lines it drops", () => {
+  assert.equal(isEndFactLine(stillRunningText({ running: [{ command: "x", startedAt: null }] }, 1)), true);
+  assert.equal(isEndFactLine(COULDNT_CHECK_COMMANDS), true);
+  assert.equal(isEndFactLine("Branch: a (2 files changed)"), false);
+});

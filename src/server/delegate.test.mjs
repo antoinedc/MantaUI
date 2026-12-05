@@ -165,7 +165,7 @@ test("buildCompletionText done with a worktree", () => {
     worktree: "/repo/wt-login", filesChanged: 3, result: "fixed it",
   });
   assert.equal(text, [
-    '[background job "fix-login" done]',
+    '[background job "fix-login" ended]',
     "Branch: fix-login (3 files changed)",
     "Worktree: /repo/wt-login",
     "",
@@ -175,7 +175,7 @@ test("buildCompletionText done with a worktree", () => {
 
 test("buildCompletionText appends the Architect's outcome lines after the result", () => {
   const done = buildCompletionText({ name: "t", status: "done", result: "proposed it", architectOutcome: ["Outcome: @cro was created and is live (your setting: Tell me). Undo is on the card."] });
-  assert.equal(done, ['[background job "t" done]', "", "proposed it", "", "Outcome: @cro was created and is live (your setting: Tell me). Undo is on the card."].join("\n"));
+  assert.equal(done, ['[background job "t" ended]', "", "proposed it", "", "Outcome: @cro was created and is live (your setting: Tell me). Undo is on the card."].join("\n"));
   const stopped = buildCompletionText({ name: "t", status: "stopped", error: "stopped by user", architectOutcome: ["Outcome: a", "Outcome: b"] });
   assert.ok(stopped.endsWith("Error: stopped by user\n\nOutcome: a\nOutcome: b"));
   assert.equal(buildCompletionText({ name: "t", status: "done", result: "x", architectOutcome: [] }), buildCompletionText({ name: "t", status: "done", result: "x" }));
@@ -207,7 +207,7 @@ test("buildCompletionText no-worktree done omits Branch/Worktree lines", () => {
     name: "sum", status: "done", worktree: null, result: "done summary",
   });
   assert.equal(text, [
-    '[background job "sum" done]',
+    '[background job "sum" ended]',
     "",
     "done summary",
   ].join("\n"));

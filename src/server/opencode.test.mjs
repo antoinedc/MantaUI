@@ -36,6 +36,7 @@ import {
   listSessionStatuses,
   listActiveSessionIds,
   readShellOutput,
+  listRunningShells,
   knownSessionDirectories,
   cachedSessionDirectory,
   listSessions,
@@ -1209,6 +1210,27 @@ test("readShellOutput reads from a cursor; null once the shell is gone", async (
     },
   );
   assert.equal(calls[0].query.cursor, "0");
+});
+
+test("listRunningShells lists a folder's running commands with the session that started each; a failure or a non-list answer throws", async () => {
+  const calls = await withV2(
+    {
+      "GET /api/shell": ({ query }) =>
+        query["location[directory]"] === "/w"
+          ? { location: { directory: "/w" }, data: [{ id: "sh_1", status: "running", command: "sleep 360", cwd: "/w", metadata: { sessionID: "ses_a" }, time: { started: 1234 } }, { id: "sh_2", status: "running", command: "orphan", time: {} }] }
+          : query["location[directory]"] === "/broken" ? new Response("no", { status: 500 }) : { data: "not a list" },
+    },
+    async () => {
+      assert.deepEqual(await listRunningShells({ directory: "/w" }), [
+        { id: "sh_1", status: "running", command: "sleep 360", sessionID: "ses_a", startedAt: 1234 },
+        { id: "sh_2", status: "running", command: "orphan", sessionID: null, startedAt: null },
+      ]);
+      await assert.rejects(listRunningShells({ directory: "/broken" }), /shell list 500/);
+      await assert.rejects(listRunningShells({ directory: "/odd" }), /unexpected answer/);
+      await assert.rejects(listRunningShells({ directory: "" }), /directory required/);
+    },
+  );
+  assert.equal(calls[0].query["location[directory]"], "/w");
 });
 
 // ---------------------------------------------------------------------------

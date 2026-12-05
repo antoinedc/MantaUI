@@ -1387,6 +1387,8 @@ const delegateEngine = createDelegateEngine({
   listPermissions: (sid) => oc.listPermissions(sid),
   listQuestions: (sid) => oc.listQuestions(sid),
   listChildSessions: (sid) => oc.listChildSessions(sid),
+  // the commands a session started that are still running when its job ends (a fact on the job, never a reason to hold it)
+  listRunningShells: (directory) => oc.listRunningShells({ directory }),
   listRawTimeline: (sid, opts) => oc.listRawTimeline(sid, opts),
   listInbox: (sid) => oc.listInbox(sid),
   createChildSession: (input) => oc.createSession(input),

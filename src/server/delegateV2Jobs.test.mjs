@@ -2072,7 +2072,7 @@ test("progress: ending while blocked is `needs a decision` (not done), carries e
   assert.match(body.text, /Which schema do you want/);
 });
 
-test("progress: a plain done job's bar is 1 and its result says done; usage is folded in at the end and flushed by the sweep", async () => {
+test("progress: a plain done job's bar is 1 and its result says ended; usage is folded in at the end and flushed by the sweep", async () => {
   const w = liveWorld();
   const id = await start(w);
   const child = w.job(id).childSessionID;
@@ -2089,7 +2089,7 @@ test("progress: a plain done job's bar is 1 and its result says done; usage is f
   const j = w.job(id);
   assert.equal(j.jobProgress.bar, 1);
   assert.deepEqual(j.jobProgress.usage, { tokens: 117, costUsd: 0.5, costPartial: true }, "folded in at the terminal transition");
-  assert.match(w.calls.synth[0].body.text, /^\[background job "[^"]+" done\]/);
+  assert.match(w.calls.synth[0].body.text, /^\[background job "[^"]+" ended\]/);
   assert.ok(w.published.some((e) => e.payload.view?.state === "done" && e.payload.status === "done"), "the terminal publish carries the view");
 });
 
@@ -2221,7 +2221,7 @@ test("completion text: Reason (+ last status) for an ended job, milestones, and 
   const base = { name: "n", status: "failed", worktree: null, error: "stalled — no progress for 15 minutes", endReason: "stalled", jobProgress: { label: "building", milestones: [{ at: 1, text: "m1" }, { at: 2, text: "m2" }] } };
   const t = buildCompletionText(base);
   assert.equal(t, '[background job "n" failed]\nReason: stalled — no progress for 15 minutes\nLast status: building\nMilestones:\n- m1\n- m2\n\nError: stalled — no progress for 15 minutes');
-  assert.equal(buildCompletionText({ name: "n", status: "done", result: "ok" }), '[background job "n" done]\n\nok');
+  assert.equal(buildCompletionText({ name: "n", status: "done", result: "ok" }), '[background job "n" ended]\n\nok');
   assert.ok(!buildCompletionText({ ...base, error: "stalled — no progress for 15 minutes (last: building)" }).includes("Last status:"), "already in the reason");
 });
 
@@ -3733,7 +3733,7 @@ test("question (non-blocking): a task that ends with its question still open end
   assert.equal(j.completionDelivery, "delivered");
   oneResult(w, id, "completed");
   const body = w.calls.synth[0].body;
-  assert.match(body.text, /^\[background job "[^"]+" done\]/);
+  assert.match(body.text, /^\[background job "[^"]+" ended\]/);
   const question = w.job(id).waiting[0].question;
   assert.ok(body.text.includes(waitingLine([{ question }])), body.text);
   assert.ok(!body.text.includes("Question for the user"), "no decision block");
@@ -4348,7 +4348,7 @@ test("§6.8 a continuation keeps the task's project, startedFrom and knowledgePr
 test("AC-2.1 the completion text names the project right after the status line", () => {
   const text = buildCompletionText({ name: "fix-it", status: "done", result: "All good", project: { slug: RONDA, name: "Ronda" } });
   const lines = text.split("\n");
-  assert.equal(lines[0], '[background job "fix-it" done]');
+  assert.equal(lines[0], '[background job "fix-it" ended]');
   assert.equal(lines[1], "Project: Ronda");
   assert.equal(buildCompletionText({ name: "fix-it", status: "done", result: "x" }).includes("Project:"), false, "other tasks are unchanged");
 });
@@ -4535,4 +4535,136 @@ test("context report: the knowledge briefing, served later, is added to the task
   await engine.noteContextPart(w.job(id).childSessionID, { kind: "knowledge-briefing", bytes: 5_800 });
   assert.equal(w.job(id).contextReport.bytes, before, "noting it twice changes nothing");
   assert.equal(await engine.noteContextPart("ses_nobody", { kind: "knowledge-briefing", bytes: 1 }), false);
+});
+
+// ---------------------------------------------------------------------------
+// How a job ends: the agent's own line, and what its session still had running
+// (spec 2026-12-05-honest-trials-job-ends-guidance, Part B)
+// ---------------------------------------------------------------------------
+
+const shell = (over = {}) => ({ id: "sh_1", status: "running", command: "sleep 360; echo long-finished", sessionID: null, startedAt: T0 - 12 * 60_000, ...over });
+const endedWorld = async (shells, { say = "All set, waiting on the gate.\nSecond line." } = {}) => {
+  const w = world();
+  w.shellReads = [];
+  w.deps.listRunningShells = async (dir) => {
+    w.shellReads.push(dir);
+    if (shells instanceof Error) throw shells;
+    return typeof shells === "function" ? shells(w) : shells;
+  };
+  const id = await start(w);
+  const child = w.job(id).childSessionID;
+  w.say(child, say);
+  w.finish(child, "succeeded", T0 + 5);
+  return { w, id, child };
+};
+
+test("B1 a command the job's session started is still running when it ends: the job ends as it does today and the result says so", async () => {
+  const { w, id, child } = await endedWorld((w) => [shell({ sessionID: w.jobs[0].childSessionID })]);
+  await reconcileV2Jobs(w.deps);
+  const j = w.job(id);
+  assert.equal(j.status, "done", "the end itself is unchanged");
+  assert.deepEqual(w.shellReads, [WT], "read for the folder the job ran in");
+  assert.deepEqual(j.commandsAtEnd, { checked: true, running: [{ command: "sleep 360; echo long-finished", startedAt: T0 - 12 * 60_000 }] });
+  const text = w.calls.synth[0].body.text;
+  assert.match(text, /^\[background job "[^"]+" ended\]/);
+  assert.match(text, /\nStill running when it ended: `sleep 360; echo long-finished` \(started 12 min before it ended\)\n/);
+  assert.equal(w.calls.send.length, 1, "nothing is sent into the session about it: only the job's opening prompt");
+  assert.equal(w.calls.synth.length, 1);
+  assert.equal(child, j.childSessionID);
+});
+
+test("B2 nothing running: no line, no field", async () => {
+  const { w, id } = await endedWorld([]);
+  await reconcileV2Jobs(w.deps);
+  assert.equal("commandsAtEnd" in w.job(id) && w.job(id).commandsAtEnd !== undefined, false);
+  assert.doesNotMatch(w.calls.synth[0].body.text, /Still running|Couldn't check/);
+});
+
+test("B1 a command another session started in the same folder, or one that names no session, is not the job's", async () => {
+  const { w, id } = await endedWorld(() => [shell({ id: "sh_a", sessionID: "ses_someone_else" }), shell({ id: "sh_b", sessionID: null })]);
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.job(id).commandsAtEnd, undefined);
+  assert.doesNotMatch(w.calls.synth[0].body.text, /Still running/);
+});
+
+test("B3 the list can't be read: the job still ends at once and the result says it couldn't check", async () => {
+  const { w, id } = await endedWorld(new Error("opencode shell list 500"));
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.job(id).status, "done");
+  assert.deepEqual(w.job(id).commandsAtEnd, { checked: false, running: [] });
+  assert.match(w.calls.synth[0].body.text, /\nCouldn't check for commands still running\n/);
+});
+
+test("B1 a failed or stopped job says what was still running too", async () => {
+  const w = world();
+  w.deps.listRunningShells = async () => [shell({ sessionID: w.jobs[0].childSessionID })];
+  const id = await start(w);
+  await finishV2Job(w.job(id), "failed", "the run was cut off", w.deps);
+  assert.equal(w.job(id).status, "failed");
+  assert.match(w.calls.synth[0].body.text, /^\[background job "[^"]+" failed\]\nStill running when it ended: `sleep 360/);
+});
+
+test("B6 the late turn OpenCode starts when the command exits does not reopen or double-report the ended job", async () => {
+  const { w, id, child } = await endedWorld((w) => [shell({ sessionID: w.jobs[0].childSessionID })]);
+  await reconcileV2Jobs(w.deps);
+  const before = structuredClone(w.job(id));
+  assert.equal(w.calls.synth.length, 1);
+  // the command exits: OpenCode posts a synthetic message and runs another turn, which ends with an outcome of its own
+  w.active.add(child);
+  await reconcileV2Jobs(w.deps);
+  w.say(child, "The gate passed.");
+  w.finish(child, "succeeded", T0 + 60 * 60_000);
+  w.state.now = T0 + 61 * 60_000;
+  await w.engine?.observeRaw?.(raw("session.execution.succeeded", child));
+  await reconcileV2Jobs(w.deps);
+  await settleV2Job(w.job(id), w.deps);
+  assert.deepEqual(await finishV2Job(w.job(id), "done", null, w.deps), { ok: true, alreadyTerminal: true });
+  const j = w.job(id);
+  assert.equal(j.status, "done");
+  assert.equal(j.finishedAt, before.finishedAt);
+  assert.equal(j.result, before.result);
+  assert.deepEqual(j.commandsAtEnd, before.commandsAtEnd, "the fact stays what it was at the end");
+  assert.equal(w.calls.synth.length, 1, "one result, however many turns the session runs afterwards");
+});
+
+test("B4 the line is the label of the agent's last request_report; else the first line of its final message", async () => {
+  const labelled = await endedWorld([]);
+  labelled.w.setMessages(labelled.child, [
+    { info: { role: "assistant" }, parts: [{ type: "tool", tool: "request_report", state: { status: "completed", input: { text: "full text", label: "draft sent to Ana for review" } } }, { type: "text", text: "Done and dusted\nmore" }] },
+  ]);
+  await reconcileV2Jobs(labelled.w.deps);
+  assert.equal(labelled.w.job(labelled.id).endLine, "draft sent to Ana for review");
+  assert.match(labelled.w.calls.synth[0].body.text, /\nIts own line: draft sent to Ana for review\n/);
+
+  const plain = await endedWorld([], { say: "Researched three vendors.\nDetails follow." });
+  await reconcileV2Jobs(plain.w.deps);
+  assert.equal(plain.w.job(plain.id).endLine, "Researched three vendors.");
+  assert.match(plain.w.calls.synth[0].body.text, /^\[background job "[^"]+" ended\]\nIts own line: Researched three vendors\.\nBranch: [^\n]+\nWorktree: [^\n]+\n\nResearched three vendors\.\nDetails follow\./);
+});
+
+test("B4 a continuation's round never keeps the earlier round's line or still-running commands", async () => {
+  const { w, id, child } = await endedWorld((w) => [shell({ sessionID: w.jobs[0].childSessionID })], { say: "Round one summary" });
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.job(id).endLine, "Round one summary");
+  assert.ok(w.job(id).commandsAtEnd);
+  w.deps.listRunningShells = async () => [];
+  const next = await continueJob(id, { prompt: "another round", sessionID: PARENT }, w.deps);
+  assert.equal(next.ok, true, JSON.stringify(next));
+  w.finish(child, "succeeded", T0 + 10 * 60_000);
+  // the round's own messages: after its launch message
+  w.setMessages(child, [{ info: { id: next.job.launch.messageId, role: "user" }, parts: [] }, { info: { role: "assistant" }, parts: [{ type: "text", text: "Round two summary" }] }]);
+  await reconcileV2Jobs(w.deps);
+  const round2 = w.job(next.job.id);
+  assert.equal(round2.status, "done");
+  assert.equal(round2.endLine, "Round two summary");
+  assert.equal(round2.commandsAtEnd, undefined);
+});
+
+test("buildCompletionText: the header says ended; the agent's line and the fact come right after the header and Project; a needs-a-decision end carries no line", () => {
+  const base = { name: "n", status: "done", result: "body", endLine: "sent it", finishedAt: 100 * 60_000, commandsAtEnd: { checked: true, running: [{ command: "make", startedAt: 90 * 60_000 }] } };
+  assert.equal(buildCompletionText(base), '[background job "n" ended]\nIts own line: sent it\nStill running when it ended: `make` (started 10 min before it ended)\n\nbody');
+  assert.equal(buildCompletionText({ ...base, project: { name: "Atlas" } }).split("\n").slice(0, 3).join("|"), '[background job "n" ended]|Project: Atlas|Its own line: sent it');
+  assert.doesNotMatch(buildCompletionText({ ...base, endedBlocked: true, commandsAtEnd: undefined }), /Its own line/);
+  assert.match(buildCompletionText({ ...base, endedBlocked: true }), /^\[background job "n" needs a decision\]/);
+  assert.equal(buildCompletionText({ name: "n", status: "done", result: "ok" }), '[background job "n" ended]\n\nok');
 });

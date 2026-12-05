@@ -98,6 +98,7 @@ import { projectPatterns as buildProjectPatterns } from "./projectActions.mjs";
 import { displayTitle, firstSentence, sanitizeTitle } from "./jobTitle.mjs";
 import { checkoutState, hasNothingToBranchFrom } from "./gitState.mjs";
 import { buildReport, bytesOf, instructionFiles, withPart, OUTSIDE_PROMPT_KINDS } from "./contextReport.mjs";
+import { END_LINE_PREFIX, commandsLines, endLineOf, runningCommandsOf } from "../shared/jobEndFacts.mjs";
 
 // ---------------------------------------------------------------------------
 // Constants (mirrors capabilities.mjs exactly — reuse, do not diverge)
@@ -319,17 +320,21 @@ export function buildJobPrompt({ prompt, worktree, branch, ceilingMs, readOnly =
  * The completion message delivered to the parent session. The Branch/Worktree
  * lines are omitted when there is no worktree. On failure `<result>` is
  * replaced by `Error: <error>`. A job that ended `done` while its model state was
- * `blocked` says "needs a decision" instead of "done"; a job ended by the engine
+ * `blocked` says "needs a decision" instead of "ended"; a job ended by the engine
  * (stalled / time limit) carries a `Reason:` line; milestones the job reported
  * are listed. Built from the record alone, so a retry (or `clearProgress`) can't change it.
  */
 export function buildCompletionText(job) {
   const name = job?.name ?? "";
   const status = job?.status ?? "done";
-  const word = status === "done" && job?.endedBlocked === true ? "needs a decision" : status;
+  // the box's own word for a normal end is "ended": what the work amounts to is the agent's to say (its own line below)
+  const word = status === "done" ? (job?.endedBlocked === true ? "needs a decision" : "ended") : status;
   const lines = [`[background job "${name}" ${word}]`];
   // a task an agent started from its own conversation says which project it ran in (the agent's report names it)
   if (typeof job?.project?.name === "string" && job.project.name) lines.push(`Project: ${job.project.name.replace(/[\r\n]+/g, " ")}`);
+  // the agent's own one-liner, then what the box saw still running when the job ended (a fact, never a verdict)
+  if (status === "done" && job?.endedBlocked !== true && typeof job?.endLine === "string" && job.endLine) lines.push(`${END_LINE_PREFIX}${job.endLine}`);
+  lines.push(...commandsLines(job?.commandsAtEnd, job?.finishedAt));
   if (job?.worktree) {
     const changed = job?.filesChanged == null ? "0" : String(job.filesChanged);
     lines.push(`Branch: ${job.branch ?? ""} (${changed} files changed)`);
@@ -3214,6 +3219,26 @@ function segmentEvidence(live, next, deps, nowMs) {
 }
 
 /**
+ * The commands the job's session had started and OpenCode still lists as running, read when the job ends. The list is per folder, so it is read
+ * for the folder the job ran in (its worktree) and filtered to the job's own session. `undefined`: nothing to say (nothing running, or no reader);
+ * `{ checked: false }`: the read failed, so the result says it could not be checked. Never throws.
+ */
+async function readCommandsAtEnd(job, deps) {
+  if (typeof deps.listRunningShells !== "function" || !job.childSessionID) return undefined;
+  const dirs = [...new Set([job.executionDirectory, job.worktree].filter((d) => typeof d === "string" && d !== ""))];
+  if (dirs.length === 0 && typeof job.parentDirectory === "string" && job.parentDirectory) dirs.push(job.parentDirectory);
+  if (dirs.length === 0) return undefined;
+  try {
+    const shells = (await Promise.all(dirs.map((d) => deps.listRunningShells(d)))).flat();
+    const running = runningCommandsOf(shells, job.childSessionID);
+    return running.length > 0 ? { checked: true, running } : undefined;
+  } catch (e) {
+    console.warn(`[delegate] couldn't read the commands still running for ${job.id}:`, e?.message ?? e);
+    return { checked: false, running: [] };
+  }
+}
+
+/**
  * Make a V2 job terminal. ONE write holds the status, the result and — for a job
  * whose result Manta posts — the minted `completionMessageId` with
  * `completionDelivery:"pending"`, so a crash right after can never lose the
@@ -3248,6 +3273,7 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
   // The record is re-checked under the lock, so a racing finish still produces
   // exactly one terminal write.
   let result = null;
+  let endLine = null; // the agent's own one-liner for this round
   let filesChanged = null;
   const endHead = await readEndHead(job, deps); // the branch head at the end of this round, before cleanup removes the worktree
   let actions = null; // a specialist's told / blocked / exceeded actions (Agents Phase 3 §5), read from this attempt's transcript
@@ -3278,6 +3304,7 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
         console.warn("[delegate] result fallback failed:", e?.message ?? e);
       }
     }
+    if (completionOwnerOf(job) === "manta") endLine = endLineOf({ messages: attemptMessages(job, messages), resultText });
     if (wantsActions && messages) {
       try {
         actions = actionsOf(job, messages, deps, resultText);
@@ -3296,6 +3323,10 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
       console.warn("[delegate] reading a task's waiting questions failed:", e?.message ?? e);
     }
   }
+
+  // What the job's session still had running when it ended, read BEFORE the lock (one opencode read must not hold up every job write) and
+  // never a reason to delay or change the end: a failed read is recorded as "couldn't check".
+  const commandsAtEnd = completionOwnerOf(job) === "manta" && !(interrupted && job.pauseRequested) ? await readCommandsAtEnd(job, deps) : undefined;
 
   let paused = null;
   let guardSkipped = false;
@@ -3339,6 +3370,9 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
       status: outcome.status,
       error: outcome.status === "done" ? null : (outcome.error ?? null),
       result: outcome.status === "done" ? result : null,
+      // this round's own one-liner and its commands still running (a continuation never keeps the earlier round's)
+      endLine: outcome.status === "done" ? endLine : undefined,
+      commandsAtEnd,
       filesChanged: outcome.status === "done" ? filesChanged : null,
       finishedAt: endedAt,
       endHead: endHead ?? undefined,
