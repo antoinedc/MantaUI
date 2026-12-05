@@ -440,6 +440,18 @@ test("a task that starts in a folder with no repository, or a repository with no
   assert.equal(versions(), 2);
 });
 
+test("the work-ended fact carries the commands the job's session still had running when it ended, and nothing more when none were", async (t) => {
+  const w = await world(t); w.classify();
+  const workEnded = (request, job) => w.store.evidence({ request, limit: 50 }).items.map((i) => i.item).find((i) => i.kind === "work-ended" && i.payload.jobId === job.id);
+  const running = { checked: true, running: [{ command: "npm test", startedAt: 5 }] };
+  const a = await trackedJob(w, await repo(w, "gate"), "gate-launch");
+  await w.delivery.afterJobEnded({ ...a.job, status: "done", commandsAtEnd: running });
+  assert.deepEqual(workEnded(a.started.request, a.job).payload.commandsAtEnd, running);
+  const b = await trackedJob(w, await repo(w, "quiet-end"), "quiet-end-launch");
+  await w.delivery.afterJobEnded({ ...b.job, status: "done" });
+  assert.equal("commandsAtEnd" in workEnded(b.started.request, b.job).payload, false);
+});
+
 test("a job that ended with no recorded launch records nothing, refuses nothing, and its operation is settled as never started", async (t) => {
   const w = await world(t); w.classify();
   const lost = await w.delivery.dispatch({ tool: "agent_handoff", input: w.body, launch: async () => { currentRequestLaunch().beginLaunch(); throw new Error("died before the job was bound"); } });

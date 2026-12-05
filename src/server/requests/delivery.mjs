@@ -381,7 +381,7 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
       if (job.status === "done") throw e;
       warn("[requests] couldn't read the ended job's checkout:", e?.code ?? e?.message);
     }
-    record(t, `work-ended:${job.id}`, "work-ended", `Work ended (${job.status})`, { jobId: job.id, childSessionId: job.childSessionID, status: job.status, endedBlocked: !!job.endedBlocked }, at);
+    record(t, `work-ended:${job.id}`, "work-ended", `Work ended (${job.status})`, { jobId: job.id, childSessionId: job.childSessionID, status: job.status, endedBlocked: !!job.endedBlocked, ...(job.commandsAtEnd ? { commandsAtEnd: job.commandsAtEnd } : {}) }, at);
     const op = store.resolvePending(t.operationId);
     if (op.status === "launching") store.transitionOperation(op.operationId, "unknown");
     if (["launching", "unknown"].includes(op.status)) store.transitionOperation(op.operationId, "started");

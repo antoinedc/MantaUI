@@ -108,7 +108,7 @@ export function cellView(cell: FleetCell | null | undefined): CellView {
     case "needs-you":
       return { kind: "cell", title: cell.title, line: withDetail("Needs you"), tone: "warn", openable: !!cell.jobId };
     case "done":
-      return { kind: "cell", title: cell.title, line: withDetail("Done"), tone: "ok", openable: !!cell.jobId };
+      return { kind: "cell", title: cell.title, line: withDetail("Ended"), tone: "ok", openable: !!cell.jobId };
     case "failed":
       return { kind: "cell", title: cell.title, line: withDetail("Failed"), tone: "error", openable: !!cell.jobId };
     default:

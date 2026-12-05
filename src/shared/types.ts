@@ -4687,10 +4687,12 @@ export interface FleetEnded extends FleetRowSession {
   askedBy: FleetAskedBy;
   endedAt: number;
   outcome: FleetOutcome;
-  /** One plain sentence from recorded facts. */
+  /** One plain sentence: the agent's own line for an ordinary end, else the box's own from recorded facts. */
   sentence: string;
   /** The technical record, shown in Details. */
   facts: string;
+  /** "Still running when it ended: …": commands the task's session had started that were still running when it ended. Absent when none (or on an older box). */
+  stillRunning?: string;
 }
 /**
  * Fleet → Projects overview (docs/superpowers/specs/2026-11-29-fleet-projects-overview.md §6.6): what the box wrote about one project.

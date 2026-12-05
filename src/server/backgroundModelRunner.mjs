@@ -62,6 +62,8 @@ export const TASK_CLASSES = Object.freeze({
   "agent-script-review": Object.freeze({ tier: "deep", resolutionOnly: true }),
   "agent-change-review": Object.freeze({ tier: "deep", resolutionOnly: true }),
   "agent-rule-check": Object.freeze({ tier: "mid", resolutionOnly: true }),
+  // The independent grader of a trial run (agentTrialGrader.mjs): one tool-less call per run, the same band as the rule check. A strength, never a model id.
+  "agent-trial-grade": Object.freeze({ tier: "mid", resolutionOnly: true }),
   // The V1 → V2 upgrade's one test turn (upgradeV2.mjs verify): the cheapest usable model of the user's approved ones, whatever the
   // subscription. Only resolves a model; the upgrade drives the turn itself and skips it when none is found.
   "upgrade-verify": Object.freeze({ tier: "nano", cheapest: true, resolutionOnly: true }),

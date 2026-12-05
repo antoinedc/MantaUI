@@ -488,7 +488,7 @@ async function proposeFixture({ level = "auto", extra = {}, templates } = {}) {
         },
       },
       research: { getSource: async (child, id) => w.sources[`${child}:${id}`] ?? null },
-      trials: { get: (id) => w.trials.get(id) ?? null, transcript: async (id, name, opts) => (opts?.agentOnly ? (w.trialAgentText[`${id}:${name}`] ?? w.trialText[`${id}:${name}`]) : w.trialText[`${id}:${name}`]) ?? null, activeTrialKeys: () => new Set() },
+      trials: { get: (id) => w.trials.get(id) ?? null, compare: (id) => (w.compare ? w.compare(id) : null), transcript: async (id, name, opts) => (opts?.agentOnly ? (w.trialAgentText[`${id}:${name}`] ?? w.trialText[`${id}:${name}`]) : w.trialText[`${id}:${name}`]) ?? null, activeTrialKeys: () => new Set() },
       library: {
         lookup: async ({ project, refs }) => {
           if (w.libraryThrows) throw new Error("library unreadable");
@@ -2760,7 +2760,7 @@ test("the real trials module and the real engine together: agent_trial → agent
     replyQuestion: async () => {},
   };
   // the engine is built before the trials module (which needs the engine): it reads the module at call time, as index.mjs does
-  const late = { get: (id) => trials.get(id), transcript: (id, name, opts) => trials.transcript(id, name, opts), view: (id) => trials.view(id), activeTrialKeys: () => trials?.activeTrialKeys() ?? new Set() };
+  const late = { get: (id) => trials.get(id), compare: (id) => trials.compare(id), transcript: (id, name, opts) => trials.transcript(id, name, opts), view: (id) => trials.view(id), activeTrialKeys: () => trials?.activeTrialKeys() ?? new Set() };
   const f = await proposeFixture({ extra: { trials: late } });
   trials = createAgentTrials({
     root: f.root,
@@ -2776,6 +2776,8 @@ test("the real trials module and the real engine together: agent_trial → agent
     },
     budget: { book: async () => {} },
     policy: async () => ({ ...MODES.balanced, agent_change: "auto" }),
+    // every check met, with a quote from what the agent did: the draft does as well as the agent as it is
+    grade: async (a) => ({ ok: true, model: "grader/model", grades: a.case.checks.map((text, i) => ({ check: i + 1, text, result: "met", quote: "I fixed the test and ran the whole suite" })) }),
     log: { warn: () => {} },
   });
   engine = f.engine;
@@ -2803,13 +2805,15 @@ test("the real trials module and the real engine together: agent_trial → agent
     assert.equal(sent.created[0].agent, `agent-trial-${started.trialId}`);
     assert.equal(f.config.cfg.agent[`agent-trial-${started.trialId}`], undefined, "the temporary block is gone");
     // the proposal on this exact draft is accepted ...
-    assert.deepEqual(waited.cases.map((c) => c.name), ["fix (run 1)", "fix (run 2)"], "every case ran twice");
+    assert.deepEqual(waited.cases.map((c) => c.name), ["fix (run 1)", "fix (run 2)", "fix (live agent, run 1)", "fix (live agent, run 2)"], "every case ran twice, and so did the agent as it is");
     const verdicts = ["fix (run 1)", "fix (run 2)"].map((c) => ({ case: c, pass: true, quote: "I fixed the test and ran the whole suite", note: "It did." }));
     const b = proposeBody({ baseHash: hash, draft, trial: { trialId: started.trialId, verdicts } });
     f.w.messages = proposeTranscript(b);
     const ok = await f.engine.propose(b);
     assert.equal(ok.ok, true, ok.error);
-    assert.deepEqual(ok.change.trial, { id: started.trialId, verdicts });
+    const met = { met: 2, notMet: 0, cantTell: 0, runs: 2, graded: 2, blank: 0 };
+    assert.deepEqual(ok.change.trial, { id: started.trialId, verdicts, comparison: { draft: met, live: met } }, "verdicts for the draft's runs only; both arms' counts are kept with the record");
+    assert.match(describeProposalOutcome({ ...ok.change, state: "applied" }), /Test runs: the draft met 2 of 2 graded checks; the agent as it is met 2 of 2 \(graded by an independent model\)\./);
     // ... and one on another draft is refused, naming the file
     const other = proposeBody({ baseHash: hash, draft: { instructions: "Something else.\nEntirely." }, trial: { trialId: started.trialId, verdicts } });
     f.w.messages = proposeTranscript(other);
@@ -2823,7 +2827,8 @@ test("the real trials module and the real engine together: agent_trial → agent
     // the trials of the round that ends are aborted; this one finished and stays
     await trials.abortForJob("job1");
     assert.equal(trials.get(started.trialId).cases[0].state, "done");
-    assert.deepEqual([...sent.deleted].sort(), sent.created.map((c) => c.id).sort(), "both runs' sessions were deleted");
+    assert.deepEqual([...sent.deleted].sort(), sent.created.map((c) => c.id).sort(), "every run's session was deleted");
+    assert.equal(sent.created.length, 4);
   } finally {
     await f.cleanup();
   }
@@ -3153,6 +3158,83 @@ test("agent_read returns the agent's learned preferences with their ids (so an `
     assert.equal(r.learned.find((x) => x.rule === "Use pnpm everywhere.").scope, "every project");
     // the lead has none
     assert.deepEqual((await f.engine.agentRead(readCall(f, "manta"))).learned, []);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("FR-A04 an update that does worse than the agent as it is, on the same cases, is refused with both counts; a tie passes; nothing graded is refused", async () => {
+  const f = await proposeFixture();
+  try {
+    const hash = (await f.engine.readAgentSnapshot("dev")).hash;
+    const b0 = { action: "update", agent: "dev", draft: { ...DRAFT_UPDATE }, baseHash: hash };
+    const t = await trialFor(f, b0);
+    const counts = (met, notMet, extra = {}) => ({ met, notMet, cantTell: 0, runs: 2, graded: 2, blank: 0, ...extra });
+    const cmp = (draft, live) => () => ({ kind: "update", trials: 1, draft, live });
+    f.w.compare = cmp(counts(7, 5), counts(9, 3));
+    await refusedProposal(f, { trial: t }, /^The draft met its checks less often than the agent as it is \(7 of 12 vs 9 of 12\); see agent_trial_read$/);
+    // nothing could be graded on either side: refused, said plainly
+    f.w.compare = cmp(counts(0, 0, { graded: 0 }), counts(6, 2));
+    await refusedProposal(f, { trial: t }, /^The trial couldn't be graded \(no model available\); try again later$/);
+    f.w.compare = cmp(counts(6, 2), counts(0, 0, { graded: 0 }));
+    await refusedProposal(f, { trial: t }, /couldn't be graded/);
+    // graded, but every check "can't tell": no rate to compare
+    f.w.compare = cmp(counts(0, 0, { cantTell: 4 }), counts(6, 2));
+    await refusedProposal(f, { trial: t }, /couldn't tell whether any check was met/);
+    // a tie passes (the rates are compared, not the counts: 3 of 4 is 6 of 8); better would too
+    f.w.compare = cmp(counts(3, 1), counts(6, 2));
+    const ok = await propose(f, { trial: t });
+    assert.equal(ok.ok, true, ok.error);
+    assert.deepEqual(ok.change.trial.comparison, { draft: counts(3, 1), live: counts(6, 2) });
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("a verdict is not asked for the runs of the agent as it is; one for them is refused; a create is not gated by the grading, its counts are only recorded", async () => {
+  const f = await proposeFixture();
+  try {
+    const hash = (await f.engine.readAgentSnapshot("dev")).hash;
+    const b0 = { action: "update", agent: "dev", draft: { ...DRAFT_UPDATE }, baseHash: hash };
+    const arms = (x) => ({ ...x, cases: [{ name: "main", arm: "draft", expect: "does", state: "done" }, { name: "main (live agent)", case: "main", arm: "live", expect: "does", state: "done" }] });
+    const t = await trialFor(f, b0, { mutate: arms });
+    f.w.trialText[`${t.trialId}:main (live agent)`] = `Assistant: ${TRIAL_QUOTE} All of them passed.`;
+    const one = { met: 2, notMet: 0, cantTell: 0, runs: 1, graded: 1, blank: 0 };
+    f.w.compare = () => ({ kind: "update", trials: 1, draft: one, live: one });
+    await refusedProposal(f, { trial: { ...t, verdicts: [...t.verdicts, { ...t.verdicts[0], case: "main (live agent)" }] } }, /There is no case "main \(live agent\)"/);
+    // a run of the agent as it is that didn't finish holds the trial back like any other
+    f.w.trials.get(t.trialId).cases[1].state = "running";
+    await refusedProposal(f, { trial: t }, /main \(live agent\) didn't finish/);
+    f.w.trials.get(t.trialId).cases[1].state = "done";
+    assert.equal((await propose(f, { trial: t })).ok, true, "one verdict, for the draft's run");
+    // a create: no live side, never refused for its grading
+    const t2 = await trialFor(f, { ...b0, draft: { instructions: "You write code.\nYou write the tests first." } }, { mutate: arms });
+    f.w.trialText[`${t2.trialId}:main (live agent)`] = "Assistant: x";
+    f.w.compare = () => ({ kind: "create", trials: 1, draft: { met: 0, notMet: 2, cantTell: 0, runs: 1, graded: 1, blank: 0 }, live: null });
+    const made = await propose(f, { draft: { instructions: "You write code.\nYou write the tests first." }, trial: t2 });
+    assert.equal(made.ok, true, made.error);
+    assert.deepEqual(Object.keys(made.change.trial.comparison), ["draft"]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("trialPlan { live: true } plans the agent exactly as it is on disk (the comparison arm of an update's trial); a stale hash or an unknown agent is refused like any update", async () => {
+  const f = await proposeFixture();
+  try {
+    const snap = await f.engine.readAgentSnapshot("dev");
+    const asIs = await f.engine.trialPlan({ action: "update", agent: "dev", baseHash: snap.hash, live: true }, { dir: "/t/live" });
+    assert.equal(asIs.error, undefined, asIs.error);
+    assert.equal(asIs.kind, "update");
+    assert.equal(asIs.bundle["agent.md"], snap.text, "the live file, byte for byte");
+    assert.equal(asIs.brief, null);
+    // the draft's own plan is different, so the two arms don't share files
+    const draftPlan = await f.engine.trialPlan({ action: "update", agent: "dev", baseHash: snap.hash, draft: { ...DRAFT_UPDATE } }, { dir: "/t/draft" });
+    assert.notEqual(draftHash(draftPlan.bundle), draftHash(asIs.bundle));
+    assert.match((await f.engine.trialPlan({ action: "update", agent: "dev", baseHash: "stale", live: true }, { dir: "/t/live" })).error, /changed since you read it/);
+    assert.match((await f.engine.trialPlan({ action: "update", agent: "nobody", baseHash: snap.hash, live: true }, { dir: "/t/live" })).error, /No agent named @nobody/);
+    // `live` is for an update only: a create without a draft is still refused
+    assert.match((await f.engine.trialPlan({ action: "create", live: true }, { dir: "/t/x" })).error, /draft is missing/);
   } finally {
     await f.cleanup();
   }
