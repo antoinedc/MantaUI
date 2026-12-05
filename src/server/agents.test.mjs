@@ -1398,7 +1398,7 @@ test("lead brief: the settings are read per request — a change shows up in the
   try {
     assert.doesNotMatch((await f.engine.leadBrief("ses_chat")).text, /Never do these/);
     policy = { ...MODES.balanced, merge: "never" };
-    assert.match((await f.engine.leadBrief("ses_chat")).text, /Never do these[^\n]*:\n- merge changes/);
+    assert.match((await f.engine.leadBrief("ses_chat")).text, /Never do these[^\n]*:\n- merge work into another branch/);
     fail = true;
     assert.deepEqual(await f.engine.leadBrief("ses_chat"), { status: "unknown", reason: "autonomy" });
     // a chat that is not led needs no settings: nothing to refuse
