@@ -80,8 +80,7 @@ const measure = () => {
 
 const { server, baseURL } = await startStaticServer({ "/app": RENDERER_DIR, "/": ROOT });
 const pageOrigin = baseURL.replace("127.0.0.1", HOST);
-// The desktop app runs from a secure origin; this plain-http stand-in is declared secure so code that needs crypto.randomUUID (the page before the redesign did) runs the same way.
-const browser = await chromium.launch({ ...LAUNCH_OPTIONS, args: [...LAUNCH_OPTIONS.args, `--host-resolver-rules=MAP ${HOST} 127.0.0.1`, `--unsafely-treat-insecure-origin-as-secure=${pageOrigin}`] });
+const browser = await chromium.launch({ ...LAUNCH_OPTIONS, args: [...LAUNCH_OPTIONS.args, `--host-resolver-rules=MAP ${HOST} 127.0.0.1`] });
 const report = { label: LABEL, requests: REQUESTS, shots: [] };
 try {
   for (const scheme of ["light", "dark"]) {
@@ -91,6 +90,8 @@ try {
       // what the desktop's preload advertises for the private viewer, so a result link that can work is drawn
       // (a Proxy: the app calls other bridges the demo never has; a subscription (on…) answers an unsubscribe function, everything else a resolved promise)
       await page.addInitScript(() => {
+        // The desktop app runs from a secure origin; this plain-http stand-in is not one, so crypto.randomUUID (which the page before the redesign calls) is missing: supply it.
+        if (!crypto.randomUUID) crypto.randomUUID = () => "10000000-1000-4000-8000-100000000000".replace(/[018]/g, (c) => (Number(c) ^ (crypto.getRandomValues(new Uint8Array(1))[0] & (15 >> (Number(c) / 4)))).toString(16));
         const bridge = { requestViewerGuard: true };
         window.__mantaPreload = new Proxy(bridge, { get: (t, k) => (k in t ? t[k] : typeof k === "string" && k.startsWith("on") ? () => () => {} : () => Promise.resolve()) });
       });
