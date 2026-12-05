@@ -848,7 +848,7 @@ test("ordinary chat RPC through the real V2 sender and canonical timeline tracks
   const engine = createRequestsEngine({ store, origins, oc: { listMessagesSince, getMessage }, resolveScope: async () => ({ tracked: true, projectSlug: "pilot-0123456789" }), classifySession: async () => "led", resolveWriter: async () => ({ providerID: "fixture", modelID: "scripted" }), now: () => 1000,
     generate: async ({ instruction }) => {
       const p = JSON.parse(instruction.split("PACKET=")[1]);
-      return JSON.stringify(p.source.userMessageId ? { v: 1, intents: [{ kind: "new", span: { start: 0, end: ask.length, quote: ask }, requestId: null, title: "Category finding", reason: "Synthetic expected attribution", resolvesIntakeId: null, notify: null }] } : { v: 1, answers: [{ request: p.requests[0].request, requestRevision: 1, findings: [{ partId: p.source.parts[0].partId, start: 0, end: finding.length, quote: finding }], receiptIds: [], coverage: "answer" }], unassignedReceiptIds: [] });
+      return JSON.stringify(p.source.userMessageId ? { v: 1, intents: [{ kind: "new", span: { start: 0, end: ask.length, quote: ask }, requestId: null, title: "Category finding", reason: "Synthetic expected attribution", resolvesIntakeId: null }] } : { v: 1, answers: [{ request: p.requests[0].request, requestRevision: 1, findings: [{ partId: p.source.parts[0].partId, start: 0, end: finding.length, quote: finding }], receiptIds: [], coverage: "answer" }], unassignedReceiptIds: [] });
     },
   });
   setPromptOrigins(origins); setRequestObserver(engine);
@@ -910,7 +910,7 @@ function trackingIngress(sessions) {
       resolveScope: createScopeResolver({ conversationKind: async (sid) => w.kinds[sid] ?? "machine", readSession: async (sid) => ({ state: "found", session: { directory: w.directories[sid] } }),
         identify: async (d) => { if (w.identifyFails) throw new Error("registry unavailable /private/path"); return SLUGS[d] ? { slug: SLUGS[d] } : null; }, warn: () => {} }),
       classifySession: async (sid) => (w.kinds[sid] === "human" ? "led" : "not-led"), resolveWriter: async () => ({ providerID: "fixture", modelID: "scripted" }),
-      generate: async ({ instruction }) => { w.calls++; const p = JSON.parse(instruction.split("PACKET=")[1]); return JSON.stringify(p.source.userMessageId ? { v: 1, intents: [{ kind: "new", span: { start: 0, end: p.source.text.length, quote: p.source.text }, requestId: null, title: p.source.text, reason: "Synthetic expected attribution", resolvesIntakeId: null, notify: null }] } : { v: 1, answers: [], unassignedReceiptIds: [] }); } });
+      generate: async ({ instruction }) => { w.calls++; const p = JSON.parse(instruction.split("PACKET=")[1]); return JSON.stringify(p.source.userMessageId ? { v: 1, intents: [{ kind: "new", span: { start: 0, end: p.source.text.length, quote: p.source.text }, requestId: null, title: p.source.text, reason: "Synthetic expected attribution", resolvesIntakeId: null }] } : { v: 1, answers: [], unassignedReceiptIds: [] }); } });
     setRequestObserver(w.engine);
     w.handlers = buildHandlers(stubRpcDeps({ oc: { sendPrompt }, requests: w.engine }));
   };

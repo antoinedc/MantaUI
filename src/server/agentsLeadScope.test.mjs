@@ -330,7 +330,7 @@ test("real ingress with the real classification: a person's ask in an agent's ow
   const engine = createRequestsEngine({ store, origins, oc: { listMessagesSince, getMessage }, now: () => 1000,
     resolveScope: createScopeResolver({ conversationKind: (sid) => f.engine.conversationKind(sid), readSession: async (sid) => ({ state: "found", session: f.world.sessions[sid] }), identify: async (d) => ({ slug: SLUG[d] ?? "box-0123456789" }), warn: () => {} }),
     classifySession: (sid) => f.engine.classifySession(sid), resolveWriter: async () => ({ providerID: "fixture", modelID: "scripted" }),
-    generate: async ({ instruction }) => { attributions++; const p = JSON.parse(instruction.split("PACKET=")[1]); return JSON.stringify(p.source.userMessageId ? { v: 1, intents: [{ kind: "new", span: { start: 0, end: p.source.text.length, quote: p.source.text }, requestId: null, title: p.source.text, reason: "Synthetic expected attribution", resolvesIntakeId: null, notify: null }] } : { v: 1, answers: [], unassignedReceiptIds: [] }); } });
+    generate: async ({ instruction }) => { attributions++; const p = JSON.parse(instruction.split("PACKET=")[1]); return JSON.stringify(p.source.userMessageId ? { v: 1, intents: [{ kind: "new", span: { start: 0, end: p.source.text.length, quote: p.source.text }, requestId: null, title: p.source.text, reason: "Synthetic expected attribution", resolvesIntakeId: null }] } : { v: 1, answers: [], unassignedReceiptIds: [] }); } });
   setPromptOrigins(origins); setRequestObserver(engine);
   const handlers = buildHandlers(stubRpcDeps({ oc: { sendPrompt }, requests: engine }));
   _setOcTransport(async (url, init = {}) => {

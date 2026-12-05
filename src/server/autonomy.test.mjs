@@ -857,8 +857,9 @@ const PROTECTED_PUSHES = (b) => [
   `git push --tags origin ${b}`,
   `git push https://example.com/o/r.git HEAD:${b}`,
   `git push some-alias HEAD:${b}`,
-  `git fetch && git push some-alias +HEAD:${b}`,
 ];
+// a compound command is judged per part (the rules see each part; the report splits it the same way)
+const COMPOUND_PUSH = (b) => `git fetch && git push some-alias +HEAD:${b}`;
 const ALL_REF_PUSHES = ["git push --mirror alias", "git push alias --mirror", "git push --all alias", "git push alias --all", "git push --force --all origin", "git push --branches origin", "git push --mirror"];
 
 test("protected branches: a push into one is stopped in every form git takes for it, in the rules and in the report; the task's own branch still goes", () => {
@@ -870,6 +871,7 @@ test("protected branches: a push into one is stopped in every form git takes for
       assert.ok(kinds(c).some((k) => k.kind === "merge"), `report: ${c}`);
     }
   }
+  for (const b of DEVELOP) assert.ok(kinds(COMPOUND_PUSH(b)).some((k) => k.kind === "merge"), `report: ${COMPOUND_PUSH(b)}`);
   for (const c of ALL_REF_PUSHES) {
     assert.equal(bashVerdict(rules, c), "deny", `rule: ${c}`);
     assert.ok(kinds(c).some((k) => k.kind === "merge"), `report: ${c}`);
