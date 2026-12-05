@@ -140,7 +140,7 @@ async function checkModelOf(resolveModel, taskClass, excludeModel) {
 
 /**
  * The one tool-less model call every independent check makes (scripts, a learned rule, a routine round's change): a headless session
- * created with every tool denied, on `model`, one retry on a transport error. `{ ok: true, text }` or `{ ok: false, reason }` (a fixed
+ * created with every tool denied, on `model`, one retry on a transport error. `{ ok: true, text, usage? }` or `{ ok: false, reason }` (a fixed
  * sentence naming `what`; the model's words are never a failure reason).
  */
 export async function runToollessReview({ run, directory, model, instruction, title, operation, what = "The check", log = console }) {
@@ -155,7 +155,7 @@ export async function runToollessReview({ run, directory, model, instruction, ti
   };
   let r = await ask();
   if (r?.ok !== true && r?.code === "transport-error") r = await ask();
-  if (r?.ok === true) return { ok: true, text: String(r.text ?? "") };
+  if (r?.ok === true) return { ok: true, text: String(r.text ?? ""), ...(r.usage ? { usage: r.usage } : {}) };
   if (r?.code === "timeout") return { ok: false, reason: `${what} didn't finish within 5 minutes` };
   return { ok: false, reason: `${what} couldn't be run (${typeof r?.code === "string" ? r.code : "no answer"})` };
 }

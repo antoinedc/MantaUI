@@ -298,7 +298,7 @@ describe("FleetPage", () => {
     expect(rows[0].textContent).toContain("Dev");
     expect(rows[0].textContent).toContain("mantaui · 40m ago");
     expect(rows[0].textContent).toContain("Its changes are in the project.");
-    expect(rows.map((r) => q(`[data-job="${r.dataset.job}"] [data-testid="fleet-ended-badge"]`)?.textContent)).toEqual(["Done", "Didn’t finish", "Interrupted", "Stopped by you"]);
+    expect(rows.map((r) => q(`[data-job="${r.dataset.job}"] [data-testid="fleet-ended-badge"]`)?.textContent)).toEqual(["Ended", "Didn’t finish", "Interrupted", "Stopped by you"]);
     expect(byLabel("Open session: Give skill trials more disk space")).toBeTruthy();
     expect(text()).not.toMatch(/\bNew\b/);
     expect(text()).not.toMatch(/Undo|Earlier days|Should have asked/);
@@ -553,6 +553,20 @@ describe("FleetPage", () => {
     expect(d.textContent).toContain("It ran out of time.");
     expect(d.textContent).toContain("6 files changed");
     expect(d.textContent).not.toMatch(/branch/i);
+  });
+
+  it("an ended row shows the agent's own line where the box's sentence was, and a short extra line when commands were still running; Details show both", async () => {
+    const stillRunning = "Still running when it ended: `npm test` (started 12 min before it ended)";
+    await open({ tasks: read(tasksData({ ended: [ended({ jobId: "own", title: "Draft the outreach email", sentence: "draft sent to Ana for review", stillRunning }), ended({ jobId: "plain", title: "Plain one" })] })) });
+    const row = q('[data-job="own"]')!;
+    expect(row.textContent).toContain("draft sent to Ana for review");
+    expect(row.textContent).not.toContain("Its report is in the chat that asked.");
+    expect(row.querySelector('[data-testid="fleet-ended-still-running"]')?.textContent).toBe(stillRunning);
+    expect(q('[data-job="plain"]')!.querySelector('[data-testid="fleet-ended-still-running"]')).toBeNull();
+    await click(byLabel("Details: Draft the outreach email"));
+    const d = q('[data-testid="fleet-details"]')!;
+    expect(d.textContent).toContain("Ended. draft sent to Ana for review");
+    expect(d.querySelector('[data-testid="fleet-details-still-running"]')?.textContent).toBe(stillRunning);
   });
 
   it("an ended task whose only fact is the branch shows no facts line", async () => {

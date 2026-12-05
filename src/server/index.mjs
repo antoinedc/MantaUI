@@ -241,6 +241,7 @@ import { createAgentTrials, projectCheckoutCandidates, TRIAL_PROGRESS_PREFIX, tr
 import { createAgentLearning, createLearningStore, createUserCommitReader } from "./agentLearning.mjs";
 import { createAgentSuggestions, createSuggestionStore } from "./agentSuggestions.mjs";
 import { checkLearnedRule } from "./agentScriptReview.mjs";
+import { gradeRun } from "./agentTrialGrader.mjs";
 import { createCheckModelResolver } from "./checkModel.mjs";
 import { scanSymlinks as scanTrialSymlinks } from "./knowledge/trial.mjs";
 import { createSecretScanner } from "./knowledge/secretScan.mjs";
@@ -1387,6 +1388,13 @@ const delegateEngine = createDelegateEngine({
   listPermissions: (sid) => oc.listPermissions(sid),
   listQuestions: (sid) => oc.listQuestions(sid),
   listChildSessions: (sid) => oc.listChildSessions(sid),
+  // the commands a session started that are still running when its job ends (a fact on the job, never a reason to hold it)
+  listRunningShells: (directory) => oc.listRunningShells({ directory }),
+  // the same secret scanner the trials use: a still-running command is redacted before it is stored or shown
+  redactText: async (text) => {
+    const r = await trialScanner.redact(String(text ?? ""));
+    return r.unavailable ? null : r.text;
+  },
   listRawTimeline: (sid, opts) => oc.listRawTimeline(sid, opts),
   listInbox: (sid) => oc.listInbox(sid),
   createChildSession: (input) => oc.createSession(input),
@@ -2593,6 +2601,8 @@ const agentTrials = createAgentTrials({
   },
   scanSymlinks: scanTrialSymlinks,
   redact: (text) => trialScanner.redact(text),
+  // the independent grader of every finished run (a strength from the router, another model than the Architect round's and the run's when there is one)
+  grade: (a) => gradeRun({ run: oc.runSynchronousSession, resolveModel: resolveCheckModel, directory: homedir(), ...a }),
   // "Trial running · case 2 of 3" on the Architect's task card while a case runs; cleared when the trial ends
   progress: (jobId, label) => delegateEngine.setJobLabel(jobId, label, { clearPrefix: TRIAL_PROGRESS_PREFIX }),
 });

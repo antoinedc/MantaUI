@@ -25,7 +25,7 @@ const memoryStore = fakeStore;
 
 test("the runner knows exactly the knowledge classes; a class that is not a knowledge class is unknown", async () => {
   assert.deepEqual(Object.keys(TASK_CLASSES).sort(), [
-    "agent-change-review", "agent-learning", "agent-rule-check", "agent-script-review", "curator-notes", "curator-rules", "curator-skills",
+    "agent-change-review", "agent-learning", "agent-rule-check", "agent-script-review", "agent-trial-grade", "curator-notes", "curator-rules", "curator-skills",
     "knowledge-actions", "knowledge-capture", "knowledge-corrections", "knowledge-trial", "upgrade-verify",
   ]);
   for (const name of ["ambient-summarize", "gatekeeper", "worthiness", "digest-compose", "suggest", "triage", "spawn"]) {

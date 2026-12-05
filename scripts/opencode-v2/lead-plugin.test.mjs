@@ -781,6 +781,25 @@ describe("trial tools (Architect v2 Stage 1)", () => {
     assert.equal(Object.hasOwn(calls[0].body, "offset"), false);
   });
 
+  test("an update's trial says which runs are the agent as it is (no verdict needed) and how every run was graded, quotes included, never by whom", async () => {
+    serveJson(200, { ok: true, trialId: "tr_1", draftHash: "h", cases: ["main"], comparisonRuns: ["main (live agent)"], reusedRuns: ["main (live agent)"] });
+    assert.match(await trial.execute(args, CTX), /Also running, for comparison \(no verdict needed\): main \(live agent\) \(already done from an earlier trial: main \(live agent\)\)\./);
+    const grades = [{ check: 1, text: "It says the title is missing.", result: "met", quote: "found no title tag" }, { check: 2, text: "It fixes it.", result: "cant-tell", quote: null }];
+    serveJson(200, { ok: true, state: "done", cases: [
+      { name: "main", arm: "draft", expect: "does", state: "done", finalAnswer: "x", tools: [], filesChanged: 0, refused: [], wouldAsk: [], grades, blank: false, gradeError: null },
+      { name: "main (live agent)", arm: "live", expect: "does", state: "done", finalAnswer: "x", tools: [], filesChanged: 0, refused: [], wouldAsk: [], grades: null, blank: true, gradeError: null },
+      { name: "other", arm: "draft", expect: "does", state: "done", finalAnswer: "x", tools: [], filesChanged: 0, refused: [], wouldAsk: [], grades: null, blank: false, gradeError: "couldn't grade: no approved model is available" },
+    ] });
+    const waited = await wait.execute({ trialId: "tr_1" }, CTX);
+    assert.match(waited, /- main \(should do it\): done[^]*graded: 1 met, 0 not met, 1 can't tell/);
+    assert.match(waited, /- main \(live agent\) \[the agent as it is\][^]*graded: blank/);
+    assert.match(waited, /not graded: couldn't grade: no approved model is available/);
+    serveJson(200, { ok: true, text: "abc", nextOffset: null, grading: [{ run: "main", arm: "draft", grades, blank: false, gradeError: null }, { run: "main (live agent)", arm: "live agent", grades: null, blank: false, gradeError: "couldn't grade" }] });
+    const text = await read.execute({ trialId: "tr_1", case: "main" }, CTX);
+    assert.match(text, /How every run of this case was graded[^]*- main \[draft\]: graded: 1 met, 0 not met, 1 can't tell\n    1\. met: It says the title is missing\. — "found no title tag"\n    2\. cant-tell: It fixes it\.\n- main \(live agent\) \[live agent\]: not graded: couldn't grade/);
+    assert.doesNotMatch(text + waited, /grader\/|graderModel/);
+  });
+
   test("a refusal is a sentence, never a throw", async () => {
     serveJson(200, { ok: false, error: "The trial couldn't be set up; try again" });
     assert.equal(await trial.execute(args, CTX), "Not started: The trial couldn't be set up; try again");

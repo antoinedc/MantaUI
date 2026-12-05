@@ -20,6 +20,17 @@ test("another approved model than the one being checked is preferred (the author
   assert.equal(await resolve({ taskClass: "agent-rule-check", excludeModel: "other-ai/medium-2" }), "acme-ai/large-1");
 });
 
+test("several models can be avoided at once (the Architect round's and the run's); with none else the check runs on one of them", async () => {
+  const calls = [];
+  const THIRD = { providerID: "third-ai", id: "small-3" };
+  const resolve = createCheckModelResolver({ resolveForClass: router([OPENAI, GOOGLE, THIRD], calls) });
+  assert.equal(await resolve({ taskClass: "agent-trial-grade", excludeModel: ["acme-ai/large-1", "other-ai/medium-2"] }), "third-ai/small-3");
+  assert.deepEqual(calls[0].excludeEndpointKeys, ["acme-ai/large-1", "other-ai/medium-2"]);
+  const two = createCheckModelResolver({ resolveForClass: router([OPENAI, GOOGLE], []) });
+  assert.equal(await two({ taskClass: "agent-trial-grade", excludeModel: ["acme-ai/large-1", "other-ai/medium-2"] }), "acme-ai/large-1");
+  assert.equal(await two({ taskClass: "agent-trial-grade", excludeModel: ["acme-ai/large-1", null, "x"] }), "other-ai/medium-2");
+});
+
 test("only one usable model, and it is the author's: the check runs on it", async () => {
   const calls = [];
   const resolve = createCheckModelResolver({ resolveForClass: router([OPENAI], calls) });
@@ -41,8 +52,8 @@ test("no approved model can run (nothing, a refusal verdict, a throw): null, nev
   }
 });
 
-test("the checks are classes of the background router: a strength each (the strongest band for script and change checks, the middle for a rule), resolution only", () => {
-  for (const [name, tier] of [["agent-script-review", "deep"], ["agent-change-review", "deep"], ["agent-rule-check", "mid"]]) {
+test("the checks are classes of the background router: a strength each (the strongest band for script and change checks, the middle for a rule and a trial grader), resolution only", () => {
+  for (const [name, tier] of [["agent-script-review", "deep"], ["agent-change-review", "deep"], ["agent-rule-check", "mid"], ["agent-trial-grade", "mid"]]) {
     assert.equal(TASK_CLASSES[name].tier, tier, name);
     assert.equal(TASK_CLASSES[name].resolutionOnly, true, name);
     assert.notEqual(TASK_CLASSES[name].strict, true, name);

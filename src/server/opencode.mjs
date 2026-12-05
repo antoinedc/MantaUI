@@ -987,6 +987,32 @@ export async function readShellOutput({ shellID, cursor = 0, directory }) {
     : null;
 }
 
+/**
+ * The commands OpenCode lists as running for a folder: `GET /api/shell?location[directory]=<dir>` ("Exited commands are not included").
+ * The list is per FOLDER, not per session; each entry carries `metadata.sessionID` of the session whose `shell` tool started it (the pinned
+ * 2.0.30 binary was probed: docs/superpowers/specs/2026-12-05-honest-trials-job-ends-guidance.opencode-check.md).
+ * Throws on a failed request or an answer that is not a list, so a caller never reads "nothing running" from a failure.
+ * @param {{ directory: string, timeoutMs?: number }} a
+ * @returns {Promise<{ id: string|null, status: string|null, command: string, sessionID: string|null, startedAt: number|null }[]>}
+ */
+export async function listRunningShells({ directory, timeoutMs = 4000 }) {
+  if (typeof directory !== "string" || directory === "") throw new Error("listRunningShells: directory required");
+  const body = await ocCall("listRunningShells", (c, o) => c.shell.list({ location: { directory } }, o), {
+    signal: AbortSignal.timeout(timeoutMs),
+    onHttpError: (f) => {
+      throw plainError("listRunningShells", f);
+    },
+  });
+  if (!Array.isArray(body?.data)) throw new Error("opencode listRunningShells: unexpected answer");
+  return body.data.map((s) => ({
+    id: typeof s?.id === "string" ? s.id : null,
+    status: typeof s?.status === "string" ? s.status : null,
+    command: typeof s?.command === "string" ? s.command : "",
+    sessionID: typeof s?.metadata?.sessionID === "string" ? s.metadata.sessionID : null,
+    startedAt: Number.isFinite(s?.time?.started) ? s.time.started : null,
+  }));
+}
+
 /** Ask opencode for a session's real status. Throws on non-2xx / network error
  *  so callers can leave their state untouched.
  *  @param {string} sessionId

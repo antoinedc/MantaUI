@@ -121,6 +121,16 @@ const draftSchema = (withSources = true, withSkills = false, withBrief = false):
     "The agent's fields. Create: name, description, isolation and instructions are required. Update: only the fields that change (a draft may change only skills, or only the brief).",
   );
 
+// one line saying how a run was graded: counts of its checks, blank, or why it wasn't
+function gradingLine(c: any): string {
+  if (c?.blank === true) return "graded: blank (the agent did nothing), counts for neither side";
+  if (Array.isArray(c?.grades)) {
+    const n = (r: string) => c.grades.filter((g: any) => g.result === r).length;
+    return `graded: ${n("met")} met, ${n("not-met")} not met, ${n("cant-tell")} can't tell`;
+  }
+  return c?.gradeError ? `not graded: ${c.gradeError}` : "not graded";
+}
+
 export const tools: ToolDef[] = [
   {
     name: "agent_handoff",
@@ -513,7 +523,8 @@ export const tools: ToolDef[] = [
         return `Not started: ${e?.message ?? e}`;
       }
       if (res?.ok === true) {
-        return `Trial ${res.trialId} started (${(res.cases ?? []).join(", ")}); draft hash ${res.draftHash}. The runs go on in the background: call agent_trial_wait with this trialId.`;
+        const compare = Array.isArray(res.comparisonRuns) && res.comparisonRuns.length > 0 ? ` Also running, for comparison (no verdict needed): ${res.comparisonRuns.join(", ")}${Array.isArray(res.reusedRuns) && res.reusedRuns.length > 0 ? ` (already done from an earlier trial: ${res.reusedRuns.join(", ")})` : ""}.` : "";
+        return `Trial ${res.trialId} started (${(res.cases ?? []).join(", ")}); draft hash ${res.draftHash}.${compare} The runs go on in the background: call agent_trial_wait with this trialId.`;
       }
       return `Not started: ${res?.error ?? "the trial was refused"}`;
     },
@@ -542,7 +553,7 @@ export const tools: ToolDef[] = [
       const list = (xs: string[] | undefined) => (xs && xs.length > 0 ? xs.join("; ") : "none");
       const lines = (res.cases ?? []).map(
         (c: any) =>
-          `- ${c.name} (should ${c.expect === "declines" ? "decline" : "do it"}): ${c.state}${c.error ? ` — ${c.error}` : ""}\n  final answer: ${c.finalAnswer ?? "none"}\n  tools: ${list(c.tools)}; files changed: ${c.filesChanged}; refused: ${list(c.refused)}; would have asked: ${list(c.wouldAsk)}`,
+          `- ${c.name}${c.arm === "live" ? " [the agent as it is]" : ""} (should ${c.expect === "declines" ? "decline" : "do it"}): ${c.state}${c.error ? ` — ${c.error}` : ""}\n  final answer: ${c.finalAnswer ?? "none"}\n  tools: ${list(c.tools)}; files changed: ${c.filesChanged}; refused: ${list(c.refused)}; would have asked: ${list(c.wouldAsk)}\n  ${gradingLine(c)}`,
       );
       return `Trial ${args.trialId}: ${res.state === "done" ? "every case has ended" : "still running — call agent_trial_wait again"}.\n${lines.join("\n")}`;
     },
@@ -570,7 +581,12 @@ export const tools: ToolDef[] = [
         return `Couldn't read: ${e?.message ?? e}`;
       }
       if (res?.ok !== true) return `Couldn't read: ${res?.error ?? "the read was refused"}`;
-      return `${res.text}\n\n${res.nextOffset === null ? "[end of transcript]" : `[more: call again with offset ${res.nextOffset}]`}`;
+      const grading = Array.isArray(res.grading)
+        ? `\n\nHow every run of this case was graded by an independent model (checks, with a quote each):\n${res.grading
+            .map((g: any) => `- ${g.run} [${g.arm}]: ${gradingLine(g)}${Array.isArray(g.grades) ? `\n${g.grades.map((x: any) => `    ${x.check}. ${x.result}: ${x.text}${x.quote ? ` — "${x.quote}"` : ""}`).join("\n")}` : ""}`)
+            .join("\n")}`
+        : "";
+      return `${res.text}${grading}\n\n${res.nextOffset === null ? "[end of transcript]" : `[more: call again with offset ${res.nextOffset}]`}`;
     },
   },
   {

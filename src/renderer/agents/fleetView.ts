@@ -102,7 +102,7 @@ export type BadgeTone = "ok" | "bad" | "cut" | "neutral";
 export function endedBadge(outcome: FleetOutcome): { label: string; tone: BadgeTone } {
   switch (outcome) {
     case "done":
-      return { label: "Done", tone: "ok" };
+      return { label: "Ended", tone: "ok" };
     case "didnt-finish":
       return { label: "Didn’t finish", tone: "bad" };
     case "interrupted":

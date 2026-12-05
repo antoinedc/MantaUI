@@ -164,7 +164,7 @@ describe("statusView: only what the box records", () => {
     expect(statusView(task({ status: "paused-by-you", pausedAt: null }), 100).sub).toBeNull();
   });
   it("the four outcome badges", () => {
-    expect(endedBadge("done")).toEqual({ label: "Done", tone: "ok" });
+    expect(endedBadge("done")).toEqual({ label: "Ended", tone: "ok" });
     expect(endedBadge("didnt-finish")).toEqual({ label: "Didn’t finish", tone: "bad" });
     expect(endedBadge("interrupted")).toEqual({ label: "Interrupted", tone: "cut" });
     expect(endedBadge("stopped")).toEqual({ label: "Stopped by you", tone: "neutral" });
