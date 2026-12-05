@@ -26,7 +26,7 @@ export function unavailableArtifact(a: Artifact, now = Date.now()): string | nul
 }
 const shortSha = (sha: string | null | undefined) => (sha ? sha.slice(0, 7) : null);
 /** What the box recorded about the request's work, as plain facts: who is running, how much finished, the newest code version and report.
- * No state or phase is derived here; a label is shown exactly as its agent wrote it. */
+ * Nothing is derived into a state here; a label is shown exactly as its agent wrote it. */
 export function WorkFacts({ work }: { work: Work | undefined }) {
   if (!work) return null;
   const { running, finishedCount, latestCodeVersion: version, latestReport: report, unknownStart } = work;

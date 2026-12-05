@@ -82,7 +82,7 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
         version = 2;
       }
       if (version === 2) {
-        // Schema 3 removed the review concept and the delivery gates; see schema3.mjs. One transaction: a failure rolls back and the store stays at 2.
+        // Schema 3 keeps plain facts only (see schema3.mjs). One transaction: a failure rolls back and the store stays at 2.
         d.exec("BEGIN IMMEDIATE");
         try { migrateEvidenceToV3(d, hash); d.exec("PRAGMA user_version=3; COMMIT"); } catch (e) { d.exec("ROLLBACK"); throw e; }
       }

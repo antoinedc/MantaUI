@@ -60,9 +60,8 @@ const sha7 = (v: unknown) => (typeof v === "string" ? v.slice(0, 7) : "");
 function EvidenceEntry({ item: entry }: { item: JournalItem }) {
   const item = entry.item, payload = item.payload ?? {};
   const kind = entry.type === "attempt" ? "attempt" : item.kind;
-  const agent = item.agent ?? (typeof payload.agent === "string" ? payload.agent : null);
-  const text = typeof payload.text === "string" ? payload.text : null;
-  const label = typeof payload.label === "string" ? payload.label : null;
+  const asText = (v: unknown) => (typeof v === "string" ? v : null);
+  const agent = item.agent ?? asText(payload.agent), text = asText(payload.text), label = asText(payload.label);
   const title = kind === "attempt" ? "Work" : kind === "code-version" ? `Code version ${sha7(payload.commitSha)}`.trim() : kind === "report" ? (label ?? "Report") : kind === "work-ended" ? "Work ended" : kind === "ended-uncommitted" ? "Ended with uncommitted changes" : kind === "legacy" ? "Earlier record" : (item.kind ?? "Entry");
   // A long or multi-line report folds into its own native disclosure; a short one reads in place.
   const folds = text !== null && (text.length > 240 || text.includes("\n"));

@@ -1,6 +1,6 @@
 # Request tracking without a built-in workflow — spec
 
-Status: amendment to the request-centric Fleet pilot, for @product-designer, @dev and @reviewer. First round; not reviewed yet. Spec only, no code.
+Status: amendment to the request-centric Fleet pilot, for @product-designer, @dev and @reviewer. Approved by the founder 2026-12-05 (§6 decided); built on top of PR #1831.
 
 Builds on:
 - `docs/superpowers/specs/2026-12-03-request-centric-fleet-pilot.md` (the pilot contract; this document **replaces** the parts listed in §7 below).
@@ -142,11 +142,11 @@ Runs automatically when the new server first opens the request store (schema 2 f
 
 Plugin and tool list: the update ships the plugin with `request_report` and without `request_observe`; the old route answers as in §4.2. Nothing for the user to do; no restart beyond what the update already does.
 
-## 6. Open questions for the user
+## 6. Open questions for the user — decided 2026-12-05 (founder)
 
-1. **Completion notification (blocking for the notification part only).** Today "tell me when it works on the fixture" sends one notification when the fixture checks pass. With no built-in verification, what should trigger it? Options: (a) **remove it from tracking (Recommended)**: Manta's model already notifies through the normal `notify` tool when the user asked, and job-done notifications are unchanged; (b) notify when every piece of work attached to the request has ended and there is an answer (a neutral fact, but "ended" is not "works"). Recommendation (a): (b) would tell the user something is done when it only stopped.
-2. **The pilot fixture (not blocking the rest).** The fixture controller, operator helper, fault injection before the first review, check plan and independent verifier exist only to test the review → fix → deploy → verify flow. Options: (a) **delete them from the product and the release (Recommended)**; (b) keep them as a test-only harness that never ships. Recommendation (a): even a test-only harness encodes the flow, and the rewritten script B (§7) tests tracking without it.
-3. **Lead reports (not blocking).** Should Manta's lead also be able to report on a request (§4.2), or only the work? Recommended: yes, same tool; it is how a user's process that has the lead check something gets recorded. If you say no, the lead keeps reading facts but writes none.
+1. **Completion notification — decided: remove it from tracking.** Manta's model decides when to notify the user, through the normal notification tool. Tracking sends no completion notification and has no policy, consent check or outbox; stored policies and outbox rows stay as read-only history.
+2. **The pilot fixture — decided: delete it from the product and the release**, including the fault injection, activation, verifier, operator helper and the gates and scripts that test that flow. Script B is rewritten as §7 says.
+3. **Lead reports — decided: yes.** Manta's lead can report on a request with the same report tool (§4.2).
 
 Assumption: [NEEDS CLARIFICATION: PR #1831 merges with schema 2 and without the `stage` column, as its README note says.] If it changes, §5's starting point changes, not the target.
 
@@ -250,7 +250,7 @@ No layout here. Web guidance (telemetry off, 2026-12-05, search "timeline list d
 
 **Accepted limits:** §3.
 
-**Open:** §6 Q1 (notification) and Q2 (fixture) need the user; build the rest first.
+**Open:** nothing; §6 is decided.
 
 **Spec:** `docs/superpowers/specs/2026-12-05-request-tracking-without-workflow.md` (this file) over `2026-12-03-request-centric-fleet-pilot.md`.
 
