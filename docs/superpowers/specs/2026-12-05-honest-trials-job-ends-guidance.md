@@ -1,6 +1,6 @@
 # Honest agent trials, honest job ends, a smaller guidance file — spec
 
-Status: draft 2, for @product-designer (text on two existing surfaces, §8), then @dev and @reviewer. Written from main at `b9a2a3fb` (the
+Status: draft 3, for @product-designer (text on Fleet's ended row and Details, §8), then @dev and @reviewer. Written from main at `b9a2a3fb` (the
 brief's facts were checked on `78a3235c`; re-verified here). **Decided (2026-12-05, founder):** the answers to draft 1's six open questions are
 recorded in §0 and folded into the stories below; nothing in this spec waits on the user any more. Still open, but for the build, not the
 user: the OpenCode sandbox check (§7) and the dependency on the no-team-defaults router classes (Part A).
@@ -36,10 +36,12 @@ Outside evidence (fetched 2026-12-05; saved to the research library as "Agent ha
 
 Each answer is the option draft 1 recommended.
 
-1. **The agent's own one-liner shows to the user** in Fleet's ended row (it replaces the box's own sentence there, such as "Its report is in
-   the chat that asked.") and on the chat's task card, as well as in the lead's result. No new control; it changes text the user reads.
-2. **The box stops saying "Done".** For a normal end the badge and the lead's result header say "Ended", and the agent's line says what it
-   means. "Didn't finish", "Interrupted" and "Stopped by you" stay (facts the box knows).
+1. **The agent's own one-liner shows to the user only in Fleet's ended row** (it replaces the box's own sentence there, such as "Its report
+   is in the chat that asked."), as well as in the lead's result. It is **not** shown on the chat's task card (corrected by the founder,
+   2026-12-05). No new control; it changes text the user reads.
+2. **The box stops saying "Done".** For a normal end the badge and the lead's result header say "Ended", and the agent's line (where it
+   shows, §0.1) says what it means. The chat's task card already uses Fleet's badge word, so it reads "Ended" too, with no line after it.
+   "Didn't finish", "Interrupted" and "Stopped by you" stay (facts the box knows).
 3. **A command still running at the end is only recorded as a fact.** The agent is not told before the job ends (option B-3 rejected).
 4. **No list of commands and exit codes as job facts** for now; revisit if the B measurement shows leads still re-checking (§7).
 5. **Guidance budget: 28 KiB** (28,672 bytes).
@@ -84,7 +86,7 @@ every box.
 ## 2. Appetite
 
 **Judgement call:** three small PRs, one per part, ~2 + 2 + 1.5 engineering days; Part A after the no-team-defaults router classes land.
-Designer: half a day for the text on Fleet's ended row and the chat task card (§0.1, §0.2).
+Designer: a couple of hours for the text on Fleet's ended row and Details (§0.1, §0.2); the chat's task card only changes its badge word.
 
 That rules out:
 - any new control, setting, screen or step for the user (none was approved; the only user-visible changes are the two text changes the founder
@@ -102,8 +104,8 @@ That rules out:
   only grow; a proposal is refused when the draft meets its checks less often than the live agent.
 - B. The box observes, at the moment a job ends, which commands its session started are still running, and records that as a fact on the job,
   in the result the lead receives, and on tracking's "work ended" fact. The agent's own words stay the result; the agent decides when it ends.
-  The agent's one-liner replaces the box's own sentence on Fleet's ended row and shows on the chat task card; a normal end reads "Ended", not
-  "Done" (§0.1, §0.2).
+  The agent's one-liner replaces the box's own sentence on Fleet's ended row (and nowhere else the user sees; not on the chat task card); a
+  normal end reads "Ended", not "Done", on every surface that shows the badge word (§0.1, §0.2).
 - C. A 28 KiB budget for the shipped guidance with a size check; the stale install text and the developer-only "Shared auth module" section
   removed; text that the tool's description already carries removed from guidance (one home per fact); delivered through the existing guidance
   sync and `GUIDANCE.history`.
@@ -177,9 +179,9 @@ missing a fact it could see (a command still running). The agent's one-liner alr
 | S-2 `progress_report` with `state: done/failed` | Fixed words → a verdict list | No (tracking spec §3) |
 | S-3 A new "status" tool or field the agent must fill | New mechanism and a required step | No |
 
-**Where the line shows (§0.1, §0.2):** in the lead's result header, on Fleet's ended row in place of the box's own sentence, and on the chat's
-task card. For a normal end the box's own word is "Ended", never "Done"; "Didn't finish", "Interrupted" and "Stopped by you" stay. The
-"still running" fact shows wherever the line does.
+**Where the line shows (§0.1, §0.2):** in the lead's result header and on Fleet's ended row in place of the box's own sentence; not on the
+chat's task card. For a normal end the box's own word is "Ended", never "Done" (also on the chat's task card, which shares Fleet's badge
+word); "Didn't finish", "Interrupted" and "Stopped by you" stay. The "still running" fact shows wherever the line does.
 
 **Commands and exit codes as facts:** not in this version (§0.4). The transcript already holds them; listing every command adds noise to
 every result.
@@ -236,12 +238,13 @@ and nothing else changes.
 "Couldn't check for commands still running"; And the job is never delayed for it.
 
 **US-B4 (P1) The agent's own line.** Given an agent's last `request_report` in the round has the label "draft sent to Ana for review" / When the
-job ends / Then the lead's result header, Fleet's ended row and the chat's task card carry that line; given no report, the first line of its
-final message is used; And the box adds no word of its own about success; And Fleet's ended row no longer shows the box's own sentence
-("Its report is in the chat that asked.") for that task.
+job ends / Then the lead's result header and Fleet's ended row carry that line; given no report, the first line of its final message is
+used; And the box adds no word of its own about success; And Fleet's ended row no longer shows the box's own sentence ("Its report is in the
+chat that asked.") for that task; And the chat's task card does NOT show the line (its text is unchanged apart from the badge word, US-B5).
 
 **US-B5 (P1) "Ended", not "Done".** Given a job that ended normally / When Fleet, the chat's task card or the lead's result describes it / Then
-the box's word is "Ended", followed by the agent's line; And "Done" appears nowhere as the box's word for it. Given a job that didn't finish,
+the box's word is "Ended" (on Fleet and in the lead's result followed by the agent's line; on the chat's task card with no line after it);
+And "Done" appears nowhere as the box's word for it. Given a job that didn't finish,
 was interrupted or was stopped by the user / Then "Didn't finish", "Interrupted" or "Stopped by you" show as today.
 
 **US-B6 (P1) The agent is not told first.** Given a job whose agent ended its turn with a command still running / When the box settles the job
@@ -276,10 +279,11 @@ changed sections are replaced in place, the "Shared auth module" section is remo
   and records `{command first line, started}` for each on the job. Settlement timing is unchanged; a failed read records "couldn't check".
 - **FR-B02** The completion text the parent receives carries those facts; tracking's work-ended fact carries them as an additive field.
 - **FR-B03** The job's one-liner is the label of its last `request_report` in the round, else the first line of its final message; stored on
-  the job; used in the completion header, on Fleet's ended row (replacing the box's own sentence) and on the chat's task card, carried by the
-  existing wire as an additive field. No fixed vocabulary is added anywhere.
-- **FR-B04** The box's own word for a normal end is "Ended" in Fleet's badge, the chat's task card and the lead's result header (the shared
-  outcome wording, one place); "Didn't finish", "Interrupted" and "Stopped by you" are unchanged.
+  the job; used in the completion header and on Fleet's ended row (replacing the box's own sentence), carried by the existing wire as an
+  additive field. The chat's task card does not show it. No fixed vocabulary is added anywhere.
+- **FR-B04** The box's own word for a normal end is "Ended" in Fleet's badge, the chat's task card badge and the lead's result header (the
+  shared outcome wording, one place: the card already reads Fleet's badge, so no card-specific change); "Didn't finish",
+  "Interrupted" and "Stopped by you" are unchanged.
 - **FR-B05** The box sends nothing into a job's session about commands still running; it records the fact only (§0.3). No per-command list
   or exit codes are recorded (§0.4).
 - **FR-C01** `GUIDANCE.md` ≤ 28,672 bytes, enforced by a size check in the test suite.
@@ -314,8 +318,9 @@ changed sections are replaced in place, the "Shared auth module" section is remo
 
 ## 8. Design
 
-@product-designer draws, in `docs/screens/fleet/` and `docs/screens/agents/`: (1) Fleet's ended row and Details with "Ended", the agent's own
-line in place of the box's sentence, and the "still running" fact; (2) the chat's task result card with the same (§0.1, §0.2). The Architect
+@product-designer draws, in `docs/screens/fleet/`: Fleet's ended row and Details with "Ended", the agent's own
+line in place of the box's sentence, and the "still running" fact (§0.1, §0.2). The chat's task result card is not redrawn: it only shows
+"Ended" instead of "Done" through the shared badge word, with no line and no "still running" fact. The Architect
 proposal card does not change (§0.6). Text-only changes on existing components; no web-guidance guide applies (no new markup or interaction).
 
 ## 9. Open questions
