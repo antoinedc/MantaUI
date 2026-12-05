@@ -7,7 +7,7 @@
  * reads from the same synthetic fixture the acceptance tests use (50 requests over 4 scopes, 12 of the first 20 in the Box scope; or 500
  * with --requests 500), and captures the Fleet pane wide and narrow, light and dark. It also prints, as JSON, what is on the page:
  * how many blocks of each kind, where the decisions sit, and the page height — the numbers the before/after comparison is made of.
- * Nothing is read from a live box; no request leaves this machine (the box URL below is a name that never resolves, and every call to it
+ * Nothing is read from a live box; no request leaves this machine (the made-up host below only ever resolves to the local static server, and every request call
  * is answered here).
  *
  *   npm run build && node scripts/visual/fleet-audit.mjs --out .visual-out/fleet-audit --label after [--requests 50]
@@ -27,7 +27,9 @@ const flag = (name, fallback) => {
 const OUT = resolve(flag("out", join(ROOT, ".visual-out", "fleet-audit")));
 const LABEL = flag("label", "run");
 const REQUESTS = Number(flag("requests", "50"));
-const BOX = "https://audit.box.invalid";
+// The request client finds its box from the page's own origin when that is not a loopback name (serverBase()); the demo page is served from a
+// made-up host name that Chromium maps to the local static server, so no localStorage pairing is needed (and none would keep the demo shell).
+const HOST = "audit.test";
 const VIEWPORTS = [
   { id: "wide", width: 1440, height: 1500 },
   { id: "narrow", width: 700, height: 2400 },
@@ -77,22 +79,20 @@ const measure = () => {
 };
 
 const { server, baseURL } = await startStaticServer({ "/app": RENDERER_DIR, "/": ROOT });
-const browser = await chromium.launch(LAUNCH_OPTIONS);
+const browser = await chromium.launch({ ...LAUNCH_OPTIONS, args: [...LAUNCH_OPTIONS.args, `--host-resolver-rules=MAP ${HOST} 127.0.0.1`] });
 const report = { label: LABEL, requests: REQUESTS, shots: [] };
 try {
   for (const scheme of ["light", "dark"]) {
     for (const vp of VIEWPORTS) {
       const context = await browser.newContext({ viewport: { width: vp.width, height: vp.height }, colorScheme: scheme });
       const page = await context.newPage();
-      await page.addInitScript(([box]) => {
-        localStorage.setItem("manta_server", box);
-        localStorage.setItem("manta_token", "audit-token");
-      }, [BOX]);
-      await page.route(`${BOX}/**`, answerBox);
+      // what the desktop's preload advertises for the private viewer, so a result link that can work is drawn
+      await page.addInitScript(() => { window.__mantaPreload = { requestViewerGuard: true }; });
+      await page.route("**/rpc/requests%3A*", answerBox);
       page.on("pageerror", (e) => process.stderr.write(`[pageerror] ${e.message}\n`));
       try {
       await preparePage(page, {
-        url: `${baseURL}/app/index.html?demo&state=agents&scenario=audit&desktop`,
+        url: `${baseURL.replace("127.0.0.1", HOST)}/app/index.html?demo&state=agents&scenario=audit&desktop`,
         readySelector: '[data-screen="session"]',
         finalSelector: '[data-testid="fleet-column"]',
         actions: async (p) => {
