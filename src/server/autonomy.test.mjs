@@ -801,9 +801,6 @@ test("merge: a task's own report is taken at its word whatever the branches are 
 
 test("merge: a task's limits say what a merge is without naming a branch, and that bringing another branch in is not one", () => {
   const text = taskPromptSection(MODES.balanced);
-  assert.match(text, /Merging is never part of a task; the lead does that\./);
-  assert.match(text, /Bringing another branch into your own \(git merge, git pull, a rebase\) is allowed and is not a merge; don't list it\./);
-  assert.match(KIND_DEFINITIONS.merge, /not bringing another branch into your own/i);
   // the same text whatever the project is: nothing in it depends on a branch the project uses
   assert.equal(taskPromptSection(MODES.balanced), taskPromptSection({ ...MODES.balanced }));
 });

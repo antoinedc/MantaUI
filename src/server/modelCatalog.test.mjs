@@ -62,6 +62,9 @@ test("catalogContextLimit: the context window of the one catalogue entry a model
   assert.equal(catalogContextLimit("default", index.matchModel), null, "unidentifiable");
   // no word in the id decides anything: a made-up id with a 'mini' / 'opus' in it is simply not listed
   for (const id of ["acme-mini-1", "acme-opus-9", "acme-flash"]) assert.equal(catalogContextLimit(id, index.matchModel), null, id);
+  // a lookalike the matcher only infers ("probable") is not the catalogue entry: no window
+  assert.equal(catalogContextLimit("x", () => ({ kind: "exact", confidence: "probable", candidates: [{ limit: { context: 200000 } }] })), null);
+  assert.equal(catalogContextLimit("x", () => ({ kind: "exact", confidence: "certain", candidates: [{ limit: { context: 200000 } }] })), 200000);
   assert.equal(catalogContextLimit("", index.matchModel), null);
   assert.equal(catalogContextLimit(undefined, index.matchModel), null);
   // an entry with no usable window is no answer

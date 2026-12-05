@@ -340,6 +340,6 @@ export function catalogContextLimit(localModelId, match = matchModel) {
   } catch {
     return null;
   }
-  const ctx = found?.kind === "exact" ? found.candidates?.[0]?.limit?.context : null;
+  const ctx = found?.kind === "exact" && found.confidence !== "probable" ? found.candidates?.[0]?.limit?.context : null;
   return typeof ctx === "number" && Number.isFinite(ctx) && ctx > 0 ? ctx : null;
 }
