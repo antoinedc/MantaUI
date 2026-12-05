@@ -72,7 +72,8 @@ test("a command that carries a credential is shown without its value: Authorizat
   }
   assert.equal(redactCommandSecrets(`curl -H "Authorization: Bearer ${token}" https://api.example.com/v1`), 'curl -H "Authorization: Bearer [REDACTED]" https://api.example.com/v1');
   for (const plain of ["npm test -- --watch", "sleep 360; echo long-finished", "git clone https://example.com/r.git", "echo token"]) assert.equal(redactCommandSecrets(plain), plain);
-  // the value is gone before the line is cut, so no half of it survives the length cap
-  const long = runningCommandsOf([{ id: "a", status: "running", sessionID: "s", startedAt: 1, command: `curl ${"x".repeat(100)} -H "Authorization: Bearer ${token}"` }], "s");
-  assert.ok(!long[0].command.includes("sk-example"), long[0].command);
+  // the shell list a job's command goes through shows it redacted, and the value is gone before the line is cut (no half of it survives the length cap)
+  const listed = (command) => runningCommandsOf([{ id: "a", status: "running", sessionID: "s", startedAt: 1, command }], "s")[0].command;
+  assert.equal(listed(`curl -H "Authorization: Bearer ${token}" https://api.example.com`), 'curl -H "Authorization: Bearer [REDACTED]" https://api.example.com');
+  assert.ok(!listed(`curl ${"x".repeat(75)} -H "Authorization: Bearer ${token}"`).includes("sk-"), "no half of the value after the cut");
 });
