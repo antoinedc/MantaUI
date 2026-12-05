@@ -5496,6 +5496,8 @@ const upgradePausable = { schedule: stopSchedulePoller, routines: stopRoutinesPo
 const upgradeV2 = createUpgradeV2(
   createUpgradeDeps({
     mantaHome: PROJECT_ROOT,
+    // the verify step's test turn runs on the router's cheapest usable model among the user's approved ones (none: the turn is skipped)
+    resolveVerifyModel: () => resolveModelForClass("upgrade-verify", { configGet: () => local.configGet() }),
     publish: (evt) => bus.publish(evt),
     notify: (args) => push.fireNotify(args),
     services: {
