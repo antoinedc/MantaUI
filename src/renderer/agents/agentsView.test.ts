@@ -71,7 +71,7 @@ describe("cellView", () => {
   it("each state has a label, a dot tone and the box's own detail", () => {
     expect(cellView(cell({ state: "working", detail: "4/7 · 1 question" }))).toMatchObject({ kind: "cell", title: "Weekly audit", line: "Working · 4/7 · 1 question", tone: "running", openable: true });
     expect(cellView(cell({ state: "needs-you", detail: "" }))).toMatchObject({ line: "Needs you", tone: "warn" });
-    expect(cellView(cell({ state: "done" }))).toMatchObject({ line: "Done · 11 issues", tone: "ok" });
+    expect(cellView(cell({ state: "done" }))).toMatchObject({ line: "Ended · 11 issues", tone: "ok" });
     expect(cellView(cell({ state: "failed", detail: "Gmail token" }))).toMatchObject({ line: "Failed · Gmail token", tone: "error" });
   });
   it("an idle cell has no task to open", () => {
