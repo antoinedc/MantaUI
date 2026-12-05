@@ -326,3 +326,20 @@ export function matchModel(localModelId, endpointFacts) {
 export function allModels() {
   return boxCatalog.allModels();
 }
+
+/**
+ * The context window (tokens) of the ONE catalogue entry a local model id matches, else null: an unknown, ambiguous or
+ * unidentifiable id, an entry with no usable window, or a matcher that fails all answer null (a window is never guessed from
+ * words in the id). `match` is a `matchModel` (the box catalogue's by default).
+ */
+export function catalogContextLimit(localModelId, match = matchModel) {
+  if (typeof localModelId !== "string" || localModelId === "") return null;
+  let found;
+  try {
+    found = match(localModelId);
+  } catch {
+    return null;
+  }
+  const ctx = found?.kind === "exact" ? found.candidates?.[0]?.limit?.context : null;
+  return typeof ctx === "number" && Number.isFinite(ctx) && ctx > 0 ? ctx : null;
+}

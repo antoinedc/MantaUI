@@ -214,6 +214,7 @@ import {
   onModelCatalogRefreshed,
   matchModel as catalogMatchModel,
   allModels as catalogAllModels,
+  catalogContextLimit,
 } from "./modelCatalog.mjs";
 import { createSummaryModel } from "./summaryModel.mjs";
 import { SUBSCRIPTION_PROVIDERS } from "./subscriptionProviders.mjs";
@@ -622,7 +623,8 @@ const handoffEngine = createProductionHandoff({
   configGet: () => local.configGet(),
   publish: (evt) => bus.publish(evt),
   delegate: () => delegateEngine,
-  contextLimitFor,
+  // the automatic handoff budget: the window opencode reports, else the models.dev catalogue's window for the one entry the id matches
+  contextLimitFor: (providerID, modelID) => contextLimitFor(providerID, modelID) ?? catalogContextLimit(modelID, catalogMatchModel),
   onLinksChanged: () => sessionStatusRef.current?.linksChanged(),
   onConversationReplaced: async (pred, succ) => {
     await requestsEngine?.successor(pred, succ);
