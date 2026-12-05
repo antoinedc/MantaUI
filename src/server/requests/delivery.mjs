@@ -124,8 +124,18 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     const held = !owners.has(rec.operationId);
     if (held) owners.add(rec.operationId);
     try {
-      const reply = await fallback(reason);
-      journal.put("dispatch", rec.key, { ...rec, untracked: reason, reply });
+      // The untracked launch has no state of its own in the store (the operation stays never_started whatever it does), so the
+      // record carries it: an unconfirmed marker is written BEFORE any effect and only a returned answer replaces it. If it can't
+      // be written nothing is launched (the error surfaces); if the launch throws, or its answer can't be saved, the marker stays
+      // and the operation is never replayed.
+      const guard = unknown({ operationId: rec.operationId });
+      journal.put("dispatch", rec.key, { ...rec, untracked: reason, reply: guard });
+      let reply;
+      try { reply = await fallback(reason); } catch (e) {
+        warn("[requests] an untracked launch failed with its outcome unknown; it won't be replayed:", e?.code ?? e?.message ?? "error");
+        return guard;
+      }
+      try { journal.put("dispatch", rec.key, { ...rec, untracked: reason, reply }); } catch (e) { warn("[requests] couldn't record an untracked launch's answer; the operation stays unconfirmed:", e?.code ?? e?.message); }
       return reply;
     } finally { if (held) owners.delete(rec.operationId); }
   }
@@ -140,6 +150,8 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
       return settleUntracked(rec, fallback, "the request's classification is still pending");
     }
     if (op.status === "never_started") {
+      // A record that still holds START_UNKNOWN here is an untracked launch whose outcome was never confirmed: not proof of anything.
+      if (rec.reply) return rec.reply;
       const refusal = journal.get("dispatch-refusal", op.operationId);
       if (fallback) return settleUntracked(rec, fallback, refusal?.error ?? "the request reservation couldn't be bound");
       const reply = refusal ?? { ok: false, code: "never_started", error: NEVER_STARTED, launchState: "never_started", operationId: op.operationId };
@@ -233,9 +245,10 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     const op = store.resolvePending(rec.operationId);
     const cleanRefusal = !rec.reply || (rec.reply.ok === false && rec.reply.launchState === "never_started");
     if (op.status !== "never_started" || !cleanRefusal) return rec;
-    store.reopenNeverStarted(rec.operationId);
+    // The blocking reply is dropped first: if that can't be saved nothing changed, and a reopened operation never keeps a stale refusal.
     const { reply: _refusal, untracked: _reason, ...fresh } = rec;
     journal.put("dispatch", rec.key, fresh);
+    store.reopenNeverStarted(rec.operationId);
     return fresh;
   }
   async function resumeOperation({ tool, input, launch }) {

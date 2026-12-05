@@ -490,6 +490,70 @@ test("a retry arriving while the operation's own untracked fallback is still run
   assert.equal(g.started, 1, "the work started once");
 });
 
+// The reviewer's case: refused (full) → tracking off → the untracked launch starts, then its acknowledgement is lost.
+async function lostAckAfterRefusal(t) {
+  const { w, g, first } = await refusedFirst(t);
+  w.store.enroll({ sessionId: "lead", projectSlug: "pilot-1234567890", enabled: false });
+  let starts = 0, lose = true;
+  const launch = async (input) => {
+    currentUntrackedLaunch()?.arm?.(); currentUntrackedLaunch()?.beginLaunch?.(); // effects begin
+    starts++;
+    if (lose) throw new Error("lost acknowledgement");
+    return { ok: true };
+  };
+  return { w, g, first, launch, starts: () => starts, ack: () => { lose = false; } };
+}
+
+test("an untracked retry whose acknowledgement is lost is never started a second time: not by another retry, a recovery pass or a restart", async (t) => {
+  const { w, first, launch, starts, ack } = await lostAckAfterRefusal(t);
+  const lost = await w.delivery.dispatch({ tool: "agent_handoff", input: resumeCall(w, first.operationId, {}, "r1"), launch });
+  assert.equal(lost.code, "START_UNKNOWN", JSON.stringify(lost));
+  assert.equal(starts(), 1);
+  assert.equal(w.store.resolvePending(first.operationId).status, "never_started", "the store alone can't tell; the durable guard can");
+  ack();
+  assert.equal((await w.delivery.dispatch({ tool: "agent_handoff", input: resumeCall(w, first.operationId, {}, "r2"), launch })).code, "START_UNKNOWN");
+  await w.delivery.reconcile({ launch: { agent_handoff: launch } });
+  assert.equal(starts(), 1, "repeated retry and recovery start nothing");
+  // a restart: new store and delivery on the same files
+  w.delivery.close(); w.store.close();
+  const store = createRequestStore({ path: join(w.root, "state.sqlite"), now: () => 10 });
+  const delivery = createRequestDelivery({ store, path: join(w.root, "state.sqlite"), listMessages: async () => w.messages, warn: () => {}, repositoryOf: async () => ({ slug: "pilot-1234567890", canonicalId: "path:synthetic" }) });
+  t.after(() => { delivery.close(); store.close(); });
+  await delivery.reconcile({ launch: { agent_handoff: launch } });
+  const after = await delivery.dispatch({ tool: "agent_handoff", input: resumeCall(w, first.operationId, {}, "r3"), launch });
+  assert.equal(after.code, "START_UNKNOWN");
+  await delivery.reconcile({ launch: { agent_handoff: launch } });
+  assert.equal(starts(), 1, "still one start after the restart");
+  assert.equal(delivery.journal.rows("dispatch").find((r) => r.operationId === first.operationId).reply.code, "START_UNKNOWN", "recovery didn't turn the unconfirmed state into a clean refusal");
+});
+
+test("an untracked fallback that loses its acknowledgement on the first call is likewise never started twice", async (t) => {
+  const w = await world(t); w.classify();
+  let starts = 0;
+  const launch = async () => {
+    if (currentRequestLaunch()) throw Object.assign(new Error("checkout couldn't be prepared"), { code: "unavailable" });
+    currentUntrackedLaunch().arm(); currentUntrackedLaunch().beginLaunch(); starts++; throw new Error("lost acknowledgement");
+  };
+  const first = await w.delivery.dispatch({ tool: "agent_handoff", input: w.body, launch });
+  assert.equal(first.code, "START_UNKNOWN");
+  const op = w.delivery.journal.rows("dispatch")[0].operationId;
+  assert.equal((await w.delivery.dispatch({ tool: "agent_handoff", input: resumeCall(w, op), launch })).code, "START_UNKNOWN");
+  assert.equal((await w.delivery.dispatch({ tool: "agent_handoff", input: w.body, launch })).code, "START_UNKNOWN");
+  assert.equal(starts, 1);
+});
+
+test("when the durable guard can't be written, the untracked launch doesn't start, and a later retry may", async (t) => {
+  const { w, first, launch, starts, ack } = await lostAckAfterRefusal(t);
+  const put = w.delivery.journal.put;
+  w.delivery.journal.put = (kind, id, data) => { if (data?.reply?.code === "START_UNKNOWN") throw new Error("disk full"); return put(kind, id, data); }; // only the guard fails
+  await assert.rejects(w.delivery.dispatch({ tool: "agent_handoff", input: resumeCall(w, first.operationId, {}, "blocked"), launch }), /disk full/);
+  assert.equal(starts(), 0, "nothing started without a guard");
+  w.delivery.journal.put = put; ack();
+  const retry = await w.delivery.dispatch({ tool: "agent_handoff", input: resumeCall(w, first.operationId, {}, "after"), launch });
+  assert.equal(retry.ok, true, JSON.stringify(retry));
+  assert.equal(starts(), 1);
+});
+
 test("a request revised after the refusal: the retry attaches to its latest revision", async (t) => {
   const { w, g, first } = await refusedFirst(t);
   const text = "Also sort descending";
