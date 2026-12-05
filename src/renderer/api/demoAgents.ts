@@ -426,7 +426,7 @@ function demoRefreshMode(): { ms: number; fail: boolean } | null {
 
 export function demoProjectsTasks(now: number, scenario: ProjectsScenario): FleetTasks {
   // the synthetic acceptance box (docs/superpowers/specs/2026-12-05-fleet-layout-and-chat-cleanup.md §8): invented names, shared with the audit tests and captures
-  if (scenario === "audit") return auditTasks(now) as FleetTasks;
+  if (scenario === "audit") return auditTasks(now);
   const base = demoFleetTasks(now);
   const run = (over: Partial<FleetTask> & Pick<FleetTask, "jobId" | "title" | "agentSlug" | "project" | "projectName">): FleetTask => ({
     rootJobId: over.jobId,
@@ -505,7 +505,7 @@ export function demoProjectsTasks(now: number, scenario: ProjectsScenario): Flee
 }
 
 export function demoProjectsNeeds(now: number, scenario: ProjectsScenario): NeedsYou {
-  if (scenario === "audit") return auditNeeds(now) as NeedsYou;
+  if (scenario === "audit") return auditNeeds(now);
   const needs = demoNeedsYou(now);
   const asked: TaskQuestion = { ...question(now), project: TENANTURE.project };
   if (scenario === "waiting") return { ...needs, questions: [], changes: [], changeProjects: {}, count: 1 };

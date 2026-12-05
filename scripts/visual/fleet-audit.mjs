@@ -87,7 +87,11 @@ try {
       const context = await browser.newContext({ viewport: { width: vp.width, height: vp.height }, colorScheme: scheme });
       const page = await context.newPage();
       // what the desktop's preload advertises for the private viewer, so a result link that can work is drawn
-      await page.addInitScript(() => { window.__mantaPreload = { requestViewerGuard: true }; });
+      // (a Proxy: the app calls other bridges the demo never has, e.g. onScreenshotDetected, and they must be harmless no-ops here)
+      await page.addInitScript(() => {
+        const bridge = { requestViewerGuard: true };
+        window.__mantaPreload = new Proxy(bridge, { get: (t, k) => (k in t ? t[k] : () => () => {}) });
+      });
       await page.route("**/rpc/requests%3A*", answerBox);
       page.on("pageerror", (e) => process.stderr.write(`[pageerror] ${e.message}\n`));
       try {
