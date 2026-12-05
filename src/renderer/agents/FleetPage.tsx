@@ -27,7 +27,7 @@ import { buildProjectsOverview, decisionsCard, fallbackAgentName, fleetHeaderCou
 import { useAfter, type AgentsRead } from "./useAgentsRead";
 import { useOpenTask } from "./useOpenTask";
 import { AgentBadge } from "../AgentBadge";
-import { useFleetRequests } from "../requests/fleetRequests";
+import { currentFleetRequests, useFleetRequests } from "../requests/fleetRequests";
 import { canOpenArtifact } from "../requests/ResultActions";
 import { selectProjectOutcomes, usableSummary } from "./fleetOutcomes";
 
@@ -216,7 +216,7 @@ export function FleetPage({
   const projectNameOf = (slug: string | null) => (slug ? data?.projects?.find((p) => p.slug === slug)?.name ?? null : null);
   const decisions = overview ? decisionsCard(needs.data, agentName, projectNameOf, now) : null;
   const outcomes = overview
-    ? selectProjectOutcomes({ rows: requests.data?.requests ?? [], now, summaries: new Map(overview.sections.map((s) => [s.slug, usableSummary(s.summary)])), canLink: canOpenArtifact })
+    ? selectProjectOutcomes({ rows: currentFleetRequests(requests), now, summaries: new Map(overview.sections.map((s) => [s.slug, usableSummary(s.summary)])), canLink: canOpenArtifact })
     : new Map();
   const groups = data && !overview ? groupTasks(data.running, by, agentName) : [];
   const counts = data ? (overview ? overview.header : fleetHeaderCounts(data.running)) : "";

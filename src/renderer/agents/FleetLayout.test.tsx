@@ -43,9 +43,10 @@ describe("Fleet layout on the audit box", () => {
   }
   async function open(rows: RequestRow[], over: { tasks?: FleetTasks; needs?: NeedsYou; fail?: boolean } = {}) {
     installMockApi({ agentsList: () => Promise.resolve(AGENTS), agentsProjectSummaryRefresh: () => Promise.resolve({ ok: true }) });
-    pretendBox(rows, { fail: over.fail });
+    const fetcher = pretendBox(rows, { fail: over.fail });
     h = mount(<FleetPage tasks={read(over.tasks ?? auditTasks(NOW))} needs={read(over.needs ?? auditNeeds(NOW))} onOpenNeeds={onOpenNeeds} />);
     for (let i = 0; i < 4; i++) await h.flush();
+    return fetcher;
   }
   const q = (sel: string) => h!.container.querySelector<HTMLElement>(sel);
   const qa = (sel: string) => [...h!.container.querySelectorAll<HTMLElement>(sel)];
@@ -147,6 +148,41 @@ describe("Fleet layout on the audit box", () => {
     await open([]);
     expect(q('[data-testid="fleet-decisions"]')).toBeTruthy();
     expect(qa('[data-testid="fleet-outcome"]')).toHaveLength(0);
+  });
+
+  it("A3/A7: no outcome while the request read is loading, and none once a read that had succeeded fails to refresh; the decision never waits on it", async () => {
+    // loading: the request list never answers
+    installMockApi({ agentsList: () => Promise.resolve(AGENTS) });
+    vi.spyOn(globalThis, "fetch").mockImplementation((url) => (String(url).includes("capabilities") ? Promise.resolve(json(AUDIT_CAPABILITIES)) : new Promise<Response>(() => {})));
+    h = mount(<FleetPage tasks={read(auditTasks(NOW))} needs={read(auditNeeds(NOW))} onOpenNeeds={onOpenNeeds} />);
+    for (let i = 0; i < 4; i++) await h.flush();
+    expect(qa('[data-testid="fleet-outcome"]')).toHaveLength(0);
+    expect(q('[data-testid="fleet-decisions"]')!.textContent).toContain("2 decisions are waiting for you");
+    h.unmount();
+    vi.restoreAllMocks();
+    vi.spyOn(Date, "now").mockReturnValue(NOW);
+    localStorage.setItem("manta_token", crypto.randomUUID());
+
+    // a successful read, then a refresh that fails: the earlier answers are kept by the client but are not shown
+    const fetcher = await open(auditRequests({ requests: 50 }));
+    expect(qa('[data-testid="fleet-outcome"]')).toHaveLength(2);
+    fetcher.mockImplementation(async () => new Response(JSON.stringify({ v: 1, ok: false, code: "unavailable" }), { status: 503 }));
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    for (let i = 0; i < 4; i++) await h!.flush();
+    expect(qa('[data-testid="fleet-outcome"]')).toHaveLength(0);
+    expect(qa('[data-testid="fleet-project"]')).toHaveLength(3);
+    expect(q('[data-testid="fleet-decisions"]')!.textContent).toContain("2 decisions are waiting for you");
+    await act(async () => { q('[data-testid="fleet-decisions"] button')!.click(); });
+    expect(onOpenNeeds).toHaveBeenCalledTimes(1);
+    // the next read that works brings the sentences back
+    fetcher.mockImplementation(async (url, init) => {
+      const u = String(url);
+      if (u.includes("capabilities")) return json(AUDIT_CAPABILITIES);
+      return json(auditRequestRead(auditRequests({ requests: 50 }), { limit: JSON.parse(String(init?.body)).args[0].limit ?? 20, now: NOW }));
+    });
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    for (let i = 0; i < 4; i++) await h!.flush();
+    expect(qa('[data-testid="fleet-outcome"]')).toHaveLength(2);
   });
 
   it("the Agents view and a switched-away Projects view read no requests at all", async () => {
