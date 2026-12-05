@@ -173,7 +173,7 @@ export function projectLabel(r: { projectName: string | null; directory?: string
   return r.projectName ?? (r.directory ? basename(r.directory) : "");
 }
 
-/** "~/projects/my-app" for an absolute path under `home`; otherwise the path unchanged. */
+/** "~/projects/webapp" for an absolute path under `home`; otherwise the path unchanged. */
 export function tildePath(path: string): string {
   return path.replace(/^\/(?:home|Users)\/[^/]+(?=\/|$)/, "~");
 }

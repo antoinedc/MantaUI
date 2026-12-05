@@ -771,7 +771,7 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
 
   // ---- fan-out submit: one session, one window per worktree ----
   // Each window is named worktreeName(w) (path basename, not branch) — so
-  // "my-app" not "main" shows in the sidebar. The first prompt goes to the
+  // "webapp" not "main" shows in the sidebar. The first prompt goes to the
   // first window.
   const submitFanOut = async (baseCwd: string, wts: WorktreeInfo[]) => {
     if (sending || namingBlocked) return;

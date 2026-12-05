@@ -245,7 +245,7 @@ describe("searchSettings", () => {
     expect(searchSettings(ALL, "background work", "mobile").some((e) => e.id === "backgroundWorkCard")).toBe(false);
   });
 
-  it.each(["research", "sources", "bookface", "priority"])("finds the Research sources section by %j", (term) => {
+  it.each(["research", "sources", "forum", "priority"])("finds the Research sources section by %j", (term) => {
     expect(searchSettings(ALL, term, "desktop").some((e) => e.id === "researchSourcesCard" && e.section === "research")).toBe(true);
   });
 
