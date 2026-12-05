@@ -1416,7 +1416,7 @@ test("release precedence 8: Auto and Tell me apply — the file, the config, dec
 /** A proposeFixture whose box has a tool-less reviewer: `answer(args)` → what the session answered (default clean). */
 async function reviewedFixture({ level = "auto", answer = () => ({ ok: true, text: '{"verdict":"clean","reasons":[]}' }) } = {}) {
   const holder = { f: null, calls: [], answer };
-  holder.f = await proposeFixture({ level, extra: { oc: { listMessages: async () => holder.f.w.messages, runSynchronousSession: async (a) => (holder.calls.push(a), holder.answer(a)) } } });
+  holder.f = await proposeFixture({ level, extra: { resolveCheckModel: async () => "acme/big-1", oc: { listMessages: async () => holder.f.w.messages, runSynchronousSession: async (a) => (holder.calls.push(a), holder.answer(a)) } } });
   return Object.assign(holder.f, { reviews: holder.calls, setAnswer: (fn) => void (holder.answer = fn) });
 }
 

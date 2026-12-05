@@ -101,6 +101,9 @@ async function fixture({ level = "auto", lsRemoteBudgetMs = undefined, noReviewe
     ],
     messages: [],
     reviewCalls: [], // the independent script review's sessions
+    checkAsks: [], // what the checks asked the router for: { taskClass, excludeModel }
+    // the router stand-in: the strength asked for, another model than the one being checked when there is one
+    checkModel: ({ excludeModel }) => (excludeModel === "acme/big-1" ? "acme/mid-1" : "acme/big-1"),
     review: async () => ({ ok: true, text: CLEAN }),
     started: [],
     trials: new Map(),
@@ -137,6 +140,7 @@ async function fixture({ level = "auto", lsRemoteBudgetMs = undefined, noReviewe
     autonomyPolicy: async () => ({ ...MODES.balanced, agent_change: w.level }),
     listApprovedModels: async () => ["anthropic/claude-sonnet-5-5"],
     publish: () => {},
+    resolveCheckModel: async (a) => (w.checkAsks.push(a), w.checkModel(a)),
     oc: { listMessages: async () => w.messages, ...(noReviewer ? {} : { runSynchronousSession: async (a) => (w.reviewCalls.push(a), w.review(a)) }) },
     delegate: { loadRecordsStrict: async () => w.jobs, startJob: async (a) => (w.started.push(a), { ok: true, job: { id: "job_refresh" } }) },
     tmux: { listProjects: async () => [], newSession: async () => {} },
@@ -1031,7 +1035,7 @@ test("review: every script, in any language, is flagged on the record and review
       const a = f.w.reviewCalls[0];
       assert.equal(a.denyTools, true);
       assert.equal(a.agent, "general");
-      assert.deepEqual(a.model, { providerID: "anthropic", modelID: "claude-opus-5-5" });
+      assert.deepEqual(a.model, { providerID: "acme", modelID: "big-1" });
       assert.equal(a.pollIntervalMs * a.maxAttempts, 5 * 60_000);
       assert.ok(a.instruction.includes(content), `${path}: the whole script is in the prompt`);
     } finally {
@@ -1052,7 +1056,7 @@ test("review clean: the release follows the user's level exactly — applied wit
       assert.equal(rec.reason, reason, level);
       assert.equal(rec.scriptReview.verdict, "clean");
       assert.deepEqual(rec.scriptReview.reasons, []);
-      assert.equal(rec.scriptReview.model, "anthropic/claude-opus-5-5");
+      assert.equal(rec.scriptReview.model, "acme/big-1");
       assert.equal(rec.scriptReview.at, f.w.clock);
       assert.equal(f.w.reviewCalls.length, 1, "reviewed once, however often the record is looked at");
       if (state === "applied") {
@@ -1171,6 +1175,38 @@ test("review: one retry on a transport error, and then the review can still be c
   }
 });
 
+test("review: one usable model, the Architect's own: the check runs on it and the release follows the user's level (no forced click)", async () => {
+  const f = await fixture({ level: "auto" });
+  try {
+    f.w.checkModel = () => "acme/only-1"; // the router had no other model to give, so it gave the one that is there
+    await propose(f, { draft: { skills: [scriptOp("scripts/run.sh")] } });
+    await release(f);
+    const rec = await lastRec(f);
+    assert.equal(rec.state, "applied");
+    assert.equal(rec.scriptReview.model, "acme/only-1");
+    assert.deepEqual(f.w.reviewCalls[0].model, { providerID: "acme", modelID: "only-1" });
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("review: no approved model can run: the verdict is error ('couldn't run'), the change waits for a click, no session is started", async () => {
+  const f = await fixture();
+  try {
+    f.w.checkModel = () => null;
+    await propose(f, { draft: { skills: [scriptOp("scripts/run.sh")] } });
+    await release(f);
+    const rec = await lastRec(f);
+    assert.equal(rec.state, "pending");
+    assert.equal(rec.reason, "script-unchecked");
+    assert.equal(rec.scriptReview.verdict, "error");
+    assert.equal(rec.scriptReview.model, null);
+    assert.equal(f.w.reviewCalls.length, 0);
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("review: a box that can't run the session at all waits for a click too", async () => {
   const f = await fixture({ noReviewer: true });
   try {
@@ -1241,14 +1277,15 @@ test("review: text-only skill changes are never reviewed and follow the user's l
   }
 });
 
-test("review: a different model from a pinned Architect's: opus → sonnet; the verdict records which", async () => {
+test("review: the model being checked is named to the router (a pinned Architect's), which gives another one; the verdict records which ran", async () => {
   const f = await fixture();
   try {
     const file = join(f.root, "architect", "agent.md");
-    await writeFile(file, (await readFile(file, "utf-8")).replace("isolation: none", "isolation: none\nmodel: anthropic/claude-opus-5-5"));
+    await writeFile(file, (await readFile(file, "utf-8")).replace("isolation: none", "isolation: none\nmodel: acme/big-1"));
     await propose(f, { draft: { skills: [scriptOp("scripts/run.sh")] } });
-    assert.deepEqual(f.w.reviewCalls[0].model, { providerID: "anthropic", modelID: "claude-sonnet-5-5" });
-    assert.equal((await reviewOf(f)).model, "anthropic/claude-sonnet-5-5");
+    assert.deepEqual(f.w.checkAsks, [{ taskClass: "agent-script-review", excludeModel: "acme/big-1" }]);
+    assert.deepEqual(f.w.reviewCalls[0].model, { providerID: "acme", modelID: "mid-1" });
+    assert.equal((await reviewOf(f)).model, "acme/mid-1");
   } finally {
     await f.cleanup();
   }

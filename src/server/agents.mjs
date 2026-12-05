@@ -23,7 +23,7 @@ import { diff3Merge } from "node-diff3";
 import { draftHash, differingFiles } from "./agentTrials.mjs";
 import { modelNamedIn } from "./agentModelNames.mjs";
 import { DAY as CHECKUP_DAY, taskCounts, median, repeatedSentences, brokenReferenceCandidates, agentNeedsLook, renderFactSheet, factHighlights } from "./agentCheckup.mjs";
-import { reviewScripts, reviewRoutineChange, pickReviewModel } from "./agentScriptReview.mjs";
+import { reviewScripts, reviewRoutineChange } from "./agentScriptReview.mjs";
 import { checkSkillOps, planSkills, existingSkillsOf, checkSkillSearch, checkSkillSearchFacts, parseSourceMd, SKILL_SEARCH_MISSING } from "./agentSkills.mjs";
 import { planLearned, parseLearned, renderLearned, checkRuleText, buildLearnedBlock, quoteHash, ruleHash, normalizeRule, ALL_SCOPE, LEARNED_ID_RE, wsNorm as learnedWsNorm } from "./agentLearning.mjs";
 import { statePath } from "../shared/paths.mjs";
@@ -1234,6 +1234,7 @@ export function createAgentsEngine({
   editConfig,
   reload,
   oc,
+  resolveCheckModel = null, // ({taskClass, excludeModel}) → "provider/model" | null: the model an independent check runs on (checkModel.mjs); null → checks can't run
   delegate,
   tmux,
   registry = null,
@@ -5000,19 +5001,19 @@ export function createAgentsEngine({
     if (wantScripts) {
       try {
         const input = await reviewInputOf(rec);
-        verdict = await reviewScripts({ run: oc?.runSynchronousSession, directory: home, architectModel, ...input, now, log });
+        verdict = await reviewScripts({ run: oc?.runSynchronousSession, resolveModel: resolveCheckModel, directory: home, architectModel, ...input, now, log });
       } catch (e) {
         log.warn?.(`[agents] script review of ${id} couldn't start: ${e?.message ?? e}`);
-        verdict = { verdict: "error", reasons: ["The script check couldn't read the saved files"], model: pickReviewModel(architectModel), at: now() };
+        verdict = { verdict: "error", reasons: ["The script check couldn't read the saved files"], model: null, at: now() };
       }
     }
     if (wantContent) {
       try {
         const input = await contentReviewInputOf(rec);
-        content = await reviewRoutineChange({ run: oc?.runSynchronousSession, directory: home, architectModel, ...input, now, log });
+        content = await reviewRoutineChange({ run: oc?.runSynchronousSession, resolveModel: resolveCheckModel, directory: home, architectModel, ...input, now, log });
       } catch (e) {
         log.warn?.(`[agents] change review of ${id} couldn't start: ${e?.message ?? e}`);
-        content = { verdict: "error", reasons: ["The change check couldn't read the saved files"], carried: [], model: pickReviewModel(architectModel), at: now() };
+        content = { verdict: "error", reasons: ["The change check couldn't read the saved files"], carried: [], model: null, at: now() };
       }
     }
     await syncLock.runExclusive(async () => {

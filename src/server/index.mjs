@@ -240,6 +240,7 @@ import { createAgentTrials, projectCheckoutCandidates, TRIAL_PROGRESS_PREFIX, tr
 import { createAgentLearning, createLearningStore, createUserCommitReader } from "./agentLearning.mjs";
 import { createAgentSuggestions, createSuggestionStore } from "./agentSuggestions.mjs";
 import { checkLearnedRule } from "./agentScriptReview.mjs";
+import { createCheckModelResolver } from "./checkModel.mjs";
 import { scanSymlinks as scanTrialSymlinks } from "./knowledge/trial.mjs";
 import { createSecretScanner } from "./knowledge/secretScan.mjs";
 import { createTaskQuestions } from "./taskQuestions.mjs";
@@ -2619,6 +2620,8 @@ const agentSuggestions = createAgentSuggestions({
   disable: () => local.configUpdate({ agentSuggestions: false }),
   publish: (evt) => bus.publish(evt),
 });
+// The independent checks (script, routine change, learned rule) ask the router for a strength over the models ticked in Settings → Subagents
+const resolveCheckModel = createCheckModelResolver({ resolveForClass: (taskClass, opts) => resolveModelForClass(taskClass, { configGet: () => local.configGet(), ...opts }) });
 const agentsEngine = createAgentsEngine({
   suggestions: agentSuggestions,
   requestDelivery: requestDeliveryBridge,
@@ -2635,6 +2638,7 @@ const agentsEngine = createAgentsEngine({
   editConfig: (edits) => editOpencodeConfig(edits),
   reload: () => reloadOpencodeConfig(),
   oc,
+  resolveCheckModel, // the independent script / change checks run on a model the router picks from the user's approved ones
   delegate: delegateEngine,
   tmux,
   // the registry exists only once the knowledge layer has opened its store: read it at call time
@@ -2777,7 +2781,7 @@ const agentLearning = createAgentLearning({
     return r && r.ok !== false ? { ok: true, text: String(r.text ?? ""), model } : { ok: false, code: String(r?.code ?? "run-failed") };
   },
   // every rule is checked by another model, with no tools, against the user's words alone; anything but "clean" stores nothing
-  checkRule: ({ quote, rule, learnerModel }) => checkLearnedRule({ run: oc.runSynchronousSession, directory: homedir(), learnerModel, quote, rule }),
+  checkRule: ({ quote, rule, learnerModel }) => checkLearnedRule({ run: oc.runSynchronousSession, resolveModel: resolveCheckModel, directory: homedir(), learnerModel, quote, rule }),
   redact: async (text) => {
     const r = await trialScanner.redact(String(text ?? ""));
     return r.unavailable ? null : r.text;

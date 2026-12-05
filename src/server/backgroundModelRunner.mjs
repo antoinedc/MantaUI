@@ -55,6 +55,13 @@ export const TASK_CLASSES = Object.freeze({
   // `general` has no system prompt of its own; `denyTools` takes its tools away, since the prompt carries project files.
   "knowledge-actions": Object.freeze({ tier: "nano", contextBudget: 16000, timeoutMs: 120_000, titlePrefix: K, cheapest: true, agent: "general", denyTools: true }),
   "knowledge-trial": Object.freeze({ tier: "mid", resolutionOnly: true }),
+  // The independent checks of the Architect's changes and of learned preferences (agentScriptReview.mjs): each one drives its own
+  // tool-less session, so these classes only resolve a model — a strength, never a model id. Not strict: within the models ticked
+  // in Settings → Subagents the router widens the band as for any other class (checkModel.mjs asks for another model than the
+  // one being checked first, and for any model when that finds none).
+  "agent-script-review": Object.freeze({ tier: "deep", resolutionOnly: true }),
+  "agent-change-review": Object.freeze({ tier: "deep", resolutionOnly: true }),
+  "agent-rule-check": Object.freeze({ tier: "mid", resolutionOnly: true }),
   "curator-notes": Object.freeze({ tier: "mid", contextBudget: 12000, timeoutMs: 180_000, titlePrefix: K }),
   "curator-rules": Object.freeze({ tier: "deep", contextBudget: 24000, timeoutMs: 300_000, strict: true, titlePrefix: K }),
   "curator-skills": Object.freeze({ tier: "deep", contextBudget: 24000, timeoutMs: 300_000, strict: true, titlePrefix: K }),
@@ -314,14 +321,14 @@ async function resolveModelOrVerdict(resolveModel, args) {
  * runEphemeral, same typed verdicts.
  *
  * @param {string} taskClass  a key of TASK_CLASSES
- * @param {{ configGet?: Function, resolveModel?: Function }} [opts]
+ * @param {{ configGet?: Function, resolveModel?: Function, excludeEndpointKeys?: string[] }} [opts]  `excludeEndpointKeys`: endpoints (`provider/model`) that must not be picked
  * @returns {Promise<object|null | {ok:false, code:string, taskClass:string, tier:string}>}
  *   a {providerID, modelID} (null → box default, non-strict only) or a verdict
  *   `{ok:false, code: "no-healthy-endpoint"|"no-qualifying-model", …}`
  */
-export async function resolveModelForClass(taskClass, { configGet, resolveModel = defaultResolveModel } = {}) {
+export async function resolveModelForClass(taskClass, { configGet, resolveModel = defaultResolveModel, excludeEndpointKeys = [] } = {}) {
   const meta = getTaskClass(taskClass);
-  return resolveModelOrVerdict(resolveModel, { taskClass, tier: meta.tier, meta, configGet, excludeEndpointKeys: [] });
+  return resolveModelOrVerdict(resolveModel, { taskClass, tier: meta.tier, meta, configGet, excludeEndpointKeys });
 }
 
 /**

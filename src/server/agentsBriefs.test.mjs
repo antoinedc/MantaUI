@@ -64,6 +64,7 @@ async function fixture({ level = "auto", parentDirectory = "/repo/site", extra =
     autonomyPolicy: async () => ({ ...MODES.balanced, agent_change: w.level }),
     listApprovedModels: async () => ["anthropic/claude-sonnet-5-5"],
     publish: (p) => w.pubs.push(p),
+    resolveCheckModel: async () => "acme/big-1",
     oc: { listMessages: async () => w.messages, runSynchronousSession: async (a) => (w.reviews.push(a), w.reviewAnswer(a)) },
     delegate: { loadRecordsStrict: async () => w.jobs },
     tmux: { listProjects: async () => [] },

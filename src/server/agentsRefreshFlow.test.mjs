@@ -69,6 +69,7 @@ test("refresh flow: the routine's run starts the Architect's task, its proposals
       retryDelayMs: 0,
       autonomyPolicy: async () => ({ ...MODES.autonomous, agent_change: "ask" }), // a refresh is a routine round: it releases by the user's level, and at Ask it waits
       // the independent change review a routine round's change goes through (security review H4): clean here
+      resolveCheckModel: async () => "acme/big-1",
       oc: { listMessages: async () => [], runSynchronousSession: async () => ({ ok: true, text: '{"verdict":"clean","reasons":[]}' }) },
       delegate: {
         startJob: async (i) => {

@@ -3202,9 +3202,9 @@ export interface AgentChange {
   /** Architect v2 Stage 3: what a learned-preference record added, took back (`removedId`), or what a proposal folded into the instructions (`foldedIds`). */
   learned?: { added?: LearnedRule; removedId?: string; foldedIds?: string[]; removed?: LearnedRule[]; archivedIds?: string[]; retired?: LearnedRule[]; kept?: string[] };
   /** The independent script review (a tool-less session on another model reads the scripts as data): "error" = it failed, timed out or couldn't be read. Absent until it has run, and when there are no scripts. */
-  scriptReview?: { verdict: "clean" | "flagged" | "error"; reasons: string[]; model: string; at: number };
+  scriptReview?: { verdict: "clean" | "flagged" | "error"; reasons: string[]; model: string | null; at: number };
   /** Security review H4: the independent review of a routine round's change (instruction diff and changed skill texts vs. the round's purpose); `carried`: the folded learned rules it confirmed. */
-  contentReview?: { verdict: "clean" | "flagged" | "error"; reasons: string[]; carried: string[]; model: string; at: number };
+  contentReview?: { verdict: "clean" | "flagged" | "error"; reasons: string[]; carried: string[]; model: string | null; at: number };
 }
 /** The profile fields `agents:settings-set` can save (the @handle is read-only). */
 export type AgentSettingsField = "name" | "description" | "useWhen" | "notFor" | "model" | "isolation";
