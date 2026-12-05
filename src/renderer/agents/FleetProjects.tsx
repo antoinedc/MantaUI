@@ -380,7 +380,7 @@ export function ProjectsView(props: ProjectsViewProps) {
                     {refreshErrors[s.slug].text}
                   </p>
                 )}
-                <div data-testid="fleet-body" className="grid grid-cols-1 gap-x-11 gap-y-3 [@container(min-width:720px)]:grid-cols-2">
+                <div data-testid="fleet-body" className="grid grid-cols-1 gap-x-12 gap-y-3 [@container(min-width:720px)]:grid-cols-2">
                   <div className="min-w-0">
                     <SummaryBlock section={s} now={now} outcome={props.outcomes.get(s.slug) ?? null} moreOpen={openMore.has(s.slug)} onMoreToggle={(open) => setMore(s.slug, open)} />
                   </div>

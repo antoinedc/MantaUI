@@ -79,7 +79,9 @@ const measure = () => {
 };
 
 const { server, baseURL } = await startStaticServer({ "/app": RENDERER_DIR, "/": ROOT });
-const browser = await chromium.launch({ ...LAUNCH_OPTIONS, args: [...LAUNCH_OPTIONS.args, `--host-resolver-rules=MAP ${HOST} 127.0.0.1`] });
+const pageOrigin = baseURL.replace("127.0.0.1", HOST);
+// The desktop app runs from a secure origin; this plain-http stand-in is declared secure so code that needs crypto.randomUUID (the page before the redesign did) runs the same way.
+const browser = await chromium.launch({ ...LAUNCH_OPTIONS, args: [...LAUNCH_OPTIONS.args, `--host-resolver-rules=MAP ${HOST} 127.0.0.1`, `--unsafely-treat-insecure-origin-as-secure=${pageOrigin}`] });
 const report = { label: LABEL, requests: REQUESTS, shots: [] };
 try {
   for (const scheme of ["light", "dark"]) {
@@ -96,7 +98,7 @@ try {
       page.on("pageerror", (e) => process.stderr.write(`[pageerror] ${e.message}\n`));
       try {
       await preparePage(page, {
-        url: `${baseURL.replace("127.0.0.1", HOST)}/app/index.html?demo&state=agents&scenario=audit&desktop`,
+        url: `${pageOrigin}/app/index.html?demo&state=agents&scenario=audit&desktop`,
         readySelector: '[data-screen="session"]',
         finalSelector: '[data-testid="fleet-column"]',
         actions: async (p) => {

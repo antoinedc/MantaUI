@@ -114,7 +114,7 @@ describe("Fleet layout on the audit box", () => {
     expect(follows(short, outcome)).toBe(true);
     expect(follows(outcome, more)).toBe(true);
     expect(section("birch").querySelectorAll('[data-testid="fleet-outcome"]')).toHaveLength(1);
-    expect(section("birch").querySelector('[data-testid="fleet-outcome"]')!.textContent).toContain("A third plain finding about pricing.");
+    expect(section("birch").querySelector('[data-testid="fleet-outcome"]')!.textContent).toContain("The annual plan now shows its monthly price.");
     // cedar's only usable sentences repeat its own summary: nothing is added
     expect(section("cedar").querySelector('[data-testid="fleet-outcome"]')).toBeNull();
     // the Box scope has 12 of the 20 newest requests and no block: it contributes nothing anywhere

@@ -25,11 +25,11 @@ export const AUDIT_DECISIONS = {
   birch: "Should the pricing copy say “billed annually” or “pay yearly”?",
 };
 
-const stored = (title, short, details, minutes, phrases = {}) => ({ state: "ready", text: short, title, short, details, writtenAt: AUDIT_NOW - minutes * MIN, phrases });
 const project = (slug, name, summary, over = {}) => ({ slug, name, summary, lastEnded: null, activeWithin7d: true, ...over });
 
 /** @returns {FleetTasks} */
 export function auditTasks(now = AUDIT_NOW) {
+  const stored = (title, short, details, minutes, phrases = {}) => ({ state: "ready", text: short, title, short, details, writtenAt: now - minutes * MIN, phrases });
   const run = (jobId, title, agentSlug, slug, name, minutes) => ({
     jobId, rootJobId: jobId, kind: "task", title, agentSlug, project: slug, projectName: name, startedAt: now - minutes * MIN, branch: null,
     askedBy: { by: "you" }, status: "in-progress", pausedAt: null,
@@ -100,9 +100,9 @@ const HEAD = [
   ["box", "The reading list has twelve books.", null, 200],
   ["cedar", "Dry run counts match the previous run exactly.", artifact("rcp_cedar_old", "page", "import-report.html", "text/html", { availability: "expired" }), 220],
   ["box", "The recipe was converted to metric.", null, 260],
-  ["alder", "Another plain finding about the drawer.", null, 300],
+  ["alder", "Managers can send a request back from the drawer.", null, 300],
   ["box", "Gift ideas are grouped by budget.", null, 330],
-  ["birch", "A third plain finding about pricing.", null, 400],
+  ["birch", "The annual plan now shows its monthly price.", null, 400],
   ["box", "The garden schedule is ready.", null, 450],
   ["box", "The movie shortlist has five titles.", null, 500],
   ["box", "The budget sheet adds up.", null, 540],
