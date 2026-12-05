@@ -55,12 +55,11 @@ export function RequestsSection({ read, sessionId, rows: supplied, projects = []
     {!sessionId && <h2>Requests</h2>}
     <RequestReadBanner read={read} sessionId={sessionId} />
     {read.loading && slow && <Skeleton testId="requests-loading" groups={1} />}
-    {read.capabilities && !read.capabilities.features.delivery && <p className="request-meta">This box supports answers only; combined delivery verification isn't available.</p>}
     {snapshot && !rows.length && snapshot.tracking.state === "current" && <p>No requests yet</p>}
     {[...grouped].map(([slug, group]) => <section key={slug}>
       {!sessionId && <h2>{projects.find((p) => p.slug === slug)?.name ?? slug}</h2>}
       {group.map((row) => <div key={`${row.request.projectSlug}:${row.request.requestId}`}>
-        <RequestCard row={row} trackingOff={snapshot?.tracking.state === "off"} delivery={read.capabilities?.features.delivery !== false} />
+        <RequestCard row={row} trackingOff={snapshot?.tracking.state === "off"} />
         {!sessionId && row.sourceAvailable && <ContinueInChat sessionId={row.source.sessionId} />}
       </div>)}
     </section>)}

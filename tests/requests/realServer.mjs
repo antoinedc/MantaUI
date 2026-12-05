@@ -77,8 +77,7 @@ export async function realServer(root, { generate: generateOverride } = {}) {
   }
   function attachArtifacts() {
     delivery = registerRequestDelivery({ core: service, path: join(root, "core.sqlite"), oc,
-      delegate: { loadRecordsStrict: async () => [] }, registerProject: async () => ({ slug: PROJECT }),
-      fixtureRoot: join(root, "runner"), projectsRoot: join(root, "projects"), snapshotRoot: join(root, "snapshots"), now });
+      delegate: { loadRecordsStrict: async () => [] }, snapshotRoot: join(root, "snapshots"), now });
     artifacts = registerRequestArtifacts({ service, oc, authEngine, now, getBaseUrl: () => base, getProject,
       store: createDeliverables({ root: join(root, "deliveries"), now }), readJsonBody, respondJson,
       pushFile: (path, sid, opts) => pushArtifact(path, sid, { ...opts, root: join(root, "outbox") }) });
@@ -159,7 +158,7 @@ export async function realServer(root, { generate: generateOverride } = {}) {
       const rows = service.conversation({ sessionId: "ses_chat" }).requests;
       assert.equal(rows.length, 2); assert(rows.every((r) => r.currentAnswer));
       const mockup = rows.find((r) => r.source.span.userMessageId === "msg_ask");
-      store.recordEvidence({ request: mockup.request, requestRevision: 1, sourceKey: "fixture-capture-milestone", kind: "milestone", summary: "Captured private mockup snapshot", payload: { sha256: mockup.currentAnswer.artifacts[0].sha256 }, observedAt: time });
+      store.recordEvidence({ request: mockup.request, requestRevision: 1, sourceKey: "fixture-capture-milestone", kind: "report", summary: "Captured private mockup snapshot", payload: { text: "Captured private mockup snapshot", label: null, agent: null, codeVersionId: null, refersTo: [], sha256: mockup.currentAnswer.artifacts[0].sha256 }, observedAt: time });
       return rows;
     },
     async revise() { await human("msg_revised", REVISE); },

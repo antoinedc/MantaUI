@@ -7,7 +7,7 @@ import { currentAnswer } from "./readFence";
 import { requestError, requestRpc, resolveArtifact, validatedViewerUrl, RequestError } from "./api";
 import { requestCapabilities } from "./client";
 import { SessionDot } from "../SessionRow";
-import type { Answer, Artifact, RequestRow, Viewer } from "./contracts";
+import type { Answer, Artifact, RequestRow, Viewer, Work } from "./contracts";
 import "./Requests.css";
 
 export function ReportTime({ at, label = "Reported" }: { at: number | null | undefined; label?: string }) {
@@ -24,24 +24,28 @@ export function unavailableArtifact(a: Artifact, now = Date.now()): string | nul
   if (a.availability === "changed") return "This version changed unexpectedly and wasn't opened";
   return null;
 }
-export function deliveryHeadline(row: RequestRow): string | null {
-  const d = row.delivery;
-  if (!d) return null;
-  if (d.phase === "unknown") return "Couldn't confirm this started. Manta is checking; it hasn't started another";
-  if (d.phase === "deployed-unverified") return "Deployed to test target · not yet verified";
-  if (d.phase === "verified") return d.freshness === "current" ? "Working on test target" : "Last verification of the test target · not a current check";
-  if (d.phase === "ready") return "Reviewed for the test target";
-  return d.consequence || ({ working: "Work in progress", reviewing: "Changes are in review", fixing: "Changes need a fix", deploying: "Test target activation underway", verifying: "Checking the test target", blocked: "Blocked — continue in chat", failed: "Could not verify delivery" }[d.phase]);
+const shortSha = (sha: string | null | undefined) => (sha ? sha.slice(0, 7) : null);
+/** What the box recorded about the request's work, as plain facts: who is running, how much finished, the newest code version and report.
+ * Nothing is derived into a state here; a label is shown exactly as its agent wrote it. */
+export function WorkFacts({ work }: { work: Work | undefined }) {
+  if (!work) return null;
+  const { running, finishedCount, latestCodeVersion: version, latestReport: report, unknownStart } = work;
+  const counts = [running.length ? `Running: ${running.map((a) => a.agent).join(", ")}` : null, finishedCount ? `${finishedCount} finished` : null].filter(Boolean).join(" · ");
+  if (!counts && !version && !report && !unknownStart) return null;
+  const said = report ? (report.label ?? report.firstLine) : "";
+  return <div className="request-work">
+    {counts && <p className="font-semibold request-oneline" role="status" title={counts}>{running.length > 0 && <SessionDot status="run" />} {counts}</p>}
+    {unknownStart && <p role="status">Couldn't confirm this started. Manta is checking; it hasn't started another</p>}
+    {version && <p className="request-meta request-oneline">Latest code version {shortSha(version.commitSha) ?? "recorded"}{version.agent ? ` · ${version.agent}` : ""} · <ReportTime at={version.recordedAt} label="Recorded" /></p>}
+    {report && <p className="request-meta request-oneline" title={`${said}${report.label ? ` — ${report.firstLine}` : ""}`}>Latest report: {said}{report.agent ? ` · ${report.agent}` : ""} · <ReportTime at={report.recordedAt} label="Reported" /></p>}
+  </div>;
 }
 
-export function RequestOutput({ row, answer: supplied, historical = false, trackingOff = false, delivery = true }: { row: RequestRow; answer?: Answer; historical?: boolean; trackingOff?: boolean; delivery?: boolean }) {
+export function RequestOutput({ row, answer: supplied, historical = false, trackingOff = false, showWork = true }: { row: RequestRow; answer?: Answer; historical?: boolean; trackingOff?: boolean; showWork?: boolean }) {
   const answer = supplied ?? currentAnswer(row);
-  const [viewer, setViewer] = useState<{ artifact?: Artifact; answer: Answer | null; target?: string } | null>(null);
-  const headline = delivery ? deliveryHeadline(row) : null;
+  const [viewer, setViewer] = useState<{ artifact?: Artifact; answer: Answer | null } | null>(null);
   return <>
-    {headline && <p className="font-semibold" role="status">{row.delivery && ["working", "reviewing", "fixing", "deploying", "verifying"].includes(row.delivery.phase) && <SessionDot status="run" />} {headline}</p>}
-    {delivery && row.delivery?.consequence && row.delivery.consequence !== headline && <p>{row.delivery.consequence}</p>}
-    {delivery && row.delivery && row.delivery.freshness !== "current" && <p className="request-meta">{row.delivery.freshness === "reconciling" ? "Reconciling delivery evidence" : "Last report; external state has not been checked again"}</p>}
+    {showWork && <WorkFacts work={row.work} />}
     {answer ? <>
       <p>{answer.finding}</p>
       <p className="request-meta"><ReportTime at={answer.sources[0]?.sourceCompletedAt ?? answer.sources[0]?.sourceCreatedAt} /> · not checked</p>
@@ -50,8 +54,7 @@ export function RequestOutput({ row, answer: supplied, historical = false, track
     {row.state === "partial" && <p className="request-meta">Partial answer</p>}
     {answer && row.state === "needs_clarification" && <p>Tracking needs clarification — continue in chat</p>}
     {answer && row.state === "interrupted" && <p>Answer interrupted</p>}
-    {delivery && row.delivery?.phase === "verified" && row.delivery.targetId && <div className="request-actions"><Button tone="default" onClick={() => setViewer({ target: row.delivery!.targetId!, answer: null })}>Open test target</Button></div>}
-    {viewer && <PrivateViewer key={`${row.request.requestId}:${viewer.artifact?.id ?? viewer.target}`} row={row} selected={viewer} historical={historical} off={trackingOff} onClose={() => setViewer(null)} />}
+    {viewer && <PrivateViewer key={`${row.request.requestId}:${viewer.artifact?.id}`} row={row} selected={viewer} historical={historical} off={trackingOff} onClose={() => setViewer(null)} />}
   </>;
 }
 
@@ -91,7 +94,7 @@ function ArtifactAction({ row, answer, artifact, historical, onView }: { row: Re
   </div>;
 }
 
-function PrivateViewer({ row, selected, historical, off, onClose }: { row: RequestRow; selected: { artifact?: Artifact; answer: Answer | null; target?: string }; historical: boolean; off: boolean; onClose: () => void }) {
+function PrivateViewer({ row, selected, historical, off, onClose }: { row: RequestRow; selected: { artifact?: Artifact; answer: Answer | null }; historical: boolean; off: boolean; onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const trigger = useRef(document.activeElement as HTMLElement | null);
   const closeAction = useRef(onClose); closeAction.current = onClose;
@@ -114,9 +117,7 @@ function PrivateViewer({ row, selected, historical, off, onClose }: { row: Reque
         if (revoked) throw new Error("revoked");
         if (requestCapabilities()?.viewer?.supported === false) throw new Error("unsupported");
         if (!getMantaPreload()?.requestViewerGuard) throw new Error("desktop viewer guard missing");
-        const result = selected.target
-          ? await requestRpc<{ v: 1; viewer: Viewer }>("requests:target-view", { request: row.request, targetId: selected.target, requestRevision: revision })
-          : await resolveArtifact(row.request, revision, selected.artifact!.id, historical);
+        const result = await resolveArtifact(row.request, revision, selected.artifact!.id, historical);
         if (!result.viewer) throw new Error("no private viewer");
         const viewer = { ...result.viewer, url: validatedViewerUrl(result.viewer.url) };
         if (!active) return;
@@ -141,10 +142,10 @@ function PrivateViewer({ row, selected, historical, off, onClose }: { row: Reque
     }
     void run();
     return () => { active = false; if (timer) clearTimeout(timer); };
-  }, [nonce, revoked, revision, historical, row.request.projectSlug, row.request.requestId, selected.artifact?.id, selected.target]);
+  }, [nonce, revoked, revision, historical, row.request.projectSlug, row.request.requestId, selected.artifact?.id]);
   return createPortal(<dialog className="request-viewer request-list" ref={dialog} onCancel={(e) => { e.preventDefault(); e.stopPropagation(); onClose(); }} aria-label="Private request viewer">
     <Button tone="default" onClick={onClose}>Close</Button>
-    <h2>{selected.target ? "Fixture test target" : row.title} · Revision {revision}{historical ? " · Outdated" : ""}</h2>
+    <h2>{row.title} · Revision {revision}{historical ? " · Outdated" : ""}</h2>
     <p className="request-meta">Private viewer · sandboxed, no network</p>
     {loading && !revoked && <p>Loading this version…</p>}
     {error && <p role="alert" className="request-error">{error}</p>}

@@ -7,7 +7,7 @@ import { stubRpcDeps } from "./fixtures/rpcStubDeps.mjs";
 test("an unregistered request backend advertises unsupported rather than fake empty pilot data", async () => {
   const handlers = buildHandlers(stubRpcDeps({ oc: {} }));
   const result = await handlers["requests:capabilities"]?.({}) ?? null;
-  assert.deepEqual(result, { v: 1, supported: false, enabled: false, features: { answers: false, delivery: false }, reason: "Request tracking is unavailable on this box" });
+  assert.deepEqual(result, { v: 1, supported: false, enabled: false, features: { answers: false, delivery: false, work: false }, reason: "Request tracking is unavailable on this box" });
 });
 
 async function rpc(handlers, channel, body) {

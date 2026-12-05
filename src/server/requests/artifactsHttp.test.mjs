@@ -334,7 +334,7 @@ test("registered bound-child journal receipts retain their own source and cannot
   const requests = (await w.rpc("requests:conversation", { sessionId: "lead" })).requests;
   const row = requests.find((r) => r.source.span.userMessageId === "h1");
   const sibling = requests.find((r) => r.source.span.userMessageId === "h2");
-  const operation = w.store.reserveOperation({ sessionId: "lead", messageId: "dispatch", callId: "dispatch-call", agent: "dev", stage: "develop", source: row.source.span, inputEvidenceIds: [] });
+  const operation = w.store.reserveOperation({ sessionId: "lead", messageId: "dispatch", callId: "dispatch-call", agent: "dev", source: row.source.span, inputEvidenceIds: [] });
   const path = join(w.root, "child.html"); await writeFile(path, HTML1);
   const context = { sessionID: operation.childSessionId, messageID: "child-output", callID: "child-call" };
   w.rows.push({ info: { id: context.messageID, sessionID: context.sessionID, role: "assistant", time: { created: Date.now() } },

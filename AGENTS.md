@@ -111,6 +111,16 @@ The user's correction: no manual tracking, every project and conversation tracke
 automatically. Request tracking is now automatic on the box
 (`src/server/requests/scope.mjs`, `engine.mjs` `track`).
 
+## REQUEST TRACKING RECORDS FACTS, NEVER A WORKFLOW
+
+Spec `docs/superpowers/specs/2026-12-05-request-tracking-without-workflow.md`; code `src/server/requests/` (README there). Only the Manta, Architect and
+Dev agents are built in; the rest of a team and its process belong to the user, so tracking has **no review concept, verdicts, roles
+(reviewer ≠ author), fixed phases, required follow-ups or per-agent / per-round launch slots**, and no code path may read an agent's name or a
+fixed list of report words. It records requests, answers and files, work (which agent, started / ended), code versions (a commit the work
+left that its checkout didn't start with; none for a plan-only task) and reports an agent writes with `request_report` (free text, an
+optional label in its own words). Fleet and chat show those facts and a timeline. Completion notification is not tracking's (the model uses
+the notification tool). `src/server/requests/noWorkflowVocabulary.test.mjs` fails if workflow vocabulary comes back.
+
 ## Layout
 
 - `src/server/` — **the core.** Node HTTP+WS server that runs **on the Linux

@@ -1,10 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequestStore } from "./store.mjs";
 import { createRequestDelivery, currentRequestLaunch, currentUntrackedLaunch } from "./delivery.mjs";
+import { git } from "./snapshots.mjs";
+import { writeFile } from "node:fs/promises";
 
 async function world(t) {
   const root = await mkdtemp(join(tmpdir(), "request-delivery-"));
@@ -14,11 +16,12 @@ async function world(t) {
   store.reserveHuman({ sessionId: "lead", messageId: "human", text: "Build the seeded table", createdAt: 10 });
   store.delivered({ sessionId: "lead", messageId: "human", origin: "user" });
   const source = { userMessageId: "human", start: 0, end: 22, quote: "Build the seeded table" };
-  const args = { agent: "dev", title: "Sort table", brief: "Implement both directions", source, stage: "develop" };
+  const args = { agent: "dev", title: "Sort table", brief: "Implement both directions", source };
   const body = { ...args, sessionID: "lead", messageID: "assistant", callID: "call" };
   const messages = [{ info: { id: "assistant", role: "assistant", agent: "build" }, parts: [{ type: "tool", tool: "agent_handoff", callID: "call", state: { status: "running", input: args, time: { start: 11 } } }] }];
   const warnings = [];
-  const delivery = createRequestDelivery({ store, path: join(root, "state.sqlite"), listMessages: async () => messages, warn: (...a) => warnings.push(a.join(" ")) });
+  const delivery = createRequestDelivery({ store, path: join(root, "state.sqlite"), listMessages: async () => messages, warn: (...a) => warnings.push(a.join(" ")),
+    isLed: async (sid) => sid === "lead", snapshotRoot: join(root, "snapshots"), repositoryOf: async () => ({ slug: "pilot-1234567890", canonicalId: "path:synthetic" }) });
   t.after(() => { delivery.close(); store.close(); });
   const classify = () => store.classify({ sessionId: "lead", messageId: "human", intents: [{ kind: "new", span: { start: 0, end: 22, quote: source.quote }, title: "Sort table" }] });
   return { store, delivery, messages, args, body, classify, root, warnings };
@@ -50,16 +53,17 @@ test("a pending classification never holds a launch: it attaches to an implicit 
   await assert.rejects(w.delivery.dispatch({ tool: "agent_handoff", input: { ...w.body, brief: "Changed" }, launch: trackedLaunch(c) }), /input|call/i);
 });
 
-test("missing source and stage attach to the latest ask with the default stage", async (t) => {
+test("a launch with no source attaches to the latest ask; no stage is asked for or recorded", async (t) => {
   const w = await world(t); w.classify();
   const c = counter();
-  const { source: _s, stage: _st, ...args } = w.args;
+  const { source: _s, ...args } = w.args;
   const result = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, args, "no-source"), launch: trackedLaunch(c) });
   assert.equal(result.ok, true, JSON.stringify(result));
-  assert.equal(result.stage, "develop");
+  assert.equal("stage" in result, false, "the reply carries no stage");
+  assert.equal("stage" in w.store.context({ sessionId: "lead" }).operations[0], false, "the operation carries no stage");
   assert.equal(result.request.requestId, w.store.readList({ sessionId: "lead" }).requests[0].request.requestId);
   const review = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...args, agent: "reviewer", title: "Review it" }, "reviewer"), launch: trackedLaunch(c) });
-  assert.equal(c.inputs.length, 2, "a review without its revision evidence still starts");
+  assert.equal(c.inputs.length, 2, "an agent whose name says review is launched like any other, without a revision input");
   assert.ok(review.ok);
 });
 
@@ -85,12 +89,12 @@ test("a stale revision, a pre-enrollment source and a cross-project target all a
   const stale = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, requestRevision: 1 }, "stale"), launch: trackedLaunch(c) });
   assert.equal(stale.status, "started", JSON.stringify(stale));
   assert.equal(stale.requestRevision, 2, "a revision conflict attaches to the latest revision");
-  const before = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, title: "Old ask", stage: "design", source: { userMessageId: "before-enrollment", start: 0, end: 3, quote: "old" } }, "pre-enrollment"), launch: trackedLaunch(c) });
+  const before = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, title: "Old ask", source: { userMessageId: "before-enrollment", start: 0, end: 3, quote: "old" } }, "pre-enrollment"), launch: trackedLaunch(c) });
   assert.equal(before.ok, true, JSON.stringify(before));
-  const cross = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, title: "In another project", project: "other-0123456789", stage: "verify" }, "cross"), launch: trackedLaunch(c) });
+  const cross = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, title: "In another project", project: "other-0123456789" }, "cross"), launch: trackedLaunch(c) });
   assert.equal(cross.ok, true, JSON.stringify(cross));
   assert.equal(c.inputs.length, 3);
-  const crossDesign = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, title: "Cross design", project: "other-0123456789", stage: "deploy", agent: "ops" }, "cross-2"), launch: trackedLaunch(c) });
+  const crossDesign = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, title: "Cross design", project: "other-0123456789", agent: "ops" }, "cross-2"), launch: trackedLaunch(c) });
   assert.equal(crossDesign.ok, true);
   const attached = w.delivery.journal.rows("dispatch").find((r) => r.input.callID === "cross-2");
   assert.ok(attached, "the cross-project handoff is tracked");
@@ -119,9 +123,9 @@ test("nothing to attach, an untracked conversation or a failing store: the work 
   const replay = await w.delivery.dispatch({ tool: "agent_handoff", input: body, launch: trackedLaunch(c) });
   assert.equal(c.inputs.length, 1, "an untracked launch replays without a second launch");
   assert.equal(replay.tracking.state, "untracked");
-  const stranger = await w.delivery.dispatch({ tool: "delegate", input: { sessionID: "stranger", messageID: "m", callID: "c", prompt: "x", source: w.args.source, stage: "develop" }, launch: trackedLaunch(c) });
+  const stranger = await w.delivery.dispatch({ tool: "delegate", input: { sessionID: "stranger", messageID: "m", callID: "c", prompt: "x", source: w.args.source }, launch: trackedLaunch(c) });
   assert.equal(stranger.ok, true);
-  assert.equal(c.inputs.at(-1).stage, undefined);
+  assert.equal(c.inputs.at(-1).source, undefined, "an untracked launch drops the tracking fields");
   w.store.context = () => { throw new Error("database is locked"); };
   const broken = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, title: "Broken store" }, "broken"), launch: trackedLaunch(c) });
   assert.equal(broken.ok, true);
@@ -153,17 +157,19 @@ test("opt-out restores generic delegation but preserves tracked invocation repla
   assert.equal(tracked, 1); assert.equal(legacy, 1);
 });
 
-test("an unknown send never relaunches on replay; a new tool call from the lead still starts", async (t) => {
+test("an unknown send never relaunches on replay; a new tool call from the lead still starts, tracked", async (t) => {
   const w = await world(t); w.classify();
-  let launches = 0;
-  const launch = async () => { launches++; if (currentRequestLaunch()) { currentRequestLaunch().beginLaunch(); throw new Error("lost acknowledgement"); } return { ok: true }; };
+  let launches = 0, lose = true;
+  const launch = async () => { launches++; if (currentRequestLaunch()) { currentRequestLaunch().beginLaunch(); if (lose) throw new Error("lost acknowledgement"); return { ok: true }; } return { ok: true }; };
   const first = await w.delivery.dispatch({ tool: "agent_handoff", input: w.body, launch });
   assert.equal(first.code, "START_UNKNOWN");
   assert.equal((await w.delivery.dispatch({ tool: "agent_handoff", input: w.body, launch })).code, "START_UNKNOWN");
   assert.equal(launches, 1);
+  lose = false;
   const second = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, w.args, "second"), launch });
   assert.equal(second.ok, true);
-  assert.equal(second.tracking.state, "untracked");
+  assert.equal(second.status, "started", "the same agent on the same request is new work, not held behind the unconfirmed one");
+  assert.equal(second.tracking, undefined);
   assert.equal(launches, 2);
 });
 
@@ -175,31 +181,37 @@ async function classifiedFirstLaunch(t) {
   return { w, launch, first, count: () => launches };
 }
 
-test("a new call after finished work starts (untracked without a new round); a fix with new evidence is tracked", async (t) => {
+test("a new call after finished work is tracked as new work on the request; no continuation or evidence is demanded", async (t) => {
   const { w, launch, first, count } = await classifiedFirstLaunch(t);
   w.store.transitionOperation(first.operationId, "terminal");
   w.messages[0].parts.push({ ...w.messages[0].parts[0], callID: "fresh-call" });
-  assert.equal((await w.delivery.dispatch({ tool: "agent_handoff", input: { ...w.body, callID: "fresh-call" }, launch })).tracking.state, "untracked");
+  const again = await w.delivery.dispatch({ tool: "agent_handoff", input: { ...w.body, callID: "fresh-call" }, launch });
+  assert.equal(again.status, "started");
+  assert.equal(again.tracking, undefined, "tracked, not untracked");
+  assert.notEqual(again.attemptId, first.attemptId);
   assert.equal(count(), 2);
-  const finding = w.store.recordEvidence({ request: first.request, requestRevision: 1, sourceKey: "support", kind: "finding", summary: "Fix required", payload: { text: "descending is ascending" }, observedAt: 10 });
-  const args = { ...w.args, inputEvidenceIds: [finding.id] };
+  w.store.transitionOperation(again.operationId, "terminal");
+  const note = w.store.recordEvidence({ request: first.request, requestRevision: 1, sourceKey: "support", kind: "report", summary: "Fix required", payload: { text: "descending is ascending", label: "needs a fix" }, observedAt: 10 });
+  const args = { ...w.args, inputEvidenceIds: [note.id] };
   w.messages[0].parts.push({ ...w.messages[0].parts[0], callID: "fix-call", state: { status: "running", input: args, time: { start: 11 } } });
-  const fix = await w.delivery.dispatch({ tool: "agent_handoff", input: { ...w.body, callID: "fix-call", inputEvidenceIds: [finding.id] }, launch });
-  assert.equal(fix.ok, true);
+  const fix = await w.delivery.dispatch({ tool: "agent_handoff", input: { ...w.body, callID: "fix-call", inputEvidenceIds: [note.id] }, launch });
   assert.equal(fix.status, "started");
   assert.equal(count(), 3);
   w.store.transitionOperation(fix.operationId, "terminal");
-  w.messages[0].parts.push({ ...w.messages[0].parts.at(-1), callID: "reuse-finding" });
-  assert.equal((await w.delivery.dispatch({ tool: "agent_handoff", input: { ...w.body, callID: "reuse-finding", inputEvidenceIds: [finding.id] }, launch })).tracking.state, "untracked");
+  // The same evidence given to the same agent again is just another piece of work.
+  w.messages[0].parts.push({ ...w.messages[0].parts.at(-1), callID: "reuse-report" });
+  const reuse = await w.delivery.dispatch({ tool: "agent_handoff", input: { ...w.body, callID: "reuse-report", inputEvidenceIds: [note.id] }, launch });
+  assert.equal(reuse.status, "started");
   assert.equal(count(), 4);
+  assert.equal(w.store.readList({ sessionId: "lead" }).requests[0].attempts.count, 4);
 });
 
 test("scoped context pages recover displaced durable evidence after restart and dispatch accepts its exact ID", async (t) => {
   const w = await world(t); w.classify();
   w.store.enroll({ sessionId: "foreign", projectSlug: "pilot-1234567890", enabled: true });
   const request = w.store.context({ sessionId: "lead" }).requests[0].request;
-  const required = w.store.recordEvidence({ request, requestRevision: 1, sourceKey: "old-finding", kind: "finding", summary: "C1 sort failure", payload: { text: "descending is ascending" }, observedAt: 10 });
-  for (let n = 0; n < 21; n++) w.store.recordEvidence({ request, requestRevision: 1, sourceKey: `new-${n}`, kind: "finding", summary: "Other observation", payload: { text: `extra ${n}` }, observedAt: 10 });
+  const required = w.store.recordEvidence({ request, requestRevision: 1, sourceKey: "old-finding", kind: "report", summary: "C1 sort failure", payload: { text: "descending is ascending" }, observedAt: 10 });
+  for (let n = 0; n < 21; n++) w.store.recordEvidence({ request, requestRevision: 1, sourceKey: `new-${n}`, kind: "report", summary: "Other observation", payload: { text: `extra ${n}` }, observedAt: 10 });
   const first = w.store.context({ sessionId: "lead" });
   assert.ok(first.nextCursor, "partial evidence must have a continuation");
   assert.equal(first.eligible.evidence.some((e) => e.id === required.id), false);
@@ -209,7 +221,7 @@ test("scoped context pages recover displaced durable evidence after restart and 
   t.after(() => { delivery.close(); reopened.close(); });
   const next = reopened.context({ sessionId: "lead", cursor: first.nextCursor });
   assert.equal(next.projectionRevision, first.projectionRevision);
-  assert.ok(next.eligible.findings.some((e) => e.id === required.id));
+  assert.ok(next.eligible.reports.some((e) => e.id === required.id));
   assert.throws(() => reopened.context({ sessionId: "foreign", cursor: first.nextCursor }), { code: "stale_cursor" });
   assert.throws(() => reopened.context({ sessionId: "lead", cursor: `${first.nextCursor}a` }), { code: "stale_cursor" });
   w.messages[0].parts[0].state.input = { ...w.args, inputEvidenceIds: [required.id] };
@@ -250,7 +262,7 @@ function reopenDelivery(t, root) {
 test("a reservation left waiting by an older build launches once when it binds, and a live replay never waits", async (t) => {
   const w = await world(t);
   const facts = { key: JSON.stringify(["lead", "assistant", "call"]), hash: null, tool: "agent_handoff", input: w.body, acceptedInput: w.body, verified: {} };
-  const pending = w.store.reserveOperation({ sessionId: "lead", messageId: "assistant", callId: "call", agent: "dev", stage: "develop", source: w.args.source, dispatchRecord: facts, intent: { tool: "agent_handoff" } });
+  const pending = w.store.reserveOperation({ sessionId: "lead", messageId: "assistant", callId: "call", agent: "dev", source: w.args.source, dispatchRecord: facts, intent: { tool: "agent_handoff" } });
   assert.equal(pending.status, "pending_binding");
   w.classify();
   let launches = 0;
@@ -312,4 +324,148 @@ test("resume only continues this caller's own operation with the same input: unk
   const same = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, { ...w.args, resumeOperationId: first.operationId }, "same"), launch });
   assert.equal(same.operationId, first.operationId);
   assert.equal(count(), 1);
+});
+
+// ---- plain-fact reports and code versions -------------------------------------------------------------------------------------------
+const reportCall = (w, tool, sessionID, args, callID) => {
+  w.messages[0].parts.push({ type: "tool", tool, callID, state: { status: "running", input: args, time: { start: 11 } } });
+  return { ...args, sessionID, messageID: "assistant", callID };
+};
+const author = ["-c", "user.name=Test", "-c", "user.email=test@test.invalid"];
+async function repo(w, name = "repo") {
+  const dir = join(w.root, name);
+  await git(w.root, ["init", "-q", "-b", "main", dir]);
+  await writeFile(join(dir, "app.txt"), "one\n");
+  await git(dir, ["add", "."]); await git(dir, [...author, "commit", "-qm", "start"]);
+  return dir;
+}
+const commit = async (dir, file, text) => { await writeFile(join(dir, file), text); await git(dir, ["add", "."]); await git(dir, [...author, "commit", "-qm", file]); };
+// A tracked job on `directory`, prepared the way delegate prepares it (so the checkout is recorded), ready to be ended.
+async function trackedJob(w, directory, callID) {
+  let tracking;
+  const launch = async () => { tracking = currentRequestLaunch().requestTracking; currentRequestLaunch().beginLaunch(); return { ok: true }; };
+  w.messages[0].parts.push({ type: "tool", tool: "agent_handoff", callID, state: { status: "running", input: w.args, time: { start: 11 } } });
+  const started = await w.delivery.dispatch({ tool: "agent_handoff", input: { ...w.body, callID }, launch });
+  assert.equal(started.status, "started", JSON.stringify(started));
+  const job = { id: started.jobId, childSessionID: started.childSessionId, launch: { messageId: started.launchMessageId }, requestTracking: tracking, executionDirectory: directory, parentDirectory: directory, status: "running" };
+  await w.delivery.jobPrepared(job);
+  return { job, started };
+}
+const kindsOf = (w) => w.store.evidence({ request: { projectSlug: "pilot-1234567890", requestId: w.store.context({ sessionId: "lead" }).requests[0].request.requestId }, limit: 50 }).items.map((i) => i.item.kind);
+
+test("a report keeps the agent's own words, label and references; any verified tracked caller may write one, nothing is judged", async (t) => {
+  const w = await world(t); w.classify();
+  const request = w.store.context({ sessionId: "lead" }).requests[0].request;
+  const input = reportCall(w, "request_report", "lead", { text: "The header is misaligned.\nSee the second screenshot.", label: "LGTM with caveats ", requestId: request.requestId }, "report-1");
+  const reply = await w.delivery.report(input);
+  assert.equal(reply.ok, true); assert.ok(reply.reportId);
+  const row = w.store.readList({ sessionId: "lead" }).requests[0];
+  assert.deepEqual({ label: row.work.latestReport.label, firstLine: row.work.latestReport.firstLine, agent: row.work.latestReport.agent }, { label: "LGTM with caveats ", firstLine: "The header is misaligned.", agent: "build" }, "the label and the caller's agent name are stored exactly as given");
+  const stored = w.store.evidence({ request, limit: 10 }).items.map((i) => i.item).find((i) => i.kind === "report");
+  assert.deepEqual([stored.payload.text, stored.payload.startedFromCodeVersion, stored.payload.checkoutUnchanged, stored.attemptId], ["The header is misaligned.\nSee the second screenshot.", null, null, null], "a lead has no checkout, so neither fact applies");
+  assert.deepEqual(await w.delivery.report(input), reply, "an identical replay returns the first reply");
+  assert.equal(kindsOf(w).filter((k) => k === "report").length, 1);
+  await assert.rejects(w.delivery.report({ ...input, text: "changed" }), { code: "NOT_BOUND" }, "the call must still be the one that was made");
+  // Reporting twice is two reports; one may refer to the other.
+  const second = await w.delivery.report(reportCall(w, "request_report", "lead", { text: "Fixed now", requestId: request.requestId, refersTo: [reply.reportId] }, "report-2"));
+  assert.notEqual(second.reportId, reply.reportId);
+  assert.equal(w.store.readList({ sessionId: "lead" }).requests[0].work.latestReport.label, null);
+});
+
+test("a report is refused with a plain reason when its caller, request, code version or input isn't valid, and stores nothing", async (t) => {
+  const w = await world(t); w.classify();
+  const request = w.store.context({ sessionId: "lead" }).requests[0].request;
+  const refused = async (args, expected, session = "lead") => { const before = kindsOf(w).length; await assert.rejects(w.delivery.report(reportCall(w, "request_report", session, args, `c-${Math.random()}`)), expected); assert.equal(kindsOf(w).length, before, "nothing stored"); };
+  await refused({ text: "x", requestId: "req_nope" }, { code: "not_found" });
+  await refused({ text: "x" }, { code: "invalid_input" }); // a lead must name the request
+  await refused({ text: "x", requestId: request.requestId, codeVersionId: "ev_nope" }, { code: "invalid_input", message: "That code version isn't part of this request" });
+  await refused({ text: "x", requestId: request.requestId, refersTo: ["ev_nope"] }, { code: "invalid_input", message: "That report isn't part of this request" });
+  await refused({ text: "x".repeat(8193), requestId: request.requestId }, { code: "invalid_input" });
+  await refused({ text: "x", label: "y".repeat(41), requestId: request.requestId }, { code: "invalid_input" });
+  await refused({ text: "x", label: "bad\nlabel", requestId: request.requestId }, { code: "invalid_input" });
+  await refused({ text: "x", requestId: request.requestId, verdict: "approved" }, { code: "invalid_input" });
+  await refused({ text: "x", requestId: request.requestId }, { code: "NOT_BOUND", message: "Only tracked work or Manta's lead can report on a request" }, "stranger");
+  // A code version of another request is not this request's.
+  w.store.reserveHuman({ sessionId: "lead", messageId: "human-2", text: "Export a CSV", createdAt: 10 }); w.store.delivered({ sessionId: "lead", messageId: "human-2", origin: "user" });
+  const [other] = w.store.classify({ sessionId: "lead", messageId: "human-2", intents: [{ kind: "new", span: { start: 0, end: 12, quote: "Export a CSV" }, title: "CSV" }] });
+  const foreign = w.store.recordEvidence({ request: { projectSlug: "pilot-1234567890", requestId: other.requestId }, requestRevision: 1, sourceKey: "foreign", kind: "code-version", summary: "v", payload: { commitSha: "f".repeat(40) }, observedAt: 10 });
+  await refused({ text: "x", requestId: request.requestId, codeVersionId: foreign.id }, { code: "invalid_input", message: "That code version isn't part of this request" });
+});
+
+test("a tracked task's report carries two plain facts about its own checkout: it began on the named code version, and it is still what it began as", async (t) => {
+  const w = await world(t); w.classify();
+  const dir = await repo(w);
+  const { job, started } = await trackedJob(w, dir, "launch-1");
+  const head = await git(dir, ["rev-parse", "HEAD"]);
+  const request = started.request;
+  const version = w.store.recordEvidence({ request, requestRevision: 1, sourceKey: "base", kind: "code-version", summary: "v", payload: { commitSha: head, treeSha: "t" }, observedAt: 10 });
+  const elsewhere = w.store.recordEvidence({ request, requestRevision: 1, sourceKey: "other", kind: "code-version", summary: "v", payload: { commitSha: "e".repeat(40), treeSha: "t" }, observedAt: 10 });
+  const say = async (args, id) => { const reply = await w.delivery.report(reportCall(w, "request_report", job.childSessionID, args, id)); return w.store.evidence({ request, limit: 50 }).items.map((i) => i.item).find((i) => i.id === reply.reportId); };
+  const unchanged = await say({ text: "Read it", label: "checked", codeVersionId: version.id }, "r1");
+  assert.deepEqual([unchanged.payload.startedFromCodeVersion, unchanged.payload.checkoutUnchanged, unchanged.attemptId, unchanged.payload.agent], [true, true, started.attemptId, "dev"]);
+  assert.equal((await say({ text: "No version named" }, "r2")).payload.startedFromCodeVersion, null);
+  assert.equal((await say({ text: "Another version", codeVersionId: elsewhere.id }, "r3")).payload.startedFromCodeVersion, false);
+  await writeFile(join(dir, "app.txt"), "edited\n");
+  assert.equal((await say({ text: "After an edit" }, "r4")).payload.checkoutUnchanged, false, "an uncommitted edit");
+  await git(dir, ["checkout", "--", "app.txt"]);
+  assert.equal((await say({ text: "Reverted" }, "r5")).payload.checkoutUnchanged, true);
+  await commit(dir, "new.txt", "x\n");
+  assert.equal((await say({ text: "After a commit" }, "r6")).payload.checkoutUnchanged, false, "a new commit");
+});
+
+test("a code version is recorded only when the job left a commit its checkout didn't have; a no-change task records none", async (t) => {
+  const w = await world(t); w.classify();
+  const versions = () => kindsOf(w).filter((k) => k === "code-version").length;
+  // A plan-only task: it ended on the commit it began on.
+  const planDir = await repo(w, "plan");
+  const plan = await trackedJob(w, planDir, "plan-launch");
+  await w.delivery.afterJobEnded({ ...plan.job, status: "done" });
+  assert.equal(versions(), 0, "no change, no code version");
+  assert.deepEqual(kindsOf(w).filter((k) => k !== undefined && k !== "attempt"), ["work-ended"]);
+  // A job that committed.
+  const buildDir = await repo(w, "build");
+  const build = await trackedJob(w, buildDir, "build-launch");
+  await commit(buildDir, "feature.txt", "feature\n");
+  await w.delivery.afterJobEnded({ ...build.job, status: "done" });
+  assert.equal(versions(), 1);
+  const version = w.store.evidence({ request: build.started.request, limit: 50 }).items.map((i) => i.item).find((i) => i.kind === "code-version");
+  assert.equal(version.payload.commitSha, await git(buildDir, ["rev-parse", "HEAD"]));
+  assert.equal(version.attemptId, build.started.attemptId);
+  // Ending twice is idempotent.
+  await w.delivery.afterJobEnded({ ...build.job, status: "done" });
+  assert.equal(versions(), 1);
+  // A failed job that committed still left a commit it didn't have.
+  const failedDir = await repo(w, "failed");
+  const failed = await trackedJob(w, failedDir, "failed-launch");
+  await commit(failedDir, "partial.txt", "partial\n");
+  await w.delivery.afterJobEnded({ ...failed.job, status: "failed" });
+  assert.equal(versions(), 2);
+  // Uncommitted output is a plain fact and blocks nothing.
+  const dirtyDir = await repo(w, "dirty");
+  const dirty = await trackedJob(w, dirtyDir, "dirty-launch");
+  await writeFile(join(dirtyDir, "wip.txt"), "wip\n");
+  await w.delivery.afterJobEnded({ ...dirty.job, status: "done" });
+  assert.equal(versions(), 2);
+  assert.equal(kindsOf(w).filter((k) => k === "ended-uncommitted").length, 1);
+  assert.equal(w.store.context({ sessionId: dirty.job.childSessionID }).attempt.status, "terminal");
+  // A commit AND a later uncommitted note: both facts are recorded, the note never hides the commit.
+  const mixedDir = await repo(w, "mixed");
+  const mixed = await trackedJob(w, mixedDir, "mixed-launch");
+  await commit(mixedDir, "done.txt", "done\n");
+  await writeFile(join(mixedDir, "notes.md"), "scratch\n");
+  await w.delivery.afterJobEnded({ ...mixed.job, status: "done" });
+  assert.equal(versions(), 3, "the commit is a code version although the checkout ended dirty");
+  const mixedVersion = w.store.evidence({ request: mixed.started.request, limit: 50 }).items.map((i) => i.item).find((i) => i.kind === "code-version" && i.attemptId === mixed.started.attemptId);
+  assert.equal(mixedVersion.payload.commitSha, await git(mixedDir, ["rev-parse", "HEAD"]));
+  assert.equal(kindsOf(w).filter((k) => k === "ended-uncommitted").length, 2, "and the dirty end is its own fact");
+  assert.equal(w.store.context({ sessionId: mixed.job.childSessionID }).attempt.status, "terminal");
+  // A file git ignores doesn't turn a no-change task into "uncommitted changes".
+  const ignoredDir = await repo(w, "ignored");
+  await writeFile(join(ignoredDir, ".gitignore"), "cache/\n"); await git(ignoredDir, ["add", "."]); await git(ignoredDir, [...author, "commit", "-qm", "ignore"]);
+  const quiet = await trackedJob(w, ignoredDir, "ignored-launch");
+  await mkdir(join(ignoredDir, "cache")); await writeFile(join(ignoredDir, "cache", "x"), "x");
+  await w.delivery.afterJobEnded({ ...quiet.job, status: "done" });
+  assert.equal(versions(), 3);
+  assert.equal(kindsOf(w).filter((k) => k === "ended-uncommitted").length, 2, "still only the genuinely uncommitted ones");
+  assert.equal(w.store.context({ sessionId: quiet.job.childSessionID }).attempt.status, "terminal");
 });

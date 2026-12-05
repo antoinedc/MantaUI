@@ -5,13 +5,13 @@ import { RequestReadBanner, RequestsSection, trackedJobIds, type RequestsRead } 
 import { RequestCard } from "./RequestDetails";
 import type { RequestRead, RequestRow, RequestRef } from "./contracts";
 
-const Context = createContext<{ rows: RequestRow[]; jobs: Set<string>; off: boolean; delivery: boolean; read: RequestsRead } | null>(null);
+const Context = createContext<{ rows: RequestRow[]; jobs: Set<string>; off: boolean; read: RequestsRead } | null>(null);
 const NO_ROWS: RequestRow[] = [];
 
 export function RequestsChatBoundary({ sessionId, active, eligible, children }: { sessionId: string; active: boolean; eligible: boolean; children: ReactNode }) {
   const read = useRequestRead<RequestRead>("requests:conversation", { sessionId }, active && eligible);
   const rows = eligible && !read.unsupported ? read.data?.requests ?? NO_ROWS : NO_ROWS;
-  const ctx = useMemo(() => ({ rows, jobs: trackedJobIds(rows), off: read.data?.tracking.state === "off", delivery: read.capabilities?.features.delivery !== false, read }), [rows, read]);
+  const ctx = useMemo(() => ({ rows, jobs: trackedJobIds(rows), off: read.data?.tracking.state === "off", read }), [rows, read]);
   return <Context.Provider value={ctx}>{children}</Context.Provider>;
 }
 // Render-prop-free chrome: live reads are shared/cached by scope, not transcript-derived.
@@ -36,7 +36,7 @@ export function RequestAnnotation({ sessionId, message }: { sessionId: string; m
   if (!rows.length) return null;
   return <div className="request-list">{rows.map((row) => <div key={`${row.request.projectSlug}:${row.request.requestId}`}>
     <blockquote>{row.source.span.quote}</blockquote>
-    <RequestCard row={row} trackingOff={ctx.off} delivery={ctx.delivery} />
+    <RequestCard row={row} trackingOff={ctx.off} />
   </div>)}</div>;
 }
 export function useTrackedRequestJob(jobId: string | null | undefined, request?: RequestRef) {
