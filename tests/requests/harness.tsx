@@ -11,6 +11,7 @@ import "../../src/renderer/index.css";
 import { useStore } from "../../src/renderer/store";
 import { FleetPage } from "../../src/renderer/agents/FleetPage";
 import { ChatPanel } from "../../src/renderer/ChatPanel";
+import { backgroundJob } from "../../src/renderer/backgroundJob.test-support";
 import type { FleetTasks, NeedsYou, OpencodeMessage } from "../../src/shared/types";
 const fleetHints = new Set<() => void>(), streams = new Set<(ev: { sub: string }) => void>();
 const params = new URLSearchParams(location.search);
@@ -24,10 +25,8 @@ const messages = [
   { info: { id: "msg_csv", sessionID: SID, role: "user", time: { created: 4 } }, parts: [{ id: "p_csv", messageID: "msg_csv", type: "text", text: "Separately give me a CSV" }] },
   { info: { id: "msg_bg", sessionID: SID, role: "assistant", time: { created: 5 }, background: true }, parts: [{ id: "msg_bg:bg", messageID: "msg_bg", type: "background-result", childSessionId: "ses_c2", jobId: "job_done", state: "completed", name: "Finished background run", text: "BACKGROUND_RESULT_MARK" }] },
 ] as unknown as OpencodeMessage[];
-const job = (over: Record<string, unknown>) => ({
-  id: "job_run", name: "Running background run", prompt: "", model: null, parentSessionID: SID, parentDirectory: "/x", childSessionID: "ses_c1", tmuxSession: "proj", windowIndex: 4,
-  worktree: null, branch: null, baseSha: null, status: "running", activity: null, createdAt: 1, startedAt: 1, finishedAt: null, result: null, error: null, filesChanged: null,
-  origin: "command", completionOwner: "manta", launchState: "running", requestTracking: { request: { projectSlug: SLUG, requestId: "req_mockup" } }, ...over,
+const job = (over: Record<string, unknown>) => backgroundJob(SID, {
+  id: "job_run", name: "Running background run", requestTracking: { request: { projectSlug: SLUG, requestId: "req_mockup" } }, ...over,
 });
 const lists = new Set(["opencodeModels", "opencodeCommands", "opencodeAgents", "opencodeFindFiles", "opencodeReferences", "scheduleList", "webhookList", "secretsList"]);
 window.api = new Proxy({

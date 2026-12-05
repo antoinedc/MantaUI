@@ -1,0 +1,28 @@
+// A running background-command job as the job store holds it, for the tests and the request browser harness that both draw
+// BackgroundCards from one. `over` replaces any field (id, name, status, requestTracking, …).
+export const backgroundJob = (parentSessionID: string, over: Record<string, unknown> = {}) => ({
+  id: "job1",
+  name: "/review HEAD~1",
+  prompt: "",
+  model: null,
+  parentSessionID,
+  parentDirectory: "/x",
+  childSessionID: "ses_c1",
+  tmuxSession: "proj",
+  windowIndex: 4,
+  worktree: null,
+  branch: null,
+  baseSha: null,
+  status: "running",
+  activity: null,
+  createdAt: 1,
+  startedAt: 1,
+  finishedAt: null,
+  result: null,
+  error: null,
+  filesChanged: null,
+  origin: "command",
+  completionOwner: "manta",
+  launchState: "running",
+  ...over,
+});
