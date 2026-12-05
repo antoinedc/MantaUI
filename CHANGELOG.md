@@ -8,6 +8,113 @@ User-facing changes per release. Each release names the components it ships:
 Desktop and Server share one version number (`package.json`); iOS has its own
 (`MARKETING_VERSION` in `mobile/native/project.yml`).
 
+## 1.6.0 — Server + Desktop — 2026-12-06
+
+<!-- highlights
+headline: What's new in Manta 1.6.0
+items:
+  - title: Named agents
+    icon: message-square
+    text: Mention an agent, or let Manta hand work to the right one. Each has its own profile, skills and conversations.
+  - title: Fleet
+    icon: gauge
+    text: One page with the decisions waiting on you first, then each project's summary and who is working on it.
+  - title: Research sources
+    icon: sparkles
+    text: Choose and order the sources your agents search before they answer.
+    action: settings:research
+-->
+
+Ships: Server `server-v1.6.0`, Desktop `mac-v1.6.0` / `win-v1.6.0`, Website
+`web-v1.6.0` (publishes the server update manifest only). iOS (`ios-v1.4.0`)
+and Gateway unchanged.
+
+### Agents
+- **Named agents.** Create agents you can @mention or open a conversation with.
+  Each has a profile (instructions, skills, settings, history of changes) and
+  its own list of conversations, in the sidebar and on a Conversations page.
+- **Manta leads your chats.** In any of your chats, Manta hands the job to
+  the agent that fits and reports back in the same chat. A handoff can name the project it runs in and the model for that
+  task; a refused handoff can be retried without starting the work twice.
+  There is no cap on handoffs per chat.
+- **Agents start work from their own chat**, with task cards that show the
+  project, branch and result.
+- **The Architect builds and improves agents.** Ask Manta for a new agent or a
+  change and the Architect researches the job, proposes it, tests it on trial
+  tasks (two runs per case, graded independently) and shows a change card you
+  can apply or undo. Skills already installed on the server can be reused.
+- **You set how much agents may do on their own.** Per kind of action: do it,
+  do it and tell you, ask first, or never. Limits are stated plainly in
+  results, and a task's own report lists what it did.
+- **Agents learn your preferences** from your corrections and from changes
+  others make after a task, with a weekly check-up of the whole team. Learned
+  rules can be undone.
+- **Questions don't block.** An agent's task that needs an answer waits for
+  you in Needs you instead of stopping everything else.
+- **Offers for repeated work.** When you keep handing Dev the same kind of
+  task, Manta offers once to make a dedicated agent or a skill. Switch it off
+  in Settings → Sessions.
+
+### Fleet
+- **Decisions first.** Fleet opens with what needs you, then each project once:
+  a plain summary next to who is working on it now. Quiet projects go last.
+- **Project summaries** carry a title, a short summary and more detail, are
+  written from current data only, show how recently they were updated, and can
+  be refreshed by hand. A finished piece of work appears as one outcome
+  sentence with a link to its result.
+- **Working rows are sessions**, each with a plain title and one-line status;
+  a task's checklist and model show in its Details.
+- **Request tracking runs by itself** across all projects and conversations,
+  recording requests, answers, files, work and code versions as plain facts.
+  It never blocks a launch and adds no cards to the chat.
+
+### Research
+- **Settings → Research sources.** One ordered list of sources (web, GitHub,
+  package registries, Stack Overflow, Hacker News, Reddit, arXiv, X, and your
+  own) that every agent and Manta's own chats search before answering. Reorder,
+  switch off, add or edit them, and mark a source private. Anything that looks
+  like a secret, a private address or a path is refused before a query leaves
+  the server.
+- **A built-in research library** ships with the Architect, and each agent's
+  profile shows its sources line.
+
+### Projects and setup
+- **Projects don't need git.** A folder that isn't a repository, or has no
+  commit yet, works for tasks, routines and trials; tasks that edit files run
+  in the folder itself. New projects start with a plain `git init`.
+- **No assumptions about your setup.** Tasks may not push to the project's
+  default branch (not only `main`/`master`), independent checks use your
+  approved models instead of fixed ones, and examples and wording no longer
+  name any one team's tools.
+
+### Accounts and sign-in
+- **Sign-in is steadier.** Claude seat sign-in works with the current CLI and
+  says what the CLI said when it fails; Codex sign-in is one click, one
+  sign-in; the Claude Code version the server claims follows the installed CLI
+  without a restart; one-off writes (titles, summaries) go through the account
+  picker.
+
+### Background work
+- **More at once.** Up to 10 background jobs run at the same time.
+- **Honest job ends.** A finished job shows the agent's own closing line, says
+  when commands were still running, and reads "Ended" rather than "Done".
+- **Fewer ghosts.** A launch that fails leaves no phantom job, results are
+  never held back by tracking, and a chat whose window moved can still launch.
+
+### Server
+- **Faster and steadier.** The jobs and routines stores stay small and are read
+  once per change, branch checks run in the background, and a long history
+  read no longer stalls the server. The server saves a memory snapshot for
+  diagnosis if it ever runs out of memory (only when the disk has room).
+- **Smaller instructions.** The guidance the server installs for agents is
+  trimmed to a size budget and no longer loads twice.
+
+### Removed
+- **The CTO feature is gone**: its sidebar row, overview, settings, call
+  window and tools. On first start after updating, the server deletes its
+  stored CTO data and removes the CTO agents from the OpenCode configuration.
+  Read-only history and usage lookups remain through a new `box_read` tool.
+
 ## 1.5.0 — Server + Desktop · iOS 1.4.0 — 2026-11-19
 
 <!-- highlights
