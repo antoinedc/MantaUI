@@ -12,12 +12,13 @@
 //   agent_trial_read  { trialId, case, offset? } → { text, nextOffset } — 20 000 characters of the redacted transcript
 //
 // Containment (spec §3.3 and §7), what is enforced: a case runs in a private copy of the project (a standalone clone made with
-// `git clone --local --no-hardlinks`, no remote, in a 0700 folder made with mkdtemp OUTSIDE ~/.manta — or an empty scratch repo
-// there), with NO shell at all, no secrets, file tools confined to that copy (plus a read-only look at the draft's own folder),
+// `git clone --local --no-hardlinks`, no remote, in a 0700 folder made with mkdtemp OUTSIDE ~/.manta — or, for a project folder with no
+// commit to clone, a plain copy of its files; with no project at all, an empty scratch repo there), with NO shell at all, no secrets, file tools confined to that copy (plus a read-only look at the draft's own folder),
 // no publishing or sending (the kinds deploy / publish / send / delete / spend are "never"), Manta's own side-effect tools
 // denied, no user questions (answered by the server), a 15-minute ceiling, and cleanup — also when the Architect's round ends.
 // What it does NOT do: run commands (an agent that needs them gets a partial test until a VM sandbox exists).
 
+import { execFile } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import fsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -28,6 +29,7 @@ import { withInternalMarker } from "./internalSessionMarker.mjs";
 import { jobRules, DENIAL_TEXT_RE, isInsideMantaFolders, taskPromptSection } from "./autonomy.mjs";
 import { buildJobPrompt, buildReadOnlyAgentRuleset, buildWorktreeAgentRuleset, normalizeJobRuleset, withResearchToolAllows } from "./delegate.mjs";
 import { buildReport, bytesOf, instructionFiles, withPart } from "./contextReport.mjs";
+import { checkoutState, hasNothingToBranchFrom } from "./gitState.mjs";
 
 /**
  * The hash of a draft's complete resulting file set: `{ "agent.md": <text>, "skills/<name>/<path>": <text>, … }`. ONE function,
@@ -300,6 +302,16 @@ export function createAgentTrials({
     const kib = (key) => Number(out.match(new RegExp(`^${key}: (\\d+)$`, "m"))?.[1] ?? 0);
     return (kib("size") + kib("size-pack") + kib("size-garbage")) * 1024;
   },
+  // bytes of a folder that is not a git checkout (what a plain copy writes): `du`, one process and no walk of our own. A failure throws;
+  // the caller treats an unknown size as 0 (the 2 GiB floor still applies).
+  folderBytes = (dir) =>
+    new Promise((resolveBytes, reject) => {
+      execFile("du", ["-sk", dir], { timeout: 60_000 }, (err, out) => {
+        const kib = Number(String(out ?? "").split(/\s/)[0]);
+        if (err || !Number.isFinite(kib)) reject(err ?? new Error("du gave no size"));
+        else resolveBytes(kib * 1024);
+      });
+    }),
   mint = () => `tr_${randomBytes(6).toString("hex")}`,
   mintSession = () => `ses_${randomUUID().replaceAll("-", "")}`,
   now = Date.now,
@@ -400,22 +412,8 @@ export function createAgentTrials({
     }
   }
 
-  /**
-   * A copy of one checkout in a fresh folder of the private base: a standalone clone (default branch, no hardlinks, no remote, no
-   * hooks). `{ dir }`, or `{ error, sourceGone }` — a failed copy leaves nothing behind.
-   */
-  async function copyCheckout(t, c, idx, base, checkout) {
-    // a copy that can't fit is refused before anything is written (a full disk breaks the whole box, not just this case)
-    let free = null;
-    try {
-      free = await diskFree(base);
-    } catch (e) {
-      log.warn?.(`[agent-trials] free space of ${base}: ${e?.message ?? e}`);
-    }
-    if (free !== null && Number.isFinite(free)) {
-      const need = requiredFreeBytes(await gitBytes(checkout).catch(() => 0));
-      if (free < need) return { error: lowSpaceMessage(free, base) };
-    }
+  /** A fresh folder of the private base for one case, recorded on the case and in the state file before anything is written into it. `{ dir }` or `{ error }`. */
+  async function caseFolder(t, c, idx, base) {
     let dir;
     try {
       dir = await fs.mkdtemp(join(base, `${t.id}-${idx}-`));
@@ -425,10 +423,44 @@ export function createAgentTrials({
     }
     c.dir = dir;
     await writeState(t);
+    return { dir };
+  }
+
+  /**
+   * A copy of one checkout in a fresh folder of the private base: a standalone clone (default branch, no hardlinks, no remote, no
+   * hooks) — or, for a folder with no commit to clone (no repository, or none yet), a plain copy of its files, links kept as they are.
+   * `{ dir, plain }`, or `{ error, sourceGone }` — a failed copy leaves nothing behind.
+   */
+  async function copyCheckout(t, c, idx, base, checkout) {
+    let plain;
     try {
-      const branch = await branchToClone(checkout);
-      await gitRun([...GIT_SAFE, "clone", "--local", "--no-hardlinks", ...(branch ? [`--branch=${branch}`] : []), checkout, dir], { timeoutMs: Math.min(CLONE_TIMEOUT_MS, caseTimeoutMs) });
-      await gitRun([...GIT_SAFE, "-C", dir, "remote", "remove", "origin"]);
+      plain = hasNothingToBranchFrom(await checkoutState((args) => gitRun([...GIT_SAFE, "-C", checkout, ...args])));
+    } catch (e) {
+      return { error: `The copy of the project couldn't be made: ${String(e?.message ?? e).slice(0, 160)}`, sourceGone: !(await sourceExists(checkout).catch(() => true)) };
+    }
+    // a copy that can't fit is refused before anything is written (a full disk breaks the whole box, not just this case)
+    let free = null;
+    try {
+      free = await diskFree(base);
+    } catch (e) {
+      log.warn?.(`[agent-trials] free space of ${base}: ${e?.message ?? e}`);
+    }
+    if (free !== null && Number.isFinite(free)) {
+      const need = requiredFreeBytes(await (plain ? folderBytes : gitBytes)(checkout).catch(() => 0));
+      if (free < need) return { error: lowSpaceMessage(free, base) };
+    }
+    const folder = await caseFolder(t, c, idx, base);
+    if (folder.error) return folder;
+    const { dir } = folder;
+    try {
+      if (plain) {
+        // links are copied as links (never followed, never made absolute): one that leaves the folder is refused by the check below
+        await fs.cp(checkout, dir, { recursive: true, dereference: false, verbatimSymlinks: true });
+      } else {
+        const branch = await branchToClone(checkout);
+        await gitRun([...GIT_SAFE, "clone", "--local", "--no-hardlinks", ...(branch ? [`--branch=${branch}`] : []), checkout, dir], { timeoutMs: Math.min(CLONE_TIMEOUT_MS, caseTimeoutMs) });
+        await gitRun([...GIT_SAFE, "-C", dir, "remote", "remove", "origin"]);
+      }
     } catch (e) {
       // a partial copy can be gigabytes: it goes now, not only when the case is cleaned up
       await removeDir(dir);
@@ -437,7 +469,7 @@ export function createAgentTrials({
     }
     const links = scanSymlinks(dir);
     if (!links.ok) return { dir, error: links.outside ? `The project holds a link that leaves it (${links.outside}); it can't be copied safely` : `The copy of the project couldn't be checked for links (${links.reason ?? "unknown"})` };
-    return { dir };
+    return { dir, plain };
   }
 
   /**
@@ -458,20 +490,14 @@ export function createAgentTrials({
       let last = null;
       for (const checkout of checkouts.slice(0, 2)) {
         last = await copyCheckout(t, c, idx, base, checkout);
-        if (!last.error) return { dir: last.dir, checkout };
+        if (!last.error) return { dir: last.dir, checkout, plain: last.plain };
         if (!last.sourceGone) break;
       }
       return { error: last.error };
     }
-    let dir;
-    try {
-      dir = await fs.mkdtemp(join(base, `${t.id}-${idx}-`));
-    } catch (e) {
-      log.warn?.(`[agent-trials] private folder: ${e?.message ?? e}`);
-      return { error: "The test run's private folder couldn't be set up safely" };
-    }
-    c.dir = dir;
-    await writeState(t);
+    const folder = await caseFolder(t, c, idx, base);
+    if (folder.error) return folder;
+    const { dir } = folder;
     try {
       await gitRun([...GIT_SAFE, "-C", dir, "init", "-q"]);
       await gitRun([...GIT_SAFE, "-C", dir, "-c", "user.name=Manta trial", "-c", "user.email=trial@manta.invalid", "commit", "--allow-empty", "-q", "-m", "start"]);
@@ -514,7 +540,7 @@ export function createAgentTrials({
    * research rules around the task, composed by the agents engine), wrapped as a task is (limits, progress, final report). Also the case's
    * context report. The wrapper's project-specific command list is not repeated here. A failure to compose falls back to the bare task.
    */
-  async function caseOpening(t, c, { slug, dir, policy: pol }) {
+  async function caseOpening(t, c, { slug, dir, plain = false, policy: pol }) {
     // a case that runs in the project the draft's brief is for is given that brief IN PLACE of the saved seat (what a task would get once the change is applied)
     const draftSeat = t.brief && slug && t.brief.project === slug ? t.brief.text : "";
     let composed = null;
@@ -525,7 +551,7 @@ export function createAgentTrials({
     }
     const prompt = typeof composed?.prompt === "string" && composed.prompt ? composed.prompt : draftSeat ? agents().dispatchPrompt({ text: c.task, seat: draftSeat }) : c.task;
     const readOnly = t.plan.meta?.isolation !== "worktree";
-    const text = buildJobPrompt({ prompt, worktree: readOnly ? null : dir, branch: readOnly ? null : "trial", ceilingMs: caseTimeoutMs, readOnly, allowPr: false, autonomy: taskPromptSection(pol), specialist: true });
+    const text = buildJobPrompt({ prompt, worktree: readOnly || plain ? null : dir, branch: readOnly || plain ? null : "trial", ceilingMs: caseTimeoutMs, readOnly, allowPr: false, autonomy: taskPromptSection(pol), specialist: true });
     let files = [];
     try {
       files = await contextFiles(dir);
@@ -608,7 +634,7 @@ export function createAgentTrials({
       if (t.jobId) await safelyAsync(() => progress(t.jobId, trialProgressLabel(idx, t.cases.length)));
       // the project's shared-knowledge briefing, as a real task of this project gets it (pinned to the PROJECT, never to the throwaway copy)
       if (slug) await safelyAsync(() => knowledge?.assign?.({ sessionID: sessionId, slug }));
-      const given = await caseOpening(t, c, { slug, dir: ws.dir, policy: policyNow });
+      const given = await caseOpening(t, c, { slug, dir: ws.dir, plain: ws.plain, policy: policyNow });
       try {
         await oc.createSession({
           id: sessionId,

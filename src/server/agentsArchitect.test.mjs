@@ -40,7 +40,6 @@ export async function archFixture({ extra = {}, templates = ["dev", "manta", "ar
       root,
       templatesDir,
       home: "/h",
-      isGitRepo: async () => true,
       editConfig,
       reload: async () => ({ ok: true, reloaded: true }),
       log: { warn: () => {} },

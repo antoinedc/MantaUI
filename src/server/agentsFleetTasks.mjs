@@ -5,7 +5,7 @@
 import { ARCHITECT_SLUG, LEAD_SLUG } from "../shared/agentsShared.mjs";
 import { AGENT_PACKAGE_PREFIX } from "../shared/subagentSync.mjs";
 import { displayTitle } from "./jobTitle.mjs";
-import { jobModelOf } from "./jobModel.mjs";
+import { jobModelOf, workedInPlace } from "./jobModel.mjs";
 
 /** Ended today holds at most this many rows (newest first). */
 export const FLEET_ENDED_MAX = 50;
@@ -47,7 +47,7 @@ function factsOf(job, verdict) {
     else if (job.endReason === "stalled") parts.push("Stalled: no progress for 15 minutes");
     else parts.push(`Failed: ${firstLine(job.error).slice(0, 160) || "no reason recorded"}`);
   } else if (job.endedBlocked === true) parts.push("Ended on a decision for you");
-  const files = Number(job.filesChanged) > 0 ? `${plural(Number(job.filesChanged), "file")} changed` : job.status === "done" ? "No files changed" : null;
+  const files = Number(job.filesChanged) > 0 ? `${plural(Number(job.filesChanged), "file")} changed` : job.status === "done" && !workedInPlace(job) ? "No files changed" : null;
   if (files) parts.push(files);
   if (typeof job.branch === "string" && job.branch) parts.push(`branch ${job.branch}${verdict === "landed" ? " (in the project)" : verdict === "unmerged" ? " (not in the project yet)" : ""}`);
   return parts.join(" · ") || "No details recorded";

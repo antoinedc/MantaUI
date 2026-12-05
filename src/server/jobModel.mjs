@@ -11,3 +11,9 @@ const asKey = (s) => (typeof s === "string" && s.indexOf("/") > 0 && s.indexOf("
 export function jobModelOf(job) {
   return key(job?.launch?.model) ?? asKey(job?.requestedModel) ?? asKey(job?.model) ?? null;
 }
+
+/**
+ * Did an editing task run in the folder itself, with no checkout of its own? That is what a folder with no commit to branch from gets
+ * (see `gitState.mjs`). Nothing measured what it changed, so no count of changed files may be shown for it, zero included.
+ */
+export const workedInPlace = (job) => job?.isolation === "worktree" && !job?.worktree;

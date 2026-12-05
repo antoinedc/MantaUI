@@ -6,6 +6,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { statePath } from "../../shared/paths.mjs";
 import { RequestError, refuse, requireObject } from "./errors.mjs";
 import { cleanTree, createSnapshots, git } from "./snapshots.mjs";
+import { HAS_COMMIT, checkoutState, hasNothingToBranchFrom } from "../gitState.mjs";
 
 const active = new AsyncLocalStorage();
 const untrackedActive = new AsyncLocalStorage();
@@ -276,12 +277,17 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     const rec = [...journal.rows("dispatch"), ...journal.rows("resume")].find((r) => r.operationId === t.operationId);
     const op = rec && store.resolvePending(t.operationId);
     if (!op || op.childSessionId !== job.childSessionID || op.jobId !== job.id || op.launchMessageId !== job.launch?.messageId) refuse("NOT_BOUND", "The job doesn't match its durable request reservation", 403);
-    const before = await cleanTree(job.executionDirectory);
+    const before = await startOf(job.executionDirectory);
     const repo = await validateDirectory(job.parentDirectory, t);
     const named = job.requestCheckout ?? job.requestReviewCheckout; // the older name of the same persisted field
     if (named && before.treeSha !== named.treeSha) refuse("changed", "The job checkout differs from its input revision", 409);
     journal.put("job", job.id, { jobId: job.id, childSessionId: job.childSessionID, tracking: t, repo, before, directory: job.executionDirectory, at: now() });
     journal.put("session-binding", job.childSessionID, { jobId: job.id, attemptId: t.attemptId, operationId: t.operationId });
+  }
+  // Where the work starts from. A folder with no commit (no repository, or none yet) has no start to compare with: the work began with
+  // no commit, so every commit it leaves is new. Never an error, and never a reason not to track.
+  async function startOf(directory) {
+    return hasNothingToBranchFrom(await checkoutState((args) => git(directory, args))) ? { commitSha: null, treeSha: null, dirty: null } : cleanTree(directory);
   }
   async function validateDirectory(directory, tracking) {
     const repo = await repositoryOf?.(directory);
@@ -317,7 +323,7 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     const prepared = scope.attemptId ? journal.rows("job").find((j) => j.childSessionId === input.sessionID && j.tracking.attemptId === scope.attemptId) : null;
     const startedFromCodeVersion = version && prepared ? prepared.before.commitSha === version.payload.commitSha : null;
     let checkoutUnchanged = null;
-    if (prepared) {
+    if (prepared && prepared.before.commitSha !== null) {
       try { const tree = await cleanTree(prepared.directory); checkoutUnchanged = tree.commitSha === prepared.before.commitSha && tree.treeSha === prepared.before.treeSha; }
       catch (e) { if (!String(e?.message).startsWith("Commit all output")) throw e; checkoutUnchanged = false; }
     }
@@ -341,13 +347,16 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     // Facts only, each recorded on its own. A code version is recorded when the job left a commit its checkout didn't have when it
     // started — a job that ended on the commit it began on (a plan, a read, a report) produced none. Uncommitted changes the job
     // left are a separate plain fact, never a blocker and never a reason to drop the commit.
+    // A folder that still has no commit left no code version and no other record of change.
     try {
-      const head = await git(job.executionDirectory, ["rev-parse", "HEAD"]);
-      if (head !== prepared.before.commitSha) {
-        const snapshot = await snapshots.capture({ directory: job.executionDirectory, key: job.id, committedOnly: true });
-        record(t, `code-version:${job.id}`, "code-version", "Committed output captured before cleanup", { repo: prepared.repo, commitSha: snapshot.commitSha, treeSha: snapshot.treeSha, dirty: false, snapshotReceiptId: snapshot.snapshotReceiptId }, at);
+      if (await checkoutState((args) => git(job.executionDirectory, args)) === HAS_COMMIT) {
+        const head = await git(job.executionDirectory, ["rev-parse", "HEAD"]);
+        if (head !== prepared.before.commitSha) {
+          const snapshot = await snapshots.capture({ directory: job.executionDirectory, key: job.id, committedOnly: true });
+          record(t, `code-version:${job.id}`, "code-version", "Committed output captured before cleanup", { repo: prepared.repo, commitSha: snapshot.commitSha, treeSha: snapshot.treeSha, dirty: false, snapshotReceiptId: snapshot.snapshotReceiptId }, at);
+        }
+        if (await git(job.executionDirectory, ["status", "--porcelain", "--untracked-files=all"])) record(t, `ended-uncommitted:${job.id}`, "ended-uncommitted", "Ended with uncommitted changes", { reason: "uncommitted-changes" }, at);
       }
-      if (await git(job.executionDirectory, ["status", "--porcelain", "--untracked-files=all"])) record(t, `ended-uncommitted:${job.id}`, "ended-uncommitted", "Ended with uncommitted changes", { reason: "uncommitted-changes" }, at);
     } catch (e) {
       // A failed or stopped job's checkout may be gone; that is logged, not a reason to lose the end of the work.
       if (job.status === "done") throw e;

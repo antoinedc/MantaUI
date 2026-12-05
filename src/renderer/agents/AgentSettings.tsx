@@ -234,11 +234,11 @@ function WorksRow({ info, onChanged }: { info: AgentInfo; onChanged: () => void 
   const api = useSettingsField(info, "isolation", onChanged);
   const name = useId();
   const options = [
-    { value: "worktree", label: "On its own branch" },
+    { value: "worktree", label: "Edits files" },
     { value: "none", label: "Read-only" },
   ];
   return (
-    <Row id="isolation" label="Works" help="On its own branch it can edit files and deliver code, mockups and docs. Read-only can only read and answer.">
+    <Row id="isolation" label="Works" help="It can edit files and deliver code, mockups and docs; in a git repository it works on its own branch. Read-only can only read and answer.">
       <fieldset className="m-0 flex flex-wrap gap-x-4 gap-y-1 border-0 p-0">
         <legend className="sr-only">Works</legend>
         {options.map((o) => (
@@ -309,7 +309,7 @@ export function AgentSettings({ profile, onChanged }: { profile: AgentProfile; o
           <WorksRow info={info} onChanged={onChanged} />
         ) : (
           <Row id="isolation" label="Works" locked>
-            <ReadOnly>{info.isolation === "worktree" ? "On its own branch" : "Read-only"}</ReadOnly>
+            <ReadOnly>{info.isolation === "worktree" ? "Edits files" : "Read-only"}</ReadOnly>
           </Row>
         )}
         {refreshable && (

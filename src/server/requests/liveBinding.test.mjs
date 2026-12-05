@@ -72,7 +72,7 @@ async function story(t, { builder, checker }) {
     oc: { listMessages: deps.listMessages, readSession: deps.readSession, listQuestions: async () => [] },
     delegate, requestDelivery: delivery, tmux: { listProjects: deps.listProjects },
     registry: { identify: async () => ({ slug: SLUG }), lookup: async () => ({ slug: SLUG }), get: async () => ({ slug: SLUG, displayName: "Pilot", paths: [project] }), list: async () => [{ slug: SLUG, displayName: "Pilot", paths: [project] }] },
-    configGet: deps.configGet, autonomyPolicy: deps.autonomyPolicy, jobSessionState: async () => "none", isGitRepo: async () => true, log: { warn: () => {} },
+    configGet: deps.configGet, autonomyPolicy: deps.autonomyPolicy, jobSessionState: async () => "none", log: { warn: () => {} },
   });
   await agents.init();
   t.after(async () => { delivery.close(); store.close(); await rm(root, { recursive: true, force: true }); });

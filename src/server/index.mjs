@@ -11,7 +11,7 @@ import { startMemoryGauge } from "./memoryGauge.mjs";
 import { handleHeapSnapshotsAtBoot } from "./heapSnapshots.mjs";
 import { isInternalSession, internalSessionIds, noteInternalSessionDeleted, pruneInternalSessions, migrateLegacyInternalSessions } from "./internalSessions.mjs";
 import { readFile, stat, mkdir, rm } from "node:fs/promises";
-import { createWriteStream, readFileSync, statSync } from "node:fs";
+import { createWriteStream, readFileSync, realpathSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join, extname, normalize, basename } from "node:path";
 import { homedir, hostname } from "node:os";
@@ -248,7 +248,7 @@ import { createTaskQuestions } from "./taskQuestions.mjs";
 import { createResearchEngine } from "./research.mjs";
 import { createResearchSources } from "./researchSources.mjs";
 import { createResearchLibrary, loadShippedResearch } from "./researchLibrary.mjs";
-import { effectivePolicy } from "./autonomy.mjs";
+import { effectivePolicy, isInsideMantaFolders } from "./autonomy.mjs";
 import { createProjectActions, knowledgeSeam, projectPatterns as buildProjectPatterns } from "./projectActions.mjs";
 import { parseMainWorktree } from "./knowledge/identity.mjs";
 import {
@@ -2093,6 +2093,8 @@ const knowledgeRunner = createKnowledgeRunner({
 });
 const knowledgePathsOnBox = knowledgePaths();
 const knowledgeEngine = createKnowledgeEngine({
+  // Manta's own folders belong to no project (a folder outside any repository is otherwise a project of its own); `dir` is a real path
+  isBoxFolder: (dir) => [homedir(), realpathSync(homedir())].some((h) => isInsideMantaFolders(dir, h)),
   // the knowledge briefing a task actually received (its size) goes to the context report of whichever task owns the session
   onBriefingApplied: ({ sessionID, bytes }) => {
     const part = { kind: "knowledge-briefing", bytes };

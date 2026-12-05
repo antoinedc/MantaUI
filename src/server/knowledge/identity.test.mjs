@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, rename, realpath } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, rename, realpath, writeFile } from "node:fs/promises";
+import { basename, join } from "node:path";
 import { BOX_ID, SLUG_RE, createIdentityResolver, createProjectRegistry, emptyRegistry, normalizeRemote, parseMainWorktree, pickRemoteName, slugFor, slugName } from "./identity.mjs";
 import { execGitRunner, makeRepo, tmpDir } from "./testHelpers.mjs";
 
@@ -76,14 +76,56 @@ test("resolve: no remote → path:<realpath of the main worktree>; origin beats 
   assert.equal((await r.resolve(alpha)).canonicalId, "github.com/o/b");
 });
 
-test("resolve: a directory outside any repo is the `box` pseudo-project; a missing directory is null", async () => {
+test("resolve: a folder outside any repository is a project of its own, keyed by its real path and named after the folder; a missing directory is null", async () => {
   const plain = await tmpDir("knowledge-plain-");
   const r = resolver();
   const x = await r.resolve(plain);
-  assert.equal(x.canonicalId, BOX_ID);
-  assert.equal(x.kind, "box");
+  assert.equal(x.canonicalId, `path:${await realpath(plain)}`);
+  assert.equal(x.kind, "path");
+  assert.equal(x.name, basename(plain));
+  assert.equal(x.repoRoot, await realpath(plain));
   assert.equal(await r.resolve(join(plain, "nope")), null);
   assert.equal(await r.resolve(""), null);
+});
+
+test("resolve: the box user's home folder and Manta's own folders stay the `box` pseudo-project, whatever is in them", async () => {
+  const home = await tmpDir("knowledge-home-");
+  const manta = join(home, ".manta");
+  await mkdir(manta, { recursive: true });
+  const r = createIdentityResolver({ git, cacheMs: 0, home, isBoxFolder: (dir) => dir === manta });
+  for (const dir of [home, manta]) {
+    const x = await r.resolve(dir);
+    assert.equal(x.canonicalId, BOX_ID, dir);
+    assert.equal(x.kind, "box");
+  }
+  const handbook = join(home, "handbook");
+  await mkdir(handbook);
+  assert.equal((await r.resolve(handbook)).kind, "path", "a folder inside the home folder is its own project");
+});
+
+test("registry: two plain folders are two projects; running git init in one later keeps it the same project", async () => {
+  const reg = registry();
+  const base = await tmpDir("knowledge-plains-");
+  const handbook = join(base, "handbook");
+  const recipes = join(base, "recipes");
+  await mkdir(handbook);
+  await mkdir(recipes);
+  const a = await reg.identify(handbook);
+  const b = await reg.identify(recipes);
+  assert.notEqual(a.slug, b.slug);
+  assert.equal(a.displayName, "handbook");
+  assert.deepEqual((await reg.get(a.slug)).paths, [await realpath(handbook)]);
+
+  // later, git init (and a first commit) in the handbook: the same project, not a new one
+  await git.run(["init", "-q"], { cwd: handbook });
+  assert.equal((await reg.identify(handbook)).slug, a.slug);
+  await writeFile(join(handbook, "page.md"), "x");
+  await git.run(["add", "-A"], { cwd: handbook });
+  await git.run(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "first"], { cwd: handbook });
+  const after = await reg.identify(handbook);
+  assert.equal(after.slug, a.slug);
+  assert.equal(after.created, false);
+  assert.equal((await reg.list()).length, 2);
 });
 
 function registry(saved = []) {
@@ -182,7 +224,7 @@ function scriptedGit(fail) {
 }
 const gitErr = (message, code) => Object.assign(new Error(message), { stderr: message, code });
 
-test("resolve: a git timeout or a dubious-ownership refusal is unresolved (null) and never cached; only 'not a git repository' is box", async () => {
+test("resolve: a git timeout or a dubious-ownership refusal is unresolved (null) and never cached; only 'not a git repository' is a plain folder", async () => {
   const root = await makeRepo({ remote: "https://github.com/acme/widget.git" });
   for (const failure of [gitErr("spawn git ETIMEDOUT", "ETIMEDOUT"), gitErr("fatal: detected dubious ownership in repository at '/x'")]) {
     let broken = true;
@@ -196,8 +238,8 @@ test("resolve: a git timeout or a dubious-ownership refusal is unresolved (null)
   const g2 = scriptedGit((args) => (args[0] === "remote" && args[1] === undefined ? gitErr("spawn git ETIMEDOUT", "ETIMEDOUT") : null));
   assert.equal(await createIdentityResolver({ git: g2, cacheMs: 0 }).resolve(root), null);
   const plain = await tmpDir("knowledge-plain-");
-  const box = await createIdentityResolver({ git: scriptedGit(() => null), cacheMs: 0 }).resolve(plain);
-  assert.equal(box.kind, "box");
+  const plainFolder = await createIdentityResolver({ git: scriptedGit(() => null), cacheMs: 0 }).resolve(plain);
+  assert.equal(plainFolder.kind, "path");
   const reg = createProjectRegistry({ resolver: createIdentityResolver({ git: scriptedGit((a) => (a[0] === "rev-parse" ? gitErr("ETIMEDOUT", "ETIMEDOUT") : null)), cacheMs: 0 }), load: async () => emptyRegistry(), save: async () => {} });
   assert.equal(await reg.identify(root), null);
 });

@@ -96,6 +96,7 @@ import {
 } from "./autonomy.mjs";
 import { projectPatterns as buildProjectPatterns } from "./projectActions.mjs";
 import { displayTitle, firstSentence, sanitizeTitle } from "./jobTitle.mjs";
+import { checkoutState, hasNothingToBranchFrom } from "./gitState.mjs";
 import { buildReport, bytesOf, instructionFiles, withPart, OUTSIDE_PROMPT_KINDS } from "./contextReport.mjs";
 
 // ---------------------------------------------------------------------------
@@ -256,10 +257,11 @@ function genId() {
 export function buildJobPrompt({ prompt, worktree, branch, ceilingMs, readOnly = false, allowPr = true, autonomy = "", specialist = false }) {
   const head = String(prompt ?? "").trim();
   const limit = formatDuration(Number.isFinite(ceilingMs) && ceilingMs > 0 ? ceilingMs : DEFAULT_CEILING_MS);
-  // A read-only job (an agent with isolation "none") changes nothing, so there is nothing to commit.
+  // Only a job in its own worktree is told to commit: a read-only job changes nothing, and a job in a folder with no worktree
+  // is told nothing about git (it works out for itself what the folder is).
   const budget =
     `Time: this job is stopped after ${limit} of work (and earlier if it makes no\n` +
-    (readOnly
+    (readOnly || !worktree
       ? "progress for 15 minutes).\n\n"
       : "progress for 15 minutes). Commit your work as you go so nothing is lost if it\n" + "is stopped.\n\n") +
     "Progress: keep your todo list current — it is shown to the user as your\n" +
@@ -1329,13 +1331,30 @@ function titleLater(job, text, deps) {
   })();
 }
 
-// Create the job's worktree + record its baseSha. A worktree failure continues
+/**
+ * A folder with nothing to make a separate checkout from (no repository, or one with no commit yet): the work runs in the folder
+ * itself, with no worktree and no branch. A git answer that isn't a fact about the folder (a timeout, a refusal) is not
+ * a decision either way: the worktree is tried as for any repository, and its failure refuses where isolation is required.
+ */
+async function startsInFolder(directory, { gitRun }) {
+  if (typeof gitRun !== "function") return false;
+  try {
+    return hasNothingToBranchFrom(await checkoutState((args) => gitRun(["-C", directory, ...args])));
+  } catch (e) {
+    console.warn(`[delegate] couldn't tell whether ${directory} has a commit; trying a worktree:`, e?.message ?? e);
+    return false;
+  }
+}
+
+// Create the job's worktree + record its baseSha. A folder with no commit to branch
+// from (see `startsInFolder`) runs in place. Otherwise a worktree failure continues
 // with worktree = branch = baseSha = null and cwd = parentDirectory — UNLESS the
 // caller demands isolation (§8.1: for implementation work, isolationRequired is
 // true and a worktree failure must fail BEFORE prompting, never fall back to the
 // original repository directory), which returns `{ refusal }`.
 async function prepareWorktree({ input, name, parentDirectory }, deps) {
   const { gitAddWorktree, gitRun } = deps;
+  if (await startsInFolder(parentDirectory, deps)) return { worktree: null, branch: null, baseSha: null, cwd: parentDirectory };
   let worktree = null;
   let branch = null;
   let baseSha = null;
@@ -5200,8 +5219,10 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       : await prepareWorktree({ input, name, parentDirectory }, deps);
     if (wt.refusal) return wt.refusal;
     const { worktree, branch, baseSha } = wt;
-    if (specialist && worktree && isInsideMantaFolders(resolvePath(worktree), home)) {
-      if (gitRemoveWorktree) {
+    // an editing task never runs under Manta's own folders: in its worktree, or in the folder itself when it has no worktree
+    const editsIn = worktree ?? (readOnly ? null : parentDirectory);
+    if (specialist && editsIn && isInsideMantaFolders(resolvePath(editsIn), home)) {
+      if (worktree && gitRemoveWorktree) {
         try {
           await gitRemoveWorktree({ path: worktree, force: false });
         } catch {
