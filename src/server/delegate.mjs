@@ -4199,7 +4199,7 @@ async function resumeUnsentLaunch(job, deps) {
  * the job was bound, and it never had a session. It is taken back — it counts toward the running-jobs cap and is polled for a session
  * that doesn't exist — and the request is told its launch never started. Idempotent.
  */
-async function settleLeftoverReservation(job, deps) {
+export async function settleLeftoverReservation(job, deps) {
   const { load = loadJobs, save = saveJobs, publish } = deps;
   const taken = await jobsLock.runExclusive(async () => {
     const jobs = await load();

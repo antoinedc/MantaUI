@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, mkdir, writeFile, symlink, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createDelegateEngine, resolveDirectoryOwner, deliverJobResult } from "../delegate.mjs";
+import { createDelegateEngine, resolveDirectoryOwner, deliverJobResult, settleLeftoverReservation } from "../delegate.mjs";
 import { createRequestStore } from "./store.mjs";
 import { createRequestDelivery, currentRequestLaunch } from "./delivery.mjs";
 import { git } from "./snapshots.mjs";
@@ -134,21 +134,14 @@ test("a reservation an earlier build left behind is settled on the next reconcil
   assert.equal(w.jobs().length, 0);
 });
 
-test("a reservation that a live launch holds is never taken back", async (t) => {
+test("a reservation is only taken back when it is still a reservation under the lock: a job that replaced it meanwhile is left alone", async (t) => {
   const w = await world(t);
-  let reconciling;
-  // the launch is mid-way (it holds the jobs lock and its reservation is on disk) when a reconcile looks: it must wait, then find a real job
-  w.hooks.gitAddWorktree = async (a) => {
-    assert.equal(w.jobs()[0].launchState, "request-reserved");
-    reconciling = w.delegate.reconcileV2();
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    return w.addWorktree(a);
-  };
   const res = await w.dispatch("call-1", w.startJob());
-  await reconciling;
   assert.equal(res.status, "started", JSON.stringify(res));
-  assert.equal(w.jobs().length, 1);
-  assert.equal(w.jobs()[0].launchState === "request-reserved", false);
+  const [job] = w.jobs();
+  // a reader that looked just before the launch bound its job still holds the reservation's view of it
+  await settleLeftoverReservation({ ...job, launchState: "request-reserved" }, w.deps);
+  assert.equal(w.jobs().length, 1, "the real job survives");
   assert.deepEqual(w.operations().map((o) => o.status), ["started"]);
 });
 
