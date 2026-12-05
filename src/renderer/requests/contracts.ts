@@ -32,12 +32,14 @@ export type Tracking = { state: "current" | "catching_up" | "partial" | "error" 
 export type ReadMeta = { v: 1; asOf: number; projectionRevision: number };
 export type RequestRead = ReadMeta & { tracking: Tracking; requests: RequestRow[]; nextCursor: string | null };
 export type JournalItem = {
-  type: "evidence" | "attempt"; sequence: number;
+  type: "evidence" | "attempt" | "revision" | "answer"; sequence: number;
   item: {
     id?: string; requestRevision: number; attemptId?: string;
     kind?: string; agent?: string | null; status?: string; summary?: string; availability?: string;
     sourceCreatedAt?: number | null; sourceCompletedAt?: number | null; observedAt?: number; recordedAt?: number; startedAt?: number | null;
     sourceAvailable?: boolean; payload?: Record<string, unknown>;
+    // a request revision (type "revision") and an answer with its files (type "answer")
+    title?: string; quote?: string; createdAt?: number | null; finding?: string; artifacts?: { id: string; label: string }[];
   };
 };
 export type Detail = RequestRow & {

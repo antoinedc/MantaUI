@@ -448,13 +448,24 @@ test("a code version is recorded only when the job left a commit its checkout di
   assert.equal(versions(), 2);
   assert.equal(kindsOf(w).filter((k) => k === "ended-uncommitted").length, 1);
   assert.equal(w.store.context({ sessionId: dirty.job.childSessionID }).attempt.status, "terminal");
+  // A commit AND a later uncommitted note: both facts are recorded, the note never hides the commit.
+  const mixedDir = await repo(w, "mixed");
+  const mixed = await trackedJob(w, mixedDir, "mixed-launch");
+  await commit(mixedDir, "done.txt", "done\n");
+  await writeFile(join(mixedDir, "notes.md"), "scratch\n");
+  await w.delivery.afterJobEnded({ ...mixed.job, status: "done" });
+  assert.equal(versions(), 3, "the commit is a code version although the checkout ended dirty");
+  const mixedVersion = w.store.evidence({ request: mixed.started.request, limit: 50 }).items.map((i) => i.item).find((i) => i.kind === "code-version" && i.attemptId === mixed.started.attemptId);
+  assert.equal(mixedVersion.payload.commitSha, await git(mixedDir, ["rev-parse", "HEAD"]));
+  assert.equal(kindsOf(w).filter((k) => k === "ended-uncommitted").length, 2, "and the dirty end is its own fact");
+  assert.equal(w.store.context({ sessionId: mixed.job.childSessionID }).attempt.status, "terminal");
   // A file git ignores doesn't turn a no-change task into "uncommitted changes".
   const ignoredDir = await repo(w, "ignored");
   await writeFile(join(ignoredDir, ".gitignore"), "cache/\n"); await git(ignoredDir, ["add", "."]); await git(ignoredDir, [...author, "commit", "-qm", "ignore"]);
   const quiet = await trackedJob(w, ignoredDir, "ignored-launch");
   await mkdir(join(ignoredDir, "cache")); await writeFile(join(ignoredDir, "cache", "x"), "x");
   await w.delivery.afterJobEnded({ ...quiet.job, status: "done" });
-  assert.equal(versions(), 2);
-  assert.equal(kindsOf(w).filter((k) => k === "ended-uncommitted").length, 1, "still only the genuinely uncommitted one");
+  assert.equal(versions(), 3);
+  assert.equal(kindsOf(w).filter((k) => k === "ended-uncommitted").length, 2, "still only the genuinely uncommitted ones");
   assert.equal(w.store.context({ sessionId: quiet.job.childSessionID }).attempt.status, "terminal");
 });

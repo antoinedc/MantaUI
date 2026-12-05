@@ -60,6 +60,20 @@ const sha7 = (v: unknown) => (typeof v === "string" ? v.slice(0, 7) : "");
 function EvidenceEntry({ item: entry }: { item: JournalItem }) {
   const item = entry.item, payload = item.payload ?? {};
   const kind = entry.type === "attempt" ? "attempt" : item.kind;
+  if (entry.type === "revision") return <div className="request-row" data-kind="revision">
+    <h3 className="request-oneline" title={item.title}>{item.requestRevision === 1 ? "Asked" : `Revised · revision ${item.requestRevision}`}</h3>
+    <p>{item.quote}</p>
+    <p className="request-meta"><ReportTime at={item.createdAt} label="Asked" /></p>
+  </div>;
+  if (entry.type === "answer") {
+    const finding = item.finding ?? "", files = (item.artifacts ?? []).map((a) => a.label).join(", ");
+    return <div className="request-row" data-kind="answer">
+      <h3 className="request-oneline">Answer</h3>
+      {finding.length > 240 || finding.includes("\n") ? <details><summary className="request-oneline" title={finding}>{finding.split("\n")[0]}</summary><p>{finding}</p></details> : <p>{finding}</p>}
+      {files && <p className="request-meta">Files: {files}</p>}
+      <p className="request-meta">Revision {item.requestRevision} · <ReportTime at={item.recordedAt} label="Recorded" /></p>
+    </div>;
+  }
   const asText = (v: unknown) => (typeof v === "string" ? v : null);
   const agent = item.agent ?? asText(payload.agent), text = asText(payload.text), label = asText(payload.label);
   const title = kind === "attempt" ? "Work" : kind === "code-version" ? `Code version ${sha7(payload.commitSha)}`.trim() : kind === "report" ? (label ?? "Report") : kind === "work-ended" ? "Work ended" : kind === "ended-uncommitted" ? "Ended with uncommitted changes" : kind === "legacy" ? "Earlier record" : (item.kind ?? "Entry");

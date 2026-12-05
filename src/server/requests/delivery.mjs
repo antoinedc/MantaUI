@@ -338,21 +338,20 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     const at = journal.get("terminal", job.id)?.at ?? now();
     journal.put("terminal", job.id, { at, complete: false });
     const t = job.requestTracking;
-    // Facts only. A code version is recorded when the job left a commit its checkout didn't have when it started — a job that ended on
-    // the commit it began on (a plan, a read, a report) produced none. Uncommitted output is a plain fact, never a blocker.
+    // Facts only, each recorded on its own. A code version is recorded when the job left a commit its checkout didn't have when it
+    // started — a job that ended on the commit it began on (a plan, a read, a report) produced none. Uncommitted changes the job
+    // left are a separate plain fact, never a blocker and never a reason to drop the commit.
     try {
-      const tree = await cleanTree(job.executionDirectory);
-      if (tree.commitSha !== prepared.before.commitSha) {
-        const snapshot = await snapshots.capture({ directory: job.executionDirectory, key: job.id });
+      const head = await git(job.executionDirectory, ["rev-parse", "HEAD"]);
+      if (head !== prepared.before.commitSha) {
+        const snapshot = await snapshots.capture({ directory: job.executionDirectory, key: job.id, committedOnly: true });
         record(t, `code-version:${job.id}`, "code-version", "Committed output captured before cleanup", { repo: prepared.repo, commitSha: snapshot.commitSha, treeSha: snapshot.treeSha, dirty: false, snapshotReceiptId: snapshot.snapshotReceiptId }, at);
       }
+      if (await git(job.executionDirectory, ["status", "--porcelain", "--untracked-files=all"])) record(t, `ended-uncommitted:${job.id}`, "ended-uncommitted", "Ended with uncommitted changes", { reason: "uncommitted-changes" }, at);
     } catch (e) {
-      if (job.status !== "done" && !String(e?.message).startsWith("Commit all output")) warn("[requests] couldn't read the ended job's checkout:", e?.code ?? e?.message);
-      else if (!String(e?.message).startsWith("Commit all output")) throw e;
-      else {
-        const [head, dirty] = await Promise.all([git(job.executionDirectory, ["rev-parse", "HEAD"]), git(job.executionDirectory, ["status", "--porcelain", "--untracked-files=all"])]);
-        if (dirty || head !== prepared.before.commitSha) record(t, `ended-uncommitted:${job.id}`, "ended-uncommitted", "Ended with uncommitted changes; no code version was recorded", { reason: "uncommitted-or-unavailable-output" }, at);
-      }
+      // A failed or stopped job's checkout may be gone; that is logged, not a reason to lose the end of the work.
+      if (job.status === "done") throw e;
+      warn("[requests] couldn't read the ended job's checkout:", e?.code ?? e?.message);
     }
     record(t, `work-ended:${job.id}`, "work-ended", `Work ended (${job.status})`, { jobId: job.id, childSessionId: job.childSessionID, status: job.status, endedBlocked: !!job.endedBlocked }, at);
     const op = store.resolvePending(t.operationId);

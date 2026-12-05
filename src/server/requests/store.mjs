@@ -8,7 +8,7 @@ import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from
 import { statePath } from "../../shared/paths.mjs";
 import { SLUG_RE } from "../knowledge/identity.mjs";
 import { RequestError, refuse, requireObject, requireString } from "./errors.mjs";
-import { copyStoreBeforeV3, migrateEvidenceToV3 } from "./schema3.mjs";
+import { copyStoreBeforeV3, migrateEvidenceToV3, rebuildJournalV3 } from "./schema3.mjs";
 
 export const REQUEST_SCHEMA_VERSION = 3;
 /** The only kinds of evidence tracking records: plain facts, none of which unlocks, blocks or closes anything. */
@@ -84,7 +84,7 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
       if (version === 2) {
         // Schema 3 keeps plain facts only (see schema3.mjs). One transaction: a failure rolls back and the store stays at 2.
         d.exec("BEGIN IMMEDIATE");
-        try { migrateEvidenceToV3(d, hash); d.exec("PRAGMA user_version=3; COMMIT"); } catch (e) { d.exec("ROLLBACK"); throw e; }
+        try { migrateEvidenceToV3(d, hash); rebuildJournalV3(d); d.exec("PRAGMA user_version=3; COMMIT"); } catch (e) { d.exec("ROLLBACK"); throw e; }
       }
       d.prepare("SELECT revision,cursor_key FROM meta WHERE id=1").get();
       // Additive pilot tables: existing v1 checkpoint stores converge on first
@@ -308,11 +308,20 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
       attempts: { count: Number(get("SELECT COUNT(*) AS n FROM attempt WHERE request_id=?", r.id).n), current: current.map((a) => ({ ...attemptRead(a), jobId: get("SELECT job_id FROM operation WHERE id=?", a.operation_id)?.job_id ?? null, sourceAvailable: true })) },
       sourceAvailable: true };
   }
+  // The timeline holds every fact of a request in the order it was recorded: its revisions, its answers and files, its work and the evidence.
+  function journalItem(j) {
+    if (j.type === "evidence") return evidenceRead(get("SELECT * FROM evidence WHERE id=?", j.item_id));
+    if (j.type === "attempt") return attemptRead(get("SELECT * FROM attempt WHERE id=?", j.item_id));
+    if (j.type === "answer") { const a = get("SELECT * FROM request_answer WHERE id=?", j.item_id); return answerRead(a); }
+    const [requestId, revision] = j.item_id.split("#"), rr = get("SELECT * FROM request_revision WHERE request_id=? AND revision=?", requestId, Number(revision));
+    const span = parse(rr.source_span);
+    return { requestRevision: rr.revision, title: rr.title, objective: rr.objective, quote: span.quote, createdAt: get("SELECT created_at FROM source WHERE message_id=?", span.userMessageId)?.created_at ?? null };
+  }
   function journalPage(r, cursor, limit) {
     const filter = canonical({ channel: "request-journal", request: refOf(r) });
     const p = pageCursor(cursor, filter, limit);
     const rows = all("SELECT * FROM request_journal WHERE request_id=? AND seq>? ORDER BY seq LIMIT ?", r.id, p.last, limit + 1);
-    return { v: 1, projectionRevision: p.revision, asOf: p.asOf, items: rows.slice(0, limit).map((j) => ({ type: j.type, sequence: j.seq, item: j.type === "evidence" ? evidenceRead(get("SELECT * FROM evidence WHERE id=?", j.item_id)) : attemptRead(get("SELECT * FROM attempt WHERE id=?", j.item_id)) })),
+    return { v: 1, projectionRevision: p.revision, asOf: p.asOf, items: rows.slice(0, limit).map((j) => ({ type: j.type, sequence: j.seq, item: journalItem(j) })),
       nextCursor: rows.length > limit ? signCursor({ ...p, v: 1, filter, limit, last: rows[limit - 1].seq }) : null };
   }
   return {
@@ -426,7 +435,9 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
             run("UPDATE request_receipt SET request_id=?,request_revision=? WHERE id=?", r.id, r.revision, id); const d = parse(receipt.data); return { id: d.id, producer: d.producer, kind: d.kind, label: d.label, mime: d.mime, size: d.size, sha256: d.sha256, expiresAt: d.expiresAt, availability: d.availability ?? "available", checkedAt: d.checkedAt ?? null }; });
           const finding = a.findings.map((f) => f.quote).join("\n\n");
           const data = { finding, sources: a.findings.map((f) => ({ sessionId, messageId: source.messageId, partId: f.partId, start: f.start, end: f.end, sourceCreatedAt: source.createdAt, sourceCompletedAt: source.completedAt })), observedAt: source.observedAt, recordedAt: now(), artifacts, coverage: a.coverage };
-          run("INSERT INTO request_answer(id,request_id,request_revision,source_key,data) VALUES (?,?,?,?,?)", mint("ans"), r.id, r.revision, sk, json(data));
+          const answerId = mint("ans");
+          run("INSERT INTO request_answer(id,request_id,request_revision,source_key,data) VALUES (?,?,?,?,?)", answerId, r.id, r.revision, sk, json(data));
+          run("INSERT OR IGNORE INTO request_journal(request_id,type,item_id) VALUES (?,'answer',?)", r.id, answerId);
           run("UPDATE request SET record_revision=record_revision+1,updated_at=? WHERE id=?", now(), r.id);
         }
         run("UPDATE request_extraction SET done=1 WHERE job_key=?", key);
@@ -573,6 +584,7 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
             run("UPDATE request SET revision=?,record_revision=record_revision+1,title=?,objective=?,source_span=?,source_session=?,updated_at=? WHERE id=?", revision, i.title, objective, json(span), s.session_id, now(), id);
           }
           run("INSERT INTO request_revision VALUES (?,?,?,?,?,?)", id, revision, json(span), s.session_id, i.title, objective);
+          run("INSERT OR IGNORE INTO request_journal(request_id,type,item_id) VALUES (?,'revision',?)", id, `${id}#${revision}`);
           labelProject(id, i.project);
           if (clarification) run("UPDATE request_clarification SET request_id=?,request_revision=?,resolver_message_id=?,resolver_span=? WHERE id=? AND request_id IS NULL", id, revision, messageId, json(span), clarification.id);
           return { ...i, requestId: id, requestRevision: revision };
@@ -792,6 +804,7 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
         const id = mint("req");
         run("INSERT INTO request VALUES (?,?,?,?,?,?,?,?,?,?,?)", id, e.id, e.project_slug, 1, 1, title, latest.text, json(span), latest.session_id, latest.created_at, now());
         run("INSERT INTO request_revision VALUES (?,?,?,?,?,?)", id, 1, json(span), latest.session_id, title, latest.text);
+        run("INSERT OR IGNORE INTO request_journal(request_id,type,item_id) VALUES (?,'revision',?)", id, `${id}#1`);
         run("INSERT INTO request_label(request_id,implicit) VALUES (?,1)", id);
         return pick(get("SELECT * FROM request WHERE id=?", id), "an implicit request from the latest human message");
       });

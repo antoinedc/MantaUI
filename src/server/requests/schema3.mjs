@@ -64,3 +64,32 @@ export function migrateEvidenceToV3(d, hash) {
   // The derived delivery phases are dropped; the notification outbox and policies stay as read-only history.
   if (d.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='request_delivery'").get()) d.exec("DELETE FROM request_delivery WHERE kind='projection'");
 }
+
+/**
+ * The timeline holds revisions and answers too. Rebuild each request's journal in time order from what is stored: its revisions (when their
+ * source message was sent), its answers (when recorded) and the journal rows it already had (an attempt with no recorded start takes the
+ * time of the row before it). Ties keep revision, then earlier row, then answer.
+ */
+export function rebuildJournalV3(d) {
+  d.exec("CREATE TABLE IF NOT EXISTS request_journal (seq INTEGER PRIMARY KEY AUTOINCREMENT, request_id TEXT NOT NULL, type TEXT NOT NULL, item_id TEXT NOT NULL, UNIQUE(type,item_id))");
+  const old = d.prepare("SELECT * FROM request_journal ORDER BY seq").all();
+  const insert = d.prepare("INSERT INTO request_journal(request_id,type,item_id) VALUES (?,?,?)");
+  const evidenceAt = d.prepare("SELECT recorded_at FROM evidence WHERE id=?"), attemptAt = d.prepare("SELECT started_at FROM attempt WHERE id=?");
+  const sourceAt = d.prepare("SELECT created_at FROM source WHERE message_id=?");
+  const items = [];
+  const hasAnswers = Boolean(d.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='request_answer'").get()); // the earliest stores had no answers table yet
+  for (const r of d.prepare("SELECT id,created_at FROM request").all()) {
+    const mine = [];
+    let last = r.created_at;
+    old.filter((j) => j.request_id === r.id && ["evidence", "attempt"].includes(j.type)).forEach((j, order) => {
+      last = (j.type === "evidence" ? evidenceAt.get(j.item_id)?.recorded_at : attemptAt.get(j.item_id)?.started_at) ?? last;
+      mine.push({ rank: 1, time: last, order, type: j.type, item: j.item_id });
+    });
+    for (const rr of d.prepare("SELECT revision,source_span FROM request_revision WHERE request_id=?").all(r.id)) mine.push({ rank: 0, time: sourceAt.get(parse(rr.source_span).userMessageId)?.created_at ?? r.created_at, order: rr.revision, type: "revision", item: `${r.id}#${rr.revision}` });
+    for (const a of hasAnswers ? d.prepare("SELECT id,data FROM request_answer WHERE request_id=? ORDER BY seq").all(r.id) : []) mine.push({ rank: 2, time: parse(a.data).recordedAt ?? last, order: 0, type: "answer", item: a.id });
+    mine.sort((x, y) => x.time - y.time || x.rank - y.rank || x.order - y.order);
+    items.push(...mine.map((m) => [r.id, m.type, m.item]));
+  }
+  d.exec("DELETE FROM request_journal");
+  for (const row of items) insert.run(...row);
+}

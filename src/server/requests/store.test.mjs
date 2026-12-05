@@ -490,7 +490,7 @@ function schema2World(t, { copyStore } = {}) {
   const raw = new DatabaseSync(w.path);
   raw.exec("ALTER TABLE attempt DROP COLUMN started_at; CREATE TABLE finding_resolution (finding_id TEXT PRIMARY KEY REFERENCES evidence(id), review_id TEXT NOT NULL REFERENCES evidence(id))");
   const add = (id, attempt, key, kind, summary, payload) => { raw.prepare("INSERT INTO request_journal(request_id,type,item_id) VALUES (?,'evidence',?)").run(h.ref.requestId, id); return raw.prepare("INSERT INTO evidence (id,request_id,request_revision,attempt_id,source_key,input_hash,kind,recorded_at,data) VALUES (?,?,?,?,?,?,?,?,?)")
-    .run(id, h.ref.requestId, 1, attempt, key, "old-hash", kind, 500, JSON.stringify({ summary, payload, sourceCreatedAt: null, sourceCompletedAt: null, observedAt: 500, availability: "available" })); };
+    .run(id, h.ref.requestId, 1, attempt, key, "old-hash", kind, 1_500, JSON.stringify({ summary, payload, sourceCreatedAt: null, sourceCompletedAt: null, observedAt: 1_500, availability: "available" })); };
   add("ev_rev", dev.attemptId, "revision:job1", "revision", "Committed output captured before cleanup", { commitSha: "c".repeat(40), treeSha: "t".repeat(40), dirty: false });
   add("ev_find1", checker.attemptId, "review-finding:job2:0", "finding", "Sort is wrong", { revisionEvidenceId: "ev_rev", text: "Sort is wrong" });
   add("ev_find2", checker.attemptId, "review-finding:job2:1", "finding", "Header misaligned", { revisionEvidenceId: "ev_rev", text: "Header misaligned" });
@@ -504,6 +504,7 @@ function schema2World(t, { copyStore } = {}) {
   add("ev_nomination", checker.attemptId, "review-nomination:x", "milestone", "Review submitted; waiting for its final clean-tree check", { verdict: "approved" });
   add("ev_noversion", dev.attemptId, "revision-unavailable:job5", "milestone", "Output isn't a clean committed snapshot; no code version was recorded", { reason: "uncommitted-or-unavailable-output" });
   add("ev_end", dev.attemptId, "terminal:job1", "terminal", "Execution ended; this alone does not establish delivery", { jobId: "job1", status: "done" });
+  raw.prepare("INSERT INTO request_answer(id,request_id,request_revision,source_key,data) VALUES ('ans_old',?,1,'old-answer',?)").run(h.ref.requestId, JSON.stringify({ finding: "Sorted", sources: [], observedAt: 1, recordedAt: 1_600, artifacts: [], coverage: "answer" }));
   raw.exec("INSERT INTO evidence_ref VALUES ('ev_find1','ev_rev'),('ev_review1','ev_rev'),('ev_review1','ev_find1'),('ev_review2','ev_rev2'),('ev_review2','ev_find1')");
   raw.exec("INSERT INTO finding_resolution VALUES ('ev_find1','ev_review2')");
   raw.exec("CREATE TABLE IF NOT EXISTS request_delivery (kind TEXT NOT NULL,id TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(kind,id))");
@@ -529,10 +530,15 @@ test("schema 3 converts every old kind of evidence to a plain fact, keeps the re
   for (const id of ["ev_build", "ev_deploy", "ev_plan", "ev_verify", "ev_nomination"]) assert.equal(by[id].kind, "legacy", id);
   assert.equal(by.ev_deploy.payload.legacyKind, "deployment");
   assert.deepEqual(by.ev_deploy.payload.original.payload, { environment: "test" }, "the original record is kept read-only");
+  // The timeline also carries the request's revision and its answer, in time order: ask first, answer last, the work between.
+  const all = s.readEvidence({ request: h.ref, limit: 50 }).items;
+  assert.deepEqual([all[0].type, all.at(-1).type], ["revision", "answer"]);
+  assert.equal(all.filter((i) => i.type === "revision").length, 1);
+  assert.equal(all.at(-1).item.finding, "Sorted");
   assert.equal(by.ev_noversion.kind, "ended-uncommitted");
   assert.equal(by.ev_end.kind, "work-ended");
   // The store was opened for real: new work still works, the old row can be re-recorded idempotently (its hash was recomputed).
-  const again = s.recordEvidence({ request: h.ref, requestRevision: 1, attemptId: by.ev_rev.attemptId, sourceKey: "code-version:job1", kind: "code-version", summary: "Committed output captured before cleanup", observedAt: 500, payload: { commitSha: "c".repeat(40), treeSha: "t".repeat(40), dirty: false } });
+  const again = s.recordEvidence({ request: h.ref, requestRevision: 1, attemptId: by.ev_rev.attemptId, sourceKey: "code-version:job1", kind: "code-version", summary: "Committed output captured before cleanup", observedAt: 1_500, payload: { commitSha: "c".repeat(40), treeSha: "t".repeat(40), dirty: false } });
   assert.equal(again.id, "ev_rev");
   const check = new DatabaseSync(w.path, { readOnly: true });
   assert.equal(check.prepare("PRAGMA user_version").get().user_version, 3);
@@ -577,4 +583,29 @@ test("the real safety copy is refused when the disk has too little room, and lea
   assert.throws(() => s.readList({}), { code: "tracking_unavailable", message: /only 10 bytes free/ });
   s.close();
   assert.deepEqual(readdirSync(join(w.path, "..")).filter((n) => n.includes("pre-v3")), []);
+});
+
+test("the timeline pages a request's revisions, answers and work together, in the order they were recorded", (t) => {
+  const { store: s } = world(t);
+  s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true });
+  const h = human(s, "human-1", "Make the table sortable");
+  const op = reserve(s, h, "any-agent");
+  evidence(s, h, op, "code-version", "v1", { commitSha: "a".repeat(40), treeSha: "1".repeat(40) });
+  s.saveAnswers({ key: "answer-1", sessionId: "lead", source: { messageId: "reply-1", createdAt: 1_000, completedAt: 1_001, observedAt: 1_002 },
+    answers: [{ request: h.ref, requestRevision: 1, receiptIds: [], coverage: "answer", findings: [{ partId: "p1", start: 0, end: 5, quote: "Sorted" }] }] });
+  const text = "Make it descending too";
+  s.reserveHuman({ sessionId: "lead", messageId: "human-2", text, createdAt: 2_000 }); s.delivered({ sessionId: "lead", messageId: "human-2", origin: "user" });
+  s.classify({ sessionId: "lead", messageId: "human-2", intents: [{ kind: "revise", requestId: h.ref.requestId, title: "Sort both ways", span: { start: 0, end: text.length, quote: text } }] });
+  s.recordEvidence({ request: h.ref, requestRevision: 2, sourceKey: "report-2", kind: "report", summary: "Both ways", payload: { text: "Both ways", label: "ok", refersTo: [] }, observedAt: 3_000 });
+  const page = (cursor) => s.readEvidence({ request: h.ref, limit: 2, cursor });
+  const seen = []; let next = null;
+  do { const p = page(next); seen.push(...p.items); next = p.nextCursor; } while (next);
+  assert.deepEqual(seen.map((i) => i.type), ["revision", "attempt", "evidence", "answer", "revision", "evidence"], "paged two at a time, nothing lost or repeated");
+  assert.deepEqual(seen.map((i) => i.sequence), [...seen.map((i) => i.sequence)].sort((a, b) => a - b));
+  assert.deepEqual([seen[0].item.requestRevision, seen[0].item.title, seen[0].item.quote, seen[0].item.createdAt], [1, "Make the table sortable", "Make the table sortable", 1_000]);
+  assert.deepEqual([seen[3].item.finding, seen[3].item.requestRevision], ["Sorted", 1]);
+  assert.deepEqual([seen[4].item.requestRevision, seen[4].item.title, seen[4].item.createdAt], [2, "Sort both ways", 2_000]);
+  assert.equal(seen[1].item.agent, "any-agent");
+  // Answer history is unchanged and still its own read.
+  assert.equal(s.readHistory({ request: h.ref }).items.length, 1);
 });

@@ -28,10 +28,11 @@ export function createSnapshots({ root = statePath("requests", "snapshots"), jou
     await git(directory, ["worktree", "add", "--detach", dest, commitSha]);
     return cleanTree(dest);
   }
-  async function capture({ directory, key }) {
+  // `committedOnly`: pin the checkout's HEAD commit without requiring the working tree to be clean (the copy is still checked clean).
+  async function capture({ directory, key, committedOnly = false }) {
     const previous = journal.get("snapshot", key);
     if (previous) { await validate(previous); return previous; }
-    const tree = await cleanTree(directory);
+    const tree = committedOnly ? { commitSha: await git(directory, ["rev-parse", "HEAD"]), treeSha: await git(directory, ["rev-parse", "HEAD^{tree}"]), dirty: false } : await cleanTree(directory);
     const dest = join(root, keyHash(`snapshot:${key}`));
     const copied = await copy(directory, dest, tree.commitSha);
     if (copied.treeSha !== tree.treeSha) throw new Error("The captured output tree changed");

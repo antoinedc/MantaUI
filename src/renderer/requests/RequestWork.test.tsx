@@ -43,11 +43,13 @@ it("a report without a label is shown by its first line; no work, no work line; 
   expect(h.text()).toContain("Couldn't confirm this started. Manta is checking; it hasn't started another");
 });
 
-it("Details lists the recorded work as one timeline; reports keep their words, long ones fold, earlier records stay read-only, and no test-target or verification control exists", async () => {
+it("Details lists the request's revisions, answers and recorded work as one timeline; reports keep their words, long ones fold, earlier records stay read-only, and no test-target or verification control exists", async () => {
   const long = `${"The sort order looks wrong on small screens. ".repeat(8)}`;
   const items = [
+    { type: "revision", sequence: 0, item: { requestRevision: 1, title: "Make the table sortable", objective: "Make the table sortable", quote: "Make the table sortable", createdAt: 1800000000000 } },
     { type: "attempt", sequence: 1, item: { attemptId: "att_1", requestRevision: 1, agent: "Dev", status: "terminal", startedAt: 1800000000100 } },
     { type: "evidence", sequence: 2, item: { id: "ev_v", requestRevision: 1, kind: "code-version", agent: "Dev", recordedAt: 1800000000200, summary: "Committed output captured before cleanup", payload: { commitSha: "abcdef0123456789" } } },
+    { type: "answer", sequence: 2.5, item: { id: "ans_1", requestRevision: 1, finding: "Sorted both ways", recordedAt: 1800000000250, artifacts: [{ id: "rcp_1", label: "rows.csv" }, { id: "rcp_2", label: "table.html" }] } },
     { type: "evidence", sequence: 3, item: { id: "ev_r", requestRevision: 1, kind: "report", agent: "qa-bot", recordedAt: 1800000000300, summary: "Short note", payload: { text: "Short note", label: "changes required", agent: "qa-bot", startedFromCodeVersion: true, checkoutUnchanged: true, refersTo: [] } } },
     { type: "evidence", sequence: 4, item: { id: "ev_long", requestRevision: 1, kind: "report", agent: "qa-bot", recordedAt: 1800000000400, summary: long.slice(0, 60), payload: { text: long, label: null, agent: "qa-bot", startedFromCodeVersion: null, checkoutUnchanged: false, refersTo: ["ev_r"] } } },
     { type: "evidence", sequence: 5, item: { id: "ev_end", requestRevision: 1, kind: "work-ended", agent: "Dev", recordedAt: 1800000000500, summary: "Work ended (done)", payload: { status: "done" } } },
@@ -74,7 +76,12 @@ it("Details lists the recorded work as one timeline; reports keep their words, l
   expect(folded).toBeTruthy();
   expect(folded.querySelector("p")?.textContent).toBe(long);
   const entries = [...document.querySelectorAll("[data-kind]")].map((e) => e.getAttribute("data-kind"));
-  expect(entries).toEqual(["attempt", "code-version", "report", "report", "work-ended", "legacy"]);
+  expect(entries).toEqual(["revision", "attempt", "code-version", "answer", "report", "report", "work-ended", "legacy"]);
+  expect(text).toContain("Asked");
+  expect(document.querySelector('[data-kind="revision"] p')?.textContent).toBe("Make the table sortable");
+  expect(document.querySelector('[data-kind="answer"]')?.textContent).toContain("Sorted both ways");
+  expect(document.querySelector('[data-kind="answer"]')?.textContent).toContain("Files: rows.csv, table.html");
+  expect(document.querySelector('[data-kind="answer"] button')).toBeNull();
   const buttons = [...document.querySelectorAll("button")].map((b) => b.textContent);
   expect(buttons.some((b) => /test target|verification/i.test(b ?? ""))).toBe(false);
 });
