@@ -989,20 +989,21 @@ export async function readShellOutput({ shellID, cursor = 0, directory }) {
 
 /**
  * The commands OpenCode lists as running for a folder: `GET /api/shell?location[directory]=<dir>` ("Exited commands are not included").
- * The list is per FOLDER, not per session; each entry carries `metadata.sessionID` of the session whose `shell` tool started it. A plain
- * request, not the typed client: the part the caller needs (`metadata`) is read from the response as OpenCode sends it.
- * Throws on a failed request or a body that is not a list, so a caller never reads "nothing running" from a failure.
+ * The list is per FOLDER, not per session; each entry carries `metadata.sessionID` of the session whose `shell` tool started it (the pinned
+ * 2.0.30 binary was probed: docs/superpowers/specs/2026-12-05-honest-trials-job-ends-guidance.opencode-check.md).
+ * Throws on a failed request or an answer that is not a list, so a caller never reads "nothing running" from a failure.
  * @param {{ directory: string, timeoutMs?: number }} a
  * @returns {Promise<{ id: string|null, status: string|null, command: string, sessionID: string|null, startedAt: number|null }[]>}
  */
 export async function listRunningShells({ directory, timeoutMs = 4000 }) {
   if (typeof directory !== "string" || directory === "") throw new Error("listRunningShells: directory required");
-  const url = new URL(apiUrl("/api/shell"));
-  url.searchParams.set("location[directory]", directory);
-  const res = await ocFetch(url.toString(), { method: "GET", signal: AbortSignal.timeout(timeoutMs) });
-  if (!res.ok) throw new Error(`opencode shell list ${res.status}`);
-  const body = await res.json();
-  if (!Array.isArray(body?.data)) throw new Error("opencode shell list: unexpected answer");
+  const body = await ocCall("listRunningShells", (c, o) => c.shell.list({ location: { directory } }, o), {
+    signal: AbortSignal.timeout(timeoutMs),
+    onHttpError: (f) => {
+      throw plainError("listRunningShells", f);
+    },
+  });
+  if (!Array.isArray(body?.data)) throw new Error("opencode listRunningShells: unexpected answer");
   return body.data.map((s) => ({
     id: typeof s?.id === "string" ? s.id : null,
     status: typeof s?.status === "string" ? s.status : null,
