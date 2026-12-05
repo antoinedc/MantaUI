@@ -1,9 +1,10 @@
 # Honest agent trials, honest job ends, a smaller guidance file — spec
 
-Status: draft 3, for @product-designer (text on Fleet's ended row and Details, §8), then @dev and @reviewer. Written from main at `b9a2a3fb` (the
-brief's facts were checked on `78a3235c`; re-verified here). **Decided (2026-12-05, founder):** the answers to draft 1's six open questions are
-recorded in §0 and folded into the stories below; nothing in this spec waits on the user any more. Still open, but for the build, not the
-user: the OpenCode sandbox check (§7) and the dependency on the no-team-defaults router classes (Part A).
+Status: draft 4, for @dev and @reviewer (no @product-designer step, §0.7). Written from main at `b9a2a3fb` (the brief's facts were checked
+on `78a3235c`; re-verified here). **Decided (2026-12-05, founder):** the answers to draft 1's six open questions and the decision to skip the
+design step are recorded in §0 and folded into the stories below; nothing in this spec waits on the user any more. The build starts only
+after the no-team-specific-defaults build (branch `build-no-team-specific-defaults`) is merged to main (§12). Still open, but for the build,
+not the user: the OpenCode sandbox check (§7).
 
 Builds on:
 - `docs/superpowers/specs/2026-12-05-request-tracking-without-workflow.md`: tracking records facts, never a workflow; agents write
@@ -34,7 +35,7 @@ Outside evidence (fetched 2026-12-05; saved to the research library as "Agent ha
 
 ## 0. Decisions (2026-12-05, founder)
 
-Each answer is the option draft 1 recommended.
+Answers 1–6 are the options draft 1 recommended; 7 was added by the founder afterwards.
 
 1. **The agent's own one-liner shows to the user only in Fleet's ended row** (it replaces the box's own sentence there, such as "Its report
    is in the chat that asked."), as well as in the lead's result. It is **not** shown on the chat's task card (corrected by the founder,
@@ -46,6 +47,9 @@ Each answer is the option draft 1 recommended.
 4. **No list of commands and exit codes as job facts** for now; revisit if the B measurement shows leads still re-checking (§7).
 5. **Guidance budget: 28 KiB** (28,672 bytes).
 6. **The grader's counts are not shown on the Architect's proposal card.** They are on the change record and in the lead's report only.
+7. **No @product-designer step for this spec.** Fleet will be redesigned later, once all the data parts are done. @dev builds the Fleet
+   ended-row change directly on the existing row layout and its existing truncation: the agent's one-liner replaces the box's sentence, the
+   "still running" fact is a short extra line, and the badge word is "Ended". No new layout, component or mockup.
 
 ## 1. Problem
 
@@ -85,8 +89,8 @@ every box.
 
 ## 2. Appetite
 
-**Judgement call:** three small PRs, one per part, ~2 + 2 + 1.5 engineering days; Part A after the no-team-defaults router classes land.
-Designer: a couple of hours for the text on Fleet's ended row and Details (§0.1, §0.2); the chat's task card only changes its badge word.
+**Judgement call:** three small PRs, one per part, ~2 + 2 + 1.5 engineering days, all after the no-team-defaults build is merged (§12).
+No design step (§0.7): the Fleet text changes reuse the existing row layout; the chat's task card only changes its badge word.
 
 That rules out:
 - any new control, setting, screen or step for the user (none was approved; the only user-visible changes are the two text changes the founder
@@ -318,18 +322,20 @@ changed sections are replaced in place, the "Shared auth module" section is remo
 
 ## 8. Design
 
-@product-designer draws, in `docs/screens/fleet/`: Fleet's ended row and Details with "Ended", the agent's own
-line in place of the box's sentence, and the "still running" fact (§0.1, §0.2). The chat's task result card is not redrawn: it only shows
-"Ended" instead of "Done" through the shared badge word, with no line and no "still running" fact. The Architect
+No design step and no mockup (§0.7); Fleet is redesigned later, once all the data parts are done. @dev changes Fleet's ended row (and
+Details, which shows the same text) on the existing row layout and its existing truncation: the agent's one-liner takes the place of the box's
+own sentence, the "still running" fact is a short extra line under it, and the badge word for a normal end is "Ended" (§0.1, §0.2). The chat's
+task result card only shows "Ended" instead of "Done" through the shared badge word, with no line and no "still running" fact. The Architect
 proposal card does not change (§0.6). Text-only changes on existing components; no web-guidance guide applies (no new markup or interaction).
 
 ## 9. Open questions
 
-None for the user: draft 1's six questions were answered on 2026-12-05 and are recorded in §0. Two items stay open for the build:
+None for the user: draft 1's six questions were answered on 2026-12-05 and are recorded in §0 (with the no-design-step decision, §0.7).
+The whole build waits for the no-team-specific-defaults build to be merged to main (§12). Two items stay open for the build:
 - **OpenCode shell list on the pin** (blocking for Part B only): the `[NEEDS CLARIFICATION]` in §7, settled by the 30-minute sandbox spike
   before B is built. Recommendation: run it first; if the pin doesn't list the shell, fall back to the liveness tracker's running-tool set.
-- **Router classes from the no-team-defaults spec** (blocking for Part A only): the grader needs them. Recommendation: build B and C first,
-  A once those classes are merged.
+- **Router classes from the no-team-defaults spec** (Part A): the grader needs them; they arrive with that build, which this whole build
+  already waits for (§12).
 
 ## 10. Libraries considered
 
@@ -355,7 +361,11 @@ None for the user: draft 1's six questions were answered on 2026-12-05 and are r
   more; (C) the shipped guidance stays under 28 KiB with one home per fact.
 - **Must keep:** no new control or step for the user; tracking stays facts-only; no fixed model id, no test that greps text; jobs end exactly
   when they do today; upgrades automatic via the guidance sync and `GUIDANCE.history`; trials never refused by the background budget.
-- **Decisions:** §0 (founder, 2026-12-05).
+- **Decisions:** §0 (founder, 2026-12-05), including no @product-designer step (§0.7): @dev builds the Fleet ended-row change directly on
+  the existing row layout and truncation.
+- **Starts after:** the no-team-specific-defaults build (branch `build-no-team-specific-defaults`) is merged to main. All three parts overlap
+  with it (A: the router classes the grader uses; B: the job-end, outcome and Fleet code it also touches; C: the shipped guidance it also
+  edits), so build from main after that merge, not before.
 - **Acceptance criteria:** US-A1…A6, US-B1…B6, US-C1…C3; FR-A01…A07, FR-B01…B05, FR-C01…C03.
 - **Accepted limits:** §3.
 - **Spec:** `docs/superpowers/specs/2026-12-05-honest-trials-job-ends-guidance.md`.
