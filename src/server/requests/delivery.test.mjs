@@ -440,6 +440,18 @@ test("a task that starts in a folder with no repository, or a repository with no
   assert.equal(versions(), 2);
 });
 
+test("a job that ended with no recorded launch records nothing, refuses nothing, and its operation is settled as never started", async (t) => {
+  const w = await world(t); w.classify();
+  const lost = await w.delivery.dispatch({ tool: "agent_handoff", input: w.body, launch: async () => { currentRequestLaunch().beginLaunch(); throw new Error("died before the job was bound"); } });
+  assert.equal(lost.code, "START_UNKNOWN");
+  const op = w.store.resolvePending(lost.operationId);
+  const job = { id: op.jobId, childSessionID: op.childSessionId, requestTracking: { operationId: op.operationId, attemptId: op.attemptId, request: op.request }, status: "failed" };
+  await assert.doesNotReject(w.delivery.afterJobEnded(job));
+  assert.equal(w.store.resolvePending(op.operationId).status, "never_started");
+  assert.equal(w.delivery.journal.rows("terminal").length, 0, "no end was recorded for work that never began");
+  await assert.doesNotReject(w.delivery.afterJobEnded(job), "and again");
+});
+
 // A repository whose files include a symlink (CLAUDE.md -> AGENTS.md is the common one) and a submodule entry.
 async function repoWithLinks(w, name) {
   const dir = await repo(w, name);
