@@ -23,11 +23,13 @@ import { FleetDetails, type DetailsItem } from "./FleetDetails";
 import { AgentWho, EndedRow, EndedSection, TaskGroupView, TaskRow } from "./FleetRows";
 import { StopTaskDialog } from "./StopTaskDialog";
 import { ProjectsView } from "./FleetProjects";
-import { buildProjectsOverview, fallbackAgentName, fleetHeaderCounts, groupTasks, isTaskRow, needsTop, readBanner, readFleetBy, resumeBlockedReason, rowKey, saveFleetBy, type FleetBy } from "./fleetView";
+import { buildProjectsOverview, decisionsCard, fallbackAgentName, fleetHeaderCounts, groupTasks, isTaskRow, needsTop, readBanner, readFleetBy, resumeBlockedReason, rowKey, saveFleetBy, type FleetBy } from "./fleetView";
 import { useAfter, type AgentsRead } from "./useAgentsRead";
 import { useOpenTask } from "./useOpenTask";
 import { AgentBadge } from "../AgentBadge";
-import { RequestsSection, trackedJobIds, useFleetRequests } from "../requests/RequestsSection";
+import { currentFleetRequests, useFleetRequests } from "../requests/fleetRequests";
+import { canOpenArtifact } from "../requests/ResultActions";
+import { selectProjectOutcomes, usableSummary } from "./fleetOutcomes";
 
 const SKELETON_DELAY_MS = 150;
 
@@ -92,7 +94,6 @@ export function FleetPage({
   const offline = useBoxOffline();
   const jobs = useStore((s) => s.jobs);
   const projects = useStore((s) => s.projects);
-  const requests = useFleetRequests();
   useClockTick(AGE_TICK_MS);
   const now = nowMs();
   const slow = useAfter(tasks.loading, SKELETON_DELAY_MS);
@@ -103,6 +104,8 @@ export function FleetPage({
     setByState(next);
     saveFleetBy(next);
   };
+  // the request read only feeds Projects' outcome sentences: the Agents view makes none
+  const requests = useFleetRequests(by === "projects");
   const [detailId, setDetailId] = useState<string | null>(null);
   const [stopTarget, setStopTarget] = useState<FleetTask | null>(null);
   const [actionBusy, setActionBusy] = useState<string | null>(null);
@@ -110,13 +113,7 @@ export function FleetPage({
   const [announce, setAnnounce] = useState("");
   const detailRef = useRef<HTMLDivElement>(null);
 
-  const linkedJobs = trackedJobIds(requests.data?.requests ?? []);
-  const knownRequests = new Set((requests.data?.requests ?? []).map((r) => `${r.request.projectSlug}:${r.request.requestId}`));
-  for (const job of Object.values(jobs)) {
-    const tracking = (job as typeof job & { requestTracking?: { request: { projectSlug: string; requestId: string } } }).requestTracking;
-    if (tracking && knownRequests.has(`${tracking.request.projectSlug}:${tracking.request.requestId}`)) linkedJobs.add(job.id);
-  }
-  const data = tasks.data && linkedJobs.size ? { ...tasks.data, running: tasks.data.running.filter((t) => !linkedJobs.has(t.jobId)), ended: tasks.data.ended.filter((t) => !linkedJobs.has(t.jobId)) } : tasks.data;
+  const data = tasks.data;
   const infoOf = (slug: string) => agents?.find((a) => a.slug === slug);
   const agentName = (slug: string) => infoOf(slug)?.name || fallbackAgentName(slug);
   const chatNameOf = (sessionId: string | null): string | null => {
@@ -215,6 +212,12 @@ export function FleetPage({
   // Projects, on a box that sends `projects`: the director's overview (FleetProjects.tsx). An older box, and the Agents view, keep today's rows.
   const overview = data && by === "projects" ? buildProjectsOverview({ tasks: data, needs: needs.data, agentName }) : null;
   const top = overview ? null : needsTop(needs.data, agentName);
+  // Projects: the decisions card (from Needs you alone) and at most one request outcome per project with a block. Neither grows with the number of requests.
+  const projectNameOf = (slug: string | null) => (slug ? data?.projects?.find((p) => p.slug === slug)?.name ?? null : null);
+  const decisions = overview ? decisionsCard(needs.data, agentName, projectNameOf, now) : null;
+  const outcomes = overview
+    ? selectProjectOutcomes({ rows: currentFleetRequests(requests), now, summaries: new Map(overview.sections.map((s) => [s.slug, usableSummary(s.summary)])), canLink: canOpenArtifact })
+    : new Map();
   const groups = data && !overview ? groupTasks(data.running, by, agentName) : [];
   const counts = data ? (overview ? overview.header : fleetHeaderCounts(data.running)) : "";
 
@@ -271,7 +274,6 @@ export function FleetPage({
       <div className="flex min-h-0 flex-1 [container-type:inline-size]">
         <div className={`min-w-0 flex-1 overflow-y-auto ${detail ? "[@container(max-width:719px)]:hidden" : ""}`}>
           <div data-testid="fleet-column" className="mx-auto w-full max-w-[960px] px-4 pb-10 pt-6 [container-type:inline-size] [@container(min-width:640px)]:px-6">
-            <RequestsSection read={requests} projects={data?.projects} />
             {banner && <ReadBannerView banner={banner} testId="fleet-banner" onAction={() => void tasks.reload()} />}
             {tasks.loading ? (
               slow ? (
@@ -305,7 +307,7 @@ export function FleetPage({
                 )}
 
                 {overview ? (
-                  <ProjectsView overview={overview} now={now} offline={offline} infoOf={infoOf} canOpen={canOpen} busyId={busyId} onDetails={setDetailId} onOpen={(row) => void openRow(row)} onOpenNeeds={onOpenNeeds} onRefreshSummary={canRefreshSummary ? refreshSummary : undefined} />
+                  <ProjectsView overview={overview} now={now} offline={offline} infoOf={infoOf} canOpen={canOpen} busyId={busyId} onDetails={setDetailId} onOpen={(row) => void openRow(row)} onOpenNeeds={onOpenNeeds} decisions={decisions} outcomes={outcomes} onRefreshSummary={canRefreshSummary ? refreshSummary : undefined} />
                 ) : (
                   <>
                   {data.running.length > 0 ? (

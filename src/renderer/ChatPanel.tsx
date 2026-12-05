@@ -114,7 +114,6 @@ import { RoutineRunContext, type RoutineRunBinding, type RoutineRunContextValue 
 import { RoutineReportCard, RoutineRunBar, routineHeaderChrome } from "./RoutineRunParts";
 import { hasReportView } from "./routinesData";
 import { SessionHeader } from "./SessionHeader";
-import { RequestChatStatus, RequestsChatBoundary } from "./requests/RequestsChat";
 import { ConvertToRoutineModal, followupFromJob } from "./ConvertToRoutineModal";
 import { Modal } from "./Modal";
 import { ConnectGithubPanel } from "./ConnectGithub";
@@ -857,9 +856,6 @@ export function ChatPanel({
   // The nested read-only view of a previous session (and a background job's
   // session) shows history only: no cards, no composer, no session menu.
   const viewOnly = !!jobOwnership || !!readOnlyView;
-  // The lead's own Manta conversation is led too; specialist home chats are
-  // not. The enrollment endpoint remains authoritative for live/internal scope.
-  const requestsEligible = !viewOnly && !routineRun && !!tmuxSession && (!agentChat || agentList?.some((a) => a.slug === agentChat.slug && a.role === "lead") === true);
   // Manta's "this might deserve an agent" offers for this chat: read from the box on open, on every reconnect and on the bus hint
   const suggestions = useAgentSuggestions(sessionId, isActive, !viewOnly);
 
@@ -3609,7 +3605,6 @@ export function ChatPanel({
 
   return (
     <RoutineRunContext.Provider value={routineCtx}>
-    <RequestsChatBoundary sessionId={sessionId} active={isActive} eligible={requestsEligible}>
     <div
       className="h-full w-full flex flex-col bg-bg font-sans text-prose relative"
       onDragEnter={onPanelDragEnter}
@@ -3718,7 +3713,6 @@ export function ChatPanel({
         onEnsureShipPreview={() => void ensureShipPreview()}
       />
       {routineRun && <RoutineRunBar binding={routineRun} />}
-      {requestsEligible && <RequestChatStatus sessionId={sessionId} messages={messages} active={isActive} />}
 
       {/* The transcript region owns its own positioning context so the
           jump-to-latest button floats at the BOTTOM OF THE TRANSCRIPT — above
@@ -3886,7 +3880,6 @@ export function ChatPanel({
         }}
       />
     </div>
-    </RequestsChatBoundary>
     </RoutineRunContext.Provider>
   );
 }

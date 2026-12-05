@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { createServer, request as httpsRequest } from "node:https";
 import { Readable } from "node:stream";
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { resolve, join, extname } from "node:path";
@@ -153,12 +154,16 @@ export async function realServer(root, { generate: generateOverride } = {}) {
       await human("msg_ask", ASK);
       assert(store.enrollment("ses_chat")?.enabled);
       await human("msg_csv", EXPORT);
-      await answer("answer_v1", "msg_ask", "Open the private interactive table.", "table.html", HTML(1));
+      // A milestone report is filed BEFORE the answers, so it is older than both: Fleet's one sentence for the project is always an answer's.
+      const asked = service.conversation({ sessionId: "ses_chat" }).requests.find((r) => r.source.span.userMessageId === "msg_ask");
+      time += 100;
+      store.recordEvidence({ request: asked.request, requestRevision: 1, sourceKey: "fixture-capture-milestone", kind: "report", summary: "Captured private mockup snapshot", payload: { text: "Captured private mockup snapshot", label: null, agent: null, codeVersionId: null, refersTo: [], sha256: createHash("sha256").update(HTML(1)).digest("hex") }, observedAt: time });
+      // The CSV answer is reported first, so the mockup's answer is the newest: Fleet's one sentence for the project is the mockup's.
       await answer("answer_csv", "msg_csv", FINDING, "rows.csv", CSV_BYTES);
+      await answer("answer_v1", "msg_ask", "Open the private interactive table.", "table.html", HTML(1));
       const rows = service.conversation({ sessionId: "ses_chat" }).requests;
       assert.equal(rows.length, 2); assert(rows.every((r) => r.currentAnswer));
       const mockup = rows.find((r) => r.source.span.userMessageId === "msg_ask");
-      store.recordEvidence({ request: mockup.request, requestRevision: 1, sourceKey: "fixture-capture-milestone", kind: "report", summary: "Captured private mockup snapshot", payload: { text: "Captured private mockup snapshot", label: null, agent: null, codeVersionId: null, refersTo: [], sha256: mockup.currentAnswer.artifacts[0].sha256 }, observedAt: time });
       return rows;
     },
     async revise() { await human("msg_revised", REVISE); },
