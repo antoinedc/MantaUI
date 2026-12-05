@@ -241,6 +241,7 @@ import { createAgentTrials, projectCheckoutCandidates, TRIAL_PROGRESS_PREFIX, tr
 import { createAgentLearning, createLearningStore, createUserCommitReader } from "./agentLearning.mjs";
 import { createAgentSuggestions, createSuggestionStore } from "./agentSuggestions.mjs";
 import { checkLearnedRule } from "./agentScriptReview.mjs";
+import { gradeRun } from "./agentTrialGrader.mjs";
 import { createCheckModelResolver } from "./checkModel.mjs";
 import { scanSymlinks as scanTrialSymlinks } from "./knowledge/trial.mjs";
 import { createSecretScanner } from "./knowledge/secretScan.mjs";
@@ -2595,6 +2596,8 @@ const agentTrials = createAgentTrials({
   },
   scanSymlinks: scanTrialSymlinks,
   redact: (text) => trialScanner.redact(text),
+  // the independent grader of every finished run (a strength from the router, another model than the Architect round's and the run's when there is one)
+  grade: (a) => gradeRun({ run: oc.runSynchronousSession, resolveModel: resolveCheckModel, directory: homedir(), ...a }),
   // "Trial running · case 2 of 3" on the Architect's task card while a case runs; cleared when the trial ends
   progress: (jobId, label) => delegateEngine.setJobLabel(jobId, label, { clearPrefix: TRIAL_PROGRESS_PREFIX }),
 });

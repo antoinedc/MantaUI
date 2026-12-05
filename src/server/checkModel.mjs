@@ -16,7 +16,7 @@ const refOf = (ref) => {
  * @param {{ resolveForClass: (taskClass: string, opts: { excludeEndpointKeys: string[] }) => Promise<object|null> }} deps
  *   `resolveForClass` is `resolveModelForClass` (backgroundModelRunner.mjs) with the box's config reader: a `{ providerID, modelID|id }`,
  *   null, or a verdict `{ ok: false, code }`.
- * @returns {(a: { taskClass: string, excludeModel?: string|null }) => Promise<string|null>} `"provider/model"`, or null
+ * @returns {(a: { taskClass: string, excludeModel?: string|string[]|null }) => Promise<string|null>} `"provider/model"`, or null
  */
 export function createCheckModelResolver({ resolveForClass, log = console }) {
   const attempt = async (taskClass, excludeEndpointKeys) => {
@@ -31,11 +31,12 @@ export function createCheckModelResolver({ resolveForClass, log = console }) {
     const modelID = r.modelID ?? r.id;
     return typeof r.providerID === "string" && r.providerID && typeof modelID === "string" && modelID ? `${r.providerID}/${modelID}` : null;
   };
+  // `excludeModel`: one "provider/model" or a list of them (a check of a trial run avoids the Architect round's model AND the run's own)
   return async function resolveCheckModel({ taskClass, excludeModel = null }) {
-    const key = endpointKey(refOf(typeof excludeModel === "string" ? excludeModel.trim() : null));
-    if (key) {
-      const other = await attempt(taskClass, [key]);
-      if (other && other !== key) return other;
+    const keys = [...new Set((Array.isArray(excludeModel) ? excludeModel : [excludeModel]).map((m) => endpointKey(refOf(typeof m === "string" ? m.trim() : null))).filter(Boolean))];
+    if (keys.length > 0) {
+      const other = await attempt(taskClass, keys);
+      if (other && !keys.includes(endpointKey(refOf(other)))) return other;
     }
     return attempt(taskClass, []);
   };

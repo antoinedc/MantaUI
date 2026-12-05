@@ -40,6 +40,7 @@ import { agentOfDirectory, buildAgentConversations } from "./agentConversations.
 import { WORKTREE_AGENT_GRANTS, CAP_ERROR, rootJobOf, countsTowardCap, MAX_RUNNING_JOBS } from "./delegate.mjs";
 import { recentEndedOf, shapeFleetProjects, shapeFleetTasks } from "./agentsFleetTasks.mjs";
 import { jobModelOf } from "./jobModel.mjs";
+import { rateText } from "./agentTrialGrader.mjs";
 import { stepsOf } from "./jobProgressView.mjs";
 import { displayTitle } from "./jobTitle.mjs";
 import { readsCommons, modeOrPrivate } from "./knowledge/sharing.mjs";
@@ -981,6 +982,18 @@ const MECHANICS = [
 ].join("\n");
 
 /** " Based on: <topic> (N sources, saved D days ago); …." — what the fit check rested on, so the user sees it; "" for an older record. */
+/**
+ * What the independent grader found, for the lead's result: both arms' met checks of the trial the proposal used (an update is compared with the
+ * agent as it is). The server's counts only; "better" is not claimed — at two or three runs a side no count can show it.
+ */
+function trialSentence(rec) {
+  const c = rec?.trial?.comparison;
+  if (!c?.draft) return "";
+  const draft = `the draft met ${rateText(c.draft)} graded checks`;
+  if (!c.live) return ` Test runs: ${draft} (graded by an independent model).`;
+  return ` Test runs: ${draft}; the agent as it is met ${rateText(c.live)} (graded by an independent model).`;
+}
+
 function basisSentence(rec) {
   const basis = Array.isArray(rec?.basis) ? rec.basis : [];
   if (basis.length === 0) return "";
@@ -1013,7 +1026,7 @@ const OUTCOME_WAIT_REASONS = {
  */
 export function describeProposalOutcome(rec, level = null) {
   const who = rec?.slug ? `@${rec.slug}` : rec?.agentName || "the proposed agent";
-  const out = (text) => `Outcome: ${who} ${text}${basisSentence(rec)}`;
+  const out = (text) => `Outcome: ${who} ${text}${basisSentence(rec)}${trialSentence(rec)}`;
   switch (rec?.state) {
     case "applied": {
       if (rec.error) return out(`is live, but rolling it back failed (${rec.error}); undo it from the card.`);
@@ -4594,14 +4607,22 @@ export function createAgentsEngine({
   async function trialPlan(input, { dir, bound: callBound = null } = {}) {
     const action = typeof input?.action === "string" ? input.action : "";
     if (action !== "create" && action !== "update") return { error: 'action must be "create" or "update"' };
-    const draft = input?.draft;
+    // `live`: the trials module asks for the agent AS IT IS (the comparison arm of an update's trial): no draft, nothing changes
+    const live = input?.live === true && action === "update";
+    const draft = live ? {} : input?.draft;
     if (!draft || typeof draft !== "object" || Array.isArray(draft)) return { error: "The draft is missing" };
     if (Object.hasOwn(draft, "sources")) return { error: SOURCES_IN_SETTINGS };
-    const models = await approvedModelsFor(draft);
+    const models = live ? { approved: [] } : await approvedModelsFor(draft);
     if (models.error) return { error: models.error };
     return syncLock.runExclusive(async () => {
       const ctx = { children: callBound ? taskChildSessions(callBound.jobs, callBound.stamp?.rootJobId, callBound.childSessionID) : [] };
-      const drafted = await planDraft({ action, agent: input.agent, draft, approved: models.approved, via: "propose", ctx, job: callBound?.job ?? null, allowUnchanged: action === "update" });
+      let drafted;
+      if (live) {
+        const asIs = await planChange({ action: "update", agent: input.agent, draft: {}, approved: models.approved, via: "propose", skillsOnly: true });
+        drafted = asIs.error ? { error: asIs.error } : { plan: asIs, skills: null, brief: null };
+      } else {
+        drafted = await planDraft({ action, agent: input.agent, draft, approved: models.approved, via: "propose", ctx, job: callBound?.job ?? null, allowUnchanged: action === "update" });
+      }
       if (drafted.error) return { error: drafted.error };
       const { plan } = drafted;
       if (plan.kind === "update") {
@@ -4651,6 +4672,7 @@ export function createAgentsEngine({
    * verdict per case, each verdict quotes that case's transcript, and every verdict is a pass. Whether the agent did well is the
    * Architect's judgement; nothing here reads the answers. `{ trial: { id, verdicts } }` or `{ error }`.
    */
+  const pickCounts = (n) => ({ met: n.met, notMet: n.notMet, cantTell: n.cantTell, runs: n.runs, graded: n.graded, blank: n.blank });
   async function checkTrial(raw, { rootJobId, bundle, brief = null }) {
     const bad = (error) => ({ error });
     if (raw === undefined || raw === null) return bad(TRIAL_MISSING);
@@ -4668,10 +4690,12 @@ export function createAgentsEngine({
     if (!isDeepStrictEqual(t.brief ?? null, brief ? { project: brief.project, text: brief.text } : null)) {
       return bad("The brief you propose isn't the one the trial ran with; run a trial again on the draft you propose, brief included");
     }
-    const cases = Array.isArray(t.cases) ? t.cases : [];
-    for (const c of cases) {
+    const all = Array.isArray(t.cases) ? t.cases : [];
+    for (const c of all) {
       if (!TRIAL_ENDED.has(c.state)) return bad(`Case ${c.name} didn't finish (${c.state}): wait for it with agent_trial_wait, or run the trial again`);
     }
+    // the runs of the agent as it is are the comparison, not something to give a verdict on
+    const cases = all.filter((c) => c.arm !== "live");
     const verdicts = [];
     for (const v of raw.verdicts) {
       if (!v || typeof v !== "object" || typeof v.case !== "string" || typeof v.pass !== "boolean" || typeof v.quote !== "string" || (v.note !== undefined && typeof v.note !== "string")) {
@@ -4695,7 +4719,21 @@ export function createAgentsEngine({
     if (missing.length > 0) return bad(`Give one verdict per case; missing: ${missing.join(", ")}`);
     const failed = verdicts.find((v) => !v.pass);
     if (failed) return bad(`Case ${failed.case} failed: fix the draft and run a trial again`);
-    return { trial: { id: t.id, verdicts } };
+    // an update is held to the agent as it is, on the same cases, graded by another model: every run of this exact draft in the task counts,
+    // so a lucky run can't be picked out by running again. Only "worse" is refused; "better" stays the Architect's and the reader's judgement.
+    const counts = typeof trials.compare === "function" ? trials.compare(t.id) : null;
+    if (counts?.live) {
+      if (counts.draft.graded === 0 || counts.live.graded === 0) return bad("The trial couldn't be graded (no model available); try again later");
+      if (counts.draft.met + counts.draft.notMet === 0 || counts.live.met + counts.live.notMet === 0) {
+        return bad("The grader couldn't tell whether any check was met in this trial; run it again with checks that show in what the agent does");
+      }
+      // draft rate < live rate, compared without division
+      if (counts.draft.met * (counts.live.met + counts.live.notMet) < counts.live.met * (counts.draft.met + counts.draft.notMet)) {
+        return bad(`The draft met its checks less often than the agent as it is (${rateText(counts.draft)} vs ${rateText(counts.live)}); see agent_trial_read`);
+      }
+    }
+    const comparison = counts ? { draft: pickCounts(counts.draft), ...(counts.live ? { live: pickCounts(counts.live) } : {}) } : null;
+    return { trial: { id: t.id, verdicts, ...(comparison ? { comparison } : {}) } };
   }
 
   /**
