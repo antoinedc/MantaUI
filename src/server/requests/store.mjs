@@ -831,7 +831,8 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
       });
     },
     transitionOperation(operationId, status) {
-      const next = { prepared: ["launching", "never_started"], launching: ["started", "unknown"], unknown: ["started"], started: ["terminal"] };
+      // A launch that undoes itself before any session exists (launching) or is found to have never created one (unknown) never started.
+      const next = { prepared: ["launching", "never_started"], launching: ["started", "unknown", "never_started"], unknown: ["started", "never_started"], started: ["terminal"] };
       return tx(() => {
         const o = get("SELECT * FROM operation WHERE id=?", operationId);
         if (!o) refuse("not_found", "Operation not found", 404);

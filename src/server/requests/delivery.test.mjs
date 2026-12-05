@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { createRequestStore } from "./store.mjs";
 import { createRequestDelivery, currentRequestLaunch, currentUntrackedLaunch } from "./delivery.mjs";
 import { git } from "./snapshots.mjs";
-import { writeFile } from "node:fs/promises";
+import { writeFile, symlink } from "node:fs/promises";
 
 async function world(t) {
   const root = await mkdtemp(join(tmpdir(), "request-delivery-"));
@@ -438,6 +438,55 @@ test("a task that starts in a folder with no repository, or a repository with no
   await git(fresh, ["add", "."]); await git(fresh, [...author, "commit", "-qm", "first"]);
   await w.delivery.afterJobEnded({ ...unborn.job, status: "done" });
   assert.equal(versions(), 2);
+});
+
+// A repository whose files include a symlink (CLAUDE.md -> AGENTS.md is the common one) and a submodule entry.
+async function repoWithLinks(w, name) {
+  const dir = await repo(w, name);
+  await symlink("app.txt", join(dir, "LINK.md"));
+  await mkdir(join(dir, "vendor", "sub"), { recursive: true }); // an uninitialised submodule is an empty folder
+  await git(dir, ["update-index", "--add", "--cacheinfo", `160000,${await git(dir, ["rev-parse", "HEAD"])},vendor/sub`]);
+  await git(dir, ["add", "LINK.md"]); await git(dir, [...author, "commit", "-qm", "links"]);
+  assert.match(await git(dir, ["ls-files", "--stage"]), /^120000 /m, "the fixture really tracks a symlink");
+  assert.match(await git(dir, ["ls-files", "--stage"]), /^160000 /m, "and a submodule entry");
+  return dir;
+}
+
+test("a repository that tracks a symlink or a submodule is tracked like any other: its start is recorded, and the commit it leaves is a code version", async (t) => {
+  const w = await world(t); w.classify();
+  const dir = await repoWithLinks(w, "links");
+  const { job, started } = await trackedJob(w, dir, "links-launch");
+  assert.equal(w.delivery.journal.get("job", job.id).before.commitSha, await git(dir, ["rev-parse", "HEAD"]), "the start fact is recorded");
+  const say = async (args, id) => { const reply = await w.delivery.report(reportCall(w, "request_report", job.childSessionID, args, id)); return w.store.evidence({ request: started.request, limit: 50 }).items.map((i) => i.item).find((i) => i.id === reply.reportId); };
+  assert.equal((await say({ text: "Looked" }, "links-report-1")).payload.checkoutUnchanged, true, "a report's own-checkout fact reads through a symlinked checkout");
+  await commit(dir, "feature.txt", "feature\n");
+  assert.equal((await say({ text: "Changed" }, "links-report-2")).payload.checkoutUnchanged, false);
+  await w.delivery.afterJobEnded({ ...job, status: "done" });
+  const version = w.store.evidence({ request: started.request, limit: 50 }).items.map((i) => i.item).find((i) => i.kind === "code-version");
+  assert.equal(version.payload.commitSha, await git(dir, ["rev-parse", "HEAD"]), "the commit is captured although the tree has a link");
+  assert.equal(w.store.context({ sessionId: job.childSessionID }).attempt.status, "terminal");
+});
+
+test("a read-only task in a checkout with untracked and ignored files still records its start", async (t) => {
+  const w = await world(t); w.classify();
+  const dir = await repo(w, "busy");
+  await writeFile(join(dir, ".gitignore"), "node_modules/\n"); await git(dir, ["add", "."]); await git(dir, [...author, "commit", "-qm", "ignore"]);
+  await mkdir(join(dir, "node_modules")); await writeFile(join(dir, "node_modules", "x"), "x"); await writeFile(join(dir, "scratch.txt"), "x");
+  const { job } = await trackedJob(w, dir, "busy-launch");
+  assert.equal(w.delivery.journal.get("job", job.id).before.commitSha, await git(dir, ["rev-parse", "HEAD"]));
+});
+
+test("a code version a launch names starts from a checkout of exactly that commit, links included", async (t) => {
+  const w = await world(t); w.classify();
+  const dir = await repoWithLinks(w, "named");
+  const snapshot = await w.delivery.snapshots.capture({ directory: dir, key: "named", committedOnly: true });
+  const version = w.store.recordEvidence({ request: w.store.context({ sessionId: "lead" }).requests[0].request, requestRevision: 1, sourceKey: "named", kind: "code-version", summary: "v", payload: { commitSha: snapshot.commitSha, treeSha: snapshot.treeSha, snapshotReceiptId: snapshot.snapshotReceiptId }, observedAt: 10 });
+  let checkout;
+  const launch = async () => { checkout = currentRequestLaunch().checkout; currentRequestLaunch().beginLaunch(); return { ok: true }; };
+  w.messages[0].parts.push({ type: "tool", tool: "agent_handoff", callID: "named-call", state: { status: "running", input: { ...w.args, inputEvidenceIds: [version.id] }, time: { start: 11 } } });
+  const result = await w.delivery.dispatch({ tool: "agent_handoff", input: { ...w.body, callID: "named-call", inputEvidenceIds: [version.id] }, launch });
+  assert.equal(result.status, "started", JSON.stringify(result));
+  assert.equal(await git(checkout.directory, ["rev-parse", "HEAD"]), snapshot.commitSha);
 });
 
 test("a code version is recorded only when the job left a commit its checkout didn't have; a no-change task records none", async (t) => {

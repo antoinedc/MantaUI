@@ -7,12 +7,17 @@ import { statePath } from "../../shared/paths.mjs";
 
 export const git = async (directory, args) => (await promisify(execFile)("git", ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-C", directory, ...args], { timeout: 60_000, maxBuffer: 8 * 1024 * 1024 })).stdout.trim();
 const keyHash = (s) => createHash("sha256").update(s).digest("hex");
+/** The commit and tree a checkout is on. A plain fact about the checkout: whether it is clean, or holds links, is not asked. */
+export async function headOf(directory) {
+  return { commitSha: await git(directory, ["rev-parse", "HEAD"]), treeSha: await git(directory, ["rev-parse", "HEAD^{tree}"]), dirty: null };
+}
+// A snapshot is a git checkout of one commit, so symlinks and submodule entries in the tree are reproduced as git records them (a
+// submodule's own files aren't part of the commit's tree, so the tree sha is still exact). They are not a reason to refuse: a repository
+// that tracks `CLAUDE.md -> AGENTS.md` is ordinary, and refusing it stopped every tracked launch in such a project.
 export async function cleanTree(directory) {
   if ((await lstat(directory)).isSymbolicLink()) throw new Error("A linked checkout isn't a code snapshot");
   if (await git(directory, ["status", "--porcelain", "--untracked-files=all", "--ignored"])) throw new Error("Commit all output: the checkout must be clean, including untracked/ignored inputs");
-  const modes = await git(directory, ["ls-files", "--stage"]);
-  if (modes.split("\n").some((line) => line && !/^100(?:644|755) /.test(line))) throw new Error("A code snapshot cannot include links or submodules");
-  return { commitSha: await git(directory, ["rev-parse", "HEAD"]), treeSha: await git(directory, ["rev-parse", "HEAD^{tree}"]), dirty: false };
+  return { ...(await headOf(directory)), dirty: false };
 }
 
 export function createSnapshots({ root = statePath("requests", "snapshots"), journal }) {
