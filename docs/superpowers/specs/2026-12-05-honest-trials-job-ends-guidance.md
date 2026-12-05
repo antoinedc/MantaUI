@@ -1,7 +1,9 @@
 # Honest agent trials, honest job ends, a smaller guidance file — spec
 
-Status: draft 1, for the founder (open questions in §9), then @dev and @reviewer. @product-designer only if §9 Q1/Q2 are answered "yes"
-(wording on two existing surfaces, §8). Written from main at `b9a2a3fb` (the brief's facts were checked on `78a3235c`; re-verified here).
+Status: draft 2, for @product-designer (text on two existing surfaces, §8), then @dev and @reviewer. Written from main at `b9a2a3fb` (the
+brief's facts were checked on `78a3235c`; re-verified here). **Decided (2026-12-05, founder):** the answers to draft 1's six open questions are
+recorded in §0 and folded into the stories below; nothing in this spec waits on the user any more. Still open, but for the build, not the
+user: the OpenCode sandbox check (§7) and the dependency on the no-team-defaults router classes (Part A).
 
 Builds on:
 - `docs/superpowers/specs/2026-12-05-request-tracking-without-workflow.md`: tracking records facts, never a workflow; agents write
@@ -29,6 +31,19 @@ Outside evidence (fetched 2026-12-05; saved to the research library as "Agent ha
   "Every step ends at a check (a person, a script, or a small model)".
 
 ---
+
+## 0. Decisions (2026-12-05, founder)
+
+Each answer is the option draft 1 recommended.
+
+1. **The agent's own one-liner shows to the user** in Fleet's ended row (it replaces the box's own sentence there, such as "Its report is in
+   the chat that asked.") and on the chat's task card, as well as in the lead's result. No new control; it changes text the user reads.
+2. **The box stops saying "Done".** For a normal end the badge and the lead's result header say "Ended", and the agent's line says what it
+   means. "Didn't finish", "Interrupted" and "Stopped by you" stay (facts the box knows).
+3. **A command still running at the end is only recorded as a fact.** The agent is not told before the job ends (option B-3 rejected).
+4. **No list of commands and exit codes as job facts** for now; revisit if the B measurement shows leads still re-checking (§7).
+5. **Guidance budget: 28 KiB** (28,672 bytes).
+6. **The grader's counts are not shown on the Architect's proposal card.** They are on the change record and in the lead's report only.
 
 ## 1. Problem
 
@@ -68,11 +83,12 @@ every box.
 
 ## 2. Appetite
 
-**Judgement call:** three small PRs, one per part, ~2 + 2 + 1.5 engineering days, after the no-team-defaults router classes land. Designer:
-half a day only if Q1/Q2 are "yes".
+**Judgement call:** three small PRs, one per part, ~2 + 2 + 1.5 engineering days; Part A after the no-team-defaults router classes land.
+Designer: half a day for the text on Fleet's ended row and the chat task card (§0.1, §0.2).
 
 That rules out:
-- any new control, setting, screen or step for the user (none was approved; everything user-visible is an open question in §9);
+- any new control, setting, screen or step for the user (none was approved; the only user-visible changes are the two text changes the founder
+  agreed in §0.1 and §0.2);
 - running more cases or more runs per case by default (cost: runs are serial, at most 2 at once box-wide, 15-minute ceiling each);
 - a statistics engine or significance claims (at 2–3 runs per arm no test can show an improvement; we say so instead);
 - holding jobs open until background commands end (chosen against, §4);
@@ -86,6 +102,8 @@ That rules out:
   only grow; a proposal is refused when the draft meets its checks less often than the live agent.
 - B. The box observes, at the moment a job ends, which commands its session started are still running, and records that as a fact on the job,
   in the result the lead receives, and on tracking's "work ended" fact. The agent's own words stay the result; the agent decides when it ends.
+  The agent's one-liner replaces the box's own sentence on Fleet's ended row and shows on the chat task card; a normal end reads "Ended", not
+  "Done" (§0.1, §0.2).
 - C. A 28 KiB budget for the shipped guidance with a size check; the stale install text and the developer-only "Shared auth module" section
   removed; text that the tool's description already carries removed from guidance (one home per fact); delivered through the existing guidance
   sync and `GUIDANCE.history`.
@@ -97,7 +115,9 @@ That rules out:
 - A fixed list of end states written by agents (e.g. reusing `progress_report`'s `done/failed` words as the job's status): a fixed vocabulary
   is a workflow in disguise (tracking spec §3).
 - Steering a "you still have a command running" message into the agent before the job ends: product-owned process injected into every task
-  (rejected by the tracking spec §3 for the same reason); listed as option B-3 only.
+  (rejected by the tracking spec §3 for the same reason; founder decision §0.3).
+- A list of every command and its exit code on the job: noise in every result; the transcript already holds them (§0.4).
+- The grader's counts on the Architect's proposal card (§0.6).
 - Gating the Architect's **create** proposals on the grader: there is no live agent to compare with; the grader's results are recorded facts.
 - Trial runs that can run commands, trial copies with uncommitted files: separate follow-ups (items 1–2).
 
@@ -147,7 +167,7 @@ missing a fact it could see (a command still running). The agent's one-liner alr
 |---|---|---|
 | B-1 Settle as today, add the fact | The job ends when the session ends its turn (unchanged); at that moment the box lists OpenCode's running shells in the job's working folder and records each as "still running: `<first line of command>` (started N min ago)" on the job, in the result text the lead gets, and on tracking's work-ended fact | **Yes** |
 | B-2 Hold the job until those commands end | The job stays running while a shell it started runs (bounded by its 4 h ceiling) | No: a dev server or watcher left running on purpose would hold the job for hours and delay every result; and "the command ended" is still not "the work is right" |
-| B-3 Tell the agent first | Before ending, the box steers one message "a command you started is still running: …" into the session | No (for now): product-injected process in every task; listed in §9 Q3 if the user wants it |
+| B-3 Tell the agent first | Before ending, the box steers one message "a command you started is still running: …" into the session | No: product-injected process in every task (founder decision §0.3) |
 
 **The agent's one-liner:**
 
@@ -157,17 +177,18 @@ missing a fact it could see (a command still running). The agent's one-liner alr
 | S-2 `progress_report` with `state: done/failed` | Fixed words → a verdict list | No (tracking spec §3) |
 | S-3 A new "status" tool or field the agent must fill | New mechanism and a required step | No |
 
-Where the line shows to the **user** (Fleet's ended row, the chat task card) and whether the server stops saying "done" is the user's call:
-§9 Q1 and Q2. Without a "yes", the line and the fact appear only in what the lead receives (no user-visible change).
+**Where the line shows (§0.1, §0.2):** in the lead's result header, on Fleet's ended row in place of the box's own sentence, and on the chat's
+task card. For a normal end the box's own word is "Ended", never "Done"; "Didn't finish", "Interrupted" and "Stopped by you" stay. The
+"still running" fact shows wherever the line does.
 
-**Commands and exit codes as facts:** not in this version (§9 Q4). The transcript already holds them; listing every command adds noise to
+**Commands and exit codes as facts:** not in this version (§0.4). The transcript already holds them; listing every command adds noise to
 every result.
 
 ### C. Guidance size
 
 - **Budget: 28 KiB (28,672 bytes) for `GUIDANCE.md`**, ~27% below today's 39,288. Reachable by the removals below (estimate: install text
   ~2.6 KB + "Shared auth module" 1.0 KB + header 0.2 KB + duplicates ~4–7 KB). A tighter 24 KiB would need rewriting sections that carry
-  real choices (when to delegate vs background `task`), so it is §9 Q5.
+  real choices (when to delegate vs background `task`); the founder chose 28 KiB (§0.5).
 - **Enforced by a size check, not a text check.** A unit test fails when the shipped file is larger than the budget, naming the budget and
   the size. This is allowed under no-team-defaults §0.6: that rule bans tests that look for specific words (they encode wording and break on a
   rephrase); a byte count asserts one property of the shipped artefact and says nothing about its words. The budget lives in one constant
@@ -215,8 +236,16 @@ and nothing else changes.
 "Couldn't check for commands still running"; And the job is never delayed for it.
 
 **US-B4 (P1) The agent's own line.** Given an agent's last `request_report` in the round has the label "draft sent to Ana for review" / When the
-job ends / Then the lead's result header carries that line; given no report, the first line of its final message is used; And the box adds
-no word of its own about success. (User-visible placement: §9 Q1.)
+job ends / Then the lead's result header, Fleet's ended row and the chat's task card carry that line; given no report, the first line of its
+final message is used; And the box adds no word of its own about success; And Fleet's ended row no longer shows the box's own sentence
+("Its report is in the chat that asked.") for that task.
+
+**US-B5 (P1) "Ended", not "Done".** Given a job that ended normally / When Fleet, the chat's task card or the lead's result describes it / Then
+the box's word is "Ended", followed by the agent's line; And "Done" appears nowhere as the box's word for it. Given a job that didn't finish,
+was interrupted or was stopped by the user / Then "Didn't finish", "Interrupted" or "Stopped by you" show as today.
+
+**US-B6 (P1) The agent is not told first.** Given a job whose agent ended its turn with a command still running / When the box settles the job
+/ Then no message is sent into the session before or after the end; And the fact is only recorded (US-B1).
 
 **US-C1 (P1) Under budget.** Given the shipped guidance / When the test suite runs / Then the size check passes at ≤ 28,672 bytes; And a
 change that pushes it over fails with "GUIDANCE.md is <n> bytes; the budget is 28672".
@@ -242,12 +271,17 @@ changed sections are replaced in place, the "Shared auth module" section is remo
 - **FR-A05** Within one Architect task, a case that ran in an earlier trial can't be edited or dropped from a later trial; new cases can be added.
 - **FR-A06** A blank run (no tool call and no answer) counts for neither arm and is reported as blank.
 - **FR-A07** Grading results and both arms' counts are stored in the trial's result file and on the change record; the Architect's outcome text
-  to the lead states both counts. No change to the proposal card without §9 Q2.
+  to the lead states both counts. The proposal card does not change (§0.6).
 - **FR-B01** When a job settles (any terminal state), the box asks OpenCode for running shells in the job's execution folder and its worktree
   and records `{command first line, started}` for each on the job. Settlement timing is unchanged; a failed read records "couldn't check".
 - **FR-B02** The completion text the parent receives carries those facts; tracking's work-ended fact carries them as an additive field.
 - **FR-B03** The job's one-liner is the label of its last `request_report` in the round, else the first line of its final message; stored on
-  the job; used in the completion header. No fixed vocabulary is added anywhere.
+  the job; used in the completion header, on Fleet's ended row (replacing the box's own sentence) and on the chat's task card, carried by the
+  existing wire as an additive field. No fixed vocabulary is added anywhere.
+- **FR-B04** The box's own word for a normal end is "Ended" in Fleet's badge, the chat's task card and the lead's result header (the shared
+  outcome wording, one place); "Didn't finish", "Interrupted" and "Stopped by you" are unchanged.
+- **FR-B05** The box sends nothing into a job's session about commands still running; it records the fact only (§0.3). No per-command list
+  or exit codes are recorded (§0.4).
 - **FR-C01** `GUIDANCE.md` ≤ 28,672 bytes, enforced by a size check in the test suite.
 - **FR-C02** Remove: install/copy/restart instructions for V1 tool files, the "Shared auth module" section, the header comment telling the
   reader to append the file by hand; and every paragraph whose content the matching V2 tool description already states.
@@ -273,37 +307,24 @@ changed sections are replaced in place, the "Shared auth module" section is remo
   - A, weekly for 4 weeks: from the trial result files, (1) update proposals with a baseline comparison ÷ update proposals (target 100%),
     (2) runs where grader and Architect disagree ÷ graded runs, (3) median trial wall time for updates vs the 4 weeks before. Threshold: (3) >
     2.5× → @dev looks at baseline reuse; (2) > 30% → review the grader class's band.
-  - B, weekly for 2 weeks: jobs with a "still running" fact ÷ ended jobs, from `delegate-jobs.json`. Threshold: > 10% → bring Q3 back to the user.
+  - B, weekly for 2 weeks: jobs with a "still running" fact ÷ ended jobs, from `delegate-jobs.json`. Threshold: > 10% → bring decisions §0.3
+    (tell the agent first) and §0.4 (command list) back to the user.
   - C, once a week after the update: `node scripts/context-report.mjs --since <update time>` vs the week before, `global-agents-md` mean.
     Threshold: < 10 KiB drop → check which sections didn't sync (user-edited).
 
 ## 8. Design
 
-No screens unless §9 Q1 / Q2 are "yes". Then @product-designer draws, in `docs/screens/fleet/` and `docs/screens/agents/`: (1) Fleet's ended
-row and Details with the agent's own line and the "still running" fact; (2) the chat's task result card with the same; (3) if Q2, the
-Architect proposal card with both arms' counts. Text-only changes on existing components; no web-guidance guide applies (no new markup or
-interaction).
+@product-designer draws, in `docs/screens/fleet/` and `docs/screens/agents/`: (1) Fleet's ended row and Details with "Ended", the agent's own
+line in place of the box's sentence, and the "still running" fact; (2) the chat's task result card with the same (§0.1, §0.2). The Architect
+proposal card does not change (§0.6). Text-only changes on existing components; no web-guidance guide applies (no new markup or interaction).
 
-## 9. Open questions for the user
+## 9. Open questions
 
-1. **Where does the agent's own one-liner show?** (blocking for the UI part of B only)
-   - (a) **Recommended:** in Fleet's ended row (replacing the box's own sentence such as "Its report is in the chat that asked.") and the chat
-     task card, plus the lead's result. No new control; it changes text the user reads.
-   - (b) Only in the lead's result; the user sees nothing new.
-2. **Should the box stop saying "Done"?** (not blocking)
-   - (a) **Recommended:** the badge and the lead's header say "Ended" for a normal end, and the agent's line says what it means; "Didn't
-     finish", "Interrupted", "Stopped by you" stay (those are facts the box knows).
-   - (b) Keep "Done".
-3. **When a command is still running at the end, should the agent be told first (B-3)?** (not blocking)
-   - (a) **Recommended:** no, record the fact only (no product-injected step).
-   - (b) Yes, one steered message before the job ends; the agent may wait or end anyway.
-4. **List every command and its exit code as job facts?** (not blocking)
-   - (a) **Recommended:** no, not now; revisit if the B measurement shows leads still re-checking.
-   - (b) Yes, the last few non-zero exits only.
-5. **Guidance budget.** (not blocking) (a) **Recommended:** 28 KiB. (b) 24 KiB, which means rewriting sections, not only deleting duplicates.
-6. **Show the grader's counts on the Architect's proposal card?** (not blocking)
-   - (a) **Recommended:** no change to the card; counts are on the change record and in the lead's report.
-   - (b) Yes, one line "Checks met: draft 9/12 · live 8/12".
+None for the user: draft 1's six questions were answered on 2026-12-05 and are recorded in §0. Two items stay open for the build:
+- **OpenCode shell list on the pin** (blocking for Part B only): the `[NEEDS CLARIFICATION]` in §7, settled by the 30-minute sandbox spike
+  before B is built. Recommendation: run it first; if the pin doesn't list the shell, fall back to the liveness tracker's running-tool set.
+- **Router classes from the no-team-defaults spec** (blocking for Part A only): the grader needs them. Recommendation: build B and C first,
+  A once those classes are merged.
 
 ## 10. Libraries considered
 
@@ -329,7 +350,8 @@ interaction).
   more; (C) the shipped guidance stays under 28 KiB with one home per fact.
 - **Must keep:** no new control or step for the user; tracking stays facts-only; no fixed model id, no test that greps text; jobs end exactly
   when they do today; upgrades automatic via the guidance sync and `GUIDANCE.history`; trials never refused by the background budget.
-- **Acceptance criteria:** US-A1…A6, US-B1…B4 (B4's user-visible placement only per Q1), US-C1…C3; FR-A01…A07, FR-B01…B03, FR-C01…C03.
+- **Decisions:** §0 (founder, 2026-12-05).
+- **Acceptance criteria:** US-A1…A6, US-B1…B6, US-C1…C3; FR-A01…A07, FR-B01…B05, FR-C01…C03.
 - **Accepted limits:** §3.
 - **Spec:** `docs/superpowers/specs/2026-12-05-honest-trials-job-ends-guidance.md`.
 - **How to check:** targeted tests while iterating; the full check once at the end on a Freestyle VM (`fs-run.sh` / `ronda-verify`-style job
