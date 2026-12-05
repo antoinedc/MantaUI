@@ -631,6 +631,24 @@ export function resolveOwner(projects, sessionID) {
   return null;
 }
 
+// The tmux session (workspace) that holds a folder: the one whose first folder or a window's folder IS it, else the one with the
+// deepest window / folder that contains it (a worktree of the project, a subfolder). Used when the asking chat has no window of its
+// own — its window was given to another chat or closed — so the job's window still lands in the project the work is for. Pure.
+export function resolveDirectoryOwner(projects, directory) {
+  if (!Array.isArray(projects) || typeof directory !== "string" || !directory) return null;
+  const dir = directory.length > 1 ? directory.replace(/\/+$/, "") : directory;
+  let best = null;
+  for (const p of projects) {
+    const paths = [p.defaultCwd, ...(p.windows || []).map((w) => w?.paneCurrentPath)].filter((x) => typeof x === "string" && x);
+    for (const raw of paths) {
+      const path = raw.length > 1 ? raw.replace(/\/+$/, "") : raw;
+      const depth = path === dir ? Infinity : dir.startsWith(`${path}/`) ? path.length : -1;
+      if (depth > (best?.depth ?? -1)) best = { depth, tmuxSession: p.tmuxSession };
+    }
+  }
+  return best ? { tmuxSession: best.tmuxSession } : null;
+}
+
 // Resolve the real parent for a forge-triggered delegate job (BET-844, spec
 // §3.4⑥). A forge event has no user session to inherit from, so the job's
 // window must land in the tmux project on this box that OWNS the repo checkout
@@ -2287,6 +2305,19 @@ async function withRunningJob(id, deps, fn, { allowPaused = false } = {}) {
   });
 }
 
+// What the request keeps about a job that ended (its code version, its end). Tracking never stands in the way of the job's result: a
+// failure here is logged and the result is delivered anyway. (The cleanup that follows still needs the evidence, so it stays held
+// until the next pass records it.)
+async function retainRequestEvidence(job, deps) {
+  if (!job.requestTracking) return;
+  try {
+    if (!deps.requestDelivery) throw new Error("request tracking is not connected");
+    await deps.requestDelivery.afterJobEnded(job);
+  } catch (e) {
+    console.warn(`[delegate] couldn't record the request evidence of ${job.id}; its result is delivered anyway:`, e?.message ?? e);
+  }
+}
+
 // A job reached a final state (finished, failed, timed out or stopped by the user): the agents engine releases the
 // proposals its Architect round held and answers with one Outcome line per proposal; those lines are stored on the record
 // BEFORE the result is built and delivered to the parent, so the parent is told what really happened. Never breaks the
@@ -2296,10 +2327,7 @@ async function withRunningJob(id, deps, fn, { allowPaused = false } = {}) {
 // from its task. It runs here, after the Architect's proposals were released, because this is the one place both terminal paths
 // (`finishV2Job` and `stopJob`) go through.
 async function notifyJobEnded(job, deps) {
-  if (job.requestTracking) {
-    if (!deps.requestDelivery) throw new Error("Request evidence must be retained before the job result is delivered");
-    await deps.requestDelivery.afterJobEnded(job);
-  }
+  await retainRequestEvidence(job, deps);
   if (typeof deps.onJobEnded === "function" && job?.architect) {
     try {
       const ended = await deps.onJobEnded(job);
@@ -3688,10 +3716,7 @@ export async function deliverJobResult(id, deps = {}) {
   try {
     const job = (await load()).find((j) => j.id === id);
     if (!job || !isTerminal(job) || job.completionDelivery !== "pending") return { ok: true, skipped: "not-pending" };
-    if (job.requestTracking) {
-      if (!deps.requestDelivery) return { ok: false, error: "Request evidence is not connected" };
-      await deps.requestDelivery.afterJobEnded(job);
-    }
+    await retainRequestEvidence(job, deps);
     const markIfPending = (completionDelivery) =>
       patchJob(id, { completionDelivery }, deps, { onlyIf: (j) => j.completionDelivery === "pending" });
 
@@ -4219,6 +4244,33 @@ async function resumeUnsentLaunch(job, deps) {
 }
 
 /**
+ * A request-bound launch writes its reservation record, and the job's own record replaces it, all under the jobs lock and before any
+ * child session is created. So a reservation seen under the lock belongs to no launch: the process died (or the removal failed) before
+ * the job was bound, and it never had a session. It is taken back — it counts toward the running-jobs cap and is polled for a session
+ * that doesn't exist — and the request is told its launch never started. Idempotent.
+ */
+export async function settleLeftoverReservation(job, deps) {
+  const { load = loadJobs, save = saveJobs, publish } = deps;
+  const taken = await jobsLock.runExclusive(async () => {
+    const jobs = await load();
+    const live = jobs.find((j) => j.id === job.id);
+    if (!live || live.launchState !== "request-reserved" || live.status !== "running") return false;
+    // (the request first: a failure leaves the record, and the next pass settles both)
+    if (live.requestTracking?.operationId) {
+      if (!deps.requestDelivery) return false;
+      try {
+        deps.requestDelivery.abandonReservation(live.requestTracking.operationId, "The task's launch was never completed; nothing was started");
+      } catch (e) {
+        if (e?.code !== "not_found") throw e; // an operation the request store no longer has has nothing to settle
+      }
+    }
+    await save(jobs.filter((j) => j.id !== job.id));
+    return true;
+  });
+  if (taken) publish?.({ kind: "delegate.updated", payload: { id: job.id, status: "deleted" } });
+}
+
+/**
  * Re-check every unfinished job (boot, reconnect, each sweep).
  * Sequential: a box with a handful of background rows must not fan out reads.
  */
@@ -4232,7 +4284,10 @@ export async function reconcileV2Jobs(deps = {}) {
   const targets = (await load()).filter((j) => j.status === "running" && j.childSessionID);
   for (let job of targets) {
     try {
-      if (job.launchState === "request-reserved") continue;
+      if (job.launchState === "request-reserved") {
+        await settleLeftoverReservation(job, deps);
+        continue;
+      }
       if (inLaunch.has(job.id) || resuming.has(job.id)) continue;
       // A record still mid-launch that no launch in THIS process owns was cut off
       // (a restart): what happened to its requests is unknown, so say so.
@@ -5218,7 +5273,11 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
     if (projectPatternsNow.error) return { ok: false, error: projectPatternsNow.error };
   }
 
-  const reg = await jobsLock.runExclusive(async () => {
+  // `reserved.id` is set once a request-bound launch wrote its reservation record. Everything from there to the job's own record
+  // (the worktree, the prompt, the request preparation) runs before any child session exists, so a failure in it leaves nothing
+  // started: the reservation is taken back at once (it would otherwise count as a running job forever) and the request is told the launch
+  // never started — and, when the request's own preparation was the cause, that the work may start without it.
+  const registerJob = async (reserved) => {
     let jobs;
     try {
       jobs = await (typeof input?.admit === "function" ? admitLoader(deps) : load)();
@@ -5240,7 +5299,9 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
     // Which workspace hosts the window — resolved before anything is created.
     let tmuxSession = input?.targetProject ?? null;
     if (!tmuxSession) {
-      const owner = resolveOwner(await listProjects(), parentSessionID);
+      // the asking chat's own window; failing that (it has none) the workspace that holds the folder the work is for
+      const projects = await listProjects();
+      const owner = resolveOwner(projects, parentSessionID) ?? resolveDirectoryOwner(projects, parentDirectory);
       if (!owner) return { ok: false, error: `could not resolve the tmux session owning ${parentSessionID}` };
       tmuxSession = owner.tmuxSession;
     }
@@ -5261,6 +5322,7 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
         completionMessageId: tracked.operation.resultMessageId, createdAt: now(), startedAt: now() };
       jobs.push(reservation);
       await save(jobs);
+      reserved.id = reservation.id;
     }
     // An agent with isolation "none" works read-only in the parent's own folder: no worktree is made at all.
     const readOnly = input?.isolation === "none";
@@ -5416,8 +5478,13 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       ...livenessFieldsAtLaunch(ceilingMs),
     };
     inLaunch.add(job.id); // from the moment it exists: a sweep must never read it as cut off
+    let recordingRequest = false;
     try {
-      if (tracked) await tracked.delivery.jobPrepared(job);
+      if (tracked) {
+        recordingRequest = true;
+        await tracked.delivery.jobPrepared(job);
+        recordingRequest = false;
+      }
       await save([...jobs.filter((j) => j.id !== job.id), job]);
       deps.liveness?.rootChanged(job);
     } catch (e) {
@@ -5429,10 +5496,32 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
           /* best-effort; the failed save is the headline error */
         }
       }
-      return { ok: false, error: String(e?.message ?? e) };
+      return { ok: false, error: String(e?.message ?? e), ...(recordingRequest ? { requestPreparationFailed: true } : {}) };
     }
     publish?.({ kind: "delegate.updated", payload: { id: job.id, status: "running", launchState: "creating" } });
     return { ok: true, job };
+  };
+  const launchTicket = currentRequestLaunch();
+  const reg = await jobsLock.runExclusive(async () => {
+    const reserved = { id: null };
+    let out;
+    try {
+      out = await registerJob(reserved);
+    } catch (e) {
+      if (!reserved.id) throw e;
+      out = { ok: false, error: String(e?.message ?? e) };
+    }
+    if (!reserved.id || out.ok) return out;
+    // (a refused or failed tracked launch: no session was created; take the reservation back and say so)
+    const { requestPreparationFailed, ...refusal } = out;
+    try {
+      await save((await load()).filter((j) => !(j.id === reserved.id && j.launchState === "request-reserved")));
+    } catch (e) {
+      // the record stays; the next reconcile finds a reservation no launch owns and takes it back
+      console.warn(`[delegate] couldn't take back the reservation of ${reserved.id}:`, e?.message ?? e);
+    }
+    launchTicket.abandonLaunch({ reason: String(refusal.error ?? "the launch failed"), tracking: requestPreparationFailed === true });
+    return refusal;
   });
   if (!reg.ok) return reg;
   titleLater(reg.job, titleSourceText(input, prompt), deps);
