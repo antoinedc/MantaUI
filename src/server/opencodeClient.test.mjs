@@ -603,6 +603,9 @@ for (const [name, routes, run, expected, opts = {}] of WIRE) {
 // The upgrade's own calls (own base URL / fetch / password; V2 messages kept)
 // ---------------------------------------------------------------------------
 
+// the model the router picked for the upgrade's test turn
+const TURN_MODEL = { providerID: "acme", id: "cheap-1" };
+
 test("upgrade calls: wire shape, own base URL + per-request password, and the `<METHOD> <path> → <status>` error", async () => {
   const seen = [];
   let pw = "one";
@@ -622,7 +625,7 @@ test("upgrade calls: wire shape, own base URL + per-request password, and the `<
   assert.deepEqual(await calls.migrationStatus(), { status: "completed" });
   pw = "two";
   assert.deepEqual(await calls.pluginIds(), ["a", "c"]);
-  assert.deepEqual(await calls.tinyTurn(), { ok: true });
+  assert.deepEqual(await calls.tinyTurn(TURN_MODEL), { ok: true });
   assert.ok(seen.every((r) => r.origin === "http://127.0.0.1:9999" && r.signal));
   assert.equal(seen[0].auth, `Basic ${Buffer.from("opencode:one").toString("base64")}`);
   assert.equal(seen[1].auth, `Basic ${Buffer.from("opencode:two").toString("base64")}`);
@@ -631,7 +634,7 @@ test("upgrade calls: wire shape, own base URL + per-request password, and the `<
     [
       ["GET", "/api/experimental/migration/v1", {}, undefined],
       ["GET", "/api/plugin", { "location[directory]": "/home/u" }, undefined],
-      ["POST", "/api/session", {}, { location: { directory: "/home/u" }, model: { providerID: "anthropic", id: "claude-haiku-4-5" }, metadata: { manta: { internal: true } } }],
+      ["POST", "/api/session", {}, { location: { directory: "/home/u" }, model: TURN_MODEL, metadata: { manta: { internal: true } } }],
       ["POST", "/api/session/ses_u/prompt", {}, { text: "Reply with the single word: ok" }],
       ["POST", "/api/experimental/session/ses_u/wait", {}, undefined],
       ["GET", "/api/session/ses_u/message", { limit: "20" }, undefined],
@@ -640,7 +643,7 @@ test("upgrade calls: wire shape, own base URL + per-request password, and the `<
   );
   const failing = createUpgradeV2Calls({ fetchImpl: async () => new Response("x".repeat(500), { status: 500 }), opencodeUrl: "http://127.0.0.1:9999", password: async () => "p", home: "/h" });
   await assert.rejects(() => failing.migrationStatus(), (e) => e.message === `GET /api/experimental/migration/v1 → 500 ${"x".repeat(200)}`);
-  assert.deepEqual(await failing.tinyTurn(), { ok: false, kind: "api", error: `POST /api/session → 500 ${"x".repeat(200)}` });
+  assert.deepEqual(await failing.tinyTurn(TURN_MODEL), { ok: false, kind: "api", error: `POST /api/session → 500 ${"x".repeat(200)}` });
 });
 
 test("upgrade calls: tinyTurn classifies the turn outcome and always deletes its session", async () => {
@@ -655,7 +658,7 @@ test("upgrade calls: tinyTurn classifies the turn outcome and always deletes its
       return new Response(null, { status: 204 });
     };
     const calls = createUpgradeV2Calls({ fetchImpl, opencodeUrl: "http://127.0.0.1:9999", password: async () => "p", home: "/h" });
-    return { result: await calls.tinyTurn(), seen };
+    return { result: await calls.tinyTurn(TURN_MODEL), seen };
   };
   const text = { type: "assistant", content: [{ type: "text", text: "ok" }] };
 
