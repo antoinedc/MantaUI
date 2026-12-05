@@ -1,7 +1,8 @@
 # No defaults tuned to one user's setup — spec
 
-Status: for @dev and @reviewer; no screen work, so @product-designer is not needed (wording changes only, listed in §9). Draft 1, written from
-main at `78a3235c` (after PR #1834). **Not approved yet:** the founder approves this spec, and answers §11, before anything is built.
+Status: for @dev and @reviewer; no screen work, so @product-designer is not needed (wording changes only, listed in §9). Draft 2, written from
+main at `78a3235c` (after PR #1834). **Decided (2026-12-05, founder):** the answers to draft 1's open questions are recorded in §0 and
+folded into the stories below; nothing in this spec waits on the user any more.
 
 Builds on:
 - `docs/superpowers/specs/2026-12-05-request-tracking-without-workflow.md` (same principle, applied to request tracking; this spec applies it
@@ -15,6 +16,25 @@ The user's words (2026-12-05):
   with manta hsi model will decide how to setup the workflow"
 - "I don't want a default setup to be overgitting the current setup"
 - On the audit list: "yeah those need to be fixed, see if there are more, follow the same workflow"
+
+## 0. Decisions (2026-12-05, founder)
+
+1. **Independent checks never force a click because only one model is usable.** "Let the model figure it out": a check asks the existing
+   internal model router for a *strength*, never a model id (the same tier-based routing Auto and the background model runner use), and
+   prefers a model other than the one that wrote the change; if no other is available it uses what is available. Learned preferences follow
+   the same rule and are never paused.
+2. **"Approved models" = the models ticked for agents in Settings → Subagents.** Assume the user has at least one subscription with models of
+   several strengths. Every model pick in this spec goes through the router from that set; no fixed model id anywhere.
+3. **Protected branches = git's default branch for the project + `main` + `master`** (draft 1's option A).
+4. **Remove the leftover completion-notification text from the request-sorting prompt now**; re-record its cases; drop that part from the PR
+   only if the re-recording drifts.
+5. **All wording changes in §9 agreed as listed.**
+6. **No tests that look for hard-coded text.** The name-denylist guard test of draft 1 is removed: no unit test greps for names or strings.
+   The implementer checks by hand, before handing over, that the wording in §4 is gone (§8). Behaviour tests for the logic changes stay
+   (branch guard, router-based checks, reaping by internal marker, the upgrade check).
+7. **The one-time upgrade check's fixed model goes through the router too**: the cheapest available model on whatever subscription the user has.
+   Moved from "kept on purpose" into scope (item 12).
+8. **"Suggest a dedicated agent" stays built-in-Dev only, keyed on the built-in flag**, not on the name.
 
 ## 1. Problem
 
@@ -35,9 +55,10 @@ as someone else's product.
 
 **How we'll know it worked.**
 - Outcome: on a box with no Anthropic login, a `develop`-default project and no agent but the three built-ins, (a) a task's push to `develop`
-  is stopped like a push to `main` is today, (b) a script change and a learned preference are checked by an approved model and released the way
-  the user's settings say, (c) no product text or example the user or the model sees names the founder's projects, tools, people or paths.
-  Checked by the tests in §8, not measured after release (no metric would move on the founder's box).
+  is stopped like a push to `main` is today, (b) a script change and a learned preference are checked by a model the router picks from the
+  approved models and released the way the user's settings say, even when only one model is usable, (c) no product text or example the user
+  or the model sees names the founder's projects, tools, people or paths. (a) and (b) are checked by the behaviour tests in §8, (c) by the
+  implementer's manual check in §8; nothing is measured after release (no metric would move on the founder's box).
 - Failure signal to watch on the founder's box after release: the share of Architect script reviews that end "couldn't run" (today it is
   whatever opencode failures cause; it must not rise). Query: `verdict === "error"` count over all records in `~/.manta/agents` change store,
   7 days before vs 7 days after the update. Threshold: any rise above 2 records/week → @dev looks at the routing.
@@ -77,8 +98,12 @@ That rules out:
 - Default deploy patterns (`fly deploy`, `vercel --prod`, `npm publish`, `./scripts/deploy.sh`…) and the deploy-by-name project scan → kept →
   they only ever ADD "ask first" protection, they name public tools rather than this user's, and each project's own scan adds its real
   commands.
-- The one-time V1→V2 upgrade check sends one tiny turn to a fixed Anthropic model, only when a Claude login exists → kept → one-shot migration
-  that almost every box has finished; changing it now would need the upgrade harness re-run for no user benefit.
+- An independent check that ends up on the same model that wrote the change (only one usable model) → it runs and its verdict counts; the
+  record's `model` shows which model ran, the card says nothing extra → decided (§0.1): a check on the same model beats a forced click; no new
+  text or control was approved.
+- No approved model is usable at all (none ticked, or every one out of quota) → a check returns "couldn't run" and a script change waits for a
+  click, as today; a learned preference is not stored that time and is tried again with the next finished task → there is nothing to run it on;
+  this is not "paused", it is "no model".
 
 ## 4. What the audit found
 
@@ -97,26 +122,26 @@ or is steered by the founder's things. **Low** = narrow or cosmetic. "New" = not
 | 8 | **New.** Custom provider form placeholders "e.g. VoskaAI" and `https://api.voska.org/v1` (`renderer/CustomProviderForm.tsx` ~174/189) | Every user is pointed at one vendor as the example. | Low |
 | 9 | **New.** "for example a review of work a Claude model wrote" in the lead brief (`agents.mjs` ~980) and the `agent_handoff` description (`tools/agents.ts` ~133) | Assumes the user's main model is Claude and that a review step exists; steers Manta's model toward the founder's process. | Low |
 | 10 | Leftover completion-notification text in the request-sorting prompt and schema (`requests/extraction.mjs` ~15–17, 27–31, 38–50, 57, 63; exempted in `requests/noWorkflowVocabulary.test.mjs`) | Inert since #1834 (no target is ever offered), but every request-sorting call still carries a paragraph about "registered test targets" and notification consent, a process concept this user never set up, and pays for it in tokens. | Low |
-| 11 | **New, comments only.** Product source comments naming the founder's projects (Ronda, Leasebot, CAPO) in `fleetProjects.mjs`, `routinesView.ts`, `folderPicker.ts`, `NewSessionScreen.tsx`, `NeedsYou.tsx`, `delegate.mjs`, `secrets.mjs`, `shared/types.ts` | No behaviour; cleaned only so the guard test (§8) can be strict without exceptions. | Low |
+| 11 | **New, comments only.** Product source comments naming the founder's projects (Ronda, Leasebot, CAPO) in `fleetProjects.mjs`, `routinesView.ts`, `folderPicker.ts`, `NewSessionScreen.tsx`, `NeedsYou.tsx`, `delegate.mjs`, `secrets.mjs`, `shared/types.ts` | No behaviour; cleaned so the next agent reading the code doesn't copy them as examples. | Low |
+| 12 | **Moved into scope (§0.7).** The V1→V2 upgrade's verify step (`opencodeUpgradeCalls.mjs` `tinyTurn` ~73, called from `upgradeV2.mjs` ~503 only when a Claude login exists) creates its test session on the fixed `anthropic/claude-haiku-4-5` | A box with no Anthropic login never runs the test turn; a box whose Anthropic plan lacks that model fails it with a misleading warning. | Low |
 
-Re-judged and kept (see accepted limits): model-size words in the handoff budget, default deploy patterns, deploy-by-name scan, the upgrade
-check's fixed model.
+Re-judged and kept (see accepted limits): model-size words in the handoff budget, default deploy patterns, deploy-by-name scan.
 
-## 5. Options for the two items with real choices
+## 5. Options for the two items with real choices (decided)
 
-**Item 1 — which branches a task may not push to.**
-- A. *Recommended.* Ask git for the project's default branch when the task starts (`origin/HEAD`; else the default branch the project's forge
+**Item 1 — which branches a task may not push to.** *Decided: A.*
+- A. Ask git for the project's default branch when the task starts (`origin/HEAD`; else the default branch the project's forge
   connection already recorded; else nothing) and protect the union {that branch, `main`, `master`}. Consequence: never less protected than
   today; matches the wording the user already approved in their limits ("anything that puts changes on the main/default branch").
 - B. Allow a task to push only its own branch; deny every other push. Consequence: stronger, but a task that pushes a second branch on
   purpose (a stacked change) is stopped, and read-only tasks running on the checked-out branch need a special case. Changes behaviour the
   user did not ask about.
 
-**Item 2 — which model runs the independent checks.**
-- A. *Recommended.* Use the router that background work already uses, over the user's approved models, at the same strength as today (script
-  and routine-change checks: the strongest band; learned-rule check: the middle band), and require a model different from the one being
-  checked (the Architect's round, or the learner). Consequence: works on any box with two approved models; with only one, the check can't run
-  (§11 Q1).
+**Item 2 — which model runs the independent checks.** *Decided: A, with the "prefer, don't require" rule of §0.1.*
+- A. Use the router that background work already uses, over the approved models, at the same strength as today (script and routine-change
+  checks: the strongest band; learned-rule check: the middle band), preferring a model different from the one being checked (the
+  Architect's round, or the learner) and falling back to the same model when no other is usable. Consequence: works on any box with at least
+  one usable approved model; independence is best effort.
 - B. Let the user pick the check model. Rejected: a new setting nobody approved.
 
 ## 6. User stories
@@ -138,15 +163,20 @@ starts normally, and the server logs once per project "couldn't tell the default
 network call is made.
 
 **US-4 (P1) — checks run on the user's own models.**
-Given a box whose approved models are OpenAI and Google only, and the Architect proposes a skill with a script /
-When the script check runs / Then it runs on an approved model other than the one the Architect's round used, and a clean verdict releases
-the change by the user's "Change an agent" level; And no request is made to an Anthropic model.
+Given a box whose approved models (ticked in Settings → Subagents) are OpenAI and Google models of several strengths, and the Architect
+proposes a skill with a script /
+When the script check runs / Then the router picks an approved model of the requested strength other than the one the Architect's round used,
+and a clean verdict releases the change by the user's "Change an agent" level;
+And no request is made to an Anthropic model; And no model id appears in the check's code path (the class names a strength).
 
-**US-5 (P1) — no second model.**
-Given a box with exactly one approved model / When a script or routine change needs its check /
-Then the change waits for a click as today, and the card's reason reads "No second approved model could run the independent check — read the
-scripts before applying, or approve another model in Settings → Models" (§11 Q1);
-And the learned-rule check stores nothing and logs once per day "learned preferences paused: no second approved model" (§11 Q2).
+**US-5 (P1) — only one usable model.**
+Given a box where exactly one approved model is usable, and it is the one the Architect's round ran on / When a script or routine change needs
+its check / Then the check runs on that model and its verdict is applied exactly as any other verdict (clean → released by the user's level,
+flagged → waits for the click); And the change does not wait for a click only because no second model exists.
+Given the same box / When a finished task produces a candidate learned preference / Then the learned-rule check runs on that model and a
+"clean" rule is stored as today; And nothing is paused or logged as paused.
+Given a box where no approved model is usable / When a check is needed / Then it returns "couldn't run" as today (script change waits for a
+click; learned preference not stored this time).
 
 **US-6 (P1) — a chat titled "knowledge:" is never touched.**
 Given a user chat renamed "knowledge: onboarding notes", 31 minutes old, not running / When the reaper sweeps / Then it is not deleted, and
@@ -154,16 +184,24 @@ knowledge capture and the session map treat it like any other chat;
 And a Manta background session (internal marker set) titled "knowledge:capture" left behind by a crash is still deleted.
 
 **US-7 (P2) — nothing the user or the model reads names the founder's setup.**
-Given any build of this PR / When the guard test runs / Then it finds none of the founder's project, tool, person or path names in product
-source, agent templates, plugin and tool descriptions, or the installed guidance; And the copy in §9 is what users see.
+Given the PR before hand-over / When the implementer searches product source, agent templates, plugin and tool descriptions and the installed
+guidance by hand for the names and paths in §4 (Ronda, Multica, CAPO, Bookface/YC, `/home/dev`, Voska, `"seo"`, "a Claude model wrote") / Then
+none is left outside tests, fixtures and demo data, and the copy in §9 is what users see; And the PR description says the check was done.
+This is a manual check, not a test (§0.6).
 
 **US-8 (P3) — the suggestion counts the built-in Dev by fact.**
-Given the built-in Dev / When a new task is handed to it / Then it counts towards suggestions as today; And no comparison with a literal agent
-name remains in that logic (a constant taken from the built-in set).
+Given the built-in Dev / When a new task is handed to it / Then it counts towards suggestions as today; And the logic decides by the agent's
+built-in flag (the built-in Dev), not by comparing its slug with a literal name.
 
-**US-9 (P3) — the request-sorting prompt carries no notification process.** (if §11 Q4 = yes)
+**US-9 (P3) — the request-sorting prompt carries no notification process.**
 Given a message is sorted into requests / Then the prompt and schema contain no notification nomination or consent text; And the recorded
-semantic cases pass against a fresh live recording.
+semantic cases pass against a fresh live recording (if they drift, this story is dropped from the PR, §11 risk 3).
+
+**US-10 (P3) — the upgrade's test turn uses the user's own cheapest model.**
+Given a box being upgraded from V1 whose approved models are OpenAI only / When the verify step runs / Then the test turn runs on the cheapest
+usable approved model the router picks, and a reply passes the step as today; And no fixed model id is used.
+Given a box with no usable approved model / When the verify step runs / Then the test turn is skipped, as it is today on a box with no Claude
+login, and the upgrade goes on.
 
 ## 7. Requirements
 
@@ -175,17 +213,22 @@ semantic cases pass against a fresh live recording.
 - **FR-003** The limits text given to each task names the actual protected branches ("pushing to develop, main or master"). Stored limits of
   running tasks are not rewritten.
 - **FR-004** The script check, the routine-change check and the learned-rule check pick their model through the existing background-model
-  router over the approved (Sub-ticked) models, strict (no fallback outside the approved list), excluding the model being checked. Today's
-  strength is kept: strongest band for the first two, middle band for the third.
-- **FR-005** When no qualifying model exists, the check returns its "error" verdict with the sentence in US-5 as its reason (existing card
-  surface; nothing new shown), and the learned-rule check logs at most once per day.
+  router over the approved models (ticked in Settings → Subagents), never outside that list. Each check names a strength, not a model:
+  strongest band for the first two, middle band for the third (today's strengths). The router is first asked with the model being checked
+  excluded; if it finds none, it is asked again without the exclusion; within the approved list the router's normal band widening applies.
+- **FR-005** Only when the router finds no usable approved model at all does a check return its existing "error" verdict (existing card
+  surface and wording; nothing new shown). There is no "paused" state for learned preferences.
 - **FR-006** The reaper deletes only sessions that carry Manta's internal marker (and match its title prefix and age, as today). Capture and
   the session map stop excluding by title; they exclude by the marker and the existing metadata only.
 - **FR-007** The copy and examples in §9 replace today's.
-- **FR-008** The suggestion counter identifies the built-in Dev through one named constant checked against the built-in agent set, not a
-  literal compared in two places.
-- **FR-009** (Q4) The request-sorting prompt and schema drop the notification nomination and consent parts; the recorded cases are
-  re-recorded; the exemption for `extraction.mjs` in the no-workflow guard is removed.
+- **FR-008** The suggestion counter identifies the built-in Dev by the agent's built-in flag, not by a literal slug compared in two places.
+- **FR-009** The request-sorting prompt and schema drop the notification nomination and consent parts; the recorded cases are re-recorded;
+  the exemption for `extraction.mjs` in the existing no-workflow guard is removed. If the re-recording drifts, FR-009 is dropped from the PR
+  and the exemption stays.
+- **FR-011** The upgrade's verify step asks the router for the cheapest usable approved model (fast band, cheapest ordering — the way the
+  project-actions scan already asks) and runs its test turn on it; with none it skips the test turn. The "has a Claude login" gate is replaced
+  by "the router found a model". No fixed model id remains in the upgrade path.
+- **FR-012** No code path touched by this spec names a model id; every pick is a strength passed to the router.
 - **FR-010** Existing boxes need nothing: every change is code shipped by the normal update (server, plugin, installed guidance through the
   existing guidance sync). No stored data changes shape; old change records keep their old `model` field.
 
@@ -194,20 +237,18 @@ semantic cases pass against a fresh live recording.
 - Branch guard: the job's ruleset is built per task already; it gains the project's protected-branch list (computed once at task start with
   git, `symbolic-ref` on `refs/remotes/origin/HEAD`, as `knowledge/repoWriter.mjs` and `agentLearning.mjs` already do — share one helper).
   The report reader takes the same list.
-- Check model: the background runner already supports "a different endpoint than X" for a strict class; add three classes for the checks and
-  pass the checked model. The record keeps `model` (now the routed one).
+- Check model: the background runner already resolves a class's strength through the router over the Sub-ticked models and already takes a
+  list of endpoints to exclude; add three classes for the checks (not strict about the exclusion: retry without it), pass the checked model
+  as the exclusion. The record keeps `model` (now the routed one).
+- Upgrade check: resolve a cheapest-ordered fast-band class (like `knowledge-actions`) before creating the test session; pass its model.
 - Reaper: filter on the internal marker in the reap selection; capture/session map drop the title list.
 - Copy: §9. Guidance: `GUIDANCE.md` change → run `node scripts/release/guidance-history.mjs` and commit `GUIDANCE.history` (repo rule).
-- **Guard test** (new, `src/server/noTeamSpecificNames.test.mjs`, same shape as `requests/noWorkflowVocabulary.test.mjs`): scans product
-  sources (`src/server`, `src/shared`, `src/renderer`, `src/main`, `src/server/agentTemplates`, `docs/opencode-plugins-v2`,
-  `docs/opencode-tools`), skipping tests, fixtures and demo data, and fails on (a) a denylist of the founder's names and paths: Ronda,
-  Tenanture, Leasebot, Ethernal, Polymarket, Multica, `CAPO-`, Bookface, `/home/dev`, Voska, `"seo"`; (b) a comparison of an agent slug with a
-  string literal other than through the built-in constants; (c) a literal `provider/model` id in server code outside an allowlist (the model
-  catalogue, provider adapters, the Claude plugin, the upgrade check). Plus a self-test that each pattern catches its example. Limit: a
-  denylist can't know future names; the reviewer still judges new examples.
-- Unit tests: US-1/2/3 (rules + report reading with `develop`, unknown default), US-4/5 (router stubbed with OpenAI+Google, one model, Auto
-  on Opus), US-6 (reap selection with a marked and an unmarked "knowledge:" session), US-8. Checks run on the remote VMs (`fs-run.sh` /
-  `ronda-verify.sh` equivalent for MantaUI), not on this box.
+- **No test that searches for text** (§0.6): no denylist, vocabulary or "no literal model id" test is added. The wording removal (US-7) is a
+  manual check by the implementer before hand-over, stated in the PR description; the reviewer judges new examples as usual.
+- Behaviour tests: US-1/2/3 (rules + report reading with `develop`, unknown default), US-4/5 (router stubbed: OpenAI+Google of several
+  strengths; one usable model that is the writer's; none usable), US-6 (reap selection with a marked and an unmarked "knowledge:" session),
+  US-8 (built-in flag), US-10 (upgrade verify step with a routed model, with none). Checks run on the remote VMs (`fs-run.sh` equivalent for
+  MantaUI), not on this box.
 
 ## 9. Copy (no new controls; these replace existing text only)
 
@@ -229,7 +270,6 @@ semantic cases pass against a fresh live recording.
 |---|---|---|---|
 | Read a repo's default branch | `git symbolic-ref` through the existing `gitRun` helper (git ≥ 2.0 supports `--short`, docs fetched: git-scm.com/docs/git-symbolic-ref) | simple-git 4.1.0 (2026-11-16, MIT, 0 advisories; 14.0M downloads/week; 3,860 stars, last push 2026-11-16); isomorphic-git 1.45.1 (2026-12-04, MIT per npm, repo licence "Other"; 3.3M downloads/week; 8,407 stars, last push 2026-12-04) | One git call already made in three places; a library adds a dependency (isomorphic-git also a second git implementation) for one line. |
 | Pick a model for a check | Existing background-model router + approved-model list | — | Already does strict band + "different model than X". |
-| Guard test against names | `node:test` scan, like `noWorkflowVocabulary.test.mjs` | ESLint `no-restricted-syntax` (eslint ^10.6.0 already a dev dependency); eslint-plugin-no-secrets 2.3.3 (2026-03-01, MIT) | ESLint doesn't lint the agent templates (`.md`) or installed guidance; no-secrets finds secrets, not names. |
 
 No web UI is added or restructured (placeholder text only), so no modern-web-guidance guide applies.
 
@@ -238,34 +278,28 @@ No web UI is added or restructured (placeholder text only), so no modern-web-gui
 Risks:
 1. A project whose `origin/HEAD` is stale (points at an old default) → the old branch is protected and the new one may not be. Mitigation:
    `main`/`master` always protected; stale `origin/HEAD` is rare and fixed by `git remote set-head origin --auto` (Manta doesn't run it).
-2. The strongest band on a box with only cheap approved models → the check runs on a weaker model than today's. Accepted: the check is "a
-   second pair of eyes"; the alternative is never running.
-3. Re-recording the request-sorting cases (Q4) costs live model calls and can surface unrelated drift. Do it last; if it drifts, ship
-   without FR-009 and keep the exemption.
+2. The strongest band on a box with only cheap approved models, or the same model as the writer → the check is weaker or less independent than
+   today. Accepted (§0.1): the check is "a second pair of eyes"; the alternative was a forced click.
+3. Re-recording the request-sorting cases costs live model calls and can surface unrelated drift. Do it last; if it drifts, ship without
+   FR-009 and keep the exemption (§0.4).
+4. The upgrade's verify step runs right after V2 first starts; if the router can't read the approved models yet, the test turn is skipped
+   (FR-011), so the step proves less than today on such a box. Accepted: skipping is today's behaviour without a Claude login.
 
-Open questions for the user (none blocks writing the code except Q1/Q2 wording):
-- **Q1 (blocking for US-5): only one approved model and a script needs its independent check.** Recommended: wait for a click and say why
-  (US-5). Alternative: check it on the same model (weaker independence, no click).
-- **Q2 (blocking for US-5): learned preferences with no second approved model.** Recommended: learn nothing, log once a day (no new screen
-  line; adding one would be a new control/surface needing your approval). Alternative: store without the independent check.
-- **Q3 (not blocking): protected branches.** Recommended: option A (default branch from git + main + master). Alternative B: a task may push
-  only its own branch.
-- **Q4 (not blocking): remove the leftover notification text from request sorting now**, at the cost of re-recording its test cases?
-  Recommended: yes, in this PR, dropped if the re-recording drifts.
-- **Q5 (not blocking): suggestions.** Recommended: keep "repeated work handed to the built-in Dev" as the trigger, keyed on the built-in
-  constant. Alternative: count repeated work handed to any agent (a behaviour change you didn't ask for).
+Open questions: none (all answered 2026-12-05, §0).
 
-Assumptions: [NEEDS CLARIFICATION: that the pending-change card shows an unchecked review's reason sentence today; if it only shows the fixed
-"couldn't run" line, FR-005's sentence goes in that line instead — @dev checks.] [NEEDS CLARIFICATION: that `listSessions` returns session
-metadata so the reaper can read the marker; Manta's one-shot sessions are created with it.]
+Assumptions: [NEEDS CLARIFICATION: that `listSessions` returns session metadata so the reaper can read the marker; Manta's one-shot sessions
+are created with it — @dev checks.] [NEEDS CLARIFICATION: that the router's approved-model list is readable during the upgrade's verify step
+— @dev checks; if not, US-10's skip path applies.]
 
 ## 12. Hand-off
 
-- **Goal:** remove every remaining behaviour, default and example in product code that is tuned to the founder's setup (§4 items 1–11).
+- **Goal:** remove every remaining behaviour, default and example in product code that is tuned to the founder's setup (§4 items 1–12).
 - **Must keep:** nothing protected today becomes unprotected; no new control, setting or screen; no stored-data change; upgrades automatic
   (guidance via the existing sync + `GUIDANCE.history`).
-- **Acceptance criteria:** US-1…US-8 (US-9 if Q4 = yes); the guard test in §8 passes and its self-test proves each pattern; the copy in §9.
+- **Acceptance criteria:** US-1…US-10 (US-9 dropped only if the re-recording drifts); the manual wording check of US-7 done and stated in
+  the PR; the copy in §9; no fixed model id in any path this spec touches.
 - **Accepted limits:** §3.
 - **Spec:** `docs/superpowers/specs/2026-12-05-no-team-specific-defaults.md`.
 - **How to check:** targeted tests while iterating; the full check once at the end on a Freestyle VM (never on this box); @reviewer treats any
-  added control, any new name-based inference, or a weakened branch guard as blocking.
+  added control, any new name-based inference, a fixed model id, a check that forces a click only because one model is usable, or a weakened
+  branch guard as blocking.
