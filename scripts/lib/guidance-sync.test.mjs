@@ -13,7 +13,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { generate, historyLines, mergeHistory, parseSections } from "../release/guidance-history.mjs";
+import { GUIDANCE_BUDGET_BYTES, generate, historyLines, mergeHistory, parseSections } from "../release/guidance-history.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = join(HERE, "..", "..");
@@ -796,5 +796,12 @@ echo finished`;
     assert.equal(r.status, 0, r.out);
     assert.match(r.stdout, /finished/);
     assert.equal(readFileSync(join(cfg, "AGENTS.md"), "utf8"), join2(PRE, A_NEW, B));
+  });
+});
+
+describe("the size of the shipped guidance", () => {
+  test("GUIDANCE.md stays within its byte budget (every session on every box pays for it)", () => {
+    const size = readFileSync(join(REPO, "docs/opencode-tools/GUIDANCE.md")).length;
+    assert.ok(size <= GUIDANCE_BUDGET_BYTES, `GUIDANCE.md is ${size} bytes; the budget is ${GUIDANCE_BUDGET_BYTES}`);
   });
 });

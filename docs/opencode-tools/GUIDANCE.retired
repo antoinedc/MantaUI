@@ -11,3 +11,8 @@
 # a blocker now goes through `notify` with `urgent:true`. The `cto_fact`, `cto_verdict` and `send_to_cto` tools are removed and the
 # read tool `cto` is now `box_read` (docs/opencode-tools/box-read.ts).
 ## manta cto_fact — Adaptive CTO blackboard (BET-1390)
+#
+# 2026-12-05: guidance budget (28 KiB). The tools ship inside the V2 plugin, so the shared-module install text had no reader left; the widget
+# sizing rules moved into the one `MantaUI inline widgets` section.
+## Shared auth module — `manta-auth.ts`
+## MantaUI inline widgets — sizing is a hard constraint
