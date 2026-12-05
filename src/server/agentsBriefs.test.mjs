@@ -47,7 +47,6 @@ async function fixture({ level = "auto", parentDirectory = "/repo/site", extra =
     root,
     templatesDir,
     home: "/h",
-    isGitRepo: async () => true,
     // `w.failConfig`: the writer applies a real change but its reload fails, as in a half-applied change
     editConfig: async (fn) => {
       const r = await fakeConfig(fn);

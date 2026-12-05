@@ -3,6 +3,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, stat, symlink } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { readFileSync, readlinkSync, writeFileSync } from "node:fs";
+import { createGitRunner } from "./gitExec.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAgentTrials, projectCheckoutCandidates, draftHash, differingFiles, TRIAL_AUTO_ANSWER, CASE_TIMEOUT_MS, TRIAL_DATA_LINE, TRIAL_BLOCK_DESCRIPTION, WITHHELD, TRIAL_PROGRESS_PREFIX, trialProgressLabel, trialScratchRoot, requiredFreeBytes, MIN_FREE_BYTES } from "./agentTrials.mjs";
@@ -447,6 +450,145 @@ test("the clone runs with its own long timeout — not tmux's 10 s — bounded b
     assert.deepEqual(clone.args.slice(0, GIT_SAFE.length), GIT_SAFE, "still hook-safe");
     const remote = seen.find((c) => c.args.includes("remote"));
     assert.equal(remote.opts?.timeoutMs === undefined || remote.opts.timeoutMs >= 10_000, true);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+// A project folder with nothing to clone from (no repository, or a repository with no commit yet) is copied as plain files. Real folders
+// and real git here: the source is only ever read, and a link is copied as a link, never followed.
+for (const [what, init] of [["no repository", false], ["a repository with no commit yet", true]]) {
+  test(`a project folder with ${what} is tried in a private plain copy of its files — nothing is cloned, the original is untouched, the prompt says nothing about git`, async () => {
+    const f = await rig({});
+    try {
+      const src = join(f.base, "handbook");
+      await mkdir(join(src, "notes"), { recursive: true });
+      await writeFile(join(src, "page.md"), "one\n");
+      await writeFile(join(src, "notes", "a.md"), "note\n");
+      await symlink("page.md", join(src, "inner")); // a link that stays inside the folder
+      if (init) execFileSync("git", ["-C", src, "init", "-q"]);
+      const before = JSON.stringify(await readdir(src, { recursive: true }));
+      f.w.plan = planFor({ meta: { name: "SEO Reviewer", description: "Reviews SEO.", isolation: "worktree", model: null, role: "specialist" } });
+      const gitSeen = [];
+      const copies = [];
+      const realGit = createGitRunner();
+      const t = f.make({
+        gitRun: (args, opts) => (gitSeen.push(args), realGit(args, opts)),
+        projectDirectories: async () => [src],
+        diskFree: async () => 1e13,
+        folderBytes: async () => 0,
+        // what the copy held when it was checked, before the case could touch it
+        scanSymlinks: (dir) => {
+          copies.push({ dir, page: readFileSync(join(dir, "page.md"), "utf8"), note: readFileSync(join(dir, "notes", "a.md"), "utf8"), link: readlinkSync(join(dir, "inner")) });
+          return { ok: true };
+        },
+      });
+      const made = await t.create(f.input({ cases: [f.caseOf("main", { project: "shop" })] }));
+      assert.equal(made.ok, true, JSON.stringify(made));
+      const r = await settle(t, made.trialId);
+      assert.equal(r.cases[0].state, "done", r.cases[0].error);
+      assert.equal(gitSeen.some((a) => a.includes("clone")), false, "nothing is cloned");
+      assert.equal(copies.length, 1);
+      assert.notEqual(copies[0].dir, src);
+      assert.equal(copies[0].dir.startsWith(`${join(f.base, "private")}/`), true, "in the private base");
+      assert.deepEqual([copies[0].page, copies[0].note, copies[0].link], ["one\n", "note\n", "page.md"], "the files, and the link as a link");
+      assert.equal(f.w.created[0].directory, copies[0].dir, "the case works in the copy");
+      await assert.rejects(stat(copies[0].dir), "the copy is deleted with the case");
+      assert.equal(JSON.stringify(await readdir(src, { recursive: true })), before, "the original is untouched");
+      assert.equal(readFileSync(join(src, "page.md"), "utf8"), "one\n");
+      assert.doesNotMatch(f.w.prompts[0].text, /isolated git worktree|branch trial/, "no checkout or branch is claimed for a plain copy");
+    } finally {
+      await f.cleanup();
+    }
+  });
+}
+
+// The link scan skips `.git`, so a `.git` pointer to a git dir elsewhere used to be copied unchanged: git commands in the "private" copy
+// then wrote the ORIGINAL's index. Real folders and real git: what git would do in the copy is shown, then the case must never get it.
+test("a project folder whose .git points at a git dir outside it is refused: no session starts in the copy, and git there would have written the original's index", async () => {
+  const f = await rig({});
+  try {
+    const src = join(f.base, "handbook");
+    const gitdir = join(f.base, "handbook-gitdir");
+    await mkdir(src);
+    execFileSync("git", ["init", "-q", `--separate-git-dir=${gitdir}`, src]);
+    await writeFile(join(src, "page.md"), "one\n");
+    execFileSync("git", ["-C", src, "add", "page.md"]);
+    const indexBefore = readFileSync(join(gitdir, "index"));
+    const t = f.make({ gitRun: createGitRunner(), projectDirectories: async () => [src], diskFree: async () => 1e13, folderBytes: async () => 0 });
+    const refused = await runMainCase(f, { t, project: "shop" });
+    assert.equal(refused.r.cases[0].state, "failed");
+    assert.match(refused.r.cases[0].error, /git data lives outside/);
+    assert.deepEqual(f.w.created, [], "no session was started in a copy whose git data is shared with the original");
+    assert.deepEqual(await readdir(join(f.base, "private")), [], "the copy is removed");
+    assert.deepEqual(readFileSync(join(gitdir, "index")), indexBefore, "the original's staged content is unchanged");
+    assert.equal(readFileSync(join(src, "page.md"), "utf8"), "one\n");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("a repository with no commit whose .git folder holds a link leaving it is refused; one with its own git data is copied and stays apart from the original", async () => {
+  const f = await rig({});
+  try {
+    const src = join(f.base, "handbook");
+    await mkdir(src);
+    execFileSync("git", ["init", "-q", src]);
+    await writeFile(join(src, "page.md"), "one\n");
+    execFileSync("git", ["-C", src, "add", "page.md"]);
+    const indexBefore = readFileSync(join(src, ".git", "index"));
+    const copies = [];
+    const t = f.make({
+      gitRun: createGitRunner(),
+      projectDirectories: async () => [src],
+      diskFree: async () => 1e13,
+      folderBytes: async () => 0,
+      scanSymlinks: (dir) => {
+        // edit and stage inside the copy, as a case's agent could
+        writeFileSync(join(dir, "page.md"), "changed\n");
+        execFileSync("git", ["-C", dir, "add", "page.md"]);
+        copies.push(dir);
+        return { ok: true };
+      },
+    });
+    const ok = await runMainCase(f, { t, project: "shop" });
+    assert.equal(ok.r.cases[0].state, "done", ok.r.cases[0].error);
+    assert.equal(copies.length, 1);
+    assert.deepEqual(readFileSync(join(src, ".git", "index")), indexBefore, "staging in the copy left the original's index alone");
+    assert.equal(readFileSync(join(src, "page.md"), "utf8"), "one\n");
+
+    const outside = await mkdtemp(join(tmpdir(), "outside-"));
+    await rm(join(src, ".git", "objects"), { recursive: true, force: true });
+    await symlink(outside, join(src, ".git", "objects"));
+    const bad = await runMainCase(f, { t: f.make({ gitRun: createGitRunner(), projectDirectories: async () => [src], diskFree: async () => 1e13, folderBytes: async () => 0 }), project: "shop" });
+    assert.equal(bad.r.cases[0].state, "failed");
+    assert.match(bad.r.cases[0].error, /git data lives outside/);
+    await rm(outside, { recursive: true, force: true });
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("a plain copy that holds a link leaving the folder is refused like a git copy, and the free-space rule applies to it", async () => {
+  const f = await rig({});
+  try {
+    const src = join(f.base, "handbook");
+    await mkdir(src);
+    await writeFile(join(src, "page.md"), "one\n");
+    const outside = await mkdtemp(join(tmpdir(), "outside-"));
+    await symlink(outside, join(src, "escape"));
+    const links = f.make({ gitRun: createGitRunner(), projectDirectories: async () => [src], diskFree: async () => 1e13, folderBytes: async () => 0, scanSymlinks: () => ({ ok: false, outside: "escape" }) });
+    const refused = await runMainCase(f, { t: links, project: "shop" });
+    assert.equal(refused.r.cases[0].state, "failed");
+    assert.match(refused.r.cases[0].error, /link that leaves it/);
+    assert.deepEqual(f.w.created, [], "no session was started in a copy that isn't safe");
+    assert.deepEqual(await readdir(join(f.base, "private")), []);
+    await rm(outside, { recursive: true, force: true });
+
+    const small = f.make({ gitRun: createGitRunner(), projectDirectories: async () => [src], diskFree: async () => 3 * 1024 ** 3, folderBytes: async () => 10 * 1024 ** 3 });
+    const tooBig = await runMainCase(f, { t: small, project: "shop" });
+    assert.match(tooBig.r.cases[0].error, /^Not enough disk space for a test copy: 3\.0 GB free in /);
+    assert.deepEqual(await readdir(join(f.base, "private")), [], "nothing was copied");
   } finally {
     await f.cleanup();
   }
@@ -1735,7 +1877,7 @@ test("when git can't give the size the check fails open: the 2 GiB floor applies
       });
       const { trialId } = await t.create(f.input({ messageID: `m${seen.length}`, callID: `c${seen.length}`, cases: [f.caseOf("main", { project: "shop" })] }));
       const r = await settle(t, trialId);
-      assert.equal(r.cases[0].state, "done", r.cases[0].error);
+      assert.equal(r.cases?.[0]?.state, "done", JSON.stringify(r));
       assert.equal(seen.some((a) => a.includes("clone")), true);
     }
   } finally {

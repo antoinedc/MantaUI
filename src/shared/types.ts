@@ -2873,7 +2873,7 @@ export type DelegateJob = {
   project?: { slug: string; name: string };
   startedFrom?: "agent-chat" | "lead-handoff"; // "lead-handoff": the lead handed it to a project other than its chat's
   seatOwed?: { project: string; projectName: string };
-  // Whether the job runs on its own branch ("worktree") or read-only in the folder ("none").
+  // Whether the job can edit files ("worktree": in its own checkout when the folder is a git repository with a commit, else in the folder) or is read-only in the folder ("none").
   isolation?: "worktree" | "none";
   // Never post this job's result (refresh tasks); inherited by continuations.
   deliverResult?: false;
@@ -3217,7 +3217,7 @@ export interface AgentChangeEvent {
 export interface AgentCreateInput {
   name: string;
   description: string;
-  /** Omitted = the default (its own branch). */
+  /** Omitted = the default (it can edit files). */
   isolation?: AgentIsolation;
 }
 export interface AgentDispatchInput {

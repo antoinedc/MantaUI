@@ -123,7 +123,6 @@ async function fixture(extra = {}) {
     home,
     templatesDir,
     fs: recordingFs,
-    isGitRepo: async () => true,
     oc: {
       ...baseDeps.oc,
       createSession: async (i) => {

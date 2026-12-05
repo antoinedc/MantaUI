@@ -28,7 +28,6 @@ async function fixture() {
   const engine = createAgentsEngine({
     root,
     templatesDir,
-    isGitRepo: async () => true,
     editConfig: fakeConfigWriter(config),
     reload: async () => ({ ok: true, reloaded: true }),
     log: { warn: () => {} },

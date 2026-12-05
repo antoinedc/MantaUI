@@ -413,6 +413,33 @@ test("a tracked task's report carries two plain facts about its own checkout: it
   assert.equal((await say({ text: "After a commit" }, "r6")).payload.checkoutUnchanged, false, "a new commit");
 });
 
+test("a task that starts in a folder with no repository, or a repository with no commit, is tracked like any other: its launch is recorded, and only the commits it leaves are code versions", async (t) => {
+  const w = await world(t); w.classify();
+  const versions = () => kindsOf(w).filter((k) => k === "code-version").length;
+  const plainFolder = async (name) => { const dir = join(w.root, name); await mkdir(dir); await writeFile(join(dir, "page.md"), "one\n"); return dir; };
+  // a plain folder; the task edits a file and commits nothing: no code version, and no other record of change
+  const handbook = await plainFolder("handbook");
+  const plain = await trackedJob(w, handbook, "plain-launch");
+  assert.equal(w.store.detail(plain.started.request).request.title !== undefined, true, "the launch was recorded as started");
+  await writeFile(join(handbook, "page.md"), "two\n");
+  await w.delivery.afterJobEnded({ ...plain.job, status: "done" });
+  assert.equal(versions(), 0);
+  assert.deepEqual(kindsOf(w).filter((k) => k !== undefined && k !== "attempt"), ["work-ended"], "no 'uncommitted' record for a folder with no commit");
+  // a plain folder where the task runs git init and commits: that commit is a code version
+  const recipes = await plainFolder("recipes");
+  const init = await trackedJob(w, recipes, "init-launch");
+  await git(recipes, ["init", "-q"]); await git(recipes, ["add", "."]); await git(recipes, [...author, "commit", "-qm", "first"]);
+  await w.delivery.afterJobEnded({ ...init.job, status: "done" });
+  assert.equal(versions(), 1);
+  // a repository with no commit yet behaves the same way
+  const fresh = await plainFolder("fresh");
+  await git(fresh, ["init", "-q"]);
+  const unborn = await trackedJob(w, fresh, "unborn-launch");
+  await git(fresh, ["add", "."]); await git(fresh, [...author, "commit", "-qm", "first"]);
+  await w.delivery.afterJobEnded({ ...unborn.job, status: "done" });
+  assert.equal(versions(), 2);
+});
+
 test("a code version is recorded only when the job left a commit its checkout didn't have; a no-change task records none", async (t) => {
   const w = await world(t); w.classify();
   const versions = () => kindsOf(w).filter((k) => k === "code-version").length;

@@ -401,7 +401,7 @@ export async function createScratchProject({ root, name }) {
   await mkdir(path, { recursive: true });
   // NON-FATAL: a box without git still gets a usable directory.
   try {
-    await run("git", ["-C", path, "init", "-b", "main"]);
+    await run("git", ["-C", path, "init"]);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.warn(`createScratchProject: git init failed (non-fatal): ${msg}`);

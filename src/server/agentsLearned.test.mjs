@@ -26,7 +26,6 @@ async function fixture({ level = "tell", changeLevel = "ask" } = {}) {
     templatesDir,
     home: "/h",
     now: () => w.clock,
-    isGitRepo: async () => true,
     editConfig: fakeConfigWriter({ cfg: { agent: {} }, edits: [], reloads: 0 }),
     reload: async () => ({ ok: true, reloaded: true }),
     log: { warn: () => {} },

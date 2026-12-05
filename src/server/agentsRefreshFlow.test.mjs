@@ -62,7 +62,6 @@ test("refresh flow: the routine's run starts the Architect's task, its proposals
       templatesDir,
       home: "/h",
       now: () => w.clock,
-      isGitRepo: async () => true,
       editConfig: fakeConfigWriter({ cfg: { agent: {} }, edits: [], reloads: 0 }),
       reload: async () => ({ ok: true }),
       log: { warn: () => {} },

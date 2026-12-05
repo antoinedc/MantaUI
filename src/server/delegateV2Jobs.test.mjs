@@ -113,6 +113,8 @@ function world({ jobs: seed = [], git = true } = {}) {
       return fail.dirty ? { removed: false, reason: "dirty" } : { removed: true };
     },
     gitRun: async (args) => {
+      // what the folder is to git: a repository with a commit (true), a repository with no commit ("unborn"), or none (false)
+      if (args.includes("--verify") && state.git !== true) throw new Error(state.git === "unborn" ? "git exited 1: " : "git exited 128: fatal: not a git repository (or any of the parent directories): .git");
       if (args.includes("rev-parse")) return { stdout: "abc123\n" };
       if (args.includes("diff")) return { stdout: "a.txt\nb.txt\n" };
       return { stdout: "" };
@@ -377,13 +379,14 @@ test("agent job, isolation none: no worktree, no move, the agent reaches create 
   assert.match(text, /progress_report/);
 });
 
-test("agent job, isolation worktree: fails closed with no repository (nothing created), otherwise a worktree, the agent and an editing ruleset", async () => {
-  const none = world({ git: false });
-  const res = await startJob(input({ agent: "agent-dev", isolation: "worktree" }), none.deps);
+test("agent job, isolation worktree: a repository with a commit gets a worktree, the agent and an editing ruleset; a worktree that can't be made refuses (nothing created)", async () => {
+  const broken = world();
+  broken.fail.addWorktree = new Error("fatal: '/wt/fix-the-bug' already exists");
+  const res = await startJob(input({ agent: "agent-dev", isolation: "worktree" }), broken.deps);
   assert.equal(res.ok, false);
   assert.equal(res.code, "worktree_failed");
-  assert.deepEqual([none.calls.create, none.calls.move, none.calls.window, none.calls.send].map((c) => c.length), [0, 0, 0, 0]);
-  assert.equal(none.jobs.length, 0);
+  assert.deepEqual([broken.calls.create, broken.calls.move, broken.calls.window, broken.calls.send].map((c) => c.length), [0, 0, 0, 0]);
+  assert.equal(broken.jobs.length, 0);
 
   const w = world();
   const id = await start(w, { agent: "agent-dev", isolation: "worktree", agentName: "Dev", request: "fix it" });
@@ -432,7 +435,8 @@ test("buildReadOnlyAgentRuleset: no agent folder grant without agentDir; the fol
 });
 
 test("C1 startJob: isolationRequired + a worktree failure refuses BEFORE anything is created", async () => {
-  const w = world({ git: false });
+  const w = world();
+  w.fail.addWorktree = new Error("fatal: a branch named 'job/fix-the-bug' already exists");
   const res = await startJob(input({ isolationRequired: true }), w.deps);
   assert.equal(res.ok, false);
   assert.equal(res.code, "worktree_failed");
@@ -536,6 +540,39 @@ test("C1 undo: a definite refusal of the opening prompt → child deleted, windo
   assert.deepEqual(w.calls.del, [w.calls.create[0].id]);
   assert.equal(w.calls.kill.length, 1, "the window was closed");
   assert.equal(w.windows.some((x) => x.opencodeSessionId === w.calls.create[0].id), false);
+});
+
+// A folder with nothing to make a checkout from — no repository, or a repository with no commit yet — is worked in directly.
+for (const [what, git] of [["no repository", false], ["a repository with no commit", "unborn"]]) {
+  test(`agent job, isolation worktree, in a folder with ${what}: it edits the folder itself with the grants it would get in its own checkout, and no worktree is made`, async () => {
+    const plain = world({ git });
+    const res = await startJob(input({ agent: "agent-dev", isolation: "worktree", agentName: "Dev", request: "fix it" }), plain.deps);
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal(res.job.worktree, null);
+    assert.equal(res.job.branch, null);
+    assert.equal(res.job.executionDirectory, REPO);
+    assert.equal(res.job.isolation, "worktree", "still an editing task");
+    assert.deepEqual(plain.calls.addWorktree, [], "git is not asked for a worktree (an unborn repository would be given an orphan one)");
+    assert.deepEqual(plain.calls.move, [], "created in the folder already");
+    assert.equal(plain.calls.window[0].cwd, REPO);
+
+    const inRepo = world();
+    const git1 = await startJob(input({ agent: "agent-dev", isolation: "worktree", agentName: "Dev", request: "fix it" }), inRepo.deps);
+    assert.deepEqual(res.job.permission, git1.job.permission, "the same file-edit and shell grants as in its own checkout");
+    assert.doesNotMatch(plain.calls.send[0].text, /git|commit|branch|worktree/i, "the prompt says nothing about git");
+  });
+}
+
+test("agent job in a folder with no commit: a git answer that is no fact about the folder (a refusal) is not read as 'no repository' — the worktree is tried and its failure refuses", async () => {
+  const w = world({ git: false });
+  w.deps.gitRun = async () => {
+    throw new Error("git exited 128: fatal: detected dubious ownership in repository at '/repo'");
+  };
+  const res = await startJob(input({ agent: "agent-dev", isolation: "worktree" }), w.deps);
+  assert.equal(res.ok, false);
+  assert.equal(res.code, "worktree_failed");
+  assert.equal(w.calls.addWorktree.length, 1);
+  assert.equal(w.jobs.length, 0, "nothing was started in the user's folder");
 });
 
 test("C1 undo: a refusal in a repo-less job removes no worktree (there is none)", async () => {
@@ -1402,7 +1439,8 @@ test("C2 startJob: a job from a headless parent is a V2 child, with everything p
 });
 
 test("C2 startJob: isolationRequired never falls back to the repository — the refusal creates nothing and leaves no record", async () => {
-  const w = headlessWorld({ git: false });
+  const w = headlessWorld();
+  w.fail.addWorktree = new Error("fatal: a branch named 'job/fix-the-bug' already exists");
   const res = await startJob(headlessInput(), w.deps);
   assert.equal(res.ok, false);
   assert.equal(res.code, "worktree_failed");

@@ -4441,6 +4441,19 @@ Spec `docs/superpowers/specs/2026-11-27-architect-v2.md` §5; deferred bits in `
   ignores it and `file://` would drop the history a trial agent may read). An installed skill taken by reference is NOT refused for a description over 300
   characters (the model wrote nothing; the file is copied untouched and the compiled index clips it) — the cap still holds for a SKILL.md the model sends.
 
+## Projects that aren't git repositories (2026-12-05)
+
+Spec `docs/superpowers/specs/2026-12-05-projects-without-git.md`. Nothing fails, is refused or goes read-only because a folder isn't a git repository, or is one with no commit yet; Manta never creates a repository, branch or commit itself, and no prompt says anything about git for such a folder.
+
+- **One fact decides: `checkoutState` (`src/server/gitState.mjs`)** — `commit` / `no-commit` / `no-repository`, from `git rev-parse --verify --quiet HEAD^{commit}` (exit 1 = no commit, git's own "not a git repository" = none). Any other git failure (timeout, dubious ownership) is THROWN, never read as "no repository". `hasNothingToBranchFrom(state)` is true for the last two. Git 2.42+ would make an ORPHAN worktree in a repository with no commit, so the probe runs BEFORE a worktree is attempted, never after a failure.
+- **Where it applies:** `delegate.prepareWorktree` (`startsInFolder`: the task runs in the folder itself, `worktree`/`branch`/`baseSha` null, `isolation` stays `"worktree"` with the same file-edit and shell grants; a probe that can't answer tries the worktree as before, and a worktree failure in a repository with a commit still refuses), `routines.startRun` ("Make changes" runs in the folder; an unreadable probe fails the run with its sentence), `agentTrials.copyCheckout` (a plain `fs.cp` copy with links kept as links, then the same outside-link check and free-space rule, sized with `du`), `requests/delivery.mjs` (`startOf`: the work began with no commit; at the end only a folder that has a commit records code versions, so a task that ran `git init` and committed leaves them).
+- **An editing task is never started under Manta's own folders** — the check also covers a task with no worktree (`editsIn` in `startJobV2`).
+- **Prompts:** `buildJobPrompt` tells only a job in its own worktree to commit; a job with no worktree is told nothing about git. A trial case's prompt claims no worktree or branch for a plain copy.
+- **Fleet:** a task that worked in the folder itself (`workedInPlace`, `jobModel.mjs`) never reads "No files changed" (nothing measured it).
+- **Projects (`knowledge/identity.mjs`):** a folder outside any repository is its own project `path:<realpath>` named after the folder, so briefs, learned rules, notes, Fleet sections, "Actions in this project" and `agent_projects` / `agent_handoff` follow with no other change; `git init` there later keeps the same id. The box user's home, `/` and Manta's own folders (`isBoxFolder`, wired in `index.mjs` from `isInsideMantaFolders`) stay `box`; notes already saved under `box` stay with it.
+- **"New project"** (`local.createScratchProject`) runs a plain `git init`: no branch name, no first commit.
+- **Wording:** the built-in agent texts, the lead brief, the new-agent template and the agent "Works" setting describe an own branch as what happens in a git repository (template rollout keeps user-edited agents as they are). Not changed: a trial with no project still uses an empty scratch repo with one empty commit (it is a private throw-away folder, not the user's), and `box_read`'s `git_status` / `git_log` still report git's own failure when the model asks them about a folder that isn't a repository.
+
 ## Agents are written for any project; project facts go in a brief (`draft.brief`)
 
 An agent's instructions and skills are project-agnostic (Architect template + authoring skill). What holds only for the project the request came from is

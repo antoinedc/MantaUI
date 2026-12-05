@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fsListDirs, parseWorktrees, shouldSkipDir, dedupeRepoHits, sortRepoHits, parseGhAuthStatus, parseCloneProgress, gitPush, gitClone, scanRepos, createScratchProject, configGet, configUpdate } from "./local.mjs";
@@ -429,6 +430,24 @@ test("createScratchProject: fresh root creates the dir, returns an absolute path
     assert.equal(basename(out.path), "foo");
     assert.ok(existsSync(join(out.path, ".git")), `.git present in ${out.path}`);
   } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("createScratchProject: plain git init — the user's own git default decides the branch, and no commit is made", async () => {
+  const root = await mkdtemp(join(tmpdir(), "scratch-plain-"));
+  const gitConfig = join(root, "gitconfig");
+  await writeFile(gitConfig, "[init]\n\tdefaultBranch = their-own-default\n");
+  const saved = process.env.GIT_CONFIG_GLOBAL;
+  process.env.GIT_CONFIG_GLOBAL = gitConfig;
+  try {
+    const out = await createScratchProject({ root, name: "plain" });
+    const head = execFileSync("git", ["-C", out.path, "symbolic-ref", "HEAD"], { encoding: "utf8" }).trim();
+    assert.equal(head, "refs/heads/their-own-default");
+    assert.throws(() => execFileSync("git", ["-C", out.path, "rev-parse", "--verify", "HEAD"], { stdio: "ignore" }), "no first commit");
+  } finally {
+    if (saved === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+    else process.env.GIT_CONFIG_GLOBAL = saved;
     await rm(root, { recursive: true, force: true });
   }
 });

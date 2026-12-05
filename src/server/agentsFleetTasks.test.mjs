@@ -146,7 +146,14 @@ test("endedOutcome: the technical record keeps the facts the sentence leaves out
   assert.equal(endedOutcome(job({ status: "failed", endReason: "time-limit", error: "x", filesChanged: 1, branch: "agent/dev/x" }), ctx).facts, "Hit its time limit · 1 file changed · branch agent/dev/x (in the project)");
   assert.equal(endedOutcome(job({ status: "failed", error: "boom\nsecond line" }), ctx).facts, "Failed: boom");
   assert.equal(endedOutcome(job({ status: "stopped", error: "stopped by user" }), ctx).facts, "Stopped by you");
-  assert.equal(endedOutcome(job(), ctx).facts, "No files changed");
+  assert.equal(endedOutcome(job({ worktree: "/wt/x", branch: "agent/dev/x", filesChanged: 0 }), ctx).facts, "No files changed · branch agent/dev/x (in the project)");
+  assert.equal(endedOutcome(job({ isolation: "none" }), ctx).facts, "No files changed", "a read-only task changed nothing");
+});
+
+test("endedOutcome: a task that worked in the folder itself (no checkout of its own) is never said to have changed no files", () => {
+  const inPlace = endedOutcome(job({ isolation: "worktree", worktree: null, branch: null, filesChanged: null }), { verdict: null });
+  assert.doesNotMatch(inPlace.facts, /files? changed/i);
+  assert.equal(inPlace.outcome, "done");
 });
 
 test("shapeFleetTasks: an ended row carries who asked, the project and the branch", () => {
