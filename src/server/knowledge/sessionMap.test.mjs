@@ -125,6 +125,7 @@ test("sessionExclusion reasons; normalizeSessionEvent shapes", () => {
   assert.equal(sessionExclusion({ metadata: { manta: { routineId: "x" } } }), "routine");
   assert.equal(sessionExclusion({ metadata: { manta: { knowledgeCurator: true } } }), "curator");
   assert.equal(sessionExclusion({ directory: "/x" }), null);
+  assert.equal(sessionExclusion({ directory: "/x", title: "knowledge: onboarding notes" }), null, "a title never excludes");
   assert.deepEqual(normalizeSessionEvent({ type: "session.created", data: { sessionID: "s", parentID: "p" } }), { type: "session.created", sessionID: "s", parentID: "p", directory: null });
   assert.equal(normalizeSessionEvent({ type: "x" }), null);
 });

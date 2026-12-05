@@ -6,7 +6,7 @@
 //   • a compaction started (`session.compaction.started`) and it has ≥ 1 new user message.
 // Never for: unmapped sessions (fail closed), internal-marker sessions,
 // routine runs, curator/trial sessions, and knowledge runner
-// sessions (`knowledge:` title prefix). Capture runs in `observeOnly` too
+// sessions (they carry the internal marker). Capture runs in `observeOnly` too
 // (spec §13.3) — only the master switch (`enabled`) and the daily budget stop it.
 //
 // The input is the session's messages since its last capture, bounded to 24k chars:
@@ -52,7 +52,6 @@ const CONDENSED_NOTE = "Long stretches of the transcript are condensed: DID line
 const OLDER_NOT_READ = "[older messages not read: the history before this point was too long to load]";
 const MAX_PER_TICK = 3;
 const MAX_TRACKED = 5_000;
-const KNOWLEDGE_TITLE_PREFIXES = ["knowledge:"];
 const TASK_CLASS = "knowledge-capture";
 
 const ACTIVITY_DIRTY_TYPES = new Set(["session.execution.started", "session.inbox.enqueued", "session.inbox.delivered"]);
@@ -545,8 +544,7 @@ export function createCapture(deps = {}) {
     } catch {
       return "unknown";
     }
-    const title = typeof session?.title === "string" ? session.title : "";
-    const reason = sessionExclusion(session) ?? (KNOWLEDGE_TITLE_PREFIXES.some((p) => title.startsWith(p)) ? "knowledge-session" : null);
+    const reason = sessionExclusion(session);
     if (reason) {
       excluded.add(sessionID);
       if (excluded.size > MAX_TRACKED) excluded.delete(excluded.values().next().value);

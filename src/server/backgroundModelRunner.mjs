@@ -89,7 +89,7 @@ export const TIER_ESCALATION = Object.freeze({ nano: "mid" });
 // run outcome by resolveModelOrVerdict — never reaches a caller as a throw.
 export const NO_QUALIFYING_MODEL = "no-qualifying-model";
 
-// Reaper (§3.1): every 10 min sweep orphaned `knowledge:` sessions older than 30 min
+// Reaper (§3.1): every 10 min sweep orphaned `knowledge:` sessions Manta created (internal marker) older than 30 min
 // that are not in the active set (so a crash between create and delete can't
 // leak sessions).
 export const REAPER_INTERVAL_MS = 10 * 60 * 1000;
@@ -746,8 +746,9 @@ export function sessionCreatedMs(session) {
 }
 
 /**
- * Pure reaper selection: sessions with the given title prefix (default `knowledge:`) that are
- * older than `maxAgeMs` and NOT in the active set. Returns the session ids to delete.
+ * Pure reaper selection: sessions Manta created for itself (they carry the internal marker) with the given title prefix
+ * (default `knowledge:`) that are older than `maxAgeMs` and NOT in the active set. Returns the session ids to delete.
+ * The title alone never makes a session deletable: a chat of the user's that happens to start with the prefix is not Manta's.
  */
 export function selectReapCandidates({
   sessions = [],
@@ -764,6 +765,7 @@ export function selectReapCandidates({
     if (!id) continue;
     const title = typeof s?.title === "string" ? s.title : "";
     if (!title.startsWith(prefix)) continue;
+    if (s?.metadata?.manta?.internal !== true) continue; // not stamped by Manta: someone's own chat, never reaped
     if (active.has(id)) continue;
     const ts = sessionCreatedMs(s);
     if (ts == null || ts >= cut) continue; // recent, or undatable → not an orphan

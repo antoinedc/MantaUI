@@ -123,13 +123,12 @@ test("compaction start captures at once with ≥ 1 new user message", async () =
   assert.equal((await r.queue.list(SLUG)).length >= 1, true);
 });
 
-test("exclusions: unmapped, internal marker, routine, curator and knowledge:-titled sessions are never captured", async () => {
+test("exclusions: unmapped, internal marker, routine and curator sessions are never captured", async () => {
   const cases = [
     ["ses_unmapped", { title: "x" }],
     ["ses_1", { title: "x", metadata: { manta: { internal: true } } }],
     ["ses_1", { title: "x", metadata: { manta: { routineId: "r1" } } }],
     ["ses_1", { title: "x", metadata: { manta: { knowledgeTrial: "t1" } } }],
-    ["ses_1", { title: "knowledge:curator-notes" }],
   ];
   for (const [id, session] of cases) {
     const r = await rig({ messages: four(), answer: ANSWER, session });
@@ -140,6 +139,13 @@ test("exclusions: unmapped, internal marker, routine, curator and knowledge:-tit
     assert.equal(r.runs.length, 0, JSON.stringify([id, session]));
     assert.equal((await r.queue.list(SLUG)).length, 0);
   }
+});
+
+test("a chat the user titled \"knowledge: …\" is captured like any other: only Manta's own stamp keeps a session out", async () => {
+  const r = await rig({ messages: four(), answer: ANSWER, session: { title: "knowledge: onboarding notes" } });
+  r.cap.observeRaw(ev("session.execution.started"));
+  r.advance(11 * MIN);
+  assert.equal((await r.cap.tick()).captured, 1);
 });
 
 test("off when the master switch is off; still runs in observeOnly; stops at the daily cap", async () => {
