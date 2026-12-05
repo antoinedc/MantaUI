@@ -1,5 +1,7 @@
 # Renderer handoff · 4b2ac6d5
 
+> **Superseded for Fleet and chat on 2026-12-05 (`docs/superpowers/specs/2026-12-05-fleet-layout-and-chat-cleanup.md`).** Fleet no longer lists requests (one outcome sentence per project at most, folded into its summary) and chat no longer draws request cards, annotations or tracking status. What follows is the retired surface.
+
 > **Amended 2026-12-05 (`docs/superpowers/specs/2026-12-05-request-tracking-without-workflow.md`).** Tracking shows plain facts, not a delivery workflow. Removed from this contract and from the product: the delivery headline and its copy (working / reviewing / fixing / ready / deployed / verified), **Open test target**, **View verification**, the target viewer, the completion-notification states and the fixture-based script B. The row and Details now show the work facts under "Work (plain facts)" below. `mockup.html` still draws the old delivery scenes; it is **not** the source for them until @product-designer redraws it (spec §12). Everything else in this contract stands.
 
 Normative input: `git show bb26a913:docs/superpowers/specs/2026-12-03-request-centric-fleet-pilot.md`, especially §§4, 6–9, 10.1 and both §11 scripts. **Build against that version**, not the HTML’s synthetic state names. `mockup.html` contains both surfaces; the footer changes the sample, not the product. No product decision outstanding.

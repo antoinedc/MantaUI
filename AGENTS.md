@@ -121,6 +121,13 @@ left that its checkout didn't start with; none for a plan-only task) and reports
 optional label in its own words). Fleet and chat show those facts and a timeline. Completion notification is not tracking's (the model uses
 the notification tool). `src/server/requests/noWorkflowVocabulary.test.mjs` fails if workflow vocabulary comes back.
 
+**Where tracking shows (2026-12-05, spec `docs/superpowers/specs/2026-12-05-fleet-layout-and-chat-cleanup.md`).** Not as requests: Fleet's Projects view draws the
+decisions card first (Needs you read only), then each project once as a two-column block (summary | Working now, stacked in a narrow column), Quiet last. A
+request reaches the page only as AT MOST ONE plain outcome sentence per project that already has a block, folded into its summary (`fleetOutcomes.ts`: recent,
+timestamped, current-revision, plain-text, not a repeat of the summary; else a fact; else nothing; link = existing `ResultActions`). Chat draws no request card,
+quote or tracking banner and no longer hides a job's card because a request is linked to it. The box still tracks everything; the request Details timeline and
+the Retry tracking button had no place in the approved layout and are gone from the renderer. Never add a block, list or card that grows with the number of requests.
+
 ## Layout
 
 - `src/server/` — **the core.** Node HTTP+WS server that runs **on the Linux
