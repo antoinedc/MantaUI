@@ -63,7 +63,7 @@ export async function realServer(root, { generate: generateOverride } = {}) {
     if (overridden !== undefined) return overridden;
     if (packet.source.userMessageId) {
       const text = packet.source.text, revise = text === REVISE;
-      return JSON.stringify({ v: 1, intents: [{ kind: revise ? "revise" : "new", span: { start: 0, end: text.length, quote: text }, requestId: revise ? packet.candidates.find((r) => r.sourceSpans[0].userMessageId === "msg_ask").request.requestId : null, title: text === EXPORT ? "Table export" : "Table mockup", reason: "Isolated acceptance attribution", resolvesIntakeId: null, notify: null }] });
+      return JSON.stringify({ v: 1, intents: [{ kind: revise ? "revise" : "new", span: { start: 0, end: text.length, quote: text }, requestId: revise ? packet.candidates.find((r) => r.sourceSpans[0].userMessageId === "msg_ask").request.requestId : null, title: text === EXPORT ? "Table export" : "Table mockup", reason: "Isolated acceptance attribution", resolvesIntakeId: null }] });
     }
     const source = packet.source.messageId, text = packet.source.parts[0].text;
     const human = source === "answer_csv" ? "msg_csv" : source === "answer_v2" ? "msg_revised" : "msg_ask";

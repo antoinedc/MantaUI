@@ -25,8 +25,8 @@ const memoryStore = fakeStore;
 
 test("the runner knows exactly the knowledge classes; a class that is not a knowledge class is unknown", async () => {
   assert.deepEqual(Object.keys(TASK_CLASSES).sort(), [
-    "agent-learning", "curator-notes", "curator-rules", "curator-skills",
-    "knowledge-actions", "knowledge-capture", "knowledge-corrections", "knowledge-trial",
+    "agent-change-review", "agent-learning", "agent-rule-check", "agent-script-review", "curator-notes", "curator-rules", "curator-skills",
+    "knowledge-actions", "knowledge-capture", "knowledge-corrections", "knowledge-trial", "upgrade-verify",
   ]);
   for (const name of ["ambient-summarize", "gatekeeper", "worthiness", "digest-compose", "suggest", "triage", "spawn"]) {
     assert.throws(() => getTaskClass(name), /unknown task class/, name);
@@ -100,13 +100,14 @@ test("assembleContext defaults to the knowledge classes' budgets", () => {
   assert.equal(text.length, 8000 * 4, "a lone overflowing block is truncated to the class budget");
 });
 
-test("the reaper owns `knowledge:` titles by default: it sweeps old orphans, spares the active set, recent and foreign sessions", async () => {
+test("the reaper owns Manta's stamped `knowledge:` sessions by default: it sweeps old orphans, spares the active set, recent, foreign and unstamped sessions", async () => {
   const now = 10_000_000;
   const old = now - 31 * 60_000;
   const sessions = [
-    { id: "orphan", title: "knowledge:curator-notes", time: { created: old } },
-    { id: "live", title: "knowledge:knowledge-capture", time: { created: old } },
-    { id: "fresh", title: "knowledge:knowledge-capture", time: { created: now - 1000 } },
+    { id: "orphan", title: "knowledge:curator-notes", time: { created: old }, metadata: { manta: { internal: true } } },
+    { id: "live", title: "knowledge:knowledge-capture", time: { created: old }, metadata: { manta: { internal: true } } },
+    { id: "fresh", title: "knowledge:knowledge-capture", time: { created: now - 1000 }, metadata: { manta: { internal: true } } },
+    { id: "users-own", title: "knowledge: onboarding notes", time: { created: old } },
     { id: "foreign", title: "other:gatekeeper", time: { created: old } },
     { id: "human", title: "Fix the bug", time: { created: old } },
   ];

@@ -125,6 +125,7 @@ test("sessionExclusion reasons; normalizeSessionEvent shapes", () => {
   assert.equal(sessionExclusion({ metadata: { manta: { routineId: "x" } } }), "routine");
   assert.equal(sessionExclusion({ metadata: { manta: { knowledgeCurator: true } } }), "curator");
   assert.equal(sessionExclusion({ directory: "/x" }), null);
+  assert.equal(sessionExclusion({ directory: "/x", title: "knowledge: onboarding notes" }), null, "a title never excludes");
   assert.deepEqual(normalizeSessionEvent({ type: "session.created", data: { sessionID: "s", parentID: "p" } }), { type: "session.created", sessionID: "s", parentID: "p", directory: null });
   assert.equal(normalizeSessionEvent({ type: "x" }), null);
 });
@@ -280,7 +281,7 @@ test("a forced pin overrides a parent-inherited mapping; the throttle does not b
   assert.equal((await m4.pin({ sessionID: "s1", directory: "/repo/a" })).slug, A.slug);
 });
 
-test("backfill: skips sessions created at/after the first-start boundary, internal ids, and metadata/title exclusions", async () => {
+test("backfill: skips sessions created at/after the first-start boundary, internal ids, and metadata exclusions (a title never excludes)", async () => {
   const state = await memState();
   const pages = [
     { id: "s01", directory: "/repo/a", projectId: "P1", agent: "build", createdAt: 100, metadata: null },
@@ -296,7 +297,8 @@ test("backfill: skips sessions created at/after the first-start boundary, intern
   const m = createSessionMap({ state, registry: f.registry, getSession: async () => null, listSessionsPage: async (a) => (seen.push(a.createdBefore), pages.filter((p) => p.id > a.afterId).slice(0, a.limit)), now: () => 1_000_000, log: () => {} });
   while (!m.backfillDone()) await m.backfillStep({ budgetMs: 50 });
   assert.equal(m.get("s01").slug, A.slug);
-  for (const id of ["s02", "s03", "s04", "s05", "s06", "s07"]) assert.equal(m.get(id), null, id);
+  for (const id of ["s02", "s03", "s04", "s06", "s07"]) assert.equal(m.get(id), null, id);
+  assert.equal(m.get("s05").slug, A.slug, "a title alone keeps no session out of the map");
   assert.equal(state.kvGet("backfill.boundary"), "1000000");
   assert.ok(seen.every((b) => b === 1_000_000));
 });

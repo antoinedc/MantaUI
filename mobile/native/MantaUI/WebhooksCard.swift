@@ -71,7 +71,7 @@ struct WebhooksCard: View {
         ContentUnavailableView(
             "No webhooks",
             systemImage: "point.3.connected.trianglepath.dotted",
-            description: Text("Ask the agent to create one — for example, “have Multica ping this session when the task finishes”.")
+            description: Text("Ask the agent to create one — for example, “have CI ping this session when the build finishes”.")
         )
     }
 

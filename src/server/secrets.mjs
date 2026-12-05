@@ -56,7 +56,7 @@ export function isValidScope(scope) {
   return scope === "shared" || scope === "session" || scope === "project";
 }
 
-// A project name = a manta workspace (tmux session) name, e.g. "Ronda". Used as a
+// A project name = a manta workspace (tmux session) name, e.g. "my-app". Used as a
 // path segment for materialized project secrets, so keep it filesystem-safe.
 export function isValidProject(name) {
   return typeof name === "string" && /^[A-Za-z0-9._-]{1,64}$/.test(name);

@@ -3,7 +3,7 @@
 // PROBLEM: today "wake a session on an external event" is faked with a recurring
 // `schedule` job that re-asks "is it done yet?" every N minutes — a full LLM turn
 // per tick, almost always a no-op. A webhook flips that to push: an external
-// actor (Multica, GitHub, CI) POSTs ONCE, exactly when something happened, and
+// actor (GitHub, CI) POSTs ONCE, exactly when something happened, and
 // only then do we spend a turn.
 //
 // A webhook is schedule.mjs minus the cron, plus a token registry and a PUBLIC

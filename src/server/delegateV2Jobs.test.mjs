@@ -2599,8 +2599,11 @@ const msgs = (launchId, ...parts) => [
   { info: { id: "msg_a1", role: "assistant" }, parts: [...parts, { type: "text", text: "All done." }] },
 ];
 
+// Manta has no deploy commands of its own: these are what the project's page declares
+const DECLARED_DEPLOYS = () => [pageEntry("deploy", "fly deploy"), pageEntry("deploy", "npm publish")];
+
 test("autonomy result: 'Tell me' and blocked actions are read from THIS attempt's transcript, kept on the record, and reach the result's text and metadata", async () => {
-  const w = specialistWorld(AUT); // deploy / publish are "Tell me" here
+  const w = withPage(specialistWorld(AUT), DECLARED_DEPLOYS()); // deploy / publish are "Tell me" here
   const id = await start(w, autonomyInput(w, { requestedBy: "manta" }));
   const job = w.job(id);
   w.setMessages(job.childSessionID, msgs(
@@ -2642,8 +2645,8 @@ test("autonomy result: using a secret file the task was handed is not reported; 
 });
 
 /** A finished specialist task, then its continuation ("round two"): `{ w, id, first, child, next }`. */
-async function continuedSpecialist(policy) {
-  const w = specialistWorld(policy);
+async function continuedSpecialist(policy, entries) {
+  const w = entries ? withPage(specialistWorld(policy), entries) : specialistWorld(policy);
   const id = await finishedSpecialist(w);
   const first = w.job(id);
   const res = await continueJob(id, { prompt: "round two", sessionID: PARENT }, w.deps);
@@ -2652,7 +2655,7 @@ async function continuedSpecialist(policy) {
 }
 
 test("autonomy result: a continuation reads only its own round; nothing to report omits the fields", async () => {
-  const { w, first, child, next } = await continuedSpecialist(AUT);
+  const { w, first, child, next } = await continuedSpecialist(AUT, DECLARED_DEPLOYS());
   assert.equal(next.toldActions, undefined, "not inherited");
   w.setMessages(child, [
     { info: { id: first.launch.messageId, role: "user" }, parts: [] },
@@ -2830,7 +2833,7 @@ const turn = (launchId, parts, text) => [
 ];
 
 test("project actions: what got through (a command at Ask / Never, or the agent's own 'Did') is kept on the record, put first in the result and on its metadata; a report beats no report", async () => {
-  const w = withPage(specialistWorld(BAL));
+  const w = withPage(specialistWorld(BAL), [...PAGE_A, pageEntry("deploy", "fly deploy")]);
   const id = await start(w, autonomyInput(w, { requestedBy: "manta" }));
   const job0 = w.job(id);
   const done = await finishWith(
@@ -2874,7 +2877,7 @@ test("project actions: a specialist's result without the section says so (done o
   assert.doesNotMatch(buildCompletionText(quiet), /did not include|Despite/);
   assert.equal("exceededActions" in buildResultSynthetic(quiet).metadata.manta, false, "nothing to report omits the field");
 
-  const failed = specialistWorld(BAL);
+  const failed = withPage(specialistWorld(BAL), [pageEntry("deploy", "fly deploy")]);
   const fid = await start(failed, autonomyInput(failed));
   failed.setMessages(failed.job(fid).childSessionID, turn(failed.job(fid).launch.messageId, [toolPart("bash", { command: "fly deploy" })], "Hit an error."));
   await finishV2Job(failed.job(fid), "failed", "boom", failed.deps);

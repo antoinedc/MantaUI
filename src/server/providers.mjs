@@ -428,7 +428,7 @@ export async function readOpencodeConfig() {
  * shape the Settings ProvidersCard form expects. This is the config-reading
  * path (NOT the /provider HTTP endpoint): the card needs the configured
  * provider blocks (id/name/baseURL/hasApiKey/enabledModels), so a custom
- * provider like "Voska AI" is prefilled in the form.
+ * provider like "My provider" is prefilled in the form.
  *
  * `readConfig` is injectable so the projection can be unit-tested without the
  * real ~/.config/opencode/opencode.jsonc file; it defaults to readRemoteConfig.

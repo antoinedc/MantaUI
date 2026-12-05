@@ -247,18 +247,19 @@ test("context measurement falls back to the transcript when no step was seen (e.
   assert.equal(records(w).length, 1);
 });
 
-test("with a known window the budget is 60% of it for every family; with an unknown window small models get the smaller ceiling", async () => {
+test("with a known window the budget is 60% of it for every model; with no known window there is no automatic handoff, whatever the model is called", async () => {
   const known = standardWorld(); // window 400k → 240k
   await turn(known.engine, "ses_p", { ctx: 120_000, model: { providerID: "anthropic", modelID: "claude-haiku-4-5" } });
-  assert.equal(records(known).length, 0, "no family ceiling when the window is known");
-  const small = standardWorld();
-  small.engine = small.build({ contextLimitFor: () => null });
-  await turn(small.engine, "ses_p", { ctx: 120_000, model: { providerID: "anthropic", modelID: "claude-haiku-4-5" } });
-  assert.equal(records(small).length, 1, "unknown window: haiku ceiling 100k");
-  const big = standardWorld();
-  big.engine = big.build({ contextLimitFor: () => null });
-  await turn(big.engine, "ses_p", { ctx: 120_000 });
-  assert.equal(records(big).length, 0, "unknown window: opus ceiling 200k");
+  assert.equal(records(known).length, 0, "120k is under 60% of a 400k window, whatever the model is called");
+  const unknown = standardWorld();
+  unknown.engine = unknown.build({ contextLimitFor: () => null });
+  await turn(unknown.engine, "ses_p", { ctx: 250_000, model: { providerID: "anthropic", modelID: "claude-haiku-4-5" } });
+  assert.equal(records(unknown).length, 0, "unknown window: no budget, so no automatic trigger (a small-sounding name is no budget)");
+  const opus = standardWorld();
+  opus.engine = opus.build({ contextLimitFor: () => null });
+  await turn(opus.engine, "ses_p", { ctx: 250_000 });
+  assert.equal(records(opus).length, 0, "…and a frontier-sounding one is none either");
+  assert.equal(await opus.engine.policyFor("ses_p"), null, "the plugin is told there is no budget");
 });
 
 test("the automatic handoff carries the labelled facts into the successor's first message", async () => {

@@ -103,6 +103,7 @@ import { createScopeResolver } from "./requests/scope.mjs";
 import { createPromptOrigins } from "./promptOrigins.mjs";
 import { buildHandlers } from "./rpc.mjs";
 import { stubRpcDeps } from "./fixtures/rpcStubDeps.mjs";
+import { json, makeWithV2 } from "./fixtures/opencodeV2Router.mjs";
 
 // ---------------------------------------------------------------------------
 // A tiny V2 router: `routes` maps "METHOD /path" (exact pathname) to a handler
@@ -110,31 +111,7 @@ import { stubRpcDeps } from "./fixtures/rpcStubDeps.mjs";
 // an unexpected request fails the test loudly. Every request is recorded.
 // ---------------------------------------------------------------------------
 
-const json = (body, status = 200, headers = {}) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
-
-async function withV2(routes, fn) {
-  const calls = [];
-  _setOcTransport(async (url, init = {}) => {
-    const u = new URL(String(url));
-    const method = init.method ?? "GET";
-    const body = init.body ? JSON.parse(init.body) : undefined;
-    const call = { method, path: u.pathname, query: Object.fromEntries(u.searchParams), body, headers: init.headers ?? {}, signal: init.signal };
-    calls.push(call);
-    const h = routes[`${method} ${u.pathname}`];
-    if (h === undefined) return new Response(`unexpected ${method} ${u.pathname}`, { status: 599 });
-    const out = typeof h === "function" ? await h(call) : h;
-    if (out instanceof Response) return out;
-    return out === undefined || out === null ? new Response(null, { status: 204 }) : json(out);
-  });
-  try {
-    await fn(calls);
-  } finally {
-    _setOcTransport(null);
-    _resetSessionDirectoryCache();
-  }
-  return calls;
-}
+const withV2 = makeWithV2({ setTransport: _setOcTransport, resetSessionDirectoryCache: _resetSessionDirectoryCache });
 const withMockFetch = (handler, fn) => {
   _setOcTransport(handler);
   return fn().finally(() => _setOcTransport(null));
@@ -848,7 +825,7 @@ test("ordinary chat RPC through the real V2 sender and canonical timeline tracks
   const engine = createRequestsEngine({ store, origins, oc: { listMessagesSince, getMessage }, resolveScope: async () => ({ tracked: true, projectSlug: "pilot-0123456789" }), classifySession: async () => "led", resolveWriter: async () => ({ providerID: "fixture", modelID: "scripted" }), now: () => 1000,
     generate: async ({ instruction }) => {
       const p = JSON.parse(instruction.split("PACKET=")[1]);
-      return JSON.stringify(p.source.userMessageId ? { v: 1, intents: [{ kind: "new", span: { start: 0, end: ask.length, quote: ask }, requestId: null, title: "Category finding", reason: "Synthetic expected attribution", resolvesIntakeId: null, notify: null }] } : { v: 1, answers: [{ request: p.requests[0].request, requestRevision: 1, findings: [{ partId: p.source.parts[0].partId, start: 0, end: finding.length, quote: finding }], receiptIds: [], coverage: "answer" }], unassignedReceiptIds: [] });
+      return JSON.stringify(p.source.userMessageId ? { v: 1, intents: [{ kind: "new", span: { start: 0, end: ask.length, quote: ask }, requestId: null, title: "Category finding", reason: "Synthetic expected attribution", resolvesIntakeId: null }] } : { v: 1, answers: [{ request: p.requests[0].request, requestRevision: 1, findings: [{ partId: p.source.parts[0].partId, start: 0, end: finding.length, quote: finding }], receiptIds: [], coverage: "answer" }], unassignedReceiptIds: [] });
     },
   });
   setPromptOrigins(origins); setRequestObserver(engine);
@@ -910,7 +887,7 @@ function trackingIngress(sessions) {
       resolveScope: createScopeResolver({ conversationKind: async (sid) => w.kinds[sid] ?? "machine", readSession: async (sid) => ({ state: "found", session: { directory: w.directories[sid] } }),
         identify: async (d) => { if (w.identifyFails) throw new Error("registry unavailable /private/path"); return SLUGS[d] ? { slug: SLUGS[d] } : null; }, warn: () => {} }),
       classifySession: async (sid) => (w.kinds[sid] === "human" ? "led" : "not-led"), resolveWriter: async () => ({ providerID: "fixture", modelID: "scripted" }),
-      generate: async ({ instruction }) => { w.calls++; const p = JSON.parse(instruction.split("PACKET=")[1]); return JSON.stringify(p.source.userMessageId ? { v: 1, intents: [{ kind: "new", span: { start: 0, end: p.source.text.length, quote: p.source.text }, requestId: null, title: p.source.text, reason: "Synthetic expected attribution", resolvesIntakeId: null, notify: null }] } : { v: 1, answers: [], unassignedReceiptIds: [] }); } });
+      generate: async ({ instruction }) => { w.calls++; const p = JSON.parse(instruction.split("PACKET=")[1]); return JSON.stringify(p.source.userMessageId ? { v: 1, intents: [{ kind: "new", span: { start: 0, end: p.source.text.length, quote: p.source.text }, requestId: null, title: p.source.text, reason: "Synthetic expected attribution", resolvesIntakeId: null }] } : { v: 1, answers: [], unassignedReceiptIds: [] }); } });
     setRequestObserver(w.engine);
     w.handlers = buildHandlers(stubRpcDeps({ oc: { sendPrompt }, requests: w.engine }));
   };

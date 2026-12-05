@@ -23,7 +23,7 @@ import { diff3Merge } from "node-diff3";
 import { draftHash, differingFiles } from "./agentTrials.mjs";
 import { modelNamedIn } from "./agentModelNames.mjs";
 import { DAY as CHECKUP_DAY, taskCounts, median, repeatedSentences, brokenReferenceCandidates, agentNeedsLook, renderFactSheet, factHighlights } from "./agentCheckup.mjs";
-import { reviewScripts, reviewRoutineChange, pickReviewModel } from "./agentScriptReview.mjs";
+import { reviewScripts, reviewRoutineChange } from "./agentScriptReview.mjs";
 import { checkSkillOps, planSkills, existingSkillsOf, checkSkillSearch, checkSkillSearchFacts, parseSourceMd, SKILL_SEARCH_MISSING } from "./agentSkills.mjs";
 import { planLearned, parseLearned, renderLearned, checkRuleText, buildLearnedBlock, quoteHash, ruleHash, normalizeRule, ALL_SCOPE, LEARNED_ID_RE, wsNorm as learnedWsNorm } from "./agentLearning.mjs";
 import { statePath } from "../shared/paths.mjs";
@@ -39,6 +39,7 @@ import { isMarkedInternal } from "./internalSessionMarker.mjs";
 import { agentOfDirectory, buildAgentConversations } from "./agentConversations.mjs";
 import { WORKTREE_AGENT_GRANTS, CAP_ERROR, rootJobOf, countsTowardCap, MAX_RUNNING_JOBS } from "./delegate.mjs";
 import { recentEndedOf, shapeFleetProjects, shapeFleetTasks } from "./agentsFleetTasks.mjs";
+import { jobModelOf } from "./jobModel.mjs";
 import { stepsOf } from "./jobProgressView.mjs";
 import { displayTitle } from "./jobTitle.mjs";
 import { readsCommons, modeOrPrivate } from "./knowledge/sharing.mjs";
@@ -977,7 +978,7 @@ const MECHANICS = [
   "- For a teammate's work use `agent_handoff`. If a handoff is refused, fix the cause and hand it off again. Use the generic `delegate` tool only when no teammate fits, or when the handoff stays blocked for a reason only the user can remove, and say so.",
   "- To send a fix round to a specialist's finished task (same branch), pass `continueJob: <jobId>`; it stays in its task's project.",
   "- A task runs in the project of this chat unless you name another with `project` (an id from `agent_projects`); in your own conversation you must name one. Call `agent_projects` first if you don't know the id. The task gets that project's folder, branch and notes, and its result comes back here.",
-  "- By default leave `model` empty on `agent_handoff`: the agent's own model is used. Set it (an approved \"provider/model\") when the user asks for a model, when a different model family helps independence (for example a review of work a Claude model wrote), or when the agent's own model hits a usage limit. A fix round (`continueJob`) keeps the model the task last ran on unless you set a new one.",
+  "- By default leave `model` empty on `agent_handoff`: the agent's own model is used. Set it (an approved \"provider/model\") when the user asks for a model, when a different model family helps independence (for example checking work another model wrote), or when the agent's own model hits a usage limit. A fix round (`continueJob`) keeps the model the task last ran on unless you set a new one.",
   `- When a result carries a "${DECISION_MARKER}" block (written by the server), that task ended because it needs the user's decision. Put it to the user yourself in ONE question call, all the questions of that turn at once, with the recommended option first, using the block's options; if it says "Concern:", state that concern plainly. Never answer it on the user's behalf, and don't pick an option because you agree. Once the user answers, send the answer back to the same task with \`agent_handoff\` and \`continueJob: <jobId>\`.`,
   "- A teammate's question is shown to the user as a card in this chat; never ask it again or answer it. The server sends the answer to the task.",
   "- In plan mode, don't hand off code changes; propose them.",
@@ -1097,10 +1098,10 @@ export function buildAgentChatBrief({ agentName, policy = autonomy.DEFAULT_POLIC
     "- When you genuinely can't tell which project (two fit and nothing earlier says which), ask with ONE question call (the `question` tool): header \"Which project?\", the candidates as options (at most 4), one fact that tells them apart in each description, the one you'd pick first and marked \"(Recommended)\" only when you have a reason, free text allowed. Start nothing and write nothing in a project before the answer.",
     "- Start the task with `agent_start_task` and the project's id (never its name). The brief must stand alone: goal, why, done when, output wanted, scope (in / out), and the decisions made in this conversation. The task has NOT seen this conversation and loads only that project's notes.",
     "- After `agent_start_task` returns, name the project in your reply: say in one line which project you picked (the exact name as on the task card) and what you started, and then stop. Never describe or guess the result before it arrives. Never name a project id or a folder path to the user.",
-    "  - It knew from context: \"I'll do this in **Ronda**: its upload test is the one that failed twice this week. I've started a task and will tell you when it's done.\"",
+    "  - It knew from context: \"I'll do this in **<project>**: its upload test is the one that failed twice this week. I've started a task and will tell you when it's done.\"",
     "  - A new seat (the tool says you now have one): add \"I haven't worked there before, so I've added myself to it.\"",
-    "  - Read-only (the tool says it runs read-only in its folder): \"I'm looking into this in **Ronda**, read-only: I won't change any files.\"",
-    "- When a result arrives as a message: check it against \"done when\"; quote facts, don't reword them; report in 2–4 lines and the next step. \"Done in **Ronda**: <what changed and why>. Next: <one step>.\" For a task that didn't finish: \"That didn't finish in **Ronda**: <reason>. Nothing was changed. Want me to try again?\"",
+    "  - Read-only (the tool says it runs read-only in its folder): \"I'm looking into this in **<project>**, read-only: I won't change any files.\"",
+    "- When a result arrives as a message: check it against \"done when\"; quote facts, don't reword them; report in 2–4 lines and the next step. \"Done in **<project>**: <what changed and why>. Next: <one step>.\" For a task that didn't finish: \"That didn't finish in **<project>**: <reason>. Nothing was changed. Want me to try again?\"",
     `- When a result carries a "${DECISION_MARKER}" block (written by the server), that task ended because it needs the user's decision. Put it to the user yourself in ONE question call, with the recommended option first, using the block's options. Never answer it on the user's behalf. Once the user answers, send the answer back to the SAME task with \`agent_start_task\`, the same project and \`continueJob: <jobId>\`.`,
     "- To send a fix round to a finished task of this conversation (same branch), pass `continueJob: <jobId>` with the task's own project.",
     "- A task's own question is shown to the user as a card in this conversation; never ask it again or answer it. The server sends the answer to the task.",
@@ -1113,6 +1114,9 @@ export function buildAgentChatBrief({ agentName, policy = autonomy.DEFAULT_POLIC
 }
 
 /** The Architect: the folder `architect` with `role: architect`, valid. Takes a scan entry. */
+/** The built-in Dev: the one built-in specialist (the other two built-ins are the lead and the Architect). Decided by the built-in flag, never by a name. */
+export const isBuiltInDev = (entry) => !!entry && !entry.info?.error && entry.info?.builtIn === true && entry.info?.role === "specialist";
+
 export const isArchitect = (entry) => !!entry && entry.slug === ARCHITECT_SLUG && !entry.info?.error && entry.info?.role === "architect";
 
 const ARCHITECT_DATA_LINE =
@@ -1234,6 +1238,7 @@ export function createAgentsEngine({
   editConfig,
   reload,
   oc,
+  resolveCheckModel = null, // ({taskClass, excludeModel}) → "provider/model" | null: the model an independent check runs on (checkModel.mjs); null → checks can't run
   delegate,
   tmux,
   registry = null,
@@ -2806,7 +2811,7 @@ export function createAgentsEngine({
     }
     if (target) await countLaunchForProject(slug, target.id);
     else await countLaunch(slug, directory);
-    if (slug === "dev") {
+    if (isBuiltInDev(agent)) {
       let project = target ? target.id : "";
       if (!target) {
         try {
@@ -2815,7 +2820,7 @@ export function createAgentsEngine({
           project = "";
         }
       }
-      noteDevTask({ slug, jobId: res.job.id, title, brief: b.brief, project, chat: b.sessionID, anchorMessageId: b.messageID, lead: true });
+      noteDevTask({ agent, jobId: res.job.id, title, brief: b.brief, project, chat: b.sessionID, anchorMessageId: b.messageID, lead: true });
     }
     return { ok: true, jobId: res.job.id, agentName: agent.meta.name, ...(res.uncertain ? { uncertain: true } : {}) };
   }
@@ -3221,7 +3226,7 @@ export function createAgentsEngine({
     let seatAdded = false;
     if (res.job?.seatOwed && res.job.launchState === "running" && !res.uncertain) seatAdded = (await settleSeatOf(res.job)).created === true;
     await countLaunchForProject(slug, project.id);
-    noteDevTask({ slug, jobId: res.job.id, title, brief: b.brief, project: project.id, chat: b.sessionID, anchorMessageId: b.messageID, lead: false });
+    noteDevTask({ agent, jobId: res.job.id, title, brief: b.brief, project: project.id, chat: b.sessionID, anchorMessageId: b.messageID, lead: false });
     return { ok: true, jobId: res.job.id, project: { id: project.id, name: project.name }, seatAdded, branch: res.job.branch ?? null, isolation, ...(res.uncertain ? { uncertain: true } : {}) };
   }
 
@@ -4994,25 +4999,28 @@ export function createAgentsEngine({
     const wantScripts = !rec.scriptReview && changesScripts(rec);
     const wantContent = !rec.contentReview && needsContentReview(rec);
     if (!wantScripts && !wantContent) return;
-    const architectModel = (await scan()).entries.find(isArchitect)?.meta?.model ?? null;
+    // The model being checked is the one the round ACTUALLY ran on (the task record has it, Auto's pick included); the Architect's
+    // configured model is only the fallback (it is empty on Auto, so on its own it would exclude nothing).
+    const originJob = rec.origin?.kind === "job" ? ((await readJobsStrict()) ?? []).find((j) => j.id === rec.origin.jobId) : null;
+    const architectModel = jobModelOf(originJob) ?? (await scan()).entries.find(isArchitect)?.meta?.model ?? null;
     let verdict = null;
     let content = null;
     if (wantScripts) {
       try {
         const input = await reviewInputOf(rec);
-        verdict = await reviewScripts({ run: oc?.runSynchronousSession, directory: home, architectModel, ...input, now, log });
+        verdict = await reviewScripts({ run: oc?.runSynchronousSession, resolveModel: resolveCheckModel, directory: home, architectModel, ...input, now, log });
       } catch (e) {
         log.warn?.(`[agents] script review of ${id} couldn't start: ${e?.message ?? e}`);
-        verdict = { verdict: "error", reasons: ["The script check couldn't read the saved files"], model: pickReviewModel(architectModel), at: now() };
+        verdict = { verdict: "error", reasons: ["The script check couldn't read the saved files"], model: null, at: now() };
       }
     }
     if (wantContent) {
       try {
         const input = await contentReviewInputOf(rec);
-        content = await reviewRoutineChange({ run: oc?.runSynchronousSession, directory: home, architectModel, ...input, now, log });
+        content = await reviewRoutineChange({ run: oc?.runSynchronousSession, resolveModel: resolveCheckModel, directory: home, architectModel, ...input, now, log });
       } catch (e) {
         log.warn?.(`[agents] change review of ${id} couldn't start: ${e?.message ?? e}`);
-        content = { verdict: "error", reasons: ["The change check couldn't read the saved files"], carried: [], model: pickReviewModel(architectModel), at: now() };
+        content = { verdict: "error", reasons: ["The change check couldn't read the saved files"], carried: [], model: null, at: now() };
       }
     }
     await syncLock.runExclusive(async () => {
@@ -5497,8 +5505,8 @@ export function createAgentsEngine({
    * labels its kind of work in the background. Fire and forget: the handoff has already succeeded and is never delayed or failed by this.
    * `lead`: the handoff came from a led chat (only such a chat can be offered an agent); a task Dev started from its own conversation counts too.
    */
-  function noteDevTask({ slug, jobId, title, brief, project, chat, anchorMessageId, lead }) {
-    if (slug !== "dev" || !suggestions || typeof jobId !== "string" || !jobId) return;
+  function noteDevTask({ agent, jobId, title, brief, project, chat, anchorMessageId, lead }) {
+    if (!isBuiltInDev(agent) || !suggestions || typeof jobId !== "string" || !jobId) return;
     try {
       const r = suggestions.noteHandoff({ jobId, title, brief, project: project ?? "", chat, anchorMessageId, lead });
       void Promise.resolve(r?.pending).catch(() => {});

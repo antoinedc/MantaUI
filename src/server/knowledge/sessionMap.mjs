@@ -20,13 +20,10 @@
 
 import { isMarkedInternal } from "../internalSessionMarker.mjs";
 
-/** Why a session must never be mapped / briefed / captured; null when it may be. */
-const EXCLUDED_TITLE_PREFIXES = ["knowledge:"];
-
+/** Why a session must never be mapped / briefed / captured; null when it may be. A session's title never decides: only what Manta stamped on it. */
 export function sessionExclusion(session) {
   if (!session || typeof session !== "object") return null;
   if (isMarkedInternal(session)) return "internal";
-  if (typeof session.title === "string" && EXCLUDED_TITLE_PREFIXES.some((p) => session.title.startsWith(p))) return "knowledge-session";
   const m = session.metadata?.manta;
   if (m && typeof m === "object") {
     if (m.routineId) return "routine";

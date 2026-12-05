@@ -286,15 +286,20 @@ test("sessionCreatedMs reads opencode session time", () => {
   assert.equal(sessionCreatedMs({}), null);
 });
 
-test("selectReapCandidates: age + active-set + prefix", () => {
+// what every session Manta creates for itself carries (internalSessionMarker.mjs)
+const MARKED = { manta: { internal: true } };
+
+test("selectReapCandidates: age + active-set + prefix + Manta's own stamp", () => {
   const nowMs = 1_000_000_000_000;
   const old = nowMs - 40 * 60 * 1000; // 40 min
   const sessions = [
-    { id: "a", title: "knowledge:nano-a", time: { created: old } },
-    { id: "b", title: "knowledge:nano-b", time: { created: old } }, // in active
-    { id: "c", title: "knowledge:mid-a", time: { created: nowMs - 5 * 60 * 1000 } }, // recent
-    { id: "d", title: "not-knowledge", time: { created: old } }, // wrong prefix
-    { id: "e", title: "knowledge:budget-only" }, // undatable
+    { id: "a", title: "knowledge:nano-a", time: { created: old }, metadata: MARKED },
+    { id: "b", title: "knowledge:nano-b", time: { created: old }, metadata: MARKED }, // in active
+    { id: "c", title: "knowledge:mid-a", time: { created: nowMs - 5 * 60 * 1000 }, metadata: MARKED }, // recent
+    { id: "d", title: "not-knowledge", time: { created: old }, metadata: MARKED }, // wrong prefix
+    { id: "e", title: "knowledge:budget-only", metadata: MARKED }, // undatable
+    { id: "f", title: "knowledge: onboarding notes", time: { created: old } }, // a user's chat that only looks like one (no stamp)
+    { id: "g", title: "knowledge:left-by-a-crash", time: { created: old }, metadata: { manta: { internal: false } } }, // not stamped as Manta's
   ];
   const doomed = selectReapCandidates({
     sessions,
@@ -313,9 +318,10 @@ test("reaper tick lists, selects and deletes only orphans", async () => {
   const engineState = fakeEngineState({ activeEphemeral: ["active-session"] });
   const reaper = createEphemeralReaper({
     listSessions: async () => [
-      { id: "orphan", title: "knowledge:nano-a", time: { created: old } },
-      { id: "active-session", title: "knowledge:nano-b", time: { created: old } },
-      { id: "fresh", title: "knowledge:mid-a", time: { created: nowMs - 5 * 60 * 1000 } },
+      { id: "orphan", title: "knowledge:nano-a", time: { created: old }, metadata: MARKED },
+      { id: "active-session", title: "knowledge:nano-b", time: { created: old }, metadata: MARKED },
+      { id: "fresh", title: "knowledge:mid-a", time: { created: nowMs - 5 * 60 * 1000 }, metadata: MARKED },
+      { id: "users-chat", title: "knowledge: onboarding notes", time: { created: old } },
     ],
     deleteSession: async (id) => {
       deleted.push(id);
@@ -502,9 +508,9 @@ test("knowledge task classes: tiers, budgets, timeouts, strictness", () => {
   assert.equal(trial.strict, undefined);
 });
 
-test("only the project-actions scan asks for the cheapest endpoint of its band", () => {
+test("only the project-actions scan and the upgrade's test turn ask for the cheapest endpoint of their band", () => {
   const cheapest = Object.keys(TASK_CLASSES).filter((name) => getTaskClass(name).cheapest === true);
-  assert.deepEqual(cheapest, ["knowledge-actions"]);
+  assert.deepEqual(cheapest, ["knowledge-actions", "upgrade-verify"]);
 });
 
 test("the project-actions scan runs on an agent that answers the instruction, with its tools denied; every other class keeps the primitive's defaults", async () => {

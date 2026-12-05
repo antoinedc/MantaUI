@@ -53,37 +53,19 @@ export function entryPlan({ mode, trigger, action, unattended = false } = {}) {
 
 // ---- §4.3 budget -------------------------------------------------------------
 
-export const FRONTIER_CEILING_TOKENS = 200_000;
-export const SMALL_CEILING_TOKENS = 100_000;
 export const WINDOW_FRACTION = 0.6;
 export const COOLDOWN_MS = 30 * 60_000;
 
-const FRONTIER_RE = /opus|sonnet|fable|gpt-?[56]|astra|\bsol\b|\bluna\b/i;
-const SMALL_RE = /haiku|mini|nano|flash|lite|small/i;
-
-/** @returns {"frontier"|"small"|"unknown"} */
-export function modelClass(providerID, modelID) {
-  const id = String(modelID ?? "");
-  if (!id) return "unknown";
-  // Cheap/small markers win over a frontier family word ("gpt-5-mini").
-  if (SMALL_RE.test(id)) return "small";
-  if (FRONTIER_RE.test(id)) return "frontier";
-  return "unknown";
-}
-
 /**
- * PURE. A known window → 60% of it, whatever the model family (no ceiling: a
- * 1M-window model triggers at 600k). Only an unknown window falls back to the
- * family ceiling (frontier 200k / small 100k); neither → null (no budget, so
- * no automatic trigger).
- * @param {{ providerID?: string|null, modelID?: string|null, contextLimit?: number|null }} a
+ * PURE. A known window → 60% of it, whatever the model is called (it comes from opencode's own model list, else the
+ * models.dev catalogue — the caller decides which). No known window → null: no budget, so no automatic trigger (a manual
+ * handoff still works). Nothing is guessed from the model's name.
+ * @param {{ contextLimit?: number|null }} a
  * @returns {number|null}
  */
-export function handoffBudget({ providerID, modelID, contextLimit } = {}) {
+export function handoffBudget({ contextLimit } = {}) {
   const win = typeof contextLimit === "number" && Number.isFinite(contextLimit) && contextLimit > 0 ? contextLimit : null;
-  const cls = modelClass(providerID, modelID);
-  if (win !== null) return Math.floor(win * WINDOW_FRACTION);
-  return cls === "frontier" ? FRONTIER_CEILING_TOKENS : cls === "small" ? SMALL_CEILING_TOKENS : null;
+  return win === null ? null : Math.floor(win * WINDOW_FRACTION);
 }
 
 // ---- §4.2 automatic trigger --------------------------------------------------

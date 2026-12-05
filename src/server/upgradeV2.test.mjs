@@ -46,7 +46,7 @@ function makeBox(opts = {}) {
       { status: "completed" },
     ],
     pluginIds: [...V2_PLUGIN_IDS],
-    claudeLogin: false,
+    verifyModel: false,
     turns: [0],
     prepare: { migrationNeeded: true, passwordCreated: false },
     previous: { git_sha: "abc1234", version: "0.9.0", at: "2026-10-16T00:00:00Z" },
@@ -123,7 +123,11 @@ function makeBox(opts = {}) {
       return hook("copyDb");
     },
     countSessions: async (db, which) => (which === "v1" ? o.v1Sessions : o.v2Sessions),
-    hasClaudeLogin: async () => o.claudeLogin,
+    // the router's cheapest usable approved model (a stand-in): `verifyModel` true → one, false → none, "throws" → the router fails
+    resolveVerifyModel: async () => {
+      if (o.verifyModel === "throws") throw new Error("router down");
+      return o.verifyModel ? { providerID: "acme", modelID: "cheap-1" } : null;
+    },
     v2: {
       migrationStatus: async () => {
         rec("v2.migrationStatus");
@@ -140,8 +144,8 @@ function makeBox(opts = {}) {
         if (o.pluginIdsScript) return o.pluginIdsScript[Math.min(pluginIdx++, o.pluginIdsScript.length - 1)];
         return o.pluginIds;
       },
-      tinyTurn: async () => {
-        rec("tinyTurn");
+      tinyTurn: async (model) => {
+        rec("tinyTurn", model);
         if (o.tinyTurns) return o.tinyTurns[Math.min(tinyIdx++, o.tinyTurns.length - 1)];
         return o.tinyTurn ?? { ok: true };
       },
@@ -841,8 +845,8 @@ describe("failure, retry", () => {
     assert.match(m.status().error.message, /30 before, 29 after/);
   });
 
-  test("an api failure of the test turn fails verify (retryable); with no Claude login the turn is skipped silently", async () => {
-    const withLogin = makeBox({ claudeLogin: true, tinyTurn: { ok: false, kind: "api", error: "POST /api/session → 500 boom" } });
+  test("an api failure of the test turn fails verify (retryable); with no usable approved model the turn is skipped silently", async () => {
+    const withLogin = makeBox({ verifyModel: true, tinyTurn: { ok: false, kind: "api", error: "POST /api/session → 500 boom" } });
     const m = createUpgradeV2(withLogin.deps);
     await m.boot();
     await runToIdle(m);
@@ -853,7 +857,7 @@ describe("failure, retry", () => {
     assert.equal(m.status().warning, null);
     assert.equal(withLogin.notifications.length, 0);
 
-    const noLogin = makeBox({ claudeLogin: false });
+    const noLogin = makeBox({ verifyModel: false });
     const m2 = createUpgradeV2(noLogin.deps);
     await m2.boot();
     await runToIdle(m2);
@@ -861,9 +865,24 @@ describe("failure, retry", () => {
     assert.ok(!noLogin.names().includes("tinyTurn"));
   });
 
-  test("a turn failure (the Claude account) does not block: completed, a warning, ONE notification", async () => {
+  test("the test turn runs on the model the router picked (whatever the provider), and the upgrade goes on when the router can't answer", async () => {
+    const box = makeBox({ verifyModel: true });
+    const m = createUpgradeV2(box.deps);
+    await m.boot();
+    await runToIdle(m);
+    assert.equal(m.status().state, "completed");
+    assert.deepEqual(box.calls.find((c) => c[0] === "tinyTurn")?.[1], { providerID: "acme", id: "cheap-1" });
+    const broken = makeBox({ verifyModel: "throws" });
+    const m2 = createUpgradeV2(broken.deps);
+    await m2.boot();
+    await runToIdle(m2);
+    assert.equal(m2.status().state, "completed", "no model for the turn is a skipped turn, never a failed upgrade");
+    assert.ok(!broken.names().includes("tinyTurn"));
+  });
+
+  test("a turn failure (the provider account) does not block: completed, a warning, ONE notification", async () => {
     const turn = { ok: false, kind: "turn", error: "token expired", errorType: "provider.auth", status: 401 };
-    const box = makeBox({ claudeLogin: true, tinyTurn: turn });
+    const box = makeBox({ verifyModel: true, tinyTurn: turn });
     const m = createUpgradeV2(box.deps);
     await m.boot();
     await runToIdle(m);
@@ -871,13 +890,13 @@ describe("failure, retry", () => {
     assert.equal(s.state, "completed");
     assert.equal(s.error, null);
     assert.deepEqual(s.warning, { step: "verify", message: describeTestTurnFailure(turn) });
-    assert.match(s.warning.message, /Claude rejected this box's sign-in/);
+    assert.match(s.warning.message, /the model provider rejected this box's sign-in/);
     assert.equal(box.store.data.warning.detail, "token expired");
     assert.deepEqual(box.notifications, [{ title: "Upgrade finished", message: s.warning.message, tag: "upgrade-warning" }]);
   });
 
   test("a result without a kind is treated as a turn failure", async () => {
-    const box = makeBox({ claudeLogin: true, tinyTurn: { ok: false, error: "401" } });
+    const box = makeBox({ verifyModel: true, tinyTurn: { ok: false, error: "401" } });
     const m = createUpgradeV2(box.deps);
     await m.boot();
     await runToIdle(m);
@@ -886,7 +905,7 @@ describe("failure, retry", () => {
   });
 
   test("a throwing notify never fails the upgrade", async () => {
-    const box = makeBox({ claudeLogin: true, tinyTurn: { ok: false, kind: "turn", error: "x" }, notifyThrows: true });
+    const box = makeBox({ verifyModel: true, tinyTurn: { ok: false, kind: "turn", error: "x" }, notifyThrows: true });
     const m = createUpgradeV2(box.deps);
     await m.boot();
     await runToIdle(m);
@@ -895,7 +914,7 @@ describe("failure, retry", () => {
   });
 
   test("a clean completion sends no notification", async () => {
-    const box = makeBox({ claudeLogin: true });
+    const box = makeBox({ verifyModel: true });
     const m = createUpgradeV2(box.deps);
     await m.boot();
     await runToIdle(m);
@@ -905,7 +924,7 @@ describe("failure, retry", () => {
   });
 
   test("a retry clears the previous warning", async () => {
-    const box = makeBox({ claudeLogin: true, tinyTurns: [{ ok: false, kind: "turn", error: "x" }, { ok: true }] });
+    const box = makeBox({ verifyModel: true, tinyTurns: [{ ok: false, kind: "turn", error: "x" }, { ok: true }] });
     // run 1 completes with a warning; put the stored state at a later failure, then retry it
     const m = createUpgradeV2(box.deps);
     await m.boot();
@@ -928,14 +947,14 @@ describe("failure, retry", () => {
 
   test("boot retries the legacy 'no text' verify failure and completes", async () => {
     const store = { data: null };
-    const first = makeBox({ store, claudeLogin: true, tinyTurn: { ok: false, kind: "api", error: "the model returned no text" } });
+    const first = makeBox({ store, verifyModel: true, tinyTurn: { ok: false, kind: "api", error: "the model returned no text" } });
     const m1 = createUpgradeV2(first.deps);
     await m1.boot();
     await runToIdle(m1);
     assert.equal(m1.status().state, "failed");
     assert.equal(m1.status().error.message, "The test turn failed: the model returned no text");
 
-    const second = makeBox({ store, claudeLogin: true, tinyTurn: { ok: false, kind: "turn", error: "the model returned no text" } });
+    const second = makeBox({ store, verifyModel: true, tinyTurn: { ok: false, kind: "turn", error: "the model returned no text" } });
     const m2 = createUpgradeV2(second.deps);
     const r = await m2.boot();
     assert.equal(r.action, "retry");
@@ -958,7 +977,7 @@ describe("failure, retry", () => {
       await runToIdle(m1);
       store.data.state = "failed";
       store.data.error = { step, message, retryable: true };
-      const second = makeBox({ store, claudeLogin: true });
+      const second = makeBox({ store, verifyModel: true });
       const m2 = createUpgradeV2(second.deps);
       assert.deepEqual(await m2.boot(), { action: "none" }, `${step}: ${message}`);
       assert.equal(m2.status().state, "failed");
@@ -968,21 +987,21 @@ describe("failure, retry", () => {
   test("describeTestTurnFailure maps the account signals to plain sentences", () => {
     assert.match(describeTestTurnFailure({ errorType: "provider.auth", error: "x" }), /rejected this box's sign-in/);
     assert.match(describeTestTurnFailure({ status: 401, error: "x" }), /rejected this box's sign-in/);
-    assert.match(describeTestTurnFailure({ status: 403, error: "x" }), /Sign in to Claude again in Settings/);
+    assert.match(describeTestTurnFailure({ status: 403, error: "x" }), /Sign in again in Settings/);
     assert.equal(
       describeTestTurnFailure({ status: 429, error: "x" }),
-      "The upgrade finished, but Claude's usage limit has been reached. Claude will answer again once the limit resets.",
+      "The upgrade finished, but the model provider's usage limit has been reached. It will answer again once the limit resets.",
     );
     assert.equal(
       describeTestTurnFailure({ errorType: "provider.no-route", error: "Model unavailable" }),
-      "The upgrade finished, but the Claude model used for the check isn't available on this account.",
+      "The upgrade finished, but the model used for the check isn't available on this account.",
     );
     assert.equal(
       describeTestTurnFailure({ error: "weird" }),
-      "The upgrade finished, but Claude didn't answer a test message (weird).",
+      "The upgrade finished, but the model didn't answer a test message (weird).",
     );
     const long = describeTestTurnFailure({ error: "y".repeat(500) });
-    assert.equal(long, `The upgrade finished, but Claude didn't answer a test message (${"y".repeat(200)}).`);
+    assert.equal(long, `The upgrade finished, but the model didn't answer a test message (${"y".repeat(200)}).`);
   });
 
   test("retry / rollback refuse when there is nothing failed", async () => {

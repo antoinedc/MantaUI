@@ -55,6 +55,16 @@ export const TASK_CLASSES = Object.freeze({
   // `general` has no system prompt of its own; `denyTools` takes its tools away, since the prompt carries project files.
   "knowledge-actions": Object.freeze({ tier: "nano", contextBudget: 16000, timeoutMs: 120_000, titlePrefix: K, cheapest: true, agent: "general", denyTools: true }),
   "knowledge-trial": Object.freeze({ tier: "mid", resolutionOnly: true }),
+  // The independent checks of the Architect's changes and of learned preferences (agentScriptReview.mjs): each one drives its own
+  // tool-less session, so these classes only resolve a model — a strength, never a model id. Not strict: within the models ticked
+  // in Settings → Subagents the router widens the band as for any other class (checkModel.mjs asks for another model than the
+  // one being checked first, and for any model when that finds none).
+  "agent-script-review": Object.freeze({ tier: "deep", resolutionOnly: true }),
+  "agent-change-review": Object.freeze({ tier: "deep", resolutionOnly: true }),
+  "agent-rule-check": Object.freeze({ tier: "mid", resolutionOnly: true }),
+  // The V1 → V2 upgrade's one test turn (upgradeV2.mjs verify): the cheapest usable model of the user's approved ones, whatever the
+  // subscription. Only resolves a model; the upgrade drives the turn itself and skips it when none is found.
+  "upgrade-verify": Object.freeze({ tier: "nano", cheapest: true, resolutionOnly: true }),
   "curator-notes": Object.freeze({ tier: "mid", contextBudget: 12000, timeoutMs: 180_000, titlePrefix: K }),
   "curator-rules": Object.freeze({ tier: "deep", contextBudget: 24000, timeoutMs: 300_000, strict: true, titlePrefix: K }),
   "curator-skills": Object.freeze({ tier: "deep", contextBudget: 24000, timeoutMs: 300_000, strict: true, titlePrefix: K }),
@@ -82,7 +92,7 @@ export const TIER_ESCALATION = Object.freeze({ nano: "mid" });
 // run outcome by resolveModelOrVerdict — never reaches a caller as a throw.
 export const NO_QUALIFYING_MODEL = "no-qualifying-model";
 
-// Reaper (§3.1): every 10 min sweep orphaned `knowledge:` sessions older than 30 min
+// Reaper (§3.1): every 10 min sweep orphaned `knowledge:` sessions Manta created (internal marker) older than 30 min
 // that are not in the active set (so a crash between create and delete can't
 // leak sessions).
 export const REAPER_INTERVAL_MS = 10 * 60 * 1000;
@@ -314,14 +324,14 @@ async function resolveModelOrVerdict(resolveModel, args) {
  * runEphemeral, same typed verdicts.
  *
  * @param {string} taskClass  a key of TASK_CLASSES
- * @param {{ configGet?: Function, resolveModel?: Function }} [opts]
+ * @param {{ configGet?: Function, resolveModel?: Function, excludeEndpointKeys?: string[] }} [opts]  `excludeEndpointKeys`: endpoints (`provider/model`) that must not be picked
  * @returns {Promise<object|null | {ok:false, code:string, taskClass:string, tier:string}>}
  *   a {providerID, modelID} (null → box default, non-strict only) or a verdict
  *   `{ok:false, code: "no-healthy-endpoint"|"no-qualifying-model", …}`
  */
-export async function resolveModelForClass(taskClass, { configGet, resolveModel = defaultResolveModel } = {}) {
+export async function resolveModelForClass(taskClass, { configGet, resolveModel = defaultResolveModel, excludeEndpointKeys = [] } = {}) {
   const meta = getTaskClass(taskClass);
-  return resolveModelOrVerdict(resolveModel, { taskClass, tier: meta.tier, meta, configGet, excludeEndpointKeys: [] });
+  return resolveModelOrVerdict(resolveModel, { taskClass, tier: meta.tier, meta, configGet, excludeEndpointKeys });
 }
 
 /**
@@ -739,8 +749,9 @@ export function sessionCreatedMs(session) {
 }
 
 /**
- * Pure reaper selection: sessions with the given title prefix (default `knowledge:`) that are
- * older than `maxAgeMs` and NOT in the active set. Returns the session ids to delete.
+ * Pure reaper selection: sessions Manta created for itself (they carry the internal marker) with the given title prefix
+ * (default `knowledge:`) that are older than `maxAgeMs` and NOT in the active set. Returns the session ids to delete.
+ * The title alone never makes a session deletable: a chat of the user's that happens to start with the prefix is not Manta's.
  */
 export function selectReapCandidates({
   sessions = [],
@@ -757,6 +768,7 @@ export function selectReapCandidates({
     if (!id) continue;
     const title = typeof s?.title === "string" ? s.title : "";
     if (!title.startsWith(prefix)) continue;
+    if (s?.metadata?.manta?.internal !== true) continue; // not stamped by Manta: someone's own chat, never reaped
     if (active.has(id)) continue;
     const ts = sessionCreatedMs(s);
     if (ts == null || ts >= cut) continue; // recent, or undatable → not an orphan

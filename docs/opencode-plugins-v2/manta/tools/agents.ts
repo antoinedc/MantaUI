@@ -34,7 +34,7 @@ const sourceSchema = (): Record<string, unknown> =>
       name: str("A short display name, at most 60 characters."),
       description: str("One line, at most 300 characters: what the source is and what queries suit it. Shown to the Architect."),
       private: { type: "boolean", description: "Default true. False only if the user says the source is public." },
-      command: arr(str(), 'A program and its arguments, run without a shell, e.g. ["yc","search","{query}","--limit","15"]; {query} exactly once as a whole word.'),
+      command: arr(str(), 'A program and its arguments, run without a shell, e.g. ["wiki-search","{query}","--limit","15"]; {query} exactly once as a whole word.'),
       url: str('A literal https address with {query} as the whole value of one query parameter, e.g. "https://search.example.com/api?q={query}".'),
       headers: mapOf("A url source only. A credential header holds only a reference: Authorization: Bearer {secret:NAME}."),
       env: mapOf("A command source only. A credential variable holds only a reference: {secret:NAME}."),
@@ -130,7 +130,7 @@ export const tools: ToolDef[] = [
       "It runs in the background in its own session (code-editing agents get their own branch).",
       "A task runs in the project of this chat unless you name another with `project`; in your own conversation you must name one. Call agent_projects for the ids.",
       "Returns immediately; the result arrives later as a separate message — do not guess it.",
-      "Leave `model` empty to use the agent's own model; set it (an approved \"provider/model\") only when the user asks, when a different model family helps independence (for example a review of work a Claude model wrote), or when the agent's own model hit a usage limit.",
+      "Leave `model` empty to use the agent's own model; set it (an approved \"provider/model\") only when the user asks, when a different model family helps independence (for example checking work another model wrote), or when the agent's own model hit a usage limit.",
     ].join(" "),
     input: input(
       {

@@ -237,8 +237,8 @@ then `systemctl --user restart opencode-serve`. A symlink fails to resolve
 You have `webhook_create`, `webhook_list`, and `webhook_remove` tools to let an
 EXTERNAL system wake THIS chat session by HTTP POST — the push alternative to
 polling with `schedule_create`. Reach for them when the user wants to be
-triggered by an outside event instead of looping, e.g. "have Multica ping this
-session when the task finishes instead of checking every 5 minutes", "wake me
+triggered by an outside event instead of looping, e.g. "have CI ping this
+session when the build finishes instead of checking every 5 minutes", "wake me
 here when CI goes green", "let GitHub notify this chat on a new issue".
 
 - `webhook_create(label, instructions?, unsigned?)` -> returns a public delivery

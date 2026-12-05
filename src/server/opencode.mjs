@@ -287,7 +287,7 @@ const { call: ocCall } = createOcClient({ send: (url, init) => ocFetch(url, init
  */
 // opencode requires an ABSOLUTE directory: given `~/projects/x` it resolves
 // the tilde against its own server cwd ($HOME), persisting the corrupt
-// `/home/dev/~/projects/x`. resolveProjectCwd-fed callers (/clear) pass tilde
+// `/home/<user>/~/projects/x`. resolveProjectCwd-fed callers (/clear) pass tilde
 // paths. The server runs ON the opencode host, so `expandTilde` from
 // src/shared/paths.mjs expands against this process's own $HOME before
 // opencode sees the path.

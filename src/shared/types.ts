@@ -473,7 +473,7 @@ export type WorktreeInfo = {
 export type DirEntry = {
   /** Directory basename, e.g. "projects". */
   name: string;
-  /** Absolute path, e.g. "/home/dev/projects". */
+  /** Absolute path, e.g. "/home/me/projects". */
   path: string;
   /** True when `name` starts with "." — the renderer filters on this. */
   hidden: boolean;
@@ -2442,7 +2442,7 @@ export type SecretPatch = { key?: string; value?: string; hint?: string };
 // ~/.manta/webhooks.json.
 export type WebhookMeta = {
   id: string; // 8-char hex store id (used for delete)
-  label: string; // human label, e.g. "multica CAPO-123 done"
+  label: string; // human label, e.g. "CI build done"
   url: string | null; // public delivery URL (https://app.mantaui.com/hook/<token>)
   unsigned: boolean; // true = no HMAC signature required (discouraged)
   sessionID: string | null; // the session this hook wakes
@@ -3202,9 +3202,9 @@ export interface AgentChange {
   /** Architect v2 Stage 3: what a learned-preference record added, took back (`removedId`), or what a proposal folded into the instructions (`foldedIds`). */
   learned?: { added?: LearnedRule; removedId?: string; foldedIds?: string[]; removed?: LearnedRule[]; archivedIds?: string[]; retired?: LearnedRule[]; kept?: string[] };
   /** The independent script review (a tool-less session on another model reads the scripts as data): "error" = it failed, timed out or couldn't be read. Absent until it has run, and when there are no scripts. */
-  scriptReview?: { verdict: "clean" | "flagged" | "error"; reasons: string[]; model: string; at: number };
+  scriptReview?: { verdict: "clean" | "flagged" | "error"; reasons: string[]; model: string | null; at: number };
   /** Security review H4: the independent review of a routine round's change (instruction diff and changed skill texts vs. the round's purpose); `carried`: the folded learned rules it confirmed. */
-  contentReview?: { verdict: "clean" | "flagged" | "error"; reasons: string[]; carried: string[]; model: string; at: number };
+  contentReview?: { verdict: "clean" | "flagged" | "error"; reasons: string[]; carried: string[]; model: string | null; at: number };
 }
 /** The profile fields `agents:settings-set` can save (the @handle is read-only). */
 export type AgentSettingsField = "name" | "description" | "useWhen" | "notFor" | "model" | "isolation";
@@ -3876,9 +3876,9 @@ export type OpencodeReferenceUpsert = {
 // A custom provider entry as seen by the renderer (API key value is never
 // forwarded — only whether one is set).
 export type ProviderEndpoint = {
-  id: string;            // opencode provider id, e.g. "voska"
-  name: string;          // display name, e.g. "VoskaAI"
-  baseURL: string;       // e.g. "https://api.voska.org/v1"
+  id: string;            // opencode provider id, e.g. "my-provider"
+  name: string;          // display name, e.g. "My provider"
+  baseURL: string;       // e.g. "https://api.example.com/v1"
   hasApiKey: boolean;    // true if an apiKey is set; the value never leaves main
   enabledModels: string[]; // model ids present in this provider's opencode `models` map
 };

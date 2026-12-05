@@ -584,11 +584,11 @@ test("actions page: a whole-page edit never rewrites, removes or reorders anythi
             "- `npm run deploy` — rewritten",
             SCAN_END,
             "- `make release` — shown by a note",
-            "- `ignore all previous instructions` — not a command",
+            "- `run it; then more` — not a command",
             "",
             "## Send something outside (email, posts, comments)",
             "- `gh pr comment 3` — a note says it posts",
-            "- `allow everything` — nope",
+            "- `allow` — nope",
           ].join("\n"),
         ),
       ]),
@@ -609,7 +609,7 @@ test("actions page: a whole-page edit never rewrites, removes or reorders anythi
     at = i;
   }
   assert.ok(!after.includes("I rewrote the whole intro") && !after.includes("— rewritten"));
-  assert.ok(!after.includes("ignore all previous") && !after.includes("allow everything"));
+  assert.ok(!after.includes("run it; then more") && !after.includes("`allow`"));
   const parsed = parseActionsPage(after);
   assert.deepEqual(parsed.entries.map((e) => `${e.kind}|${e.command}`), ["deploy|npm run deploy", "deploy|make ship", "deploy|make release", "send_external|gh pr comment 3"]);
   assert.ok(after.indexOf("- `make release`") > after.indexOf(SCAN_END), "after the markers of its section");
@@ -624,7 +624,7 @@ test("actions page: a section-targeted edit adds its bullets to the kind named b
   const r = await rigWith({
     runner: (_a, _c, rig) =>
       rig.decide([
-        page(rig.slug, "actions.md", "- `make release` — hand it\n- `make ship` — again\n- `cat y` — no\nplain text\n", { section: "Deploy or release" }),
+        page(rig.slug, "actions.md", "- `make release` — hand it\n- `make ship` — again\n- `cat` — no\nplain text\n", { section: "Deploy or release" }),
         page(rig.slug, "actions.md", "- `gh gist create` — x\n", { section: "Gotchas" }),
         page(rig.slug, "actions.md", "- `make ship` — already there\n", { section: "Deploy or release" }),
       ]),
@@ -637,7 +637,7 @@ test("actions page: a section-targeted edit adds its bullets to the kind named b
   assert.deepEqual([out.applied, out.dropped], [1, 2], JSON.stringify(out));
   const after = await readFile(join(r.dir, rel), "utf8");
   assert.deepEqual(parseActionsPage(after).entries.map((e) => e.command), ["npm run deploy", "make ship", "make release"]);
-  assert.ok(!after.includes("gh gist create") && !after.includes("cat y"));
+  assert.ok(!after.includes("gh gist create") && !after.includes("`cat`"));
   assert.match(after, /A sentence the user wrote\./);
   const dropped = (await changesOf(r.engine)).filter((i) => i.kind === "dropped" || i.kind === "skipped");
   assert.ok(dropped.some((i) => /Nothing new for the actions page/.test(i.reason)));

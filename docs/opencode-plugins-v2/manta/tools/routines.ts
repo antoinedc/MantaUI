@@ -13,7 +13,7 @@ const ROLL_UP_HELP =
   "true (default): while the user hasn't read the last report, each run receives the unread reports and its report replaces them, so the user reads one up-to-date report. false: every run adds its own report.";
 
 const AGENT_HELP =
-  "Optional: the slug of one of the user's agents (e.g. \"seo\") whose role the runs take; each run also gets that agent's brief for the folder's project. Omit for none. On update, null clears it.";
+  "Optional: the slug of one of the user's agents (a slug from the roster) whose role the runs take; each run also gets that agent's brief for the folder's project. Omit for none. On update, null clears it.";
 const agentSchema = (): Record<string, unknown> => ({ type: ["string", "null"], description: AGENT_HELP });
 
 const when = (ms: unknown): string =>

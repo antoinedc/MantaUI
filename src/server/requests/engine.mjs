@@ -79,10 +79,10 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
     return { rows: view.requests.map((r) => ({ request: r.request, requestRevision: r.requestRevision, objective: r.objective, sourceSpans: store.sourceSpans(r.request, r.requestRevision), sourceCreatedAt: r.source.createdAt })).sort((a, b) => a.request.requestId.localeCompare(b.request.requestId)), partial: Boolean(view.nextCursor) };
   }
   async function extraction(kind, sid, sourceId, packet, apply) {
-    // Intent/consent are one logical observation per delivered human source.
-    // Reconnect must reuse its original packet, even if a target enumeration
-    // changes order while the accepted result is waiting to be applied.
-    const savedKey = kind === "intent" || kind === "consent" ? store.extractionForSource({ sessionId: sid, kind, sourceId }) : null;
+    // An intent is one logical observation per delivered human source.
+    // Reconnect must reuse its original packet, even if the candidate list
+    // changes while the accepted result is waiting to be applied.
+    const savedKey = kind === "intent" ? store.extractionForSource({ sessionId: sid, kind, sourceId }) : null;
     const saved = savedKey ? store.extraction(savedKey) : null;
     packet = saved?.input ?? checkedPacket(kind, packet);
     if (Buffer.byteLength(JSON.stringify(packet)) > 64 * 1024) refuse("tracking_unavailable", "Tracking is partial — this source exceeds the attribution limit", 503);
@@ -91,10 +91,10 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
     let q = saved ?? store.extraction(key);
     if (q.done) return q.output;
     // A source that keeps failing is given up rather than blocking every later message of the conversation for good: an
-    // intent becomes "no request", an answer or consent check is skipped.
+    // intent becomes "no request", an answer is skipped.
     if (q.attempts >= MAX_ATTEMPTS) {
       warn(`[requests] gave up attributing ${kind} for ${sourceId} after ${q.attempts} attempts; continuing without it`);
-      const empty = kind === "intent" ? { v: 1, intents: [] } : kind === "consent" ? { v: 1, decisions: [] } : { v: 1, answers: [], unassignedReceiptIds: [] };
+      const empty = kind === "intent" ? { v: 1, intents: [] } : { v: 1, answers: [], unassignedReceiptIds: [] };
       try { await apply(empty, key, packet); } catch (e) { warn(`[requests] couldn't record the skipped ${kind}:`, e?.code ?? e?.message ?? e); }
       store.finishExtraction(key);
       return empty;
@@ -130,8 +130,7 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
       if (pendingClarifications.length > 20) refuse("tracking_unavailable", "Tracking is partial — too many unresolved clarifications", 503);
       const reply = store.precedingAssistantText(sid, s.message_id);
       const projects = await knownProjects();
-      const packet = { v: 1, source: { sessionId: s.session_id, userMessageId: s.message_id, text: s.text, createdAt: s.created_at }, ...(reply ? { precedingAssistant: { messageId: reply.messageId, text: excerpt(reply.text) } } : {}), projectSlug: enrollment(sid).project_slug, candidates: candidates.rows.map(({ sourceCreatedAt, ...r }) => ({ ...r, currentFinding: null })), targets: [], pendingClarifications, ...(projects.length ? { projects } : {}) };
-      // Completion notification is not tracking's: the packet never carries a notification target, so no intent can nominate one.
+      const packet = { v: 1, source: { sessionId: s.session_id, userMessageId: s.message_id, text: s.text, createdAt: s.created_at }, ...(reply ? { precedingAssistant: { messageId: reply.messageId, text: excerpt(reply.text) } } : {}), projectSlug: enrollment(sid).project_slug, candidates: candidates.rows.map(({ sourceCreatedAt, ...r }) => ({ ...r, currentFinding: null })), pendingClarifications, ...(projects.length ? { projects } : {}) };
       await isolated(s.message_id, () => extraction("intent", sid, s.message_id, packet, async (output) => {
         const proposals = output.intents.map((i) => ({ kind: i.kind, span: i.span, ...(i.title != null ? { title: i.title } : {}), ...(i.requestId != null ? { requestId: i.requestId } : {}), ...(i.resolvesIntakeId != null ? { resolvesIntakeId: i.resolvesIntakeId } : {}), ...(i.project && i.kind !== "uncertain" ? { project: i.project } : {}) }));
         store.classify({ sessionId: sid, messageId: s.message_id, intents: proposals });

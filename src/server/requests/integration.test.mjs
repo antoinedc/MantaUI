@@ -16,7 +16,7 @@ const REVISE = "Revise only the mockup; leave the CSV unchanged";
 const F1 = "The interactive mockup is ready.";
 const F2 = "Alpha has two rows, more than Beta.";
 const F3 = "The revised mockup puts totals first.";
-const intent = (text, kind = "new", requestId = null, title = text) => ({ v: 1, intents: [{ kind, span: { start: 0, end: text.length, quote: text }, requestId, title, reason: "Synthetic expected attribution", resolvesIntakeId: null, notify: null }] });
+const intent = (text, kind = "new", requestId = null, title = text) => ({ v: 1, intents: [{ kind, span: { start: 0, end: text.length, quote: text }, requestId, title, reason: "Synthetic expected attribution", resolvesIntakeId: null }] });
 
 function world(t, over = {}) {
   const dir = mkdtempSync(join(tmpdir(), "request-live-"));

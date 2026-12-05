@@ -2259,7 +2259,7 @@ export function buildHandlers({
     // which is exactly what the Settings ProvidersCard form consumes. This must
     // NOT return the raw /provider HTTP shape { all, connected, default } — that
     // object has no rows for the card to map over, so custom providers (e.g.
-    // "Voska AI") would never be prefilled (BET-114).
+    // "My provider") would never be prefilled (BET-114).
     "opencode:get-providers": () => getProviderEndpoints(),
 
     // discover-models: query an OpenAI-compatible endpoint's /models.

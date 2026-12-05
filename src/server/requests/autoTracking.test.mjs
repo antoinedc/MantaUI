@@ -14,7 +14,7 @@ import { stubRpcDeps } from "../fixtures/rpcStubDeps.mjs";
 import { createIdentityResolver, createProjectRegistry, emptyRegistry } from "../knowledge/identity.mjs";
 import { execGitRunner, makeRepo, tmpDir } from "../knowledge/testHelpers.mjs";
 
-const intent = (text) => ({ v: 1, intents: [{ kind: "new", span: { start: 0, end: text.length, quote: text }, requestId: null, title: text, reason: "synthetic", resolvesIntakeId: null, notify: null }] });
+const intent = (text) => ({ v: 1, intents: [{ kind: "new", span: { start: 0, end: text.length, quote: text }, requestId: null, title: text, reason: "synthetic", resolvesIntakeId: null }] });
 
 async function world(t, { classify = () => "human", directories = {}, identify, trackWaitMs, scopeGate = null, fence = false, script = null, listProjects } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "request-auto-"));
@@ -262,7 +262,7 @@ const approving = (seen) => (p) => {
   seen.push(p);
   const approved = p.precedingAssistant && /^(ok|go ahead)$/i.test(p.source.text);
   const intent = approved ? { kind: "new", title: "Send the retry rule change to the Architect" } : { kind: "follow_up", title: null };
-  return { v: 1, intents: [{ ...intent, span: { start: 0, end: p.source.text.length, quote: p.source.text }, requestId: null, reason: "synthetic", resolvesIntakeId: null, notify: null }] };
+  return { v: 1, intents: [{ ...intent, span: { start: 0, end: p.source.text.length, quote: p.source.text }, requestId: null, reason: "synthetic", resolvesIntakeId: null }] };
 };
 
 test("a lead proposal followed by 'ok' becomes one request, titled from the proposal, that a handoff can bind to", async (t) => {

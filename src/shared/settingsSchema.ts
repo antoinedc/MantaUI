@@ -398,7 +398,7 @@ export const SETTINGS: SettingEntry[] = [
     id: "researchSourcesCard",
     section: "research",
     label: "Research sources",
-    help: "The sources agents search, in priority order: Bookface and any forum, wiki or internal search you add, plus the built-in web, GitHub, packages, Stack Overflow, Hacker News, Reddit, arXiv and X. Turn each on or off, move it up or down, test it, and see which are private.",
+    help: "The sources agents search, in priority order: Any forum, wiki or internal search you add, plus the built-in web, GitHub, packages, Stack Overflow, Hacker News, Reddit, arXiv and X. Turn each on or off, move it up or down, test it, and see which are private.",
     control: "custom",
     configKey: null,
     platform: "desktop",
