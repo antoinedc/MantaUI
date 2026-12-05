@@ -86,11 +86,13 @@ function candidatesOf(row: RequestRow, now: number, canLink: (a: Artifact) => bo
   const linked = answer ? available.find((a) => canLink(a)) : undefined;
   const link: OutcomeLink | null = answer && linked ? { row, answer, artifact: linked } : null;
 
-  if (answer && real(answerAt)) {
-    const text = plainSentence(answer.finding);
-    if (text) out.push({ text, at: answerAt, kind: "text", link });
-  }
-  const report = row.work?.latestReport;
+  const answerText = answer && real(answerAt) ? plainSentence(answer.finding) : null;
+  if (answerText) out.push({ text: answerText, at: answerAt!, kind: "text", link });
+  // The report is what is used when the answer has no usable sentence, never in place of one that has (a later report must not
+  // replace the answer or hide its file link). It names no revision, so it is current only when no other revision can exist: a
+  // request still at revision 1. After a revision the box can't say which one the newest report belongs to, and comparing its time
+  // with anything would be a guess, so it is left out.
+  const report = !answerText && row.requestRevision === 1 ? row.work?.latestReport : null;
   const reportAt = finite(report?.recordedAt);
   if (report && real(reportAt)) {
     const text = plainSentence(report.firstLine);

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Answer, Artifact, RequestRow, Work } from "../requests/contracts";
+import { auditRequests } from "./fleetAudit.fixture.mjs";
 import { isRawMarkdown, plainSentence, selectProjectOutcomes, usableSummary, type SummaryTexts } from "./fleetOutcomes";
 
 // Spec docs/superpowers/specs/2026-12-05-fleet-layout-and-chat-cleanup.md §4. Expected values are the spec's rules and literal worked examples.
@@ -91,6 +92,41 @@ describe("selectProjectOutcomes", () => {
     expect(select([r]).get("alder")).toMatchObject({ text: "Quote approval rules pass every edge case", kind: "text", at: NOW - 9 * MIN, link: null });
     const raw = row("alder", null, { state: "awaiting_answer", work: work({ latestReport: { id: "ev_r", label: null, firstLine: "## Report", agent: null, recordedAt: NOW - 9 * MIN } }) });
     expect(select([raw]).has("alder")).toBe(false);
+  });
+
+  // Spec §4 item 2: the answer to the current revision is the evidence; the row's report is what is used "failing that" (and only for the current revision).
+  describe("a report an agent filed, on the Alder fixture", () => {
+    const REPORT_AT = NOW - MIN;
+    const filed = (firstLine: string): Work => work({ latestReport: { id: "ev_late", label: "milestone", firstLine, agent: "qa", recordedAt: REPORT_AT } });
+    /** The fixture's Alder row that has a qualifying plain answer and an available page (booking-review.html, 3 minutes old). */
+    const alderRow = (): RequestRow => auditRequests({ requests: 50 })[2];
+
+    it("a later report on the same request does not replace its qualifying answer or hide the file link", () => {
+      const rows = auditRequests({ requests: 50 });
+      rows[2] = { ...alderRow(), work: filed("Quote approval rules pass every edge case") };
+      const o = select(rows).get("alder")!;
+      expect(o.text).toBe("The booking review drawer was reviewed for the test target.");
+      expect(o.kind).toBe("text");
+      expect(o.at).toBe(NOW - 3 * MIN);
+      expect(o.link?.artifact.id).toBe("rcp_alder_page");
+    });
+
+    it("after the request was revised, a report the box can't place in the new revision is not shown", () => {
+      // revision 2: the stored answer is still the one for revision 1, and the only report says nothing about which revision it belongs to
+      const revised: RequestRow = { ...alderRow(), requestRevision: 2, work: filed("The old drawer was approved by QA") };
+      expect(select([revised]).has("alder")).toBe(false);
+      expect(JSON.stringify([...select([revised, ...auditRequests({ requests: 50 }).filter((r) => r.request.projectSlug === "alder").slice(1)]).values()])).not.toContain("old drawer was approved");
+      // a new answer for revision 2 that is not usable prose doesn't make the unplaced report current either: the fact stands in
+      const answered: RequestRow = { ...revised, currentAnswer: { ...revised.currentAnswer!, requestRevision: 2, finding: "## Result\n- done", artifacts: [] } };
+      expect(select([answered]).has("alder")).toBe(false);
+    });
+
+    it("still falls back to the report when it can only belong to the current revision (revision 1) and the answer has no usable sentence", () => {
+      const noSentence: RequestRow = { ...alderRow(), currentAnswer: { ...alderRow().currentAnswer!, finding: "## Result\n- done" }, work: filed("Quote approval rules pass every edge case") };
+      expect(select([noSentence]).get("alder")).toMatchObject({ text: "Quote approval rules pass every edge case", kind: "text", at: REPORT_AT, link: null });
+      const awaiting: RequestRow = { ...alderRow(), state: "awaiting_answer", currentAnswer: null, work: filed("Quote approval rules pass every edge case") };
+      expect(select([awaiting]).get("alder")).toMatchObject({ text: "Quote approval rules pass every edge case", kind: "text" });
+    });
   });
 
   it("prefers a usable sentence over a fact, even from an older row; the newest usable one wins among sentences", () => {
