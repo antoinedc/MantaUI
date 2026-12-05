@@ -149,6 +149,16 @@ describe("Fleet layout on the audit box", () => {
     expect(qa('[data-testid="fleet-outcome"]')).toHaveLength(0);
   });
 
+  it("the Agents view and a switched-away Projects view read no requests at all", async () => {
+    const fetcher = pretendBox(auditRequests({ requests: 50 }));
+    installMockApi({ agentsList: () => Promise.resolve(AGENTS) });
+    localStorage.setItem("manta:fleet:view", "agents");
+    h = mount(<FleetPage tasks={read(auditTasks(NOW))} needs={read(auditNeeds(NOW))} onOpenNeeds={onOpenNeeds} />);
+    for (let i = 0; i < 4; i++) await h.flush();
+    expect(fetcher.mock.calls.filter(([u]) => String(u).includes("requests"))).toEqual([]);
+    expect(qa('[data-testid="fleet-outcome"]')).toHaveLength(0);
+  });
+
   it("no decision, no card; a project with only an old request outcome shows none", async () => {
     const noDecisions = { ...auditNeeds(NOW), reviews: [], count: 0 } as NeedsYou;
     await open(auditRequests({ requests: 50 }).map((r) => ({ ...r, currentAnswer: r.currentAnswer && { ...r.currentAnswer, sources: r.currentAnswer.sources.map((s) => ({ ...s, sourceCompletedAt: NOW - 9 * 86_400_000 })), observedAt: NOW - 9 * 86_400_000 } })), { needs: noDecisions });

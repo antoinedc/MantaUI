@@ -94,7 +94,6 @@ export function FleetPage({
   const offline = useBoxOffline();
   const jobs = useStore((s) => s.jobs);
   const projects = useStore((s) => s.projects);
-  const requests = useFleetRequests();
   useClockTick(AGE_TICK_MS);
   const now = nowMs();
   const slow = useAfter(tasks.loading, SKELETON_DELAY_MS);
@@ -105,6 +104,8 @@ export function FleetPage({
     setByState(next);
     saveFleetBy(next);
   };
+  // the request read only feeds Projects' outcome sentences: the Agents view makes none
+  const requests = useFleetRequests(by === "projects");
   const [detailId, setDetailId] = useState<string | null>(null);
   const [stopTarget, setStopTarget] = useState<FleetTask | null>(null);
   const [actionBusy, setActionBusy] = useState<string | null>(null);
