@@ -4546,6 +4546,7 @@ const shell = (over = {}) => ({ id: "sh_1", status: "running", command: "sleep 3
 const endedWorld = async (shells, { say = "All set, waiting on the gate.\nSecond line." } = {}) => {
   const w = world();
   w.shellReads = [];
+  w.deps.redactText = async (t) => t; // (a scanner that finds nothing; the tests below that need one set their own)
   w.deps.listRunningShells = async (dir) => {
     w.shellReads.push(dir);
     if (shells instanceof Error) throw shells;
@@ -4573,6 +4574,30 @@ test("B1 a command the job's session started is still running when it ends: the 
   assert.equal(child, j.childSessionID);
 });
 
+test("B7 a secret in a still-running command is redacted before it is stored or sent: the scanner's hits, the credential forms, and a command is withheld when no scanner can run", async () => {
+  const token = "sk-exampleSecret123";
+  const cmd = (w) => [shell({ sessionID: w.jobs[0].childSessionID, command: `curl -H "Authorization: Bearer ${token}" https://api.example.com && STORE_KEY=abcd1234efgh5678 run` })];
+  // the box's scanner redacts a value it knows (here a stored secret); the pattern pass covers the header it has no rule for
+  const a = await endedWorld(cmd);
+  a.w.deps.redactText = async (t) => t.replaceAll("abcd1234efgh5678", "[REDACTED]");
+  await reconcileV2Jobs(a.w.deps);
+  const stored = JSON.stringify(a.w.job(a.id));
+  const sent = a.w.calls.synth[0].body.text;
+  for (const where of [stored, sent]) {
+    assert.ok(!where.includes(token) && !where.includes("abcd1234efgh5678"), "no secret value");
+  }
+  assert.match(sent, /Still running when it ended: `curl -H "Authorization: Bearer \[REDACTED\]"/);
+  // no scanner, a scanner that can't run, a scanner that throws: the command is withheld, never shown
+  for (const redactText of [undefined, async () => null, async () => { throw new Error("down"); }]) {
+    const b = await endedWorld(cmd);
+    if (redactText) b.w.deps.redactText = redactText;
+    else delete b.w.deps.redactText;
+    await reconcileV2Jobs(b.w.deps);
+    assert.ok(!JSON.stringify(b.w.job(b.id)).includes(token) && !b.w.calls.synth[0].body.text.includes(token));
+    assert.match(b.w.calls.synth[0].body.text, /Still running when it ended: `\[command withheld: the secret scanner couldn't run\]`/);
+  }
+});
+
 test("B2 nothing running: no line, no field", async () => {
   const { w, id } = await endedWorld([]);
   await reconcileV2Jobs(w.deps);
@@ -4597,6 +4622,7 @@ test("B3 the list can't be read: the job still ends at once and the result says 
 
 test("B1 a failed or stopped job says what was still running too", async () => {
   const w = world();
+  w.deps.redactText = async (t) => t;
   w.deps.listRunningShells = async () => [shell({ sessionID: w.jobs[0].childSessionID })];
   const id = await start(w);
   await finishV2Job(w.job(id), "failed", "the run was cut off", w.deps);

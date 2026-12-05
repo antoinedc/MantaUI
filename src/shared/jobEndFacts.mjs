@@ -46,6 +46,22 @@ export function endLineOf({ messages, resultText }) {
   return label || firstLine(resultText ?? "") || null;
 }
 
+export const REDACTED = "[REDACTED]";
+// credential forms a command line carries that a token-format scanner has no rule for (the value after the marker is replaced, the marker stays)
+const CREDENTIAL_FORMS = [
+  /(\b(?:proxy-)?authorization\s*[:=]\s*["']?(?:(?:bearer|basic|token)\s+)?)[^\s"']+/gi,
+  /(\bbearer\s+)[A-Za-z0-9._~+/=-]{6,}/gi,
+  /(--(?:password|passwd|token|secret|api-?key|access-?key|auth-?token)(?:=|\s+))[^\s"']+/gi,
+  /(\b[A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|ACCESS_?KEY)[A-Za-z0-9_]*=)[^\s"']+/g,
+  /(\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:)[^\s/@]+(@)/gi,
+];
+/** A command line with the values of credential forms (an Authorization header, Bearer text, --token flags, SECRET=… variables, user:pass@ in a URL) replaced. */
+export function redactCommandSecrets(command) {
+  let out = String(command ?? "");
+  for (const re of CREDENTIAL_FORMS) out = out.replace(re, (_m, pre, post) => `${pre}${REDACTED}${typeof post === "string" ? post : ""}`);
+  return out;
+}
+
 /**
  * The commands the job's own session started that OpenCode still lists as running. `shells` is what the box read from OpenCode for the job's
  * folder; the list is per folder, so an entry counts only when it names this session (an entry that names none is skipped).
@@ -62,7 +78,7 @@ export function runningCommandsOf(shells, sessionId) {
       if (seen.has(s.id)) continue;
       seen.add(s.id);
     }
-    const command = firstLine(s.command, COMMAND_MAX);
+    const command = firstLine(redactCommandSecrets(s.command), COMMAND_MAX);
     if (command) out.push({ command, startedAt: Number.isFinite(s.startedAt) ? s.startedAt : null });
   }
   return out;

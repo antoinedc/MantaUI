@@ -100,6 +100,8 @@ import { checkoutState, hasNothingToBranchFrom } from "./gitState.mjs";
 import { buildReport, bytesOf, instructionFiles, withPart, OUTSIDE_PROMPT_KINDS } from "./contextReport.mjs";
 import { END_LINE_PREFIX, commandsLines, endLineOf, runningCommandsOf } from "../shared/jobEndFacts.mjs";
 
+const COMMAND_WITHHELD = "[command withheld: the secret scanner couldn't run]";
+
 // ---------------------------------------------------------------------------
 // Constants (mirrors capabilities.mjs exactly — reuse, do not diverge)
 // ---------------------------------------------------------------------------
@@ -3230,7 +3232,21 @@ async function readCommandsAtEnd(job, deps) {
   if (dirs.length === 0) return undefined;
   try {
     const shells = (await Promise.all(dirs.map((d) => deps.listRunningShells(d)))).flat();
-    const running = runningCommandsOf(shells, job.childSessionID);
+    // a command line can carry a secret the agent typed (a header, a token): each of this session's commands goes through the box's secret
+    // scanner BEFORE it is cut to its first line, then through the shared pattern pass for credential forms the scanner has no rule for;
+    // with no scanner, or one that can't run, the command is withheld rather than shown
+    const ours = shells.filter((x) => x?.status === "running" && x.sessionID === job.childSessionID);
+    const scanned = await Promise.all(
+      ours.map(async (x) => {
+        try {
+          const out = typeof deps.redactText === "function" ? await deps.redactText(String(x.command ?? "")) : null;
+          return { ...x, command: typeof out === "string" && out ? out : COMMAND_WITHHELD };
+        } catch {
+          return { ...x, command: COMMAND_WITHHELD };
+        }
+      }),
+    );
+    const running = runningCommandsOf(scanned, job.childSessionID);
     return running.length > 0 ? { checked: true, running } : undefined;
   } catch (e) {
     console.warn(`[delegate] couldn't read the commands still running for ${job.id}:`, e?.message ?? e);

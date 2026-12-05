@@ -2154,3 +2154,32 @@ test("the research binding of a live-agent run names the live agent's own block,
     await f.cleanup();
   }
 });
+
+test("FR-A03 a run that fails AFTER producing an answer or a tool call is graded too, and its missed checks count against the draft; a failed run that did nothing is blank", async () => {
+  const f = await rig();
+  try {
+    let n = 0;
+    // the first run meets its check, the second (which then fails) does not
+    f.w.gradeResult = (a) => {
+      n += 1;
+      const q = a.transcript.split("\n").find((l) => l.length > 20).slice(0, 40);
+      return { ok: true, model: "grader/model", grades: a.case.checks.map((text, i) => ({ check: i + 1, text, result: n === 1 ? "met" : "not-met", quote: q })) };
+    };
+    const ok = await f.t.create(f.input());
+    await settle(f.t, ok.trialId);
+    f.w.outcome = "failed"; // the execution fails, with messages already written
+    const bad = await f.t.create(f.input({ messageID: "msg_2", callID: "call_2" }));
+    const done = await settle(f.t, bad.trialId);
+    assert.equal(done.cases[0].state, "failed");
+    assert.deepEqual(done.cases[0].grades.map((g) => g.result), ["not-met"]);
+    const counts = f.t.compare(bad.trialId).draft;
+    assert.deepEqual([counts.met, counts.notMet, counts.ungraded], [1, 1, 0], "the failed run is not 'ungraded': its miss counts");
+    // a failed run that produced nothing is blank: not graded, counts for neither side
+    f.w.messages = [{ info: { id: "m1", role: "user" }, parts: [{ type: "text", text: "Do it." }] }, { info: { id: "m2", role: "assistant" }, parts: [] }];
+    const empty = await f.t.create(f.input({ messageID: "msg_3", callID: "call_3" }));
+    assert.equal((await settle(f.t, empty.trialId)).cases[0].blank, true);
+    assert.equal(n, 2, "only the two runs with evidence were graded");
+  } finally {
+    await f.cleanup();
+  }
+});

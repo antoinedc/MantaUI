@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { endLineOf, firstLine, runningCommandsOf, stillRunningText, commandsLines, isEndFactLine, COULDNT_CHECK_COMMANDS, END_LINE_MAX } from "./jobEndFacts.mjs";
+import { redactCommandSecrets, endLineOf, firstLine, runningCommandsOf, stillRunningText, commandsLines, isEndFactLine, COULDNT_CHECK_COMMANDS, END_LINE_MAX } from "./jobEndFacts.mjs";
 
 const report = (label, status = "completed") => ({ info: { role: "assistant" }, parts: [{ type: "tool", tool: "request_report", state: { status, input: { text: "t", ...(label === undefined ? {} : { label }) } } }] });
 const MIN = 60_000;
@@ -53,4 +53,26 @@ test("the task card recognises the lines it drops", () => {
   assert.equal(isEndFactLine(stillRunningText({ running: [{ command: "x", startedAt: null }] }, 1)), true);
   assert.equal(isEndFactLine(COULDNT_CHECK_COMMANDS), true);
   assert.equal(isEndFactLine("Branch: a (2 files changed)"), false);
+});
+
+test("a command that carries a credential is shown without its value: Authorization headers, Bearer text, flags, SECRET= variables, user:pass@ URLs", () => {
+  const token = "sk-exampleSecret123";
+  for (const cmd of [
+    `curl -H "Authorization: Bearer ${token}" https://api.example.com/v1`,
+    `curl -H 'authorization: ${token}' https://api.example.com`,
+    `fetch --bearer ${token} now`,
+    `deploy --token ${token} --force`,
+    `deploy --api-key=${token}`,
+    `API_TOKEN=${token} npm run sync`,
+    `git clone https://bot:${token}@example.com/r.git`,
+  ]) {
+    const out = redactCommandSecrets(cmd);
+    assert.ok(!out.includes(token), `${cmd} → ${out}`);
+    assert.ok(out.includes("[REDACTED]"), out);
+  }
+  assert.equal(redactCommandSecrets(`curl -H "Authorization: Bearer ${token}" https://api.example.com/v1`), 'curl -H "Authorization: Bearer [REDACTED]" https://api.example.com/v1');
+  for (const plain of ["npm test -- --watch", "sleep 360; echo long-finished", "git clone https://example.com/r.git", "echo token"]) assert.equal(redactCommandSecrets(plain), plain);
+  // the value is gone before the line is cut, so no half of it survives the length cap
+  const long = runningCommandsOf([{ id: "a", status: "running", sessionID: "s", startedAt: 1, command: `curl ${"x".repeat(100)} -H "Authorization: Bearer ${token}"` }], "s");
+  assert.ok(!long[0].command.includes("sk-example"), long[0].command);
 });

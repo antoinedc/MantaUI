@@ -1390,6 +1390,11 @@ const delegateEngine = createDelegateEngine({
   listChildSessions: (sid) => oc.listChildSessions(sid),
   // the commands a session started that are still running when its job ends (a fact on the job, never a reason to hold it)
   listRunningShells: (directory) => oc.listRunningShells({ directory }),
+  // the same secret scanner the trials use: a still-running command is redacted before it is stored or shown
+  redactText: async (text) => {
+    const r = await trialScanner.redact(String(text ?? ""));
+    return r.unavailable ? null : r.text;
+  },
   listRawTimeline: (sid, opts) => oc.listRawTimeline(sid, opts),
   listInbox: (sid) => oc.listInbox(sid),
   createChildSession: (input) => oc.createSession(input),

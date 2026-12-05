@@ -797,7 +797,8 @@ export function createAgentTrials({
       const state = t.aborted || end.outcome === "abort" ? "aborted" : end.outcome === "timeout" ? "timed-out" : end.outcome === "succeeded" ? "done" : "failed";
       // a run that ended (on its own or at its ceiling) is graded before the case counts as ended; a run that did nothing at all is blank and counts for neither arm
       let graded = {};
-      if (state === "done" || state === "timed-out") graded = read.tools.length === 0 && !read.finalAnswer ? { blank: true } : await gradeCase(t, c, read, model);
+      // (a run that failed AFTER producing an answer or a tool call is graded too: what it did before it failed counts against its arm)
+      if (state === "done" || state === "timed-out" || state === "failed") graded = read.tools.length === 0 && !read.finalAnswer ? { blank: true } : await gradeCase(t, c, read, model);
       await finish(state, { finalAnswer: read.finalAnswer, tools: read.tools, filesChanged, refused: read.refused, wouldAsk: read.wouldAsk, transcript: read.transcript, agentTranscript: read.agentTranscript, ...graded });
     } catch (e) {
       log.warn?.(`[agent-trials] a test run failed: ${e?.message ?? e}`);
