@@ -2,7 +2,7 @@
 // Test data and byte transports exist only here, never in the app/demo bootstrap.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { readFile, mkdir } from "node:fs/promises";
+import { readFile, mkdir, rm } from "node:fs/promises";
 import { resolve, extname } from "node:path";
 import { createHash } from "node:crypto";
 import { _electron } from "playwright";
@@ -10,6 +10,7 @@ import { expect } from "@playwright/test";
 import { cap, report, mockup, csv } from "../../out/request-fixtures.mjs";
 import { downloadRequestFile } from "../../out/request-download.mjs";
 await mkdir("out/request-shots", { recursive: true });
+await rm("out/downloads", { recursive: true, force: true }); // a rerun must not meet its own earlier saves ("rows (1).csv")
 const policyOf = text => text.match(/http-equiv="Content-Security-Policy" content="([^"]+)"/)[1];
 assert.equal(policyOf(await readFile("tests/requests/index.html", "utf8")), policyOf(await readFile("src/renderer/index.html", "utf8")));
 const root = resolve("out/request-client");
