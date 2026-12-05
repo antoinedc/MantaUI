@@ -4511,13 +4511,27 @@ test("protected branches: a task is started with the project's default branch (a
   const job = w.job(id);
   assert.deepEqual(job.protectedBranches, ["develop", "main", "master"]);
   assert.deepEqual(asked, [["-C", REPO, "symbolic-ref", "-q", "refs/remotes/origin/HEAD"]], "one local git question, asked at task start");
-  for (const p of ["git push * develop", "git push * HEAD:develop", "git push * main", "git push * HEAD:master"]) {
-    assert.ok(job.permission.some((r) => r.permission === "bash" && r.action === "deny" && r.pattern === p), p);
-  }
+  const denied = (command) => job.permission.filter((r) => r.permission === "bash" && new RegExp(`^${r.pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[\\s\\S]*")}$`).test(command)).at(-1)?.action;
+  for (const c of ["git push origin develop", "git push origin +HEAD:develop", "git push origin HEAD:refs/heads/main", "git push origin HEAD:master"]) assert.equal(denied(c), "deny", c);
   assert.match(job.launch.text, /pushing to develop, main or master\) is a merge\. Bringing develop into your own branch/);
   // what it reports is read with the same list
   const report = extractActions({ messages: [], policy: BAL, protectedBranches: job.protectedBranches, resultText: "## Actions from your list\n- Did: merge — pushed my branch to develop" });
   assert.equal(report.exceededActions.length, 1);
+});
+
+test("protected branches: with no origin/HEAD the default branch the project's forge connection recorded is protected", async () => {
+  const w = specialistWorld();
+  const plain = w.deps.gitRun;
+  w.deps.gitRun = async (args) => {
+    if (args.includes("symbolic-ref")) throw new Error("fatal: ref refs/remotes/origin/HEAD is not a symbolic ref");
+    return plain(args);
+  };
+  const asked = [];
+  w.deps.recordedDefaultBranch = async (dir) => (asked.push(dir), "develop");
+  const id = await start(w, autonomyInput(w));
+  assert.deepEqual(w.job(id).protectedBranches, ["develop", "main", "master"]);
+  assert.deepEqual(asked, [REPO]);
+  assert.match(w.job(id).launch.text, /pushing to develop, main or master\) is a merge/);
 });
 
 test("protected branches: when git can't tell the default branch, main and master are protected and the task starts", async () => {

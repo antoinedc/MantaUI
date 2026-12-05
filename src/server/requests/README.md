@@ -35,10 +35,6 @@ labelled "finding"; `terminal` → `work-ended`; the "no code version" milestone
 verification / other milestones → `legacy` with the original record; derived delivery phases dropped; the notification outbox and policy rows stay as read-only history.
 Evidence ids are kept in place. No row is lost; only the fixed labels go.
 
-Not removed, and why: `extraction.mjs` still describes completion-notification nominations in its prompt and schema. The engine never issues a
-notification target, so nothing can be nominated and nothing consumes one. Removing the text changes the qualified contract, which needs
-fresh live recordings (`semantic.recordings.json` pins the file's hash).
-
 This directory implements request persistence and the live bookkeeping backend. The box advertises `answers:true` when its store is available.
 
 ## Runtime and integration ownership
@@ -142,7 +138,7 @@ extraction JSON. A repeat/new-source attempt to resolve it again refuses. Tracki
 before recording. `semantic.test.mjs` requires two complete independent OpenAI
 recordings, exact packet/prompt hashes, schema version and contract source hash.
 It replays parser/domain decisions **offline**, including ambiguity, intended
-revisions, clarification and receipt bundles (recorded notification nominations are parsed but dropped by the domain projection).
+revisions, clarification and receipt bundles.
 It never calls a live provider and never receives credentials.
 
 `scripts/opencode-v2/record-request-extraction.mjs --record --model <connected-OpenAI-model> --out <file>`

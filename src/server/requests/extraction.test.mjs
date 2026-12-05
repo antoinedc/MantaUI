@@ -22,45 +22,24 @@ test("the extractor supplies exact UTF-16 whole-source and line coordinates inst
   assert.deepEqual(JSON.parse(line.slice("COORDINATES=".length)), { whole: { start: 0, end: 5 }, lines: [{ start: 0, end: 3 }, { start: 4, end: 5 }] });
 });
 
-test("notification nominations reject foreign targets, invented requests, inexact or cross-intent source spans and unknown fields", () => {
-  const c = semanticCases.find((c) => c.id === "explicit-new-consent"), p = checkedPacket("intent", c.input), text = p.source.text;
-  const base = { v: 1, intents: [{ kind: "new", span: { start: 0, end: text.length, quote: text }, requestId: null, title: "Mockup", reason: "Synthetic worked example", resolvesIntakeId: null, notify: { condition: "verified", targetId: "fixture-alpha", span: { start: 0, end: text.length, quote: text } } }] };
-  const mutations = [
-    (v) => { v.intents[0].notify.targetId = "foreign-target"; },
-    (v) => { v.intents[0].kind = "follow_up"; v.intents[0].requestId = "foreign-request"; },
-    (v) => { v.intents[0].notify.span.quote = "Forged consent"; },
-    (v) => { v.intents[0].span.end = 5; v.intents[0].span.quote = text.slice(0, 5); },
-    (v) => { v.intents[0].notify.path = "/not-an-ingestion-api"; },
-  ];
-  for (const mutate of mutations) { const value = structuredClone(base); mutate(value); assert.throws(() => parseExtraction("intent", value, p)); }
-  assert.deepEqual(parseExtraction("intent", base, p), base);
+test("an intent that still carries a notification nomination (a field the contract no longer has) is refused", () => {
+  const c = semanticCases.find((c) => c.id === "new-with-notify-sentence"), p = checkedPacket("intent", c.input), text = p.source.text;
+  const intent = { kind: "new", span: { start: 0, end: text.length, quote: text }, requestId: null, title: "Mockup", reason: "Synthetic worked example", resolvesIntakeId: null };
+  assert.deepEqual(parseExtraction("intent", { v: 1, intents: [intent] }, p), { v: 1, intents: [intent] });
+  assert.throws(() => parseExtraction("intent", { v: 1, intents: [{ ...intent, notify: null }] }, p), { code: "invalid_input" });
 });
 
-test("consent assessments must cover every nomination once and cannot inherit an absent, foreign or stale policy", () => {
-  const c = semanticCases.find((c) => c.id === "guard-explicit-reuse"), p = checkedPacket("consent", c.input);
-  const accepted = { v: 1, decisions: [{ intentIndex: 0, confirmed: true, usesPriorPolicy: true, reason: "Current explicit same-rule instruction" }] };
-  assert.deepEqual(parseExtraction("consent", accepted, p), accepted);
-  for (const decisions of [[], [accepted.decisions[0], accepted.decisions[0]], [{ ...accepted.decisions[0], intentIndex: 1 }], [{ ...accepted.decisions[0], permission: "deploy" }]]) assert.throws(() => parseExtraction("consent", { v: 1, decisions }, p), { code: "invalid_input" });
-  for (const change of [(q) => { q.priorPolicies = []; }, (q) => { q.priorPolicies[0].request.requestId = "foreign"; }, (q) => { q.priorPolicies[0].requestRevision = 99; }, (q) => { q.priorPolicies[0].targetId = "fixture-beta"; }]) {
-    const packet = structuredClone(p); change(packet);
-    assert.throws(() => parseExtraction("consent", accepted, packet), { code: "SOURCE_AMBIGUOUS" });
-  }
-});
-
-test("the consent assessment never sees the lead's reply excerpt, only the human's words", () => {
-  const c = semanticCases.find((c) => c.id === "approve-lead-proposal"), lead = c.input.precedingAssistant.text;
-  const intents = [{ kind: "follow_up", span: { start: 0, end: 2, quote: "ok" }, requestId: null, title: null, reason: "synthetic", resolvesIntakeId: null, notify: null }];
-  const consent = checkedPacket("consent", { v: 1, packet: c.input, intents, priorPolicies: [] });
-  assert.equal(consent.packet.precedingAssistant, undefined);
-  assert.equal(consent.packet.source.text, "ok");
-  assert.ok(!extractionInstruction("consent", consent).includes(lead), "the instruction sent to the consent assessor has no excerpt");
-  assert.ok(checkedPacket("intent", c.input).precedingAssistant, "the intent packet keeps it");
+test("there is no consent assessment and no notification target in the input: both are refused as invalid input", () => {
+  const c = semanticCases.find((c) => c.id === "new-with-notify-sentence");
+  assert.throws(() => checkedPacket("consent", { v: 1, packet: c.input, intents: [], priorPolicies: [] }), { code: "invalid_input" });
+  assert.throws(() => checkedPacket("intent", { ...c.input, targets: [] }), { code: "invalid_input" });
+  assert.throws(() => parseExtraction("consent", { v: 1, decisions: [] }, checkedPacket("intent", c.input)));
 });
 
 test("project label: the packet lists the known projects; an unknown slug becomes no project", () => {
   const c = semanticCases.find((c) => c.id === "project-implied"), p = checkedPacket("intent", c.input), text = p.source.text;
   assert.match(extractionInstruction("intent", p), /PACKET\.projects/);
-  const ask = (project) => ({ v: 1, intents: [{ kind: "new", span: { start: 0, end: text.length, quote: text }, requestId: null, title: "Login", reason: "r", resolvesIntakeId: null, notify: null, ...(project === undefined ? {} : { project }) }] });
+  const ask = (project) => ({ v: 1, intents: [{ kind: "new", span: { start: 0, end: text.length, quote: text }, requestId: null, title: "Login", reason: "r", resolvesIntakeId: null, ...(project === undefined ? {} : { project }) }] });
   assert.equal(parseExtraction("intent", ask("tenanture-1b2c3d4e5f"), p).intents[0].project, "tenanture-1b2c3d4e5f");
   assert.equal(parseExtraction("intent", ask("invented-0000000000"), p).intents[0].project, null);
   assert.equal(parseExtraction("intent", ask(null), p).intents[0].project, null);

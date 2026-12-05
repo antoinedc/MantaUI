@@ -49,7 +49,7 @@ async function world(t) {
       const p = JSON.parse(instruction.split("PACKET=")[1]);
       if (p.source.userMessageId) {
         const revise = p.source.text === "Revise only the mockup";
-        return JSON.stringify({ v: 1, intents: [{ kind: revise ? "revise" : "new", span: { start: 0, end: p.source.text.length, quote: p.source.text }, requestId: revise ? p.candidates.find((r) => r.sourceSpans[0].userMessageId === "h1").request.requestId : null, title: p.source.text, reason: "Synthetic expected attribution", resolvesIntakeId: null, notify: null }] });
+        return JSON.stringify({ v: 1, intents: [{ kind: revise ? "revise" : "new", span: { start: 0, end: p.source.text.length, quote: p.source.text }, requestId: revise ? p.candidates.find((r) => r.sourceSpans[0].userMessageId === "h1").request.requestId : null, title: p.source.text, reason: "Synthetic expected attribution", resolvesIntakeId: null }] });
       }
       const source = answerSources.get(p.source.messageId) ?? "h1";
       const selected = p.requests.find((r) => r.userSources[0].userMessageId === source);

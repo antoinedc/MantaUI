@@ -39,6 +39,7 @@ import { isMarkedInternal } from "./internalSessionMarker.mjs";
 import { agentOfDirectory, buildAgentConversations } from "./agentConversations.mjs";
 import { WORKTREE_AGENT_GRANTS, CAP_ERROR, rootJobOf, countsTowardCap, MAX_RUNNING_JOBS } from "./delegate.mjs";
 import { recentEndedOf, shapeFleetProjects, shapeFleetTasks } from "./agentsFleetTasks.mjs";
+import { jobModelOf } from "./jobModel.mjs";
 import { stepsOf } from "./jobProgressView.mjs";
 import { displayTitle } from "./jobTitle.mjs";
 import { readsCommons, modeOrPrivate } from "./knowledge/sharing.mjs";
@@ -4998,7 +4999,10 @@ export function createAgentsEngine({
     const wantScripts = !rec.scriptReview && changesScripts(rec);
     const wantContent = !rec.contentReview && needsContentReview(rec);
     if (!wantScripts && !wantContent) return;
-    const architectModel = (await scan()).entries.find(isArchitect)?.meta?.model ?? null;
+    // The model being checked is the one the round ACTUALLY ran on (the task record has it, Auto's pick included); the Architect's
+    // configured model is only the fallback (it is empty on Auto, so on its own it would exclude nothing).
+    const originJob = rec.origin?.kind === "job" ? ((await readJobsStrict()) ?? []).find((j) => j.id === rec.origin.jobId) : null;
+    const architectModel = jobModelOf(originJob) ?? (await scan()).entries.find(isArchitect)?.meta?.model ?? null;
     let verdict = null;
     let content = null;
     if (wantScripts) {

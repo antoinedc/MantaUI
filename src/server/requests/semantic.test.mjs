@@ -27,8 +27,7 @@ function assertDomainProjection(example, output) {
       intakes.set(pending.intakeId, created.intakeId);
     }
     human(p.source.userMessageId, p.source.text, p.source.createdAt);
-    // Completion notification is not tracking's: a recorded nomination (and the follow-up that only existed to clarify one) never reaches the store.
-    store.classify({ sessionId: p.source.sessionId, messageId: p.source.userMessageId, intents: output.intents.map(({ reason, notify, ...i }) => ({ ...i, requestId: i.requestId ? ids.get(i.requestId) : null, resolvesIntakeId: i.resolvesIntakeId && i.kind !== "follow_up" ? intakes.get(i.resolvesIntakeId) : null })) });
+    store.classify({ sessionId: p.source.sessionId, messageId: p.source.userMessageId, intents: output.intents.map(({ reason, ...i }) => ({ ...i, requestId: i.requestId ? ids.get(i.requestId) : null, resolvesIntakeId: i.resolvesIntakeId ? intakes.get(i.resolvesIntakeId) : null })) });
     const read = store.readList({ sessionId: p.source.sessionId });
     assert.equal(read.requests.length, p.candidates.length + example.expected.kinds.filter((k) => k === "new").length, `${example.id}: no invented requests`);
     for (const candidate of p.candidates) {
@@ -39,7 +38,7 @@ function assertDomainProjection(example, output) {
     if (example.expected.kinds.includes("uncertain")) assert.equal(store.hasUncertain(p.source.sessionId), true, `${example.id}: ambiguity remains unassigned`);
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
 }
-test("two independently recorded OpenAI passes qualify the current prompt/schema on synthetic intent, ambiguity, revision, answer and consent cases offline", () => {
+test("two independently recorded OpenAI passes qualify the current prompt/schema on synthetic intent, ambiguity, revision and answer cases offline", () => {
   const path = new URL("./fixtures/semantic.recordings.json", import.meta.url);
   assert.ok(existsSync(path), "Current extraction requires two real recorded qualification passes; CI must never fabricate them or call a provider");
   const recording = JSON.parse(readFileSync(path, "utf8"));
@@ -58,13 +57,6 @@ test("two independently recorded OpenAI passes qualify the current prompt/schema
       assert.equal(row.promptSha256, sha(extractionInstruction(example.kind, packet)), `${example.id}: exact qualified prompt`);
       const output = parseExtraction(example.kind, row.raw, packet);
       assertSemanticResult(example, output);
-      if (example.kind === "intent" && output.intents.some((i) => i.notify)) {
-        assert.ok(row.consent, `${example.id}: nomination alone isn't consent`);
-        const guard = checkedPacket("consent", { v: 1, packet, intents: output.intents, priorPolicies: [] });
-        assert.equal(row.consent.packetHash, packetHash(guard));
-        assert.equal(row.consent.promptSha256, sha(extractionInstruction("consent", guard)));
-        assert.ok(parseExtraction("consent", row.consent.raw, guard).decisions.every((d) => d.confirmed));
-      }
       if (example.kind === "intent") assertDomainProjection(example, output);
     }
   }

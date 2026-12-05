@@ -1291,6 +1291,19 @@ test("review: the model being checked is named to the router (a pinned Architect
   }
 });
 
+test("review: on Auto (no model pinned) the check excludes the model the round actually ran on, taken from its task record", async () => {
+  const f = await fixture();
+  try {
+    f.w.jobs[0] = { ...f.w.jobs[0], launch: { model: { providerID: "acme", modelID: "big-1" } } };
+    await propose(f, { draft: { skills: [scriptOp("scripts/run.sh")] } });
+    assert.deepEqual(f.w.checkAsks, [{ taskClass: "agent-script-review", excludeModel: "acme/big-1" }]);
+    assert.deepEqual(f.w.reviewCalls[0].model, { providerID: "acme", modelID: "mid-1" });
+    assert.equal((await reviewOf(f)).model, "acme/mid-1");
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("review: while it runs the record stays held even though its round ended; it is released when the verdict arrives", async () => {
   const f = await fixture();
   try {

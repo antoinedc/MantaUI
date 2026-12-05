@@ -31,6 +31,12 @@ import { projectPatterns, validateEntry } from "./projectActions.mjs";
 import { buildJobPrompt } from "./delegate.mjs";
 
 const HOME = "/home/dev";
+// the verdict OpenCode reaches for a command: the last matching rule wins
+const bashVerdict = (rules, command) => {
+  let out = "allow";
+  for (const r of rules) if (r.permission === "bash" && new RegExp(`^${r.pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[\\s\\S]*")}$`).test(command)) out = r.action;
+  return out;
+};
 const bashPart = (command, status = "completed", error) => ({ type: "tool", tool: "bash", state: { status, input: { command }, ...(error ? { error } : {}) } });
 
 test("the modes: every mode answers every kind with a known level; Balanced is the default and today's fixed policy", () => {
@@ -128,9 +134,10 @@ test("jobRules: only deny rules (plus the secret-file allows and one allow for t
     for (const f of [".manta/auth.json", ".manta/devices.json", ".manta/secrets.json", ".manta/config.json", "opencode-password", ".manta-secrets", ".config/opencode", "127.0.0.1:8787", "localhost:8787"]) {
       assert.ok(rules.some((r) => r.permission === "bash" && r.pattern === `*${f}*`), f);
     }
-    for (const m of ["gh pr merge*", "glab mr merge*", "git push * main", "git push * master", "git push * HEAD:main", "git push * HEAD:master"]) {
+    for (const m of ["gh pr merge*", "glab mr merge*"]) {
       assert.ok(rules.some((r) => r.permission === "bash" && r.pattern === m), `merge ${m}`);
     }
+    for (const c of ["git push origin main", "git push origin master", "git push origin HEAD:main", "git push origin HEAD:master"]) assert.equal(bashVerdict(rules, c), "deny", c);
   }
 });
 
@@ -817,10 +824,12 @@ const DEVELOP = ["develop", "main", "master"];
 
 test("protected branches: a push to the project's default branch is stopped like one to main; the task's own branch is not", () => {
   const rules = jobRules(MODES.balanced, { home: HOME, protectedBranches: DEVELOP });
-  for (const m of ["git push * develop", "git push * HEAD:develop", "git push * main", "git push * master", "git push * HEAD:main", "git push * HEAD:master"]) {
-    assert.ok(rules.some((r) => r.permission === "bash" && r.action === "deny" && r.pattern === m), m);
+  for (const c of ["git push origin develop", "git push origin HEAD:develop", "git push origin main", "git push origin master", "git push origin HEAD:main", "git push origin HEAD:master"]) {
+    assert.equal(bashVerdict(rules, c), "deny", c);
   }
-  assert.ok(!rules.some((r) => r.permission === "bash" && /^git push \* (HEAD:)?my-task-branch$/.test(r.pattern)));
+  for (const c of ["git push origin my-task-branch", "git push -u origin my-task-branch", "git push origin HEAD:my-task-branch", "git push origin feat/develop", "git push --force-with-lease origin my-task-branch"]) {
+    assert.equal(bashVerdict(rules, c), "allow", c);
+  }
   const kinds = (cmd) => matchKinds(bashPart(cmd), { home: HOME, protectedBranches: DEVELOP });
   assert.deepEqual(kinds("git push origin develop"), [{ kind: "merge", summary: "git push develop" }]);
   assert.deepEqual(kinds("git push origin HEAD:develop"), [{ kind: "merge", summary: "git push develop" }]);
@@ -828,6 +837,49 @@ test("protected branches: a push to the project's default branch is stopped like
   assert.deepEqual(kinds("git push origin my-task-branch"), []);
   // without a stored list (a task started before it existed) only main and master count, as before
   assert.deepEqual(matchKinds(bashPart("git push origin develop"), { home: HOME }), []);
+});
+
+// every spelling of "update the protected branch" or "update every branch"
+const PROTECTED_PUSHES = (b) => [
+  `git push origin ${b}`,
+  `git push origin +${b}`,
+  `git push --force origin ${b}`,
+  `git push origin ${b} --force`,
+  `git push -f upstream ${b}`,
+  `git push origin HEAD:${b}`,
+  `git push origin +HEAD:${b}`,
+  `git push origin HEAD:refs/heads/${b}`,
+  `git push origin +HEAD:refs/heads/${b}`,
+  `git push origin refs/heads/${b}`,
+  `git push origin my-task-branch:${b}`,
+  `git push origin :${b}`,
+  `git push origin HEAD:${b} --force-with-lease`,
+  `git push --tags origin ${b}`,
+  `git push https://example.com/o/r.git HEAD:${b}`,
+  `git push some-alias HEAD:${b}`,
+  `git fetch && git push some-alias +HEAD:${b}`,
+];
+const ALL_REF_PUSHES = ["git push --mirror alias", "git push alias --mirror", "git push --all alias", "git push alias --all", "git push --force --all origin", "git push --branches origin", "git push --mirror"];
+
+test("protected branches: a push into one is stopped in every form git takes for it, in the rules and in the report; the task's own branch still goes", () => {
+  const rules = jobRules(MODES.balanced, { home: HOME, protectedBranches: DEVELOP });
+  const kinds = (cmd) => matchKinds(bashPart(cmd), { home: HOME, protectedBranches: DEVELOP });
+  for (const b of DEVELOP) {
+    for (const c of PROTECTED_PUSHES(b)) {
+      assert.equal(bashVerdict(rules, c), "deny", `rule: ${c}`);
+      assert.ok(kinds(c).some((k) => k.kind === "merge"), `report: ${c}`);
+    }
+  }
+  for (const c of ALL_REF_PUSHES) {
+    assert.equal(bashVerdict(rules, c), "deny", `rule: ${c}`);
+    assert.ok(kinds(c).some((k) => k.kind === "merge"), `report: ${c}`);
+  }
+  for (const c of ["git push origin my-task-branch", "git push -u alias my-task-branch", "git push --force origin my-task-branch", "git push origin +my-task-branch", "git push origin HEAD:refs/heads/my-task-branch", "git push origin HEAD:my-task-branch --force-with-lease", "git push origin feat/maintain", "git push origin domain", "git push origin develop-two", "git push origin HEAD:refs/heads/develop-two"]) {
+    assert.equal(bashVerdict(rules, c), "allow", `rule: ${c}`);
+    assert.deepEqual(kinds(c), [], `report: ${c}`);
+  }
+  // a task started before the list existed has only main and master
+  assert.deepEqual(matchKinds(bashPart("git push origin +HEAD:develop"), { home: HOME }), []);
 });
 
 test("protected branches: bringing the default branch in is an update, putting work into it is a merge", () => {

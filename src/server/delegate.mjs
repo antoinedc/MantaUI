@@ -2625,7 +2625,7 @@ export async function resumeJob(id, deps = {}) {
         if (pp.error) return { ok: false, error: pp.error };
         const homeDir = deps.home ?? homedir();
         // the branches a push is refused to, asked of git again (the project's default branch may have moved)
-        const protectedBranches = await protectedBranchesOf(peek.parentDirectory, { gitRun: deps.gitRun });
+        const protectedBranches = await protectedBranchesOf(peek.parentDirectory, { gitRun: deps.gitRun, recordedDefault: deps.recordedDefaultBranch });
         autonomy = {
           key: policyKey(current.policy),
           policy: normalizePolicy(current.policy),
@@ -5154,7 +5154,7 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
     projectPatternsNow = buildProjectPatterns(project.entries);
     if (projectPatternsNow.error) return { ok: false, error: projectPatternsNow.error };
     // the branches a push is refused to: the project's default branch (what git knows), main and master
-    protectedNow = await protectedBranchesOf(parentDirectory, { gitRun: deps.gitRun });
+    protectedNow = await protectedBranchesOf(parentDirectory, { gitRun: deps.gitRun, recordedDefault: deps.recordedDefaultBranch });
   }
 
   const reg = await jobsLock.runExclusive(async () => {

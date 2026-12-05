@@ -1,6 +1,6 @@
 // Tracking records plain facts; the team and its process are the user's. This fails when workflow vocabulary or agent-name logic comes
-// back into the code that tracks requests (spec 2026-12-05 AC-6). Tests, the schema 3 migration (it reads what older versions wrote) and the
-// recorded extraction contract (changing it needs live re-recording) are the only exceptions, and each says why.
+// back into the code that tracks requests (spec 2026-12-05 AC-6). Tests and the schema 3 migration (it reads what older versions wrote)
+// are the only exceptions, and it says why.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
@@ -10,7 +10,6 @@ import { fileURLToPath } from "node:url";
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const EXEMPT = new Set([
   "src/server/requests/schema3.mjs", // reads the kinds older versions wrote in order to convert them
-  "src/server/requests/extraction.mjs", // the recorded extraction contract (its notification nomination text is inert; see README)
 ]);
 function sources() {
   const out = [];
