@@ -356,11 +356,11 @@ const kindsOf = (w) => w.store.evidence({ request: { projectSlug: "pilot-1234567
 test("a report keeps the agent's own words, label and references; any verified tracked caller may write one, nothing is judged", async (t) => {
   const w = await world(t); w.classify();
   const request = w.store.context({ sessionId: "lead" }).requests[0].request;
-  const input = reportCall(w, "request_report", "lead", { text: "The header is misaligned.\nSee the second screenshot.", label: "LGTM with caveats", requestId: request.requestId }, "report-1");
+  const input = reportCall(w, "request_report", "lead", { text: "The header is misaligned.\nSee the second screenshot.", label: "LGTM with caveats ", requestId: request.requestId }, "report-1");
   const reply = await w.delivery.report(input);
   assert.equal(reply.ok, true); assert.ok(reply.reportId);
   const row = w.store.readList({ sessionId: "lead" }).requests[0];
-  assert.deepEqual({ label: row.work.latestReport.label, firstLine: row.work.latestReport.firstLine, agent: row.work.latestReport.agent }, { label: "LGTM with caveats", firstLine: "The header is misaligned.", agent: "build" }, "the label and the caller's agent name are shown as given");
+  assert.deepEqual({ label: row.work.latestReport.label, firstLine: row.work.latestReport.firstLine, agent: row.work.latestReport.agent }, { label: "LGTM with caveats ", firstLine: "The header is misaligned.", agent: "build" }, "the label and the caller's agent name are stored exactly as given");
   const stored = w.store.evidence({ request, limit: 10 }).items.map((i) => i.item).find((i) => i.kind === "report");
   assert.deepEqual([stored.payload.text, stored.payload.startedFromCodeVersion, stored.payload.checkoutUnchanged, stored.attemptId], ["The header is misaligned.\nSee the second screenshot.", null, null, null], "a lead has no checkout, so neither fact applies");
   assert.deepEqual(await w.delivery.report(input), reply, "an identical replay returns the first reply");

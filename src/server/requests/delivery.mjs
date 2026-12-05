@@ -322,10 +322,9 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
       catch (e) { if (!String(e?.message).startsWith("Commit all output")) throw e; checkoutUnchanged = false; }
     }
     const at = now();
-    const label1 = label?.trim() ?? null;
     const first = text.split("\n").find((l) => l.trim())?.trim().slice(0, 300) ?? "";
     const saved = store.recordEvidence({ request: scope.request, requestRevision: scope.requestRevision, attemptId: scope.attemptId, sourceKey: `report:${key}`, kind: "report", summary: first,
-      payload: { text, label: label1, codeVersionId, refersTo, agent: scope.agent ?? (verified.callerAgent || null), startedFromCodeVersion, checkoutUnchanged }, observedAt: at });
+      payload: { text, label, codeVersionId, refersTo, agent: scope.agent ?? (verified.callerAgent || null), startedFromCodeVersion, checkoutUnchanged }, observedAt: at });
     const reply = { v: 1, ok: true, reportId: saved.id };
     journal.put("report", key, { hash: digest(input), reply });
     onChanged(scope.request);

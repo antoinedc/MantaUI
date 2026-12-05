@@ -740,7 +740,7 @@ describe("wiring on the box (existing boxes converge with no manual step)", () =
     assert.equal(suggestions.offers[0].label, "weekly release notes");
     const capabilities = await dispatch(handlers, "requests:capabilities", [{}]);
     assert.equal(capabilities.supported, true);
-    assert.deepEqual(capabilities.features, { answers: true, delivery: false });
+    assert.deepEqual(capabilities.features, { answers: true, delivery: false, work: false });
     const read = await dispatch(handlers, "requests:list", [{ projectSlug: null }]);
     assert.deepEqual(read.requests, []);
     assert.equal(read.tracking.state, "current");
