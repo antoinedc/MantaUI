@@ -41,7 +41,7 @@ import { tmpdir } from "node:os";
 import { join as joinPath } from "node:path";
 import { createJobLiveness } from "./jobLiveness.mjs";
 import { MODES } from "../shared/autonomyShared.mjs";
-import { jobRules, extractActions, policyKey, normalizePolicy, effectivePolicy, taskPromptSection, taskFooter, CODE_OFF, POLICY_CHANGED, LEGACY_TASK, MANTA_FOLDER, SETTINGS_UNREADABLE } from "./autonomy.mjs";
+import { jobRules, policyKey, normalizePolicy, effectivePolicy, taskPromptSection, taskFooter, CODE_OFF, POLICY_CHANGED, LEGACY_TASK, MANTA_FOLDER, SETTINGS_UNREADABLE } from "./autonomy.mjs";
 import { buildResultSynthetic } from "./delegate.mjs";
 import { MAX_ENTRIES_ERROR, projectPatterns, validateEntry } from "./projectActions.mjs";
 import { createJobViews } from "./jobViews.mjs";
@@ -2599,8 +2599,11 @@ const msgs = (launchId, ...parts) => [
   { info: { id: "msg_a1", role: "assistant" }, parts: [...parts, { type: "text", text: "All done." }] },
 ];
 
+// Manta has no deploy commands of its own: these are what the project's page declares
+const DECLARED_DEPLOYS = () => [pageEntry("deploy", "fly deploy"), pageEntry("deploy", "npm publish")];
+
 test("autonomy result: 'Tell me' and blocked actions are read from THIS attempt's transcript, kept on the record, and reach the result's text and metadata", async () => {
-  const w = specialistWorld(AUT); // deploy / publish are "Tell me" here
+  const w = withPage(specialistWorld(AUT), DECLARED_DEPLOYS()); // deploy / publish are "Tell me" here
   const id = await start(w, autonomyInput(w, { requestedBy: "manta" }));
   const job = w.job(id);
   w.setMessages(job.childSessionID, msgs(
@@ -2642,8 +2645,8 @@ test("autonomy result: using a secret file the task was handed is not reported; 
 });
 
 /** A finished specialist task, then its continuation ("round two"): `{ w, id, first, child, next }`. */
-async function continuedSpecialist(policy) {
-  const w = specialistWorld(policy);
+async function continuedSpecialist(policy, entries) {
+  const w = entries ? withPage(specialistWorld(policy), entries) : specialistWorld(policy);
   const id = await finishedSpecialist(w);
   const first = w.job(id);
   const res = await continueJob(id, { prompt: "round two", sessionID: PARENT }, w.deps);
@@ -2652,7 +2655,7 @@ async function continuedSpecialist(policy) {
 }
 
 test("autonomy result: a continuation reads only its own round; nothing to report omits the fields", async () => {
-  const { w, first, child, next } = await continuedSpecialist(AUT);
+  const { w, first, child, next } = await continuedSpecialist(AUT, DECLARED_DEPLOYS());
   assert.equal(next.toldActions, undefined, "not inherited");
   w.setMessages(child, [
     { info: { id: first.launch.messageId, role: "user" }, parts: [] },
@@ -2830,7 +2833,7 @@ const turn = (launchId, parts, text) => [
 ];
 
 test("project actions: what got through (a command at Ask / Never, or the agent's own 'Did') is kept on the record, put first in the result and on its metadata; a report beats no report", async () => {
-  const w = withPage(specialistWorld(BAL));
+  const w = withPage(specialistWorld(BAL), [...PAGE_A, pageEntry("deploy", "fly deploy")]);
   const id = await start(w, autonomyInput(w, { requestedBy: "manta" }));
   const job0 = w.job(id);
   const done = await finishWith(
@@ -2874,7 +2877,7 @@ test("project actions: a specialist's result without the section says so (done o
   assert.doesNotMatch(buildCompletionText(quiet), /did not include|Despite/);
   assert.equal("exceededActions" in buildResultSynthetic(quiet).metadata.manta, false, "nothing to report omits the field");
 
-  const failed = specialistWorld(BAL);
+  const failed = withPage(specialistWorld(BAL), [pageEntry("deploy", "fly deploy")]);
   const fid = await start(failed, autonomyInput(failed));
   failed.setMessages(failed.job(fid).childSessionID, turn(failed.job(fid).launch.messageId, [toolPart("bash", { command: "fly deploy" })], "Hit an error."));
   await finishV2Job(failed.job(fid), "failed", "boom", failed.deps);
@@ -4494,60 +4497,4 @@ test("context report: the knowledge briefing, served later, is added to the task
   await engine.noteContextPart(w.job(id).childSessionID, { kind: "knowledge-briefing", bytes: 5_800 });
   assert.equal(w.job(id).contextReport.bytes, before, "noting it twice changes nothing");
   assert.equal(await engine.noteContextPart("ses_nobody", { kind: "knowledge-briefing", bytes: 1 }), false);
-});
-
-test("protected branches: a task is started with the project's default branch (as git reports it), main and master — rules, limits text and record", async () => {
-  const w = specialistWorld();
-  const asked = [];
-  const plain = w.deps.gitRun;
-  w.deps.gitRun = async (args) => {
-    if (args.includes("symbolic-ref")) {
-      asked.push(args);
-      return { stdout: "refs/remotes/origin/develop\n" };
-    }
-    return plain(args);
-  };
-  const id = await start(w, autonomyInput(w));
-  const job = w.job(id);
-  assert.deepEqual(job.protectedBranches, ["develop", "main", "master"]);
-  assert.deepEqual(asked, [["-C", REPO, "symbolic-ref", "-q", "refs/remotes/origin/HEAD"]], "one local git question, asked at task start");
-  const denied = (command) => job.permission.filter((r) => r.permission === "bash" && new RegExp(`^${r.pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[\\s\\S]*")}$`).test(command)).at(-1)?.action;
-  for (const c of ["git push origin develop", "git push origin +HEAD:develop", "git push origin HEAD:refs/heads/main", "git push origin HEAD:master"]) assert.equal(denied(c), "deny", c);
-  assert.match(job.launch.text, /pushing to develop, main or master\) is a merge\. Bringing develop into your own branch/);
-  // what it reports is read with the same list
-  const report = extractActions({ messages: [], policy: BAL, protectedBranches: job.protectedBranches, resultText: "## Actions from your list\n- Did: merge — pushed my branch to develop" });
-  assert.equal(report.exceededActions.length, 1);
-});
-
-test("protected branches: with no origin/HEAD the default branch the project's forge connection recorded is protected", async () => {
-  const w = specialistWorld();
-  const plain = w.deps.gitRun;
-  w.deps.gitRun = async (args) => {
-    if (args.includes("symbolic-ref")) throw new Error("fatal: ref refs/remotes/origin/HEAD is not a symbolic ref");
-    return plain(args);
-  };
-  const asked = [];
-  w.deps.recordedDefaultBranch = async (dir) => (asked.push(dir), "develop");
-  const id = await start(w, autonomyInput(w));
-  assert.deepEqual(w.job(id).protectedBranches, ["develop", "main", "master"]);
-  assert.deepEqual(asked, [REPO]);
-  assert.match(w.job(id).launch.text, /pushing to develop, main or master\) is a merge/);
-});
-
-test("protected branches: when git can't tell the default branch, main and master are protected and the task starts", async () => {
-  const w = specialistWorld();
-  const plain = w.deps.gitRun;
-  w.deps.gitRun = async (args) => {
-    if (args.includes("symbolic-ref")) throw new Error("fatal: ref refs/remotes/origin/HEAD is not a symbolic ref");
-    return plain(args);
-  };
-  const warn = console.warn;
-  console.warn = () => {};
-  try {
-    const id = await start(w, autonomyInput(w));
-    assert.deepEqual(w.job(id).protectedBranches, ["main", "master"]);
-    assert.match(w.job(id).launch.text, /pushing to main or master\) is a merge/);
-  } finally {
-    console.warn = warn;
-  }
 });

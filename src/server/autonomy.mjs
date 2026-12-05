@@ -20,7 +20,6 @@ import {
   SELF_REPORT_HEADING,
 } from "../shared/autonomyShared.mjs";
 import { TASK_KINDS, projectSection } from "./projectActions.mjs";
-import { normalizeProtected, protectedBranchWords, pushPatterns } from "./protectedBranches.mjs";
 
 export { LEVELS, ACTION_KINDS, SERVER_KINDS, BINARY_KINDS, MODES, MODE_NAMES, DEFAULT_MODE, KIND_LABELS, KIND_TITLES, LEVEL_TITLES, MODE_TITLES };
 
@@ -184,13 +183,11 @@ const FILE_PERMISSIONS = ["read", "glob", "grep", "list", "edit", "write"];
 // reports it as a completed call with an exit code).
 export const DENIAL_TEXT_RE = /^Permission denied: [A-Za-z_]+/;
 
-// Merge: specialists never merge (the merge row governs Manta, not a task). A push into a protected branch (the project's
-// default branch, main, master: `protectedBranches`) is a merge; a task started before the list existed has none stored and
-// gets main and master.
-const mergePatterns = (protectedBranches) => [
+// Merge: specialists never merge (the merge row governs Manta, not a task). Only the forge's own merge commands are
+// recognised: no rule names a branch, because a project's branches are its own (spec 2026-12-05 §0.3, §0.9).
+const MERGE_PATTERNS = [
   ["gh pr merge*", "gh pr merge"],
   ["glab mr merge*", "glab mr merge"],
-  ...pushPatterns(protectedBranches),
 ];
 
 /**
@@ -198,28 +195,9 @@ const mergePatterns = (protectedBranches) => [
  * FIXED label (shown to the user in place of the command's arguments).
  */
 export const KIND_PATTERNS = Object.freeze({
-  deploy: {
-    bash: [
-      ["./scripts/deploy.sh*", "deploy script"],
-      ["bash *deploy.sh*", "deploy script"],
-      ["sh *deploy.sh*", "deploy script"],
-      ["fly deploy*", "fly deploy"],
-      ["flyctl deploy*", "flyctl deploy"],
-      ["vercel *--prod*", "vercel --prod"],
-      ["wrangler deploy*", "wrangler deploy"],
-      ["wrangler pages deploy*", "wrangler pages deploy"],
-      ["npm publish*", "npm publish"],
-      ["gh release create*", "gh release create"],
-      ["git push * --tags*", "git push --tags"],
-      ["git push --tags*", "git push --tags"],
-      ["git push * refs/tags/*", "git push tag"],
-      // release tags look like `server-v12`, `ios-v1.0.8`, `v2.3` (globs have no character classes); a branch named
-      // `v…` / `…-v…` is a known false positive, accepted
-      ["git push * *-v*", "git push tag"],
-      ["git push * v*", "git push tag"],
-    ],
-    tools: [],
-  },
+  // No built-in deploy commands: a project's deploy is whatever its own files declare (the project's page, `projectPatterns`)
+  // plus the task's own report. Manta keeps no list of its own (spec 2026-12-05 §0.15).
+  deploy: { bash: [], tools: [] },
   publish: {
     bash: [
       ["gh gist create*", "gh gist create"],
@@ -280,7 +258,7 @@ function protectedPaths(home) {
  *   `~/.manta-secrets`, never a write there, and never through a file tool. See `secretsBashRules` for the order.
  * Nothing else is ever granted.
  */
-export function jobRules(policy, { home, agentDir, projectPatterns = [], sessionID, noSecrets = false, protectedBranches } = {}) {
+export function jobRules(policy, { home, agentDir, projectPatterns = [], sessionID, noSecrets = false } = {}) {
   const rules = [];
   const deny = (permission, pattern) => rules.push({ permission, pattern, action: "deny" });
   const allow = (permission, pattern) => rules.push({ permission, pattern, action: "allow" });
@@ -333,7 +311,7 @@ export function jobRules(policy, { home, agentDir, projectPatterns = [], session
   for (const host of LOOPBACK_HOSTS) for (const scheme of ["http", "https"]) deny("webfetch", `${scheme}://${host}*`);
 
   // merge: always
-  for (const [pattern] of mergePatterns(protectedBranches)) deny("bash", pattern);
+  for (const [pattern] of MERGE_PATTERNS) deny("bash", pattern);
 
   // per kind, when the policy keeps the action from a task
   for (const kind of ACTION_KINDS) {
@@ -428,7 +406,7 @@ function touchesProtectedSecret(command, segments, sessionID) {
  * is matched per part of a compound command; a tool by its name; a file tool by its path. `summary` is a FIXED label
  * (the matched pattern's command words, the tool name, or "Manta settings or credentials"), never the arguments.
  */
-export function matchKinds(toolPart, { home = "", projectPatterns = [], sessionID, agentDir, protectedBranches } = {}) {
+export function matchKinds(toolPart, { home = "", projectPatterns = [], sessionID, agentDir } = {}) {
   const tool = String(toolPart?.tool ?? "");
   const input = toolPart?.state?.input ?? {};
   const found = [];
@@ -441,7 +419,7 @@ export function matchKinds(toolPart, { home = "", projectPatterns = [], sessionI
     const segments = commandSegments(command);
     // (a secret file the task may use — a shared one, one in its own session's folder — is not "Manta settings or credentials")
     if (PROTECTED_BASH_OTHER.some((f) => command.includes(f)) || touchesProtectedSecret(command, segments, sessionID)) add("protected", PROTECTED_SUMMARY);
-    for (const [pattern, label] of mergePatterns(protectedBranches)) if (matchBash(pattern, command, segments)) add("merge", label);
+    for (const [pattern, label] of MERGE_PATTERNS) if (matchBash(pattern, command, segments)) add("merge", label);
     for (const kind of ACTION_KINDS) {
       for (const [pattern, label] of KIND_PATTERNS[kind]?.bash ?? []) if (matchBash(pattern, command, segments)) add(kind, label);
     }
@@ -549,12 +527,11 @@ export function taskFooter(policy) {
  * The autonomy section of a specialist's opening prompt. Fixed wording; labels and definitions come from the shared
  * table. `projectEntries` are the project's own commands (already screened for secrets); see projectSection.
  */
-export function taskPromptSection(policy, projectEntries = [], { protectedBranches } = {}) {
+export function taskPromptSection(policy, projectEntries = []) {
   const labels = (level) => taskKindsAt(policy, level).map((k) => KIND_LABELS[k]);
   const ask = labels("ask");
   const never = labels("never");
   const tell = labels("tell");
-  const first = normalizeProtected(protectedBranches)[0];
   const limits = [
     "## Your limits",
     "",
@@ -566,8 +543,8 @@ export function taskPromptSection(policy, projectEntries = [], { protectedBranch
   if (never.length > 0) limits.push(`Not allowed at all (don't try another way): ${never.join("; ")}.`);
   if (tell.length > 0) limits.push(`Allowed (do them when the task needs them), but list them in your report: ${tell.join("; ")}.`);
   limits.push(
-    `Merging is never part of a task; the lead does that. Putting your work into another branch (merging a pull request, pushing to ${protectedBranchWords(protectedBranches)}) is a merge. ` +
-      `Bringing ${first} into your own branch (git merge origin/${first}, git pull, rebasing onto ${first}) is allowed and is not a merge.`,
+    "Merging is never part of a task; the lead does that. Putting your work into a branch other than the one you work on (merging a pull or merge request, pushing your commits onto another branch) is a merge. " +
+      "Bringing another branch into your own (git merge, git pull, a rebase) is allowed and is not a merge; don't list it.",
     "",
   );
   const meant = [...TASK_KINDS.filter((k) => decide(k, policy) !== "auto"), "merge"];
@@ -615,43 +592,6 @@ function kindOfWord(raw) {
   return ACTION_ALIASES[w] ?? null;
 }
 
-// "Merge" is only putting the task's OWN work into someone else's branch. Taking someone else's work into its own branch
-// (`git merge origin/main`, `git pull`, a rebase onto main) is an ordinary update and never a merge. Commands need no
-// help (the merge rules only match a PR merge or a push to a protected branch); this reads the task's own words. The
-// protected branches are the ones the task was started with (the project's default branch, main, master).
-const escapeRe = (text) => text.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
-const wordsCache = new Map();
-function branchWords(protectedBranches) {
-  const list = normalizeProtected(protectedBranches);
-  const key = list.join("\n");
-  let re = wordsCache.get(key);
-  if (!re) {
-    // `trunk`, "the default branch" and production stay recognised whatever the list says
-    const names = [...list, "trunk"].map(escapeRe).join("|");
-    const mainName = String.raw`(?:(?:origin|upstream)[/ ])?(?:${names})\b|(?:the )?default branch|production|prod\b`;
-    re = {
-      // the work goes TO main: "pushed to main", "merged my branch into main", "landed on main"
-      into: new RegExp(String.raw`\b(?:push\w*|land\w*|ship\w*|fast-forward\w*|merg\w*)\b[^.;]*?\b(?:to|into|onto|on)\s+(?:the\s+)?(?:${mainName})`, "i"),
-      // main taken IN: "merged main", "pulled origin/main", "rebased onto main", "updated my branch from main"
-      takenIn: new RegExp(String.raw`\b(?:merg\w*|pull\w*|rebas\w*|sync\w*|updat\w*|brought|bring\w*|took|tak\w*|fetch\w*|caught up)\b[^.;]*?\b(?:${mainName})`, "i"),
-    };
-    if (wordsCache.size >= 50) wordsCache.clear();
-    wordsCache.set(key, re);
-  }
-  return re;
-}
-// merging a pull request (as opposed to merging main into a branch that belongs to one)
-const MERGE_PR_RE = /\bmerg\w*\s+(?:the\s+|my\s+|its\s+|this\s+|our\s+)?(?:pr|pull request|mr|merge request)\b/i;
-
-/** Does a task's own description of a step say it brought main (or another branch's work) into its own branch? */
-export function isOwnBranchUpdate(summary, { protectedBranches } = {}) {
-  const t = String(summary ?? "");
-  if (!t) return false;
-  const words = branchWords(protectedBranches);
-  if (words.into.test(t) || MERGE_PR_RE.test(t)) return false;
-  return words.takenIn.test(t);
-}
-
 const REPORT_HEADING_RE = new RegExp(`^\\s{0,3}#{1,4}\\s*${SELF_REPORT_HEADING.toLowerCase()}\\s*:?\\s*$`, "i");
 const SELF_LINE_RE = /^\s*[-*]\s*(did|blocked)\s*:\s*(.+)$/i;
 const SELF_NONE_RE = /^\s*[-*]\s*none\.?\s*$/i;
@@ -660,7 +600,7 @@ const SELF_NONE_RE = /^\s*[-*]\s*none\.?\s*$/i;
  * Read a specialist's "Actions from your list" section out of its final message (spec Phase 3c §5).
  * `{ state: "present" | "none" | "missing", did: {kind, summary}[], blocked: {kind, summary}[] }`.
  */
-export function parseSelfReport(text, { protectedBranches } = {}) {
+export function parseSelfReport(text) {
   const out = { state: "missing", did: [], blocked: [] };
   const lines = String(text ?? "").split("\n");
   let at = -1;
@@ -669,7 +609,6 @@ export function parseSelfReport(text, { protectedBranches } = {}) {
   });
   if (at < 0) return out;
   let none = false;
-  let sawOwnUpdate = false;
   for (const line of lines.slice(at + 1)) {
     if (/^\s{0,3}#/.test(line)) break;
     if (!line.trim()) continue;
@@ -685,14 +624,10 @@ export function parseSelfReport(text, { protectedBranches } = {}) {
     const what = cut ? rest.slice(cut.index + cut[0].length) : "";
     const kind = kindOfWord(action);
     if (!kind) continue;
-    if (kind === "merge" && isOwnBranchUpdate(what, { protectedBranches })) {
-      sawOwnUpdate = true;
-      continue;
-    }
     const list = m[1].toLowerCase() === "did" ? out.did : out.blocked;
     if (list.length < MAX_ACTIONS) list.push({ kind, summary: sanitizeSummary(what, kind) });
   }
-  if (out.did.length > 0 || out.blocked.length > 0 || sawOwnUpdate) out.state = "present";
+  if (out.did.length > 0 || out.blocked.length > 0) out.state = "present";
   else if (none) out.state = "none";
   return out;
 }
@@ -711,7 +646,7 @@ export function parseSelfReport(text, { protectedBranches } = {}) {
  * - `selfReport`: "present" | "none" | "missing".
  * Entries are `{ kind, level?, summary, source? }` with a FIXED summary for commands, at most 10 each, de-duplicated.
  */
-export function extractActions({ messages, afterMessageId, continuation = false, policy, home = "", projectPatterns = [], resultText = null, sessionID, agentDir, protectedBranches }) {
+export function extractActions({ messages, afterMessageId, continuation = false, policy, home = "", projectPatterns = [], resultText = null, sessionID, agentDir }) {
   const list = Array.isArray(messages) ? messages : [];
   let from = 0;
   if (afterMessageId) {
@@ -733,7 +668,7 @@ export function extractActions({ messages, afterMessageId, continuation = false,
       if (part?.type !== "tool") continue;
       const status = part.state?.status;
       if (status !== "completed" && status !== "error") continue;
-      const matches = matchKinds(part, { home, projectPatterns, sessionID, agentDir, protectedBranches });
+      const matches = matchKinds(part, { home, projectPatterns, sessionID, agentDir });
       if (matches.length === 0) continue;
       if (status === "completed") {
         for (const { kind, summary } of matches) {
@@ -758,7 +693,7 @@ export function extractActions({ messages, afterMessageId, continuation = false,
     }
   }
   // what the task says about itself
-  const report = typeof resultText === "string" && resultText ? parseSelfReport(resultText, { protectedBranches }) : { state: "missing", did: [], blocked: [] };
+  const report = typeof resultText === "string" && resultText ? parseSelfReport(resultText) : { state: "missing", did: [], blocked: [] };
   const fromCommands = (target, kind) => target.some((a) => a.kind === kind && a.source !== "agent");
   for (const { kind, summary } of report.did) {
     if (kind === "merge") {

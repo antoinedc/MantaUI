@@ -95,7 +95,6 @@ import {
   MANTA_FOLDER,
 } from "./autonomy.mjs";
 import { projectPatterns as buildProjectPatterns } from "./projectActions.mjs";
-import { protectedBranchesOf } from "./protectedBranches.mjs";
 import { displayTitle, firstSentence, sanitizeTitle } from "./jobTitle.mjs";
 import { buildReport, bytesOf, instructionFiles, withPart, OUTSIDE_PROMPT_KINDS } from "./contextReport.mjs";
 
@@ -569,7 +568,7 @@ const ARCHITECT_PLUGIN_TOOLS = [...SPECIALIST_TASK_TOOLS, ...ARCHITECT_TRIAL_TOO
  * protected files and ALL handed-secret exceptions omitted, so `~/.manta-secrets` stays fully denied, even to read, glob and
  * grep); last, explicit denies for bash, edit, write, patch and webfetch. Pure.
  */
-export function buildArchitectRuleset({ policy, agentDir = null, home = homedir(), projectPatterns = [], sessionID, protectedBranches } = {}) {
+export function buildArchitectRuleset({ policy, agentDir = null, home = homedir(), projectPatterns = [], sessionID } = {}) {
   const allow = (permission, pattern = "**") => ({ permission, pattern, action: "allow" });
   const deny = (permission, pattern) => ({ permission, pattern, action: "deny" });
   const rules = [
@@ -581,7 +580,7 @@ export function buildArchitectRuleset({ policy, agentDir = null, home = homedir(
     allow("external_directory", `${home}/.local/share/opencode/tool-output/*`),
   ];
   if (agentDir) rules.push(allow("external_directory", `${String(agentDir).replace(/\/+$/, "")}/**`));
-  rules.push(...jobRules(policy, { home, agentDir, projectPatterns, sessionID, noSecrets: true, protectedBranches }));
+  rules.push(...jobRules(policy, { home, agentDir, projectPatterns, sessionID, noSecrets: true }));
   for (const permission of ["bash", "edit", "write", "patch", "webfetch"]) rules.push(deny(permission, "*"), deny(permission, "**"));
   return rules;
 }
@@ -2624,18 +2623,15 @@ export async function resumeJob(id, deps = {}) {
         const pp = buildProjectPatterns(project.entries);
         if (pp.error) return { ok: false, error: pp.error };
         const homeDir = deps.home ?? homedir();
-        // the branches a push is refused to, asked of git again (the project's default branch may have moved)
-        const protectedBranches = await protectedBranchesOf(peek.parentDirectory, { gitRun: deps.gitRun, recordedDefault: deps.recordedDefaultBranch });
         autonomy = {
           key: policyKey(current.policy),
           policy: normalizePolicy(current.policy),
           projectPatterns: pp,
-          protectedBranches,
           // the Architect's ruleset comes from its own builder on resume too: nothing survives from the old attempt but the stamp
           permission: peek.architect
-            ? normalizeJobRuleset(buildArchitectRuleset({ policy: current.policy, agentDir: peek.agentDir ?? null, home: homeDir, projectPatterns: pp, sessionID: nextChildId, protectedBranches }), { allowQuestion: true })
-            : normalizeJobRuleset([...base, ...jobRules(current.policy, { home: homeDir, agentDir: peek.agentDir ?? null, projectPatterns: pp, sessionID: nextChildId, protectedBranches })], { allowQuestion: true }),
-          text: taskPromptSection(current.policy, project.promptEntries, { protectedBranches }),
+            ? normalizeJobRuleset(buildArchitectRuleset({ policy: current.policy, agentDir: peek.agentDir ?? null, home: homeDir, projectPatterns: pp, sessionID: nextChildId }), { allowQuestion: true })
+            : normalizeJobRuleset([...base, ...jobRules(current.policy, { home: homeDir, agentDir: peek.agentDir ?? null, projectPatterns: pp, sessionID: nextChildId })], { allowQuestion: true }),
+          text: taskPromptSection(current.policy, project.promptEntries),
         };
       }
       preparedResume = {
@@ -3504,7 +3500,6 @@ function actionsOf(job, messages, deps, resultText) {
     policy: job.autonomyPolicy,
     home: deps.home ?? homedir(),
     projectPatterns: Array.isArray(job.projectPatterns) ? job.projectPatterns : [],
-    protectedBranches: job.protectedBranches,
     sessionID: job.childSessionID,
     agentDir: job.agentDir ?? null,
     resultText,
@@ -5144,7 +5139,6 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
   let autonomyNow = null;
   let project = { entries: [], promptEntries: [] };
   let projectPatternsNow = [];
-  let protectedNow = null;
   if (specialist) {
     const loaded = await loadStartPolicy(input, deps);
     if (!loaded.ok) return loaded;
@@ -5153,8 +5147,6 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
     project = await projectActionsFor(deps, parentDirectory);
     projectPatternsNow = buildProjectPatterns(project.entries);
     if (projectPatternsNow.error) return { ok: false, error: projectPatternsNow.error };
-    // the branches a push is refused to: the project's default branch (what git knows), main and master
-    protectedNow = await protectedBranchesOf(parentDirectory, { gitRun: deps.gitRun, recordedDefault: deps.recordedDefaultBranch });
   }
 
   const reg = await jobsLock.runExclusive(async () => {
@@ -5241,9 +5233,9 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
     // The child session's id is minted before its rules: the rules name the secrets folder of exactly this session.
     const childSessionID = tracked?.operation.childSessionId ?? mintSessionId();
     let jobPermission = architect
-      ? normalizeJobRuleset(buildArchitectRuleset({ policy: autonomyNow, agentDir, home, projectPatterns: projectPatternsNow, sessionID: childSessionID, protectedBranches: protectedNow }), { allowQuestion: true })
+      ? normalizeJobRuleset(buildArchitectRuleset({ policy: autonomyNow, agentDir, home, projectPatterns: projectPatternsNow, sessionID: childSessionID }), { allowQuestion: true })
       : specialist
-        ? normalizeJobRuleset([...(basePermission ?? []), ...jobRules(autonomyNow, { home, agentDir, projectPatterns: projectPatternsNow, sessionID: childSessionID, protectedBranches: protectedNow })], { allowQuestion: true })
+        ? normalizeJobRuleset([...(basePermission ?? []), ...jobRules(autonomyNow, { home, agentDir, projectPatterns: projectPatternsNow, sessionID: childSessionID })], { allowQuestion: true })
         : basePermission;
     if (tracked) jobPermission = [...(jobPermission ?? []),
       { permission: "request_context", pattern: "*", action: "allow" },
@@ -5264,7 +5256,7 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       ceilingMs,
       readOnly,
       allowPr: input?.allowPr !== false,
-      autonomy: specialist ? taskPromptSection(autonomyNow, project.promptEntries, { protectedBranches: protectedNow }) : "",
+      autonomy: specialist ? taskPromptSection(autonomyNow, project.promptEntries) : "",
       specialist,
     }) + (tracked ? `\n\nRequest-bound attempt ${tracked.requestTracking.attemptId}.\nrequest_context lists this request's scoped inputs. Output that isn't committed is not recorded as a code version. This binding grants no permissions and never authorizes publication or deployment.\n` : "");
     const contextReport = await taskContextReport({ input, prompt, launchText, directory: executionDirectory, now: t, deps });
@@ -5299,7 +5291,6 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
             autonomyKey: policyKey(autonomyNow),
             autonomyPolicy: normalizePolicy(autonomyNow),
             projectPatterns: projectPatternsNow,
-            protectedBranches: protectedNow,
             ...(agentDir ? { agentDir } : {}),
           }
         : {}),
@@ -5660,7 +5651,6 @@ async function registerV2Resume(jobs, idx, job, prepared, deps) {
           autonomyKey: prepared.autonomy.key,
           autonomyPolicy: prepared.autonomy.policy,
           projectPatterns: prepared.autonomy.projectPatterns,
-          protectedBranches: prepared.autonomy.protectedBranches,
           toldActions: undefined,
           blockedActions: undefined,
           exceededActions: undefined,
@@ -5711,7 +5701,6 @@ async function registerV2Resume(jobs, idx, job, prepared, deps) {
               autonomyKey: job.autonomyKey,
               autonomyPolicy: job.autonomyPolicy,
               projectPatterns: job.projectPatterns,
-              protectedBranches: job.protectedBranches,
               toldActions: job.toldActions,
               blockedActions: job.blockedActions,
               exceededActions: job.exceededActions,

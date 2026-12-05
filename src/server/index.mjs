@@ -1342,12 +1342,6 @@ const delegateEngine = createDelegateEngine({
   gitAddWorktree: (input) => local.gitAddWorktree(input),
   gitRemoveWorktree: (input) => local.gitRemoveWorktree(input),
   gitRun: (args, opts) => gitRun(args, opts),
-  // the default branch the project's forge connection already recorded (knowledge state; a local read, read at call time
-  // because the knowledge layer is built later). Asked only when git has no origin/HEAD for the folder.
-  recordedDefaultBranch: async (directory) => {
-    const project = await knowledgeEngine.registry?.lookup?.(directory);
-    return project?.slug ? (knowledgeEngine.state?.kvGet(`repo.${project.slug}.defaultBranch`) ?? null) : null;
-  },
   listMessages: (sid) => oc.listMessages(sid),
   // The plain-language title of a new task, written once when it starts (the same one-shot, on the same writer, as auto-rename): the
   // Summary model, else the asking conversation's own. "" on any failure — the first sentence of the request stays.

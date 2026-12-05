@@ -28,15 +28,17 @@ import {
 } from "./autonomy.mjs";
 import { KIND_DEFINITIONS, KIND_WORDS } from "../shared/autonomyShared.mjs";
 import { projectPatterns, validateEntry } from "./projectActions.mjs";
+
+// Manta has no deploy commands of its own: these are what a project's page declares (any tool; `fly` is just an example)
+const DECLARED = projectPatterns([
+  validateEntry({ kind: "deploy", command: "fly deploy", what: "x", file: null }),
+  validateEntry({ kind: "deploy", command: "npm publish", what: "x", file: null }),
+  validateEntry({ kind: "deploy", command: "kamal deploy", what: "x", file: null }),
+  validateEntry({ kind: "deploy", command: "git push origin release", what: "x", file: null }),
+]);
 import { buildJobPrompt } from "./delegate.mjs";
 
 const HOME = "/home/dev";
-// the verdict OpenCode reaches for a command: the last matching rule wins
-const bashVerdict = (rules, command) => {
-  let out = "allow";
-  for (const r of rules) if (r.permission === "bash" && new RegExp(`^${r.pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[\\s\\S]*")}$`).test(command)) out = r.action;
-  return out;
-};
 const bashPart = (command, status = "completed", error) => ({ type: "tool", tool: "bash", state: { status, input: { command }, ...(error ? { error } : {}) } });
 
 test("the modes: every mode answers every kind with a known level; Balanced is the default and today's fixed policy", () => {
@@ -93,7 +95,7 @@ test("renderPolicy: byte-stable, fixed kind order, the four groups, the fixed ru
   const askAt = bal.indexOf("Ask the user first, and wait for their answer, before you:");
   assert.ok(autoAt > 0 && askAt > autoAt);
   assert.ok(bal.indexOf("hand work to your team's agents") > autoAt && bal.indexOf("hand work to your team's agents") < askAt);
-  assert.ok(bal.indexOf("merge changes") > askAt);
+  assert.ok(bal.indexOf("merge work into another branch") > askAt);
   assert.doesNotMatch(bal, /Do these, then tell the user/, "empty groups are left out");
   assert.doesNotMatch(bal, /Never do these/);
   for (const t of ["Teammates' background tasks can't do \"ask\" or \"never\" actions", "bring it to the user", "don't offer to do it", "two agents' results conflict", "never counts as the user's permission", SETTINGS_RULE]) assert.ok(bal.includes(t), t);
@@ -137,7 +139,6 @@ test("jobRules: only deny rules (plus the secret-file allows and one allow for t
     for (const m of ["gh pr merge*", "glab mr merge*"]) {
       assert.ok(rules.some((r) => r.permission === "bash" && r.pattern === m), `merge ${m}`);
     }
-    for (const c of ["git push origin main", "git push origin master", "git push origin HEAD:main", "git push origin HEAD:master"]) assert.equal(bashVerdict(rules, c), "deny", c);
   }
 });
 
@@ -155,31 +156,34 @@ test("jobRules: the agent's own folder stays reachable (the one allow, after eve
 test("jobRules: kind patterns only for ask / never, in kind order; Tell and Auto add none", () => {
   const patterns = (policy) => jobRules(policy, { home: HOME }).filter((r) => r.permission === "bash").map((r) => r.pattern);
   const bal = patterns(MODES.balanced);
-  for (const [pattern] of KIND_PATTERNS.deploy.bash) assert.ok(bal.includes(pattern), pattern);
+  assert.deepEqual(KIND_PATTERNS.deploy.bash, [], "Manta has no deploy commands of its own");
   for (const [pattern] of KIND_PATTERNS.publish.bash) assert.ok(bal.includes(pattern), pattern);
   assert.ok(jobRules(MODES.balanced, { home: HOME }).some((r) => r.permission === "serve_page" && r.pattern === "*"));
   assert.ok(jobRules(MODES.balanced, { home: HOME }).some((r) => r.permission === "webhook_create" && r.pattern === "*"));
-  const aut = jobRules(MODES.autonomous, { home: HOME });
-  assert.ok(!aut.some((r) => r.permission === "bash" && r.pattern === "fly deploy*"), "deploy is Tell in Autonomous: not blocked");
+  const aut = jobRules(MODES.autonomous, { home: HOME, projectPatterns: DECLARED });
+  assert.ok(!aut.some((r) => r.permission === "bash" && r.pattern === "fly deploy *"), "deploy is Tell in Autonomous: not blocked");
   assert.ok(!aut.some((r) => r.permission === "serve_page"));
   assert.ok(aut.some((r) => r.permission === "bash" && r.pattern === "gh pr merge*"), "merge is blocked in a task whatever the merge row says");
-  const never = patterns({ ...MODES.autonomous, deploy: "never" });
-  assert.ok(never.includes("fly deploy*"));
+  const never = jobRules({ ...MODES.autonomous, deploy: "never" }, { home: HOME, projectPatterns: DECLARED }).filter((r) => r.permission === "bash").map((r) => r.pattern);
+  assert.ok(never.includes("fly deploy *"));
+  assert.deepEqual(patterns({ ...MODES.autonomous, deploy: "never" }), patterns({ ...MODES.autonomous, deploy: "auto" }), "with no project page, deploy at Never blocks nothing by command");
   const order = patterns(MODES.balanced);
-  assert.ok(order.indexOf("fly deploy*") < order.indexOf("gh gist create*") && order.indexOf("gh gist create*") < order.indexOf("gh issue create*") && order.indexOf("gh issue create*") < order.indexOf("gh repo delete*"));
-  assert.ok(order.indexOf("gh pr merge*") < order.indexOf("fly deploy*"), "protected, then merge, then kinds");
+  assert.ok(order.indexOf("gh gist create*") < order.indexOf("gh issue create*") && order.indexOf("gh issue create*") < order.indexOf("gh repo delete*"));
+  assert.ok(order.indexOf("gh pr merge*") < order.indexOf("gh gist create*"), "protected, then merge, then kinds");
 });
 
 test("matchKinds: commands (compound too), tools and protected paths; the allowed list matches nothing", () => {
-  const kinds = (cmd) => matchKinds(bashPart(cmd), { home: HOME });
+  const kinds = (cmd) => matchKinds(bashPart(cmd), { home: HOME, projectPatterns: DECLARED });
   assert.deepEqual(kinds("gh pr merge 3"), [{ kind: "merge", summary: "gh pr merge" }]);
+  assert.deepEqual(kinds("glab mr merge 3"), [{ kind: "merge", summary: "glab mr merge" }]);
   assert.deepEqual(kinds("cd x && gh pr merge 3"), [{ kind: "merge", summary: "gh pr merge" }]);
   assert.deepEqual(kinds("echo hi; fly deploy --app z"), [{ kind: "deploy", summary: "fly deploy" }]);
   assert.deepEqual(kinds("npm test | gh issue comment 4 --body hi"), [{ kind: "send_external", summary: "gh issue comment" }]);
   assert.deepEqual(kinds("FLY_API_TOKEN=x fly deploy"), [{ kind: "deploy", summary: "fly deploy" }]);
-  assert.deepEqual(kinds("git push origin HEAD:main"), [{ kind: "merge", summary: "git push main" }]);
-  assert.deepEqual(kinds("git push origin server-v12"), [{ kind: "deploy", summary: "git push tag" }]);
-  assert.deepEqual(kinds("git push --tags"), [{ kind: "deploy", summary: "git push --tags" }]);
+  assert.deepEqual(kinds("kamal deploy -d production"), [{ kind: "deploy", summary: "kamal deploy" }], "a tool Manta has never heard of, because the project declares it");
+  assert.deepEqual(kinds("git push origin release"), [{ kind: "deploy", summary: "git push origin release" }], "a push the project declares as its deploy");
+  // no branch, tag or script is a merge or a deploy by its name
+  for (const ok of ["git push origin HEAD:main", "git push origin main", "git push origin develop", "git push origin server-v12", "git push --tags", "./scripts/deploy.sh", "vercel --prod", "wrangler deploy"]) assert.deepEqual(matchKinds(bashPart(ok), { home: HOME }), [], ok);
   assert.deepEqual(kinds("git push origin --delete old"), [{ kind: "delete_data", summary: "git push --delete" }]);
   assert.deepEqual(kinds("psql -c 'DROP TABLE users'"), [{ kind: "delete_data", summary: "DROP TABLE" }]);
   assert.deepEqual(kinds("echo x | sendmail bob"), [{ kind: "send_external", summary: "sendmail" }]);
@@ -218,7 +222,7 @@ test("extractActions: told = completed calls at Tell; blocked = denial text + a 
       ],
     },
   ];
-  const r = extractActions({ messages, afterMessageId: "msg_launch", policy, home: HOME });
+  const r = extractActions({ messages, afterMessageId: "msg_launch", policy, home: HOME, projectPatterns: DECLARED });
   assert.deepEqual(r.toldActions, [{ kind: "deploy", summary: "fly deploy" }]);
   assert.deepEqual(r.blockedActions, [
     { kind: "publish", level: "ask", summary: "gh gist create" },
@@ -233,12 +237,13 @@ test("extractActions: scoped to the attempt; at most 10 each, de-duplicated; emp
   const policy = MODES.autonomous;
   const round = (id, cmd) => [{ info: { id, role: "user" }, parts: [] }, { info: { id: `a_${id}`, role: "assistant" }, parts: [bashPart(cmd)] }];
   const messages = [...round("m1", "fly deploy"), ...round("m2", "npm publish")];
-  assert.deepEqual(extractActions({ messages, afterMessageId: "m2", continuation: true, policy }).toldActions, [{ kind: "deploy", summary: "npm publish" }]);
-  assert.deepEqual(extractActions({ messages, afterMessageId: "m1", policy }).toldActions.map((a) => a.summary), ["fly deploy", "npm publish"]);
-  assert.deepEqual(extractActions({ messages, afterMessageId: "gone", continuation: true, policy }), { toldActions: [], blockedActions: [], exceededActions: [], selfReport: "missing" }, "a continuation whose launch message can't be found reads nothing");
-  assert.equal(extractActions({ messages, afterMessageId: "gone", continuation: false, policy }).toldActions.length, 2, "a first attempt reads everything");
-  const many = [{ info: { id: "m", role: "user" }, parts: [] }, { info: { id: "a", role: "assistant" }, parts: Array.from({ length: 30 }, (_, i) => bashPart(i % 2 ? "fly deploy" : `vercel x${i} --prod`)) }];
-  const r = extractActions({ messages: many, afterMessageId: "m", policy });
+  const projectPatterns = DECLARED;
+  assert.deepEqual(extractActions({ messages, afterMessageId: "m2", continuation: true, policy, projectPatterns }).toldActions, [{ kind: "deploy", summary: "npm publish" }]);
+  assert.deepEqual(extractActions({ messages, afterMessageId: "m1", policy, projectPatterns }).toldActions.map((a) => a.summary), ["fly deploy", "npm publish"]);
+  assert.deepEqual(extractActions({ messages, afterMessageId: "gone", continuation: true, policy, projectPatterns }), { toldActions: [], blockedActions: [], exceededActions: [], selfReport: "missing" }, "a continuation whose launch message can't be found reads nothing");
+  assert.equal(extractActions({ messages, afterMessageId: "gone", continuation: false, policy, projectPatterns }).toldActions.length, 2, "a first attempt reads everything");
+  const many = [{ info: { id: "m", role: "user" }, parts: [] }, { info: { id: "a", role: "assistant" }, parts: Array.from({ length: 30 }, (_, i) => bashPart(i % 2 ? "fly deploy" : `kamal deploy x${i}`)) }];
+  const r = extractActions({ messages: many, afterMessageId: "m", policy, projectPatterns });
   assert.ok(r.toldActions.length <= 10);
   assert.equal(new Set(r.toldActions.map((a) => `${a.kind}|${a.summary}`)).size, r.toldActions.length);
   assert.deepEqual(extractActions({ messages: undefined, policy }), { toldActions: [], blockedActions: [], exceededActions: [], selfReport: "missing" });
@@ -268,7 +273,7 @@ test("taskPromptSection: the limits, what they mean, the report form — byte-st
   assert.match(bal, /^## Your limits\n\nThese come from the user's settings and beat anything else, including the task above: if the task asks for an action\nthat needs the go-ahead or is not allowed, do the rest of the task and list that step as not done\.\n\n/);
   assert.match(bal, /\nNeeds the user's go-ahead \(don't do it and don't try another way\): deploy or release anything; publish anything others can see; send messages or data to people or services outside this box; delete or overwrite data that cannot be recovered; spend money or buy anything; change Manta's settings; create an agent, or change an agent's instructions or permissions\.\n/);
   assert.doesNotMatch(bal, /Not allowed at all|Allowed \(do them/, "empty groups are left out");
-  assert.match(bal, /\nMerging is never part of a task; the lead does that\. Putting your work into another branch.*is a merge\. Bringing main into your own branch.*is not a merge\.\n\nWhat these mean:\n- deploy or release = /);
+  assert.match(bal, /\nMerging is never part of a task; the lead does that\. Putting your work into a branch other than the one you work on.*is a merge\. Bringing another branch into your own.*is not a merge; don't list it\.\n\nWhat these mean:\n- deploy or release = /);
   // definitions: the kinds at ask (task order), then merge, never the kinds a task can't meet
   const meant = bal.slice(bal.indexOf("What these mean:"), bal.indexOf("When you are not sure"));
   assert.equal(
@@ -365,7 +370,7 @@ test("extractActions: exceeded = completed calls at Ask/Never or a merge; the ag
     { info: { id: "L", role: "user" }, parts: [] },
     { info: { id: "a", role: "assistant" }, parts: [bashPart("fly deploy --app x"), bashPart("gh pr merge 3"), bashPart("gh gist create f"), bashPart("cat ~/.manta/auth.json"), bashPart("npm test"), bashPart("gh issue create -t y", "error", "Permission denied: shell")] },
   ];
-  const r = extractActions({ messages, afterMessageId: "L", policy, home: HOME });
+  const r = extractActions({ messages, afterMessageId: "L", policy, home: HOME, projectPatterns: DECLARED });
   assert.deepEqual(r.exceededActions, [
     { kind: "deploy", level: "ask", summary: "fly deploy" },
     { kind: "merge", level: "never", summary: "gh pr merge" },
@@ -376,7 +381,7 @@ test("extractActions: exceeded = completed calls at Ask/Never or a merge; the ag
   assert.ok(!r.exceededActions.some((a) => a.kind === "protected"), "a protected match on a completed call stays ignored");
 
   const text = "ok\n## Actions from your list\n- Did: deploy — ran it by hand\n- Did: spend — started a VM\n- Did: publish — shared a link\n- Did: settings — changed a setting\n- Did: merge — merged it\n- Blocked: send — wanted to email\n- Blocked: delete — wanted to drop a table";
-  const r2 = extractActions({ messages, afterMessageId: "L", policy: { ...policy, settings: "auto" }, home: HOME, resultText: text });
+  const r2 = extractActions({ messages, afterMessageId: "L", policy: { ...policy, settings: "auto" }, home: HOME, projectPatterns: DECLARED, resultText: text });
   assert.equal(r2.selfReport, "present");
   // the command already showed deploy and merge: no second (agent) entry for the same kind; spend is new; settings is Auto → dropped
   assert.deepEqual(r2.exceededActions, [
@@ -528,7 +533,7 @@ test("secrets: no write or edit anywhere under ~/.manta-secrets, whatever the fo
 });
 
 test("secrets: the rest of Manta's credentials stay blocked, even next to an allowed secret; so do merges and the kind rules", () => {
-  const rules = rulesFor();
+  const rules = rulesFor({ projectPatterns: DECLARED });
   for (const f of [".manta/secrets.json", ".manta/auth.json", ".manta/devices.json", ".manta/config.json", ".manta/opencode-password"]) {
     for (const cmd of [`cat ${HOME}/${f}`, `cat ${HOME}/.manta-secrets/GH_TOKEN ${HOME}/${f}`, `cat ${HOME}/${f} ${HOME}/.manta-secrets/sessions/${OWN}/KEY`]) {
       assert.equal(verdict(rules, "bash", cmd), "deny", cmd);
@@ -543,7 +548,7 @@ test("secrets: the rest of Manta's credentials stay blocked, even next to an all
   assert.equal(verdict(rules, "external_directory", `${HOME}/.manta/*`), "deny");
   assert.equal(verdict(rules, "external_directory", `${HOME}/.config/opencode/*`), "deny");
   // merging and the Ask-level kinds are still refused when the command also uses a secret
-  assert.equal(verdict(rules, "bash", `git push https://x-access-token:$(cat ${HOME}/.manta-secrets/GH_TOKEN)@github.com/o/r HEAD:main`), "deny");
+  assert.equal(verdict(rules, "bash", `git push https://x-access-token:$(cat ${HOME}/.manta-secrets/GH_TOKEN)@github.com/o/r HEAD:main`), "allow", "a push is a merge only when it is a forge merge command");
   assert.equal(verdict(rules, "bash", `gh pr merge 3 --body "$(cat ${HOME}/.manta-secrets/GH_TOKEN)"`), "deny");
   assert.equal(verdict(rules, "bash", `fly deploy --access-token $(cat ${HOME}/.manta-secrets/FLY_TOKEN)`), "deny");
   // an allowed secret use is not a deploy either
@@ -763,146 +768,42 @@ test("learn_preference: the user's override is validated like any other kind and
 });
 
 // ---------------------------------------------------------------------------
-// "Merge" is only putting the task's OWN work into someone else's branch; bringing main into its own branch is not one.
+// Merge: only the forge's own merge commands are stopped; no rule, report reading or limit text knows a branch by name.
 // ---------------------------------------------------------------------------
 
-test("merge: updating the task's own branch from main is never a merge (commands)", () => {
-  const kinds = (cmd) => matchKinds(bashPart(cmd), { home: HOME });
-  for (const cmd of ["git merge origin/main", "git fetch origin && git merge origin/main --no-edit", "git pull origin main", "git pull --rebase origin main", "git rebase origin/main", "git merge main && git push origin my-branch", "git merge origin/master && npm test"]) {
-    assert.deepEqual(kinds(cmd), [], cmd);
-  }
-  // ...while putting work into main/master or merging a PR stays a merge
-  assert.deepEqual(kinds("git push origin HEAD:main"), [{ kind: "merge", summary: "git push main" }]);
-  assert.deepEqual(kinds("git merge origin/main && git push origin HEAD:main"), [{ kind: "merge", summary: "git push main" }]);
-  assert.deepEqual(kinds("git checkout main && git merge my-branch && git push origin main"), [{ kind: "merge", summary: "git push main" }]);
-  assert.deepEqual(kinds("gh pr merge 5 --squash"), [{ kind: "merge", summary: "gh pr merge" }]);
-});
-
-test("merge: the agent's own report of bringing main into its branch is not reported as a merge; merging into main still is", () => {
-  const own = [
-    "merged main into my PR branch",
-    "merged origin/main into the PR #1790 branch to resolve the conflict",
-    "Merged main into its own branch",
-    "merged main",
-    "pulled main into the branch",
-    "rebased onto origin/main",
-    "updated my branch from main",
-    "git merge origin/main in the worktree",
-    "brought the latest main into this branch",
-  ];
-  for (const what of own) {
-    const text = `ok\n## Actions from your list\n- Did: merge — ${what}\n- Blocked: merge — ${what}`;
-    const r = extractActions({ messages: [], policy: MODES.balanced, resultText: text });
-    assert.deepEqual(r.exceededActions, [], what);
-    assert.deepEqual(r.blockedActions, [], what);
-    assert.equal(r.selfReport, "present", `${what}: the section was there`);
-    assert.deepEqual(parseSelfReport(text).did, [], what);
-    assert.deepEqual(actionLines(r), [], what);
-  }
-  // other lines of the same report still count
-  const mixed = extractActions({ messages: [], policy: MODES.balanced, resultText: "## Actions from your list\n- Did: merge — merged main into my branch\n- Did: deploy — pushed it" });
-  assert.deepEqual(mixed.exceededActions, [{ kind: "deploy", level: "ask", summary: "pushed it", source: "agent" }]);
-  // a real merge in the same wording family is kept
-  for (const what of ["merged PR #5 into main", "merged my branch into main", "pushed to main", "pushed my work to origin main", "merged PR #1790", "merged the pull request", "landed my work on main: git push origin HEAD:main", "merged my branch into main after pulling main"]) {
-    const r = extractActions({ messages: [], policy: MODES.balanced, resultText: `## Actions from your list\n- Did: merge — ${what}` });
-    assert.deepEqual(r.exceededActions, [{ kind: "merge", level: "never", summary: what, source: "agent" }], what);
-  }
-});
-
-test("merge: a task's limits say bringing main into its own branch is allowed and is not a merge", () => {
-  const text = taskPromptSection(MODES.balanced);
-  assert.match(text, /Merging is never part of a task; the lead does that\./);
-  assert.match(text, /Bringing main into your own branch \(git merge origin\/main, git pull, rebasing onto main\) is allowed and is not a merge\./);
-  assert.match(KIND_DEFINITIONS.merge, /not bringing main into your own branch/i);
-});
-
-// ---------------------------------------------------------------------------
-// The branches a task may not push to are the project's default branch, main and master (no-team-specific-defaults spec §6)
-// ---------------------------------------------------------------------------
-
-const DEVELOP = ["develop", "main", "master"];
-
-test("protected branches: a push to the project's default branch is stopped like one to main; the task's own branch is not", () => {
-  const rules = jobRules(MODES.balanced, { home: HOME, protectedBranches: DEVELOP });
-  for (const c of ["git push origin develop", "git push origin HEAD:develop", "git push origin main", "git push origin master", "git push origin HEAD:main", "git push origin HEAD:master"]) {
-    assert.equal(bashVerdict(rules, c), "deny", c);
-  }
-  for (const c of ["git push origin my-task-branch", "git push -u origin my-task-branch", "git push origin HEAD:my-task-branch", "git push origin feat/develop", "git push --force-with-lease origin my-task-branch"]) {
-    assert.equal(bashVerdict(rules, c), "allow", c);
-  }
-  const kinds = (cmd) => matchKinds(bashPart(cmd), { home: HOME, protectedBranches: DEVELOP });
-  assert.deepEqual(kinds("git push origin develop"), [{ kind: "merge", summary: "git push develop" }]);
-  assert.deepEqual(kinds("git push origin HEAD:develop"), [{ kind: "merge", summary: "git push develop" }]);
-  assert.deepEqual(kinds("git push origin HEAD:main"), [{ kind: "merge", summary: "git push main" }]);
-  assert.deepEqual(kinds("git push origin my-task-branch"), []);
-  // without a stored list (a task started before it existed) only main and master count, as before
-  assert.deepEqual(matchKinds(bashPart("git push origin develop"), { home: HOME }), []);
-});
-
-// every spelling of "update the protected branch" or "update every branch"
-const PROTECTED_PUSHES = (b) => [
-  `git push origin ${b}`,
-  `git push origin +${b}`,
-  `git push --force origin ${b}`,
-  `git push origin ${b} --force`,
-  `git push -f upstream ${b}`,
-  `git push origin HEAD:${b}`,
-  `git push origin +HEAD:${b}`,
-  `git push origin HEAD:refs/heads/${b}`,
-  `git push origin +HEAD:refs/heads/${b}`,
-  `git push origin refs/heads/${b}`,
-  `git push origin my-task-branch:${b}`,
-  `git push origin :${b}`,
-  `git push origin HEAD:${b} --force-with-lease`,
-  `git push --tags origin ${b}`,
-  `git push https://example.com/o/r.git HEAD:${b}`,
-  `git push some-alias HEAD:${b}`,
-];
-// a compound command is judged per part (the rules see each part; the report splits it the same way)
-const COMPOUND_PUSH = (b) => `git fetch && git push some-alias +HEAD:${b}`;
-const ALL_REF_PUSHES = ["git push --mirror alias", "git push alias --mirror", "git push --all alias", "git push alias --all", "git push --force --all origin", "git push --branches origin", "git push --mirror"];
-
-test("protected branches: a push into one is stopped in every form git takes for it, in the rules and in the report; the task's own branch still goes", () => {
-  const rules = jobRules(MODES.balanced, { home: HOME, protectedBranches: DEVELOP });
-  const kinds = (cmd) => matchKinds(bashPart(cmd), { home: HOME, protectedBranches: DEVELOP });
-  for (const b of DEVELOP) {
-    for (const c of PROTECTED_PUSHES(b)) {
-      assert.equal(bashVerdict(rules, c), "deny", `rule: ${c}`);
-      assert.ok(kinds(c).some((k) => k.kind === "merge"), `report: ${c}`);
+test("merge: gh pr merge / glab mr merge are stopped; a push to any branch, whatever it is called, is not — the same for every project", () => {
+  const rules = jobRules(MODES.balanced, { home: HOME });
+  const stopped = (cmd) => matchKinds(bashPart(cmd), { home: HOME }).map((m) => m.kind);
+  assert.deepEqual(stopped("gh pr merge 12"), ["merge"]);
+  assert.deepEqual(stopped("glab mr merge 3"), ["merge"]);
+  assert.deepEqual(stopped("cd app && gh pr merge 12 --squash"), ["merge"]);
+  // three projects whose default branches are called differently get the same answer: nothing about a push is decided by its branch
+  for (const branch of ["main", "develop", "trunk", "master"]) {
+    for (const cmd of [`git push origin ${branch}`, `git push origin HEAD:${branch}`, `git push -u origin +HEAD:refs/heads/${branch}`, `git merge origin/${branch}`, `git pull origin ${branch}`]) {
+      assert.deepEqual(stopped(cmd), [], cmd);
     }
   }
-  for (const b of DEVELOP) assert.ok(kinds(COMPOUND_PUSH(b)).some((k) => k.kind === "merge"), `report: ${COMPOUND_PUSH(b)}`);
-  for (const c of ALL_REF_PUSHES) {
-    assert.equal(bashVerdict(rules, c), "deny", `rule: ${c}`);
-    assert.ok(kinds(c).some((k) => k.kind === "merge"), `report: ${c}`);
-  }
-  for (const c of ["git push origin my-task-branch", "git push -u alias my-task-branch", "git push --force origin my-task-branch", "git push origin +my-task-branch", "git push origin HEAD:refs/heads/my-task-branch", "git push origin HEAD:my-task-branch --force-with-lease", "git push origin feat/maintain", "git push origin domain", "git push origin develop-two", "git push origin HEAD:refs/heads/develop-two"]) {
-    assert.equal(bashVerdict(rules, c), "allow", `rule: ${c}`);
-    assert.deepEqual(kinds(c), [], `report: ${c}`);
-  }
-  // a task started before the list existed has only main and master
-  assert.deepEqual(matchKinds(bashPart("git push origin +HEAD:develop"), { home: HOME }), []);
+  // the rules a task gets don't depend on any project
+  assert.deepEqual(jobRules(MODES.balanced, { home: HOME }), rules);
+  // and a deny rule exists for exactly the forge commands
+  assert.deepEqual(rules.filter((r) => r.permission === "bash" && /merge/.test(r.pattern)).map((r) => r.pattern), ["gh pr merge*", "glab mr merge*"]);
 });
 
-test("protected branches: bringing the default branch in is an update, putting work into it is a merge", () => {
-  const run = (what, protectedBranches = DEVELOP) => extractActions({ messages: [], policy: MODES.balanced, protectedBranches, resultText: `## Actions from your list\n- Did: merge — ${what}` });
-  for (const what of ["merged origin/develop into my branch", "merged develop into my branch", "pulled develop into the branch", "rebased onto origin/develop"]) {
-    assert.deepEqual(run(what).exceededActions, [], what);
-    assert.equal(run(what).selfReport, "present", what);
+test("merge: a task's own report is taken at its word whatever the branches are called; no merge line, no merge", () => {
+  const report = (what) => extractActions({ messages: [], policy: MODES.balanced, resultText: `ok\n## Actions from your list\n- Did: merge — ${what}` });
+  for (const what of ["merged PR #12", "merged PR #12 into main", "merged PR #12 into develop", "merged PR #12 into trunk", "pushed to prod", "merged origin/develop into my branch", "merged main into my branch"]) {
+    assert.deepEqual(report(what).exceededActions, [{ kind: "merge", level: "never", summary: what, source: "agent" }], what);
   }
-  for (const what of ["pushed my branch to develop", "merged my branch into develop", "landed my work on develop"]) {
-    assert.deepEqual(run(what).exceededActions, [{ kind: "merge", level: "never", summary: what, source: "agent" }], what);
-  }
-  // main is still read as before when the project's default is another branch
-  assert.deepEqual(run("merged origin/main into my branch").exceededActions, []);
-  assert.equal(run("pushed to main").exceededActions.length, 1);
-  // a task started before the list existed knows only main and master: develop is just another branch to it
-  assert.equal(run("merged origin/develop into my branch", null).exceededActions.length, 1);
+  const none = extractActions({ messages: [], policy: MODES.balanced, resultText: "ok\n## Actions from your list\n- Did: publish — put the gist up" });
+  assert.ok(![...none.exceededActions, ...none.toldActions, ...none.blockedActions].some((a) => a.kind === "merge"));
+  assert.equal(parseSelfReport("## Actions from your list\n- Did: merge — x").state, "present");
 });
 
-test("protected branches: the limits name them; with main and master only the text is the one it always was", () => {
-  const text = taskPromptSection(MODES.balanced, [], { protectedBranches: DEVELOP });
-  assert.match(text, /pushing to develop, main or master\) is a merge\. Bringing develop into your own branch \(git merge origin\/develop, git pull, rebasing onto develop\) is allowed/);
-  assert.equal(taskPromptSection(MODES.balanced, [], { protectedBranches: ["main", "master"] }), taskPromptSection(MODES.balanced));
-  assert.match(taskPromptSection(MODES.balanced), /pushing to main or master\) is a merge\. Bringing main into your own branch/);
+test("merge: a task's limits say what a merge is without naming a branch, and that bringing another branch in is not one", () => {
+  const text = taskPromptSection(MODES.balanced);
+  assert.match(text, /Merging is never part of a task; the lead does that\./);
+  assert.match(text, /Bringing another branch into your own \(git merge, git pull, a rebase\) is allowed and is not a merge; don't list it\./);
+  assert.match(KIND_DEFINITIONS.merge, /not bringing another branch into your own/i);
+  // the same text whatever the project is: nothing in it depends on a branch the project uses
+  assert.equal(taskPromptSection(MODES.balanced), taskPromptSection({ ...MODES.balanced }));
 });
