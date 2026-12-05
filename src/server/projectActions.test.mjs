@@ -732,6 +732,7 @@ test("grounding: the cited file must mention what the command runs (path or name
     "scripts/up.sh": "# up.sh\necho up\n",
     "ops/run.sh": "curl -X POST https://api.example.com/deploy\n",
     "docs.txt": "x",
+    "config/deploy.yml": "# release: kamal deploy\nservice: web\n",
   };
   const model = [
     { kind: "deploy", command: "git push origin production", what: "ok", file: ".github/workflows/deploy.yml" }, //   ref found
@@ -743,13 +744,15 @@ test("grounding: the cited file must mention what the command runs (path or name
     { kind: "deploy", command: "./scripts/down.sh", what: "no", file: "scripts/up.sh" },
     { kind: "deploy", command: "curl -X POST https://api.example.com/deploy", what: "ok", file: "ops/run.sh" },
     { kind: "deploy", command: "curl -X POST https://api.example.com/other", what: "no", file: "ops/run.sh" },
+    { kind: "deploy", command: "kamal deploy", what: "ok: a tool Manta keeps no list of", file: "config/deploy.yml" },
+    { kind: "deploy", command: "kamal rollback", what: "no", file: "config/deploy.yml" },
   ];
   const r = await rig({ files, run: answer(model) });
   await r.pa.forTask({ directory: r.projectDir });
   await settle(r);
   const got = parseActionsPage(await r.store.read(PAGE)).entries.map((e) => e.command);
-  for (const ok of ["git push origin production", "npm run shipit", "make launch", "./scripts/up.sh", "curl -X POST https://api.example.com/deploy"]) assert.ok(got.includes(ok), ok);
-  for (const no of ["git push origin staging", "npm run deployit", "./scripts/down.sh", "curl -X POST https://api.example.com/other"]) assert.ok(!got.includes(no), no);
+  for (const ok of ["git push origin production", "npm run shipit", "make launch", "./scripts/up.sh", "curl -X POST https://api.example.com/deploy", "kamal deploy"]) assert.ok(got.includes(ok), ok);
+  for (const no of ["git push origin staging", "npm run deployit", "./scripts/down.sh", "curl -X POST https://api.example.com/other", "kamal rollback"]) assert.ok(!got.includes(no), no);
 });
 
 test("scheduleScan: a page with hand edits in progress is skipped; a malformed marker pair in one section leaves that section alone and updates the others", async () => {
