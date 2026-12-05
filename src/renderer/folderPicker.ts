@@ -7,15 +7,15 @@
 
 import type { WorktreeInfo } from "../shared/types";
 
-// Build clickable breadcrumbs from an absolute path. `/home/dev/code` →
-// ["/", "/home", "/home/dev", "/home/dev/code"].
+// Build clickable breadcrumbs from an absolute path. `/home/me/code` →
+// ["/", "/home", "/home/me", "/home/me/code"].
 //
 // Returns [] for empty/invalid input (the caller renders nothing).
 export function breadcrumbs(path: string): string[] {
   const raw = (path ?? "").trim();
   if (!raw) return [];
 
-  // Absolute: "/home/dev/code" → ["/", "/home", "/home/dev", "/home/dev/code"]
+  // Absolute: "/home/me/code" → ["/", "/home", "/home/me", "/home/me/code"]
   if (raw.startsWith("/")) {
     const parts = raw.split("/").filter(Boolean);
     const out: string[] = ["/"];
@@ -49,7 +49,7 @@ export function parentPath(path: string): string {
 }
 
 // Label for a breadcrumb crumb — the last segment, or "/" for root. Used so
-// the clickable row shows "code" not "/home/dev/code".
+// the clickable row shows "code" not "/home/me/code".
 export function crumbLabel(path: string): string {
   if (path === "/") return "/";
   const idx = path.lastIndexOf("/");
@@ -80,7 +80,7 @@ export function gitStateLabel(worktrees: WorktreeInfo[] | null): string {
 // worktreeName() that was deleted with the inline forms (BET-417 §C).
 // The fan-out path (one session, one window per worktree) uses this to
 // name each tmux window after the worktree's directory basename, not the
-// branch — so "leasebot" not "main" shows in the sidebar.
+// branch — so "my-app" not "main" shows in the sidebar.
 export function worktreeName(w: WorktreeInfo): string {
   return w.path.split("/").filter(Boolean).pop() || w.branch || "wt";
 }

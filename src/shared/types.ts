@@ -473,7 +473,7 @@ export type WorktreeInfo = {
 export type DirEntry = {
   /** Directory basename, e.g. "projects". */
   name: string;
-  /** Absolute path, e.g. "/home/dev/projects". */
+  /** Absolute path, e.g. "/home/me/projects". */
   path: string;
   /** True when `name` starts with "." — the renderer filters on this. */
   hidden: boolean;
@@ -2442,7 +2442,7 @@ export type SecretPatch = { key?: string; value?: string; hint?: string };
 // ~/.manta/webhooks.json.
 export type WebhookMeta = {
   id: string; // 8-char hex store id (used for delete)
-  label: string; // human label, e.g. "multica CAPO-123 done"
+  label: string; // human label, e.g. "CI build done"
   url: string | null; // public delivery URL (https://app.mantaui.com/hook/<token>)
   unsigned: boolean; // true = no HMAC signature required (discouraged)
   sessionID: string | null; // the session this hook wakes
@@ -3876,9 +3876,9 @@ export type OpencodeReferenceUpsert = {
 // A custom provider entry as seen by the renderer (API key value is never
 // forwarded — only whether one is set).
 export type ProviderEndpoint = {
-  id: string;            // opencode provider id, e.g. "voska"
-  name: string;          // display name, e.g. "VoskaAI"
-  baseURL: string;       // e.g. "https://api.voska.org/v1"
+  id: string;            // opencode provider id, e.g. "my-provider"
+  name: string;          // display name, e.g. "My provider"
+  baseURL: string;       // e.g. "https://api.example.com/v1"
   hasApiKey: boolean;    // true if an apiKey is set; the value never leaves main
   enabledModels: string[]; // model ids present in this provider's opencode `models` map
 };

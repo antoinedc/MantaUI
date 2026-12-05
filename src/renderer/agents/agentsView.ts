@@ -136,7 +136,7 @@ export function reviewPart(r: NeedsYouReview): BackgroundResultPart {
 
 const ROLE_LABEL: Record<AgentProfile["info"]["role"], string> = { lead: "Lead", architect: "Architect", specialist: "Specialist" };
 
-/** The header's one line: `@seo · Specialist · Edits code · Auto` (and where it works, for Manta and the Architect). */
+/** The header's one line: `@dev · Specialist · Edits code · Auto` (and where it works, for Manta and the Architect). */
 export function factsLine(profile: AgentProfile): string[] {
   const { info } = profile;
   const facts = [`@${info.slug}`, ROLE_LABEL[info.role] ?? "Specialist", info.isolation === "worktree" ? "Edits code" : "Read-only", info.model || "Auto"];

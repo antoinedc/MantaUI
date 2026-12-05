@@ -5388,7 +5388,7 @@ function seatAddedOf(v, a = "project", b = "projectName") {
 
 /**
  * The seat a confirmed launch owed is settled: `seatOwed` is cleared and, only when the caller made the seat file, `seatAdded` says so
- * (the card reads "Added @dev to Ronda"). Idempotent; `{ ok:false }` when the record is gone.
+ * (the card reads "Added @dev to <project>"). Idempotent; `{ ok:false }` when the record is gone.
  */
 async function settleSeat(id, { created = false } = {}, deps = {}) {
   const { load = loadJobs, save = saveJobs, publish } = deps;

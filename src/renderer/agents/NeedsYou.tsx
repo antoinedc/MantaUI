@@ -160,7 +160,7 @@ function QuestionItem({ item, info, offline, busyOpen, onOpen, onDone, onChanged
   );
 }
 
-/** "Ronda (Recommended)" → "Ronda (recommended)": the options as one sentence reads them. */
+/** "Project A (Recommended)" → "Project A (recommended)": the options as one sentence reads them. */
 const sayOption = (label: string) => label.replace(/\(Recommended\)\s*$/i, "(recommended)");
 
 /** A question an agent asked in its own conversation: not answered here (one answer surface), the button opens the conversation. */

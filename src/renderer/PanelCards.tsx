@@ -172,7 +172,7 @@ export const WebhooksCard = memo(function WebhooksCard({
       ) : hooks.length === 0 ? (
         <div className="text-text-muted">
           No webhooks in this session. Ask the agent to create one (e.g. “have
-          Multica ping this session when the task finishes”).
+          CI ping this session when the build finishes”).
         </div>
       ) : (
         <div className="flex flex-col gap-2 max-h-[40vh] overflow-y-auto">

@@ -253,7 +253,7 @@ function SourceForm({
               required
               maxLength={60}
               autoComplete="off"
-              placeholder="Bookface posts"
+              placeholder="Team wiki"
               value={draft.name}
               aria-invalid={err("name") ? true : undefined}
               aria-describedby={describedBy(`${uid}-name`, false, err("name"))}
@@ -279,7 +279,7 @@ function SourceForm({
               maxLength={30}
               autoComplete="off"
               spellCheck={false}
-              placeholder="bookface-posts"
+              placeholder="team-wiki"
               readOnly={edit}
               value={draft.id}
               aria-invalid={err("id") ? true : undefined}
@@ -299,7 +299,7 @@ function SourceForm({
             data-field="desc"
             rows={2}
             maxLength={300}
-            placeholder="Full posts from YC’s founder forum, by keyword: fundraising, hiring, pricing advice."
+            placeholder="Pages from our internal wiki, by keyword: setup, on-call, decisions."
             value={draft.description}
             aria-invalid={err("description") ? true : undefined}
             aria-describedby={describedBy(`${uid}-desc`, true, err("description"))}
@@ -343,7 +343,7 @@ function SourceForm({
               data-field="cmd"
               rows={3}
               spellCheck={false}
-              placeholder={"/home/dev/.yc/bin/yc\nposts\n{query}"}
+              placeholder={"wiki-search\n{query}"}
               value={draft.commandText}
               aria-invalid={err("command") ? true : undefined}
               aria-describedby={describedBy(`${uid}-cmd`, true, err("command"))}

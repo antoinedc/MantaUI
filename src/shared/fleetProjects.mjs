@@ -54,7 +54,7 @@ function cardOf(list) {
   return { title: sorted[0].title, who: sorted[0].who, at: sorted[0].at, more: sorted.length - 1 };
 }
 
-/** A line's text without a dangling separator ("Routine · Daily ronda pulse ·" → "Routine · Daily ronda pulse"): nothing follows it, so it says nothing. */
+/** A line's text without a dangling separator ("Routine · Daily pulse ·" → "Routine · Daily pulse"): nothing follows it, so it says nothing. */
 const trimDangling = (text) => (typeof text === "string" ? text.replace(/(?:\s+[·•|:–—-]|\s*[·•|:])+\s*$/u, "").trim() : text);
 /** A start time is a real positive instant or null: a missing / 0 value must never turn into a duration since 1970. */
 const startOf = (ms) => (Number.isFinite(ms) && ms > 0 ? ms : null);
