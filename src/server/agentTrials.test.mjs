@@ -101,7 +101,7 @@ async function rig(over = {}) {
         queueMicrotask(() => t.observeRaw({ type: "session.execution.interrupted", data: { sessionID: id } }));
       },
       deleteSessionRaw: async (id) => (w.deleted.push(id), w.order.push(`delete:${id}`)),
-      listMessages: async () => w.messages,
+      listMessages: async (sid) => (w.messagesFor ? w.messagesFor(sid) : w.messages),
       replyQuestion: async (a) => w.replies.push(a),
     };
     t = createAgentTrials({
@@ -2098,11 +2098,12 @@ test("FR-A04 compare: every counted run of the exact same draft in the task (all
   try {
     f.w.plan = UPDATE();
     f.w.livePlan = UPDATE({ bundle: LIVE_BUNDLE });
-    let n = 0;
-    // the draft's runs meet 1 of 2 checks the first time, 2 of 2 the second; the live agent's meet 1 of 2
+    // The two arms run at once, so which finishes (and is graded) first is a race, and the grader is blind to the arm: the test tells the arms apart
+    // by what each run said (the draft's own trial id is a trial of this engine; the live agent's block is not), never by the order of the calls.
+    f.w.messagesFor = (sid) => msgs(f.t.get(f.t.sessionInfo(sid).trialId) ? "DRAFT run answer." : "LIVE run answer.");
+    // the draft's runs meet 1 of 2 checks, the live agent's 2 of 2
     f.w.gradeResult = (a) => {
-      n += 1;
-      const results = n % 4 === 1 || n % 4 === 3 ? ["met", "not-met"] : ["met", "met"];
+      const results = a.transcript.includes("DRAFT") ? ["met", "not-met"] : ["met", "met"];
       const q = a.transcript.split("\n").find((l) => l.length > 20).slice(0, 40);
       return { ok: true, model: "grader/model", grades: a.case.checks.map((text, i) => ({ check: i + 1, text, result: results[i], quote: q })) };
     };
