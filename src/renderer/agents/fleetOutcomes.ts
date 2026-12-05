@@ -105,13 +105,12 @@ function candidatesOf(row: RequestRow, now: number, canLink: (a: Artifact) => bo
 
 /**
  * At most one outcome per project in `summaries` (the projects that have a block; its value is what the project's summary already says).
- * Rows of any other scope are ignored: the page never makes a block from a request. A usable sentence beats a fact; the newest wins.
+ * Rows of any other scope are never read: the loop below is over the projects that have a block, so the page never makes a block from a request. A usable sentence beats a fact; the newest wins.
  */
 export function selectProjectOutcomes({ rows, now, summaries, canLink }: { rows: ReadonlyArray<RequestRow>; now: number; summaries: ReadonlyMap<string, SummaryTexts | null>; canLink: (a: Artifact) => boolean }): Map<string, Outcome> {
   const bySlug = new Map<string, Candidate[]>();
   for (const row of rows) {
     const slug = row.request.projectSlug;
-    if (!summaries.has(slug)) continue;
     const list = candidatesOf(row, now, canLink);
     if (list.length > 0) bySlug.set(slug, [...(bySlug.get(slug) ?? []), ...list]);
   }
