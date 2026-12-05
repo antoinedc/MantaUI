@@ -47,12 +47,14 @@ export function endLineOf({ messages, resultText }) {
 }
 
 export const REDACTED = "[REDACTED]";
+// A value as a shell writes it: "double" (with \" inside), 'single', or bare; an unterminated quote loses the word after it.
+const VALUE = String.raw`"(?:\\.|[^"\\])*"|'[^']*'|["']?[^\s"']+`;
 // credential forms a command line carries that a token-format scanner has no rule for (the value after the marker is replaced, the marker stays)
 const CREDENTIAL_FORMS = [
-  /(\b(?:proxy-)?authorization\s*[:=]\s*["']?(?:(?:bearer|basic|token)\s+)?)[^\s"']+/gi,
+  new RegExp(String.raw`(\b(?:proxy-)?authorization\s*[:=]\s*["']?(?:(?:bearer|basic|token)\s+)?)[^\s"']+`, "gi"),
   /(\bbearer\s+)[A-Za-z0-9._~+/=-]{6,}/gi,
-  /(--(?:password|passwd|token|secret|api-?key|access-?key|auth-?token)(?:=|\s+))[^\s"']+/gi,
-  /(\b[A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|ACCESS_?KEY)[A-Za-z0-9_]*=)[^\s"']+/g,
+  new RegExp(String.raw`(--(?:password|passwd|token|secret|api-?key|access-?key|auth-?token)(?:=|\s+))(?:${VALUE})`, "gi"),
+  new RegExp(String.raw`(\b[A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|ACCESS_?KEY)[A-Za-z0-9_]*=)(?:${VALUE})`, "gi"),
   /(\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:)[^\s/@]+(@)/gi,
 ];
 /** A command line with the values of credential forms (an Authorization header, Bearer text, --token flags, SECRET=… variables, user:pass@ in a URL) replaced. */

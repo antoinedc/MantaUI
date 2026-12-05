@@ -4598,6 +4598,18 @@ test("B7 a secret in a still-running command is redacted before it is stored or 
   }
 });
 
+test("B7b quoted secrets in a still-running command (--token 'x', API_TOKEN='x', --flag=\"x\") never reach the stored job or the lead's result", async () => {
+  const T = "veryPrivateToken123456789";
+  for (const command of [`deploy --token '${T}' --env prod`, `env API_TOKEN='${T}' sleep 90`, `deploy --api-key="${T} with spaces" now`, `deploy --secret='${T}'`]) {
+    const a = await endedWorld((w) => [shell({ sessionID: w.jobs[0].childSessionID, command })]); // (a scanner that finds nothing: only the pattern pass can catch these)
+    await reconcileV2Jobs(a.w.deps);
+    const stored = JSON.stringify(a.w.job(a.id));
+    const sent = a.w.calls.synth[0].body.text;
+    assert.ok(!stored.includes(T) && !sent.includes(T), `${command}\n${stored}\n${sent}`);
+    assert.match(sent, /Still running when it ended: `[^`]*\[REDACTED\]/);
+  }
+});
+
 test("B2 nothing running: no line, no field", async () => {
   const { w, id } = await endedWorld([]);
   await reconcileV2Jobs(w.deps);

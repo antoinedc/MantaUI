@@ -77,3 +77,28 @@ test("a command that carries a credential is shown without its value: Authorizat
   assert.equal(listed(`curl -H "Authorization: Bearer ${token}" https://api.example.com`), 'curl -H "Authorization: Bearer [REDACTED]" https://api.example.com');
   assert.ok(!listed(`curl ${"x".repeat(75)} -H "Authorization: Bearer ${token}"`).includes("sk-"), "no half of the value after the cut");
 });
+
+test("quoted values are redacted too: single and double quotes (with spaces and escaped quotes), --flag=value, --flag value, KEY=\"...\", an unterminated quote, a value across lines", () => {
+  const T = "veryPrivateToken123456789";
+  const cmds = [
+    `deploy --token '${T}'`,
+    `deploy --token "${T}"`,
+    `deploy --token='${T}' now`,
+    `deploy --api-key="${T} with spaces" now`,
+    `env API_TOKEN='${T}' sleep 90`,
+    `env API_TOKEN="${T}" sleep 90`,
+    String.raw`SERVICE_SECRET="a \"quoted\" ${T}" run`,
+    `deploy --password '${T} unterminated`,
+    `deploy --token '${T}\nsecond line' now`,
+  ];
+  for (const cmd of cmds) {
+    const out = redactCommandSecrets(cmd);
+    assert.ok(!out.includes(T) && out.includes("[REDACTED]"), `${cmd} → ${out}`);
+    // the list the job's facts come from redacts before its first-line and length cuts
+    const listed = runningCommandsOf([{ id: "a", status: "running", sessionID: "s", startedAt: 1, command: cmd }], "s")[0].command;
+    assert.ok(!listed.includes(T) && !listed.includes("quoted"), listed);
+  }
+  assert.equal(redactCommandSecrets(`deploy --token '${T}'`), "deploy --token [REDACTED]");
+  assert.equal(redactCommandSecrets(`env API_TOKEN='${T}' sleep 90`), "env API_TOKEN=[REDACTED] sleep 90");
+  for (const plain of ["echo 'hello world'", 'git commit -m "fix the token parser"', "npm run build --tokenize 'x'"]) assert.equal(redactCommandSecrets(plain), plain);
+});
