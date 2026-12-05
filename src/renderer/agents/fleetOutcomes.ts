@@ -122,3 +122,10 @@ export function selectProjectOutcomes({ rows, now, summaries, canLink }: { rows:
   }
   return result;
 }
+
+/** A stored summary as it may be drawn (null: not at all). Raw Markdown in its title, short text or text refuses it, and the page shows the factual line instead; a bullet that is Markdown is left out. */
+export function usableSummary<T extends SummaryTexts>(summary: T | null | undefined): T | null {
+  if (!summary) return null;
+  if ([summary.title, summary.short, summary.text].some((t) => typeof t === "string" && isRawMarkdown(t))) return null;
+  return summary.details ? { ...summary, details: summary.details.filter((b) => !isRawMarkdown(b)) } : summary;
+}

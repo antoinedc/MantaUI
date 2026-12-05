@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Answer, Artifact, RequestRow, Work } from "../requests/contracts";
-import { isRawMarkdown, plainSentence, selectProjectOutcomes, type SummaryTexts } from "./fleetOutcomes";
+import { isRawMarkdown, plainSentence, selectProjectOutcomes, usableSummary, type SummaryTexts } from "./fleetOutcomes";
 
 // Spec docs/superpowers/specs/2026-12-05-fleet-layout-and-chat-cleanup.md §4. Expected values are the spec's rules and literal worked examples.
 const NOW = 1_800_000_000_000;
@@ -122,5 +122,17 @@ describe("selectProjectOutcomes", () => {
   it("never carries a request's title, quote, revision or state into the outcome", () => {
     const o = select([row("alder", answer("The drawer is reviewed."))]).get("alder")!;
     expect(JSON.stringify({ text: o.text })).not.toMatch(/historical ask|ask \d|revision|answer_available/i);
+  });
+});
+
+describe("usableSummary (a stored summary that is raw Markdown is never drawn)", () => {
+  it("keeps a plain summary, drops a bullet that is Markdown, and refuses one whose title, short text or text is Markdown", () => {
+    const plain = { title: "Booking review ready", short: "The review screen shows every change.", text: "The review screen shows every change.", details: ["Plain bullet.", "- nested **list**"] };
+    expect(usableSummary(plain)).toEqual({ ...plain, details: ["Plain bullet."] });
+    expect(usableSummary({ ...plain, title: "## Booking review" })).toBeNull();
+    expect(usableSummary({ ...plain, short: "**Done** and shipped" })).toBeNull();
+    expect(usableSummary({ ...plain, text: "see [it](http://x.y)" })).toBeNull();
+    expect(usableSummary(null)).toBeNull();
+    expect(usableSummary({ title: null, short: null, text: "One plain line." })).toEqual({ title: null, short: null, text: "One plain line." });
   });
 });

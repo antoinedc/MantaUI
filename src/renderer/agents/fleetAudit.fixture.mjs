@@ -122,7 +122,7 @@ export function auditRequests({ requests = 50, now = AUDIT_NOW } = {}) {
   const rows = [];
   for (let i = 0; i < requests; i++) {
     const head = HEAD[i];
-    const [slug, finding, file, minutesAgo] = head ?? [AUDIT_SCOPES[i % 4 === 0 ? 1 + (i % 3) : 0], POOL[i % POOL.length], null, 600 + (i - 20) * 120];
+    const [slug, finding, file, minutesAgo] = head ?? [i % 4 !== 0 ? "box" : i % 8 === 0 ? "alder" : "birch", POOL[i % POOL.length], null, 600 + (i - 20) * 120];
     const at = now - minutesAgo * MIN;
     const answer = { id: `ans_${i}`, requestRevision: 1, finding, sources: [{ sessionId: `ses_${i}`, messageId: `msg_a${i}`, partId: `prt_${i}`, start: 0, end: finding.length, sourceCreatedAt: at - MIN, sourceCompletedAt: at }], observedAt: at + 1000, recordedAt: at + 1000, artifacts: file ? [file] : [] };
     rows.push({
