@@ -842,8 +842,8 @@ test("protected branches: bringing the default branch in is an update, putting w
   // main is still read as before when the project's default is another branch
   assert.deepEqual(run("merged origin/main into my branch").exceededActions, []);
   assert.equal(run("pushed to main").exceededActions.length, 1);
-  // a task started before the list existed knows only main and master
-  assert.equal(run("pushed to develop", null).exceededActions.length, 0);
+  // a task started before the list existed knows only main and master: develop is just another branch to it
+  assert.equal(run("merged origin/develop into my branch", null).exceededActions.length, 1);
 });
 
 test("protected branches: the limits name them; with main and master only the text is the one it always was", () => {

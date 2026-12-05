@@ -508,9 +508,9 @@ test("knowledge task classes: tiers, budgets, timeouts, strictness", () => {
   assert.equal(trial.strict, undefined);
 });
 
-test("only the project-actions scan asks for the cheapest endpoint of its band", () => {
+test("only the project-actions scan and the upgrade's test turn ask for the cheapest endpoint of their band", () => {
   const cheapest = Object.keys(TASK_CLASSES).filter((name) => getTaskClass(name).cheapest === true);
-  assert.deepEqual(cheapest, ["knowledge-actions"]);
+  assert.deepEqual(cheapest, ["knowledge-actions", "upgrade-verify"]);
 });
 
 test("the project-actions scan runs on an agent that answers the instruction, with its tools denied; every other class keeps the primitive's defaults", async () => {

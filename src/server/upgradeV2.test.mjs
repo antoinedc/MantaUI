@@ -880,7 +880,7 @@ describe("failure, retry", () => {
     assert.ok(!broken.names().includes("tinyTurn"));
   });
 
-  test("a turn failure (the Claude account) does not block: completed, a warning, ONE notification", async () => {
+  test("a turn failure (the provider account) does not block: completed, a warning, ONE notification", async () => {
     const turn = { ok: false, kind: "turn", error: "token expired", errorType: "provider.auth", status: 401 };
     const box = makeBox({ verifyModel: true, tinyTurn: turn });
     const m = createUpgradeV2(box.deps);
@@ -890,7 +890,7 @@ describe("failure, retry", () => {
     assert.equal(s.state, "completed");
     assert.equal(s.error, null);
     assert.deepEqual(s.warning, { step: "verify", message: describeTestTurnFailure(turn) });
-    assert.match(s.warning.message, /Claude rejected this box's sign-in/);
+    assert.match(s.warning.message, /the model provider rejected this box's sign-in/);
     assert.equal(box.store.data.warning.detail, "token expired");
     assert.deepEqual(box.notifications, [{ title: "Upgrade finished", message: s.warning.message, tag: "upgrade-warning" }]);
   });
