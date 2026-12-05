@@ -10,6 +10,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { extractJson } from "./knowledge/capture.mjs";
 import { createMutex, writeJsonAtomic } from "./jsonStore.mjs";
+import { branchOfOriginHead } from "./protectedBranches.mjs";
 
 export const ALL_SCOPE = "_all"; // the file of rules that apply in every project
 export const RULE_MAX = 300;
@@ -388,7 +389,7 @@ export function createUserCommitReader({ gitRun }) {
   async function defaultRefs(dir, branch) {
     const out = [];
     const originHead = (await quiet(["-C", dir, "symbolic-ref", "-q", "refs/remotes/origin/HEAD"]))[0] ?? "";
-    const names = originHead.startsWith("refs/remotes/origin/") ? [originHead.slice("refs/remotes/origin/".length)] : ["main", "master"];
+    const names = branchOfOriginHead(originHead) ? [branchOfOriginHead(originHead)] : ["main", "master"];
     const candidates = [...(originHead ? ["refs/remotes/origin/HEAD"] : []), ...names.map((n) => `refs/heads/${n}`)];
     for (const ref of candidates) {
       if (ref === `refs/heads/${branch}`) continue;

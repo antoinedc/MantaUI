@@ -41,7 +41,7 @@ import { tmpdir } from "node:os";
 import { join as joinPath } from "node:path";
 import { createJobLiveness } from "./jobLiveness.mjs";
 import { MODES } from "../shared/autonomyShared.mjs";
-import { jobRules, policyKey, normalizePolicy, effectivePolicy, taskPromptSection, taskFooter, CODE_OFF, POLICY_CHANGED, LEGACY_TASK, MANTA_FOLDER, SETTINGS_UNREADABLE } from "./autonomy.mjs";
+import { jobRules, extractActions, policyKey, normalizePolicy, effectivePolicy, taskPromptSection, taskFooter, CODE_OFF, POLICY_CHANGED, LEGACY_TASK, MANTA_FOLDER, SETTINGS_UNREADABLE } from "./autonomy.mjs";
 import { buildResultSynthetic } from "./delegate.mjs";
 import { MAX_ENTRIES_ERROR, projectPatterns, validateEntry } from "./projectActions.mjs";
 import { createJobViews } from "./jobViews.mjs";
@@ -4494,4 +4494,46 @@ test("context report: the knowledge briefing, served later, is added to the task
   await engine.noteContextPart(w.job(id).childSessionID, { kind: "knowledge-briefing", bytes: 5_800 });
   assert.equal(w.job(id).contextReport.bytes, before, "noting it twice changes nothing");
   assert.equal(await engine.noteContextPart("ses_nobody", { kind: "knowledge-briefing", bytes: 1 }), false);
+});
+
+test("protected branches: a task is started with the project's default branch (as git reports it), main and master — rules, limits text and record", async () => {
+  const w = specialistWorld();
+  const asked = [];
+  const plain = w.deps.gitRun;
+  w.deps.gitRun = async (args) => {
+    if (args.includes("symbolic-ref")) {
+      asked.push(args);
+      return { stdout: "refs/remotes/origin/develop\n" };
+    }
+    return plain(args);
+  };
+  const id = await start(w, autonomyInput(w));
+  const job = w.job(id);
+  assert.deepEqual(job.protectedBranches, ["develop", "main", "master"]);
+  assert.deepEqual(asked, [["-C", REPO, "symbolic-ref", "-q", "refs/remotes/origin/HEAD"]], "one local git question, asked at task start");
+  for (const p of ["git push * develop", "git push * HEAD:develop", "git push * main", "git push * HEAD:master"]) {
+    assert.ok(job.permission.some((r) => r.permission === "bash" && r.action === "deny" && r.pattern === p), p);
+  }
+  assert.match(job.launch.text, /pushing to develop, main or master\) is a merge\. Bringing develop into your own branch/);
+  // what it reports is read with the same list
+  const report = extractActions({ messages: [], policy: BAL, protectedBranches: job.protectedBranches, resultText: "## Actions from your list\n- Did: merge — pushed my branch to develop" });
+  assert.equal(report.exceededActions.length, 1);
+});
+
+test("protected branches: when git can't tell the default branch, main and master are protected and the task starts", async () => {
+  const w = specialistWorld();
+  const plain = w.deps.gitRun;
+  w.deps.gitRun = async (args) => {
+    if (args.includes("symbolic-ref")) throw new Error("fatal: ref refs/remotes/origin/HEAD is not a symbolic ref");
+    return plain(args);
+  };
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    const id = await start(w, autonomyInput(w));
+    assert.deepEqual(w.job(id).protectedBranches, ["main", "master"]);
+    assert.match(w.job(id).launch.text, /pushing to main or master\) is a merge/);
+  } finally {
+    console.warn = warn;
+  }
 });

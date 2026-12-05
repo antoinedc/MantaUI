@@ -808,3 +808,47 @@ test("merge: a task's limits say bringing main into its own branch is allowed an
   assert.match(text, /Bringing main into your own branch \(git merge origin\/main, git pull, rebasing onto main\) is allowed and is not a merge\./);
   assert.match(KIND_DEFINITIONS.merge, /not bringing main into your own branch/i);
 });
+
+// ---------------------------------------------------------------------------
+// The branches a task may not push to are the project's default branch, main and master (no-team-specific-defaults spec §6)
+// ---------------------------------------------------------------------------
+
+const DEVELOP = ["develop", "main", "master"];
+
+test("protected branches: a push to the project's default branch is stopped like one to main; the task's own branch is not", () => {
+  const rules = jobRules(MODES.balanced, { home: HOME, protectedBranches: DEVELOP });
+  for (const m of ["git push * develop", "git push * HEAD:develop", "git push * main", "git push * master", "git push * HEAD:main", "git push * HEAD:master"]) {
+    assert.ok(rules.some((r) => r.permission === "bash" && r.action === "deny" && r.pattern === m), m);
+  }
+  assert.ok(!rules.some((r) => r.permission === "bash" && /^git push \* (HEAD:)?my-task-branch$/.test(r.pattern)));
+  const kinds = (cmd) => matchKinds(bashPart(cmd), { home: HOME, protectedBranches: DEVELOP });
+  assert.deepEqual(kinds("git push origin develop"), [{ kind: "merge", summary: "git push develop" }]);
+  assert.deepEqual(kinds("git push origin HEAD:develop"), [{ kind: "merge", summary: "git push develop" }]);
+  assert.deepEqual(kinds("git push origin HEAD:main"), [{ kind: "merge", summary: "git push main" }]);
+  assert.deepEqual(kinds("git push origin my-task-branch"), []);
+  // without a stored list (a task started before it existed) only main and master count, as before
+  assert.deepEqual(matchKinds(bashPart("git push origin develop"), { home: HOME }), []);
+});
+
+test("protected branches: bringing the default branch in is an update, putting work into it is a merge", () => {
+  const run = (what, protectedBranches = DEVELOP) => extractActions({ messages: [], policy: MODES.balanced, protectedBranches, resultText: `## Actions from your list\n- Did: merge — ${what}` });
+  for (const what of ["merged origin/develop into my branch", "merged develop into my branch", "pulled develop into the branch", "rebased onto origin/develop"]) {
+    assert.deepEqual(run(what).exceededActions, [], what);
+    assert.equal(run(what).selfReport, "present", what);
+  }
+  for (const what of ["pushed my branch to develop", "merged my branch into develop", "landed my work on develop"]) {
+    assert.deepEqual(run(what).exceededActions, [{ kind: "merge", level: "never", summary: what, source: "agent" }], what);
+  }
+  // main is still read as before when the project's default is another branch
+  assert.deepEqual(run("merged origin/main into my branch").exceededActions, []);
+  assert.equal(run("pushed to main").exceededActions.length, 1);
+  // a task started before the list existed knows only main and master
+  assert.equal(run("pushed to develop", null).exceededActions.length, 0);
+});
+
+test("protected branches: the limits name them; with main and master only the text is the one it always was", () => {
+  const text = taskPromptSection(MODES.balanced, [], { protectedBranches: DEVELOP });
+  assert.match(text, /pushing to develop, main or master\) is a merge\. Bringing develop into your own branch \(git merge origin\/develop, git pull, rebasing onto develop\) is allowed/);
+  assert.equal(taskPromptSection(MODES.balanced, [], { protectedBranches: ["main", "master"] }), taskPromptSection(MODES.balanced));
+  assert.match(taskPromptSection(MODES.balanced), /pushing to main or master\) is a merge\. Bringing main into your own branch/);
+});
