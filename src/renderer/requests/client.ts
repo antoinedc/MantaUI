@@ -1,12 +1,12 @@
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { capabilities, requestRpc, RequestError } from "./api";
 import { RequestReadFence } from "./readFence";
-import type { Capabilities, ReadMeta, RequestRead, RequestRow } from "./contracts";
+import type { Capabilities, ReadMeta, RequestRow } from "./contracts";
 import { clientToken, serverBase } from "../api/httpApi";
 import { useStore } from "../store";
 
 type State<T> = { data: T | null; loading: boolean; error: boolean; stale: boolean; unsupported: boolean };
-type Query = { channel: string; input: unknown; state: State<unknown>; listeners: Set<() => void>; serial: number; pages: number };
+type Query = { channel: string; input: unknown; state: State<unknown>; listeners: Set<() => void>; serial: number };
 const fence = new RequestReadFence();
 const queries = new Map<string, Query>();
 let box = "";
@@ -23,7 +23,7 @@ function identity() {
   try { next = `${serverBase()}|${clientToken() ?? ""}`; } catch { next = "unconfigured"; }
   if (box !== next) {
     box = next; fence.resetBox(); caps = null; capabilitiesPromise = null;
-    for (const q of queries.values()) { q.serial++; q.pages = 1; q.state = { ...EMPTY, loading: true }; }
+    for (const q of queries.values()) { q.serial++; q.state = { ...EMPTY, loading: true }; }
   }
 }
 async function getCapabilities() {
@@ -38,7 +38,7 @@ export function queryKey(channel: string, input: unknown) { return `${channel}:$
 function query(channel: string, input: unknown) {
   const key = queryKey(channel, input);
   let q = queries.get(key);
-  if (!q) { q = { channel, input, listeners: new Set(), serial: 0, pages: 1, state: { ...EMPTY, loading: true } }; queries.set(key, q); }
+  if (!q) { q = { channel, input, listeners: new Set(), serial: 0, state: { ...EMPTY, loading: true } }; queries.set(key, q); }
   return q;
 }
 async function load(q: Query) {
@@ -49,19 +49,7 @@ async function load(q: Query) {
     const c = await getCapabilities();
     if (generation !== fence.generation || serial !== q.serial) return;
     if (!c.supported || !c.features.answers) { q.state = { ...EMPTY, unsupported: true }; changed(q); return; }
-    let data = await requestRpc<ReadMeta & { requests?: RequestRow[]; request?: RequestRow }>(q.channel, q.input);
-    // Rebuild every page the user opened against the new head's pinned cursor.
-    // Commit once, so a hint never removes page-two rows or closes their Details.
-    if (data.requests) {
-      let joined = data as RequestRead;
-      for (let i = 1; i < q.pages && joined.nextCursor; i++) {
-        const page = await requestRpc<RequestRead>(q.channel, { ...(q.input as object), cursor: joined.nextCursor, limit: 20 });
-        if (generation !== fence.generation || serial !== q.serial) return;
-        if (page.projectionRevision !== joined.projectionRevision) throw new RequestError("stale_cursor");
-        joined = { ...page, requests: [...joined.requests, ...page.requests] };
-      }
-      data = joined;
-    }
+    const data = await requestRpc<ReadMeta & { requests?: RequestRow[]; request?: RequestRow }>(q.channel, q.input);
     if (generation !== fence.generation || serial !== q.serial) return;
     if (!fence.accept(generation, data.projectionRevision) || !fence.acceptRows(data.requests ?? (data.request ? [data.request] : []))) {
       q.state = { ...q.state, loading: false, stale: !!q.state.data, error: !q.state.data };
@@ -70,31 +58,11 @@ async function load(q: Query) {
     }
   } catch (e) {
     if (generation !== fence.generation || serial !== q.serial) return;
-    if (q.channel === "requests:conversation" && e instanceof RequestError && e.code === "not_enrolled") {
-      q.state = { ...EMPTY }; changed(q); return;
-    }
     q.state = { ...q.state, loading: false, error: !q.state.data, stale: !!q.state.data, unsupported: e instanceof RequestError && e.code === "unsupported" };
   }
   changed(q);
 }
-async function loadMore(q: Query): Promise<void> {
-  const before = q.state.data as RequestRead | null;
-  if (!before?.requests || !before.nextCursor) return;
-  const serial = q.serial;
-  const next = await fencedRead<RequestRead>(q.channel, { ...(q.input as object), cursor: before.nextCursor, limit: 20 });
-  if (serial !== q.serial || before !== q.state.data || next.projectionRevision !== before.projectionRevision) throw new RequestError("stale_cursor");
-  q.pages++;
-  q.state = { ...EMPTY, data: { ...next, requests: [...before.requests, ...next.requests] } };
-  changed(q);
-}
-/** One connection/watermark fence for Fleet, chat, detail and paged journals. */
-export async function fencedRead<T extends ReadMeta>(channel: string, input: unknown): Promise<T> {
-  const generation = fence.generation;
-  const result = await requestRpc<T>(channel, input);
-  if (!fence.accept(generation, result.projectionRevision)) throw new RequestError("stale_cursor");
-  return result;
-}
-export function refreshRequests(reconnect = false) {
+function refreshRequests(reconnect = false) {
   identity();
   if (reconnect) { fence.reconnect(); capabilitiesPromise = null; }
   for (const q of queries.values()) if (q.listeners.size) { void load(q); }
@@ -127,5 +95,5 @@ export function useRequestRead<T>(channel: string, input: unknown, active = true
   }, [q, active]);
   const snapshot = useSyncExternalStore(subscribe, () => q.state as State<T>);
   const c = caps;
-  return useMemo(() => ({ ...snapshot, reload: () => load(q), loadMore: () => loadMore(q), capabilities: c }), [snapshot, q, c]);
+  return useMemo(() => ({ ...snapshot, reload: () => load(q), capabilities: c }), [snapshot, q, c]);
 }

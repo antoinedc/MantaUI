@@ -7,6 +7,7 @@
 
 import type { Answer, Artifact, RequestRow } from "../requests/contracts";
 import { unavailableArtifact } from "../requests/artifactState";
+import { currentAnswer } from "../requests/readFence";
 
 export type OutcomeLink = { row: RequestRow; answer: Answer; artifact: Artifact };
 export type Outcome = { text: string; at: number; kind: "text" | "facts"; link: OutcomeLink | null };
@@ -78,7 +79,8 @@ const finite = (n: unknown): number | null => (typeof n === "number" && Number.i
 function candidatesOf(row: RequestRow, now: number, canLink: (a: Artifact) => boolean): Candidate[] {
   const real = (at: number | null): at is number => at != null && at <= now + FUTURE_SLACK_MS && now - at <= OUTCOME_MAX_AGE_MS;
   const out: Candidate[] = [];
-  const answer = row.state === "answer_available" && row.currentAnswer && row.currentAnswer.requestRevision === row.requestRevision && row.currentAnswer.sources.length > 0 ? row.currentAnswer : null;
+  const current = row.state === "answer_available" ? currentAnswer(row) : null; // the answer to the CURRENT revision of the ask, never an older one
+  const answer = current && current.sources.length > 0 ? current : null;
   const answerAt = answer ? finite(answer.sources[0]?.sourceCompletedAt) ?? finite(answer.observedAt) : null;
   const available = answer ? answer.artifacts.filter((a) => unavailableArtifact(a, now) === null) : [];
   const linked = answer ? available.find((a) => canLink(a)) : undefined;
