@@ -1113,6 +1113,9 @@ export function buildAgentChatBrief({ agentName, policy = autonomy.DEFAULT_POLIC
 }
 
 /** The Architect: the folder `architect` with `role: architect`, valid. Takes a scan entry. */
+/** The built-in Dev: the one built-in specialist (the other two built-ins are the lead and the Architect). Decided by the built-in flag, never by a name. */
+export const isBuiltInDev = (entry) => !!entry && !entry.info?.error && entry.info?.builtIn === true && entry.info?.role === "specialist";
+
 export const isArchitect = (entry) => !!entry && entry.slug === ARCHITECT_SLUG && !entry.info?.error && entry.info?.role === "architect";
 
 const ARCHITECT_DATA_LINE =
@@ -2807,7 +2810,7 @@ export function createAgentsEngine({
     }
     if (target) await countLaunchForProject(slug, target.id);
     else await countLaunch(slug, directory);
-    if (slug === "dev") {
+    if (isBuiltInDev(agent)) {
       let project = target ? target.id : "";
       if (!target) {
         try {
@@ -2816,7 +2819,7 @@ export function createAgentsEngine({
           project = "";
         }
       }
-      noteDevTask({ slug, jobId: res.job.id, title, brief: b.brief, project, chat: b.sessionID, anchorMessageId: b.messageID, lead: true });
+      noteDevTask({ agent, jobId: res.job.id, title, brief: b.brief, project, chat: b.sessionID, anchorMessageId: b.messageID, lead: true });
     }
     return { ok: true, jobId: res.job.id, agentName: agent.meta.name, ...(res.uncertain ? { uncertain: true } : {}) };
   }
@@ -3222,7 +3225,7 @@ export function createAgentsEngine({
     let seatAdded = false;
     if (res.job?.seatOwed && res.job.launchState === "running" && !res.uncertain) seatAdded = (await settleSeatOf(res.job)).created === true;
     await countLaunchForProject(slug, project.id);
-    noteDevTask({ slug, jobId: res.job.id, title, brief: b.brief, project: project.id, chat: b.sessionID, anchorMessageId: b.messageID, lead: false });
+    noteDevTask({ agent, jobId: res.job.id, title, brief: b.brief, project: project.id, chat: b.sessionID, anchorMessageId: b.messageID, lead: false });
     return { ok: true, jobId: res.job.id, project: { id: project.id, name: project.name }, seatAdded, branch: res.job.branch ?? null, isolation, ...(res.uncertain ? { uncertain: true } : {}) };
   }
 
@@ -5498,8 +5501,8 @@ export function createAgentsEngine({
    * labels its kind of work in the background. Fire and forget: the handoff has already succeeded and is never delayed or failed by this.
    * `lead`: the handoff came from a led chat (only such a chat can be offered an agent); a task Dev started from its own conversation counts too.
    */
-  function noteDevTask({ slug, jobId, title, brief, project, chat, anchorMessageId, lead }) {
-    if (slug !== "dev" || !suggestions || typeof jobId !== "string" || !jobId) return;
+  function noteDevTask({ agent, jobId, title, brief, project, chat, anchorMessageId, lead }) {
+    if (!isBuiltInDev(agent) || !suggestions || typeof jobId !== "string" || !jobId) return;
     try {
       const r = suggestions.noteHandoff({ jobId, title, brief, project: project ?? "", chat, anchorMessageId, lead });
       void Promise.resolve(r?.pending).catch(() => {});
