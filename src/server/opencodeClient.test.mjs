@@ -14,41 +14,10 @@ import { OPENCODE_V2_VERSION } from "../../scripts/opencode-v2/version.mjs";
 import { permissionKeyToV2 } from "../shared/opencodeV2.mjs";
 import { createUpgradeV2Calls } from "./opencodeUpgradeCalls.mjs";
 import * as oc from "./opencode.mjs";
+import { json, makeWithV2 } from "./fixtures/opencodeV2Router.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const json = (body, status = 200, headers = {}) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
-
-/** Route table "METHOD /path" → body | Response | (call) => …; anything else is a 599. Records every request. */
-async function withV2(routes, fn) {
-  const calls = [];
-  oc._setOcTransport(async (url, init = {}) => {
-    const u = new URL(String(url));
-    const method = init.method ?? "GET";
-    const call = {
-      method,
-      path: u.pathname,
-      query: Object.fromEntries(u.searchParams),
-      body: init.body ? JSON.parse(init.body) : undefined,
-      headers: init.headers ?? {},
-      signal: init.signal,
-      url: String(url),
-    };
-    calls.push(call);
-    const h = routes[`${method} ${u.pathname}`];
-    if (h === undefined) return new Response(`unexpected ${method} ${u.pathname}`, { status: 599 });
-    const out = typeof h === "function" ? await h(call) : h;
-    if (out instanceof Response) return out;
-    return out === undefined || out === null ? new Response(null, { status: 204 }) : json(out);
-  });
-  try {
-    await fn(calls);
-  } finally {
-    oc._setOcTransport(null);
-    oc._resetSessionDirectoryCache();
-  }
-  return calls;
-}
+const withV2 = makeWithV2({ setTransport: oc._setOcTransport, resetSessionDirectoryCache: oc._resetSessionDirectoryCache });
 
 afterEach(() => {
   oc._setApiBase(null);

@@ -21,6 +21,7 @@ import {
 import { ARCHITECT_SLUG, isTeamAgent } from "../shared/agentsShared.mjs";
 import { draftHash, createAgentTrials } from "./agentTrials.mjs";
 import { fakeConfigWriter } from "./fixtures/agentConfigFake.mjs";
+import { store, storeOrEmpty, libraryEntries } from "./fixtures/agentChangeStoreFixtures.mjs";
 import { isInsideMantaFolders, MANTA_FOLDER } from "./autonomy.mjs";
 
 const REAL_TEMPLATES = fileURLToPath(new URL("./agentTemplates", import.meta.url));
@@ -465,10 +466,7 @@ async function proposeFixture({ level = "auto", extra = {}, templates } = {}) {
     sources: { "ses_child:src_a": { text: SOURCE_TEXT, url: "https://example.com/a", finalUrl: "https://example.com/a?x=1", private: false }, "ses_child:src_priv": { text: SOURCE_TEXT, url: null, private: true } },
     approved: ["anthropic/claude-sonnet-5-5"],
     // the research library as the server reads it for the caller's project: entries by id; a topic matches exactly
-    library: [
-      { id: "rl_subject", topic: "CRO copywriting", scope: "global", ageDays: 2, status: "fresh", shelfLifeDays: 90, sourceCount: 4, thin: false, dominant: false },
-      { id: "rl_team", topic: "How an agent fits the team", scope: "global", ageDays: 5, status: "fresh", shelfLifeDays: 60, sourceCount: 3, thin: false, dominant: false },
-    ],
+    library: libraryEntries(),
     libraryThrows: false,
     libraryProjects: [],
   };
@@ -577,8 +575,6 @@ const propose = async (f, over = {}, tOver) => {
   f.w.messages = proposeTranscript(b, tOver);
   return f.engine.propose(b);
 };
-const store = async (f) => JSON.parse(await readFile(join(f.root, ".changes.json"), "utf-8"));
-const storeOrEmpty = async (f) => store(f).catch((e) => (e?.code === "ENOENT" ? { changes: [], proposalSlots: {} } : Promise.reject(e)));
 
 test("a handoff to the Architect stamps the job with its round mode; mention = unknown; a specialist named architect gets no stamp", async () => {
   const calls = [];

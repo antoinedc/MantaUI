@@ -4,14 +4,15 @@
 // A real temp folder stands in for ~/.manta/agents; opencode, the jobs store, the research store and the trials are fakes.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile, readFile, rm, cp, readdir, access, symlink } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, writeFile, readFile, rm, readdir, access, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createAgentsEngine, checkDraft, compileAgentPrompt } from "./agents.mjs";
 import { draftHash } from "./agentTrials.mjs";
 import { parseSourceMd, renderSourceMd, copyLicenceOf, spdxLicenceOf } from "./agentSkills.mjs";
 import { fakeConfigWriter } from "./fixtures/agentConfigFake.mjs";
+import { agentTemplatesBase } from "./fixtures/agentTemplatesDir.mjs";
+import { store, storeOrEmpty, libraryEntries } from "./fixtures/agentChangeStoreFixtures.mjs";
 import { MODES } from "../shared/autonomyShared.mjs";
 
 const REAL_TEMPLATES = fileURLToPath(new URL("./agentTemplates", import.meta.url));
@@ -82,11 +83,7 @@ const copiedOp = (over = {}) => ({
 });
 
 async function fixture({ level = "auto", lsRemoteBudgetMs = undefined, noReviewer = false } = {}) {
-  const base = await mkdtemp(join(tmpdir(), "agents-skills-"));
-  const root = join(base, "agents");
-  const templatesDir = join(base, "templates");
-  await mkdir(templatesDir, { recursive: true });
-  for (const t of ["dev", "manta", "architect"]) await cp(join(REAL_TEMPLATES, t), join(templatesDir, t), { recursive: true });
+  const { base, root, templatesDir } = await agentTemplatesBase("agents-skills-", REAL_TEMPLATES);
   const skillRoot = join(base, "installed-skills");
   await mkdir(join(skillRoot, "dev-helper"), { recursive: true });
   await writeFile(join(skillRoot, "dev-helper", "SKILL.md"), "---\nname: dev-helper\ndescription: Helps with dev chores.\n---\nBody\n");
@@ -120,10 +117,7 @@ async function fixture({ level = "auto", lsRemoteBudgetMs = undefined, noReviewe
       "ses_child:src_a": { text: `Intro. ${QUOTE}, says the study.`, url: "https://example.com/a", private: false },
     },
     searches: { ses_child: [{ source: "skills", query: "landing pages", refs: ["acme/cro-skills@landing-audit", "acme/cro-skills", "https://skills.sh/acme/cro-skills/landing-audit"] }], ses_round2: [{ source: "github", query: "cro", refs: ["acme/other"] }], ses_other: [{ source: "skills", query: "foreign query", refs: ["foreign/repo@x"] }] },
-    library: [
-      { id: "rl_subject", topic: "CRO copywriting", scope: "global", ageDays: 2, status: "fresh", shelfLifeDays: 90, sourceCount: 4, thin: false, dominant: false },
-      { id: "rl_team", topic: "How an agent fits the team", scope: "global", ageDays: 5, status: "fresh", shelfLifeDays: 60, sourceCount: 3, thin: false, dominant: false },
-    ],
+    library: libraryEntries(),
     lsRemote: async () => null,
   };
   const config = { cfg: { agent: {} }, edits: [], reloads: 0 };
@@ -164,8 +158,6 @@ const planFor = async (f, draft, extra = {}) => {
   const baseHash = (await f.engine.readAgentSnapshot("dev")).hash;
   return f.engine.trialPlan({ action: "update", agent: "dev", baseHash, draft, ...extra }, { dir: "/t/x", bound: bound(f) });
 };
-const store = async (f) => JSON.parse(await readFile(join(f.root, ".changes.json"), "utf-8"));
-const storeOrEmpty = async (f) => store(f).catch((e) => (e?.code === "ENOENT" ? { changes: [], proposalSlots: {} } : Promise.reject(e)));
 
 let seq = 0;
 let trialSeq = 0;
@@ -717,15 +709,21 @@ test("the profile lists the agent's skills with their origin: name, description,
 // the refresh brief lists copied skills whose upstream moved (§4.2)
 // ---------------------------------------------------------------------------
 
+// A released copied skill whose upstream has moved on; returns the list of repositories the engine asked.
+const copiedSkillWithMovedUpstream = async (f) => {
+  await propose(f, { draft: { skills: [copiedOp40()] } });
+  await release(f);
+  const calls = [];
+  f.w.lsRemote = async (repo) => (calls.push(repo), { head: "b".repeat(40) });
+  return calls;
+};
+
 const NEVER = () => new Promise(() => {}); // an upstream that never answers
 
 test("L4: the brief only reads the cache: a cold cache says nothing and asks nothing; after the background check the brief carries the moved skills as data; current skills, no section", async () => {
   const f = await fixture();
   try {
-    await propose(f, { draft: { skills: [copiedOp40()] } });
-    await release(f);
-    const calls = [];
-    f.w.lsRemote = async (repo) => (calls.push(repo), { head: "b".repeat(40) });
+    const calls = await copiedSkillWithMovedUpstream(f);
     assert.equal(await f.engine.skillUpdatesBrief("dev"), "", "cold cache");
     assert.deepEqual(calls, [], "the brief never asks the network");
     await f.engine.warmSkillUpdates();
@@ -805,10 +803,7 @@ test("L4: starting a refresh task never waits for the network; a hanging upstrea
 test("L4: skillUpdatesFor asks at most five repositories, once a day each; an unreachable upstream says nothing; the sweep warms the cache in the background without delaying it", async () => {
   const f = await fixture({ lsRemoteBudgetMs: 100 });
   try {
-    await propose(f, { draft: { skills: [copiedOp40()] } });
-    await release(f);
-    const calls = [];
-    f.w.lsRemote = async (repo) => (calls.push(repo), { head: "b".repeat(40) });
+    const calls = await copiedSkillWithMovedUpstream(f);
     assert.equal((await f.engine.skillUpdatesFor("dev")).length, 1);
     await f.engine.skillUpdatesFor("dev");
     assert.equal(calls.length, 1, "cached for a day");
@@ -1277,15 +1272,20 @@ test("review: text-only skill changes are never reviewed and follow the user's l
   }
 });
 
+// Propose a script skill and check that the review excluded the big model, ran on the mid one and recorded it.
+const expectReviewRunsOnAnotherModel = async (f) => {
+  await propose(f, { draft: { skills: [scriptOp("scripts/run.sh")] } });
+  assert.deepEqual(f.w.checkAsks, [{ taskClass: "agent-script-review", excludeModel: "acme/big-1" }]);
+  assert.deepEqual(f.w.reviewCalls[0].model, { providerID: "acme", modelID: "mid-1" });
+  assert.equal((await reviewOf(f)).model, "acme/mid-1");
+};
+
 test("review: the model being checked is named to the router (a pinned Architect's), which gives another one; the verdict records which ran", async () => {
   const f = await fixture();
   try {
     const file = join(f.root, "architect", "agent.md");
     await writeFile(file, (await readFile(file, "utf-8")).replace("isolation: none", "isolation: none\nmodel: acme/big-1"));
-    await propose(f, { draft: { skills: [scriptOp("scripts/run.sh")] } });
-    assert.deepEqual(f.w.checkAsks, [{ taskClass: "agent-script-review", excludeModel: "acme/big-1" }]);
-    assert.deepEqual(f.w.reviewCalls[0].model, { providerID: "acme", modelID: "mid-1" });
-    assert.equal((await reviewOf(f)).model, "acme/mid-1");
+    await expectReviewRunsOnAnotherModel(f);
   } finally {
     await f.cleanup();
   }
@@ -1295,10 +1295,7 @@ test("review: on Auto (no model pinned) the check excludes the model the round a
   const f = await fixture();
   try {
     f.w.jobs[0] = { ...f.w.jobs[0], launch: { model: { providerID: "acme", modelID: "big-1" } } };
-    await propose(f, { draft: { skills: [scriptOp("scripts/run.sh")] } });
-    assert.deepEqual(f.w.checkAsks, [{ taskClass: "agent-script-review", excludeModel: "acme/big-1" }]);
-    assert.deepEqual(f.w.reviewCalls[0].model, { providerID: "acme", modelID: "mid-1" });
-    assert.equal((await reviewOf(f)).model, "acme/mid-1");
+    await expectReviewRunsOnAnotherModel(f);
   } finally {
     await f.cleanup();
   }

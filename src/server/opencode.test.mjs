@@ -103,6 +103,7 @@ import { createScopeResolver } from "./requests/scope.mjs";
 import { createPromptOrigins } from "./promptOrigins.mjs";
 import { buildHandlers } from "./rpc.mjs";
 import { stubRpcDeps } from "./fixtures/rpcStubDeps.mjs";
+import { json, makeWithV2 } from "./fixtures/opencodeV2Router.mjs";
 
 // ---------------------------------------------------------------------------
 // A tiny V2 router: `routes` maps "METHOD /path" (exact pathname) to a handler
@@ -110,31 +111,7 @@ import { stubRpcDeps } from "./fixtures/rpcStubDeps.mjs";
 // an unexpected request fails the test loudly. Every request is recorded.
 // ---------------------------------------------------------------------------
 
-const json = (body, status = 200, headers = {}) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
-
-async function withV2(routes, fn) {
-  const calls = [];
-  _setOcTransport(async (url, init = {}) => {
-    const u = new URL(String(url));
-    const method = init.method ?? "GET";
-    const body = init.body ? JSON.parse(init.body) : undefined;
-    const call = { method, path: u.pathname, query: Object.fromEntries(u.searchParams), body, headers: init.headers ?? {}, signal: init.signal };
-    calls.push(call);
-    const h = routes[`${method} ${u.pathname}`];
-    if (h === undefined) return new Response(`unexpected ${method} ${u.pathname}`, { status: 599 });
-    const out = typeof h === "function" ? await h(call) : h;
-    if (out instanceof Response) return out;
-    return out === undefined || out === null ? new Response(null, { status: 204 }) : json(out);
-  });
-  try {
-    await fn(calls);
-  } finally {
-    _setOcTransport(null);
-    _resetSessionDirectoryCache();
-  }
-  return calls;
-}
+const withV2 = makeWithV2({ setTransport: _setOcTransport, resetSessionDirectoryCache: _resetSessionDirectoryCache });
 const withMockFetch = (handler, fn) => {
   _setOcTransport(handler);
   return fn().finally(() => _setOcTransport(null));

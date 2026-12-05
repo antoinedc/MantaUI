@@ -49,3 +49,12 @@ src/server/index.mjs
 # PR's test-file surfaces (schedule.test.mjs, capabilities.test.mjs) were
 # deduplicated by extraction instead of exemption.
 src/server/capabilities.mjs
+# PR #1841 (webhook tool text): the V1 standalone registrar and its V2 plugin twin
+# repeat the tool descriptions and result text on purpose. The V1 file is copied
+# alone onto a box (docs/opencode-tools/INSTALL.md, AGENTS.md "Background
+# delegation" → "OpenCode tool": the V2 plugin and the V1 registrar share the
+# implementation), so it cannot import a shared module, and
+# scripts/opencode-v2/plugin-pack.test.mjs pins every V2 description verbatim
+# against the V1 one. The strict gate only sees them when a change touches both.
+docs/opencode-plugins-v2/manta/tools/webhook.ts
+docs/opencode-tools/webhook.ts

@@ -178,6 +178,13 @@ const settle = async (t, id, sessionID = "ses_child") => {
   return r;
 };
 
+// Create a trial with ONE case named "main" and wait for it to settle. `t` picks the trial engine
+// (default f.t), `agent` the draft's agent; the rest is the case's own fields.
+const runMainCase = async (f, { t = f.t, agent, ...caseFields } = {}) => {
+  const { trialId } = await t.create(f.input({ ...(agent ? { agent } : {}), cases: [f.caseOf("main", caseFields)] }));
+  return { trialId, r: await settle(t, trialId) };
+};
+
 test("draftHash is canonical over the sorted [path, text] pairs; differingFiles names what differs", () => {
   assert.equal(draftHash({ b: "2", a: "1" }), draftHash({ a: "1", b: "2" }));
   assert.deepEqual(differingFiles({ a: "1", b: "2", c: "3" }, { a: "1", b: "x", d: "4" }), ["b", "c", "d"]);
@@ -244,8 +251,7 @@ test("a case runs as a headless internal session in a private scratch repo when 
   const f = await rig();
   try {
     f.w.projectOfDir = {}; // the Architect's own task is in no project either
-    const { trialId } = await f.t.create(f.input({ cases: [f.caseOf("main", { task: "Review the home page." })] }));
-    const r = await settle(f.t, trialId);
+    const { trialId, r } = await runMainCase(f, { task: "Review the home page." });
     assert.equal(r.ok, true, r.error);
     assert.equal(r.state, "done");
     const s = f.w.created[0];
@@ -282,8 +288,7 @@ test("a case runs as a headless internal session in a private scratch repo when 
 test("a case is given what a real task of that agent in that project is given: its dispatch text, the job wrapper with the limits, and the project's briefing", async () => {
   const f = await rig();
   try {
-    const { trialId } = await f.t.create(f.input({ agent: "seo-reviewer", cases: [f.caseOf("main", { task: "Review the home page.", project: "shop" })] }));
-    const r = await settle(f.t, trialId);
+    const { trialId, r } = await runMainCase(f, { agent: "seo-reviewer", task: "Review the home page.", project: "shop" });
     assert.equal(r.ok, true, r.error);
     assert.deepEqual(f.w.dispatches, [{ agentSlug: "seo-reviewer", project: "shop", task: "Review the home page." }]);
     const text = f.w.prompts[0].text;
@@ -306,8 +311,7 @@ test("a case without a project (a scratch repo) gets no briefing pin; a failing 
   const f = await rig();
   try {
     f.w.projectOfDir = {};
-    const { trialId } = await f.t.create(f.input({ cases: [f.caseOf("main", { task: "Review the home page." })] }));
-    const r = await settle(f.t, trialId);
+    const { trialId, r } = await runMainCase(f, { task: "Review the home page." });
     assert.equal(r.state, "done");
     assert.deepEqual(f.w.assigned, []);
   } finally {
@@ -331,8 +335,7 @@ test("a case without a project (a scratch repo) gets no briefing pin; a failing 
 test("context report: each case records the instruction files of ITS folder and the parts it was given; the briefing is added when it is applied", async () => {
   const f = await rig();
   try {
-    const { trialId } = await f.t.create(f.input({ agent: "seo-reviewer", cases: [f.caseOf("main", { task: "Review the home page.", project: "shop" })] }));
-    const r = await settle(f.t, trialId);
+    const { trialId, r } = await runMainCase(f, { agent: "seo-reviewer", task: "Review the home page.", project: "shop" });
     const rep = JSON.parse(await readFile(join(f.trialsRoot(), trialId, "result.json"), "utf-8")).cases[0].contextReport;
     assert.equal(Object.hasOwn(r.cases[0], "contextReport"), false, "the model-facing view stays free of it");
     const sid = f.w.created[0].id;
@@ -456,8 +459,7 @@ test("a clone that takes longer than 10 s is not killed", async () => {
       if (args.includes("clone") && !(opts?.timeoutMs > 10_000)) throw new Error("tmux timed out after 10s");
       return { stdout: "" };
     } });
-    const { trialId } = await t.create(f.input({ cases: [f.caseOf("main", { project: "shop" })] }));
-    const r = await settle(t, trialId);
+    const { trialId, r } = await runMainCase(f, { t, project: "shop" });
     assert.notEqual(r.cases[0].error ?? "", "The copy of the project couldn't be made: tmux timed out after 10s");
     assert.doesNotMatch(r.cases[0].error ?? "", /copy of the project/i);
   } finally {
@@ -469,8 +471,7 @@ test("a failed clone fails the case without a session and leaves nothing behind"
   const f = await rig({ });
   try {
     const t = f.make({ gitRun: async (args) => { if (args.includes("clone")) throw new Error("fatal: repository '/repo/shop' does not exist"); return { stdout: "" }; } });
-    const { trialId } = await t.create(f.input({ cases: [f.caseOf("main", { project: "shop" })] }));
-    const r = await settle(t, trialId);
+    const { trialId, r } = await runMainCase(f, { t, project: "shop" });
     assert.equal(r.cases[0].state, "failed");
     assert.match(r.cases[0].error, /copy of the project/i);
     assert.deepEqual(f.w.created, []);
@@ -493,8 +494,7 @@ test("a clone that fails half-way has its partial folder removed at once", async
       }
       return { stdout: "" };
     } });
-    const { trialId } = await t.create(f.input({ cases: [f.caseOf("main", { project: "shop" })] }));
-    const r = await settle(t, trialId);
+    const { trialId, r } = await runMainCase(f, { t, project: "shop" });
     assert.equal(r.cases[0].state, "failed");
     assert.ok(partial);
     await assert.rejects(stat(partial), { code: "ENOENT" });
@@ -513,8 +513,7 @@ test("too little free space refuses the case before any copy: no clone, no folde
       gitBytes: async () => 100,
       gitRun: async (args) => (seen.push(args), { stdout: "" }),
     });
-    const { trialId } = await t.create(f.input({ cases: [f.caseOf("main", { project: "shop" })] }));
-    const r = await settle(t, trialId);
+    const { trialId, r } = await runMainCase(f, { t, project: "shop" });
     assert.equal(r.cases[0].state, "failed");
     assert.equal(r.cases[0].error, `Not enough disk space for a test copy: 1.5 GB free in ${join(f.base, "private")}`);
     assert.equal(seen.some((a) => a.includes("clone")), false);
@@ -535,8 +534,7 @@ test("the free space needed is max(2 GiB, 3× the checkout's git data)", async (
       diskFree: async () => 20 * 1024 ** 3, // plenty by the 2 GiB floor, not for a 10 GiB repository
       gitBytes: async (dir) => (seen.push(dir), 10 * 1024 ** 3),
     });
-    const { trialId } = await t.create(f.input({ cases: [f.caseOf("main", { project: "shop" })] }));
-    const r = await settle(t, trialId);
+    const { trialId, r } = await runMainCase(f, { t, project: "shop" });
     assert.deepEqual(seen, ["/repo/shop"]);
     assert.match(r.cases[0].error, /^Not enough disk space for a test copy: 20\.0 GB free in /);
   } finally {
@@ -571,8 +569,7 @@ test("a copy holding a link that leaves it is refused: the case fails, no sessio
   const f = await rig();
   try {
     f.w.symlinkOk = false;
-    const { trialId } = await f.t.create(f.input({ cases: [f.caseOf("main", { project: "shop" })] }));
-    const r = await settle(f.t, trialId);
+    const { trialId, r } = await runMainCase(f, { project: "shop" });
     assert.equal(r.cases[0].state, "failed");
     assert.match(r.cases[0].error, /link/i);
     assert.deepEqual(f.w.created, []);
@@ -1598,8 +1595,7 @@ test("a source that vanished between the check and the clone: the next candidate
         return { stdout: args.includes("status") ? "" : "" };
       },
     });
-    const { trialId } = await t.create(f.input({ cases: [f.caseOf("main", { project: "shop" })] }));
-    const r = await settle(t, trialId);
+    const { trialId, r } = await runMainCase(f, { t, project: "shop" });
     assert.equal(r.cases[0].state, "done", r.cases[0].error);
     assert.deepEqual(cloneSources(f), ["/repo/shop", "/repo/shop-old"]);
     assert.equal(f.w.created.length, 1);
@@ -1619,8 +1615,7 @@ test("the next candidate is tried only ONCE, and only when the source is gone: a
       sourceExists: gone("/repo/a", "/repo/b", "/repo/c"),
       gitRun: async (args) => { f.w.git.push(args); if (args.includes("clone")) throw new Error("git exited 128: fatal: repository does not exist"); return { stdout: "" }; },
     });
-    const { trialId } = await t.create(f.input({ cases: [f.caseOf("main", { project: "shop" })] }));
-    const r = await settle(t, trialId);
+    const { trialId, r } = await runMainCase(f, { t, project: "shop" });
     assert.equal(r.cases[0].state, "failed");
     assert.match(r.cases[0].error, /copy of the project/i);
     assert.deepEqual(cloneSources(f), ["/repo/a", "/repo/b"], "one retry, not every candidate");
@@ -1651,8 +1646,7 @@ test("the disk-space check and the link scan still run for the copy that is used
       gitRun: async (args) => { f.w.git.push(args); if (args.includes("clone") && args.includes("/repo/shop")) throw new Error("git exited 128: does not exist"); return { stdout: "" }; },
     });
     f.w.symlinkOk = false;
-    const { trialId } = await t.create(f.input({ cases: [f.caseOf("main", { project: "shop" })] }));
-    const r = await settle(t, trialId);
+    const { trialId, r } = await runMainCase(f, { t, project: "shop" });
     assert.deepEqual(sized, ["/repo/shop", "/repo/shop-old"]);
     assert.match(r.cases[0].error, /link that leaves it/);
     assert.deepEqual(f.w.created, []);
@@ -1689,8 +1683,7 @@ test("a case that fails before it runs reports the time since it started, and no
       sourceExists: async () => false,
       gitRun: async (args) => { f.w.git.push(args); if (args.includes("clone")) { f.w.clock += 7_000; throw new Error("git exited 128: does not exist"); } return { stdout: "" }; },
     });
-    const { trialId } = await t.create(f.input({ cases: [f.caseOf("main", { project: "shop" })] }));
-    const r = await settle(t, trialId);
+    const { trialId, r } = await runMainCase(f, { t, project: "shop" });
     assert.equal(r.cases[0].state, "failed");
     assert.equal(r.cases[0].durationMs, 7_000);
   } finally {
@@ -1715,8 +1708,7 @@ test("the size of a checkout's git data is git's own count (loose + packed + gar
         return { stdout: "" };
       },
     });
-    const { trialId } = await t.create(f.input({ cases: [f.caseOf("main", { project: "shop" })] }));
-    const r = await settle(t, trialId);
+    const { trialId, r } = await runMainCase(f, { t, project: "shop" });
     assert.equal(r.cases[0].state, "failed");
     assert.match(r.cases[0].error, /^Not enough disk space for a test copy: 20\.0 GB free in /, "10 GiB of git data needs 30 GiB, as before");
     assert.deepEqual(seen.filter((a) => a.includes("count-objects")), [[...GIT_SAFE, "-C", "/repo/shop", "count-objects", "-v"]]);
