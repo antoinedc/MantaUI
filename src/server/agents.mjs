@@ -10,7 +10,7 @@
 // opencode or tmux.
 
 import { fileURLToPath } from "node:url";
-import { currentRequestLaunch, TRACKING_FIELDS } from "./requests/delivery.mjs";
+import { currentRequestLaunch, currentUntrackedLaunch, TRACKING_FIELDS } from "./requests/delivery.mjs";
 import { execFile } from "node:child_process";
 import { isAbsolute, join, relative, resolve as resolvePath } from "node:path";
 import { randomBytes, createHash } from "node:crypto";
@@ -2560,6 +2560,10 @@ export function createAgentsEngine({
     // cross the consume-once fence. Its launch rechecks scope/policy below.
     const tracked = currentRequestLaunch();
     if (tracked?.tool === spec.tool && tracked.input.sessionID === b.sessionID && tracked.input.messageID === b.messageID && tracked.input.callID === b.callID) return tracked.verified;
+    // A retried launch that runs untracked carries the same proof: the adapter verified the live retry call, and the stored input is
+    // what runs (its own call ids no longer name a running tool part).
+    const resumed = currentUntrackedLaunch()?.resumed;
+    if (resumed?.tool === spec.tool && resumed.input.sessionID === b.sessionID && resumed.input.messageID === b.messageID && resumed.input.callID === b.callID) return resumed.verified;
     const COULDNT = spec.couldnt;
     const NOT_LEAD = spec.notLead;
     if (!b.sessionID || !b.messageID || !b.callID) return { refused: NOT_LEAD };

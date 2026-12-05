@@ -1426,6 +1426,8 @@ async function prepareWorktree({ input, name, parentDirectory }, deps) {
  */
 export async function startJob(input, deps = {}) {
   if (!currentRequestLaunch() && TRACKING_FIELDS.some((k) => input?.[k] !== undefined)) return { ok: false, code: "unavailable", error: "Request-bound delegation must use the delivery adapter" };
+  // An untracked launch marks the same boundary a tracked one does (see `beginLaunch` below): a refusal before it started nothing.
+  currentUntrackedLaunch()?.arm?.();
   const { listModels, configGet = async () => ({}), listSnapshots = () => [] } = deps;
   // listRoutableModels defaults its `models` argument to the REAL opencode.mjs
   // listModels whenever it is handed `undefined` — so passing an absent reader
@@ -5211,7 +5213,7 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
         completionMessageId: tracked.operation.resultMessageId, createdAt: now(), startedAt: now() };
       jobs.push(reservation);
       await save(jobs);
-    }
+    } else currentUntrackedLaunch()?.beginLaunch?.();
     // An agent with isolation "none" works read-only in the parent's own folder: no worktree is made at all.
     const readOnly = input?.isolation === "none";
     const wt = readOnly
