@@ -53,7 +53,7 @@ Agents grouping and a box that sends no `projects` (older box) keep today's rows
 
 ## 4. Request outcome (data contract)
 
-Input: ONE read, `requests:list {projectSlug:null, limit:50}` (the 50 newest requests box-wide, the most the box allows in a page; no paging, no "load more"). Loading, unsupported, failed or stale reads draw nothing extra and add no banner; Fleet itself is complete without them.
+Input: ONE read, `requests:list {projectSlug:null, limit:50}` (the 50 newest requests box-wide, the most the box allows in a page; no paging, no "load more"), made only while the Projects view is showing (the Agents view makes none). Loading, unsupported, failed or stale reads draw nothing extra and add no banner; Fleet itself is complete without them. Because only the newest 50 are read, a project whose latest answer is older than 49 other requests shows no outcome: accepted, and the page never pages to find one.
 
 Pure function `selectProjectOutcomes({ rows, now, slugs, summaries })` in `src/renderer/agents/fleetOutcomes.ts` returns `Map<projectSlug, Outcome>`, at most one per project:
 
@@ -120,4 +120,4 @@ A8. Chat: no request card/status; background cards, results, questions, replies 
 
 ## 8. Audit fixture (no live data)
 
-`src/renderer/agents/fleetAudit.fixture.ts` generates a synthetic box matching the measured shape: 10 projects with stored summaries (3 with a decision or running work get blocks, the rest are Quiet), N requests (50, or 500) over 4 scopes (Box + 3 projects) with 12 of the first 20 in the Box scope, mixed states and text quality (plain, Markdown, retry chatter, stale, duplicated by summary), and 2 pending decisions. All names and text are invented; nothing is read from the live box. The same fixture drives the Vitest acceptance test and the before/after captures (`scripts/visual/fleet-audit.mjs`, wide 1280 and narrow 640, light and dark).
+`src/renderer/agents/fleetAudit.fixture.mjs` (plain ESM, so the Vitest test, the demo state and the capture script share it) generates a synthetic box matching the measured shape: 10 projects with stored summaries (3 with a decision or running work get blocks, the rest are Quiet), N requests (50, or 500) over 4 scopes (Box + 3 projects) with 12 of the first 20 in the Box scope, mixed states and text quality (plain, Markdown, retry chatter, stale, duplicated by summary), and 2 pending decisions. All names and text are invented; nothing is read from the live box. The same fixture drives the Vitest acceptance test and the before/after captures (`scripts/visual/fleet-audit.mjs`, wide 1280 and narrow 640, light and dark).
