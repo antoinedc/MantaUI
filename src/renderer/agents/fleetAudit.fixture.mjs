@@ -38,8 +38,8 @@ export function auditTasks(now = AUDIT_NOW) {
     asOf: now,
     running: [
       run("job-a1", "Fixing the booking review", "dev", "alder", "Alder", 18),
-      run("job-a2", "Checking quote rules", "reviewer", "alder", "Alder", 9),
-      run("job-c1", "Migrating nightly imports", "ops", "cedar", "Cedar", 12),
+      run("job-a2", "Checking quote rules", "seo", "alder", "Alder", 9),
+      run("job-c1", "Migrating nightly imports", "sales", "cedar", "Cedar", 12),
     ],
     ended: [],
     cap: 10,
@@ -76,7 +76,7 @@ export function auditTasks(now = AUDIT_NOW) {
 /** @returns {NeedsYou} */
 export function auditNeeds(now = AUDIT_NOW) {
   const review = (jobId, project, name, agentSlug, minutes) => ({ jobId, agentSlug, project, name, finishedAt: now - minutes * MIN, filesChanged: 0, branch: null, resultText: "", reason: "Needs a decision", endedBlocked: true });
-  return { questions: [], changes: [], changeProjects: {}, reviews: [review("r-alder", "alder", AUDIT_DECISIONS.alder, "dev", 12), review("r-birch", "birch", AUDIT_DECISIONS.birch, "analyst", 2)], count: 2 };
+  return { questions: [], changes: [], changeProjects: {}, reviews: [review("r-alder", "alder", AUDIT_DECISIONS.alder, "dev", 12), review("r-birch", "birch", AUDIT_DECISIONS.birch, "sales", 2)], count: 2 };
 }
 
 const artifact = (id, kind, label, mime, over = {}) => ({ id, producer: {}, kind, label, mime, size: 1200, sha256: id.padEnd(64, "a").slice(0, 64), expiresAt: null, availability: "available", checkedAt: null, ...over });
