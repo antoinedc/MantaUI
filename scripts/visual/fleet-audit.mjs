@@ -14,10 +14,10 @@
  */
 
 import { chromium } from "playwright";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { LAUNCH_OPTIONS, RENDERER_DIR, ROOT, preparePage, startStaticServer } from "./harness.mjs";
-import { AUDIT_CAPABILITIES, AUDIT_NOW, HISTORICAL_MARKER, auditRequestRead, auditRequests } from "../../src/renderer/agents/fleetAudit.fixture.mjs";
+import { AUDIT_CAPABILITIES, HISTORICAL_MARKER, auditRequestRead, auditRequests } from "../../src/renderer/agents/fleetAudit.fixture.mjs";
 
 const args = process.argv.slice(2);
 const flag = (name, fallback) => {
@@ -34,7 +34,10 @@ const VIEWPORTS = [
 ];
 
 mkdirSync(OUT, { recursive: true });
-const rows = auditRequests({ requests: REQUESTS, now: AUDIT_NOW });
+// The demo pins the renderer's clock to the fixture anchor (main.tsx: pinDemoClock(DEMO_T0)); the request rows are drawn against the same instant.
+const T0 = Number(readFileSync(join(ROOT, "src/renderer/api/demoFixture.ts"), "utf8").match(/DEMO_T0 = ([\d_]+)/)?.[1]?.replaceAll("_", ""));
+if (!Number.isFinite(T0)) throw new Error("couldn't read DEMO_T0 from demoFixture.ts");
+const rows = auditRequests({ requests: REQUESTS, now: T0 });
 
 /** Answers every call the page makes to the pretend box; refuses anything it doesn't know so nothing is silently invented. */
 async function answerBox(route) {
@@ -43,7 +46,7 @@ async function answerBox(route) {
   const input = JSON.parse(route.request().postData() ?? "{}").args?.[0] ?? {};
   const result =
     channel === "requests:capabilities" ? AUDIT_CAPABILITIES
-    : channel === "requests:list" ? auditRequestRead(rows, { limit: input.limit ?? 20, now: AUDIT_NOW })
+    : channel === "requests:list" ? auditRequestRead(rows, { limit: input.limit ?? 20, now: T0 })
     : null;
   if (!result) return route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ error: `unknown rpc channel ${channel}` }) });
   return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result }) });
@@ -81,12 +84,13 @@ try {
     for (const vp of VIEWPORTS) {
       const context = await browser.newContext({ viewport: { width: vp.width, height: vp.height }, colorScheme: scheme });
       const page = await context.newPage();
-      await page.clock.setFixedTime(AUDIT_NOW);
       await page.addInitScript(([box]) => {
         localStorage.setItem("manta_server", box);
         localStorage.setItem("manta_token", "audit-token");
       }, [BOX]);
       await page.route(`${BOX}/**`, answerBox);
+      page.on("pageerror", (e) => process.stderr.write(`[pageerror] ${e.message}\n`));
+      try {
       await preparePage(page, {
         url: `${baseURL}/app/index.html?demo&state=agents&scenario=audit&desktop`,
         readySelector: '[data-screen="session"]',
@@ -100,6 +104,12 @@ try {
           await p.mouse.move(0, 0);
         },
       });
+      } catch (e) {
+        // leave what the page looked like, so a failed capture can be read instead of guessed at
+        await page.screenshot({ path: join(OUT, `debug-${LABEL}-${vp.id}-${scheme}.png`) }).catch(() => {});
+        writeFileSync(join(OUT, `debug-${LABEL}-${vp.id}-${scheme}.txt`), await page.evaluate(() => document.body.innerText).catch(() => ""));
+        throw e;
+      }
       const metrics = await page.evaluate(`(${measure.toString().replace("__MARKER__", HISTORICAL_MARKER)})()`);
       const file = `${LABEL}-${REQUESTS}-${vp.id}-${scheme}.png`;
       await page.locator(".manta-agents-fleet").screenshot({ path: join(OUT, file) });
