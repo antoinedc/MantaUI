@@ -218,6 +218,9 @@ async function activeRemove(sid, { activeStore }) {
  * @param {Function} [a.deps.resolveModel]  async ({taskClass,tier,meta,configGet}) -> model|null
  * @param {Function} [a.deps.configGet]  async () -> AppConfig (for model routing)
  * @param {Function} [a.deps.validate]  async (result) => bool — structured-output check; triggers the cascade
+ * @param {{take: Function, remainingMs: Function}} [a.deps.dispatchGate]  a caller's allowance for a batch of runs: `take()` → `{ok}|{ok:false, reason}` is asked right
+ *   before EVERY model dispatch (the failover and the tier escalation included) and a refusal ends the run `{ok:false, code:"allowance", reason}` with no model
+ *   call; `remainingMs()` bounds the wait of a call that is dispatched. Absent → no allowance.
  * @param {Function} [a.deps.reportCost]  async ({taskClass,tier,model,tokens}) => void — BET-1388 metering
  *   hook; every run reports its estimated token cost (default no-op). The caller wires it to the budget.
  * @returns {Promise<{text:string, taskClass:string, tier:string}>}
@@ -400,6 +403,15 @@ async function runOnce({ taskClass, meta, tier, context, directory, deps, operat
   // model call. A null model is the box default, resolved by the injected resolver so the preflight sees the billed one.
   const refusal = await runPreflight({ preflight: deps.preflight, resolveDefaultModel: deps.resolveDefaultModel, taskClass, tier, model });
   if (refusal) return { ok: false, code: "budget", reason: refusal, taskClass, tier };
+  // The caller's own allowance (a call count and a deadline for a whole batch of runs), taken at the dispatch itself, after the budget said yes: a retry
+  // is a dispatch like any other, and what is dispatched may not wait longer than the time that is left.
+  let waitMs = meta.timeoutMs;
+  if (deps.dispatchGate) {
+    const taken = deps.dispatchGate.take();
+    if (!taken?.ok) return { ok: false, code: "allowance", reason: taken?.reason, taskClass, tier };
+    const left = deps.dispatchGate.remainingMs();
+    waitMs = waitMs ? Math.min(waitMs, left) : left;
+  }
   const instruction = assembleContext(context, { taskClass, classes: deps.taskClasses });
 
   let sid = null;
@@ -438,11 +450,11 @@ async function runOnce({ taskClass, meta, tier, context, directory, deps, operat
         ...(meta.denyTools === true ? { denyTools: true } : {}),
         // Per-class wait (only classes that declare one; the others keep the
         // primitive's own default).
-        ...(meta.timeoutMs
+        ...(waitMs != null
           ? {
-            timeoutMs: meta.timeoutMs,
+            timeoutMs: waitMs,
             pollIntervalMs: EPHEMERAL_POLL_INTERVAL_MS,
-            maxAttempts: Math.ceil(meta.timeoutMs / EPHEMERAL_POLL_INTERVAL_MS),
+            maxAttempts: deps.dispatchGate ? Math.max(1, Math.floor(waitMs / EPHEMERAL_POLL_INTERVAL_MS)) : Math.ceil(waitMs / EPHEMERAL_POLL_INTERVAL_MS),
           }
           : {}),
         // §4.1: the operation record's label must match the `operation` reported to `onOperation`

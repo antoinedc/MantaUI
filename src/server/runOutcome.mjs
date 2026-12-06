@@ -21,6 +21,9 @@ const CODES = new Set([
   // Background work budget (spec 2026-11-17 §17.2): the preflight refused the call before any model was
   // spent. A local verdict — never evidence against a provider, so no failover and no escalation.
   "budget",
+  // A caller's own allowance for one batch of runs (deps.dispatchGate: a call count and a deadline) is used up: refused before any model was spent.
+  // Local, like the budget: no failover and no escalation.
+  "allowance",
 ]);
 
 // §4.5 status buckets → the W3 code. Unclassifiable statuses (none/400 etc.)

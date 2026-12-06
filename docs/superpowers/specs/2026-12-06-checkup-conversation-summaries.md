@@ -26,32 +26,35 @@ background-job children), sessions Manta created for itself (`isMarkedInternal`:
 knowledge curator/trial sessions (`sessionExclusion`), the child session of any task record (`childSessionID`), the Architect's own conversations (its home
 folder), and an earlier part of a handoff chain (the live end stands for the conversation). Conversations with no message the user typed are skipped.
 
-## The summary (pinned shape, `v: 1`)
+## The summary (pinned shape, `v: 2`)
 
 ```
-{ v: 1,
+{ v: 2,
   day:         "2026-12-04",                  // local day of the conversation's last activity
-  kind:        "review pull request",         // the kind of work: verb + kind, 2-4 generic words (briefLabel `validateLabel`)
-  by:          "chat" | "agent" | "handoff",  // chat = the user and Manta alone; agent = in an agent's own conversation; handoff = Manta handed tasks to agents
+  kind:        "review code",                 // the kind of work: the fixed wording of ONE id of the closed list (checkupVocabulary.mjs)
+  by:          "chat" | "agent" | "handoff" | "unknown",  // chat = the user and Manta alone; agent = in an agent's own conversation; handoff = Manta handed tasks to agents; unknown = the task records of that time are gone
   agents:      ["dev"],                       // slugs: the agent whose conversation it is, or the agents that took tasks from it (server facts, not the model's)
-  teammateOwned: true | false,                // by !== "chat"
-  corrections: ["wants smaller steps"],       // 0-3 abstract statements of what the user corrected or redirected
+  teammateOwned: true | false | null,         // by "agent"/"handoff" | by "chat" | by "unknown" (counted in `unknownOwner`, never as unowned)
+  corrections: ["wants smaller steps"],       // 0-3: the fixed wording of ids of the closed list of corrections
   turns:       7 }                            // messages the user typed
 ```
-`by`, `agents`, `teammateOwned`, `day`, `turns` are computed by the server from records; the model supplies only `kind` and `corrections`.
+`by`, `agents`, `teammateOwned`, `day`, `turns` are computed by the server from records; the model supplies only a kind id and correction ids.
+**Ownership evidence.** Task records are pruned a week after they finish or beyond 50 finished tasks (`jobRetention.mjs`), so "no task record" only means "no task" for a
+conversation (and every part of its handoff chain) that began after the records are complete (`jobEvidenceStart`). An older one, or a chain part that can't be looked
+up, is `unknown` unless a surviving record or the agent's own folder shows who had it. A task of any part of the chain counts.
 Gap: "Manta itself" and "a plain chat" are the same thing in the records (every chat is led by Manta), so both are `chat`.
 
 ## Privacy (acceptance: a blocker in the previous round)
 
 - **Order.** The secret scanner (secretlint preset + the secrets-store values, `knowledge/secretScan.mjs`) and a whitespace-tolerant check of the store values
-  (a stored value matches in the text even when spaces, tabs or line breaks differ or are added) run on the RAW text of each message, before any trimming,
-  whitespace normalising or clipping. Normalising and clipping come after; a second scan runs on the clipped text the model is given. A scanner that can't run
-  drops the conversation (fails closed).
+  (a stored value matches in the text even when spaces, tabs or line breaks differ or are added) run on each message that would go to the model EXACTLY as the
+  user typed it, before any trimming, whitespace normalising or clipping. A hit drops the whole conversation (nothing is redacted and sent). A check that can't
+  run drops it too: the scanner, or a secrets store that can't be read (read strictly; unreadable is not empty). A second scan runs on the clipped text the model is given.
 - **Not the user's words:** only messages the user typed (prompt-origin record `user`) are read, and a message that is mostly pasted (`looksPasted`) is skipped.
-- **No verbatim text in a summary.** `kind` passes `validateLabel` with the conversation's text as `texts` (a word from the conversation must be a common work
-  word, never a name). A correction is one plain sentence of at most 12 words with no quote mark, backtick, digit, address or path (`riskyTokens` empty); every
-  word of it that occurs in the conversation must be a common work word; no run of 4 consecutive words may occur verbatim in the conversation. A correction that
-  fails is dropped; one that fails with the text still carrying a secret drops the whole summary.
+- **No model text in a summary.** The model's whole reply, and every string of its parsed JSON (also fields that would be discarded), is scanned as it came;
+  a hit drops the conversation. It then picks ids: `kind` must be exactly an id of the closed list of kinds and each correction exactly an id of the closed list
+  of corrections (`checkupVocabulary.mjs`); what is stored and shown is the fixed wording of the id. Anything else is discarded (a kind that isn't an id makes
+  the answer unusable; a correction that isn't one is dropped), so a quoted phrase, a name or an instruction cannot reach the store or the fact sheet.
 - **Final check.** The finished summary is scanned (scanner + tolerant check) and a summary that fails is dropped: only a count of dropped ones is kept. The
   whole `team.conversations` section is scanned once more as part of the check-up's text; a hit withholds the section (counts only).
 - The summary store (`~/.manta/agents/.checkup-summaries.json`) holds only the pinned shape, keyed by session id with the state it was made for, plus counts of
@@ -61,7 +64,7 @@ Gap: "Manta itself" and "a plain chat" are the same thing in the records (every 
 ## Cost bounds
 
 - One model call per conversation not already summarised in its current state (cache key: session id + the session's last-updated time, so a cached conversation costs no message read); at most
-  **40 calls per check-up**, 3 at a time, and a **5-minute** budget for the whole step. The newest conversations come first.
+  **40 model calls per check-up** (a retry inside the runner counts), 3 at a time, and a **5-minute** budget for the whole step, both enforced at the dispatch of each call (a call in flight is bounded by the time left). The newest conversations come first.
 - Each call is gated by the shared background budget through the existing runner (work type `agent-learning`, band fast; no new work type, so Settings →
   Background work shows no new row). A refusal stops the calls; conversations left over are counted as `budget`, never guessed.
 - Input per call: the user's messages (each at most 600 characters, 12 of them at most, newest first kept) and the first 160 characters of the assistant's
@@ -102,7 +105,7 @@ The user wants to run the check-up once by hand over the past few weeks (a first
 | Find secrets in raw text | `knowledge/secretScan.mjs` (secretlint recommended preset + secrets-store values, fails closed) | **Reused** as is. Its store check is an exact substring match, so a padded or split value slips through; a ~40-line whitespace-tolerant pass is added beside it in the new module (no dependency) |
 | Per-conversation digest | `knowledge/capture.mjs` (notes with refs per mapped session), `knowledge/corrections.mjs` (per-message classification, quotable evidence, mapped sessions, 14 days, kept in `state.sqlite`), `knowledge/condense.mjs` (backlog shrinker for capture) | **Not reused**: none produces a per-conversation structured digest. Capture and corrections write quotable notes into the shared knowledge store and cover only mapped sessions; condense feeds capture. Their `extractJson` is reused |
 | The model call and its budget | `createKnowledgeRunner` / `backgroundBudget` (`agent-learning` class: one cheap call per item, tool-less, budgeted) | **Reused**; no new work type or Settings text |
-| Generic-words-only text | `briefLabel.mjs` `validateLabel`, `briefLabelWords.mjs` vocabulary | **Reused** for `kind`; the same vocabulary and stemmer back a new `validateAbstractSentence` for corrections |
+| Generic-words-only text | `briefLabel.mjs` `validateLabel`, `briefLabelWords.mjs` vocabulary | **Not used for the summary** (an open word rule let a short echo and an invented name through); the model picks ids of a closed list (`checkupVocabulary.mjs`) |
 | "Mostly pasted" text | `agentLearning.mjs` `looksPasted`, `riskyTokens` | **Reused** |
 | Which message the user typed | prompt-origin record (`createKnowledgeIsUserAuthored`) | **Reused** |
 | Session, task and handoff-chain data | `oc.listSessions`, `delegate.loadRecordsStrict`, `handoffEngine.successorOf` | **Reused** |

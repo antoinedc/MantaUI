@@ -58,6 +58,7 @@ export function checkLookbackDays(value) {
 }
 
 const isStr = (v) => typeof v === "string" && v !== "";
+const TOO_LATE = Symbol("too late");
 
 /** The secrets-store values, read STRICTLY: a store that can't be read THROWS (it is not "no secrets"; the callers treat that as a failed check). */
 function strictSecretValues() {
@@ -148,6 +149,19 @@ export function buildSummaryPrompt(conversation) {
 }
 
 /**
+ * The `ask` of the summaries over the box's budgeted model runner: ONE call of the shared background budget, in the learning class (no work type of its
+ * own). `gate` is the check-up's dispatch gate: the runner takes it before every model dispatch (a retry included) and bounds the wait by what is left.
+ *
+ * @param {Function} runner  `createKnowledgeRunner(...)`
+ */
+export function askThroughRunner(runner) {
+  return async (prompt, gate) => {
+    const r = await runner({ taskClass: "agent-learning", context: [{ priority: 10, text: prompt }], directory: "~", deps: { dispatchGate: gate } });
+    return r && r.ok !== false ? { ok: true, text: String(r.text ?? "") } : { ok: false, code: String(r?.code ?? "run-failed") };
+  };
+}
+
+/**
  * The summaries of the last week's conversations, for the check-up's fact sheet.
  *
  * @param {object} deps
@@ -158,7 +172,8 @@ export function buildSummaryPrompt(conversation) {
  * @param {(sessionId: string) => string|null} [deps.successorOf]  the session that replaced one after a handoff
  * @param {(sessionId: string) => string[]} [deps.chainOf]       every part of a conversation continued after handoffs (the session itself when it has none)
  * @param {(directory: string) => Promise<{slug: string, architect?: boolean, lead?: boolean}|null>} deps.homeOf  the agent whose own folder this is
- * @param {(prompt: string) => Promise<{ok: true, text: string}|{ok: false, code: string}>} deps.ask  ONE budgeted model call (`code: "budget"` stops the step)
+ * @param {(prompt: string, gate: {take: () => {ok: boolean, reason?: string}, remainingMs: () => number}) => Promise<{ok: true, text: string}|{ok: false, code: string}>} deps.ask
+ *   ONE budgeted model call; it must take `gate` right before every model dispatch and not dispatch when refused (`code: "allowance"`); `code: "budget"` stops the step
  * @param {{scan: Function, redact: Function}} deps.scanner    knowledge/secretScan.mjs `createSecretScanner()`
  * @param {() => string[]} [deps.secretValues]                 the secrets-store values
  * @param {{load: Function, save: Function}} deps.store        ~/.manta/agents/.checkup-summaries.json
@@ -170,6 +185,8 @@ export function createCheckupSummaries(deps) {
   const homeOfDep = deps.homeOf ?? (async () => null);
   const secretValues = deps.secretValues ?? strictSecretValues;
   const now = deps.now ?? Date.now;
+  const callsPerWeek = deps.limits?.callsPerWeek ?? CALLS_MAX; // a test seam; production uses the constants
+  const msPerWeek = deps.limits?.msPerWeek ?? STEP_BUDGET_MS;
   const log = deps.log ?? console;
   const lock = createMutex();
 
@@ -216,9 +233,9 @@ export function createCheckupSummaries(deps) {
 
   /**
    * One conversation → `{ summary }`, `{ skip: true }` (nothing the user typed), or `{ dropped: reason, stop?: true }`.
-   * `reason`: privacy | unusable | unreadable | budget.
+   * `reason`: privacy | unusable | unreadable | budget | limit.
    */
-  async function summariseOne(session, facts) {
+  async function summariseOne(session, facts, gate) {
     let messages;
     try {
       messages = await listMessages(session.id, { limit: MESSAGES_READ_MAX });
@@ -276,13 +293,14 @@ export function createCheckupSummaries(deps) {
 
     let answer;
     try {
-      answer = await ask(buildSummaryPrompt(input));
+      answer = await ask(buildSummaryPrompt(input), gate);
     } catch (e) {
       warn(`the summary call threw: ${e?.message ?? e}`);
       return { dropped: "unusable" };
     }
     if (!answer?.ok) {
       if (answer?.code === "budget") return { dropped: "budget", stop: true };
+      if (answer?.code === "allowance") return { dropped: "limit", stop: true }; // the call or time allowance of this check-up is used up
       warn(`the summary call failed: ${String(answer?.code ?? "no answer")}`);
       return { dropped: "unusable" };
     }
@@ -404,8 +422,8 @@ export function createCheckupSummaries(deps) {
   function section({ windowDays } = {}) {
     const days = checkLookbackDays(windowDays) ?? WINDOW_DAYS;
     const weeks = Math.ceil(days / WINDOW_DAYS);
-    const callsMax = CALLS_MAX * weeks;
-    const stepBudgetMs = STEP_BUDGET_MS * weeks;
+    const callsMax = callsPerWeek * weeks;
+    const stepBudgetMs = msPerWeek * weeks;
     return lock.runExclusive(async () => {
       const t = now();
       const doc = await loadDoc();
@@ -437,35 +455,51 @@ export function createCheckupSummaries(deps) {
         todo.push({ session, at, key });
       }
 
-      const started = t;
-      let calls = 0;
-      let stopped = false;
-      const queue = [...todo];
-      const next = () => {
-        if (stopped || queue.length === 0) return null;
-        if (calls >= callsMax || now() - started > stepBudgetMs) return null;
-        calls++;
-        return queue.shift();
+      // The allowance is enforced where a model call is MADE, not where a conversation is picked up: the gate is taken by the runner right before every
+      // dispatch (a retry inside the runner takes it again), refuses once `callsMax` calls were made or the deadline has passed, and says how much time is
+      // left so a call in flight is bounded by it. A read that was slow, or a call that never returns, can't carry the step past its deadline either.
+      const deadline = t + stepBudgetMs;
+      let dispatched = 0;
+      const gate = {
+        take() {
+          if (now() >= deadline) return { ok: false, reason: "time" };
+          if (dispatched >= callsMax) return { ok: false, reason: "count" };
+          dispatched++;
+          return { ok: true };
+        },
+        remainingMs: () => Math.max(0, deadline - now()),
       };
+      let stopped = null; // "budget" | "limit": why the rest isn't started
+      const queue = [...todo];
+      const next = () => (stopped || queue.length === 0 || now() >= deadline ? null : queue.shift());
       const results = new Map();
       const worker = async () => {
         for (let item = next(); item; item = next()) {
+          const work = (async () => summariseOne(item.session, await factsOf(item.session, jobList, homeOf, byId, evidenceFrom), gate))();
+          work.catch(() => {}); // an abandoned one (past the deadline) may still fail later: nobody is waiting for it
+          let timer;
+          const late = new Promise((resolve) => {
+            timer = setTimeout(resolve, gate.remainingMs(), TOO_LATE);
+          });
           let r;
           try {
-            r = await summariseOne(item.session, await factsOf(item.session, jobList, homeOf, byId, evidenceFrom));
+            r = await Promise.race([work, late]);
+            if (r === TOO_LATE) r = { dropped: "limit", stop: true };
           } catch (e) {
             warn(`a conversation couldn't be summarised: ${e?.message ?? e}`);
             r = { dropped: "unusable" };
+          } finally {
+            clearTimeout(timer);
           }
-          if (r.stop) stopped = true;
+          if (r.stop) stopped ??= r.dropped === "budget" ? "budget" : "limit";
           results.set(item.session.id, { item, r });
         }
       };
       await Promise.all(Array.from({ length: Math.min(CONCURRENCY, todo.length) }, worker));
 
-      // what was not reached: the budget said no, or the caps did
+      // what was not reached: the budget said no, or the allowance of this check-up ran out
       const leftover = todo.length - results.size;
-      if (leftover > 0) omitted[stopped ? "budget" : "limit"] += leftover;
+      if (leftover > 0) omitted[stopped === "budget" ? "budget" : "limit"] += leftover;
 
       let changed = false;
       for (const { item, r } of results.values()) {
@@ -476,8 +510,8 @@ export function createCheckupSummaries(deps) {
           doc.entries[item.session.id] = { key: item.key, at: t, summary: r.summary };
           done.push({ at: item.at, summary: r.summary });
           changed = true;
-        } else if (r.dropped === "budget") {
-          omitted.budget++; // not remembered: asked again when the budget allows
+        } else if (r.dropped === "budget" || r.dropped === "limit") {
+          omitted[r.dropped]++; // not remembered: asked again when the budget or the allowance of the next check-up allows
         } else if (r.dropped) {
           omitted[r.dropped]++;
           if (r.dropped !== "unreadable") {

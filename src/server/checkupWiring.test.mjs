@@ -59,7 +59,7 @@ test("the agents engine is given the conversation summariser, built over the sec
   assert.ok(summaries, "createCheckupSummaries({ … }) must exist in index.mjs");
   const text = summaries.getText(source);
   assert.match(text, /scanner: trialScanner/, "the raw text is cleaned by the one secret scanner");
-  assert.match(text, /taskClass: "agent-learning"/, "the call is gated by the shared background budget through the existing class");
+  assert.match(text, /ask: askThroughRunner\(knowledgeRunner\)/, "the call goes through the budgeted runner, with the check-up's dispatch gate");
   for (const dep of ["listSessions", "listMessages", "isUserAuthored", "listJobs", "successorOf", "chainOf", "homeOf", "store"]) {
     assert.ok(summaries.properties.some((p) => p.name?.getText(source) === dep), `${dep} is wired`);
   }

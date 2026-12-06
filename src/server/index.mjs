@@ -240,7 +240,7 @@ import { createAgentsEngine } from "./agents.mjs";
 import { createAgentTrials, projectCheckoutCandidates, TRIAL_PROGRESS_PREFIX, trialScratchRoot } from "./agentTrials.mjs";
 import { createAgentLearning, createLearningStore, createUserCommitReader } from "./agentLearning.mjs";
 import { createHandoffClusters, createClusterStore } from "./handoffClusters.mjs";
-import { createCheckupSummaries } from "./checkupSummaries.mjs";
+import { createCheckupSummaries, askThroughRunner } from "./checkupSummaries.mjs";
 import { checkLearnedRule } from "./agentScriptReview.mjs";
 import { gradeRun } from "./agentTrialGrader.mjs";
 import { createCheckModelResolver } from "./checkModel.mjs";
@@ -2637,10 +2637,7 @@ const checkupSummaries = createCheckupSummaries({
   successorOf: (sid) => handoffEngine.successorOf(sid),
   chainOf: (sid) => handoffEngine.chainOf(sid), // a task of an earlier part of a continued conversation is evidence of who had it
   homeOf: (directory) => agentsEngine.homeOwnerOf(directory),
-  ask: async (prompt) => {
-    const r = await knowledgeRunner({ taskClass: "agent-learning", context: [{ priority: 10, text: prompt }], directory: "~" });
-    return r && r.ok !== false ? { ok: true, text: String(r.text ?? "") } : { ok: false, code: String(r?.code ?? "run-failed") };
-  },
+  ask: askThroughRunner(knowledgeRunner),
   scanner: trialScanner,
   store: createClusterStore({ path: statePath("agents", ".checkup-summaries.json") }),
 });

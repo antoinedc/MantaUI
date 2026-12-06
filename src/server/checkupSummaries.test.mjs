@@ -69,7 +69,13 @@ function world({ sessions = [], messages = {}, jobs = [], homes = {}, successors
       successorOf: (id) => successors[id] ?? null,
       chainOf: (id) => chains[id] ?? [id],
       homeOf: async (dir) => homes[dir] ?? null,
-      ask: async (prompt) => (w.asked.push(prompt), w.ask(prompt)),
+      // the protocol of the production `ask`: the dispatch gate is taken once per model call, right before it, and a refusal ends the call
+      ask: async (prompt, gate) => {
+        const g = gate.take();
+        if (!g.ok) return { ok: false, code: "allowance", reason: g.reason };
+        w.asked.push(prompt);
+        return w.ask(prompt);
+      },
       scanner: w.scanner,
       secretValues: () => secretValues,
       store: w.store,
@@ -593,6 +599,40 @@ test("the lookback is a whole number of days from 7 to 35: anything else is refu
   assert.equal(checkLookbackDays(7), 7);
   assert.equal(checkLookbackDays(35), 35);
   for (const bad of [6, 36, 0, -7, 10.5, "28", NaN, Infinity, null, {}]) assert.throws(() => checkLookbackDays(bad), /whole number of days from 7 to 35/, String(bad));
+});
+
+test("the 5 minutes are enforced where the call is made: a slow read that ends after the deadline makes no call, and a call that never returns doesn't hold the step", async () => {
+  // a read that takes longer than the whole allowance
+  let t = NOW;
+  const slow = world();
+  for (let i = 0; i < 5; i++) add(slow, chat(`s${i}`, ["review the pull request"], { time: { created: NOW - DAY, updated: NOW - DAY + i * 1000 } }));
+  const read = slow.make({
+    now: () => t,
+    listMessages: async (id) => {
+      t += 6 * 60_000;
+      return slow.messages[id];
+    },
+  });
+  const out = await read.section();
+  assert.equal(slow.asked.length, 0, "the deadline had passed by the time any read finished: no call");
+  assert.equal(out.omitted.limit, 5);
+  assert.equal(out.summarised, 0);
+  assert.equal(slow.stored, null, "a conversation that wasn't reached is not remembered as dropped");
+
+  // a model call that never returns: the step ends at its own deadline and counts that conversation as not reached
+  const hang = world({ ask: () => new Promise(() => {}) });
+  add(hang, chat("s-hang", ["review the pull request"]));
+  const started = Date.now();
+  const hung = await hang.make({ limits: { msPerWeek: 50 } }).section();
+  assert.ok(Date.now() - started < 2000, "returned without waiting for the call");
+  assert.equal(hung.omitted.limit, 1);
+  assert.equal(hang.stored, null);
+
+  // a read that never returns, likewise
+  const stuck = world();
+  add(stuck, chat("s-stuck", ["review the pull request"]));
+  const res = await stuck.make({ limits: { msPerWeek: 50 }, listMessages: () => new Promise(() => {}) }).section();
+  assert.equal(res.omitted.limit, 1);
 });
 
 test("a conversation that can't be read is counted and tried again next time; a store that can't be read refuses the whole section", async () => {
