@@ -2646,8 +2646,8 @@ const checkupSummaries = createCheckupSummaries({
 // The independent checks (script, routine change, learned rule) ask the router for a strength over the models ticked in Settings → Subagents
 const resolveCheckModel = createCheckModelResolver({ resolveForClass: (taskClass, opts) => resolveModelForClass(taskClass, { configGet: () => local.configGet(), ...opts }) });
 const agentsEngine = createAgentsEngine({
-  checkupSummaries,
   handoffClusters,
+  checkupSummaries,
   requestDelivery: requestDeliveryBridge,
   successorOf: (sid) => handoffEngine.successorOf(sid), // a conversation continued after a handoff is one entry in its agent's list
   chainOf: (sid) => handoffEngine.chainOf(sid), // … and deleting it deletes every part of the chain

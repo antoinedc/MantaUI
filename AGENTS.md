@@ -4417,8 +4417,8 @@ Spec `docs/superpowers/specs/2026-11-27-architect-v2.md` §5; deferred bits in `
   after the seat brief of every dispatch, handoff and Architect round. The Architect's context lists a named agent's rules with their ids; a proposal folds one
   into the instructions with `replaces: "lr_<id>"` and the same change retires it.
 - **Weekly check-up** (`fleet-checkup`, the second internal routine kind in `routines.mjs`; its routine reaches the agents engine through the `agents` hooks index.mjs gives the routines engine — `refresh`, `checkup`, `checkupHighlights` — and `src/server/checkupWiring.test.mjs` fails if one goes missing, which is what made every run fail with "isn't available on this box yet"; made by `reconcileRefresh` once the Architect exists, tombstoned in
-  `.fleet.json` `checkup`). `agents.checkup()` builds the fact sheet (`factSheet()` + `agentCheckup.mjs`: server counts, no model; it includes `team.repeatedWork`, the kinds of work handed to Dev again and again, see "Repeated work is a check-up fact") and starts the Architect's round
-  stamped `mode: "routine"`; routine rounds (refresh too) release by the user's "Change an agent" level through `decideRelease` ONLY after an independent
+  `.fleet.json` `checkup`). `agents.checkup()` builds the fact sheet (`factSheet()` + `agentCheckup.mjs`: server counts; it includes `team.conversations`, see "The check-up reads short summaries of the week's conversations", and `team.repeatedWork`, the kinds of work handed to Dev again and again, see "Repeated work is a check-up fact") and starts the Architect's round
+  stamped `mode: "checkup"` (the monthly refresh's is `routine`); routine rounds release by the user's "Change an agent" level through `decideRelease` (the check-up's own never do: they always wait for a click) ONLY after an independent
   tool-less change review (`reviewRoutineChange`: the instruction diff and every changed skill text vs. the round's stated purpose; flagged →
   `change-flagged`, failed → `change-unchecked`, no verdict → held), with the same exceptions (lead, core, raised isolation, an unfinished round, a script
   review that flagged or couldn't run). A routine create waits for a click (`routine-create`); an `lr_` fold retires the rule only when that review
@@ -4618,6 +4618,25 @@ Dev already owns. Do not bring back an offer, a card, an `agents:suggestion*` ch
   lowercase words only, a known verb first, 2–4 words, a word that is also in the task's brief must be a COMMON word; then the research layer's outside-query check
   (`screen`) must pass. Rejected = not counted. A new generic word the list lacks is added to `briefLabelWords.mjs`.
 - Tests: `briefLabel.test.mjs`, `handoffClusters.test.mjs`, `agentsHandoffClusters.test.mjs` (the handoff seam, AC-4.2b), `agentsCheckup.test.mjs` (the fact in the sheet).
+
+## The check-up reads short summaries of the week's conversations (`src/server/checkupSummaries.mjs`)
+
+Spec `docs/superpowers/specs/2026-12-06-checkup-conversation-summaries.md`. The weekly check-up's fact sheet carries `team.conversations`: one short summary per conversation of the last 7 days
+(all projects), so the Architect can see recurring work nobody owns and corrections the user keeps making. It **suggests only**.
+
+- **Shape (pinned, `v: 1`):** `{day, kind, by: "chat"|"agent"|"handoff", agents[], teammateOwned, corrections[0-3], turns}`. `by`, `agents`, `teammateOwned`, `day`, `turns` are server facts (the agent whose own folder it ran in,
+  else the agents that took tasks from it, the Architect excluded); the model supplies only `kind` and `corrections`. "Manta itself" and "plain chat" are the same in the records, both `chat`.
+- **Read:** top-level sessions updated in the last 7 days, never the Architect's conversations, internal/trial/helper sessions, routine runs, curator sessions, subagent or job children, an earlier part of a handoff chain. Only messages the user
+  typed (prompt-origin `user`) and not mostly pasted. **Cached per conversation state** (session id + its `time.updated`) in `~/.manta/agents/.checkup-summaries.json` (pinned shape + counts of dropped ones, no text; 21 days; an unreadable file
+  refuses the whole section). At most 40 calls per check-up, 3 at a time, 5 minutes; each call goes through `knowledgeRunner` as the **`agent-learning`** class (no new work type or Settings row; the wiring test pins that). A budget refusal stops the step and
+  is not remembered.
+- **PRIVACY ORDER — do not reorder:** the secret scanner (secretlint + secrets-store values) and the whitespace-tolerant store-value check (`storeValueRanges`: the exact-substring check misses a padded or re-spaced passphrase) run on the RAW
+  message text, THEN whitespace is normalised and the text clipped, then the model's input is scanned again; the model's answer is cut to `kind` (must pass `validateLabel` against the raw conversation words) and corrections
+  (`validateAbstractSentence`: plain words, no quote/digit/path, conversation words must be common work words, no 4-word run copied); the finished summary is scanned; the whole section is scanned again before the prompt (a hit withholds it:
+  counts only). A scanner that can't run drops the conversation. `omitted` in the section says how many were left out and why (`privacy`, `unusable`, `unreadable`, `budget`, `limit`).
+- **Suggestions only:** the check-up round is stamped `architect.mode: "checkup"` (`architectModeOf` in delegate.mjs); `decideRelease` holds everything it proposes for a click at every level (reason `checkup`, on the existing card),
+  after the same change review a refresh gets (`isRoutineMode` covers both). Retiring or adding an agent stays a recommendation in the report.
+- Tests: `checkupSummaries.test.mjs`, `agentsCheckupConversations.test.mjs` (the fake token + padded passphrase, end to end), `agentCheckup.test.mjs` (bound), `agentsArchitect.test.mjs` (the hold), `checkupWiring.test.mjs`.
 
 ## Research layer — sources in Settings, one outside-query check, the base block (slices 1–2)
 
