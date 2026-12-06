@@ -4438,7 +4438,9 @@ async function submitCommand(job, deps, { reconciled = false, undo = {} } = {}) 
       } else if (reconciled && delegate && !job.launch.restore && !e?.pinRefused) {
         await finishV2Job(job, "failed", `could not start: ${String(e?.message ?? e)}`, deps);
       } else {
-        await rollbackLaunch(job, deps);
+        // A refused opening prompt admitted nothing: once the child, window, worktree and record are all taken back, the request's
+        // operation never started (see `settleRefusedLaunch`).
+        settleRefusedLaunch(job, String(e?.message ?? e), await rollbackLaunch(job, deps));
       }
       return { ok: false, error: String(e?.message ?? e) };
     }
@@ -5684,11 +5686,15 @@ async function launchDelegate(job, deps) {
  * exists), the window, the worktree and the record — or, for a resume, just put the
  * paused job back exactly as it was (its old window was never closed).
  */
+// Resolves `true` when everything the launch made was taken back (a failed session delete or worktree removal leaves a leftover and
+// answers `false`), so a caller never reports a launch as never started while a trace of it may remain.
 async function rollbackDelegateLaunch(job, deps, { childExists = true } = {}) {
+  let complete = true;
   if (childExists && deps.deleteSession && job.childSessionID) {
     try {
       await deps.deleteSession(job.childSessionID);
     } catch (e) {
+      complete = false;
       console.warn(`[delegate] deleting the child of ${job.id} failed:`, e?.message ?? e);
     }
   }
@@ -5696,16 +5702,26 @@ async function rollbackDelegateLaunch(job, deps, { childExists = true } = {}) {
   const restore = job.launch?.restore;
   if (restore) {
     await patchJob(job.id, { ...restore, launch: restore.launch ?? null }, deps);
-    return;
+    return complete;
   }
   if (job.worktree && deps.gitRemoveWorktree) {
     try {
       await deps.gitRemoveWorktree({ path: job.worktree, force: false });
     } catch (e) {
+      complete = false;
       console.warn(`[delegate] removing the worktree of ${job.id} failed:`, e?.message ?? e);
     }
   }
   await removeJobRecord(job.id, deps);
+  return complete;
+}
+
+// A request-bound first launch that was definitely refused and COMPLETELY undone (child, window, worktree, record) sent no prompt: its
+// request operation never started, and retrying it by its id may start it once. Left as it was, the refusal read as "couldn't confirm
+// this started" for good. An incomplete undo, or a resume (which restores its paused job instead), stays unconfirmed. The ticket exists
+// only inside the live launch call, never in a reconcile.
+function settleRefusedLaunch(job, message, undone) {
+  if (undone === true && !job.launch?.restore) currentRequestLaunch()?.abandonLaunch({ reason: message, tracking: false });
 }
 
 // A launch that can't go on. Called synchronously by the launch that was refused
@@ -5717,11 +5733,7 @@ async function abandonLaunch(job, message, deps, { childExists = true, reconcile
     await finishV2Job(job, "failed", `could not start: ${message}`, deps);
     return;
   }
-  await rollbackDelegateLaunch(job, deps, { childExists });
-  // A request-bound first launch that was definitely refused and fully undone (child, window, worktree, record) sent no prompt:
-  // its request operation never started. Left as it was, the refusal read as "couldn't confirm this started" for good.
-  // (a resume restores its paused job instead; the ticket exists only inside the live launch call, never in a reconcile)
-  if (!job.launch?.restore) currentRequestLaunch()?.abandonLaunch({ reason: message, tracking: false });
+  settleRefusedLaunch(job, message, await rollbackDelegateLaunch(job, deps, { childExists }));
 }
 
 /**

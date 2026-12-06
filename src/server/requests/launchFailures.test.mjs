@@ -38,11 +38,11 @@ async function world(t, { links = false } = {}) {
     gitAddWorktree: async (a) => (hooks.gitAddWorktree ?? addWorktree)(a),
     gitRemoveWorktree: async () => ({ removed: true }),
     createChildSession: async (input) => (hooks.createChildSession ?? createChild)(input),
-    deleteSession: async (id) => { sessions.delete(id); },
+    deleteSession: async (id) => (hooks.deleteSession ?? (async () => { sessions.delete(id); }))(id),
     moveSession: async (id, directory) => { sessions.get(id).directory = directory; },
     readSession: async (id) => sessions.has(id) ? { state: "found", session: sessions.get(id) } : { state: "missing" },
     listActiveIds: async () => [], listChildSessions: async () => [], listInbox: async () => [],
-    sendChildPrompt: async (input) => { messages.set(input.sessionId, []); },
+    sendChildPrompt: async (input) => (hooks.sendChildPrompt ?? (async () => { messages.set(input.sessionId, []); }))(input),
     newWindow: async (a) => (hooks.newWindow ?? (async () => ({ windowIndex: ++seq })))(a), stampOwner: async () => {},
     listMessages: async (id) => messages.get(id) ?? [], clearProgress: async () => {},
     postSynthetic: async (sid, body) => { posted.push({ sid, body }); }, killWindow: async () => {}, getWindowOption: async () => "job",
@@ -65,7 +65,7 @@ async function world(t, { links = false } = {}) {
   };
   const startJob = (extra = {}) => async (input) => delegate.startJob({ prompt: input.prompt, parentSessionID: "lead", parentDirectory: project, ...extra });
   const operations = () => store.context({ sessionId: "lead" }).operations;
-  return { root, project, store, delivery, deps, hooks, addWorktree, delegate, dispatch, startJob, operations, posted, warnings, sessions, jobs: () => jobs, setProjects: (p) => { projects = p; } };
+  return { root, project, store, delivery, deps, hooks, messages, addWorktree, delegate, dispatch, startJob, operations, posted, warnings, sessions, jobs: () => jobs, setProjects: (p) => { projects = p; } };
 }
 
 // What an older build left behind: a launch that died after writing its reservation and before binding the job.
@@ -144,6 +144,83 @@ for (const [label, hook, error] of [
   assert.equal(retried.status, "started", JSON.stringify(retried));
   assert.equal(w.jobs().length, 1);
   assert.equal(w.sessions.size, 2, "the lead and exactly one child");
+});
+
+// The opening prompt is the last step of a launch. A DEFINITE refusal of it (a 400) proves nothing was admitted; once the child, window,
+// worktree and record are all taken back the request's operation never started, and retrying it by its id starts the work exactly once.
+test("an opening prompt refused (400) after a full undo says it never started, and a retry by operation id starts it exactly once", async (t) => {
+  const w = await world(t);
+  const sends = [];
+  let refuse = true;
+  w.hooks.sendChildPrompt = async (input) => { sends.push(input.sessionId); if (refuse) throw Object.assign(new Error("prompt refused: bad request"), { status: 400 }); w.messages.set(input.sessionId, []); };
+  const res = await w.dispatch("call-1", w.startJob());
+  assert.equal(res.ok, false);
+  assert.equal(res.launchState, "never_started", JSON.stringify(res));
+  assert.notEqual(res.code, "START_UNKNOWN");
+  assert.match(res.error, /prompt refused/);
+  assert.equal(w.jobs().length, 0, "the record is gone");
+  assert.equal(w.sessions.size, 1, "the child was deleted: only the lead is left");
+  assert.deepEqual(w.operations().map((o) => o.status), ["never_started"]);
+  const opId = res.operationId;
+  assert.ok(opId);
+  refuse = false;
+  const retried = await w.dispatch("call-2", w.startJob(), { resumeOperationId: opId });
+  assert.equal(retried.status, "started", JSON.stringify(retried));
+  assert.equal(w.jobs().length, 1, "exactly one job");
+  assert.equal(w.sessions.size, 2, "the lead and exactly one child");
+  assert.equal(sends.length, 2, "one refused prompt, one admitted prompt");
+  assert.deepEqual(w.operations().map((o) => o.status), ["started"]);
+  // a second retry replays the started operation and never launches again
+  const again = await w.dispatch("call-3", w.startJob(), { resumeOperationId: opId });
+  assert.equal(again.operationId, opId);
+  assert.equal(w.jobs().length, 1);
+  assert.equal(sends.length, 2);
+});
+
+test("an opening prompt refused (400) whose undo could not delete the child is NOT called never started", async (t) => {
+  const w = await world(t);
+  w.hooks.sendChildPrompt = async () => { throw Object.assign(new Error("prompt refused: bad request"), { status: 400 }); };
+  w.hooks.deleteSession = async () => { throw new Error("opencode is not answering"); };
+  const res = await w.dispatch("call-1", w.startJob());
+  assert.equal(res.ok, false);
+  assert.equal(res.code, "START_UNKNOWN", JSON.stringify(res));
+  assert.deepEqual(w.operations().map((o) => o.status), ["unknown"]);
+});
+
+// Reconciling an operation an earlier build left unknown settles it as never started: the stored reply says so as well, so the
+// same call replays "never started" and a retry by operation id may run it, once.
+test("an operation settled as never started by reconcile replays that, and a retry by operation id starts it exactly once", async (t) => {
+  const w = await world(t);
+  const gone = async () => { currentRequestLaunch().beginLaunch(); return { ok: false, error: "refused after the reservation" }; };
+  const first = await w.dispatch("call-1", gone);
+  assert.equal(first.code, "START_UNKNOWN");
+  await w.delivery.reconcile({ launch: { delegate: gone } });
+  assert.deepEqual(w.operations().map((o) => o.status), ["never_started"]);
+  const replay = await w.dispatch("call-1", gone);
+  assert.equal(replay.launchState, "never_started", JSON.stringify(replay));
+  assert.notEqual(replay.code, "START_UNKNOWN");
+  const retried = await w.dispatch("call-2", w.startJob(), { resumeOperationId: first.operationId });
+  assert.equal(retried.status, "started", JSON.stringify(retried));
+  assert.equal(w.jobs().length, 1, "exactly one job");
+  assert.equal(w.sessions.size, 2, "the lead and exactly one child");
+  assert.deepEqual(w.operations().map((o) => o.status), ["started"]);
+});
+
+test("work that was bound and later pruned with its child deleted is not called never started", async (t) => {
+  const w = await world(t);
+  w.hooks.sendChildPrompt = async () => { throw new Error("socket hang up"); };
+  const res = await w.dispatch("call-1", w.startJob());
+  assert.equal(res.code, "START_UNKNOWN", JSON.stringify(res));
+  const [job] = w.jobs();
+  assert.ok(w.delivery.journal.get("job", job.id), "the job was bound to the request");
+  // retention pruned the record and the child session was deleted
+  await w.deps.save([]);
+  w.sessions.delete(job.childSessionID);
+  assert.deepEqual(await w.delivery.reconcile({ launch: {} }), []);
+  assert.deepEqual(w.operations().map((o) => o.status), ["unknown"], "bound work stays unconfirmed");
+  const retried = await w.dispatch("call-2", w.startJob(), { resumeOperationId: res.operationId });
+  assert.equal(retried.code, "START_UNKNOWN", "and it is never replayed");
+  assert.equal(w.jobs().length, 0);
 });
 
 test("a launch whose child session failed ambiguously is still unconfirmed: the record stays and nothing is started twice", async (t) => {
