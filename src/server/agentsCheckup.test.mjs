@@ -349,6 +349,17 @@ async function countedWith(briefs) {
   return { counter, stored: () => JSON.stringify(doc) };
 }
 
+async function checkupPrompt(counter) {
+  const f = await fixture({ extra: { handoffClusters: counter } });
+  try {
+    await f.engine.init();
+    await f.engine.checkup({ runId: "run1", runSessionId: "ses_run" });
+    return f.w.startJobs[0].prompt;
+  } finally {
+    await f.cleanup();
+  }
+}
+
 test("no brief text reaches the check-up's prompt, not a credential, not a whitespace-padded passphrase, not a plain sentence; the label and the counts do", async () => {
   const briefs = [
     `Write the release notes. The key is ${TOKEN}, use it for the upload.`,
