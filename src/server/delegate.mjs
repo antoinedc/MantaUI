@@ -5718,6 +5718,10 @@ async function abandonLaunch(job, message, deps, { childExists = true, reconcile
     return;
   }
   await rollbackDelegateLaunch(job, deps, { childExists });
+  // A request-bound first launch that was definitely refused and fully undone (child, window, worktree, record) sent no prompt:
+  // its request operation never started. Left as it was, the refusal read as "couldn't confirm this started" for good.
+  // (a resume restores its paused job instead; the ticket exists only inside the live launch call, never in a reconcile)
+  if (!job.launch?.restore) currentRequestLaunch()?.abandonLaunch({ reason: message, tracking: false });
 }
 
 /**

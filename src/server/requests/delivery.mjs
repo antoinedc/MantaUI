@@ -499,6 +499,14 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
           const jobs = await readJobs(); // strict: a failed read cannot establish absence
           const job = jobs.find((j) => j.id === op.jobId && j.inputHash === journal.operationHash(op.operationId) && j.requestTracking?.operationId === op.operationId && j.childSessionID === op.childSessionId && j.launch?.messageId === op.launchMessageId);
           const [child, prompt] = await Promise.all([readChild(op.childSessionId), readPrompt(op.childSessionId, op.launchMessageId)]);
+          // No record of the job at all and a definite 404 for its session: the launch was undone (an older build left such an operation
+          // "unknown" after a refused launch took its record and session back) or died before it made anything. The job record is
+          // registered BEFORE the session, so a launch that created a session always leaves one of the two; a job that ran to its end is
+          // settled by afterJobEnded (a `terminal` entry), not left here. Nothing started, so the request may launch it again.
+          if (rec.family === "dispatch" && !jobs.some((j) => j.id === op.jobId) && child?.state === "missing" && !journal.get("terminal", op.jobId)) {
+            abandonReservation(op.operationId, "The launch was refused and undone; nothing was started");
+            continue;
+          }
           if (!job || child?.state !== "found" || prompt?.state !== "found") {
             if (op.status === "launching") store.transitionOperation(op.operationId, "unknown");
             journal.put("launch-recovery", op.operationId, { state: "unknown", jobSeen: !!job, child: child?.state ?? "unknown", prompt: prompt?.state ?? "unknown", reason: "The exact launch couldn't be confirmed; no second job or prompt was started" });
