@@ -1084,25 +1084,49 @@ export async function listSessions(directory, { signal } = {}) {
 /** Pages `listSessionsSince` will follow before it gives up: 2000 × 100 = 200 000 sessions, far beyond any 35-day window. */
 export const SESSIONS_SINCE_MAX_PAGES = 2000;
 
+/** Times one page of `listSessionsSince` is retried after a transient failure (so 4 attempts), with the delay doubling from `retryDelayMs`: 250, 500, 1000 ms. */
+const SESSIONS_SINCE_PAGE_RETRIES = 3;
+const TRANSIENT_NETWORK_CODES = new Set(["ECONNRESET", "ETIMEDOUT"]);
+
+/** A dropped connection or an opencode that answered 502/503 for a moment: worth asking the same page again. */
+function isTransientPageError(e) {
+  for (let err = e, depth = 0; err && depth < 4; err = err.cause, depth++) {
+    if (TRANSIENT_NETWORK_CODES.has(err.code) || /socket hang up/i.test(String(err.message))) return true;
+    if (err.httpStatus === 502 || err.httpStatus === 503) return true;
+  }
+  return false;
+}
+
 /**
  * Every session updated at or after `sinceMs`, newest update first, children and helper sessions included (the caller filters).
  * opencode's session list is ordered by `time.updated` (its page cursor is anchored on the last session's id and update time), so the walk
  * follows the cursor until the first session older than `sinceMs` and stops there: nothing further down can be newer. Unlike `listSessions`
  * (the 500 newest, which on a busy box is a couple of days) it covers the whole window; it THROWS when the window is not reached within
  * `SESSIONS_SINCE_MAX_PAGES` pages, never returning a silently short list. A session with no update time can't be placed and is kept.
+ * A 35-day walk is ~130 requests, so one page that hits a dropped connection (ECONNRESET, socket hang up, ETIMEDOUT) or a 502/503 is asked
+ * again from the same cursor up to `SESSIONS_SINCE_PAGE_RETRIES` times; once those are used up the error is thrown as it came.
  * @param {number} sinceMs  epoch milliseconds
- * @param {{ signal?: AbortSignal }} [opts]
+ * @param {{ signal?: AbortSignal, retryDelayMs?: number }} [opts]  `retryDelayMs`: the first retry's delay (doubles each time; default 250)
  */
-export async function listSessionsSince(sinceMs, { signal } = {}) {
+export async function listSessionsSince(sinceMs, { signal, retryDelayMs = 250 } = {}) {
   if (!Number.isFinite(sinceMs)) throw new Error("listSessionsSince: a start time is required");
   const out = [];
   let cursor = null;
   for (let page = 0; page < SESSIONS_SINCE_MAX_PAGES; page++) {
-    const body = await ocCall(
-      "listSessionsSince",
-      (c, o) => c.session.list({ limit: 100, ...(cursor ? { cursor } : { order: "desc" }) }, o),
-      { signal, onHttpError: (f) => { throw plainError("listSessionsSince", f); } },
-    );
+    let body;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        body = await ocCall(
+          "listSessionsSince",
+          (c, o) => c.session.list({ limit: 100, ...(cursor ? { cursor } : { order: "desc" }) }, o),
+          { signal, onHttpError: (f) => { throw Object.assign(plainError("listSessionsSince", f), { httpStatus: f.status }); } },
+        );
+        break;
+      } catch (e) {
+        if (attempt >= SESSIONS_SINCE_PAGE_RETRIES || signal?.aborted || !isTransientPageError(e)) throw e;
+        await new Promise((resolve) => setTimeout(resolve, retryDelayMs * 2 ** attempt));
+      }
+    }
     const data = Array.isArray(body?.data) ? body.data : [];
     for (const s of data) {
       const updated = s?.time?.updated;
