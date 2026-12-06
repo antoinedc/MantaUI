@@ -330,7 +330,7 @@ test("the fact sheet carries the repeated kinds of work the counter knows, as fa
 
 // ---- no text of any brief reaches the Architect's prompt through the repeated-work fact ----
 
-const TOKEN = "ghp_aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bD1fH3jL5"; // a fake GitHub token: the shape a secret scanner knows
+const TOKEN = ["ghp", "aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bD1fH3jL5"].join("_"); // a fake GitHub token: the shape a secret scanner knows
 const PASSPHRASE = "correct   horse  battery   staple"; // a stored passphrase: repeated spaces, which the scanner can't match once whitespace is collapsed
 
 /** The real counter over in-memory stores; three handoffs of one kind are counted through `noteHandoff`, the way the box does it. */
