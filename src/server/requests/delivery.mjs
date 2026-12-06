@@ -449,7 +449,14 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     const op = store.resolvePending(operationId);
     if (!["launching", "unknown"].includes(op.status)) return op;
     const settled = store.transitionOperation(operationId, "never_started");
-    journal.put("dispatch-refusal", operationId, { ok: false, code: "never_started", error, launchState: "never_started", operationId });
+    const refusal = { ok: false, code: "never_started", error, launchState: "never_started", operationId };
+    journal.put("dispatch-refusal", operationId, refusal);
+    // The receipt of the call that left this operation unconfirmed still says START_UNKNOWN: replayed, it would keep saying so, and a
+    // retry by the operation's id would refuse to reopen it. It now says what is true.
+    for (const family of ["dispatch", "resume"]) {
+      const rec = journal.rows(family).find((r) => r.operationId === operationId);
+      if (rec?.reply?.code === "START_UNKNOWN") journal.put(family, rec.key, { ...rec, reply: refusal });
+    }
     return settled;
   }
   const api = {
@@ -499,6 +506,17 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
           const jobs = await readJobs(); // strict: a failed read cannot establish absence
           const job = jobs.find((j) => j.id === op.jobId && j.inputHash === journal.operationHash(op.operationId) && j.requestTracking?.operationId === op.operationId && j.childSessionID === op.childSessionId && j.launch?.messageId === op.launchMessageId);
           const [child, prompt] = await Promise.all([readChild(op.childSessionId), readPrompt(op.childSessionId, op.launchMessageId)]);
+          // No record of the job at all and a definite 404 for its session: the launch was undone (an older build left such an operation
+          // "unknown" after a refused launch took its record and session back) or died before it made anything. The job record is
+          // registered BEFORE the session, so a launch that created a session always leaves one of the two; a job that ran to its end is
+          // settled by afterJobEnded (a `terminal` entry), not left here. Nothing started, so the request may launch it again.
+          // A job that was BOUND to the request (its `job` receipt, or its session's binding) did start: retention may have pruned its
+          // record and its child may be deleted since, which proves nothing about it never having run.
+          const wasBound = !!journal.get("job", op.jobId) || !!journal.get("session-binding", op.childSessionId);
+          if (rec.family === "dispatch" && !wasBound && !jobs.some((j) => j.id === op.jobId) && child?.state === "missing" && !journal.get("terminal", op.jobId)) {
+            abandonReservation(op.operationId, "The launch was refused and undone; nothing was started");
+            continue;
+          }
           if (!job || child?.state !== "found" || prompt?.state !== "found") {
             if (op.status === "launching") store.transitionOperation(op.operationId, "unknown");
             journal.put("launch-recovery", op.operationId, { state: "unknown", jobSeen: !!job, child: child?.state ?? "unknown", prompt: prompt?.state ?? "unknown", reason: "The exact launch couldn't be confirmed; no second job or prompt was started" });
