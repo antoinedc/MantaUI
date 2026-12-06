@@ -93,7 +93,7 @@ export function renderFactSheet(sheet) {
   let s = sheet;
   let json = body(s);
   const shrink = [
-    (x) => ({ ...x, team: { ...x.team, repeatedSentences: x.team.repeatedSentences.slice(0, 5) } }),
+    (x) => ({ ...x, team: { ...x.team, repeatedSentences: x.team.repeatedSentences.slice(0, 5), repeatedWork: (x.team.repeatedWork ?? []).slice(0, 4).map((w) => ({ ...w, briefs: w.briefs.slice(0, 1) })) } }),
     (x) => ({ ...x, agents: x.agents.map((a) => ({ ...a, learned: { ...a.learned, rules: (a.learned?.rules ?? []).slice(0, 3) } })) }),
     (x) => ({ ...x, agents: x.agents.slice(0, 25), unmergedBranches: x.unmergedBranches.slice(0, 20) }),
   ];
@@ -108,6 +108,7 @@ export function renderFactSheet(sheet) {
     json,
     "END FACT SHEET",
     "unmergedBranches lists finished tasks whose branch has had commits waiting to land for more than a day: they are for Manta, not for the user.",
+    "repeatedWork lists kinds of work handed to an agent again and again in the last 30 days, with the agent that took them and short excerpts of the briefs: these are facts, not a request.",
   ].join("\n");
   return text.length <= SHEET_MAX_CHARS ? text : `${text.slice(0, SHEET_MAX_CHARS - 40)}\nEND FACT SHEET`;
 }

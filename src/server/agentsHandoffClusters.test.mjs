@@ -1,6 +1,6 @@
-// The seam between `agents.handoff` / `agent_start_task` and the suggestion counter (AC-4.2b, AC-4.7, AC-4.8): which tasks are counted, that
-// counting never delays or fails a handoff, and the whole path from three handoffs to one offer. Fakes for opencode, the delegate and the
-// model; the engine of agentSuggestions.mjs is the real one over in-memory stores.
+// The seam between `agents.handoff` / `agent_start_task` and the counter of repeated work (AC-4.2b, AC-4.7, AC-4.8): which tasks are counted,
+// that counting never delays or fails a handoff, and the whole path from differently worded handoffs to one cluster in the check-up's fact
+// sheet. Fakes for opencode, the delegate and the model; the counter of handoffClusters.mjs is the real one over in-memory stores.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, writeFile, rm, copyFile } from "node:fs/promises";
@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createAgentsEngine } from "./agents.mjs";
-import { createAgentSuggestions } from "./agentSuggestions.mjs";
+import { createHandoffClusters } from "./handoffClusters.mjs";
 import { baseEngineDeps } from "./fixtures/agentEngineDeps.mjs";
 import { fakeConfigWriter } from "./fixtures/agentConfigFake.mjs";
 
@@ -16,8 +16,8 @@ const REAL_TEMPLATES = fileURLToPath(new URL("./agentTemplates", import.meta.url
 const AGENT = (name, isolation) => `---\nname: ${name}\ndescription: Does ${name} things.\nisolation: ${isolation}\n---\nYou are ${name}.\n`;
 const CHAT = "ses_chat";
 
-async function world({ labelGate = null, suggestions = "real" } = {}) {
-  const base = await mkdtemp(join(tmpdir(), "agents-suggestions-"));
+async function world({ labelGate = null, clusters = "real" } = {}) {
+  const base = await mkdtemp(join(tmpdir(), "agents-clusters-"));
   const templatesDir = join(base, "templates");
   for (const [slug, iso] of [["dev", "worktree"], ["scout", "none"]]) {
     await mkdir(join(templatesDir, slug), { recursive: true });
@@ -25,32 +25,24 @@ async function world({ labelGate = null, suggestions = "real" } = {}) {
   }
   await mkdir(join(templatesDir, "manta"), { recursive: true });
   await copyFile(join(REAL_TEMPLATES, "manta", "agent.md"), join(templatesDir, "manta", "agent.md"));
-  const w = { clock: Date.parse("2026-11-28T10:00:00Z"), pubs: [], level: "auto", messages: [], started: [], labelCalls: [], offerCalls: [], docs: { sugg: null, supp: null }, jobs: {}, n: 0 };
+  const w = { clock: Date.parse("2026-11-28T10:00:00Z"), level: "auto", messages: [], started: [], labelCalls: [], docs: { sugg: null, supp: null }, jobs: {}, n: 0 };
   const clone = (x) => (x == null ? x : JSON.parse(JSON.stringify(x)));
-  const sugg = createAgentSuggestions({
+  const sugg = createHandoffClusters({
     store: { load: async () => clone(w.docs.sugg), save: async (d) => void (w.docs.sugg = clone(d)) },
     suppressStore: { load: async () => clone(w.docs.supp), save: async (d) => void (w.docs.supp = clone(d)) },
     generate: async ({ instruction }) => {
-      if (/Answer with the label only/.test(instruction)) {
-        w.labelCalls.push(instruction);
-        if (labelGate) await labelGate;
-        return "write release notes";
-      }
-      w.offerCalls.push(instruction);
-      return JSON.stringify({ label: "weekly release notes", verdict: "agent", why: "Own tone." });
+      w.labelCalls.push(instruction);
+      if (labelGate) await labelGate;
+      return "write release notes";
     },
     readJobs: async (ids) => Object.fromEntries(ids.filter((id) => w.jobs[id]).map((id) => [id, w.jobs[id]])),
-    sendPrompt: async () => ({ ok: true }),
-    oc: { readMessageStrict: async () => ({ state: "missing" }), listActiveSessionIds: async () => [] },
-    enabled: async () => true,
-    publish: (e) => w.pubs.push(e),
     now: () => w.clock,
     log: { warn: () => {} },
   });
   const config = { cfg: { agent: {} }, edits: [], reloads: 0, failEdit: null, failReload: null };
   const engine = createAgentsEngine({
     ...baseEngineDeps({ root: join(base, "agents"), templatesDir, config, w }),
-    ...(suggestions === "none" ? {} : { suggestions: suggestions === "real" ? sugg : suggestions }),
+    ...(clusters === "none" ? {} : { handoffClusters: clusters === "real" ? sugg : clusters }),
     oc: {
       readSession: async () => ({ state: "found", session: { id: CHAT, directory: "/repo" } }),
       listMessages: async () => w.messages,
@@ -90,7 +82,7 @@ async function handoff(f, { agent = "dev", title, brief, continueJob } = {}) {
   return f.engine.handoff(b);
 }
 
-test("AC-4.2b: three Dev handoffs worded differently become ONE offer: 3 labelling calls + 1 offer call; a fourth adds one label call and no offer", async () => {
+test("AC-4.2b: three Dev handoffs worded differently are ONE kind: 3 labelling calls, and the check-up's fact sheet lists it once with its three briefs", async () => {
   const f = await world();
   try {
     const wordings = [
@@ -101,15 +93,13 @@ test("AC-4.2b: three Dev handoffs worded differently become ONE offer: 3 labelli
     for (const [title, brief] of wordings) assert.equal((await handoff(f, { title, brief })).ok, true);
     await f.sugg.idle();
     assert.equal(f.w.labelCalls.length, 3);
-    assert.equal(f.w.offerCalls.length, 1);
-    const { offers } = await f.sugg.list({ sessionId: CHAT });
-    assert.equal(offers.length, 1);
-    assert.equal(offers[0].anchorMessageId, `msg_a${seq}`, "anchored to the Manta message that carried the third handoff");
-    assert.equal((await handoff(f, { title: "Release notes 4.0", brief: "Again." })).ok, true);
-    await f.sugg.idle();
-    assert.equal(f.w.labelCalls.length, 4);
-    assert.equal(f.w.offerCalls.length, 1);
-    assert.equal((await f.sugg.list({ sessionId: CHAT })).offers.length, 1);
+    const sheet = await f.engine.factSheet();
+    assert.equal(sheet.team.repeatedWork.length, 1);
+    const [kind] = sheet.team.repeatedWork;
+    assert.deepEqual({ label: kind.label, last7: kind.last7, last30: kind.last30, agents: kind.agents }, { label: "write release notes", last7: 3, last30: 3, agents: ["dev"] });
+    assert.equal(kind.briefs.length, 3);
+    assert.match(kind.briefs[0], /^Go through the PRs merged since Friday/);
+    assert.ok(!kind.briefs.join(" ").includes("Your brief for this project"), "the brief the lead wrote, never the dispatch block");
   } finally {
     await f.cleanup();
   }
@@ -161,8 +151,8 @@ test("a follow-up round (continueJob) of a finished Dev task is not counted", as
 });
 
 test("a counter that throws, or is absent, never fails or delays a handoff", async () => {
-  const throwing = await world({ suggestions: { noteHandoff: () => { throw new Error("boom"); } } });
-  const absent = await world({ suggestions: "none" });
+  const throwing = await world({ clusters: { noteHandoff: () => { throw new Error("boom"); } } });
+  const absent = await world({ clusters: "none" });
   try {
     assert.equal((await handoff(throwing, { title: "Notes", brief: "Do it." })).ok, true);
     assert.equal((await handoff(absent, { title: "Notes", brief: "Do it." })).ok, true);
@@ -172,15 +162,15 @@ test("a counter that throws, or is absent, never fails or delays a handoff", asy
   }
 });
 
-test("the counter is told the raw title and brief the lead wrote, the job, the chat and the anchoring message (never the dispatch prompt)", async () => {
+test("the counter is told the raw title and brief the lead wrote, the job, the chat and the agent (never the dispatch prompt)", async () => {
   const noted = [];
-  const f = await world({ suggestions: { noteHandoff: (i) => (noted.push(i), { pending: Promise.resolve() }) } });
+  const f = await world({ clusters: { noteHandoff: (i) => (noted.push(i), { pending: Promise.resolve() }) } });
   try {
     const r = await handoff(f, { title: "Write the notes", brief: "Plain brief text." });
     assert.equal(noted.length, 1);
     assert.deepEqual(
-      { jobId: noted[0].jobId, title: noted[0].title, brief: noted[0].brief, chat: noted[0].chat, anchorMessageId: noted[0].anchorMessageId, lead: noted[0].lead },
-      { jobId: r.jobId, title: "Write the notes", brief: "Plain brief text.", chat: CHAT, anchorMessageId: `msg_a${seq}`, lead: true },
+      { jobId: noted[0].jobId, title: noted[0].title, brief: noted[0].brief, chat: noted[0].chat, agent: noted[0].agent },
+      { jobId: r.jobId, title: "Write the notes", brief: "Plain brief text.", chat: CHAT, agent: "dev" },
     );
   } finally {
     await f.cleanup();

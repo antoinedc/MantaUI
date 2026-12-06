@@ -309,3 +309,38 @@ test("agents.checkup: starts the Architect's routine round under the run's headl
     await noArch.cleanup();
   }
 });
+
+const REPEATED = [{ label: "write release notes", last7: 2, last30: 4, agents: ["dev"], briefs: ["Write this week's release notes from the merged PRs."] }];
+
+test("the fact sheet carries the repeated kinds of work the counter knows, as facts under team.repeatedWork; the check-up's brief shows them", async () => {
+  const f = await fixture({ extra: { handoffClusters: { facts: async () => REPEATED } } });
+  try {
+    await f.engine.init();
+    const sheet = await f.engine.factSheet();
+    assert.deepEqual(sheet.team.repeatedWork, REPEATED);
+    await f.engine.checkup({ runId: "run1", runSessionId: "ses_run" });
+    const prompt = f.w.startJobs[0].prompt;
+    assert.match(prompt, /"repeatedWork": \[/);
+    assert.match(prompt, /"label": "write release notes"/);
+    assert.match(prompt, /repeatedWork lists kinds of work handed to an agent again and again[^\n]*facts[^\n]*not a request/i);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("the fact sheet without a counter, or with one that can't be read, has no repeated work and everything else still stands", async () => {
+  const none = await fixture();
+  const broken = await fixture({ extra: { handoffClusters: { facts: async () => { throw new Error("the cluster files can't be read"); } } } });
+  try {
+    for (const f of [none, broken]) {
+      await f.engine.init();
+      f.w.jobs = [task({ id: "a", rootJobId: "a" })];
+      const sheet = await f.engine.factSheet();
+      assert.deepEqual(sheet.team.repeatedWork, []);
+      assert.equal(sheet.agents.find((a) => a.slug === "dev").tasks.d30.run, 1);
+    }
+  } finally {
+    await none.cleanup();
+    await broken.cleanup();
+  }
+});
