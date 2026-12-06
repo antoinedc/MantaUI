@@ -63,4 +63,7 @@ test("the agents engine is given the conversation summariser, built over the sec
   for (const dep of ["listSessions", "listMessages", "isUserAuthored", "listJobs", "successorOf", "chainOf", "homeOf", "store"]) {
     assert.ok(summaries.properties.some((p) => p.name?.getText(source) === dep), `${dep} is wired`);
   }
+  // `oc.listSessions()` is the 500 newest sessions (a couple of days on a busy box): the check-up must list the whole window
+  const list = summaries.properties.find((p) => p.name?.getText(source) === "listSessions");
+  assert.match(list.initializer.getText(source), /oc\.listSessionsSince\(since\)/, "the sessions are listed since the start of the window");
 });
