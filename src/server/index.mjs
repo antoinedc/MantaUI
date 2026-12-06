@@ -240,6 +240,7 @@ import { createAgentsEngine } from "./agents.mjs";
 import { createAgentTrials, projectCheckoutCandidates, TRIAL_PROGRESS_PREFIX, trialScratchRoot } from "./agentTrials.mjs";
 import { createAgentLearning, createLearningStore, createUserCommitReader } from "./agentLearning.mjs";
 import { createHandoffClusters, createClusterStore } from "./handoffClusters.mjs";
+import { createCheckupSummaries } from "./checkupSummaries.mjs";
 import { checkLearnedRule } from "./agentScriptReview.mjs";
 import { gradeRun } from "./agentTrialGrader.mjs";
 import { createCheckModelResolver } from "./checkModel.mjs";
@@ -2625,9 +2626,27 @@ const handoffClusters = createHandoffClusters({
   // a label written by the model is screened by the same outside-query check every research request passes (secrets, paths, e-mails, hosts)
   screen: async (text, sessionId) => (await researchEngine.outsideCheck({ sessionID: sessionId, tool: "research_search", input: { query: text } }))?.ok === true,
 });
+// The weekly team check-up's view of how the user works (src/server/checkupSummaries.mjs): short summaries of the last week's conversations, each made
+// once by ONE cheap call of the shared background budget (the learning class) over text the secret scanner has already cleaned, and kept in a small
+// file of summaries only. The agents engine reads the section into the check-up's fact sheet; nothing here changes anything.
+const checkupSummaries = createCheckupSummaries({
+  listSessions: () => oc.listSessions(),
+  listMessages: (sid, opts) => oc.listMessages(sid, opts),
+  isUserAuthored: createKnowledgeIsUserAuthored(promptOrigins),
+  listJobs: () => delegateEngine.loadRecordsStrict(),
+  successorOf: (sid) => handoffEngine.successorOf(sid),
+  homeOf: (directory) => agentsEngine.homeOwnerOf(directory),
+  ask: async (prompt) => {
+    const r = await knowledgeRunner({ taskClass: "agent-learning", context: [{ priority: 10, text: prompt }], directory: "~" });
+    return r && r.ok !== false ? { ok: true, text: String(r.text ?? "") } : { ok: false, code: String(r?.code ?? "run-failed") };
+  },
+  scanner: trialScanner,
+  store: createClusterStore({ path: statePath("agents", ".checkup-summaries.json") }),
+});
 // The independent checks (script, routine change, learned rule) ask the router for a strength over the models ticked in Settings → Subagents
 const resolveCheckModel = createCheckModelResolver({ resolveForClass: (taskClass, opts) => resolveModelForClass(taskClass, { configGet: () => local.configGet(), ...opts }) });
 const agentsEngine = createAgentsEngine({
+  checkupSummaries,
   handoffClusters,
   requestDelivery: requestDeliveryBridge,
   successorOf: (sid) => handoffEngine.successorOf(sid), // a conversation continued after a handoff is one entry in its agent's list

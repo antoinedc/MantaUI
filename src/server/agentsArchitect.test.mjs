@@ -1525,6 +1525,49 @@ test("H4: a routine round never adds an agent on its own — a create waits for 
   }
 });
 
+const checkupJob = (f) => {
+  f.w.jobs = [{ ...f.w.jobs[0], architect: { rootJobId: "job1", attempt: 1, mode: "checkup" } }];
+};
+
+test("the weekly check-up's proposals wait for a click at every level, even after a clean change review; an update and a create alike", async () => {
+  for (const kind of ["update", "create"]) {
+    const f = await reviewedFixture(); // the user's level is Auto
+    try {
+      checkupJob(f);
+      const r =
+        kind === "update"
+          ? await propose(f, {})
+          : await propose(f, { action: "create", agent: undefined, baseHash: undefined, draft: { name: "Scout", description: "Finds things.", isolation: "none", instructions: "You find things." } });
+      assert.equal(r.ok, true, r.error);
+      endJob(f, { status: "done" });
+      await f.engine.settleScriptReviews();
+      await f.engine.reconcile();
+      const got = await rec(f, r.change.id);
+      assert.equal(got.state, "pending", `${kind}: ${got.error}`);
+      assert.equal(got.needsClick, true);
+      assert.equal(got.reason, "checkup");
+      assert.equal(got.mode, "checkup");
+      // the card tells the user why, and the lead's outcome sentence says it is waiting for a click because of the check-up
+      assert.match(describeProposalOutcome(got), /waiting for your click on the card \(reason: .*weekly check-up/);
+    } finally {
+      await f.cleanup();
+    }
+  }
+  // the user's click applies it
+  const g = await reviewedFixture();
+  try {
+    checkupJob(g);
+    const r = await propose(g, {});
+    endJob(g, { status: "done" });
+    await g.engine.settleScriptReviews();
+    await g.engine.reconcile();
+    const applied = await g.engine.apply(r.change.id);
+    assert.equal(applied.state, "applied", applied.error);
+  } finally {
+    await g.cleanup();
+  }
+});
+
 test("H4: in a routine round a folded learned rule is retired only when the reviewer confirms the new instructions carry it; otherwise it stays and the rest applies", async () => {
   for (const carried of [true, false]) {
     const f = await reviewedFixture();

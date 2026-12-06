@@ -17,7 +17,6 @@
 
 import { extractJson } from "./knowledge/capture.mjs";
 import { defaultSecretValues, MIN_SECRET_LENGTH, REDACTED } from "./knowledge/secretScan.mjs";
-import { createClusterStore } from "./handoffClusters.mjs";
 import { looksPasted } from "./agentLearning.mjs";
 import { sessionExclusion } from "./knowledge/sessionMap.mjs";
 import { validateLabel, validateAbstractSentence, labelWords } from "./briefLabel.mjs";
@@ -462,5 +461,3 @@ export function createCheckupSummaries(deps) {
 
   return { section };
 }
-
-export { createClusterStore as createSummaryStore };
