@@ -510,6 +510,16 @@ async function newSessionGetIndex(name, cwd, windowName, chatMode) {
   return Number.isFinite(idx) ? idx : 0;
 }
 
+// Target for "a new window at the next free index of THIS session". A bare
+// `-t <name>` is parsed as a WINDOW target first, so a window whose name starts
+// with the session's name (`envie-ios-build-map-design-c` in session `envie`)
+// wins and tmux fails "create window failed: index N in use" (it tries that
+// window's index). `=` makes the session match exact, and the trailing `:` with
+// no index means "no window named": tmux allocates the next free index itself.
+function exactSessionTarget(sessionName) {
+  return `=${sessionName}:`;
+}
+
 // Create the tmux window with an explicit index-returning form. For chat-mode
 // we launch the holder pane (`sleep infinity`) instead of the default shell so
 // the pane is inert under manta's overlaid ChatPanel; for non-chat we launch the
@@ -527,7 +537,7 @@ export async function newWindowGetIndex(sessionName, windowName, cwd, chatMode =
   const dir = resolveCwdOrThrow(cwd);
   const { stdout } = await run("tmux", [
     "new-window",
-    "-t", sessionName,
+    "-t", exactSessionTarget(sessionName),
     "-n", windowName,
     "-P", "-F", "#{window_index}",
     "-c", dir,
@@ -722,7 +732,7 @@ export async function renameSession({ oldName, newName }) {
 export async function createStampedChatWindow({ sessionName, tempName, cwd, sessionId }) {
   const dir = resolveCwdOrThrow(cwd);
   const { stdout } = await run("tmux", [
-    "new-window", "-t", sessionName, "-n", tempName, "-P", "-F", "#{window_index}", "-c", dir,
+    "new-window", "-t", exactSessionTarget(sessionName), "-n", tempName, "-P", "-F", "#{window_index}", "-c", dir,
     "sh", "-c", CHAT_HOLDER_CMD,
     ";",
     "set-window-option", "-t", `${sessionName}:=${tempName}`, "@manta-session-id", sessionId,
