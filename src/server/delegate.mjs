@@ -98,6 +98,7 @@ import { projectPatterns as buildProjectPatterns } from "./projectActions.mjs";
 import { displayTitle, firstSentence, sanitizeTitle } from "./jobTitle.mjs";
 import { checkoutState, hasNothingToBranchFrom } from "./gitState.mjs";
 import { buildReport, bytesOf, instructionFiles, withPart, OUTSIDE_PROMPT_KINDS } from "./contextReport.mjs";
+import { TERMINAL_RETENTION_MS, MAX_TERMINAL_JOBS } from "./jobRetention.mjs";
 import { END_LINE_PREFIX, commandsLines, endLineOf, runningCommandsOf } from "../shared/jobEndFacts.mjs";
 
 const COMMAND_WITHHELD = "[command withheld: the secret scanner couldn't run]";
@@ -165,10 +166,8 @@ const PROGRESS_FLUSH_MS = 60_000;
 // the pause window is generous.
 const PAUSE_KEEP_MS = 7 * 24 * 60 * 60_000;
 // Terminal jobs are retained this long, OR until 50 records, whichever bites
-// first. The window + worktree are NEVER removed by the sweeper — only by an
+// first (jobRetention.mjs: the check-up reads the same numbers). The window + worktree are NEVER removed by the sweeper — only by an
 // explicit delete.
-const TERMINAL_RETENTION_MS = 7 * 24 * 60 * 60_000;
-const MAX_TERMINAL_JOBS = 50;
 // Every continued round of a session is a new record and the one before it is `superseded`: only the live round's direct predecessor is
 // kept (the pair is what a rollback and the `continues` link need), and only while its successor is still in the store (applyRetention).
 // Activity-summary poller cadence (updates `activity` for running jobs only).

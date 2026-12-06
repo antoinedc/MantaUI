@@ -24,6 +24,7 @@ import { sessionExclusion } from "./knowledge/sessionMap.mjs";
 import { labelWords } from "./briefLabel.mjs";
 import { kindOf, correctionOf, kindMenu, correctionMenu } from "./checkupVocabulary.mjs";
 import { createMutex } from "./jsonStore.mjs";
+import { jobEvidenceStart } from "./jobRetention.mjs";
 
 export const DAY = 86_400_000;
 export const WINDOW_DAYS = 7;
@@ -155,6 +156,7 @@ export function buildSummaryPrompt(conversation) {
  * @param {(messageID: string, o: {sessionID: string}) => boolean|Promise<boolean>} deps.isUserAuthored  the prompt-origin record: the user typed it
  * @param {() => Promise<object[]>} deps.listJobs              the task records (throws when unreadable)
  * @param {(sessionId: string) => string|null} [deps.successorOf]  the session that replaced one after a handoff
+ * @param {(sessionId: string) => string[]} [deps.chainOf]       every part of a conversation continued after handoffs (the session itself when it has none)
  * @param {(directory: string) => Promise<{slug: string, architect?: boolean, lead?: boolean}|null>} deps.homeOf  the agent whose own folder this is
  * @param {(prompt: string) => Promise<{ok: true, text: string}|{ok: false, code: string}>} deps.ask  ONE budgeted model call (`code: "budget"` stops the step)
  * @param {{scan: Function, redact: Function}} deps.scanner    knowledge/secretScan.mjs `createSecretScanner()`
@@ -164,6 +166,7 @@ export function buildSummaryPrompt(conversation) {
 export function createCheckupSummaries(deps) {
   const { listSessions, listMessages, isUserAuthored, listJobs, ask, scanner, store } = deps;
   const successorOf = deps.successorOf ?? (() => null);
+  const chainOf = deps.chainOf ?? ((id) => [id]);
   const homeOfDep = deps.homeOf ?? (async () => null);
   const secretValues = deps.secretValues ?? strictSecretValues;
   const now = deps.now ?? Date.now;
@@ -309,7 +312,7 @@ export function createCheckupSummaries(deps) {
       kind,
       by: facts.by,
       agents: facts.agents,
-      teammateOwned: facts.by !== "chat",
+      teammateOwned: facts.by === "unknown" ? null : facts.by !== "chat",
       corrections,
       turns: typed,
     };
@@ -318,17 +321,28 @@ export function createCheckupSummaries(deps) {
     return { summary };
   }
 
-  /** Who had a conversation: the agent whose own folder it ran in, else the agents that took tasks from it, else nobody but Manta. */
-  async function factsOf(session, jobs, homeOf) {
+  /**
+   * Who had a conversation: the agent whose own folder it ran in, else the agents that took tasks from it (from any part of its handoff chain), else
+   * nobody but Manta, which is only said when the task records could have shown a task: a conversation (or a part of its chain) that began before
+   * `evidenceFrom`, or one that can't be looked up, may have handed work over in a record that has since been pruned, so it is `unknown`.
+   */
+  async function factsOf(session, jobs, homeOf, byId, evidenceFrom) {
     const home = isStr(session.directory) ? await homeOf(session.directory) : null;
     if (home && !home.architect && !home.lead && isStr(home.slug)) return { by: "agent", agents: [home.slug] };
+    const chain = new Set([session.id, ...(chainOf(session.id) ?? [])]);
     const slugs = new Set();
     for (const j of jobs) {
-      if (j?.parentSessionID !== session.id) continue;
+      if (!chain.has(j?.parentSessionID)) continue;
       const slug = slugOfJob(j);
       if (slug && slug !== "architect") slugs.add(slug);
     }
-    return slugs.size > 0 ? { by: "handoff", agents: [...slugs].sort() } : { by: "chat", agents: [] };
+    if (slugs.size > 0) return { by: "handoff", agents: [...slugs].sort() };
+    for (const id of chain) {
+      const part = byId.get(id);
+      const began = num(part?.time?.created) ?? num(part?.time?.updated);
+      if (began == null || began < evidenceFrom) return { by: "unknown", agents: [] };
+    }
+    return { by: "chat", agents: [] };
   }
 
   /** The conversations the check-up may read, newest first. Nothing about an Architect task, a trial, a routine run, a subagent or a helper session. */
@@ -357,10 +371,11 @@ export function createCheckupSummaries(deps) {
     const kinds = new Map();
     const corrections = new Map();
     for (const s of summaries) {
-      const k = kinds.get(keyOf(s.kind)) ?? { kind: s.kind, conversations: 0, teammateOwned: 0, notOwned: 0, agents: new Set() };
+      const k = kinds.get(keyOf(s.kind)) ?? { kind: s.kind, conversations: 0, teammateOwned: 0, notOwned: 0, unknownOwner: 0, agents: new Set() };
       k.conversations++;
-      if (s.teammateOwned) k.teammateOwned++;
-      else k.notOwned++;
+      if (s.teammateOwned === true) k.teammateOwned++;
+      else if (s.teammateOwned === false) k.notOwned++;
+      else k.unknownOwner++; // couldn't be checked: neither owned nor unowned
       for (const a of s.agents) k.agents.add(a);
       kinds.set(keyOf(s.kind), k);
       for (const c of new Set(s.corrections)) {
@@ -403,7 +418,10 @@ export function createCheckupSummaries(deps) {
         if (!homes.has(dir)) homes.set(dir, Promise.resolve(homeOfDep(dir)));
         return homes.get(dir);
       };
-      const list = await eligible(sessions, Array.isArray(jobs) ? jobs : [], t, homeOf, days);
+      const jobList = Array.isArray(jobs) ? jobs : [];
+      const list = await eligible(sessions, jobList, t, homeOf, days);
+      const byId = new Map(sessions.filter((x) => isStr(x?.id)).map((x) => [x.id, x]));
+      const evidenceFrom = jobEvidenceStart(jobList, t);
 
       const omitted = { privacy: 0, unusable: 0, unreadable: 0, budget: 0, limit: 0 };
       const done = []; // summaries, newest conversation first
@@ -434,7 +452,7 @@ export function createCheckupSummaries(deps) {
         for (let item = next(); item; item = next()) {
           let r;
           try {
-            r = await summariseOne(item.session, await factsOf(item.session, jobs, homeOf));
+            r = await summariseOne(item.session, await factsOf(item.session, jobList, homeOf, byId, evidenceFrom));
           } catch (e) {
             warn(`a conversation couldn't be summarised: ${e?.message ?? e}`);
             r = { dropped: "unusable" };

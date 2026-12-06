@@ -2635,6 +2635,7 @@ const checkupSummaries = createCheckupSummaries({
   isUserAuthored: createKnowledgeIsUserAuthored(promptOrigins),
   listJobs: () => delegateEngine.loadRecordsStrict(),
   successorOf: (sid) => handoffEngine.successorOf(sid),
+  chainOf: (sid) => handoffEngine.chainOf(sid), // a task of an earlier part of a continued conversation is evidence of who had it
   homeOf: (directory) => agentsEngine.homeOwnerOf(directory),
   ask: async (prompt) => {
     const r = await knowledgeRunner({ taskClass: "agent-learning", context: [{ priority: 10, text: prompt }], directory: "~" });

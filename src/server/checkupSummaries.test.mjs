@@ -34,7 +34,7 @@ const msg = (id, role, text) => ({ info: { id, role }, parts: [{ type: "text", t
 const session = (id, over = {}) => ({ id, directory: "/work/site", title: "", time: { created: NOW - 2 * DAY, updated: NOW - 2 * DAY }, ...over });
 
 /** A world of sessions and their messages; `ask` answers the summary call. */
-function world({ sessions = [], messages = {}, jobs = [], homes = {}, successors = {}, ask, secretValues = [STORED_PADDED], typed = (id) => !id.startsWith("sys"), scanner } = {}) {
+function world({ sessions = [], messages = {}, jobs = [], homes = {}, successors = {}, chains = {}, ask, secretValues = [STORED_PADDED], typed = (id) => !id.startsWith("sys"), scanner } = {}) {
   const w = {
     sessions,
     messages,
@@ -67,6 +67,7 @@ function world({ sessions = [], messages = {}, jobs = [], homes = {}, successors
       isUserAuthored: (id) => typed(id),
       listJobs: async () => w.jobs,
       successorOf: (id) => successors[id] ?? null,
+      chainOf: (id) => chains[id] ?? [id],
       homeOf: async (dir) => homes[dir] ?? null,
       ask: async (prompt) => (w.asked.push(prompt), w.ask(prompt)),
       scanner: w.scanner,
@@ -147,6 +148,73 @@ test("who had it: an agent's own folder, the agents that took tasks from it (not
     ["chat", [], false],
     ["handoff", ["dev"], true],
   ]);
+});
+
+// ---- who had it, when the task records of that time are gone ----
+
+const job = (id, parent, finishedAt, over = {}) => ({ id, parentSessionID: parent, agent: "agent-dev", status: "done", finishedAt, ...over });
+const old = (id, daysAgo, over = {}) => chat(id, ["review the pull request"], { time: { created: NOW - daysAgo * DAY, updated: NOW - daysAgo * DAY }, ...over });
+
+test("a conversation older than the task records can vouch for is 'unknown', not 'chat': it counts as neither owned nor unowned", async () => {
+  // a handoff 20 days ago: its task record was pruned after 7 days, so nothing says it was handled
+  const w = world();
+  add(w, old("s-expired", 20));
+  add(w, old("s-recent", 2));
+  const out = await w.make().section({ windowDays: 28 });
+  const expired = out.items.find((i) => i.day === "2026-11-16");
+  const recent = out.items.find((i) => i.day === "2026-12-04");
+  assert.deepEqual([expired.by, expired.agents, expired.teammateOwned], ["unknown", [], null]);
+  assert.deepEqual([recent.by, recent.agents, recent.teammateOwned], ["chat", [], false], "inside the records' reach, no task means no teammate");
+  const kind = out.kinds.find((k) => k.kind === "review code");
+  assert.deepEqual([kind.conversations, kind.teammateOwned, kind.notOwned, kind.unknownOwner], [2, 0, 1, 1], "the unknown one is kept out of the unowned total");
+});
+
+test("a task record that survives still proves the handoff, however old the conversation; an agent's own folder needs no task record at all", async () => {
+  const w = world({ homes: { "/agents/seo/home": { slug: "seo" } }, jobs: [job("j1", "s-old-handed", NOW - DAY)] });
+  add(w, old("s-old-handed", 20));
+  add(w, old("s-old-own", 20, { directory: "/agents/seo/home" }));
+  const out = await w.make().section({ windowDays: 28 });
+  assert.deepEqual(out.items.map((i) => [i.by, i.agents]).sort((a, b) => (a[0] < b[0] ? -1 : 1)), [["agent", ["seo"]], ["handoff", ["dev"]]]);
+});
+
+test("the records' reach also ends where the cap on kept records cut them: with 50 finished tasks kept, a conversation older than the oldest one is unknown", async () => {
+  const jobs = Array.from({ length: 50 }, (_, i) => job(`j${i}`, `other${i}`, NOW - 3 * DAY + i * H));
+  const w = world({ jobs });
+  add(w, old("s-before", 4)); // older than the oldest kept record: a record for it may have been cut
+  add(w, old("s-after", 2));
+  const out = await w.make().section();
+  const day = (d) => out.items.find((i) => i.day === d);
+  assert.equal(day("2026-12-02").by, "unknown");
+  assert.equal(day("2026-12-04").by, "chat");
+});
+
+test("ownership is looked for along the whole conversation chain: a task of an earlier part makes the live end a handoff", async () => {
+  const w = world({ chains: { live: ["live", "early"], early: ["live", "early"] }, successors: { early: "live" }, jobs: [job("j1", "early", NOW - DAY)] });
+  add(w, chat("early", ["review the pull request"], { time: { created: NOW - 3 * DAY, updated: NOW - 3 * DAY } }));
+  add(w, chat("live", ["review the pull request"], { time: { created: NOW - 2 * DAY, updated: NOW - H } }));
+  const out = await w.make().section();
+  assert.equal(out.conversations, 1);
+  assert.deepEqual([out.items[0].by, out.items[0].agents], ["handoff", ["dev"]]);
+});
+
+test("a chain whose earlier part is older than the records' reach, or isn't listed, can't be called unowned", async () => {
+  const w = world({ chains: { live: ["live", "early"], early: ["live", "early"] }, successors: { early: "live" } });
+  add(w, chat("early", ["review the pull request"], { time: { created: NOW - 30 * DAY, updated: NOW - 3 * DAY } }));
+  add(w, chat("live", ["review the pull request"], { time: { created: NOW - 2 * DAY, updated: NOW - H } }));
+  assert.equal((await w.make().section()).items[0].by, "unknown");
+
+  const gone = world({ chains: { live: ["live", "deleted"] } });
+  add(gone, chat("live", ["review the pull request"], { time: { created: NOW - 2 * DAY, updated: NOW - H } }));
+  assert.equal((await gone.make().section()).items[0].by, "unknown", "a part that can't be looked up can't vouch for anything");
+});
+
+test("the Architect's fact sheet tells 'unknown' apart from 'chat' and says it is no evidence of unowned work", async () => {
+  const w = world();
+  add(w, old("s-expired", 20));
+  const out = await w.make().section({ windowDays: 28 });
+  const sheet = renderFactSheet({ agents: [], unmergedBranches: [], team: { conversations: out, repeatedSentences: [] } });
+  assert.match(sheet, /unknown = [^.]*(can't|could not|couldn't) be checked/);
+  assert.match(sheet, /unknownOwner/);
 });
 
 test("the folder lookup is asked once per folder for the whole step, however many conversations there are", async () => {
