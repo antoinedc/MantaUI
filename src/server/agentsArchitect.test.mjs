@@ -1508,16 +1508,23 @@ test("H4: a routine round's update is read by the independent change review (dif
   }
 });
 
+const proposeScoutCreate = (f) =>
+  propose(f, { action: "create", agent: undefined, baseHash: undefined, draft: { name: "Scout", description: "Finds things.", isolation: "none", instructions: "You find things." } });
+
+const settleRound = async (f, r) => {
+  endJob(f, { status: "done" });
+  await f.engine.settleScriptReviews();
+  await f.engine.reconcile();
+  return rec(f, r.change.id);
+};
+
 test("H4: a routine round never adds an agent on its own — a create waits for a click", async () => {
   const f = await reviewedFixture();
   try {
     routineJob(f);
-    const r = await propose(f, { action: "create", agent: undefined, baseHash: undefined, draft: { name: "Scout", description: "Finds things.", isolation: "none", instructions: "You find things." } });
+    const r = await proposeScoutCreate(f);
     assert.equal(r.ok, true, r.error);
-    endJob(f, { status: "done" });
-    await f.engine.settleScriptReviews();
-    await f.engine.reconcile();
-    const got = await rec(f, r.change.id);
+    const got = await settleRound(f, r);
     assert.equal(got.state, "pending");
     assert.equal(got.reason, "routine-create");
   } finally {
@@ -1537,12 +1544,9 @@ test("the weekly check-up's proposals wait for a click at every level, even afte
       const r =
         kind === "update"
           ? await propose(f, {})
-          : await propose(f, { action: "create", agent: undefined, baseHash: undefined, draft: { name: "Scout", description: "Finds things.", isolation: "none", instructions: "You find things." } });
+          : await proposeScoutCreate(f);
       assert.equal(r.ok, true, r.error);
-      endJob(f, { status: "done" });
-      await f.engine.settleScriptReviews();
-      await f.engine.reconcile();
-      const got = await rec(f, r.change.id);
+      const got = await settleRound(f, r);
       assert.equal(got.state, "pending", `${kind}: ${got.error}`);
       assert.equal(got.needsClick, true);
       assert.equal(got.reason, "checkup");

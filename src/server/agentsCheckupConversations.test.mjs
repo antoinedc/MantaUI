@@ -8,8 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createAgentsEngine } from "./agents.mjs";
-import { fakeConfigWriter } from "./fixtures/agentConfigFake.mjs";
-import { MODES } from "../shared/autonomyShared.mjs";
+import { baseEngineDeps } from "./fixtures/agentEngineDeps.mjs";
 import { createCheckupSummaries } from "./checkupSummaries.mjs";
 import { createSecretScanner } from "./knowledge/secretScan.mjs";
 
@@ -25,17 +24,8 @@ async function fixture(extra = {}) {
   for (const t of ["dev", "manta", "architect"]) await cp(join(REAL_TEMPLATES, t), join(templatesDir, t), { recursive: true });
   const startJobs = [];
   const engine = createAgentsEngine({
-    root,
-    templatesDir,
-    home: "/h",
-    now: () => T0,
+    ...baseEngineDeps({ root, templatesDir, config: { cfg: { agent: {} }, edits: [], reloads: 0 }, w: { clock: T0, level: "auto", pubs: [] } }),
     branchState: async () => "unmerged",
-    editConfig: fakeConfigWriter({ cfg: { agent: {} }, edits: [], reloads: 0 }),
-    reload: async () => ({ ok: true, reloaded: true }),
-    log: { warn: () => {} },
-    retryDelayMs: 0,
-    autonomyPolicy: async () => ({ ...MODES.balanced, agent_change: "auto" }),
-    publish: () => {},
     oc: { listMessages: async () => [] },
     delegate: { startJob: async (i) => (startJobs.push(i), { ok: true, job: { id: "job_check" } }), loadRecords: async () => [], loadRecordsStrict: async () => [] },
     tmux: { listProjects: async () => [], newSession: async () => ({ windowIndex: 0 }) },
