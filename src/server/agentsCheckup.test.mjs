@@ -280,7 +280,7 @@ test("agents.checkup: starts the Architect's routine round under the run's headl
     assert.equal(input.agent, "agent-architect");
     assert.equal(input.targetProject, AGENTS_TMUX_SESSION);
     assert.equal(input.deliverResult, false);
-    assert.deepEqual(input.architect, { mode: "routine" });
+    assert.deepEqual(input.architect, { mode: "checkup" }, "the weekly check-up only suggests: its round is stamped so what it proposes waits for a click");
     assert.equal(input.specialist, true);
     assert.equal(input.isolation, "none");
     assert.match(input.prompt, /Check the team: propose only changes the facts and your research support \(max 3\)/);
