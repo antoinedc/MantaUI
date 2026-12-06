@@ -144,6 +144,14 @@ test("who had it: an agent's own folder, the agents that took tasks from it (not
   ]);
 });
 
+test("the folder lookup is asked once per folder for the whole step, however many conversations there are", async () => {
+  const asked = [];
+  const w = world({ homes: {} });
+  for (let i = 0; i < 6; i++) add(w, chat(`s${i}`, ["review the pull request"], { directory: i < 4 ? "/work/site" : "/work/other" }));
+  await w.make({ homeOf: async (dir) => (asked.push(dir), null) }).section();
+  assert.deepEqual(asked.sort(), ["/work/other", "/work/site"]);
+});
+
 test("only what the user typed is read: a message the box wrote, a pasted log and a conversation without typed text are not", async () => {
   const w = world();
   add(w, { session: session("s1"), messages: [msg("sys-1", "user", "Result of a background task: all done"), msg("m1", "user", "tidy the changelog please"), msg("a1", "assistant", "ok"), msg("m2", "user", "2026-12-01 12:00:00 ERROR something\n".repeat(6))] });

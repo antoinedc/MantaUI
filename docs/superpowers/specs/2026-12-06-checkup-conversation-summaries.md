@@ -60,14 +60,14 @@ Gap: "Manta itself" and "a plain chat" are the same thing in the records (every 
 
 ## Cost bounds
 
-- One model call per conversation not already summarised in its current state (cache key: session id + the id of its newest user message); at most
+- One model call per conversation not already summarised in its current state (cache key: session id + the session's last-updated time, so a cached conversation costs no message read); at most
   **40 calls per check-up**, 3 at a time, and a **5-minute** budget for the whole step. The newest conversations come first.
 - Each call is gated by the shared background budget through the existing runner (work type `agent-learning`, band fast; no new work type, so Settings →
   Background work shows no new row). A refusal stops the calls; conversations left over are counted as `budget`, never guessed.
 - Input per call: the user's messages (each at most 600 characters, 12 of them at most, newest first kept) and the first 160 characters of the assistant's
   reply to each, at most 6000 characters in all.
 - Fact sheet: at most 30 conversation entries, the per-kind roll-up (at most 12 kinds) and the repeated corrections (at most 8) always stay; the sheet's
-  existing shrink steps drop the entries first. `omitted` says how many conversations were left out and why (`privacy`, `budget`, `unreadable`, `limit`).
+  existing shrink steps drop the entries first. `omitted` says how many conversations were left out and why (`privacy`: failed a check, `unusable`: the model gave nothing usable, `budget`, `unreadable`, `limit`).
 - The store keeps entries 21 days.
 
 ## Failure behaviour

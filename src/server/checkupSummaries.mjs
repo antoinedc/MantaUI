@@ -160,7 +160,7 @@ export function buildSummaryPrompt(conversation) {
 export function createCheckupSummaries(deps) {
   const { listSessions, listMessages, isUserAuthored, listJobs, ask, scanner, store } = deps;
   const successorOf = deps.successorOf ?? (() => null);
-  const homeOf = deps.homeOf ?? (async () => null);
+  const homeOfDep = deps.homeOf ?? (async () => null);
   const secretValues = deps.secretValues ?? defaultSecretValues;
   const now = deps.now ?? Date.now;
   const log = deps.log ?? console;
@@ -293,7 +293,7 @@ export function createCheckupSummaries(deps) {
   }
 
   /** Who had a conversation: the agent whose own folder it ran in, else the agents that took tasks from it, else nobody but Manta. */
-  async function factsOf(session, jobs) {
+  async function factsOf(session, jobs, homeOf) {
     const home = isStr(session.directory) ? await homeOf(session.directory) : null;
     if (home && !home.architect && !home.lead && isStr(home.slug)) return { by: "agent", agents: [home.slug] };
     const slugs = new Set();
@@ -306,7 +306,7 @@ export function createCheckupSummaries(deps) {
   }
 
   /** The conversations the check-up may read, newest first. Nothing about an Architect task, a trial, a routine run, a subagent or a helper session. */
-  async function eligible(sessions, jobs, t) {
+  async function eligible(sessions, jobs, t, homeOf) {
     const byId = new Map(sessions.filter((s) => isStr(s?.id)).map((s) => [s.id, s]));
     const jobChildren = new Set(jobs.map((j) => j?.childSessionID).filter(isStr));
     const out = [];
@@ -365,7 +365,13 @@ export function createCheckupSummaries(deps) {
       const jobs = (await listJobs()) ?? [];
       const sessions = await listSessions();
       if (!Array.isArray(sessions)) throw new Error("the conversations can't be listed");
-      const list = await eligible(sessions, Array.isArray(jobs) ? jobs : [], t);
+      // one answer per folder for the whole step (the same few folders hold most conversations; each answer reads the agents' folders)
+      const homes = new Map();
+      const homeOf = (dir) => {
+        if (!homes.has(dir)) homes.set(dir, Promise.resolve(homeOfDep(dir)));
+        return homes.get(dir);
+      };
+      const list = await eligible(sessions, Array.isArray(jobs) ? jobs : [], t, homeOf);
 
       const omitted = { privacy: 0, unusable: 0, unreadable: 0, budget: 0, limit: 0 };
       const done = []; // summaries, newest conversation first
@@ -396,7 +402,7 @@ export function createCheckupSummaries(deps) {
         for (let item = next(); item; item = next()) {
           let r;
           try {
-            r = await summariseOne(item.session, await factsOf(item.session, jobs));
+            r = await summariseOne(item.session, await factsOf(item.session, jobs, homeOf));
           } catch (e) {
             warn(`a conversation couldn't be summarised: ${e?.message ?? e}`);
             r = { dropped: "unusable" };

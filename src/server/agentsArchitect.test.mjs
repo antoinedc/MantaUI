@@ -2653,9 +2653,9 @@ test("the Architect's outcome says 'No change was proposed' when a finished task
   }
 });
 
-test("an Architect round is stamped build, plan, routine or unknown — nothing else", async () => {
+test("an Architect round is stamped build, plan, routine, checkup or unknown — nothing else", async () => {
   const { architectModeOf } = await import("./delegate.mjs");
-  for (const mode of ["build", "plan", "routine"]) assert.equal(architectModeOf(mode), mode);
+  for (const mode of ["build", "plan", "routine", "checkup"]) assert.equal(architectModeOf(mode), mode);
   for (const mode of ["whatever", undefined, null, 7, "Routine"]) assert.equal(architectModeOf(mode), "unknown");
 });
 
