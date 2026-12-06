@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createSecretScanner, REDACTED } from "./knowledge/secretScan.mjs";
-import { createCheckupSummaries, redactStoreValues, storeValueRanges, CALLS_MAX, ITEMS_LISTED_MAX, DAY } from "./checkupSummaries.mjs";
+import { createCheckupSummaries, redactStoreValues, storeValueRanges, CALLS_MAX, ITEMS_LISTED_MAX, DAY, LOOKBACK_MAX_DAYS, checkLookbackDays } from "./checkupSummaries.mjs";
 
 const NOW = Date.parse("2026-12-06T09:00:00");
 const H = 3_600_000;
@@ -302,6 +302,79 @@ test(`at most ${CALLS_MAX} calls per check-up, newest first; the rest are counte
   const next = await w.make().section();
   assert.equal(w.asked.length, CALLS_MAX + 5, "the next check-up takes the rest");
   assert.equal(next.summarised, CALLS_MAX + 5);
+});
+
+test("a wider lookback reads conversations older than a week, for that run only: the default section still stops at 7 days", async () => {
+  const w = world();
+  add(w, chat("s-new", ["review the pull request"]));
+  add(w, chat("s-3w", ["review the pull request"], { time: { created: NOW - 21 * DAY, updated: NOW - 20 * DAY } }));
+  add(w, chat("s-6w", ["review the pull request"], { time: { created: NOW - 43 * DAY, updated: NOW - 40 * DAY } }));
+  const plain = await w.make().section();
+  assert.equal(plain.windowDays, 7);
+  assert.equal(plain.conversations, 1);
+  assert.deepEqual(w.read, ["s-new"]);
+
+  w.read.length = 0;
+  const wide = await w.make().section({ windowDays: 28 });
+  assert.equal(wide.windowDays, 28);
+  assert.equal(wide.conversations, 2, "the one from 40 days ago is still out");
+  assert.deepEqual(w.read, ["s-3w"], "the recent one was cached by the plain run");
+
+  const again = await w.make().section();
+  assert.equal(again.windowDays, 7, "the next plain run is a week again");
+  assert.equal(again.conversations, 1);
+  assert.equal(again.summarised, 1);
+});
+
+test(`the call cap grows with the lookback (${CALLS_MAX} per started week, 35 days = ${CALLS_MAX * 5}) and is not exceeded; a plain run keeps ${CALLS_MAX}`, async () => {
+  const w = world();
+  for (let i = 0; i < CALLS_MAX * 5 + 7; i++) add(w, chat(`s${String(i).padStart(3, "0")}`, ["review the pull request"], { time: { created: NOW - 30 * DAY, updated: NOW - 30 * DAY + i * 60_000 } }));
+  const wide = await w.make().section({ windowDays: LOOKBACK_MAX_DAYS });
+  assert.equal(w.asked.length, CALLS_MAX * 5);
+  assert.equal(wide.omitted.limit, 7);
+  assert.equal(wide.summarised, CALLS_MAX * 5);
+
+  const w2 = world();
+  for (let i = 0; i < CALLS_MAX + 3; i++) add(w2, chat(`s${i}`, ["review the pull request"], { time: { created: NOW - DAY, updated: NOW - DAY + i * 60_000 } }));
+  await w2.make().section();
+  assert.equal(w2.asked.length, CALLS_MAX);
+  w2.asked.length = 0;
+  await w2.make().section({ windowDays: 14 });
+  assert.equal(w2.asked.length, 3, "14 days = two weeks = twice the cap, minus what the plain run already did");
+});
+
+test("the time allowance grows with the lookback (5 minutes per started week), and the budget refusal still stops a wide run", async () => {
+  let t = NOW;
+  const slowAsk = async () => (t += 60_000, { ok: true, text: JSON.stringify({ kind: "review pull request", corrections: [] }) });
+  const fill = (w, ageDays) => {
+    for (let i = 0; i < 60; i++) add(w, chat(`s${String(i).padStart(2, "0")}`, ["review the pull request"], { time: { created: NOW - ageDays * DAY, updated: NOW - ageDays * DAY + i * 1000 } }));
+  };
+  const plain = world({ ask: slowAsk });
+  fill(plain, 1);
+  await plain.make({ now: () => t }).section();
+  const plainCalls = plain.asked.length;
+  assert.ok(plainCalls >= 5 && plainCalls < 12, `a plain run stops at about 5 minutes (${plainCalls} calls at a minute each, 3 at a time)`);
+
+  t = NOW;
+  const wide = world({ ask: slowAsk });
+  fill(wide, 20);
+  const out = await wide.make({ now: () => t }).section({ windowDays: LOOKBACK_MAX_DAYS });
+  assert.ok(wide.asked.length >= plainCalls * 4, `a 35-day run has five times the time (${wide.asked.length} calls)`);
+  assert.ok(wide.asked.length < 60, "but it is still bounded in time");
+  assert.equal(out.omitted.limit, 60 - wide.asked.length);
+
+  const refused = world({ ask: async () => ({ ok: false, code: "budget" }) });
+  fill(refused, 20);
+  const stopped = await refused.make().section({ windowDays: LOOKBACK_MAX_DAYS });
+  assert.equal(stopped.omitted.budget, 60);
+  assert.ok(refused.asked.length <= 3, "no new call after the refusal");
+});
+
+test("the lookback is a whole number of days from 7 to 35: anything else is refused with a sentence, nothing is clamped", () => {
+  assert.equal(checkLookbackDays(undefined), null);
+  assert.equal(checkLookbackDays(7), 7);
+  assert.equal(checkLookbackDays(35), 35);
+  for (const bad of [6, 36, 0, -7, 10.5, "28", NaN, Infinity, null, {}]) assert.throws(() => checkLookbackDays(bad), /whole number of days from 7 to 35/, String(bad));
 });
 
 test("a conversation that can't be read is counted and tried again next time; a store that can't be read refuses the whole section", async () => {

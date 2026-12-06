@@ -22,6 +22,7 @@ import YAML from "yaml";
 import { diff3Merge } from "node-diff3";
 import { draftHash, differingFiles } from "./agentTrials.mjs";
 import { modelNamedIn } from "./agentModelNames.mjs";
+import { checkLookbackDays } from "./checkupSummaries.mjs";
 import { DAY as CHECKUP_DAY, taskCounts, median, repeatedSentences, brokenReferenceCandidates, agentNeedsLook, renderFactSheet, factHighlights } from "./agentCheckup.mjs";
 import { reviewScripts, reviewRoutineChange } from "./agentScriptReview.mjs";
 import { checkSkillOps, planSkills, existingSkillsOf, checkSkillSearch, checkSkillSearchFacts, parseSourceMd, SKILL_SEARCH_MISSING } from "./agentSkills.mjs";
@@ -7864,7 +7865,7 @@ export function createAgentsEngine({
    * team the sentences repeated across 3+ agents, the kinds of work handed over again and again, and the finished branches that waited over a day.
    * Facts only; no model. Each source is read on its own: one that fails leaves its numbers out and the rest stand.
    */
-  async function factSheet() {
+  async function factSheet({ windowDays } = {}) {
     const t = now();
     const guarded = async (fn, fallback) => {
       try {
@@ -7951,13 +7952,14 @@ export function createAgentsEngine({
     }
     unmergedBranches.sort((a, b) => b.hoursSinceFinished - a.hoursSinceFinished);
     // kinds of work handed to Dev again and again (the background counter's clusters): who took them; no brief text, no verdict
-    const repeatedWork = handoffClusters ? await guarded(() => handoffClusters.facts(), []) : [];
+    const repeatedWork = handoffClusters ? await guarded(() => handoffClusters.facts(windowDays === undefined ? {} : { windowDays }), []) : [];
     // how the user worked this week, in short summaries with no text of any conversation; a section that can't be built says so instead of reading as "no conversations"
     const conversations = checkupSummaries
-      ? await guarded(() => checkupSummaries.section(), { unavailable: "the conversations couldn't be read this time" })
+      ? await guarded(() => checkupSummaries.section(windowDays === undefined ? {} : { windowDays }), { unavailable: "the conversations couldn't be read this time" })
       : { unavailable: "conversation summaries aren't available on this box" };
     return {
       asOf: new Date(t).toISOString(),
+      ...(windowDays === undefined ? {} : { lookbackDays: windowDays }),
       agents,
       team: { repeatedSentences: repeatedSentences(bodies), repeatedWork, conversations, routingNotes: renderRoutingNotes(findDanglingReferences(entries)) },
       unmergedBranches,
@@ -7975,17 +7977,20 @@ export function createAgentsEngine({
    * round (its proposals release by the user's level). Returns `{ jobId }`; a refusal is a sentence.
    */
   async function checkup(ctx) {
+    // a one-off manual run may look back further than a week (7 to 35 days); the scheduled run passes nothing and always reads a week
+    const windowDays = checkLookbackDays(ctx?.windowDays) ?? undefined;
     await requireChangeAllowed();
     const architect = (await scan()).entries.find(isArchitect);
     if (!architect) throw new AgentError("The Architect isn't available");
-    const sheet = await factSheet();
+    const sheet = await factSheet({ windowDays });
     const agentHome = join(architect.dir, "home");
     await fs.mkdir(agentHome, { recursive: true });
     await ensureAgentsSpace(agentHome);
     // the agents whose facts deserve a look come with their own file and learned rules (the Architect's context names them)
     const flagged = sheet.agents.filter(agentNeedsLook).slice(0, 5).map((a) => `@${a.slug}`);
     const named = flagged.length > 0 ? `Agents whose facts deserve a look: ${flagged.join(", ")}.` : "";
-    const text = [CHECKUP_TEXT, named, renderFactSheet(sheet)].filter(Boolean).join("\n\n");
+    const lookback = windowDays ? `This is a one-off first check-up: team.conversations covers the last ${windowDays} days, not one week, and repeatedWork counts over the last ${Math.max(30, windowDays)} days.` : "";
+    const text = [CHECKUP_TEXT, lookback, named, renderFactSheet(sheet)].filter(Boolean).join("\n\n");
     const isolation = architect.meta.isolation;
     const learnedA = await learnedBlockFor(ARCHITECT_SLUG, home);
     const archCtx = await architectContextFor(named);

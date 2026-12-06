@@ -2635,6 +2635,8 @@ test("routines:* channels hand their args straight to the engine, with the pinne
     ["routines:update", ["ab12cd34", { name: "m" }], "update", ["ab12cd34", { name: "m" }]],
     ["routines:delete", ["ab12cd34"], "remove", ["ab12cd34"]],
     ["routines:run-now", ["ab12cd34"], "runNow", ["ab12cd34"]],
+    ["routines:run-now", ["ab12cd34", { windowDays: 28 }], "runNow", ["ab12cd34", { windowDays: 28 }]],
+    ["routines:run-now", ["ab12cd34", { windowDays: 28, trigger: "ai", other: 1 }], "runNow", ["ab12cd34", { windowDays: 28 }]],
     ["routines:run-get", ["0123456789"], "runGet", ["0123456789"]],
     ["routines:mark-read", ["all"], "markRead", ["all"]],
     ["routines:memory-set", ["ab12cd34", "text"], "memorySet", ["ab12cd34", "text"]],

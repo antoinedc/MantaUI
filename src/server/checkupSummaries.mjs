@@ -24,9 +24,10 @@ import { createMutex } from "./jsonStore.mjs";
 
 export const DAY = 86_400_000;
 export const WINDOW_DAYS = 7;
-export const CALLS_MAX = 40; // model calls per check-up
+export const LOOKBACK_MAX_DAYS = 35; // a one-off manual check-up may look back this far (5 weeks); the scheduled one never does
+export const CALLS_MAX = 40; // model calls per check-up WEEK: a lookback of N days gets this many for every started week of it (35 days: 200)
 export const CONCURRENCY = 3;
-export const STEP_BUDGET_MS = 5 * 60_000; // no new call starts after this
+export const STEP_BUDGET_MS = 5 * 60_000; // no new call starts after this, per started week of the lookback (35 days: 25 minutes)
 export const KEEP_MS = 21 * DAY; // how long a cached summary is kept
 export const ENTRIES_MAX = 500;
 export const USER_MESSAGES_MAX = 12;
@@ -41,6 +42,16 @@ export const ITEMS_LISTED_MAX = 30;
 export const KINDS_MAX = 12;
 export const REPEATED_CORRECTIONS_MAX = 8;
 export const SUMMARY_VERSION = 1;
+
+/**
+ * The lookback of a one-off manual check-up: `null` when none was asked for, else a whole number of days from 7 to 35. Anything else is refused
+ * with a sentence: a wrong number is never clamped into a different one.
+ */
+export function checkLookbackDays(value) {
+  if (value === undefined) return null;
+  if (!Number.isInteger(value) || value < WINDOW_DAYS || value > LOOKBACK_MAX_DAYS) throw new Error(`The lookback must be a whole number of days from ${WINDOW_DAYS} to ${LOOKBACK_MAX_DAYS}.`);
+  return value;
+}
 
 const isStr = (v) => typeof v === "string" && v !== "";
 const num = (n) => (typeof n === "number" && Number.isFinite(n) ? n : null);
@@ -306,14 +317,14 @@ export function createCheckupSummaries(deps) {
   }
 
   /** The conversations the check-up may read, newest first. Nothing about an Architect task, a trial, a routine run, a subagent or a helper session. */
-  async function eligible(sessions, jobs, t, homeOf) {
+  async function eligible(sessions, jobs, t, homeOf, days) {
     const byId = new Map(sessions.filter((s) => isStr(s?.id)).map((s) => [s.id, s]));
     const jobChildren = new Set(jobs.map((j) => j?.childSessionID).filter(isStr));
     const out = [];
     for (const s of byId.values()) {
       if (s.parentID || sessionExclusion(s) || jobChildren.has(s.id)) continue;
       const at = num(s.time?.updated) ?? num(s.time?.created);
-      if (at == null || at < t - WINDOW_DAYS * DAY || at > t + DAY) continue;
+      if (at == null || at < t - days * DAY || at > t + DAY) continue;
       const next = successorOf(s.id);
       if (isStr(next) && next !== s.id && byId.has(next)) continue; // an earlier part: the live end stands for the conversation
       const home = isStr(s.directory) ? await homeOf(s.directory) : null;
@@ -357,8 +368,14 @@ export function createCheckupSummaries(deps) {
   /**
    * Summarise what is not summarised yet (at most `CALLS_MAX` calls, `CONCURRENCY` at a time, `STEP_BUDGET_MS` in all) and return the section of the
    * fact sheet. Throws when the store, the sessions or the task records can't be read: the caller leaves the section out and says so.
+   * `windowDays` (a one-off manual check-up only, 7 to 35) widens the window of conversations read; the call cap and the time allowance grow with
+   * it, per started week. Without it the window is a week, as in the scheduled run.
    */
-  function section() {
+  function section({ windowDays } = {}) {
+    const days = checkLookbackDays(windowDays) ?? WINDOW_DAYS;
+    const weeks = Math.ceil(days / WINDOW_DAYS);
+    const callsMax = CALLS_MAX * weeks;
+    const stepBudgetMs = STEP_BUDGET_MS * weeks;
     return lock.runExclusive(async () => {
       const t = now();
       const doc = await loadDoc();
@@ -371,7 +388,7 @@ export function createCheckupSummaries(deps) {
         if (!homes.has(dir)) homes.set(dir, Promise.resolve(homeOfDep(dir)));
         return homes.get(dir);
       };
-      const list = await eligible(sessions, Array.isArray(jobs) ? jobs : [], t, homeOf);
+      const list = await eligible(sessions, Array.isArray(jobs) ? jobs : [], t, homeOf, days);
 
       const omitted = { privacy: 0, unusable: 0, unreadable: 0, budget: 0, limit: 0 };
       const done = []; // summaries, newest conversation first
@@ -393,7 +410,7 @@ export function createCheckupSummaries(deps) {
       const queue = [...todo];
       const next = () => {
         if (stopped || queue.length === 0) return null;
-        if (calls >= CALLS_MAX || now() - started > STEP_BUDGET_MS) return null;
+        if (calls >= callsMax || now() - started > stepBudgetMs) return null;
         calls++;
         return queue.shift();
       };
@@ -448,7 +465,7 @@ export function createCheckupSummaries(deps) {
       const summaries = done.map((d) => d.summary);
       const shown = summaries.slice(0, ITEMS_LISTED_MAX);
       const out = {
-        windowDays: WINDOW_DAYS,
+        windowDays: days,
         conversations: list.length,
         summarised: summaries.length,
         omitted,
@@ -459,7 +476,7 @@ export function createCheckupSummaries(deps) {
       // the whole section is checked once more as it will be put into the prompt
       if ((await hasSecret(JSON.stringify(out))) !== false) {
         warn("the section failed the final secret check and is withheld");
-        return { windowDays: WINDOW_DAYS, conversations: list.length, summarised: 0, omitted: { ...omitted, privacy: omitted.privacy + summaries.length }, withheld: "it failed the final privacy check" };
+        return { windowDays: days, conversations: list.length, summarised: 0, omitted: { ...omitted, privacy: omitted.privacy + summaries.length }, withheld: "it failed the final privacy check" };
       }
       return out;
     });

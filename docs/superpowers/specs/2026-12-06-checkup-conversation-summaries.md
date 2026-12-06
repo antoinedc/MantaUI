@@ -87,6 +87,14 @@ empty. The rest of the check-up proceeds.
 6. A change proposed by a check-up round is held for a click even when the user's level is Auto, and says why on its card.
 7. No new screen, setting, notification or card.
 
+## One-off longer lookback (added 2026-12-06)
+
+The user wants to run the check-up once by hand over the past few weeks (a first run); the Monday routine then takes over at 7 days.
+
+- A MANUAL run of the check-up routine may carry `windowDays` (a whole number, 7 to 35; default and the schedule: 7). It widens the conversations read and the window of the repeated-work counts (`max(30, N)` days) for that run only. Anything else is refused with a sentence, not clamped.
+- The call cap (40) and the step's time allowance (5 minutes) apply per started week of the lookback: 35 days = 200 calls and 25 minutes. A weekly cap would drop most of five weeks. The shared background budget's refusal still stops the step, and what was not reached is counted as `limit` / `budget` and picked up by the next run (summaries are cached).
+- Invoked on the box with `node scripts/checkup-once.mjs --days <7-35>` (the existing `routines:run-now` channel with `[id, { windowDays }]`). No screen, setting or card. Results stay suggestions waiting for a click.
+
 ## Libraries considered
 
 | Need | Considered | Decision |

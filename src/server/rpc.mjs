@@ -2851,7 +2851,8 @@ export function buildHandlers({
     "routines:create": (input) => needRoutines().create(input),
     "routines:update": (id, patch) => needRoutines().update(id, patch),
     "routines:delete": (id) => needRoutines().remove(id),
-    "routines:run-now": (id) => needRoutines().runNow(id),
+    // the optional second argument is the team check-up's one-off lookback (`{ windowDays }`, 7 to 35); nothing else of it is passed on
+    "routines:run-now": (id, opts) => needRoutines().runNow(id, ...(opts?.windowDays === undefined ? [] : [{ windowDays: opts.windowDays }])),
     "routines:run-get": (runId) => needRoutines().runGet(runId),
     "routines:mark-read": (runIds) => needRoutines().markRead(runIds),
     "routines:memory-set": (id, text) => needRoutines().memorySet(id, text),

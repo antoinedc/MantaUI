@@ -162,3 +162,59 @@ test("a fake token and a whitespace-padded passphrase in a transcript reach neit
     }
   }
 });
+
+/** A fake counter and a fake summary builder that note how they were asked. */
+function spies() {
+  const asked = { section: [], facts: [] };
+  return {
+    asked,
+    checkupSummaries: { section: async (...a) => (asked.section.push(a), { ...SECTION, windowDays: a[0]?.windowDays ?? 7 }) },
+    handoffClusters: { facts: async (...a) => (asked.facts.push(a), []) },
+  };
+}
+
+test("a manual check-up with a lookback widens the conversation summaries and the repeated-work counts, and the Architect is told the window is not a week", async () => {
+  const sp = spies();
+  const f = await fixture({ checkupSummaries: sp.checkupSummaries, handoffClusters: sp.handoffClusters });
+  try {
+    await f.engine.init();
+    await f.engine.checkup({ runId: "run1", runSessionId: "ses_run", windowDays: 35 });
+    assert.deepEqual(sp.asked.section, [[{ windowDays: 35 }]]);
+    assert.deepEqual(sp.asked.facts, [[{ windowDays: 35 }]]);
+    const job = f.startJobs[0];
+    assert.match(job.prompt, /one-off first check-up[^\n]*last 35 days[^\n]*not one week/);
+    assert.match(job.prompt, /"lookbackDays": 35/);
+    assert.match(job.request, /^Check the team: propose only changes/);
+    assert.doesNotMatch(job.request, /35/, "the task's title line stays the weekly one");
+    assert.deepEqual(job.architect, { mode: "checkup" }, "still a suggestions-only round");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("a check-up with no lookback (the scheduled run) asks for no wider window and its sheet carries no lookback", async () => {
+  const sp = spies();
+  const f = await fixture({ checkupSummaries: sp.checkupSummaries, handoffClusters: sp.handoffClusters });
+  try {
+    await f.engine.init();
+    await f.engine.checkup({ runId: "run1", runSessionId: "ses_run" });
+    assert.deepEqual(sp.asked.section, [[{}]]);
+    assert.deepEqual(sp.asked.facts, [[{}]]);
+    assert.doesNotMatch(f.startJobs[0].prompt, /lookbackDays|one-off first check-up/);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("a lookback outside 7 to 35 days is refused with a sentence and nothing is read or started", async () => {
+  const sp = spies();
+  const f = await fixture({ checkupSummaries: sp.checkupSummaries, handoffClusters: sp.handoffClusters });
+  try {
+    await f.engine.init();
+    for (const windowDays of [3, 36, 10.5, "28"]) await assert.rejects(f.engine.checkup({ runId: "r", runSessionId: "s", windowDays }), /whole number of days from 7 to 35/);
+    assert.deepEqual(sp.asked, { section: [], facts: [] });
+    assert.equal(f.startJobs.length, 0);
+  } finally {
+    await f.cleanup();
+  }
+});
