@@ -1,4 +1,4 @@
-import { COMMON, VERBS } from "./briefLabelWords.mjs";
+import { COMMON, CORRECTION_WORDS, VERBS } from "./briefLabelWords.mjs";
 
 // What KIND of work does a handoff ask for? (spec 2026-11-28-research-layer.md §6.5)
 //
@@ -162,4 +162,49 @@ export function validateLabel(label, { texts = [] } = {}) {
     if (inBrief.has(s) && !COMMON_STEMS.has(s)) return bad("brief-word");
   }
   return { ok: true, label: text };
+}
+
+// ---- an abstract sentence (what a conversation summary says the user corrected) ----
+
+export const SENTENCE_WORDS_MIN = 3;
+export const SENTENCE_WORDS_MAX = 12;
+/** A run of this many consecutive words copied from the conversation is a quote, not an abstraction. */
+export const VERBATIM_RUN = 4;
+const CORRECTION_STEMS = new Set([...COMMON_STEMS, ...[...CORRECTION_WORDS].flatMap((w) => [...stemsOf(w)])]);
+const SENTENCE_WORD_RE = /^[a-z]+(?:[-'][a-z]+)*$/;
+
+const wordRun = (t) => String(t ?? "").normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().match(/[a-z]+(?:['-][a-z]+)*/g) ?? [];
+
+/**
+ * Whether a sentence of a conversation summary may be stored and shown to the Architect: one plain sentence in ordinary words, with
+ *   - lowercase letters and spaces only (a comma and a final full stop are allowed): no quote mark, backtick, digit, `@`, `/`, `.` or other symbol, so
+ *     nothing quoted, no address, path, host or number can be spelled;
+ *   - 3 to 12 words;
+ *   - every word that also occurs in the conversation (`texts`) a common work word (COMMON, or CORRECTION_WORDS): a name from the conversation is rejected;
+ *   - no run of 4 consecutive words copied from the conversation.
+ * `{ ok: true, text }` or `{ ok: false, reason }` (a short code, never the text).
+ *
+ * @param {string} sentence
+ * @param {{ texts?: string[] }} o
+ */
+export function validateAbstractSentence(sentence, { texts = [] } = {}) {
+  const text = wsNorm(sentence).toLowerCase().replace(/\.$/, "");
+  if (!text) return bad("empty");
+  const words = text.replace(/,/g, "").split(" ").filter(Boolean);
+  if (words.some((w) => w.length > WORD_MAX || !SENTENCE_WORD_RE.test(w))) return bad("not-plain-words");
+  if (words.length < SENTENCE_WORDS_MIN || words.length > SENTENCE_WORDS_MAX) return bad("length");
+  const inText = briefStems(texts);
+  for (const w of words.flatMap((x) => x.split(/[-']/))) {
+    if (w.length < 2) continue;
+    const s = stem(w);
+    if (inText.has(s) && !CORRECTION_STEMS.has(s)) return bad("conversation-word");
+  }
+  const grams = new Set();
+  for (const t of Array.isArray(texts) ? texts : []) {
+    const run = wordRun(t);
+    for (let i = 0; i + VERBATIM_RUN <= run.length; i++) grams.add(run.slice(i, i + VERBATIM_RUN).join(" "));
+  }
+  const mine = wordRun(text);
+  for (let i = 0; i + VERBATIM_RUN <= mine.length; i++) if (grams.has(mine.slice(i, i + VERBATIM_RUN).join(" "))) return bad("verbatim");
+  return { ok: true, text };
 }

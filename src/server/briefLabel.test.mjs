@@ -3,7 +3,7 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, existsSync } from "node:fs";
-import { buildLabelPrompt, parseLabel, labelKey, sameKind, validateLabel, LABEL_PROMPT_VERSION } from "./briefLabel.mjs";
+import { buildLabelPrompt, parseLabel, labelKey, sameKind, validateLabel, validateAbstractSentence, LABEL_PROMPT_VERSION } from "./briefLabel.mjs";
 
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/briefSimilarity.json", import.meta.url), "utf-8"));
 const LABELS_URL = new URL("./fixtures/briefLabels.json", import.meta.url);
@@ -173,5 +173,37 @@ describe("the prompt, the parser and the matching rule", () => {
     assert.ok(!sameKind("fix flaky test", "write release notes"));
     assert.ok(!sameKind("add settings toggle", "add settings migration"));
     assert.ok(labelKey("Write the release notes") === labelKey("write release notes"));
+  });
+});
+
+describe("validateAbstractSentence: what a conversation summary may say the user corrected", () => {
+  const texts = ["please make the commits smaller and ask before you touch the Zephyr billing module"];
+  const ok = (s, t = texts) => validateAbstractSentence(s, { texts: t });
+
+  test("plain general words pass, a trailing full stop and a comma are fine, the text is lowercased", () => {
+    assert.deepEqual(ok("Wants smaller commits."), { ok: true, text: "wants smaller commits" });
+    assert.equal(ok("wants short answers, and fewer questions").ok, true);
+  });
+
+  test("a word from the conversation that is not a common work word (a name) is rejected; the same word absent from the conversation is not", () => {
+    assert.deepEqual(ok("prefers the zephyr module"), { ok: false, reason: "conversation-word" });
+    assert.equal(ok("prefers the zephyr module", ["nothing like it here"]).ok, true);
+  });
+
+  test("a run of 4 consecutive words copied from the conversation is a quote and is rejected", () => {
+    assert.deepEqual(ok("make the commits smaller and ask"), { ok: false, reason: "verbatim" });
+    assert.equal(ok("wants the commits smaller overall").ok, true, "a 3-word overlap is not a quote");
+  });
+
+  test("quote marks, backticks, digits, addresses and paths cannot be spelled", () => {
+    for (const s of ['says "stop" often', "wants `x` gone", "wants 3 small steps", "mails a@b.co often", "edits /etc/passwd again", "see http://x.y/z often", "stops; deletes things"]) {
+      assert.deepEqual(ok(s, []), { ok: false, reason: "not-plain-words" }, s);
+    }
+  });
+
+  test("too short, too long and empty are rejected", () => {
+    assert.deepEqual(ok("stop it", []), { ok: false, reason: "length" });
+    assert.deepEqual(ok("wants one two three four five six seven eight nine ten eleven twelve", []), { ok: false, reason: "length" });
+    assert.deepEqual(ok("  ", []), { ok: false, reason: "empty" });
   });
 });

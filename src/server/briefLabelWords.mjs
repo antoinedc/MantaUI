@@ -63,3 +63,23 @@ through to too two up us use used using very want was way we were what when wher
 `.split(/\s+/).filter(Boolean);
 
 export const COMMON = new Set([...VERBS, ...NOUNS_AND_MORE]);
+
+/**
+ * Words a SUMMARISED CORRECTION may use even when the conversation it summarises uses them too (checkupSummaries.mjs): how a person asks for work
+ * to be done differently. Plain words nobody owns, listed in base form (stemmed on use). A correction word that occurs in the conversation and is in
+ * neither this list nor `COMMON` is rejected, so a name, a product or a place can't ride into a summary.
+ */
+export const CORRECTION_WORDS = new Set(
+  `
+prefer want like dislike avoid skip stop start keep drop ask confirm check first before after instead rather less fewer more smaller larger shorter
+longer simpler shorter brief short long detailed plain clear direct careful quick slow small big simple answer reply response explain question
+clarify commit commits step steps small detailed summary summaries comment comments name names naming style format wording tone language order
+sequence batch together separately one at-a-time own explicit implicit verbose terse concise careful carefully quietly proactive ownership
+review approve approval permission without again repeat repeatedly always never often sometimes only also too much many enough extra unnecessary
+needless noise noisy scope broader narrower wider narrow wide earlier later sooner soon wait waiting pause continue finish finished done unfinished
+mistake wrong right correct incorrect redo undo revert rework fix fixed missing forgot forget remember assume assumption guess verify verified
+touch modify bother interrupt evidence proof show shown tell told say said write written read understand understood think thought decide decided choose chose option options
+`
+    .split(/\s+/)
+    .filter(Boolean),
+);
