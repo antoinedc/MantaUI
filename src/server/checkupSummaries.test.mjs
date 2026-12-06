@@ -741,3 +741,49 @@ test("the real secretlint preset catches a token in the transcript too (skipped 
   assert.equal(w.asked.length, 0, "a conversation with a token in it is dropped, not redacted and sent");
   assert.equal(out.omitted.privacy, 1);
 });
+
+// ---- the project a conversation ran in ----
+
+test("each conversation and each kind of work names the project of its folder; a folder with no project, or one whose lookup fails, names none; a cached summary still names its project", async () => {
+  const w = world();
+  add(w, chat("s-a", ["review the pull request"], { directory: "/work/audit" }));
+  add(w, chat("s-b", ["review the pull request again"], { directory: "/work/audit", time: { created: NOW - 3 * DAY, updated: NOW - 3 * DAY } }));
+  add(w, chat("s-c", ["review the pull request too"], { directory: "/work/site", time: { created: NOW - 4 * DAY, updated: NOW - 4 * DAY } }));
+  add(w, chat("s-d", ["review the pull request once more"], { directory: "/work/loose", time: { created: NOW - 5 * DAY, updated: NOW - 5 * DAY } }));
+  add(w, chat("s-e", ["review the pull request last time"], { directory: "/work/broken", time: { created: NOW - 6 * DAY, updated: NOW - 6 * DAY } }));
+  const looked = [];
+  const projectOf = async (dir) => {
+    looked.push(dir);
+    if (dir === "/work/broken") throw new Error("the registry is unreadable");
+    return { "/work/audit": "Audit platform", "/work/site": "  Marketing   site " }[dir] ?? null;
+  };
+  const first = await w.make().section({ projectOf });
+  assert.deepEqual(first.items.map((i) => [i.project, i.turns]).sort((a, b) => String(a[0]) < String(b[0]) ? -1 : 1), [["Audit platform", 1], ["Audit platform", 1], ["Marketing site", 1], [undefined, 1], [undefined, 1]]);
+  assert.equal(looked.filter((d) => d === "/work/audit").length, 1, "one lookup per folder");
+  assert.deepEqual(first.kinds[0].projects, [{ project: "Audit platform", conversations: 2 }, { project: "Marketing site", conversations: 1 }]);
+
+  const again = await w.make().section({ projectOf });
+  assert.equal(w.asked.length, 5, "nothing summarised twice");
+  assert.deepEqual(again.kinds[0].projects, first.kinds[0].projects, "a cached summary is placed in its project too");
+  assert.equal(again.items.filter((i) => i.project === "Audit platform").length, 2);
+});
+
+test("without a way to name projects the section carries no project at all, and only three projects are named under one kind", async () => {
+  const w = world();
+  for (const n of ["a", "b", "c", "d"]) add(w, chat(`s-${n}`, ["review the pull request"], { directory: `/work/${n}` }));
+  const plain = await w.make().section();
+  assert.ok(plain.items.every((i) => !("project" in i)));
+  assert.ok(plain.kinds.every((k) => !("projects" in k)));
+  const named = await w.make().section({ projectOf: async (dir) => `Project ${dir.slice(-1)}` });
+  assert.equal(named.kinds[0].projects.length, 3);
+});
+
+test("screen: text is clean only when neither the scanner nor the tolerant secrets-store check finds anything and both could run", async () => {
+  const w = world();
+  const { screen } = w.make();
+  assert.equal(await screen("A platform that runs smart contract audits."), true);
+  assert.equal(await screen(`key ${TOKEN}`), false);
+  assert.equal(await screen(`phrase ${TYPED_SPREAD}`), false, "a stored passphrase typed with other spacing");
+  const broken = world({ scanner: { scan: async () => ({ clean: false, unavailable: true, hits: [] }) } });
+  assert.equal(await broken.make().screen("fine text"), false, "a check that can't run is not a pass");
+});

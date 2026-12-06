@@ -21,6 +21,7 @@ export const ITEMS_MAX = 500;
 export const CLUSTER_MAX_AGE_MS = 90 * DAY;
 export const FACTS_MIN_COUNT = 2; // a kind seen at least this often in the last 30 days is "repeated" work
 export const FACTS_CLUSTERS_MAX = 8;
+export const FACTS_PROJECTS_MAX = 3; // the projects named under one kind
 const LABELS_FROM_CLUSTERS = 40;
 const LABELS_FROM_SUPPRESSED = EXISTING_LABELS_MAX - LABELS_FROM_CLUSTERS;
 const iso = (ms) => new Date(ms).toISOString();
@@ -171,9 +172,17 @@ export function createHandoffClusters(deps) {
 
   // ---- facts for the team check-up ----
 
+  /** `{ projects: [{ project, count }] }` (ids of the projects the handoffs were for, most first, at most 3), or nothing when none of them recorded one. */
+  function projectsOf(items) {
+    const counts = new Map();
+    for (const i of items) if (isStr(i.project)) counts.set(i.project, (counts.get(i.project) ?? 0) + 1);
+    if (counts.size === 0) return {};
+    return { projects: [...counts].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, FACTS_PROJECTS_MAX).map(([project, count]) => ({ project, count })) };
+  }
+
   /**
    * The repeated kinds of work, for the check-up's fact sheet: every kind seen at least `FACTS_MIN_COUNT` times in the last 30 days, most
-   * frequent first, as `{ label, last7, last30, agents }` (no brief text). A dismissed kind is left out. Throws when a saved file can't be read; the caller leaves
+   * frequent first, as `{ label, last7, last30, agents, projects? }` (`projects`: the ids of the projects the handoffs were for; no brief text). A dismissed kind is left out. Throws when a saved file can't be read; the caller leaves
    * this fact out of the sheet, as it does any source that fails.
    * `windowDays` (a one-off manual check-up, 31 to 35) widens the window for that call: a kind is counted over it, and each entry says how many
    * fell inside it as `lastWindow`. Without it, or with 30 or less, nothing changes.
@@ -200,6 +209,7 @@ export function createHandoffClusters(deps) {
       last30: g.items.filter((i) => at - ms(i.at) <= 30 * DAY).length,
       ...(days > 30 ? { lastWindow: g.items.length } : {}),
       agents: [...new Set(g.items.map((i) => (isStr(i.agent) ? i.agent : "dev")))].sort(),
+      ...projectsOf(g.items),
     }));
   }
 

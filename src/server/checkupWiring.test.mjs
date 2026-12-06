@@ -55,6 +55,8 @@ test("the agents engine is given the conversation summariser, built over the sec
   const engine = callArgument("createAgentsEngine");
   assert.ok(engine, "createAgentsEngine({ … }) must exist in index.mjs");
   assert.ok(engine.properties.some((p) => p.name?.getText(source) === "checkupSummaries"), "createAgentsEngine gets checkupSummaries");
+  // without it the check-up describes no project, and the Architect can't tell a project's own work from a gap in the team
+  assert.ok(engine.properties.some((p) => p.name?.getText(source) === "projectOverview"), "createAgentsEngine gets projectOverview");
   const summaries = callArgument("createCheckupSummaries");
   assert.ok(summaries, "createCheckupSummaries({ … }) must exist in index.mjs");
   const text = summaries.getText(source);

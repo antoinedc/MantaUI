@@ -45,6 +45,8 @@ const CORRECTIONS_READ_MAX = 10; // a model that sends more than this many is no
 export const ITEMS_LISTED_MAX = 30;
 export const KINDS_MAX = 12;
 export const REPEATED_CORRECTIONS_MAX = 8;
+export const KIND_PROJECTS_MAX = 3; // the projects named under one kind of work
+export const PROJECT_NAME_MAX = 60;
 export const SUMMARY_VERSION = 2; // 2: kind and corrections are ids of the closed lists; an older stored summary may hold free text and is never used
 
 /**
@@ -403,12 +405,14 @@ export function createCheckupSummaries(deps) {
 
   const keyOf = (sentence) => labelWords(sentence).join(" ");
 
-  function rollups(summaries) {
+  /** `entries`: `{ summary, project }` (project: the name of the project the conversation ran in, or null). */
+  function rollups(entries) {
     const kinds = new Map();
     const corrections = new Map();
-    for (const s of summaries) {
-      const k = kinds.get(keyOf(s.kind)) ?? { kind: s.kind, conversations: 0, teammateOwned: 0, notOwned: 0, unknownOwner: 0, agents: new Set() };
+    for (const { summary: s, project } of entries) {
+      const k = kinds.get(keyOf(s.kind)) ?? { kind: s.kind, conversations: 0, teammateOwned: 0, notOwned: 0, unknownOwner: 0, agents: new Set(), byProject: new Map() };
       k.conversations++;
+      if (project) k.byProject.set(project, (k.byProject.get(project) ?? 0) + 1);
       if (s.teammateOwned === true) k.teammateOwned++;
       else if (s.teammateOwned === false) k.notOwned++;
       else k.unknownOwner++; // couldn't be checked: neither owned nor unowned
@@ -424,7 +428,12 @@ export function createCheckupSummaries(deps) {
       kinds: [...kinds.values()]
         .sort((a, b) => b.conversations - a.conversations || (a.kind < b.kind ? -1 : 1))
         .slice(0, KINDS_MAX)
-        .map((k) => ({ ...k, agents: [...k.agents].sort() })),
+        .map(({ byProject, ...k }) => ({
+          ...k,
+          agents: [...k.agents].sort(),
+          // where the work happened: the projects holding most of it (which project a kind belongs to decides whether it is the project's own work)
+          ...(byProject.size > 0 ? { projects: [...byProject].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, KIND_PROJECTS_MAX).map(([project, conversations]) => ({ project, conversations })) } : {}),
+        })),
       corrections: [...corrections.values()]
         .sort((a, b) => b.conversations - a.conversations || (a.text < b.text ? -1 : 1))
         .slice(0, REPEATED_CORRECTIONS_MAX),
@@ -436,8 +445,10 @@ export function createCheckupSummaries(deps) {
    * fact sheet. Throws when the store, the sessions or the task records can't be read: the caller leaves the section out and says so.
    * `windowDays` (a one-off manual check-up only, 7 to 35) widens the window of conversations read; the call cap and the time allowance grow with
    * it, per started week. Without it the window is a week, as in the scheduled run.
+   * `projectOf(directory)` (optional) names the project a folder belongs to (a string, or null/undefined for none): each item and each kind then says where
+   * the work happened. It is a read of the box's records: a throw means "no project" for that folder.
    */
-  function section({ windowDays } = {}) {
+  function section({ windowDays, projectOf } = {}) {
     const days = checkLookbackDays(windowDays) ?? WINDOW_DAYS;
     const weeks = Math.ceil(days / WINDOW_DAYS);
     const callsMax = callsPerWeek * weeks;
@@ -456,6 +467,20 @@ export function createCheckupSummaries(deps) {
       };
       const jobList = Array.isArray(jobs) ? jobs : [];
       const list = await eligible(sessions, jobList, t, homeOf, days);
+      // the project each conversation ran in, by the name `projectOf` gives its folder: a fact of the folder, never of the model (one lookup per folder)
+      const projects = new Map();
+      await Promise.all(
+        [...new Set(list.map((x) => x.session.directory).filter(isStr))].map(async (dir) => {
+          try {
+            const name = projectOf ? await projectOf(dir) : null;
+            projects.set(dir, isStr(name) ? normalised(name, PROJECT_NAME_MAX) : null);
+          } catch (e) {
+            warn(`a folder's project couldn't be looked up: ${e?.message ?? e}`);
+            projects.set(dir, null);
+          }
+        }),
+      );
+      const projectOfSession = (s) => projects.get(s.directory) ?? null;
       const byId = new Map(sessions.filter((x) => isStr(x?.id)).map((x) => [x.id, x]));
       const evidenceFrom = jobEvidenceStart(jobList, t);
 
@@ -466,7 +491,7 @@ export function createCheckupSummaries(deps) {
         const key = String(num(session.time?.updated) ?? at);
         const hit = doc.entries[session.id];
         if (hit && hit.key === key && (!hit.summary || hit.summary.v === SUMMARY_VERSION)) {
-          if (hit.summary) done.push({ at, summary: hit.summary });
+          if (hit.summary) done.push({ at, summary: hit.summary, project: projectOfSession(session) });
           else if (typeof hit.dropped === "string" && hit.dropped in omitted) omitted[hit.dropped]++; // a drop is remembered too: no second spend on the same state
           continue;
         }
@@ -526,7 +551,7 @@ export function createCheckupSummaries(deps) {
           changed = true;
         } else if (r.summary) {
           doc.entries[item.session.id] = { key: item.key, at: t, summary: r.summary };
-          done.push({ at: item.at, summary: r.summary });
+          done.push({ at: item.at, summary: r.summary, project: projectOfSession(item.session) });
           changed = true;
         } else if (r.dropped === "budget" || r.dropped === "limit") {
           omitted[r.dropped]++; // not remembered: asked again when the budget or the allowance of the next check-up allows
@@ -548,15 +573,15 @@ export function createCheckupSummaries(deps) {
 
       done.sort((a, b) => b.at - a.at);
       const summaries = done.map((d) => d.summary);
-      const shown = summaries.slice(0, ITEMS_LISTED_MAX);
+      const shown = done.slice(0, ITEMS_LISTED_MAX);
       const out = {
         windowDays: days,
         conversations: list.length,
         summarised: summaries.length,
         omitted,
-        ...rollups(summaries),
+        ...rollups(done),
         listed: shown.length,
-        items: shown.map((s) => ({ day: s.day, kind: s.kind, by: s.by, agents: s.agents, teammateOwned: s.teammateOwned, corrections: s.corrections, turns: s.turns })),
+        items: shown.map(({ summary: s, project }) => ({ day: s.day, kind: s.kind, ...(project ? { project } : {}), by: s.by, agents: s.agents, teammateOwned: s.teammateOwned, corrections: s.corrections, turns: s.turns })),
       };
       // the whole section is checked once more as it will be put into the prompt
       if ((await hasSecret(JSON.stringify(out))) !== false) {
@@ -567,5 +592,11 @@ export function createCheckupSummaries(deps) {
     });
   }
 
-  return { section };
+  /**
+   * The same privacy check every summary passes (the scanner plus the whitespace-tolerant check of the secrets-store values) for other text that goes
+   * into the check-up's sheet: true only when the text is clean; a hit, or a check that can't run, is false.
+   */
+  const screen = async (text) => (await hasSecret(String(text ?? ""))) === false;
+
+  return { section, screen };
 }

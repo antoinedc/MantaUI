@@ -2643,9 +2643,15 @@ const checkupSummaries = createCheckupSummaries({
 });
 // The independent checks (script, routine change, learned rule) ask the router for a strength over the models ticked in Settings → Subagents
 const resolveCheckModel = createCheckModelResolver({ resolveForClass: (taskClass, opts) => resolveModelForClass(taskClass, { configGet: () => local.configGet(), ...opts }) });
+// the knowledge layer's own `## Briefing` of a project (what it is), "" when it has none: Fleet's summary writer and the team check-up read it
+const readProjectBriefing = async (slug) => {
+  const src = await knowledgeEngine.store?.read(`projects/${slug}/overview.md`);
+  return src ? (getSection(src, "Briefing") ?? "") : "";
+};
 const agentsEngine = createAgentsEngine({
   handoffClusters,
   checkupSummaries,
+  projectOverview: readProjectBriefing,
   requestDelivery: requestDeliveryBridge,
   successorOf: (sid) => handoffEngine.successorOf(sid), // a conversation continued after a handoff is one entry in its agent's list
   chainOf: (sid) => handoffEngine.chainOf(sid), // … and deleting it deletes every part of the chain
@@ -2759,10 +2765,7 @@ projectSummariesWriter = createProjectSummaries({
   readScheduled: () => agentsEngine.scheduledByProject(),
   checklistOf: (row) => (row.sessionId ? (normalizeChecklist(streamInterp.getState(row.sessionId)?.todos) ?? []) : []).map((c) => ({ text: c.text, done: c.status === "completed" })),
   // the knowledge layer's own `## Briefing` of the project, when it has opened its store
-  readOverview: async (slug) => {
-    const src = await knowledgeEngine.store?.read(`projects/${slug}/overview.md`);
-    return src ? (getSection(src, "Briefing") ?? "") : "";
-  },
+  readOverview: readProjectBriefing,
   resolveWriter: (sessionId, opts) => summaryModel.resolveCheapWriter(sessionId, opts),
   // strict: a refusal throws, so a failed write records the model's own reason (and can fall back to the session's model)
   generate: ({ instruction, model }) => oc.generateTextStrict({ instruction, model }),

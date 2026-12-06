@@ -98,6 +98,15 @@ The user wants to run the check-up once by hand over the past few weeks (a first
 - The call cap (40) and the step's time allowance (5 minutes) apply per started week of the lookback: 35 days = 200 calls and 25 minutes. A weekly cap would drop most of five weeks. The shared background budget's refusal still stops the step, and what was not reached is counted as `limit` / `budget` and picked up by the next run (summaries are cached).
 - Invoked on the box with `node scripts/checkup-once.mjs --days <7-35>` (the existing `routines:run-now` channel with `[id, { windowDays }]`). No screen, setting or card. Results stay suggestions waiting for a click.
 
+## Which project the work belongs to (added 2026-12-06)
+
+The first check-up proposed a "Security Auditor" agent because 8 of Dev's tasks were audits. They were the product: the project they ran in builds an audit platform. The sheet therefore says where work happened and what each project is.
+
+- Each conversation item carries `project` (the name of the project owning its folder, a read-only registry lookup; none when the folder isn't a registered project) and each kind lists the projects holding most of it (`projects`, three at most). Repeated-work facts list the projects the handoffs were for (`projects`, three at most).
+- `team.projects` describes each named project once (eight at most, most-discussed first, 300 characters each): the knowledge layer's briefing of the project, else its Fleet summary (title and short text). Existing text only, no new model call. The description goes through the sheet's privacy check and is dropped, the project kept by name, when it fails or when no check is available.
+- The check-up's instruction tells the Architect to decide whether recurring work is the project's own product work (what it builds, tests or evaluates) or recurring operations nobody owns: an agent doing a project's own work is not a staffing gap; a new agent is suggested only for operational work no one owns or when corrections show the owner keeps getting it wrong; when it can't tell, it says so instead of proposing.
+- Out of scope: new screens, settings, cards; the caps, vocabulary and privacy rules.
+
 ## Libraries considered
 
 | Need | Considered | Decision |

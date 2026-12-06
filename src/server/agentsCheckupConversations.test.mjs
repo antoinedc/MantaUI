@@ -169,7 +169,7 @@ test("a manual check-up with a lookback widens the conversation summaries and th
   try {
     await f.engine.init();
     await f.engine.checkup({ runId: "run1", runSessionId: "ses_run", windowDays: 35 });
-    assert.deepEqual(sp.asked.section, [[{ windowDays: 35 }]]);
+    assert.deepEqual(sp.asked.section.map(([a]) => a.windowDays), [35]);
     assert.deepEqual(sp.asked.facts, [[{ windowDays: 35 }]]);
     const job = f.startJobs[0];
     assert.match(job.prompt, /one-off first check-up[^\n]*last 35 days[^\n]*not one week/);
@@ -188,7 +188,7 @@ test("a check-up with no lookback (the scheduled run) asks for no wider window a
   try {
     await f.engine.init();
     await f.engine.checkup({ runId: "run1", runSessionId: "ses_run" });
-    assert.deepEqual(sp.asked.section, [[{}]]);
+    assert.deepEqual(sp.asked.section.map(([a]) => a.windowDays), [undefined], "no wider window asked");
     assert.deepEqual(sp.asked.facts, [[{}]]);
     assert.doesNotMatch(f.startJobs[0].prompt, /lookbackDays|one-off first check-up/);
   } finally {
@@ -206,5 +206,98 @@ test("a lookback outside 7 to 35 days is refused with a sentence and nothing is 
     assert.equal(f.startJobs.length, 0);
   } finally {
     await f.cleanup();
+  }
+});
+
+// ---- the project each piece of work belongs to: work that IS what a project builds is its product, not a gap in the team ----
+
+const AUDIT = { slug: "audit-platform-0123456789", displayName: "Audit platform" };
+const AUDIT_BRIEFING = "A platform that runs smart contract audits; running audits here is how it is built and evaluated.";
+const cleanScanner = () => createSecretScanner({ loadLint: async () => ({ preset: { meta: { id: "fake" } }, lintSource: async ({ source }) => ({ messages: [...source.content.matchAll(/ghp_[A-Za-z0-9_]{20,}/g)].map((m) => ({ type: "message", ruleId: "gh", range: [m.index, m.index + m[0].length] })) }) }), secretValues: () => [] });
+
+/** Real summaries over three audit conversations in the audit platform's folder, one elsewhere; the box knows one project. */
+function auditFixture(over = {}) {
+  const sessions = [
+    ...["a", "b", "c"].map((n, i) => ({ id: `ses_${n}`, directory: "/repo/audit-platform", time: { created: T0 - (i + 1) * D, updated: T0 - (i + 1) * D } })),
+    { id: "ses_x", directory: "/repo/unregistered", time: { created: T0 - D, updated: T0 - D } },
+  ];
+  const summaries = createCheckupSummaries({
+    listSessions: async () => sessions,
+    listMessages: async () => [{ info: { id: "m1", role: "user" }, parts: [{ type: "text", text: "Audit this contract for vulnerabilities." }] }],
+    isUserAuthored: () => true,
+    listJobs: async () => [],
+    homeOf: async () => null,
+    ask: async () => ({ ok: true, text: JSON.stringify({ kind: "review-code", corrections: [] }) }),
+    scanner: cleanScanner(),
+    secretValues: () => [],
+    store: { load: async () => null, save: async () => {} },
+    now: () => T0,
+    log: { warn: () => {} },
+  });
+  const handoffClusters = { facts: async () => [{ label: "review code", last7: 3, last30: 8, agents: ["dev"], projects: [{ project: AUDIT.slug, count: 8 }, { project: "gone-0000000000", count: 1 }] }] };
+  return fixture({
+    checkupSummaries: summaries,
+    handoffClusters,
+    registry: { identify: async () => null, list: async () => [AUDIT], lookup: async (dir) => (dir === "/repo/audit-platform" ? AUDIT : null) },
+    projectOverview: async () => AUDIT_BRIEFING,
+    ...over,
+  });
+}
+
+test("the sheet names the project of every conversation and repeated kind, and describes each project once; the Architect is told to tell a project's own work from a gap", async () => {
+  const f = await auditFixture();
+  try {
+    await f.engine.init();
+    const { team } = await f.engine.factSheet();
+    assert.deepEqual(team.conversations.items.map((i) => i.project).sort(), ["Audit platform", "Audit platform", "Audit platform", undefined], "the folder the registry doesn't know has no project");
+    assert.deepEqual(team.conversations.kinds[0].projects, [{ project: "Audit platform", conversations: 3 }]);
+    assert.deepEqual(team.repeatedWork[0].projects, [{ project: "Audit platform", count: 8 }], "a project the box no longer lists is left out");
+    assert.deepEqual(team.projects, [{ project: "Audit platform", description: AUDIT_BRIEFING }], "once, however many conversations and kinds name it");
+
+    await f.engine.checkup({ runId: "run1", runSessionId: "ses_run" });
+    const prompt = f.startJobs[0].prompt;
+    assert.match(prompt, /"description": "A platform that runs smart contract audits/);
+    assert.match(prompt, /decide whether it is the project's own product work or team operations/);
+    assert.match(prompt, /running audits inside a project that builds an audit platform\) is that project's product work: the agent that builds the project doing it is not a staffing gap/);
+    assert.match(prompt, /Suggest a new agent only for recurring operational work that no agent owns[^\n]*current owner keeps getting it wrong/);
+    assert.match(prompt, /When you can't tell which it is[^\n]*say so in your result instead of proposing/);
+    assert.match(prompt, /projects says what each project named in conversations or repeatedWork is/);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("a project with no briefing is described by its Fleet summary; one with neither keeps its name only", async () => {
+  const fleet = { [AUDIT.slug]: { state: "ready", title: "Audit hunts validated", short: "Runs smart contract audits against the platform." } };
+  const withSummary = await auditFixture({ projectOverview: async () => "  ", projectSummaries: { viewAll: async () => fleet } });
+  const neither = await auditFixture({ projectOverview: async () => "", projectSummaries: { viewAll: async () => ({ [AUDIT.slug]: { state: "writing", title: null, short: null } }) } });
+  try {
+    await withSummary.engine.init();
+    await neither.engine.init();
+    assert.deepEqual((await withSummary.engine.factSheet()).team.projects, [{ project: "Audit platform", description: "Audit hunts validated. Runs smart contract audits against the platform." }]);
+    assert.deepEqual((await neither.engine.factSheet()).team.projects, [{ project: "Audit platform" }]);
+  } finally {
+    await withSummary.cleanup();
+    await neither.cleanup();
+  }
+});
+
+test("a description that fails the privacy check is dropped (the project stays, by name); with no check available no description is shown", async () => {
+  const token = ["ghp", "aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bD1fH3jL5"].join("_");
+  const leaky = await auditFixture({ projectOverview: async () => `${AUDIT_BRIEFING} Deploy key ${token}.` });
+  // summaries that can't screen text (a fake, an engine without the check): fail closed, nothing the box wrote about a project reaches the sheet
+  const noScreen = await auditFixture({ checkupSummaries: { section: async () => ({ windowDays: 7, conversations: 0, summarised: 0, omitted: {}, kinds: [], corrections: [], listed: 0, items: [] }) } });
+  try {
+    await leaky.engine.init();
+    await noScreen.engine.init();
+    const sheet = await leaky.engine.factSheet();
+    assert.deepEqual(sheet.team.projects, [{ project: "Audit platform" }]);
+    assert.ok(!JSON.stringify(sheet).includes(token.slice(0, 16)), "nothing of the description reached the sheet");
+    const unscreened = await noScreen.engine.factSheet();
+    assert.equal(unscreened.team.projects, undefined);
+    assert.equal("projects" in unscreened.team.repeatedWork[0], false);
+  } finally {
+    await leaky.cleanup();
+    await noScreen.cleanup();
   }
 });
