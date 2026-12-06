@@ -1277,3 +1277,60 @@ test("stampViewArmed sets @manta-view-armed to 1 on the window", async () => {
 test("a timeout names the command that timed out, not always tmux", async () => {
   await assert.rejects(spawnRun("sleep", ["5"], 100), /^Error: sleep timed out after 0\.1s$/);
 });
+
+// ---- exact-session targeting for auto-allocated windows ---------------------
+//
+// `new-window -t envie` parses "envie" as a WINDOW target first: a window whose
+// name merely starts with the session's name (`envie-ios-build-map-design-c`)
+// wins over the session, so tmux tries to create at THAT window's index and
+// fails "create window failed: index 4 in use". These run real tmux on a
+// disposable socket (TMUX_TMPDIR) so they never touch the box's live sessions.
+
+let tmuxAvailable = true;
+try { await spawnRun("tmux", ["-V"]); } catch { tmuxAvailable = false; }
+
+async function withDisposableTmux(fn) {
+  const home = await mkdtemp(join(tmpdir(), "tmux-exact-"));
+  const saved = { TMUX_TMPDIR: process.env.TMUX_TMPDIR, TMUX: process.env.TMUX };
+  process.env.TMUX_TMPDIR = home;
+  delete process.env.TMUX; // inside tmux, $TMUX would override the socket choice
+  try {
+    // A session with a window named after the session's own name as a prefix,
+    // at an explicit index, and a DIFFERENT window current.
+    await spawnRun("tmux", ["new-session", "-d", "-s", "envie", "-n", "main", "-c", home]);
+    await spawnRun("tmux", ["new-window", "-t", "=envie:10", "-n", "w10", "-c", home]);
+    await spawnRun("tmux", ["new-window", "-t", "=envie:14", "-n", "envie-ios-build-map-design-c", "-c", home]);
+    await spawnRun("tmux", ["select-window", "-t", "=envie:10"]);
+    const list = async () =>
+      (await spawnRun("tmux", ["list-windows", "-t", "=envie:", "-F", "#{window_index}:#{window_name}"])).stdout.trim().split("\n");
+    return await fn({ home, list });
+  } finally {
+    await spawnRun("tmux", ["kill-server"]).catch(() => {});
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+    await rm(home, { recursive: true, force: true });
+  }
+}
+
+test("newWindowGetIndex allocates in the exact session when a window name starts with the session name", { skip: !tmuxAvailable }, async () => {
+  await withDisposableTmux(async ({ home, list }) => {
+    const before = await list();
+    const idx = await newWindowGetIndex("envie", "fresh", home, false);
+    const after = await list();
+    assert.ok(!before.some((l) => l.startsWith(`${idx}:`)), "took a free index");
+    assert.ok(after.includes(`${idx}:fresh`));
+    for (const l of before) assert.ok(after.includes(l), `existing window ${l} untouched`);
+  });
+});
+
+test("createStampedChatWindow allocates in the exact session when a window name starts with the session name", { skip: !tmuxAvailable }, async () => {
+  await withDisposableTmux(async ({ home, list }) => {
+    const before = await list();
+    const idx = await createStampedChatWindow({ sessionName: "envie", tempName: "stamp-tmp", cwd: home, sessionId: "ses_x" });
+    const after = await list();
+    assert.ok(!before.some((l) => l.startsWith(`${idx}:`)), "took a free index");
+    assert.ok(after.includes(`${idx}:stamp-tmp`));
+    for (const l of before) assert.ok(after.includes(l), `existing window ${l} untouched`);
+  });
+});
