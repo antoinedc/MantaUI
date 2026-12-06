@@ -64,6 +64,62 @@ test("a list that never reaches the window throws instead of returning a short o
   assert.equal(calls.length, SESSIONS_SINCE_MAX_PAGES);
 });
 
+const reset = (message = "read ECONNRESET", code = "ECONNRESET") => Object.assign(new Error(message), { code });
+
+/** `pagedRoute`, but from the call numbered `failAtCall` (counting from 0) the next `failures` calls fail: `fail()` throws or returns a Response. */
+const flakyRoute = (all, { failAtCall, failures, fail }) => {
+  const route = pagedRoute(all)["GET /api/session"];
+  let called = 0;
+  let failed = 0;
+  return {
+    "GET /api/session": (call) => {
+      const n = called++;
+      if (n >= failAtCall && failed < failures) { failed++; return fail(); }
+      return route(call);
+    },
+  };
+};
+
+test("a connection reset on one page is retried from the same cursor and the full list comes back", async () => {
+  const all = Array.from({ length: 350 }, (_, i) => session(i));
+  let out;
+  const calls = await withV2(flakyRoute(all, { failAtCall: 2, failures: 1, fail: () => { throw reset(); } }), async () => {
+    out = await listSessionsSince(0, { retryDelayMs: 1 });
+  });
+  assert.deepEqual(out.map((s) => s.id), all.map((s) => s.id), "every session once, in order");
+  assert.equal(calls.length, 5, "4 pages + the one that failed and was asked again");
+  assert.equal(calls[2].query.cursor, "200");
+  assert.equal(calls[3].query.cursor, "200", "the retry asks for the same page, not the first one");
+});
+
+test("a 'socket hang up' and a 503 are retried too", async () => {
+  const all = Array.from({ length: 150 }, (_, i) => session(i));
+  for (const fail of [() => { throw reset("socket hang up", undefined); }, () => json({ error: "busy" }, 503)]) {
+    let out;
+    await withV2(flakyRoute(all, { failAtCall: 1, failures: 2, fail }), async () => {
+      out = await listSessionsSince(0, { retryDelayMs: 1 });
+    });
+    assert.equal(out.length, 150);
+  }
+});
+
+test("a connection that always resets throws once the retries are used up, never a short list", async () => {
+  const all = Array.from({ length: 350 }, (_, i) => session(i));
+  let thrown;
+  const calls = await withV2(flakyRoute(all, { failAtCall: 1, failures: Infinity, fail: () => { throw reset(); } }), async () => {
+    thrown = await listSessionsSince(0, { retryDelayMs: 1 }).then(() => null, (e) => e);
+  });
+  assert.equal(thrown?.code, "ECONNRESET");
+  assert.equal(calls.length, 1 + 4, "the first page, then the failing page tried 4 times (1 + 3 retries)");
+});
+
+test("a 500 is not retried", async () => {
+  const calls = await withV2({ "GET /api/session": () => json({ error: "x" }, 500) }, async () => {
+    await assert.rejects(listSessionsSince(0, { retryDelayMs: 1 }), /listSessionsSince 500/);
+  });
+  assert.equal(calls.length, 1);
+});
+
 test("a failing page and a missing start time are errors, not an empty list", async () => {
   await withV2({ "GET /api/session": () => json({ error: "x" }, 500) }, async () => {
     await assert.rejects(listSessionsSince(0), /listSessionsSince 500/);
