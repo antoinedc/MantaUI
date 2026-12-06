@@ -1,0 +1,333 @@
+// The weekly check-up's conversation summaries (docs/superpowers/specs/2026-12-06-checkup-conversation-summaries.md): which conversations are read,
+// that each state of one is summarised once, what the summary may carry, and that a secret never gets past the scanner into the store or the prompt.
+// Secret-shaped strings are BUILT HERE at run time (CI runs a secret scan over the repository).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createSecretScanner, REDACTED } from "./knowledge/secretScan.mjs";
+import { createCheckupSummaries, redactStoreValues, storeValueRanges, CALLS_MAX, ITEMS_LISTED_MAX, DAY } from "./checkupSummaries.mjs";
+
+const NOW = Date.parse("2026-12-06T09:00:00");
+const H = 3_600_000;
+
+// built at run time: a token the (fake) library flags, and a passphrase the secrets store holds with padding
+const TOKEN = ["AK", "IA"].join("") + "ABCDEFGHIJKLMNOP";
+const PASSPHRASE = ["correct", "horse", "battery", "staple"].join(" ");
+const STORED_PADDED = `  ${PASSPHRASE}\t`;
+// the same words, with other spacing: what a person types
+const TYPED_SPREAD = "correct\n   horse\tbattery   staple";
+
+const fakeLint = async () => ({
+  preset: { meta: { id: "fake-preset" } },
+  lintSource: async ({ source }) => {
+    const messages = [];
+    for (const m of source.content.matchAll(/AKIA[A-Z0-9]{16}/g)) messages.push({ type: "message", ruleId: "aws", range: [m.index, m.index + m[0].length] });
+    return { messages };
+  },
+});
+
+const msg = (id, role, text) => ({ info: { id, role }, parts: [{ type: "text", text }] });
+const session = (id, over = {}) => ({ id, directory: "/work/site", title: "", time: { created: NOW - 2 * DAY, updated: NOW - 2 * DAY }, ...over });
+
+/** A world of sessions and their messages; `ask` answers the summary call. */
+function world({ sessions = [], messages = {}, jobs = [], homes = {}, successors = {}, ask, secretValues = [STORED_PADDED], typed = (id) => !id.startsWith("sys"), scanner } = {}) {
+  const w = {
+    sessions,
+    messages,
+    jobs,
+    stored: null,
+    saved: [],
+    asked: [],
+    read: [],
+    scanner: scanner ?? createSecretScanner({ loadLint: fakeLint, secretValues: () => secretValues }),
+  };
+  w.ask = ask ?? (async () => ({ ok: true, text: JSON.stringify({ kind: "review pull request", corrections: ["wants smaller steps"] }) }));
+  w.store = {
+    load: async () => {
+      if (w.storeError) throw new Error("unreadable");
+      return w.stored;
+    },
+    save: async (doc) => {
+      w.stored = JSON.parse(JSON.stringify(doc));
+      w.saved.push(w.stored);
+    },
+  };
+  w.make = (over = {}) =>
+    createCheckupSummaries({
+      listSessions: async () => w.sessions,
+      listMessages: async (id) => {
+        w.read.push(id);
+        if (!(id in w.messages)) throw new Error("gone");
+        return w.messages[id];
+      },
+      isUserAuthored: (id) => typed(id),
+      listJobs: async () => w.jobs,
+      successorOf: (id) => successors[id] ?? null,
+      homeOf: async (dir) => homes[dir] ?? null,
+      ask: async (prompt) => (w.asked.push(prompt), w.ask(prompt)),
+      scanner: w.scanner,
+      secretValues: () => secretValues,
+      store: w.store,
+      now: () => NOW,
+      log: { warn: () => {} },
+      ...over,
+    });
+  return w;
+}
+
+const chat = (id, texts, over = {}) => ({
+  session: session(id, over),
+  messages: [msg(`m-${id}-0`, "user", texts[0]), msg(`a-${id}-0`, "assistant", "Sure, on it."), ...texts.slice(1).flatMap((t, i) => [msg(`m-${id}-${i + 1}`, "user", t), msg(`a-${id}-${i + 1}`, "assistant", "Done.")])],
+});
+const add = (w, c) => {
+  w.sessions.push(c.session);
+  w.messages[c.session.id] = c.messages;
+};
+/** The conversation block of a summary prompt (the instructions around it say "corrected", "blog post"... too). */
+const conversationOf = (prompt) => prompt.slice(prompt.indexOf("<conversation>"), prompt.indexOf("</conversation>"));
+const NONE = { privacy: 0, unusable: 0, unreadable: 0, budget: 0, limit: 0 };
+
+test("a conversation of the last week is summarised once: the summary is the pinned shape and a second check-up makes no call", async () => {
+  const w = world();
+  add(w, chat("s1", ["please review the open pull request", "make the steps smaller"]));
+  const first = await w.make().section();
+  assert.equal(w.asked.length, 1);
+  assert.deepEqual(first.items, [{ day: "2026-12-04", kind: "review pull request", by: "chat", agents: [], teammateOwned: false, corrections: ["wants smaller steps"], turns: 2 }]);
+  assert.equal(first.conversations, 1);
+  assert.equal(first.summarised, 1);
+  assert.deepEqual(first.omitted, NONE);
+
+  const again = await w.make().section();
+  assert.equal(w.asked.length, 1, "unchanged: no second model call");
+  assert.deepEqual(again.items, first.items);
+
+  w.sessions[0] = session("s1", { time: { created: NOW - 2 * DAY, updated: NOW - H } });
+  await w.make().section();
+  assert.equal(w.asked.length, 2, "a conversation that moved on is summarised again, once");
+});
+
+test("never read: Architect conversations, trials and helper sessions, routine runs, subagent children, job children, earlier handoff parts, anything older than 7 days", async () => {
+  const w = world({ homes: { "/agents/architect/home": { slug: "architect", architect: true } }, successors: { early: "s-live" }, jobs: [{ id: "j1", childSessionID: "s-job", parentSessionID: "s-live", agent: "agent-dev" }] });
+  add(w, chat("s-live", ["review the pull request"]));
+  add(w, chat("early", ["review the pull request"]));
+  add(w, chat("s-arch", ["change the team"], { directory: "/agents/architect/home" }));
+  add(w, chat("s-trial", ["x"], { metadata: { manta: { internal: true } } }));
+  add(w, chat("s-title", ["x"], { agent: "title" }));
+  add(w, chat("s-routine", ["x"], { metadata: { manta: { routineId: "r1", runId: "run1" } } }));
+  add(w, chat("s-curator", ["x"], { metadata: { manta: { knowledgeCurator: true } } }));
+  add(w, chat("s-child", ["x"], { parentID: "s-live" }));
+  add(w, chat("s-job", ["x"]));
+  add(w, chat("s-old", ["x"], { time: { created: NOW - 9 * DAY, updated: NOW - 8 * DAY } }));
+  const out = await w.make().section();
+  assert.deepEqual(w.read, ["s-live"], "only the live conversation was read");
+  assert.equal(out.conversations, 1);
+  assert.equal(w.asked.length, 1);
+});
+
+test("who had it: an agent's own folder, the agents that took tasks from it (not the Architect), or nobody but Manta", async () => {
+  const w = world({
+    homes: { "/agents/seo/home": { slug: "seo" }, "/agents/manta/home": { slug: "manta", lead: true } },
+    jobs: [
+      { id: "j1", parentSessionID: "s-hand", agent: "agent-dev" },
+      { id: "j2", parentSessionID: "s-hand", agent: "agent-architect" },
+      { id: "j3", parentSessionID: "s-hand", agent: "agent-dev" },
+    ],
+  });
+  add(w, chat("s-own", ["write the page"], { directory: "/agents/seo/home" }));
+  add(w, chat("s-hand", ["build the thing"]));
+  add(w, chat("s-lead", ["what is going on"], { directory: "/agents/manta/home" }));
+  const out = await w.make().section();
+  const shape = out.items.map((i) => [i.by, i.agents, i.teammateOwned]).sort((a, b) => (a[0] < b[0] ? -1 : 1));
+  assert.deepEqual(shape, [
+    ["agent", ["seo"], true],
+    ["chat", [], false],
+    ["handoff", ["dev"], true],
+  ]);
+});
+
+test("only what the user typed is read: a message the box wrote, a pasted log and a conversation without typed text are not", async () => {
+  const w = world();
+  add(w, { session: session("s1"), messages: [msg("sys-1", "user", "Result of a background task: all done"), msg("m1", "user", "tidy the changelog please"), msg("a1", "assistant", "ok"), msg("m2", "user", "2026-12-01 12:00:00 ERROR something\n".repeat(6))] });
+  add(w, { session: session("s2"), messages: [msg("sys-2", "user", "scheduled prompt text")] });
+  const out = await w.make().section();
+  assert.equal(w.asked.length, 1, "the second conversation has nothing the user typed: no call");
+  assert.equal(w.asked[0].includes("background task"), false);
+  assert.equal(w.asked[0].includes("ERROR something"), false);
+  assert.equal(w.asked[0].includes("tidy the changelog"), true);
+  assert.equal(out.items[0].turns, 1);
+  assert.deepEqual(out.omitted, NONE, "nothing typed is not a drop");
+});
+
+// ---- privacy ----
+
+test("the scanner alone misses a store value typed with other spacing; the tolerant pass finds it and redacts exactly it", () => {
+  const text = `before ${TYPED_SPREAD} after`;
+  assert.equal(text.includes(PASSPHRASE), false);
+  assert.equal(storeValueRanges(text, [STORED_PADDED]).length, 1);
+  assert.equal(redactStoreValues(text, [STORED_PADDED]), `before ${REDACTED} after`);
+  assert.equal(redactStoreValues("nothing to see", [STORED_PADDED]), "nothing to see");
+  assert.equal(redactStoreValues("short pw here", ["pw"]), "short pw here", "values under the scanner's minimum are ignored");
+});
+
+test("a token and a padded passphrase in a transcript reach neither the model's prompt, the store nor the section", async () => {
+  const w = world();
+  // the passphrase starts before the 600-character clip and ends after it, so clipping first would have left half of it behind
+  const long = `${"please review this pull request carefully. ".repeat(13).slice(0, 560)} my login is ${TYPED_SPREAD} ok`;
+  add(w, chat("s1", [`key ${TOKEN} for the review`, long, "and keep the steps small"]));
+  const out = await w.make().section();
+  assert.equal(w.asked.length, 1);
+  const words = ["correct", "horse", "battery", "staple"];
+  const given = conversationOf(w.asked[0]);
+  assert.equal(given.includes(TOKEN), false, "the token is in the prompt");
+  for (const word of words) assert.equal(given.includes(word), false, `the prompt carries a word of the passphrase: ${word}`);
+  assert.ok(given.includes(REDACTED));
+  const kept = JSON.stringify([w.saved, out]);
+  assert.equal(kept.includes(TOKEN), false);
+  for (const word of words) assert.equal(new RegExp(`\\b${word}\\b`).test(kept), false, `the store or the section carries ${word}`); // (the key "corrections" holds "correct")
+});
+
+test("a model that repeats the transcript back gets its summary dropped: counted, and only the count is stored", async () => {
+  const w = world({ ask: async () => ({ ok: true, text: JSON.stringify({ kind: "fix correct horse battery", corrections: [`wants ${PASSPHRASE}`] }) }) });
+  add(w, chat("s1", [`review the pull request, the login is ${TYPED_SPREAD}`]));
+  const out = await w.make().section();
+  assert.equal(out.summarised, 0);
+  assert.equal(out.omitted.privacy, 1);
+  assert.deepEqual(out.items, []);
+  assert.deepEqual(w.stored.entries.s1, { key: String(NOW - 2 * DAY), at: NOW, summary: null, dropped: "privacy" });
+  const again = await w.make().section();
+  assert.equal(w.asked.length, 1, "the drop is remembered: no second spend on the same state");
+  assert.equal(again.omitted.privacy, 1);
+});
+
+test("a kind carrying a name or a symbol, and corrections with a quote, a name or a copied phrase, are dropped; the rest of the summary stays", async () => {
+  const w = world({
+    ask: async () => ({
+      ok: true,
+      text: JSON.stringify({ kind: "review pull request", corrections: ['said "stop" twice', "wants zephyr first", "make the commits smaller and ask", "wants shorter answers", "stop it", "wants fewer questions", "wants less noise overall", 4] }),
+    }),
+  });
+  add(w, chat("s1", ["review the pull request for Zephyr", "make the commits smaller and ask before you touch it"]));
+  const out = await w.make().section();
+  assert.deepEqual(out.items[0].corrections, ["wants shorter answers", "wants fewer questions", "wants less noise overall"].slice(0, 3));
+
+  const names = world({ ask: async () => ({ ok: true, text: JSON.stringify({ kind: "review zephyr billing", corrections: [] }) }) });
+  add(names, chat("s2", ["review the Zephyr billing module"]));
+  const dropped = await names.make().section();
+  assert.equal(dropped.omitted.privacy, 1, "a name from the conversation can't be the kind");
+  assert.equal(dropped.items.length, 0);
+
+  const symbols = world({ ask: async () => ({ ok: true, text: JSON.stringify({ kind: "review a@b.co", corrections: [] }) }) });
+  add(symbols, chat("s3", ["review the thing"]));
+  assert.equal((await symbols.make().section()).omitted.privacy, 1);
+});
+
+test("a scanner that can't run drops the conversation without any model call (fail closed)", async () => {
+  const dead = createSecretScanner({
+    loadLint: async () => {
+      throw new Error("missing");
+    },
+    secretValues: () => [],
+  });
+  const w = world({ scanner: dead });
+  add(w, chat("s1", ["review the pull request"]));
+  const out = await w.make().section();
+  assert.equal(w.asked.length, 0);
+  assert.equal(out.omitted.privacy, 1);
+});
+
+test("a cached summary that a later secret now matches withholds the whole section: counts only", async () => {
+  const w = world({ secretValues: [] });
+  add(w, chat("s1", ["review the pull request"]));
+  await w.make().section();
+  // the user adds a secret that happens to be the kind's words
+  const out = await w.make({ secretValues: () => ["review pull request"] }).section();
+  assert.equal(out.withheld, "it failed the final privacy check");
+  assert.equal(out.items, undefined);
+  assert.equal(out.summarised, 0);
+  assert.equal(JSON.stringify(out).includes("review pull request"), false);
+});
+
+// ---- cost and failure ----
+
+test("a model that fails or answers with something unusable is counted, remembered for that state, and the others go on", async () => {
+  let n = 0;
+  const w = world({
+    ask: async () => (++n === 1 ? { ok: false, code: "run-failed" } : n === 2 ? { ok: true, text: "I cannot help" } : { ok: true, text: JSON.stringify({ kind: "review pull request", corrections: [] }) }),
+  });
+  for (const id of ["s1", "s2", "s3"]) add(w, chat(id, ["review the pull request"]));
+  const out = await w.make().section();
+  assert.equal(out.omitted.unusable, 2);
+  assert.equal(out.summarised, 1);
+});
+
+test("a refusal by the budget stops the calls: the rest are counted as budget and asked again when the budget allows", async () => {
+  let refuse = true;
+  const w = world({ ask: async () => (refuse ? { ok: false, code: "budget" } : { ok: true, text: JSON.stringify({ kind: "review pull request", corrections: [] }) }) });
+  for (let i = 0; i < 8; i++) add(w, chat(`s${i}`, ["review the pull request"], { time: { created: NOW - DAY, updated: NOW - i * H - H } }));
+  const out = await w.make().section();
+  assert.equal(out.omitted.budget, 8);
+  assert.ok(w.asked.length <= 3, `no new call after the refusal (${w.asked.length} made while 3 were in flight)`);
+  refuse = false;
+  w.asked.length = 0;
+  const later = await w.make().section();
+  assert.equal(later.summarised, 8, "a budget refusal is not remembered");
+  assert.equal(w.asked.length, 8);
+});
+
+test(`at most ${CALLS_MAX} calls per check-up, newest first; the rest are counted as limit`, async () => {
+  const w = world();
+  for (let i = 0; i < CALLS_MAX + 5; i++) add(w, chat(`s${String(i).padStart(2, "0")}`, ["review the pull request"], { time: { created: NOW - DAY, updated: NOW - DAY + i * 60_000 } }));
+  const out = await w.make().section();
+  assert.equal(w.asked.length, CALLS_MAX);
+  assert.equal(out.omitted.limit, 5);
+  assert.equal(out.summarised, CALLS_MAX);
+  assert.equal(w.read.includes("s00"), false, "the oldest were the ones left out");
+  const next = await w.make().section();
+  assert.equal(w.asked.length, CALLS_MAX + 5, "the next check-up takes the rest");
+  assert.equal(next.summarised, CALLS_MAX + 5);
+});
+
+test("a conversation that can't be read is counted and tried again next time; a store that can't be read refuses the whole section", async () => {
+  const w = world();
+  w.sessions.push(session("s-gone"));
+  const out = await w.make().section();
+  assert.equal(out.omitted.unreadable, 1);
+  assert.equal(w.stored, null, "nothing worth keeping was written");
+  w.storeError = true;
+  await assert.rejects(() => w.make().section(), /unreadable/);
+  assert.equal(w.asked.length, 0);
+});
+
+test("the section is bounded: kinds roll up with who had them, repeated corrections are counted, entries are capped and the count says so", async () => {
+  const w = world({
+    jobs: [{ id: "j", parentSessionID: "s00", agent: "agent-dev" }],
+    ask: async (prompt) => ({ ok: true, text: JSON.stringify({ kind: conversationOf(prompt).includes("blog") ? "draft blog post" : "review pull request", corrections: ["wants smaller steps"] }) }),
+  });
+  for (let i = 0; i < ITEMS_LISTED_MAX + 4; i++) {
+    add(w, chat(`s${String(i).padStart(2, "0")}`, [i % 5 === 0 ? "draft the blog" : "review the pull request"], { time: { created: NOW - DAY, updated: NOW - DAY + i * 60_000 } }));
+  }
+  const out = await w.make().section();
+  assert.equal(out.summarised, ITEMS_LISTED_MAX + 4);
+  assert.equal(out.listed, ITEMS_LISTED_MAX);
+  assert.equal(out.items.length, ITEMS_LISTED_MAX);
+  const review = out.kinds.find((k) => k.kind === "review pull request");
+  const blog = out.kinds.find((k) => k.kind === "draft blog post");
+  assert.equal(review.conversations + blog.conversations, ITEMS_LISTED_MAX + 4);
+  assert.deepEqual(blog.agents, ["dev"], "s00 is a blog post handed to dev");
+  assert.equal(blog.teammateOwned, 1);
+  assert.equal(blog.notOwned, blog.conversations - 1);
+  assert.deepEqual(out.corrections, [{ text: "wants smaller steps", conversations: ITEMS_LISTED_MAX + 4 }]);
+});
+
+test("the real secretlint preset catches a token in the transcript too (skipped when the package isn't installed)", async (t) => {
+  try {
+    await import("@secretlint/core");
+  } catch {
+    return t.skip("@secretlint/core is not installed in this checkout");
+  }
+  const token = ["gh", "p_"].join("") + "aB3dE5gH7jK9mN1pQ3rS5tU7vW9xY1zA3bC5".slice(0, 36);
+  const w = world({ scanner: createSecretScanner({ secretValues: () => [STORED_PADDED] }) });
+  add(w, chat("s1", [`review the pull request, token ${token}`]));
+  await w.make().section();
+  assert.equal(w.asked[0].includes(token), false);
+  assert.equal(w.asked[0].includes(REDACTED), true);
+});

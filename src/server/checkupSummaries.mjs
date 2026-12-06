@@ -37,6 +37,7 @@ export const REPLIES_MAX = 6;
 export const INPUT_MAX_CHARS = 6000;
 export const MESSAGES_READ_MAX = 300;
 export const CORRECTIONS_MAX = 3;
+const CORRECTIONS_READ_MAX = 10; // a model that sends more than this many is not read further
 export const ITEMS_LISTED_MAX = 30;
 export const KINDS_MAX = 12;
 export const REPEATED_CORRECTIONS_MAX = 8;
@@ -270,7 +271,8 @@ export function createCheckupSummaries(deps) {
       return { dropped: "privacy" };
     }
     const corrections = [];
-    for (const c of (Array.isArray(parsed.corrections) ? parsed.corrections : []).slice(0, CORRECTIONS_MAX)) {
+    for (const c of (Array.isArray(parsed.corrections) ? parsed.corrections : []).slice(0, CORRECTIONS_READ_MAX)) {
+      if (corrections.length >= CORRECTIONS_MAX) break;
       if (typeof c !== "string") continue;
       const v = validateAbstractSentence(c, { texts });
       if (v.ok) corrections.push(v.text);
@@ -423,8 +425,10 @@ export function createCheckupSummaries(deps) {
           omitted.budget++; // not remembered: asked again when the budget allows
         } else if (r.dropped) {
           omitted[r.dropped]++;
-          if (r.dropped !== "unreadable") doc.entries[item.session.id] = { key: item.key, at: t, summary: null, dropped: r.dropped };
-          changed = true;
+          if (r.dropped !== "unreadable") {
+            doc.entries[item.session.id] = { key: item.key, at: t, summary: null, dropped: r.dropped };
+            changed = true;
+          }
         }
       }
       if (changed || Object.keys(doc.entries).length > ENTRIES_MAX) {
