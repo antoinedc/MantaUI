@@ -246,6 +246,16 @@ test("a cached summary that a later secret now matches withholds the whole secti
   assert.equal(JSON.stringify(out).includes("review pull request"), false);
 });
 
+test("the finished summary is scanned too: a store value made of ordinary words that the model's kind spells out drops the summary (not only the final section check)", async () => {
+  const w = world({ secretValues: ["review pull request"] }); // the conversation says "review the pull request": the input scan finds nothing
+  add(w, chat("s1", ["review the pull request"]));
+  const out = await w.make().section();
+  assert.equal(out.withheld, undefined);
+  assert.equal(out.omitted.privacy, 1);
+  assert.deepEqual(out.items, []);
+  assert.equal(w.stored.entries.s1.summary, null);
+});
+
 // ---- cost and failure ----
 
 test("a model that fails or answers with something unusable is counted, remembered for that state, and the others go on", async () => {

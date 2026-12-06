@@ -119,3 +119,13 @@ test("renderFactSheet: a long list of conversation summaries is cut first (entri
   assert.equal(json.team.conversations.listed, json.team.conversations.items.length, "and the count of entries listed says how many remain");
   assert.equal(json.team.conversations.summarised, 400, "while the count of conversations summarised does not change");
 });
+
+test("renderFactSheet: a sheet only a little too long keeps 12 conversation entries, not none", () => {
+  const s = sheet();
+  const entry = (i) => ({ day: "2026-11-28", kind: "review pull request", by: "chat", agents: [], teammateOwned: false, corrections: ["wants shorter answers and fewer questions asked", "wants smaller steps overall"], turns: i });
+  s.team.conversations = { windowDays: 7, conversations: 100, summarised: 100, omitted: { privacy: 0, unusable: 0, unreadable: 0, budget: 0, limit: 0 }, kinds: [], corrections: [], listed: 100, items: Array.from({ length: 100 }, (_, i) => entry(i)) };
+  const text = renderFactSheet(s);
+  const json = JSON.parse(text.slice(text.indexOf("BEGIN FACT SHEET") + "BEGIN FACT SHEET".length, text.indexOf("END FACT SHEET")));
+  assert.equal(json.team.conversations.items.length, 12);
+  assert.equal(json.team.conversations.listed, 12);
+});
