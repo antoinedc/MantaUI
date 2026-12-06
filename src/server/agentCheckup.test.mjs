@@ -120,6 +120,22 @@ test("renderFactSheet: a long list of conversation summaries is cut first (entri
   assert.equal(json.team.conversations.summarised, 400, "while the count of conversations summarised does not change");
 });
 
+test("renderFactSheet: states how many conversations were in the window and how many were summarised, and why the rest weren't, so a partial picture is never silent", () => {
+  const coverage = (c, over = {}) => {
+    const s = { ...sheet(), ...over };
+    s.team.conversations = { windowDays: 7, kinds: [], corrections: [], listed: 0, items: [], ...c };
+    return renderFactSheet(s).split("\n").find((l) => l.startsWith("Coverage of conversations")) ?? "";
+  };
+  const partial = coverage({ conversations: 650, summarised: 40, omitted: { privacy: 3, unusable: 1, unreadable: 0, budget: 0, limit: 600 } });
+  assert.match(partial, /650 conversations in the last 7 days; 40 summarised; 610 not: 600 over the call limit, 3 left out for privacy, 1 unusable, 6 had nothing the user typed/);
+  assert.match(partial, /partial/i);
+  const full = coverage({ conversations: 12, summarised: 12, omitted: { privacy: 0, unusable: 0, unreadable: 0, budget: 0, limit: 0 } });
+  assert.match(full, /12 conversations in the last 7 days; 12 summarised\./);
+  assert.doesNotMatch(full, /partial/i);
+  assert.match(coverage({ windowDays: 35, conversations: 5, summarised: 5, omitted: {} }, { lookbackDays: 35 }), /5 conversations in the last 35 days/);
+  assert.equal(coverage({ unavailable: "the conversations couldn't be read this time" }), "", "a section that couldn't be built has no counts to state");
+});
+
 test("renderFactSheet: a sheet only a little too long keeps 12 conversation entries, not none", () => {
   const s = sheet();
   const entry = (i) => ({ day: "2026-11-28", kind: "review pull request", by: "chat", agents: [], teammateOwned: false, corrections: ["wants shorter answers and fewer questions asked", "wants smaller steps overall"], turns: i });

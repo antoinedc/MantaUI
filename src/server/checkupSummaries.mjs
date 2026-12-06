@@ -60,6 +60,24 @@ export function checkLookbackDays(value) {
 const isStr = (v) => typeof v === "string" && v !== "";
 const TOO_LATE = Symbol("too late");
 
+/**
+ * The order the not-yet-summarised conversations are worked through when the call cap may stop the step part-way: one from each day in turn, the newest
+ * of the day first, newest day first. A cap that cuts the list therefore leaves a sample of the WHOLE window, not only its last days (`items` is newest
+ * first). With fewer conversations than calls the order doesn't matter.
+ */
+function spreadOverDays(items) {
+  const days = new Map();
+  for (const item of items) {
+    const day = localDay(item.at);
+    if (!days.has(day)) days.set(day, []);
+    days.get(day).push(item);
+  }
+  const lanes = [...days.values()]; // `items` is newest first, so the lanes are too
+  const out = [];
+  for (let round = 0; out.length < items.length; round++) for (const lane of lanes) if (round < lane.length) out.push(lane[round]);
+  return out;
+}
+
 /** The secrets-store values, read STRICTLY: a store that can't be read THROWS (it is not "no secrets"; the callers treat that as a failed check). */
 function strictSecretValues() {
   return loadSecretsStrict()
@@ -165,7 +183,7 @@ export function askThroughRunner(runner) {
  * The summaries of the last week's conversations, for the check-up's fact sheet.
  *
  * @param {object} deps
- * @param {() => Promise<object[]>} deps.listSessions          `oc.listSessions()`: every folder
+ * @param {(window: {since: number}) => Promise<object[]>} deps.listSessions  `oc.listSessionsSince(since)`: every session of every folder updated at or after `since` (ms), all of them, not a page
  * @param {(sessionId: string, opts: {limit: number}) => Promise<object[]>} deps.listMessages  the newest `limit` messages, oldest first
  * @param {(messageID: string, o: {sessionID: string}) => boolean|Promise<boolean>} deps.isUserAuthored  the prompt-origin record: the user typed it
  * @param {() => Promise<object[]>} deps.listJobs              the task records (throws when unreadable)
@@ -428,7 +446,7 @@ export function createCheckupSummaries(deps) {
       const t = now();
       const doc = await loadDoc();
       const jobs = (await listJobs()) ?? [];
-      const sessions = await listSessions();
+      const sessions = await listSessions({ since: t - days * DAY }); // every session updated inside the window, however many there are
       if (!Array.isArray(sessions)) throw new Error("the conversations can't be listed");
       // one answer per folder for the whole step (the same few folders hold most conversations; each answer reads the agents' folders)
       const homes = new Map();
@@ -470,7 +488,7 @@ export function createCheckupSummaries(deps) {
         remainingMs: () => Math.max(0, deadline - now()),
       };
       let stopped = null; // "budget" | "limit": why the rest isn't started
-      const queue = [...todo];
+      const queue = spreadOverDays(todo);
       const next = () => (stopped || queue.length === 0 || now() >= deadline ? null : queue.shift());
       const results = new Map();
       const worker = async () => {

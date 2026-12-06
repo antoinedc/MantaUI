@@ -9,10 +9,13 @@ import { statePath } from "../shared/paths.mjs";
 import { createSecretScanner } from "./knowledge/secretScan.mjs";
 import { renderFactSheet } from "./agentCheckup.mjs";
 import { KINDS, CORRECTIONS, kindOf, correctionOf } from "./checkupVocabulary.mjs";
+import { _setOcTransport, _resetSessionDirectoryCache, listSessionsSince } from "./opencode.mjs";
+import { makeWithV2 } from "./fixtures/opencodeV2Router.mjs";
 import { createCheckupSummaries, storeValueRanges, CALLS_MAX, ITEMS_LISTED_MAX, DAY, LOOKBACK_MAX_DAYS, checkLookbackDays } from "./checkupSummaries.mjs";
 
 const NOW = Date.parse("2026-12-06T09:00:00");
 const H = 3_600_000;
+const withV2 = makeWithV2({ setTransport: _setOcTransport, resetSessionDirectoryCache: _resetSessionDirectoryCache });
 
 // built at run time: a token the (fake) library flags, and a passphrase the secrets store holds with padding
 const TOKEN = ["AK", "IA"].join("") + "ABCDEFGHIJKLMNOP";
@@ -526,6 +529,64 @@ test(`at most ${CALLS_MAX} calls per check-up, newest first; the rest are counte
   const next = await w.make().section();
   assert.equal(w.asked.length, CALLS_MAX + 5, "the next check-up takes the rest");
   assert.equal(next.summarised, CALLS_MAX + 5);
+});
+
+test("the sessions are listed since the start of the window: a week for a plain run, the lookback for a longer one", async () => {
+  const w = world();
+  const asked = [];
+  const listSessions = async (arg) => (asked.push(arg), w.sessions);
+  await w.make({ listSessions }).section();
+  await w.make({ listSessions }).section({ windowDays: 28 });
+  assert.deepEqual(asked, [{ since: NOW - 7 * DAY }, { since: NOW - 28 * DAY }]);
+});
+
+test("with more conversations than calls, the ones summarised are spread over the window (the newest of each day first) and the rest are counted as limit", async () => {
+  const w = world();
+  for (let d = 1; d <= 6; d++) for (let k = 0; k < 12; k++) add(w, chat(`d${d}-${k}`, [`review the pull request d${d}-${k}`], { time: { created: NOW - d * DAY, updated: NOW - d * DAY + k * 60_000 } }));
+  const out = await w.make().section();
+  const picked = w.asked.map((p) => conversationOf(p).match(/d(\d)-(\d+)/).slice(1).map(Number));
+  assert.equal(picked.length, CALLS_MAX);
+  for (let d = 1; d <= 6; d++) {
+    const ofDay = picked.filter(([day]) => day === d);
+    assert.ok(ofDay.length >= 6 && ofDay.length <= 7, `day ${d} got ${ofDay.length} of ${CALLS_MAX} calls`);
+    assert.ok(ofDay.some(([, k]) => k === 11), `day ${d}: its newest conversation is among them`);
+    assert.ok(!ofDay.some(([, k]) => k === 0), `day ${d}: its oldest is not`);
+  }
+  assert.deepEqual([out.conversations, out.summarised, out.omitted.limit], [72, CALLS_MAX, 72 - CALLS_MAX]);
+});
+
+test("end to end over opencode's paged list: 650 conversations in the week are all seen, past the 500 newest, and the older lookback is reached only when asked for", async () => {
+  const w = world();
+  const step = (6.9 * DAY) / 650;
+  const item = (i) => chat(`item-${i}`, [`review the pull request item-${i}`], { time: { created: NOW - i * step - H, updated: NOW - i * step } });
+  for (let i = 0; i < 650; i++) add(w, item(i)); // newest first
+  for (let i = 0; i < 60; i++) add(w, chat(`mid-${i}`, ["review the pull request"], { time: { created: NOW - 15 * DAY, updated: NOW - 15 * DAY - i * 60_000 } }));
+  for (let i = 0; i < 40; i++) add(w, chat(`far-${i}`, ["review the pull request"], { time: { created: NOW - 50 * DAY, updated: NOW - 50 * DAY - i * 60_000 } }));
+  const v2 = (s) => ({ id: s.id, location: { directory: s.directory }, time: s.time });
+  const route = {
+    "GET /api/session": ({ query }) => {
+      const start = query.cursor ? Number(query.cursor) : 0;
+      const page = w.sessions.slice(start, start + Number(query.limit)).map(v2);
+      return { data: page, cursor: { next: page.length ? String(start + page.length) : null } };
+    },
+  };
+  const listSessions = ({ since }) => listSessionsSince(since);
+
+  let plain;
+  await withV2(route, async () => {
+    plain = await w.make({ listSessions }).section();
+  });
+  assert.equal(plain.conversations, 650, "every conversation of the week, not the 500 newest");
+  assert.deepEqual([plain.summarised, plain.omitted.limit], [CALLS_MAX, 650 - CALLS_MAX]);
+  const ranks = w.asked.map((p) => Number(conversationOf(p).match(/item-(\d+)/)[1]));
+  assert.ok(ranks.some((r) => r >= 500), "a conversation older than the 500th newest was summarised");
+
+  let wide;
+  await withV2(route, async () => {
+    wide = await w.make({ listSessions }).section({ windowDays: LOOKBACK_MAX_DAYS });
+  });
+  assert.equal(wide.conversations, 710, "35 days reach the 15-day-old ones, not the 50-day-old ones");
+  assert.deepEqual([wide.summarised, wide.omitted.limit], [CALLS_MAX + CALLS_MAX * 5, 710 - CALLS_MAX - CALLS_MAX * 5]);
 });
 
 test("a wider lookback reads conversations older than a week, for that run only: the default section still stops at 7 days", async () => {

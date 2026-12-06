@@ -1081,6 +1081,42 @@ export async function listSessions(directory, { signal } = {}) {
   return out;
 }
 
+/** Pages `listSessionsSince` will follow before it gives up: 2000 × 100 = 200 000 sessions, far beyond any 35-day window. */
+export const SESSIONS_SINCE_MAX_PAGES = 2000;
+
+/**
+ * Every session updated at or after `sinceMs`, newest update first, children and helper sessions included (the caller filters).
+ * opencode's session list is ordered by `time.updated` (its page cursor is anchored on the last session's id and update time), so the walk
+ * follows the cursor until the first session older than `sinceMs` and stops there: nothing further down can be newer. Unlike `listSessions`
+ * (the 500 newest, which on a busy box is a couple of days) it covers the whole window; it THROWS when the window is not reached within
+ * `SESSIONS_SINCE_MAX_PAGES` pages, never returning a silently short list. A session with no update time can't be placed and is kept.
+ * @param {number} sinceMs  epoch milliseconds
+ * @param {{ signal?: AbortSignal }} [opts]
+ */
+export async function listSessionsSince(sinceMs, { signal } = {}) {
+  if (!Number.isFinite(sinceMs)) throw new Error("listSessionsSince: a start time is required");
+  const out = [];
+  let cursor = null;
+  for (let page = 0; page < SESSIONS_SINCE_MAX_PAGES; page++) {
+    const body = await ocCall(
+      "listSessionsSince",
+      (c, o) => c.session.list({ limit: 100, ...(cursor ? { cursor } : { order: "desc" }) }, o),
+      { signal, onHttpError: (f) => { throw plainError("listSessionsSince", f); } },
+    );
+    const data = Array.isArray(body?.data) ? body.data : [];
+    for (const s of data) {
+      const updated = s?.time?.updated;
+      if (typeof updated === "number" && updated < sinceMs) return out;
+      const mapped = sessionFromV2(s);
+      rememberSessionDirectory(mapped.id, mapped.directory);
+      out.push(mapped);
+    }
+    cursor = body?.cursor?.next ?? null;
+    if (!cursor || data.length < 100) return out; // a short page is the last one
+  }
+  throw new Error(`listSessionsSince: the sessions since ${new Date(sinceMs).toISOString()} didn't end within ${SESSIONS_SINCE_MAX_PAGES} pages`);
+}
+
 /** One session record, mapped; null on miss/error. */
 /**
  * A session's parent, with the three outcomes kept apart (getSessionInfo collapses the last two into null):

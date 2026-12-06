@@ -2630,7 +2630,7 @@ const handoffClusters = createHandoffClusters({
 // once by ONE cheap call of the shared background budget (the learning class) over text the secret scanner has already cleaned, and kept in a small
 // file of summaries only. The agents engine reads the section into the check-up's fact sheet; nothing here changes anything.
 const checkupSummaries = createCheckupSummaries({
-  listSessions: () => oc.listSessions(),
+  listSessions: ({ since }) => oc.listSessionsSince(since), // the whole window: `oc.listSessions()` stops at the 500 newest, a few days on a busy box
   listMessages: (sid, opts) => oc.listMessages(sid, opts),
   isUserAuthored: createKnowledgeIsUserAuthored(promptOrigins),
   listJobs: () => delegateEngine.loadRecordsStrict(),
