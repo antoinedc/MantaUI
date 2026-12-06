@@ -8,7 +8,7 @@ import type { AgentConversation } from "../shared/types";
 import { dotFor } from "./rowStatus";
 import type { WindowStatusUI } from "./store";
 
-/** How many of an agent's conversations its sidebar rows list (the newest); the rest are one click away on its profile. */
+/** How many of an agent's conversations its sidebar rows list (the newest); "All N conversations" expands the rest inline. */
 export const SIDEBAR_CONVERSATIONS = 3;
 
 // ---- the project label (derived from the tasks a conversation started; never set by hand) ----
@@ -53,9 +53,9 @@ export function conversationTitle(c: Pick<AgentConversation, "title" | "createdA
 /** One agent's conversations, in the order the box gave them (newest first). */
 export const conversationsOf = (all: ReadonlyArray<AgentConversation> | null | undefined, slug: string): AgentConversation[] => (all ?? []).filter((c) => c.slug === slug);
 
-/** The conversations an agent's sidebar rows list, and how many more its profile holds. */
-export function sidebarConversations(list: ReadonlyArray<AgentConversation>): { shown: AgentConversation[]; more: number } {
-  return { shown: list.slice(0, SIDEBAR_CONVERSATIONS), more: Math.max(0, list.length - SIDEBAR_CONVERSATIONS) };
+/** The conversations an agent's sidebar rows list (the three newest, or all when expanded), and how many more than three it has. */
+export function sidebarConversations(list: ReadonlyArray<AgentConversation>, expanded = false): { shown: AgentConversation[]; more: number } {
+  return { shown: expanded ? [...list] : list.slice(0, SIDEBAR_CONVERSATIONS), more: Math.max(0, list.length - SIDEBAR_CONVERSATIONS) };
 }
 
 /** The conversation a session belongs to: the entry whose live end or earlier part it is (so an earlier part's window still highlights its row). */

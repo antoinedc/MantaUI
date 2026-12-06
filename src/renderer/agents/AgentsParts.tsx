@@ -21,7 +21,7 @@ export function AgentsHeader({ children, right }: { children: ReactNode; right?:
 }
 
 /**
- * `Agents / SEO`: ancestors are buttons that go back, the current page is the last item (`aria-current="page"`). The slash is
+ * `Agents / Dev`: ancestors are buttons that go back, the current page is the last item (`aria-current="page"`). The slash is
  * drawn by CSS with an empty alt, so it is not read out. The current page is text, not a link to itself: a control that does
  * nothing is not allowed here.
  */

@@ -11,6 +11,8 @@ import { join } from "node:path";
 import { createAgentsEngine, HANDOFF_NEEDS_PROJECT, OWN_CHAT_ONLY } from "./agents.mjs";
 import { createDelegateEngine } from "./delegate.mjs";
 import { validateEntry, projectPatterns } from "./projectActions.mjs";
+import { createIdentityResolver, createProjectRegistry, emptyRegistry } from "./knowledge/identity.mjs";
+import { execGitRunner } from "./knowledge/testHelpers.mjs";
 import { MODES } from "../shared/autonomyShared.mjs";
 import { renderLearned } from "./agentLearning.mjs";
 import { agentProjectEngineDeps, makeAgentProjectFixture, projectRegistry, checkUntrackedLaunches, RONDA, MANTAUI, ATLAS } from "./fixtures/agentProjectFixture.mjs";
@@ -18,7 +20,7 @@ import { agentProjectEngineDeps, makeAgentProjectFixture, projectRegistry, check
 const LEAD_SES = "ses_lead"; // Manta's own conversation (its folder is ~/.manta/agents/manta/home)
 const PROJ_SES = "ses_mantaui"; // an ordinary chat in the MantaUI project
 
-async function fixture({ makeDelegate, isGitRepo, requestDelivery } = {}) {
+async function fixture({ makeDelegate, requestDelivery, registry } = {}) {
   const base = await mkdtemp(join(tmpdir(), "agents-handoff-project-"));
   const home = join(base, "home");
   const root = join(home, ".manta", "agents"); // where the box keeps them: inside Manta's own folders
@@ -74,16 +76,14 @@ async function fixture({ makeDelegate, isGitRepo, requestDelivery } = {}) {
     home,
     templatesDir,
     fs: recordingFs,
-    isGitRepo: isGitRepo ?? (async () => true),
     oc: {
       ...baseDeps.oc,
       listQuestions: async () => [],
     },
     delegate,
     tmux: { listProjects: async () => [], newWindow: async () => ({ windowIndex: 3 }), newSession: async () => ({ windowIndex: 0 }), restampSessionId: async () => {} },
-    registry: projectRegistry(world),
+    registry: registry ?? projectRegistry(world),
     jobSessionState: async (sid, o) => (typeof delegate.jobSessionState === "function" ? delegate.jobSessionState(sid, o) : "none"), // the real delegate answers for a job's session
-    isCtoSessionStrict: async () => false,
     configGet: async () => ({ chatAutoAllow: true }),
     autonomyPolicy: async () => MODES.balanced,
     listApprovedModels: async () => ["anthropic/claude-sonnet-5-5"],
@@ -342,6 +342,33 @@ test("agent_projects answers for the lead, from its own conversation and from a 
   }
 });
 
+test("folders outside any repository are projects of their own: agent_projects lists each with its folder, agent_handoff starts a task in one, and neither is the other", async () => {
+  const plains = await mkdtemp(join(tmpdir(), "agents-plain-projects-"));
+  let doc = emptyRegistry();
+  const registry = createProjectRegistry({ resolver: createIdentityResolver({ git: execGitRunner(), cacheMs: 0, home: join(plains, "nobody-home") }), load: async () => doc, save: async (d) => void (doc = JSON.parse(JSON.stringify(d))) });
+  const handbook = await realpath(await mkdir(join(plains, "handbook"), { recursive: true }).then(() => join(plains, "handbook")));
+  const recipes = await realpath(await mkdir(join(plains, "recipes"), { recursive: true }).then(() => join(plains, "recipes")));
+  const [a, b] = [await registry.identify(handbook), await registry.identify(recipes)];
+  assert.notEqual(a.slug, b.slug);
+  const f = await fixture({ registry });
+  try {
+    const listed = await f.engine.chatProjects(pCall(f, LEAD_SES));
+    assert.equal(listed.ok, true, JSON.stringify(listed));
+    assert.deepEqual(listed.projects.map((p) => [p.id, p.folder]).sort(), [[a.slug, handbook], [b.slug, recipes]].sort());
+    for (const [project, folder] of [[a.slug, handbook], [b.slug, recipes]]) {
+      const r = await f.engine.handoff(hCall(f, { project }));
+      assert.equal(r.ok, true, JSON.stringify(r));
+      const started = [...f.calls.startJob, ...f.calls.startApproval].at(-1);
+      assert.equal(started.parentDirectory, folder, "the task runs in that project's own folder");
+      assert.equal(started.project.slug, project);
+      assert.equal(started.isolation, "worktree", "an editing agent, not read-only");
+    }
+  } finally {
+    await f.cleanup();
+    await rm(plains, { recursive: true, force: true });
+  }
+});
+
 test("agent_projects is still refused in a session nobody leads, and agent_start_task stays an agent's own", async () => {
   const f = await fixture();
   try {
@@ -415,7 +442,11 @@ function realDelegate({ home, folders, world }, opts) {
       return { path: `/wt/${name}`, branch: `job/${name}` };
     },
     gitRemoveWorktree: async (i) => (rec.rmWorktree.push(i), { removed: true }),
-    gitRun: async (args) => ({ stdout: args.includes("rev-parse") ? "abc123\n" : "" }),
+    gitRun: async (args) => {
+      // `rev-parse --verify` is the question "does this folder have a commit?": a folder that is not a repository says so
+      if (args.includes("--verify") && !opts.git.has(args[args.indexOf("-C") + 1])) throw new Error("git exited 128: fatal: not a git repository (or any of the parent directories): .git");
+      return { stdout: args.includes("rev-parse") ? "abc123\n" : "" };
+    },
     readSession: async (sid) => (sessions.has(sid) ? { state: "found", session: structuredClone(sessions.get(sid)) } : { state: "missing" }),
     listActiveIds: async () => [],
     listChildSessions: async () => [],
@@ -433,8 +464,6 @@ function realDelegate({ home, folders, world }, opts) {
     sendChildPrompt: async (i) => void rec.send.push(i),
     deleteSession: async (sid) => (rec.del.push(sid), sessions.delete(sid)),
     postSynthetic: async () => {},
-    deliver: async () => undefined,
-    isCtoConversationSession: async () => false,
     listMessages: async () => [],
     clearProgress: async () => {},
     openCommandWindows: () => [],
@@ -462,10 +491,8 @@ async function realFixture(opts) {
   const f = await fixture({
     makeDelegate: (ctx) => {
       const o = opts(ctx);
-      holder.git = o.git; // the agents engine and the delegate agree on which folders are repositories
       return (holder.d = realDelegate(ctx, o));
     },
-    isGitRepo: async (dir) => holder.git?.has(dir) ?? true,
   });
   return Object.assign(f, { d: holder.d });
 }
@@ -522,7 +549,7 @@ test("through the real delegate: a knowledge-pin refusal removes the record, chi
   }
 });
 
-test("through the real delegate: a target folder that is not a git repository runs read-only in that folder (no worktree, isolation none), as any non-git folder does", async () => {
+test("through the real delegate: a target folder that is not a git repository is edited in place — no worktree, still an editing task with the same grants, never read-only", async () => {
   const f = await realFixture((ctx) => ({ git: new Set([ctx.folders[MANTAUI]]), pin: async () => ({ slug: RONDA }) })); // Ronda is NOT a repository
   try {
     f.d._rec.asked.length = 0;
@@ -530,17 +557,18 @@ test("through the real delegate: a target folder that is not a git repository ru
     assert.equal(r.ok, true, JSON.stringify(r));
     const rec = f.d._rec;
     const job = f.d._jobs[0];
-    assert.equal(job.isolation, "none");
+    assert.equal(job.isolation, "worktree");
     assert.equal(job.worktree, null);
     assert.equal(job.branch, null);
     assert.equal(rec.addWorktree.length, 0, "no worktree is attempted for a folder that is not a repository");
+    assert.ok(job.permission.some((r) => r.permission === "edit" && r.action === "allow") && job.permission.some((r) => r.permission === "bash" && r.action === "allow"), "it can edit and run commands");
     assert.equal(job.parentDirectory, f.folders[RONDA]);
     assert.deepEqual(rec.asked, [f.folders[RONDA]], "still the target's own page");
     assert.deepEqual([job.project, job.knowledgeProject], [{ slug: RONDA, name: "Ronda" }, RONDA]);
     // the same folder reached from the lead's own conversation behaves the same
     const again = await f.engine.handoff(hCall(f, { project: RONDA }));
     assert.equal(again.ok, true, JSON.stringify(again));
-    assert.equal(f.d._jobs.at(-1).isolation, "none");
+    assert.equal(f.d._jobs.at(-1).isolation, "worktree");
   } finally {
     await f.cleanup();
   }

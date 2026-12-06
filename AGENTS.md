@@ -111,6 +111,23 @@ The user's correction: no manual tracking, every project and conversation tracke
 automatically. Request tracking is now automatic on the box
 (`src/server/requests/scope.mjs`, `engine.mjs` `track`).
 
+## REQUEST TRACKING RECORDS FACTS, NEVER A WORKFLOW
+
+Spec `docs/superpowers/specs/2026-12-05-request-tracking-without-workflow.md`; code `src/server/requests/` (README there). Only the Manta, Architect and
+Dev agents are built in; the rest of a team and its process belong to the user, so tracking has **no review concept, verdicts, roles
+(reviewer ≠ author), fixed phases, required follow-ups or per-agent / per-round launch slots**, and no code path may read an agent's name or a
+fixed list of report words. It records requests, answers and files, work (which agent, started / ended), code versions (a commit the work
+left that its checkout didn't start with; none for a plan-only task) and reports an agent writes with `request_report` (free text, an
+optional label in its own words). Fleet and chat show those facts and a timeline. Completion notification is not tracking's (the model uses
+the notification tool). `src/server/requests/noWorkflowVocabulary.test.mjs` fails if workflow vocabulary comes back.
+
+**Where tracking shows (2026-12-05, spec `docs/superpowers/specs/2026-12-05-fleet-layout-and-chat-cleanup.md`).** Not as requests: Fleet's Projects view draws the
+decisions card first (Needs you read only), then each project once as a two-column block (summary | Working now, stacked in a narrow column), Quiet last. A
+request reaches the page only as AT MOST ONE plain outcome sentence per project that already has a block, folded into its summary (`fleetOutcomes.ts`: recent,
+timestamped, current-revision, plain-text, not a repeat of the summary; else a fact; else nothing; link = existing `ResultActions`). It reads only a complete, current request read (`currentFleetRequests`): while loading, and after a failed, unsupported or stale read (a refresh that failed after a good one keeps its old rows in the client) nothing is drawn and no banner is added; decisions never depend on it. The browser harness `tests/requests/` (`check.mjs`, `realServer.check.mjs`, `prove.mjs`) drives the real FleetPage and ChatPanel; recipe in `docs/reviews/2026-12-05-fleet-a3-and-request-harness.md`. Chat draws no request card,
+quote or tracking banner and no longer hides a job's card because a request is linked to it. The box still tracks everything; the request Details timeline and
+the Retry tracking button had no place in the approved layout and are gone from the renderer. Never add a block, list or card that grows with the number of requests.
+
 ## Layout
 
 - `src/server/` — **the core.** Node HTTP+WS server that runs **on the Linux
@@ -558,7 +575,7 @@ Markdown, images/video, optional tree, quick open, expand). Design sources:
   (`manta:sidebarHidden`). There is no floating control: the button
   (`SidebarToggleButton`) sits in the sidebar's Workspace header left of search,
   and while the sidebar is hidden `<SidebarRevealButton/>` is the first control of
-  the top-left pane header (session header, terminal titlebar, CTO, Routines; the
+  the top-left pane header (session header, terminal titlebar, Routines; the
   Explorer top bar in Expanded). Exactly one element owns each window corner:
   App sets `--tl-inset-x` / `--banner-inset-x` / `--pane-inset-x` /
   `--pane-inset-top` (`cornerInsetVars` in `explorer/layout.ts`; the old
@@ -1235,31 +1252,22 @@ and worktree all belong to it.
   then (this is the exact bug Claude Code had to fix). Do not soften it.
 - **Server-owned engine** (`src/server/delegate.mjs`, dependency-injected
   pure logic + injected I/O, mirrors `capabilities.mjs`). **Every job is
-  `engine:"v2"`** (opencode-v2-next, Stages C1–C2) — the CTO's own workers
-  (`actor:"cto"`) included; the old idle/busy-pairing completion path (`sawBusy`,
+  `engine:"v2"`** (opencode-v2-next, Stages C1–C2); the old idle/busy-pairing completion path (`sawBusy`,
   the legacy `finishJob`, legacy pause/resume/stop branches) is gone. `startJob`
   creates a worktree (an `isolationRequired` failure refuses and never falls
   back to the repository), registers the record FIRST with a client-minted child
   session id and result id, then creates a real V2 child under the parent with
   the preflight ruleset, moves it into its worktree when it was created
   elsewhere (`POST /api/session/{id}/move`; the child's own reported directory
-  decides — the CTO conversation sits wherever the CTO does, not in the
-  repository; the launch waits for the move's own short execution to end, which
+  decides; the launch waits for the move's own short execution to end, which
   must never read as the job finishing), gives it a window (in `targetProject`
-  when the caller names one, since the CTO conversation owns no window), and
-  sends its opening prompt. It completes from the child's RAW execution outcome
+  when the caller names one), and sends its opening prompt. It completes from the child's RAW execution outcome
   (`settleV2Job`, the same evaluator Stage B's background command runs use —
   never the lifecycle adapter, which reads an interrupt as success) and reports
   exactly ONE result to the parent, whatever route it takes to a terminal state
   (done / failed / stopped / timed out): a V2 `synthetic` (`delivery:"queue"`,
-  persisted `completionMessageId`, retried until delivered) for an ordinary
-  parent, or — when the parent is the CTO conversation — `promptDelivery` + the
-  CTO admission redirect with the same id as its dedupe key (`ctoKey`). **That
-  route is decided from facts, never guessed:** a tracked-work job
-  (`correlation.kind:"work"`) ALWAYS goes through admission, even if classifying
-  the parent fails open, and a classifier that cannot answer leaves the result
-  pending for the next retry instead of posting straight into the CTO
-  conversation. A pause interrupts at the next tool boundary and the
+  persisted `completionMessageId`, retried until delivered) to the parent. A pause
+  interrupts at the next tool boundary and the
   `interrupted` outcome parks the job (a pause, like a resume, emits nothing);
   resume makes a fresh child (`attempt++`, same job id, result id and worktree).
   An uncertain launch is never rolled back. `observeEvent` (the lifecycle
@@ -1268,8 +1276,7 @@ and worktree all belong to it.
   upgrade and are settled once by `reconcileJobsOnBoot` (also run first by every
   sweep, so the boot call and the sweeper's first tick can overlap): a `running`
   one becomes `failed: "interrupted by upgrade"`, its child interrupted, and it
-  ends through the normal terminal transition — one result to its parent (through
-  admission for the CTO conversation), the work coordinator's `onJobTerminal`,
+  ends through the normal terminal transition — one result to its parent,
   worktree cleanup; a `paused` one is upgraded in place to a V2 paused record
   (minted result id, `executionDirectory`, `launch.model` from its recorded
   model) and can be resumed on the V2 path; finished ones are inert history.
@@ -1279,7 +1286,7 @@ and worktree all belong to it.
   timeout any more (spec `docs/superpowers/specs/2026-11-14-background-job-liveness-and-progress.md`):
   a Manta-owned job runs while it works. The 60 s sweep ends it `failed` when it
   passes its per-segment `ceilingMs` (default 4 h, `delegate.maxDurationMinutes`
-  10–720, the CTO's `sweepAllowanceMs`; `delegate_extend` adds 15–480 min, 12 h
+  10–720; `delegate_extend` adds 15–480 min, 12 h
   at most; `endReason:"time-limit"`) or has made no progress for 15 minutes
   (`endReason:"stalled"`). Progress is the stream interpreter's activity tap
   (`streamInterp.onActivity` → `jobLiveness.mjs`, in memory): any text / reasoning
@@ -1348,7 +1355,7 @@ and worktree all belong to it.
   refusal, finishV2Job result assembly, buildJobPrompt/buildCompletionText,
   sweep retention, stop/delete, approvals), `delegateV2Jobs.test.mjs` (the
   launch, undo, raw-outcome completion, pause/resume, exactly-one-result for
-  ordinary AND CTO parents, boot reconcile of pre-C2 records),
+  the parent, boot reconcile of pre-C2 records),
   `delegateV2.test.mjs` (wrapped command runs, adoption), and the live-binary
   `scripts/opencode-v2/c1-smoke.mjs` — pure/IO-injected logic only, no live
   HTTP/tmux outside the smoke's sandbox.
@@ -1600,7 +1607,7 @@ failures (connection refused) mean it never came up.
 `opencodeDb.mjs` `resolveDbPath()` therefore resolves `MANTA_OPENCODE_DB` →
 `OPENCODE_DB` → the upgrade state file's `targetDb` (only when `state` is
 `completed`, `mode` is `copy` and the file exists) → the XDG/default path. Without
-that step every history reader (search, ledger, optimizer, CTO) hit the untouched V1
+that step every history reader (search, ledger, optimizer) hit the untouched V1
 file, failed the V2-schema guard and answered `supported:false`. Every reader goes
 through `resolveDbPath()` — never locate the DB independently.
 
@@ -1653,8 +1660,7 @@ to be bounded instead of fast:
   `time_created` index and stops at a deadline. A reader that runs out of budget
   returns the NEWEST part of the answer plus how to continue (`truncated:true`,
   a resume cursor) — never nothing, never a hang. Callers: ⌘F search
-  (`truncated`), `ctoSearch` (cursor), the daily tool scan (fails retryably: a
-  short page would read as "exhausted"), the search-index sweep, endpoint stats.
+  (`truncated`), `box_read`'s `search_messages`, the search-index sweep, endpoint stats.
 - The model ledger cache holds a HORIZON, not the whole history: a read loads
   the recent 48 h first, publishes it, then steps down through 7 d / 14 d / 30 d
   / target (each tier published), reading only the gap. It leans on
@@ -1785,11 +1791,11 @@ Backup at `~/.tmux.conf.pre-MantaUI` on the remote if it was ever modified.
   body, decided once in BET-1460 and enforced by
   `src/server/errorBodyContract.test.mjs`:
   - **Class 1 — the 500 body can reach an END USER's screen** (chat panel
-    attachment chips, the CTO pane's toasts and load-error states, the iOS
+    attachment chips, the iOS
     composer). The body must be a SAFE HUMAN LITERAL and the underlying
     error goes to `console.warn` server-side: write the 500 ONLY through
     `respondSafe500(res, route, message, e)` from `src/server/safeApiError.mjs`
-    (the CTO family shares `CTO_SAFE_500_MESSAGE`; `/api/upload` is extracted
+    (`/api/upload` is extracted
     into `src/server/uploadRoute.mjs` on the `projectsRoute.mjs` pattern).
     Never write `String(e?.message ?? e)` into a class-1 body — raw fs
     paths and errno output on a user's screen is the leak BET-1454 fixed.
@@ -1816,8 +1822,6 @@ Backup at `~/.tmux.conf.pre-MantaUI` on the remote if it was ever modified.
   queue. Server side: `src/server/opencode.mjs` forwards `delivery` and, when
   it is set, SKIPS `syncSessionControls` (a steered message never switches the
   session's model/agent mid-turn; the pickers apply from the next idle send).
-  For the CTO conversation `delivery` is dropped — admission owns ordering
-  there, and the CTO surface passes `inbox: false` to `useSseBus`.
 
   **Enter = Now, ⌥Enter = After this turn (v2-next, D-A1).** While the agent
   runs, Enter is the steer send above ("Now"); **⌥Enter** (Alt+Enter on
@@ -1830,9 +1834,7 @@ Backup at `~/.tmux.conf.pre-MantaUI` on the remote if it was ever modified.
   The chord, the running hint row (`⏎ send now · ⌥⏎ after this turn`, `Alt+⏎` off
   macOS), the **Send** label (not "Queue") and the running placeholder
   ("Message the agent…") all key off one optional prop, `onSubmitAfterTurn`,
-  which only the session composer passes. The CTO conversation does not, so its
-  composer is untouched: its own placeholder copy, "Queue" Send label, no hint,
-  and Alt+Enter is not handled (its queue is server-owned admission).
+  which only the session composer passes.
 
   **The busy send is its own path** (`sendWhileBusy` in `ChatPanel.tsx`, the
   pure decisions in `src/renderer/inboxState.ts`), not the idle `submit()`:
@@ -1935,8 +1937,7 @@ Backup at `~/.tmux.conf.pre-MantaUI` on the remote if it was ever modified.
     textarea's own glyphs are covered rather than doubled. Only mounted while the
     text is valid, so ordinary typing pays nothing.
   - **The box exists only for an opencode command / skill**, never a Manta
-    built-in, and only where the host passes `slash` to the composer — the CTO
-    conversation does not, so it gets neither highlight nor box. Its checked
+    built-in, and only where the host passes `slash` to the composer. Its checked
     state lives in ChatPanel (submit reads it) and resets whenever the box
     disappears. A command the box proved always-background (`background: true`)
     shows it checked + disabled, titled "This command always runs in the
@@ -2772,13 +2773,6 @@ recorder and is not exported from `voice.ts`.)
   streaming STT endpoint and short clips return in ~200-500ms. Don't
   reintroduce a chunked-streaming spike; it under-delivered vs the
   added complexity in spike testing.
-
-## On-call CTO voice call (OpenAI Realtime)
-
-The OpenAI key lives in Settings → On-call CTO (`openaiApiKey`), stored in the
-box's config and never sent to the renderer. Narration uses the Groq key while
-the Realtime model authenticates with the OpenAI key — two deliberately separate
-credentials, each used where it belongs.
 
 ## File upload paths (chat-mode)
 
@@ -4181,7 +4175,7 @@ Two layers now stand between a test and the live box; do not remove either:
   `$HOME` exactly as before — this is a test seam, not a configurable state dir.
 
 **opencode's own DB is NOT covered by `MANTA_STATE_HOME`.** DB-reader tests
-(`opencodeDb`, `messageSearch`, `modelLedger`, the CTO search/context modules)
+(`opencodeDb`, `messageSearch`, `modelLedger`, `boxReadContext`)
 must build their database with `src/server/fixtures/opencodeV2DbFixture.mjs`
 (`withFixtureDb()`): a synthetic OpenCode V2 store (`session_v2`,
 `session_message` with JSON `data`, copied from a real 2.0.30 server) that arms
@@ -4454,6 +4448,19 @@ Spec `docs/superpowers/specs/2026-11-27-architect-v2.md` §5; deferred bits in `
   ignores it and `file://` would drop the history a trial agent may read). An installed skill taken by reference is NOT refused for a description over 300
   characters (the model wrote nothing; the file is copied untouched and the compiled index clips it) — the cap still holds for a SKILL.md the model sends.
 
+## Projects that aren't git repositories (2026-12-05)
+
+Spec `docs/superpowers/specs/2026-12-05-projects-without-git.md`. Nothing fails, is refused or goes read-only because a folder isn't a git repository, or is one with no commit yet; Manta never creates a repository, branch or commit itself, and no prompt says anything about git for such a folder.
+
+- **One fact decides: `checkoutState` (`src/server/gitState.mjs`)** — `commit` / `no-commit` / `no-repository`, from `git rev-parse --verify --quiet HEAD^{commit}` (exit 1 = no commit, git's own "not a git repository" = none). Any other git failure (timeout, dubious ownership) is THROWN, never read as "no repository". `hasNothingToBranchFrom(state)` is true for the last two. Git 2.42+ would make an ORPHAN worktree in a repository with no commit, so the probe runs BEFORE a worktree is attempted, never after a failure.
+- **Where it applies:** `delegate.prepareWorktree` (`startsInFolder`: the task runs in the folder itself, `worktree`/`branch`/`baseSha` null, `isolation` stays `"worktree"` with the same file-edit and shell grants; a probe that can't answer tries the worktree as before, and a worktree failure in a repository with a commit still refuses), `routines.startRun` ("Make changes" runs in the folder; an unreadable probe fails the run with its sentence), `agentTrials.copyCheckout` (a plain `fs.cp` copy with links kept as links, then the same outside-link check and free-space rule, sized with `du`), `requests/delivery.mjs` (`startOf`: the work began with no commit; at the end only a folder that has a commit records code versions, so a task that ran `git init` and committed leaves them).
+- **An editing task is never started under Manta's own folders** — the check also covers a task with no worktree (`editsIn` in `startJobV2`).
+- **Prompts:** `buildJobPrompt` tells only a job in its own worktree to commit; a job with no worktree is told nothing about git. A trial case's prompt claims no worktree or branch for a plain copy.
+- **Fleet:** a task that worked in the folder itself (`workedInPlace`, `jobModel.mjs`) never reads "No files changed" (nothing measured it).
+- **Projects (`knowledge/identity.mjs`):** a folder outside any repository is its own project `path:<realpath>` named after the folder, so briefs, learned rules, notes, Fleet sections, "Actions in this project" and `agent_projects` / `agent_handoff` follow with no other change; `git init` there later keeps the same id. The box user's home, `/` and Manta's own folders (`isBoxFolder`, wired in `index.mjs` from `isInsideMantaFolders`) stay `box`; notes already saved under `box` stay with it.
+- **"New project"** (`local.createScratchProject`) runs a plain `git init`: no branch name, no first commit.
+- **Wording:** the built-in agent texts, the lead brief, the new-agent template and the agent "Works" setting describe an own branch as what happens in a git repository (template rollout keeps user-edited agents as they are). Not changed: a trial with no project still uses an empty scratch repo with one empty commit (it is a private throw-away folder, not the user's), and `box_read`'s `git_status` / `git_log` still report git's own failure when the model asks them about a folder that isn't a repository.
+
 ## Agents are written for any project; project facts go in a brief (`draft.brief`)
 
 An agent's instructions and skills are project-agnostic (Architect template + authoring skill). What holds only for the project the request came from is
@@ -4532,7 +4539,7 @@ Design `docs/screens/agents/conversations-combined-v2.html` + `-decisions.md` (t
 - **The "Earlier part" fold** (continued conversations): `earlierPartOf` (handoff.ts) over the existing "Previous sessions" chain and the committed handoff record's summary; `EarlierPartFold` (HandoffParts.tsx, a native `<details>`) is mounted in the transcript Header only for agent conversations; "Open earlier part" is the existing read-only previous-session view with its Back to current bar.
 - **Ownership is by folder.** `ownChat` accepts the stored conversation, else any session running in a specialist's home (the calling message's agent key must still be the agent's); `.chat.json` is only "the conversation last created / opened / continued" (what `agents:chats` and Needs you's question scan read).
 - **New conversation** = `agents:clear-chat {slug, fromSessionId?}`: a new session created with NO title (V2 names it after the first turn), pointer updated, the window carrying `fromSessionId` (else the recorded one) re-stamped, else a window is opened. No confirmation, no refusal; the old conversation stays listed. `agents:open-chat {slug, sessionId?}` opens a given conversation (an earlier part opens its live end; another agent's is refused).
-- **Renderer.** `AgentsSection` (agent rows = disclosure: chevron lists the 3 newest, "All N" → profile Conversations tab, "New conversation"; closed → one roll-up dot; the row opens the newest; Conversations row under Fleet, no count), `agents/ConversationsPage.tsx` (Ongoing = working / asking / done-unopened, default; All), `agents/AgentConversationsTab.tsx`, shared `agents/ConversationTable.tsx`; data `useAgentConversations` (hints + 30 s poll), dots `useConversationStatus`; pure logic `agentConversations.ts`. Whose conversation a window is comes from its folder (`agentOfHome`), not a box read. An older box (no channel) keeps the old rows that open the profile.
+- **Renderer.** `AgentsSection` (agent rows = disclosure: chevron lists the 3 newest, "All N conversations" expands the full list inline and becomes "Show less" (per agent, in memory), "New conversation"; closed → one roll-up dot; the row opens the newest; Conversations row under Fleet, no count), `agents/ConversationsPage.tsx` (Ongoing = working / asking / done-unopened, default; All), `agents/AgentConversationsTab.tsx`, shared `agents/ConversationTable.tsx`; data `useAgentConversations` (hints + 30 s poll), dots `useConversationStatus`; pure logic `agentConversations.ts`. Whose conversation a window is comes from its folder (`agentOfHome`), not a box read. An older box (no channel) keeps the old rows that open the profile.
 - **Composer.** `composerResources` (chatUtils): in an agent conversation ⏰ and 🪝 show only while one exists (webhooks are background-polled there), 🔑 never. Header: a "New conversation" button; the ⋯ menu holds only Summarize.
 - Demo: `?demo&state=agents&conversations` serves `demoConversations`; without it the channel reads as an older box so the committed agents-* baselines don't move.
 
@@ -4579,8 +4586,8 @@ The lead's own conversation lives in `~/.manta/agents/manta/home`, where nothing
 - **Omitted** in a project chat → unchanged (the chat's own folder/project, no `project`/`startedFrom`). A `project` naming the chat's OWN project is the same as omitted (the chat's folder, possibly a worktree, stays). Omitted in a chat inside Manta's own folders → `HANDOFF_NEEDS_PROJECT` ("Name the project: call agent_projects and pass its id as project"), except for the Architect (read-only; it still starts in the home folder).
 - **`continueJob`** keeps the stored task's project; no `project` needed, and one that disagrees is refused. Verified against the live call like every other argument (`project` is in `HANDOFF_VERIFY`).
 - **`agent_projects` also answers for the lead** (any chat it leads, `bindChat(..., {allowLead})`): ids and folders, no seats (`seats:false` on the wire). `agent_start_task` stays a specialist's own-conversation tool; the lead uses `agent_handoff`.
-- **Where the lead leads (2026-12-02): every chat except live work.** `classify` (`agents.mjs`, one rule behind `agent_handoff`, `agent_projects`, `agent_change`, the research binding and the lead brief) says "not led" ONLY for: (1) a routine run's chat while the run is not over (queued / running / needs_input; a session stamped `metadata.manta.routineId` + `runId`, asked through `routines.runFacts`); (2) a background job's session while the job lives (running or paused: `delegate.jobSessionState`); (3) a subagent's session (`parentID`, not a job's); (4) every other internal session (agent trials, forge descriptions, knowledge trials, opencode's housekeeping agents, a marker with no run); (5) an agent's own conversation and (6) the CTO conversation, both as before. Once a run or job has ENDED its session is an ordinary chat — nothing about who writes in it (the person, or a scheduled prompt landing there, which is intended) — and the usual later checks (agents folder, CTO) still apply. A job's child session carries its starter's `parentID`, so the job record is asked BEFORE the subagent rule; delegate's "a background job cannot start another background job" counts only RUNNING jobs (`countsTowardCap`), so a handoff from a finished job's session needs no delegate change (test through the real delegate in `agentsHandoffProject.test.mjs`); the handoff runs in that session's folder (the job's worktree) unless `project` names another. **Subagents stay refused, deliberately:** nothing the box has says reliably that one has finished (a foreground subagent has no record; "the parent's task is over" would need the parent's task tool or opencode's active set read per request; a background one is adopted by a 15 s reconciler), the plugin's hook only runs while the session itself is running so its own activity can't tell, and a wrong "finished" would be remembered as led. A run that is no longer in the routines store (old and read, or its routine deleted) is not led. A fact that can't be read (no routines engine or job reader, an unreadable routines or jobs store) is `unknown`, never a guess. A `not-led` refusal names the reason when the box knows it (`NOT_LED_WHY`: "…: this is a routine run's chat and the run is still going", "…: this is a background task's session and the task is still running", subagent, CTO, an agent's own conversation); real caller-binding failures keep the generic sentence. **Planned follow-up (not built): a routine that triggers work by itself while it runs; the "running routine" exclusion in `routineRunState` is where that would change.**
-- **The lead brief follows the end of the work** (`manta` plugin `lib/lead.ts`): the plugin caches the lead-brief answer per chat, an empty one too, and a live run's or live job's session is asked on EVERY model request, so a cached "" would leave the chat without roster and handoff mechanics after the work ends. A not-led answer that changes when the work ends (`classify`'s `volatile`: a live run or live job) is therefore `GET /api/agents/lead-brief` → `{text:"", cache:false}`; the plugin appends nothing and caches nothing for it, so the first request after the run or job ends gets the brief. Every other answer (a plain `""` for a subagent, a trial or the CTO; a brief) is cached as before, an older plugin ignores the field (and keeps the old limit until it updates with the box), and `unknown` is still the uncached 503. **Cost per request while the work lives is in-memory only:** `leadBrief` first asks `liveHold` — a live job's session (and anything below it) is answered from the delegate's live index (`jobSessionState(id, {memoryOnly:true})`, no I/O at all, not even the session read), a live routine run's chat costs one local session read plus `routines.runFacts`'s in-memory index (no store parse, no timeline) — and only then does the folder scans and the full classification (tests count the store, the routines and the file reads: `agentsLeadScope.test.mjs`). A paused job, or a live job the index doesn't know yet (just launched, after a restart before the sweep rebuilds it), falls back to one jobs-store read per ask; those sessions make few or no requests.
+- **Where the lead leads (2026-12-02): every chat except live work.** `classify` (`agents.mjs`, one rule behind `agent_handoff`, `agent_projects`, `agent_change`, the research binding and the lead brief) says "not led" ONLY for: (1) a routine run's chat while the run is not over (queued / running / needs_input; a session stamped `metadata.manta.routineId` + `runId`, asked through `routines.runFacts`); (2) a background job's session while the job lives (running or paused: `delegate.jobSessionState`); (3) a subagent's session (`parentID`, not a job's); (4) every other internal session (agent trials, forge descriptions, knowledge trials, opencode's housekeeping agents, a marker with no run); (5) an agent's own conversation, as before. Once a run or job has ENDED its session is an ordinary chat — nothing about who writes in it (the person, or a scheduled prompt landing there, which is intended) — and the usual later checks (agents folder) still apply. A job's child session carries its starter's `parentID`, so the job record is asked BEFORE the subagent rule; delegate's "a background job cannot start another background job" counts only RUNNING jobs (`countsTowardCap`), so a handoff from a finished job's session needs no delegate change (test through the real delegate in `agentsHandoffProject.test.mjs`); the handoff runs in that session's folder (the job's worktree) unless `project` names another. **Subagents stay refused, deliberately:** nothing the box has says reliably that one has finished (a foreground subagent has no record; "the parent's task is over" would need the parent's task tool or opencode's active set read per request; a background one is adopted by a 15 s reconciler), the plugin's hook only runs while the session itself is running so its own activity can't tell, and a wrong "finished" would be remembered as led. A run that is no longer in the routines store (old and read, or its routine deleted) is not led. A fact that can't be read (no routines engine or job reader, an unreadable routines or jobs store) is `unknown`, never a guess. A `not-led` refusal names the reason when the box knows it (`NOT_LED_WHY`: "…: this is a routine run's chat and the run is still going", "…: this is a background task's session and the task is still running", subagent, an agent's own conversation); real caller-binding failures keep the generic sentence. **Planned follow-up (not built): a routine that triggers work by itself while it runs; the "running routine" exclusion in `routineRunState` is where that would change.**
+- **The lead brief follows the end of the work** (`manta` plugin `lib/lead.ts`): the plugin caches the lead-brief answer per chat, an empty one too, and a live run's or live job's session is asked on EVERY model request, so a cached "" would leave the chat without roster and handoff mechanics after the work ends. A not-led answer that changes when the work ends (`classify`'s `volatile`: a live run or live job) is therefore `GET /api/agents/lead-brief` → `{text:"", cache:false}`; the plugin appends nothing and caches nothing for it, so the first request after the run or job ends gets the brief. Every other answer (a plain `""` for a subagent or a trial; a brief) is cached as before, an older plugin ignores the field (and keeps the old limit until it updates with the box), and `unknown` is still the uncached 503. **Cost per request while the work lives is in-memory only:** `leadBrief` first asks `liveHold` — a live job's session (and anything below it) is answered from the delegate's live index (`jobSessionState(id, {memoryOnly:true})`, no I/O at all, not even the session read), a live routine run's chat costs one local session read plus `routines.runFacts`'s in-memory index (no store parse, no timeline) — and only then does the folder scans and the full classification (tests count the store, the routines and the file reads: `agentsLeadScope.test.mjs`). A paused job, or a live job the index doesn't know yet (just launched, after a restart before the sweep rebuilds it), falls back to one jobs-store read per ask; those sessions make few or no requests.
 - Limits kept: the target must be a project the box knows with a folder on this box; no arbitrary paths; never inside Manta's own folders; caller binding, lead-only, autonomy rules, plan mode and the Clear fence are untouched. Tests: `src/server/agentsHandoffProject.test.mjs`, `src/server/agentsLeadScope.test.mjs`.
 
 ## Repeated work is a check-up fact, never an offer (`src/server/handoffClusters.mjs`)

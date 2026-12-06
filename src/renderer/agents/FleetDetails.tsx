@@ -165,6 +165,11 @@ export function FleetDetails({
             <p className="m-0 text-body text-text">
               <b className="font-semibold">{badge.label}.</b> {e.sentence}
             </p>
+            {e.stillRunning && (
+              <p data-testid="fleet-details-still-running" className="m-0 mt-2 break-words text-text-muted">
+                {e.stillRunning}
+              </p>
+            )}
             {facts && (
               <p data-testid="fleet-details-facts" className="m-0 mt-2 break-words text-text-muted">
                 {facts}

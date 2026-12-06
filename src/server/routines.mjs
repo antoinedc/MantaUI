@@ -28,6 +28,7 @@ import { startPoller } from "./startPoller.mjs";
 import { withInternalMarker } from "./internalSessionMarker.mjs";
 import { permissionKeysFor, mintSessionId } from "./delegate.mjs";
 import { buildReport, bytesOf, instructionFiles } from "./contextReport.mjs";
+import { checkoutState, hasNothingToBranchFrom } from "./gitState.mjs";
 import { deriveProjectName, slugifyProjectName, uniqueSessionName } from "../shared/projectName.mjs";
 import { firstCronMatchAtOrAfter, validateCron as validateFollowupCron } from "./schedule.mjs";
 
@@ -121,6 +122,13 @@ export function fmtStampYear(ms) {
 }
 /** "30 Oct 09:02" */
 const fmtTitleStamp = (ms) => fmtStamp(ms).slice(4);
+/** The newest run (highest sequence number) of a routine, or null. */
+const newestRunOf = (runs, routineId) => {
+  let last = null;
+  for (const run of runs) if (run.routineId === routineId && (!last || run.seq > last.seq)) last = run;
+  return last;
+};
+
 /** "20261030-0902" */
 const fmtFileStamp = (ms) => {
   const d = new Date(ms);
@@ -1027,8 +1035,7 @@ export function createRoutinesEngine(deps) {
     return store.routines
       .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }))
       .map((r) => {
-        let last = null;
-        for (const run of store.runs) if (run.routineId === r.id && (!last || run.seq > last.seq)) last = run;
+        const last = newestRunOf(store.runs, r.id);
         return {
           id: r.id,
           name: r.name,
@@ -1054,8 +1061,7 @@ export function createRoutinesEngine(deps) {
     const routines = store.routines
       .filter((r) => r.enabled !== false && !isInternalKind(r.kind) && r.destination?.type !== "session")
       .map((r) => {
-        let last = null;
-        for (const run of store.runs) if (run.routineId === r.id && (!last || run.seq > last.seq)) last = run;
+        const last = newestRunOf(store.runs, r.id);
         return {
           id: r.id,
           name: r.name,
@@ -1538,14 +1544,10 @@ export function createRoutinesEngine(deps) {
     let sessionCreated = false;
     try {
       if (!isDirectory(routine.directory)) throw new Error("The folder no longer exists.");
-      if (routine.access === "edit") {
-        let made;
-        try {
-          made = await local.gitAddWorktree({ cwd: routine.directory, name: `routine-${slugifyProjectName(routine.name) || "run"}-${fmtFileStamp(run.startedAt)}` });
-        } catch (e) {
-          if (/not a git repo/i.test(String(e?.message ?? e))) throw new Error('"Make changes" needs a git folder');
-          throw e;
-        }
+      // a folder with nothing to make a checkout from (no repository, or no commit yet) is worked in directly; any other
+      // folder gets its own worktree, and never falls back to the user's checkout
+      if (routine.access === "edit" && !hasNothingToBranchFrom(await checkoutState((args) => local.git(["-C", routine.directory, ...args])))) {
+        const made = await local.gitAddWorktree({ cwd: routine.directory, name: `routine-${slugifyProjectName(routine.name) || "run"}-${fmtFileStamp(run.startedAt)}` });
         let baseSha = "";
         try {
           baseSha = String((await local.git(["-C", made.path, "rev-parse", "HEAD"]))?.stdout ?? "").trim();

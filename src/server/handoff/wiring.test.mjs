@@ -54,7 +54,6 @@ function fakes(over = {}) {
     configGet: async () => ({ handoffMode: "suggest" }),
     publish: (e) => published.push(e),
     delegate: () => delegate,
-    isCtoConversationSession: async (sid) => sid === "ses_cto",
     contextLimitFor: () => 1_000_000,
     constraints: { snapshot: async () => ({ sessions: { ses_p: { constraints: ["no emojis"], at: 5 } } }) },
     extractConstraints: async (sid, opts) => void calls.push(["extract", sid, opts]),
@@ -125,12 +124,18 @@ test("without the cold-cache params (an un-updated caller) every handoff is writ
   assert.equal(engine.get(rec.id).canRewrite, false);
 });
 
-test("start through the production adapters: restamps the window, re-points jobs, copies settings, posts to the successor", async () => {
-  const f = fakes({ configGet: async () => ({ handoffMode: "auto" }) });
+// A handoff created from ses_p and started (clear + send) through the production adapters; asserts it committed.
+async function commitHandoff(f) {
   const engine = createProductionHandoff(f.p);
   const rec = await engine.create({ sessionId: "ses_p", trigger: "agent", action: "suggest", body: FULL_BODY });
   const out = await engine.start(rec.id, { how: "clear", disposition: "send" });
   assert.equal(out.state, "committed");
+  return { engine, rec, out };
+}
+
+test("start through the production adapters: restamps the window, re-points jobs, copies settings, posts to the successor", async () => {
+  const f = fakes({ configGet: async () => ({ handoffMode: "auto" }) });
+  const { out } = await commitHandoff(f);
   const kinds = f.calls.map((c) => c[0]);
   assert.ok(kinds.indexOf("createSession") < kinds.indexOf("sendPrompt") && kinds.indexOf("sendPrompt") < kinds.indexOf("restamp") && kinds.indexOf("restamp") < kinds.indexOf("repoint"), "create → send → attach → re-point");
   const create = f.calls.find((c) => c[0] === "createSession")[1];
@@ -142,10 +147,7 @@ test("start through the production adapters: restamps the window, re-points jobs
 test("a committed handoff tells the agents engine its conversation moved to the successor (so the agent's chat record follows); a failure there never fails the commit", async () => {
   const told = [];
   const f = fakes({ configGet: async () => ({ handoffMode: "auto" }), onConversationReplaced: async (pred, succ) => void told.push([pred, succ]) });
-  const engine = createProductionHandoff(f.p);
-  const rec = await engine.create({ sessionId: "ses_p", trigger: "agent", action: "suggest", body: FULL_BODY });
-  const out = await engine.start(rec.id, { how: "clear", disposition: "send" });
-  assert.equal(out.state, "committed");
+  const { out } = await commitHandoff(f);
   assert.deepEqual(told, [["ses_p", out.successorId]]);
 
   const warned = [];
@@ -173,7 +175,7 @@ test("a failed send handoff tells the delegate engine to re-settle; held-message
   assert.ok(f.calls.some((c) => c[0] === "reconcileV2"));
 });
 
-test("the mode comes from config handoffMode (garbage → the suggest default); CTO conversations and running job sessions are recognised", async () => {
+test("the mode comes from config handoffMode (garbage → the suggest default)", async () => {
   const f = fakes({ configGet: async () => ({ handoffMode: "nonsense" }) });
   const engine = createProductionHandoff(f.p);
   engine.observeEvent({ type: "session.next.step.ended", properties: { sessionID: "ses_p", tokens: { input: 1000, cache: { read: 0, write: 0 } }, providerID: "anthropic", modelID: "claude-opus-4-8" } });

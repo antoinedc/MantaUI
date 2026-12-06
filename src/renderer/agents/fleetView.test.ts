@@ -9,6 +9,8 @@ import {
   changeRecommendation,
   changeTodo,
   decisionReviews,
+  decisionsCard,
+  DECISIONS_VISIBLE,
   endedBadge,
   factsWithoutBranch,
   fleetHeaderCounts,
@@ -23,6 +25,7 @@ import {
   questionAssumption,
   readBanner,
   readFleetBy,
+  reportedLabel,
   runningFor,
   updatedLabel,
   resumeBlockedReason,
@@ -164,7 +167,7 @@ describe("statusView: only what the box records", () => {
     expect(statusView(task({ status: "paused-by-you", pausedAt: null }), 100).sub).toBeNull();
   });
   it("the four outcome badges", () => {
-    expect(endedBadge("done")).toEqual({ label: "Done", tone: "ok" });
+    expect(endedBadge("done")).toEqual({ label: "Ended", tone: "ok" });
     expect(endedBadge("didnt-finish")).toEqual({ label: "Didn’t finish", tone: "bad" });
     expect(endedBadge("interrupted")).toEqual({ label: "Interrupted", tone: "cut" });
     expect(endedBadge("stopped")).toEqual({ label: "Stopped by you", tone: "neutral" });
@@ -579,5 +582,57 @@ describe("runningFor / updatedLabel (Fleet → Projects)", () => {
   it("updatedLabel: a future or invalid time reads 'just now', never a negative age", () => {
     expect(updatedLabel(NOW + 5 * MIN, NOW)).toBe("Updated just now");
     expect(updatedLabel(Number.NaN, NOW)).toBe("Updated just now");
+  });
+});
+
+describe("reportedLabel (the time of a project's outcome sentence)", () => {
+  const NOW = 1_800_000_000_000;
+  const MIN = 60_000;
+  it("is lowercase relative words, 'just now' under a minute, never negative", () => {
+    expect(reportedLabel(NOW - 5_000, NOW)).toBe("reported just now");
+    expect(reportedLabel(NOW - 3 * MIN, NOW)).toBe("reported 3 minutes ago");
+    expect(reportedLabel(NOW - MIN, NOW)).toBe("reported 1 minute ago");
+    expect(reportedLabel(NOW - 2 * 60 * MIN, NOW)).toBe("reported 2 hours ago");
+    expect(reportedLabel(NOW - 3 * 24 * 60 * MIN, NOW)).toBe("reported 3 days ago");
+    expect(reportedLabel(NOW + 5 * MIN, NOW)).toBe("reported just now");
+  });
+});
+
+describe("decisionsCard (the first block of Projects: only what the Needs you read says, never requests)", () => {
+  const NOW = 1_800_000_000_000;
+  const MIN = 60_000;
+  const agentName = (slug: string) => (slug === "dev" ? "Dev" : slug);
+  const projectName = (slug: string | null) => (slug === "alder" ? "Alder" : slug === "birch" ? "Birch" : null);
+  const ask = (id: string, at: number) => ({ id, slug: "pd", agentName: "Analyst", sessionId: "s", question: `Question ${id}?`, options: [], askedAt: at });
+
+  it("is null without a decision (an open question is not one)", () => {
+    expect(decisionsCard(needs(), agentName, projectName, NOW)).toBeNull();
+    expect(decisionsCard(needs({ questions: [question()] }), agentName, projectName, NOW)).toBeNull();
+  });
+
+  it("counts like the sidebar, lists newest first with who, how long and the project's name, and says 1 decision in the singular", () => {
+    const n = needs({
+      changes: [change({ id: "c1", createdAt: NOW - 12 * MIN })],
+      changeProjects: { c1: "alder" },
+      reviews: [review({ jobId: "r1", name: "Pricing copy: billed annually or pay yearly?", project: "birch", agentSlug: "dev", finishedAt: NOW - 2 * MIN })],
+    });
+    const card = decisionsCard(n, agentName, projectName, NOW)!;
+    expect(card.heading).toBe("2 decisions are waiting for you");
+    expect(card.items.map((i) => i.title)).toEqual(["Pricing copy: billed annually or pay yearly?", "Approve the change to Dev?"]);
+    expect(card.items.map((i) => i.meta)).toEqual(["Dev · 2 minutes ago · Birch", "Dev · 12 minutes ago · Alder"]);
+    expect(card.more).toBe(0);
+    const one = decisionsCard(needs({ chatQuestions: [ask("q1", NOW - 3 * MIN)] }), agentName, projectName, NOW)!;
+    expect(one.heading).toBe("1 decision is waiting for you");
+    expect(one.items[0].meta).toBe("Analyst · 3 minutes ago"); // not tied to a project: no project name
+  });
+
+  it("shows at most DECISIONS_VISIBLE and counts the rest, however many wait", () => {
+    expect(DECISIONS_VISIBLE).toBe(5);
+    const many = needs({ chatQuestions: Array.from({ length: 30 }, (_, i) => ask(`q${i}`, NOW - (i + 1) * MIN)) });
+    const card = decisionsCard(many, agentName, projectName, NOW)!;
+    expect(card.heading).toBe("30 decisions are waiting for you");
+    expect(card.items).toHaveLength(5);
+    expect(card.items[0].title).toBe("Question q0?"); // newest first
+    expect(card.more).toBe(25);
   });
 });

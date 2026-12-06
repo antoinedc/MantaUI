@@ -3,6 +3,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, stat, symlink } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { readFileSync, readlinkSync, writeFileSync } from "node:fs";
+import { createGitRunner } from "./gitExec.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAgentTrials, projectCheckoutCandidates, draftHash, differingFiles, TRIAL_AUTO_ANSWER, CASE_TIMEOUT_MS, TRIAL_DATA_LINE, TRIAL_BLOCK_DESCRIPTION, WITHHELD, TRIAL_PROGRESS_PREFIX, trialProgressLabel, trialScratchRoot, requiredFreeBytes, MIN_FREE_BYTES } from "./agentTrials.mjs";
@@ -74,6 +77,9 @@ async function rig(over = {}) {
     assigned: [],
     forgotten: [],
     contextDirs: [],
+    livePlan: null, // what the live agent's plan is (default: the same as the draft's)
+    architectModel: null, // the Architect round's model, as its job record names it
+    graded: [], // what the grader was asked
     outcome: "succeeded", // how a session ends; "hang" never ends
     clock: 1_700_000_000_000,
     timers: [],
@@ -95,7 +101,7 @@ async function rig(over = {}) {
         queueMicrotask(() => t.observeRaw({ type: "session.execution.interrupted", data: { sessionID: id } }));
       },
       deleteSessionRaw: async (id) => (w.deleted.push(id), w.order.push(`delete:${id}`)),
-      listMessages: async () => w.messages,
+      listMessages: async (sid) => (w.messagesFor ? w.messagesFor(sid) : w.messages),
       replyQuestion: async (a) => w.replies.push(a),
     };
     t = createAgentTrials({
@@ -105,10 +111,11 @@ async function rig(over = {}) {
       agents: () => ({
         bindArchitect: async (b, tool) => {
           const [jobId, rootJobId] = w.sessions[b.sessionID] ?? ["job1", "job1"];
-          return w.refused ? { refused: w.refused } : { job: { id: jobId, childSessionID: b.sessionID, parentDirectory: "/repo/shop" }, stamp: { rootJobId }, childSessionID: b.sessionID, tool };
+          return w.refused ? { refused: w.refused } : { job: { id: jobId, childSessionID: b.sessionID, parentDirectory: "/repo/shop", ...(w.architectModel ? { launch: { model: w.architectModel } } : {}) }, stamp: { rootJobId }, childSessionID: b.sessionID, tool };
         },
         dispatchPrompt: ({ text, seat }) => `${text}\n\n---\nYour brief for this project:\n${seat}`,
-        trialPlan: async (input, { dir }) => (w.planDir = dir, w.planError ? { error: w.planError } : input.action !== "create" && input.action !== "update" ? { error: 'action must be "create" or "update"' } : { ...w.plan, dir }),
+        // (an update's second plan is the live agent as it is: `live`)
+        trialPlan: async (input, { dir }) => (w.planDir = dir, w.planError ? { error: w.planError } : input.action !== "create" && input.action !== "update" ? { error: 'action must be "create" or "update"' } : input.live === true && w.livePlan ? { ...w.livePlan, dir } : { ...w.plan, dir }),
         // what a real task of the agent in that project is given: the agent's own seat brief and learned rules around the task text
         trialDispatch: async (a) => {
           w.dispatches.push(a);
@@ -130,6 +137,13 @@ async function rig(over = {}) {
       editConfig: fakeConfigWriter(w.config),
       budget: { canSpend: async (a) => (w.canSpend.push(a), { ok: w.canSpendOk, reason: "usd-cap" }), book: async (a) => w.booked.push(a) },
       policy: async () => ({ ...MODES.balanced, agent_change: "tell" }),
+      // the independent grader: every check met with a quote from the transcript, unless the test says otherwise
+      grade: w.noGrader ? null : async (a) => {
+        w.graded.push(a);
+        if (w.gradeResult) return typeof w.gradeResult === "function" ? w.gradeResult(a) : w.gradeResult;
+        const quote = a.transcript.split("\n").find((l) => l.length > 20)?.slice(0, 40) ?? "";
+        return { ok: true, model: "grader/model", grades: a.case.checks.map((text, i) => ({ check: i + 1, text, result: "met", quote })), usage: { input: 3, output: 1 } };
+      },
       projectDirectories: async (slug) => [].concat(w.projectDirs[slug] ?? []),
       projectOf: async (dir) => w.projectOfDir[dir] ?? null,
       projectPatterns: async (dir) => {
@@ -176,6 +190,13 @@ async function hungTrial(f, over = {}) {
 const settle = async (t, id, sessionID = "ses_child") => {
   const r = await t.wait({ sessionID, messageID: `msg_w${id}`, callID: `call_w${id}`, trialId: id });
   return r;
+};
+
+// Create a trial with ONE case named "main" and wait for it to settle. `t` picks the trial engine
+// (default f.t), `agent` the draft's agent; the rest is the case's own fields.
+const runMainCase = async (f, { t = f.t, agent, ...caseFields } = {}) => {
+  const { trialId } = await t.create(f.input({ ...(agent ? { agent } : {}), cases: [f.caseOf("main", caseFields)] }));
+  return { trialId, r: await settle(t, trialId) };
 };
 
 test("draftHash is canonical over the sorted [path, text] pairs; differingFiles names what differs", () => {
@@ -244,8 +265,7 @@ test("a case runs as a headless internal session in a private scratch repo when 
   const f = await rig();
   try {
     f.w.projectOfDir = {}; // the Architect's own task is in no project either
-    const { trialId } = await f.t.create(f.input({ cases: [f.caseOf("main", { task: "Review the home page." })] }));
-    const r = await settle(f.t, trialId);
+    const { trialId, r } = await runMainCase(f, { task: "Review the home page." });
     assert.equal(r.ok, true, r.error);
     assert.equal(r.state, "done");
     const s = f.w.created[0];
@@ -282,8 +302,7 @@ test("a case runs as a headless internal session in a private scratch repo when 
 test("a case is given what a real task of that agent in that project is given: its dispatch text, the job wrapper with the limits, and the project's briefing", async () => {
   const f = await rig();
   try {
-    const { trialId } = await f.t.create(f.input({ agent: "seo-reviewer", cases: [f.caseOf("main", { task: "Review the home page.", project: "shop" })] }));
-    const r = await settle(f.t, trialId);
+    const { trialId, r } = await runMainCase(f, { agent: "seo-reviewer", task: "Review the home page.", project: "shop" });
     assert.equal(r.ok, true, r.error);
     assert.deepEqual(f.w.dispatches, [{ agentSlug: "seo-reviewer", project: "shop", task: "Review the home page." }]);
     const text = f.w.prompts[0].text;
@@ -306,8 +325,7 @@ test("a case without a project (a scratch repo) gets no briefing pin; a failing 
   const f = await rig();
   try {
     f.w.projectOfDir = {};
-    const { trialId } = await f.t.create(f.input({ cases: [f.caseOf("main", { task: "Review the home page." })] }));
-    const r = await settle(f.t, trialId);
+    const { trialId, r } = await runMainCase(f, { task: "Review the home page." });
     assert.equal(r.state, "done");
     assert.deepEqual(f.w.assigned, []);
   } finally {
@@ -331,8 +349,7 @@ test("a case without a project (a scratch repo) gets no briefing pin; a failing 
 test("context report: each case records the instruction files of ITS folder and the parts it was given; the briefing is added when it is applied", async () => {
   const f = await rig();
   try {
-    const { trialId } = await f.t.create(f.input({ agent: "seo-reviewer", cases: [f.caseOf("main", { task: "Review the home page.", project: "shop" })] }));
-    const r = await settle(f.t, trialId);
+    const { trialId, r } = await runMainCase(f, { agent: "seo-reviewer", task: "Review the home page.", project: "shop" });
     const rep = JSON.parse(await readFile(join(f.trialsRoot(), trialId, "result.json"), "utf-8")).cases[0].contextReport;
     assert.equal(Object.hasOwn(r.cases[0], "contextReport"), false, "the model-facing view stays free of it");
     const sid = f.w.created[0].id;
@@ -423,8 +440,8 @@ test("with a project (the case's, else the agent's first seat) the case works in
     await assert.rejects(stat(dir), "the copy is deleted with the case");
     // an update of an agent with a seat: its first seat
     f.w.plan = planFor({ kind: "update", seats: ["shop"] });
-    const t2 = await f.t.create(f.input({ messageID: "msg_2", callID: "call_2", action: "update", agent: "seo-reviewer", baseHash: "x" }));
-    await settle(f.t, t2.trialId);
+    const t2 = await f.t.create(f.input({ messageID: "msg_2", callID: "call_2", sessionID: "ses_2", action: "update", agent: "seo-reviewer", baseHash: "x" }));
+    await settle(f.t, t2.trialId, "ses_2");
     assert.equal(gitCalls(f, "clone")[1][GIT_SAFE.length + 3], "/repo/shop");
   } finally {
     await f.cleanup();
@@ -449,6 +466,145 @@ test("the clone runs with its own long timeout — not tmux's 10 s — bounded b
   }
 });
 
+// A project folder with nothing to clone from (no repository, or a repository with no commit yet) is copied as plain files. Real folders
+// and real git here: the source is only ever read, and a link is copied as a link, never followed.
+for (const [what, init] of [["no repository", false], ["a repository with no commit yet", true]]) {
+  test(`a project folder with ${what} is tried in a private plain copy of its files — nothing is cloned, the original is untouched, the prompt says nothing about git`, async () => {
+    const f = await rig({});
+    try {
+      const src = join(f.base, "handbook");
+      await mkdir(join(src, "notes"), { recursive: true });
+      await writeFile(join(src, "page.md"), "one\n");
+      await writeFile(join(src, "notes", "a.md"), "note\n");
+      await symlink("page.md", join(src, "inner")); // a link that stays inside the folder
+      if (init) execFileSync("git", ["-C", src, "init", "-q"]);
+      const before = JSON.stringify(await readdir(src, { recursive: true }));
+      f.w.plan = planFor({ meta: { name: "SEO Reviewer", description: "Reviews SEO.", isolation: "worktree", model: null, role: "specialist" } });
+      const gitSeen = [];
+      const copies = [];
+      const realGit = createGitRunner();
+      const t = f.make({
+        gitRun: (args, opts) => (gitSeen.push(args), realGit(args, opts)),
+        projectDirectories: async () => [src],
+        diskFree: async () => 1e13,
+        folderBytes: async () => 0,
+        // what the copy held when it was checked, before the case could touch it
+        scanSymlinks: (dir) => {
+          copies.push({ dir, page: readFileSync(join(dir, "page.md"), "utf8"), note: readFileSync(join(dir, "notes", "a.md"), "utf8"), link: readlinkSync(join(dir, "inner")) });
+          return { ok: true };
+        },
+      });
+      const made = await t.create(f.input({ cases: [f.caseOf("main", { project: "shop" })] }));
+      assert.equal(made.ok, true, JSON.stringify(made));
+      const r = await settle(t, made.trialId);
+      assert.equal(r.cases[0].state, "done", r.cases[0].error);
+      assert.equal(gitSeen.some((a) => a.includes("clone")), false, "nothing is cloned");
+      assert.equal(copies.length, 1);
+      assert.notEqual(copies[0].dir, src);
+      assert.equal(copies[0].dir.startsWith(`${join(f.base, "private")}/`), true, "in the private base");
+      assert.deepEqual([copies[0].page, copies[0].note, copies[0].link], ["one\n", "note\n", "page.md"], "the files, and the link as a link");
+      assert.equal(f.w.created[0].directory, copies[0].dir, "the case works in the copy");
+      await assert.rejects(stat(copies[0].dir), "the copy is deleted with the case");
+      assert.equal(JSON.stringify(await readdir(src, { recursive: true })), before, "the original is untouched");
+      assert.equal(readFileSync(join(src, "page.md"), "utf8"), "one\n");
+      assert.doesNotMatch(f.w.prompts[0].text, /isolated git worktree|branch trial/, "no checkout or branch is claimed for a plain copy");
+    } finally {
+      await f.cleanup();
+    }
+  });
+}
+
+// The link scan skips `.git`, so a `.git` pointer to a git dir elsewhere used to be copied unchanged: git commands in the "private" copy
+// then wrote the ORIGINAL's index. Real folders and real git: what git would do in the copy is shown, then the case must never get it.
+test("a project folder whose .git points at a git dir outside it is refused: no session starts in the copy, and git there would have written the original's index", async () => {
+  const f = await rig({});
+  try {
+    const src = join(f.base, "handbook");
+    const gitdir = join(f.base, "handbook-gitdir");
+    await mkdir(src);
+    execFileSync("git", ["init", "-q", `--separate-git-dir=${gitdir}`, src]);
+    await writeFile(join(src, "page.md"), "one\n");
+    execFileSync("git", ["-C", src, "add", "page.md"]);
+    const indexBefore = readFileSync(join(gitdir, "index"));
+    const t = f.make({ gitRun: createGitRunner(), projectDirectories: async () => [src], diskFree: async () => 1e13, folderBytes: async () => 0 });
+    const refused = await runMainCase(f, { t, project: "shop" });
+    assert.equal(refused.r.cases[0].state, "failed");
+    assert.match(refused.r.cases[0].error, /git data lives outside/);
+    assert.deepEqual(f.w.created, [], "no session was started in a copy whose git data is shared with the original");
+    assert.deepEqual(await readdir(join(f.base, "private")), [], "the copy is removed");
+    assert.deepEqual(readFileSync(join(gitdir, "index")), indexBefore, "the original's staged content is unchanged");
+    assert.equal(readFileSync(join(src, "page.md"), "utf8"), "one\n");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("a repository with no commit whose .git folder holds a link leaving it is refused; one with its own git data is copied and stays apart from the original", async () => {
+  const f = await rig({});
+  try {
+    const src = join(f.base, "handbook");
+    await mkdir(src);
+    execFileSync("git", ["init", "-q", src]);
+    await writeFile(join(src, "page.md"), "one\n");
+    execFileSync("git", ["-C", src, "add", "page.md"]);
+    const indexBefore = readFileSync(join(src, ".git", "index"));
+    const copies = [];
+    const t = f.make({
+      gitRun: createGitRunner(),
+      projectDirectories: async () => [src],
+      diskFree: async () => 1e13,
+      folderBytes: async () => 0,
+      scanSymlinks: (dir) => {
+        // edit and stage inside the copy, as a case's agent could
+        writeFileSync(join(dir, "page.md"), "changed\n");
+        execFileSync("git", ["-C", dir, "add", "page.md"]);
+        copies.push(dir);
+        return { ok: true };
+      },
+    });
+    const ok = await runMainCase(f, { t, project: "shop" });
+    assert.equal(ok.r.cases[0].state, "done", ok.r.cases[0].error);
+    assert.equal(copies.length, 1);
+    assert.deepEqual(readFileSync(join(src, ".git", "index")), indexBefore, "staging in the copy left the original's index alone");
+    assert.equal(readFileSync(join(src, "page.md"), "utf8"), "one\n");
+
+    const outside = await mkdtemp(join(tmpdir(), "outside-"));
+    await rm(join(src, ".git", "objects"), { recursive: true, force: true });
+    await symlink(outside, join(src, ".git", "objects"));
+    const bad = await runMainCase(f, { t: f.make({ gitRun: createGitRunner(), projectDirectories: async () => [src], diskFree: async () => 1e13, folderBytes: async () => 0 }), project: "shop" });
+    assert.equal(bad.r.cases[0].state, "failed");
+    assert.match(bad.r.cases[0].error, /git data lives outside/);
+    await rm(outside, { recursive: true, force: true });
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("a plain copy that holds a link leaving the folder is refused like a git copy, and the free-space rule applies to it", async () => {
+  const f = await rig({});
+  try {
+    const src = join(f.base, "handbook");
+    await mkdir(src);
+    await writeFile(join(src, "page.md"), "one\n");
+    const outside = await mkdtemp(join(tmpdir(), "outside-"));
+    await symlink(outside, join(src, "escape"));
+    const links = f.make({ gitRun: createGitRunner(), projectDirectories: async () => [src], diskFree: async () => 1e13, folderBytes: async () => 0, scanSymlinks: () => ({ ok: false, outside: "escape" }) });
+    const refused = await runMainCase(f, { t: links, project: "shop" });
+    assert.equal(refused.r.cases[0].state, "failed");
+    assert.match(refused.r.cases[0].error, /link that leaves it/);
+    assert.deepEqual(f.w.created, [], "no session was started in a copy that isn't safe");
+    assert.deepEqual(await readdir(join(f.base, "private")), []);
+    await rm(outside, { recursive: true, force: true });
+
+    const small = f.make({ gitRun: createGitRunner(), projectDirectories: async () => [src], diskFree: async () => 3 * 1024 ** 3, folderBytes: async () => 10 * 1024 ** 3 });
+    const tooBig = await runMainCase(f, { t: small, project: "shop" });
+    assert.match(tooBig.r.cases[0].error, /^Not enough disk space for a test copy: 3\.0 GB free in /);
+    assert.deepEqual(await readdir(join(f.base, "private")), [], "nothing was copied");
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("a clone that takes longer than 10 s is not killed", async () => {
   const f = await rig({});
   try {
@@ -456,8 +612,7 @@ test("a clone that takes longer than 10 s is not killed", async () => {
       if (args.includes("clone") && !(opts?.timeoutMs > 10_000)) throw new Error("tmux timed out after 10s");
       return { stdout: "" };
     } });
-    const { trialId } = await t.create(f.input({ cases: [f.caseOf("main", { project: "shop" })] }));
-    const r = await settle(t, trialId);
+    const { trialId, r } = await runMainCase(f, { t, project: "shop" });
     assert.notEqual(r.cases[0].error ?? "", "The copy of the project couldn't be made: tmux timed out after 10s");
     assert.doesNotMatch(r.cases[0].error ?? "", /copy of the project/i);
   } finally {
@@ -469,8 +624,7 @@ test("a failed clone fails the case without a session and leaves nothing behind"
   const f = await rig({ });
   try {
     const t = f.make({ gitRun: async (args) => { if (args.includes("clone")) throw new Error("fatal: repository '/repo/shop' does not exist"); return { stdout: "" }; } });
-    const { trialId } = await t.create(f.input({ cases: [f.caseOf("main", { project: "shop" })] }));
-    const r = await settle(t, trialId);
+    const { trialId, r } = await runMainCase(f, { t, project: "shop" });
     assert.equal(r.cases[0].state, "failed");
     assert.match(r.cases[0].error, /copy of the project/i);
     assert.deepEqual(f.w.created, []);
@@ -493,8 +647,7 @@ test("a clone that fails half-way has its partial folder removed at once", async
       }
       return { stdout: "" };
     } });
-    const { trialId } = await t.create(f.input({ cases: [f.caseOf("main", { project: "shop" })] }));
-    const r = await settle(t, trialId);
+    const { trialId, r } = await runMainCase(f, { t, project: "shop" });
     assert.equal(r.cases[0].state, "failed");
     assert.ok(partial);
     await assert.rejects(stat(partial), { code: "ENOENT" });
@@ -513,8 +666,7 @@ test("too little free space refuses the case before any copy: no clone, no folde
       gitBytes: async () => 100,
       gitRun: async (args) => (seen.push(args), { stdout: "" }),
     });
-    const { trialId } = await t.create(f.input({ cases: [f.caseOf("main", { project: "shop" })] }));
-    const r = await settle(t, trialId);
+    const { trialId, r } = await runMainCase(f, { t, project: "shop" });
     assert.equal(r.cases[0].state, "failed");
     assert.equal(r.cases[0].error, `Not enough disk space for a test copy: 1.5 GB free in ${join(f.base, "private")}`);
     assert.equal(seen.some((a) => a.includes("clone")), false);
@@ -535,8 +687,7 @@ test("the free space needed is max(2 GiB, 3× the checkout's git data)", async (
       diskFree: async () => 20 * 1024 ** 3, // plenty by the 2 GiB floor, not for a 10 GiB repository
       gitBytes: async (dir) => (seen.push(dir), 10 * 1024 ** 3),
     });
-    const { trialId } = await t.create(f.input({ cases: [f.caseOf("main", { project: "shop" })] }));
-    const r = await settle(t, trialId);
+    const { trialId, r } = await runMainCase(f, { t, project: "shop" });
     assert.deepEqual(seen, ["/repo/shop"]);
     assert.match(r.cases[0].error, /^Not enough disk space for a test copy: 20\.0 GB free in /);
   } finally {
@@ -571,8 +722,7 @@ test("a copy holding a link that leaves it is refused: the case fails, no sessio
   const f = await rig();
   try {
     f.w.symlinkOk = false;
-    const { trialId } = await f.t.create(f.input({ cases: [f.caseOf("main", { project: "shop" })] }));
-    const r = await settle(f.t, trialId);
+    const { trialId, r } = await runMainCase(f, { project: "shop" });
     assert.equal(r.cases[0].state, "failed");
     assert.match(r.cases[0].error, /link/i);
     assert.deepEqual(f.w.created, []);
@@ -613,7 +763,7 @@ test("the ruleset: the agent's own task rules, no secrets, the never-kinds, Mant
     assert.equal(rules.some((r) => r.action === "allow" && String(r.pattern).includes(".manta-secrets")), false);
     assert.equal(last("bash", "*.manta-secrets*")?.action, "deny");
     // the kinds are never, whatever the user's settings say
-    for (const p of ["fly deploy*", "npm publish*", "gh gist create*", "gh issue create*", "dropdb*"]) assert.equal(last("bash", p)?.action, "deny", p);
+    for (const p of ["gh gist create*", "gh issue create*", "dropdb*", "gh pr merge*"]) assert.equal(last("bash", p)?.action, "deny", p);
     // Manta's own side-effect tools
     for (const tool of ["agent_trial", "agent_trial_wait", "agent_trial_read", "agent_trial*", "agent_propose", "agent_change", "research_library_save", "delegate", "delegate*", "agent_handoff", "routine_*", "schedule_*", "notify", "send_file", "serve_page"]) {
       assert.equal(last(tool, "*")?.action, "deny", tool);
@@ -755,8 +905,10 @@ test("limits: at most 2 cases run at once box-wide, in order; no cap on trials p
   const f = await rig();
   try {
     f.w.outcome = "hang";
-    const a = await f.t.create(f.input({ cases: [f.caseOf("a1"), f.caseOf("a2"), f.caseOf("a3")] }));
-    const b = await f.t.create(f.input({ messageID: "msg_2", callID: "call_2", cases: [f.caseOf("b1")] }));
+    f.w.sessions.ses_a = ["jobA", "rootA"];
+    const a = await f.t.create(f.input({ sessionID: "ses_a", cases: [f.caseOf("a1"), f.caseOf("a2"), f.caseOf("a3")] }));
+    // (b is another task: a case that ran earlier in a task can't be dropped, so a second trial there would have to keep a1..a3)
+    const b = await f.t.create(f.input({ messageID: "msg_2", callID: "call_2", sessionID: "ses_2", cases: [f.caseOf("b1")] }));
     await until(() => f.w.created.length >= 2);
     await quiet(); // (a third would start by now if the limit were broken)
     assert.equal(f.w.created.length, 2, "only two sessions run at a time");
@@ -830,7 +982,8 @@ test("a trial is part of the task the user asked for: the background budget neve
     assert.equal(r.cases[0].state, "done", r.cases[0].error);
     assert.equal(r.cases[0].error, null);
     assert.equal(f.w.created.length, 2, "a second session ran");
-    assert.equal(f.w.booked.length, 2, "and its spend was counted");
+    assert.equal(f.w.booked.filter((x) => x.model.modelID === "m").length, 2, "and its spend was counted");
+    assert.equal(f.w.booked.filter((x) => x.model.modelID === "model").length, 2, "the grader's too: counted, never refused");
     assert.equal(f.w.canSpend.length, 0, "nothing asked the budget for permission");
   } finally {
     await f.cleanup();
@@ -854,9 +1007,9 @@ test("a trial whose cases never started, or that failed, leaves nothing counted:
     f.w.symlinkOk = true;
     f.w.outcome = "failed";
     for (let i = 0; i < 5; i++) {
-      const r = await f.t.create(f.input({ messageID: `r${i}`, callID: `rc${i}` }));
+      const r = await f.t.create(f.input({ messageID: `r${i}`, callID: `rc${i}`, sessionID: "ses_2" })); // (another task: its cases are new)
       assert.equal(r.ok, true, r.error);
-      assert.equal((await settle(f.t, r.trialId)).cases[0].state, "failed");
+      assert.equal((await settle(f.t, r.trialId, "ses_2")).cases[0].state, "failed");
     }
     assert.equal(f.w.created.length, 5);
   } finally {
@@ -967,8 +1120,9 @@ test("when the Architect's round ends: queued cases are aborted, running ones ar
     assert.deepEqual(result.cases.map((c) => c.state), ["aborted", "aborted", "aborted"]);
     // a trial that already finished is untouched
     f.w.outcome = "succeeded";
-    const b = await f.t.create(f.input({ messageID: "msg_2", callID: "call_2" }));
-    await settle(f.t, b.trialId);
+    f.w.sessions.ses_b = ["job1", "rootB"]; // the same round, another task root: its cases are new
+    const b = await f.t.create(f.input({ messageID: "msg_2", callID: "call_2", sessionID: "ses_b" }));
+    await settle(f.t, b.trialId, "ses_b");
     await f.t.abortForJob("job1");
     assert.equal(f.t.get(b.trialId).cases[0].state, "done");
     // another round's trials are not touched
@@ -1299,10 +1453,10 @@ test("a case's project is limited to the agent's seats and the Architect task's 
     assert.equal(own.ok, true, own.error);
     // a seat of an updated agent: fine
     f.w.plan = planFor({ kind: "update", seats: ["other"] });
-    const seat = await f.t.create(f.input({ messageID: "m3", callID: "c3", action: "update", agent: "seo-reviewer", baseHash: "x", cases: [f.caseOf("a", { project: "other" })] }));
+    const seat = await f.t.create(f.input({ messageID: "m3", callID: "c3", sessionID: "ses_2", action: "update", agent: "seo-reviewer", baseHash: "x", cases: [f.caseOf("a", { project: "other" })] }));
     assert.equal(seat.ok, true, seat.error);
     await settle(f.t, own.trialId);
-    await settle(f.t, seat.trialId);
+    await settle(f.t, seat.trialId, "ses_2");
   } finally {
     await f.cleanup();
   }
@@ -1429,9 +1583,9 @@ test("every case runs twice by default: two runs, each its own session and priva
     assert.deepEqual(saved.cases.map((c) => c.name), ["main (run 1)", "main (run 2)", "other (run 1)", "other (run 2)"]);
     assert.equal(await t.transcript(r.trialId, "main (run 2)", { agentOnly: true }).then((x) => typeof x), "string");
     // three cases is still the most: six runs
-    const six = await t.create(f.input({ messageID: "msg_6", callID: "call_6", cases: [f.caseOf("a"), f.caseOf("b"), f.caseOf("c")] }));
+    const six = await t.create(f.input({ messageID: "msg_6", callID: "call_6", sessionID: "ses_2", cases: [f.caseOf("a"), f.caseOf("b"), f.caseOf("c")] }));
     assert.equal(six.cases.length, 6);
-    await settle(t, six.trialId);
+    await settle(t, six.trialId, "ses_2");
     assert.match((await t.create(f.input({ messageID: "msg_7", callID: "call_7", cases: [1, 2, 3, 4].map((i) => f.caseOf(`c${i}`)) }))).error, /1 to 3 cases/);
   } finally {
     await f.cleanup();
@@ -1598,8 +1752,7 @@ test("a source that vanished between the check and the clone: the next candidate
         return { stdout: args.includes("status") ? "" : "" };
       },
     });
-    const { trialId } = await t.create(f.input({ cases: [f.caseOf("main", { project: "shop" })] }));
-    const r = await settle(t, trialId);
+    const { trialId, r } = await runMainCase(f, { t, project: "shop" });
     assert.equal(r.cases[0].state, "done", r.cases[0].error);
     assert.deepEqual(cloneSources(f), ["/repo/shop", "/repo/shop-old"]);
     assert.equal(f.w.created.length, 1);
@@ -1619,8 +1772,7 @@ test("the next candidate is tried only ONCE, and only when the source is gone: a
       sourceExists: gone("/repo/a", "/repo/b", "/repo/c"),
       gitRun: async (args) => { f.w.git.push(args); if (args.includes("clone")) throw new Error("git exited 128: fatal: repository does not exist"); return { stdout: "" }; },
     });
-    const { trialId } = await t.create(f.input({ cases: [f.caseOf("main", { project: "shop" })] }));
-    const r = await settle(t, trialId);
+    const { trialId, r } = await runMainCase(f, { t, project: "shop" });
     assert.equal(r.cases[0].state, "failed");
     assert.match(r.cases[0].error, /copy of the project/i);
     assert.deepEqual(cloneSources(f), ["/repo/a", "/repo/b"], "one retry, not every candidate");
@@ -1651,8 +1803,7 @@ test("the disk-space check and the link scan still run for the copy that is used
       gitRun: async (args) => { f.w.git.push(args); if (args.includes("clone") && args.includes("/repo/shop")) throw new Error("git exited 128: does not exist"); return { stdout: "" }; },
     });
     f.w.symlinkOk = false;
-    const { trialId } = await t.create(f.input({ cases: [f.caseOf("main", { project: "shop" })] }));
-    const r = await settle(t, trialId);
+    const { trialId, r } = await runMainCase(f, { t, project: "shop" });
     assert.deepEqual(sized, ["/repo/shop", "/repo/shop-old"]);
     assert.match(r.cases[0].error, /link that leaves it/);
     assert.deepEqual(f.w.created, []);
@@ -1689,8 +1840,7 @@ test("a case that fails before it runs reports the time since it started, and no
       sourceExists: async () => false,
       gitRun: async (args) => { f.w.git.push(args); if (args.includes("clone")) { f.w.clock += 7_000; throw new Error("git exited 128: does not exist"); } return { stdout: "" }; },
     });
-    const { trialId } = await t.create(f.input({ cases: [f.caseOf("main", { project: "shop" })] }));
-    const r = await settle(t, trialId);
+    const { trialId, r } = await runMainCase(f, { t, project: "shop" });
     assert.equal(r.cases[0].state, "failed");
     assert.equal(r.cases[0].durationMs, 7_000);
   } finally {
@@ -1715,8 +1865,7 @@ test("the size of a checkout's git data is git's own count (loose + packed + gar
         return { stdout: "" };
       },
     });
-    const { trialId } = await t.create(f.input({ cases: [f.caseOf("main", { project: "shop" })] }));
-    const r = await settle(t, trialId);
+    const { trialId, r } = await runMainCase(f, { t, project: "shop" });
     assert.equal(r.cases[0].state, "failed");
     assert.match(r.cases[0].error, /^Not enough disk space for a test copy: 20\.0 GB free in /, "10 GiB of git data needs 30 GiB, as before");
     assert.deepEqual(seen.filter((a) => a.includes("count-objects")), [[...GIT_SAFE, "-C", "/repo/shop", "count-objects", "-v"]]);
@@ -1743,9 +1892,294 @@ test("when git can't give the size the check fails open: the 2 GiB floor applies
       });
       const { trialId } = await t.create(f.input({ messageID: `m${seen.length}`, callID: `c${seen.length}`, cases: [f.caseOf("main", { project: "shop" })] }));
       const r = await settle(t, trialId);
-      assert.equal(r.cases[0].state, "done", r.cases[0].error);
+      assert.equal(r.cases?.[0]?.state, "done", JSON.stringify(r));
       assert.equal(seen.some((a) => a.includes("clone")), true);
     }
+  } finally {
+    await f.cleanup();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Part A of docs/superpowers/specs/2026-12-05-honest-trials-job-ends-guidance.md: the agent as it is is the bar, an independent grader reads
+// every run, a task's cases only grow, and every run of the same draft counts
+// ---------------------------------------------------------------------------
+
+const UPDATE = (over = {}) => planFor({ kind: "update", ...over });
+const LIVE_BUNDLE = { "agent.md": "---\nname: SEO Reviewer\ndescription: Reviews SEO.\nisolation: none\n---\nYou review SEO the old way.\n" };
+const callOf = (n) => ({ messageID: `m${n}`, callID: `c${n}` });
+const updateInput = (f, over = {}) => f.input({ action: "update", agent: "seo-reviewer", baseHash: "x", ...over });
+
+test("US-A3 a case that ran earlier in the task can't be edited or dropped; new cases can be added", async () => {
+  const f = await rig();
+  try {
+    const first = await f.t.create(f.input({ cases: [f.caseOf("main")] }));
+    await settle(f.t, first.trialId);
+    const dropped = await f.t.create(f.input({ ...callOf(2), cases: [f.caseOf("other")] }));
+    assert.deepEqual([dropped.ok, dropped.error], [false, "Case main ran earlier in this task; keep it unchanged (you can add cases)"]);
+    for (const edit of [{ task: "Do something else." }, { expect: "declines" }, { checks: "A different check." }, { project: "shop" }]) {
+      const r = await f.t.create(f.input({ ...callOf(3), cases: [f.caseOf("main", edit)] }));
+      assert.equal(r.ok, false, JSON.stringify(edit));
+      assert.match(r.error, /^Case main ran earlier in this task; keep it unchanged/);
+    }
+    const added = await f.t.create(f.input({ ...callOf(4), cases: [f.caseOf("main"), f.caseOf("other")] }));
+    assert.equal(added.ok, true, added.error);
+    await settle(f.t, added.trialId);
+    // another task, or another agent, is a clean start
+    assert.equal((await f.t.create(f.input({ ...callOf(5), sessionID: "ses_2", cases: [f.caseOf("main", { task: "Elsewhere." })] }))).ok, true);
+    f.w.plan = planFor({ slug: "other-agent" });
+    assert.equal((await f.t.create(f.input({ ...callOf(6), cases: [f.caseOf("main", { task: "Other agent." })] }))).ok, true);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("the freeze also holds after a restart: the earlier trial is read back from its result file", async () => {
+  const f = await rig();
+  try {
+    const first = await f.t.create(f.input({ cases: [f.caseOf("main")] }));
+    await settle(f.t, first.trialId);
+    const t2 = f.make();
+    await t2.recover();
+    const r = await t2.create(f.input({ ...callOf(2), cases: [f.caseOf("main", { task: "Changed after the restart." })] }));
+    assert.match(r.error ?? "", /ran earlier in this task/);
+    assert.equal((await t2.create(f.input({ ...callOf(3), cases: [f.caseOf("main")] }))).ok, true);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("US-A1 an update runs the live agent on the same cases, with its own files, block and the same project; a create has no comparison arm", async () => {
+  const f = await rig();
+  try {
+    f.w.plan = UPDATE();
+    f.w.livePlan = UPDATE({ bundle: LIVE_BUNDLE, compiled: "OLD" });
+    const r = await f.t.create(updateInput(f, { cases: [f.caseOf("main", { project: "shop" }), f.caseOf("other")] }));
+    assert.equal(r.ok, true, r.error);
+    assert.deepEqual(r.cases, ["main", "other"], "the runs that need a verdict");
+    assert.deepEqual(r.comparisonRuns, ["main (live agent)", "other (live agent)"], "the live agent's runs need none");
+    const keys = Object.keys(f.w.config.cfg.agent);
+    assert.equal(keys.length, 2, "two temporary blocks while the trial runs");
+    const done = await settle(f.t, r.trialId);
+    assert.deepEqual(done.cases.map((c) => [c.name, c.arm, c.state]), [["main", "draft", "done"], ["other", "draft", "done"], ["main (live agent)", "live", "done"], ["other (live agent)", "live", "done"]]);
+    // each run is its own session in its own private copy; the live agent's runs are on the live block, the draft's on the draft's
+    const byAgent = (taskStart) => f.w.created.filter((c) => f.w.prompts.find((p) => p.sessionId === c.id && p.text.startsWith(taskStart)));
+    assert.equal(f.w.created.length, 4);
+    assert.equal(new Set(f.w.created.map((c) => c.agent)).size, 2, "two agent blocks");
+    assert.equal(byAgent("Do the main thing.").length, 2);
+    assert.equal(f.w.git.filter((a) => a.includes("clone")).length, 4, "every run, of both arms, is in its own copy of the project (main: its own; other: the task's, the same one)");
+    assert.deepEqual(Object.keys(f.w.config.cfg.agent), [], "both blocks are dropped when the trial has ended");
+    const saved = JSON.parse(await readFile(join(f.trialsRoot(), r.trialId, "result.json"), "utf-8"));
+    assert.deepEqual(saved.cases.map((c) => c.arm), ["draft", "draft", "live", "live"]);
+    // the live agent's files were written for its runs only inside the trial's own folder, which is cleaned up with the rest
+    assert.deepEqual(await readdir(join(f.trialsRoot(), r.trialId)), ["result.json"]);
+    // a create has no comparison arm
+    f.w.plan = planFor({ slug: "brand-new" });
+    const c = await f.t.create(f.input({ ...callOf(2), sessionID: "ses_2", cases: [f.caseOf("main")] }));
+    assert.equal(c.comparisonRuns, undefined);
+    assert.deepEqual((await settle(f.t, c.trialId, "ses_2")).cases.map((x) => x.arm), ["draft"]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("the box's own view of a trial (the profile) lists the draft's runs only; wait and read show both arms", async () => {
+  const f = await rig();
+  try {
+    f.w.plan = UPDATE();
+    const r = await f.t.create(updateInput(f));
+    await settle(f.t, r.trialId);
+    assert.deepEqual(f.t.view(r.trialId).cases.map((c) => c.name), ["main"]);
+    assert.deepEqual(f.t.list("seo-reviewer")[0].cases.map((c) => c.name), ["main"]);
+    const read = await f.t.read({ sessionID: "ses_child", messageID: "mr", callID: "cr", trialId: r.trialId, case: "main (live agent)" });
+    assert.equal(read.ok, true, read.error);
+    assert.deepEqual(read.grading.map((g) => [g.run, g.arm]), [["main", "draft"], ["main (live agent)", "live agent"]], "both arms' grading, side by side");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("US-A1 every run is graded blind: the grader is given the case and the agent's own lines, never an arm or a draft label, and avoids the Architect's and the run's models", async () => {
+  const f = await rig();
+  try {
+    f.w.architectModel = { providerID: "arch", modelID: "round" };
+    f.w.plan = UPDATE();
+    const r = await f.t.create(updateInput(f, { cases: [f.caseOf("main", { checks: ["It reads the page.", "It says what is wrong."] })] }));
+    const done = await settle(f.t, r.trialId);
+    assert.equal(f.w.graded.length, 2, "one grading per run, both arms");
+    for (const g of f.w.graded) {
+      assert.deepEqual(Object.keys(g).sort(), ["case", "excludeModels", "transcript"], "nothing else is passed: no arm, no draft, no name");
+      assert.deepEqual(g.case, { task: "Do the main thing.", expect: "does", checks: ["It reads the page.", "It says what is wrong."] });
+      assert.ok(g.transcript.includes("The page has no title tag."), "what the agent did");
+      assert.ok(!g.transcript.includes("Do the main thing."), "not the task text the Architect wrote");
+      assert.deepEqual(g.excludeModels, ["arch/round", "p/m"]);
+    }
+    for (const c of done.cases) {
+      assert.deepEqual(c.grades.map((x) => [x.check, x.result]), [[1, "met"], [2, "met"]]);
+      assert.equal(typeof c.grades[0].quote, "string");
+      assert.equal("graderModel" in c, false, "the Architect is never told which grader ran");
+    }
+    const saved = JSON.parse(await readFile(join(f.trialsRoot(), r.trialId, "result.json"), "utf-8"));
+    assert.equal(saved.cases[0].graderModel, "grader/model", "recorded on the result");
+    assert.ok(f.w.booked.some((b) => b.model.modelID === "model" && b.usage.input === 3), "the grader's spend is booked like the run's");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("US-A5 no grader (no model, a refusal, a throw, the scanner down): the run says it couldn't be graded and nothing breaks", async () => {
+  for (const how of [{ noGrader: true }, { gradeResult: { ok: false, reason: "no approved model is available" } }, { gradeResult: () => { throw new Error("boom"); } }, { scanDown: true }]) {
+    const f = await rig();
+    try {
+      Object.assign(f.w, how);
+      const t = f.make();
+      const r = await t.create(f.input());
+      const done = await settle(t, r.trialId);
+      assert.equal(done.cases[0].state, "done");
+      assert.equal(done.cases[0].grades, null);
+      assert.match(done.cases[0].gradeError, /couldn't grade|couldn't run|available/, JSON.stringify(how));
+      assert.equal(t.compare(r.trialId).draft.graded, 0);
+    } finally {
+      await f.cleanup();
+    }
+  }
+});
+
+test("FR-A06 a run that did nothing at all is blank: it is not graded and counts for neither arm", async () => {
+  const f = await rig();
+  try {
+    f.w.messages = [{ info: { id: "m1", role: "user" }, parts: [{ type: "text", text: "Do it." }] }, { info: { id: "m2", role: "assistant" }, parts: [] }];
+    const r = await f.t.create(f.input());
+    const done = await settle(f.t, r.trialId);
+    assert.equal(done.cases[0].blank, true);
+    assert.equal(f.w.graded.length, 0);
+    const counts = f.t.compare(r.trialId);
+    assert.deepEqual([counts.draft.blank, counts.draft.runs, counts.draft.met], [1, 0, 0]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("US-A4 the live agent's finished runs are reused while it, the case and its project are unchanged; a new case or a changed live agent runs again", async () => {
+  const f = await rig();
+  try {
+    f.w.plan = UPDATE();
+    f.w.livePlan = UPDATE({ bundle: LIVE_BUNDLE });
+    const first = await f.t.create(updateInput(f, { cases: [f.caseOf("x"), f.caseOf("y")] }));
+    assert.deepEqual(first.reusedRuns, []);
+    await settle(f.t, first.trialId);
+    assert.equal(f.w.created.length, 4);
+    // a revised draft with a new case: the live runs of x and y are reused, only z gets new ones
+    f.w.plan = UPDATE({ bundle: { "agent.md": `${AGENT_MD}Revised.\n` } });
+    const second = await f.t.create(updateInput(f, { ...callOf(2), cases: [f.caseOf("x"), f.caseOf("y"), f.caseOf("z")] }));
+    assert.equal(second.ok, true, second.error);
+    assert.deepEqual(second.reusedRuns, ["x (live agent)", "y (live agent)"]);
+    const done = await settle(f.t, second.trialId);
+    assert.equal(f.w.created.length, 4 + 3 + 1, "three draft runs and one live run of the new case");
+    const reused = done.cases.find((c) => c.name === "x (live agent)");
+    assert.equal(reused.state, "done");
+    assert.deepEqual(reused.grades.map((g) => g.result), ["met"], "its grades come with it");
+    assert.equal(f.w.graded.length, 4 + 4, "the reused runs are not graded again");
+    assert.ok((await f.t.transcript(second.trialId, "x (live agent)", { agentOnly: true })).includes("The page has no title tag."), "and its transcript, from this trial's own result");
+    // the live agent changed meanwhile: everything runs again
+    f.w.livePlan = UPDATE({ bundle: { "agent.md": `${LIVE_BUNDLE["agent.md"]}Edited meanwhile.\n` } });
+    const third = await f.t.create(updateInput(f, { ...callOf(3), cases: [f.caseOf("x"), f.caseOf("y"), f.caseOf("z")] }));
+    assert.deepEqual(third.reusedRuns, []);
+    await settle(f.t, third.trialId);
+    // a case whose project changed is not the same case for reuse (it is refused outright: a case can't be edited)
+    assert.match((await f.t.create(updateInput(f, { ...callOf(4), cases: [f.caseOf("x", { project: "shop" }), f.caseOf("y"), f.caseOf("z")] }))).error, /ran earlier/);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("FR-A04 compare: every counted run of the exact same draft in the task (all its trials) against the cited trial's live runs", async () => {
+  const f = await rig();
+  try {
+    f.w.plan = UPDATE();
+    f.w.livePlan = UPDATE({ bundle: LIVE_BUNDLE });
+    // The two arms run at once, so which finishes (and is graded) first is a race, and the grader is blind to the arm: the test tells the arms apart
+    // by what each run said (the draft's own trial id is a trial of this engine; the live agent's block is not), never by the order of the calls.
+    f.w.messagesFor = (sid) => msgs(f.t.get(f.t.sessionInfo(sid).trialId) ? "DRAFT run answer." : "LIVE run answer.");
+    // the draft's runs meet 1 of 2 checks, the live agent's 2 of 2
+    f.w.gradeResult = (a) => {
+      const results = a.transcript.includes("DRAFT") ? ["met", "not-met"] : ["met", "met"];
+      const q = a.transcript.split("\n").find((l) => l.length > 20).slice(0, 40);
+      return { ok: true, model: "grader/model", grades: a.case.checks.map((text, i) => ({ check: i + 1, text, result: results[i], quote: q })) };
+    };
+    const c = (extra = {}) => f.caseOf("main", { checks: ["One.", "Two."], ...extra });
+    const first = await f.t.create(updateInput(f, { cases: [c()] }));
+    await settle(f.t, first.trialId);
+    const one = f.t.compare(first.trialId);
+    assert.equal(one.kind, "update");
+    assert.deepEqual([one.draft.met, one.draft.notMet, one.live.met, one.live.notMet], [1, 1, 2, 0]);
+    // the same draft again (a re-run): its runs count too, the live runs are the cited trial's own (reused: not counted twice)
+    const second = await f.t.create(updateInput(f, { ...callOf(2), cases: [c()] }));
+    await settle(f.t, second.trialId);
+    const both = f.t.compare(second.trialId);
+    assert.equal(both.trials, 2);
+    assert.equal(both.draft.runs, 2, "both trials' runs of the draft count");
+    assert.equal(both.live.runs, 1, "the live agent's run was reused, not repeated");
+    // another draft in the same task is its own count
+    f.w.plan = UPDATE({ bundle: { "agent.md": `${AGENT_MD}Another.\n` } });
+    const other = await f.t.create(updateInput(f, { ...callOf(3), cases: [c()] }));
+    await settle(f.t, other.trialId);
+    assert.equal(f.t.compare(other.trialId).draft.runs, 1);
+    assert.equal(f.t.compare("tr_nope"), null);
+    // a create has nothing to compare with
+    f.w.plan = planFor({ slug: "brand-new" });
+    const made = await f.t.create(f.input({ ...callOf(4), sessionID: "ses_2", cases: [c()] }));
+    await settle(f.t, made.trialId, "ses_2");
+    assert.equal(f.t.compare(made.trialId).live, null);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("the research binding of a live-agent run names the live agent's own block, not the draft's", async () => {
+  const f = await rig();
+  try {
+    f.w.plan = UPDATE();
+    f.w.outcome = "hang";
+    const r = await f.t.create(updateInput(f, { cases: [f.caseOf("main", { project: "shop" })] }));
+    await until(() => f.w.created.length >= 2);
+    const blocks = f.w.created.map((c) => c.agent);
+    const infos = f.w.created.map((c) => f.t.sessionInfo(c.id));
+    assert.equal(new Set(infos.map((i) => i.trialId)).size, 2, "two blocks");
+    for (const [i, c] of f.w.created.entries()) assert.equal(`agent-trial-${infos[i].trialId}`, blocks[i]);
+    assert.ok(blocks.every((b) => /^agent-trial-tr_[0-9a-f]+$/.test(b)), "both keep the shape the box recognises as a trial's block");
+    await f.t.abortForJob("job1");
+    assert.equal(f.t.get(r.trialId).cases.every((c) => c.state === "aborted"), true);
+    assert.equal(f.t.activeTrialKeys().size, 0, "both blocks are released");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("FR-A03 a run that fails AFTER producing an answer or a tool call is graded too, and its missed checks count against the draft; a failed run that did nothing is blank", async () => {
+  const f = await rig();
+  try {
+    let n = 0;
+    // the first run meets its check, the second (which then fails) does not
+    f.w.gradeResult = (a) => {
+      n += 1;
+      const q = a.transcript.split("\n").find((l) => l.length > 20).slice(0, 40);
+      return { ok: true, model: "grader/model", grades: a.case.checks.map((text, i) => ({ check: i + 1, text, result: n === 1 ? "met" : "not-met", quote: q })) };
+    };
+    const ok = await f.t.create(f.input());
+    await settle(f.t, ok.trialId);
+    f.w.outcome = "failed"; // the execution fails, with messages already written
+    const bad = await f.t.create(f.input({ messageID: "msg_2", callID: "call_2" }));
+    const done = await settle(f.t, bad.trialId);
+    assert.equal(done.cases[0].state, "failed");
+    assert.deepEqual(done.cases[0].grades.map((g) => g.result), ["not-met"]);
+    const counts = f.t.compare(bad.trialId).draft;
+    assert.deepEqual([counts.met, counts.notMet, counts.ungraded], [1, 1, 0], "the failed run is not 'ungraded': its miss counts");
+    // a failed run that produced nothing is blank: not graded, counts for neither side
+    f.w.messages = [{ info: { id: "m1", role: "user" }, parts: [{ type: "text", text: "Do it." }] }, { info: { id: "m2", role: "assistant" }, parts: [] }];
+    const empty = await f.t.create(f.input({ messageID: "msg_3", callID: "call_3" }));
+    assert.equal((await settle(f.t, empty.trialId)).cases[0].blank, true);
+    assert.equal(n, 2, "only the two runs with evidence were graded");
   } finally {
     await f.cleanup();
   }

@@ -16,10 +16,10 @@ describe("shared request read fence", () => {
     fence.reconnect();
     expect(fence.accept(0, 8)).toBe(false);
     expect(fence.accept(1, 7)).toBe(true);
-    const row = { request: { projectSlug: "one", requestId: "same-id" }, recordRevision: 4, delivery: { order: 6 } } as RequestRow;
+    const row = { request: { projectSlug: "one", requestId: "same-id" }, recordRevision: 4 } as RequestRow;
     expect(fence.acceptRows([row])).toBe(true);
     expect(fence.acceptRows([{ ...row, recordRevision: 3 }])).toBe(false);
-    expect(fence.acceptRows([{ ...row, delivery: { ...row.delivery!, order: 5 } }])).toBe(false);
+    expect(fence.acceptRows([{ ...row, recordRevision: 4 }])).toBe(true);
     expect(fence.acceptRows([{ ...row, request: { projectSlug: "two", requestId: "same-id" }, recordRevision: 1 }])).toBe(true);
   });
   it("never offers an older artifact while the revised ask is pending", () => {

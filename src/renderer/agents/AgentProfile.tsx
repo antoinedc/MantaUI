@@ -72,13 +72,10 @@ function UseLine({ label, icon, text, empty }: { label: string; icon: ReactNode;
 
 export function AgentProfile({
   slug,
-  tab: openOn,
   onBack,
   onOpenWindow = openChatWindow,
 }: {
   slug: string;
-  /** The tab to open on (the sidebar's "All N conversations" opens Conversations); Overview when absent. */
-  tab?: ProfileTab;
   /** Back to the Fleet page. */
   onBack: () => void;
   /** Select an agent's chat window (the box made or found it). */
@@ -90,18 +87,18 @@ export function AgentProfile({
   const projects = useAgentsRead(() => window.api.agentsProjects(), 0);
   // the tab's count only (no last lines: the tab reads those itself when it is shown)
   const conversations = useAgentConversations();
-  const [tab, setTab] = useState<ProfileTab>(openOn ?? "overview");
+  const [tab, setTab] = useState<ProfileTab>("overview");
   const [startingNew, setStartingNew] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [openingChat, setOpeningChat] = useState(false);
   const base = useId();
   const tabRefs = useRef<Partial<Record<ProfileTab, HTMLButtonElement | null>>>({});
 
-  // Another agent (or the same one asked for another tab): start from the tab asked for, else its Overview.
+  // Another agent: start from its Overview.
   useEffect(() => {
-    setTab(openOn ?? "overview");
+    setTab("overview");
     setActionError(null);
-  }, [slug, openOn]);
+  }, [slug]);
   useEffect(() => {
     tabRefs.current[tab]?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [tab]);

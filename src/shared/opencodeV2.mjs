@@ -409,7 +409,7 @@ function mapBackgroundResult(m, { sessionID }) {
   if (jobId) text = stripMantaResultHeader(text);
   return {
     // `completed` is stamped too: several readers (isAssistantTurnInProgress,
-    // peers' classifyChatStatus, the CTO run outcome) read an assistant message
+    // peers' classifyChatStatus, the run outcome) read an assistant message
     // without it as a turn still running — and a result is by nature finished.
     info: {
       id: m.id,
@@ -574,8 +574,7 @@ export function formAnswerFromAnswers(form, answers) {
 // ===== lifecycle adapter (for the server modules that watch session state) =====
 //
 // The stream interpreter consumes raw V2 events. The OTHER server modules that
-// observe the firehose (promptDelivery, delegate, push, the CTO admission /
-// segments / evidence, seat-retry, usage-resume, …) only need a handful of
+// observe the firehose (promptDelivery, delegate, push, seat-retry, usage-resume, …) only need a handful of
 // lifecycle facts (busy / idle / error / retry / a tool finished / ask raised
 // or answered / session created). `createLifecycleAdapter()` derives exactly
 // those, in the small V1-shaped vocabulary those modules already speak, so each

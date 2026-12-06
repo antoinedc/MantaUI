@@ -12,12 +12,6 @@ function mockMobileWeb(): void {
 // Build a fake preload with spy callbacks so we can verify forwarding.
 function makeFakePreload(): MantaPreload {
   return {
-    call: {
-      show: vi.fn(async () => {}),
-      park: vi.fn(async () => {}),
-      hangup: vi.fn(async () => {}),
-      getConfig: vi.fn(async () => ({ serverUrl: "", boxToken: "" })),
-    },
     onScreenshotDetected: vi.fn((cb: (ev: unknown) => void) => {
       cb({ source: "clipboard" });
       return vi.fn();

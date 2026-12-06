@@ -744,7 +744,7 @@ describe("Settings — Research sources section", () => {
     await h.flush();
     const search = h.container.querySelector<HTMLInputElement>('input[placeholder="Find a setting…"]')!;
     await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "bookface");
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "forum");
       search.dispatchEvent(new Event("input", { bubbles: true }));
     });
     await h.flush();

@@ -2,7 +2,7 @@
 // 2026-11-17-background-work-budget §5, §8, §17).
 //
 // Whether knowledge work MAY run is decided by `backgroundBudget` (src/server/backgroundBudget.mjs): one budget for
-// shared knowledge and the background CTO — a share of the plan's quota windows on a subscription, a dollar cap per
+// shared knowledge — a share of the plan's quota windows on a subscription, a dollar cap per
 // day on a pay-per-token key. This module only asks it (`canSpend` → `check`, `goodMomentForBatch`, `dueAt`); there is
 // no cap logic here any more.
 //

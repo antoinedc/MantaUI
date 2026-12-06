@@ -13,7 +13,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { generate, historyLines, mergeHistory, parseSections } from "../release/guidance-history.mjs";
+import { GUIDANCE_BUDGET_BYTES, generate, historyLines, mergeHistory, parseSections } from "../release/guidance-history.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = join(HERE, "..", "..");
@@ -139,7 +139,7 @@ describe("cross-language hash parity (bash _guidance_split vs guidance-history.m
       "## A\n\n````md\n```\n## inner\n```\n````\n\n~~~\n## tilde inner\n~~~\n\n## B\n\n```\nunclosed\n## swallowed\n",
     trailingCloseText: "## A\n\n```\n``` nope\n## swallowed\n",
     subHeadings: "## A\n\n### sub\n\n#### subsub\n\n## B\n",
-    unicode: "## manta on-call — `send_to_cto` (BET-1165)\n\nçà ü\n\n## Z\n",
+    unicode: "## manta on-call — `some_tool` (BET-1165)\n\nçà ü\n\n## Z\n",
     indentedFence: "## A\n\n   ```\n## inner\n   ```\n\n## B\n\n    ```\n## real\n",
     headingTrailingSpace: "## A   \n\nbody\n\n## B\t\n\nx\n",
   };
@@ -499,6 +499,66 @@ describe("retired sections (shipped guidance that was withdrawn)", () => {
   });
 });
 
+describe("the retired cto_fact section (the Adaptive CTO was removed)", () => {
+  // The last shipped copy of the section, verbatim (its hash is asserted to be in GUIDANCE.history below, so this is a version Manta shipped).
+  const CTO_FACT_SECTION = `## manta cto_fact — Adaptive CTO blackboard (BET-1390)
+
+You have a \`cto_fact\` tool (global opencode custom tool) that proposes a
+short, evidence-backed *fact* about a project onto the Adaptive CTO blackboard
+(spec §6.2). Facts are the CTO's durable cross-session memory — they are
+surfaced later to new sessions and delegate jobs as §6.9 spawn-context, so
+recording a root cause, a settled decision, or a blocker you hit makes it
+survive your session ending. Install/update is a COPY, never a symlink:
+\`cp <repo>/docs/opencode-tools/cto-fact.ts ~/.config/opencode/tools/cto-fact.ts\`
+and \`cp <repo>/docs/opencode-tools/manta-auth.ts
+~/.config/opencode/tools/manta-auth.ts\` (the shared \`./manta-auth\` import),
+then \`systemctl --user restart opencode-serve\`.
+
+Reach for \`cto_fact\` when a concrete fact about the project is worth
+preserving: the current state of a subsystem, a blocker with its cause, a
+decision and why, a theory to track, something that must not regress, or an
+anomaly you saw. Use concise kinds (\`status\` / \`blocker\` / \`decision\` /
+\`theory\` / \`invariant\` / \`anomaly\`). **Every proposal requires at least one
+\`refs\` evidence pointer** (a message id, commit sha, file path, or issue key) —
+a proposal with no refs is rejected, so attach evidence to your claim.
+\`supersedes\` lets you state that a new fact revises an earlier one; keep
+statements ≤ 200 characters. It is a thin registrar: the server owns the
+durable queue and the gatekeeper, and returns the gatekeeper verdict (or a
+"queued" note when the judge is still deciding — it resolves regardless).
+`;
+  const shipped = (name) => readFileSync(join(REPO, "docs/opencode-tools", name), "utf8");
+  const sectionOf = (heading) => parseSections(shipped("GUIDANCE.md")).find((x) => x.heading === heading);
+
+  test("the fixture is a version Manta shipped, and the section is retired and no longer shipped", () => {
+    const [{ heading, hash }] = parseSections(CTO_FACT_SECTION);
+    assert.ok(shipped("GUIDANCE.history").split("\n").includes(`${heading}\t${hash}`), "in GUIDANCE.history");
+    assert.ok(shipped("GUIDANCE.retired").split("\n").includes(heading), "in GUIDANCE.retired");
+    assert.equal(sectionOf(heading), undefined, "not in GUIDANCE.md");
+    assert.doesNotMatch(shipped("GUIDANCE.md"), /cto_fact|send_to_cto|cto_verdict/);
+  });
+
+  test("an unedited copy in a box's AGENTS.md is removed; the knowledge and notify sections stay byte for byte", () => {
+    const notify = sectionOf("## manta notifications");
+    const knowledge = sectionOf("## Manta shared knowledge");
+    assert.ok(notify && knowledge);
+    const keep = join2(`${notify.canonical}`, `${knowledge.canonical}`);
+    const dest = join2(PRE, CTO_FACT_SECTION, keep);
+    const r = scenario({ src: shipped("GUIDANCE.md"), dest, history: shipped("GUIDANCE.history"), retired: shipped("GUIDANCE.retired") });
+    assert.match(r.stdout, /finished/);
+    assert.doesNotMatch(r.dest, /cto_fact|Adaptive CTO/);
+    assert.ok(r.dest.startsWith(PRE), "the text before the first section is untouched");
+    assert.ok(r.dest.includes(notify.canonical), "notify section unchanged");
+    assert.ok(r.dest.includes(knowledge.canonical), "knowledge section unchanged");
+  });
+
+  test("an edited copy is left alone, with a warning", () => {
+    const edited = CTO_FACT_SECTION.replace("Reach for", "My own words: reach for");
+    const r = scenario({ src: shipped("GUIDANCE.md"), dest: join2(PRE, edited), history: shipped("GUIDANCE.history"), retired: shipped("GUIDANCE.retired") });
+    assert.ok(r.dest.includes("My own words"), "user's edit kept");
+    assert.match(r.stderr, /retired/);
+  });
+});
+
 describe("history freshness", () => {
   test("every section of the current guidance file is in GUIDANCE.history (run `node scripts/release/guidance-history.mjs`)", () => {
     const current = historyLines(readFileSync(join(REPO, "docs/opencode-tools/GUIDANCE.md"), "utf8"));
@@ -736,5 +796,12 @@ echo finished`;
     assert.equal(r.status, 0, r.out);
     assert.match(r.stdout, /finished/);
     assert.equal(readFileSync(join(cfg, "AGENTS.md"), "utf8"), join2(PRE, A_NEW, B));
+  });
+});
+
+describe("the size of the shipped guidance", () => {
+  test("GUIDANCE.md stays within its byte budget (every session on every box pays for it)", () => {
+    const size = readFileSync(join(REPO, "docs/opencode-tools/GUIDANCE.md")).length;
+    assert.ok(size <= GUIDANCE_BUDGET_BYTES, `GUIDANCE.md is ${size} bytes; the budget is ${GUIDANCE_BUDGET_BYTES}`);
   });
 });

@@ -97,7 +97,7 @@ export function FileLink({
 }
 
 // A detected path: a FileLink once the box confirms it, otherwise `fallback`
-// exactly as the text rendered before. No owner (CTO pane, routines…) → always
+// exactly as the text rendered before. No owner (routines…) → always
 // the fallback.
 export function PathCandidate({
   match,

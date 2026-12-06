@@ -96,7 +96,7 @@ export function scanWindows(db, o) {
   return { rows, complete: true, limited: false, resumeAt: null, windows };
 }
 
-/** The generic worker entry: a plain `sql` over time windows (ctoSearch, tool scan, message search). */
+/** The generic worker entry: a plain `sql` over time windows (contextSearch, tool scan, message search). */
 function windowedRows(db, args) {
   return scanWindows(db, { ...args, deadlineAt: Date.now() + intOr(args.budgetMs, 15_000) });
 }

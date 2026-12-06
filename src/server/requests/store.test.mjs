@@ -1,10 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, statSync } from "node:fs";
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequestStore } from "./store.mjs";
+import { RequestError } from "./errors.mjs";
+import { copyStoreBeforeV3 } from "./schema3.mjs";
 
 const PROJECT = "pilot-0123456789";
 
@@ -25,8 +27,8 @@ function human(s, messageId, text, sessionId = "lead") {
   const [i] = s.classify({ sessionId, messageId, intents: [{ kind: "new", title: text, span: { start: 0, end: text.length, quote: text } }] });
   return { ref: { projectSlug: PROJECT, requestId: i.requestId }, source: { userMessageId: messageId, start: 0, end: text.length, quote: text } };
 }
-function reserve(s, h, agent = "dev", stage = "develop", inputs = [], callId = "call-1") {
-  return s.reserveOperation({ sessionId: "lead", messageId: "assistant-1", callId, agent, stage, source: h.source, inputEvidenceIds: inputs, intent: { brief: "Use the selected source" } });
+function reserve(s, h, agent = "dev", inputs = [], callId = "call-1") {
+  return s.reserveOperation({ sessionId: "lead", messageId: "assistant-1", callId, agent, source: h.source, inputEvidenceIds: inputs, intent: { brief: "Use the selected source" } });
 }
 
 test("clarification selectors cannot cross enrollment, resolve twice, or lose the original source binding", (t) => {
@@ -47,7 +49,7 @@ test("clarification selectors cannot cross enrollment, resolve twice, or lose th
   assert.equal(accepted[0].requestRevision, 2);
   assert.deepEqual(s.classify({ sessionId: "lead", messageId: "clarifier", intents: [intent] }), accepted, "exact replay cannot increment revision");
   assert.equal(s.readDetail(csv.ref).request.requestRevision, 1);
-  const bound = s.reserveOperation({ sessionId: "lead", messageId: "assistant-clarified", callId: "clarified-call", agent: "dev", stage: "develop", source: { userMessageId: "ambiguous", ...span(ambiguous) }, intent: {} });
+  const bound = s.reserveOperation({ sessionId: "lead", messageId: "assistant-clarified", callId: "clarified-call", agent: "dev", source: { userMessageId: "ambiguous", ...span(ambiguous) }, intent: {} });
   assert.equal(bound.request.requestId, mockup.ref.requestId);
   assert.equal(bound.requestRevision, 2);
   const child = s.context({ sessionId: bound.childSessionId });
@@ -68,18 +70,6 @@ test("clarification selectors cannot cross enrollment, resolve twice, or lose th
   assert.notEqual(created.requestId, csv.ref.requestId);
   assert.equal(s.readList({ sessionId: "lead" }).requests.length, 3);
   assert.ok(s.sourceSpans({ projectSlug: PROJECT, requestId: created.requestId }, 1).some((source) => source.userMessageId === "new-ambiguous"));
-});
-
-test("notification-only consent neither revises the output nor becomes a dispatch source", (t) => {
-  const { store: s } = world(t);
-  s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true });
-  const h = human(s, "mockup", "Build an interactive mockup");
-  const text = "Tell me when the mockup works on Alpha fixture", span = { start: 0, end: text.length, quote: text };
-  s.reserveHuman({ sessionId: "lead", messageId: "consent", text, createdAt: 1000 }); s.delivered({ sessionId: "lead", messageId: "consent", origin: "user" });
-  s.classify({ sessionId: "lead", messageId: "consent", targetIds: ["fixture-alpha"], intents: [{ kind: "follow_up", requestId: h.ref.requestId, span, notify: { condition: "verified", targetId: "fixture-alpha", span } }] });
-  assert.equal(s.readDetail(h.ref).request.requestRevision, 1);
-  assert.equal(s.readDetail(h.ref).request.notifyPolicy.sourceSpan.userMessageId, "consent");
-  assert.throws(() => s.reserveOperation({ sessionId: "lead", messageId: "assistant", callId: "not-work-consent", agent: "dev", stage: "develop", source: { ...span, userMessageId: "consent" } }), { code: "SOURCE_AMBIGUOUS" });
 });
 
 test("an older v1 uncertain checkpoint gains one durable clarification selector without rewriting accepted source output", (t) => {
@@ -141,9 +131,9 @@ test("a bound child cannot read a sibling request's evidence, IDs, sources or at
   const { store: s } = world(t);
   s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true });
   const a = human(s, "human-a", "Make the mockup"), b = human(s, "human-b", "Export the CSV");
-  const opA = reserve(s, a), opB = reserve(s, b, "dev", "develop", [], "call-b");
-  const evA = evidence(s, a, opA, "revision", "rev-a", { treeSha: "a".repeat(40) });
-  const evB = evidence(s, b, opB, "finding", "finding-b", { text: "Alpha has two rows" });
+  const opA = reserve(s, a), opB = reserve(s, b, "dev", [], "call-b");
+  const evA = evidence(s, a, opA, "code-version", "rev-a", { treeSha: "a".repeat(40) });
+  const evB = evidence(s, b, opB, "report", "report-b", { text: "Alpha has two rows" });
   const context = s.context({ sessionId: opA.childSessionId });
   assert.deepEqual(context.requests.map((r) => r.request.requestId), [a.ref.requestId]);
   assert.deepEqual(context.delivered.map((r) => r.userMessageId), ["human-a"]);
@@ -154,21 +144,21 @@ test("a bound child cannot read a sibling request's evidence, IDs, sources or at
   assert.throws(() => s.scopedEvidence({ sessionId: opA.childSessionId, request: b.ref, requestRevision: 1, ids: [evB.id] }), { code: "not_found" });
 });
 
-test("review evidence follows its explicit revision inputs, not a sibling attempt in the same request", (t) => {
+test("a report is visible to later work only through its explicit inputs, whatever the agents are called", (t) => {
   const { store: s } = world(t);
   s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true });
   const h = human(s, "human-1", "Build the table");
-  const dev = reserve(s, h);
-  const c1 = evidence(s, h, dev, "revision", "c1", { treeSha: "1".repeat(40) });
-  const review = reserve(s, h, "reviewer", "review", [c1.id], "review-c1");
-  const finding = evidence(s, h, review, "finding", "finding-c1", { revisionEvidenceId: c1.id, text: "Descending sort is ascending" });
-  const independent = reserve(s, h, "astra", "review", [c1.id], "other-review");
-  const unrelated = evidence(s, h, independent, "finding", "other-finding", { revisionEvidenceId: c1.id, text: "Different review" });
-  const fix = reserve(s, h, "fixer", "develop", [finding.id], "fix");
-  const context = s.context({ sessionId: fix.childSessionId });
-  assert.deepEqual(new Set(context.eligible.evidence.map((r) => r.id)), new Set([finding.id, c1.id]));
+  const first = reserve(s, h, "agent-one");
+  const version = evidence(s, h, first, "code-version", "c1", { treeSha: "1".repeat(40) });
+  const second = reserve(s, h, "agent-two", [version.id], "second");
+  const report = evidence(s, h, second, "report", "report-1", { text: "Descending sort is ascending", label: "LGTM?", codeVersionId: version.id, refersTo: [] });
+  const third = reserve(s, h, "agent-three", [version.id], "third");
+  const unrelated = evidence(s, h, third, "report", "report-2", { text: "Something else", codeVersionId: version.id, refersTo: [] });
+  const fourth = reserve(s, h, "agent-four", [report.id], "fourth");
+  const context = s.context({ sessionId: fourth.childSessionId });
+  assert.deepEqual(new Set(context.eligible.evidence.map((r) => r.id)), new Set([report.id, version.id]));
   assert.ok(!JSON.stringify(context).includes(unrelated.id));
-  assert.throws(() => s.scopedEvidence({ sessionId: fix.childSessionId, request: h.ref, requestRevision: 1, ids: [unrelated.id] }), { code: "not_found" });
+  assert.throws(() => s.scopedEvidence({ sessionId: fourth.childSessionId, request: h.ref, requestRevision: 1, ids: [unrelated.id] }), { code: "not_found" });
 });
 
 test("an old child retains its own ask revision and cannot learn the revised source", (t) => {
@@ -191,56 +181,55 @@ function finish(s, op) {
   s.transitionOperation(op.operationId, "started");
   s.transitionOperation(op.operationId, "terminal");
 }
-test("the resumed lead can select C1 findings, fix inputs and explicit C2 resolutions entirely from durable context", (t) => {
+test("the resumed lead reads code versions, reports and later work on the same request from durable context", (t) => {
   const w = world(t); let s = w.store;
   s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true });
-  const h = human(s, "human-1", "Build and review the table");
-  const dev1 = reserve(s, h);
-  const c1 = evidence(s, h, dev1, "revision", "c1", { treeSha: "1".repeat(40), dirty: false }); finish(s, dev1);
-  const reviewer1 = reserve(s, h, "reviewer", "review", [c1.id], "review-c1");
-  const finding = evidence(s, h, reviewer1, "finding", "finding-c1", { revisionEvidenceId: c1.id, text: "Descending sort is ascending" });
-  const review1 = evidence(s, h, reviewer1, "review", "review-c1", { revisionEvidenceId: c1.id, reviewedTreeShaBefore: "1".repeat(40), reviewedTreeShaAfter: "1".repeat(40), verdict: "changes-required", findingEvidenceIds: [finding.id], resolvedFindingEvidenceIds: [] }); finish(s, reviewer1);
+  const h = human(s, "human-1", "Build and check the table");
+  const one = reserve(s, h);
+  const v1 = evidence(s, h, one, "code-version", "v1", { treeSha: "1".repeat(40), dirty: false }); finish(s, one);
+  const two = reserve(s, h, "other-agent", [v1.id], "second");
+  const note = evidence(s, h, two, "report", "note-1", { text: "Descending sort is ascending", label: "needs work", codeVersionId: v1.id, refersTo: [] }); finish(s, two);
   s.successor("lead", "resumed-lead"); s = w.reopen();
   const context = s.context({ sessionId: "resumed-lead" });
-  const open = context.eligible.findings.find((f) => f.status === "open");
-  assert.equal(open.id, finding.id);
-  const inputReview = context.eligible.evidence.find((e) => e.kind === "review" && e.payload.findingEvidenceIds.includes(open.id));
+  assert.deepEqual(context.eligible.codeVersions.map((e) => e.id), [v1.id]);
+  assert.deepEqual(context.eligible.reports.map((e) => [e.id, e.payload.label]), [[note.id, "needs work"]]);
   const source = context.requests[0].sourceSpans[0];
-  const dev2 = s.reserveOperation({ sessionId: "resumed-lead", messageId: "assistant-2", callId: "fix", agent: "dev", stage: "develop", source, inputEvidenceIds: [inputReview.id, open.id] });
-  const c2 = evidence(s, h, dev2, "revision", "c2", { treeSha: "2".repeat(40), dirty: false }); finish(s, dev2);
-  const review2op = s.reserveOperation({ sessionId: "resumed-lead", messageId: "assistant-3", callId: "re-review", agent: "reviewer", stage: "review", source, inputEvidenceIds: [c2.id, inputReview.id] });
-  const review2 = evidence(s, h, review2op, "review", "review-c2", { revisionEvidenceId: c2.id, reviewedTreeShaBefore: "2".repeat(40), reviewedTreeShaAfter: "2".repeat(40), verdict: "approved", findingEvidenceIds: [], resolvedFindingEvidenceIds: [open.id] });
+  // The same agent that already finished may be launched again on the same request: no new evidence or "round" is demanded.
+  const again = s.reserveOperation({ sessionId: "resumed-lead", messageId: "assistant-2", callId: "again", agent: "agent", source, inputEvidenceIds: [v1.id, note.id] });
+  assert.equal(again.status, "prepared");
+  const v2 = evidence(s, h, again, "code-version", "v2", { treeSha: "2".repeat(40), dirty: false }); finish(s, again);
+  const closing = reserve(s, h, "other-agent", [v2.id, note.id], "third");
+  const reply = evidence(s, h, closing, "report", "note-2", { text: "Now it sorts", codeVersionId: v2.id, refersTo: [note.id] });
   s = w.reopen();
   const after = s.context({ sessionId: "resumed-lead" });
-  assert.equal(after.requests.length, 1);
-  assert.equal(after.requests[0].requestRevision, 1, "a fix is not a new human ask revision");
-  assert.equal(after.eligible.findings[0].status, "resolved");
-  assert.equal(after.eligible.findings[0].resolvedByEvidenceId, review2.id);
-  assert.equal(review1.payload.verdict, "changes-required");
+  assert.equal(after.requests[0].requestRevision, 1, "more work is not a new human ask revision");
+  assert.deepEqual(after.eligible.reports.map((e) => e.id), [reply.id, note.id]);
+  assert.deepEqual(after.eligible.reports[0].payload.refersTo, [note.id]);
+  assert.equal(note.kind, "report");
 });
 
-test("a C2 review cannot close a same-request finding that was not an input to its fix", (t) => {
+test("a report can refer only to this request's code versions and reports; unknown kinds are refused", (t) => {
   const { store: s } = world(t);
   s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true });
-  const h = human(s, "human-1", "Build the table"), dev1 = reserve(s, h);
-  const c1 = evidence(s, h, dev1, "revision", "c1", { treeSha: "1".repeat(40), dirty: false }); finish(s, dev1);
-  const review = reserve(s, h, "reviewer", "review", [c1.id], "review-c1");
-  const f1 = evidence(s, h, review, "finding", "f1", { revisionEvidenceId: c1.id, text: "Fix the descending sort" });
-  const f2 = evidence(s, h, review, "finding", "f2", { revisionEvidenceId: c1.id, text: "Fix reload ordering" });
-  const r1 = evidence(s, h, review, "review", "r1", { revisionEvidenceId: c1.id, reviewedTreeShaBefore: "1".repeat(40), reviewedTreeShaAfter: "1".repeat(40), verdict: "changes-required", findingEvidenceIds: [f1.id, f2.id] }); finish(s, review);
-  const fix = reserve(s, h, "dev", "develop", [f1.id, r1.id], "fix");
-  const c2 = evidence(s, h, fix, "revision", "c2", { treeSha: "2".repeat(40), dirty: false }); finish(s, fix);
-  const r2 = reserve(s, h, "reviewer", "review", [c2.id, r1.id], "r2");
-  assert.throws(() => evidence(s, h, r2, "review", "bad-resolution", { revisionEvidenceId: c2.id, reviewedTreeShaBefore: "2".repeat(40), reviewedTreeShaAfter: "2".repeat(40), verdict: "approved", findingEvidenceIds: [], resolvedFindingEvidenceIds: [f2.id] }), { code: "not_found" });
-  assert.ok(s.context({ sessionId: "lead" }).eligible.findings.every((f) => f.status === "open"));
+  const a = human(s, "human-a", "Build the table"), b = human(s, "human-b", "Export the CSV");
+  const opA = reserve(s, a), opB = reserve(s, b, "dev", [], "call-b");
+  const versionB = evidence(s, b, opB, "code-version", "version-b", { treeSha: "b".repeat(40) });
+  const reportB = evidence(s, b, opB, "report", "report-b", { text: "About the CSV" });
+  const ownVersion = evidence(s, a, opA, "code-version", "version-a", { treeSha: "a".repeat(40) });
+  assert.throws(() => evidence(s, a, opA, "report", "foreign-version", { text: "x", codeVersionId: versionB.id }), { code: "invalid_input", message: "That code version isn't part of this request" });
+  assert.throws(() => evidence(s, a, opA, "report", "foreign-report", { text: "x", refersTo: [reportB.id] }), { code: "invalid_input", message: "That report isn't part of this request" });
+  assert.throws(() => evidence(s, a, opA, "report", "report-as-version", { text: "x", codeVersionId: reportB.id }), { code: "invalid_input" });
+  assert.throws(() => evidence(s, a, opA, "report", "too-many", { text: "x", refersTo: Array.from({ length: 11 }, (_, i) => `ev_${i}`) }), { code: "invalid_input" });
+  for (const kind of ["review", "finding", "revision", "terminal", "milestone", "build", "verification"]) assert.throws(() => evidence(s, a, opA, kind, `old-${kind}`), { code: "invalid_input", message: "Invalid evidence kind" }, kind);
+  assert.equal(evidence(s, a, opA, "report", "ok", { text: "fine", label: "approved", codeVersionId: ownVersion.id }).payload.label, "approved");
 });
 
 test("evidence pages retain the watermark across reconnect and refuse changed, foreign or altered cursors", (t) => {
   const w = world(t); let s = w.store;
   s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true });
   const h = human(s, "human-1", "Build the table"), op = reserve(s, h);
-  const first = evidence(s, h, op, "milestone", "first");
-  const second = evidence(s, h, op, "milestone", "second");
+  const first = evidence(s, h, op, "work-ended", "first");
+  const second = evidence(s, h, op, "work-ended", "second");
   const page = s.evidence?.({ request: h.ref, limit: 1 });
   assert.ok(page, "durable evidence must be paged independently of the job store");
   assert.deepEqual(page.items.map((e) => e.item.id), [first.id]);
@@ -264,7 +253,7 @@ test("pending first dispatch never binds to the old request and replays its unkn
   const text = "Build a separate table", source = { userMessageId: "new-human", start: 0, end: text.length, quote: text };
   s.reserveHuman({ sessionId: "lead", messageId: source.userMessageId, text, createdAt: 1_000 });
   s.delivered({ sessionId: "lead", messageId: source.userMessageId, origin: "user" });
-  const input = { sessionId: "lead", messageId: "assistant", callId: "first-call", agent: "dev", stage: "develop", source };
+  const input = { sessionId: "lead", messageId: "assistant", callId: "first-call", agent: "dev", source };
   const pending = s.reserveOperation(input);
   assert.equal(pending.status, "pending_binding");
   assert.equal(pending.request, null);
@@ -283,7 +272,10 @@ test("pending first dispatch never binds to the old request and replays its unkn
   assert.equal(replay.childSessionId, bound.childSessionId);
   assert.equal(replay.launchMessageId, bound.launchMessageId);
   assert.equal(s.list().projectionRevision, before, "a replay is not a new durable observation");
-  assert.throws(() => s.reserveOperation({ ...input, callId: "new-call" }), { code: "OPERATION_PENDING" });
+  // A new call from the same source and agent is new work with its own attempt: tracking holds no per-agent slot.
+  const second = s.reserveOperation({ ...input, callId: "new-call" });
+  assert.equal(second.status, "prepared");
+  assert.notEqual(second.attemptId, bound.attemptId);
   assert.throws(() => s.reserveOperation({ ...input, agent: "other" }), { code: "idempotency_conflict" });
   s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: false });
   assert.equal(s.reserveOperation(input).operationId, bound.operationId);
@@ -317,7 +309,7 @@ test("corrupt or newer isolated stores are never initialized as empty or overwri
   const newer = world(t);
   mkdirSync(join(newer.path, ".."), { recursive: true });
   const d = new DatabaseSync(newer.path);
-  d.exec("PRAGMA user_version=2; CREATE TABLE future_data(value TEXT); INSERT INTO future_data VALUES ('preserve me')");
+  d.exec("PRAGMA user_version=4; CREATE TABLE future_data(value TEXT); INSERT INTO future_data VALUES ('preserve me')");
   d.close();
   const before = readFileSync(newer.path);
   assert.throws(() => newer.store.list(), { code: "unsupported_version" });
@@ -328,13 +320,13 @@ test("duplicate intake/classification/evidence preserves IDs, source times and t
   const w = world(t), s = w.store;
   s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true });
   const h = human(s, "human-1", "Make the mockup"), op = reserve(s, h);
-  const ev = evidence(s, h, op, "milestone", "observed");
+  const ev = evidence(s, h, op, "work-ended", "observed");
   const before = s.list().projectionRevision;
   s.reserveHuman({ sessionId: "lead", messageId: "human-1", text: h.source.quote, createdAt: 1_000 });
   s.delivered({ sessionId: "lead", messageId: "human-1", origin: "user" });
   const [classified] = s.classify({ sessionId: "lead", messageId: "human-1", intents: [{ kind: "new", title: h.source.quote, span: { start: 0, end: h.source.end, quote: h.source.quote } }] });
   w.now = 5_000;
-  assert.equal(evidence(s, h, op, "milestone", "observed").id, ev.id);
+  assert.equal(evidence(s, h, op, "work-ended", "observed").id, ev.id);
   assert.equal(classified.requestId, h.ref.requestId);
   assert.equal(s.list().projectionRevision, before);
   assert.equal(s.detail(h.ref).request.source.createdAt, 1_000);
@@ -347,15 +339,15 @@ test("missing source returns actionable REQUEST_REQUIRED instead of guessing the
   const { store: s } = world(t);
   s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true });
   human(s, "human-1", "Build the table");
-  assert.throws(() => s.reserveOperation({ sessionId: "lead", messageId: "assistant", callId: "missing-source", agent: "dev", stage: "develop" }), (e) => e.code === "REQUEST_REQUIRED" && /request_context/.test(e.message) && /source/.test(e.message));
+  assert.throws(() => s.reserveOperation({ sessionId: "lead", messageId: "assistant", callId: "missing-source", agent: "dev" }), (e) => e.code === "REQUEST_REQUIRED" && /request_context/.test(e.message) && /source/.test(e.message));
   assert.equal(s.context({ sessionId: "lead" }).operations.length, 0);
 });
 
-test("the entire scoped context stays within 64 KiB, including duplicate revision/finding categories", (t) => {
+test("the entire scoped context stays within 64 KiB, including duplicate code-version/report categories", (t) => {
   const { store: s } = world(t);
   s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true });
   const h = human(s, "human-1", "Build the table"), op = reserve(s, h);
-  evidence(s, h, op, "revision", "large", { treeSha: "a".repeat(40), report: "x".repeat(40_000) });
+  evidence(s, h, op, "code-version", "large", { treeSha: "a".repeat(40), report: "x".repeat(40_000) });
   const context = s.context({ sessionId: "lead" });
   assert.ok(Buffer.byteLength(JSON.stringify(context)) <= 64 * 1024);
   assert.equal(context.partial, true);
@@ -365,4 +357,255 @@ test("enrollment uses registry slugs, never a project title as identity", (t) =>
   const { store: s } = world(t);
   assert.throws(() => s.enroll({ sessionId: "lead", projectSlug: "pilot", enabled: true }), { code: "invalid_input" });
   assert.equal(s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true }).projectSlug, PROJECT);
+});
+
+function boxStore(t) {
+  const dir = mkdtempSync(join(tmpdir(), "request-labels-"));
+  const s = createRequestStore({ path: join(dir, "state.sqlite"), now: () => 10 });
+  t.after(() => { s.close(); rmSync(dir, { recursive: true, force: true }); });
+  s.enroll({ sessionId: "lead", projectSlug: "box-0123456789", enabled: true });
+  return s;
+}
+
+test("a request's project is its own, an explicit project wins over inference and never relabels another project's ask", (t) => {
+  const s = boxStore(t);
+  const ask = (id, text, project) => { s.reserveHuman({ sessionId: "lead", messageId: id, text, createdAt: 10 }); s.delivered({ sessionId: "lead", messageId: id, origin: "user" }); return s.classify({ sessionId: "lead", messageId: id, intents: [{ kind: "new", title: text, span: { start: 0, end: text.length, quote: text }, project }] })[0]; };
+  const r = ask("h", "Fix ronda signup", "ronda-0a1b2c3d4e");
+  const ref = { projectSlug: "box-0123456789", requestId: r.requestId };
+  assert.deepEqual(s.requestProjects(ref), ["box-0123456789", "ronda-0a1b2c3d4e"]);
+  const bad = ask("h2", "Something", "not a slug");
+  assert.deepEqual(s.requestProjects({ projectSlug: "box-0123456789", requestId: bad.requestId }), ["box-0123456789"], "an invalid label is ignored");
+  const other = s.attachTarget({ sessionId: "lead", project: "tenanture-1b2c3d4e5f" });
+  assert.equal(other.requestId, bad.requestId, "no request about that project: the most recent ask, never a refusal");
+  assert.equal(s.context({ sessionId: "lead" }).requests.find((x) => x.request.requestId === bad.requestId).project, "tenanture-1b2c3d4e5f", "an unlabelled ask takes the explicit project");
+  const explicit = s.attachTarget({ sessionId: "lead", requestId: r.requestId, project: "mantaui-2c3d4e5f60" });
+  assert.equal(explicit.requestId, r.requestId);
+  assert.deepEqual(s.requestProjects(ref), ["box-0123456789", "mantaui-2c3d4e5f60"], "the explicit project replaces the inferred one");
+  // a later inference never overrides an explicit project
+  const text = "Also sort descending";
+  s.reserveHuman({ sessionId: "lead", messageId: "h3", text, createdAt: 10 }); s.delivered({ sessionId: "lead", messageId: "h3", origin: "user" });
+  s.classify({ sessionId: "lead", messageId: "h3", intents: [{ kind: "revise", requestId: r.requestId, title: "Sort", span: { start: 0, end: text.length, quote: text }, project: "ronda-0a1b2c3d4e" }] });
+  assert.deepEqual(s.requestProjects(ref), ["box-0123456789", "mantaui-2c3d4e5f60"]);
+});
+
+test("one message with two asks can store each under its own project", (t) => {
+  const s = boxStore(t);
+  const text = "Fix signup\nAdd export";
+  s.reserveHuman({ sessionId: "lead", messageId: "two", text, createdAt: 10 }); s.delivered({ sessionId: "lead", messageId: "two", origin: "user" });
+  const projects = s.classify({ sessionId: "lead", messageId: "two", intents: [{ kind: "new", title: "Signup", span: { start: 0, end: 10, quote: "Fix signup" }, project: "ronda-0a1b2c3d4e" }, { kind: "new", title: "Export", span: { start: 11, end: 21, quote: "Add export" }, project: "tenanture-1b2c3d4e5f" }] })
+    .map((r) => s.requestProjects({ projectSlug: "box-0123456789", requestId: r.requestId }));
+  assert.deepEqual(projects, [["box-0123456789", "ronda-0a1b2c3d4e"], ["box-0123456789", "tenanture-1b2c3d4e5f"]]);
+});
+
+test("a store written before schema 2 keeps its rows, drops the retired stage label, reaches schema 3 and takes new work", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "manta-requests-v1-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "state.sqlite");
+  const old = new DatabaseSync(path);
+  old.exec(`BEGIN IMMEDIATE; CREATE TABLE meta (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, cursor_key TEXT NOT NULL); CREATE TABLE enrollment (id TEXT PRIMARY KEY, root_session TEXT NOT NULL UNIQUE, project_slug TEXT NOT NULL, enabled INTEGER NOT NULL, since_at INTEGER NOT NULL); CREATE TABLE session_scope (session_id TEXT PRIMARY KEY, enrollment_id TEXT NOT NULL REFERENCES enrollment(id)); CREATE TABLE source (message_id TEXT PRIMARY KEY, enrollment_id TEXT NOT NULL REFERENCES enrollment(id), session_id TEXT NOT NULL, text TEXT NOT NULL, created_at INTEGER NOT NULL, state TEXT NOT NULL, input_hash TEXT NOT NULL, classification TEXT, classification_hash TEXT); CREATE INDEX source_enrollment ON source(enrollment_id, created_at, message_id); CREATE TABLE request (id TEXT PRIMARY KEY, enrollment_id TEXT NOT NULL REFERENCES enrollment(id), project_slug TEXT NOT NULL, revision INTEGER NOT NULL, record_revision INTEGER NOT NULL, title TEXT NOT NULL, objective TEXT NOT NULL, source_span TEXT NOT NULL, source_session TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL); CREATE INDEX request_enrollment ON request(enrollment_id, updated_at DESC, id); CREATE TABLE request_revision (request_id TEXT NOT NULL REFERENCES request(id), revision INTEGER NOT NULL, source_span TEXT NOT NULL, source_session TEXT NOT NULL, title TEXT NOT NULL, objective TEXT NOT NULL, PRIMARY KEY(request_id,revision)); CREATE TABLE operation (id TEXT PRIMARY KEY, producer_key TEXT NOT NULL UNIQUE, input_hash TEXT NOT NULL, enrollment_id TEXT NOT NULL REFERENCES enrollment(id), request_id TEXT REFERENCES request(id), request_revision INTEGER, source_span TEXT NOT NULL, intent TEXT NOT NULL, agent TEXT NOT NULL, stage TEXT NOT NULL, status TEXT NOT NULL, attempt_id TEXT, child_session_id TEXT, job_id TEXT, launch_message_id TEXT, result_message_id TEXT); CREATE INDEX operation_scope ON operation(enrollment_id,request_id,request_revision,stage,agent,status); CREATE TABLE attempt (id TEXT PRIMARY KEY, operation_id TEXT NOT NULL UNIQUE REFERENCES operation(id), request_id TEXT NOT NULL REFERENCES request(id), request_revision INTEGER NOT NULL, session_id TEXT NOT NULL UNIQUE, stage TEXT NOT NULL, agent TEXT NOT NULL, inputs TEXT NOT NULL, status TEXT NOT NULL); CREATE TABLE evidence (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, request_id TEXT NOT NULL REFERENCES request(id), request_revision INTEGER NOT NULL, attempt_id TEXT REFERENCES attempt(id), source_key TEXT NOT NULL UNIQUE, input_hash TEXT NOT NULL, kind TEXT NOT NULL, recorded_at INTEGER NOT NULL, data TEXT NOT NULL); CREATE INDEX evidence_request ON evidence(request_id,seq); CREATE TABLE evidence_ref (evidence_id TEXT NOT NULL REFERENCES evidence(id), referenced_id TEXT NOT NULL REFERENCES evidence(id), PRIMARY KEY(evidence_id,referenced_id)); CREATE TABLE finding_resolution (finding_id TEXT PRIMARY KEY REFERENCES evidence(id), review_id TEXT NOT NULL REFERENCES evidence(id)); PRAGMA user_version=1;`);
+  old.prepare("INSERT INTO meta VALUES (1,0,'k')").run();
+  old.prepare("INSERT INTO enrollment VALUES ('enr_1','old-lead',?,1,0)").run(PROJECT);
+  old.prepare("INSERT INTO session_scope VALUES ('old-lead','enr_1')").run();
+  const span = JSON.stringify({ userMessageId: "m1", start: 0, end: 4, quote: "Make" });
+  old.prepare("INSERT INTO request VALUES ('req_1','enr_1',?,1,1,'Old ask','Old ask',?,'old-lead',0,0)").run(PROJECT, span);
+  old.prepare("INSERT INTO request_revision VALUES ('req_1',1,?,'old-lead','Old ask','Old ask')").run(span);
+  old.prepare("INSERT INTO operation VALUES ('op_old','pk','h','enr_1','req_1',1,?,'{\"stage\":\"review\"}','reviewer','review','terminal','att_old','ses_old','job_old','msg_a','msg_b')").run(span);
+  old.prepare("INSERT INTO attempt VALUES ('att_old','op_old','req_1',1,'ses_old','review','reviewer','[]','terminal')").run();
+  old.exec("COMMIT");
+  old.close();
+
+  const s = createRequestStore({ path, now: () => 1_000 });
+  t.after(() => s.close());
+  assert.equal(s.detail({ projectSlug: PROJECT, requestId: "req_1" }).request.title, "Old ask");
+  const context = s.context({ sessionId: "ses_old" });
+  assert.equal(context.attempt.agent, "reviewer");
+  assert.equal("stage" in context.attempt, false);
+  assert.equal(context.operations.length, 1);
+  assert.equal("stage" in context.operations[0], false);
+
+  const check = new DatabaseSync(path, { readOnly: true });
+  const columns = (table) => check.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+  assert.equal(columns("operation").includes("stage"), false);
+  assert.equal(columns("attempt").includes("stage"), false);
+  assert.equal(check.prepare("PRAGMA user_version").get().user_version, 3);
+  assert.equal(check.prepare("SELECT agent FROM operation WHERE id='op_old'").get().agent, "reviewer", "the rest of the old row is untouched");
+  check.close();
+
+  s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true });
+  const op = reserve(s, human(s, "human-1", "Build the table"));
+  assert.equal(op.status, "prepared", "new work is accepted on a migrated store");
+});
+
+
+test("a request's work row is plain facts: who is running, how much finished, the newest code version and the newest report", (t) => {
+  const { store: s } = world(t);
+  s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true });
+  const h = human(s, "human-1", "Build the table");
+  const empty = s.readList({ sessionId: "lead" }).requests[0];
+  assert.deepEqual(empty.work, { running: [], finishedCount: 0, latestCodeVersion: null, latestReport: null, unknownStart: false });
+  assert.equal(empty.delivery, null);
+  assert.equal("notify" in empty, false, "completion notification is not tracking's");
+  const first = reserve(s, h, "agent-one");
+  evidence(s, h, first, "code-version", "v1", { commitSha: "a".repeat(40), treeSha: "1".repeat(40) }); finish(s, first);
+  const running = reserve(s, h, "agent-two", [], "second");
+  s.transitionOperation(running.operationId, "launching"); s.transitionOperation(running.operationId, "started");
+  s.recordEvidence({ request: h.ref, requestRevision: 1, attemptId: running.attemptId, sourceKey: "report-1", kind: "report", summary: "Looks wrong on mobile", observedAt: 1_000,
+    payload: { text: "Looks wrong on mobile\nthe second line", label: "changes required", agent: "agent-two", codeVersionId: null, refersTo: [] } });
+  const work = s.readList({ sessionId: "lead" }).requests[0].work;
+  assert.deepEqual(work.running, [{ attemptId: running.attemptId, agent: "agent-two", startedAt: 1_000 }]);
+  assert.equal(work.finishedCount, 1);
+  assert.equal(work.latestCodeVersion.commitSha, "a".repeat(40));
+  assert.equal(work.latestCodeVersion.attemptId, first.attemptId);
+  assert.deepEqual({ ...work.latestReport, id: undefined, recordedAt: undefined }, { id: undefined, label: "changes required", firstLine: "Looks wrong on mobile", agent: "agent-two", recordedAt: undefined });
+  assert.equal(work.unknownStart, false);
+  const stuck = reserve(s, h, "agent-three", [], "third");
+  s.transitionOperation(stuck.operationId, "launching"); s.transitionOperation(stuck.operationId, "unknown");
+  assert.equal(s.readDetail(h.ref).request.work.unknownStart, true);
+});
+
+test("who may report: a started attempt about its own request, or a tracked conversation's lead about its own requests", (t) => {
+  const { store: s } = world(t);
+  s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true });
+  s.enroll({ sessionId: "other-lead", projectSlug: PROJECT, enabled: true });
+  const mine = human(s, "mine", "Build the table"), theirs = human(s, "theirs", "Export a CSV", "other-lead");
+  const op = reserve(s, mine, "any-name");
+  assert.throws(() => s.scopeForReport({ sessionId: op.childSessionId }), { code: "NOT_BOUND" }, "an attempt that has not started can't report");
+  s.transitionOperation(op.operationId, "launching");
+  assert.deepEqual(s.scopeForReport({ sessionId: op.childSessionId, requestId: theirs.ref.requestId }), { request: mine.ref, requestRevision: 1, attemptId: op.attemptId, agent: "any-name", inputs: [] }, "an attempt reports about its own request whatever it names");
+  assert.deepEqual(s.scopeForReport({ sessionId: "lead", requestId: mine.ref.requestId }), { request: mine.ref, requestRevision: 1, attemptId: null, agent: null, inputs: [] });
+  assert.throws(() => s.scopeForReport({ sessionId: "lead", requestId: theirs.ref.requestId }), { code: "not_found" });
+  assert.throws(() => s.scopeForReport({ sessionId: "lead" }), { code: "invalid_input" });
+  assert.throws(() => s.scopeForReport({ sessionId: "nobody", requestId: mine.ref.requestId }), { code: "not_found" });
+  s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: false });
+  assert.throws(() => s.scopeForReport({ sessionId: "lead", requestId: mine.ref.requestId }), { code: "not_enrolled" });
+});
+
+// A schema 2 store holding every kind of evidence the review-and-delivery design wrote, built by turning a fresh store back into schema 2's shape.
+function schema2World(t, { copyStore } = {}) {
+  const w = world(t), s = w.store;
+  s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true });
+  const h = human(s, "human-1", "Build the table");
+  const dev = reserve(s, h, "dev"), checker = reserve(s, h, "someone", [], "check");
+  s.close();
+  const raw = new DatabaseSync(w.path);
+  raw.exec("ALTER TABLE attempt DROP COLUMN started_at; CREATE TABLE finding_resolution (finding_id TEXT PRIMARY KEY REFERENCES evidence(id), review_id TEXT NOT NULL REFERENCES evidence(id))");
+  const add = (id, attempt, key, kind, summary, payload) => { raw.prepare("INSERT INTO request_journal(request_id,type,item_id) VALUES (?,'evidence',?)").run(h.ref.requestId, id); return raw.prepare("INSERT INTO evidence (id,request_id,request_revision,attempt_id,source_key,input_hash,kind,recorded_at,data) VALUES (?,?,?,?,?,?,?,?,?)")
+    .run(id, h.ref.requestId, 1, attempt, key, "old-hash", kind, 1_500, JSON.stringify({ summary, payload, sourceCreatedAt: null, sourceCompletedAt: null, observedAt: 1_500, availability: "available" })); };
+  add("ev_rev", dev.attemptId, "revision:job1", "revision", "Committed output captured before cleanup", { commitSha: "c".repeat(40), treeSha: "t".repeat(40), dirty: false });
+  add("ev_find1", checker.attemptId, "review-finding:job2:0", "finding", "Sort is wrong", { revisionEvidenceId: "ev_rev", text: "Sort is wrong" });
+  add("ev_find2", checker.attemptId, "review-finding:job2:1", "finding", "Header misaligned", { revisionEvidenceId: "ev_rev", text: "Header misaligned" });
+  add("ev_rev2", dev.attemptId, "revision:job3", "revision", "Committed output captured before cleanup", { commitSha: "d".repeat(40), treeSha: "u".repeat(40), dirty: false });
+  add("ev_review1", checker.attemptId, "review:job2", "review", "Independent review: changes-required", { revisionEvidenceId: "ev_rev", reviewedTreeShaBefore: "t".repeat(40), reviewedTreeShaAfter: "t".repeat(40), verdict: "changes-required", findingEvidenceIds: ["ev_find1", "ev_find2"], resolvedFindingEvidenceIds: [] });
+  add("ev_review2", checker.attemptId, "review:job4", "review", "Independent review: approved", { revisionEvidenceId: "ev_rev2", reviewedTreeShaBefore: "u".repeat(40), reviewedTreeShaAfter: "v".repeat(40), verdict: "approved", findingEvidenceIds: [], resolvedFindingEvidenceIds: ["ev_find1"] });
+  add("ev_build", dev.attemptId, "build:x", "build", "Fixture build", { buildId: "b1" });
+  add("ev_deploy", dev.attemptId, "deploy:x", "deployment", "Deployed to the fixture", { environment: "test" });
+  add("ev_plan", dev.attemptId, "plan:x", "check-plan", "Pinned checks", { hash: "h" });
+  add("ev_verify", dev.attemptId, "verify:x", "verification", "Fixture verified", { runId: "r" });
+  add("ev_nomination", checker.attemptId, "review-nomination:x", "milestone", "Review submitted; waiting for its final clean-tree check", { verdict: "approved" });
+  add("ev_noversion", dev.attemptId, "revision-unavailable:job5", "milestone", "Output isn't a clean committed snapshot; no code version was recorded", { reason: "uncommitted-or-unavailable-output" });
+  add("ev_end", dev.attemptId, "terminal:job1", "terminal", "Execution ended; this alone does not establish delivery", { jobId: "job1", status: "done" });
+  raw.prepare("INSERT INTO request_answer(id,request_id,request_revision,source_key,data) VALUES ('ans_old',?,1,'old-answer',?)").run(h.ref.requestId, JSON.stringify({ finding: "Sorted", sources: [], observedAt: 1, recordedAt: 1_600, artifacts: [], coverage: "answer" }));
+  raw.exec("INSERT INTO evidence_ref VALUES ('ev_find1','ev_rev'),('ev_review1','ev_rev'),('ev_review1','ev_find1'),('ev_review2','ev_rev2'),('ev_review2','ev_find1')");
+  raw.exec("INSERT INTO finding_resolution VALUES ('ev_find1','ev_review2')");
+  raw.exec("CREATE TABLE IF NOT EXISTS request_delivery (kind TEXT NOT NULL,id TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(kind,id))");
+  raw.prepare("INSERT INTO request_delivery VALUES ('projection','p1','{\"phase\":\"reviewing\"}'),('notification','n1','{\"state\":\"pending\"}')").run();
+  raw.exec("PRAGMA user_version=2");
+  raw.close();
+  return { w, h, make: (opts = {}) => createRequestStore({ path: w.path, now: () => 1_000, ...(copyStore ? { copyStore } : {}), ...opts }) };
+}
+
+test("schema 3 converts every old kind of evidence to a plain fact, keeps the rest, and makes one safety copy first", (t) => {
+  const { w, h, make } = schema2World(t);
+  const s = make(); t.after(() => s.close());
+  const items = s.readEvidence({ request: h.ref, limit: 50 }).items.map((i) => i.item).filter((i) => i.kind);
+  const by = Object.fromEntries(items.map((i) => [i.id, i]));
+  assert.deepEqual(items.map((i) => i.kind).sort(), ["code-version", "code-version", "ended-uncommitted", "legacy", "legacy", "legacy", "legacy", "legacy", "report", "report", "report", "report", "work-ended"]);
+  assert.equal(by.ev_rev.kind, "code-version");
+  assert.equal(by.ev_rev.payload.commitSha, "c".repeat(40));
+  assert.equal(by.ev_find1.kind, "report");
+  assert.deepEqual([by.ev_find1.payload.label, by.ev_find1.payload.text, by.ev_find1.payload.codeVersionId, by.ev_find1.payload.refersTo], ["finding", "Sort is wrong", "ev_rev", []]);
+  assert.deepEqual([by.ev_review1.payload.label, by.ev_review1.payload.codeVersionId, by.ev_review1.payload.refersTo, by.ev_review1.payload.checkoutUnchanged], ["changes-required", "ev_rev", [], true], "the verdict word survives only as the label");
+  assert.deepEqual([by.ev_review2.payload.label, by.ev_review2.payload.refersTo, by.ev_review2.payload.checkoutUnchanged], ["approved", ["ev_find1"], false], "a resolution link becomes a reference");
+  assert.equal(by.ev_review1.payload.agent, "someone");
+  for (const id of ["ev_build", "ev_deploy", "ev_plan", "ev_verify", "ev_nomination"]) assert.equal(by[id].kind, "legacy", id);
+  assert.equal(by.ev_deploy.payload.legacyKind, "deployment");
+  assert.deepEqual(by.ev_deploy.payload.original.payload, { environment: "test" }, "the original record is kept read-only");
+  // The timeline also carries the request's revision and its answer, in time order: ask first, answer last, the work between.
+  const all = s.readEvidence({ request: h.ref, limit: 50 }).items;
+  assert.deepEqual([all[0].type, all.at(-1).type], ["revision", "answer"]);
+  assert.equal(all.filter((i) => i.type === "revision").length, 1);
+  assert.equal(all.at(-1).item.finding, "Sorted");
+  assert.equal(by.ev_noversion.kind, "ended-uncommitted");
+  assert.equal(by.ev_end.kind, "work-ended");
+  // The store was opened for real: new work still works, the old row can be re-recorded idempotently (its hash was recomputed).
+  const again = s.recordEvidence({ request: h.ref, requestRevision: 1, attemptId: by.ev_rev.attemptId, sourceKey: "code-version:job1", kind: "code-version", summary: "Committed output captured before cleanup", observedAt: 1_500, payload: { commitSha: "c".repeat(40), treeSha: "t".repeat(40), dirty: false } });
+  assert.equal(again.id, "ev_rev");
+  const check = new DatabaseSync(w.path, { readOnly: true });
+  assert.equal(check.prepare("PRAGMA user_version").get().user_version, 3);
+  assert.equal(check.prepare("SELECT name FROM sqlite_master WHERE name='finding_resolution'").get(), undefined);
+  assert.equal(check.prepare("SELECT COUNT(*) AS n FROM request_delivery WHERE kind='projection'").get().n, 0, "derived phases are dropped");
+  assert.equal(check.prepare("SELECT COUNT(*) AS n FROM request_delivery WHERE kind='notification'").get().n, 1, "the notification history stays");
+  assert.equal(check.prepare("SELECT COUNT(*) AS n FROM evidence").get().n, 13, "no row lost");
+  check.close();
+  const copies = readdirSync(join(w.path, "..")).filter((n) => n.startsWith("state.sqlite.pre-v3-"));
+  assert.deepEqual(copies, ["state.sqlite.pre-v3-1970-01-01"]);
+  const copy = new DatabaseSync(join(w.path, "..", copies[0]), { readOnly: true });
+  assert.equal(copy.prepare("PRAGMA user_version").get().user_version, 2, "the copy is the store as it was");
+  assert.equal(copy.prepare("SELECT kind FROM evidence WHERE id='ev_review1'").get().kind, "review");
+  copy.close();
+  s.close();
+  const reopened = make(); t.after(() => reopened.close());
+  assert.equal(reopened.readEvidence({ request: h.ref, limit: 50 }).items.length >= 13, true);
+  assert.equal(readdirSync(join(w.path, "..")).filter((n) => n.startsWith("state.sqlite.pre-v3-")).length, 1, "a later start makes no second copy");
+});
+
+test("when the safety copy can't be made nothing is rewritten, tracking says so, and the store opens once a copy can be made", (t) => {
+  let fail = true;
+  const { w, h, make } = schema2World(t, { copyStore: (d, path, opts) => { if (fail) throw new RequestError("tracking_unavailable", "Request tracking couldn't make a safety copy of its store, so it was left unchanged (disk full)", 503); return copyStoreBeforeV3(d, path, opts); } });
+  const s = make();
+  assert.throws(() => s.readList({}), { code: "tracking_unavailable", message: /safety copy/ });
+  s.close();
+  const raw = new DatabaseSync(w.path, { readOnly: true });
+  assert.equal(raw.prepare("PRAGMA user_version").get().user_version, 2);
+  assert.equal(raw.prepare("SELECT kind FROM evidence WHERE id='ev_review1'").get().kind, "review", "nothing was rewritten");
+  assert.equal(raw.prepare("SELECT COUNT(*) AS n FROM request_delivery WHERE kind='projection'").get().n, 1);
+  assert.ok(raw.prepare("SELECT name FROM sqlite_master WHERE name='finding_resolution'").get());
+  raw.close();
+  assert.equal(readdirSync(join(w.path, "..")).filter((n) => n.startsWith("state.sqlite.pre-v3-")).length, 0);
+  fail = false;
+  const later = make(); t.after(() => later.close());
+  assert.equal(later.readEvidence({ request: h.ref, limit: 50 }).items.some((i) => i.item.id === "ev_review1" && i.item.kind === "report"), true);
+});
+
+test("the real safety copy is refused when the disk has too little room, and leaves no partial file", (t) => {
+  const { w, make } = schema2World(t, { copyStore: (d, path, opts) => copyStoreBeforeV3(d, path, { ...opts, freeBytes: () => 10 }) });
+  const s = make();
+  assert.throws(() => s.readList({}), { code: "tracking_unavailable", message: /only 10 bytes free/ });
+  s.close();
+  assert.deepEqual(readdirSync(join(w.path, "..")).filter((n) => n.includes("pre-v3")), []);
+});
+
+test("the timeline pages a request's revisions, answers and work together, in the order they were recorded", (t) => {
+  const { store: s } = world(t);
+  s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true });
+  const h = human(s, "human-1", "Make the table sortable");
+  const op = reserve(s, h, "any-agent");
+  evidence(s, h, op, "code-version", "v1", { commitSha: "a".repeat(40), treeSha: "1".repeat(40) });
+  s.saveAnswers({ key: "answer-1", sessionId: "lead", source: { messageId: "reply-1", createdAt: 1_000, completedAt: 1_001, observedAt: 1_002 },
+    answers: [{ request: h.ref, requestRevision: 1, receiptIds: [], coverage: "answer", findings: [{ partId: "p1", start: 0, end: 5, quote: "Sorted" }] }] });
+  const text = "Make it descending too";
+  s.reserveHuman({ sessionId: "lead", messageId: "human-2", text, createdAt: 2_000 }); s.delivered({ sessionId: "lead", messageId: "human-2", origin: "user" });
+  s.classify({ sessionId: "lead", messageId: "human-2", intents: [{ kind: "revise", requestId: h.ref.requestId, title: "Sort both ways", span: { start: 0, end: text.length, quote: text } }] });
+  s.recordEvidence({ request: h.ref, requestRevision: 2, sourceKey: "report-2", kind: "report", summary: "Both ways", payload: { text: "Both ways", label: "ok", refersTo: [] }, observedAt: 3_000 });
+  const page = (cursor) => s.readEvidence({ request: h.ref, limit: 2, cursor });
+  const seen = []; let next = null;
+  do { const p = page(next); seen.push(...p.items); next = p.nextCursor; } while (next);
+  assert.deepEqual(seen.map((i) => i.type), ["revision", "attempt", "evidence", "answer", "revision", "evidence"], "paged two at a time, nothing lost or repeated");
+  assert.deepEqual(seen.map((i) => i.sequence), [...seen.map((i) => i.sequence)].sort((a, b) => a - b));
+  assert.deepEqual([seen[0].item.requestRevision, seen[0].item.title, seen[0].item.quote, seen[0].item.createdAt], [1, "Make the table sortable", "Make the table sortable", 1_000]);
+  assert.deepEqual([seen[3].item.finding, seen[3].item.requestRevision], ["Sorted", 1]);
+  assert.deepEqual([seen[4].item.requestRevision, seen[4].item.title, seen[4].item.createdAt], [2, "Sort both ways", 2_000]);
+  assert.equal(seen[1].item.agent, "any-agent");
+  // Answer history is unchanged and still its own read.
+  assert.equal(s.readHistory({ request: h.ref }).items.length, 1);
 });

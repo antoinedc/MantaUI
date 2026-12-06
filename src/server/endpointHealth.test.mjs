@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { mkdtemp, writeFile, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { existsSync } from "node:fs";
+import { statePath } from "../shared/paths.mjs";
 import {
   createEndpointHealth,
   createEndpointHealthStore,
@@ -27,7 +29,7 @@ import {
   createEndpointAttemptsStore,
 } from "./endpointAttempts.mjs";
 import { MIN_RATE_LIMIT_BACKOFF_MS, MAX_RATE_LIMIT_BACKOFF_MS } from "./usage.mjs";
-import { withTmpDir, captureLedger } from "./fixtures/ctoStoreTestFixtures.mjs";
+import { withTmpDir } from "./fixtures/stateStoreTestFixtures.mjs";
 
 
 // The FULL pipeline harness: a recorder (S2's attempts store, tmp path) with
@@ -41,14 +43,14 @@ function makeHarness(dir, { now = 1000, publish = () => {}, ...deps } = {}) {
   const attemptsPath = join(dir, "endpoint-attempts.json");
   let engine = null;
   const attempts = createEndpointAttemptRecorder({
-    store: createEndpointAttemptsStore({ path: attemptsPath, ledger: captureLedger(), now: () => clock.t }),
+    store: createEndpointAttemptsStore({ path: attemptsPath, now: () => clock.t }),
     now: () => clock.t,
     onAttempt: (a) => engine.recordAttempt(a),
   });
   engine = createEndpointHealth({
     now: () => clock.t,
     publish,
-    store: createEndpointHealthStore({ path: regPath, ledger: captureLedger(), now: () => clock.t }),
+    store: createEndpointHealthStore({ path: regPath, now: () => clock.t }),
     attempts,
     jitter: () => 0.5, // deterministic ladder in tests
     ...deps,
@@ -100,16 +102,16 @@ test("store.load returns the empty payload when the file is missing", async () =
   });
 });
 
-test("store.load quarantines a corrupt payload aside, rebuilds empty and alarms", async () => {
+test("store.load quarantines a corrupt payload aside, rebuilds empty and warns", async () => {
   await withTmpDir("ep-health-", async (dir) => {
     const path = join(dir, "endpoint-health.json");
     await writeFile(path, "{ not json", "utf-8");
-    const ledger = captureLedger();
-    const store = createEndpointHealthStore({ path, ledger });
+    const warns = [];
+    const store = createEndpointHealthStore({ path, warn: (m) => warns.push(m) });
     assert.deepEqual(await store.load(), createEndpointHealthPayload());
     const files = await readdir(dir);
     assert.equal(files.filter((f) => f.includes(".corrupt-")).length, 1, "quarantined aside");
-    assert.equal(ledger.rows.filter((r) => r.kind === "cto.endpoint_health_quarantined").length, 1);
+    assert.equal(warns.filter((w) => w.includes("endpoint_health_quarantined")).length, 1);
   });
 });
 
@@ -117,7 +119,7 @@ test("store.load refuses a NEWER schema version loudly without destroying the fi
   await withTmpDir("ep-health-", async (dir) => {
     const path = join(dir, "endpoint-health.json");
     await writeFile(path, JSON.stringify({ v: 99, accounts: {}, endpoints: [] }), "utf-8");
-    const store = createEndpointHealthStore({ path, ledger: captureLedger() });
+    const store = createEndpointHealthStore({ path });
     await assert.rejects(() => store.load(), /newer than the supported version/);
     const raw = JSON.parse(await readFile(path, "utf-8"));
     assert.equal(raw.v, 99, "the file is untouched");
@@ -639,15 +641,23 @@ test("lastResortRecovery probes the least-recently-failed excluded endpoint and 
   });
 });
 
-test("raiseSelfDoubtAlarm writes a ledger row (rate-limited)", async () => {
+test("raiseSelfDoubtAlarm warns, naming every excluded candidate", async () => {
   await withTmpDir("ep-health-", async (dir) => {
-    const ledger = captureLedger();
-    const h = makeHarness(dir, { ledger });
+    const warns = [];
+    const h = makeHarness(dir, { warn: (m) => warns.push(m) });
     await h.engine.raiseSelfDoubtAlarm({ excluded: ["a/x", "b/y"], reason: "no healthy endpoint" });
-    assert.equal(ledger.rows.filter((r) => r.kind === "cto.health_self_doubt").length, 1);
-    // Rate-limited: a burst does not spam the ledger.
-    await h.engine.raiseSelfDoubtAlarm({ excluded: ["a/x"], reason: "again" });
-    assert.equal(ledger.rows.filter((r) => r.kind === "cto.health_self_doubt").length, 1);
+    assert.equal(warns.length, 1);
+    assert.match(warns[0], /self-doubt: every candidate excluded \(a\/x, b\/y\)/);
+  });
+});
+
+test("a provider failure updates the state files", async () => {
+  await withTmpDir("ep-health-", async (dir) => {
+    const h = makeHarness(dir);
+    await h.record(attempt({ endpointKey: "anthropic/claude-y", httpStatus: 404, attemptId: "gone" }));
+    await h.engine.raiseSelfDoubtAlarm({ excluded: ["anthropic/claude-y"] });
+    assert.equal(h.engine.register.endpoints["anthropic/claude-y"].notFound.reason.httpStatus, 404, "the register updated");
+    assert.equal(JSON.parse(await readFile(h.attemptsPath, "utf-8")).endpoints["anthropic/claude-y"].attempts.length, 1, "the attempts store updated");
   });
 });
 

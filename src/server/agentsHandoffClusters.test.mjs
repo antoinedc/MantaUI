@@ -16,13 +16,14 @@ const REAL_TEMPLATES = fileURLToPath(new URL("./agentTemplates", import.meta.url
 const AGENT = (name, isolation) => `---\nname: ${name}\ndescription: Does ${name} things.\nisolation: ${isolation}\n---\nYou are ${name}.\n`;
 const CHAT = "ses_chat";
 
-async function world({ labelGate = null, clusters = "real" } = {}) {
+async function world({ labelGate = null, clusters = "real", builtInSlug = "dev" } = {}) {
   const base = await mkdtemp(join(tmpdir(), "agents-clusters-"));
   const templatesDir = join(base, "templates");
-  for (const [slug, iso] of [["dev", "worktree"], ["scout", "none"]]) {
-    await mkdir(join(templatesDir, slug), { recursive: true });
-    await writeFile(join(templatesDir, slug, "agent.md"), AGENT(slug === "dev" ? "Dev" : "Scout", iso));
-  }
+  // Dev is the built-in specialist (a template); Scout is the user's own agent (a folder of the box, no template)
+  await mkdir(join(templatesDir, builtInSlug), { recursive: true });
+  await writeFile(join(templatesDir, builtInSlug, "agent.md"), AGENT("Dev", "worktree"));
+  await mkdir(join(base, "agents", "scout"), { recursive: true });
+  await writeFile(join(base, "agents", "scout", "agent.md"), AGENT("Scout", "none"));
   await mkdir(join(templatesDir, "manta"), { recursive: true });
   await copyFile(join(REAL_TEMPLATES, "manta", "agent.md"), join(templatesDir, "manta", "agent.md"));
   const w = { clock: Date.parse("2026-11-28T10:00:00Z"), level: "auto", messages: [], started: [], labelCalls: [], docs: { sugg: null, supp: null }, jobs: {}, n: 0 };
@@ -55,7 +56,6 @@ async function world({ labelGate = null, clusters = "real" } = {}) {
       loadRecordsStrict: async () => w.records ?? [],
     },
     jobSessionState: async () => "none",
-    isCtoSessionStrict: async () => false,
     configGet: async () => ({ chatAutoAllow: true }),
     registry: { identify: async () => ({ slug: "proj-0123456789" }) },
   });
@@ -127,6 +127,18 @@ test("AC-4.7 / FR-013: only new tasks for Dev are counted — not another agent'
     await f.sugg.idle();
     assert.equal(f.w.labelCalls.length, 0);
     assert.equal(f.w.docs.sugg, null);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("the built-in specialist is counted by its built-in flag, whatever it is called; an agent of the user's with the same words is not", async () => {
+  const f = await world({ builtInSlug: "builder" });
+  try {
+    assert.equal((await handoff(f, { agent: "builder", title: "Write the notes", brief: "Do it." })).ok, true);
+    assert.equal((await handoff(f, { agent: "scout", title: "Write the notes", brief: "Do it." })).ok, true);
+    await f.sugg.idle();
+    assert.equal(f.w.labelCalls.length, 1, "only the built-in specialist's task was labelled");
   } finally {
     await f.cleanup();
   }

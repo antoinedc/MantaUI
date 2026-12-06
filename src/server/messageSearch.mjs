@@ -129,7 +129,7 @@ export function projectsFromSyncState(syncState) {
 const EMPTY = () => ({ supported: true, hits: [], groups: [] });
 const DEGRADED = () => ({ supported: true, hits: [], groups: [], degraded: true });
 
-// The only exported entry point used by rpc.mjs (and the CTO engine).
+// The only exported entry point used by rpc.mjs and box_read.
 //
 // Two input forms:
 //   • { query, scope:"all", primarySessionId? } — the box enumerates the

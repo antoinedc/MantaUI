@@ -24,7 +24,7 @@
 // Reads (a session's parent / title / directory, the inline-`task` classification) happen in background passes
 // that call `recompute()`; `annotateProjects` itself stays synchronous.
 
-import { completionOwnerOf } from "./delegate.mjs";
+import { completionOwnerOf, ownerByDirectory as delegateOwnerByDirectory } from "./delegate.mjs";
 import { isMarkedInternal } from "./internalSessionMarker.mjs";
 import { displayTitle } from "./jobTitle.mjs";
 
@@ -216,29 +216,13 @@ const jobsSignature = (list) =>
     .sort()
     .join("|");
 
-const trimSlashes = (p) => (typeof p === "string" && p.length > 1 ? p.replace(/\/+$/, "") : p);
-
 /**
- * The tmux project that owns a directory: an exact match on a project's cwd or a window's path wins; otherwise the most
- * specific project path that contains the directory; last, a window inside it. "/" owns nothing. (The same direction
- * delegate.mjs's `ownerByDirectory` matches; kept here so the tree needs nothing from delegate's internals.)
+ * The tmux project that owns a directory (delegate.mjs's `ownerByDirectory`: an exact match on a project's cwd or a window's
+ * path wins; otherwise the most specific project path that contains the directory; last, a window inside it. "/" owns nothing),
+ * as its session name.
  */
 export function ownerByDirectory(projects, directory) {
-  const dir = trimSlashes(directory);
-  if (typeof dir !== "string" || !dir.startsWith("/")) return null;
-  let best = null;
-  for (const p of Array.isArray(projects) ? projects : []) {
-    const paths = [p.defaultCwd, ...(p.windows || []).map((w) => w?.paneCurrentPath)].map(trimSlashes);
-    for (const pp of paths) {
-      if (typeof pp !== "string" || !pp.startsWith("/") || pp === "/") continue;
-      let score = 0;
-      if (pp === dir) score = 1_000_000 + pp.length;
-      else if (dir.startsWith(pp + "/")) score = pp.length;
-      else if (pp.startsWith(dir + "/")) score = 1;
-      if (score > 0 && (!best || score > best.score)) best = { score, tmuxSession: p.tmuxSession };
-    }
-  }
-  return best ? best.tmuxSession : null;
+  return delegateOwnerByDirectory(projects, directory)?.tmuxSession ?? null;
 }
 
 /**
@@ -304,8 +288,7 @@ const boundMap = (m, cap) => {
  * @param {(fn: () => void, ms: number) => unknown} [d.setTimer]  hydration retry timer
  * @param {(sid: string) => string[]} [d.chainOf]  handoff replacement chain of a session (all members; default: just itself)
  * @param {(sid: string) => string|null} [d.successorOf]  the session that replaced `sid`, one step
- * @param {(sid: string) => Promise<boolean>} [d.isCtoConversationSession]  the CTO conversation is never a row
- * @param {(sid: string) => Promise<boolean>} [d.isInternalSession]  neither is a Manta-internal session
+ * @param {(sid: string) => Promise<boolean>} [d.isInternalSession]  a Manta-internal session is never a row
  * @param {(a: {project: string, windowIndex: number, sessionId: string}) => Promise<{closed: boolean}>} [d.closeViewWindow]
  *   closes one viewer window (`@manta-owner=view`) whose session has been finished for LINGER_MS; it re-checks the window and
  *   the session under the session's resource lock. Absent → viewer windows are never closed by the box.
@@ -324,7 +307,7 @@ export function createSessionStatus(d) {
   let placement = new Map(); // `${project}\0${sid}` -> last confidently projected parentWindowIndex
   // ---- the tree's own state (all keyed by session id or conversation key; bounded) ----
   const info = new Map(); // sid -> { title, directory, internal } from the one session read per candidate
-  const special = new Map(); // sid -> boolean: the CTO conversation or a provenance-internal session (decided once)
+  const special = new Map(); // sid -> boolean: a provenance-internal session (decided once)
   const inlineState = new Map(); // sid -> { state: "inline"|"no"|"unsure", reads }: is it an inline foreground `task` child?
   const gateAt = new Map(); // sid -> when its last background gate evaluation started
   const gateAttempts = new Map(); // sid -> consecutive evaluations that could not conclude
@@ -696,8 +679,8 @@ export function createSessionStatus(d) {
   }
 
   /**
-   * Is a WINDOWLESS node eligible to be a row? "ok" | "excluded" | "unknown". Exclusions (spec §2): marked internal, the CTO
-   * conversation, a provenance-internal session, an uncommitted handoff successor, an inline foreground `task` child. A
+   * Is a WINDOWLESS node eligible to be a row? "ok" | "excluded" | "unknown". Exclusions (spec §2): marked internal,
+   * a provenance-internal session, an uncommitted handoff successor, an inline foreground `task` child. A
    * child of a live job record is exempt (the record is the row). `need` collects the sessions a background read would resolve.
    */
   function gateOf(node, graph, need) {
@@ -717,7 +700,7 @@ export function createSessionStatus(d) {
       return liveJob ? "ok" : "unknown";
     }
     if (inf.internal) return "excluded";
-    if (d.isCtoConversationSession || d.isInternalSession) {
+    if (d.isInternalSession) {
       const s = special.get(node);
       if (s === undefined) {
         need.add(node);
@@ -1410,9 +1393,9 @@ export function createSessionStatus(d) {
       }
       if (!info.has(sid)) return false; // no session reader wired: a windowless session can never be proven eligible
     }
-    if ((d.isCtoConversationSession || d.isInternalSession) && !special.has(sid)) {
+    if (d.isInternalSession && !special.has(sid)) {
       try {
-        const v = (await d.isCtoConversationSession?.(sid)) || (await d.isInternalSession?.(sid));
+        const v = await d.isInternalSession(sid);
         special.set(sid, !!v);
         boundMap(special, MAX_TREE_STATE);
       } catch {

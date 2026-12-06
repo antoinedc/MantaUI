@@ -114,7 +114,6 @@ import { RoutineRunContext, type RoutineRunBinding, type RoutineRunContextValue 
 import { RoutineReportCard, RoutineRunBar, routineHeaderChrome } from "./RoutineRunParts";
 import { hasReportView } from "./routinesData";
 import { SessionHeader } from "./SessionHeader";
-import { RequestChatStatus, RequestsChatBoundary } from "./requests/RequestsChat";
 import { ConvertToRoutineModal, followupFromJob } from "./ConvertToRoutineModal";
 import { Modal } from "./Modal";
 import { ConnectGithubPanel } from "./ConnectGithub";
@@ -414,8 +413,7 @@ export function ChatPanel({
 
   // BET-418 §D: is THIS session a background job's child? A job session is
   // read-only (no composer, no cards, no model picker/fork/compact/clear); the
-  // composer is replaced by ReadOnlyJobBar. The BOX decides (a CTO work worker
-  // is a normal, writable session) and writes the bar's copy — WS02 server-first,
+  // composer is replaced by ReadOnlyJobBar. The BOX decides and writes the bar's copy — WS02 server-first,
   // `delegate:job-for-session`. Re-read on mount and on every `delegate.updated`.
   // A transient failure keeps the last answer. An older box (no `chat-cards-1`)
   // has no bar to show: the session simply opens as an ordinary one.
@@ -469,7 +467,7 @@ export function ChatPanel({
     for (const t of childRefetchTimers.current.values()) clearTimeout(t);
     childRefetchTimers.current.clear();
   }, []);
-  // Forward-declared setSendError bridge (BET — CTO full composer). The composer
+  // Forward-declared setSendError bridge. The composer
   // controller (useComposerController) is constructed BEFORE useSseBus — it
   // produces `submitRef`/`input`/`providerID` that useSseBus needs — yet the
   // send-error setter is OWNED by useSseBus (it is tied 1:1 with the auth-
@@ -535,12 +533,11 @@ export function ChatPanel({
     loadingChildEarlier,
   } = useTranscriptState({ sessionId, isActive, motionStateRef });
 
-  // ===== Composer controller (BET — CTO full composer) =====
+  // ===== Composer controller =====
   // The ONE reusable composer container — input + prompt history, typeahead,
   // voice, attachments (upload lifecycle / drop / paste / screenshots), model
   // selection / override / routing / effort / Auto, plan mode, and the trust
-  // toggle. The SAME hook the CTO conversation renders, so the two surfaces can
-  // never drift. This owns the composer's INPUT half; ChatPanel keeps its own
+  // toggle. This owns the composer's INPUT half; ChatPanel keeps its own
   // send path (`submit`, below — entangled with routing / optimistic transcript /
   // compaction, none of which is composer state) and reads the controller's
   // returned state (attachments, agent mentions, the resolved model, plan). The
@@ -718,7 +715,7 @@ export function ChatPanel({
   // ===== Boundary-routing refs (submit reads these; owned by ChatPanel) =====
   // The per-session model override, Auto flag, routed pill state, applyRouted,
   // routedModelRef and pendingAutoUserRef now live in useComposerController
-  // (above) — they are composer state shared with the CTO surface. The refs
+  // (above) — they are composer state. The refs
   // BELOW are ChatPanel's OWN routing bookkeeping (boundary detection facts fed
   // into routingBoundary.mjs); they are NOT composer state and stay here.
   //
@@ -857,9 +854,6 @@ export function ChatPanel({
   // The nested read-only view of a previous session (and a background job's
   // session) shows history only: no cards, no composer, no session menu.
   const viewOnly = !!jobOwnership || !!readOnlyView;
-  // The lead's own Manta conversation is led too; specialist home chats are
-  // not. The enrollment endpoint remains authoritative for live/internal scope.
-  const requestsEligible = !viewOnly && !routineRun && !!tmuxSession && (!agentChat || agentList?.some((a) => a.slug === agentChat.slug && a.role === "lead") === true);
 
   // ===== Pending messages (V2 inbox) =====
   // Two client-side adjustments to the box's list, both about messages THIS
@@ -2120,8 +2114,7 @@ export function ChatPanel({
         });
       } else {
         // Resolve agent mentions to {value, start, end} offsets against the
-        // text actually being submitted — shared with the CTO conversation so
-        // the two surfaces cannot drift on the wire shape.
+        // text actually being submitted.
         const resolvedMentions = resolveAgentMentions(text, agentMentions);
         await window.api.opencodePrompt(
           sessionId,
@@ -2269,8 +2262,7 @@ export function ChatPanel({
 
   // Permissions/questions replies — the ONE shared implementation
   // (makePermissionReplyHandler / makeQuestionReplyHandler in chatShared),
-  // bound here to this surface's bus accessors so the two chat surfaces
-  // (this and CtoChat) cannot drift apart. The factory is re-invoked per
+  // bound here to this surface's bus accessors. The factory is re-invoked per
   // render (cheap) and useCallback keeps the last identity until a dep moves.
   const replyPermission = useCallback(
     makePermissionReplyHandler({
@@ -2346,7 +2338,7 @@ export function ChatPanel({
   // The active model, model-picker callbacks (selectModel / onSelectAuto /
   // onSelectEffort / undoRouted), the typeahead, the "model not in list" reset,
   // and ensureModels ALL live in useComposerController now — they are composer
-  // state shared with the CTO surface. `activeModel` is read from the controller
+  // state. `activeModel` is read from the controller
   // (destructured above) for ChatPanel's send-time capability + context checks.
 
   // App-control (BET-840/841): expose this panel's `selectModel` to App so the
@@ -3497,7 +3489,6 @@ export function ChatPanel({
             secrets={secrets}
             error={secretError}
             sessionId={sessionId}
-            prefillKey={resources.secretKeyHint}
             onClose={closePanel}
             onSave={(input) => window.api.secretsSet(input).then((r) => {
               if (r && r.ok === false) { setSecretError(r.error || "save failed"); return false; }
@@ -3600,7 +3591,6 @@ export function ChatPanel({
 
   return (
     <RoutineRunContext.Provider value={routineCtx}>
-    <RequestsChatBoundary sessionId={sessionId} active={isActive} eligible={requestsEligible}>
     <div
       className="h-full w-full flex flex-col bg-bg font-sans text-prose relative"
       onDragEnter={onPanelDragEnter}
@@ -3709,7 +3699,6 @@ export function ChatPanel({
         onEnsureShipPreview={() => void ensureShipPreview()}
       />
       {routineRun && <RoutineRunBar binding={routineRun} />}
-      {requestsEligible && <RequestChatStatus sessionId={sessionId} messages={messages} active={isActive} />}
 
       {/* The transcript region owns its own positioning context so the
           jump-to-latest button floats at the BOTTOM OF THE TRANSCRIPT — above
@@ -3876,7 +3865,6 @@ export function ChatPanel({
         }}
       />
     </div>
-    </RequestsChatBoundary>
     </RoutineRunContext.Provider>
   );
 }

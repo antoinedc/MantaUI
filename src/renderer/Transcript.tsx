@@ -46,7 +46,6 @@ import { Button } from "./Button";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { PendingVoiceRow, type PendingVoiceNote } from "./VoiceNote";
 import { BackgroundRunCards } from "./BackgroundCards";
-import { RequestAnnotation } from "./requests/RequestsChat";
 import { anchorBackgroundCards, type BackgroundCard } from "./backgroundRun";
 import { TRANSCRIPT_TAIL_LIMIT } from "./hooks/useTranscriptState";
 import type { OpencodeMessage, ProgressRecord, QuestionRequest, TruncationView, VoiceNoteRecord } from "../shared/types";
@@ -526,8 +525,8 @@ export type TranscriptProps = {
   motionStateRef: React.MutableRefObject<EntryMotionState | null>;
   // Filled by Transcript with a message-id → visible-row locator (see
   // locateVisibleRow). ChatPanel's jump-to-message paths read it; null until
-  // the first render. Optional: surfaces with no jump-to-message (the CTO
-  // chat) don't pass one.
+  // the first render. Optional: surfaces with no jump-to-message don't
+  // pass one.
   rowLocatorRef?: React.MutableRefObject<((messageId: string) => RowLocation | null) | null>;
 };
 
@@ -989,7 +988,6 @@ export function Transcript({
                 return (
                   <div style={turnStartIds.has(m.info.id) ? TURN_START_PAD : undefined}>
                     {row}
-                    <RequestAnnotation sessionId={sessionId} message={m} />
                     {bg && (
                       <div style={{ marginTop: "var(--block-gap)" }}>
                         <ErrorBoundary><BackgroundRunCards cards={bg} /></ErrorBoundary>

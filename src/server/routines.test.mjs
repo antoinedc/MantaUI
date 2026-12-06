@@ -136,7 +136,8 @@ function makeWorld({ concurrency = 2, shared = true, backupStore = null } = {}) 
   const local = {
     isDirectory: (p) => w.dirs.has(p),
     gitAddWorktree: async ({ cwd, name }) => {
-      if (w.git.notRepo) throw new Error("git exited 128: fatal: not a git repository");
+      if (w.git.notRepo || w.git.unborn) throw new Error("git exited 128: fatal: not a git repository");
+      if (w.git.addFails) throw new Error("git exited 128: fatal: a branch with that name already exists");
       const path = `${cwd}-wt-${w.git.adds.length}`;
       w.git.adds.push({ cwd, name, path });
       w.dirs.add(path);
@@ -148,6 +149,11 @@ function makeWorld({ concurrency = 2, shared = true, backupStore = null } = {}) 
       return w.git.removeResult;
     },
     git: async (args) => {
+      // `rev-parse --verify` is the question "does this folder have a commit?"
+      if (args.includes("--verify")) {
+        if (w.git.notRepo) throw new Error("git exited 128: fatal: not a git repository (or any of the parent directories): .git");
+        if (w.git.unborn) throw new Error("git exited 1: ");
+      }
       if (args.includes("rev-parse")) return { stdout: "abc123\n" };
       if (args.includes("status")) return { stdout: w.git.status };
       if (args.includes("rev-list")) return { stdout: w.git.ahead };
@@ -599,7 +605,7 @@ test("start: a vanished folder fails the run without creating a session", async 
   assert.equal(w.created.length, 0);
 });
 
-test('edit access: runs in a fresh worktree (fail-closed); a non-git folder says so', async () => {
+test('edit access: runs in a fresh worktree; one that can\'t be made fails the run — never the user\'s checkout', async () => {
   const w = makeWorld();
   const r = await w.make({ access: "edit", name: "Dep audit" });
   await w.tickAt(at(9, 0, 5));
@@ -612,12 +618,26 @@ test('edit access: runs in a fresh worktree (fail-closed); a non-git folder says
 
   const x = makeWorld();
   await x.make({ access: "edit" });
-  x.git.notRepo = true;
+  x.git.addFails = true;
   await x.tickAt(at(9, 0, 5));
   assert.equal(x.runs()[0].status, "failed");
-  assert.equal(x.runs()[0].error, '"Make changes" needs a git folder');
   assert.equal(x.created.length, 0, "no fallback to the user's checkout");
 });
+
+for (const [what, flag] of [["is not a git repository", "notRepo"], ["is a repository with no commit yet", "unborn"]]) {
+  test(`edit access: a folder that ${what} is worked in directly — the run starts, no worktree is made`, async () => {
+    const w = makeWorld();
+    const r = await w.make({ access: "edit", name: "Dep audit" });
+    w.git[flag] = true;
+    await w.tickAt(at(9, 0, 5));
+    const run = w.runs(r.id)[0];
+    assert.equal(run.status, "running", run.error);
+    assert.equal(run.worktree ?? null, null);
+    assert.deepEqual(w.git.adds, []);
+    assert.equal(w.created[0].directory, "/proj", "the session works in the folder itself");
+    assert.deepEqual(w.created[0].permission, [{ permission: "*", pattern: "**", action: "allow" }], "the same grants as in a worktree");
+  });
+}
 
 test("edit access: settle removes an untouched worktree, keeps (and notes) one with changes", async () => {
   const { w, run } = await runningRoutine({ access: "edit" });
@@ -2448,17 +2468,22 @@ test("refresh: only the agents engine can make one — the charter is fixed, the
   await assert.rejects(w.engine.createInternal({ kind: "prompt", agentSlug: "seo", name: "r", cron: "0 9 * * *", directory: "/proj" }), /agent-refresh/);
 });
 
+/** An internal routine takes only a new schedule and on/off: every other patch is refused, it can't move into a chat, and deleting it is allowed. */
+async function refusesEveryEditButTheSchedule(w, routine, patches) {
+  for (const patch of patches) {
+    await assert.rejects(w.engine.update(routine.id, patch), /Only the schedule and on\/off/, JSON.stringify(patch));
+  }
+  await assert.rejects(w.engine.moveToChat(routine.id, { type: "new" }), /can't run inside a chat/);
+  assert.deepEqual(await w.engine.remove(routine.id), { deleted: true });
+}
+
 test("refresh: the editor can switch it on or off and move its time, and nothing else; deleting it is allowed", async () => {
   const { w, routine } = await refreshWorld();
   const off = await w.engine.update(routine.id, { enabled: false });
   assert.equal(off.enabled, false);
   assert.equal(off.nextRunAt, null);
   assert.equal((await w.engine.update(routine.id, { cron: "30 10 5 * *" })).cron, "30 10 5 * *");
-  for (const patch of [{ prompt: "Do something else" }, { name: "Other" }, { directory: "/other" }, { access: "edit" }, { agent: "seo" }, { model: null }]) {
-    await assert.rejects(w.engine.update(routine.id, patch), /Only the schedule and on\/off/, JSON.stringify(patch));
-  }
-  await assert.rejects(w.engine.moveToChat(routine.id, { type: "new" }), /can't run inside a chat/);
-  assert.deepEqual(await w.engine.remove(routine.id), { deleted: true });
+  await refusesEveryEditButTheSchedule(w, routine, [{ prompt: "Do something else" }, { name: "Other" }, { directory: "/other" }, { access: "edit" }, { agent: "seo" }, { model: null }]);
 });
 
 test("refresh: the run creates a headless session with no prompt, starts the agents engine's task under it, and stores the job id with submittedAt", async () => {
@@ -2626,11 +2651,7 @@ test("check-up: the editor can switch it on or off and move its time, and nothin
   const { w, routine } = await checkupWorld();
   assert.equal((await w.engine.update(routine.id, { enabled: false })).enabled, false);
   assert.equal((await w.engine.update(routine.id, { cron: "30 10 * * 1" })).cron, "30 10 * * 1");
-  for (const patch of [{ prompt: "Do something else" }, { name: "Other" }, { directory: "/other" }, { access: "edit" }]) {
-    await assert.rejects(w.engine.update(routine.id, patch), /Only the schedule and on\/off/, JSON.stringify(patch));
-  }
-  await assert.rejects(w.engine.moveToChat(routine.id, { type: "new" }), /can't run inside a chat/);
-  assert.deepEqual(await w.engine.remove(routine.id), { deleted: true });
+  await refusesEveryEditButTheSchedule(w, routine, [{ prompt: "Do something else" }, { name: "Other" }, { directory: "/other" }, { access: "edit" }]);
 });
 
 test("check-up: the run creates a headless session with no prompt and starts the agents engine's check-up task under it", async () => {

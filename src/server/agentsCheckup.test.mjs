@@ -47,7 +47,6 @@ async function fixture({ templates = ["dev", "manta", "architect"], level = "aut
       templatesDir,
       home: "/h",
       now: () => w.clock,
-      isGitRepo: async () => true,
       branchState: async (i) => w.branches[i.branch] ?? "unmerged",
       editConfig: fakeConfigWriter({ cfg: { agent: {} }, edits: [], reloads: 0 }),
       reload: async () => ({ ok: true, reloaded: true }),

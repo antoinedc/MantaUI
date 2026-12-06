@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { COOLDOWN_MS, decideAutoTrigger, entryPlan, handoffBudget, modelClass, normalizeMode } from "./policy.mjs";
+import { COOLDOWN_MS, decideAutoTrigger, entryPlan, handoffBudget, normalizeMode } from "./policy.mjs";
 
 // ---- §4.1 entry points × mode ------------------------------------------------
 
@@ -53,25 +53,22 @@ test("entryPlan rejects unknown triggers/actions and treats a garbage mode as th
 
 // ---- §4.3 budget -----------------------------------------------------------------
 
-test("budget: a known window is 60% of it, with no family ceiling", () => {
-  assert.equal(handoffBudget({ modelID: "claude-opus-4-8", contextLimit: 1_000_000 }), 600_000, "a 1M frontier window triggers at 600k, not 200k");
+test("budget: a known window is 60% of it, whatever the model is called", () => {
+  assert.equal(handoffBudget({ modelID: "claude-opus-4-8", contextLimit: 1_000_000 }), 600_000, "a 1M window triggers at 600k");
   assert.equal(handoffBudget({ modelID: "claude-sonnet-5-5", contextLimit: 200_000 }), 120_000);
-  assert.equal(handoffBudget({ modelID: "gpt-6-sol", contextLimit: 400_000 }), 240_000);
-  assert.equal(handoffBudget({ modelID: "claude-haiku-4-5", contextLimit: 200_000 }), 120_000, "small models get no ceiling either when the window is known");
-  assert.equal(handoffBudget({ modelID: "gpt-5-mini", contextLimit: 400_000 }), 240_000);
-  assert.equal(handoffBudget({ modelID: "some-new-model", contextLimit: 128_000 }), 76_800, "unknown family → 60% of the window");
+  assert.equal(handoffBudget({ modelID: "claude-haiku-4-5", contextLimit: 200_000 }), 120_000);
+  assert.equal(handoffBudget({ modelID: "some-new-model", contextLimit: 128_000 }), 76_800);
   assert.equal(handoffBudget({ contextLimit: 1_000_001 }), 600_000, "floor of 60%");
 });
 
-test("budget: an unknown window uses the family ceiling; neither → null", () => {
-  assert.equal(handoffBudget({ modelID: "claude-opus-4-8" }), 200_000);
-  assert.equal(handoffBudget({ modelID: "claude-opus-4-8", contextLimit: 0 }), 200_000);
-  assert.equal(handoffBudget({ modelID: "claude-haiku-4-5" }), 100_000);
-  assert.equal(handoffBudget({ modelID: "gpt-5-mini", contextLimit: null }), 100_000, "a small marker wins over a frontier family word");
-  assert.equal(handoffBudget({ modelID: "mystery" }), null);
-  assert.equal(handoffBudget({ modelID: "mystery", contextLimit: null }), null);
+test("budget: no known window → no budget, whatever the model is called (no guess from its name)", () => {
+  for (const modelID of ["claude-opus-4-8", "claude-haiku-4-5", "gpt-5-mini", "gemini-flash", "mystery", undefined]) {
+    assert.equal(handoffBudget({ modelID }), null, String(modelID));
+    assert.equal(handoffBudget({ modelID, contextLimit: null }), null, String(modelID));
+    assert.equal(handoffBudget({ modelID, contextLimit: 0 }), null, String(modelID));
+  }
   assert.equal(handoffBudget({}), null);
-  assert.equal(modelClass("x", ""), "unknown");
+  assert.equal(handoffBudget(), null);
 });
 
 // ---- §4.2 trigger: turn outcome × budget × cooldown ---------------------------------

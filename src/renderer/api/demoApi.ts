@@ -763,11 +763,6 @@ export const explicitMethods = {
 //     destructuring / `.catch(() => {})` stays quiet.
 // ===========================================================================
 type AnyMethod = (...args: unknown[]) => unknown;
-const routinesQuietReads: Record<string, AnyMethod> = {
-  ctoDigestGet: () => Promise.resolve({ digest: null, stale: false }),
-  ctoCardsGet: () => Promise.resolve({ cards: [], count: 0 }),
-  ctoFinishedGet: () => Promise.resolve({ items: [] }),
-};
 const subscriptionMethod = /^on[A-Z]/;
 const proxyTarget = explicitMethods as unknown as Record<string, AnyMethod>;
 const demoApiProxy = new Proxy(proxyTarget, {
@@ -775,10 +770,6 @@ const demoApiProxy = new Proxy(proxyTarget, {
     if (typeof prop === "symbol") return undefined;
     const explicit = target[prop];
     if (explicit) return explicit;
-    // The Routines, explorer and reconnecting states keep the always-mounted CTO pane quiet: its three overview
-    // reads would otherwise resolve to null and raise "Couldn't refresh …" toasts over the screen under review
-    // (racing the capture).
-    if ((IS_ROUTINES || IS_EXPLORER || IS_AGENTS || IS_RESEARCH || DEMO_STATE === "reconnecting") && prop in routinesQuietReads) return routinesQuietReads[prop];
     // Subscription methods: calling the returned function with a callback
     // hands back a no-op unsubscribe so the renderer's cleanup logic stays
     // happy. Non-subscription methods: call returns a Promise<null>.

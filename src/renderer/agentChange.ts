@@ -142,7 +142,7 @@ export interface AgentMdView {
   description: string;
   useWhen: string | null;
   notFor: string | null;
-  /** True when the agent works on its own branch (isolation worktree). */
+  /** True when the agent can edit files (isolation worktree). */
   editsCode: boolean;
   model: string | null;
   body: string;

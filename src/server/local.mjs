@@ -67,20 +67,6 @@ const DEFAULT_CONFIG = {
   // sweep deletes the file (transcript + waveform are kept forever). 0 = keep
   // forever. Default 168 (7 days).
   voiceNoteTtlHours: 168,
-  // OpenAI API key for the on-call CTO voice transport (BET-1166). Stored on
-  // the box like groqApiKey; the renderer never sees it.
-  openaiApiKey: "",
-  // "On-call CTO" feature (BET-1164..1166). Server-side defaults mirror
-  // src/shared/types.ts AppConfig#cto. `enabled` off (false) until shipped;
-  // with it off the box never registers the cto agent nor wires the engine.
-  cto: {
-    enabled: false,
-    transport: "realtime",
-    model: "",
-    voice: "",
-    trustedActions: [],
-    alwaysListening: false,
-  },
   // BET-799: user-configured self-hosted forge hosts — `[{ host, kind, apiBase? }]`.
   // Lets a self-hosted GitHub/GitLab instance (which `detectForge` deliberately
   // rejects) resolve to its forge + API root. `kind` is "github" | "gitlab".
@@ -91,42 +77,11 @@ const DEFAULT_CONFIG = {
   modelRouting: {
     preset: "balanced",
   },
-  // Adaptive CTO (BET-1376). Top-level master switch for the background
-  // engine; DISTINCT from the nested on-call CTO `cto.enabled` above (that
-  // gates the voice call window / read belt). Default false until the system
-  // ships. With it off the engine reports `disabled` and starts no work.
-  ctoEnabled: false,
-  // Adaptive CTO (BET-1386): the §12.1 / D12 user effort dial — Low / Medium /
-  // High. Defaults to Low. Enforcement rides the engine in a later
-  // effort-routing issue; the setting persists here.
-  ctoTier: "low",
-  // Background work budget (spec 2026-11-17): ONE budget for shared knowledge and the background CTO.
+  // Background work budget (spec 2026-11-17): ONE budget for shared knowledge.
   // `level` (off | light | normal) is the share of a subscription plan's quota windows it may use;
   // `dailyCapUsd` is the cap per local day on pay-per-token keys. Written only through
   // `config:update`'s validate-and-merge (backgroundBudget.mjs); a partial stored value reads as its defaults.
   backgroundWork: { level: "normal", dailyCapUsd: 5, runWhenBusy: false },
-  // Adaptive CTO (BET-1386): push the pre-generated digest to the phone (§5.5
-  // notify). Off by default.
-  ctoDigestPush: false,
-  // Adaptive CTO (BET-1521, §9.3/§9.4): the autonomy threshold τ — the gate
-  // acts on its own when a candidate's confidence clears this bar; per-class
-  // calibration (§9.5) modulates the effective bar around it. 0.7 = the spec
-  // default. The Settings τ control writes it; the Health card shows the τ in
-  // effect at decision time.
-  ctoAutonomyThreshold: 0.7,
-  // On-call CTO operating doctrine (BET-1164 follow-up): the preset that
-  // governs the CTO agent's TONE, INITIATIVE and REPORTING — never its
-  // read-only guardrails (see docs/opencode/skills/cto/prompt.md +
-  // src/server/ctoDoctrine.mjs). "executive" (report outcomes, decide over
-  // asking, no staged plans) is the default per the product requirement —
-  // see ctoDoctrine.mjs's CTO_STYLE_DOCTRINES for the full text of all three
-  // presets.
-  ctoStyle: "executive",
-  // Free-text "house rules" appended verbatim, last, on top of the preset —
-  // they can refine the doctrine (ask for more or less of something) but can
-  // never remove a guardrail (see ctoDoctrine.mjs's composeCtoPrompt). Empty
-  // by default.
-  ctoHouseRules: "",
   // The desktop's IANA timezone, adopted by the box (src/server/boxTimeZone.mjs).
   // null until a desktop has reported one.
   boxTimeZone: null,
@@ -194,9 +149,9 @@ export async function readAgentAutonomyStrict(path = CONFIG_PATH) {
 }
 
 // configUpdate(patch) — merge patch, persist, return full config. Dotted keys
-// (e.g. "cto.enabled") are written as nested paths so the schemas that address
-// nested config (`cto.*`) land where the server reads them. Flat keys merge as
-// before. Deep objects are merged one level (enough for the cto block).
+// (e.g. "knowledge.enabled") are written as nested paths so the schemas that address
+// nested config land where the server reads them. Flat keys merge as
+// before. Deep objects are merged one level.
 // preload: ipcRenderer.invoke(IPC.configUpdate, patch) → args[0] = patch
 export async function configUpdate(patch, { remove = [] } = {}) {
   const current = await getConfig();
@@ -244,7 +199,7 @@ export async function projectMetaDelete(tmuxSession) {
 }
 
 // projectIdentityPersist({ upserts, removes }) — the §4.1 durable-key write
-// path (docs/cto-implementation-map.md §4.1): upserts REPLACE records by
+// path (§4.1): upserts REPLACE records by
 // tmuxSession, removes drop by name, applied in ONE read-modify-write so a
 // rebind (move a record's name, keep its minted projectId) can never strand
 // two records carrying the same id. Same discipline as projectMetaUpsert:
@@ -446,7 +401,7 @@ export async function createScratchProject({ root, name }) {
   await mkdir(path, { recursive: true });
   // NON-FATAL: a box without git still gets a usable directory.
   try {
-    await run("git", ["-C", path, "init", "-b", "main"]);
+    await run("git", ["-C", path, "init"]);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.warn(`createScratchProject: git init failed (non-fatal): ${msg}`);

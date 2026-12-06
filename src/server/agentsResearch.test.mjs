@@ -6,6 +6,7 @@ import { mkdtemp, mkdir, writeFile, readFile, rm, cp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { agentTemplatesBase } from "./fixtures/agentTemplatesDir.mjs";
 import { createAgentsEngine } from "./agents.mjs";
 import { createResearchSources } from "./researchSources.mjs";
 import { RESEARCH_GUIDANCE } from "./researchLibrary.mjs";
@@ -207,7 +208,6 @@ async function promptFixture() {
     templatesDir,
     home: "/h",
     retryDelayMs: 0,
-    isGitRepo: async () => true,
     log: { warn: () => {} },
     editConfig: async () => ({ ok: true, changed: false }),
     reload: async () => ({ ok: true }),
@@ -215,8 +215,6 @@ async function promptFixture() {
     delegate: { startJob: async (i) => (calls.push(i), { ok: true, job: { id: `j${calls.length}` } }), startJobWithApproval: async (i) => (calls.push(i), { ok: true, job: { id: "jw" } }), loadRecordsStrict: async () => [] },
     tmux: { listProjects: async () => [] },
     jobSessionState: async () => "none",
-    isCtoSessionStrict: async () => false,
-    isCtoSession: async () => false,
     delegateView: { assertWritable: async () => {} },
   });
   await engine.init();
@@ -274,11 +272,7 @@ const ROWS = BUILTIN_SOURCES.map((b) => ({ id: b.id, builtin: true, kind: "built
 const MINE = { id: "bookface", builtin: false, kind: "command", enabled: true, private: true, name: "Bookface (YC) search", description: "YC's private founder forum." };
 
 async function chatWorld({ rows = [MINE, ...ROWS], sessions = {} } = {}) {
-  const base = await mkdtemp(join(tmpdir(), "agents-research-chat-"));
-  const root = join(base, "agents");
-  const templatesDir = join(base, "templates");
-  await mkdir(templatesDir, { recursive: true });
-  for (const t of ["dev", "manta", "architect"]) await cp(join(REAL_TEMPLATES, t), join(templatesDir, t), { recursive: true });
+  const { base, root, templatesDir } = await agentTemplatesBase("agents-research-chat-", REAL_TEMPLATES);
   const w = {
     rows,
     messages: [],
@@ -296,7 +290,6 @@ async function chatWorld({ rows = [MINE, ...ROWS], sessions = {} } = {}) {
     templatesDir,
     home: "/h",
     retryDelayMs: 0,
-    isGitRepo: async () => true,
     log: { warn: () => {} },
     editConfig: async () => ({ ok: true, changed: false }),
     reload: async () => ((w.reloads += 1), { ok: true }),
@@ -304,8 +297,6 @@ async function chatWorld({ rows = [MINE, ...ROWS], sessions = {} } = {}) {
     delegate: { loadRecordsStrict: async () => [] },
     tmux: { listProjects: async () => [] },
     jobSessionState: async (id) => (id === "ses_task" ? "live" : "none"),
-    isCtoSessionStrict: async () => false,
-    isCtoSession: async () => false,
     delegateView: { assertWritable: async () => {} },
     registry: { identify: async (dir) => (dir === "/repo/site" ? { slug: "site" } : null) },
     autonomyPolicy: async () => ({}),
@@ -521,11 +512,7 @@ test("agent_change / agent_propose with draft.sources are refused with the Setti
 // ---- AC-6.1: an existing box converges on update, with no step of the user's ----
 
 test("AC-6.1 / AC-1.1 end to end: on the first boot of this release the store is created, the Architect's sources migrate (private), its key is stripped, every compiled prompt carries them, and a second boot changes nothing", async () => {
-  const base = await mkdtemp(join(tmpdir(), "agents-research-boot-"));
-  const root = join(base, "agents");
-  const templatesDir = join(base, "templates");
-  await mkdir(templatesDir, { recursive: true });
-  for (const t of ["dev", "manta", "architect"]) await cp(join(REAL_TEMPLATES, t), join(templatesDir, t), { recursive: true });
+  const { base, root, templatesDir } = await agentTemplatesBase("agents-research-boot-", REAL_TEMPLATES);
   const reloads = [];
   const boot = () => {
     let engine;
@@ -542,7 +529,6 @@ test("AC-6.1 / AC-1.1 end to end: on the first boot of this release the store is
       templatesDir,
       home: "/h",
       retryDelayMs: 0,
-      isGitRepo: async () => true,
       log: { warn: () => {} },
       editConfig: async () => ({ ok: true, changed: false }),
       reload: async () => (reloads.push(1), { ok: true }),

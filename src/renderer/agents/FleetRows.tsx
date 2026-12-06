@@ -215,6 +215,11 @@ export function EndedRow({
           <span className="line-clamp-2 overflow-hidden break-words">{task.title}</span>
         </button>
         <div className="m-0 mt-[2px] text-label leading-snug text-text-muted">{task.sentence}</div>
+        {task.stillRunning && (
+          <div data-testid="fleet-ended-still-running" className="m-0 mt-[2px] break-words text-label leading-snug text-text-muted">
+            {task.stillRunning}
+          </div>
+        )}
         <div className="mt-1 break-words text-meta leading-[1.6] text-text-muted">
           <span className="inline-flex items-center gap-2 align-middle font-normal">
             <AgentBadge size="sm" agent={{ name: info?.name || fallbackAgentName(task.agentSlug), slug: task.agentSlug, color: info?.color ?? null }} />

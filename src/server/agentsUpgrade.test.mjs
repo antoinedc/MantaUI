@@ -28,7 +28,6 @@ async function box({ level = "tell", policyThrows = false, extra = {}, slug = "d
       root,
       templatesDir,
       home: "/h",
-      isGitRepo: async () => true,
       editConfig: fakeConfigWriter(config),
       reload: async () => ({ ok: true, reloaded: true }),
       log: { warn: () => {} },
