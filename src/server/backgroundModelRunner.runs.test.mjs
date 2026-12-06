@@ -910,3 +910,64 @@ test("preflight: absent → the run refuses with reason unavailable (the gate fa
   assert.equal(oc.calls, 0);
 });
 
+
+// ---------------------------------------------------------------------------
+// dispatchGate — a caller's allowance (call count + deadline) for a batch of runs, taken at the dispatch
+// ---------------------------------------------------------------------------
+
+const gateOf = (calls, remaining = 60_000) => ({ take: () => (calls-- > 0 ? { ok: true } : { ok: false, reason: "count" }), remainingMs: () => remaining });
+
+test("dispatchGate: refused at the dispatch → {ok:false, code:'allowance'}, no model call, no retry, no session", async () => {
+  const oc = countingOc();
+  const out = await runEphemeral({ taskClass: "nano-a", deps: { preflight: allow, oc, engineState: fakeEngineState(), resolveModel: async () => null, dispatchGate: gateOf(0) } });
+  assert.deepEqual(out, { ok: false, code: "allowance", reason: "count", taskClass: "nano-a", tier: "nano" });
+  assert.equal(oc.calls, 0);
+});
+
+test("dispatchGate: every dispatch takes it, the tier-escalation retry included; a retry it refuses is not made", async () => {
+  const oc = countingOc();
+  const run = (n) => runEphemeral({ taskClass: "nano-a", deps: { preflight: allow, oc, engineState: fakeEngineState(), resolveModel: async () => null, validate: async () => false, dispatchGate: gateOf(n) } });
+  await run(2);
+  assert.equal(oc.calls, 2, "two takes pay for the first attempt and its escalation");
+  oc.calls = 0;
+  const out = await run(1);
+  assert.equal(oc.calls, 1, "the second take was refused: no second dispatch");
+  assert.equal(out.code, "allowance");
+});
+
+test("dispatchGate: the budget refuses first and a refused budget does not use the allowance", async () => {
+  const oc = countingOc();
+  let taken = 0;
+  const out = await runEphemeral({
+    taskClass: "nano-a",
+    deps: { preflight: async () => ({ ok: false, reason: "cap" }), oc, engineState: fakeEngineState(), resolveModel: async () => null, dispatchGate: { take: () => (taken++, { ok: true }), remainingMs: () => 1000 } },
+  });
+  assert.equal(out.code, "budget");
+  assert.equal(taken, 0);
+});
+
+test("dispatchGate: the wait of a dispatched call is bounded by the time left (shorter than the class's own, never longer), at least one poll", async () => {
+  const seen = [];
+  const oc = { async runEphemeralSession(o) { seen.push({ timeoutMs: o.timeoutMs, maxAttempts: o.maxAttempts }); return { text: "x" }; } };
+  const base = { preflight: allow, oc, engineState: fakeEngineState(), resolveModel: async () => null };
+  await runEphemeral({ taskClass: "agent-learning", deps: { ...base, dispatchGate: gateOf(1, 12_500) } });
+  await runEphemeral({ taskClass: "agent-learning", deps: { ...base, dispatchGate: gateOf(1, 600_000) } });
+  await runEphemeral({ taskClass: "agent-learning", deps: { ...base, dispatchGate: gateOf(1, 0) } });
+  await runEphemeral({ taskClass: "nano-a", deps: { ...base, dispatchGate: gateOf(1, 30_000) } });
+  assert.deepEqual(seen, [
+    { timeoutMs: 12_500, maxAttempts: 12 },
+    { timeoutMs: 90_000, maxAttempts: 90 },
+    { timeoutMs: 0, maxAttempts: 1 },
+    { timeoutMs: 30_000, maxAttempts: 30 },
+  ]);
+});
+
+test("no dispatchGate: the wait is the class's own, as before", async () => {
+  const seen = [];
+  const oc = { async runEphemeralSession(o) { seen.push(o); return { text: "x" }; } };
+  await runEphemeral({ taskClass: "agent-learning", deps: { preflight: allow, oc, engineState: fakeEngineState(), resolveModel: async () => null } });
+  await runEphemeral({ taskClass: "nano-a", deps: { preflight: allow, oc, engineState: fakeEngineState(), resolveModel: async () => null } });
+  assert.equal(seen[0].timeoutMs, 90_000);
+  assert.equal(seen[0].maxAttempts, 90);
+  assert.equal("timeoutMs" in seen[1], false);
+});

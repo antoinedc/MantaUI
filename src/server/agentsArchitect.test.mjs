@@ -1508,20 +1508,67 @@ test("H4: a routine round's update is read by the independent change review (dif
   }
 });
 
+const proposeScoutCreate = (f) =>
+  propose(f, { action: "create", agent: undefined, baseHash: undefined, draft: { name: "Scout", description: "Finds things.", isolation: "none", instructions: "You find things." } });
+
+const settleRound = async (f, r) => {
+  endJob(f, { status: "done" });
+  await f.engine.settleScriptReviews();
+  await f.engine.reconcile();
+  return rec(f, r.change.id);
+};
+
 test("H4: a routine round never adds an agent on its own — a create waits for a click", async () => {
   const f = await reviewedFixture();
   try {
     routineJob(f);
-    const r = await propose(f, { action: "create", agent: undefined, baseHash: undefined, draft: { name: "Scout", description: "Finds things.", isolation: "none", instructions: "You find things." } });
+    const r = await proposeScoutCreate(f);
     assert.equal(r.ok, true, r.error);
-    endJob(f, { status: "done" });
-    await f.engine.settleScriptReviews();
-    await f.engine.reconcile();
-    const got = await rec(f, r.change.id);
+    const got = await settleRound(f, r);
     assert.equal(got.state, "pending");
     assert.equal(got.reason, "routine-create");
   } finally {
     await f.cleanup();
+  }
+});
+
+const checkupJob = (f) => {
+  f.w.jobs = [{ ...f.w.jobs[0], architect: { rootJobId: "job1", attempt: 1, mode: "checkup" } }];
+};
+
+test("the weekly check-up's proposals wait for a click at every level, even after a clean change review; an update and a create alike", async () => {
+  for (const kind of ["update", "create"]) {
+    const f = await reviewedFixture(); // the user's level is Auto
+    try {
+      checkupJob(f);
+      const r =
+        kind === "update"
+          ? await propose(f, {})
+          : await proposeScoutCreate(f);
+      assert.equal(r.ok, true, r.error);
+      const got = await settleRound(f, r);
+      assert.equal(got.state, "pending", `${kind}: ${got.error}`);
+      assert.equal(got.needsClick, true);
+      assert.equal(got.reason, "checkup");
+      assert.equal(got.mode, "checkup");
+      // the card tells the user why, and the lead's outcome sentence says it is waiting for a click because of the check-up
+      assert.match(describeProposalOutcome(got), /waiting for your click on the card \(reason: .*weekly check-up/);
+    } finally {
+      await f.cleanup();
+    }
+  }
+  // the user's click applies it
+  const g = await reviewedFixture();
+  try {
+    checkupJob(g);
+    const r = await propose(g, {});
+    endJob(g, { status: "done" });
+    await g.engine.settleScriptReviews();
+    await g.engine.reconcile();
+    const applied = await g.engine.apply(r.change.id);
+    assert.equal(applied.state, "applied", applied.error);
+  } finally {
+    await g.cleanup();
   }
 });
 
@@ -2610,9 +2657,9 @@ test("the Architect's outcome says 'No change was proposed' when a finished task
   }
 });
 
-test("an Architect round is stamped build, plan, routine or unknown — nothing else", async () => {
+test("an Architect round is stamped build, plan, routine, checkup or unknown — nothing else", async () => {
   const { architectModeOf } = await import("./delegate.mjs");
-  for (const mode of ["build", "plan", "routine"]) assert.equal(architectModeOf(mode), mode);
+  for (const mode of ["build", "plan", "routine", "checkup"]) assert.equal(architectModeOf(mode), mode);
   for (const mode of ["whatever", undefined, null, 7, "Routine"]) assert.equal(architectModeOf(mode), "unknown");
 });
 

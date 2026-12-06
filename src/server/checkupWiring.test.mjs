@@ -35,3 +35,32 @@ test("the routines engine is given the check-up hooks, each forwarding to the ag
     assert.match(fn.body.getText(source), new RegExp(`^agentsEngine\\.${name}\\(`), `agents.${name} forwards to agentsEngine.${name}`);
   }
 });
+
+// The conversation summaries reach the check-up's fact sheet only if index.mjs gives the agents engine the summariser, and the summariser only
+// stays private if it is built over the scanner and the budgeted learning class (a new work type would add a Settings row; a missing scanner would read raw text).
+function callArgument(name) {
+  let arg = null;
+  const visit = (node) => {
+    if (ts.isCallExpression(node) && node.expression.getText(source) === name) {
+      const a = node.arguments[0];
+      if (a && ts.isObjectLiteralExpression(a)) arg = a;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return arg;
+}
+
+test("the agents engine is given the conversation summariser, built over the secret scanner and the budgeted agent-learning class", () => {
+  const engine = callArgument("createAgentsEngine");
+  assert.ok(engine, "createAgentsEngine({ … }) must exist in index.mjs");
+  assert.ok(engine.properties.some((p) => p.name?.getText(source) === "checkupSummaries"), "createAgentsEngine gets checkupSummaries");
+  const summaries = callArgument("createCheckupSummaries");
+  assert.ok(summaries, "createCheckupSummaries({ … }) must exist in index.mjs");
+  const text = summaries.getText(source);
+  assert.match(text, /scanner: trialScanner/, "the raw text is cleaned by the one secret scanner");
+  assert.match(text, /ask: askThroughRunner\(knowledgeRunner\)/, "the call goes through the budgeted runner, with the check-up's dispatch gate");
+  for (const dep of ["listSessions", "listMessages", "isUserAuthored", "listJobs", "successorOf", "chainOf", "homeOf", "store"]) {
+    assert.ok(summaries.properties.some((p) => p.name?.getText(source) === dep), `${dep} is wired`);
+  }
+});

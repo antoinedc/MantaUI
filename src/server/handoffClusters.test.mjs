@@ -217,6 +217,21 @@ describe("facts for the team check-up", () => {
     assert.deepEqual(facts.map((f) => [f.label, f.last30]), [["bump dependency", 3]]);
   });
 
+  test("a one-off wider lookback counts older handoffs too, for that call only: the default call still stops at 30 days", async () => {
+    const b = box({ labels: { A: "fix flaky test", B: "fix flaky test", C: "fix flaky test", D: "fix flaky test" } });
+    await handoff(b, "A"); // 36 days old by the end: past any lookback
+    b.w.clock += 3 * DAY;
+    await handoff(b, "B"); // 33 days old
+    await handoff(b, "C"); // 33 days old
+    b.w.clock += 33 * DAY;
+    await handoff(b, "D"); // today
+    assert.deepEqual(await b.engine.facts(), [], "one in the last 30 days: not repeated work");
+    const wide = await b.engine.facts({ windowDays: 35 });
+    assert.deepEqual(wide, [{ label: "fix flaky test", last7: 1, last30: 1, lastWindow: 3, agents: ["dev"] }]);
+    assert.deepEqual(await b.engine.facts(), [], "the next plain call is back to 30 days");
+    assert.deepEqual(await b.engine.facts({ windowDays: 28 }), [], "a lookback under 30 days never narrows the 30");
+  });
+
   test("a dismissed kind is left out", async () => {
     const b = box();
     await handoff(b, "Release notes for v1");

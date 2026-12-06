@@ -175,14 +175,17 @@ export function createHandoffClusters(deps) {
    * The repeated kinds of work, for the check-up's fact sheet: every kind seen at least `FACTS_MIN_COUNT` times in the last 30 days, most
    * frequent first, as `{ label, last7, last30, agents }` (no brief text). A dismissed kind is left out. Throws when a saved file can't be read; the caller leaves
    * this fact out of the sheet, as it does any source that fails.
+   * `windowDays` (a one-off manual check-up, 31 to 35) widens the window for that call: a kind is counted over it, and each entry says how many
+   * fell inside it as `lastWindow`. Without it, or with 30 or less, nothing changes.
    */
-  async function facts() {
+  async function facts({ windowDays } = {}) {
     const { doc, supp } = await loadBoth();
     const at = now();
+    const days = Number.isInteger(windowDays) && windowDays > 30 ? windowDays : 30;
     const dismissed = new Set(supp.entries.map((e) => e.key));
     const groups = new Map();
     for (const it of doc.items) {
-      if (dismissed.has(it.key) || at - ms(it.at) > 30 * DAY || ms(it.at) > at) continue;
+      if (dismissed.has(it.key) || at - ms(it.at) > days * DAY || ms(it.at) > at) continue;
       const g = groups.get(it.key) ?? { label: doc.clusters[it.key]?.label ?? it.label, items: [] };
       g.items.push(it);
       groups.set(it.key, g);
@@ -194,7 +197,8 @@ export function createHandoffClusters(deps) {
     return repeated.map((g) => ({
       label: g.label,
       last7: g.items.filter((i) => at - ms(i.at) <= 7 * DAY).length,
-      last30: g.items.length,
+      last30: g.items.filter((i) => at - ms(i.at) <= 30 * DAY).length,
+      ...(days > 30 ? { lastWindow: g.items.length } : {}),
       agents: [...new Set(g.items.map((i) => (isStr(i.agent) ? i.agent : "dev")))].sort(),
     }));
   }

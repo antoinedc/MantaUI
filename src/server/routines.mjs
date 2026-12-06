@@ -28,6 +28,7 @@ import { startPoller } from "./startPoller.mjs";
 import { withInternalMarker } from "./internalSessionMarker.mjs";
 import { permissionKeysFor, mintSessionId } from "./delegate.mjs";
 import { buildReport, bytesOf, instructionFiles } from "./contextReport.mjs";
+import { checkLookbackDays } from "./checkupSummaries.mjs";
 import { checkoutState, hasNothingToBranchFrom } from "./gitState.mjs";
 import { deriveProjectName, slugifyProjectName, uniqueSessionName } from "../shared/projectName.mjs";
 import { firstCronMatchAtOrAfter, validateCron as validateFollowupCron } from "./schedule.mjs";
@@ -1309,17 +1310,31 @@ export function createRoutinesEngine(deps) {
   }
 
   // ---- running ---------------------------------------------------------------
-  async function runNow(id, { trigger = "manual" } = {}) {
+  /**
+   * `windowDays` (7 to 35) is for the team check-up only, and only a run started here carries it: a one-off first check-up that reads further
+   * back than the scheduled week. The schedule never sets it. A wrong value, another kind of routine, or a run already waiting (which would
+   * keep its own window) is refused with a sentence, never ignored.
+   */
+  async function runNow(id, { trigger = "manual", windowDays } = {}) {
+    let lookback = null;
+    try {
+      lookback = checkLookbackDays(windowDays);
+    } catch (e) {
+      throw bad(e.message);
+    }
     const projs = await projects();
     const out = await txn(async (store, touch) => {
       const routine = store.routines.find((r) => r.id === id);
       if (!routine) throw bad("That routine no longer exists.", 404);
       if (routine.destination?.type === "session") throw bad("This routine runs inside a chat. Move it back to Routines to run it here.", 409);
+      if (lookback !== null && routine.kind !== CHECKUP_KIND) throw bad("Only the team check-up takes a lookback.");
       const queued = store.runs.find((r) => r.routineId === id && r.status === "queued");
+      if (queued && lookback !== null) throw bad("A check-up is already waiting to run; let it start, then ask for the wider one.", 409);
       if (queued) return { run: clone(queued), alreadyQueued: true };
       const t = now();
       const behind = [...new Set(store.runs.filter((r) => r.status === "running").map((r) => r.routineName))];
       const run = makeRun(store, routine, trigger, t, { projectName: projectNameFor(projs, routine), queuedBehind: behind });
+      if (lookback !== null) run.windowDays = lookback;
       touch({ routineId: id, runId: run.id });
       return { run: clone(run), alreadyQueued: false };
     });
@@ -1617,7 +1632,7 @@ export function createRoutinesEngine(deps) {
       if (typeof (checkup ? agents?.checkup : agents?.refresh) !== "function") throw new Error(checkup ? "The team check-up isn't available on this box yet." : "Refreshing agents isn't available on this box yet.");
       await createRunSession(run, routine, { access: "read" });
       sessionCreated = true;
-      const ctx = { runId: run.id, runSessionId: run.sessionID };
+      const ctx = { runId: run.id, runSessionId: run.sessionID, ...(checkup && run.windowDays !== undefined ? { windowDays: run.windowDays } : {}) };
       const started = checkup ? await agents.checkup(ctx) : await agents.refresh(routine.agentSlug, ctx);
       const jobId = typeof started?.jobId === "string" ? started.jobId : "";
       if (!jobId) throw new Error(checkup ? "The check-up task didn't start." : "The refresh task didn't start.");

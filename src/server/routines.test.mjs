@@ -2666,6 +2666,46 @@ test("check-up: the run creates a headless session with no prompt and starts the
   assert.equal(w.created[0].metadata.manta.routineId, routine.id);
 });
 
+test("check-up: a manual run may carry a lookback of 7 to 35 days to the check-up, for that run only; the scheduled run and a plain manual run carry none", async () => {
+  const { w, routine } = await checkupWorld();
+  const manual = await w.engine.runNow(routine.id, { windowDays: 35 });
+  await w.engine.drain();
+  assert.equal(manual.run.windowDays, 35, "the run says what it was asked");
+  assert.deepEqual(w.checkupCalls, [{ runId: manual.run.id, runSessionId: w.run(manual.run.id).sessionID, windowDays: 35 }]);
+  await w.engine.settleFromJob({ id: w.run(manual.run.id).jobId, status: "done", result: "Done." });
+
+  const plain = await w.engine.runNow(routine.id);
+  await w.engine.drain();
+  assert.equal(plain.run.windowDays, undefined);
+  assert.deepEqual(w.checkupCalls[1], { runId: plain.run.id, runSessionId: w.run(plain.run.id).sessionID }, "no lookback key at all");
+  await w.engine.settleFromJob({ id: w.run(plain.run.id).jobId, status: "done", result: "Done." });
+
+  await w.tickAt(at(9, 0, 10)); // the schedule fires: it never reads a wider window
+  const scheduled = w.runs(routine.id).find((r) => r.trigger === "scheduled");
+  assert.ok(scheduled, "the scheduled run started");
+  assert.equal(scheduled.windowDays, undefined);
+  assert.deepEqual(w.checkupCalls[2], { runId: scheduled.id, runSessionId: scheduled.sessionID });
+});
+
+test("check-up: a lookback outside 7 to 35 days, a lookback on any other routine, and one asked of a run already waiting are refused with a sentence and start nothing", async () => {
+  const { w, routine } = await checkupWorld();
+  for (const windowDays of [6, 36, 12.5, "28", null]) await assert.rejects(w.engine.runNow(routine.id, { windowDays }), /whole number of days from 7 to 35/, String(windowDays));
+  assert.equal(w.runs(routine.id).length, 0);
+  const ordinary = await w.make({ name: "Ordinary" });
+  await assert.rejects(w.engine.runNow(ordinary.id, { windowDays: 28 }), /only the team check-up/i);
+  assert.equal(w.runs(ordinary.id).length, 0);
+
+  const busy = await checkupWorld({ concurrency: 1 });
+  await busy.w.engine.runNow(busy.routine.id); // takes the one slot
+  await busy.w.engine.drain();
+  const waiting = await busy.w.engine.runNow(busy.routine.id);
+  assert.equal(waiting.run.status, "queued");
+  await assert.rejects(busy.w.engine.runNow(busy.routine.id, { windowDays: 28 }), /already waiting/i);
+  assert.equal(busy.w.runs(busy.routine.id).length, 2, "no third run, and the waiting one is untouched");
+  assert.equal(busy.w.run(waiting.run.id).windowDays, undefined);
+  assert.deepEqual(busy.w.checkupCalls.map((c) => c.windowDays), [undefined]);
+});
+
 test("check-up: a refused task fails the run with that sentence; the 30-minute timeout never ends a run that has a task", async () => {
   const { w, routine } = await checkupWorld();
   w.refreshFail = "The Architect isn't available";

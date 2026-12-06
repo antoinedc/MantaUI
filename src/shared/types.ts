@@ -3166,7 +3166,7 @@ export interface AgentChange {
   callID: string;
   state: AgentChangeState;
   needsClick: boolean;
-  reason: "ask" | "lead" | "isolation" | "core" | "unfinished" | "plan" | "script-flagged" | "script-unchecked" | "change-flagged" | "change-unchecked" | "routine-create" | null;
+  reason: "ask" | "lead" | "isolation" | "core" | "unfinished" | "plan" | "script-flagged" | "script-unchecked" | "change-flagged" | "change-unchecked" | "routine-create" | "checkup" | null;
   before: string | null;
   after: string;
   createdAt: number;
@@ -3175,7 +3175,7 @@ export interface AgentChange {
   // Phase 5A. Records written before 5A read as origin {kind:"chat"}, mode null, releasedAt = createdAt,
   // decidedBy null, summary null, empty arrays.
   origin: AgentChangeOrigin;
-  mode: "build" | "plan" | "routine" | "unknown" | null;
+  mode: "build" | "plan" | "routine" | "checkup" | "unknown" | null;
   releasedAt: number | null;
   decidedBy: "auto" | "click" | null;
   summary: string | null;

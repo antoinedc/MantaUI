@@ -280,7 +280,7 @@ test("agents.checkup: starts the Architect's routine round under the run's headl
     assert.equal(input.agent, "agent-architect");
     assert.equal(input.targetProject, AGENTS_TMUX_SESSION);
     assert.equal(input.deliverResult, false);
-    assert.deepEqual(input.architect, { mode: "routine" });
+    assert.deepEqual(input.architect, { mode: "checkup" }, "the weekly check-up only suggests: its round is stamped so what it proposes waits for a click");
     assert.equal(input.specialist, true);
     assert.equal(input.isolation, "none");
     assert.match(input.prompt, /Check the team: propose only changes the facts and your research support \(max 3\)/);
@@ -369,8 +369,10 @@ test("no brief text reaches the check-up's prompt, not a credential, not a white
   assert.deepEqual(Object.keys((await counter.facts())[0]).sort(), ["agents", "label", "last30", "last7"]);
   const prompt = await checkupPrompt(counter);
   for (const piece of [TOKEN, TOKEN.slice(0, 16), PASSPHRASE, "correct", "horse", "battery", "staple", "Halvorsen", "vault", "merged pull requests"]) {
-    assert.ok(!prompt.includes(piece), `not in the prompt: ${piece}`);
-    assert.ok(!stored().includes(piece), `not in the store: ${piece}`);
+    // a single word is matched as a word: the check-up's own instruction now says "correction" (the summaries' corrections)
+    const found = (text) => (/^\w+$/.test(piece) ? new RegExp(`\\b${piece}\\b`).test(text) : text.includes(piece));
+    assert.ok(!found(prompt), `not in the prompt: ${piece}`);
+    assert.ok(!found(stored()), `not in the store: ${piece}`);
   }
   assert.doesNotMatch(prompt, /"briefs"/);
   assert.match(prompt, /"label": "write release notes"/);
