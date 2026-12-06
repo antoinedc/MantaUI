@@ -903,6 +903,9 @@ const routinesEngine = createRoutinesEngine({
     routineAgent: async (slug, directory) => agentsEngine.routineAgent(slug, directory),
     // Agent screens §5.4: the monthly refresh runs as a delegate task started by the agents engine; the same wrappers (read at call time)
     refresh: async (slug, ctx) => agentsEngine.refresh(slug, ctx),
+    // the weekly team check-up ("fleet-checkup"): the Architect's round over the fact sheet, and the highlights the run's report opens with
+    checkup: async (ctx) => agentsEngine.checkup(ctx),
+    checkupHighlights: async (jobId) => agentsEngine.checkupHighlights(jobId),
     changesForJob: async (jobId) => agentsEngine.changesForJob(jobId),
     outcomeLinesForJob: async (jobId) => agentsEngine.outcomeLinesForJob(jobId),
   },
