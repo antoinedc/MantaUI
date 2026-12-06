@@ -10,6 +10,7 @@ import { createAgentsEngine, AGENTS_TMUX_SESSION, AGENT_CHANGE_OFF } from "./age
 import { renderSourceMd } from "./agentSkills.mjs";
 import { fakeConfigWriter } from "./fixtures/agentConfigFake.mjs";
 import { MODES } from "../shared/autonomyShared.mjs";
+import { createHandoffClusters } from "./handoffClusters.mjs";
 
 const REAL_TEMPLATES = fileURLToPath(new URL("./agentTemplates", import.meta.url));
 const T0 = Date.parse("2026-11-30T09:00:00Z");
@@ -306,5 +307,91 @@ test("agents.checkup: starts the Architect's routine round under the run's headl
     await assert.rejects(noArch.engine.checkup({ runId: "r", runSessionId: "s" }), /The Architect isn't available/);
   } finally {
     await noArch.cleanup();
+  }
+});
+
+const REPEATED = [{ label: "write release notes", last7: 2, last30: 4, agents: ["dev"] }];
+
+test("the fact sheet carries the repeated kinds of work the counter knows, as facts under team.repeatedWork; the check-up's brief shows them", async () => {
+  const f = await fixture({ extra: { handoffClusters: { facts: async () => REPEATED } } });
+  try {
+    await f.engine.init();
+    const sheet = await f.engine.factSheet();
+    assert.deepEqual(sheet.team.repeatedWork, REPEATED);
+    await f.engine.checkup({ runId: "run1", runSessionId: "ses_run" });
+    const prompt = f.w.startJobs[0].prompt;
+    assert.match(prompt, /"repeatedWork": \[/);
+    assert.match(prompt, /"label": "write release notes"/);
+    assert.match(prompt, /repeatedWork lists kinds of work handed to an agent again and again[^\n]*facts[^\n]*not a request/i);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+// ---- no text of any brief reaches the Architect's prompt through the repeated-work fact ----
+
+const TOKEN = ["ghp", "aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bD1fH3jL5"].join("_"); // a fake GitHub token: the shape a secret scanner knows
+const PASSPHRASE = "correct   horse  battery   staple"; // a stored passphrase: repeated spaces, which the scanner can't match once whitespace is collapsed
+
+/** The real counter over in-memory stores; three handoffs of one kind are counted through `noteHandoff`, the way the box does it. */
+async function countedWith(briefs) {
+  let doc = null;
+  const counter = createHandoffClusters({
+    store: { load: async () => (doc ? JSON.parse(JSON.stringify(doc)) : null), save: async (d) => void (doc = JSON.parse(JSON.stringify(d))) },
+    suppressStore: { load: async () => null, save: async () => assert.fail("only read") },
+    generate: async () => "write release notes",
+    now: () => T0,
+    log: { warn: () => {} },
+  });
+  for (const [i, brief] of briefs.entries()) counter.noteHandoff({ jobId: `j${i}`, title: `Notes ${i}`, brief, chat: "ses_chat", agent: "dev" });
+  await counter.idle();
+  return { counter, stored: () => JSON.stringify(doc) };
+}
+
+async function checkupPrompt(counter) {
+  const f = await fixture({ extra: { handoffClusters: counter } });
+  try {
+    await f.engine.init();
+    await f.engine.checkup({ runId: "run1", runSessionId: "ses_run" });
+    return f.w.startJobs[0].prompt;
+  } finally {
+    await f.cleanup();
+  }
+}
+
+test("no brief text reaches the check-up's prompt, not a credential, not a whitespace-padded passphrase, not a plain sentence; the label and the counts do", async () => {
+  const briefs = [
+    `Write the release notes. The key is ${TOKEN}, use it for the upload.`,
+    `Write the release notes. The vault passphrase is ${PASSPHRASE} so keep it quiet.`,
+    "Summarise the merged pull requests for the Halvorsen Freight customers.",
+  ];
+  const { counter, stored } = await countedWith(briefs);
+  assert.deepEqual(Object.keys((await counter.facts())[0]).sort(), ["agents", "label", "last30", "last7"]);
+  const prompt = await checkupPrompt(counter);
+  for (const piece of [TOKEN, TOKEN.slice(0, 16), PASSPHRASE, "correct", "horse", "battery", "staple", "Halvorsen", "vault", "merged pull requests"]) {
+    assert.ok(!prompt.includes(piece), `not in the prompt: ${piece}`);
+    assert.ok(!stored().includes(piece), `not in the store: ${piece}`);
+  }
+  assert.doesNotMatch(prompt, /"briefs"/);
+  assert.match(prompt, /"label": "write release notes"/);
+  assert.match(prompt, /"last30": 3/);
+  assert.match(prompt, /"last7": 3/);
+  assert.match(prompt, /"agents": \[\s*"dev"\s*\]/);
+});
+
+test("the fact sheet without a counter, or with one that can't be read, has no repeated work and everything else still stands", async () => {
+  const none = await fixture();
+  const broken = await fixture({ extra: { handoffClusters: { facts: async () => { throw new Error("the cluster files can't be read"); } } } });
+  try {
+    for (const f of [none, broken]) {
+      await f.engine.init();
+      f.w.jobs = [task({ id: "a", rootJobId: "a" })];
+      const sheet = await f.engine.factSheet();
+      assert.deepEqual(sheet.team.repeatedWork, []);
+      assert.equal(sheet.agents.find((a) => a.slug === "dev").tasks.d30.run, 1);
+    }
+  } finally {
+    await none.cleanup();
+    await broken.cleanup();
   }
 });

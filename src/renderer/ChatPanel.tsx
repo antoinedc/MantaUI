@@ -133,9 +133,7 @@ import { PendingApprovalContext } from "./ChatTaskCards";
 import { useTaskQuestions } from "./hooks/useTaskQuestions";
 import { PendingMessagesCard, type PendingCardItem } from "./PendingMessagesCard";
 import { useHandoffPanel } from "./hooks/useHandoffPanel";
-import { useAgentSuggestions } from "./hooks/useAgentSuggestions";
 import { useAgentConversations } from "./agents/useAgentConversations";
-import { SuggestionCard } from "./SuggestionCard";
 import {
   CarriedContextBlock,
   DeletedSessionNotice,
@@ -856,9 +854,6 @@ export function ChatPanel({
   // The nested read-only view of a previous session (and a background job's
   // session) shows history only: no cards, no composer, no session menu.
   const viewOnly = !!jobOwnership || !!readOnlyView;
-  // Manta's "this might deserve an agent" offers for this chat: read from the box on open, on every reconnect and on the bus hint
-  const suggestions = useAgentSuggestions(sessionId, isActive, !viewOnly);
-
 
   // ===== Pending messages (V2 inbox) =====
   // Two client-side adjustments to the box's list, both about messages THIS
@@ -3358,15 +3353,6 @@ export function ChatPanel({
 
   // Server-path handoff cards live in the transcript tail (after the todos), not
   // the pinned stack; memoized on the records so streaming never re-renders them.
-  const suggestionCards = useMemo(
-    () =>
-      suggestions.offers.map((offer) => ({
-        id: offer.id,
-        anchorMessageId: offer.anchorMessageId,
-        node: <SuggestionCard offer={offer} local={suggestions.local[offer.id] ?? null} onAct={(action) => void suggestions.act(offer.id, action)} onVisible={() => suggestions.markSeen(offer.id)} />,
-      })),
-    [suggestions.offers, suggestions.local, suggestions.act, suggestions.markSeen],
-  );
   const handoffCardsNode = useMemo(
     () => (handoff.pinned.length > 0 ? <HandoffTailCards records={handoff.pinned} /> : undefined),
     [handoff.pinned],
@@ -3760,7 +3746,6 @@ export function ChatPanel({
             backgroundCards={backgroundCards}
             handoffCards={handoffCardsNode}
             earlierPart={agentChat && handoff.earlier ? <EarlierPartFold earlier={handoff.earlier} onOpen={handoff.openPrevious} /> : undefined}
-            suggestionCards={suggestionCards}
             scrollerElRef={scrollerElRef}
             followingRef={followingRef}
             onFollowingChange={setFollowing}

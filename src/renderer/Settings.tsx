@@ -481,7 +481,6 @@ export function Settings({
   const uploadCleanupHours = useStore((s) => s.uploadCleanupHours);
   const voiceNoteTtlHours = useStore((s) => s.voiceNoteTtlHours);
   const autoRenameSessions = useStore((s) => s.autoRenameSessions);
-  const agentSuggestions = useStore((s) => s.agentSuggestions);
   const alwaysShowUsage = useStore((s) => s.alwaysShowUsage);
   const optimizerEnabled = useStore((s) => s.optimizerEnabled);
   const theme = useStore((s) => s.theme);
@@ -557,11 +556,10 @@ export function Settings({
       voiceNoteTtlHours,
       theme,
       autoRenameSessions,
-      agentSuggestions,
       alwaysShowUsage,
       optimizerEnabled,
     }),
-    [cacheTtl, groqApiKey, voiceTranscriptionModel, allowAgentPush, downloadsDir, worktreePerSession, worktreeCleanOnClose, uploadCleanupHours, voiceNoteTtlHours, theme, autoRenameSessions, agentSuggestions, alwaysShowUsage, optimizerEnabled],
+    [cacheTtl, groqApiKey, voiceTranscriptionModel, allowAgentPush, downloadsDir, worktreePerSession, worktreeCleanOnClose, uploadCleanupHours, voiceNoteTtlHours, theme, autoRenameSessions, alwaysShowUsage, optimizerEnabled],
   );
 
   const commitKey = async (entry: SettingEntry, nextValue: unknown) => {

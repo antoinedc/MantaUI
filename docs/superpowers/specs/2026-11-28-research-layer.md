@@ -1,4 +1,10 @@
-# Research layer — box-wide sources, search-first for every agent, and "this might deserve an agent"
+# Research layer — box-wide sources, search-first for every agent, and repeated work as a check-up fact
+
+**Revised 2026-12-06 — the in-chat offer is removed.** Manta no longer asks the user "You've asked for X 3 times — want an agent or a
+skill?" (no card, no `agents:suggestion*` channels, no bus kinds, no setting, no offers store). The offer put a decision on the user that
+the Architect should make, and it fired on work Dev already owns. What stays is the background counting (one cheap label call per Dev
+handoff, §6.5); the clusters are now facts in the weekly team check-up's fact sheet (`team.repeatedWork`, US4), and the Architect decides
+from them (often "no change: Dev already owns it"). The offer, its answers, the caps and the card are taken out of this spec below.
 
 Status: spec, 2026-11-28, revised after review of PR #1779 (migration parses against the old id set and forces private;
 durable suggestion offers with read/ack contracts; similarity fixture with recall and tuned threshold; no private material in
@@ -7,7 +13,7 @@ plugin's blocking `execute.before` hook (proof gates release, routed fallback sp
 accept; fourth round (slice 4): the repeated-work counter names the kind of work with one cheap model call per handoff to Dev (word overlap and local embeddings both failed the fixture). Owner: Antoine. Builds on `2026-11-24-research-library.md` (the library, the research tools of every
 specialist task), `2026-11-24-agents-phase5-builder.md` §4.3a (the Architect's extra sources), `2026-11-27-architect-v2.md`
 (the Architect's rounds) and `2026-11-28-agent-profile-redesign.md` (profile, settings through the change flow).
-Out of scope here: the screens (the Product Designer does the Settings page, the profile line and the suggestion line next),
+Out of scope here: the screens (the Product Designer does the Settings page and the profile line next),
 the exact wording of the two rules (the Architect writes it), and the implementation.
 
 ## 1. Problem
@@ -37,7 +43,6 @@ box):
   existed goes down versus the 30 days before release (the library-hit rate, `research_library_find` returning a fresh entry,
   goes up).
 - **Sources are used**: at least one user-added source (Bookface here) is searched by an agent other than the Architect.
-- **Suggestions are wanted, not noise**: of the agent-or-skill suggestions shown, < 50 % are dismissed with "don't ask again".
 
 ## 2. Appetite
 
@@ -58,14 +63,14 @@ themselves; bundling a browser-driven scraping tool; new built-in agents.
 5. **Search-first rule** in the server-built base instructions every agent gets, in tasks and in chats (Manta's own
    `agent.md` unchanged).
 6. **Agent profile**: one read-only line — the sources the agent searches and the library size.
-7. **Agent-or-skill suggestion**: the server names the kind of work of each handoff to Dev with one cheap background call; after 3 of a kind Manta offers a
-   dedicated agent or a skill, once; the user can accept, defer or say never for that kind.
+7. **Repeated work as a check-up fact**: the server names the kind of work of each handoff to Dev with one cheap background call; the clusters
+   (label, count in 7 and 30 days, which agent; no brief text at all) go into the weekly team check-up's fact sheet. Nothing is offered to the user.
 8. **No bundled skill** by default (§8: agent-reach evaluated and rejected as a default).
 9. Existing boxes converge on update with no manual step; built-ins stay Manta, Dev, the Architect.
 
 **Out (no-gos)**
 - Visual design of the three surfaces (Product Designer).
-- The exact text of the search-first rule and of the suggestion prompt (the Architect writes and trials them; §6.4).
+- The exact text of the search-first rule (the Architect writes and trials it; §6.4).
 - Agents adding sources from a chat ("add Bookface for me"): Manta points the user to Settings. Follow-up.
 - Per-agent source lists or per-agent overrides (sources are box-wide; decision 1).
 - A library browser, purge or edit screen (the profile's existing Research tab stays as is).
@@ -191,25 +196,11 @@ how old they are; when the question is a matter of taste, it says so instead of 
 - AC-3.5 Given a search was made, When the agent learned something durable, Then it saved it with `research_library_save` with a
   shelf life (existing rule; checked in the same evaluation: ≥ 80 % of runs that searched saved an entry).
 
-### US4 (P2) — Manta notices repeated work and offers an agent or a skill
-*As a user who keeps asking for the same kind of job, Manta suggests once, in one line, that a dedicated agent (or a skill) would
-do it better; I can say yes, later, or never for that kind of work.*
+### US4 (P2) — Manta counts repeated work; the weekly team check-up decides what to do about it
+*As a user who keeps asking for the same kind of job, I am not asked anything: the Architect's weekly check-up sees which kinds of work
+come up again and again, who handled them, and decides in the background whether a change is worth proposing (it goes through the normal
+release levels).* (Replaces the in-chat offer, removed 2026-12-06: AC-4.1, 4.3, 4.3b, 4.4, 4.5 and 4.6 went with it.)
 
-- AC-4.1 Given three handoffs to Dev within 30 days whose briefs are similar (§6.5), When the third one is accepted, Then an
-  offer is created for that cluster in that chat (wording: "You've asked for <kind> 3 times — want a dedicated agent?" or, when
-  the check says no own rules/tools/independence are needed, "… — want a skill for it?"), and it is shown under Manta's message
-  until the user answers it. "Shown once" means: ONE offer per cluster at a time, rendered from the durable offer record (never
-  only from a live event), and never re-offered after an answer except as AC-4.4 allows. Testable through:
-  - **Reconnect**: the `agentSuggestion` event is dropped (client disconnected when it fired); When the client reconnects (the
-    `resync` path), Then `agents:suggestions` returns the offer and the card renders; no second offer is created.
-  - **Closed desktop**: the offer is created while no client is connected (e.g., a handoff from a scheduled turn); When the
-    desktop opens that chat days later, Then the card renders from `agents:suggestions`.
-  - **Acknowledge**: When the card has rendered, the client calls `agents:suggestion-seen`; Then `seenAt` is stored durably;
-    a reload renders the same card again (still unanswered), never a new offer.
-  - **Two clients**: both render it; the first answer wins; the second answer gets `{ ok: true, already: "<state>" }` and both
-    cards show the resolved state.
-  - **Never rendered**: an offer with no `seenAt` after 7 days is withdrawn (card never appears), the cluster goes back to
-    `open`, and the next similar handoff may offer it again; it doesn't count as a "Not now".
 - AC-4.2 Kind of work, on the labelled fixture of §6.5 (`src/server/fixtures/briefSimilarity.json`, 60 pairs, unchanged), judged by
   whether the two briefs of a pair get the same label (`sameKind`): precision ≥ 0.90 and recall ≥ 0.60 over all pairs and no hard
   negative (same template headings, different work — e.g., "fix the upload test" vs "write release notes") given the same label,
@@ -217,47 +208,26 @@ do it better; I can say yes, later, or never for that kind of work.*
   ten templated pairs and the labeller is a model). The labels are recorded from a live model (`src/server/fixtures/briefLabels.json`,
   ≥ 2 passes over every brief) and replayed by the test, with no network; `scripts/research/label-fixture.mjs` re-records them.
 - AC-4.2b End to end: Given three accepted Dev handoffs with similar briefs worded differently (injected fakes through
-  `agents.handoff`), Then exactly one offer is created, with exactly three labelling calls (one per handoff) and one check call; a
-  fourth similar handoff makes one more labelling call and creates no second offer and no check call; three dissimilar handoffs
-  create none.
-- AC-4.3 Given a suggestion, When the user picks "Make an agent" (the design's name for the action: decision A of `docs/screens/research/decisions.md`), Then a user message is posted in that chat ("Yes — build a
-  dedicated agent for <kind>. Earlier briefs: …") and Manta hands it to the Architect through the normal handoff; the cluster
-  becomes `accepted`. "Make a skill" does the same with the skill wording. No agent or skill is created by the suggestion itself.
-- AC-4.3b Accepting is safe to retry (§6.5 "Accepting"). Tests, each with injected fakes for the store and opencode:
-  - **Crash after the state write, before the post**: the act call writes `accept: {state: "posting", messageId}` and the process
-    dies (injected throw) before the prompt is sent. On the next boot — and, separately, on the next `agents:suggestions` read for
-    that chat — recovery finds no message with that id in the session, posts it once with that id, and marks it `posted`. Exactly
-    one user message exists afterwards; the cluster is `accepted`.
-  - **Crash after the post, before marking done**: recovery finds the message with that id already in the session, marks the
-    offer `posted` and posts nothing.
-  - **RPC retried**: the same `agents:suggestion-act` sent twice (sequentially, and concurrently) → one message posted; the
-    second call returns `{ ok: true, already: "agent", posted: <the same messageId> }`.
-  - **Post fails** (opencode down): the offer stays `posting`, the card says it is sending; the sweep retries (at most 5
-    attempts, back-off 30 s → 8 min); after the 5th it is `failed`, the card offers Retry, and Retry posts once with the SAME id.
-  - **Busy chat**: the post uses `delivery: "queue"` so it never steers a running turn, and recovery still finds it by id.
-  - **Other answers** ("Not now", "Don't ask again") post nothing and are a single state write.
-- AC-4.4 Given "Not now", Then that cluster is not offered again until 3 more similar handoffs; after a second "Not now" it is
-  never offered again. Given "Don't ask again for this", Then the cluster's label goes into the suppression set (§6.1), and
-  a later brief given that label is never offered — also after the cluster itself has aged out of the 500-item / 90-day history.
-  Test: dismiss a cluster, push 600 unrelated handoffs and 100 days of time through the store, then 3 briefs similar to the
-  dismissed kind → no offer.
-- AC-4.5 Given any number of clusters, Then at most one offer is created per chat per day and at most three per box per week
-  (counted when the offer is created, so an unrendered offer still uses its slot until it is withdrawn).
-- AC-4.6 Given Settings → Agents → "Suggest agents for repeated work" off (default on),
-  Then no suggestion is created; counting continues (so turning it on later works on recent history).
-- AC-4.7 Given a user explicitly asks Manta for an agent, Then Manta hands it to the Architect as today; no suggestion is involved.
+  `agents.handoff`), Then exactly three labelling calls are made (one per handoff), and the check-up's fact sheet lists ONE kind with
+  its count, and no brief text. Nothing is created, posted or shown to the user.
+- AC-4.7 Given a user explicitly asks Manta for an agent, Then Manta hands it to the Architect as today.
 - AC-4.8 Given a handoff to Dev, Then exactly one small, cheap model call is made for it: the labelling call (§6.5), the
   session-less one-shot that auto-rename uses, on the Summary model, else the chat's own. It runs in the background after the
   handoff has started — the handoff never waits for it and never fails because of it — and a failed or unparseable answer just
-  means that handoff isn't counted. No other model call is made per handoff (no embeddings, no second call). One more small call
-  (the same writer) is made when an offer is created: the label for the user and the agent-or-skill check. If it fails, no
-  suggestion is shown and the cluster stays `due` for the next similar handoff.
-- AC-4.9 Given the suggestions store and the suppression set, Then they hold no brief text: only job ids, the short kind-of-work
-  labels (a verb and a kind, never the brief), counts and states. Enforced on the server, not trusted to the model: a label (and an
-  offer's label and reason) is validated before it is stored or shown (§6.5 "What a label may be made of"); an injected answer such as
-  "Secret customer Acme contract" is rejected, the handoff isn't counted or the offer isn't made, and no private word reaches a store.
-- AC-4.10 Given either saved suggestions file (the offers and counter file, the dismissals file) can't be read or parsed, Then the suggestion feature
-  does nothing (no labelling, no offers, no actions) and logs one line; a file that was never written is a first use.
+  means that handoff isn't counted. No other model call is made for it, and none for the facts.
+- AC-4.9 Given the clusters store and the dismissals set, Then they hold no brief text: only job ids, the short kind-of-work
+  labels (a verb and a kind, never the brief), counts and the agent. Enforced on the server, not trusted to the model: a label is
+  validated before it is stored (§6.5 "What a label may be made of"); an injected answer such as "Secret customer Acme contract" is
+  rejected, the handoff isn't counted, and no private word reaches a store. The fact sheet carries no brief text at all (decided
+  2026-12-06: an excerpt that went through redaction still leaked a whitespace-padded passphrase): nothing reads a brief back at check-up time.
+- AC-4.10 Given either saved file (the counter file, the dismissals file) can't be read or parsed, Then the counter does nothing (no
+  labelling, no facts) and logs one line; the check-up's fact sheet leaves that one fact out like any source that fails. A file that
+  was never written is a first use.
+- AC-4.11 Given the weekly check-up runs, Then its fact sheet carries `team.repeatedWork`: every kind seen at least twice in the last
+  30 days, most frequent first (at most 8), each `{ label, last7, last30, agents }` (no brief text). A kind the user dismissed earlier ("Don't ask again", from the removed offer) is left out. Facts only: the
+  Architect decides, and often proposes nothing because the work is already owned.
+- AC-4.12 Given an existing box, Then offers already stored are never shown or read (the next write of the counter file drops them),
+  and the old `agentSuggestions` setting is ignored; nothing needs doing by the user.
 
 ### US5 (P2) — The profile says what the agent searches
 - AC-5.1 Given any agent's profile, Then one read-only line shows the enabled sources in priority order (private ones marked) and
@@ -268,7 +238,7 @@ do it better; I can say yes, later, or never for that kind of work.*
 ### US6 (P3) — Convergence on update
 - AC-6.1 Given an existing box updated through `self-update.sh`, Then on the first manta-server start: the sources store is
   created with defaults, the Architect's sources are migrated (US1), every agent is recompiled with the base block, and the
-  suggestions store starts empty — with no user action and no opencode restart (a config reload at most).
+  counter store starts empty — with no user action and no opencode restart (a config reload at most).
 - AC-6.2 Given a box with user agents named Product Manager, Designer, Reviewer, Then they are untouched and not marked built-in;
   `agentTemplates/` still holds exactly `manta`, `dev`, `architect`.
 
@@ -298,14 +268,9 @@ do it better; I can say yes, later, or never for that kind of work.*
   enabled, after the user's sources, unless the user had already turned off a source with that id.
 - **FR-012** Per-source rate limits are enforced box-wide (§10) and a source's own backoff/quota signals are honoured.
 - **FR-013** Every accepted new task for Dev (a lead's handoff, or a task Dev starts from its own conversation) is labelled with
-  its kind of work by one cheap one-shot call in the background; tasks with the same label are one cluster; a cluster of 3 within
-  30 days, completed by a led chat's handoff, becomes due for a suggestion.
-- **FR-014** A due suggestion is checked by one model call (label ≤ 6 words; verdict `agent` | `skill` with a one-line why) and
-  becomes a durable offer in the chat that triggered it, with four actions (build an agent, make a skill, not now, don't ask
-  again). Clients render offers from a read contract on chat load and on reconnect, acknowledge rendering, and the offer stays
-  until answered (or is withdrawn unrendered after 7 days).
-- **FR-015** Accepting a suggestion only posts a user message; the Architect builds through the normal path.
-- **FR-015b** "Don't ask again" is kept in a suppression set separate from the capped history, never pruned by it (§6.1).
+  its kind of work by one cheap one-shot call in the background; tasks with the same label are one cluster.
+- **FR-014** The weekly team check-up's fact sheet carries the repeated clusters as facts (AC-4.11); nothing is offered to the user.
+- **FR-015b** A kind dismissed through the removed offer stays in the separate dismissals set (§6.1), never pruned: it is neither counted nor shown.
 - **FR-018** Confidential or project-specific material never goes into a query to an outside source (every built-in, every
   non-private user source, any fetched address); private sources may receive it. The rule says so, and one check refuses the
   mechanically detectable cases before any request, over the whole query or the whole URL, for `research_search`,
@@ -340,46 +305,22 @@ other store):
 - `skills` is not in this list: it stays the Architect's internal source.
 - Limits: 20 user sources (raised from 10); other field limits as today.
 
-**Suggestions store** `~/.manta/agents/.suggestions.json`:
+**Counter store** `~/.manta/agents/.suggestions.json` (the file keeps its old name so the counts already in it stay):
 
 ```json
 { "version": 1,
-  "items": [ { "jobId": "…", "at": "…", "project": "slug|dir:…", "chat": "<session id>", "key": "write release note", "label": "write release notes" } ],
-  "clusters": { "c_…": { "count": 3, "firstAt": "…", "lastAt": "…", "state": "open|due|offered|snoozed|accepted|dismissed",
-                          "offers": 1, "snoozeUntil": 6 } },
-  "offers": [ { "id": "o_…", "cluster": "c_…", "chat": "<lead session id>", "anchorMessageId": "<Manta message the card sits under>",
-                "label": "weekly release notes", "verdict": "agent|skill", "why": "…", "count": 3,
-                "createdAt": "…", "seenAt": null, "state": "pending|answered|withdrawn",
-                "answer": null, "answeredAt": null,
-                "accept": null } ] }
-// accept, set only for "agent" / "skill":
-// { "state": "posting|posted|failed", "messageId": "msg_…", "text": "Yes — build a dedicated agent for …",
-//   "attempts": 0, "nextAttemptAt": "…", "postedAt": null, "lastError": null }
+  "items": [ { "jobId": "…", "at": "…", "project": "slug|dir:…", "chat": "<session id>", "agent": "dev", "key": "write release note", "label": "write release notes" } ],
+  "clusters": { "write release note": { "label": "write release notes", "count": 3, "firstAt": "…", "lastAt": "…" } } }
 ```
 
 **An unreadable saved file** (can't be read or parsed) is never read as an empty one (AC-4.10): every entry point goes through one check of both files and the
-feature does nothing while either fails.
+counter does nothing while either fails.
 
-Caps: 500 items (oldest dropped); clusters with no item in 90 days dropped; offers kept until answered/withdrawn, then 30 days
-(they back the resolved card). Neither cap touches the suppression set.
+Caps: 500 items (oldest dropped); clusters with no item in 90 days dropped. Neither cap touches the dismissals set.
 
-**Suppression set** `~/.manta/agents/.suggestion-suppressions.json`, separate file, never pruned by the history caps:
-
-```json
-{ "version": 1, "entries": [ { "id": "s_…", "key": "write release note", "label": "write release notes", "at": "…" } ] }
-```
-
-- Written when the user answers "Don't ask again" (and when a second "Not now" closes a cluster for good): `key` is the cluster's
-  label key (§6.5), `label` its display form. It is never recomputed from history, so it survives the cluster being dropped.
-- Every new handoff is labelled first and then compared with the suppression set: a label with a suppressed key is recorded
-  nowhere and can never lead to an offer. The labelling prompt is offered the suppressed labels too (§6.5), so the model keeps
-  reusing the exact label for that kind of work.
-- No pruning. A hard ceiling of 10,000 entries exists only as a sanity bound: at three offers per box per week it can't be
-  reached (≈ 156 a year). At the ceiling a new dismissal still succeeds by turning OFF suggestions box-wide and saying so,
-  rather than forgetting an older promise.
-- **What is promised**: after "Don't ask again", Manta never again offers an agent or a skill for a brief that the labeller gives
-  that label, for the life of the box (or until the user turns suggestions off and clears them — a follow-up control). The labeller
-  is a model: a brief it words as a different label is a new kind and may be offered once.
+**Dismissals set** `~/.manta/agents/.suggestion-suppressions.json`, separate file, never pruned, now only READ: it holds the kinds the user
+answered "Don't ask again" to while the offer existed (`{ "version": 1, "entries": [ { "id", "key", "label", "at" } ] }`). A handoff whose
+label has a dismissed key is recorded nowhere, and the facts leave such a kind out. Nothing writes to it any more.
 
 ### 6.2 Migration (runs once at manta-server boot, idempotent, non-fatal)
 
@@ -512,8 +453,7 @@ the kind of work passes it. Equal labels mean the same kind of work; the topic i
 
 - Counted events: an accepted new `agent_handoff` to the built-in **Dev**, and an `agent_start_task` started from Dev's own
   conversation. Handoffs to other agents are not counted (they already have a dedicated agent); follow-up rounds
-  (`continueJob`) of the same task are not counted. A task Dev starts from its own conversation counts towards a cluster but can
-  never make the offer: only a led chat's handoff can (Manta's chat is where an agent gets built).
+  (`continueJob`) of the same task are not counted.
 - **The call.** `generateText` (`src/server/opencode.mjs`: the session-less one-shot `POST /api/experimental/generate` that
   auto-rename uses) on `summaryModel.resolveCheapWriter(chat)`: the Summary model, else the chat's own model, nothing new to
   configure. It starts after the handoff has been accepted and runs in the background, one at a time per box (so the labels offered
@@ -530,8 +470,6 @@ the kind of work passes it. Equal labels mean the same kind of work; the topic i
 - **Matching rule.** Two labels are the same kind when their keys are equal: lowercase, filler words dropped (a an the of for to and in
   on new some our my your up), light suffix stemming (-ing, -ed, -ies, -es, -s), word order kept. A cluster IS a label key. Nothing
   fuzzier was needed (a looser rule would join the fixture's "write data export script" and "write data import script").
-- Due: cluster count within the last 30 days ≥ 3 (first offer) or ≥ 3 since the "Not now" (second offer), state
-  `open`/`snoozed`/`due`, the chat and box caps of AC-4.5 not hit, the setting on, and the handoff that completes it from a led chat.
 - **Fixture and results.** `src/server/fixtures/briefSimilarity.json`, 60 labelled pairs, each pair a `{title, brief}` × 2 in the real
   brief template (written before any measure existed and never edited): 20 paraphrase positives, 10 templated positives, 20 hard
   negatives (same headings, different work: "add a settings toggle" vs "add a settings migration"), 10 plain negatives. The 120 briefs
@@ -557,8 +495,8 @@ the kind of work passes it. Equal labels mean the same kind of work; the topic i
   the same way in all 8); the exact label TEXT of a brief is identical in all passes for only 17 of 120 briefs (the model words
   "add settings toggle" / "add settings option" differently), which is why matching is on the stemmed key and why the misses
   (the 2–5 positive pairs per pass that are not matched) are labels worded one step apart: "export order data" / "export subscriber data",
-  "write user documentation" / "write developer documentation", "fix deployment workflow" / "fix ci workflow". Misses cost a missed
-  offer, never a wrong one.
+  "write user documentation" / "write developer documentation", "fix deployment workflow" / "fix ci workflow". A miss is a kind that
+  shows up as two small clusters in the facts instead of one, never a wrong fact.
 
   Target reading: one pass has ten templated pairs, so one pair moves its templated recall by 0.10 and a model-labelled pass is a
   sample. Precision, recall and "no hard negative leaks" hold in every one of the 8 passes; the templated-recall target (≥ 0.80) holds
@@ -588,45 +526,17 @@ the kind of work passes it. Equal labels mean the same kind of work; the topic i
   `briefLabel.mjs`, vocabulary in `briefLabelWords.mjs`): plain lowercase words only (no digit, `@`, `/`, `.`, `_` or other symbol, so
   an address, a path or a host can't be spelled); a handoff label is a verb plus a kind, 2–4 words, the first a known verb of work; a
   label word that also appears in the task's own title or brief must be a COMMON word (a short vocabulary of plain software-work words:
-  verbs, kinds of thing, descriptions, time words — never a name or a product), so a name taken from the brief is rejected; an OFFER
-  label (≤ 6 words, any shape) may use only common words or words of the cluster's own already-validated labels. Then the label goes
+  verbs, kinds of thing, descriptions, time words — never a name or a product), so a name taken from the brief is rejected; Then the label goes
   through the research layer's outside-query check (`researchEngine.outsideCheck`: stored secrets and the secret scanner, paths,
-  e-mails, hosts); a throw or an unavailable check rejects it. An offer's reason line is dropped (the offer is still made without it)
-  when it carries an address, a path or a host, or any word of the cluster's briefs that isn't a common word. A rejected handoff label
-  means the handoff isn't counted; a rejected offer label means no offer now and the cluster stays due. Replayed on the recording: 0 of
+  e-mails, hosts); a throw or an unavailable check rejects it. A rejected handoff label
+  means the handoff isn't counted. Replayed on the recording: 0 of
   960 recorded labels are rejected, so the AC-4.2 numbers above stand with validation on. The vocabulary was written as generic work
   vocabulary and extended, after the replay, with the handful of plain words it was missing (end, fail, landing, modal, round, compact,
   trace, contribute…); a real brief whose label needs a word the list lacks loses only that handoff's count.
-- Check call (one, at offer time, the same writer): input = the cluster's titles and the first 300 characters of up to 5 briefs
-  (read from the job records), plus the question "does this work need its own rules, tools or independence (its own model,
-  isolation, permissions, separate context)? If not, a skill is enough." Output JSON `{label, verdict: "agent"|"skill", why}`
-  (label ≤ 6 words, for the user); anything else = failure.
-- **Offer lifecycle** (durable; the event is only a hint):
-  1. Created (`state: pending`, `seenAt: null`) under the suggestions mutex after the check call succeeds, anchored to the Manta
-     message that carried the third handoff; the cluster becomes `offered`. Then `agentSuggestion` is published.
-  2. Clients render pending AND answered offers of a chat from `agents:suggestions` — on chat open, and on every reconnect
-     (`resync`). The live event only triggers that same read.
-  3. After the card is in the DOM, the client calls `agents:suggestion-seen`; the server stores `seenAt` once (first call wins,
-     later calls are no-ops). "Shown" = `seenAt` set; never inferred from publishing.
-  4. Answered via `agents:suggestion-act` (first answer wins, idempotent). Answered offers keep rendering in their resolved state.
-     **Accepting** ("agent" / "skill") is three steps, in this order:
-     a. Under the suggestions mutex, if the offer has no answer: write `answer`, `answeredAt` and
-        `accept = { state: "posting", messageId: <minted opencode "msg_" id>, text, attempts: 0 }`; the cluster becomes
-        `accepted`. The text is fixed at this moment, so every retry posts the same words. If the offer already has an answer,
-        do not write; go to (b) only if `accept.state` is `posting` and no attempt is in flight in this process.
-     b. Post the message to the chat with that id (`opencodePrompt(sessionId, text, { messageID, delivery })`, `delivery: "queue"`
-        when the chat is busy, none when idle) — the same client-minted-id mechanism the busy composer already uses — but FIRST
-        read the session for a message with that id; if present, skip the post.
-     c. Under the mutex, set `accept.state = "posted"`, `postedAt`. A failure in (b) increments `attempts`, stores `lastError`
-        (safe sentence) and `nextAttemptAt`; after 5 attempts the state is `failed` (the card shows Retry, which is the same act
-        call and resets `attempts`, keeping `messageId`).
-     **Recovery** runs at boot, in the 60 s sweep, and on every `agents:suggestions` read for that chat: for each `posting` offer
-     not in flight in this process and due (`nextAttemptAt` passed, or older than 30 s at boot), run (b) then (c). An in-process
-     set of offer ids in flight prevents the sweep, a read and a retried RPC from posting in parallel; the existence check in
-     (b) prevents a double post across a crash. Result: at most one message per accept, and an accept is never lost — it either
-     posts or stays visibly `failed` with Retry.
-  5. Withdrawn: `pending` with `seenAt: null` older than 7 days → `withdrawn` by the 60 s sweep, cluster back to `open`.
-     A seen but unanswered offer stays pending (the card stays); it does not block offers for other clusters.
+- **Facts for the check-up** (`facts()` in `handoffClusters.mjs`, called by the agents engine's `factSheet()`): the kinds with ≥ 2 items in the last
+  30 days, as AC-4.11. Only the label, the counts and the agents: no excerpt of a brief is collected, read back or shown. No model call.
+- **Removed 2026-12-06**: the agent-or-skill check call, the offer lifecycle (create, render, acknowledge, answer, accept with retry-safe
+  posting, withdrawal after 7 days), the caps (one per chat per day, three per box per week), "Not now", and the setting.
 
 ### 6.6 Contracts (pinned)
 
@@ -638,14 +548,8 @@ the kind of work passes it. Equal labels mean the same kind of work; the topic i
 | `research:sources-save` | `{ sources: [{ id, enabled, …user fields }] }` (whole ordered list) | `{ ok: true }` or `{ ok: false, error, id? }` |
 | `research:sources-test` | `{ id, query? }` (also accepts an unsaved `source` object for the add form) | `{ ok: true, ms, count, first?: { title, url? } , sample? }` or `{ ok: false, error }` |
 | `agents:profile` (existing) | — | adds `researchLine: { sources: [{ id, name, private }], library: { entries, savedByAgent } \| null }` (not `research`: that name is the profile's existing library-entries array); absent when the sources can't be read |
-| `agents:suggestions` | `{ sessionId }` | `{ offers: [{ id, anchorMessageId, label, verdict, why, count, state: "pending"\|"answered", answer?, accept?: { state: "posting"\|"posted"\|"failed", messageId }, seenAt?, createdAt }] }` (the read also triggers due accept recovery for that chat) — every non-withdrawn offer of that chat, oldest first; empty list when none |
-| `agents:suggestion-seen` | `{ id, sessionId }` | `{ ok: true, seenAt }` (first call stores it; later calls return the stored value) or `{ ok: false, error }` (unknown id / other chat) |
-| `agents:suggestion-act` | `{ id: offerId, action: "agent"\|"skill"\|"later"\|"never" }` | First answer: `{ ok: true, posted?: messageId, sending?: true }` (`sending` when the post is still pending). Repeat call (any action): `{ ok: true, already: "<first answer>", posted?: messageId, sending?: true, failed?: true }`, which also resumes a `posting`/`failed` accept. `{ ok: false, error }` for an unknown offer. |
-| `config:update` (existing) | `{ agentSuggestions: boolean }` | — (default true) |
 
-**Bus** (hints only; clients always re-read): `research.sources.updated`; `agentSuggestion { sessionId, id }` when an offer is
-created; `agentSuggestion.resolved { sessionId, id }` when answered or withdrawn. A client that missed them gets the same state
-from `agents:suggestions` on chat open and on reconnect.
+**Bus** (hints only; clients always re-read): `research.sources.updated`.
 
 Refusal for an outside query carrying private material (AC-2.8): `This query would send private material to an outside source;
 rephrase it in general terms, or use a private source`. Check unavailable (AC-2.9b): `Couldn't check this query for private
@@ -678,7 +582,7 @@ migration, profile, handoff hook for the counter), `src/server/researchLibrary.m
 `src/server/delegate.mjs` (rulesets: websearch deny when off), `src/server/rpc.mjs`, `docs/opencode-plugins-v2/manta/tools/research.ts`
 (descriptions), `docs/opencode-plugins-v2/manta/index.ts` (the `execute.before` hook for `websearch` / `webfetch`), the
 `/api/research/outside-check` route in `index.mjs`, the Architect template and its authoring skill (no per-agent research section; no `sources:`), renderer Settings
-(new section), profile, ChatPanel (suggestion line).
+(new section), profile.
 
 ## 7. Default sources (decision 2) — chosen set
 
@@ -720,7 +624,7 @@ Numbers fetched 2026-11-28 from the npm registry / npm downloads API / GitHub AP
 | **Rate limiting per source** | **p-throttle 8.1.1** (MIT, 0 deps, published 2026-09-12, 8.5 M/week, 523 stars, pushed 2026-09-18) for arXiv's 1/3 s and GitHub's 10/min; Stack Exchange quota read from its own `quota_remaining` / `backoff` fields | bottleneck 2.19.5 (MIT, 0 deps, 14.2 M/week, 2,010 stars) — last publish 2019-08-03, last push 2024-01: unmaintained; hand-rolled timers: a maintained 0-dep library exists. |
 | **Telling the kind of work of a handoff (counter)** | **One cheap one-shot model call per handoff to Dev** that names the kind of work in a short label (`generateText`, the session-less path auto-rename already uses, on the Summary model else the chat's own: no new provider, no new key); equal labels = same kind; the ~25-line matching rule (lowercase, filler dropped, light stemming) is trivially small and deterministic. Passes the fixture where nothing else did (§6.5: recall 0.83–0.93, precision 1.00, no hard negative leaking, in every one of 8 recorded passes). | **MiniSearch 7.2.0** (already a dependency) + IDF-weighted Jaccard of content words: lexical, measures the subject — recall 0.27–0.37 on the fixture. natural 8.2.6 (MIT, 14 deps), wink-nlp 2.4.0 (needs a separate language model), string-similarity 4.0.4 (**deprecated**), datasketch (Python only): the same lexical family, no better and heavier. **Local sentence embeddings** (MiniLM, bge-small, potion; next row): measure topic too — recall 0.10–0.33. **A provider embedding call per handoff**: a remote call like the label call, but on a measure that fails. **A trained classifier**: no labelled data. |
 | **Local embedding runtime and model (evaluated, not adopted)** | None adopted: no tested model meets AC-4.2 (measure topic, not kind of work), so no dependency was added. Numbers fetched 2026-11-28. **onnxruntime-node 1.31.1** (MIT, published 2026-10-26, 9.1 M/week, 3 deps; unpacked 307 MB of which the CUDA provider is 284 MB: a CPU-only install is 48 MB on linux-x64, 26 MB on linux-arm64, 45 MB on darwin-arm64, to be pruned at pack time) + **@huggingface/tokenizers 0.2.0** (Apache-2.0, 0 deps, 361 KB, 11.3 k stars, pushed 2026-11-28): the lean route, about 40 lines of our own for pooling. Models: all-MiniLM-L6-v2 int8 23 MB on disk (Apache-2.0), process RSS 136 MB peak against 44 MB for a bare node, 7–47 ms per brief on one thread; bge-small-en-v1.5 int8 34 MB, 15–74 ms per brief; **potion-base-8M** static model (MIT, 30 MB, 0 native dependencies, 99 MB peak RSS, under 2 ms per brief, loaded with a 30-line safetensors reader and the same tokenizer). | **@huggingface/transformers 4.3.2** (Apache-2.0, 4.34 M/week, 16.5 k stars, pushed 2026-11-27): installs onnxruntime-node (548 MB) **and** onnxruntime-web (141 MB, unused in node) **and** sharp (28 MB, an image library) — 744 MB and 32 packages in a scratch install; the same models, a heavier route. **fastembed 3.0.0** (MIT, 111 k/week): the repository is **archived** (2026-09-24), pins onnxruntime-node 1.21 and did not install cleanly on Node 22 in a scratch install. @xenova/transformers 2.17.2: superseded by @huggingface/transformers. |
-| **Agent-or-skill check + label** | Existing `generateText` path (Summary model, else the chat's own), one call per offer | A classifier model: training data we don't have. |
+| **Kind-of-work label** | Existing `generateText` path (Summary model, else the chat's own), one call per handoff | A classifier model: training data we don't have. |
 | **Settings storage** | Existing `writeJsonAtomic` + `createMutex` (`jsonStore.mjs`) in a dedicated file | `config.json` via the generic `config:update`: no per-write validation or credential scanning, and no recompile hook; lowdb/conf: the project already runs this primitive for every store. |
 | **Source validation and execution** | Existing `architectSources.mjs` + `research/extra.mjs` | JSON Schema (ajv): would duplicate the credential rules that can't be expressed as schema. |
 | **Secret references** | Existing Secrets store (`{secret:NAME}`, resolved at run time, redacted) | — |
@@ -736,9 +640,7 @@ Design these and stop there:
    links to Secrets), Test with result, Remove (user sources only), the migration notice (renames, skips, "made private":
    AC-1.1b, AC-1.14, AC-1.15), the private/outside label, the 20-source limit.
 2. **Agent profile line**: sources + library size, read-only, link to Settings.
-3. **The suggestion line in the chat** under Manta's message: label, count, agent-or-skill wording, four actions, its resolved
-   state; it must render from the stored offer on chat load (not only live).
-4. **Settings → Agents**: the "Suggest agents for repeated work" switch.
+(The suggestion line in the chat and the "Suggest agents for repeated work" switch were removed 2026-12-06.)
 
 Modern Web Guidance (run 2026-11-28, `DISABLE_TELEMETRY=1 npx -y modern-web-guidance@latest search …`): guides to apply —
 `drag-and-drop`, `dynamic-sort`, `switch`, `forms`, `validate-input-after-interaction`, `accessible-error-announcement`,
@@ -747,13 +649,13 @@ Modern Web Guidance (run 2026-11-28, `DISABLE_TELEMETRY=1 npx -y modern-web-guid
 ## 10. Privacy, security, cost
 
 **Secrets**: only `{secret:NAME}` references; literal credentials refused at save (existing checks); values resolved at run time
-and redacted from answers (existing backstop); never in the list, test results, logs, profile or suggestions store.
+and redacted from answers (existing backstop); never in the list, test results, logs, profile or the counter store.
 **Private sources**: answers stored private; library findings from them have no quote/link and force project scope (existing);
 every agent's source list carries the "never quote or name it" marker; a private source's test sample is not logged.
 **Command sources** keep today's trust model: the program is the user's choice (added by the user in Settings, a human action);
 the model controls only the query, passed as one argument with no shell; a query can't start with a dash.
 **Prompt injection**: every page and source answer stays data, never instructions (existing banners), in chats as in tasks; the
-suggestion check call gets brief text marked as data.
+labelling call gets brief text marked as data, and the fact sheet marks its text as data.
 **Outside queries**: confidential or project-specific material stays out of queries to outside sources (rule point 5); the server
 refuses the mechanically detectable cases before any request (AC-2.8: secrets, paths, e-mails, internal hosts, verbatim private
 text, anywhere in a query or a URL, path included), for Manta's research tools and, through the plugin's `execute.before` hook,
@@ -761,7 +663,7 @@ for the built-in `websearch` / `webfetch` (§6.3a; fallback: deny them and route
 records only the refusal kind. The trial (AC-2.9c) is an extra check for paraphrases. Not guarded mechanically: the shell and MCP servers.
 Reddit and X go through Exa (a third party) as well as the site itself, so they are outside sources.
 **Migration**: everything migrated from the Architect's file is private until the user widens it.
-**Suggestions store and suppression set** hold job ids and short kind-of-work labels, not brief text. The labelling call does send the brief (first 1,200 characters, marked as data) to the Summary model, the same provider the task itself runs on.
+**Counter store and dismissals set** hold job ids and short kind-of-work labels, not brief text. The labelling call does send the brief (first 1,200 characters, marked as data) to the Summary model, the same provider the task itself runs on.
 **Cost controls**:
 - Library first (rule) — the main saving.
 - Box-wide throttles: arXiv 1 request / 3 s; GitHub 10 / min; Stack Exchange stops for the day when `quota_remaining` hits 0
@@ -769,7 +671,7 @@ Reddit and X go through Exa (a third party) as well as the site itself, so they 
 - Identical query to the same source within 10 minutes returns the stored answer (Stack Exchange asks for no repeats within a minute).
 - Per task round and per chat turn: at most 30 `research_search` and 40 `research_fetch` calls; then a refusal asking the agent
   to work with what it has. (Sizing: an Architect round today uses well under this; to confirm on the first week's data.)
-- The suggestion: one cheap, short, background call per handoff to Dev (the label) and one per shown suggestion (the check); at most 3 shown per box per week.
+- Repeated work: one cheap, short, background call per handoff to Dev (the label); the check-up reads the clusters with no model call.
 - The base block adds ~25 lines to every compiled prompt (cached by the provider's prompt cache).
 
 ## 11. Delivery slices (each shippable alone)
@@ -780,7 +682,7 @@ Reddit and X go through Exa (a third party) as well as the site itself, so they 
    routed fallback if the proof fails (§6.3a). Then the base block in compiled prompts + chat bindings (US2, US3 server part,
    AC-3.1–3.3).
 3. Renderer: Settings page + profile line (after the Designer).
-4. Similarity fixture + the replay test of recorded labels first (AC-4.2; word overlap and embeddings failed it, §6.5), then the counter, offers, suppression set, read/ack contracts, chat card, setting (US4).
+4. Similarity fixture + the replay test of recorded labels first (AC-4.2; word overlap and embeddings failed it, §6.5), then the counter and its facts in the check-up's fact sheet (US4).
 The Architect then writes the rule wording and runs the evaluation (AC-3.4/3.5/2.9) — its own task, after slice 2.
 
 ## 12. Risks and rabbit holes
@@ -794,10 +696,9 @@ The Architect then writes the rule wording and runs the evaluation (AC-3.4/3.5/2
 - **Private-source attribution in free text** can't be enforced structurally (the agent writes prose). Only the library and the
   marker are enforced; follow-up: a check that flags a result naming a private source id/name verbatim.
 - **The labeller is wrong or inconsistent** (a model names the kind of work; two similar briefs may get labels worded one step apart,
-  or one label may stretch over different work) → a missed offer, rarely a wrong one: precision 1.00 and no hard-negative leak in all
+  or one label may stretch over different work) → a missed or split cluster, rarely a wrong one: precision 1.00 and no hard-negative leak in all
   8 recorded passes, recall 0.83–0.93, 92.7 % pair agreement between passes. The fixture is crafted and the prompt was tuned on it
-  over three versions, so expect real handoffs to do worse; the box's labels are offered back to the model for reuse, the caps
-  (one offer per chat per day, three per box per week) and "Don't ask again" bound the nagging, and a failed call only loses a count.
+  over three versions, so expect real handoffs to do worse; the box's labels are offered back to the model for reuse, the check-up needs ≥ 2 in 30 days and the Architect decides, and a failed call only loses a count.
   A different Summary model may label differently: re-record with `scripts/research/label-fixture.mjs --model <p>/<m>` and re-run
   the test before trusting a new default writer.
 - **An unreadable saved file** would, if read as empty, bring dismissed kinds back (measured): the feature does nothing instead (AC-4.10).
@@ -811,7 +712,6 @@ The Architect then writes the rule wording and runs the evaluation (AC-3.4/3.5/2
   routed fallback of §6.3a is fully specified, so a failed proof changes the mechanism, not the scope.
 - **A later OpenCode bump** could change the hook. AC-2.9 lives in `scripts/opencode-v2/` next to the other pinned-binary
   e2e probes and runs on every pin bump.
-- **A suggestion the user never sees** is withdrawn after 7 days rather than kept forever; it can come back on the next similar handoff.
 - **Recompiling every agent on each sources change** must not restart opencode: reuse the existing reload path.
 - **Turning web off** touches every agent's permissions; keep it one rule applied in the two places that already build them.
 
@@ -823,7 +723,6 @@ The Architect then writes the rule wording and runs the evaluation (AC-3.4/3.5/2
    there. Follow-up: a proposal card like agent changes.
 3. **Which handoffs count?** Recommend Dev only (the generalist) plus tasks started from Dev's own conversation; handoffs to a
    specialist mean a dedicated agent already exists. Alternative: count all, and suggest a skill for a specialist's repeated kind.
-4. **Default on for suggestions?** Recommend on (with the caps); the user can switch it off.
 5. **Order of user sources vs defaults after migration**: recommend user sources first (the user said "searched in priority").
 
 ## 14. Assumptions
@@ -833,8 +732,6 @@ The Architect then writes the rule wording and runs the evaluation (AC-3.4/3.5/2
 - Manta's chat and agents' own conversations run with the agent's compiled prompt as their system prompt (`buildAgentBlock`), so the
   base block reaches chats.
 - "Library size" on the profile = all entries in the library (box-wide) + how many this agent saved (`checkedBy`).
-- The suggestion line is a server-produced card shown as Manta's, not text Manta's model must remember to write (testable,
-  deterministic).
 - "Kind of work" crosses projects.
 - No squad agents ship as built-ins today (verified: `agentTemplates/` has `manta`, `dev`, `architect`), so convergence only has to
   avoid adding them.
@@ -844,18 +741,15 @@ The Architect then writes the rule wording and runs the evaluation (AC-3.4/3.5/2
 **Goal.** Make research a box-wide capability: one Settings list of sources (Bookface migrated there, private), keyless defaults
 including two new ones (Stack Overflow, packages via deps.dev), research and library tools usable by Manta and every agent in tasks
 and chats, a server-owned base block in every compiled agent prompt that carries the sources and the search-first rule, a
-read-only profile line, and a cheap counter that offers "a dedicated agent or a skill?" after 3 similar Dev handoffs.
+read-only profile line, and a cheap counter whose clusters of repeated Dev work are facts in the weekly team check-up (nothing is offered to the user).
 
 **Must keep.** Manta's `agent.md` unchanged; built-ins exactly manta/dev/architect; source validation, credential rules and
 command execution as today (`architectSources.mjs`, `research/extra.mjs`); private-source library rules; "page text is data"
-banners; tool names and parameters; no opencode restart for any of it; no model call per handoff to Dev beyond the one cheap background label call (never delaying or failing the handoff); the suggestion never
-creates anything by itself; automatic convergence on update. The migration parses legacy sources against the OLD id set, renames,
-forces private, then validates — never drops a source because a new built-in took its id. Offers render from the durable record,
-never only from an event. "Don't ask again" lives in the uncapped suppression set.
+banners; tool names and parameters; no opencode restart for any of it; no model call per handoff to Dev beyond the one cheap background label call (never delaying or failing the handoff); nothing is offered to the user about repeated work; automatic convergence on update. The migration parses legacy sources against the OLD id set, renames,
+forces private, then validates — never drops a source because a new built-in took its id. A kind dismissed through the removed offer stays dismissed (the dismissals set is only read).
 
 **Acceptance criteria**: AC-1.1, AC-1.1b, AC-1.2 … AC-1.15, AC-2.1 … AC-2.8, AC-2.9 (pinned-binary proof, gates slice 2),
-AC-2.9b, AC-2.9c (trial), AC-3.1 … AC-3.5 (3.4/3.5 are the Architect's evaluation after slice 2), AC-4.1, AC-4.2, AC-4.2b, AC-4.3,
-AC-4.3b, AC-4.4 … AC-4.9, AC-5.1 … AC-5.3, AC-6.1 … AC-6.2 (§4). Contracts: §6.6. Libraries: §8 (flag, don't silently build, any component
+AC-2.9b, AC-2.9c (trial), AC-3.1 … AC-3.5 (3.4/3.5 are the Architect's evaluation after slice 2), AC-4.2, AC-4.2b, AC-4.7 … AC-4.12, AC-5.1 … AC-5.3, AC-6.1 … AC-6.2 (§4). Contracts: §6.6. Libraries: §8 (flag, don't silently build, any component
 the table doesn't cover; don't hand-roll what it adopts).
 
 **Spec**: `docs/superpowers/specs/2026-11-28-research-layer.md`.
@@ -863,9 +757,7 @@ the table doesn't cover; don't hand-roll what it adopts).
 **How to check.** Targeted while iterating: `node --import ./scripts/testSandbox.mjs --test src/server/<file>.test.mjs` for the
 touched server modules (research, researchLibrary, agents, a new `researchSources.test.mjs` with the AC-1.14/1.15 migration
 fixtures, a new `outsideQuery.test.mjs` for AC-2.8 (queries and whole URLs, path-only and fragment-only cases), a new
-`briefLabel.test.mjs` (the recorded-label replay of AC-4.2), `agentSuggestions.test.mjs`, `agentsSuggestions.test.mjs` (the end-to-end AC-4.2b case), the offer
-lifecycle (reconnect, closed client, ack, two clients, withdrawal), the accept crash/retry cases of AC-4.3b and the suppression
-test of AC-4.4), the pinned-binary probe `scripts/opencode-v2/web-guard.e2e.mjs` for AC-2.9 (sandboxed like the other
-`scripts/opencode-v2/*.e2e.mjs`, never the live `:4096`), `npx vitest run <renderer test>` for UI (the card renders from `agents:suggestions` and acks). Full `npm run typecheck && npm test` once at the end, on a
+`briefLabel.test.mjs` (the recorded-label replay of AC-4.2), `handoffClusters.test.mjs` (counting, label validation, facts, unreadable stores), `agentsHandoffClusters.test.mjs` (the end-to-end AC-4.2b case), `agentsCheckup.test.mjs` (AC-4.11)), the pinned-binary probe `scripts/opencode-v2/web-guard.e2e.mjs` for AC-2.9 (sandboxed like the other
+`scripts/opencode-v2/*.e2e.mjs`, never the live `:4096`), `npx vitest run <renderer test>` for UI. Full `npm run typecheck && npm test` once at the end, on a
 Freestyle VM, not on this box. Live check on the staging box (`dev@135.181.255.249`): migration with a seeded Architect `sources:`
-block, Test of each default, a chat search by Manta, the suggestion after three similar Dev handoffs.
+block, Test of each default, a chat search by Manta, the repeated-work fact in the check-up after three similar Dev handoffs.

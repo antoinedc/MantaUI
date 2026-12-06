@@ -1265,7 +1265,7 @@ export function createAgentsEngine({
   onFleetChanged = () => {}, // a hint that the fleet read model changed (the Fleet page refetches)
   chainOf = (sid) => [sid], // (sessionId) → every session of its handoff chain (itself first, then the earlier parts nearest first): what "delete this conversation" deletes
   successorOf = () => null, // (sessionId) → the session that replaced it after a context handoff (the handoff engine's own link); a continued conversation is one entry
-  suggestions = null, // the agent-suggestion counter (agentSuggestions.mjs): `noteHandoff` is told of every accepted new task for Dev; its work is in the background
+  handoffClusters = null, // the counter of repeated work (handoffClusters.mjs): `noteHandoff` is told of every accepted new task for Dev (its work is in the background); `facts()` feeds the check-up's fact sheet
   fleetSessions = null, // () → { projects, statusOf(sessionId) } | null: the box's session tree (each project's `tree`) and per-session status — Fleet rows are working sessions
   sessionLines = null, // { read(targets) → Promise<{ [sessionId]: line }> }: the one line each Fleet row shows about what its session is doing
   scheduledWork = null, // Projects overview (§13.2): async () → { routines: [{id, name, cron, directory, nextAt, lastRun}], followups: [{id, label, chat, cron, recurring, directory, nextAt}] } — the ENABLED ones only, read-only
@@ -2823,7 +2823,7 @@ export function createAgentsEngine({
           project = "";
         }
       }
-      noteDevTask({ agent, jobId: res.job.id, title, brief: b.brief, project, chat: b.sessionID, anchorMessageId: b.messageID, lead: true });
+      noteDevTask({ agent, jobId: res.job.id, title, brief: b.brief, project, chat: b.sessionID });
     }
     return { ok: true, jobId: res.job.id, agentName: agent.meta.name, ...(res.uncertain ? { uncertain: true } : {}) };
   }
@@ -3229,7 +3229,7 @@ export function createAgentsEngine({
     let seatAdded = false;
     if (res.job?.seatOwed && res.job.launchState === "running" && !res.uncertain) seatAdded = (await settleSeatOf(res.job)).created === true;
     await countLaunchForProject(slug, project.id);
-    noteDevTask({ agent, jobId: res.job.id, title, brief: b.brief, project: project.id, chat: b.sessionID, anchorMessageId: b.messageID, lead: false });
+    noteDevTask({ agent, jobId: res.job.id, title, brief: b.brief, project: project.id, chat: b.sessionID });
     return { ok: true, jobId: res.job.id, project: { id: project.id, name: project.name }, seatAdded, branch: res.job.branch ?? null, isolation, ...(res.uncertain ? { uncertain: true } : {}) };
   }
 
@@ -5527,22 +5527,21 @@ export function createAgentsEngine({
     });
   }
 
-  /** A task was launched for `slug` in the project owning `directory`: this week's count (best effort). */
   /**
-   * An accepted NEW task for the built-in Dev (never a follow-up round, never another agent's task) is told to the suggestion counter, which
-   * labels its kind of work in the background. Fire and forget: the handoff has already succeeded and is never delayed or failed by this.
-   * `lead`: the handoff came from a led chat (only such a chat can be offered an agent); a task Dev started from its own conversation counts too.
+   * An accepted NEW task for the built-in Dev (never a follow-up round, never another agent's task) is told to the counter of repeated work,
+   * which labels its kind of work in the background. Fire and forget: the handoff has already succeeded and is never delayed or failed by this.
    */
-  function noteDevTask({ agent, jobId, title, brief, project, chat, anchorMessageId, lead }) {
-    if (!isBuiltInDev(agent) || !suggestions || typeof jobId !== "string" || !jobId) return;
+  function noteDevTask({ agent, jobId, title, brief, project, chat }) {
+    if (!isBuiltInDev(agent) || !handoffClusters || typeof jobId !== "string" || !jobId) return;
     try {
-      const r = suggestions.noteHandoff({ jobId, title, brief, project: project ?? "", chat, anchorMessageId, lead });
+      const r = handoffClusters.noteHandoff({ jobId, title, brief, project: project ?? "", chat, agent: agent.slug });
       void Promise.resolve(r?.pending).catch(() => {});
     } catch (e) {
-      log.warn?.(`[agents] couldn't tell the suggestion counter about a task: ${e?.message ?? e}`);
+      log.warn?.(`[agents] couldn't tell the repeated-work counter about a task: ${e?.message ?? e}`);
     }
   }
 
+  /** A task was launched for `slug` in the project owning `directory`: this week's count (best effort). */
   async function countLaunch(slug, directory) {
     try {
       await countLaunchForProject(slug, (await registry?.identify(directory))?.slug);
@@ -7854,8 +7853,8 @@ export function createAgentsEngine({
   /**
    * The check-up's fact sheet: per team agent how its tasks ended (last 7 and 30 days), changes the user undid, what it learned, failed
    * trials, research that went stale, copied skills whose upstream moved, references that no longer resolve, whether it sat idle; and for the
-   * team the sentences repeated across 3+ agents and the finished branches that waited over a day. Facts only; no model. Each source is
-   * read on its own: one that fails leaves its numbers out and the rest stand.
+   * team the sentences repeated across 3+ agents, the kinds of work handed over again and again, and the finished branches that waited over a day.
+   * Facts only; no model. Each source is read on its own: one that fails leaves its numbers out and the rest stand.
    */
   async function factSheet() {
     const t = now();
@@ -7943,10 +7942,12 @@ export function createAgentsEngine({
       unmergedBranches.push({ agent: slugOfJob(job), task: displayTitle(job), branch: job.branch, files: Number(job.filesChanged) || 0, hoursSinceFinished: Math.floor((t - job.finishedAt) / 3_600_000), project: await projectOf(job.parentDirectory) });
     }
     unmergedBranches.sort((a, b) => b.hoursSinceFinished - a.hoursSinceFinished);
+    // kinds of work handed to Dev again and again (the background counter's clusters): who took them; no brief text, no verdict
+    const repeatedWork = handoffClusters ? await guarded(() => handoffClusters.facts(), []) : [];
     return {
       asOf: new Date(t).toISOString(),
       agents,
-      team: { repeatedSentences: repeatedSentences(bodies), routingNotes: renderRoutingNotes(findDanglingReferences(entries)) },
+      team: { repeatedSentences: repeatedSentences(bodies), repeatedWork, routingNotes: renderRoutingNotes(findDanglingReferences(entries)) },
       unmergedBranches,
     };
   }

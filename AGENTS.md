@@ -4416,8 +4416,8 @@ Spec `docs/superpowers/specs/2026-11-27-architect-v2.md` §5; deferred bits in `
 - **Injection.** `buildDispatchPrompt({ learned })` puts the project's rules and the `_all` ones in a data-marked block (≤ 30 rules per file, ≤ 3000 characters)
   after the seat brief of every dispatch, handoff and Architect round. The Architect's context lists a named agent's rules with their ids; a proposal folds one
   into the instructions with `replaces: "lr_<id>"` and the same change retires it.
-- **Weekly check-up** (`fleet-checkup`, the second internal routine kind in `routines.mjs`; made by `reconcileRefresh` once the Architect exists, tombstoned in
-  `.fleet.json` `checkup`). `agents.checkup()` builds the fact sheet (`factSheet()` + `agentCheckup.mjs`: server counts, no model) and starts the Architect's round
+- **Weekly check-up** (`fleet-checkup`, the second internal routine kind in `routines.mjs`; its routine reaches the agents engine through the `agents` hooks index.mjs gives the routines engine — `refresh`, `checkup`, `checkupHighlights` — and `src/server/checkupWiring.test.mjs` fails if one goes missing, which is what made every run fail with "isn't available on this box yet"; made by `reconcileRefresh` once the Architect exists, tombstoned in
+  `.fleet.json` `checkup`). `agents.checkup()` builds the fact sheet (`factSheet()` + `agentCheckup.mjs`: server counts, no model; it includes `team.repeatedWork`, the kinds of work handed to Dev again and again, see "Repeated work is a check-up fact") and starts the Architect's round
   stamped `mode: "routine"`; routine rounds (refresh too) release by the user's "Change an agent" level through `decideRelease` ONLY after an independent
   tool-less change review (`reviewRoutineChange`: the instruction diff and every changed skill text vs. the round's stated purpose; flagged →
   `change-flagged`, failed → `change-unchecked`, no verdict → held), with the same exceptions (lead, core, raised isolation, an unfinished round, a script
@@ -4590,58 +4590,39 @@ The lead's own conversation lives in `~/.manta/agents/manta/home`, where nothing
 - **The lead brief follows the end of the work** (`manta` plugin `lib/lead.ts`): the plugin caches the lead-brief answer per chat, an empty one too, and a live run's or live job's session is asked on EVERY model request, so a cached "" would leave the chat without roster and handoff mechanics after the work ends. A not-led answer that changes when the work ends (`classify`'s `volatile`: a live run or live job) is therefore `GET /api/agents/lead-brief` → `{text:"", cache:false}`; the plugin appends nothing and caches nothing for it, so the first request after the run or job ends gets the brief. Every other answer (a plain `""` for a subagent or a trial; a brief) is cached as before, an older plugin ignores the field (and keeps the old limit until it updates with the box), and `unknown` is still the uncached 503. **Cost per request while the work lives is in-memory only:** `leadBrief` first asks `liveHold` — a live job's session (and anything below it) is answered from the delegate's live index (`jobSessionState(id, {memoryOnly:true})`, no I/O at all, not even the session read), a live routine run's chat costs one local session read plus `routines.runFacts`'s in-memory index (no store parse, no timeline) — and only then does the folder scans and the full classification (tests count the store, the routines and the file reads: `agentsLeadScope.test.mjs`). A paused job, or a live job the index doesn't know yet (just launched, after a restart before the sweep rebuilds it), falls back to one jobs-store read per ask; those sessions make few or no requests.
 - Limits kept: the target must be a project the box knows with a folder on this box; no arbitrary paths; never inside Manta's own folders; caller binding, lead-only, autonomy rules, plan mode and the Clear fence are untouched. Tests: `src/server/agentsHandoffProject.test.mjs`, `src/server/agentsLeadScope.test.mjs`.
 
-## Agent suggestions — repeated work becomes an offer (`src/server/agentSuggestions.mjs`)
+## Repeated work is a check-up fact, never an offer (`src/server/handoffClusters.mjs`)
 
-Spec `docs/superpowers/specs/2026-11-28-research-layer.md` US4 / §6.5 / §6.6; design `docs/screens/research/` (decisions.md §17, §21–25).
-When the same KIND of work keeps being handed to Dev, Manta offers once — a card under its message — to make a dedicated agent or a skill.
+Spec `docs/superpowers/specs/2026-11-28-research-layer.md` US4 / §6.5 (revised 2026-12-06). **Nothing is offered to the user about repeated work.** The
+in-chat card ("You've asked for X 3 times — want a skill/agent?") was removed: it put a decision on the user that the Architect should make, and it fired on work
+Dev already owns. Do not bring back an offer, a card, an `agents:suggestion*` channel, a bus kind or a setting for it.
 
-- **What counts.** Only NEW tasks for the built-in Dev: a lead's `agent_handoff` and a task Dev starts from its own conversation
-  (`noteDevTask` in `agents.mjs`, fire-and-forget after the launch). Other agents' tasks and `continueJob` rounds never count; a task
-  from Dev's own conversation counts towards a cluster but only a led chat's handoff can make the offer.
-- **The kind of work is NAMED by one cheap model call per handoff** (`briefLabel.mjs`: prompt v3, parser, `labelKey`/`sameKind`), run in the
-  background through `generateText` on `summaryModel.resolveCheapWriter(chat)` (Summary model, else the chat's own — the auto-rename path;
-  `pickCheapModel` no longer exists). The handoff never waits for it or fails because of it; a failed call = that handoff isn't counted.
-  Equal label keys (lowercase, filler dropped, light stemming) = same kind = one cluster. **Do NOT go back to word overlap or embeddings:
-  both were measured on the fixture and fail** (they measure the topic; spec §6.5 "Measures tried"). The call is made even with the
-  setting off (counting continues).
-- **AC-4.2 is a recorded-label replay.** `src/server/fixtures/briefSimilarity.json` (60 labelled pairs, never edit) is labelled by a live model
-  into `src/server/fixtures/briefLabels.json`; `briefLabel.test.mjs` replays it with no network. ANY change to the prompt, parser or matching
-  rule means bumping `LABEL_PROMPT_VERSION` and re-recording: `OPENCODE_PASSWORD=… node scripts/research/label-fixture.mjs --model <p>/<m>
-  --passes 4 [--append --seed N]` (uses only the session-less `POST /api/experimental/generate`; creates no session). The prompt's examples must
-  not be kinds of work from the fixture (a test checks).
-- **State** in `~/.manta/agents/.suggestions.json` (items ≤ 500 / clusters 90 days / offers) and the SEPARATE, never-pruned
-  `.suggestion-suppressions.json` ("Don't ask again"; keyed by label key; the labelling prompt is offered the suppressed labels so the model
-  keeps reusing the exact label). Both hold job ids and short labels, never brief text. A cluster of 3 within 30 days (3 since a "Not now"),
-  one offer per chat per day, three per box per week; a second "Not now" is for good; the setting is `agentSuggestions` in the box config
-  (absent = on; written by the generic `config:update`, validated boolean).
-- **One rule for an unreadable file (AC-4.10).** `createSuggestionStore` answers `null` for a file never written (a first use) and THROWS for one that
-  can't be read or parsed. Every entry point reads both stores through the one gate `loadBoth()` (never `loadDoc`/`loadSupp` alone): if either throws, the
-  feature does nothing (no labelling, no offers, `list` returns none, `act`/`seen` refuse, no sweep or post) and logs one line. A dismissed kind is
-  remembered only in the dismissals file, so reading a bad one as empty would offer it again — do not add a `.catch(() => null)` to a load.
-- **A label can only carry generic words (AC-4.9).** `validateLabel` / `sanitizeWhy` (`briefLabel.mjs`, vocabulary `briefLabelWords.mjs`) run on the server
-  before a handoff label, an offer label or a reason is stored or shown: plain lowercase words only; a handoff label is a known verb + a kind (2–4 words);
-  a word that is also in the task's brief must be a COMMON word (a name from the brief is rejected); an offer label uses only common words or words of
-  the cluster's own validated labels; then `screen` (index.mjs → `researchEngine.outsideCheck`) must pass. Rejected = not counted / no offer / reason
-  dropped. The replay test runs the validation over the recording (0 of 960 rejected). A new generic word the list lacks is added to `briefLabelWords.mjs`.
-- **Offers are durable.** Created after ONE check call (agent or skill? + a plain label); the renderer READS `agents:suggestions {sessionId}`
-  on chat open, when the chat becomes active, on every `resync` and on the `agentSuggestion*` bus hints — never only the event.
-  `agents:suggestion-seen` is sent when the card is ≥ 50 % on screen (IntersectionObserver; the transcript is virtualised); an offer never
-  seen for 7 days is withdrawn by the 60 s sweep and its cluster reopens.
-- **Accepting is retry-safe.** `agents:suggestion-act` writes `accept {state:"posting", messageId (pre-minted msg_…), text}` first, posts only if
-  `readMessageStrict` finds no message with that id (`delivery:"queue"` when the chat is busy), then marks it `posted`; failures back off
-  30 s → 8 min, 5 attempts then `failed` (Retry = the same call, same id). Recovery runs at boot, in the sweep and on every read of that chat;
-  `inFlight` ids stop two attempts in one process. The offer only POSTS A MESSAGE (origin unknown, not user-typed); Manta hands it to the Architect.
-- **Renderer.** `SuggestionCard.tsx` + the pure `agentSuggestion.ts` (all card states and words), `hooks/useAgentSuggestions.ts`; `Transcript`
-  places each card under its `anchorMessageId` (an undrawn anchor falls back to the last row). The setting is a Sessions toggle
-  (`settingsSchema.ts` `agentSuggestions`, group "Agents"). Existing boxes need nothing: the stores are created on first use and the engine
-  starts with the server.
-- Tests: `briefLabel.test.mjs`, `agentSuggestions.test.mjs`, `agentsSuggestions.test.mjs` (the handoff seam, AC-4.2b), `rpc.suggestions.test.mjs`,
-  `ChatPanel.suggestion.test.tsx`, `agentSuggestion.test.ts`, the Settings toggle in `Settings.test.tsx`.
+- **Counting stays, in the background.** Only NEW tasks for the built-in Dev count: a lead's `agent_handoff` and a task Dev starts from its own conversation
+  (`noteDevTask` in `agents.mjs`, fire-and-forget after the launch; other agents' tasks and `continueJob` rounds never count). ONE cheap model call per handoff
+  (`briefLabel.mjs`: prompt v3, parser, `labelKey`/`sameKind`) names its kind of work, run in the background through `generateText` on
+  `summaryModel.resolveCheapWriter(chat)`; a failed call just means that handoff isn't counted. Equal label keys = one cluster. **Do NOT go back to word overlap or
+  embeddings: both were measured on the fixture and fail** (spec §6.5 "Measures tried").
+- **AC-4.2 is a recorded-label replay.** `src/server/fixtures/briefSimilarity.json` (60 labelled pairs, never edit) is labelled by a live model into
+  `src/server/fixtures/briefLabels.json`; `briefLabel.test.mjs` replays it with no network. ANY change to the prompt, parser or matching rule means bumping
+  `LABEL_PROMPT_VERSION` and re-recording: `OPENCODE_PASSWORD=… node scripts/research/label-fixture.mjs --model <p>/<m> --passes 4 [--append --seed N]`.
+- **The facts.** `createHandoffClusters(...).facts()` returns the kinds seen at least twice in the last 30 days (most frequent first, at most 8) as
+  `{label, last7, last30, agents}`. **No text of any brief is stored, read back or shown** (an excerpt, even redacted, leaked a whitespace-padded passphrase; the user decided on 2026-12-06 to drop excerpts entirely): only the label, which has passed `validateLabel` and the outside-query check (`screen`) with the chat the task came from.
+  `agents.factSheet()` puts them under `team.repeatedWork` (guarded like every source: a counter that can't be read leaves the fact out); `renderFactSheet`
+  explains the field and shrinks it first. The Architect's weekly check-up decides from them (often "no change: Dev already owns it"). No model call, no UI.
+- **State** in `~/.manta/agents/.suggestions.json` (items ≤ 500 / clusters 90 days; the file keeps its old name so the counts already in it stay; the old
+  `offers` array is never read and the next write drops it) and the SEPARATE, never-pruned `.suggestion-suppressions.json` (kinds the user once answered "Don't ask
+  again" to: only READ now; such a kind is neither counted nor listed). Both hold job ids and short labels, never brief text. The old `agentSuggestions`
+  config key is ignored.
+- **One rule for an unreadable file.** `createClusterStore` answers `null` for a file never written and THROWS for one that can't be read or parsed. Every entry
+  point reads both stores through the one gate `loadBoth()`: if either throws, the counter does nothing and logs one line. Do not add a `.catch(() => null)` to a load.
+- **A label can only carry generic words.** `validateLabel` (`briefLabel.mjs`, vocabulary `briefLabelWords.mjs`) runs on the server before a label is stored: plain
+  lowercase words only, a known verb first, 2–4 words, a word that is also in the task's brief must be a COMMON word; then the research layer's outside-query check
+  (`screen`) must pass. Rejected = not counted. A new generic word the list lacks is added to `briefLabelWords.mjs`.
+- Tests: `briefLabel.test.mjs`, `handoffClusters.test.mjs`, `agentsHandoffClusters.test.mjs` (the handoff seam, AC-4.2b), `agentsCheckup.test.mjs` (the fact in the sheet).
 
 ## Research layer — sources in Settings, one outside-query check, the base block (slices 1–2)
 
 Spec `docs/superpowers/specs/2026-11-28-research-layer.md` (source of truth: contracts §6, ACs §4). Slices 1–2 are the box side; the Settings
-page + profile line (slice 3) and the repeated-work suggestions (slice 4) are separate.
+page + profile line (slice 3) are separate.
 
 - **ONE box-wide, ordered list of sources** — `src/server/researchSources.mjs`, store `~/.manta/research-sources.json` (`{version, migration:
   {architect, at, notices}, sources[]}`; array order IS priority; atomic writes, one mutex; `rows()` / `list()` are lock-free reads so an agent

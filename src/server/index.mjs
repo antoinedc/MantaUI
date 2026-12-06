@@ -239,7 +239,7 @@ import { createHandoffHandler } from "./handoffRoute.mjs";
 import { createAgentsEngine } from "./agents.mjs";
 import { createAgentTrials, projectCheckoutCandidates, TRIAL_PROGRESS_PREFIX, trialScratchRoot } from "./agentTrials.mjs";
 import { createAgentLearning, createLearningStore, createUserCommitReader } from "./agentLearning.mjs";
-import { createAgentSuggestions, createSuggestionStore } from "./agentSuggestions.mjs";
+import { createHandoffClusters, createClusterStore } from "./handoffClusters.mjs";
 import { checkLearnedRule } from "./agentScriptReview.mjs";
 import { gradeRun } from "./agentTrialGrader.mjs";
 import { createCheckModelResolver } from "./checkModel.mjs";
@@ -759,6 +759,9 @@ const routinesEngine = createRoutinesEngine({
     routineAgent: async (slug, directory) => agentsEngine.routineAgent(slug, directory),
     // Agent screens §5.4: the monthly refresh runs as a delegate task started by the agents engine; the same wrappers (read at call time)
     refresh: async (slug, ctx) => agentsEngine.refresh(slug, ctx),
+    // the weekly team check-up ("fleet-checkup"): the Architect's round over the fact sheet, and the highlights the run's report opens with
+    checkup: async (ctx) => agentsEngine.checkup(ctx),
+    checkupHighlights: async (jobId) => agentsEngine.checkupHighlights(jobId),
     changesForJob: async (jobId) => agentsEngine.changesForJob(jobId),
     outcomeLinesForJob: async (jobId) => agentsEngine.outcomeLinesForJob(jobId),
   },
@@ -2608,36 +2611,24 @@ const agentTrials = createAgentTrials({
 });
 // Fleet → Projects: the summary writer is built after the engine it reads (the engine only asks it for what is stored)
 let projectSummariesWriter = null;
-// "This might deserve an agent" (src/server/agentSuggestions.mjs): every accepted handoff to Dev is labelled with its kind of work by ONE
-// cheap one-shot call (the Summary model, else the asking conversation's own: the same writer auto-rename uses) in the background; three of a
-// kind become a durable offer. State lives in two files beside the agents; the setting is `agentSuggestions` in the box config (default on).
-const agentSuggestions = createAgentSuggestions({
-  store: createSuggestionStore({ path: statePath("agents", ".suggestions.json") }),
-  suppressStore: createSuggestionStore({ path: statePath("agents", ".suggestion-suppressions.json") }),
+// Repeated work (src/server/handoffClusters.mjs): every accepted handoff to Dev is labelled with its kind of work by ONE cheap one-shot call
+// (the Summary model, else the asking conversation's own: the same writer auto-rename uses) in the background. The clusters are only counted:
+// the weekly team check-up reads them as facts (`agentsEngine.factSheet`); nothing is offered to the user. State lives in two files beside the agents.
+const handoffClusters = createHandoffClusters({
+  store: createClusterStore({ path: statePath("agents", ".suggestions.json") }),
+  suppressStore: createClusterStore({ path: statePath("agents", ".suggestion-suppressions.json") }),
   generate: async ({ instruction, sessionId }) => {
     const writer = await summaryModel.resolveCheapWriter(sessionId);
     if (!writer) return "";
     return oc.generateText({ instruction, model: { providerID: writer.providerID, modelID: writer.modelID } });
   },
-  // the raw brief leads a job's prompt; the engine reads only its head
-  readJobs: async (ids) => {
-    const wanted = new Set(ids);
-    const records = (await delegateEngine.loadRecordsStrict()) ?? [];
-    return Object.fromEntries(records.filter((j) => wanted.has(j.id)).map((j) => [j.id, { title: j.title ?? j.request ?? "", prompt: j.prompt ?? "" }]));
-  },
-  oc,
-  // the accepted offer's message goes through the handoff admission seam (a chat can be handed off to a fresh session), keeping its pre-minted id and queue-if-busy
-  sendPrompt: (args) => handoffEngine.admitPrompt(args),
-  // a label or reason written by the model is screened by the same outside-query check every research request passes (secrets, paths, e-mails, hosts)
+  // a label written by the model is screened by the same outside-query check every research request passes (secrets, paths, e-mails, hosts)
   screen: async (text, sessionId) => (await researchEngine.outsideCheck({ sessionID: sessionId, tool: "research_search", input: { query: text } }))?.ok === true,
-  enabled: async () => (await local.configGet())?.agentSuggestions !== false,
-  disable: () => local.configUpdate({ agentSuggestions: false }),
-  publish: (evt) => bus.publish(evt),
 });
 // The independent checks (script, routine change, learned rule) ask the router for a strength over the models ticked in Settings → Subagents
 const resolveCheckModel = createCheckModelResolver({ resolveForClass: (taskClass, opts) => resolveModelForClass(taskClass, { configGet: () => local.configGet(), ...opts }) });
 const agentsEngine = createAgentsEngine({
-  suggestions: agentSuggestions,
+  handoffClusters,
   requestDelivery: requestDeliveryBridge,
   successorOf: (sid) => handoffEngine.successorOf(sid), // a conversation continued after a handoff is one entry in its agent's list
   chainOf: (sid) => handoffEngine.chainOf(sid), // … and deleting it deletes every part of the chain
@@ -2804,9 +2795,6 @@ const agentLearning = createAgentLearning({
 });
 agentLearningSink = (job) => agentLearning.noteEnded(job);
 startPoller(() => agentLearning.runDue(), { intervalMs: 60_000, label: "agent-learning", immediate: false });
-// offers nobody saw are withdrawn after 7 days, and an accepted offer whose message didn't go out (a crash, opencode down) is posted: at boot and every minute
-void agentSuggestions.recover({ boot: true }).catch((e) => console.warn("[agent-suggestions] boot recovery failed:", e?.message ?? e));
-startPoller(() => agentSuggestions.sweep(), { intervalMs: 60_000, label: "agent-suggestions", immediate: false });
 // leftovers of a crashed trial (a session, a copy of a project, a block) are cleaned at boot; results are kept 30 days
 void agentTrials.recover().catch((e) => console.error("[agent-trials] boot cleanup failed:", e?.message ?? e));
 startPoller(() => agentTrials.sweep(), { intervalMs: 60 * 60_000, label: "agent-trials-sweep", immediate: false });
@@ -2862,7 +2850,6 @@ startPoller(() => requestsEngine.reconnect(), { intervalMs: 60_000, label: "requ
 rpcHandlers = buildHandlers({
   usageCalibration,
   agents: agentsEngine,
-  suggestions: agentSuggestions,
   requests: requestsEngine,
   researchSources,
   routines: routinesEngine,

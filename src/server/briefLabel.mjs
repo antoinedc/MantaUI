@@ -2,13 +2,13 @@ import { COMMON, VERBS } from "./briefLabelWords.mjs";
 
 // What KIND of work does a handoff ask for? (spec 2026-11-28-research-layer.md §6.5)
 //
-// The counter behind "you've asked for this three times — want a dedicated agent?" has to tell "the same kind of work, about something
-// else" from "different work on the same subject". Word overlap and sentence embeddings both measure the SUBJECT and failed the labelled
+// The counter of repeated work (handoffClusters.mjs), which the weekly team check-up reads, has to tell "the same kind of work, about
+// something else" from "different work on the same subject". Word overlap and sentence embeddings both measure the SUBJECT and failed the labelled
 // fixture (spec §6.5, "Measures tried"). So one small, cheap model call per handoff to Dev names the kind of work in a short label, and
 // two handoffs are the same kind of work when their labels are the same.
 //
 // This file is pure: the prompt, the parser of the answer, and the matching rule. The call itself (`generateText`, the one-shot, session-less
-// route auto-rename uses, on the Summary model else the asking conversation's own) and the store that counts labels are in agentSuggestions.mjs.
+// route auto-rename uses, on the Summary model else the asking conversation's own) and the store that counts labels are in handoffClusters.mjs.
 // `scripts/research/label-fixture.mjs` re-labels the fixture live with THIS prompt and records the answers (fixtures/briefLabels.json);
 // briefLabel.test.mjs replays them. Change the prompt and the test fails until the labels are re-recorded (LABEL_PROMPT_VERSION).
 
@@ -138,31 +138,22 @@ function briefStems(texts) {
 const bad = (reason) => ({ ok: false, reason });
 
 /**
- * Whether a label may be stored and shown. Only generic words may reach a store or a screen, because the model that wrote the label has read
- * the whole brief (a customer's name, a codename, an injected instruction):
+ * Whether a label of one task may be stored and shown to the Architect. Only generic words may reach a store, because the model that wrote
+ * the label has read the whole brief (a customer's name, a codename, an injected instruction):
  *   - plain lowercase words only: no digit, `@`, `/`, `.`, `_` or other symbol, so an e-mail address, a path or a host name can't be spelled;
- *   - `handoff` (the label of one task): a verb plus a kind, 2–4 words, the first a known verb of work;
- *   - a word that also appears in the task's own title or brief must be a COMMON word (briefLabelWords.mjs): a name from the brief is rejected;
- *   - `offer` (the label shown to the user, ≤ 6 words, any shape): every word is a common word or a word of one of the cluster's own validated
- *     `allowedLabels`, so a model that was told to write "Secret customer Acme contract" can't.
+ *   - a verb plus a kind, 2-4 words, the first a known verb of work;
+ *   - a word that also appears in the task's own title or brief must be a COMMON word (briefLabelWords.mjs): a name from the brief is rejected.
  * `{ ok: true, label }` (lowercased, single-spaced) or `{ ok: false, reason }` (a short code; never the text).
  *
  * @param {string} label
- * @param {{ kind: "handoff"|"offer", texts?: string[], allowedLabels?: string[] }} o
+ * @param {{ texts?: string[] }} o
  */
-export function validateLabel(label, { kind, texts = [], allowedLabels = [] } = { kind: "handoff" }) {
+export function validateLabel(label, { texts = [] } = {}) {
   const text = wsNorm(label).toLowerCase();
   if (!text) return bad("empty");
   const words = text.split(" ");
   if (words.some((w) => w.length > WORD_MAX || !WORD_RE.test(w))) return bad("not-plain-words");
   const parts = words.flatMap((w) => w.split("-"));
-  if (kind === "offer") {
-    if (words.length < 1 || words.length > 6) return bad("length");
-    const allowed = new Set(COMMON_STEMS);
-    for (const l of allowedLabels) for (const w of wsNorm(l).toLowerCase().split(/[\s-]+/)) if (/^[a-z0-9]+$/.test(w)) allowed.add(stem(w));
-    if (parts.some((w) => !allowed.has(stem(w)))) return bad("unknown-word");
-    return { ok: true, label: text };
-  }
   if (words.length < LABEL_WORDS_MIN || words.length > 4) return bad("length");
   if (!VERB_STEMS.has(stem(words[0]))) return bad("no-verb");
   const inBrief = briefStems(texts);
@@ -171,24 +162,4 @@ export function validateLabel(label, { kind, texts = [], allowedLabels = [] } = 
     if (inBrief.has(s) && !COMMON_STEMS.has(s)) return bad("brief-word");
   }
   return { ok: true, label: text };
-}
-
-/**
- * The one-line reason of an offer, or "" when it can't be shown safely: an address, a path, a host, a link, or any word of the cluster's own
- * briefs that isn't a common word. The offer is still made without it (the card simply shows no reason line).
- *
- * @param {string} why
- * @param {{ texts?: string[] }} o
- */
-export function sanitizeWhy(why, { texts = [] } = {}) {
-  const t = wsNorm(why).slice(0, 200);
-  if (!t) return "";
-  if (/[@/\\<>`]|https?:|www\./i.test(t)) return "";
-  if (/\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:lan|local|internal|corp|home|arpa|com|net|org|io|dev|app|ai|co|no|uk|de|fr|example)\b/i.test(t)) return "";
-  const inBrief = briefStems(texts);
-  for (const w of t.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().match(/[a-z]{2,}/g) ?? []) {
-    const s = stem(w);
-    if (inBrief.has(s) && !COMMON_STEMS.has(s)) return "";
-  }
-  return t;
 }
