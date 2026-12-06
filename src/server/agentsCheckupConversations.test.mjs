@@ -108,7 +108,7 @@ test("a section that can't be built, or no summaries on the box, says so in the 
   }
 });
 
-test("a fake token and a whitespace-padded passphrase in a transcript reach neither the summary store nor the Architect's check-up prompt, even when the model repeats the transcript", async () => {
+test("a fake token and a whitespace-padded passphrase in a transcript reach neither the summary store nor the Architect's check-up prompt, even when the model repeats the transcript (a conversation holding either is dropped before any model call)", async () => {
   const token = ["ghp", "aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bD1fH3jL5"].join("_");
   const stored = ["correct", "horse", "battery", "staple"].join(" "); // the secrets store holds it with single spaces
   const spread = "correct   horse \n battery\tstaple"; // the transcript has it spread out, which a plain substring check can't match
@@ -121,9 +121,9 @@ test("a fake token and a whitespace-padded passphrase in a transcript reach neit
   });
   const text = `Please draft the blog post. The key is ${token} and the vault passphrase is ${spread}, thanks.`;
   for (const answer of [
-    JSON.stringify({ kind: "draft blog post", corrections: ["wants shorter answers"] }),
-    JSON.stringify({ kind: "draft blog post", corrections: [`wants ${spread}`, `uses ${token}`] }),
-    `draft blog post ${token}`,
+    JSON.stringify({ kind: "draft-content", corrections: ["shorter-answers"] }),
+    JSON.stringify({ kind: "draft-content", corrections: [`wants ${spread}`, `uses ${token}`] }),
+    `draft-content ${token}`,
     JSON.stringify({ kind: `draft ${spread}`, corrections: [] }),
   ]) {
     let saved = null;

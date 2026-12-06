@@ -7,6 +7,8 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { statePath } from "../shared/paths.mjs";
 import { createSecretScanner } from "./knowledge/secretScan.mjs";
+import { renderFactSheet } from "./agentCheckup.mjs";
+import { KINDS, CORRECTIONS, kindOf, correctionOf } from "./checkupVocabulary.mjs";
 import { createCheckupSummaries, storeValueRanges, CALLS_MAX, ITEMS_LISTED_MAX, DAY, LOOKBACK_MAX_DAYS, checkLookbackDays } from "./checkupSummaries.mjs";
 
 const NOW = Date.parse("2026-12-06T09:00:00");
@@ -43,7 +45,7 @@ function world({ sessions = [], messages = {}, jobs = [], homes = {}, successors
     read: [],
     scanner: scanner ?? createSecretScanner({ loadLint: fakeLint, secretValues: () => secretValues }),
   };
-  w.ask = ask ?? (async () => ({ ok: true, text: JSON.stringify({ kind: "review pull request", corrections: ["wants smaller steps"] }) }));
+  w.ask = ask ?? (async () => ({ ok: true, text: JSON.stringify({ kind: "review-code", corrections: ["smaller-steps"] }) }));
   w.store = {
     load: async () => {
       if (w.storeError) throw new Error("unreadable");
@@ -94,7 +96,7 @@ test("a conversation of the last week is summarised once: the summary is the pin
   add(w, chat("s1", ["please review the open pull request", "make the steps smaller"]));
   const first = await w.make().section();
   assert.equal(w.asked.length, 1);
-  assert.deepEqual(first.items, [{ day: "2026-12-04", kind: "review pull request", by: "chat", agents: [], teammateOwned: false, corrections: ["wants smaller steps"], turns: 2 }]);
+  assert.deepEqual(first.items, [{ day: "2026-12-04", kind: "review code", by: "chat", agents: [], teammateOwned: false, corrections: ["wants smaller steps"], turns: 2 }]);
   assert.equal(first.conversations, 1);
   assert.equal(first.summarised, 1);
   assert.deepEqual(first.omitted, NONE);
@@ -271,9 +273,9 @@ test("the box's own secrets store is read strictly by default: an unreadable fil
 
 test("a secret in anything the model sent back drops the summary, also in a field that would have been discarded", async () => {
   const answers = {
-    "an extra field": { kind: "review pull request", corrections: [], note: TOKEN },
-    "a correction past the third": { kind: "review pull request", corrections: ["wants smaller steps", "wants shorter answers", "wants fewer questions", "wants less noise overall", PASSPHRASE] },
-    "a padded copy of a store value": { kind: "review pull request", corrections: [`wants ${TYPED_SPREAD}`] },
+    "an extra field": { kind: "review-code", corrections: [], note: TOKEN },
+    "a correction past the third": { kind: "review-code", corrections: ["smaller-steps", "shorter-answers", "fewer-questions", "less-noise", PASSPHRASE] },
+    "a padded copy of a store value": { kind: "review-code", corrections: [`wants ${TYPED_SPREAD}`] },
   };
   for (const [label, answer] of Object.entries(answers)) {
     const w = world({ ask: async () => ({ ok: true, text: JSON.stringify(answer) }) });
@@ -289,31 +291,91 @@ test("a secret in anything the model sent back drops the summary, also in a fiel
     assert.equal(again.omitted.privacy, 1);
   }
   // the secret outside the JSON, in the reply's own words
-  const prose = world({ ask: async () => ({ ok: true, text: `Sure. ${PASSPHRASE}\n${JSON.stringify({ kind: "review pull request", corrections: [] })}` }) });
+  const prose = world({ ask: async () => ({ ok: true, text: `Sure. ${PASSPHRASE}\n${JSON.stringify({ kind: "review-code", corrections: [] })}` }) });
   add(prose, chat("s2", ["review the pull request"]));
   assert.equal((await prose.make().section()).omitted.privacy, 1);
 });
 
-test("a kind carrying a name or a symbol, and corrections with a quote, a name or a copied phrase, are dropped; the rest of the summary stays", async () => {
-  const w = world({
-    ask: async () => ({
-      ok: true,
-      text: JSON.stringify({ kind: "review pull request", corrections: ['said "stop" twice', "wants zephyr first", "make the commits smaller and ask", "wants shorter answers", "stop it", "wants fewer questions", "wants less noise overall", 4] }),
-    }),
-  });
-  add(w, chat("s1", ["review the pull request for Zephyr", "make the commits smaller and ask before you touch it"]));
+// ---- the closed vocabulary: no text of the model's reaches the store ----
+
+test("the model picks ids from a closed list; the store and the section hold only the fixed wording of those ids", async () => {
+  const w = world({ ask: async () => ({ ok: true, text: JSON.stringify({ kind: "fix-bug", corrections: ["shorter-answers", "ask-first", "shorter-answers", "less-noise", "show-evidence"] }) }) });
+  add(w, chat("s1", ["please look at the failing login"]));
   const out = await w.make().section();
-  assert.deepEqual(out.items[0].corrections, ["wants shorter answers", "wants fewer questions", "wants less noise overall"].slice(0, 3));
+  assert.equal(out.items[0].kind, "fix bug");
+  assert.deepEqual(out.items[0].corrections, ["wants shorter answers", "wants questions asked first", "wants less noise overall"], "each id once, three at most, in the model's order");
+  assert.ok(w.asked[0].includes("fix-bug") && w.asked[0].includes("smaller-steps"), "the prompt lists the ids it may use");
+});
 
-  const names = world({ ask: async () => ({ ok: true, text: JSON.stringify({ kind: "review zephyr billing", corrections: [] }) }) });
-  add(names, chat("s2", ["review the Zephyr billing module"]));
-  const dropped = await names.make().section();
-  assert.equal(dropped.omitted.privacy, 1, "a name from the conversation can't be the kind");
-  assert.equal(dropped.items.length, 0);
+test("a kind or correction that is not exactly a listed id is discarded, even when it is a short exact echo of the conversation", async () => {
+  // the user's own words, three words long: the old rule let an exact echo through as the kind
+  const echoes = world({ ask: async () => ({ ok: true, text: JSON.stringify({ kind: "review the pull request", corrections: ["make the commits smaller", "wants smaller steps", "SMALLER-STEPS", " smaller-steps"] }) }) });
+  add(echoes, chat("s1", ["please review the pull request and make the commits smaller"]));
+  const a = await echoes.make().section();
+  assert.equal(a.summarised, 0, "a free-text kind makes the answer unusable");
+  assert.equal(a.omitted.unusable, 1);
+  assert.deepEqual(a.items, []);
+  assert.equal(echoes.stored.entries.s1.summary, null);
+  noTraceOf(echoes, a, ["review the pull request", "commits smaller", "pull request"]);
 
-  const symbols = world({ ask: async () => ({ ok: true, text: JSON.stringify({ kind: "review a@b.co", corrections: [] }) }) });
-  add(symbols, chat("s3", ["review the thing"]));
-  assert.equal((await symbols.make().section()).omitted.privacy, 1);
+  // a good kind with free-text corrections: the kind stays, the corrections are gone
+  const mixed = world({ ask: async () => ({ ok: true, text: JSON.stringify({ kind: "review-code", corrections: ["make the commits smaller", "wants smaller steps", "__proto__", "constructor", 7, null, ["smaller-steps"]] }) }) });
+  add(mixed, chat("s2", ["please review the pull request and make the commits smaller"]));
+  const b = await mixed.make().section();
+  assert.deepEqual(b.items[0].corrections, []);
+  assert.equal(b.items[0].kind, "review code");
+  noTraceOf(mixed, b, ["commits smaller", "wants smaller steps"]);
+});
+
+test("a name the model invents never reaches the store or the Architect's fact sheet", async () => {
+  const w = world({ ask: async () => ({ ok: true, text: JSON.stringify({ kind: "review-code", corrections: ["wants zephyrcove examples", "zephyrcove", "smaller-steps"], also: "zephyrcove" }) }) });
+  add(w, chat("s1", ["please review the pull request"]));
+  const out = await w.make().section();
+  assert.deepEqual(out.items[0].corrections, ["wants smaller steps"]);
+  const sheet = renderFactSheet({ agents: [], unmergedBranches: [], team: { conversations: out, repeatedSentences: [] } });
+  assert.equal(JSON.stringify([w.saved, w.stored, out, sheet]).includes("zephyrcove"), false);
+
+  const kind = world({ ask: async () => ({ ok: true, text: JSON.stringify({ kind: "review zephyrcove billing", corrections: [] }) }) });
+  add(kind, chat("s2", ["please review the billing module"]));
+  const dropped = await kind.make().section();
+  assert.equal(dropped.summarised, 0);
+  assert.equal(JSON.stringify([kind.saved, kind.stored, dropped]).includes("zephyrcove"), false);
+});
+
+test("a cached summary written before the closed vocabulary (free-text kind, older version) is neither used nor kept: the conversation is summarised again", async () => {
+  const w = world();
+  add(w, chat("s1", ["please review the pull request"]));
+  add(w, chat("s2", ["please review the pull request"], { time: { created: NOW - 40 * DAY, updated: NOW - 40 * DAY } })); // out of the window: nothing re-writes it
+  w.stored = {
+    version: 1,
+    entries: {
+      s1: { key: String(NOW - 2 * DAY), at: NOW - H, summary: { v: 1, day: "2026-12-04", kind: "review zephyrcove billing", by: "chat", agents: [], teammateOwned: false, corrections: ["wants zephyrcove"], turns: 1 } },
+      s2: { key: String(NOW - 40 * DAY), at: NOW - H, summary: { v: 1, day: "2026-10-27", kind: "review zephyrcove billing", by: "chat", agents: [], teammateOwned: false, corrections: [], turns: 1 } },
+    },
+  };
+  const out = await w.make().section();
+  assert.equal(w.asked.length, 1, "the old entry was not trusted");
+  assert.equal(out.items[0].kind, "review code");
+  assert.equal(JSON.stringify([w.stored, out]).includes("zephyrcove"), false, "and the old text is gone from the file");
+});
+
+test("the vocabulary is closed and plain: ids are distinct slugs, wording is 2-4 plain lowercase words (kinds) or 3-12 (corrections), nothing inherits from Object", () => {
+  for (const [table, min, max] of [[KINDS, 2, 4], [CORRECTIONS, 3, 12]]) {
+    const words = Object.values(table);
+    assert.equal(new Set(words).size, words.length, "no two ids share a wording");
+    for (const [id, text] of Object.entries(table)) {
+      assert.match(id, /^[a-z]+(?:-[a-z]+)*$/);
+      assert.match(text, /^[a-z]+(?: [a-z]+)*$/);
+      const n = text.split(" ").length;
+      assert.ok(n >= min && n <= max, `${id}: ${n} words`);
+    }
+  }
+  for (const bad of ["__proto__", "constructor", "toString", "hasOwnProperty", "", " review-code", "Review-Code", 5, null, undefined, {}]) {
+    assert.equal(kindOf(bad), null, String(bad));
+    assert.equal(correctionOf(bad), null, String(bad));
+  }
+  assert.equal(kindOf("review-code"), "review code");
+  assert.equal(correctionOf("smaller-steps"), "wants smaller steps");
 });
 
 test("a scanner that can't run drops the conversation without any model call (fail closed)", async () => {
@@ -335,15 +397,15 @@ test("a cached summary that a later secret now matches withholds the whole secti
   add(w, chat("s1", ["review the pull request"]));
   await w.make().section();
   // the user adds a secret that happens to be the kind's words
-  const out = await w.make({ secretValues: () => ["review pull request"] }).section();
+  const out = await w.make({ secretValues: () => ["review code"] }).section();
   assert.equal(out.withheld, "it failed the final privacy check");
   assert.equal(out.items, undefined);
   assert.equal(out.summarised, 0);
-  assert.equal(JSON.stringify(out).includes("review pull request"), false);
+  assert.equal(JSON.stringify(out).includes("review code"), false);
 });
 
 test("the finished summary is scanned too: a store value made of ordinary words that the model's kind spells out drops the summary (not only the final section check)", async () => {
-  const w = world({ secretValues: ["review pull request"] }); // the conversation says "review the pull request": the input scan finds nothing
+  const w = world({ secretValues: ["review code"] }); // the conversation says "review the pull request": the input scan finds nothing
   add(w, chat("s1", ["review the pull request"]));
   const out = await w.make().section();
   assert.equal(out.withheld, undefined);
@@ -357,7 +419,7 @@ test("the finished summary is scanned too: a store value made of ordinary words 
 test("a model that fails or answers with something unusable is counted, remembered for that state, and the others go on", async () => {
   let n = 0;
   const w = world({
-    ask: async () => (++n === 1 ? { ok: false, code: "run-failed" } : n === 2 ? { ok: true, text: "I cannot help" } : { ok: true, text: JSON.stringify({ kind: "review pull request", corrections: [] }) }),
+    ask: async () => (++n === 1 ? { ok: false, code: "run-failed" } : n === 2 ? { ok: true, text: "I cannot help" } : { ok: true, text: JSON.stringify({ kind: "review-code", corrections: [] }) }),
   });
   for (const id of ["s1", "s2", "s3"]) add(w, chat(id, ["review the pull request"]));
   const out = await w.make().section();
@@ -367,7 +429,7 @@ test("a model that fails or answers with something unusable is counted, remember
 
 test("a refusal by the budget stops the calls: the rest are counted as budget and asked again when the budget allows", async () => {
   let refuse = true;
-  const w = world({ ask: async () => (refuse ? { ok: false, code: "budget" } : { ok: true, text: JSON.stringify({ kind: "review pull request", corrections: [] }) }) });
+  const w = world({ ask: async () => (refuse ? { ok: false, code: "budget" } : { ok: true, text: JSON.stringify({ kind: "review-code", corrections: [] }) }) });
   for (let i = 0; i < 8; i++) add(w, chat(`s${i}`, ["review the pull request"], { time: { created: NOW - DAY, updated: NOW - i * H - H } }));
   const out = await w.make().section();
   assert.equal(out.omitted.budget, 8);
@@ -433,7 +495,7 @@ test(`the call cap grows with the lookback (${CALLS_MAX} per started week, 35 da
 
 test("the time allowance grows with the lookback (5 minutes per started week), and the budget refusal still stops a wide run", async () => {
   let t = NOW;
-  const slowAsk = async () => (t += 60_000, { ok: true, text: JSON.stringify({ kind: "review pull request", corrections: [] }) });
+  const slowAsk = async () => (t += 60_000, { ok: true, text: JSON.stringify({ kind: "review-code", corrections: [] }) });
   const fill = (w, ageDays) => {
     for (let i = 0; i < 60; i++) add(w, chat(`s${String(i).padStart(2, "0")}`, ["review the pull request"], { time: { created: NOW - ageDays * DAY, updated: NOW - ageDays * DAY + i * 1000 } }));
   };
@@ -479,7 +541,7 @@ test("a conversation that can't be read is counted and tried again next time; a 
 test("the section is bounded: kinds roll up with who had them, repeated corrections are counted, entries are capped and the count says so", async () => {
   const w = world({
     jobs: [{ id: "j", parentSessionID: "s00", agent: "agent-dev" }],
-    ask: async (prompt) => ({ ok: true, text: JSON.stringify({ kind: conversationOf(prompt).includes("blog") ? "draft blog post" : "review pull request", corrections: ["wants smaller steps"] }) }),
+    ask: async (prompt) => ({ ok: true, text: JSON.stringify({ kind: conversationOf(prompt).includes("blog") ? "draft-content" : "review-code", corrections: ["smaller-steps"] }) }),
   });
   for (let i = 0; i < ITEMS_LISTED_MAX + 4; i++) {
     add(w, chat(`s${String(i).padStart(2, "0")}`, [i % 5 === 0 ? "draft the blog" : "review the pull request"], { time: { created: NOW - DAY, updated: NOW - DAY + i * 60_000 } }));
@@ -488,10 +550,10 @@ test("the section is bounded: kinds roll up with who had them, repeated correcti
   assert.equal(out.summarised, ITEMS_LISTED_MAX + 4);
   assert.equal(out.listed, ITEMS_LISTED_MAX);
   assert.equal(out.items.length, ITEMS_LISTED_MAX);
-  const review = out.kinds.find((k) => k.kind === "review pull request");
-  const blog = out.kinds.find((k) => k.kind === "draft blog post");
+  const review = out.kinds.find((k) => k.kind === "review code");
+  const blog = out.kinds.find((k) => k.kind === "draft written content");
   assert.equal(review.conversations + blog.conversations, ITEMS_LISTED_MAX + 4);
-  assert.deepEqual(blog.agents, ["dev"], "s00 is a blog post handed to dev");
+  assert.deepEqual(blog.agents, ["dev"], "s00 is a written draft handed to dev");
   assert.equal(blog.teammateOwned, 1);
   assert.equal(blog.notOwned, blog.conversations - 1);
   assert.deepEqual(out.corrections, [{ text: "wants smaller steps", conversations: ITEMS_LISTED_MAX + 4 }]);
