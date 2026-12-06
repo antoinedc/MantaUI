@@ -2812,7 +2812,12 @@ const handoffClusters = createHandoffClusters({
     const records = (await delegateEngine.loadRecordsStrict()) ?? [];
     return Object.fromEntries(records.filter((j) => wanted.has(j.id)).map((j) => [j.id, { title: j.title ?? j.request ?? "", prompt: j.prompt ?? "" }]));
   },
-  // a label written by the model is screened by the same outside-query check every research request passes (secrets, paths, e-mails, hosts)
+  // a brief's excerpt is redacted by the secret scanner (before it is clipped); null = the scanner couldn't run, so no excerpt is shown
+  redact: async (text) => {
+    const r = await trialScanner.redact(String(text ?? ""));
+    return r.unavailable ? null : r.text;
+  },
+  // a label written by the model, and an excerpt of a brief, are screened by the same outside-query check every research request passes (secrets, paths, e-mails, hosts)
   screen: async (text, sessionId) => (await researchEngine.outsideCheck({ sessionID: sessionId, tool: "research_search", input: { query: text } }))?.ok === true,
 });
 const agentsEngine = createAgentsEngine({

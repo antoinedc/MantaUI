@@ -219,7 +219,9 @@ release levels).* (Replaces the in-chat offer, removed 2026-12-06: AC-4.1, 4.3, 
   labels (a verb and a kind, never the brief), counts and the agent. Enforced on the server, not trusted to the model: a label is
   validated before it is stored (§6.5 "What a label may be made of"); an injected answer such as "Secret customer Acme contract" is
   rejected, the handoff isn't counted, and no private word reaches a store. The brief excerpts in the fact sheet are read from the job
-  records at check-up time, never stored.
+  records at check-up time, never stored, and are shown only after the secret scanner has redacted the whole brief head (before the
+  clip) and the outside-query check has passed the clipped text for the originating chat; an excerpt that can't be verified is left out,
+  the counts stay.
 - AC-4.10 Given either saved file (the counter file, the dismissals file) can't be read or parsed, Then the counter does nothing (no
   labelling, no facts) and logs one line; the check-up's fact sheet leaves that one fact out like any source that fails. A file that
   was never written is a first use.

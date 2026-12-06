@@ -36,6 +36,7 @@ async function world({ labelGate = null, clusters = "real" } = {}) {
       return "write release notes";
     },
     readJobs: async (ids) => Object.fromEntries(ids.filter((id) => w.jobs[id]).map((id) => [id, w.jobs[id]])),
+    redact: async (text) => text,
     now: () => w.clock,
     log: { warn: () => {} },
   });

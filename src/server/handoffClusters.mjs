@@ -4,7 +4,9 @@
 //               the handoff has started (briefLabel.mjs); handoffs with the same label are one cluster. A failed call just means that handoff
 //               isn't counted.
 //   facts       `facts()` is what the weekly team check-up's fact sheet carries about those clusters: label, how many in the last 7 and 30
-//               days, which agent handled them, a few short excerpts of the briefs. Facts only: the Architect decides what, if anything, to
+//               days, which agent handled them, a few short excerpts of the briefs (each one redacted by the secret scanner BEFORE it is clipped,
+//               then checked by the outside-query check with the chat the task came from; an excerpt that can't be verified is left out, the counts
+//               stay). Facts only: the Architect decides what, if anything, to
 //               change (often nothing: Dev already owns the work). Nothing is ever offered to the user from here.
 //   forgetting  a kind the user once dismissed ("Don't ask again", from the removed in-chat offer) stays in a separate set that the history
 //               caps never touch: it is neither counted nor shown to the Architect.
@@ -62,12 +64,14 @@ const UNREADABLE = "STORE_UNREADABLE";
  * @param {{load:()=>Promise<object|null>, save:(doc:object)=>Promise<void>}} deps.store            ~/.manta/agents/.suggestions.json (the file keeps its old name: the counts already in it stay)
  * @param {{load:()=>Promise<object|null>, save:(doc:object)=>Promise<void>}} deps.suppressStore    ~/.manta/agents/.suggestion-suppressions.json (never pruned; only read here)
  * @param {(a:{instruction:string, sessionId?:string})=>Promise<string>} deps.generate  one cheap one-shot call; "" on any failure
- * @param {(text:string, sessionId?:string)=>Promise<boolean>} [deps.screen]  the outside-query check on a label (secrets, paths, e-mails, hosts): false or a throw rejects it
+ * @param {(text:string, sessionId?:string)=>Promise<boolean>} [deps.screen]  the outside-query check on a label and on an excerpt (secrets, paths, e-mails, hosts): false or a throw rejects it
+ * @param {(text:string, sessionId?:string)=>Promise<string|null>} [deps.redact]  the secret scanner's redaction of a brief; null or a throw = it couldn't run. Without it no excerpt is ever shown
  * @param {(ids:string[])=>Promise<Record<string,{title?:string,prompt?:string}>>} deps.readJobs  the job records (their raw brief leads the prompt)
  */
 export function createHandoffClusters(deps) {
   const { store, suppressStore, generate, readJobs } = deps;
   const screen = deps.screen ?? (async () => true);
+  const redact = deps.redact ?? (async () => null);
   /** The outside check on a piece of model-written text; unavailable = rejected (fail closed). */
   const screened = async (text, sessionId) => {
     try {
@@ -171,10 +175,24 @@ export function createHandoffClusters(deps) {
     });
   }
 
-  /** The first `EXCERPT_CHARS` of the brief the lead wrote: a job's prompt is that brief, then the blocks the server appends after a `---` line. */
-  function excerptOf(prompt) {
-    const head = String(prompt ?? "").split(/\n\s*---\s*\n/)[0];
-    return head.replace(/\s+/g, " ").trim().slice(0, EXCERPT_CHARS);
+  /**
+   * A short excerpt of the brief the lead wrote (a job's prompt is that brief, then the blocks the server appends after a `---` line), or ""
+   * when it can't be shown. The raw text is private until proven otherwise: the whole head is redacted by the secret scanner BEFORE it is
+   * clipped (a value that straddles the clip is found whole, not left as an unrecognisable piece), then the clipped result is checked by
+   * the outside-query check with the chat the task came from. A scanner or check that can't answer leaves the excerpt out.
+   */
+  async function excerptOf(prompt, chat) {
+    const head = String(prompt ?? "").split(/\n\s*---\s*\n/)[0].replace(/\s+/g, " ").trim();
+    if (!head) return "";
+    let redacted;
+    try {
+      redacted = await redact(head, chat);
+    } catch {
+      return "";
+    }
+    if (typeof redacted !== "string") return "";
+    const excerpt = redacted.slice(0, EXCERPT_CHARS).trim();
+    return excerpt && (await screened(excerpt, chat)) ? excerpt : "";
   }
 
   // ---- facts for the team check-up ----
@@ -207,13 +225,13 @@ export function createHandoffClusters(deps) {
     } catch (e) {
       log.warn?.(`[handoff-clusters] couldn't read the job records for the excerpts: ${e?.message ?? e}`);
     }
-    return repeated.map((g, n) => ({
+    return Promise.all(repeated.map(async (g, n) => ({
       label: g.label,
       last7: g.items.filter((i) => at - ms(i.at) <= 7 * DAY).length,
       last30: g.items.length,
       agents: [...new Set(g.items.map((i) => (isStr(i.agent) ? i.agent : "dev")))].sort(),
-      briefs: newest[n].map((i) => excerptOf(jobs[i.jobId]?.prompt)).filter(Boolean),
-    }));
+      briefs: (await Promise.all(newest[n].map((i) => excerptOf(jobs[i.jobId]?.prompt, i.chat)))).filter(Boolean),
+    })));
   }
 
   /** Resolves when every handoff noted so far has been counted (tests, and a clean shutdown). */

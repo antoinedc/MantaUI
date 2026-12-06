@@ -19,6 +19,11 @@ function box(over = {}) {
     screenCalls: [],
     screenBlocks: [], // words the outside check would flag (a secret value, a path…)
     screenThrows: false,
+    screenChats: [],
+    redactCalls: [],
+    redactWords: [], // values the secret scanner would redact
+    redactThrows: false,
+    redactUnavailable: false,
     labels: {}, // title → the label the model gives (default: "write release notes")
     labelCalls: [],
     failLabel: false,
@@ -56,8 +61,15 @@ function box(over = {}) {
       if (w.jobsThrow) throw new Error("the job store can't be read");
       return Object.fromEntries(ids.filter((id) => w.jobs[id]).map((id) => [id, w.jobs[id]]));
     },
-    screen: async (text) => {
+    redact: async (text) => {
+      w.redactCalls.push(text);
+      if (w.redactThrows) throw new Error("scanner crashed");
+      if (w.redactUnavailable) return null;
+      return w.redactWords.reduce((t, x) => t.split(x).join("[REDACTED]"), text);
+    },
+    screen: async (text, chat) => {
       w.screenCalls.push(text);
+      w.screenChats.push(chat);
       if (w.screenThrows) throw new Error("outside check unavailable");
       return !w.screenBlocks.some((x) => String(text).toLowerCase().includes(x));
     },
@@ -209,6 +221,44 @@ describe("facts for the team check-up", () => {
     assert.ok(!JSON.stringify(f).includes("secret seat text"));
   });
 
+  test("an excerpt is redacted before it is clipped, then screened with the chat the task came from; an excerpt that can't be verified is left out and the counts stay", async () => {
+    const SECRET = "sk-live-0123456789abcdefghij";
+    const b = box({ redactWords: [SECRET] });
+    await handoff(b, "Release notes for v1", { brief: `${"a".repeat(190)} ${SECRET} tail` });
+    await handoff(b, "Release notes for v2", { brief: "Write the notes for v2." });
+    const [f] = await b.engine.facts();
+    assert.ok(b.w.redactCalls.some((t) => t.includes(SECRET) && t.length > 200), "the scanner saw the whole head, not the clipped piece");
+    assert.ok(f.briefs.every((x) => !x.includes("sk-live") && x.length <= 200));
+    assert.ok(f.briefs.some((x) => x.startsWith("aaaa")), "the safe words stay");
+    assert.ok(b.w.screenChats.includes(CHAT));
+    for (const [name, set] of [["scanner unavailable", (w) => (w.redactUnavailable = true)], ["scanner throws", (w) => (w.redactThrows = true)], ["outside check refuses", (w) => (w.screenBlocks = ["write the notes", "aaaa"])], ["outside check throws", (w) => (w.screenThrows = true)]]) {
+      set(b.w);
+      const [g] = await b.engine.facts();
+      assert.deepEqual(g.briefs, [], name);
+      assert.equal(g.last30, 2, `${name}: counts kept`);
+      b.w.redactUnavailable = b.w.redactThrows = b.w.screenThrows = false;
+      b.w.screenBlocks = [];
+    }
+  });
+
+  test("without a redaction function no excerpt is ever shown", async () => {
+    const b = box();
+    const { w } = b;
+    const noRedact = createHandoffClusters({
+      store: { load: async () => JSON.parse(JSON.stringify(w.docs.clusters)), save: async () => {} },
+      suppressStore: { load: async () => null, save: async () => {} },
+      generate: async () => "",
+      readJobs: async (ids) => Object.fromEntries(ids.map((id) => [id, w.jobs[id]])),
+      now: () => w.clock,
+      log: { warn: () => {} },
+    });
+    await handoff(b, "Release notes for v1");
+    await handoff(b, "Release notes for v2");
+    const [f] = await noRedact.facts();
+    assert.equal(f.last30, 2);
+    assert.deepEqual(f.briefs, []);
+  });
+
   test("handoffs older than 30 days don't count; a single handoff is not repeated work; most frequent kind first", async () => {
     const b = box({ labels: { X: "fix flaky test", Y: "fix flaky test", W: "bump dependency", V: "bump dependency", U: "bump dependency", R: "review pull request" } });
     await handoff(b, "R");
@@ -285,6 +335,7 @@ describe("wiring on the box (existing boxes converge with no manual step)", () =
     assert.match(index, /summaryModel\.resolveCheapWriter\(sessionId\)/);
     assert.match(index, /createAgentsEngine\(\{\s*handoffClusters,/);
     assert.match(index, /screen: async \(text, sessionId\) => \(await researchEngine\.outsideCheck\(/, "labels are screened by the research layer's outside-query check");
+    assert.match(index, /redact: async \(text\) => \{\s*const r = await trialScanner\.redact\(/, "excerpts are redacted by the secret scanner");
     assert.doesNotMatch(index, /agentSuggestion|createAgentSuggestions|agent-suggestions/);
   });
 

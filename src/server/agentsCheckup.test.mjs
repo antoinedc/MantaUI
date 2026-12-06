@@ -10,6 +10,8 @@ import { createAgentsEngine, AGENTS_TMUX_SESSION, AGENT_CHANGE_OFF } from "./age
 import { renderSourceMd } from "./agentSkills.mjs";
 import { fakeConfigWriter } from "./fixtures/agentConfigFake.mjs";
 import { MODES } from "../shared/autonomyShared.mjs";
+import { createHandoffClusters } from "./handoffClusters.mjs";
+import { createSecretScanner } from "./knowledge/secretScan.mjs";
 
 const REAL_TEMPLATES = fileURLToPath(new URL("./agentTemplates", import.meta.url));
 const T0 = Date.parse("2026-11-30T09:00:00Z");
@@ -326,6 +328,90 @@ test("the fact sheet carries the repeated kinds of work the counter knows, as fa
   } finally {
     await f.cleanup();
   }
+});
+
+// ---- the excerpts of repeated work reach the Architect's prompt only after the privacy check ----
+
+const TOKEN = "ghp_aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bD1fH3jL5"; // a fake GitHub token: the shape the secret scanner knows
+const STORE_VALUE = "hunter2-internal-db-password";
+
+/** The real counter over in-memory stores (three counted handoffs of one kind), with `briefs` as the stored job prompts. */
+function counterWith(briefs, { scanner = createSecretScanner({ secretValues: () => [STORE_VALUE] }), screen = async () => true, redact } = {}) {
+  const items = briefs.map((_, i) => ({ jobId: `j${i}`, at: new Date(T0 - (i + 1) * H).toISOString(), chat: "ses_chat", agent: "dev", key: "write release note", label: "write release notes" }));
+  const clusters = { "write release note": { label: "write release notes", count: briefs.length, firstAt: "x", lastAt: "y" } };
+  return createHandoffClusters({
+    store: { load: async () => ({ version: 1, items, clusters }), save: async () => assert.fail("only read") },
+    suppressStore: { load: async () => null, save: async () => assert.fail("only read") },
+    generate: async () => "",
+    readJobs: async (ids) => Object.fromEntries(ids.map((id) => [id, { prompt: `${briefs[Number(id.slice(1))]}\n\n---\nYour brief for this project:\nseat text` }])),
+    redact: redact ?? (async (text) => {
+      const r = await scanner.redact(text);
+      return r.unavailable ? null : r.text;
+    }),
+    screen,
+    now: () => T0,
+    log: { warn: () => {} },
+  });
+}
+
+async function checkupPrompt(counter) {
+  const f = await fixture({ extra: { handoffClusters: counter } });
+  try {
+    await f.engine.init();
+    await f.engine.checkup({ runId: "run1", runSessionId: "ses_run" });
+    return f.w.startJobs[0].prompt;
+  } finally {
+    await f.cleanup();
+  }
+}
+
+test("the check-up's prompt keeps a clean excerpt of a repeated brief, and the counts", async () => {
+  const prompt = await checkupPrompt(counterWith(["Write this week's release notes from the merged PRs.", "Write the release notes for v2.", "Release notes for v3 please."]));
+  assert.match(prompt, /Write this week's release notes from the merged PRs\./);
+  assert.match(prompt, /"last30": 3/);
+});
+
+test("a credential in an ordinary brief never reaches the check-up's prompt: not whole, and not the piece the 200-character clip would have left", async () => {
+  const filler = "Write the release notes from the merged PRs, user-facing changes first, and keep it short. ".repeat(3);
+  const crossing = `${filler.slice(0, 163)} token ${TOKEN}`; // the token starts inside the first 200 characters and ends after them
+  assert.ok(crossing.indexOf(TOKEN) < 200 && crossing.indexOf(TOKEN) + TOKEN.length > 200);
+  const prompt = await checkupPrompt(counterWith([`Early: key ${TOKEN} then notes.`, crossing, `The store password is ${STORE_VALUE}, write the notes.`]));
+  assert.ok(!prompt.includes(TOKEN), "the whole token");
+  assert.ok(!prompt.includes(TOKEN.slice(0, 16)), "the head of the token left by clipping");
+  assert.ok(!prompt.includes(STORE_VALUE), "a value of the secrets store");
+  assert.match(prompt, /write the notes\./, "the safe words around a redacted value stay");
+  assert.match(prompt, /"last30": 3/);
+});
+
+test("a failed privacy check leaves the excerpts out and keeps the counts: scanner unavailable, outside check refusing or throwing", async () => {
+  const briefs = ["Write the release notes for v1.", "Write the release notes for v2.", "Write the release notes for v3."];
+  const unavailable = createSecretScanner({ loadLint: async () => { throw new Error("no lint"); }, secretValues: () => [] });
+  const variants = [
+    counterWith(briefs, { scanner: unavailable }),
+    counterWith(briefs, { redact: async () => { throw new Error("scanner crashed"); } }),
+    counterWith(briefs, { screen: async () => false }),
+    counterWith(briefs, { screen: async () => { throw new Error("outside check unavailable"); } }),
+  ];
+  const quiet = console.warn;
+  console.warn = () => {}; // the scanner logs that it is unavailable
+  try {
+    for (const counter of variants) {
+      const prompt = await checkupPrompt(counter);
+      assert.ok(!prompt.includes("Write the release notes for v"), "no excerpt");
+      assert.match(prompt, /"label": "write release notes"/);
+      assert.match(prompt, /"last30": 3/);
+      assert.match(prompt, /"briefs": \[\]/);
+    }
+  } finally {
+    console.warn = quiet;
+  }
+});
+
+test("the outside check is asked about the excerpt with the chat the task came from", async () => {
+  const asked = [];
+  await checkupPrompt(counterWith(["Write the release notes for v1.", "Write the release notes for v2.", "Write the release notes for v3."], { screen: async (text, chat) => (asked.push([text, chat]), true) }));
+  assert.equal(asked.length, 3);
+  assert.ok(asked.every(([, chat]) => chat === "ses_chat"));
 });
 
 test("the fact sheet without a counter, or with one that can't be read, has no repeated work and everything else still stands", async () => {
