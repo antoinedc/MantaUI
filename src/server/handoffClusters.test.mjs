@@ -194,7 +194,25 @@ describe("facts for the team check-up", () => {
     const facts = await b.engine.facts();
     assert.equal(facts.length, 1);
     const [f] = facts;
-    assert.deepEqual(f, { label: "write release notes", last7: 3, last30: 5, agents: ["dev"] });
+    assert.deepEqual(f, { label: "write release notes", last7: 3, last30: 5, agents: ["dev"], projects: [{ project: "p1", count: 5 }] });
+  });
+
+  test("each kind says which projects the handoffs were for (most first, three at most); a kind whose handoffs recorded no project names none", async () => {
+    const b = box();
+    const at = new Date(b.w.clock - DAY).toISOString();
+    const item = (jobId, project) => ({ jobId, at, key: "write release note", label: "write release notes", ...(project === undefined ? {} : { project }) });
+    b.w.docs.clusters = {
+      version: 1,
+      items: [item("j1", "audit-platform"), item("j2", "audit-platform"), item("j3", "site"), item("j4", "site"), item("j5", "api"), item("j6", "zeta"), item("j7", ""), item("j8")],
+      clusters: { "write release note": { label: "write release notes", count: 8, firstAt: "x", lastAt: "y" } },
+    };
+    assert.deepEqual((await b.engine.facts())[0].projects, [
+      { project: "audit-platform", count: 2 },
+      { project: "site", count: 2 },
+      { project: "api", count: 1 },
+    ]);
+    b.w.docs.clusters.items = [item("j1"), item("j2", "")];
+    assert.equal("projects" in (await b.engine.facts())[0], false);
   });
 
   test("no text of a brief is kept: the store holds only the label, ids and counts", async () => {
@@ -227,7 +245,7 @@ describe("facts for the team check-up", () => {
     await handoff(b, "D"); // today
     assert.deepEqual(await b.engine.facts(), [], "one in the last 30 days: not repeated work");
     const wide = await b.engine.facts({ windowDays: 35 });
-    assert.deepEqual(wide, [{ label: "fix flaky test", last7: 1, last30: 1, lastWindow: 3, agents: ["dev"] }]);
+    assert.deepEqual(wide, [{ label: "fix flaky test", last7: 1, last30: 1, lastWindow: 3, agents: ["dev"], projects: [{ project: "p1", count: 3 }] }]);
     assert.deepEqual(await b.engine.facts(), [], "the next plain call is back to 30 days");
     assert.deepEqual(await b.engine.facts({ windowDays: 28 }), [], "a lookback under 30 days never narrows the 30");
   });
