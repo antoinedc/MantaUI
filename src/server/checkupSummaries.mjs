@@ -188,6 +188,8 @@ export function askThroughRunner(runner) {
  * @param {(window: {since: number}) => Promise<object[]>} deps.listSessions  `oc.listSessionsSince(since)`: every session of every folder updated at or after `since` (ms), all of them, not a page
  * @param {(sessionId: string, opts: {limit: number}) => Promise<object[]>} deps.listMessages  the newest `limit` messages, oldest first
  * @param {(messageID: string, o: {sessionID: string}) => boolean|Promise<boolean>} deps.isUserAuthored  the prompt-origin record: the user typed it
+ * @param {() => {sessions: Set<string>, since: number|null}|Promise<{sessions: Set<string>, since: number|null}>} deps.typedSessions
+ *   the same record, per conversation: every session with a prompt the user typed in Manta, and when the record begins. Throws when it can't be read (the section then fails: it is never read as "nobody typed")
  * @param {() => Promise<object[]>} deps.listJobs              the task records (throws when unreadable)
  * @param {(sessionId: string) => string|null} [deps.successorOf]  the session that replaced one after a handoff
  * @param {(sessionId: string) => string[]} [deps.chainOf]       every part of a conversation continued after handoffs (the session itself when it has none)
@@ -199,7 +201,8 @@ export function askThroughRunner(runner) {
  * @param {{load: Function, save: Function}} deps.store        ~/.manta/agents/.checkup-summaries.json
  */
 export function createCheckupSummaries(deps) {
-  const { listSessions, listMessages, isUserAuthored, listJobs, ask, scanner, store } = deps;
+  const { listSessions, listMessages, isUserAuthored, typedSessions, listJobs, ask, scanner, store } = deps;
+  if (typeof typedSessions !== "function") throw new Error("createCheckupSummaries: typedSessions is required");
   const successorOf = deps.successorOf ?? (() => null);
   const chainOf = deps.chainOf ?? ((id) => [id]);
   const homeOfDep = deps.homeOf ?? (async () => null);
@@ -383,22 +386,31 @@ export function createCheckupSummaries(deps) {
     return { by: "chat", agents: [] };
   }
 
-  /** The conversations the check-up may read, newest first. Nothing about an Architect task, a trial, a routine run, a subagent or a helper session. */
-  async function eligible(sessions, jobs, t, homeOf, days) {
+  /**
+   * The conversations the check-up may read, newest first: `{ list, automated }`. Nothing about an Architect task, a trial, a routine run, a subagent or a
+   * helper session. A conversation is the user's only when Manta recorded a prompt the user typed in it (or in an earlier part of it, after a handoff):
+   * a top-level session with no such record is one a script or a background run drives through opencode, and is only counted in `automated`.
+   */
+  async function eligible(sessions, jobs, t, homeOf, days, typed) {
     const byId = new Map(sessions.filter((s) => isStr(s?.id)).map((s) => [s.id, s]));
     const jobChildren = new Set(jobs.map((j) => j?.childSessionID).filter(isStr));
     const out = [];
+    let automated = 0;
     for (const s of byId.values()) {
       if (s.parentID || sessionExclusion(s) || jobChildren.has(s.id)) continue;
       const at = num(s.time?.updated) ?? num(s.time?.created);
       if (at == null || at < t - days * DAY || at > t + DAY) continue;
       const next = successorOf(s.id);
       if (isStr(next) && next !== s.id && byId.has(next)) continue; // an earlier part: the live end stands for the conversation
+      if (![s.id, ...(chainOf(s.id) ?? [])].some((id) => typed.has(id))) {
+        automated++;
+        continue;
+      }
       const home = isStr(s.directory) ? await homeOf(s.directory) : null;
       if (home?.architect) continue;
       out.push({ session: s, at });
     }
-    return out.sort((a, b) => b.at - a.at || (a.session.id < b.session.id ? -1 : 1));
+    return { list: out.sort((a, b) => b.at - a.at || (a.session.id < b.session.id ? -1 : 1)), automated };
   }
 
   // ---- the fact sheet section ----
@@ -466,7 +478,9 @@ export function createCheckupSummaries(deps) {
         return homes.get(dir);
       };
       const jobList = Array.isArray(jobs) ? jobs : [];
-      const list = await eligible(sessions, jobList, t, homeOf, days);
+      const record = await typedSessions(); // throws when the record can't be read: the section is then left out and says so
+      if (!(record?.sessions instanceof Set)) throw new Error("the record of what the user typed gave no answer");
+      const { list, automated } = await eligible(sessions, jobList, t, homeOf, days, record.sessions);
       // the project each conversation ran in, by the name `projectOf` gives its folder: a fact of the folder, never of the model (one lookup per folder)
       const projects = new Map();
       await Promise.all(
@@ -579,6 +593,9 @@ export function createCheckupSummaries(deps) {
         conversations: list.length,
         summarised: summaries.length,
         omitted,
+        automated,
+        // the record of what the user typed starts at some day: a window that begins before it can't tell the user's conversations from the rest there
+        ...(num(record.since) != null && record.since > t - days * DAY ? { typedRecordSince: localDay(record.since) } : {}),
         ...rollups(done),
         listed: shown.length,
         items: shown.map(({ summary: s, project }) => ({ day: s.day, kind: s.kind, ...(project ? { project } : {}), by: s.by, agents: s.agents, teammateOwned: s.teammateOwned, corrections: s.corrections, turns: s.turns })),
@@ -586,7 +603,7 @@ export function createCheckupSummaries(deps) {
       // the whole section is checked once more as it will be put into the prompt
       if ((await hasSecret(JSON.stringify(out))) !== false) {
         warn("the section failed the final secret check and is withheld");
-        return { windowDays: days, conversations: list.length, summarised: 0, omitted: { ...omitted, privacy: omitted.privacy + summaries.length }, withheld: "it failed the final privacy check" };
+        return { windowDays: days, conversations: list.length, summarised: 0, automated, omitted: { ...omitted, privacy: omitted.privacy + summaries.length }, withheld: "it failed the final privacy check" };
       }
       return out;
     });

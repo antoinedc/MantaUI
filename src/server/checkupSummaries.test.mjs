@@ -37,7 +37,7 @@ const msg = (id, role, text) => ({ info: { id, role }, parts: [{ type: "text", t
 const session = (id, over = {}) => ({ id, directory: "/work/site", title: "", time: { created: NOW - 2 * DAY, updated: NOW - 2 * DAY }, ...over });
 
 /** A world of sessions and their messages; `ask` answers the summary call. */
-function world({ sessions = [], messages = {}, jobs = [], homes = {}, successors = {}, chains = {}, ask, secretValues = [STORED_PADDED], typed = (id) => !id.startsWith("sys"), scanner } = {}) {
+function world({ sessions = [], messages = {}, jobs = [], homes = {}, successors = {}, chains = {}, ask, secretValues = [STORED_PADDED], typed = (id) => !id.startsWith("sys"), scanner, userSessions } = {}) {
   const w = {
     sessions,
     messages,
@@ -68,6 +68,8 @@ function world({ sessions = [], messages = {}, jobs = [], homes = {}, successors
         return w.messages[id];
       },
       isUserAuthored: (id) => typed(id),
+      // the per-conversation record: by default every session of the world has a prompt the user typed (a test names the exceptions)
+      typedSessions: async () => ({ sessions: new Set(userSessions ?? w.sessions.map((s) => s.id)), since: null }),
       listJobs: async () => w.jobs,
       successorOf: (id) => successors[id] ?? null,
       chainOf: (id) => chains[id] ?? [id],
@@ -786,4 +788,54 @@ test("screen: text is clean only when neither the scanner nor the tolerant secre
   assert.equal(await screen(`phrase ${TYPED_SPREAD}`), false, "a stored passphrase typed with other spacing");
   const broken = world({ scanner: { scan: async () => ({ clean: false, unavailable: true, hits: [] }) } });
   assert.equal(await broken.make().screen("fine text"), false, "a check that can't run is not a pass");
+});
+
+// ---- only conversations the user typed in through Manta are the user's ----
+
+test("a box full of script-driven sessions and a few the user typed in: only the typed ones are candidates; the rest are counted apart", async () => {
+  const w = world({ userSessions: ["mine-1", "mine-2", "mine-3"] });
+  for (let i = 0; i < 40; i++) add(w, chat(`script-${i}`, ["review the pull request"], { directory: "/work/benchmark" }));
+  for (const id of ["mine-1", "mine-2", "mine-3"]) add(w, chat(id, ["review the pull request"]));
+  const out = await w.make().section();
+  assert.equal(out.conversations, 3, "the window holds the user's conversations only");
+  assert.equal(out.summarised, 3);
+  assert.equal(out.automated, 40, "the others are counted apart");
+  assert.deepEqual(w.read.sort(), ["mine-1", "mine-2", "mine-3"], "no automated session was even read");
+  assert.equal(w.asked.length, 3, "no model call went to an automated session");
+  assert.deepEqual(out.omitted, NONE);
+});
+
+test("a conversation continued after a handoff is the user's when ANY part of it was typed in", async () => {
+  const w = world({ userSessions: ["part-1"], successors: { "part-1": "part-2" }, chains: { "part-2": ["part-1", "part-2"] } });
+  add(w, chat("part-1", ["review the pull request"]));
+  add(w, chat("part-2", ["review the pull request"]));
+  const out = await w.make().section();
+  assert.deepEqual([out.conversations, out.automated], [1, 0]);
+  assert.deepEqual(w.read, ["part-2"], "the live end stands for the conversation");
+});
+
+test("a session the user typed in but that is excluded anyway (subagent child, routine run) is not counted as automated", async () => {
+  const w = world({ userSessions: ["child"] });
+  add(w, chat("child", ["x"], { parentID: "mine" }));
+  add(w, chat("run", ["x"], { metadata: { manta: { routineId: "r1", runId: "run1" } } }));
+  const out = await w.make().section();
+  assert.deepEqual([out.conversations, out.automated], [0, 0], "neither is a candidate, and neither is an automated session");
+});
+
+test("when the record of what the user typed starts inside the window, the section says from when", async () => {
+  const since = NOW - 3 * DAY;
+  const w = world();
+  add(w, chat("s1", ["review the pull request"]));
+  const inside = await w.make({ typedSessions: async () => ({ sessions: new Set(["s1"]), since }) }).section();
+  assert.equal(inside.typedRecordSince, "2026-12-03");
+  const before = await w.make({ typedSessions: async () => ({ sessions: new Set(["s1"]), since: NOW - 30 * DAY }) }).section();
+  assert.equal("typedRecordSince" in before, false, "a record that covers the whole window needs no note");
+});
+
+test("a record of what the user typed that can't be read fails the section: it is never read as 'nobody typed'", async () => {
+  const w = world();
+  add(w, chat("s1", ["review the pull request"]));
+  await assert.rejects(() => w.make({ typedSessions: async () => { throw new Error("the record of what the user typed isn't available on this box"); } }).section(), /isn't available/);
+  assert.equal(w.asked.length, 0);
+  assert.throws(() => w.make({ typedSessions: undefined }), /typedSessions is required/);
 });
