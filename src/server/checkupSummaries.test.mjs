@@ -3,8 +3,11 @@
 // Secret-shaped strings are BUILT HERE at run time (CI runs a secret scan over the repository).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createSecretScanner, REDACTED } from "./knowledge/secretScan.mjs";
-import { createCheckupSummaries, redactStoreValues, storeValueRanges, CALLS_MAX, ITEMS_LISTED_MAX, DAY, LOOKBACK_MAX_DAYS, checkLookbackDays } from "./checkupSummaries.mjs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { statePath } from "../shared/paths.mjs";
+import { createSecretScanner } from "./knowledge/secretScan.mjs";
+import { createCheckupSummaries, storeValueRanges, CALLS_MAX, ITEMS_LISTED_MAX, DAY, LOOKBACK_MAX_DAYS, checkLookbackDays } from "./checkupSummaries.mjs";
 
 const NOW = Date.parse("2026-12-06T09:00:00");
 const H = 3_600_000;
@@ -167,43 +170,128 @@ test("only what the user typed is read: a message the box wrote, a pasted log an
 
 // ---- privacy ----
 
-test("the scanner alone misses a store value typed with other spacing; the tolerant pass finds it and redacts exactly it", () => {
+test("the tolerant check finds a store value typed with other spacing, which the scanner's exact match misses", () => {
   const text = `before ${TYPED_SPREAD} after`;
   assert.equal(text.includes(PASSPHRASE), false);
   assert.equal(storeValueRanges(text, [STORED_PADDED]).length, 1);
-  assert.equal(redactStoreValues(text, [STORED_PADDED]), `before ${REDACTED} after`);
-  assert.equal(redactStoreValues("nothing to see", [STORED_PADDED]), "nothing to see");
-  assert.equal(redactStoreValues("short pw here", ["pw"]), "short pw here", "values under the scanner's minimum are ignored");
+  assert.equal(storeValueRanges("nothing to see", [STORED_PADDED]).length, 0);
+  assert.equal(storeValueRanges("short pw here", ["pw"]).length, 0, "values under the scanner's minimum are ignored");
 });
 
-test("a token and a padded passphrase in a transcript reach neither the model's prompt, the store nor the section", async () => {
-  const w = world();
-  // the passphrase starts before the 600-character clip and ends after it, so clipping first would have left half of it behind
-  const long = `${"please review this pull request carefully. ".repeat(13).slice(0, 560)} my login is ${TYPED_SPREAD} ok`;
-  add(w, chat("s1", [`key ${TOKEN} for the review`, long, "and keep the steps small"]));
-  const out = await w.make().section();
+/** What the scanner was given, exactly. */
+function spyScanner(inner) {
+  const seen = [];
+  return { seen, scan: async (t) => (seen.push(t), inner.scan(t)), redact: (t) => inner.redact(t) };
+}
+const noTraceOf = (w, out, needles) => {
+  const kept = JSON.stringify([w.saved, w.stored, out]);
+  for (const n of needles) assert.equal(kept.includes(n), false, `the store or the section carries ${n}`);
+};
+
+test("both privacy checks see each message exactly as the user typed it: padding is not trimmed away first", async () => {
+  const spy = spyScanner(createSecretScanner({ loadLint: fakeLint, secretValues: () => [STORED_PADDED] }));
+  const w = world({ scanner: spy });
+  add(w, chat("s1", ["   review the pull request carefully   "]));
+  await w.make().section();
+  assert.ok(spy.seen.includes("   review the pull request carefully   "), "the scanner got the untouched message");
   assert.equal(w.asked.length, 1);
-  const words = ["correct", "horse", "battery", "staple"];
-  const given = conversationOf(w.asked[0]);
-  assert.equal(given.includes(TOKEN), false, "the token is in the prompt");
-  for (const word of words) assert.equal(given.includes(word), false, `the prompt carries a word of the passphrase: ${word}`);
-  assert.ok(given.includes(REDACTED));
-  const kept = JSON.stringify([w.saved, out]);
-  assert.equal(kept.includes(TOKEN), false);
-  for (const word of words) assert.equal(new RegExp(`\\b${word}\\b`).test(kept), false, `the store or the section carries ${word}`); // (the key "corrections" holds "correct")
 });
 
-test("a model that repeats the transcript back gets its summary dropped: counted, and only the count is stored", async () => {
-  const w = world({ ask: async () => ({ ok: true, text: JSON.stringify({ kind: "fix correct horse battery", corrections: [`wants ${PASSPHRASE}`] }) }) });
-  add(w, chat("s1", [`review the pull request, the login is ${TYPED_SPREAD}`]));
+test("a token anywhere in a message drops the whole conversation: no model call, only the reason and the counts are kept", async () => {
+  const w = world();
+  // the token sits past the 600-character clip and after padding: the old order trimmed and clipped first
+  const long = `   ${"please review this pull request carefully. ".repeat(20)} key ${TOKEN} ok`;
+  add(w, chat("s1", ["review the pull request", long]));
   const out = await w.make().section();
+  assert.equal(w.asked.length, 0, "nothing was sent to the model");
   assert.equal(out.summarised, 0);
   assert.equal(out.omitted.privacy, 1);
   assert.deepEqual(out.items, []);
   assert.deepEqual(w.stored.entries.s1, { key: String(NOW - 2 * DAY), at: NOW, summary: null, dropped: "privacy" });
-  const again = await w.make().section();
-  assert.equal(w.asked.length, 1, "the drop is remembered: no second spend on the same state");
-  assert.equal(again.omitted.privacy, 1);
+  noTraceOf(w, out, [TOKEN, "carefully"]);
+});
+
+test("a store value typed with other spacing, or only in the assistant's reply, drops the conversation too", async () => {
+  const typed = world();
+  add(typed, chat("s1", [`review the pull request, the login is ${TYPED_SPREAD}`]));
+  const a = await typed.make().section();
+  assert.equal(typed.asked.length, 0);
+  assert.equal(a.omitted.privacy, 1);
+  noTraceOf(typed, a, ["horse", "battery"]);
+
+  const reply = world();
+  add(reply, { session: session("s2"), messages: [msg("m1", "user", "review the pull request"), msg("a1", "assistant", `your passphrase ${PASSPHRASE}`)] });
+  const b = await reply.make().section();
+  assert.equal(reply.asked.length, 0);
+  assert.equal(b.omitted.privacy, 1);
+});
+
+test("a secrets store that can't be read is not an empty store: the conversation is dropped, with any scanner wiring", async () => {
+  const broken = () => {
+    throw new Error("store unreadable");
+  };
+  const direct = world();
+  add(direct, chat("s1", ["review the pull request"]));
+  const a = await direct.make({ secretValues: broken }).section();
+  assert.equal(direct.asked.length, 0);
+  assert.equal(a.omitted.privacy, 1);
+  assert.equal(a.summarised, 0);
+
+  // the scanner reads the store itself: its failure is the same refusal
+  const viaScanner = world({ scanner: createSecretScanner({ loadLint: fakeLint, secretValues: broken }) });
+  add(viaScanner, chat("s2", ["review the pull request"]));
+  const b = await viaScanner.make().section();
+  assert.equal(viaScanner.asked.length, 0);
+  assert.equal(b.omitted.privacy, 1);
+});
+
+test("the box's own secrets store is read strictly by default: an unreadable file drops the conversation, a readable one is matched", async () => {
+  const file = statePath("secrets.json"); // inside the test sandbox (MANTA_STATE_HOME)
+  mkdirSync(dirname(file), { recursive: true });
+  try {
+    writeFileSync(file, "{ this is not json");
+    const broken = world();
+    add(broken, chat("s1", ["review the pull request"]));
+    const a = await broken.make({ secretValues: undefined }).section();
+    assert.equal(broken.asked.length, 0, "an unreadable store is not an empty one");
+    assert.equal(a.omitted.privacy, 1);
+
+    writeFileSync(file, JSON.stringify({ secrets: [{ key: "k", value: STORED_PADDED }] }));
+    const readable = world();
+    add(readable, chat("s2", [`review the pull request, the login is ${TYPED_SPREAD}`]));
+    add(readable, chat("s3", ["review the pull request"]));
+    const b = await readable.make({ secretValues: undefined }).section();
+    assert.equal(readable.asked.length, 1, "only the clean conversation was sent");
+    assert.equal(b.omitted.privacy, 1);
+    assert.equal(b.summarised, 1);
+  } finally {
+    rmSync(file, { force: true });
+  }
+});
+
+test("a secret in anything the model sent back drops the summary, also in a field that would have been discarded", async () => {
+  const answers = {
+    "an extra field": { kind: "review pull request", corrections: [], note: TOKEN },
+    "a correction past the third": { kind: "review pull request", corrections: ["wants smaller steps", "wants shorter answers", "wants fewer questions", "wants less noise overall", PASSPHRASE] },
+    "a padded copy of a store value": { kind: "review pull request", corrections: [`wants ${TYPED_SPREAD}`] },
+  };
+  for (const [label, answer] of Object.entries(answers)) {
+    const w = world({ ask: async () => ({ ok: true, text: JSON.stringify(answer) }) });
+    add(w, chat("s1", ["review the pull request"]));
+    const out = await w.make().section();
+    assert.equal(w.asked.length, 1, label);
+    assert.equal(out.summarised, 0, `${label}: no summary kept`);
+    assert.equal(out.omitted.privacy, 1, label);
+    assert.deepEqual(w.stored.entries.s1, { key: String(NOW - 2 * DAY), at: NOW, summary: null, dropped: "privacy" }, label);
+    noTraceOf(w, out, [TOKEN, "horse", "battery"]);
+    const again = await w.make().section();
+    assert.equal(w.asked.length, 1, `${label}: the drop is remembered, no second spend on the same state`);
+    assert.equal(again.omitted.privacy, 1);
+  }
+  // the secret outside the JSON, in the reply's own words
+  const prose = world({ ask: async () => ({ ok: true, text: `Sure. ${PASSPHRASE}\n${JSON.stringify({ kind: "review pull request", corrections: [] })}` }) });
+  add(prose, chat("s2", ["review the pull request"]));
+  assert.equal((await prose.make().section()).omitted.privacy, 1);
 });
 
 test("a kind carrying a name or a symbol, and corrections with a quote, a name or a copied phrase, are dropped; the rest of the summary stays", async () => {
@@ -418,7 +506,7 @@ test("the real secretlint preset catches a token in the transcript too (skipped 
   const token = ["gh", "p_"].join("") + "aB3dE5gH7jK9mN1pQ3rS5tU7vW9xY1zA3bC5".slice(0, 36);
   const w = world({ scanner: createSecretScanner({ secretValues: () => [STORED_PADDED] }) });
   add(w, chat("s1", [`review the pull request, token ${token}`]));
-  await w.make().section();
-  assert.equal(w.asked[0].includes(token), false);
-  assert.equal(w.asked[0].includes(REDACTED), true);
+  const out = await w.make().section();
+  assert.equal(w.asked.length, 0, "a conversation with a token in it is dropped, not redacted and sent");
+  assert.equal(out.omitted.privacy, 1);
 });

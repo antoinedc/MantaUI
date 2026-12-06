@@ -6,17 +6,19 @@
 // corrections that keep coming back; nothing here changes anything.
 //
 // PRIVACY is the point of the order of work in `summariseOne`:
-//   1. the raw text of every message is scanned and redacted (secret scanner + a whitespace-tolerant check of the secrets-store values) BEFORE it is
-//      trimmed, whitespace-normalised or clipped, and scanned once more as the text the model is given;
-//   2. the model's answer is reduced to two fields that must pass the generic-words checks (briefLabel.mjs): a `kind` and up to three corrections,
-//      no quote, name, number, address or run of words copied from the conversation;
+//   1. the text of every message that would go to the model is scanned exactly as the user typed it (secret scanner + a whitespace-tolerant check of the
+//      secrets-store values), BEFORE anything is trimmed, whitespace-normalised or clipped; a hit, or a check that can't run (the scanner, or a
+//      secrets store that can't be read), drops the whole conversation, and the text the model is given is scanned once more;
+//   2. everything the model sends back is scanned as it came, every string of it, also what would be discarded (a hit drops the conversation); then only
+//      a `kind` and up to three corrections are kept, each one an exact id of a closed list (checkupVocabulary.mjs): no model text is ever stored;
 //   3. the finished summary is scanned again, and the whole section once more before it goes into the prompt.
-// A summary that fails any step is dropped and only counted. The store holds the pinned shape and nothing else: no text of any conversation.
+// A conversation that fails any step is dropped and only the reason is counted. The store holds the pinned shape and nothing else: no text of any conversation.
 //
 // Everything outside (sessions, messages, the model, the store, the clock) is injected; the tests use fakes.
 
 import { extractJson } from "./knowledge/capture.mjs";
-import { defaultSecretValues, MIN_SECRET_LENGTH, REDACTED } from "./knowledge/secretScan.mjs";
+import { MIN_SECRET_LENGTH } from "./knowledge/secretScan.mjs";
+import { loadSecretsStrict } from "./secrets.mjs";
 import { looksPasted } from "./agentLearning.mjs";
 import { sessionExclusion } from "./knowledge/sessionMap.mjs";
 import { validateLabel, validateAbstractSentence, labelWords } from "./briefLabel.mjs";
@@ -54,6 +56,13 @@ export function checkLookbackDays(value) {
 }
 
 const isStr = (v) => typeof v === "string" && v !== "";
+
+/** The secrets-store values, read STRICTLY: a store that can't be read THROWS (it is not "no secrets"; the callers treat that as a failed check). */
+function strictSecretValues() {
+  return loadSecretsStrict()
+    .map((x) => x?.value)
+    .filter((v) => typeof v === "string" && v.length >= MIN_SECRET_LENGTH);
+}
 const num = (n) => (typeof n === "number" && Number.isFinite(n) ? n : null);
 const pad = (n) => String(n).padStart(2, "0");
 const localDay = (t) => {
@@ -102,24 +111,6 @@ export function storeValueRanges(text, values) {
     }
   }
   return ranges.sort((a, b) => a[0] - b[0]);
-}
-
-/** `text` with every store value (see `storeValueRanges`) replaced by the scanner's placeholder. */
-export function redactStoreValues(text, values) {
-  const t = String(text ?? "");
-  const merged = [];
-  for (const r of storeValueRanges(t, values)) {
-    const last = merged[merged.length - 1];
-    if (last && r[0] <= last[1]) last[1] = Math.max(last[1], r[1]);
-    else merged.push([r[0], r[1]]);
-  }
-  let out = "";
-  let pos = 0;
-  for (const [s, e] of merged) {
-    out += t.slice(pos, s) + REDACTED;
-    pos = e;
-  }
-  return out + t.slice(pos);
 }
 
 // ---- reading a conversation ----
@@ -172,7 +163,7 @@ export function createCheckupSummaries(deps) {
   const { listSessions, listMessages, isUserAuthored, listJobs, ask, scanner, store } = deps;
   const successorOf = deps.successorOf ?? (() => null);
   const homeOfDep = deps.homeOf ?? (async () => null);
-  const secretValues = deps.secretValues ?? defaultSecretValues;
+  const secretValues = deps.secretValues ?? strictSecretValues;
   const now = deps.now ?? Date.now;
   const log = deps.log ?? console;
   const lock = createMutex();
@@ -184,19 +175,38 @@ export function createCheckupSummaries(deps) {
     return { version: 1, entries: d?.entries && typeof d.entries === "object" && !Array.isArray(d.entries) ? { ...d.entries } : {} };
   }
 
-  /** Scanner + tolerant check on `text`: null when the scanner can't run, else whether anything was found. */
+  /**
+   * Scanner + tolerant check on `text`, exactly as given: whether anything was found, or null when a check can't run (the scanner, or a secrets store
+   * that can't be read): the caller treats null like a hit.
+   */
   async function hasSecret(text) {
-    const r = await scanner.scan(text);
-    if (r.unavailable) return null;
-    return !r.clean || storeValueRanges(text, secretValues()).length > 0;
+    try {
+      const r = await scanner.scan(text);
+      if (r.unavailable) return null;
+      return !r.clean || storeValueRanges(text, secretValues()).length > 0;
+    } catch (e) {
+      warn(`a privacy check couldn't run: ${e?.message ?? e}`);
+      return null;
+    }
   }
 
-  /** Redact a RAW text (scanner, then the tolerant check), THEN normalise whitespace, THEN clip. null: the scanner can't run. */
-  async function cleaned(raw, clipTo) {
-    const r = await scanner.redact(String(raw ?? ""));
-    if (r.unavailable) return null;
-    const text = redactStoreValues(r.text, secretValues()).replace(/\s+/g, " ").trim();
+  /** Whitespace collapsed, then clipped: only ever applied to text both privacy checks have already passed unchanged. */
+  const normalised = (raw, clipTo) => {
+    const text = String(raw ?? "").replace(/\s+/g, " ").trim();
     return text.length > clipTo ? `${text.slice(0, clipTo - 1)}…` : text;
+  };
+
+  /** Every string anywhere in a model's parsed answer (values and keys, to a small depth). */
+  function stringsOf(v, depth = 0, out = []) {
+    if (typeof v === "string") out.push(v);
+    else if (depth < 4 && Array.isArray(v)) for (const x of v) stringsOf(x, depth + 1, out);
+    else if (depth < 4 && v && typeof v === "object") {
+      for (const [k, x] of Object.entries(v)) {
+        out.push(k);
+        stringsOf(x, depth + 1, out);
+      }
+    }
+    return out;
   }
 
   /**
@@ -217,7 +227,8 @@ export function createCheckupSummaries(deps) {
     let typed = 0;
     for (const m of messages) {
       const role = m?.info?.role;
-      const text = firstText(m).trim();
+      const raw = firstText(m); // exactly as typed: the privacy checks below see it before anything is trimmed
+      const text = raw.trim();
       if (!text) continue;
       if (role === "user") {
         if (typeof m.info.id !== "string" || looksPasted(text)) continue;
@@ -229,8 +240,8 @@ export function createCheckupSummaries(deps) {
         }
         if (!mine) continue;
         typed++;
-        turns.push({ role: "U", raw: text });
-      } else if (role === "assistant" && turns.length > 0) turns.push({ role: "A", raw: text });
+        turns.push({ role: "U", raw });
+      } else if (role === "assistant" && turns.length > 0) turns.push({ role: "A", raw });
     }
     if (typed === 0) return { skip: true };
     // the newest user messages (the first one always stays), each followed by the start of the reply it got (the last few only)
@@ -245,8 +256,9 @@ export function createCheckupSummaries(deps) {
     }
     const lines = [];
     for (const t of picked) {
-      const line = await cleaned(t.raw, t.clip);
-      if (line === null) return { dropped: "privacy" }; // the scanner can't run: fail closed
+      // the whole raw message, before it is trimmed or clipped: a hit, or a check that can't run, drops the conversation
+      if ((await hasSecret(t.raw)) !== false) return { dropped: "privacy" };
+      const line = normalised(t.raw, t.clip);
       if (!line) continue;
       lines.push({ role: t.role, line, raw: t.raw });
     }
@@ -271,7 +283,12 @@ export function createCheckupSummaries(deps) {
       warn(`the summary call failed: ${String(answer?.code ?? "no answer")}`);
       return { dropped: "unusable" };
     }
+    // everything the model sent back is checked as it came, before it is parsed, trimmed or cut down: a secret in any of it drops the conversation
+    if ((await hasSecret(String(answer.text ?? ""))) !== false) return { dropped: "privacy" };
     const parsed = extractJson(answer.text);
+    if (parsed && typeof parsed === "object") {
+      for (const str of stringsOf(parsed)) if ((await hasSecret(str)) !== false) return { dropped: "privacy" };
+    }
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || typeof parsed.kind !== "string") return { dropped: "unusable" };
 
     // only generic words may be kept: compared with the RAW words of the conversation (what a name or a secret would be made of)
