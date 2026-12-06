@@ -9,7 +9,7 @@ import { createHandoffClusters, ITEMS_MAX } from "./handoffClusters.mjs";
 const DAY = 86_400_000;
 const CHAT = "ses_manta_1";
 
-/** A box: in-memory stores, a steerable clock, a model that labels by title, and the job records the excerpts are read from. */
+/** A box: in-memory stores, a steerable clock, a model that labels by title. */
 function box(over = {}) {
   const w = {
     clock: Date.parse("2026-11-28T10:00:00Z"),
@@ -20,15 +20,9 @@ function box(over = {}) {
     screenBlocks: [], // words the outside check would flag (a secret value, a path…)
     screenThrows: false,
     screenChats: [],
-    redactCalls: [],
-    redactWords: [], // values the secret scanner would redact
-    redactThrows: false,
-    redactUnavailable: false,
     labels: {}, // title → the label the model gives (default: "write release notes")
     labelCalls: [],
     failLabel: false,
-    jobs: {}, // jobId → { title, prompt }
-    jobsThrow: false,
     ...over,
   };
   const clone = (x) => (x == null ? x : JSON.parse(JSON.stringify(x)));
@@ -57,16 +51,6 @@ function box(over = {}) {
       const title = /Title: (.*)/.exec(instruction)?.[1]?.trim() ?? "";
       return w.labels[title] ?? "write release notes";
     },
-    readJobs: async (ids) => {
-      if (w.jobsThrow) throw new Error("the job store can't be read");
-      return Object.fromEntries(ids.filter((id) => w.jobs[id]).map((id) => [id, w.jobs[id]]));
-    },
-    redact: async (text) => {
-      w.redactCalls.push(text);
-      if (w.redactThrows) throw new Error("scanner crashed");
-      if (w.redactUnavailable) return null;
-      return w.redactWords.reduce((t, x) => t.split(x).join("[REDACTED]"), text);
-    },
     screen: async (text, chat) => {
       w.screenCalls.push(text);
       w.screenChats.push(chat);
@@ -85,7 +69,6 @@ async function handoff(b, title = "Release notes for v1", extra = {}) {
   const jobId = `job_${++n}`;
   const brief = extra.brief ?? `Write the release notes for ${title}. Merged PRs since the last tag.`;
   const { brief: _brief, ...rest } = extra;
-  b.w.jobs[jobId] = { title, prompt: `${brief}\n\n---\nYour brief for this project:\nsecret seat text` };
   await b.engine.noteHandoff({ jobId, title, brief, project: "p1", chat: CHAT, agent: "dev", ...rest }).pending;
   return jobId;
 }
@@ -199,7 +182,7 @@ describe("a label carries only generic words (the measured injection)", () => {
 });
 
 describe("facts for the team check-up", () => {
-  test("a kind seen at least twice in 30 days: label, count in 7 and 30 days, which agent, and short excerpts of the newest briefs (never the dispatch block)", async () => {
+  test("a kind seen at least twice in 30 days: label, count in 7 and 30 days and which agent, and nothing from any brief", async () => {
     const b = box();
     await handoff(b, "Release notes for v1", { brief: "Write the notes for v1." });
     b.w.clock += 10 * DAY;
@@ -211,52 +194,14 @@ describe("facts for the team check-up", () => {
     const facts = await b.engine.facts();
     assert.equal(facts.length, 1);
     const [f] = facts;
-    assert.equal(f.label, "write release notes");
-    assert.equal(f.last30, 5);
-    assert.equal(f.last7, 3);
-    assert.deepEqual(f.agents, ["dev"]);
-    assert.equal(f.briefs.length, 3, "the newest three");
-    assert.deepEqual(f.briefs.slice(1), ["Write the notes for v4.", "Write the notes for v5."]);
-    assert.ok(f.briefs[0].length <= 200, "short");
-    assert.ok(!JSON.stringify(f).includes("secret seat text"));
+    assert.deepEqual(f, { label: "write release notes", last7: 3, last30: 5, agents: ["dev"] });
   });
 
-  test("an excerpt is redacted before it is clipped, then screened with the chat the task came from; an excerpt that can't be verified is left out and the counts stay", async () => {
-    const SECRET = "sk-live-0123456789abcdefghij";
-    const b = box({ redactWords: [SECRET] });
-    await handoff(b, "Release notes for v1", { brief: `${"a".repeat(190)} ${SECRET} tail` });
-    await handoff(b, "Release notes for v2", { brief: "Write the notes for v2." });
-    const [f] = await b.engine.facts();
-    assert.ok(b.w.redactCalls.some((t) => t.includes(SECRET) && t.length > 200), "the scanner saw the whole head, not the clipped piece");
-    assert.ok(f.briefs.every((x) => !x.includes("sk-live") && x.length <= 200));
-    assert.ok(f.briefs.some((x) => x.startsWith("aaaa")), "the safe words stay");
-    assert.ok(b.w.screenChats.includes(CHAT));
-    for (const [name, set] of [["scanner unavailable", (w) => (w.redactUnavailable = true)], ["scanner throws", (w) => (w.redactThrows = true)], ["outside check refuses", (w) => (w.screenBlocks = ["write the notes", "aaaa"])], ["outside check throws", (w) => (w.screenThrows = true)]]) {
-      set(b.w);
-      const [g] = await b.engine.facts();
-      assert.deepEqual(g.briefs, [], name);
-      assert.equal(g.last30, 2, `${name}: counts kept`);
-      b.w.redactUnavailable = b.w.redactThrows = b.w.screenThrows = false;
-      b.w.screenBlocks = [];
-    }
-  });
-
-  test("without a redaction function no excerpt is ever shown", async () => {
+  test("no text of a brief is kept: the store holds only the label, ids and counts", async () => {
     const b = box();
-    const { w } = b;
-    const noRedact = createHandoffClusters({
-      store: { load: async () => JSON.parse(JSON.stringify(w.docs.clusters)), save: async () => {} },
-      suppressStore: { load: async () => null, save: async () => {} },
-      generate: async () => "",
-      readJobs: async (ids) => Object.fromEntries(ids.map((id) => [id, w.jobs[id]])),
-      now: () => w.clock,
-      log: { warn: () => {} },
-    });
-    await handoff(b, "Release notes for v1");
-    await handoff(b, "Release notes for v2");
-    const [f] = await noRedact.facts();
-    assert.equal(f.last30, 2);
-    assert.deepEqual(f.briefs, []);
+    await handoff(b, "Release notes for v1", { brief: "Write the notes. The passphrase is correct   horse  battery   staple." });
+    const stored = JSON.stringify(b.w.docs.clusters);
+    for (const piece of ["passphrase", "horse", "Write the notes"]) assert.ok(!stored.includes(piece), piece);
   });
 
   test("handoffs older than 30 days don't count; a single handoff is not repeated work; most frequent kind first", async () => {
@@ -272,17 +217,10 @@ describe("facts for the team check-up", () => {
     assert.deepEqual(facts.map((f) => [f.label, f.last30]), [["bump dependency", 3]]);
   });
 
-  test("a dismissed kind is left out; a job record that is gone leaves its excerpt out, an unreadable job store leaves all excerpts out", async () => {
+  test("a dismissed kind is left out", async () => {
     const b = box();
     await handoff(b, "Release notes for v1");
     await handoff(b, "Release notes for v2");
-    const gone = Object.keys(b.w.jobs)[0];
-    delete b.w.jobs[gone];
-    assert.equal((await b.engine.facts())[0].briefs.length, 1);
-    b.w.jobsThrow = true;
-    const noExcerpts = await b.engine.facts();
-    assert.equal(noExcerpts[0].last30, 2);
-    assert.deepEqual(noExcerpts[0].briefs, []);
     b.w.docs.supp = { version: 1, entries: [{ id: "s_1", key: "write release note", label: "write release notes", at: "2026-01-01T00:00:00.000Z" }] };
     assert.deepEqual(await b.engine.facts(), []);
   });
@@ -335,7 +273,7 @@ describe("wiring on the box (existing boxes converge with no manual step)", () =
     assert.match(index, /summaryModel\.resolveCheapWriter\(sessionId\)/);
     assert.match(index, /createAgentsEngine\(\{\s*handoffClusters,/);
     assert.match(index, /screen: async \(text, sessionId\) => \(await researchEngine\.outsideCheck\(/, "labels are screened by the research layer's outside-query check");
-    assert.match(index, /redact: async \(text\) => \{\s*const r = await trialScanner\.redact\(/, "excerpts are redacted by the secret scanner");
+    assert.doesNotMatch(index, /readJobs/, "no brief text is read back for the fact sheet");
     assert.doesNotMatch(index, /agentSuggestion|createAgentSuggestions|agent-suggestions/);
   });
 

@@ -35,8 +35,6 @@ async function world({ labelGate = null, clusters = "real" } = {}) {
       if (labelGate) await labelGate;
       return "write release notes";
     },
-    readJobs: async (ids) => Object.fromEntries(ids.filter((id) => w.jobs[id]).map((id) => [id, w.jobs[id]])),
-    redact: async (text) => text,
     now: () => w.clock,
     log: { warn: () => {} },
   });
@@ -64,7 +62,6 @@ async function world({ labelGate = null, clusters = "real" } = {}) {
   function start(i) {
     const job = { id: `job${++w.n}`, parentSessionID: i.parentSessionID, status: "running", title: i.title };
     w.started.push(i);
-    w.jobs[job.id] = { title: i.title, prompt: i.prompt };
     return { ok: true, job };
   }
   await engine.init();
@@ -83,7 +80,7 @@ async function handoff(f, { agent = "dev", title, brief, continueJob } = {}) {
   return f.engine.handoff(b);
 }
 
-test("AC-4.2b: three Dev handoffs worded differently are ONE kind: 3 labelling calls, and the check-up's fact sheet lists it once with its three briefs", async () => {
+test("AC-4.2b: three Dev handoffs worded differently are ONE kind: 3 labelling calls, and the check-up's fact sheet lists it once, with counts and no brief text", async () => {
   const f = await world();
   try {
     const wordings = [
@@ -98,9 +95,8 @@ test("AC-4.2b: three Dev handoffs worded differently are ONE kind: 3 labelling c
     assert.equal(sheet.team.repeatedWork.length, 1);
     const [kind] = sheet.team.repeatedWork;
     assert.deepEqual({ label: kind.label, last7: kind.last7, last30: kind.last30, agents: kind.agents }, { label: "write release notes", last7: 3, last30: 3, agents: ["dev"] });
-    assert.equal(kind.briefs.length, 3);
-    assert.match(kind.briefs[0], /^Go through the PRs merged since Friday/);
-    assert.ok(!kind.briefs.join(" ").includes("Your brief for this project"), "the brief the lead wrote, never the dispatch block");
+    assert.ok(!("briefs" in kind), "no brief text");
+    assert.ok(!JSON.stringify(kind).includes("Friday"));
   } finally {
     await f.cleanup();
   }

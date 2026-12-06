@@ -64,7 +64,7 @@ themselves; bundling a browser-driven scraping tool; new built-in agents.
    `agent.md` unchanged).
 6. **Agent profile**: one read-only line — the sources the agent searches and the library size.
 7. **Repeated work as a check-up fact**: the server names the kind of work of each handoff to Dev with one cheap background call; the clusters
-   (label, count in 7 and 30 days, which agent, short brief excerpts) go into the weekly team check-up's fact sheet. Nothing is offered to the user.
+   (label, count in 7 and 30 days, which agent; no brief text at all) go into the weekly team check-up's fact sheet. Nothing is offered to the user.
 8. **No bundled skill** by default (§8: agent-reach evaluated and rejected as a default).
 9. Existing boxes converge on update with no manual step; built-ins stay Manta, Dev, the Architect.
 
@@ -209,7 +209,7 @@ release levels).* (Replaces the in-chat offer, removed 2026-12-06: AC-4.1, 4.3, 
   ≥ 2 passes over every brief) and replayed by the test, with no network; `scripts/research/label-fixture.mjs` re-records them.
 - AC-4.2b End to end: Given three accepted Dev handoffs with similar briefs worded differently (injected fakes through
   `agents.handoff`), Then exactly three labelling calls are made (one per handoff), and the check-up's fact sheet lists ONE kind with
-  its count and its briefs' excerpts. Nothing is created, posted or shown to the user.
+  its count, and no brief text. Nothing is created, posted or shown to the user.
 - AC-4.7 Given a user explicitly asks Manta for an agent, Then Manta hands it to the Architect as today.
 - AC-4.8 Given a handoff to Dev, Then exactly one small, cheap model call is made for it: the labelling call (§6.5), the
   session-less one-shot that auto-rename uses, on the Summary model, else the chat's own. It runs in the background after the
@@ -218,16 +218,13 @@ release levels).* (Replaces the in-chat offer, removed 2026-12-06: AC-4.1, 4.3, 
 - AC-4.9 Given the clusters store and the dismissals set, Then they hold no brief text: only job ids, the short kind-of-work
   labels (a verb and a kind, never the brief), counts and the agent. Enforced on the server, not trusted to the model: a label is
   validated before it is stored (§6.5 "What a label may be made of"); an injected answer such as "Secret customer Acme contract" is
-  rejected, the handoff isn't counted, and no private word reaches a store. The brief excerpts in the fact sheet are read from the job
-  records at check-up time, never stored, and are shown only after the secret scanner has redacted the whole brief head (before the
-  clip) and the outside-query check has passed the clipped text for the originating chat; an excerpt that can't be verified is left out,
-  the counts stay.
+  rejected, the handoff isn't counted, and no private word reaches a store. The fact sheet carries no brief text at all (decided
+  2026-12-06: an excerpt that went through redaction still leaked a whitespace-padded passphrase): nothing reads a brief back at check-up time.
 - AC-4.10 Given either saved file (the counter file, the dismissals file) can't be read or parsed, Then the counter does nothing (no
   labelling, no facts) and logs one line; the check-up's fact sheet leaves that one fact out like any source that fails. A file that
   was never written is a first use.
 - AC-4.11 Given the weekly check-up runs, Then its fact sheet carries `team.repeatedWork`: every kind seen at least twice in the last
-  30 days, most frequent first (at most 8), each `{ label, last7, last30, agents, briefs }` (`briefs`: excerpts of ≤ 200 characters of
-  the newest three briefs). A kind the user dismissed earlier ("Don't ask again", from the removed offer) is left out. Facts only: the
+  30 days, most frequent first (at most 8), each `{ label, last7, last30, agents }` (no brief text). A kind the user dismissed earlier ("Don't ask again", from the removed offer) is left out. Facts only: the
   Architect decides, and often proposes nothing because the work is already owned.
 - AC-4.12 Given an existing box, Then offers already stored are never shown or read (the next write of the counter file drops them),
   and the old `agentSuggestions` setting is ignored; nothing needs doing by the user.
@@ -537,8 +534,7 @@ the kind of work passes it. Equal labels mean the same kind of work; the topic i
   vocabulary and extended, after the replay, with the handful of plain words it was missing (end, fail, landing, modal, round, compact,
   trace, contribute…); a real brief whose label needs a word the list lacks loses only that handoff's count.
 - **Facts for the check-up** (`facts()` in `handoffClusters.mjs`, called by the agents engine's `factSheet()`): the kinds with ≥ 2 items in the last
-  30 days, as AC-4.11. Excerpts come from the job records (the head of the prompt before the first `---` line), so they are read when
-  the check-up runs and a record that is gone just leaves its excerpt out. No model call.
+  30 days, as AC-4.11. Only the label, the counts and the agents: no excerpt of a brief is collected, read back or shown. No model call.
 - **Removed 2026-12-06**: the agent-or-skill check call, the offer lifecycle (create, render, acknowledge, answer, accept with retry-safe
   posting, withdrawal after 7 days), the caps (one per chat per day, three per box per week), "Not now", and the setting.
 

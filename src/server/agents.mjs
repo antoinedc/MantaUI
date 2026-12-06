@@ -7918,7 +7918,7 @@ export function createAgentsEngine({
       unmergedBranches.push({ agent: slugOfJob(job), task: displayTitle(job), branch: job.branch, files: Number(job.filesChanged) || 0, hoursSinceFinished: Math.floor((t - job.finishedAt) / 3_600_000), project: await projectOf(job.parentDirectory) });
     }
     unmergedBranches.sort((a, b) => b.hoursSinceFinished - a.hoursSinceFinished);
-    // kinds of work handed to Dev again and again (the background counter's clusters): who took them and what the briefs said; no verdict
+    // kinds of work handed to Dev again and again (the background counter's clusters): who took them; no brief text, no verdict
     const repeatedWork = handoffClusters ? await guarded(() => handoffClusters.facts(), []) : [];
     return {
       asOf: new Date(t).toISOString(),
