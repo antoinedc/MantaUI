@@ -62,10 +62,13 @@ test("the agents engine is given the conversation summariser, built over the sec
   const text = summaries.getText(source);
   assert.match(text, /scanner: trialScanner/, "the raw text is cleaned by the one secret scanner");
   assert.match(text, /ask: askThroughRunner\(knowledgeRunner\)/, "the call goes through the budgeted runner, with the check-up's dispatch gate");
-  for (const dep of ["listSessions", "listMessages", "isUserAuthored", "listJobs", "successorOf", "chainOf", "homeOf", "store"]) {
+  for (const dep of ["listSessions", "listMessages", "isUserAuthored", "typedSessions", "listJobs", "successorOf", "chainOf", "homeOf", "store"]) {
     assert.ok(summaries.properties.some((p) => p.name?.getText(source) === dep), `${dep} is wired`);
   }
   // `oc.listSessions()` is the 500 newest sessions (a couple of days on a busy box): the check-up must list the whole window
   const list = summaries.properties.find((p) => p.name?.getText(source) === "listSessions");
   assert.match(list.initializer.getText(source), /oc\.listSessionsSince\(since\)/, "the sessions are listed since the start of the window");
+  // a session only a script drives through opencode has no prompt typed in Manta: the candidates come from the box's record of what the user typed
+  const typed = summaries.properties.find((p) => p.name?.getText(source) === "typedSessions");
+  assert.match(typed.initializer.getText(source), /promptOrigins\.userSessions\(\)/, "the conversations are the ones with a prompt recorded as typed by the user");
 });

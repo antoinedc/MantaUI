@@ -134,6 +134,13 @@ test("renderFactSheet: states how many conversations were in the window and how 
   assert.doesNotMatch(full, /partial/i);
   assert.match(coverage({ windowDays: 35, conversations: 5, summarised: 5, omitted: {} }, { lookbackDays: 35 }), /5 conversations in the last 35 days/);
   assert.equal(coverage({ unavailable: "the conversations couldn't be read this time" }), "", "a section that couldn't be built has no counts to state");
+  // sessions only a script or a background run drives are named apart, and a record that starts inside the window is said to
+  const apart = coverage({ conversations: 190, summarised: 190, omitted: {}, automated: 10213, typedRecordSince: "2026-11-17" });
+  assert.match(apart, /190 conversations in the last 7 days; 190 summarised\. 10213 other sessions \(driven by scripts or background runs, with nothing typed in Manta\) skipped, not counted above\./);
+  assert.match(apart, /only since 2026-11-17/);
+  assert.doesNotMatch(apart, /partial/i);
+  assert.match(coverage({ conversations: 5, summarised: 5, omitted: {}, automated: 1 }), /1 other session \(driven/);
+  assert.doesNotMatch(coverage({ conversations: 5, summarised: 5, omitted: {} }), /skipped|only since/, "nothing is claimed when the section has no such counts");
 });
 
 test("renderFactSheet: a sheet only a little too long keeps 12 conversation entries, not none", () => {

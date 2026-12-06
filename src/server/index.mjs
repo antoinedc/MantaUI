@@ -2633,6 +2633,7 @@ const checkupSummaries = createCheckupSummaries({
   listSessions: ({ since }) => oc.listSessionsSince(since), // the whole window: `oc.listSessions()` stops at the 500 newest, a few days on a busy box
   listMessages: (sid, opts) => oc.listMessages(sid, opts),
   isUserAuthored: createKnowledgeIsUserAuthored(promptOrigins),
+  typedSessions: () => promptOrigins.userSessions(), // the conversations with a prompt typed in Manta: a session only a script or a background run drives is not the user's
   listJobs: () => delegateEngine.loadRecordsStrict(),
   successorOf: (sid) => handoffEngine.successorOf(sid),
   chainOf: (sid) => handoffEngine.chainOf(sid), // a task of an earlier part of a continued conversation is evidence of who had it

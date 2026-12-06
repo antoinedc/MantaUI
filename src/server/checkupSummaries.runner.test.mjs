@@ -41,6 +41,7 @@ function rig({ n = 1, session, now = () => NOW, listMessages, limits } = {}) {
     listSessions: async () => list,
     listMessages: listMessages ?? (async (sid) => [msg("m1", "user", `please review the pull request ${sid}`)]),
     isUserAuthored: () => true,
+    typedSessions: async () => ({ sessions: new Set(list.map((x) => x.id)), since: null }),
     listJobs: async () => [],
     ask: askThroughRunner(knowledgeRunner),
     scanner: createSecretScanner({ loadLint: async () => ({ preset: { meta: { id: "p" } }, lintSource: async () => ({ messages: [] }) }), secretValues: () => [] }),
