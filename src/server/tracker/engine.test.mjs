@@ -530,3 +530,21 @@ test("the timer is armed for the earliest wake and re-armed after a write", asyn
   assert.ok(w.timers.length > 0);
   assert.equal(w.timers.at(-1), Math.min(SORT_DEBOUNCE_MS, UNSORTED_MS), "the sort pause comes before the 48 hour deadline");
 });
+
+test("a sweep or recovery pass that runs while a launch is still in flight never launches it a second time", async (t) => {
+  const w = world(t);
+  const id = await idOf(w);
+  await w.engine.label(you, { item: id, add: ["L1"], note: "n" });
+  let release;
+  w.launchResult = () => new Promise((resolve) => { release = () => resolve({ ok: true }); });
+  const slow = w.engine.dispatchDue();
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(w.engine.dispatchRows(id)[0].state, "claimed");
+  await Promise.all([w.engine.recover(), w.engine.dispatchDue(), w.engine.tick()]);
+  assert.equal(w.launches.length, 1, "the one launch in flight is the only launch");
+  assert.equal(w.engine.dispatchRows(id)[0].state, "claimed", "recovery left the row to its own launch");
+  release();
+  await slow;
+  assert.equal(w.engine.dispatchRows(id)[0].state, "launched");
+  assert.equal(w.launches.length, 1);
+});
