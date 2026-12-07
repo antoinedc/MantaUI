@@ -25,6 +25,7 @@ import { tools as sessionLinks } from "./session-links.ts";
 import { tools as sendFile } from "./send-file.ts";
 import { tools as servePage } from "./serve-page.ts";
 import { tools as todo } from "./todo.ts";
+import { tools as tracker } from "./tracker.ts";
 import { tools as webhook } from "./webhook.ts";
 import { tools as widget } from "./widget.ts";
 
@@ -52,6 +53,7 @@ export const allTools: ToolDef[] = [
   ...sendFile,
   ...servePage,
   ...todo,
+  ...tracker,
   ...webhook,
   ...widget,
 ];
