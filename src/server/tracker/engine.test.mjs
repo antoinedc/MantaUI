@@ -566,3 +566,15 @@ test("a launch the user declined holds the item with a question and is not asked
   assert.equal(w.launches.length, 2);
   assert.equal(w.engine.dispatchRows(id)[0].state, "launched");
 });
+
+test("a handler that names nothing next still closes its own label (and says what it did)", async (t) => {
+  const w = world(t);
+  const id = await idOf(w);
+  await w.engine.label(you, { item: id, add: ["L2"], note: "n" });
+  await w.engine.dispatchDue();
+  const done = await w.engine.label(dutyOf(id, labelId(w, "L2")), { item: id, note: "nothing more to do here" });
+  assert.deepEqual(done.item.labels, []);
+  assert.equal(events(w, id, "handler-report").length, 1);
+  await w.engine.jobEnded(endJob(w, w.launches[0]));
+  assert.equal(w.engine.item(id).held, null, "it closed its label, so nothing is held for a missing next step");
+});

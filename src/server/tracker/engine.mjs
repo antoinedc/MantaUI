@@ -65,7 +65,6 @@ export function createTrackerEngine({
   const itemRow = (id) => get("SELECT * FROM item WHERE id=?", id);
   const labelRow = (id) => get("SELECT * FROM label WHERE id=?", id);
   const labelsOfProject = (project) => all("SELECT * FROM label WHERE project_slug=? ORDER BY rowid", project);
-  const labelByName = (project, name) => labelsOfProject(project).find((l) => sameName(l.name, name)) ?? null;
   const openLabels = (itemId) => all("SELECT l.name AS name, l.id AS id, il.round AS round, il.note AS note, il.added_at AS addedAt FROM item_label il JOIN label l ON l.id=il.label_id WHERE il.item_id=? AND il.removed_at IS NULL ORDER BY il.rowid", itemId);
   const notesOf = (itemId, limit = 3) => all("SELECT data FROM item_event WHERE item_id=? AND kind IN ('commented','suggested','handler-report','label-removed') ORDER BY seq DESC LIMIT ?", itemId, limit).map((r) => parse(r.data).note ?? parse(r.data).text ?? null).filter(Boolean).reverse();
 
@@ -401,7 +400,8 @@ export function createTrackerEngine({
     const handlerOfOwn = caller.kind === "duty";
     if (handlerOfOwn) {
       if (adds.length) deny(caller, "label-add");
-      if (input.next != null && !removes.length) input = { ...input, remove: [labelRow(caller.labelId)?.name] };
+      // a handler's own label is closed for it, with or without a next one (the tool says so)
+      if (!removes.length) input = { ...input, remove: [labelRow(caller.labelId)?.name] };
       if (!note) fail("INVALID", "Write a note: what you did and found, for whoever is next");
     } else if (input.next != null && !can(caller.kind, "label-add")) deny(caller, "label-next");
     const project = target.project_slug;
