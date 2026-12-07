@@ -1105,6 +1105,7 @@ test("answering a hold that isn't about a Manta-only label leaves that label's p
 test("the user can give a project's sorting, chasing or one label's handling to a seated agent in chat: it stays in that project, survives the team pass, and never seats anyone", async (t) => {
   const seated = [];
   const w = world(t, { seedSeats: async (project, slugs) => { seated.push([project, slugs]); } });
+  w.seats = new Set(["h1", "h2", "h3", "h4"]); // the team as the box has it: Manta holds no seat (it is not a specialist), so a duty it holds must survive the seat check
   await idOf(w); // P is set up (its first use seats the setup's default handlers: that call is not ours)
   await w.engine.file({ ...you, project: "proj-2" }, { title: "Elsewhere", why: "w" });
   seated.length = 0;
