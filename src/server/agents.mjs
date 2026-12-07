@@ -1306,6 +1306,10 @@ export function createAgentsEngine({
   trackerStillWanted = null, // (spec) → boolean | Promise<boolean>: is the tracker launch still wanted (its item open, its label round open, its claim live): asked after the user's approval, before the task is admitted
   trackerMantaTurn = null, // (messageId) → { project, itemId, labelId, round } | null: the tracker's own question to Manta that a lead's turn answers
   trackerLink = null, // ({ item, project, jobId, requestId }) → Promise: links a handoff that names an item to it (the tracker's `linkWork`); never part of the launch
+  trackerFleetView = null, // () → the tracker's Fleet read ({ projects, itemOfJob, waits }); throws when its store can't be read (the page then leaves the tracker out)
+  trackerAgentLine = null, // (slug) → { sort, chase, handle } | null: what an agent does in the tracker, per project (slugs)
+  trackerTakeNotes = null, // (project | null) → the one-line notes waiting for a chat of that project, as one block, or null
+  trackerLearn = null, // ({ slug, scope, rule }) → the learned-preference write (`learnedWrite`'s own): the tracker proposes through it
   isUserAuthored = null, // (messageID, {sessionID}) → boolean | Promise<boolean>: the prompt-origin record says a person typed this message (the tracker's "you" caller)
   handoffClusters = null, // the counter of repeated work (handoffClusters.mjs): `noteHandoff` is told of every accepted new task for Dev (its work is in the background); `facts()` feeds the check-up's fact sheet
   fleetSessions = null, // () → { projects, statusOf(sessionId) } | null: the box's session tree (each project's `tree`) and per-session status — Fleet rows are working sessions
@@ -6804,6 +6808,20 @@ export function createAgentsEngine({
     }
   }
 
+  /**
+   * The work tracker's read for the pages (counts per project, the item a running task is for, what it asks the user). `null` when there is no
+   * tracker or its store can't be read: the pages then draw nothing of it, and never a count of zero that isn't known.
+   */
+  function readTrackerView() {
+    if (typeof trackerFleetView !== "function") return null;
+    try {
+      return trackerFleetView();
+    } catch (e) {
+      log.warn?.(`[agents] couldn't read the tracker: ${e?.message ?? e}`);
+      return null;
+    }
+  }
+
   /** The Fleet page: agents × projects, this week's counts, and the recap since the last visit. */
   async function fleet() {
     const t = now();
@@ -6938,6 +6956,11 @@ export function createAgentsEngine({
       }
     }
     for (const job of rounds) if (isOpenDecision(job, reviewed)) noteDecision(projectByJob.get(job.id));
+    // the tracker: an item waiting on the user's OK makes its project a decision project; a project with items is listed (Quiet when nothing else is going on)
+    const tracked = readTrackerView();
+    const itemProjects = new Map();
+    for (const w of tracked?.waits ?? []) if (w.project) noteDecision({ slug: w.project, name: names.get(w.project) ?? w.project });
+    for (const [slug, c] of Object.entries(tracked?.projects ?? {})) if (c.open + c.active > 0) itemProjects.set(slug, names.get(slug) ?? slug);
     const input = {
       rounds,
       now: t,
@@ -6964,7 +6987,15 @@ export function createAgentsEngine({
       shaped = shapeFleetTasks({ ...input, sessions, lineOf: (target) => (target.sessionId ? (lines[target.sessionId] ?? "") : "") });
     }
     const scheduledProjects = new Map(Object.entries(scheduled).map(([slug, e]) => [slug, e.name]));
-    const projects = shapeFleetProjects({ ...input, running: shaped.running, decisionProjects, scheduledProjects, summaryOf: (slug) => summaries[slug] ?? null });
+    const projects = shapeFleetProjects({ ...input, running: shaped.running, decisionProjects, scheduledProjects, itemProjects, summaryOf: (slug) => summaries[slug] ?? null });
+    if (tracked) {
+      for (const p of projects) if (tracked.projects[p.slug] && tracked.projects[p.slug].open + tracked.projects[p.slug].active > 0) p.items = tracked.projects[p.slug];
+      // a running row serves the item its task was started for (the dispatcher's launch) or was handed over for (a handoff that named it)
+      shaped.running = shaped.running.map((row) => {
+        const item = tracked.itemOfJob[row.jobId] ?? tracked.itemOfJob[row.rootJobId] ?? null;
+        return item ? { ...row, item } : row;
+      });
+    }
     // `summaryRefresh`: this box can rewrite one project's summary on request, so the page may offer the refresh icon (an older box has no such key)
     return { ...shaped, projects, ...(typeof projectSummaries?.refresh === "function" ? { summaryRefresh: true } : {}) };
   }
@@ -7149,7 +7180,30 @@ export function createAgentsEngine({
         changeProjects[c.id] = job ? await projectSlugOfJob(job, projectOf) : null;
       }),
     );
-    return { questions, changes, reviews, changeProjects, chatQuestions, count: questions.length + changes.length + reviews.length + chatQuestions.length };
+    const itemWaits = await itemWaitsOf();
+    return { questions, changes, reviews, changeProjects, chatQuestions, ...(itemWaits ? { itemWaits } : {}), count: questions.length + changes.length + reviews.length + chatQuestions.length + (itemWaits?.length ?? 0) };
+  }
+
+  /**
+   * What the tracker can't decide without the user, in the words the page needs: the agents' and the project's NAMES instead of slugs, and the
+   * question of a duty conflict as a sentence. `undefined` when the tracker can't be read (the page then shows nothing of it and counts none).
+   */
+  async function itemWaitsOf() {
+    const tracked = readTrackerView();
+    if (!tracked) return undefined;
+    if (tracked.waits.length === 0) return [];
+    const [names, { entries }] = await Promise.all([projectNames(), scan()]);
+    const agentNameOf = (slug) => entries.find((e) => e.slug === slug)?.info.name ?? slug;
+    return tracked.waits.map((w) => {
+      const { agents, duty, ...rest } = w;
+      const out = { ...rest };
+      if (w.reason === "no-next-label") out.subject = agentNameOf(agents?.[0] ?? "");
+      if (w.reason === "duty-conflict") {
+        out.agentNames = (agents ?? []).map(agentNameOf);
+        out.title = `Who should ${duty === "chase" ? "chase stuck items" : "sort new items"} in ${names.get(w.project) ?? w.project}?`;
+      }
+      return out;
+    });
   }
 
   /**
@@ -7655,6 +7709,21 @@ export function createAgentsEngine({
     return { sources: rows.map((r) => ({ id: r.id, name: r.name, private: r.private === true })), library: lib };
   }
 
+  /** `{ tracker }` for the agent page's one line, or `{}` when the agent does nothing there or the tracker can't be read. */
+  async function trackerLineOf(slug) {
+    if (typeof trackerAgentLine !== "function") return {};
+    try {
+      const line = await trackerAgentLine(slug);
+      if (!line) return {};
+      const names = await projectNames();
+      const named = (list) => list.map((p) => names.get(p) ?? p).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+      return { tracker: { sort: named(line.sort), chase: named(line.chase), handle: line.handle.map((h) => ({ label: h.label, projects: named(h.projects) })) } };
+    } catch (e) {
+      log.warn?.(`[agents] couldn't read what ${slug} does in the tracker: ${e?.message ?? e}`);
+      return {};
+    }
+  }
+
   async function profile(slug) {
     const entry = await find(typeof slug === "string" ? slug : "");
     if (!entry) throw new AgentError(`No agent named @${slug}`);
@@ -7678,6 +7747,8 @@ export function createAgentsEngine({
       research: await withUsedBy(research, entry.slug, allChanges),
       // research layer US5: the sources it searches and the library's size (absent when the sources can't be read)
       researchLine: await researchLineOf(entry.slug),
+      // the work tracker: what it does there, per project (absent when nothing, or the tracker can't be read)
+      ...(await trackerLineOf(entry.slug)),
       // Architect v2 §3.4: the Tests tab — this agent's trial runs, newest first (≤ 20)
       trials: (trials?.list?.(entry.slug) ?? []).filter(Boolean),
       // Architect v2 §4: the skills it has, with where they came from
@@ -8546,12 +8617,13 @@ export function createAgentsEngine({
     if (!agent || agent.info.role !== "specialist" || isArchitect(agent)) return false;
     return (await readSeatFile(agent.dir, project)) !== null;
   }
-  /** What the agents seated in `project` say they can take, from their `tracker_duties` line: `[{ slug, duties: [token] }]`. */
+  /** What the agents seated in `project` say they can take, from their `tracker_duties` line: `[{ slug, duties: [token], description }]` (`duties` empty when an agent says nothing). */
   async function trackerCapabilities(project) {
     const { entries } = await scan();
-    const named = entries.filter((e) => !e.info.error && e.info.role === "specialist" && !isArchitect(e) && e.meta?.trackerDuties);
+    // every agent seated in the project: one that declares nothing is read from its description by the tracker
+    const named = entries.filter((e) => !e.info.error && e.info.role === "specialist" && !isArchitect(e));
     const seated = await Promise.all(named.map(async (e) => ((await readSeatFile(e.dir, project)) !== null ? e : null)));
-    return seated.filter(Boolean).map((e) => ({ slug: e.slug, duties: parseTrackerDuties(e.meta.trackerDuties).tokens ?? [] }));
+    return seated.filter(Boolean).map((e) => ({ slug: e.slug, duties: e.meta?.trackerDuties ? parseTrackerDuties(e.meta.trackerDuties).tokens ?? [] : [], description: e.meta?.description ?? "" }));
   }
   /** The instructions of the agent that fills a duty in a project (none: Manta's own, so the batch uses its plain default). */
   async function trackerInstructions(duty, project, slug) {
@@ -8718,7 +8790,33 @@ export function createAgentsEngine({
     return { ok: true, jobId: res.job.id, ...(res.uncertain ? { uncertain: true } : {}) };
   }
 
-  const trackerHost = { caller: trackerCaller, hasSeat: trackerHasSeat, capabilities: trackerCapabilities, instructionsFor: trackerInstructions, folderOf: trackerFolder, mantaDecision: trackerMantaDecision, landed: trackerLanded, seedSeats: trackerSeedSeats, postToManta: trackerPostToManta, launch: trackerLaunch };
+  /**
+   * The user moved an owner the same way twice: the agent that sorts in that project is offered a learned preference (the existing learning
+   * level releases it; its card has Undo). The words come from names the box already holds (an agent's slug, a label as the project offers it).
+   */
+  async function trackerLearnOwner({ project, label, from, to, sorter }) {
+    if (typeof trackerLearn !== "function") return { ok: false, error: "learning is not wired" };
+    return trackerLearn({
+      slug: sorter,
+      scope: project,
+      rule: { rule: `When sorting items marked "${label}" in this project, give them to ${to} rather than ${from}.`, why: `You moved the owner of these items from ${from} to ${to} twice.`, whyIsInferred: true, quote: `Owner of items marked "${label}" moved from ${from} to ${to}, twice`, sourceJobId: null },
+    });
+  }
+  /** The notes waiting for a led chat, for the plugin's per-request ask: `{ text }` (empty when not led, or nothing waits). Never throws into a model request. */
+  async function trackerNotesFor(sessionID) {
+    if (typeof trackerTakeNotes !== "function" || typeof sessionID !== "string" || !sessionID) return { text: "" };
+    let rs;
+    try {
+      rs = await oc.readSession(sessionID);
+    } catch {
+      return { text: "" };
+    }
+    if (rs?.state !== "found" || !rs.session || isMarkedInternal(rs.session)) return { text: "" };
+    const lead = await leadEntry();
+    if (!lead || (await classify(sessionID, lead, rs)).kind !== "led") return { text: "" };
+    return { text: trackerTakeNotes(await trackerProjectOf(rs.session.directory)) ?? "" };
+  }
+  const trackerHost = { learnOwnerMove: trackerLearnOwner, notesFor: trackerNotesFor, caller: trackerCaller, hasSeat: trackerHasSeat, capabilities: trackerCapabilities, instructionsFor: trackerInstructions, folderOf: trackerFolder, mantaDecision: trackerMantaDecision, landed: trackerLanded, seedSeats: trackerSeedSeats, postToManta: trackerPostToManta, launch: trackerLaunch };
 
   return {
     init,

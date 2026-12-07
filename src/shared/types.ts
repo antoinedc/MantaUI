@@ -4518,6 +4518,14 @@ export interface AgentResearchLine {
   /** null when the library couldn't be read. */
   library: { entries: number; savedByAgent: number } | null;
 }
+export interface AgentTrackerLine {
+  /** Projects where it sorts new items. */
+  sort: string[];
+  /** Projects where it chases stuck ones. */
+  chase: string[];
+  /** The markers it takes items for, and where. */
+  handle: Array<{ label: string; projects: string[] }>;
+}
 export interface AgentSeat {
   project: string;
   projectName: string;
@@ -4552,6 +4560,8 @@ export interface AgentProfile {
   research: AgentResearchEntry[];
   /** The sources every agent searches, in order, and the library's size (the Research tab's line). Absent on an older box and when the sources can't be read. */
   researchLine?: AgentResearchLine;
+  /** What the agent does in the work tracker, per project (project names). Absent when it does nothing there, on an older box and when the tracker can't be read. */
+  tracker?: AgentTrackerLine;
   /** Architect v2 §3.4: the agent's trial runs, newest first (≤ 20). Absent on an older box. */
   trials?: AgentTrial[];
   /** Architect v2 §4: the skills the agent has, with where each came from. Absent on an older box. */
@@ -4618,6 +4628,8 @@ export interface FleetSub {
 export interface FleetRowSession {
   /** The model the task ran on ("provider/model"), as its newest round was sent; null when none was recorded. Absent on an older box. */
   model?: string | null;
+  /** The tracked item this task is for, when it is for one (absent otherwise, and on an older box). */
+  item?: { number: number; title: string };
   /** The row's identity: a chat row's session id, a task row's job id. */
   key?: string;
   /** `chat`: a session that is working (no job of its own); `task`: the row is a job (Stop and Resume apply). */
@@ -4682,9 +4694,19 @@ export interface FleetProjectSummary {
   /** running row key → phrase (≤ 6 words) */
   phrases: Record<string, string>;
 }
+/** What the work tracker holds for a project (absent on an older box and when the tracker can't be read; a project with nothing in it has none). */
+export interface FleetProjectItems {
+  /** Waiting its turn ("to do"). */
+  open: number;
+  /** Being worked on, or its next step waits for a free slot ("in progress"). */
+  active: number;
+  /** Dated follow-ups that have come due and are not sorted yet (said by the summary, not drawn as a count). */
+  dueFollowUps: number;
+}
 export interface FleetProject {
   slug: string;
   name: string;
+  items?: FleetProjectItems;
   /** null: nothing stored and no attempt yet */
   summary: FleetProjectSummary | null;
   /** The newest task that ended in the last 7 days. */
@@ -4720,7 +4742,33 @@ export interface ChatQuestion {
   options: string[];
   askedAt: number;
 }
+/**
+ * A tracked item the tracker can't move without the user (or, for `duty-conflict`, a choice that isn't about one item). `reason` is one of
+ * user-visible, scope, priority, no-handler, label-repeat, no-next-label, stuck, no-project, duty-conflict; a newer box may send another.
+ */
+export interface NeedsYouItemWait {
+  /** null for a question that isn't about one item (`duty-conflict`). */
+  itemId: string | null;
+  /** The item's number in its project; null for an item with no project, and for `duty-conflict`. */
+  number: number | null;
+  /** Registry slug; null: the item has no project yet. */
+  project: string | null;
+  /** The item's title; for `duty-conflict` the question itself ("Who should sort new items in Ronda?"). */
+  title: string;
+  reason: string;
+  /** The box's or the model's own sentence, shown as given; "" for the reasons the screen words itself. */
+  text: string;
+  since: number;
+  /** The marker or agent the question names (`no-handler`, `label-repeat`: the marker; `no-next-label`: the agent's name). */
+  subject?: string;
+  /** The agents' names (`duty-conflict`). */
+  agentNames?: string[];
+  /** When the item last moved (`stuck`). */
+  progressAt?: number;
+}
 export interface NeedsYou {
+  /** Questions the work tracker holds for the user. Absent on an older box. */
+  itemWaits?: NeedsYouItemWait[];
   questions: TaskQuestion[];
   /** Open questions asked in an agent's own conversation (absent on an older box). */
   chatQuestions?: ChatQuestion[];

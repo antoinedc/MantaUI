@@ -14,7 +14,7 @@ import { agentProjectEngineDeps, makeAgentProjectFixture, projectRegistry, RONDA
 
 const PREMINT = { jobId: "job_11111111-aaaa", childSessionId: "ses_22222222-bbbb", launchMessageId: "msg_33333333-cccc", completionMessageId: "msg_44444444-dddd" };
 
-async function fixture({ human = true, gate = null, link = null, branchState = null, wanted = null, mantaTurn = null } = {}) {
+async function fixture({ human = true, gate = null, link = null, branchState = null, wanted = null, mantaTurn = null, extra = {} } = {}) {
   const base = await mkdtemp(join(tmpdir(), "agents-tracker-"));
   const root = join(base, "agents"), home = join(base, "home");
   const { templatesDir, folders, dirSlug } = await makeAgentProjectFixture(base, { scout: true });
@@ -52,7 +52,7 @@ async function fixture({ human = true, gate = null, link = null, branchState = n
     configGet: async () => ({ chatAutoAllow: true }), autonomyPolicy: async () => world.policy, listApprovedModels: async () => [],
     isUserAuthored: async () => world.human, syncState: { refreshNow: async () => {} },
     ...(wanted ? { trackerStillWanted: wanted } : {}), ...(mantaTurn ? { trackerMantaTurn: mantaTurn } : {}),
-    ...(gate ? { backgroundGate: gate } : {}), ...(link ? { trackerLink: link } : {}), ...(branchState ? { branchState } : {}),
+    ...(gate ? { backgroundGate: gate } : {}), ...(link ? { trackerLink: link } : {}), ...(branchState ? { branchState } : {}), ...extra,
   });
   await engine.init();
   return { base, root, folders, engine, world, host: engine.trackerHost, cleanup: () => rm(base, { recursive: true, force: true }) };
@@ -381,3 +381,88 @@ test("a continued handoff that names an item links it, like a new one; a tracker
     assert.deepEqual(links.map((l) => [l.item, l.project, l.jobId]), [["#4", RONDA, "job_cont"]]);
   }, { link: async (l) => { links.push(l); } });
 });
+
+// ---------------------------------------------------------------------------
+// PR2: the pages read the tracker through the agents engine
+// ---------------------------------------------------------------------------
+const VIEW = {
+  projects: { [RONDA]: { open: 3, active: 1, dueFollowUps: 0 } },
+  itemOfJob: { job_duty_root: { number: 14, title: "Second confirmation email" } },
+  waits: [
+    { itemId: "itm_9", number: 9, project: RONDA, title: "New pricing headline", reason: "user-visible", text: "It changes what people see.", since: 1_000 },
+    { itemId: "itm_8", number: 8, project: RONDA, title: "Handled", reason: "no-next-label", text: "", since: 900, agents: ["dev"] },
+    { itemId: null, number: null, project: RONDA, title: "", reason: "duty-conflict", text: "", since: 800, duty: "sort", agents: ["dev", "scout"] },
+    { itemId: "itm_7", number: null, project: null, title: "Loose end", reason: "no-project", text: "", since: 700 },
+  ],
+};
+
+test("Fleet carries the tracker's counts on its projects and the item a running task is for; a project with items is listed", () => run(async (f) => {
+  f.world.records.push({ id: "job_run", rootJobId: "job_duty_root", childSessionID: "ses_dutyjob2", status: "running", specialist: true, agent: "agent-dev", parentDirectory: f.folders[RONDA], title: "Fix the table", createdAt: Date.now() - 60_000, project: { slug: RONDA, name: "Ronda" }, requestedBy: "manta", parentSessionID: "ses_lead" });
+  const out = await f.engine.fleetTasks();
+  const ronda = out.projects.find((p) => p.slug === RONDA);
+  assert.deepEqual(ronda.items, { open: 3, active: 1, dueFollowUps: 0 });
+  const row = out.running.find((r) => r.jobId === "job_run");
+  assert.deepEqual(row.item, { number: 14, title: "Second confirmation email" });
+  assert.equal(out.running.filter((r) => r.item).length, 1, "a task for no item carries none");
+}, { extra: { trackerFleetView: () => VIEW } }));
+
+test("a tracker that can't be read leaves it out of Fleet and Needs you: no zero, no item line, nothing counted", () => run(async (f) => {
+  const out = await f.engine.fleetTasks();
+  assert.equal(out.projects.some((p) => p.items), false);
+  assert.equal(out.running.some((r) => r.item), false);
+  const needs = await f.engine.needsYou();
+  assert.equal("itemWaits" in needs, false);
+  assert.equal(needs.count, 0);
+}, { extra: { trackerFleetView: () => { throw new Error("The tracker couldn't read its store"); } } }));
+
+test("an item waiting on the user also makes its project a decision project on Fleet", () => run(async (f) => {
+  const out = await f.engine.fleetTasks();
+  // listed even with nothing running: the page then shows it as waiting on the user
+  assert.ok(out.projects.some((p) => p.slug === RONDA));
+}, { extra: { trackerFleetView: () => ({ projects: {}, itemOfJob: {}, waits: [VIEW.waits[0]] }) } }));
+
+test("Needs you lists what the tracker asks, with names instead of slugs, the question of a conflict as a sentence, and counts them", () => run(async (f) => {
+  const needs = await f.engine.needsYou();
+  const waits = needs.itemWaits;
+  assert.equal(waits.length, 4);
+  assert.deepEqual(waits[0], { itemId: "itm_9", number: 9, project: RONDA, title: "New pricing headline", reason: "user-visible", text: "It changes what people see.", since: 1_000 });
+  assert.equal(waits[1].subject, "Dev", "the agent that finished is named, not its slug");
+  assert.deepEqual({ title: waits[2].title, agentNames: waits[2].agentNames, itemId: waits[2].itemId }, { title: "Who should sort new items in Ronda?", agentNames: ["Dev", "Scout"], itemId: null });
+  assert.equal(waits[3].project, null);
+  assert.equal(needs.count, 4);
+}, { extra: { trackerFleetView: () => VIEW } }));
+
+test("the agent page's tracker line names projects, not slugs, and is absent when the agent does nothing there", () => run(async (f) => {
+  const dev = await f.engine.profile("dev");
+  assert.deepEqual(dev.tracker, { sort: ["Ronda"], chase: [], handle: [{ label: "L1", projects: ["Ronda"] }] });
+  assert.equal("tracker" in (await f.engine.profile("scout")), false);
+}, { extra: { trackerAgentLine: async (slug) => (slug === "dev" ? { sort: [RONDA], chase: [], handle: [{ label: "L1", projects: [RONDA] }] } : null) } }));
+
+test("every agent seated in a project is offered to the tracker with its description, whether or not it declared duties", () => run(async (f) => {
+  await seat(f, "dev", RONDA);
+  await seat(f, "scout", RONDA);
+  const caps = await f.host.capabilities(RONDA);
+  const bySlug = Object.fromEntries(caps.map((c) => [c.slug, c]));
+  assert.ok(bySlug.dev && bySlug.scout, "both seated agents");
+  assert.equal(typeof bySlug.scout.description, "string");
+  assert.deepEqual(bySlug.scout.duties, [], "nothing declared");
+  assert.ok(bySlug.dev.duties.some((d) => /^handle /i.test(d)), "the Dev template declares one");
+}));
+
+test("the notes ask is answered for a chat Manta leads, from its own project, and for nothing else", () => run(async (f) => {
+  assert.deepEqual(await f.host.notesFor("ses_lead"), { text: `notes for ${RONDA}` });
+  assert.deepEqual(await f.host.notesFor("ses_hidden"), { text: "" }, "a hidden session hears nothing");
+  assert.deepEqual(await f.host.notesFor("ses_nowhere"), { text: "" });
+  assert.deepEqual(await f.host.notesFor(""), { text: "" });
+}, { extra: { trackerTakeNotes: (project) => `notes for ${project}` } }));
+
+const learnWrites = [];
+test("a preference proposed from the user's owner moves goes to the agent that sorts, scoped to the project, with the words built from facts", () => run(async (f) => {
+  const out = await f.host.learnOwnerMove({ project: RONDA, label: "L2", from: "x", to: "y", sorter: "dev" });
+  assert.deepEqual(out, { ok: true });
+  assert.equal(learnWrites.length, 1);
+  assert.equal(learnWrites[0].slug, "dev");
+  assert.equal(learnWrites[0].scope, RONDA);
+  assert.equal(learnWrites[0].rule.rule, 'When sorting items marked "L2" in this project, give them to y rather than x.');
+  assert.equal(learnWrites[0].rule.whyIsInferred, true);
+}, { extra: { trackerLearn: async (input) => { learnWrites.push(input); return { ok: true }; } } }));

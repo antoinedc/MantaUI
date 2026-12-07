@@ -2662,6 +2662,10 @@ const agentsEngine = createAgentsEngine({
   backgroundGate: backgroundBudget, // agent-only work the tracker starts waits when the background budget says no
   trackerLink: (link) => trackerEngine.linkWork(link), // a handoff that names an item is linked to it (the engine is built further down)
   postPrompt: (args) => handoffEngine.admitPrompt(args), // the tracker's question to Manta goes through the same admission as every message into a chat
+  trackerFleetView: () => trackerEngine.fleetView(), // Fleet and Needs you read what the tracker holds (the engine is built further down)
+  trackerAgentLine: (slug) => trackerEngine.agentLine(slug), // the agent page's one line
+  trackerTakeNotes: (project) => trackerEngine.takeNotes(project), // the one-line notes Manta says in the project's next chat reply
+  trackerLearn: (input) => agentsEngine.learnedWrite(input), // the tracker proposes a learned preference through the agents engine's own write
   trackerStillWanted: (spec) => trackerEngine.stillWanted(spec), // after an approval: is the tracker launch still wanted
   trackerMantaTurn: (messageId) => trackerEngine.mantaTurn(messageId), // a lead's turn that answers the tracker's own question to Manta
   checkupSummaries,
@@ -2900,6 +2904,7 @@ const trackerEngine = createTrackerEngine({
   // the check Fleet uses for a task's branch (squash merges included); the user's own setting for merging decides what work only Manta handles does
   landed: trackerHost.landed,
   mantaDecision: trackerHost.mantaDecision,
+  learnOwnerMove: trackerHost.learnOwnerMove, // the user moved an owner the same way twice: the agent that sorts is offered a preference
   seedSeats: trackerHost.seedSeats, // a project's first item seats the setup's default handlers there (never one the user removed)
   postToManta: trackerHost.postToManta, // a label only Manta handles, when the user's settings let it act: asked in the project's own chat
   // an agent-only task's real usage is booked on the background budget (work a person is behind follows ordinary admission and is not)
@@ -2908,7 +2913,7 @@ const trackerEngine = createTrackerEngine({
   log: console,
 });
 trackerJobEndedSink = (job) => trackerEngine.jobEnded(job);
-const trackerRoute = createTrackerRoute({ engine: trackerEngine, bind: (op, body) => trackerHost.caller(op, body), readJsonBody: (req) => readJsonBody(req), respondJson });
+const trackerRoute = createTrackerRoute({ engine: trackerEngine, notes: (sessionID) => trackerHost.notesFor(sessionID), bind: (op, body) => trackerHost.caller(op, body), readJsonBody: (req) => readJsonBody(req), respondJson });
 // boot: settle what a restart left (a launch whose outcome is unknown, a task that ended meanwhile), arm the timer; the sweep is the backstop
 void trackerEngine.start().catch((e) => console.error("[tracker] boot pass failed:", e?.message ?? e));
 startPoller(() => trackerEngine.sweep(), { intervalMs: 60_000, label: "tracker-sweep", immediate: false });

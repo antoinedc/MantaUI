@@ -68,6 +68,55 @@ function leadWith(routes, extra = {}) {
 const ev = (sessionID, system = [IDENTITY]) => ({ sessionID, system, messages: [] });
 const texts = (system) => system.map((b) => b.text);
 
+describe("the tracker's one-line notes ride after the brief", () => {
+  const notesRoutes = (answer) => ({ "GET /api/agents/lead-brief": () => ({ body: { text: LEAD } }), "GET /api/tracker/notes": answer });
+  test("a led chat gets the notes after the brief; the answer is kept for a minute, so one turn's requests cost one ask", async () => {
+    let t = 1_000;
+    const { srv, lead } = leadWith(notesRoutes(() => ({ body: { text: "Tracker notes for this chat.\n- one" } })), { notes: true, now: () => t });
+    const first = ev("ses_n");
+    await lead.onContext(first);
+    assert.deepEqual(texts(first.system), [IDENTITY.text, LEAD, "Tracker notes for this chat.\n- one"]);
+    t += 30_000;
+    const again = ev("ses_n");
+    await lead.onContext(again);
+    assert.deepEqual(texts(again.system), [IDENTITY.text, LEAD, "Tracker notes for this chat.\n- one"]);
+    assert.equal(srv.calls.filter((c) => c.path === "/api/tracker/notes").length, 1);
+    assert.deepEqual(srv.calls.find((c) => c.path === "/api/tracker/notes").query, { sessionID: "ses_n" });
+    t += 31_000; // the minute is over: asked again, and now there is nothing to say
+    const empty = leadWith(notesRoutes(() => ({ body: { text: "" } })), { notes: true, now: () => t });
+    const later = ev("ses_n");
+    await empty.lead.onContext(later);
+    assert.deepEqual(texts(later.system), [IDENTITY.text, LEAD]);
+  });
+  test("a chat with no brief is never asked; a failed ask adds nothing, breaks nothing and is retried in seconds, not a minute", async () => {
+    const none = leadWith({ "GET /api/agents/lead-brief": () => ({ body: { text: "" } }), "GET /api/tracker/notes": () => ({ body: { text: "x" } }) }, { notes: true });
+    const quiet = ev("ses_q");
+    await none.lead.onContext(quiet);
+    assert.deepEqual(texts(quiet.system), [IDENTITY.text]);
+    assert.equal(none.srv.calls.filter((c) => c.path === "/api/tracker/notes").length, 0);
+    let t = 5_000;
+    let fail = true;
+    const { srv, lead } = leadWith(notesRoutes(() => (fail ? { status: 503, body: {} } : { body: { text: "later note" } })), { notes: true, now: () => t });
+    const down = ev("ses_f");
+    await lead.onContext(down);
+    assert.deepEqual(texts(down.system), [IDENTITY.text, LEAD], "the brief is still there");
+    fail = false;
+    t += 5_000; // inside the failure's short memory: not asked again yet
+    await lead.onContext(ev("ses_f"));
+    assert.equal(srv.calls.filter((c) => c.path === "/api/tracker/notes").length, 1);
+    t += 6_000;
+    const back = ev("ses_f");
+    await lead.onContext(back);
+    assert.deepEqual(texts(back.system), [IDENTITY.text, LEAD, "later note"]);
+  });
+  test("the real plugin asks for them; a bare lead brief does not", async () => {
+    const bare = leadWith(notesRoutes(() => ({ body: { text: "n" } })));
+    const e = ev("ses_b");
+    await bare.lead.onContext(e);
+    assert.deepEqual(texts(e.system), [IDENTITY.text, LEAD]);
+  });
+});
+
 describe("lead brief: fetch, cache, fail open", () => {
   test("appends the brief after the existing blocks, with the session id and the bearer token", async () => {
     const { srv, lead } = leadWith({ "GET /api/agents/lead-brief": () => ({ body: { text: LEAD } }) });
