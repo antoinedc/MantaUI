@@ -1938,6 +1938,7 @@ export const IPC = {
   agentsCreate: "agents:create", // (AgentCreateInput) → AgentInfo; throws with a human message
   agentsDispatch: "agents:dispatch", // (AgentDispatchInput) → { jobId }; throws with a human message
   agentsOpenChat: "agents:open-chat", // ({ slug, sessionId? }) → { tmuxSession, windowIndex }; throws with a human message
+  agentsOpenProjectChat: "agents:open-project-chat", // ({ project: slug | null }) → { tmuxSession, windowIndex }: the project's most recent chat with Manta, else a new one; throws with a human message
   agentsSettingsSet: "agents:settings-set", // ({ slug, field, value }) → { outcome, change }; a refusal is a sentence
   agentsClearChat: "agents:clear-chat", // ({ slug, fromSessionId? }) → { sessionId, windowIndex } — "New conversation"
   agentsChats: "agents:chats", // () → { [slug]: sessionId } (each agent's recorded conversation)
@@ -4761,8 +4762,9 @@ export interface NeedsYouItemWait {
   since: number;
   /** The marker or agent the question names (`no-handler`, `label-repeat`: the marker; `no-next-label`: the agent's name). */
   subject?: string;
-  /** The agents' names (`duty-conflict`). */
+  /** The agents' names (`duty-conflict`) and which of the two jobs they can both take. */
   agentNames?: string[];
+  duty?: "sort" | "chase";
   /** When the item last moved (`stuck`). */
   progressAt?: number;
 }

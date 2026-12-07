@@ -427,7 +427,7 @@ test("Needs you lists what the tracker asks, with names instead of slugs, the qu
   assert.equal(waits.length, 4);
   assert.deepEqual(waits[0], { itemId: "itm_9", number: 9, project: RONDA, title: "New pricing headline", reason: "user-visible", text: "It changes what people see.", since: 1_000 });
   assert.equal(waits[1].subject, "Dev", "the agent that finished is named, not its slug");
-  assert.deepEqual({ title: waits[2].title, agentNames: waits[2].agentNames, itemId: waits[2].itemId }, { title: "Who should sort new items in Ronda?", agentNames: ["Dev", "Scout"], itemId: null });
+  assert.deepEqual({ title: waits[2].title, agentNames: waits[2].agentNames, itemId: waits[2].itemId, duty: waits[2].duty }, { title: "Who should sort new items in Ronda?", agentNames: ["Dev", "Scout"], itemId: null, duty: "sort" });
   assert.equal(waits[3].project, null);
   assert.equal(needs.count, 4);
 }, { extra: { trackerFleetView: () => VIEW } }));
@@ -466,3 +466,27 @@ test("a preference proposed from the user's owner moves goes to the agent that s
   assert.equal(learnWrites[0].rule.rule, 'When sorting items marked "L2" in this project, give them to y rather than x.');
   assert.equal(learnWrites[0].rule.whyIsInferred, true);
 }, { extra: { trackerLearn: async (input) => { learnWrites.push(input); return { ok: true }; } } }));
+
+test("Open conversation for a question Manta holds: the project's most recent chat with Manta, else a new one in the project; no project: the most recent anywhere, or a sentence saying none is open", () => run(async (f) => {
+  const other = join(f.base, "projects", "atlas");
+  f.world.sessions.ses_other = { id: "ses_other", directory: other };
+  f.world.sessions.ses_same = { id: "ses_same", directory: f.folders[RONDA] };
+  f.world.sessions.ses_older = { id: "ses_older", directory: f.folders[RONDA] };
+  f.world.tmuxProjects.push({ tmuxSession: "ws", defaultCwd: f.folders[RONDA], windows: [
+    { index: 1, opencodeSessionId: "ses_older", paneCurrentPath: f.folders[RONDA] },
+    { index: 2, opencodeSessionId: "ses_same", paneCurrentPath: f.folders[RONDA] },
+    { index: 3, opencodeSessionId: "ses_other", paneCurrentPath: other }, // newest, but another project's chat in the same workspace
+  ] });
+  assert.deepEqual(await f.engine.openProjectChat({ project: RONDA }), { tmuxSession: "ws", windowIndex: 2 });
+  // no project: the newest chat Manta leads, in any workspace
+  assert.deepEqual(await f.engine.openProjectChat({ project: null }), { tmuxSession: "ws", windowIndex: 3 });
+  // no chat of the project is open: a new one in its folder (in the project's workspace)
+  f.world.tmuxProjects[0].windows = [{ index: 3, opencodeSessionId: "ses_other", paneCurrentPath: other }];
+  const made = await f.engine.openProjectChat({ project: RONDA });
+  assert.equal(made.tmuxSession, "ws");
+  assert.equal(made.windowIndex, 3, "the window the tmux fake made");
+  // nothing open anywhere and no project: it says so
+  f.world.tmuxProjects[0].windows = [];
+  await assert.rejects(f.engine.openProjectChat({ project: null }), /No chat with Manta is open/);
+  await assert.rejects(f.engine.openProjectChat({ project: "no-such-project-0123456789" }), (e) => e.name === "AgentError");
+}));

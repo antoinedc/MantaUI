@@ -2789,6 +2789,8 @@ export function buildHandlers({
         return a.dispatch({ ...input, directory });
       }),
     "agents:open-chat": (input) => agentsCall("open-chat", (a) => a.openChat(input)),
+    // Needs you: a question Manta holds opens the project's most recent chat with Manta (else a new one there)
+    "agents:open-project-chat": (input) => agentsCall("open-project-chat", (a) => a.openProjectChat(input)),
     // profile redesign: Settings saved through the change flow, Clear conversation, which session is whose (the Team rows)
     "agents:settings-set": (input) => agentsCall("settings-set", (a) => a.settingsSet(input)),
     "agents:clear-chat": (input) => agentsCall("clear-chat", (a) => a.clearChat(input)),

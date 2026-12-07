@@ -7195,12 +7195,12 @@ export function createAgentsEngine({
     const [names, { entries }] = await Promise.all([projectNames(), scan()]);
     const agentNameOf = (slug) => entries.find((e) => e.slug === slug)?.info.name ?? slug;
     return tracked.waits.map((w) => {
-      const { agents, duty, ...rest } = w;
+      const { agents, ...rest } = w;
       const out = { ...rest };
       if (w.reason === "no-next-label") out.subject = agentNameOf(agents?.[0] ?? "");
       if (w.reason === "duty-conflict") {
         out.agentNames = (agents ?? []).map(agentNameOf);
-        out.title = `Who should ${duty === "chase" ? "chase stuck items" : "sort new items"} in ${names.get(w.project) ?? w.project}?`;
+        out.title = `Who should ${w.duty === "chase" ? "chase stuck items" : "sort new items"} in ${names.get(w.project) ?? w.project}?`;
       }
       return out;
     });
@@ -8694,6 +8694,51 @@ export function createAgentsEngine({
     }
     return null;
   }
+  /**
+   * Needs you's "Open conversation" for a question Manta holds: the project's most recent chat Manta leads, else a new chat with Manta in the
+   * project's folder (in its own workspace when one is open, else the agents' one). With no project (an item nobody placed yet) it is the most
+   * recent chat Manta leads in any workspace; with none open it says so, since a new one would have no project to be in.
+   * `{ tmuxSession, windowIndex }`, or an AgentError with a sentence.
+   */
+  async function openProjectChat(input) {
+    const project = typeof input?.project === "string" && input.project ? input.project : null;
+    const projects = (await tmux.listProjects()) ?? [];
+    const windowOf = (sid) => {
+      for (const p of projects) for (const w of p.windows ?? []) if (w.opencodeSessionId === sid) return { tmuxSession: p.tmuxSession, windowIndex: w.index };
+      return null;
+    };
+    if (!project) {
+      const lead = await leadEntry();
+      for (const p of projects) {
+        if (p.tmuxSession === AGENTS_TMUX_SESSION || !lead) continue;
+        for (const w of [...(p.windows ?? [])].filter((x) => x?.opencodeSessionId).sort((a, b) => (b.index ?? 0) - (a.index ?? 0))) {
+          let rs;
+          try { rs = await oc.readSession(w.opencodeSessionId); } catch { continue; }
+          if (rs?.state === "found" && (await classify(w.opencodeSessionId, lead, rs)).kind === "led") return { tmuxSession: p.tmuxSession, windowIndex: w.index };
+        }
+      }
+      throw new AgentError("No chat with Manta is open. Open one in the project this belongs to");
+    }
+    let folder;
+    try {
+      folder = await trackerFolder(project);
+    } catch (e) {
+      throw new AgentError(e?.message || "That project's folder couldn't be found");
+    }
+    const sid = await trackerLedChat(project, folder);
+    const open = sid ? windowOf(sid) : null;
+    if (open) return open;
+    const owner = resolveDirectoryOwner(projects, folder);
+    let sessionName = owner?.tmuxSession;
+    if (!sessionName) {
+      await ensureAgentsSpace(home);
+      sessionName = AGENTS_TMUX_SESSION;
+    }
+    const made = await tmux.newWindow({ sessionName, windowName: "Manta", cwd: folder, chatMode: true, oc });
+    await syncState?.refreshNow?.();
+    return { tmuxSession: sessionName, windowIndex: made.windowIndex };
+  }
+
   /** The tracker's question to Manta, posted into the project's led chat under the id the row minted (so a retry is the same message). */
   async function trackerPostToManta({ project, messageId, text }) {
     const sid = await trackerLedChat(project, await trackerFolder(project));
@@ -8827,6 +8872,7 @@ export function createAgentsEngine({
     create,
     dispatch,
     openChat,
+    openProjectChat,
     clearChat,
     chats,
     conversations,

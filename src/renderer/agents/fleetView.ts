@@ -6,7 +6,7 @@
 import type { AgentChange, FleetAskedBy, FleetOutcome, FleetSub, FleetTask, NeedsYou, NeedsYouReview, TaskQuestion } from "../../shared/types";
 import { formatClockTime, formatTimerDuration } from "../chatUtils";
 import { relativeAgo } from "../jobProgress";
-import { buildProjectsOverview as buildOverview, changeTodo as sharedChangeTodo, decisionsOf, projectFactualLine as factualLine } from "../../shared/fleetProjects.mjs";
+import { buildProjectsOverview as buildOverview, changeTodo as sharedChangeTodo, decisionsOf, itemWaitTitle, projectFactualLine as factualLine } from "../../shared/fleetProjects.mjs";
 
 // ---- which view ----
 
@@ -152,7 +152,7 @@ export const decisionReviews = (data: Pick<NeedsYou, "reviews"> | null | undefin
 /** Decisions block (a change waiting for a click, a task that ended on a decision, an agent asking in its own conversation before it starts anything); a task's open questions never do. */
 export function needsCounts(data: NeedsYou | null | undefined): { decisions: number; questions: number } {
   if (!data) return { decisions: 0, questions: 0 };
-  return { decisions: data.changes.length + decisionReviews(data).length + (data.chatQuestions?.length ?? 0), questions: data.questions.length };
+  return { decisions: data.changes.length + decisionReviews(data).length + (data.chatQuestions?.length ?? 0) + (data.itemWaits?.length ?? 0), questions: data.questions.length };
 }
 
 /** The sidebar's Needs you row: one red number (decisions only), or a small blue dot when only questions are open. */
@@ -168,7 +168,14 @@ export function needsTop(data: NeedsYou | null | undefined, agentName: (slug: st
   const change = data.changes[0];
   const review = decisionReviews(data)[0];
   const asking = data.chatQuestions?.[0];
-  const first = change ? `Approve the change to ${change.agentName || agentName(change.slug ?? "")}` : review ? `${review.name} needs your decision` : `${asking?.agentName || agentName(asking?.slug ?? "")} is waiting for your answer`;
+  const waiting = data.itemWaits?.[0];
+  const first = change
+    ? `Approve the change to ${change.agentName || agentName(change.slug ?? "")}`
+    : review
+      ? `${review.name} needs your decision`
+      : asking
+        ? `${asking.agentName || agentName(asking.slug ?? "")} is waiting for your answer`
+        : `Manta is waiting for your OK on ${waiting ? itemWaitTitle(waiting) : "an item"}`;
   return {
     heading: decisions === 1 ? "1 decision is waiting for you" : `${decisions} decisions are waiting for you`,
     detail: decisions === 1 ? first : `${first}, and ${decisions - 1} ${decisions === 2 ? "other" : "others"}`,

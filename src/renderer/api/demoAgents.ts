@@ -548,6 +548,7 @@ export const demoAgentsApi = {
   agentsTaskResearch: ok([]),
   agentsChangesForJob: ok([]),
   agentsOpenChat: () => Promise.reject(new Error("Not available in the demo.")),
+  agentsOpenProjectChat: () => Promise.reject(new Error("Not available in the demo.")),
   agentsSettingsSet: () => Promise.reject(new Error("Not available in the demo.")),
   agentsClearChat: () => Promise.reject(new Error("Not available in the demo.")),
   agentsChats: ok({}),
