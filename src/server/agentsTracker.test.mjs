@@ -164,7 +164,8 @@ test("a seat is membership of a project: the same agent holds one in a project a
   const dev = join(f.root, "dev", "agent.md");
   await writeFile(dev, (await readFile(dev, "utf-8")).replace("isolation: worktree\n", "isolation: worktree\ntracker_duties: sort, handle some label\n"));
   assert.deepEqual((await f.host.capabilities(RONDA)).map(({ slug, duties }) => ({ slug, duties })), [{ slug: "dev", duties: ["sort", "handle some label"] }]);
-  assert.deepEqual(await f.host.capabilities("other-project-0123456789"), []);
+  // where it is seated an agent is offered whether or not it says anything (the tracker reads its description then); a seat elsewhere counts elsewhere only
+  assert.deepEqual((await f.host.capabilities("other-project-0123456789")).map(({ slug, duties }) => ({ slug, duties })), [{ slug: "scout", duties: [] }]);
 }));
 
 test("the merge setting is read from the user's own autonomy settings; unreadable is none", async () => {

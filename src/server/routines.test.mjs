@@ -2854,22 +2854,24 @@ test("liveRunStarts: a running run's session id → the instant that run started
 });
 
 test("a report links the items its run filed, by number and title; none filed adds nothing; an unreadable tracker still files the report and says so", async () => {
-  const { w, run } = await runningRoutine();
-  w.filed = { [run.id]: [{ number: 12, project: "p", title: "Slow signup" }, { number: 13, project: "p", title: "Broken link" }] };
-  await w.report(run.sessionID, { body: "- a\n- b" });
-  assert.equal(w.run(run.id).report.body, "- a\n- b\n\n**Filed in the tracker:** #12 Slow signup; #13 Broken link");
+  const filedBody = async (filed, body = "- a\n- b", { fail = false } = {}) => {
+    const { w, run } = await runningRoutine();
+    w.filed = { [run.id]: filed };
+    w.itemsFail = fail;
+    await w.report(run.sessionID, { body });
+    return { text: w.run(run.id).report.body, w, run };
+  };
+  const two = [{ number: 12, project: "p", title: "Slow signup" }, { number: 13, project: "p", title: "Broken link" }];
+  assert.equal((await filedBody(two)).text, "- a\n- b\n\n**Filed in the tracker:** #12 Slow signup; #13 Broken link");
   // a second call for the same run says the same, once
-  await w.report(run.sessionID, { body: "- a" });
-  assert.equal(w.run(run.id).report.body, "- a\n\n**Filed in the tracker:** #12 Slow signup; #13 Broken link");
-  // seven items: five shown, the rest counted; an item with no project has no number
-  w.filed = { [run.id]: Array.from({ length: 7 }, (_, i) => ({ number: i === 0 ? null : i, project: i === 0 ? null : "p", title: `T${i}` })) };
-  await w.report(run.sessionID, { body: "" });
-  assert.equal(w.run(run.id).report.body, "**Filed in the tracker:** T0; #1 T1; #2 T2; #3 T3; #4 T4; and 2 more");
-  w.filed = {};
-  await w.report(run.sessionID, { body: "- plain" });
-  assert.equal(w.run(run.id).report.body, "- plain");
-  w.itemsFail = true;
-  await w.report(run.sessionID, { body: "- still filed" });
-  assert.equal(w.run(run.id).report.body, "- still filed");
-  assert.match(w.logs.join("\n"), /couldn't list the items run .* filed: the tracker couldn't be read/);
+  const again = await filedBody(two);
+  await again.w.report(again.run.sessionID, { body: "- a" });
+  assert.equal(again.w.run(again.run.id).report.body, "- a\n\n**Filed in the tracker:** #12 Slow signup; #13 Broken link");
+  // seven items: five shown, the rest counted; an item with no project has no number; no body is fine
+  const seven = Array.from({ length: 7 }, (_, i) => ({ number: i === 0 ? null : i, project: i === 0 ? null : "p", title: `T${i}` }));
+  assert.equal((await filedBody(seven, "")).text, "**Filed in the tracker:** T0; #1 T1; #2 T2; #3 T3; #4 T4; and 2 more");
+  assert.equal((await filedBody([], "- plain")).text, "- plain");
+  const broken = await filedBody(two, "- still filed", { fail: true });
+  assert.equal(broken.text, "- still filed");
+  assert.match(broken.w.logs.join("\n"), /couldn't list the items run .* filed: the tracker couldn't be read/);
 });
