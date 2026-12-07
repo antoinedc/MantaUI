@@ -48,10 +48,10 @@ const valid = (extra = "") => `---\nname: Scout\ndescription: Looks things up.\n
 test("parseAgentMd: a valid file, defaults and every optional key", () => {
   const r = parseAgentMd(valid());
   assert.equal(r.ok, true);
-  assert.deepEqual(r.meta, { name: "Scout", description: "Looks things up.", isolation: "worktree", model: null, color: null, role: "specialist", useWhen: null, notFor: null });
+  assert.deepEqual(r.meta, { name: "Scout", description: "Looks things up.", isolation: "worktree", model: null, color: null, role: "specialist", useWhen: null, notFor: null, trackerDuties: null });
   assert.equal(r.body, "You are Scout.");
   const full = parseAgentMd(valid('isolation: worktree\nmodel: anthropic/claude-sonnet-5-5\ncolor: "#5A88FF"\n'));
-  assert.deepEqual(full.meta, { name: "Scout", description: "Looks things up.", isolation: "worktree", model: "anthropic/claude-sonnet-5-5", color: "#5A88FF", role: "specialist", useWhen: null, notFor: null });
+  assert.deepEqual(full.meta, { name: "Scout", description: "Looks things up.", isolation: "worktree", model: "anthropic/claude-sonnet-5-5", color: "#5A88FF", role: "specialist", useWhen: null, notFor: null, trackerDuties: null });
 });
 
 test("parseAgentMd: every way to be invalid is a sentence, never a throw", () => {
@@ -280,7 +280,7 @@ test("list: reserved folders are skipped, an invalid agent is listed with its er
     assert.equal(bySlug.empty.error, "agent.md is missing");
     assert.equal(bySlug.dev.builtIn, true);
     assert.equal(bySlug.dev.error, undefined);
-    assert.deepEqual(bySlug.scout, { slug: "scout", name: "Scout", description: "Looks things up.", isolation: "worktree", model: null, color: "#112233", builtIn: false, role: "specialist", useWhen: null, notFor: null, notice: null, seats: [] });
+    assert.deepEqual(bySlug.scout, { slug: "scout", name: "Scout", description: "Looks things up.", isolation: "worktree", model: null, color: "#112233", builtIn: false, role: "specialist", useWhen: null, notFor: null, trackerDuties: null, notice: null, seats: [] });
     assert.ok(f.config.cfg.agent["agent-scout"], "the new valid agent was synced by the list call");
     assert.equal(f.config.cfg.agent["agent-broken"], undefined, "an invalid agent is never compiled");
     assert.equal(f.config.cfg.agent["agent-build"], undefined);
@@ -374,7 +374,7 @@ test("create: slug, files, compiled block; a collision numbers the slug; bad inp
   try {
     await f.engine.init();
     const info = await f.engine.create({ name: "Code Reviewer", description: "Reviews diffs.", isolation: "none" });
-    assert.deepEqual(info, { slug: "code-reviewer", name: "Code Reviewer", description: "Reviews diffs.", isolation: "none", model: null, color: null, builtIn: false, role: "specialist", useWhen: null, notFor: null, notice: null, seats: [] });
+    assert.deepEqual(info, { slug: "code-reviewer", name: "Code Reviewer", description: "Reviews diffs.", isolation: "none", model: null, color: null, builtIn: false, role: "specialist", useWhen: null, notFor: null, trackerDuties: null, notice: null, seats: [] });
     assert.ok((await stat(join(f.root, "code-reviewer", "home"))).isDirectory());
     const parsed = parseAgentMd(await readFile(join(f.root, "code-reviewer", "agent.md"), "utf-8"));
     assert.equal(parsed.ok, true);
@@ -1652,7 +1652,7 @@ test("buildCreateMd / editAgentMd: the bytes round-trip through the parser; an e
   assert.equal(made.ok, true);
   const back = parseAgentMd(made.after);
   assert.equal(back.ok, true);
-  assert.deepEqual(back.meta, { name: "Docs: Writer", description: "Writes docs: clear ones.", isolation: "none", model: null, color: "#5A88FF", role: "specialist", useWhen: "When docs change.", notFor: null });
+  assert.deepEqual(back.meta, { name: "Docs: Writer", description: "Writes docs: clear ones.", isolation: "none", model: null, color: "#5A88FF", role: "specialist", useWhen: "When docs change.", notFor: null, trackerDuties: null });
   assert.equal(back.body, "Line one.\n\n---\nLine two.");
 
   const original = "---\n# my note\nname: Scout\ndescription: Looks things up.\nisolation: none\ncustom_key: keep me # why\nmodel: anthropic/claude-sonnet-5-5\n---\nBody here.\n";

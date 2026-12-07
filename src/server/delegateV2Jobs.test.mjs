@@ -197,6 +197,8 @@ function world({ jobs: seed = [], git = true } = {}) {
   };
 }
 
+// every specialist task's ruleset ends with the three tracker tools any caller may use (file, read, suggest)
+const TRACKER_READ_ALLOWS = ["tracker_file", "tracker_read", "tracker_suggest"].map((permission) => ({ permission, pattern: "*", action: "allow" }));
 const input = (extra = {}) => ({ prompt: "Fix the bug in the parser", name: "fix the bug", parentSessionID: PARENT, parentDirectory: REPO, ...extra });
 const start = async (w, extra) => {
   const res = await startJob(input(extra), w.deps);
@@ -2440,7 +2442,7 @@ test("autonomy: a specialist's denies are appended ONCE after the base (no quest
   // the rules name THIS child's secrets folder (and nobody else's): the child id was minted before its ruleset
   assert.ok(rules.some((r) => r.action === "allow" && r.pattern.includes(`/.manta-secrets/sessions/${job.childSessionID}/`)));
   assert.equal(w.calls.create[0].id, job.childSessionID);
-  assert.deepEqual(job.permission, [...base, ...rules]);
+  assert.deepEqual(job.permission, [...base, ...rules, ...TRACKER_READ_ALLOWS]);
   assert.deepEqual(w.calls.create[0].permission, job.permission, "the child is created with the final ruleset");
   assert.equal(job.permission.filter((r) => r.permission === "question").length, 1);
   assert.equal(job.specialist, true);
@@ -2469,7 +2471,7 @@ test("autonomy: a caller-supplied (approval-resolved) base is kept and the denie
   assert.deepEqual(withResearch.slice(-1), caller.slice(-1));
   assert.equal(withResearch.length, caller.length + 6);
   assert.deepEqual(w.job(id).basePermission, withResearch);
-  assert.deepEqual(w.job(id).permission, [...withResearch, ...jobRules(BAL, { home: HOME, agentDir: `${HOME}/.manta/agents/dev`, sessionID: w.job(id).childSessionID })]);
+  assert.deepEqual(w.job(id).permission, [...withResearch, ...jobRules(BAL, { home: HOME, agentDir: `${HOME}/.manta/agents/dev`, sessionID: w.job(id).childSessionID }), ...TRACKER_READ_ALLOWS]);
   const plain = world();
   const pid = await start(plain, { agent: "agent-dev", isolation: "worktree", agentName: "Dev" });
   for (const k of ["specialist", "basePermission", "autonomyKey", "autonomyPolicy"]) assert.equal(k in plain.job(pid), false, k);
@@ -2610,7 +2612,7 @@ test("autonomy resume: a fresh child under the CURRENT settings — the ruleset 
   const res = await resumeJob(id, w.deps);
   assert.equal(res.ok, true, JSON.stringify(res));
   const job = w.job(id);
-  assert.deepEqual(job.permission, normalizeJobRuleset([...before.basePermission, ...jobRules(AUT, { home: HOME, agentDir: `${HOME}/.manta/agents/dev`, sessionID: job.childSessionID })], { allowQuestion: true }));
+  assert.deepEqual(job.permission, [...normalizeJobRuleset([...before.basePermission, ...jobRules(AUT, { home: HOME, agentDir: `${HOME}/.manta/agents/dev`, sessionID: job.childSessionID })], { allowQuestion: true }), ...TRACKER_READ_ALLOWS]);
   assert.notDeepEqual(job.permission, before.permission);
   // the resumed attempt is a NEW child: its rules open its own secrets folder, not the previous attempt's
   assert.notEqual(job.childSessionID, before.childSessionID);
@@ -2742,7 +2744,7 @@ test("project actions: a specialist's START takes its denies and its prompt sect
   const pp = projectPatterns(PAGE_A);
   assert.deepEqual(w.state.asked, [REPO]);
   assert.deepEqual(job.projectPatterns, pp);
-  assert.deepEqual(job.permission, [...job.basePermission, ...jobRules(BAL, { home: HOME, agentDir: DIR, projectPatterns: pp, sessionID: job.childSessionID })]);
+  assert.deepEqual(job.permission, [...job.basePermission, ...jobRules(BAL, { home: HOME, agentDir: DIR, projectPatterns: pp, sessionID: job.childSessionID }), ...TRACKER_READ_ALLOWS]);
   assert.deepEqual(w.calls.create[0].permission, job.permission);
   const denies = bashDenies(w.calls.create[0].permission);
   for (const p of ["scripts/deploy-web.sh", "./scripts/deploy-web.sh", "bash scripts/deploy-web.sh", "make ship", "make ship *"]) assert.ok(denies.includes(p), p);
@@ -2776,7 +2778,7 @@ test("project actions: a reader that rejects, throws or answers nonsense is no p
     w.deps.projectActions = { forTask };
     const id = await start(w, autonomyInput(w));
     assert.deepEqual(w.job(id).projectPatterns, []);
-    assert.deepEqual(w.job(id).permission, [...w.job(id).basePermission, ...jobRules(BAL, { home: HOME, agentDir: DIR, sessionID: w.job(id).childSessionID })]);
+    assert.deepEqual(w.job(id).permission, [...w.job(id).basePermission, ...jobRules(BAL, { home: HOME, agentDir: DIR, sessionID: w.job(id).childSessionID }), ...TRACKER_READ_ALLOWS]);
     assert.doesNotMatch(w.job(id).launch.text, /In this project, these commands also count/);
   }
   const noReader = specialistWorld(BAL);
@@ -2821,7 +2823,7 @@ test("project actions: a RESUME (fresh child) reads the page again — new denie
   const job = w.job(id);
   assert.deepEqual(w.state.asked, [REPO, REPO], "asked for each resume attempt, for the parent's folder");
   assert.deepEqual(job.projectPatterns, projectPatterns(PAGE_B));
-  assert.deepEqual(job.permission, normalizeJobRuleset([...before.basePermission, ...jobRules(BAL, { home: HOME, agentDir: DIR, projectPatterns: projectPatterns(PAGE_B), sessionID: job.childSessionID })], { allowQuestion: true }));
+  assert.deepEqual(job.permission, [...normalizeJobRuleset([...before.basePermission, ...jobRules(BAL, { home: HOME, agentDir: DIR, projectPatterns: projectPatterns(PAGE_B), sessionID: job.childSessionID })], { allowQuestion: true }), ...TRACKER_READ_ALLOWS]);
   assert.deepEqual(w.calls.create.at(-1).permission, job.permission);
   assert.ok(bashDenies(job.permission).includes("make release") && !bashDenies(job.permission).includes("make ship"));
   assert.match(w.calls.send.at(-1).text, /`make release` \(Makefile\)/);
@@ -4705,4 +4707,45 @@ test("buildCompletionText: the header says ended; the agent's line and the fact 
   assert.doesNotMatch(buildCompletionText({ ...base, endedBlocked: true, commandsAtEnd: undefined }), /Its own line/);
   assert.match(buildCompletionText({ ...base, endedBlocked: true }), /^\[background job "n" needs a decision\]/);
   assert.equal(buildCompletionText({ name: "n", status: "done", result: "ok" }), '[background job "n" ended]\n\nok');
+});
+
+// ---------------------------------------------------------------------------
+// the tracker's launch: ids minted when a label committed, one task per id
+// ---------------------------------------------------------------------------
+const MINTED = { jobId: "job_aaaaaaaa-1111", childSessionId: "ses_bbbbbbbb-2222", launchMessageId: "msg_cccccccc-3333", completionMessageId: "msg_dddddddd-4444" };
+const TRACKER_REF = { itemId: "itm_1", labelId: "lbl_1", label: "L1", round: 1, dispatchId: "dsp_1", project: "proj-1" };
+
+test("tracker launch: a task started with pre-minted ids uses exactly those ids and carries its item's ref; the same ids again start nothing", async () => {
+  const w = world();
+  const res = await startJob(input({ premint: MINTED, tracker: TRACKER_REF }), w.deps);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  const job = w.job(MINTED.jobId);
+  assert.equal(job.childSessionID, MINTED.childSessionId);
+  assert.equal(job.completionMessageId, MINTED.completionMessageId);
+  assert.equal(job.launch.messageId, MINTED.launchMessageId);
+  assert.deepEqual(job.tracker, TRACKER_REF);
+  assert.equal(w.calls.create[0].id, MINTED.childSessionId, "the child session is created with the minted id");
+  assert.equal(w.calls.send[0].messageID, MINTED.launchMessageId);
+  const again = await startJob(input({ premint: MINTED, tracker: TRACKER_REF }), w.deps);
+  assert.deepEqual([again.ok, again.code, again.jobId], [false, "ALREADY_STARTED", MINTED.jobId]);
+  assert.equal(w.jobs.length, 1);
+  assert.equal(w.calls.create.length, 1, "no second child session");
+  assert.equal(w.calls.send.length, 1, "no second prompt");
+});
+
+test("tracker launch: ids that are not minted ids are refused before anything is created", async () => {
+  for (const premint of [{ ...MINTED, jobId: "job_x" }, { ...MINTED, childSessionId: "not-a-session" }, { jobId: MINTED.jobId }, "nope"]) {
+    const w = world();
+    const res = await startJob(input({ premint }), w.deps);
+    assert.deepEqual([res.ok, w.jobs.length, w.calls.create.length], [false, 0, 0], JSON.stringify(premint));
+  }
+});
+
+test("tracker launch: a task started for a label may use all six tracker tools; an ordinary specialist task may file, read and suggest; a plain job none", async () => {
+  const tools = (job) => job.permission.filter((r) => /^tracker_/.test(r.permission) && r.action === "allow").map((r) => r.permission).sort();
+  const w = world();
+  const dispatcher = await start(w, { premint: MINTED, tracker: TRACKER_REF, permission: [{ permission: "*", pattern: "**", action: "deny" }] });
+  assert.deepEqual(tools(w.job(dispatcher)), ["tracker_comment", "tracker_file", "tracker_label", "tracker_read", "tracker_set", "tracker_suggest"]);
+  const plain = await start(w, { permission: [{ permission: "*", pattern: "**", action: "deny" }] });
+  assert.deepEqual(tools(w.job(plain)), []);
 });

@@ -128,6 +128,16 @@ timestamped, current-revision, plain-text, not a repeat of the summary; else a f
 quote or tracking banner and no longer hides a job's card because a request is linked to it. The box still tracks everything; the request Details timeline and
 the Retry tracking button had no place in the approved layout and are gone from the renderer. Never add a block, list or card that grows with the number of requests.
 
+## Work-item tracker (box side, `src/server/tracker/`)
+
+Spec `docs/superpowers/specs/2026-12-07-work-item-tracker.md` (tech review: branch `tech-review-work-item-tracker-v1`). Items, labels, an append-only event log and a launch queue live in the request store's file (schema 4, `requests/schema4.mjs`, copy-first like schema 3; `operation` takes system launches). The product knows labels (rows: name, handlers, allowed next labels, one-at-a-time flag), duties and generic events; **no label name, step order or agent name is in product code** (`noWorkflowVocabulary.test.mjs` scans `src/server/tracker` and the plugin's `tracker.ts`). This box's seven labels and their one code-version rule are DATA (`seed.json`), written per project when its first item is filed; tests use neutral labels.
+
+- **One function adds a label** (`addLabel` in `engine.mjs`): label row, event and launch (`dispatch`) row commit in ONE transaction with job, session and message ids minted then. The dispatcher (`dispatchDue`) is the only thing that starts a task: it claims a row, calls the injected `launch` (agents `trackerHost.launch` → `delegate.startJob` with `premint` ids and a `tracker` ref, under the project's hidden tracker conversation, `deliverResult:false`), and a launch that names an existing task answers `ALREADY_STARTED`. A refused launch (cap, budget) goes back to `waiting` with the same ids and is retried; a launch that threw stays `claimed` and `recover()` (boot + every sweep) settles it from the job store by id. A handler's end arrives through `afterJobEnded` → `jobEnded` (idempotent).
+- **Facts, not words:** a code version is `job.endHead !== job.baseSha`; a handler that finished without closing its label holds the item; a task cut off (stalled, time limit, lost) is launched once more; the same label added the third time on one item is held; only progress events restart an item's deadline; `low` priority wakes nothing; chased twice with no progress, the item is held `stuck`. Holds are the user's questions (`held` on the item); nothing here shows them yet (Fleet and Needs you come in the second PR).
+- **Callers** are bound from facts (`agents.mjs` `trackerCaller`): a dispatcher task (rights for its one item), the user's words through a led chat (`isUserAuthored` of the turn it answers), else a filer. Rights table: `tracker/rights.mjs`. Routes: `POST /api/tracker/<op>` (class 2). Tools: `docs/opencode-plugins-v2/manta/tools/tracker.ts` (V2 only).
+- **Sorter and chaser** are one tool-less, ajv-validated model call per project on the background budget (`askThroughRunner(knowledgeRunner)`, class `agent-learning`); a budget refusal leaves the items due.
+- **`tracker_duties`** (agent.md, ≤200 characters: `sort`, `chase`, `handle <label name>`) is what an agent can take; a project's `duty` rows decide who does it.
+
 ## Layout
 
 - `src/server/` — **the core.** Node HTTP+WS server that runs **on the Linux
