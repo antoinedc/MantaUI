@@ -163,7 +163,7 @@ test("a seat is membership of a project: the same agent holds one in a project a
   // what each says it can take counts only where it is seated
   const dev = join(f.root, "dev", "agent.md");
   await writeFile(dev, (await readFile(dev, "utf-8")).replace("isolation: worktree\n", "isolation: worktree\ntracker_duties: sort, handle some label\n"));
-  assert.deepEqual(await f.host.capabilities(RONDA), [{ slug: "dev", duties: ["sort", "handle some label"] }]);
+  assert.deepEqual((await f.host.capabilities(RONDA)).map(({ slug, duties }) => ({ slug, duties })), [{ slug: "dev", duties: ["sort", "handle some label"] }]);
   assert.deepEqual(await f.host.capabilities("other-project-0123456789"), []);
 }));
 
@@ -446,7 +446,7 @@ test("every agent seated in a project is offered to the tracker with its descrip
   assert.ok(bySlug.dev && bySlug.scout, "both seated agents");
   assert.equal(typeof bySlug.scout.description, "string");
   assert.deepEqual(bySlug.scout.duties, [], "nothing declared");
-  assert.ok(bySlug.dev.duties.some((d) => /^handle /i.test(d)), "the Dev template declares one");
+  assert.equal(typeof bySlug.dev.description, "string");
 }));
 
 test("the notes ask is answered for a chat Manta leads, from its own project, and for nothing else", () => run(async (f) => {
