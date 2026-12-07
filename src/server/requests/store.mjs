@@ -9,8 +9,9 @@ import { statePath } from "../../shared/paths.mjs";
 import { SLUG_RE } from "../knowledge/identity.mjs";
 import { RequestError, refuse, requireObject, requireString } from "./errors.mjs";
 import { copyStoreBeforeV3, migrateEvidenceToV3, rebuildJournalV3 } from "./schema3.mjs";
+import { migrateToV4 } from "./schema4.mjs";
 
-export const REQUEST_SCHEMA_VERSION = 3;
+export const REQUEST_SCHEMA_VERSION = 4;
 /** The only kinds of evidence tracking records: plain facts, none of which unlocks, blocks or closes anything. */
 export const EVIDENCE_KINDS = Object.freeze(["code-version", "report", "work-ended", "ended-uncommitted", "legacy"]);
 const RUNNING = new Set(["prepared", "launching", "started"]);
@@ -43,7 +44,9 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
       d.exec("PRAGMA busy_timeout=1000; PRAGMA foreign_keys=ON");
       let version = Number(d.prepare("PRAGMA user_version").get().user_version);
       if (version > REQUEST_SCHEMA_VERSION) refuse("unsupported_version", "Request tracking needs a newer box version", 503);
+      let created = false;
       if (version === 0) {
+        created = true;
         // A pre-existing foreign SQLite file is not a blank tracking store.
         if (d.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").get()) refuse("tracking_unavailable", "Request tracking couldn't read its store", 503);
         d.exec(`BEGIN IMMEDIATE;
@@ -65,10 +68,13 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
         `);
         d.prepare("INSERT INTO meta VALUES (1,0,?)").run(randomBytes(32).toString("hex"));
         d.exec("COMMIT");
-        version = REQUEST_SCHEMA_VERSION;
+        version = 3; // a new store is created at the last schema 3 shape and then takes the same step to 4 an old one does
       }
       // An older store is rewritten only after a one-time safety copy exists; without one nothing is changed and tracking reports an error.
+      // A store older than 3 is copied once, before everything (that copy holds the store as it was); a store at 3 is copied before the
+      // step to 4; a store this call just created holds nothing to lose.
       if (version === 1 || version === 2) copyStore(d, path, { now });
+      else if (version === 3 && !created) copyStore(d, path, { now, tag: "pre-v4" });
       if (version === 1) {
         // Schema 2 retired the hard-coded workflow stage. Every other column of an existing row is kept; only the stage label goes.
         // One transaction: a failure rolls back (the catch below closes the connection) and the store stays at version 1.
@@ -85,6 +91,22 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
         // Schema 3 keeps plain facts only (see schema3.mjs). One transaction: a failure rolls back and the store stays at 2.
         d.exec("BEGIN IMMEDIATE");
         try { migrateEvidenceToV3(d, hash); rebuildJournalV3(d); d.exec("PRAGMA user_version=3; COMMIT"); } catch (e) { d.exec("ROLLBACK"); throw e; }
+        version = 3;
+      }
+      if (version === 3) {
+        // Schema 4 adds the tracker's tables and rebuilds `operation` (nullable enrollment and source, a producer kind). Foreign keys are
+        // off for the rebuild (SQLite cannot change that inside a transaction) and checked before it commits. One transaction: a failure
+        // rolls back and the store stays at 3.
+        d.exec("PRAGMA foreign_keys=OFF");
+        try {
+          d.exec("BEGIN IMMEDIATE");
+          try {
+            migrateToV4(d);
+            if (d.prepare("PRAGMA foreign_key_check").all().length) throw new RequestError("tracking_unavailable", "Request tracking couldn't read its store", 503);
+            d.exec("PRAGMA user_version=4; COMMIT");
+          } catch (e) { d.exec("ROLLBACK"); throw e; }
+        } finally { d.exec("PRAGMA foreign_keys=ON"); }
+        version = 4;
       }
       d.prepare("SELECT revision,cursor_key FROM meta WHERE id=1").get();
       // Additive pilot tables: existing v1 checkpoint stores converge on first
@@ -326,6 +348,19 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
   }
   return {
     available() { open(); return true; },
+    // The tracker's seam (src/server/tracker): its statements and transactions run on the same file and the same connection, so a label,
+    // its event and its launch row commit together. Its transactions are not request facts: they do not move the request read watermark
+    // (a paged request read must not go stale because an item changed) and the tracker announces its own changes.
+    trackerHandle() {
+      return {
+        get, all, run,
+        tx(fn) {
+          const d = open();
+          d.exec("BEGIN IMMEDIATE");
+          try { const result = fn(); d.exec("COMMIT"); return result; } catch (e) { d.exec("ROLLBACK"); throw e; }
+        },
+      };
+    },
     sourceSpans(ref, revision) { return requestSpans(selected(ref).id, revision); },
     enrollment(sessionId) { const e = enrollmentOf(sessionId); return e ? { ...e, tracking: trackingOf(e) } : null; },
     sessions({ enabledOnly = true } = {}) { return all(`SELECT s.session_id AS sessionId,e.* FROM session_scope s JOIN enrollment e ON e.id=s.enrollment_id ${enabledOnly ? "WHERE e.enabled=1" : ""} ORDER BY s.rowid`); },

@@ -14,15 +14,15 @@ const swap = (key, from, to) => (key.startsWith(from) ? to + key.slice(from.leng
  * start never overwrites one). A consistent snapshot of the live database, not a file copy, so it holds under WAL. It throws
  * when it can't be made (no room, write failure) and the caller then leaves the store exactly as it was.
  */
-export function copyStoreBeforeV3(d, path, { now = Date.now, freeBytes = (dir) => { const s = statfsSync(dir); return Number(s.bavail) * Number(s.bsize); } } = {}) {
+export function copyStoreBeforeV3(d, path, { now = Date.now, tag = "pre-v3", freeBytes = (dir) => { const s = statfsSync(dir); return Number(s.bavail) * Number(s.bsize); } } = {}) {
   const fail = (why) => new RequestError("tracking_unavailable", `Request tracking couldn't make a safety copy of its store, so it was left unchanged (${why})`, 503);
   const dir = dirname(path), day = new Date(now()).toISOString().slice(0, 10);
   let size;
   try { size = statSync(path).size; } catch (e) { throw fail(e?.message ?? e); }
   const free = freeBytes(dir);
   if (free < size + HEADROOM_BYTES) throw fail(`only ${free} bytes free for a ${size} byte store`);
-  let name = join(dir, `${basename(path)}.pre-v3-${day}`);
-  for (let n = 1; existsSync(name); n++) name = join(dir, `${basename(path)}.pre-v3-${day}-${n}`);
+  let name = join(dir, `${basename(path)}.${tag}-${day}`);
+  for (let n = 1; existsSync(name); n++) name = join(dir, `${basename(path)}.${tag}-${day}-${n}`);
   const tmp = `${name}.tmp`;
   try {
     if (existsSync(tmp)) unlinkSync(tmp);
