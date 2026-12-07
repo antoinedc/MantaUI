@@ -567,6 +567,14 @@ for (const [what, git] of [["no repository", false], ["a repository with no comm
   });
 }
 
+test("agent job in a folder with no commit is recorded as started bare (its first commit will be its code version); one in a repository is not", async () => {
+  const bare = world({ git: "unborn" });
+  const res = await startJob(input({ agent: "agent-dev", isolation: "worktree", agentName: "Dev", request: "fix it" }), bare.deps);
+  assert.equal(res.job.startedBare, true);
+  const inRepo = world();
+  assert.equal((await startJob(input({ agent: "agent-dev", isolation: "worktree", agentName: "Dev", request: "fix it" }), inRepo.deps)).job.startedBare, undefined);
+});
+
 test("agent job in a folder with no commit: a git answer that is no fact about the folder (a refusal) is not read as 'no repository' — the worktree is tried and its failure refuses", async () => {
   const w = world({ git: false });
   w.deps.gitRun = async () => {

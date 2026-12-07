@@ -2148,6 +2148,26 @@ test("finishV2Job records the branch head at the end of each round (endHead); no
   assert.equal(h4.jobs[0].endHead, undefined, "only a real commit id is kept");
 });
 
+test("finishV2Job: a task that began in a folder with no commit records that folder's head (its first commit) as its end head; one that began in a repository does not read the folder", async () => {
+  const bare = { ...runningObserverJob(), id: "eh5", startedBare: true, worktree: null, executionDirectory: "/repo", parentDirectory: "/repo" };
+  const h = harness([bare]);
+  h.deps.listMessages = async () => [];
+  const seen = [];
+  h.deps.gitRun = async (args) => { seen.push(args); return args.includes("rev-parse") ? { stdout: "0123456789abcdef0123456789abcdef01234567\n" } : { stdout: "" }; };
+  await finishV2Job(bare, "done", null, h.deps);
+  assert.equal(h.jobs[0].endHead, "0123456789abcdef0123456789abcdef01234567");
+  assert.deepEqual(seen.find((a) => a.includes("rev-parse")), ["-C", "/repo", "rev-parse", "HEAD"]);
+  const inPlace = { ...runningObserverJob(), id: "eh6", worktree: null, executionDirectory: "/repo", parentDirectory: "/repo" };
+  const h2 = harness([inPlace]);
+  h2.deps.listMessages = async () => [];
+  const asked = [];
+  h2.deps.gitRun = async (args) => { asked.push(args); return { stdout: "" }; };
+  await finishV2Job(inPlace, "done", null, h2.deps);
+  assert.equal(h2.jobs[0].endHead, undefined);
+  assert.equal(asked.some((a) => a.includes("rev-parse")), false, "a task not known to have started bare has no head to read");
+});
+
+
 test("finishV2Job is idempotent for an already-terminal job", async () => {
   const job = { ...runningObserverJob(), id: "idem", status: "done", finishedAt: 9 };
   const h = harness([job]);
