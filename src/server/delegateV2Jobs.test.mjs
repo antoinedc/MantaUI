@@ -37,6 +37,8 @@ import {
   CAP_ERROR,
 } from "./delegate.mjs";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { createAgentsEngine, AGENTS_TMUX_SESSION } from "./agents.mjs";
+import { agentProjectEngineDeps, makeAgentProjectFixture, projectRegistry, RONDA as RONDA_PROJECT } from "./fixtures/agentProjectFixture.mjs";
 import { tmpdir } from "node:os";
 import { join as joinPath } from "node:path";
 import { createJobLiveness } from "./jobLiveness.mjs";
@@ -197,6 +199,8 @@ function world({ jobs: seed = [], git = true } = {}) {
   };
 }
 
+// every specialist task's ruleset ends with the three tracker tools any caller may use (file, read, suggest)
+const TRACKER_READ_ALLOWS = ["tracker_file", "tracker_read", "tracker_suggest"].map((permission) => ({ permission, pattern: "*", action: "allow" }));
 const input = (extra = {}) => ({ prompt: "Fix the bug in the parser", name: "fix the bug", parentSessionID: PARENT, parentDirectory: REPO, ...extra });
 const start = async (w, extra) => {
   const res = await startJob(input(extra), w.deps);
@@ -562,6 +566,14 @@ for (const [what, git] of [["no repository", false], ["a repository with no comm
     assert.doesNotMatch(plain.calls.send[0].text, /git|commit|branch|worktree/i, "the prompt says nothing about git");
   });
 }
+
+test("agent job in a folder with no commit is recorded as started bare (its first commit will be its code version); one in a repository is not", async () => {
+  const bare = world({ git: "unborn" });
+  const res = await startJob(input({ agent: "agent-dev", isolation: "worktree", agentName: "Dev", request: "fix it" }), bare.deps);
+  assert.equal(res.job.startedBare, true);
+  const inRepo = world();
+  assert.equal((await startJob(input({ agent: "agent-dev", isolation: "worktree", agentName: "Dev", request: "fix it" }), inRepo.deps)).job.startedBare, undefined);
+});
 
 test("agent job in a folder with no commit: a git answer that is no fact about the folder (a refusal) is not read as 'no repository' — the worktree is tried and its failure refuses", async () => {
   const w = world({ git: false });
@@ -2440,7 +2452,7 @@ test("autonomy: a specialist's denies are appended ONCE after the base (no quest
   // the rules name THIS child's secrets folder (and nobody else's): the child id was minted before its ruleset
   assert.ok(rules.some((r) => r.action === "allow" && r.pattern.includes(`/.manta-secrets/sessions/${job.childSessionID}/`)));
   assert.equal(w.calls.create[0].id, job.childSessionID);
-  assert.deepEqual(job.permission, [...base, ...rules]);
+  assert.deepEqual(job.permission, [...base, ...rules, ...TRACKER_READ_ALLOWS]);
   assert.deepEqual(w.calls.create[0].permission, job.permission, "the child is created with the final ruleset");
   assert.equal(job.permission.filter((r) => r.permission === "question").length, 1);
   assert.equal(job.specialist, true);
@@ -2469,7 +2481,7 @@ test("autonomy: a caller-supplied (approval-resolved) base is kept and the denie
   assert.deepEqual(withResearch.slice(-1), caller.slice(-1));
   assert.equal(withResearch.length, caller.length + 6);
   assert.deepEqual(w.job(id).basePermission, withResearch);
-  assert.deepEqual(w.job(id).permission, [...withResearch, ...jobRules(BAL, { home: HOME, agentDir: `${HOME}/.manta/agents/dev`, sessionID: w.job(id).childSessionID })]);
+  assert.deepEqual(w.job(id).permission, [...withResearch, ...jobRules(BAL, { home: HOME, agentDir: `${HOME}/.manta/agents/dev`, sessionID: w.job(id).childSessionID }), ...TRACKER_READ_ALLOWS]);
   const plain = world();
   const pid = await start(plain, { agent: "agent-dev", isolation: "worktree", agentName: "Dev" });
   for (const k of ["specialist", "basePermission", "autonomyKey", "autonomyPolicy"]) assert.equal(k in plain.job(pid), false, k);
@@ -2610,7 +2622,7 @@ test("autonomy resume: a fresh child under the CURRENT settings — the ruleset 
   const res = await resumeJob(id, w.deps);
   assert.equal(res.ok, true, JSON.stringify(res));
   const job = w.job(id);
-  assert.deepEqual(job.permission, normalizeJobRuleset([...before.basePermission, ...jobRules(AUT, { home: HOME, agentDir: `${HOME}/.manta/agents/dev`, sessionID: job.childSessionID })], { allowQuestion: true }));
+  assert.deepEqual(job.permission, [...normalizeJobRuleset([...before.basePermission, ...jobRules(AUT, { home: HOME, agentDir: `${HOME}/.manta/agents/dev`, sessionID: job.childSessionID })], { allowQuestion: true }), ...TRACKER_READ_ALLOWS]);
   assert.notDeepEqual(job.permission, before.permission);
   // the resumed attempt is a NEW child: its rules open its own secrets folder, not the previous attempt's
   assert.notEqual(job.childSessionID, before.childSessionID);
@@ -2742,7 +2754,7 @@ test("project actions: a specialist's START takes its denies and its prompt sect
   const pp = projectPatterns(PAGE_A);
   assert.deepEqual(w.state.asked, [REPO]);
   assert.deepEqual(job.projectPatterns, pp);
-  assert.deepEqual(job.permission, [...job.basePermission, ...jobRules(BAL, { home: HOME, agentDir: DIR, projectPatterns: pp, sessionID: job.childSessionID })]);
+  assert.deepEqual(job.permission, [...job.basePermission, ...jobRules(BAL, { home: HOME, agentDir: DIR, projectPatterns: pp, sessionID: job.childSessionID }), ...TRACKER_READ_ALLOWS]);
   assert.deepEqual(w.calls.create[0].permission, job.permission);
   const denies = bashDenies(w.calls.create[0].permission);
   for (const p of ["scripts/deploy-web.sh", "./scripts/deploy-web.sh", "bash scripts/deploy-web.sh", "make ship", "make ship *"]) assert.ok(denies.includes(p), p);
@@ -2776,7 +2788,7 @@ test("project actions: a reader that rejects, throws or answers nonsense is no p
     w.deps.projectActions = { forTask };
     const id = await start(w, autonomyInput(w));
     assert.deepEqual(w.job(id).projectPatterns, []);
-    assert.deepEqual(w.job(id).permission, [...w.job(id).basePermission, ...jobRules(BAL, { home: HOME, agentDir: DIR, sessionID: w.job(id).childSessionID })]);
+    assert.deepEqual(w.job(id).permission, [...w.job(id).basePermission, ...jobRules(BAL, { home: HOME, agentDir: DIR, sessionID: w.job(id).childSessionID }), ...TRACKER_READ_ALLOWS]);
     assert.doesNotMatch(w.job(id).launch.text, /In this project, these commands also count/);
   }
   const noReader = specialistWorld(BAL);
@@ -2821,7 +2833,7 @@ test("project actions: a RESUME (fresh child) reads the page again — new denie
   const job = w.job(id);
   assert.deepEqual(w.state.asked, [REPO, REPO], "asked for each resume attempt, for the parent's folder");
   assert.deepEqual(job.projectPatterns, projectPatterns(PAGE_B));
-  assert.deepEqual(job.permission, normalizeJobRuleset([...before.basePermission, ...jobRules(BAL, { home: HOME, agentDir: DIR, projectPatterns: projectPatterns(PAGE_B), sessionID: job.childSessionID })], { allowQuestion: true }));
+  assert.deepEqual(job.permission, [...normalizeJobRuleset([...before.basePermission, ...jobRules(BAL, { home: HOME, agentDir: DIR, projectPatterns: projectPatterns(PAGE_B), sessionID: job.childSessionID })], { allowQuestion: true }), ...TRACKER_READ_ALLOWS]);
   assert.deepEqual(w.calls.create.at(-1).permission, job.permission);
   assert.ok(bashDenies(job.permission).includes("make release") && !bashDenies(job.permission).includes("make ship"));
   assert.match(w.calls.send.at(-1).text, /`make release` \(Makefile\)/);
@@ -4705,4 +4717,183 @@ test("buildCompletionText: the header says ended; the agent's line and the fact 
   assert.doesNotMatch(buildCompletionText({ ...base, endedBlocked: true, commandsAtEnd: undefined }), /Its own line/);
   assert.match(buildCompletionText({ ...base, endedBlocked: true }), /^\[background job "n" needs a decision\]/);
   assert.equal(buildCompletionText({ name: "n", status: "done", result: "ok" }), '[background job "n" ended]\n\nok');
+});
+
+// ---------------------------------------------------------------------------
+// the tracker's launch: ids minted when a label committed, one task per id
+// ---------------------------------------------------------------------------
+const MINTED = { jobId: "job_aaaaaaaa-1111", childSessionId: "ses_bbbbbbbb-2222", launchMessageId: "msg_cccccccc-3333", completionMessageId: "msg_dddddddd-4444" };
+const TRACKER_REF = { itemId: "itm_1", labelId: "lbl_1", label: "L1", round: 1, dispatchId: "dsp_1", project: "proj-1" };
+
+test("tracker launch: a task started with pre-minted ids uses exactly those ids and carries its item's ref; the same ids again start nothing", async () => {
+  const w = world();
+  const res = await startJob(input({ premint: MINTED, tracker: TRACKER_REF }), w.deps);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  const job = w.job(MINTED.jobId);
+  assert.equal(job.childSessionID, MINTED.childSessionId);
+  assert.equal(job.completionMessageId, MINTED.completionMessageId);
+  assert.equal(job.launch.messageId, MINTED.launchMessageId);
+  assert.deepEqual(job.tracker, TRACKER_REF);
+  assert.equal(w.calls.create[0].id, MINTED.childSessionId, "the child session is created with the minted id");
+  assert.equal(w.calls.send[0].messageID, MINTED.launchMessageId);
+  const again = await startJob(input({ premint: MINTED, tracker: TRACKER_REF }), w.deps);
+  assert.deepEqual([again.ok, again.code, again.jobId], [false, "ALREADY_STARTED", MINTED.jobId]);
+  assert.equal(w.jobs.length, 1);
+  assert.equal(w.calls.create.length, 1, "no second child session");
+  assert.equal(w.calls.send.length, 1, "no second prompt");
+});
+
+test("tracker launch: ids that are not minted ids are refused before anything is created", async () => {
+  for (const premint of [{ ...MINTED, jobId: "job_x" }, { ...MINTED, childSessionId: "not-a-session" }, { jobId: MINTED.jobId }, "nope"]) {
+    const w = world();
+    const res = await startJob(input({ premint }), w.deps);
+    assert.deepEqual([res.ok, w.jobs.length, w.calls.create.length], [false, 0, 0], JSON.stringify(premint));
+  }
+});
+
+test("tracker launch: a task started for a label may use all six tracker tools; an ordinary specialist task may file, read and suggest; a plain job none", async () => {
+  const tools = (job) => job.permission.filter((r) => /^tracker_/.test(r.permission) && r.action === "allow").map((r) => r.permission).sort();
+  const w = world();
+  const dispatcher = await start(w, { premint: MINTED, tracker: TRACKER_REF, permission: [{ permission: "*", pattern: "**", action: "deny" }] });
+  assert.deepEqual(tools(w.job(dispatcher)), ["tracker_comment", "tracker_file", "tracker_label", "tracker_read", "tracker_set", "tracker_suggest"]);
+  const plain = await start(w, { permission: [{ permission: "*", pattern: "**", action: "deny" }] });
+  assert.deepEqual(tools(w.job(plain)), []);
+});
+
+// ---------------------------------------------------------------------------
+// the tracker's launch through the REAL agents host and the REAL delegate (fake I/O): parent, placement, approval
+// ---------------------------------------------------------------------------
+async function composed({ windowed = true, trust = true, mixed = false, wanted = () => true } = {}) {
+  const base = await mkdtemp(joinPath(tmpdir(), "tracker-compose-"));
+  const { templatesDir, folders, dirSlug } = await makeAgentProjectFixture(base, { scout: true, canonicalFolders: true });
+  const folder = folders[RONDA_PROJECT];
+  const w = specialistWorld();
+  const otherFolder = Object.values(folders).find((f) => f !== folder);
+  const tmuxProjects = windowed ? [{ tmuxSession: "ronda", defaultCwd: folder, windows: [{ index: 0, opencodeSessionId: "ses_chat", paneCurrentPath: folder }, ...(mixed ? [{ index: 5, opencodeSessionId: "ses_other_chat", paneCurrentPath: otherFolder }] : [])] }] : [];
+  const newSessions = [];
+  w.deps.listProjects = async () => tmuxProjects.map((p) => ({ ...p }));
+  w.deps.pinKnowledgeSession = async () => ({ slug: RONDA_PROJECT }); // the project's notes are pinned to the task before it is sent anything
+  const agentsWorld = { projects: new Map([[RONDA_PROJECT, { slug: RONDA_PROJECT, canonicalId: "github.com/acme/ronda", displayName: "Ronda", paths: [folder] }]]), dirSlug, messages: {}, sessions: { ses_chat: { id: "ses_chat", directory: folder }, ses_other_chat: { id: "ses_other_chat", directory: otherFolder }, ses_tracker: { id: "ses_tracker", directory: folder, metadata: { manta: { internal: true } } } }, projectsList: null };
+  const baseDeps = agentProjectEngineDeps(agentsWorld);
+  w.sessions.set("ses_tracker", { id: "ses_tracker", directory: folder, metadata: { manta: { internal: true } } });
+  const agents = createAgentsEngine({
+    ...baseDeps, root: joinPath(base, "agents"), home: HOME, templatesDir, delegate: w.engine, registry: projectRegistry(agentsWorld),
+    tmux: { listProjects: w.deps.listProjects, newSession: async (i) => { newSessions.push(i); tmuxProjects.push({ tmuxSession: i.name, defaultCwd: i.cwd, windows: [] }); return { windowIndex: 0 }; }, newWindow: async () => ({ windowIndex: 1 }), restampSessionId: async () => {} },
+    jobSessionState: async () => "none", trackerStillWanted: async (spec) => wanted(spec), configGet: async () => ({ chatAutoAllow: trust }), autonomyPolicy: async () => BAL, listApprovedModels: async () => [], syncState: { refreshNow: async () => {} },
+  });
+  await agents.init();
+  await writeFile(joinPath(base, "agents", "dev", "seats", `${RONDA_PROJECT}.md`), "---\nadded_at: 1\nadded_by: handoff\n---\n").catch(async () => {
+    const { mkdir } = await import("node:fs/promises");
+    await mkdir(joinPath(base, "agents", "dev", "seats"), { recursive: true });
+    await writeFile(joinPath(base, "agents", "dev", "seats", `${RONDA_PROJECT}.md`), "---\nadded_at: 1\nadded_by: handoff\n---\n");
+  });
+  const spec = { handler: "dev", project: RONDA_PROJECT, label: { id: "lbl_1", name: "L1" }, number: 7, title: "Fix the table", prompt: "You are handling L1 on #7", background: false, ids: MINTED, trackerSessionId: "ses_tracker", tracker: { itemId: "itm_7", labelId: "lbl_1", label: "L1", round: 1, dispatchId: "dsp_7", project: RONDA_PROJECT } };
+  return { w, agents, spec, folder, newSessions, cleanup: () => rm(base, { recursive: true, force: true }) };
+}
+
+/** Waits (up to 5 s) until the launch has put its approval card up in `session`. */
+async function cardAppears(c, session) {
+  for (let n = 0; n < 500 && c.w.engine.listPendingApprovals(session).length === 0; n++) await new Promise((r) => setTimeout(r, 10));
+}
+
+test("tracker launch, composed: a project with a workspace open starts the task under the hidden parent, in that workspace", async () => {
+  const c = await composed();
+  try {
+    const out = await c.agents.trackerHost.launch(c.spec);
+    assert.equal(out.ok, true, JSON.stringify(out));
+    const job = c.w.job(MINTED.jobId);
+    assert.deepEqual([job.parentSessionID, job.childSessionID, job.deliverResult, job.tracker.itemId], ["ses_tracker", MINTED.childSessionId, false, "itm_7"]);
+    assert.equal(c.w.calls.window[0].sessionName, "ronda", "the project's own workspace");
+    assert.deepEqual(c.newSessions, [], "no workspace was made");
+  } finally { await c.cleanup(); }
+});
+
+test("tracker launch, composed: a project with no workspace open lands in the server's own hidden workspace instead of being refused", async () => {
+  const c = await composed({ windowed: false });
+  try {
+    const out = await c.agents.trackerHost.launch(c.spec);
+    assert.equal(out.ok, true, JSON.stringify(out));
+    assert.equal(c.newSessions[0].name, AGENTS_TMUX_SESSION);
+    assert.equal(c.w.calls.window[0].sessionName, AGENTS_TMUX_SESSION);
+    assert.equal(c.w.job(MINTED.jobId).parentSessionID, "ses_tracker");
+  } finally { await c.cleanup(); }
+});
+
+test("tracker launch, composed: with trust off the approval card shows in the project's open chat, not the hidden parent, and approving it starts the task", async () => {
+  const c = await composed({ trust: false });
+  try {
+    const launching = c.agents.trackerHost.launch(c.spec);
+    await cardAppears(c, "ses_chat");
+    assert.deepEqual(c.w.engine.listPendingApprovals("ses_tracker"), [], "nothing is asked in a conversation nobody sees");
+    const [card] = c.w.engine.listPendingApprovals("ses_chat");
+    assert.ok(card, "the card is in the chat the user has open");
+    c.w.engine.approve(card.id);
+    const out = await launching;
+    assert.equal(out.ok, true, JSON.stringify(out));
+    assert.equal(c.w.job(MINTED.jobId).parentSessionID, "ses_tracker", "the parent stays hidden");
+  } finally { await c.cleanup(); }
+});
+
+test("tracker launch, composed: with trust off and no chat open to ask in, the item waits on the user instead of asking nobody", async () => {
+  const c = await composed({ trust: false, windowed: false });
+  try {
+    const out = await c.agents.trackerHost.launch(c.spec);
+    assert.equal(out.code, "DECLINED");
+    assert.match(out.error, /needs your OK to start, and no chat of this project is open/);
+    assert.equal(c.w.jobs.length, 0);
+  } finally { await c.cleanup(); }
+});
+
+test("tracker launch, composed: a declined card is a decline; the same ids again are the same task", async () => {
+  const c = await composed({ trust: false });
+  try {
+    const launching = c.agents.trackerHost.launch(c.spec);
+    await cardAppears(c, "ses_chat");
+    c.w.engine.decline(c.w.engine.listPendingApprovals("ses_chat")[0].id);
+    assert.equal((await launching).code, "DECLINED");
+    assert.equal(c.w.jobs.length, 0);
+  } finally { await c.cleanup(); }
+  const d = await composed();
+  try {
+    assert.equal((await d.agents.trackerHost.launch(d.spec)).ok, true);
+    assert.equal((await d.agents.trackerHost.launch(d.spec)).code, "ALREADY_STARTED");
+    assert.equal(d.w.jobs.length, 1);
+  } finally { await d.cleanup(); }
+});
+
+test("tracker launch, composed: the approval card goes to a chat whose own folder is the same project, even when another project's newer chat is in the same workspace", async () => {
+  const c = await composed({ trust: false, mixed: true });
+  try {
+    const launching = c.agents.trackerHost.launch(c.spec);
+    await cardAppears(c, "ses_chat");
+    assert.deepEqual(c.w.engine.listPendingApprovals("ses_other_chat"), [], "not in the other project's chat");
+    const [card] = c.w.engine.listPendingApprovals("ses_chat");
+    assert.ok(card);
+    c.w.engine.approve(card.id);
+    assert.equal((await launching).ok, true);
+  } finally { await c.cleanup(); }
+});
+
+test("tracker launch, composed: an approval given after the work stopped being wanted admits no task", async () => {
+  let wanted = true;
+  const c = await composed({ trust: false, wanted: () => wanted });
+  try {
+    const launching = c.agents.trackerHost.launch(c.spec);
+    await cardAppears(c, "ses_chat");
+    wanted = false; // the item was dropped, or the label closed, while the card was open
+    c.w.engine.approve(c.w.engine.listPendingApprovals("ses_chat")[0].id);
+    const out = await launching;
+    assert.deepEqual([out.ok, out.code], [false, "NOT_WANTED"]);
+    assert.equal(c.w.jobs.length, 0, "nothing was created");
+    assert.equal(c.w.calls.create.length, 0);
+  } finally { await c.cleanup(); }
+  // and with trust on (no card) the same check still runs before the task is admitted
+  wanted = false;
+  const d = await composed({ wanted: () => wanted });
+  try {
+    assert.equal((await d.agents.trackerHost.launch(d.spec)).code, "NOT_WANTED");
+    assert.equal(d.w.jobs.length, 0);
+    wanted = true;
+    assert.equal((await d.agents.trackerHost.launch(d.spec)).ok, true, "wanted: it starts");
+  } finally { await d.cleanup(); }
 });

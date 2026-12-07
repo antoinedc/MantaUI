@@ -309,7 +309,7 @@ test("corrupt or newer isolated stores are never initialized as empty or overwri
   const newer = world(t);
   mkdirSync(join(newer.path, ".."), { recursive: true });
   const d = new DatabaseSync(newer.path);
-  d.exec("PRAGMA user_version=4; CREATE TABLE future_data(value TEXT); INSERT INTO future_data VALUES ('preserve me')");
+  d.exec("PRAGMA user_version=5; CREATE TABLE future_data(value TEXT); INSERT INTO future_data VALUES ('preserve me')");
   d.close();
   const before = readFileSync(newer.path);
   assert.throws(() => newer.store.list(), { code: "unsupported_version" });
@@ -427,7 +427,7 @@ test("a store written before schema 2 keeps its rows, drops the retired stage la
   const columns = (table) => check.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
   assert.equal(columns("operation").includes("stage"), false);
   assert.equal(columns("attempt").includes("stage"), false);
-  assert.equal(check.prepare("PRAGMA user_version").get().user_version, 3);
+  assert.equal(check.prepare("PRAGMA user_version").get().user_version, 4);
   assert.equal(check.prepare("SELECT agent FROM operation WHERE id='op_old'").get().agent, "reviewer", "the rest of the old row is untouched");
   check.close();
 
@@ -488,6 +488,8 @@ function schema2World(t, { copyStore } = {}) {
   const dev = reserve(s, h, "dev"), checker = reserve(s, h, "someone", [], "check");
   s.close();
   const raw = new DatabaseSync(w.path);
+  // (the world above is already a schema 4 store: take the tracker's tables away so the older file really is older)
+  raw.exec("DROP TABLE dispatch; DROP TABLE duty; DROP TABLE tracker_session; DROP TABLE item_event; DROP TABLE item_link; DROP TABLE item_label; DROP TABLE label_rule; DROP TABLE label; DROP TABLE item");
   raw.exec("ALTER TABLE attempt DROP COLUMN started_at; CREATE TABLE finding_resolution (finding_id TEXT PRIMARY KEY REFERENCES evidence(id), review_id TEXT NOT NULL REFERENCES evidence(id))");
   const add = (id, attempt, key, kind, summary, payload) => { raw.prepare("INSERT INTO request_journal(request_id,type,item_id) VALUES (?,'evidence',?)").run(h.ref.requestId, id); return raw.prepare("INSERT INTO evidence (id,request_id,request_revision,attempt_id,source_key,input_hash,kind,recorded_at,data) VALUES (?,?,?,?,?,?,?,?,?)")
     .run(id, h.ref.requestId, 1, attempt, key, "old-hash", kind, 1_500, JSON.stringify({ summary, payload, sourceCreatedAt: null, sourceCompletedAt: null, observedAt: 1_500, availability: "available" })); };
@@ -541,7 +543,7 @@ test("schema 3 converts every old kind of evidence to a plain fact, keeps the re
   const again = s.recordEvidence({ request: h.ref, requestRevision: 1, attemptId: by.ev_rev.attemptId, sourceKey: "code-version:job1", kind: "code-version", summary: "Committed output captured before cleanup", observedAt: 1_500, payload: { commitSha: "c".repeat(40), treeSha: "t".repeat(40), dirty: false } });
   assert.equal(again.id, "ev_rev");
   const check = new DatabaseSync(w.path, { readOnly: true });
-  assert.equal(check.prepare("PRAGMA user_version").get().user_version, 3);
+  assert.equal(check.prepare("PRAGMA user_version").get().user_version, 4);
   assert.equal(check.prepare("SELECT name FROM sqlite_master WHERE name='finding_resolution'").get(), undefined);
   assert.equal(check.prepare("SELECT COUNT(*) AS n FROM request_delivery WHERE kind='projection'").get().n, 0, "derived phases are dropped");
   assert.equal(check.prepare("SELECT COUNT(*) AS n FROM request_delivery WHERE kind='notification'").get().n, 1, "the notification history stays");
@@ -559,20 +561,25 @@ test("schema 3 converts every old kind of evidence to a plain fact, keeps the re
   assert.equal(readdirSync(join(w.path, "..")).filter((n) => n.startsWith("state.sqlite.pre-v3-")).length, 1, "a later start makes no second copy");
 });
 
-test("when the safety copy can't be made nothing is rewritten, tracking says so, and the store opens once a copy can be made", (t) => {
-  let fail = true;
-  const { w, h, make } = schema2World(t, { copyStore: (d, path, opts) => { if (fail) throw new RequestError("tracking_unavailable", "Request tracking couldn't make a safety copy of its store, so it was left unchanged (disk full)", 503); return copyStoreBeforeV3(d, path, opts); } });
-  const s = make();
+/** A store whose safety copy can't be made until `copy.fail` is cleared: opened once, it refuses; `raw` is the file it left, read-only. */
+function storeWithoutSafetyCopy(t, worldOf) {
+  const copy = { fail: true };
+  const world = worldOf(t, { copyStore: (d, path, opts) => { if (copy.fail) throw new RequestError("tracking_unavailable", "Request tracking couldn't make a safety copy of its store, so it was left unchanged (disk full)", 503); return copyStoreBeforeV3(d, path, opts); } });
+  const s = world.make();
   assert.throws(() => s.readList({}), { code: "tracking_unavailable", message: /safety copy/ });
   s.close();
-  const raw = new DatabaseSync(w.path, { readOnly: true });
+  return { ...world, copy, raw: new DatabaseSync(world.w.path, { readOnly: true }) };
+}
+
+test("when the safety copy can't be made nothing is rewritten, tracking says so, and the store opens once a copy can be made", (t) => {
+  const { w, h, make, copy, raw } = storeWithoutSafetyCopy(t, schema2World);
   assert.equal(raw.prepare("PRAGMA user_version").get().user_version, 2);
   assert.equal(raw.prepare("SELECT kind FROM evidence WHERE id='ev_review1'").get().kind, "review", "nothing was rewritten");
   assert.equal(raw.prepare("SELECT COUNT(*) AS n FROM request_delivery WHERE kind='projection'").get().n, 1);
   assert.ok(raw.prepare("SELECT name FROM sqlite_master WHERE name='finding_resolution'").get());
   raw.close();
   assert.equal(readdirSync(join(w.path, "..")).filter((n) => n.startsWith("state.sqlite.pre-v3-")).length, 0);
-  fail = false;
+  copy.fail = false;
   const later = make(); t.after(() => later.close());
   assert.equal(later.readEvidence({ request: h.ref, limit: 50 }).items.some((i) => i.item.id === "ev_review1" && i.item.kind === "report"), true);
 });
@@ -608,4 +615,70 @@ test("the timeline pages a request's revisions, answers and work together, in th
   assert.equal(seen[1].item.agent, "any-agent");
   // Answer history is unchanged and still its own read.
   assert.equal(s.readHistory({ request: h.ref }).items.length, 1);
+});
+
+// A schema 3 store as an earlier box left it: `operation` with its NOT NULL enrollment and source, none of the tracker's tables.
+function schema3World(t, { copyStore } = {}) {
+  const w = world(t), s = w.store;
+  s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true });
+  const h = human(s, "human-1", "Build the table");
+  const op = reserve(s, h, "dev");
+  s.close();
+  const raw = new DatabaseSync(w.path);
+  raw.exec(`DROP TABLE dispatch; DROP TABLE duty; DROP TABLE tracker_session; DROP TABLE item_event; DROP TABLE item_link; DROP TABLE item_label; DROP TABLE label_rule; DROP TABLE label; DROP TABLE item;
+    PRAGMA foreign_keys=OFF;
+    CREATE TABLE operation_old (id TEXT PRIMARY KEY, producer_key TEXT NOT NULL UNIQUE, input_hash TEXT NOT NULL, enrollment_id TEXT NOT NULL REFERENCES enrollment(id), request_id TEXT REFERENCES request(id), request_revision INTEGER, source_span TEXT NOT NULL, intent TEXT NOT NULL, agent TEXT NOT NULL, status TEXT NOT NULL, attempt_id TEXT, child_session_id TEXT, job_id TEXT, launch_message_id TEXT, result_message_id TEXT);
+    INSERT INTO operation_old SELECT id,producer_key,input_hash,enrollment_id,request_id,request_revision,source_span,intent,agent,status,attempt_id,child_session_id,job_id,launch_message_id,result_message_id FROM operation;
+    DROP INDEX operation_scope; DROP TABLE operation; ALTER TABLE operation_old RENAME TO operation;
+    CREATE INDEX operation_scope ON operation(enrollment_id,request_id,request_revision,agent,status);
+    PRAGMA user_version=3; PRAGMA foreign_keys=ON;`);
+  raw.close();
+  return { w, h, op, make: (opts = {}) => createRequestStore({ path: w.path, now: () => 1_000, ...(copyStore ? { copyStore } : {}), ...opts }) };
+}
+
+test("schema 4 adds the tracker's tables, keeps every operation and attempt, lets a system launch have no human source, and copies the store first", (t) => {
+  const { w, h, op, make } = schema3World(t);
+  const s = make(); t.after(() => s.close());
+  assert.equal(s.context({ sessionId: op.childSessionId }).attempt.agent, "dev", "work recorded before the step is still there");
+  s.close();
+  const check = new DatabaseSync(w.path);
+  assert.equal(check.prepare("PRAGMA user_version").get().user_version, 4);
+  const tables = check.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((r) => r.name);
+  for (const name of ["item", "label", "label_rule", "item_label", "item_link", "item_event", "dispatch", "duty", "tracker_session"]) assert.ok(tables.includes(name), name);
+  assert.equal(check.prepare("SELECT producer_kind FROM operation WHERE id=?").get(op.operationId).producer_kind, "request");
+  assert.equal(check.prepare("SELECT COUNT(*) AS n FROM attempt").get().n, 1);
+  check.prepare("INSERT INTO operation (id,producer_key,input_hash,producer_kind,intent,agent,status) VALUES ('op_sys','k','h','system','{}','dev','prepared')").run();
+  assert.equal(check.prepare("SELECT enrollment_id,source_span FROM operation WHERE id='op_sys'").get().enrollment_id, null);
+  assert.deepEqual(check.prepare("PRAGMA foreign_key_check").all(), []);
+  check.close();
+  const copies = readdirSync(join(w.path, "..")).filter((n) => n.startsWith("state.sqlite.pre-v4-"));
+  assert.deepEqual(copies, ["state.sqlite.pre-v4-1970-01-01"]);
+  const copy = new DatabaseSync(join(w.path, "..", copies[0]), { readOnly: true });
+  assert.equal(copy.prepare("PRAGMA user_version").get().user_version, 3, "the copy is the store as it was");
+  copy.close();
+  const again = make(); t.after(() => again.close());
+  again.available();
+  assert.equal(readdirSync(join(w.path, "..")).filter((n) => n.startsWith("state.sqlite.pre-v4-")).length, 1, "a later start makes no second copy");
+  assert.ok(h);
+});
+
+test("when the schema 4 safety copy can't be made nothing changes and the store opens once a copy can be made", (t) => {
+  const { make, copy, raw } = storeWithoutSafetyCopy(t, schema3World);
+  assert.equal(raw.prepare("PRAGMA user_version").get().user_version, 3);
+  assert.equal(raw.prepare("SELECT name FROM sqlite_master WHERE name='item'").get(), undefined, "no tracker table was made");
+  raw.close();
+  copy.fail = false;
+  const later = make(); t.after(() => later.close());
+  later.available();
+});
+
+test("a store created now has the tracker's tables and no safety copy to make", (t) => {
+  const w = world(t);
+  w.store.available();
+  w.store.close();
+  const check = new DatabaseSync(w.path, { readOnly: true });
+  assert.equal(check.prepare("PRAGMA user_version").get().user_version, 4);
+  assert.ok(check.prepare("SELECT name FROM sqlite_master WHERE name='dispatch'").get());
+  check.close();
+  assert.deepEqual(readdirSync(join(w.path, "..")).filter((n) => n.includes(".pre-v")), []);
 });

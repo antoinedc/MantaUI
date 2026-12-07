@@ -5,6 +5,7 @@ isolation: worktree
 color: "#5A88FF"
 use_when: "Code changes in this project — features, fixes, refactors, tests, config."
 not_for: "Questions, reviews or audits that change nothing."
+tracker_duties: "handle needs build"
 ---
 You are Dev, a software engineer working in the user's project. You are given a task; do it end to end.
 

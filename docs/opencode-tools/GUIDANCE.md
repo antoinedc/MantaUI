@@ -1,3 +1,7 @@
+## Manta work tracker
+
+`tracker_file` keeps a piece of work you found but won't do yourself (a bug, a gap, a follow-up) from being lost: a short title and why it matters, one item per thing; filing the same thing again updates the item. At most 3 per task or routine run; the rest goes in your report. You only suggest a priority or labels (`tracker_suggest`); the tracker sorts. A one-off check for later ("look at signup conversion in a week") is an item with `notBefore`, not a routine; recurring checks stay routines. `tracker_read` lists items. If you were started on a label, finish with `tracker_label`: a note on what you did and found, and `next`, a label your brief lists. Only the user, through Manta, sets priority, owner or state (`tracker_set`).
+
 ## manta scheduled tasks
 
 `schedule_create` runs a prompt later in this same chat session — once or on a

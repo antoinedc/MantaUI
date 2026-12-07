@@ -58,6 +58,7 @@ const draftProps = (): Record<string, Record<string, unknown>> => ({
   notFor: nullableStr("One line (at most 200 characters): what not to hand it."),
   model: nullableStr('A "provider/model" the user approved for agents. Leave it out (Auto) unless the user named one; on an update, leaving it out keeps the current pin.'),
   color: nullableStr('A colour like "#5A88FF".'),
+  trackerDuties: nullableStr('One line (at most 200 characters): the tracker duties this agent can take, comma separated: "sort", "chase", "handle <label name>". A capability; each project decides who actually does a duty. Leave it out unless the user asked.'),
 });
 const intOrNull = (description: string): Record<string, unknown> => ({ type: ["integer", "null"], minimum: 0, description });
 
@@ -162,9 +163,10 @@ export const tools: ToolDef[] = [
           "Optional: where the task runs, the project's id from agent_projects (not its name). Empty: the project of this chat. " +
             "Required in your own conversation, which has no project. A fix round (continueJob) stays in its task's project.",
         ),
+        item: str("Optional: a tracker item (its id or #number) this task is for. The task is linked to it; the handoff starts whatever the tracker's state."),
         ...requestFields(),
       },
-      ["continueJob", "model", "project", ...requestOptional],
+      ["continueJob", "model", "project", "item", ...requestOptional],
     ),
     async execute(args, context) {
       let res: any;
@@ -179,6 +181,7 @@ export const tools: ToolDef[] = [
           ...(args.continueJob ? { continueJob: args.continueJob } : {}),
           ...(args.model ? { model: args.model } : {}),
           ...(args.project ? { project: args.project } : {}),
+          ...(args.item ? { item: args.item } : {}),
           ...requestArgs(args),
         });
       } catch (e: any) {
