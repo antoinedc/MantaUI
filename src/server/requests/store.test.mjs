@@ -561,20 +561,25 @@ test("schema 3 converts every old kind of evidence to a plain fact, keeps the re
   assert.equal(readdirSync(join(w.path, "..")).filter((n) => n.startsWith("state.sqlite.pre-v3-")).length, 1, "a later start makes no second copy");
 });
 
-test("when the safety copy can't be made nothing is rewritten, tracking says so, and the store opens once a copy can be made", (t) => {
-  let fail = true;
-  const { w, h, make } = schema2World(t, { copyStore: (d, path, opts) => { if (fail) throw new RequestError("tracking_unavailable", "Request tracking couldn't make a safety copy of its store, so it was left unchanged (disk full)", 503); return copyStoreBeforeV3(d, path, opts); } });
-  const s = make();
+/** A store whose safety copy can't be made until `copy.fail` is cleared: opened once, it refuses; `raw` is the file it left, read-only. */
+function storeWithoutSafetyCopy(t, worldOf) {
+  const copy = { fail: true };
+  const world = worldOf(t, { copyStore: (d, path, opts) => { if (copy.fail) throw new RequestError("tracking_unavailable", "Request tracking couldn't make a safety copy of its store, so it was left unchanged (disk full)", 503); return copyStoreBeforeV3(d, path, opts); } });
+  const s = world.make();
   assert.throws(() => s.readList({}), { code: "tracking_unavailable", message: /safety copy/ });
   s.close();
-  const raw = new DatabaseSync(w.path, { readOnly: true });
+  return { ...world, copy, raw: new DatabaseSync(world.w.path, { readOnly: true }) };
+}
+
+test("when the safety copy can't be made nothing is rewritten, tracking says so, and the store opens once a copy can be made", (t) => {
+  const { w, h, make, copy, raw } = storeWithoutSafetyCopy(t, schema2World);
   assert.equal(raw.prepare("PRAGMA user_version").get().user_version, 2);
   assert.equal(raw.prepare("SELECT kind FROM evidence WHERE id='ev_review1'").get().kind, "review", "nothing was rewritten");
   assert.equal(raw.prepare("SELECT COUNT(*) AS n FROM request_delivery WHERE kind='projection'").get().n, 1);
   assert.ok(raw.prepare("SELECT name FROM sqlite_master WHERE name='finding_resolution'").get());
   raw.close();
   assert.equal(readdirSync(join(w.path, "..")).filter((n) => n.startsWith("state.sqlite.pre-v3-")).length, 0);
-  fail = false;
+  copy.fail = false;
   const later = make(); t.after(() => later.close());
   assert.equal(later.readEvidence({ request: h.ref, limit: 50 }).items.some((i) => i.item.id === "ev_review1" && i.item.kind === "report"), true);
 });
@@ -658,16 +663,11 @@ test("schema 4 adds the tracker's tables, keeps every operation and attempt, let
 });
 
 test("when the schema 4 safety copy can't be made nothing changes and the store opens once a copy can be made", (t) => {
-  let fail = true;
-  const { w, make } = schema3World(t, { copyStore: (d, path, opts) => { if (fail) throw new RequestError("tracking_unavailable", "Request tracking couldn't make a safety copy of its store, so it was left unchanged (disk full)", 503); return copyStoreBeforeV3(d, path, opts); } });
-  const s = make();
-  assert.throws(() => s.readList({}), { code: "tracking_unavailable", message: /safety copy/ });
-  s.close();
-  const raw = new DatabaseSync(w.path, { readOnly: true });
+  const { make, copy, raw } = storeWithoutSafetyCopy(t, schema3World);
   assert.equal(raw.prepare("PRAGMA user_version").get().user_version, 3);
   assert.equal(raw.prepare("SELECT name FROM sqlite_master WHERE name='item'").get(), undefined, "no tracker table was made");
   raw.close();
-  fail = false;
+  copy.fail = false;
   const later = make(); t.after(() => later.close());
   later.available();
 });

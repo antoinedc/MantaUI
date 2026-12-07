@@ -70,6 +70,14 @@ const labelId = (w, name) => w.store.trackerHandle().get("SELECT id FROM label W
 const events = (w, id, kind) => w.store.trackerHandle().all("SELECT * FROM item_event WHERE item_id=?" + (kind ? " AND kind=?" : ""), ...(kind ? [id, kind] : [id]));
 const sql = (w, text, ...args) => w.store.trackerHandle().get(text, ...args);
 const rejects = (promise, code, message) => assert.rejects(Promise.resolve(promise), (e) => { assert.equal(e.code, code); if (message) assert.match(e.message, message); return true; });
+/** An item with a build-label open whose task has started (the first launch is `w.launches[0]`). */
+async function itemBuilding(t, extra) {
+  const w = world(t, extra);
+  const id = await idOf(w);
+  await w.engine.label(you, { item: id, add: ["L3"], note: "n" });
+  await w.engine.dispatchDue();
+  return { w, id };
+}
 const endJob = (w, spec, patch = {}) => ({ id: spec.ids.jobId, status: "done", tracker: spec.tracker, ...patch });
 
 test("filing stores an open item with no priority, keeps suggestions apart, writes a created event and makes sorting due", async (t) => {
@@ -328,10 +336,7 @@ test("a handler that finishes without closing its label holds the item; a task c
 });
 
 test("a code version from a handler's task closes the label the rule names and adds the next one, with one new launch", async (t) => {
-  const w = world(t);
-  const id = await idOf(w);
-  await w.engine.label(you, { item: id, add: ["L3"], note: "n" });
-  await w.engine.dispatchDue();
+  const { w, id } = await itemBuilding(t);
   await w.engine.jobEnded(endJob(w, w.launches[0], { worktree: "/wt/x", baseSha: "a".repeat(40), endHead: "b".repeat(40) }));
   assert.deepEqual(w.engine.item(id).labels.map((l) => l.name), ["L4"]);
   assert.equal(events(w, id, "code-version").length, 1);
@@ -518,10 +523,7 @@ test("recovery closes out a launched row whose task ended while the box was down
 });
 
 test("an item whose code landed and that has no label open is done", async (t) => {
-  const w = world(t, { landed: async (_project, versions) => versions.length > 0 });
-  const id = await idOf(w);
-  await w.engine.label(you, { item: id, add: ["L3"], note: "n" });
-  await w.engine.dispatchDue();
+  const { w, id } = await itemBuilding(t, { landed: async (_project, versions) => versions.length > 0 });
   await w.engine.jobEnded(endJob(w, w.launches[0], { worktree: "/wt/x", baseSha: "a", endHead: "b" }));
   await w.engine.tick();
   assert.equal(w.engine.item(id).state, "active", "L4 is still open");
@@ -798,10 +800,7 @@ test("a chaser's late answer doesn't hold or count an item that made progress me
 test("a late 'landed' answer doesn't finish an item that was dropped or got a new label meanwhile", async (t) => {
   for (const act of [(w, id) => w.engine.set(you, { item: id, state: "dropped", reason: "gone" }), (w, id) => w.engine.label(you, { item: id, add: ["L1"], note: "more" })]) {
     const gate = deferred();
-    const w = world(t, { landed: () => gate.promise });
-    const id = await idOf(w);
-    await w.engine.label(you, { item: id, add: ["L3"], note: "n" });
-    await w.engine.dispatchDue();
+    const { w, id } = await itemBuilding(t, { landed: () => gate.promise });
     await w.engine.jobEnded(endJob(w, w.launches[0], { worktree: "/wt/x", baseSha: "a", endHead: "b" }));
     await w.engine.label(you, { item: id, remove: ["L4"], note: "merged" });
     await w.engine.dispatchDue();
@@ -883,10 +882,7 @@ test("only the handler of a one-at-a-time label makes a code version; a parallel
 });
 
 test("the first commit of a folder that had none is a code version; so is a worktree commit; a task that left the same head is not", async (t) => {
-  const w = world(t);
-  const id = await idOf(w);
-  await w.engine.label(you, { item: id, add: ["L3"], note: "n" });
-  await w.engine.dispatchDue();
+  const { w, id } = await itemBuilding(t);
   await w.engine.jobEnded(endJob(w, w.launches[0], { startedBare: true, endHead: "c".repeat(40), branch: null, parentDirectory: "/repo" }));
   const [v] = events(w, id, "code-version").map((e) => JSON.parse(e.data));
   assert.deepEqual([v.commitSha, v.directory, v.branch], ["c".repeat(40), "/repo", null]);
