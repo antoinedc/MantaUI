@@ -204,6 +204,7 @@ import { registerRequestArtifacts } from "./requests/artifactsIntegration.mjs";
 import { createRequestStore } from "./requests/store.mjs";
 import { createTrackerEngine } from "./tracker/engine.mjs";
 import { createTrackerRoute } from "./tracker/routes.mjs";
+import { createSetupReader } from "./tracker/setup.mjs";
 import { withInternalMarker } from "./internalSessionMarker.mjs";
 import { createRequestsRoute } from "./requests/routes.mjs";
 import { createScopeResolver } from "./requests/scope.mjs";
@@ -2877,7 +2878,7 @@ const trackerHost = agentsEngine.trackerHost;
 const trackerAsk = askThroughRunner(knowledgeRunner);
 const trackerEngine = createTrackerEngine({
   requestStore: requestsEngine.store,
-  seed: JSON.parse(readFileSync(new URL("./tracker/seed.json", import.meta.url), "utf8")),
+  setup: createSetupReader(), // the box's tracker setup (~/.manta/agents/.tracker.json): what the labels the agents declare may be followed by, and the link rules
   hasSeat: trackerHost.hasSeat,
   capabilities: trackerHost.capabilities,
   instructionsFor: trackerHost.instructionsFor,
@@ -2899,7 +2900,7 @@ const trackerEngine = createTrackerEngine({
   // the check Fleet uses for a task's branch (squash merges included); the user's own setting for merging decides what work only Manta handles does
   landed: trackerHost.landed,
   mantaDecision: trackerHost.mantaDecision,
-  seedSeats: trackerHost.seedSeats, // a project's first item seats the seed's handlers there (never one the user removed)
+  seedSeats: trackerHost.seedSeats, // a project's first item seats the setup's default handlers there (never one the user removed)
   postToManta: trackerHost.postToManta, // a label only Manta handles, when the user's settings let it act: asked in the project's own chat
   // an agent-only task's real usage is booked on the background budget (work a person is behind follows ordinary admission and is not)
   chargeBackground: (job) => backgroundBudget.record({ workType: "agent-trial", model: job.launch?.model ?? null, usage: job.jobProgress?.usage?.tokens, ...(typeof job.jobProgress?.usage?.costUsd === "number" ? { usd: job.jobProgress.usage.costUsd } : {}), inLedger: true }),

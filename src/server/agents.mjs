@@ -8625,7 +8625,7 @@ export function createAgentsEngine({
     await postPrompt({ sessionId: sid, text, messageID: messageId, delivery: "queue" });
     return { ok: true };
   }
-  /** First use of a project: the seed's handlers get a seat there through the ordinary seat-add, except one the user removed (kept under seats/.removed). */
+  /** First use of a project: the setup's default handlers get a seat there through the ordinary seat-add, except one the user removed (kept under seats/.removed). */
   async function trackerSeedSeats(project, slugs) {
     for (const slug of slugs) {
       const agent = await find(slug);

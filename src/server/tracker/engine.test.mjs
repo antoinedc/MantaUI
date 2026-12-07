@@ -1,5 +1,5 @@
 // The tracker engine against a real request store (schema 4 in a temp file). Labels in these tests are neutral on purpose (L1…L5):
-// product code carries no label name, so a test that needed a real one would be testing the seed, not the engine.
+// product code carries no label name, so a test that needed a real one would be testing a setup, not the engine. The box's setup and its agents' declarations are fixtures here.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -7,10 +7,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequestStore } from "../requests/store.mjs";
 import { ACTIVE_MS, FILE_CAP_PER_PROJECT_DAY, HOUR, SORT_DEBOUNCE_MS, UNSORTED_MS, createTrackerEngine } from "./engine.mjs";
+import { parseSetup } from "./setup.mjs";
 
 const T0 = 1_800_000_000_000;
 const P = "proj-1";
-const SEED = {
+const SETUP = {
   labels: [
     { name: "L1", handlers: ["h1"], next: ["L2", "L3"], oneAtATime: false },
     { name: "L2", handlers: ["h2"], next: ["L3"], oneAtATime: false },
@@ -21,14 +22,22 @@ const SEED = {
   rules: [{ kind: "code-version", while: "L3", add: "L4" }],
 };
 
+/** What the agents of a team declare, from a setup's labels: each default handler says it can `handle <label>` (a label only Manta handles has no declarer). */
+function teamFor(setup) {
+  const duties = new Map();
+  for (const l of setup.labels) for (const slug of l.handlers) if (slug !== "manta") duties.set(slug, [...(duties.get(slug) ?? []), `handle ${l.name}`]);
+  return [...duties].map(([slug, d]) => ({ slug, duties: d }));
+}
+
 function world(t, extra = {}) {
   const dir = mkdtempSync(join(tmpdir(), "manta-tracker-"));
+  const setupData = extra.setupData ?? SETUP;
   const path = join(dir, "state.sqlite");
   const w = { now: T0, launches: [], jobs: new Map(), asks: [], timers: [], seats: null, launchResult: () => ({ ok: true }), askResult: () => ({ ok: false, code: "budget" }), warnings: [], path };
   const make = (overrides = {}) => {
     const store = createRequestStore({ path, now: () => w.now });
     const engine = createTrackerEngine({
-      requestStore: store, seed: SEED, now: () => w.now, autoKick: false,
+      requestStore: store, setup: async () => setupData, capabilities: async () => teamFor(setupData), now: () => w.now, autoKick: false,
       hasSeat: async (_project, slug) => (w.seats ? w.seats.has(slug) : true),
       ensureTrackerSession: async (project, existing) => existing ?? `ses_tracker_${project}`,
       launch: async (spec) => {
@@ -72,7 +81,7 @@ test("filing stores an open item with no priority, keeps suggestions apart, writ
   assert.equal(events(w, r.item.id, "created").length, 1);
   assert.ok(sql(w, "SELECT sort_due_at FROM item WHERE id=?", r.item.id).sort_due_at, "the sort batch is due");
   assert.equal(w.engine.deadlineOf(r.item.id), T0 + UNSORTED_MS, "an unsorted item has 48 hours");
-  assert.equal(sql(w, "SELECT COUNT(*) AS n FROM label WHERE project_slug=?", P).n, 5, "the project was seeded on its first item");
+  assert.equal(sql(w, "SELECT COUNT(*) AS n FROM label WHERE project_slug=?", P).n, 5, "the project was configured at its first item from the setup and the agents' declarations");
 });
 
 test("an item filed with no project is stored unplaced and is placed by the user's side only", async (t) => {
@@ -612,8 +621,8 @@ test("the actor of every event keeps the verified source message and the assista
 });
 
 test("two one-at-a-time labels queued before the same pass run one after the other; an unflagged label still launches beside them", async (t) => {
-  const seed = { ...SEED, labels: [...SEED.labels, { name: "L6", handlers: ["h6"], next: [], oneAtATime: true }] };
-  const w = world(t, { seed });
+  const seed = { ...SETUP, labels: [...SETUP.labels, { name: "L6", handlers: ["h6"], next: [], oneAtATime: true }] };
+  const w = world(t, { setupData: seed });
   const id = await idOf(w);
   await w.engine.label(you, { item: id, add: ["L3", "L6", "L1"], note: "n" });
   await w.engine.dispatchDue();
@@ -627,8 +636,8 @@ test("two one-at-a-time labels queued before the same pass run one after the oth
 });
 
 test("competing claimants that start from the same stale list cannot both win: one row, or two flagged rows of one item, goes to exactly one", async (t) => {
-  const seed = { ...SEED, labels: [...SEED.labels, { name: "L6", handlers: ["h6"], next: [], oneAtATime: true }] };
-  const w = world(t, { seed });
+  const seed = { ...SETUP, labels: [...SETUP.labels, { name: "L6", handlers: ["h6"], next: [], oneAtATime: true }] };
+  const w = world(t, { setupData: seed });
   const id = await idOf(w);
   await w.engine.label(you, { item: id, add: ["L3", "L6"], note: "n" });
   const [a, b] = w.engine.dispatchRows(id);
@@ -647,8 +656,8 @@ test("competing claimants that start from the same stale list cannot both win: o
 });
 
 test("blocked rows don't hide an unrelated launch behind them", async (t) => {
-  const seed = { ...SEED, labels: [...SEED.labels, { name: "L6", handlers: ["h6"], next: [], oneAtATime: true }] };
-  const w = world(t, { seed });
+  const seed = { ...SETUP, labels: [...SETUP.labels, { name: "L6", handlers: ["h6"], next: [], oneAtATime: true }] };
+  const w = world(t, { setupData: seed });
   for (let n = 0; n < 22; n++) {
     const id = await idOf(w, `Blocked ${n}`, filer(`f${n}`));
     await w.engine.label(you, { item: id, add: ["L3"], note: "n" });
@@ -915,7 +924,7 @@ test("seats are a project's own: the same agent can take a label in one project 
 test("duties follow the project's team: capabilities are read per project, a duty whose agent left the project returns to Manta, and a free duty goes to the one seated claimant", async (t) => {
   const team = { "proj-1": [{ slug: "sorter", duties: ["sort"] }], "proj-2": [{ slug: "other", duties: ["sort", "chase"] }] };
   const left = new Set();
-  const w = world(t, { capabilities: async (project) => (team[project] ?? []).filter((c) => !left.has(c.slug)), hasSeat: async (_p, slug) => !left.has(slug) });
+  const w = world(t, { capabilities: async (project) => [...teamFor(SETUP), ...(team[project] ?? [])].filter((c) => !left.has(c.slug)), hasSeat: async (_p, slug) => !left.has(slug) });
   await idOf(w);
   await w.engine.file({ ...you, project: "proj-2" }, { title: "Two", why: "w" });
   const duty = (project, d) => sql(w, "SELECT agent_slug FROM duty WHERE project_slug=? AND duty=?", project, d)?.agent_slug ?? null;
@@ -1074,7 +1083,7 @@ test("an agent-only launch stays classified as background after a request is lin
   assert.equal(charged.length, 1);
 });
 
-test("first use of a project seats the seed's handlers (never Manta's own label) once; a configured project is left alone", async (t) => {
+test("first use of a project seats the setup's default handlers (never Manta's own label) once; a configured project is left alone", async (t) => {
   const seated = [];
   const w = world(t, { seedSeats: async (project, slugs) => { seated.push([project, [...slugs].sort()]); } });
   await idOf(w, "First item");
@@ -1093,4 +1102,65 @@ test("the sorter is offered only labels somebody can take, and a choice discarde
   assert.match(w.asks[0], /"L2"/);
   assert.equal(w.engine.item(id).priority, null, "naming it anyway discards the choice");
   assert.ok(sql(w, "SELECT sort_due_at FROM item WHERE id=?", id).sort_due_at, "and the wake is not consumed");
+});
+
+// ---------------------------------------------------------------------------
+// the setup comes from the box, the labels from the agents
+// ---------------------------------------------------------------------------
+const parsed = (data) => parseSetup(JSON.stringify(data)); // what the box's reader hands the engine
+test("an install with no setup and no declared labels runs cleanly: items are filed, sorted and chased with no labels offered, and a label can't be added", async (t) => {
+  const w = world(t, { setup: async () => ({ labels: [], rules: [] }), capabilities: async () => [] });
+  const id = await idOf(w, "Plain item");
+  assert.equal(sql(w, "SELECT COUNT(*) AS n FROM label").n, 0);
+  assert.equal(w.engine.item(id).state, "open");
+  w.now += SORT_DEBOUNCE_MS + 1;
+  w.askResult = () => ({ ok: true, text: JSON.stringify([{ item: 1, priority: "normal" }]) });
+  await w.engine.tick();
+  assert.match(w.asks[0], /Labels .*: none\./, "the sorter is told there are no labels");
+  assert.equal(w.engine.item(id).priority, "normal", "it sorts");
+  await rejects(w.engine.label(you, { item: id, add: ["Anything"], note: "n" }), "INVALID", /No label "Anything" in this project. Labels: none/);
+  // chased: an unsorted item with a stalled clock
+  const other = await idOf(w, "Never sorted");
+  w.now += UNSORTED_MS + 1;
+  w.askResult = () => ({ ok: true, text: "[]" });
+  await w.engine.tick();
+  assert.equal(events(w, other, "chased").length, 1);
+  assert.deepEqual(w.warnings, [], "nothing was reported as wrong");
+});
+
+test("a project offers the labels its seated agents declare, with the extras the box setup holds by name; a declaration the setup doesn't know is offered with none", async (t) => {
+  const setup = { labels: [{ name: "Known", handlers: ["a1"], next: ["Later"], oneAtATime: true }, { name: "Later", handlers: ["a2"] }, { name: "Never declared", handlers: ["a9"] }], rules: [{ kind: "code-version", while: "Known", add: "Later" }] };
+  const w = world(t, { setup: async () => parsed(setup), capabilities: async () => [{ slug: "a1", duties: ["handle known"] }, { slug: "a2", duties: ["handle Later", "sort"] }, { slug: "a3", duties: ["handle Unlisted"] }] });
+  await idOf(w);
+  const rows = w.store.trackerHandle().all("SELECT name, handlers, one_at_a_time AS one, next FROM label ORDER BY name");
+  assert.deepEqual(rows.map((r) => [r.name, JSON.parse(r.handlers), r.one]), [["Known", ["a1"], 1], ["Later", ["a2"], 0], ["Unlisted", ["a3"], 0]], "no label nobody declares; the setup's spelling and flags win");
+  const known = rows.find((r) => r.name === "Known"), later = w.store.trackerHandle().get("SELECT id FROM label WHERE name='Later'");
+  assert.deepEqual(JSON.parse(known.next), [later.id]);
+  assert.equal(sql(w, "SELECT COUNT(*) AS n FROM label_rule").n, 1);
+  assert.equal(sql(w, "SELECT agent_slug FROM duty WHERE duty='sort'").agent_slug, "a2");
+});
+
+test("a label declared after the project was set up is offered at the next pass, and one no longer declared is kept", async (t) => {
+  let declared = [{ slug: "a1", duties: ["handle First"] }];
+  const w = world(t, { setup: async () => parsed({ labels: [{ name: "First", handlers: ["a1"], next: ["Second"] }, { name: "Second", handlers: ["a2"] }], rules: [] }), capabilities: async () => declared });
+  await idOf(w);
+  assert.deepEqual(w.store.trackerHandle().all("SELECT name FROM label").map((r) => r.name), ["First"]);
+  declared = [{ slug: "a2", duties: ["handle Second"] }]; // a1 left the project, a2 joined
+  await w.engine.reconcileDuties();
+  assert.deepEqual(w.store.trackerHandle().all("SELECT name FROM label ORDER BY name").map((r) => r.name), ["First", "Second"]);
+  const first = w.store.trackerHandle().get("SELECT next FROM label WHERE name='First'");
+  assert.equal(JSON.parse(first.next).length, 1, "First may now be followed by Second");
+});
+
+test("a label only Manta handles comes from the setup alone; a setup that can't be read leaves the project as it is and says so", async (t) => {
+  let broken = false;
+  const w = world(t, { setup: async () => { if (broken) throw new Error("the tracker setup isn't valid JSON (x)"); return parsed({ labels: [{ name: "Mine", handlers: ["manta"] }], rules: [] }); }, capabilities: async () => [] });
+  await idOf(w);
+  assert.deepEqual(w.store.trackerHandle().all("SELECT name, handlers FROM label").map((r) => [r.name, JSON.parse(r.handlers)]), [["Mine", ["manta"]]]);
+  broken = true;
+  w.engine.stop();
+  const fresh = await w.engine.file({ ...you, project: "proj-2" }, { title: "In a new project", why: "w" });
+  assert.equal(fresh.ok, true, "filing still works");
+  assert.equal(sql(w, "SELECT COUNT(*) AS n FROM label WHERE project_slug='proj-2'").n, 0, "nothing was set up from a setup that couldn't be read");
+  assert.match(w.warnings.join("\n"), /isn't valid JSON \(x\); proj-2 is left as it is/);
 });

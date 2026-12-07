@@ -3,10 +3,11 @@
 // Items, labels, an append-only event log and a launch queue live in the request store's file (schema 4). Everything that changes an item
 // goes through one function in one transaction, so a label, its event and its launch row commit together. The product knows labels
 // (rows with a name, handlers, allowed next labels and a one-at-a-time flag), duties and generic events; every name a user sees comes
-// from data (seed.json, then the project's own rows). All I/O is injected: the store handle, the launch, the job store, the model call.
+// from data (the box's setup, the agents' declarations, then the project's own rows). All I/O is injected: the store handle, the launch, the job store, the model call.
 import { randomUUID } from "node:crypto";
 import { RequestError } from "../requests/errors.mjs";
 import { can, WHY_NOT } from "./rights.mjs";
+import { EMPTY_SETUP } from "./setup.mjs";
 import { ASK_REASONS, BATCH_MAX, MODEL_ASK_REASONS, PRIORITIES, buildChasePrompt, buildSortPrompt, parseBatchReply } from "./batch.mjs";
 
 export const HOUR = 3_600_000;
@@ -38,11 +39,11 @@ const noopLog = { warn: () => {} };
 
 export function createTrackerEngine({
   requestStore,
-  seed,
+  setup: readSetup = async () => EMPTY_SETUP, // () → { labels, rules }: the box's tracker setup (setup.mjs); throws when it can't be read
   now = Date.now,
   capabilities = async () => [], // (project) → [{ slug, duties }] of the agents that hold a seat in that project and say what they can take
   mantaDecision = async () => null, // () → the user's own setting for merging work ("auto" | "tell" | "ask" | "never"): what a label only Manta may handle goes through
-  seedSeats = async () => {}, // (project, slugs) → gives the seed's handlers a seat in a project with no tracker configuration yet (never one the user removed)
+  seedSeats = async () => {}, // (project, slugs) → gives the setup's default handlers a seat in a project with no tracker configuration yet (never one the user removed)
   postToManta = null, // ({ project, messageId, text }) → { ok } | { ok:false, code:"NO_CHAT" }: asks Manta, in the project's own open chat, to act on a label only it handles
   chargeBackground = async () => {}, // (job) → books a finished agent-only task's real usage on the background budget
   hasSeat = async () => true, // (project, slug) → does this agent hold a seat in that project
@@ -144,58 +145,82 @@ export function createTrackerEngine({
   }
 
   // ---------------------------------------------------------------------------------------------------------------------------
-  // projects: the seed
+  // projects: what a project offers
   // ---------------------------------------------------------------------------------------------------------------------------
-  async function ensureProject(project) {
-    if (get("SELECT 1 AS x FROM label WHERE project_slug=? LIMIT 1", project)) return false;
-    // a project with no tracker configuration is set up at its first use: the seed's handlers are seated in it (what the user removed stays removed)
-    try { await seedSeats(project, [...new Set(seed.labels.flatMap((l) => l.handlers).filter((s) => s !== "manta"))]); } catch (e) { log.warn?.(`[tracker] couldn't seat the seed's handlers in ${project}: ${e?.message ?? e}`); }
-    let caps = [];
-    try { caps = (await capabilities(project)) ?? []; } catch (e) { log.warn?.(`[tracker] couldn't read the agents' tracker duties: ${e?.message ?? e}`); }
+  const handleOf = (token) => /^handle (.+)$/i.exec(String(token).trim())?.[1]?.trim() ?? null;
+
+  /**
+   * Brings a project's tracker data in line with its team and the box's setup (idempotent; never removes a label). The labels it offers are
+   * the ones the agents seated in it declare (`handle <label>`), plus a label the setup says only Manta handles; the setup adds, per name, the
+   * labels that may follow, the one-at-a-time flag, the default handlers and the link rules. A duty row of an agent that left the project is
+   * dropped, and a `sort` or `chase` nobody has goes to the one seated agent that says it can take it. `seatFirst` (a project's first use)
+   * first seats the setup's default handlers. `false` when a setup or the team couldn't be read (nothing is changed; the next pass tries again).
+   */
+  async function configureProject(project, { seatFirst = false } = {}) {
+    let setup;
+    try { setup = await readSetup(); } catch (e) { log.warn?.(`[tracker] ${e?.message ?? e}; ${project} is left as it is`); return false; }
+    if (seatFirst) {
+      try { await seedSeats(project, [...new Set(setup.labels.flatMap((l) => l.handlers).filter((x) => x !== "manta"))]); } catch (e) { log.warn?.(`[tracker] couldn't seat the default handlers in ${project}: ${e?.message ?? e}`); }
+    }
+    let caps;
+    try { caps = (await capabilities(project)) ?? []; } catch (e) { log.warn?.(`[tracker] couldn't read the team of ${project}: ${e?.message ?? e}`); return false; }
+    const unseated = [];
+    for (const row of all("SELECT rowid AS r, agent_slug FROM duty WHERE project_slug=?", project)) {
+      try { if ((await hasSeat(project, row.agent_slug)) !== true) unseated.push(row.r); } catch (e) { log.warn?.(`[tracker] couldn't check ${row.agent_slug}'s seat: ${e?.message ?? e}`); }
+    }
+    const setupOf = (n) => setup.labels.find((l) => sameName(l.name, n));
+    const offered = new Map(); // normalised name → { name, handlers }
+    const offer = (name, handler) => {
+      const entry = offered.get(normalise(name)) ?? { name: setupOf(name)?.name ?? name.trim(), handlers: [...(setupOf(name)?.handlers ?? [])] };
+      if (handler && !entry.handlers.includes(handler)) entry.handlers.push(handler);
+      offered.set(normalise(name), entry);
+    };
+    for (const c of caps) for (const d of c.duties ?? []) { const n = handleOf(d); if (n) offer(n, c.slug); }
+    for (const l of setup.labels) if (l.handlers.includes("manta")) offer(l.name, null);
     return h.tx(() => {
-      if (get("SELECT 1 AS x FROM label WHERE project_slug=? LIMIT 1", project)) return false;
-      const ids = new Map();
-      for (const l of seed.labels) {
-        const id = mint("lbl");
-        ids.set(normalise(l.name), id);
+      let changed = false;
+      const idOf = (n) => get("SELECT id FROM label WHERE project_slug=? AND name=? COLLATE NOCASE", project, n)?.id ?? null;
+      for (const entry of offered.values()) {
+        const id = idOf(entry.name);
+        const flag = setupOf(entry.name)?.oneAtATime ? 1 : 0;
+        if (!id) { run("INSERT INTO label(id,project_slug,name,handlers,next,one_at_a_time) VALUES (?,?,?,?,'[]',?)", mint("lbl"), project, entry.name, json(entry.handlers), flag); changed = true; continue; }
+        const row = labelRow(id);
+        const handlers = [...new Set([...parse(row.handlers), ...entry.handlers])];
+        if (json(handlers) !== row.handlers || row.one_at_a_time !== flag) { run("UPDATE label SET handlers=?, one_at_a_time=? WHERE id=?", json(handlers), flag, id); changed = true; }
       }
-      for (const l of seed.labels) {
-        const handlers = [...l.handlers];
-        for (const c of caps) if ((c.duties ?? []).some((d) => normalise(d) === normalise(`handle ${l.name}`)) && !handlers.includes(c.slug)) handlers.push(c.slug);
-        run("INSERT INTO label(id,project_slug,name,handlers,next,one_at_a_time) VALUES (?,?,?,?,?,?)", ids.get(normalise(l.name)), project, l.name, json(handlers), json(l.next.map((n) => ids.get(normalise(n))).filter(Boolean)), l.oneAtATime ? 1 : 0);
+      // the labels that may follow, and the link rules, once the names they point at exist here
+      for (const l of setup.labels) {
+        const id = idOf(l.name);
+        if (!id) continue;
+        const next = [...new Set([...parse(labelRow(id).next), ...l.next.map(idOf).filter(Boolean)])];
+        if (json(next) !== labelRow(id).next) { run("UPDATE label SET next=? WHERE id=?", json(next), id); changed = true; }
       }
-      for (const r of seed.rules) run("INSERT INTO label_rule(id,project_slug,kind,while_label_id,add_label_id) VALUES (?,?,?,?,?)", mint("rul"), project, r.kind, ids.get(normalise(r.while)), ids.get(normalise(r.add)));
-      // `sort` and `chase` go to the one agent that says it can; with none or several, Manta does it
+      for (const r of setup.rules) {
+        const [from, to] = [idOf(r.while), idOf(r.add)];
+        if (from && to && !get("SELECT 1 AS x FROM label_rule WHERE project_slug=? AND kind=? AND while_label_id=? AND add_label_id=?", project, r.kind, from, to)) {
+          run("INSERT INTO label_rule(id,project_slug,kind,while_label_id,add_label_id) VALUES (?,?,?,?,?)", mint("rul"), project, r.kind, from, to);
+          changed = true;
+        }
+      }
+      for (const r of unseated) { run("DELETE FROM duty WHERE rowid=?", r); changed = true; }
       for (const duty of ["sort", "chase"]) {
+        if (get("SELECT 1 AS x FROM duty WHERE project_slug=? AND duty=? AND label_id IS NULL", project, duty)) continue;
         const claimants = caps.filter((c) => (c.duties ?? []).some((d) => normalise(d) === duty));
-        if (claimants.length === 1) run("INSERT INTO duty(project_slug,duty,label_id,agent_slug) VALUES (?,?,NULL,?)", project, duty, claimants[0].slug);
+        if (claimants.length === 1) { run("INSERT INTO duty(project_slug,duty,label_id,agent_slug) VALUES (?,?,NULL,?)", project, duty, claimants[0].slug); changed = true; }
       }
-      return true;
+      return changed;
     });
   }
 
-  /**
-   * A project's duty rows follow its team: a row whose agent no longer holds a seat in the project is dropped (the duty returns to Manta),
-   * and a `sort` or `chase` nobody has is given to the one seated agent that says it can take it. A row the user set is never replaced.
-   */
+  /** A project's first use: it is set up from the box's setup and its team (a project that has labels already is left to `reconcileDuties`). */
+  async function ensureProject(project) {
+    if (get("SELECT 1 AS x FROM label WHERE project_slug=? LIMIT 1", project)) return false;
+    return configureProject(project, { seatFirst: true });
+  }
+
+  /** Every pass: each project with labels or items follows its team and the setup (new declarations add labels; a leaver's duty returns to Manta). */
   async function reconcileDuties() {
-    for (const { project_slug: project } of all("SELECT DISTINCT project_slug FROM label")) {
-      let caps;
-      try { caps = (await capabilities(project)) ?? []; } catch (e) { log.warn?.(`[tracker] couldn't read the team of ${project}: ${e?.message ?? e}`); continue; }
-      const rows = all("SELECT rowid AS r, * FROM duty WHERE project_slug=?", project);
-      const unseated = [];
-      for (const row of rows) {
-        try { if ((await hasSeat(project, row.agent_slug)) !== true) unseated.push(row.r); } catch (e) { log.warn?.(`[tracker] couldn't check ${row.agent_slug}'s seat: ${e?.message ?? e}`); }
-      }
-      h.tx(() => {
-        for (const r of unseated) run("DELETE FROM duty WHERE rowid=?", r);
-        for (const duty of ["sort", "chase"]) {
-          if (get("SELECT 1 AS x FROM duty WHERE project_slug=? AND duty=? AND label_id IS NULL", project, duty)) continue;
-          const claimants = caps.filter((c) => (c.duties ?? []).some((d) => normalise(d) === duty));
-          if (claimants.length === 1) run("INSERT INTO duty(project_slug,duty,label_id,agent_slug) VALUES (?,?,NULL,?)", project, duty, claimants[0].slug);
-        }
-      });
-    }
+    for (const { project_slug: project } of all("SELECT project_slug FROM label UNION SELECT project_slug FROM item WHERE project_slug IS NOT NULL")) await configureProject(project);
   }
 
   /** The seat of every handler a project's labels name (read before a transaction: the check is async). */
