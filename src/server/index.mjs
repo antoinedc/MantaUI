@@ -2656,8 +2656,8 @@ const readProjectBriefing = async (slug) => {
   return src ? (getSection(src, "Briefing") ?? "") : "";
 };
 const agentsEngine = createAgentsEngine({
-  isUserAuthored: createKnowledgeIsUserAuthored(promptOrigins), // the tracker's "you" caller: this turn answers a message a person typed
   handoffClusters,
+  isUserAuthored: createKnowledgeIsUserAuthored(promptOrigins), // the tracker's "you" caller: this turn answers a message a person typed
   checkupSummaries,
   projectOverview: readProjectBriefing,
   requestDelivery: requestDeliveryBridge,
