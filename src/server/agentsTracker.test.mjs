@@ -45,7 +45,8 @@ async function fixture({ human = true, gate = null, link = null, branchState = n
   };
   const engine = createAgentsEngine({
     ...baseDeps, root, home, templatesDir, delegate,
-    oc: { ...baseDeps.oc, sendPrompt: async (i) => { world.prompts.push(i); } },
+    oc: { ...baseDeps.oc },
+    postPrompt: async (i) => { world.prompts.push(i); },
     tmux: { listProjects: async () => world.tmuxProjects.map((p) => ({ ...p })), newWindow: async () => ({ windowIndex: 3 }), newSession: async () => ({ windowIndex: 0 }), restampSessionId: async () => {} },
     registry: projectRegistry(world), jobSessionState: async (sid) => (world.records.some((j) => j.childSessionID === sid && j.status === "running") ? "live" : "none"),
     configGet: async () => ({ chatAutoAllow: true }), autonomyPolicy: async () => world.policy, listApprovedModels: async () => [],

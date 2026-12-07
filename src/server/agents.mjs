@@ -1302,6 +1302,7 @@ export function createAgentsEngine({
   checkupSummaries = null, // short summaries of the week's conversations (checkupSummaries.mjs): `section()` feeds the check-up's fact sheet (team.conversations); `screen(text)` is the privacy check a project description passes before it goes into the sheet
   projectOverview = null, // async (projectSlug) → the knowledge layer's `## Briefing` of the project (what the project is), "" when it has none: the check-up's project descriptions
   backgroundGate = null, // the background budget: `check({workType, model})` → { ok, reason } — agent-only work the tracker starts waits when it says no
+  postPrompt = null, // (args) → Promise: writes a message into a chat through the handoff admission seam (a chat a handoff replaced is followed to its successor)
   trackerStillWanted = null, // (spec) → boolean | Promise<boolean>: is the tracker launch still wanted (its item open, its label round open, its claim live): asked after the user's approval, before the task is admitted
   trackerMantaTurn = null, // (messageId) → { project, itemId, labelId, round } | null: the tracker's own question to Manta that a lead's turn answers
   trackerLink = null, // ({ item, project, jobId, requestId }) → Promise: links a handoff that names an item to it (the tracker's `linkWork`); never part of the launch
@@ -8620,7 +8621,8 @@ export function createAgentsEngine({
   async function trackerPostToManta({ project, messageId, text }) {
     const sid = await trackerLedChat(project, await trackerFolder(project));
     if (!sid) return { ok: false, code: "NO_CHAT" };
-    await oc.sendPrompt({ sessionId: sid, text, messageID: messageId, delivery: "queue" });
+    if (typeof postPrompt !== "function") throw new Error("posting into a chat is not wired");
+    await postPrompt({ sessionId: sid, text, messageID: messageId, delivery: "queue" });
     return { ok: true };
   }
   /** First use of a project: the seed's handlers get a seat there through the ordinary seat-add, except one the user removed (kept under seats/.removed). */
