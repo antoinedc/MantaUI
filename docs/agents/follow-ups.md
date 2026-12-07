@@ -513,7 +513,7 @@ Noted while building it:
 
 Spec `docs/superpowers/specs/2026-12-07-work-item-tracker.md` §3. Left out of v1 on purpose:
 1. **Jev/TypeSafe decisions** — later, in shadow mode first; only facts would be sent, never code.
-2. **Custom states and labels**, described by the user or learned from use.
+2. **Dynamic labels and custom states** (v2), described by the user or learned from use. v1 already stores labels as project rows (seeded) and states as a category, so no migration is needed.
 3. **The chaser steering or stopping agents** (v1: comment or suggest a handoff only).
 4. **A batched decision digest** for the user.
 5. **A board or list screen** (v1: chat + Fleet).
