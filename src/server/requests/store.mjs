@@ -113,6 +113,7 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
       // open. Never touch the OpenCode database or reset an existing journal.
       d.exec(`CREATE TABLE IF NOT EXISTS request_delivery (kind TEXT NOT NULL,id TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(kind,id));
         CREATE TABLE IF NOT EXISTS request_tracking (enrollment_id TEXT PRIMARY KEY, state TEXT NOT NULL, message TEXT);
+        CREATE TABLE IF NOT EXISTS tracker_note (project_slug TEXT NOT NULL, key TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, data TEXT NOT NULL DEFAULT '{}', at INTEGER NOT NULL, told_at INTEGER, PRIMARY KEY(project_slug, key));
         CREATE TABLE IF NOT EXISTS request_checkpoint (session_id TEXT PRIMARY KEY, bookmark TEXT, coverage TEXT NOT NULL DEFAULT 'current');
         CREATE TABLE IF NOT EXISTS request_intake_fact (message_id TEXT PRIMARY KEY, positive_user INTEGER NOT NULL DEFAULT 0, acceptance TEXT NOT NULL DEFAULT 'reserved');
         CREATE TABLE IF NOT EXISTS request_extraction (job_key TEXT PRIMARY KEY, enrollment_id TEXT NOT NULL, kind TEXT NOT NULL, source_id TEXT NOT NULL, input TEXT NOT NULL, output TEXT, attempts INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL DEFAULT 0, done INTEGER NOT NULL DEFAULT 0);
