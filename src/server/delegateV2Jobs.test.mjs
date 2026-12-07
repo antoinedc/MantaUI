@@ -4763,22 +4763,23 @@ test("tracker launch: a task started for a label may use all six tracker tools; 
 // ---------------------------------------------------------------------------
 // the tracker's launch through the REAL agents host and the REAL delegate (fake I/O): parent, placement, approval
 // ---------------------------------------------------------------------------
-async function composed({ windowed = true, trust = true } = {}) {
+async function composed({ windowed = true, trust = true, mixed = false, wanted = () => true } = {}) {
   const base = await mkdtemp(joinPath(tmpdir(), "tracker-compose-"));
-  const { templatesDir, folders, dirSlug } = await makeAgentProjectFixture(base, { scout: true });
+  const { templatesDir, folders, dirSlug } = await makeAgentProjectFixture(base, { scout: true, canonicalFolders: true });
   const folder = folders[RONDA_PROJECT];
   const w = specialistWorld();
-  const tmuxProjects = windowed ? [{ tmuxSession: "ronda", defaultCwd: folder, windows: [{ index: 0, opencodeSessionId: "ses_chat", paneCurrentPath: folder }] }] : [];
+  const otherFolder = Object.values(folders).find((f) => f !== folder);
+  const tmuxProjects = windowed ? [{ tmuxSession: "ronda", defaultCwd: folder, windows: [{ index: 0, opencodeSessionId: "ses_chat", paneCurrentPath: folder }, ...(mixed ? [{ index: 5, opencodeSessionId: "ses_other_chat", paneCurrentPath: otherFolder }] : [])] }] : [];
   const newSessions = [];
   w.deps.listProjects = async () => tmuxProjects.map((p) => ({ ...p }));
   w.deps.pinKnowledgeSession = async () => ({ slug: RONDA_PROJECT }); // the project's notes are pinned to the task before it is sent anything
-  const agentsWorld = { projects: new Map([[RONDA_PROJECT, { slug: RONDA_PROJECT, canonicalId: "github.com/acme/ronda", displayName: "Ronda", paths: [folder] }]]), dirSlug, messages: {}, sessions: { ses_chat: { id: "ses_chat", directory: folder }, ses_tracker: { id: "ses_tracker", directory: folder, metadata: { manta: { internal: true } } } }, projectsList: null };
+  const agentsWorld = { projects: new Map([[RONDA_PROJECT, { slug: RONDA_PROJECT, canonicalId: "github.com/acme/ronda", displayName: "Ronda", paths: [folder] }]]), dirSlug, messages: {}, sessions: { ses_chat: { id: "ses_chat", directory: folder }, ses_other_chat: { id: "ses_other_chat", directory: otherFolder }, ses_tracker: { id: "ses_tracker", directory: folder, metadata: { manta: { internal: true } } } }, projectsList: null };
   const baseDeps = agentProjectEngineDeps(agentsWorld);
   w.sessions.set("ses_tracker", { id: "ses_tracker", directory: folder, metadata: { manta: { internal: true } } });
   const agents = createAgentsEngine({
     ...baseDeps, root: joinPath(base, "agents"), home: HOME, templatesDir, delegate: w.engine, registry: projectRegistry(agentsWorld),
     tmux: { listProjects: w.deps.listProjects, newSession: async (i) => { newSessions.push(i); tmuxProjects.push({ tmuxSession: i.name, defaultCwd: i.cwd, windows: [] }); return { windowIndex: 0 }; }, newWindow: async () => ({ windowIndex: 1 }), restampSessionId: async () => {} },
-    jobSessionState: async () => "none", configGet: async () => ({ chatAutoAllow: trust }), autonomyPolicy: async () => BAL, listApprovedModels: async () => [], syncState: { refreshNow: async () => {} },
+    jobSessionState: async () => "none", trackerStillWanted: async (spec) => wanted(spec), configGet: async () => ({ chatAutoAllow: trust }), autonomyPolicy: async () => BAL, listApprovedModels: async () => [], syncState: { refreshNow: async () => {} },
   });
   await agents.init();
   await writeFile(joinPath(base, "agents", "dev", "seats", `${RONDA_PROJECT}.md`), "---\nadded_at: 1\nadded_by: handoff\n---\n").catch(async () => {
@@ -4788,6 +4789,11 @@ async function composed({ windowed = true, trust = true } = {}) {
   });
   const spec = { handler: "dev", project: RONDA_PROJECT, label: { id: "lbl_1", name: "L1" }, number: 7, title: "Fix the table", prompt: "You are handling L1 on #7", background: false, ids: MINTED, trackerSessionId: "ses_tracker", tracker: { itemId: "itm_7", labelId: "lbl_1", label: "L1", round: 1, dispatchId: "dsp_7", project: RONDA_PROJECT } };
   return { w, agents, spec, folder, newSessions, cleanup: () => rm(base, { recursive: true, force: true }) };
+}
+
+/** Waits (up to 5 s) until the launch has put its approval card up in `session`. */
+async function cardAppears(c, session) {
+  for (let n = 0; n < 500 && c.w.engine.listPendingApprovals(session).length === 0; n++) await new Promise((r) => setTimeout(r, 10));
 }
 
 test("tracker launch, composed: a project with a workspace open starts the task under the hidden parent, in that workspace", async () => {
@@ -4817,7 +4823,7 @@ test("tracker launch, composed: with trust off the approval card shows in the pr
   const c = await composed({ trust: false });
   try {
     const launching = c.agents.trackerHost.launch(c.spec);
-    await new Promise((r) => setTimeout(r, 30));
+    await cardAppears(c, "ses_chat");
     assert.deepEqual(c.w.engine.listPendingApprovals("ses_tracker"), [], "nothing is asked in a conversation nobody sees");
     const [card] = c.w.engine.listPendingApprovals("ses_chat");
     assert.ok(card, "the card is in the chat the user has open");
@@ -4842,7 +4848,7 @@ test("tracker launch, composed: a declined card is a decline; the same ids again
   const c = await composed({ trust: false });
   try {
     const launching = c.agents.trackerHost.launch(c.spec);
-    await new Promise((r) => setTimeout(r, 30));
+    await cardAppears(c, "ses_chat");
     c.w.engine.decline(c.w.engine.listPendingApprovals("ses_chat")[0].id);
     assert.equal((await launching).code, "DECLINED");
     assert.equal(c.w.jobs.length, 0);
@@ -4852,5 +4858,42 @@ test("tracker launch, composed: a declined card is a decline; the same ids again
     assert.equal((await d.agents.trackerHost.launch(d.spec)).ok, true);
     assert.equal((await d.agents.trackerHost.launch(d.spec)).code, "ALREADY_STARTED");
     assert.equal(d.w.jobs.length, 1);
+  } finally { await d.cleanup(); }
+});
+
+test("tracker launch, composed: the approval card goes to a chat whose own folder is the same project, even when another project's newer chat is in the same workspace", async () => {
+  const c = await composed({ trust: false, mixed: true });
+  try {
+    const launching = c.agents.trackerHost.launch(c.spec);
+    await cardAppears(c, "ses_chat");
+    assert.deepEqual(c.w.engine.listPendingApprovals("ses_other_chat"), [], "not in the other project's chat");
+    const [card] = c.w.engine.listPendingApprovals("ses_chat");
+    assert.ok(card);
+    c.w.engine.approve(card.id);
+    assert.equal((await launching).ok, true);
+  } finally { await c.cleanup(); }
+});
+
+test("tracker launch, composed: an approval given after the work stopped being wanted admits no task", async () => {
+  let wanted = true;
+  const c = await composed({ trust: false, wanted: () => wanted });
+  try {
+    const launching = c.agents.trackerHost.launch(c.spec);
+    await cardAppears(c, "ses_chat");
+    wanted = false; // the item was dropped, or the label closed, while the card was open
+    c.w.engine.approve(c.w.engine.listPendingApprovals("ses_chat")[0].id);
+    const out = await launching;
+    assert.deepEqual([out.ok, out.code], [false, "NOT_WANTED"]);
+    assert.equal(c.w.jobs.length, 0, "nothing was created");
+    assert.equal(c.w.calls.create.length, 0);
+  } finally { await c.cleanup(); }
+  // and with trust on (no card) the same check still runs before the task is admitted
+  wanted = false;
+  const d = await composed({ wanted: () => wanted });
+  try {
+    assert.equal((await d.agents.trackerHost.launch(d.spec)).code, "NOT_WANTED");
+    assert.equal(d.w.jobs.length, 0);
+    wanted = true;
+    assert.equal((await d.agents.trackerHost.launch(d.spec)).ok, true, "wanted: it starts");
   } finally { await d.cleanup(); }
 });
