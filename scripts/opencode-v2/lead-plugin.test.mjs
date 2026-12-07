@@ -142,10 +142,11 @@ describe("the tracker's one-line notes ride after the brief, for one reply", () 
   test("when the turns can't be counted each request asks and nothing is kept; the real plugin asks, a bare lead brief does not", async () => {
     let n = 0;
     const { srv, lead } = leadWith(notesRoutes(() => ({ body: { text: n++ === 0 ? NOTE : "" } })), { notes: true });
-    const a = ev("ses_u");
+    const blind = (sid) => ({ sessionID: sid, system: [IDENTITY] }); // no messages in the event
+    const a = blind("ses_u");
     await lead.onContext(a);
     assert.deepEqual(texts(a.system), [IDENTITY.text, LEAD, NOTE]);
-    const b = ev("ses_u");
+    const b = blind("ses_u");
     await lead.onContext(b);
     assert.deepEqual(texts(b.system), [IDENTITY.text, LEAD]);
     assert.equal(notesAsks(srv).length, 2);
