@@ -244,6 +244,10 @@ function makeWorld({ concurrency = 2, shared = true, backupStore = null } = {}) 
       changesForJob: async (id) => w.changesDb.get(id) ?? [],
       outcomeLinesForJob: async (id) => w.outcomeDb.get(id) ?? [],
     },
+    itemsOfRun: (runId) => {
+      if (w.itemsFail) throw new Error("the tracker couldn't be read");
+      return w.filed?.[runId] ?? [];
+    },
     getJob: async (id) => {
       if (w.getJobFails) throw new Error("the job store couldn't be read");
       return w.jobsDb.get(id) ?? null;
@@ -2847,4 +2851,25 @@ test("liveRunStarts: a running run's session id → the instant that run started
   assert.ok(started.startedAt > 0);
   assert.deepEqual(await w.engine.liveRunStarts(), { [started.sessionID]: started.startedAt });
   assert.equal(done.sessionID in (await w.engine.liveRunStarts()), false);
+});
+
+test("a report links the items its run filed, by number and title; none filed adds nothing; an unreadable tracker still files the report and says so", async () => {
+  const { w, run } = await runningRoutine();
+  w.filed = { [run.id]: [{ number: 12, project: "p", title: "Slow signup" }, { number: 13, project: "p", title: "Broken link" }] };
+  await w.report(run.sessionID, { body: "- a\n- b" });
+  assert.equal(w.run(run.id).report.body, "- a\n- b\n\n**Filed in the tracker:** #12 Slow signup; #13 Broken link");
+  // a second call for the same run says the same, once
+  await w.report(run.sessionID, { body: "- a" });
+  assert.equal(w.run(run.id).report.body, "- a\n\n**Filed in the tracker:** #12 Slow signup; #13 Broken link");
+  // seven items: five shown, the rest counted; an item with no project has no number
+  w.filed = { [run.id]: Array.from({ length: 7 }, (_, i) => ({ number: i === 0 ? null : i, project: i === 0 ? null : "p", title: `T${i}` })) };
+  await w.report(run.sessionID, { body: "" });
+  assert.equal(w.run(run.id).report.body, "**Filed in the tracker:** T0; #1 T1; #2 T2; #3 T3; #4 T4; and 2 more");
+  w.filed = {};
+  await w.report(run.sessionID, { body: "- plain" });
+  assert.equal(w.run(run.id).report.body, "- plain");
+  w.itemsFail = true;
+  await w.report(run.sessionID, { body: "- still filed" });
+  assert.equal(w.run(run.id).report.body, "- still filed");
+  assert.match(w.logs.join("\n"), /couldn't list the items run .* filed: the tracker couldn't be read/);
 });

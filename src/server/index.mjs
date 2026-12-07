@@ -770,6 +770,8 @@ const routinesEngine = createRoutinesEngine({
     changesForJob: async (jobId) => agentsEngine.changesForJob(jobId),
     outcomeLinesForJob: async (jobId) => agentsEngine.outcomeLinesForJob(jobId),
   },
+  // the work-tracker items a run filed: its report links them (the tracker engine is built further down, read at call time)
+  itemsOfRun: (runId) => trackerEngine.itemsOfRun(runId),
   // a delegate job record by id (null: gone; throws when the store can't be read): the refresh run's safety net reads it
   getJob: async (id) => ((await delegateEngine.loadRecordsStrict()) ?? []).find((j) => j.id === id) ?? null,
   publish: (evt) => bus.publish(evt),
