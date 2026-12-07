@@ -700,6 +700,28 @@ function toWireRecord({ displayParentID: _retired, basePermission: _base, projec
 }
 
 // a result that carries a raw record (start / continue / resume) goes out the way a listed one does
+// The tracker's launch (src/server/tracker): its dispatcher mints a task's ids when a label commits, so a crash between the label and
+// the launch can neither lose the launch nor start a second task. `input.premint` carries those ids, `input.tracker` says which item and
+// label the task serves (the tracker finds its handler's rights from it). Both are validated here; nothing else may name a job's id.
+const PREMINT_ID = { jobId: /^job_[A-Za-z0-9-]{8,80}$/, childSessionId: /^ses_[A-Za-z0-9-]{8,80}$/, launchMessageId: /^msg_[A-Za-z0-9-]{8,80}$/, completionMessageId: /^msg_[A-Za-z0-9-]{8,80}$/ };
+function premintOf(input) {
+  const p = input?.premint;
+  if (!p || typeof p !== "object") return null;
+  return Object.entries(PREMINT_ID).every(([k, re]) => typeof p[k] === "string" && re.test(p[k])) ? { jobId: p.jobId, childSessionId: p.childSessionId, launchMessageId: p.launchMessageId, completionMessageId: p.completionMessageId } : null;
+}
+function trackerRefOf(input) {
+  const t = input?.tracker;
+  if (!t || typeof t !== "object") return null;
+  const keys = ["itemId", "labelId", "label", "dispatchId", "project"];
+  return keys.every((k) => typeof t[k] === "string" && t[k]) && Number.isInteger(t.round) ? { itemId: t.itemId, labelId: t.labelId, label: t.label, round: t.round, dispatchId: t.dispatchId, project: t.project } : null;
+}
+export const TRACKER_TOOLS = Object.freeze(["tracker_file", "tracker_read", "tracker_suggest", "tracker_comment", "tracker_label", "tracker_set"]);
+/** The tracker tools a task's ruleset lets through: every specialist's task may file, read and suggest; a task the dispatcher started for a label may use all six (the box decides what each caller may do). */
+const trackerAllows = (job, { specialist = false, architect = false } = {}) =>
+  trackerRefOf(job) || (specialist && !architect)
+    ? (trackerRefOf(job) ? TRACKER_TOOLS : TRACKER_TOOLS.slice(0, 3)).map((permission) => ({ permission, pattern: "*", action: "allow" }))
+    : [];
+
 const wireResult = (res) => (res && typeof res === "object" && res.job && typeof res.job === "object" ? { ...res, job: toWireRecord(res.job) } : res);
 
 export async function listJobs({ sessionID, sessionIDs } = {}, { load = loadJobsShared, readProgress = defaultReadProgress, jobViews = null } = {}) {
@@ -2685,7 +2707,7 @@ export async function resumeJob(id, deps = {}) {
           // the Architect's ruleset comes from its own builder on resume too: nothing survives from the old attempt but the stamp
           permission: peek.architect
             ? normalizeJobRuleset(buildArchitectRuleset({ policy: current.policy, agentDir: peek.agentDir ?? null, home: homeDir, projectPatterns: pp, sessionID: nextChildId }), { allowQuestion: true })
-            : normalizeJobRuleset([...base, ...jobRules(current.policy, { home: homeDir, agentDir: peek.agentDir ?? null, projectPatterns: pp, sessionID: nextChildId })], { allowQuestion: true }),
+            : normalizeJobRuleset([...base, ...jobRules(current.policy, { home: homeDir, agentDir: peek.agentDir ?? null, projectPatterns: pp, sessionID: nextChildId }), ...trackerAllows(peek, { specialist: true })], { allowQuestion: true }),
           text: taskPromptSection(current.policy, project.promptEntries),
         };
       }
@@ -5298,6 +5320,10 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
     }
     const name = jobNameFor(input, prompt);
     const tracked = currentRequestLaunch();
+    // a launch carrying ids that already name a job is the same launch: never a second job
+    const preminted = premintOf(input);
+    if (input?.premint !== undefined && !preminted) return { ok: false, error: "the launch carries ids that are not valid" };
+    if (preminted && jobs.some((j) => j.id === preminted.jobId || j.childSessionID === preminted.childSessionId)) return { ok: false, code: "ALREADY_STARTED", jobId: preminted.jobId, error: "a task with these ids already exists" };
 
     // Which workspace hosts the window — resolved before anything is created.
     let tmuxSession = input?.targetProject ?? null;
@@ -5367,7 +5393,7 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
     // grants → read-only / worktree default); the base itself is kept so a resume can recompute the final ruleset.
     const agentDir = typeof input?.agentDir === "string" && input.agentDir ? input.agentDir : null;
     // The child session's id is minted before its rules: the rules name the secrets folder of exactly this session.
-    const childSessionID = tracked?.operation.childSessionId ?? mintSessionId();
+    const childSessionID = tracked?.operation.childSessionId ?? preminted?.childSessionId ?? mintSessionId();
     let jobPermission = architect
       ? normalizeJobRuleset(buildArchitectRuleset({ policy: autonomyNow, agentDir, home, projectPatterns: projectPatternsNow, sessionID: childSessionID }), { allowQuestion: true })
       : specialist
@@ -5377,6 +5403,10 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       { permission: "request_context", pattern: "*", action: "allow" },
       { permission: "request_report", pattern: "*", action: "allow" },
     ];
+    {
+      const allows = trackerAllows(input, { specialist, architect });
+      if (allows.length) jobPermission = [...(jobPermission ?? []), ...allows];
+    }
     // THE execution directory, resolved once and persisted: the worktree, or the
     // parent's own directory when none could be made and isolation isn't required.
     const executionDirectory = readOnly && tracked?.checkout ? tracked.checkout.directory : worktree ?? parentDirectory;
@@ -5396,7 +5426,7 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       specialist,
     }) + (tracked ? `\n\nRequest-bound attempt ${tracked.requestTracking.attemptId}.\nrequest_context lists this request's scoped inputs. Output that isn't committed is not recorded as a code version. This binding grants no permissions and never authorizes publication or deployment.\n` : "");
     const contextReport = await taskContextReport({ input, prompt, launchText, directory: executionDirectory, now: t, deps });
-    const jobId = tracked?.operation.jobId ?? genId();
+    const jobId = tracked?.operation.jobId ?? preminted?.jobId ?? genId();
     const job = {
       id: jobId,
       ...(tracked ? { requestTracking: tracked.requestTracking, inputHash: tracked.inputHash, requestCheckout: tracked.checkout ?? null, cleanedUp: false } : {}),
@@ -5418,6 +5448,8 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       origin: "delegate",
       link: input?.link ?? null,
       actor: input?.actor ?? "user",
+      // the item and label this task serves, when the tracker's dispatcher started it
+      ...(trackerRefOf(input) ? { tracker: trackerRefOf(input) } : {}),
       sweepAllowanceMs: input?.sweepAllowanceMs ?? null,
       permission: jobPermission,
       ...(specialist
@@ -5465,7 +5497,7 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       launchState: "creating",
       submittedAt: null,
       // minted once per JOB: a resume keeps it, so the job's one result has one id
-      completionMessageId: tracked?.operation.resultMessageId ?? mintMessageId(),
+      completionMessageId: tracked?.operation.resultMessageId ?? preminted?.completionMessageId ?? mintMessageId(),
       completionDelivery: null,
       agent: jobAgent,
       executionDirectory,
@@ -5474,7 +5506,7 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       launch: {
         text: launchText,
         model: launchModel,
-        messageId: tracked?.operation.launchMessageId ?? mintMessageId(),
+        messageId: tracked?.operation.launchMessageId ?? preminted?.launchMessageId ?? mintMessageId(),
       },
       // which instruction sources this task started with, and how big each is (spec 2026-11-30-project-context-architecture §4 step 1)
       contextReport,

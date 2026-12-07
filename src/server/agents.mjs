@@ -58,7 +58,22 @@ export const SLUG_RE = /^[a-z][a-z0-9-]{0,30}$/;
 export const RESERVED_SLUGS = ["build", "plan", "general", "explore", "compaction", "title", "summary", "manta-plan"];
 export const NAME_MAX = 40;
 export const DESCRIPTION_MAX = 200;
-export const ROUTING_MAX = 200; // use_when / not_for
+export const ROUTING_MAX = 200; // use_when / not_for / tracker_duties
+
+/**
+ * The tracker duties an agent says it CAN take (spec 2026-12-07-work-item-tracker §7.5): `sort`, `chase`, `handle <label name>`, comma
+ * separated. `{ ok, value }` (the normalised line, "" for none) or `{ ok:false, error }` naming the token it doesn't know. A capability, not
+ * an assignment: which agent actually does a duty in a project is that project's data.
+ */
+export function parseTrackerDuties(text) {
+  const tokens = String(text ?? "").split(",").map((t) => t.trim().replace(/\s+/g, " ")).filter(Boolean);
+  for (const t of tokens) {
+    if (t === "sort" || t === "chase") continue;
+    if (/^handle \S.{0,79}$/.test(t)) continue;
+    return { ok: false, error: `tracker duties: "${t}" isn't a duty. Use sort, chase or handle <label name>, separated by commas` };
+  }
+  return { ok: true, value: [...new Set(tokens)].join(", "), tokens: [...new Set(tokens)] };
+}
 export const EXCERPT_MESSAGES = 10;
 export const EXCERPT_MAX_CHARS = 6000;
 const ISOLATIONS = ["worktree", "none"];
@@ -120,11 +135,11 @@ export const CHANGE_GONE = "This change is no longer available";
 const CHANGE_COULDNT_CHECK = "Couldn't check this chat; try again";
 const CHANGE_PLAN_MODE = "You're in plan mode: don't create or change agents now; propose the change instead";
 const MODELS_UNAVAILABLE = "Couldn't check the models; try again";
-const DRAFT_KEYS = ["name", "description", "isolation", "instructions", "useWhen", "notFor", "model", "color", "sources"];
-const NULLABLE_DRAFT_KEYS = ["useWhen", "notFor", "model", "color"];
+const DRAFT_KEYS = ["name", "description", "isolation", "instructions", "useWhen", "notFor", "model", "color", "trackerDuties", "sources"];
+const NULLABLE_DRAFT_KEYS = ["useWhen", "notFor", "model", "color", "trackerDuties"];
 const LEAD_EDITABLE = ["name", "description", "color", "instructions"];
-const FRONTMATTER_KEY = { name: "name", description: "description", isolation: "isolation", useWhen: "use_when", notFor: "not_for", model: "model", color: "color" };
-const DRAFT_LABEL = { name: "The name", description: "The description", isolation: "isolation", instructions: "The instructions", useWhen: "use when", notFor: "not for", model: "model", color: "The color", sources: "sources" };
+const FRONTMATTER_KEY = { name: "name", description: "description", isolation: "isolation", useWhen: "use_when", notFor: "not_for", model: "model", color: "color", trackerDuties: "tracker_duties" };
+const DRAFT_LABEL = { name: "The name", description: "The description", isolation: "isolation", instructions: "The instructions", useWhen: "use when", notFor: "not for", model: "model", color: "The color", trackerDuties: "tracker duties", sources: "sources" };
 
 // Retention of the change store (agent screens §5.2). Only these states leave by age; `undone` stays so history can show a change and its reversal.
 const AGE_PRUNED = new Set(["discarded", "expired", "conflict"]);
@@ -407,7 +422,11 @@ export function parseAgentMd(text) {
   if (notFor.error) return { ok: false, error: notFor.error };
   // research sources live in Settings → Research sources now (research layer spec §6.1); a leftover `sources:` key is ignored here and
   // moved out of the Architect's file once, at boot (`readArchitectSources` / `stripArchitectSources`)
-  const meta = { name, description, isolation, model, color, role, useWhen: useWhen.value, notFor: notFor.value };
+  const duties = routing("tracker_duties");
+  if (duties.error) return { ok: false, error: duties.error };
+  const checkedDuties = duties.value == null ? { ok: true, value: null } : parseTrackerDuties(duties.value);
+  if (!checkedDuties.ok) return { ok: false, error: checkedDuties.error };
+  const meta = { name, description, isolation, model, color, role, useWhen: useWhen.value, notFor: notFor.value, trackerDuties: checkedDuties.value || null };
   return { ok: true, meta, body: parts.body };
 }
 
@@ -483,11 +502,17 @@ export function checkDraft(draft, { create, lead = false, approved = null } = {}
       continue;
     }
     if (t === "") return bad(k === "instructions" ? "Write the agent's instructions" : `${label} can't be empty`);
-    const max = { name: NAME_MAX, description: DESCRIPTION_MAX, useWhen: ROUTING_MAX, notFor: ROUTING_MAX, instructions: INSTRUCTIONS_MAX }[k];
+    const max = { name: NAME_MAX, description: DESCRIPTION_MAX, useWhen: ROUTING_MAX, notFor: ROUTING_MAX, trackerDuties: ROUTING_MAX, instructions: INSTRUCTIONS_MAX }[k];
     if (max && t.length > max) return bad(`${label} can be at most ${max.toLocaleString("en-US")} characters`);
     if (k !== "instructions" && !oneLine(t)) return bad(`${label} must be on one line`);
     if (k === "isolation" && !ISOLATIONS.includes(t)) return bad('isolation must be "worktree" or "none"');
     if (k === "color" && !/^#[0-9A-Fa-f]{6}$/.test(t)) return bad("The color must look like #5A88FF");
+    if (k === "trackerDuties") {
+      const duties = parseTrackerDuties(t);
+      if (!duties.ok) return bad(duties.error);
+      fields[k] = duties.value || null;
+      continue;
+    }
     fields[k] = t;
   }
   if (typeof fields.model === "string") {
@@ -533,6 +558,7 @@ export function buildCreateMd(fields) {
       ...(fields.notFor ? { not_for: fields.notFor } : {}),
       ...(fields.model ? { model: fields.model } : {}),
       ...(fields.color ? { color: fields.color } : {}),
+      ...(fields.trackerDuties ? { tracker_duties: fields.trackerDuties } : {}),
     },
     { lineWidth: 0 },
   ).trimEnd();

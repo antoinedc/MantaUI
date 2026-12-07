@@ -58,6 +58,7 @@ const draftProps = (): Record<string, Record<string, unknown>> => ({
   notFor: nullableStr("One line (at most 200 characters): what not to hand it."),
   model: nullableStr('A "provider/model" the user approved for agents. Leave it out (Auto) unless the user named one; on an update, leaving it out keeps the current pin.'),
   color: nullableStr('A colour like "#5A88FF".'),
+  trackerDuties: nullableStr('One line (at most 200 characters): the tracker duties this agent can take, comma separated: "sort", "chase", "handle <label name>". A capability; each project decides who actually does a duty. Leave it out unless the user asked.'),
 });
 const intOrNull = (description: string): Record<string, unknown> => ({ type: ["integer", "null"], minimum: 0, description });
 
