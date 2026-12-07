@@ -20,7 +20,7 @@ async function fixture({ human = true, gate = null, link = null, branchState = n
   const { templatesDir, folders, dirSlug } = await makeAgentProjectFixture(base, { scout: true });
   const world = {
     projects: new Map([[RONDA, { slug: RONDA, canonicalId: "github.com/acme/ronda", displayName: "Ronda", paths: [folders[RONDA]] }]]),
-    dirSlug, messages: {}, sessions: {}, records: [], started: [], tmuxProjects: [], prompts: [], approval: "approve", human, startResult: null, policy: MODES.balanced, jobSeq: 0,
+    dirSlug, home, newWindows: [], messages: {}, sessions: {}, records: [], started: [], tmuxProjects: [], prompts: [], approval: "approve", human, startResult: null, policy: MODES.balanced, jobSeq: 0,
   };
   world.sessions.ses_lead = { id: "ses_lead", directory: folders[RONDA] };
   world.sessions.ses_run = { id: "ses_run", directory: folders[RONDA], metadata: { manta: { internal: true, routineId: "rt_1", runId: "run_1" } } };
@@ -47,7 +47,7 @@ async function fixture({ human = true, gate = null, link = null, branchState = n
     ...baseDeps, root, home, templatesDir, delegate,
     oc: { ...baseDeps.oc },
     postPrompt: async (i) => { world.prompts.push(i); },
-    tmux: { listProjects: async () => world.tmuxProjects.map((p) => ({ ...p })), newWindow: async () => ({ windowIndex: 3 }), newSession: async () => ({ windowIndex: 0 }), restampSessionId: async () => {} },
+    tmux: { listProjects: async () => world.tmuxProjects.map((p) => ({ ...p })), newWindow: async (a) => (world.newWindows.push(a), { windowIndex: 3 }), newSession: async () => ({ windowIndex: 0 }), restampSessionId: async () => {} },
     registry: projectRegistry(world), jobSessionState: async (sid) => (world.records.some((j) => j.childSessionID === sid && j.status === "running") ? "live" : "none"),
     configGet: async () => ({ chatAutoAllow: true }), autonomyPolicy: async () => world.policy, listApprovedModels: async () => [],
     isUserAuthored: async () => world.human, syncState: { refreshNow: async () => {} },
@@ -468,26 +468,32 @@ test("a preference proposed from the user's owner moves goes to the agent that s
   assert.equal(learnWrites[0].rule.whyIsInferred, true);
 }, { extra: { trackerLearn: async (input) => { learnWrites.push(input); return { ok: true }; } } }));
 
-test("Open conversation for a question Manta holds: the project's most recent chat with Manta, else a new one in the project; no project: the most recent anywhere, or a sentence saying none is open", () => run(async (f) => {
+test("Open conversation for a question Manta holds: the most recently ACTIVE chat Manta leads (not the highest window number); a project keeps to its own chats; with none, a new chat, also for an item with no project", () => run(async (f) => {
   const other = join(f.base, "projects", "atlas");
-  f.world.sessions.ses_other = { id: "ses_other", directory: other };
-  f.world.sessions.ses_same = { id: "ses_same", directory: f.folders[RONDA] };
-  f.world.sessions.ses_older = { id: "ses_older", directory: f.folders[RONDA] };
+  const at = (sid, dir, updated) => { f.world.sessions[sid] = { id: sid, directory: dir, time: { created: 1, updated } }; };
+  at("ses_old_tab", f.folders[RONDA], 5_000); // window 1: the one the user went back to
+  at("ses_new_tab", f.folders[RONDA], 1_000); // window 2: higher number, quiet since
+  at("ses_other", other, 9_000); // another project's, the most active of all
   f.world.tmuxProjects.push({ tmuxSession: "ws", defaultCwd: f.folders[RONDA], windows: [
-    { index: 1, opencodeSessionId: "ses_older", paneCurrentPath: f.folders[RONDA] },
-    { index: 2, opencodeSessionId: "ses_same", paneCurrentPath: f.folders[RONDA] },
-    { index: 3, opencodeSessionId: "ses_other", paneCurrentPath: other }, // newest, but another project's chat in the same workspace
-  ] });
-  assert.deepEqual(await f.engine.openProjectChat({ project: RONDA }), { tmuxSession: "ws", windowIndex: 2 });
-  // no project: the newest chat Manta leads, in any workspace
-  assert.deepEqual(await f.engine.openProjectChat({ project: null }), { tmuxSession: "ws", windowIndex: 3 });
-  // no chat of the project is open: a new one in its folder (in the project's workspace)
-  f.world.tmuxProjects[0].windows = [{ index: 3, opencodeSessionId: "ses_other", paneCurrentPath: other }];
-  const made = await f.engine.openProjectChat({ project: RONDA });
-  assert.equal(made.tmuxSession, "ws");
-  assert.equal(made.windowIndex, 3, "the window the tmux fake made");
-  // nothing open anywhere and no project: it says so
+    { index: 1, opencodeSessionId: "ses_old_tab", paneCurrentPath: f.folders[RONDA] },
+    { index: 2, opencodeSessionId: "ses_new_tab", paneCurrentPath: f.folders[RONDA] },
+  ] }, { tmuxSession: "ws2", defaultCwd: other, windows: [{ index: 1, opencodeSessionId: "ses_other", paneCurrentPath: other }] });
+  assert.deepEqual(await f.engine.openProjectChat({ project: RONDA }), { tmuxSession: "ws", windowIndex: 1 }, "by activity, out of index order");
+  assert.deepEqual(await f.engine.openProjectChat({ project: null }), { tmuxSession: "ws2", windowIndex: 1 }, "no project: the most active anywhere");
+  // a chat of the project in another workspace counts for it
   f.world.tmuxProjects[0].windows = [];
-  await assert.rejects(f.engine.openProjectChat({ project: null }), /No chat with Manta is open/);
+  at("ses_elsewhere", f.folders[RONDA], 7_000);
+  f.world.tmuxProjects[1].windows.push({ index: 4, opencodeSessionId: "ses_elsewhere", paneCurrentPath: f.folders[RONDA] });
+  assert.deepEqual(await f.engine.openProjectChat({ project: RONDA }), { tmuxSession: "ws2", windowIndex: 4 });
+  // none qualifies: a new chat in the project's folder (its workspace, else the agents')
+  f.world.tmuxProjects[1].windows = [{ index: 1, opencodeSessionId: "ses_other", paneCurrentPath: other }];
+  const made = await f.engine.openProjectChat({ project: RONDA });
+  assert.equal(typeof made.windowIndex, "number");
+  assert.equal(f.world.newWindows.at(-1).cwd, f.folders[RONDA]);
+  // nothing open at all, and no project: a new chat too (in the box's home folder), never a dead end
+  f.world.tmuxProjects.length = 0;
+  const loose = await f.engine.openProjectChat({ project: null });
+  assert.equal(typeof loose.windowIndex, "number");
+  assert.equal(f.world.newWindows.at(-1).cwd, f.world.home);
   await assert.rejects(f.engine.openProjectChat({ project: "no-such-project-0123456789" }), (e) => e.name === "AgentError");
 }));
