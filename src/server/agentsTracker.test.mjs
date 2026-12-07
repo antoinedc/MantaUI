@@ -3,8 +3,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, rm, writeFile, readFile } from "node:fs/promises";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { execFileSync } from "node:child_process";
 import { createAgentsEngine, checkDraft, parseAgentMd, parseTrackerDuties, buildCreateMd, editAgentMd } from "./agents.mjs";
 import { CAP_ERROR } from "./delegate.mjs";
 import { MODES } from "../shared/autonomyShared.mjs";
@@ -12,13 +14,13 @@ import { agentProjectEngineDeps, makeAgentProjectFixture, projectRegistry, RONDA
 
 const PREMINT = { jobId: "job_11111111-aaaa", childSessionId: "ses_22222222-bbbb", launchMessageId: "msg_33333333-cccc", completionMessageId: "msg_44444444-dddd" };
 
-async function fixture({ human = true, gate = null, link = null, branchState = null } = {}) {
+async function fixture({ human = true, gate = null, link = null, branchState = null, wanted = null, mantaTurn = null } = {}) {
   const base = await mkdtemp(join(tmpdir(), "agents-tracker-"));
   const root = join(base, "agents"), home = join(base, "home");
   const { templatesDir, folders, dirSlug } = await makeAgentProjectFixture(base, { scout: true });
   const world = {
     projects: new Map([[RONDA, { slug: RONDA, canonicalId: "github.com/acme/ronda", displayName: "Ronda", paths: [folders[RONDA]] }]]),
-    dirSlug, messages: {}, sessions: {}, records: [], started: [], approval: "approve", human, startResult: null, policy: MODES.balanced, jobSeq: 0,
+    dirSlug, messages: {}, sessions: {}, records: [], started: [], tmuxProjects: [], prompts: [], approval: "approve", human, startResult: null, policy: MODES.balanced, jobSeq: 0,
   };
   world.sessions.ses_lead = { id: "ses_lead", directory: folders[RONDA] };
   world.sessions.ses_run = { id: "ses_run", directory: folders[RONDA], metadata: { manta: { internal: true, routineId: "rt_1", runId: "run_1" } } };
@@ -33,6 +35,7 @@ async function fixture({ human = true, gate = null, link = null, branchState = n
   const delegate = {
     loadRecords: async () => world.records.map((j) => structuredClone(j)),
     loadRecordsStrict: async () => world.records.map((j) => structuredClone(j)),
+    continueJob: async (id, i) => ({ ok: true, job: { id: "job_cont", continues: id } }),
     startJob: async (i) => (world.started.push(i), world.startResult ?? { ok: true, job: { id: i.premint?.jobId ?? "job_x" } }),
     startJobWithApproval: async (i) => {
       world.started.push(i);
@@ -42,11 +45,12 @@ async function fixture({ human = true, gate = null, link = null, branchState = n
   };
   const engine = createAgentsEngine({
     ...baseDeps, root, home, templatesDir, delegate,
-    oc: { ...baseDeps.oc },
-    tmux: { listProjects: async () => [], newWindow: async () => ({ windowIndex: 3 }), newSession: async () => ({ windowIndex: 0 }), restampSessionId: async () => {} },
+    oc: { ...baseDeps.oc, sendPrompt: async (i) => { world.prompts.push(i); } },
+    tmux: { listProjects: async () => world.tmuxProjects.map((p) => ({ ...p })), newWindow: async () => ({ windowIndex: 3 }), newSession: async () => ({ windowIndex: 0 }), restampSessionId: async () => {} },
     registry: projectRegistry(world), jobSessionState: async (sid) => (world.records.some((j) => j.childSessionID === sid && j.status === "running") ? "live" : "none"),
     configGet: async () => ({ chatAutoAllow: true }), autonomyPolicy: async () => world.policy, listApprovedModels: async () => [],
     isUserAuthored: async () => world.human, syncState: { refreshNow: async () => {} },
+    ...(wanted ? { trackerStillWanted: wanted } : {}), ...(mantaTurn ? { trackerMantaTurn: mantaTurn } : {}),
     ...(gate ? { backgroundGate: gate } : {}), ...(link ? { trackerLink: link } : {}), ...(branchState ? { branchState } : {}),
   });
   await engine.init();
@@ -163,17 +167,6 @@ test("the merge setting is read from the user's own autonomy settings; unreadabl
   });
 });
 
-test("the landed check is Fleet's: a version on a branch is landed only when the branch check says so; one with no folder is not", async () => {
-  const seen = [];
-  await run(async (f) => {
-    assert.equal(await f.host.landed(RONDA, [{ commitSha: "a".repeat(40), branch: "agent/dev/x", directory: "/repo" }]), true);
-    assert.deepEqual(seen, [{ directory: "/repo", branch: "agent/dev/x" }]);
-    assert.equal(await f.host.landed(RONDA, [{ commitSha: "a".repeat(40), branch: "agent/dev/x", directory: "/repo" }, { commitSha: "b".repeat(40), branch: "agent/dev/y", directory: "/repo" }]), false, "every version must have landed");
-    assert.equal(await f.host.landed(RONDA, [{ commitSha: "a".repeat(40), branch: "agent/dev/x", directory: null }]), false);
-    assert.equal(await f.host.landed(RONDA, []), false);
-  }, { branchState: async (i) => { seen.push(i); return i.branch === "agent/dev/y" ? "unmerged" : "landed"; } });
-});
-
 test("agent-only work waits when the background budget says no and starts when it says yes; a person's work never asks the budget", async () => {
   const asked = [];
   let verdict = { ok: false, reason: "level-cap" };
@@ -229,4 +222,121 @@ test("tracker_duties: sort, chase and handle <label name>; anything else is refu
   const edited = editAgentMd(built.after, { trackerDuties: "sort" });
   assert.equal(edited.meta.trackerDuties, "sort");
   assert.equal(editAgentMd(edited.after, { trackerDuties: null }).meta.trackerDuties, null);
+});
+
+// ---------------------------------------------------------------------------
+// round 2
+// ---------------------------------------------------------------------------
+const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8" }).trim();
+const commit = (cwd, file, text, msg) => { writeFileSync(join(cwd, file), text); git(cwd, "add", "-A"); git(cwd, "commit", "-qm", msg); return git(cwd, "rev-parse", "HEAD"); };
+
+test("the landed check wants the RECORDED version in the verified default branch: merged, or squashed after the branch was cleaned up; a deleted unmerged branch, a checkout of the topic branch or no default branch prove nothing", () => run(async (f) => {
+  const dir = mkdtempSync(join(tmpdir(), "tracker-landed-"));
+  try {
+    const repo = join(dir, "repo");
+    mkdirSync(repo);
+    git(repo, "init", "-q", "-b", "main");
+    commit(repo, "a.txt", "one\n", "base");
+    const landed = (versions) => f.host.landed(RONDA, versions.map((v) => ({ directory: repo, branch: null, ...v })));
+    // merged as it is: an ancestor of main
+    git(repo, "checkout", "-qb", "topic-merged");
+    const merged = commit(repo, "m.txt", "m\n", "merged work");
+    git(repo, "checkout", "-q", "main"); git(repo, "merge", "-q", "--no-ff", "-m", "merge", "topic-merged");
+    // squashed, then the topic branch deleted (two commits, one equivalent patch on main)
+    git(repo, "checkout", "-qb", "topic-squashed");
+    commit(repo, "s.txt", "s1\n", "part one");
+    const squashed = commit(repo, "s.txt", "s1\ns2\n", "part two");
+    git(repo, "checkout", "-q", "main"); git(repo, "merge", "-q", "--squash", "topic-squashed"); git(repo, "commit", "-qm", "squash of topic-squashed");
+    git(repo, "branch", "-D", "topic-squashed");
+    // abandoned: the branch deleted, never merged
+    git(repo, "checkout", "-qb", "topic-abandoned");
+    const abandoned = commit(repo, "x.txt", "x\n", "abandoned work");
+    git(repo, "checkout", "-q", "main");
+    assert.equal(await landed([{ commitSha: merged }]), true, "merged");
+    assert.equal(await landed([{ commitSha: squashed, branch: "topic-squashed" }]), true, "squash-merged after the branch was cleaned up");
+    assert.equal(await landed([{ commitSha: abandoned, branch: "topic-abandoned" }]), false, "an unmerged change whose branch was deleted is not landed");
+    assert.equal(await landed([{ commitSha: merged }, { commitSha: abandoned }]), false, "every version must have landed");
+    // a checkout of the topic branch is not the default branch
+    git(repo, "checkout", "-q", "topic-abandoned");
+    assert.equal(await landed([{ commitSha: abandoned }]), false, "HEAD on the topic branch proves nothing");
+    git(repo, "checkout", "-q", "main");
+    // no default branch that can be told: nothing is landed
+    git(repo, "branch", "-m", "main", "trunk");
+    assert.equal(await landed([{ commitSha: merged }]), false);
+    assert.equal(await landed([{ commitSha: "not-a-sha", directory: repo }]), false);
+    assert.equal(await landed([]), false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}));
+
+test("the remote's default branch is the one that counts when there is a remote", () => run(async (f) => {
+  const dir = mkdtempSync(join(tmpdir(), "tracker-landed-remote-"));
+  try {
+    const origin = join(dir, "origin.git"), repo = join(dir, "repo");
+    git(dir, "init", "-q", "--bare", "-b", "main", origin);
+    git(dir, "clone", "-q", origin, repo);
+    commit(repo, "a.txt", "one\n", "base"); git(repo, "branch", "-M", "main"); git(repo, "push", "-q", "-u", "origin", "main"); git(repo, "remote", "set-head", "origin", "main");
+    git(repo, "checkout", "-qb", "topic");
+    const tip = commit(repo, "t.txt", "t\n", "topic work");
+    // local main has it, the remote's main does not: not landed where it counts
+    git(repo, "checkout", "-q", "main"); git(repo, "merge", "-q", "--ff-only", "topic");
+    assert.equal(await f.host.landed(RONDA, [{ directory: repo, commitSha: tip }]), false);
+    git(repo, "push", "-q", "origin", "main"); git(repo, "fetch", "-q");
+    assert.equal(await f.host.landed(RONDA, [{ directory: repo, commitSha: tip }]), true);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}));
+
+test("first use seats the seed's handlers through the ordinary seat-add, never one the user removed, and leaves a seat that is there as it is", () => run(async (f) => {
+  const project = "fresh-project-0123456789";
+  const seatFile = (slug) => join(f.root, slug, "seats", `${project}.md`);
+  await seat(f, "scout", project); // already seated
+  const before = await readFile(seatFile("scout"), "utf-8");
+  // dev: seated and then removed by the user (the seat file moves to seats/.removed)
+  await mkdir(join(f.root, "dev", "seats", ".removed"), { recursive: true });
+  await writeFile(join(f.root, "dev", "seats", ".removed", `${project}-1700000000000.md`), "---\nadded_at: 1\nadded_by: user\n---\n");
+  await f.host.seedSeats(project, ["dev", "scout", "manta", "architect", "nobody"]);
+  assert.equal(await readFile(seatFile("scout"), "utf-8"), before, "an existing seat is untouched");
+  assert.equal(await f.host.hasSeat(project, "dev"), false, "a seat the user removed stays removed");
+  for (const slug of ["manta", "architect"]) assert.equal(await f.host.hasSeat(project, slug), false, slug);
+  // a project nobody has removed anything from: the handler is seated
+  const clean = "clean-project-0123456789";
+  await f.host.seedSeats(clean, ["dev"]);
+  assert.equal(await f.host.hasSeat(clean, "dev"), true);
+}));
+
+test("a lead's turn that answers the tracker's own question about a label may close that label, as that item's handler, and nothing wider", () => run(async (g) => {
+  const answered = await g.host.caller("label", call(g, "label", "ses_lead", { item: "itm_5", note: "done" }, { agent: "build", parentID: "msg_tracker_question" }));
+  assert.deepEqual(answered.caller, { kind: "duty", project: RONDA, itemId: "itm_5", labelId: "lbl_5", round: 2, id: "manta", filerKind: "agent", filerId: "manta", sourceMessageId: "msg_tracker_question", principal: "build" });
+  // the same turn from another assistant, or any other turn, is not that
+  const other = await g.host.caller("label", call(g, "label", "ses_lead", { item: "itm_5", note: "done" }, { agent: "agent-dev", parentID: "msg_tracker_question" }));
+  assert.equal(other.caller.kind, "filer");
+  const plain = await g.host.caller("label", call(g, "label", "ses_lead", { item: "itm_5", note: "done" }, { agent: "build", parentID: "msg_someone_typed" }));
+  assert.equal(plain.caller.kind, "you");
+}, { mantaTurn: async (id) => (id === "msg_tracker_question" ? { project: RONDA, itemId: "itm_5", labelId: "lbl_5", round: 2 } : null) }));
+
+test("Manta is asked in a chat of the SAME project that it leads; with none open the answer says so", () => run(async (f) => {
+  const other = join(f.base, "projects", "atlas");
+  f.world.sessions.ses_other = { id: "ses_other", directory: other };
+  f.world.sessions.ses_same = { id: "ses_same", directory: f.folders[RONDA] };
+  f.world.tmuxProjects.push({ tmuxSession: "ws", defaultCwd: f.folders[RONDA], windows: [
+    { index: 1, opencodeSessionId: "ses_same", paneCurrentPath: f.folders[RONDA] },
+    { index: 2, opencodeSessionId: "ses_other", paneCurrentPath: other }, // newer, but another project's chat in the same workspace
+  ] });
+  const ok = await f.host.postToManta({ project: RONDA, messageId: "msg_q1", text: "Please act on #1" });
+  assert.deepEqual(ok, { ok: true });
+  assert.deepEqual(f.world.prompts.map((p) => [p.sessionId, p.messageID, p.text, p.delivery]), [["ses_same", "msg_q1", "Please act on #1", "queue"]]);
+  f.world.tmuxProjects[0].windows = [{ index: 2, opencodeSessionId: "ses_other", paneCurrentPath: other }];
+  assert.deepEqual(await f.host.postToManta({ project: RONDA, messageId: "msg_q2", text: "again" }), { ok: false, code: "NO_CHAT" });
+  assert.equal(f.world.prompts.length, 1, "nothing was posted into the other project's chat");
+}));
+
+test("a continued handoff that names an item links it, like a new one; a tracker that is down never stops either", async () => {
+  const links = [];
+  await run(async (f) => {
+    f.world.records.push({ id: "job_prev", childSessionID: "ses_prev", status: "done", agent: "agent-dev", requestedBy: "manta", parentSessionID: "ses_lead", parentDirectory: f.folders[RONDA], project: { slug: RONDA, name: "Ronda" } });
+    const body = call(f, "handoff", "ses_lead", { agent: "dev", title: "Fix round", brief: "Again", continueJob: "job_prev", item: "#4" }, { agent: "build" });
+    f.world.messages.ses_lead.at(-1).parts[0].tool = "agent_handoff";
+    const res = await f.engine.handoff(body);
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.deepEqual(links.map((l) => [l.item, l.project, l.jobId]), [["#4", RONDA, "job_cont"]]);
+  }, { link: async (l) => { links.push(l); } });
 });
