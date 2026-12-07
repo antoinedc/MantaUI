@@ -1419,35 +1419,55 @@ test("the items a routine run filed (or filed again) are listed for its report",
   assert.ok(a.id);
 });
 
-test("moving an owner the same way a second time (same project, same marker, within 30 days) proposes a learned preference to the agent that sorts; the first move, another marker, another direction, a late repeat and Manta sorting propose nothing", async (t) => {
-  const proposals = [];
-  const w = world(t, { capabilities: async () => teamFor(SETUP).map((c) => (c.slug === "h1" ? { ...c, duties: [...c.duties, "sort"] } : c)), learnOwnerMove: async (p) => { proposals.push(p); return { ok: true }; } });
-  const mk = async (title, label = "L2") => { const id = await idOf(w, title); await w.engine.label(you, { item: id, add: [label], note: "n" }); return id; };
-  const move = (id, owner) => w.engine.set(you, { item: id, owner });
-  const [a, b, c, d] = [await mk("One"), await mk("Two"), await mk("Three"), await mk("Four", "L1")];
-  await move(a, "x"); await move(a, "y"); // the first move from x to y
-  assert.deepEqual(proposals, []);
-  await move(b, "x"); await move(b, "z"); // another direction
-  await move(d, "x"); await move(d, "y"); // another marker
-  assert.deepEqual(proposals, []);
-  await move(c, "x"); await move(c, "y"); // the second x → y on L2
-  assert.deepEqual(proposals, [{ project: P, label: "L2", from: "x", to: "y", sorter: "h1" }]);
-  const e = await mk("Five");
-  await move(e, "x"); await move(e, "y"); // a third time: already proposed, not again
-  assert.equal(proposals.length, 1);
-  // a first assignment (nobody before) is not a move; and 30 days later the old move no longer counts
-  w.now += 31 * 24 * HOUR;
-  const f = await mk("Six"); await move(f, "p"); await move(f, "q");
-  assert.equal(proposals.length, 1);
-  const g = await mk("Seven"); await move(g, "p"); await move(g, "q");
-  assert.equal(proposals.length, 2, "two fresh moves within the window");
-  // Manta sorts: nobody to learn it
-  const mantaSorts = world(t, { learnOwnerMove: async (p) => { proposals.push(p); return { ok: true }; } });
-  const before = proposals.length;
-  for (const title of ["m1", "m2"]) { const id = await idOf(mantaSorts, title); await mantaSorts.engine.label(you, { item: id, add: ["L2"], note: "n" }); await mantaSorts.engine.set(you, { item: id, owner: "x" }); await mantaSorts.engine.set(you, { item: id, owner: "y" }); }
-  assert.equal(proposals.length, before);
-  // a failing proposal never fails the user's change and says so in the log
-  const bad = world(t, { capabilities: async () => teamFor(SETUP).map((c) => (c.slug === "h1" ? { ...c, duties: [...c.duties, "sort"] } : c)), learnOwnerMove: async () => { throw new Error("boom"); } });
-  for (const title of ["b1", "b2"]) { const id = await idOf(bad, title); await bad.engine.label(you, { item: id, add: ["L2"], note: "n" }); await bad.engine.set(you, { item: id, owner: "x" }); const r = await bad.engine.set(you, { item: id, owner: "y" }); assert.equal(r.item.owner, "y"); }
-  assert.match(bad.warnings.join("\n"), /proposing an owner preference failed: boom/);
+test("placing an item the tracker escalated for having no project clears that question in the same write, so the decision goes away and the item sorts; any other hold survives", async (t) => {
+  const w = world(t);
+  const a = (await w.engine.file({ ...filer("a"), project: null }, { title: "Loose end", why: "no project known" })).item;
+  const b = (await w.engine.file({ ...filer("a"), project: null }, { title: "Loose and asked", why: "no project known" })).item;
+  w.now += DAY + 1;
+  await w.engine.tick();
+  assert.equal(w.engine.item(a.id).held.reason, "no-project");
+  assert.equal(w.engine.fleetView().waits.filter((x) => x.reason === "no-project").length, 2);
+  // an item held for something else as well: the user's question about it is not answered by placing it
+  await w.engine.set({ ...you, project: null }, { item: b.id, ask: null });
+  await w.engine.set({ ...you, project: null }, { item: b.id, ask: { reason: "scope", text: "which part?" } });
+  await w.engine.set({ ...you, project: null }, { item: a.id, project: P });
+  await w.engine.set({ ...you, project: null }, { item: b.id, project: P });
+  assert.equal(w.engine.item(a.id).held, null, "the no-project hold went with the placement");
+  assert.equal(w.engine.item(b.id).held.reason, "scope", "an unrelated hold stays");
+  assert.deepEqual(w.engine.fleetView().waits.map((x) => [x.itemId, x.reason]), [[b.id, "scope"]], "the decision for the placed item disappears");
+  // and it sorts like any other item
+  w.now += SORT_DEBOUNCE_MS + 1;
+  w.askResult = () => ({ ok: true, text: JSON.stringify([{ item: w.engine.item(a.id).number, priority: "high" }]) });
+  await w.engine.tick();
+  assert.equal(w.engine.item(a.id).priority, "high");
+});
+
+test("items nobody can take are each held, but the user is asked once per project and marker; another project is its own question", async (t) => {
+  const w = world(t);
+  w.seats = new Set(["h1", "h2", "h3"]); // nobody holds L4: a finished build lands on it through the rule, and the item is held
+  const held = async (title, project) => {
+    const caller = { ...you, project };
+    const id = (await w.engine.file(caller, { title, why: "w" })).item.id;
+    await w.engine.label(caller, { item: id, add: ["L3"], note: "n" });
+    await w.engine.dispatchDue();
+    await w.engine.jobEnded(endJob(w, w.launches.at(-1), { worktree: "/wt/x", baseSha: "a", endHead: "b" }));
+    w.now += 1000;
+    return id;
+  };
+  const [a, b, c] = [await held("One", P), await held("Two", P), await held("Three", P)];
+  const other = await held("Four", "proj-2");
+  for (const id of [a, b, c, other]) assert.equal(w.engine.item(id).held?.reason, "no-handler", "every item keeps its own hold");
+  const asks = () => w.engine.fleetView().waits.filter((x) => x.reason === "no-handler");
+  assert.deepEqual(asks().map((x) => [x.itemId, x.project, x.subject]), [[a, P, "L4"], [other, "proj-2", "L4"]], "one per project and marker, the oldest standing for the rest");
+  // answered: the next of that project speaks (the others are still held)
+  await w.engine.set(you, { item: a, ask: null });
+  assert.deepEqual(asks().map((x) => x.itemId), [b, other]);
+  assert.equal(w.engine.item(c).held.reason, "no-handler");
+});
+
+test("the user's owner corrections apply every time, one after another", async (t) => {
+  const w = world(t);
+  const id = await idOf(w);
+  for (const owner of ["x", "y", "x", "y"]) assert.equal((await w.engine.set(you, { item: id, owner })).item.owner, owner);
+  assert.equal(events(w, id, "owner-set").length, 4);
 });

@@ -1309,7 +1309,6 @@ export function createAgentsEngine({
   trackerFleetView = null, // () → the tracker's Fleet read ({ projects, itemOfJob, waits }); throws when its store can't be read (the page then leaves the tracker out)
   trackerAgentLine = null, // (slug) → { sort, chase, handle } | null: what an agent does in the tracker, per project (slugs)
   trackerTakeNotes = null, // (project | null) → the one-line notes waiting for a chat of that project, as one block, or null
-  trackerLearn = null, // ({ slug, scope, rule }) → the learned-preference write (`learnedWrite`'s own): the tracker proposes through it
   isUserAuthored = null, // (messageID, {sessionID}) → boolean | Promise<boolean>: the prompt-origin record says a person typed this message (the tracker's "you" caller)
   handoffClusters = null, // the counter of repeated work (handoffClusters.mjs): `noteHandoff` is told of every accepted new task for Dev (its work is in the background); `facts()` feeds the check-up's fact sheet
   fleetSessions = null, // () → { projects, statusOf(sessionId) } | null: the box's session tree (each project's `tree`) and per-session status — Fleet rows are working sessions
@@ -8833,18 +8832,6 @@ export function createAgentsEngine({
     return { ok: true, jobId: res.job.id, ...(res.uncertain ? { uncertain: true } : {}) };
   }
 
-  /**
-   * The user moved an owner the same way twice: the agent that sorts in that project is offered a learned preference (the existing learning
-   * level releases it; its card has Undo). The words come from names the box already holds (an agent's slug, a label as the project offers it).
-   */
-  async function trackerLearnOwner({ project, label, from, to, sorter }) {
-    if (typeof trackerLearn !== "function") return { ok: false, error: "learning is not wired" };
-    return trackerLearn({
-      slug: sorter,
-      scope: project,
-      rule: { rule: `When sorting items marked "${label}" in this project, give them to ${to} rather than ${from}.`, why: `You moved the owner of these items from ${from} to ${to} twice.`, whyIsInferred: true, quote: `Owner of items marked "${label}" moved from ${from} to ${to}, twice`, sourceJobId: null },
-    });
-  }
   /** The notes waiting for a led chat, for the plugin's per-request ask: `{ text }` (empty when not led, or nothing waits). Never throws into a model request. */
   async function trackerNotesFor(sessionID) {
     if (typeof trackerTakeNotes !== "function" || typeof sessionID !== "string" || !sessionID) return { text: "" };
@@ -8859,7 +8846,7 @@ export function createAgentsEngine({
     if (!lead || (await classify(sessionID, lead, rs)).kind !== "led") return { text: "" };
     return { text: trackerTakeNotes(await trackerProjectOf(rs.session.directory)) ?? "" };
   }
-  const trackerHost = { learnOwnerMove: trackerLearnOwner, notesFor: trackerNotesFor, caller: trackerCaller, hasSeat: trackerHasSeat, capabilities: trackerCapabilities, instructionsFor: trackerInstructions, folderOf: trackerFolder, mantaDecision: trackerMantaDecision, landed: trackerLanded, seedSeats: trackerSeedSeats, postToManta: trackerPostToManta, launch: trackerLaunch };
+  const trackerHost = { notesFor: trackerNotesFor, caller: trackerCaller, hasSeat: trackerHasSeat, capabilities: trackerCapabilities, instructionsFor: trackerInstructions, folderOf: trackerFolder, mantaDecision: trackerMantaDecision, landed: trackerLanded, seedSeats: trackerSeedSeats, postToManta: trackerPostToManta, launch: trackerLaunch };
 
   return {
     init,

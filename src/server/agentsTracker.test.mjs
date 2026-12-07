@@ -457,17 +457,6 @@ test("the notes ask is answered for a chat Manta leads, from its own project, an
   assert.deepEqual(await f.host.notesFor(""), { text: "" });
 }, { extra: { trackerTakeNotes: (project) => `notes for ${project}` } }));
 
-const learnWrites = [];
-test("a preference proposed from the user's owner moves goes to the agent that sorts, scoped to the project, with the words built from facts", () => run(async (f) => {
-  const out = await f.host.learnOwnerMove({ project: RONDA, label: "L2", from: "x", to: "y", sorter: "dev" });
-  assert.deepEqual(out, { ok: true });
-  assert.equal(learnWrites.length, 1);
-  assert.equal(learnWrites[0].slug, "dev");
-  assert.equal(learnWrites[0].scope, RONDA);
-  assert.equal(learnWrites[0].rule.rule, 'When sorting items marked "L2" in this project, give them to y rather than x.');
-  assert.equal(learnWrites[0].rule.whyIsInferred, true);
-}, { extra: { trackerLearn: async (input) => { learnWrites.push(input); return { ok: true }; } } }));
-
 test("Open conversation for a question Manta holds: the most recently ACTIVE chat Manta leads (not the highest window number); a project keeps to its own chats; with none, a new chat, also for an item with no project", () => run(async (f) => {
   const other = join(f.base, "projects", "atlas");
   const at = (sid, dir, updated) => { f.world.sessions[sid] = { id: sid, directory: dir, time: { created: 1, updated } }; };

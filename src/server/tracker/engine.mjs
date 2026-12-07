@@ -19,8 +19,6 @@ export const FILE_CAP_PER_PROJECT_DAY = 30;
 export const LABEL_REPEAT_LIMIT = 3; // the third time the same label would be added on one item, it is held instead
 export const CHASES_BEFORE_STUCK = 2;
 export const DAY_MS = 24 * HOUR;
-export const OWNER_MOVES_FOR_PREFERENCE = 2; // the user moved an owner the same way this many times (within 30 days) → a learned preference is proposed
-const OWNER_MOVE_WINDOW_MS = 30 * DAY_MS;
 const BACKOFF_MAX_MS = 10 * 60_000;
 const BATCH_RETRY_MS = 30 * 60_000;
 const STALLED_RETRY_MS = 30_000;
@@ -59,7 +57,6 @@ export function createTrackerEngine({
   ask = async () => ({ ok: false, code: "unavailable" }),
   isInfrastructureEnd = (job) => job?.endReason === "stalled" || job?.endReason === "time-limit",
   landed = null, // (project, versions[{commitSha, branch, directory}]) → are all of them in the project's default branch (squash merges included)
-  learnOwnerMove = async () => ({ ok: false }), // ({ project, label, from, to, sorter }) → proposes a learned preference to the agent that sorts: the user moved an owner the same way twice
   onChange = () => {},
   log = noopLog,
   autoKick = true,
@@ -662,8 +659,7 @@ export function createTrackerEngine({
       if (target.project_slug != null) fail("INVALID", "This item is already in a project; items stay in one project for life");
       await ensureProject(input.project);
     }
-    let ownerMove = null;
-    const result = transact(() => {
+    return transact(() => {
       target = itemRow(target.id);
       // a decision made from facts read earlier (the sorter's answer) is dropped when the item has had an event since
       if (expectSeq != null && lastSeq(target.id) !== expectSeq) throw staleError();
@@ -675,6 +671,8 @@ export function createTrackerEngine({
         if (get("SELECT 1 AS x FROM item WHERE project_slug=? AND dedupe_key=? AND state_category IN ('open','active')", input.project, target.dedupe_key)) fail("INVALID", "The project already has an open item like this one. Merge them instead");
         run("UPDATE item SET project_slug=?, number=?, sort_due_at=? WHERE id=?", input.project, number, now(), target.id);
         run("UPDATE tracker_note SET told_at=COALESCE(told_at,?) WHERE key=?", now(), `unplaced:${target.id}`);
+        // the question "which project?" is answered by this very write: only that hold goes, any other question the item is held for stays
+        run("UPDATE item SET held=NULL WHERE id=? AND json_extract(held,'$.reason')='no-project'", target.id);
         event(target.id, "project-set", actor, { project: input.project });
       }
       if (input.priority !== undefined) {
@@ -685,9 +683,7 @@ export function createTrackerEngine({
       const owner = input.owner == null ? null : oneLine(input.owner, 100);
       if (input.owner !== undefined && owner !== (target.owner ?? null)) {
         run("UPDATE item SET owner=? WHERE id=?", owner, target.id);
-        const label = openLabels(target.id)[0]?.name ?? null;
-        event(target.id, "owner-set", actor, { owner, from: target.owner ?? null, label });
-        if (caller.kind === "you" && target.owner != null && owner != null && label != null && target.project_slug != null) ownerMove = { project: target.project_slug, label, from: target.owner, to: owner };
+        event(target.id, "owner-set", actor, { owner });
       }
       if (input.mergeInto !== undefined) {
         const into = find({ ...caller, kind: "system" }, input.mergeInto, { input: { project: target.project_slug }, mutate: false });
@@ -714,25 +710,6 @@ export function createTrackerEngine({
       } else if (input.ask) hold(target.id, input.ask.reason, input.ask.text, actor);
       return { ok: true, item: view(itemRow(target.id)) };
     });
-    if (ownerMove) await proposeOwnerPreference(ownerMove);
-    return result;
-  }
-
-  /**
-   * The user moved an item's owner from A to B. The second time they make the same move in a project for items marked the same way (within 30
-   * days), the agent that sorts there is offered a learned preference (the existing learning level releases it; Undo is on its card). It never
-   * fails the user's change: a refusal or an error is reported in the log, not to the user, since nothing they asked for depends on it.
-   */
-  async function proposeOwnerPreference({ project, label, from, to }) {
-    const n = Number(get(`SELECT COUNT(*) AS n FROM item_event e JOIN item i ON i.id=e.item_id WHERE e.kind='owner-set' AND json_extract(e.actor,'$.kind')='you' AND i.project_slug=?
-      AND json_extract(e.data,'$.from')=? AND json_extract(e.data,'$.owner')=? AND json_extract(e.data,'$.label')=? AND e.at>=?`, project, from, to, label, now() - OWNER_MOVE_WINDOW_MS).n);
-    if (n !== OWNER_MOVES_FOR_PREFERENCE) return;
-    const sorter = dutyAgent(project, "sort");
-    if (!sorter) return; // Manta sorts here, and the lead learns no preferences
-    try {
-      const out = await learnOwnerMove({ project, label, from, to, sorter });
-      if (out && out.ok === false && out.error) log.warn?.(`[tracker] the owner preference wasn't learned: ${out.error}`);
-    } catch (e) { log.warn?.(`[tracker] proposing an owner preference failed: ${e?.message ?? e}`); }
   }
 
   // ---------------------------------------------------------------------------------------------------------------------------
@@ -1238,7 +1215,17 @@ export function createTrackerEngine({
     const itemOfJob = {};
     for (const r of all(`SELECT d.job_id AS job, i.number AS number, i.title AS title FROM dispatch d JOIN item i ON i.id=d.item_id WHERE d.state IN ('claimed','launched') AND i.state_category IN ('open','active') AND i.project_slug IS NOT NULL
       UNION SELECT l.ref, i.number, i.title FROM item_link l JOIN item i ON i.id=l.item_id WHERE l.kind='job' AND i.state_category IN ('open','active') AND i.project_slug IS NOT NULL`)) itemOfJob[r.job] = { number: r.number, title: r.title };
-    const waits = all("SELECT * FROM item WHERE state_category IN ('open','active') AND held IS NOT NULL ORDER BY json_extract(held,'$.since')").map((i) => {
+    // Items nobody can take are each held, but the user is asked once per project and marker: the oldest of them speaks for the others (every
+    // item keeps its own hold; answering it or the marker's handler coming back releases them one by one as before).
+    const seenNoHandler = new Set();
+    const waits = all("SELECT * FROM item WHERE state_category IN ('open','active') AND held IS NOT NULL ORDER BY json_extract(held,'$.since'), id").filter((i) => {
+      const held = parse(i.held);
+      if (held.reason !== "no-handler") return true;
+      const key = `${i.project_slug ?? ""}|${normalise(held.subject ?? "")}`;
+      if (seenNoHandler.has(key)) return false;
+      seenNoHandler.add(key);
+      return true;
+    }).map((i) => {
       const held = parse(i.held);
       const progress = get("SELECT MAX(at) AS at FROM item_event WHERE item_id=? AND kind IN ('created','label-added','label-removed','state-set','owner-set','work-started','work-ended','code-version','handler-report')", i.id)?.at ?? null;
       return { itemId: i.id, number: i.project_slug ? i.number : null, project: i.project_slug, title: i.title, reason: held.reason, text: SCREEN_WORDED.has(held.reason) ? "" : held.text ?? "", since: held.since, ...(held.subject ? { subject: held.subject } : {}), ...(held.agent ? { agents: [held.agent] } : {}), ...(held.reason === "stuck" && progress != null ? { progressAt: progress } : {}) };
