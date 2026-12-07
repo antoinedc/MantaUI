@@ -1400,7 +1400,7 @@ async function startsInFolder(directory, { gitRun }) {
 // original repository directory), which returns `{ refusal }`.
 async function prepareWorktree({ input, name, parentDirectory }, deps) {
   const { gitAddWorktree, gitRun } = deps;
-  if (await startsInFolder(parentDirectory, deps)) return { worktree: null, branch: null, baseSha: null, cwd: parentDirectory };
+  if (await startsInFolder(parentDirectory, deps)) return { worktree: null, branch: null, baseSha: null, cwd: parentDirectory, startedBare: true };
   let worktree = null;
   let branch = null;
   let baseSha = null;
@@ -1872,9 +1872,11 @@ async function countFilesChanged(job, deps) {
 // The commit the job's branch is at when its round ends (the learner reads what the user committed AFTER it, Architect v2 §5.1). null when
 // there is no worktree or git can't say; only a real commit id is kept.
 async function readEndHead(job, deps) {
-  if (!job.worktree || typeof deps.gitRun !== "function") return null;
+  // the worktree's head; for a task that began in a folder with no commit, that folder's head (its first commit)
+  const directory = job.worktree ?? (job.startedBare ? job.executionDirectory ?? job.parentDirectory : null);
+  if (!directory || typeof deps.gitRun !== "function") return null;
   try {
-    const out = await deps.gitRun(["-C", job.worktree, "rev-parse", "HEAD"]);
+    const out = await deps.gitRun(["-C", directory, "rev-parse", "HEAD"]);
     const sha = String(out?.stdout ?? "").trim();
     return /^[0-9a-f]{40}$/.test(sha) ? sha : null;
   } catch {
@@ -5359,7 +5361,7 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       ? { worktree: null, branch: null, baseSha: null, cwd: parentDirectory }
       : await prepareWorktree({ input, name, parentDirectory }, deps);
     if (wt.refusal) return wt.refusal;
-    const { worktree, branch, baseSha } = wt;
+    const { worktree, branch, baseSha, startedBare } = wt;
     // an editing task never runs under Manta's own folders: in its worktree, or in the folder itself when it has no worktree
     const editsIn = worktree ?? (readOnly ? null : parentDirectory);
     if (specialist && editsIn && isInsideMantaFolders(resolvePath(editsIn), home)) {
@@ -5445,6 +5447,8 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       worktree,
       branch,
       baseSha,
+      // the task works in a folder that had no commit to branch from: its first commit is its code version (`endHead`)
+      ...(startedBare ? { startedBare: true } : {}),
       origin: "delegate",
       link: input?.link ?? null,
       actor: input?.actor ?? "user",
@@ -6750,7 +6754,8 @@ export function createDelegateEngine(baseDeps) {
     let resolvedTools = tools;
     if (!trustMode && tools.length > 0) {
       const approval = approvals.create({
-        parentSessionID: input.parentSessionID,
+        // the card shows in the chat the user is looking at: a task started for a hidden conversation names the visible chat to ask in
+        parentSessionID: input.approvalSessionID ?? input.parentSessionID,
         name: deriveName(input.prompt),
         prompt: input.prompt,
         tools,

@@ -2658,6 +2658,8 @@ const readProjectBriefing = async (slug) => {
 const agentsEngine = createAgentsEngine({
   handoffClusters,
   isUserAuthored: createKnowledgeIsUserAuthored(promptOrigins), // the tracker's "you" caller: this turn answers a message a person typed
+  backgroundGate: backgroundBudget, // agent-only work the tracker starts waits when the background budget says no
+  trackerLink: (link) => trackerEngine.linkWork(link), // a handoff that names an item is linked to it (the engine is built further down)
   checkupSummaries,
   projectOverview: readProjectBriefing,
   requestDelivery: requestDeliveryBridge,
@@ -2891,15 +2893,11 @@ const trackerEngine = createTrackerEngine({
   jobById: async (id) => ((await delegateEngine.loadRecordsStrict()) ?? []).find((j) => j.id === id) ?? null,
   ask: (prompt) => trackerAsk(prompt),
   isInfrastructureEnd: (job) => job?.endReason === "stalled" || job?.endReason === "time-limit" || job?.error === LOST_RUN_MESSAGE,
-  // every code version of an item is in the project's default branch (a git failure reads as "not yet", never as landed)
-  landed: async (project, shas) => {
-    const folder = await trackerHost.folderOf(project);
-    const head = (await gitRun(["-C", folder, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"]).catch(() => null))?.stdout?.trim() || "origin/main";
-    for (const sha of shas) {
-      try { await gitRun(["-C", folder, "merge-base", "--is-ancestor", sha, head]); } catch { return false; }
-    }
-    return shas.length > 0;
-  },
+  // the check Fleet uses for a task's branch (squash merges included); the user's own setting for merging decides what work only Manta handles does
+  landed: trackerHost.landed,
+  mantaDecision: trackerHost.mantaDecision,
+  // an agent-only task's real usage is booked on the background budget (work a person is behind follows ordinary admission and is not)
+  chargeBackground: (job) => backgroundBudget.record({ workType: "agent-trial", model: job.launch?.model ?? null, usage: job.jobProgress?.usage?.tokens, ...(typeof job.jobProgress?.usage?.costUsd === "number" ? { usd: job.jobProgress.usage.costUsd } : {}), inLedger: true }),
   onChange: requestHint,
   log: console,
 });

@@ -163,9 +163,10 @@ export const tools: ToolDef[] = [
           "Optional: where the task runs, the project's id from agent_projects (not its name). Empty: the project of this chat. " +
             "Required in your own conversation, which has no project. A fix round (continueJob) stays in its task's project.",
         ),
+        item: str("Optional: a tracker item (its id or #number) this task is for. The task is linked to it; the handoff starts whatever the tracker's state."),
         ...requestFields(),
       },
-      ["continueJob", "model", "project", ...requestOptional],
+      ["continueJob", "model", "project", "item", ...requestOptional],
     ),
     async execute(args, context) {
       let res: any;
@@ -180,6 +181,7 @@ export const tools: ToolDef[] = [
           ...(args.continueJob ? { continueJob: args.continueJob } : {}),
           ...(args.model ? { model: args.model } : {}),
           ...(args.project ? { project: args.project } : {}),
+          ...(args.item ? { item: args.item } : {}),
           ...requestArgs(args),
         });
       } catch (e: any) {

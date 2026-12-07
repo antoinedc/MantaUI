@@ -339,7 +339,7 @@ describe("agent_handoff tool", () => {
 
   test("registered with the pinned input: agent, title, brief required; continuation, model, project and request binding optional and LAST", () => {
     assert.ok(tool);
-    assert.deepEqual(Object.keys(tool.input.properties), ["agent", "title", "brief", "continueJob", "model", "project", "source", "requestId", "requestRevision", "inputEvidenceIds", "resumeOperationId"]);
+    assert.deepEqual(Object.keys(tool.input.properties), ["agent", "title", "brief", "continueJob", "model", "project", "item", "source", "requestId", "requestRevision", "inputEvidenceIds", "resumeOperationId"]);
     assert.deepEqual([...tool.input.required].sort(), ["agent", "brief", "title"]);
     assert.equal(tool.input.additionalProperties, false);
     assert.match(tool.description, /Hand a piece of real work to one of your team's agents/);
