@@ -14,7 +14,7 @@
 
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Ban, Check, MessageSquare } from "lucide-react";
-import type { AgentChange, AgentProfile as Profile } from "../../shared/types";
+import type { AgentChange, AgentProfile as Profile, AgentTrackerLine } from "../../shared/types";
 import { AgentBadge } from "../AgentBadge";
 import { Button } from "../Button";
 import { PageColumn } from "../RoutinesParts";
@@ -33,6 +33,7 @@ import { useAgentConversations } from "./useAgentConversations";
 import { useAgentsRead, type AgentsRead } from "./useAgentsRead";
 import { newConversation } from "./conversationActions";
 import { openChatWindow } from "./useOpenTask";
+import { trackerLineText } from "./trackerView";
 
 const TAB_CLASS =
   "relative flex-none whitespace-nowrap py-2 text-text-faint hover:text-text aria-selected:text-text aria-selected:font-medium " +
@@ -67,6 +68,17 @@ function UseLine({ label, icon, text, empty }: { label: string; icon: ReactNode;
       </h2>
       {text ? <p className="m-0 break-words text-body text-text">{text}</p> : <p className="m-0 text-label text-text-faint">{empty}</p>}
     </div>
+  );
+}
+
+/** "In the tracker: sorts new items and chases stuck ones in Ronda." under the description (docs/screens/tracker/design.md §4); nothing when the agent does nothing there. */
+function TrackerLine({ line }: { line: AgentTrackerLine | undefined }) {
+  const said = trackerLineText(line);
+  if (!said) return null;
+  return (
+    <p data-testid="profile-tracker" title={said.full ?? undefined} className="m-0 mt-2 max-w-[68ch] text-label leading-[1.45] text-text-muted">
+      {said.text}
+    </p>
   );
 }
 
@@ -190,6 +202,7 @@ export function AgentProfile({
             </div>
           )}
           <p className="m-0 mt-3 max-w-[68ch] text-prose text-text">{info.description}</p>
+          {!info.error && <TrackerLine line={p.tracker} />}
         </div>
         {!info.error && (
           <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">

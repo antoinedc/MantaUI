@@ -22,8 +22,9 @@ function ItemLine({ task }: { task: FleetTask }) {
   if (!line) return null;
   return (
     <p data-testid="fleet-task-item" className="m-0 mt-1 flex min-w-0 gap-1 text-meta leading-[1.45] text-text-muted">
-      <span className="shrink-0">For</span>
-      <span className="shrink-0 font-medium tabular-nums text-text">#{line.number}</span>
+      <span className="shrink-0">
+        For <span className="font-medium tabular-nums text-text">#{line.number}</span>
+      </span>
       {line.title && (
         <>
           <span aria-hidden="true" className="shrink-0">·</span>

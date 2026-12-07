@@ -385,4 +385,29 @@ describe("AgentProfile", () => {
       expect((api.calls.agentsHistory ?? []).length).toBeGreaterThan(1);
     });
   });
+
+  describe("the work tracker's line", () => {
+    it("says what the agent does there, under the description, as plain sentences with project names", async () => {
+      await open({ agentsProfile: () => Promise.resolve(profile({ tracker: { sort: ["Ronda"], chase: ["Ronda"], handle: [{ label: "needs build", projects: ["Ronda", "MantaUI"] }] } })) });
+      const line = q('[data-testid="profile-tracker"]')!;
+      expect(line.textContent).toBe("In the tracker: sorts new items and chases stuck ones in Ronda; takes items marked “needs build” in Ronda and MantaUI.");
+      const desc = q('[data-testid="profile-header"] p')!;
+      expect(desc.textContent).toBe("Technical SEO and visibility in AI search.");
+      expect(desc.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(line.textContent).not.toMatch(/\b(label|duty|workflow|category|config)\b/i);
+    });
+    it("a long list of projects is cut and the whole list is in its tooltip", async () => {
+      await open({ agentsProfile: () => Promise.resolve(profile({ tracker: { sort: ["MantaUI", "Capo", "Ronda", "Leasebot"], chase: [], handle: [] } })) });
+      const line = q('[data-testid="profile-tracker"]')!;
+      expect(line.textContent).toBe("In the tracker: sorts new items in MantaUI, Capo and 2 more.");
+      expect(line.getAttribute("title")).toBe("MantaUI, Capo, Ronda and Leasebot");
+    });
+    it("nothing is drawn for an agent with no tracker work, an empty one, or an older box", async () => {
+      await open({ agentsProfile: () => Promise.resolve(profile({ tracker: undefined })) });
+      expect(q('[data-testid="profile-tracker"]')).toBeNull();
+      h!.unmount();
+      await open({ agentsProfile: () => Promise.resolve(profile({ tracker: { sort: [], chase: [], handle: [] } })) });
+      expect(q('[data-testid="profile-tracker"]')).toBeNull();
+    });
+  });
 });
