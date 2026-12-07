@@ -421,10 +421,10 @@ describe("agent_change tool", () => {
     assert.deepEqual(tool.input.properties.action.enum, ["create", "update"]);
     const d = tool.input.properties.draft;
     assert.equal(d.additionalProperties, false);
-    assert.deepEqual(Object.keys(d.properties), ["name", "description", "isolation", "instructions", "useWhen", "notFor", "model", "color", "sources"]);
+    assert.deepEqual(Object.keys(d.properties), ["name", "description", "isolation", "instructions", "useWhen", "notFor", "model", "color", "trackerDuties", "sources"]);
     assert.equal(d.required, undefined, "an update names only the fields that change");
     assert.deepEqual(d.properties.isolation.enum, ["worktree", "none"]);
-    for (const k of ["useWhen", "notFor", "model", "color"]) assert.deepEqual(d.properties[k].type, ["string", "null"]);
+    for (const k of ["useWhen", "notFor", "model", "color", "trackerDuties"]) assert.deepEqual(d.properties[k].type, ["string", "null"]);
     assert.match(tool.description, /only in a chat you lead/);
     // Phase 5A (§4.7): a new agent or a substantial rework goes to the Architect; this tool is for small dictated edits
     assert.match(tool.description, /For a new agent \(even one the user fully specified\) or a substantial rework, write the charter yourself from the request/);
@@ -551,7 +551,7 @@ describe("agent_propose tool (Phase 5A)", () => {
     assert.equal(tool.input.additionalProperties, false);
     const d = tool.input.properties.draft;
     assert.equal(d.additionalProperties, false);
-    assert.deepEqual(Object.keys(d.properties), ["name", "description", "isolation", "instructions", "useWhen", "notFor", "model", "color", "skills", "brief"]);
+    assert.deepEqual(Object.keys(d.properties), ["name", "description", "isolation", "instructions", "useWhen", "notFor", "model", "color", "trackerDuties", "skills", "brief"]);
     const ev = tool.input.properties.evidence.items;
     assert.deepEqual(Object.keys(ev.properties), ["sourceId", "quote", "claim"]);
     assert.deepEqual(ev.required, ["sourceId", "quote", "claim"]);
@@ -741,7 +741,7 @@ describe("trial tools (Architect v2 Stage 1)", () => {
     assert.deepEqual(c.required, ["name", "task", "expect", "checks"]);
     assert.deepEqual(c.properties.expect.enum, ["does", "declines"]);
     assert.equal(c.additionalProperties, false);
-    assert.deepEqual(Object.keys(trial.input.properties.draft.properties), ["name", "description", "isolation", "instructions", "useWhen", "notFor", "model", "color", "skills", "brief"], "no sources; skills and the project brief come with the draft");
+    assert.deepEqual(Object.keys(trial.input.properties.draft.properties), ["name", "description", "isolation", "instructions", "useWhen", "notFor", "model", "color", "trackerDuties", "skills", "brief"], "no sources; skills and the project brief come with the draft");
     assert.deepEqual(Object.keys(wait.input.properties), ["trialId"]);
     assert.deepEqual(wait.input.required, ["trialId"]);
     assert.deepEqual(Object.keys(read.input.properties), ["trialId", "case", "offset"]);
