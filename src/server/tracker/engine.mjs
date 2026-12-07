@@ -18,6 +18,7 @@ export const FILE_CAP_PER_JOB = 3;
 export const FILE_CAP_PER_PROJECT_DAY = 30;
 export const LABEL_REPEAT_LIMIT = 3; // the third time the same label would be added on one item, it is held instead
 export const CHASES_BEFORE_STUCK = 2;
+export const DAY_MS = 24 * HOUR;
 const BACKOFF_MAX_MS = 10 * 60_000;
 const BATCH_RETRY_MS = 30 * 60_000;
 const STALLED_RETRY_MS = 30_000;
@@ -34,6 +35,8 @@ const oneLine = (text, max) => String(text ?? "").replace(/\s+/g, " ").trim().sl
 const normalise = (text) => String(text ?? "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 const sameName = (a, b) => normalise(a) === normalise(b);
 const day = (ms) => new Date(ms).toISOString().slice(0, 10);
+const DUTY_WORDS = Object.freeze({ sort: "sort new items", chase: "chase stuck items" });
+const isClosed = (i) => i.state_category === "done" || i.state_category === "dropped";
 
 const noopLog = { warn: () => {} };
 
@@ -111,8 +114,10 @@ export function createTrackerEngine({
   }
   // who did it, with the verified facts the box holds about the call (the message a person typed, the assistant that answered it)
   const actorOf = (caller) => ({ kind: caller.kind, id: caller.id ?? caller.filerId ?? caller.jobId ?? null, ...(caller.jobId ? { jobId: caller.jobId } : {}), ...(caller.capKey ? { capKey: caller.capKey } : {}), ...(caller.sourceMessageId ? { sourceMessageId: caller.sourceMessageId } : {}), ...(caller.principal ? { principal: caller.principal } : {}) });
-  function hold(itemId, reason, text, actor, cause = null) {
-    const held = { reason, text: oneLine(text, 300), since: now() };
+  // `extra`: `{ labelId, round }` when the hold is about that label's round (only its answer handles that label); `subject`: the label or agent the
+  // question names (what a screen needs to word it)
+  function hold(itemId, reason, text, actor, cause = null, extra = null) {
+    const held = { reason, text: oneLine(text, 300), since: now(), ...(extra ?? {}) };
     run("UPDATE item SET held=? WHERE id=?", json(held), itemId);
     return event(itemId, "held", actor, held, cause);
   }
@@ -164,9 +169,14 @@ export function createTrackerEngine({
     }
     let caps;
     try { caps = (await capabilities(project)) ?? []; } catch (e) { log.warn?.(`[tracker] couldn't read the team of ${project}: ${e?.message ?? e}`); return false; }
+    // An agent that declares nothing is read from its description: a label the box's setup names, written there as a phrase, is one it can handle.
+    // (Only that: a description is prose, and "sort" or "chase" in it says nothing about the tracker.)
+    const setupLabels = setup.labels;
+    const fromDescription = (text) => { const t = ` ${normalise(text)} `; return setupLabels.filter((l) => t.includes(` ${normalise(l.name)} `)).map((l) => `handle ${l.name}`); };
+    caps = caps.map((c) => ((c.duties ?? []).length ? c : { ...c, duties: fromDescription(c.description) }));
     const unseated = [];
-    for (const row of all("SELECT rowid AS r, agent_slug FROM duty WHERE project_slug=?", project)) {
-      try { if ((await hasSeat(project, row.agent_slug)) !== true) unseated.push(row.r); } catch (e) { log.warn?.(`[tracker] couldn't check ${row.agent_slug}'s seat: ${e?.message ?? e}`); }
+    for (const row of all("SELECT rowid AS r, agent_slug, duty, label_id FROM duty WHERE project_slug=? AND agent_slug<>'manta'", project)) {
+      try { if ((await hasSeat(project, row.agent_slug)) !== true) unseated.push(row); } catch (e) { log.warn?.(`[tracker] couldn't check ${row.agent_slug}'s seat: ${e?.message ?? e}`); }
     }
     const setupOf = (n) => setup.labels.find((l) => sameName(l.name, n));
     const offered = new Map(); // normalised name → { name, handlers }
@@ -202,11 +212,22 @@ export function createTrackerEngine({
           changed = true;
         }
       }
-      for (const r of unseated) { run("DELETE FROM duty WHERE rowid=?", r); changed = true; }
+      for (const r of unseated) {
+        run("DELETE FROM duty WHERE rowid=?", r.r);
+        changed = true;
+        // its work goes back to Manta (sorting and chasing) or to whoever else can take the label: said once, in the project's next chat
+        const what = r.label_id ? `items marked "${labelRow(r.label_id)?.name ?? "?"}"` : DUTY_WORDS[r.duty] ?? r.duty;
+        queueNote(project, `removed:${r.agent_slug}:${r.duty}:${r.label_id ?? ""}:${now()}`, "removed", `@${r.agent_slug} is no longer on this project, so ${what} ${r.label_id ? "has no one chosen for it now" : "goes back to you (Manta)"}.`);
+      }
       for (const duty of ["sort", "chase"]) {
         if (get("SELECT 1 AS x FROM duty WHERE project_slug=? AND duty=? AND label_id IS NULL", project, duty)) continue;
         const claimants = caps.filter((c) => (c.duties ?? []).some((d) => normalise(d) === duty));
         if (claimants.length === 1) { run("INSERT INTO duty(project_slug,duty,label_id,agent_slug) VALUES (?,?,NULL,?)", project, duty, claimants[0].slug); changed = true; }
+        else if (claimants.length > 1) {
+          // two can take it and nobody chose: Manta does it until the user says (asked once per pair; a day with no chat makes it a question on Needs you)
+          const slugs = claimants.map((c) => c.slug).sort();
+          queueNote(project, `conflict:${duty}:${slugs.join(",")}`, "conflict", `${slugs.map((x) => `@${x}`).join(" and ")} can both ${DUTY_WORDS[duty]} in this project, so you (Manta) do it until the user chooses. Ask the user, in that one line, which of them should; when they answer, call tracker_duty.`, { duty, agents: slugs });
+        }
       }
       return changed;
     });
@@ -215,7 +236,39 @@ export function createTrackerEngine({
   /** A project's first use: it is set up from the box's setup and its team (a project that has labels already is left to `reconcileDuties`). */
   async function ensureProject(project) {
     if (get("SELECT 1 AS x FROM label WHERE project_slug=? LIMIT 1", project)) return false;
-    return configureProject(project, { seatFirst: true });
+    const done = await configureProject(project, { seatFirst: true });
+    if (done !== false) queueNote(project, `readback:${project}`, "readback", readbackText(project));
+    return done;
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------------------
+  // one-line notes: what Manta says to the user, once, at the start of its next reply in a chat of the project
+  // ---------------------------------------------------------------------------------------------------------------------------
+  /** Queued once per key (a repeat is ignored). `project` '' is for every chat (an item with no project). */
+  function queueNote(project, key, kind, text, data = {}) {
+    run("INSERT OR IGNORE INTO tracker_note(project_slug,key,kind,text,data,at) VALUES (?,?,?,?,?,?)", project, key, kind, text, json(data), now());
+  }
+  /** Who holds each duty in a project, as facts for the read-back line. */
+  function readbackText(project) {
+    const who = (slug) => (slug ? `@${slug}` : "you (Manta)");
+    const handles = labelsOfProject(project).map((l) => {
+      const named = get("SELECT agent_slug FROM duty WHERE project_slug=? AND duty='handle' AND label_id=?", project, l.id)?.agent_slug ?? parse(l.handlers).find((x) => x !== "manta") ?? null;
+      return `items marked "${l.name}" go to ${who(named)}`;
+    });
+    return `The tracker is now set up for this project. New items are sorted by ${who(dutyAgent(project, "sort"))} and stuck ones chased by ${who(dutyAgent(project, "chase"))}${handles.length ? `; ${handles.join("; ")}` : "; no item markers are set up yet"}. The user can change any of this by telling you.`;
+  }
+  const NOTE_HEAD = "Tracker notes for this chat. Say each to the user as one plain line at the start of your next reply, then carry on. Call things \"items marked X\" and never use the words label, duty or workflow with the user.";
+  /**
+   * The notes waiting for a chat of `project` (and any chat, for an item with no project), as one block for Manta's instructions; each is
+   * marked told as it is handed over. null when nothing waits.
+   */
+  function takeNotes(project) {
+    const rows = all("SELECT project_slug, key, text FROM tracker_note WHERE told_at IS NULL AND (project_slug=? OR project_slug='') ORDER BY at, rowid LIMIT 5", project ?? "");
+    if (!rows.length) return null;
+    const t = now();
+    h.tx(() => { for (const r of rows) run("UPDATE tracker_note SET told_at=? WHERE project_slug=? AND key=? AND told_at IS NULL", t, r.project_slug, r.key); });
+    wrote({ kick: false });
+    return [NOTE_HEAD, ...rows.map((r) => `- ${r.text.replaceAll("{project}", project ?? "")}`)].join("\n");
   }
 
   /** Every pass: each project with labels or items follows its team and the setup (new declarations add labels; a leaver's duty returns to Manta). */
@@ -244,6 +297,49 @@ export function createTrackerEngine({
     return named.find((s) => s !== "manta" && seats[s]) ?? null;
   }
 
+  /**
+   * The user's words, through Manta: who does a project's `sort`, `chase` or one label's handling. One project only (the row is that project's),
+   * to an agent seated in it, or back to Manta for sorting and chasing. It never seats anyone: an agent without a seat can't be given a duty, and
+   * a seat the user removed stays removed. The row is kept as the user set it: a pass that follows the team (`configureProject`) leaves a duty that
+   * has a row alone, and drops it only when its agent leaves the project.
+   */
+  async function duty(caller, input = {}) {
+    need(caller, "set-duty");
+    const kind = input.duty;
+    if (!["sort", "chase", "handle"].includes(kind)) fail("INVALID", "duty is sort, chase or handle");
+    const project = input.project ?? caller.project ?? null;
+    if (!project) fail("INVALID", "Name the project: its id");
+    const assignee = oneLine(input.agent, 80);
+    if (!assignee) fail("INVALID", "Name the agent (its slug), or manta to take sorting or chasing back");
+    if (assignee === "manta" && kind === "handle") fail("INVALID", "A label is handled by an agent seated in the project; Manta can only hold sorting and chasing");
+    if (kind === "handle" && !oneLine(input.label, 80)) fail("INVALID", "Name the label whose handler changes");
+    await ensureProject(project);
+    if (assignee !== "manta") {
+      let seated = false;
+      try { seated = (await hasSeat(project, assignee)) === true; } catch (e) {
+        log.warn?.(`[tracker] couldn't check ${assignee}'s seat: ${e?.message ?? e}`);
+        fail("UNAVAILABLE", "The tracker couldn't check that agent's seat. Try again in a moment", 503);
+      }
+      if (!seated) fail("NO_HANDLER", `@${assignee} has no seat in this project, so it can't be given this. Seat it in the project first, or pick an agent that is there`, 409);
+    }
+    return transact(() => {
+      let labelId = null;
+      if (kind === "handle") {
+        const known = labelsOfProject(project);
+        const l = known.find((x) => sameName(x.name, input.label));
+        if (!l) fail("INVALID", `No label "${oneLine(input.label, 80)}" in this project. Labels: ${known.map((x) => x.name).join(", ") || "none"}`);
+        labelId = l.id;
+      }
+      const before = get("SELECT agent_slug FROM duty WHERE project_slug=? AND duty=? AND COALESCE(label_id,'')=?", project, kind, labelId ?? "")?.agent_slug ?? null;
+      if (!run("UPDATE duty SET agent_slug=? WHERE project_slug=? AND duty=? AND COALESCE(label_id,'')=?", assignee, project, kind, labelId ?? "").changes) {
+        run("INSERT INTO duty(project_slug,duty,label_id,agent_slug) VALUES (?,?,?,?)", project, kind, labelId, assignee);
+      }
+      // a conflict the user just settled is over, whether or not anyone was told
+      if (!labelId) run("UPDATE tracker_note SET told_at=? WHERE project_slug=? AND kind='conflict' AND json_extract(data,'$.duty')=? AND told_at IS NULL", now(), project, kind);
+      return { ok: true, project, duty: kind, ...(labelId ? { label: labelRow(labelId).name } : {}), agent: assignee, changed: before !== assignee, ...(before ? { before } : {}) };
+    });
+  }
+
   // ---------------------------------------------------------------------------------------------------------------------------
   // labels (inside a transaction)
   // ---------------------------------------------------------------------------------------------------------------------------
@@ -262,21 +358,21 @@ export function createTrackerEngine({
     }
     const round = Number(get("SELECT COALESCE(MAX(round),0)+1 AS n FROM item_label WHERE item_id=? AND label_id=?", i.id, label.id).n);
     if (round >= LABEL_REPEAT_LIMIT) {
-      hold(i.id, "label-repeat", `"${label.name}" came back a third time on #${i.number}`, actor, cause);
+      hold(i.id, "label-repeat", `"${label.name}" came back a third time on #${i.number}`, actor, cause, { subject: label.name });
       return { status: "held" };
     }
     const handler = handlerOf(label, seats ?? {});
     if (handler === null && !soft) fail("NO_HANDLER", `Nobody on this project can take "${label.name}" yet. Pick another label or ask the user to set one up`, 409);
     run("INSERT INTO item_label(item_id,label_id,round,added_at,note) VALUES (?,?,?,?,?)", i.id, label.id, round, now(), note);
     const seq = event(i.id, "label-added", actor, { label: label.name, round, note }, cause);
-    if (handler === null) { hold(i.id, "no-handler", `Nobody can take "${label.name}" on #${i.number}`, actor, seq); return { status: "no-handler" }; }
+    if (handler === null) { hold(i.id, "no-handler", `Nobody can take "${label.name}" on #${i.number}`, actor, seq, { subject: label.name }); return { status: "no-handler" }; }
     if (handler === "manta") {
       // Work only Manta handles goes through the user's own setting; the tracker never merges. Auto or tell: Manta is asked, in the project's own
       // chat, to act as the settings allow (a durable row the dispatcher posts, so it is made once and retried). Ask or never (or unreadable
       // settings): the item waits on the user. Either way the label is closed by whoever acts (Manta on that message, or the user's answer).
       const mode = seats?.__manta;
       if ((mode === "auto" || mode === "tell") && postToManta) queueLaunch(i, label, round, "manta", note);
-      else hold(i.id, "user-visible", mode === "never" ? `"${label.name}" on #${i.number} waits for you: merging is set to never, so Manta won't do it` : `"${label.name}" on #${i.number} is waiting on your OK`, actor, seq);
+      else hold(i.id, "user-visible", mode === "never" ? `"${label.name}" on #${i.number} waits for you: merging is set to never, so Manta won't do it` : `"${label.name}" on #${i.number} is waiting on your OK`, actor, seq, { labelId: label.id, round, subject: label.name });
       return { status: "added" };
     }
     queueLaunch(i, label, round, handler, note);
@@ -306,6 +402,8 @@ export function createTrackerEngine({
   /** A code version the item's work left: recorded, then the project's code-version rules run (close one label, add another). */
   function recordCodeVersion(i, commitSha, actor, extra, seats, episode) {
     const seq = event(i.id, "code-version", actor, { commitSha, ...extra });
+    // an item dropped or finished while its handler was winding down keeps the version as a fact, but no next step is added to a closed item
+    if (isClosed(itemRow(i.id))) return seq;
     const system = { kind: "system", id: "code-version-rule" };
     for (const rule of all("SELECT * FROM label_rule WHERE project_slug=? AND kind='code-version'", i.project_slug)) {
       // The rule belongs to the episode whose work made the version. Still open at that round: close it and add the next. Already closed by
@@ -428,6 +526,8 @@ export function createTrackerEngine({
       if (caller.jobId) run("INSERT OR IGNORE INTO item_link(item_id,kind,ref) VALUES (?,'job',?)", id, caller.jobId);
       if (caller.runId) run("INSERT OR IGNORE INTO item_link(item_id,kind,ref) VALUES (?,'routine-run',?)", id, caller.runId);
       event(id, "created", actor, { title, why, suggested, parent: input.parent ?? null, notBefore: input.notBefore ?? null, ...(project == null ? { unplaced: true } : {}) });
+      // an item with no project: Manta places it (or asks) in whatever chat it is next in
+      if (project == null) queueNote("", `unplaced:${id}`, "unplaced", `An item has no project: "${oneLine(title, 100)}" (item ${id}). If it plainly belongs to this chat's project, place it yourself with tracker_set (item "${id}", project "{project}"); if you can't tell, ask the user in one line which project it is for.`, { itemId: id });
       return { ok: true, deduped: false, item: view(itemRow(id)) };
     });
   }
@@ -570,6 +670,9 @@ export function createTrackerEngine({
         const number = Number(get("SELECT COALESCE(MAX(number),0)+1 AS n FROM item WHERE project_slug=?", input.project).n);
         if (get("SELECT 1 AS x FROM item WHERE project_slug=? AND dedupe_key=? AND state_category IN ('open','active')", input.project, target.dedupe_key)) fail("INVALID", "The project already has an open item like this one. Merge them instead");
         run("UPDATE item SET project_slug=?, number=?, sort_due_at=? WHERE id=?", input.project, number, now(), target.id);
+        run("UPDATE tracker_note SET told_at=COALESCE(told_at,?) WHERE key=?", now(), `unplaced:${target.id}`);
+        // the question "which project?" is answered by this very write: only that hold goes, any other question the item is held for stays
+        run("UPDATE item SET held=NULL WHERE id=? AND json_extract(held,'$.reason')='no-project'", target.id);
         event(target.id, "project-set", actor, { project: input.project });
       }
       if (input.priority !== undefined) {
@@ -598,8 +701,12 @@ export function createTrackerEngine({
       if (input.ask === null) {
         run("UPDATE item SET held=NULL WHERE id=?", target.id);
         event(target.id, "answered", actor, {});
-        // the user's answer to a question about a label only Manta handles IS the handling of it: the label is closed (the work it waited on is theirs to have decided)
-        for (const l of openLabels(target.id)) if (handlerOf(labelRow(l.id), {}) === "manta") removeLabel(itemRow(target.id), labelRow(l.id), actor, { note: "answered by the user" });
+        // The user's answer to a question ABOUT a label only Manta handles IS the handling of it: that label is closed (the work it waited on is theirs
+        // to have decided). An answer to any other question (a scope question, a stall) leaves a Manta-only label and its pending ask alone.
+        const answered = target.held ? parse(target.held) : null;
+        for (const l of openLabels(target.id)) {
+          if (handlerOf(labelRow(l.id), {}) === "manta" && answered?.labelId === l.id && answered.round === l.round) removeLabel(itemRow(target.id), labelRow(l.id), actor, { note: "answered by the user" });
+        }
       } else if (input.ask) hold(target.id, input.ask.reason, input.ask.text, actor);
       return { ok: true, item: view(itemRow(target.id)) };
     });
@@ -756,7 +863,7 @@ export function createTrackerEngine({
       const mine = run("UPDATE dispatch SET state='ended' WHERE id=? AND state='claimed' AND job_id=?", d.id, claim.jobId).changes;
       if (!mine) return;
       if (out?.ok) event(i.id, "commented", actor, { text: `Asked Manta to act on "${lab.name}" in the project's chat` });
-      else hold(i.id, "user-visible", `"${lab.name}" on #${i.number} waits for you: no chat of this project is open for Manta to act in`, actor);
+      else hold(i.id, "user-visible", `"${lab.name}" on #${i.number} waits for you: no chat of this project is open for Manta to act in`, actor, null, { labelId: lab.id, round: d.round, subject: lab.name });
     });
     return { dispatchId: d.id, state: "ended", asked: !!out?.ok };
   }
@@ -832,8 +939,8 @@ export function createTrackerEngine({
       const stillOpen = open();
       if (stillOpen && relaunch) {
         run("UPDATE dispatch SET state='waiting', attempts=0, relaunched=1, next_at=?, claimed_at=NULL, job_id=?, session_id=?, message_id=?, completion_message_id=? WHERE id=?", now(), mint("job"), mint("ses"), mint("msg"), mint("msg"), d.id);
-      } else if (stillOpen && job.status === "done") {
-        hold(i.id, "no-next-label", `The handler of "${lab.name}" finished #${i.number} without saying what comes next`, actor, ended);
+      } else if (stillOpen && job.status === "done" && !isClosed(itemRow(i.id))) {
+        hold(i.id, "no-next-label", `The handler of "${lab.name}" finished #${i.number} without saying what comes next`, actor, ended, { agent: d.handler });
       }
       return { handled: true };
     });
@@ -876,7 +983,11 @@ export function createTrackerEngine({
   const batchBackoff = new Map(); // `${kind}:${project}` → retry time (memory only: the durable due markers stay)
   const sorterCaller = (slug) => ({ kind: "sorter", id: slug ?? "manta" });
   const chaserCaller = (slug) => ({ kind: "chaser", id: slug ?? "manta" });
-  const dutyAgent = (project, duty) => get("SELECT agent_slug FROM duty WHERE project_slug=? AND duty=? AND label_id IS NULL", project, duty)?.agent_slug ?? null;
+  // the agent that fills a project's `sort` or `chase`; null when Manta holds it (no row, or the user gave it back to Manta)
+  const dutyAgent = (project, duty) => {
+    const slug = get("SELECT agent_slug FROM duty WHERE project_slug=? AND duty=? AND label_id IS NULL", project, duty)?.agent_slug ?? null;
+    return slug === "manta" ? null : slug;
+  };
 
   // A model's or git's answer arrives later than the facts it was asked about. It is applied only if the item has had no event since it was
   // read (`seq` is the newest event of the item then); anything newer — an owner change, a hold, a drop, a new label, a new suggestion,
@@ -1074,12 +1185,87 @@ export function createTrackerEngine({
     return n;
   }
 
+  /** An item still without a project a day after it was filed is the user's to place: held, so it reaches Needs you. */
+  function escalateUnplaced() {
+    const old = all("SELECT * FROM item WHERE project_slug IS NULL AND state_category='open' AND held IS NULL AND created_at<=?", now() - DAY_MS);
+    if (!old.length) return 0;
+    transact(() => { for (const i of old) hold(i.id, "no-project", `#${i.number} has no project`, { kind: "system", id: "tracker" }); });
+    return old.length;
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------------------
+  // what Fleet, Needs you and the agent page read
+  // ---------------------------------------------------------------------------------------------------------------------------
+  /** Reasons whose sentence the screen words itself; the box's own text for them is left out of the wire so it isn't said twice. */
+  const SCREEN_WORDED = new Set(["no-handler", "label-repeat", "no-next-label", "stuck", "no-project", "duty-conflict"]);
+  /**
+   * The read the Fleet page needs: per project how many items are in progress and to do; the item a running task is for; every question the
+   * tracker holds for the user. Throws when the store can't be read (the caller then leaves the tracker out of the page).
+   */
+  function fleetView() {
+    const t = now();
+    const projects = {};
+    for (const r of all(`SELECT project_slug AS p, state_category AS s, COUNT(*) AS n FROM item WHERE project_slug IS NOT NULL AND state_category IN ('open','active') AND (not_before IS NULL OR not_before<=?) GROUP BY p, s`, t)) {
+      const e = (projects[r.p] ??= { open: 0, active: 0, dueFollowUps: 0 });
+      e[r.s] = Number(r.n);
+    }
+    for (const r of all("SELECT project_slug AS p, COUNT(*) AS n FROM item WHERE project_slug IS NOT NULL AND state_category='open' AND priority IS NULL AND parent_id IS NOT NULL AND not_before IS NOT NULL AND not_before<=? GROUP BY p", t)) {
+      (projects[r.p] ??= { open: 0, active: 0, dueFollowUps: 0 }).dueFollowUps = Number(r.n);
+    }
+    const itemOfJob = {};
+    for (const r of all(`SELECT d.job_id AS job, i.number AS number, i.title AS title FROM dispatch d JOIN item i ON i.id=d.item_id WHERE d.state IN ('claimed','launched') AND i.state_category IN ('open','active') AND i.project_slug IS NOT NULL
+      UNION SELECT l.ref, i.number, i.title FROM item_link l JOIN item i ON i.id=l.item_id WHERE l.kind='job' AND i.state_category IN ('open','active') AND i.project_slug IS NOT NULL`)) itemOfJob[r.job] = { number: r.number, title: r.title };
+    // Items nobody can take are each held, but the user is asked once per project and marker: the oldest of them speaks for the others (every
+    // item keeps its own hold; answering it or the marker's handler coming back releases them one by one as before).
+    const seenNoHandler = new Set();
+    const waits = all("SELECT * FROM item WHERE state_category IN ('open','active') AND held IS NOT NULL ORDER BY json_extract(held,'$.since'), id").filter((i) => {
+      const held = parse(i.held);
+      if (held.reason !== "no-handler") return true;
+      const key = `${i.project_slug ?? ""}|${normalise(held.subject ?? "")}`;
+      if (seenNoHandler.has(key)) return false;
+      seenNoHandler.add(key);
+      return true;
+    }).map((i) => {
+      const held = parse(i.held);
+      const progress = get("SELECT MAX(at) AS at FROM item_event WHERE item_id=? AND kind IN ('created','label-added','label-removed','state-set','owner-set','work-started','work-ended','code-version','handler-report')", i.id)?.at ?? null;
+      return { itemId: i.id, number: i.project_slug ? i.number : null, project: i.project_slug, title: i.title, reason: held.reason, text: SCREEN_WORDED.has(held.reason) ? "" : held.text ?? "", since: held.since, ...(held.subject ? { subject: held.subject } : {}), ...(held.agent ? { agents: [held.agent] } : {}), ...(held.reason === "stuck" && progress != null ? { progressAt: progress } : {}) };
+    });
+    // two agents that can both take sorting or chasing, nobody chosen, and a day without a chat to ask in: a question for the user
+    for (const n of all("SELECT * FROM tracker_note WHERE kind='conflict' AND told_at IS NULL AND at<=? ORDER BY at", t - DAY_MS)) {
+      const data = parse(n.data);
+      if (get("SELECT 1 AS x FROM duty WHERE project_slug=? AND duty=? AND label_id IS NULL", n.project_slug, data.duty)) continue;
+      waits.push({ itemId: null, number: null, project: n.project_slug, title: "", reason: "duty-conflict", text: "", since: n.at, duty: data.duty, agents: data.agents });
+    }
+    return { projects, itemOfJob, waits };
+  }
+
+  /** What an agent does in the tracker, per project (the agent page's one line): `null` when nothing. Projects are slugs. */
+  async function agentLine(slug) {
+    const names = new Set([...all("SELECT DISTINCT project_slug AS p FROM label"), ...all("SELECT DISTINCT project_slug AS p FROM duty")].map((r) => r.p));
+    const sort = [], chase = [], handle = new Map();
+    for (const project of names) {
+      const seats = await seatsFor(project);
+      if (dutyAgent(project, "sort") === slug) sort.push(project);
+      if (dutyAgent(project, "chase") === slug) chase.push(project);
+      for (const l of labelsOfProject(project)) if (handlerOf(l, seats) === slug) handle.set(l.name, [...(handle.get(l.name) ?? []), project]);
+    }
+    if (!sort.length && !chase.length && !handle.size) return null;
+    return { sort, chase, handle: [...handle].map(([label, projects]) => ({ label, projects })) };
+  }
+
+  /** The items a routine run filed or filed again (its report links them). */
+  function itemsOfRun(runId) {
+    return all("SELECT i.id AS id, i.number AS number, i.project_slug AS project, i.title AS title FROM item i JOIN item_link l ON l.item_id=i.id AND l.kind='routine-run' AND l.ref=? ORDER BY i.project_slug, i.number", String(runId))
+      .map((r) => ({ id: r.id, number: r.project ? r.number : null, project: r.project, title: r.title }));
+  }
+
   let ticking = null;
   /** One pass: dated items surface, lost launches are settled, due launches go, batches run, landed work closes. Concurrent callers join the pass in flight. */
   function tick() {
     if (ticking) return ticking;
     ticking = (async () => {
       surfaceDue();
+      escalateUnplaced();
       await reconcileDuties();
       await recover();
       await dispatchDue();
@@ -1092,9 +1278,9 @@ export function createTrackerEngine({
   }
 
   return {
-    file, read, suggest, comment, label, set,
-    tools: { file, read, suggest, comment, label, set },
-    ensureProject, dispatchDue, claim: claimRow, stillWanted, mantaTurn, recover, jobEnded, linkWork, reconcileDuties, tick, sweep: tick,
+    file, read, suggest, comment, label, set, duty,
+    tools: { file, read, suggest, comment, label, set, duty },
+    ensureProject, takeNotes, fleetView, agentLine, itemsOfRun, dispatchDue, claim: claimRow, stillWanted, mantaTurn, recover, jobEnded, linkWork, reconcileDuties, tick, sweep: tick,
     /** Boot: settle what a restart left, then run a pass (which re-arms the timer). */
     async start() { await tick(); },
     stop() { disposed = true; if (timer) { clearTimer(timer); timer = null; } },

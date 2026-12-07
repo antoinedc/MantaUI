@@ -13,7 +13,27 @@ import type { AgentInfo, FleetEnded, FleetTask } from "../../shared/types";
 import { AgentBadge } from "../AgentBadge";
 import { Spinner } from "../BackgroundCards";
 import { relativeAgo } from "../jobProgress";
+import { itemLineOf } from "./trackerView";
 import { endedBadge, fallbackAgentName, groupSummary, isTaskRow, rowKey, statusView, UNREACHABLE_TITLE, type BadgeTone, type FleetBy, type TaskGroup } from "./fleetView";
+
+/** "For #14 · Second confirmation email" under a running row's line (docs/screens/tracker/design.md §2); nothing for a task that isn't for an item. */
+function ItemLine({ task }: { task: FleetTask }) {
+  const line = itemLineOf(task);
+  if (!line) return null;
+  return (
+    <p data-testid="fleet-task-item" className="m-0 mt-1 flex min-w-0 gap-1 text-meta leading-[1.45] text-text-muted">
+      <span className="shrink-0">
+        For <span className="font-medium tabular-nums text-text">#{line.number}</span>
+      </span>
+      {line.title && (
+        <>
+          <span aria-hidden="true" className="shrink-0">·</span>
+          <span className="truncate" title={line.title}>{line.title}</span>
+        </>
+      )}
+    </p>
+  );
+}
 
 /** A running row: three areas in a stack, three columns from 560 px, four from 850 px. */
 const TASK_ROW =
@@ -138,6 +158,7 @@ export function TaskRow({
             {task.oneLiner}
           </p>
         ) : null}
+        <ItemLine task={task} />
       </div>
       <div className="flex min-w-0 items-center gap-2 text-label text-text-muted [grid-area:who] [@container(min-width:850px)]:pt-[3px]" data-testid="fleet-task-who">
         {by === "projects" ? <AgentWho info={info} slug={task.agentSlug} /> : <span className="truncate">{task.projectName ?? "No project"}</span>}

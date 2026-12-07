@@ -1,4 +1,4 @@
-// The work-item tracker's six tools (spec docs/superpowers/specs/2026-12-07-work-item-tracker.md §7.3). Thin registrars over
+// The work-item tracker's seven tools (spec docs/superpowers/specs/2026-12-07-work-item-tracker.md §7.3). Thin registrars over
 // POST /api/tracker/<op>: the box binds the caller from the live call (this session, message and call ids) and decides what it may do.
 // Required properties come first (a strict-schema provider drops an optional property written before a required one).
 import { call } from "../lib/server.ts";
@@ -85,5 +85,16 @@ export const tools: ToolDef[] = [
       ask: { type: ["object", "null"], additionalProperties: false, required: ["reason", "text"], properties: { reason: { type: "string", enum: ["scope", "priority", "user-visible"] }, text: { type: "string", description: "A short question for the user." } }, description: "Hold the item with a question for the user; null clears it (the user's answer)." },
     }, ["priority", "owner", "state", "reason", "mergeInto", "project", "ask"]),
     execute: (args, context) => send("set", args, context),
+  },
+  {
+    name: "tracker_duty",
+    description: "Change who does one of a project's tracker duties, on the user's words only (\"let @tech-lead chase Ronda\", \"Dev takes the items marked X in this project\"). It changes this project alone, only to an agent that has a seat in it (it never seats anyone), or hands sorting or chasing back to Manta with agent \"manta\". Do not use it to guess: when the user didn't say, ask.",
+    input: input({
+      duty: oneOf(["sort", "chase", "handle"], "Which duty: sort new items, chase stuck ones, or handle one label."),
+      agent: str("The agent's slug (from the roster), or \"manta\" to take sorting or chasing back."),
+      label: str("For handle: the label's name."),
+      project: str("The project id; leave out for the project of this chat."),
+    }, ["label", "project"]),
+    execute: (args, context) => send("duty", args, context),
   },
 ];

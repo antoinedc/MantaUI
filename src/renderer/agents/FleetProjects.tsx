@@ -22,6 +22,7 @@ import { relativeAgo } from "../jobProgress";
 import { fallbackAgentName, projectFactualLine, runningFor, UNREACHABLE_TITLE, updatedLabel, type DecisionsCard as DecisionsCardView, type ProjectsOverviewView } from "./fleetView";
 import { FleetOutcome } from "./FleetOutcome";
 import { usableSummary, type Outcome } from "./fleetOutcomes";
+import { trackerCounts } from "./trackerView";
 
 type Section = ProjectsOverviewView["sections"][number];
 type WorkingAgent = Section["working"][number];
@@ -66,8 +67,35 @@ function Status({ waiting }: { waiting: boolean }) {
   );
 }
 
+/**
+ * "In the tracker: 2 in progress · 4 to do" (docs/screens/tracker/design.md §1): only the parts that are not zero, nothing at all with none or
+ * no read. The numbers are tabular figures; "in progress" is the word the status above already uses. A Quiet row carries it as a second line.
+ */
+function TrackerCounts({ items, tight = false }: { items: Parameters<typeof trackerCounts>[0]; tight?: boolean }) {
+  const c = trackerCounts(items);
+  if (!c) return null;
+  const num = (n: number) => <span className="font-medium tabular-nums text-text">{n}</span>;
+  return (
+    <p data-testid="fleet-tracker-counts" className={`m-0 ${tight ? "mt-[2px]" : "mt-2"} text-meta leading-[1.45] text-text-muted`}>
+      In the tracker:{" "}
+      {c.inProgress > 0 && (
+        <>
+          {num(c.inProgress)} in progress
+        </>
+      )}
+      {c.inProgress > 0 && c.toDo > 0 && " · "}
+      {c.toDo > 0 && (
+        <>
+          {num(c.toDo)} to do
+        </>
+      )}
+    </p>
+  );
+}
+
 function DecisionCard({ decision, now, onOpenNeeds }: { decision: Decision; now: number; onOpenNeeds: () => void }) {
-  const sub = `${decision.who} is waiting for your decision · ${relativeAgo(now - decision.at)}${decision.more > 0 ? ` · and ${decision.more} more` : ""}`;
+  // a tracked item asks for the user's OK; everything else is a decision (the card is the same)
+  const sub = `${decision.who} is waiting for your ${decision.ask === "ok" ? "OK" : "decision"} · ${relativeAgo(now - decision.at)}${decision.more > 0 ? ` · and ${decision.more} more` : ""}`;
   return (
     <button
       type="button"
@@ -383,6 +411,7 @@ export function ProjectsView(props: ProjectsViewProps) {
                 <div data-testid="fleet-body" className="grid grid-cols-1 gap-x-12 gap-y-3 [@container(min-width:720px)]:grid-cols-2">
                   <div className="min-w-0">
                     <SummaryBlock section={s} now={now} outcome={props.outcomes.get(s.slug) ?? null} moreOpen={openMore.has(s.slug)} onMoreToggle={(open) => setMore(s.slug, open)} />
+                    <TrackerCounts items={s.project?.items} />
                   </div>
                   <div data-testid="fleet-side" className="min-w-0 [container-type:inline-size]">
                     {s.decision && <DecisionCard decision={s.decision} now={now} onOpenNeeds={onOpenNeeds} />}
@@ -434,7 +463,10 @@ export function ProjectsView(props: ProjectsViewProps) {
             {overview.quiet.map((r) => (
               <li key={r.slug} data-testid="fleet-quiet-row" data-project={r.slug} className="grid gap-x-4 gap-y-[2px] border-b border-border-subtle py-[10px] [grid-template-columns:minmax(0,1fr)] [@container(min-width:560px)]:items-baseline [@container(min-width:560px)]:[grid-template-columns:180px_minmax(0,1fr)_auto]">
                 <span className="break-words text-body font-semibold text-text">{r.name}</span>
-                <span className="text-label leading-[1.45] text-text-muted">{r.text}</span>
+                <span className="min-w-0">
+                  <span className="text-label leading-[1.45] text-text-muted">{r.text}</span>
+                  <TrackerCounts items={r.items} tight />
+                </span>
                 {r.at != null && <span className="whitespace-nowrap text-meta text-text-muted">{relativeAgo(now - r.at)}</span>}
               </li>
             ))}

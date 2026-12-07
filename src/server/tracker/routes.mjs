@@ -2,13 +2,25 @@
 // The caller is bound by the host (verified live call, then how that session is connected to the tracker); the engine decides what it may do.
 import { RequestError } from "../requests/errors.mjs";
 
-const OPS = new Set(["file", "read", "suggest", "comment", "label", "set"]);
+const OPS = new Set(["file", "read", "suggest", "comment", "label", "set", "duty"]);
 const META = ["sessionID", "messageID", "callID"];
 
-export function createTrackerRoute({ engine, bind, readJsonBody, respondJson, warn = console.warn }) {
+export function createTrackerRoute({ engine, bind, notes = null, readJsonBody, respondJson, warn = console.warn }) {
   return async function handleTracker(req, res, url) {
     if (!url.pathname.startsWith("/api/tracker/")) return false;
     const op = url.pathname.slice("/api/tracker/".length);
+    // GET /api/tracker/notes?sessionID= → { text }: the one-line notes Manta says in this chat's next reply (the plugin asks about once a minute per led chat)
+    if (op === "notes") {
+      if (req.method !== "GET") { respondJson(res, 405, { error: "method not allowed" }); return true; }
+      try {
+        respondJson(res, 200, notes ? await notes(url.searchParams.get("sessionID") ?? "") : { text: "" });
+      } catch (e) {
+        // class-2 (BET-1460): only the plugin's per-request ask reads this; it treats any failure as "no notes" and asks again later
+        warn("[tracker] reading the notes failed:", e?.message ?? e);
+        respondJson(res, 503, { ok: false, code: "UNAVAILABLE", error: "The tracker couldn't read its notes" });
+      }
+      return true;
+    }
     if (!OPS.has(op)) { respondJson(res, 404, { ok: false, code: "NOT_FOUND", error: `There is no tracker operation "${op}"` }); return true; }
     if (req.method !== "POST") { respondJson(res, 405, { error: "method not allowed" }); return true; }
     try {

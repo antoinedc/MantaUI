@@ -336,7 +336,7 @@ const PROJECT_RECENT_MS = 7 * 86_400_000;
  *   flagged `scheduled`, so the page can show it under Quiet and the writer can write it
  * @param {(slug: string) => object|null} a.summaryOf
  */
-export function shapeFleetProjects({ rounds, now, running, projectOf, verdictOf, proposalWaiting, stillNeedsYou, decisionProjects, scheduledProjects, summaryOf }) {
+export function shapeFleetProjects({ rounds, now, running, projectOf, verdictOf, proposalWaiting, stillNeedsYou, decisionProjects, scheduledProjects, itemProjects, summaryOf }) {
   const since = now - PROJECT_RECENT_MS;
   const found = new Map(); // slug → { name, activeWithin7d, scheduled, last: job|null }
   const entry = (slug, name) => {
@@ -348,6 +348,7 @@ export function shapeFleetProjects({ rounds, now, running, projectOf, verdictOf,
   for (const row of running ?? []) if (row.project) entry(row.project, row.projectName ?? row.project);
   for (const [slug, name] of decisionProjects ?? []) entry(slug, name);
   for (const [slug, name] of scheduledProjects ?? []) entry(slug, name).scheduled = true;
+  for (const [slug, name] of itemProjects ?? []) entry(slug, name); // a project with work in the tracker is listed whatever else is going on
   for (const job of (rounds ?? []).filter((j) => j?.specialist === true)) {
     const project = projectOf(job);
     if (!project?.slug) continue;

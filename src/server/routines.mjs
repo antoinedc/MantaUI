@@ -744,6 +744,7 @@ export function createRoutinesEngine(deps) {
     // the AGENTS.md files opencode loads for a folder, with sizes (the context report of a run); a failure is only logged
     contextFiles = (dir) => instructionFiles({ directory: dir, home }),
     getJob = async () => null,
+    itemsOfRun = null, // (runId) → [{ number, project, title }]: the work-tracker items this run filed (its report links them); a failure is logged and the report is filed without
     schedule = { listJobs: async () => [], createJob: async () => ({ ok: false, error: "follow-ups are unavailable" }), deleteJob: async () => ({ ok: true, deleted: false }) },
     log = (...a) => console.warn(...a),
     // Auto-handoff: the live session a follow-up's (possibly replaced) session id now fires into.
@@ -2089,6 +2090,20 @@ export function createRoutinesEngine(deps) {
   }
 
   // ---- reports ---------------------------------------------------------------
+  /** The last line of a report that filed work: the items by number and title (at most 5, then "and N more"); "" when the run filed none. */
+  function filedLine(runId) {
+    if (typeof itemsOfRun !== "function") return "";
+    let items;
+    try {
+      items = itemsOfRun(runId) ?? [];
+    } catch (e) {
+      log(`[routines] couldn't list the items run ${runId} filed: ${e?.message ?? e}`);
+      return "";
+    }
+    if (!items.length) return "";
+    const shown = items.slice(0, 5).map((i) => (i.number != null ? `#${i.number} ${i.title}` : i.title));
+    return `\n\n**Filed in the tracker:** ${shown.join("; ")}${items.length > 5 ? `; and ${items.length - 5} more` : ""}`;
+  }
   async function report({ sessionID, outcome, title, summary: sum, body, memory } = {}) {
     return txn(async (store, touch) => {
       const run = typeof sessionID === "string" && sessionID ? store.runs.find((r) => r.sessionID === sessionID) : null;
@@ -2107,7 +2122,7 @@ export function createRoutinesEngine(deps) {
       if (cleanBody.length > 8000) throw bad("body is too long (8000 characters at most)");
       if (memory !== undefined && typeof memory !== "string") throw bad("memory must be text");
 
-      run.report = { outcome, title: cleanTitle, summary: cleanSummary, body: cleanBody };
+      run.report = { outcome, title: cleanTitle, summary: cleanSummary, body: `${cleanBody}${filedLine(run.id)}`.trim() };
       run.reportCount += 1;
       run.reportRev = (run.reportRev ?? 0) + 1;
       if (graceful) {

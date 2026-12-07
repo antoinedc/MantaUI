@@ -770,6 +770,8 @@ const routinesEngine = createRoutinesEngine({
     changesForJob: async (jobId) => agentsEngine.changesForJob(jobId),
     outcomeLinesForJob: async (jobId) => agentsEngine.outcomeLinesForJob(jobId),
   },
+  // the work-tracker items a run filed: its report links them (the tracker engine is built further down, read at call time)
+  itemsOfRun: (runId) => trackerEngine.itemsOfRun(runId),
   // a delegate job record by id (null: gone; throws when the store can't be read): the refresh run's safety net reads it
   getJob: async (id) => ((await delegateEngine.loadRecordsStrict()) ?? []).find((j) => j.id === id) ?? null,
   publish: (evt) => bus.publish(evt),
@@ -2662,6 +2664,9 @@ const agentsEngine = createAgentsEngine({
   backgroundGate: backgroundBudget, // agent-only work the tracker starts waits when the background budget says no
   trackerLink: (link) => trackerEngine.linkWork(link), // a handoff that names an item is linked to it (the engine is built further down)
   postPrompt: (args) => handoffEngine.admitPrompt(args), // the tracker's question to Manta goes through the same admission as every message into a chat
+  trackerFleetView: () => trackerEngine.fleetView(), // Fleet and Needs you read what the tracker holds (the engine is built further down)
+  trackerAgentLine: (slug) => trackerEngine.agentLine(slug), // the agent page's one line
+  trackerTakeNotes: (project) => trackerEngine.takeNotes(project), // the one-line notes Manta says in the project's next chat reply
   trackerStillWanted: (spec) => trackerEngine.stillWanted(spec), // after an approval: is the tracker launch still wanted
   trackerMantaTurn: (messageId) => trackerEngine.mantaTurn(messageId), // a lead's turn that answers the tracker's own question to Manta
   checkupSummaries,
@@ -2908,7 +2913,7 @@ const trackerEngine = createTrackerEngine({
   log: console,
 });
 trackerJobEndedSink = (job) => trackerEngine.jobEnded(job);
-const trackerRoute = createTrackerRoute({ engine: trackerEngine, bind: (op, body) => trackerHost.caller(op, body), readJsonBody: (req) => readJsonBody(req), respondJson });
+const trackerRoute = createTrackerRoute({ engine: trackerEngine, notes: (sessionID) => trackerHost.notesFor(sessionID), bind: (op, body) => trackerHost.caller(op, body), readJsonBody: (req) => readJsonBody(req), respondJson });
 // boot: settle what a restart left (a launch whose outcome is unknown, a task that ended meanwhile), arm the timer; the sweep is the backstop
 void trackerEngine.start().catch((e) => console.error("[tracker] boot pass failed:", e?.message ?? e));
 startPoller(() => trackerEngine.sweep(), { intervalMs: 60_000, label: "tracker-sweep", immediate: false });

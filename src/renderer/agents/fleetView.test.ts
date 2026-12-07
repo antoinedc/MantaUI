@@ -416,7 +416,7 @@ describe("buildProjectsOverview", () => {
     const r1 = decision("capo", { jobId: "r1", name: "Older ask", finishedAt: NOW - 5 * 60 * MIN });
     const r2 = decision("capo", { jobId: "r2", name: "Newest ask", finishedAt: NOW - 1 * 60 * MIN, agentSlug: "pd" });
     const o = build(tasks([], [proj("capo")]), needsOf({ reviews: [r1, r2] }));
-    expect(o.sections[0].decision).toEqual({ title: "Newest ask", who: "Product Designer", at: NOW - 60 * MIN, more: 1 });
+    expect(o.sections[0].decision).toEqual({ title: "Newest ask", who: "Product Designer", at: NOW - 60 * MIN, more: 1, ask: "decision" });
     const one = build(tasks([], [proj("capo")]), needsOf({ reviews: [r1] }));
     expect(one.sections[0].decision?.more).toBe(0);
   });
@@ -441,7 +441,7 @@ describe("buildProjectsOverview", () => {
     const change = { id: "c2", kind: "update", slug: "dev", agentName: "Dev", createdAt: NOW - 10 * MIN, origin: { kind: "chat" } } as unknown as AgentChange;
     const ask = { id: "q", slug: "pd", agentName: "Product Designer", sessionId: "s", question: "Which colour?", options: [], askedAt: NOW - 3 * MIN };
     const o = build(tasks([], []), needsOf({ changes: [change], changeProjects: { c2: null }, chatQuestions: [ask] }));
-    expect(o.loose).toEqual({ title: "Which colour?", who: "Product Designer", at: NOW - 3 * MIN, more: 1 });
+    expect(o.loose).toEqual({ title: "Which colour?", who: "Product Designer", at: NOW - 3 * MIN, more: 1, ask: "decision" });
     expect(o.empty).toBe(false);
   });
 

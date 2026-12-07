@@ -14,13 +14,13 @@ import { agentProjectEngineDeps, makeAgentProjectFixture, projectRegistry, RONDA
 
 const PREMINT = { jobId: "job_11111111-aaaa", childSessionId: "ses_22222222-bbbb", launchMessageId: "msg_33333333-cccc", completionMessageId: "msg_44444444-dddd" };
 
-async function fixture({ human = true, gate = null, link = null, branchState = null, wanted = null, mantaTurn = null } = {}) {
+async function fixture({ human = true, gate = null, link = null, branchState = null, wanted = null, mantaTurn = null, extra = {} } = {}) {
   const base = await mkdtemp(join(tmpdir(), "agents-tracker-"));
   const root = join(base, "agents"), home = join(base, "home");
   const { templatesDir, folders, dirSlug } = await makeAgentProjectFixture(base, { scout: true });
   const world = {
     projects: new Map([[RONDA, { slug: RONDA, canonicalId: "github.com/acme/ronda", displayName: "Ronda", paths: [folders[RONDA]] }]]),
-    dirSlug, messages: {}, sessions: {}, records: [], started: [], tmuxProjects: [], prompts: [], approval: "approve", human, startResult: null, policy: MODES.balanced, jobSeq: 0,
+    dirSlug, home, newWindows: [], messages: {}, sessions: {}, records: [], started: [], tmuxProjects: [], prompts: [], approval: "approve", human, startResult: null, policy: MODES.balanced, jobSeq: 0,
   };
   world.sessions.ses_lead = { id: "ses_lead", directory: folders[RONDA] };
   world.sessions.ses_run = { id: "ses_run", directory: folders[RONDA], metadata: { manta: { internal: true, routineId: "rt_1", runId: "run_1" } } };
@@ -47,12 +47,12 @@ async function fixture({ human = true, gate = null, link = null, branchState = n
     ...baseDeps, root, home, templatesDir, delegate,
     oc: { ...baseDeps.oc },
     postPrompt: async (i) => { world.prompts.push(i); },
-    tmux: { listProjects: async () => world.tmuxProjects.map((p) => ({ ...p })), newWindow: async () => ({ windowIndex: 3 }), newSession: async () => ({ windowIndex: 0 }), restampSessionId: async () => {} },
+    tmux: { listProjects: async () => world.tmuxProjects.map((p) => ({ ...p })), newWindow: async (a) => (world.newWindows.push(a), { windowIndex: 3 }), newSession: async () => ({ windowIndex: 0 }), restampSessionId: async () => {} },
     registry: projectRegistry(world), jobSessionState: async (sid) => (world.records.some((j) => j.childSessionID === sid && j.status === "running") ? "live" : "none"),
     configGet: async () => ({ chatAutoAllow: true }), autonomyPolicy: async () => world.policy, listApprovedModels: async () => [],
     isUserAuthored: async () => world.human, syncState: { refreshNow: async () => {} },
     ...(wanted ? { trackerStillWanted: wanted } : {}), ...(mantaTurn ? { trackerMantaTurn: mantaTurn } : {}),
-    ...(gate ? { backgroundGate: gate } : {}), ...(link ? { trackerLink: link } : {}), ...(branchState ? { branchState } : {}),
+    ...(gate ? { backgroundGate: gate } : {}), ...(link ? { trackerLink: link } : {}), ...(branchState ? { branchState } : {}), ...extra,
   });
   await engine.init();
   return { base, root, folders, engine, world, host: engine.trackerHost, cleanup: () => rm(base, { recursive: true, force: true }) };
@@ -87,6 +87,13 @@ test("a lead's chat turn answering a message a person typed is the user's own ca
   f.world.human = false; // a scheduled prompt, a peer's message: nobody typed this
   const scheduled = await f.host.caller("set", call(f, "set", "ses_lead", { item: "#1", priority: "high" }, { agent: "build" }));
   assert.deepEqual(scheduled.caller, { kind: "filer", project: RONDA, filerKind: "agent", filerId: "manta" });
+}));
+
+test("the user's words reach tracker_duty as the user's own call; any other turn is a filer", () => run(async (f) => {
+  const asked = await f.host.caller("duty", call(f, "duty", "ses_lead", { duty: "chase", agent: "dev" }, { agent: "build", parentID: "msg_user_9" }));
+  assert.deepEqual(asked.caller, { kind: "you", project: RONDA, id: "user", sourceMessageId: "msg_user_9", principal: "build" });
+  f.world.human = false;
+  assert.equal((await f.host.caller("duty", call(f, "duty", "ses_lead", { duty: "chase", agent: "dev" }, { agent: "build" }))).caller.kind, "filer");
 }));
 
 test("a call that is not the live running tool call with the same arguments is refused, and so is a session the tracker doesn't know", () => run(async (f) => {
@@ -156,8 +163,9 @@ test("a seat is membership of a project: the same agent holds one in a project a
   // what each says it can take counts only where it is seated
   const dev = join(f.root, "dev", "agent.md");
   await writeFile(dev, (await readFile(dev, "utf-8")).replace("isolation: worktree\n", "isolation: worktree\ntracker_duties: sort, handle some label\n"));
-  assert.deepEqual(await f.host.capabilities(RONDA), [{ slug: "dev", duties: ["sort", "handle some label"] }]);
-  assert.deepEqual(await f.host.capabilities("other-project-0123456789"), []);
+  assert.deepEqual((await f.host.capabilities(RONDA)).map(({ slug, duties }) => ({ slug, duties })), [{ slug: "dev", duties: ["sort", "handle some label"] }]);
+  // where it is seated an agent is offered whether or not it says anything (the tracker reads its description then); a seat elsewhere counts elsewhere only
+  assert.deepEqual((await f.host.capabilities("other-project-0123456789")).map(({ slug, duties }) => ({ slug, duties })), [{ slug: "scout", duties: [] }]);
 }));
 
 test("the merge setting is read from the user's own autonomy settings; unreadable is none", async () => {
@@ -286,6 +294,39 @@ test("the remote's default branch is the one that counts when there is a remote"
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }));
 
+test("with a remote whose default branch can't be verified nothing counts as landed, whatever the local branch holds; a repository with no remote still uses its one local main", () => run(async (f) => {
+  const dir = mkdtempSync(join(tmpdir(), "tracker-landed-unverified-"));
+  try {
+    const origin = join(dir, "origin.git"), repo = join(dir, "repo");
+    git(dir, "init", "-q", "--bare", "-b", "main", origin);
+    mkdirSync(repo);
+    // `git init`, then `git remote add` and a push: origin/HEAD is never set
+    git(repo, "init", "-q", "-b", "main");
+    commit(repo, "a.txt", "one\n", "base");
+    git(repo, "remote", "add", "origin", origin); git(repo, "push", "-q", "-u", "origin", "main");
+    const local = commit(repo, "l.txt", "l\n", "committed here, never published");
+    assert.equal(await f.host.landed(RONDA, [{ directory: repo, commitSha: local }]), false, "an unpublished commit on the local main is not landed");
+    git(repo, "push", "-q", "origin", "main");
+    assert.equal(await f.host.landed(RONDA, [{ directory: repo, commitSha: local }]), false, "even a published one waits while the remote's default branch is unverified");
+    git(repo, "remote", "set-head", "origin", "main");
+    assert.equal(await f.host.landed(RONDA, [{ directory: repo, commitSha: local }]), true, "verified: landed");
+    // a remote whose recorded default no longer exists is unverified too, not a reason to read the local branch
+    const gone = join(dir, "gone");
+    mkdirSync(gone);
+    git(gone, "init", "-q", "-b", "main");
+    const base = commit(gone, "a.txt", "one\n", "base");
+    git(gone, "remote", "add", "origin", origin);
+    git(gone, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk");
+    assert.equal(await f.host.landed(RONDA, [{ directory: gone, commitSha: base }]), false);
+    // no remote at all: the one local main is the default
+    const solo = join(dir, "solo");
+    mkdirSync(solo);
+    git(solo, "init", "-q", "-b", "main");
+    const only = commit(solo, "a.txt", "one\n", "base");
+    assert.equal(await f.host.landed(RONDA, [{ directory: solo, commitSha: only }]), true);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}));
+
 test("first use seats the seed's handlers through the ordinary seat-add, never one the user removed, and leaves a seat that is there as it is", () => run(async (f) => {
   const project = "fresh-project-0123456789";
   const seatFile = (slug) => join(f.root, slug, "seats", `${project}.md`);
@@ -341,3 +382,107 @@ test("a continued handoff that names an item links it, like a new one; a tracker
     assert.deepEqual(links.map((l) => [l.item, l.project, l.jobId]), [["#4", RONDA, "job_cont"]]);
   }, { link: async (l) => { links.push(l); } });
 });
+
+// ---------------------------------------------------------------------------
+// PR2: the pages read the tracker through the agents engine
+// ---------------------------------------------------------------------------
+const VIEW = {
+  projects: { [RONDA]: { open: 3, active: 1, dueFollowUps: 0 } },
+  itemOfJob: { job_duty_root: { number: 14, title: "Second confirmation email" } },
+  waits: [
+    { itemId: "itm_9", number: 9, project: RONDA, title: "New pricing headline", reason: "user-visible", text: "It changes what people see.", since: 1_000 },
+    { itemId: "itm_8", number: 8, project: RONDA, title: "Handled", reason: "no-next-label", text: "", since: 900, agents: ["dev"] },
+    { itemId: null, number: null, project: RONDA, title: "", reason: "duty-conflict", text: "", since: 800, duty: "sort", agents: ["dev", "scout"] },
+    { itemId: "itm_7", number: null, project: null, title: "Loose end", reason: "no-project", text: "", since: 700 },
+  ],
+};
+
+test("Fleet carries the tracker's counts on its projects and the item a running task is for; a project with items is listed", () => run(async (f) => {
+  f.world.records.push({ id: "job_run", rootJobId: "job_duty_root", childSessionID: "ses_dutyjob2", status: "running", specialist: true, agent: "agent-dev", parentDirectory: f.folders[RONDA], title: "Fix the table", createdAt: Date.now() - 60_000, project: { slug: RONDA, name: "Ronda" }, requestedBy: "manta", parentSessionID: "ses_lead" });
+  const out = await f.engine.fleetTasks();
+  const ronda = out.projects.find((p) => p.slug === RONDA);
+  assert.deepEqual(ronda.items, { open: 3, active: 1, dueFollowUps: 0 });
+  const row = out.running.find((r) => r.jobId === "job_run");
+  assert.deepEqual(row.item, { number: 14, title: "Second confirmation email" });
+  assert.equal(out.running.filter((r) => r.item).length, 1, "a task for no item carries none");
+}, { extra: { trackerFleetView: () => VIEW } }));
+
+test("a tracker that can't be read leaves it out of Fleet and Needs you: no zero, no item line, nothing counted", () => run(async (f) => {
+  const out = await f.engine.fleetTasks();
+  assert.equal(out.projects.some((p) => p.items), false);
+  assert.equal(out.running.some((r) => r.item), false);
+  const needs = await f.engine.needsYou();
+  assert.equal("itemWaits" in needs, false);
+  assert.equal(needs.count, 0);
+}, { extra: { trackerFleetView: () => { throw new Error("The tracker couldn't read its store"); } } }));
+
+test("an item waiting on the user also makes its project a decision project on Fleet", () => run(async (f) => {
+  const out = await f.engine.fleetTasks();
+  // listed even with nothing running: the page then shows it as waiting on the user
+  assert.ok(out.projects.some((p) => p.slug === RONDA));
+}, { extra: { trackerFleetView: () => ({ projects: {}, itemOfJob: {}, waits: [VIEW.waits[0]] }) } }));
+
+test("Needs you lists what the tracker asks, with names instead of slugs, the question of a conflict as a sentence, and counts them", () => run(async (f) => {
+  const needs = await f.engine.needsYou();
+  const waits = needs.itemWaits;
+  assert.equal(waits.length, 4);
+  assert.deepEqual(waits[0], { itemId: "itm_9", number: 9, project: RONDA, title: "New pricing headline", reason: "user-visible", text: "It changes what people see.", since: 1_000 });
+  assert.equal(waits[1].subject, "Dev", "the agent that finished is named, not its slug");
+  assert.deepEqual({ title: waits[2].title, agentNames: waits[2].agentNames, itemId: waits[2].itemId, duty: waits[2].duty }, { title: "Who should sort new items in Ronda?", agentNames: ["Dev", "Scout"], itemId: null, duty: "sort" });
+  assert.equal(waits[3].project, null);
+  assert.equal(needs.count, 4);
+}, { extra: { trackerFleetView: () => VIEW } }));
+
+test("the agent page's tracker line names projects, not slugs, and is absent when the agent does nothing there", () => run(async (f) => {
+  const dev = await f.engine.profile("dev");
+  assert.deepEqual(dev.tracker, { sort: ["Ronda"], chase: [], handle: [{ label: "L1", projects: ["Ronda"] }] });
+  assert.equal("tracker" in (await f.engine.profile("scout")), false);
+}, { extra: { trackerAgentLine: async (slug) => (slug === "dev" ? { sort: [RONDA], chase: [], handle: [{ label: "L1", projects: [RONDA] }] } : null) } }));
+
+test("every agent seated in a project is offered to the tracker with its description, whether or not it declared duties", () => run(async (f) => {
+  await seat(f, "dev", RONDA);
+  await seat(f, "scout", RONDA);
+  const caps = await f.host.capabilities(RONDA);
+  const bySlug = Object.fromEntries(caps.map((c) => [c.slug, c]));
+  assert.ok(bySlug.dev && bySlug.scout, "both seated agents");
+  assert.equal(typeof bySlug.scout.description, "string");
+  assert.deepEqual(bySlug.scout.duties, [], "nothing declared");
+  assert.equal(typeof bySlug.dev.description, "string");
+}));
+
+test("the notes ask is answered for a chat Manta leads, from its own project, and for nothing else", () => run(async (f) => {
+  assert.deepEqual(await f.host.notesFor("ses_lead"), { text: `notes for ${RONDA}` });
+  assert.deepEqual(await f.host.notesFor("ses_hidden"), { text: "" }, "a hidden session hears nothing");
+  assert.deepEqual(await f.host.notesFor("ses_nowhere"), { text: "" });
+  assert.deepEqual(await f.host.notesFor(""), { text: "" });
+}, { extra: { trackerTakeNotes: (project) => `notes for ${project}` } }));
+
+test("Open conversation for a question Manta holds: the most recently ACTIVE chat Manta leads (not the highest window number); a project keeps to its own chats; with none, a new chat, also for an item with no project", () => run(async (f) => {
+  const other = join(f.base, "projects", "atlas");
+  const at = (sid, dir, updated) => { f.world.sessions[sid] = { id: sid, directory: dir, time: { created: 1, updated } }; };
+  at("ses_old_tab", f.folders[RONDA], 5_000); // window 1: the one the user went back to
+  at("ses_new_tab", f.folders[RONDA], 1_000); // window 2: higher number, quiet since
+  at("ses_other", other, 9_000); // another project's, the most active of all
+  f.world.tmuxProjects.push({ tmuxSession: "ws", defaultCwd: f.folders[RONDA], windows: [
+    { index: 1, opencodeSessionId: "ses_old_tab", paneCurrentPath: f.folders[RONDA] },
+    { index: 2, opencodeSessionId: "ses_new_tab", paneCurrentPath: f.folders[RONDA] },
+  ] }, { tmuxSession: "ws2", defaultCwd: other, windows: [{ index: 1, opencodeSessionId: "ses_other", paneCurrentPath: other }] });
+  assert.deepEqual(await f.engine.openProjectChat({ project: RONDA }), { tmuxSession: "ws", windowIndex: 1 }, "by activity, out of index order");
+  assert.deepEqual(await f.engine.openProjectChat({ project: null }), { tmuxSession: "ws2", windowIndex: 1 }, "no project: the most active anywhere");
+  // a chat of the project in another workspace counts for it
+  f.world.tmuxProjects[0].windows = [];
+  at("ses_elsewhere", f.folders[RONDA], 7_000);
+  f.world.tmuxProjects[1].windows.push({ index: 4, opencodeSessionId: "ses_elsewhere", paneCurrentPath: f.folders[RONDA] });
+  assert.deepEqual(await f.engine.openProjectChat({ project: RONDA }), { tmuxSession: "ws2", windowIndex: 4 });
+  // none qualifies: a new chat in the project's folder (its workspace, else the agents')
+  f.world.tmuxProjects[1].windows = [{ index: 1, opencodeSessionId: "ses_other", paneCurrentPath: other }];
+  const made = await f.engine.openProjectChat({ project: RONDA });
+  assert.equal(typeof made.windowIndex, "number");
+  assert.equal(f.world.newWindows.at(-1).cwd, f.folders[RONDA]);
+  // nothing open at all, and no project: a new chat too (in the box's home folder), never a dead end
+  f.world.tmuxProjects.length = 0;
+  const loose = await f.engine.openProjectChat({ project: null });
+  assert.equal(typeof loose.windowIndex, "number");
+  assert.equal(f.world.newWindows.at(-1).cwd, f.world.home);
+  await assert.rejects(f.engine.openProjectChat({ project: "no-such-project-0123456789" }), (e) => e.name === "AgentError");
+}));

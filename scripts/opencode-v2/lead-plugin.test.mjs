@@ -68,6 +68,95 @@ function leadWith(routes, extra = {}) {
 const ev = (sessionID, system = [IDENTITY]) => ({ sessionID, system, messages: [] });
 const texts = (system) => system.map((b) => b.text);
 
+describe("the tracker's one-line notes ride after the brief, for one reply", () => {
+  const notesRoutes = (answer) => ({ "GET /api/agents/lead-brief": () => ({ body: { text: LEAD } }), "GET /api/tracker/notes": answer });
+  const user = (text) => ({ role: "user", content: [{ type: "text", text }] });
+  const assistant = (...parts) => ({ role: "assistant", content: parts });
+  const toolResult = { role: "user", content: [{ type: "tool-result", id: "t1", output: "ok" }] };
+  const evm = (sessionID, messages) => ({ sessionID, system: [IDENTITY], messages });
+  const NOTE = "Tracker notes for this chat.\n- one";
+  const notesAsks = (srv) => srv.calls.filter((c) => c.path === "/api/tracker/notes");
+
+  test("every model request of ONE reply carries the note (one ask); a second reply, even within the minute, asks again and, the box having handed it over, repeats nothing", async () => {
+    let t = 1_000;
+    let handed = false;
+    const { srv, lead } = leadWith(notesRoutes(() => { const text = handed ? "" : NOTE; handed = true; return { body: { text } }; }), { notes: true, now: () => t });
+    const first = [user("hello")];
+    const a = evm("ses_n", first);
+    await lead.onContext(a);
+    assert.deepEqual(texts(a.system), [IDENTITY.text, LEAD, NOTE]);
+    // the same reply goes on: a tool call and its result, then the next model request (several steps)
+    const step2 = evm("ses_n", [...first, assistant({ type: "tool-call", id: "t1" }), toolResult]);
+    await lead.onContext(step2);
+    const step3 = evm("ses_n", [...step2.messages, assistant({ type: "text", text: "working" })]);
+    await lead.onContext(step3);
+    for (const e of [step2, step3]) assert.deepEqual(texts(e.system), [IDENTITY.text, LEAD, NOTE], "the whole reply carries it");
+    assert.equal(notesAsks(srv).length, 1, "one ask for the reply, not one per request");
+    // the user answers 10 seconds later: a new reply, nothing to say any more
+    t += 10_000;
+    const second = evm("ses_n", [...step3.messages, assistant({ type: "text", text: "done" }), user("yes, the first one")]);
+    await lead.onContext(second);
+    assert.deepEqual(texts(second.system), [IDENTITY.text, LEAD], "not repeated");
+    assert.equal(notesAsks(srv).length, 2);
+    // and its own steps stay quiet without asking again
+    await lead.onContext(evm("ses_n", [...second.messages, assistant({ type: "tool-call", id: "t2" }), toolResult]));
+    assert.equal(notesAsks(srv).length, 2);
+  });
+  test("a note that arrives later is carried by the reply it arrived in, and not by the ones before or after", async () => {
+    let text = "";
+    const { lead } = leadWith(notesRoutes(() => ({ body: { text } })), { notes: true });
+    const r1 = [user("one")];
+    await lead.onContext(evm("ses_l", r1));
+    text = "Tracker notes for this chat.\n- later";
+    const r2 = [...r1, assistant({ type: "text", text: "a" }), user("two")];
+    const e2 = evm("ses_l", r2);
+    await lead.onContext(e2);
+    assert.deepEqual(texts(e2.system), [IDENTITY.text, LEAD, text]);
+    text = "";
+    const e3 = evm("ses_l", [...r2, assistant({ type: "text", text: "b" }), user("three")]);
+    await lead.onContext(e3);
+    assert.deepEqual(texts(e3.system), [IDENTITY.text, LEAD]);
+  });
+  test("a chat with no brief is never asked; a failed ask adds nothing, breaks nothing and is retried in seconds within the reply", async () => {
+    const none = leadWith({ "GET /api/agents/lead-brief": () => ({ body: { text: "" } }), "GET /api/tracker/notes": () => ({ body: { text: "x" } }) }, { notes: true });
+    const quiet = evm("ses_q", [user("hi")]);
+    await none.lead.onContext(quiet);
+    assert.deepEqual(texts(quiet.system), [IDENTITY.text]);
+    assert.equal(notesAsks(none.srv).length, 0);
+    let t = 5_000;
+    let fail = true;
+    const { srv, lead } = leadWith(notesRoutes(() => (fail ? { status: 503, body: {} } : { body: { text: "later note" } })), { notes: true, now: () => t });
+    const msgs = [user("hi")];
+    const down = evm("ses_f", msgs);
+    await lead.onContext(down);
+    assert.deepEqual(texts(down.system), [IDENTITY.text, LEAD], "the brief is still there");
+    fail = false;
+    t += 5_000; // inside the failure's short memory: not asked again yet
+    await lead.onContext(evm("ses_f", msgs));
+    assert.equal(notesAsks(srv).length, 1);
+    t += 6_000;
+    const back = evm("ses_f", msgs);
+    await lead.onContext(back);
+    assert.deepEqual(texts(back.system), [IDENTITY.text, LEAD, "later note"]);
+  });
+  test("when the turns can't be counted each request asks and nothing is kept; the real plugin asks, a bare lead brief does not", async () => {
+    let n = 0;
+    const { srv, lead } = leadWith(notesRoutes(() => ({ body: { text: n++ === 0 ? NOTE : "" } })), { notes: true });
+    const blind = (sid) => ({ sessionID: sid, system: [IDENTITY] }); // no messages in the event
+    const a = blind("ses_u");
+    await lead.onContext(a);
+    assert.deepEqual(texts(a.system), [IDENTITY.text, LEAD, NOTE]);
+    const b = blind("ses_u");
+    await lead.onContext(b);
+    assert.deepEqual(texts(b.system), [IDENTITY.text, LEAD]);
+    assert.equal(notesAsks(srv).length, 2);
+    const bare = leadWith(notesRoutes(() => ({ body: { text: "n" } })));
+    const e = ev("ses_b");
+    await bare.lead.onContext(e);
+    assert.deepEqual(texts(e.system), [IDENTITY.text, LEAD]);
+  });
+});
+
 describe("lead brief: fetch, cache, fail open", () => {
   test("appends the brief after the existing blocks, with the session id and the bearer token", async () => {
     const { srv, lead } = leadWith({ "GET /api/agents/lead-brief": () => ({ body: { text: LEAD } }) });

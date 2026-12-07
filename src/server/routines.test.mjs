@@ -244,6 +244,10 @@ function makeWorld({ concurrency = 2, shared = true, backupStore = null } = {}) 
       changesForJob: async (id) => w.changesDb.get(id) ?? [],
       outcomeLinesForJob: async (id) => w.outcomeDb.get(id) ?? [],
     },
+    itemsOfRun: (runId) => {
+      if (w.itemsFail) throw new Error("the tracker couldn't be read");
+      return w.filed?.[runId] ?? [];
+    },
     getJob: async (id) => {
       if (w.getJobFails) throw new Error("the job store couldn't be read");
       return w.jobsDb.get(id) ?? null;
@@ -2847,4 +2851,27 @@ test("liveRunStarts: a running run's session id → the instant that run started
   assert.ok(started.startedAt > 0);
   assert.deepEqual(await w.engine.liveRunStarts(), { [started.sessionID]: started.startedAt });
   assert.equal(done.sessionID in (await w.engine.liveRunStarts()), false);
+});
+
+test("a report links the items its run filed, by number and title; none filed adds nothing; an unreadable tracker still files the report and says so", async () => {
+  const filedBody = async (filed, body = "- a\n- b", { fail = false } = {}) => {
+    const { w, run } = await runningRoutine();
+    w.filed = { [run.id]: filed };
+    w.itemsFail = fail;
+    await w.report(run.sessionID, { body });
+    return { text: w.run(run.id).report.body, w, run };
+  };
+  const two = [{ number: 12, project: "p", title: "Slow signup" }, { number: 13, project: "p", title: "Broken link" }];
+  assert.equal((await filedBody(two)).text, "- a\n- b\n\n**Filed in the tracker:** #12 Slow signup; #13 Broken link");
+  // a second call for the same run says the same, once
+  const again = await filedBody(two);
+  await again.w.report(again.run.sessionID, { body: "- a" });
+  assert.equal(again.w.run(again.run.id).report.body, "- a\n\n**Filed in the tracker:** #12 Slow signup; #13 Broken link");
+  // seven items: five shown, the rest counted; an item with no project has no number; no body is fine
+  const seven = Array.from({ length: 7 }, (_, i) => ({ number: i === 0 ? null : i, project: i === 0 ? null : "p", title: `T${i}` }));
+  assert.equal((await filedBody(seven, "")).text, "**Filed in the tracker:** T0; #1 T1; #2 T2; #3 T3; #4 T4; and 2 more");
+  assert.equal((await filedBody([], "- plain")).text, "- plain");
+  const broken = await filedBody(two, "- still filed", { fail: true });
+  assert.equal(broken.text, "- still filed");
+  assert.match(broken.w.logs.join("\n"), /couldn't list the items run .* filed: the tracker couldn't be read/);
 });
