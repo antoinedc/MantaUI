@@ -1298,6 +1298,7 @@ export function createAgentsEngine({
   successorOf = () => null, // (sessionId) → the session that replaced it after a context handoff (the handoff engine's own link); a continued conversation is one entry
   checkupSummaries = null, // short summaries of the week's conversations (checkupSummaries.mjs): `section()` feeds the check-up's fact sheet (team.conversations); `screen(text)` is the privacy check a project description passes before it goes into the sheet
   projectOverview = null, // async (projectSlug) → the knowledge layer's `## Briefing` of the project (what the project is), "" when it has none: the check-up's project descriptions
+  isUserAuthored = null, // (messageID, {sessionID}) → boolean | Promise<boolean>: the prompt-origin record says a person typed this message (the tracker's "you" caller)
   handoffClusters = null, // the counter of repeated work (handoffClusters.mjs): `noteHandoff` is told of every accepted new task for Dev (its work is in the background); `facts()` feeds the check-up's fact sheet
   fleetSessions = null, // () → { projects, statusOf(sessionId) } | null: the box's session tree (each project's `tree`) and per-session status — Fleet rows are working sessions
   sessionLines = null, // { read(targets) → Promise<{ [sessionId]: line }> }: the one line each Fleet row shows about what its session is doing
@@ -8432,6 +8433,161 @@ export function createAgentsEngine({
     return at;
   }
 
+  // -------------------------------------------------------------------------
+  // The work-item tracker's host (src/server/tracker; spec 2026-12-07-work-item-tracker): who is calling, what an agent can take, and
+  // the one launch the tracker's dispatcher makes. The tracker itself knows no agent by name.
+  // -------------------------------------------------------------------------
+
+  const TRACKER_META = new Set(["sessionID", "messageID", "callID"]);
+  const trackerVerify = (tool) => ({
+    tool,
+    couldnt: CHAT_COULDNT_VERIFY,
+    notLead: "This session isn't connected to the tracker. Only a task, a routine run, an agent's own conversation or a chat Manta leads can use it",
+    // every argument the model sent is the argument the box was given
+    matches: (given, b) => [...new Set([...Object.keys(given), ...Object.keys(b)])].filter((k) => !TRACKER_META.has(k)).every((k) => JSON.stringify(given[k] ?? null) === JSON.stringify(b[k] ?? null)),
+  });
+  const trackerProjectOf = async (directory) => {
+    if (typeof directory !== "string" || !directory) return null;
+    try {
+      return (await registry?.identify?.(directory))?.slug ?? null;
+    } catch (e) {
+      log.warn?.(`[agents] couldn't tell the project of ${directory}: ${e?.message ?? e}`);
+      return null;
+    }
+  };
+
+  /**
+   * The caller of a tracker tool, from facts the box verified (first match wins): a task the dispatcher started (rights for its one item), the
+   * user's words through a chat Manta leads (the turn answers a message a person typed), then a filer: any other task, a routine run, an agent's
+   * own conversation or a lead's chat turn. `{ caller }` or `{ refused }` (a sentence). `op` names the tool (`tracker_<op>`).
+   */
+  async function trackerCaller(op, input) {
+    const b = input && typeof input === "object" ? input : {};
+    const verified = await verifyInvocation(b, trackerVerify(`tracker_${op}`));
+    if (verified.refused) return { refused: verified.refused };
+    let jobs;
+    try {
+      jobs = (await delegate.loadRecordsStrict()) ?? [];
+    } catch {
+      return { refused: "Couldn't read the task list; try again" };
+    }
+    const job = jobs.find((j) => j.childSessionID === b.sessionID && j.status === "running") ?? null;
+    if (job?.tracker) {
+      const root = job.rootJobId ?? job.id;
+      return { caller: { kind: "duty", project: job.tracker.project, itemId: job.tracker.itemId, labelId: job.tracker.labelId, id: slugOfJob(job) ?? "agent", jobId: job.id, filerKind: "agent", filerId: slugOfJob(job) ?? "agent", capKey: root } };
+    }
+    if (job) {
+      const project = job.project?.slug ?? (await trackerProjectOf(job.executionDirectory ?? job.parentDirectory));
+      return { caller: { kind: "filer", project, filerKind: "agent", filerId: slugOfJob(job) ?? "agent", jobId: job.id, capKey: job.rootJobId ?? job.id } };
+    }
+    let rs;
+    try {
+      rs = await oc.readSession(b.sessionID);
+    } catch {
+      return { refused: CHAT_COULDNT_CHECK };
+    }
+    if (rs?.state !== "found" || !rs.session) return { refused: CHAT_COULDNT_CHECK };
+    const session = rs.session;
+    const project = await trackerProjectOf(session.directory);
+    const run = isMarkedInternal(session) ? routineRunOf(session) : null;
+    if (run) return { caller: { kind: "filer", project, filerKind: "routine", filerId: run.routineId, runId: run.runId, capKey: run.runId } };
+    if (isMarkedInternal(session)) return { refused: trackerVerify().notLead };
+    const own = await ownChat(b.sessionID);
+    if (own.slug) return { caller: { kind: "filer", project, filerKind: "agent", filerId: own.slug } };
+    const lead = await leadEntry();
+    const classified = lead ? await classify(b.sessionID, lead, rs) : { kind: "not-led" };
+    if (classified.kind === "unknown") return { refused: CHAT_COULDNT_CHECK };
+    if (classified.kind !== "led") return { refused: trackerVerify().notLead };
+    // the user's words: this turn answers a message a person typed (the prompt-origin record), not a scheduled prompt or a peer's
+    let human = false;
+    try {
+      human = typeof isUserAuthored === "function" && verified.turnId ? (await isUserAuthored(verified.turnId, { sessionID: b.sessionID })) === true : false;
+    } catch (e) {
+      log.warn?.(`[agents] couldn't read the origin of a message: ${e?.message ?? e}`);
+    }
+    return { caller: human ? { kind: "you", project, id: "user" } : { kind: "filer", project, filerKind: "agent", filerId: "manta" } };
+  }
+
+  /** Can this agent take work in a project? It exists, it isn't Manta or the Architect. (A seat in the project is made by the launch itself.) */
+  async function trackerHasSeat(project, slug) {
+    const agent = await find(slug);
+    return !!agent && agent.info.role === "specialist" && !isArchitect(agent);
+  }
+  /** What each agent says it can take, from its `tracker_duties` line: `[{ slug, duties: [token] }]`. */
+  async function trackerCapabilities() {
+    const { entries } = await scan();
+    return entries
+      .filter((e) => !e.info.error && e.info.role === "specialist" && !isArchitect(e) && e.meta?.trackerDuties)
+      .map((e) => ({ slug: e.slug, duties: parseTrackerDuties(e.meta.trackerDuties).tokens ?? [] }));
+  }
+  /** The instructions of the agent that fills a duty in a project (none: Manta's own, so the batch uses its plain default). */
+  async function trackerInstructions(duty, project, slug) {
+    if (!slug) return "";
+    return (await find(slug))?.body ?? "";
+  }
+  /** The verified folder a project's tracker conversation lives in. */
+  async function trackerFolder(project) {
+    const found = await chatProject(project);
+    if (found.error) throw new Error(found.error);
+    return found.folder;
+  }
+
+  /**
+   * The dispatcher's one launch: the handler agent starts on one label of one item, in its project's folder, under the project's hidden tracker
+   * conversation, with the ids the tracker minted when the label committed. Same engine, worktree, approval card and cap as a handoff.
+   * `{ ok }`, `{ ok:false, code:"ALREADY_STARTED" }` (the ids already name a task), `{ ok:false, code:"DECLINED" }` or `{ ok:false, error }`.
+   */
+  async function trackerLaunch(spec) {
+    const agent = await find(spec.handler);
+    if (!agent || agent.info.role !== "specialist" || isArchitect(agent)) return { ok: false, error: `No agent named @${spec.handler} can take this` };
+    const project = await chatProject(spec.project);
+    if (project.error) return { ok: false, error: project.error };
+    const writer = agent.meta.isolation === "worktree";
+    const blocked = await autonomyRefusal({ writer, handoff: true });
+    if (blocked) return { ok: false, error: blocked };
+    const title = `${spec.label.name}: ${spec.title}`.replace(/\s+/g, " ").trim().slice(0, 80);
+    const seated = await ensureSeatInProject(agent, project.id, project.name, "handoff");
+    const seat = await seatForProject(agent, project.id);
+    const learned = await learnedBlockForProject(spec.handler, project.id);
+    const job = {
+      prompt: buildDispatchPrompt({ text: spec.prompt, seat, learned }),
+      contextParts: await contextPartsFor(agent, { seat, learned }),
+      parentSessionID: spec.trackerSessionId,
+      parentDirectory: project.folder,
+      agent: agentKey(spec.handler),
+      agentDir: agent.dir,
+      isolation: writer ? "worktree" : "none",
+      ...(agent.meta.model ? { model: agent.meta.model } : {}),
+      name: requestTitle(title, spec.handler),
+      title,
+      agentName: agent.meta.name,
+      request: title,
+      allowPr: false,
+      project: { slug: project.id, name: project.name },
+      knowledgeProject: project.id,
+      // its end is recorded on the item (afterJobEnded); nobody reads a result posted into the hidden conversation
+      deliverResult: false,
+      premint: spec.ids,
+      tracker: spec.tracker,
+      ...seatStamp(seated),
+      ...specialistAutonomy({ writer, handoff: true }),
+    };
+    const res = await startSpecialistTask(job, writer);
+    if (!res?.ok && (res?.error === "declined" || res?.error === "approval timed out")) {
+      await undoSeat(seated);
+      return { ok: false, code: "DECLINED", error: `The user declined the task for "${spec.label.name}" on #${spec.number}` };
+    }
+    if (!res?.ok) {
+      // a refusal that names an existing task is the same launch, and keeps its seat; any other refusal takes back a seat this launch made
+      if (res?.code !== "ALREADY_STARTED") await undoSeat(seated);
+      return { ok: false, ...(res?.code ? { code: res.code } : {}), error: handoffError(res?.error, "The task couldn't be started") };
+    }
+    await countLaunchForProject(spec.handler, project.id);
+    return { ok: true, jobId: res.job.id, ...(res.uncertain ? { uncertain: true } : {}) };
+  }
+
+  const trackerHost = { caller: trackerCaller, hasSeat: trackerHasSeat, capabilities: trackerCapabilities, instructionsFor: trackerInstructions, folderOf: trackerFolder, launch: trackerLaunch };
+
   return {
     init,
     installBuiltIns,
@@ -8450,6 +8606,7 @@ export function createAgentsEngine({
     handoff,
     chatProjects,
     chatStart,
+    trackerHost,
     registeredFoldersOf,
     leadBrief,
     classifySession,

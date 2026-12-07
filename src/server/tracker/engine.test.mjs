@@ -548,3 +548,21 @@ test("a sweep or recovery pass that runs while a launch is still in flight never
   assert.equal(w.engine.dispatchRows(id)[0].state, "launched");
   assert.equal(w.launches.length, 1);
 });
+
+test("a launch the user declined holds the item with a question and is not asked again until the hold is cleared", async (t) => {
+  const w = world(t);
+  const id = await idOf(w);
+  await w.engine.label(you, { item: id, add: ["L1"], note: "n" });
+  w.launchResult = () => ({ ok: false, code: "DECLINED", error: "The user declined the task" });
+  await w.engine.dispatchDue();
+  assert.equal(w.engine.item(id).held.reason, "scope");
+  assert.equal(w.engine.dispatchRows(id)[0].state, "waiting");
+  w.now += HOUR;
+  await w.engine.dispatchDue();
+  assert.equal(w.launches.length, 1, "not asked again while held");
+  w.launchResult = () => ({ ok: true });
+  await w.engine.set(you, { item: id, ask: null });
+  await w.engine.dispatchDue();
+  assert.equal(w.launches.length, 2);
+  assert.equal(w.engine.dispatchRows(id)[0].state, "launched");
+});

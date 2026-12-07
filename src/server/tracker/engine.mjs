@@ -585,6 +585,11 @@ export function createTrackerEngine({
       return { dispatchId, state: "claimed", unknown: true };
     }
     if (out?.ok || out?.code === "ALREADY_STARTED") return started(d.id);
+    // the user said no to this task (or an approval timed out): the item waits for the user, the launch is not asked again until it is let go
+    if (out?.code === "DECLINED") {
+      h.tx(() => { run("UPDATE dispatch SET state='waiting', claimed_at=NULL WHERE id=? AND state='claimed'", d.id); hold(i.id, "scope", out.error ?? `The task for "${lab.name}" on #${i.number} wasn't started`, { kind: "system", id: "dispatcher" }); });
+      return { dispatchId, state: "waiting", held: true };
+    }
     return release(d, out?.error ?? "the launch was refused");
   }
 

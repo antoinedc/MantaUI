@@ -169,7 +169,7 @@ import {
   startCapSweeper,
 } from "./capabilities.mjs";
 import { notifyCapSession } from "./capNotifier.mjs";
-import { createDelegateEngine, buildPermissionRuleset as delegateBuildPermissionRuleset, resolveForgeOwner, resolveOwner, completionOwnerOf as delegateCompletionOwnerOf, loadJobsShared as loadDelegateJobsShared, newestRecordFor as newestDelegateRecordFor } from "./delegate.mjs";
+import { LOST_RUN_MESSAGE, createDelegateEngine, buildPermissionRuleset as delegateBuildPermissionRuleset, resolveForgeOwner, resolveOwner, completionOwnerOf as delegateCompletionOwnerOf, loadJobsShared as loadDelegateJobsShared, newestRecordFor as newestDelegateRecordFor } from "./delegate.mjs";
 import { buildTitleInstruction } from "./jobTitle.mjs";
 import {
   reportProgress,
@@ -202,6 +202,9 @@ import { createFleetHint } from "./fleetHints.mjs";
 import { createRequestsEngine } from "./requests/engine.mjs";
 import { registerRequestArtifacts } from "./requests/artifactsIntegration.mjs";
 import { createRequestStore } from "./requests/store.mjs";
+import { createTrackerEngine } from "./tracker/engine.mjs";
+import { createTrackerRoute } from "./tracker/routes.mjs";
+import { withInternalMarker } from "./internalSessionMarker.mjs";
 import { createRequestsRoute } from "./requests/routes.mjs";
 import { createScopeResolver } from "./requests/scope.mjs";
 import { upsertStopped, markStoppedRan, bumpStoppedAttempts, listStopped, removeStopped } from "./stoppedStore.mjs";
@@ -1295,6 +1298,7 @@ const backgroundBudget = createBackgroundBudget({
 // Assigned once the agents engine exists (it is built much further down); until then a no-op.
 let architectJobEndedSink = null;
 let agentLearningSink = null; // set once the agents engine exists (Architect v2 §5.1)
+let trackerJobEndedSink = null; // set once the work-item tracker exists: a task its dispatcher started has ended
 let architectJobPausedSink = null;
 // Agents Phase 3 (src/server/autonomy.mjs): the user's CURRENT autonomy policy, read strictly from `~/.manta/config.json`
 // (throws when the file can't be read or parsed, so the caller refuses instead of guessing). Shared by the delegate
@@ -1339,6 +1343,8 @@ const delegateEngine = createDelegateEngine({
     await routinesEngine.settleFromJob(job);
     // Architect v2 §5.1: a finished agent task is read for the user's corrections 30 minutes from now (never blocks, never throws)
     if (agentLearningSink) await Promise.resolve(agentLearningSink(job)).catch((e) => console.warn("[agent-learning] noting a finished task failed:", e?.message ?? e));
+    // a task the tracker's dispatcher started: its end is recorded on the item (and a launch that threw is settled at the next sweep if this fails)
+    if (job?.tracker && trackerJobEndedSink) await Promise.resolve(trackerJobEndedSink(job)).catch((e) => console.warn("[tracker] recording a finished task failed:", e?.message ?? e));
   },
   // BET-1377: stamp the job's window owner as "job" (see tmux.stampOwner).
   stampOwner: (sessionName, windowIndex, owner) =>
@@ -2650,6 +2656,7 @@ const readProjectBriefing = async (slug) => {
   return src ? (getSection(src, "Briefing") ?? "") : "";
 };
 const agentsEngine = createAgentsEngine({
+  isUserAuthored: createKnowledgeIsUserAuthored(promptOrigins), // the tracker's "you" caller: this turn answers a message a person typed
   handoffClusters,
   checkupSummaries,
   projectOverview: readProjectBriefing,
@@ -2859,6 +2866,48 @@ requestDeliveryRegistration = registerRequestDelivery({
   repositoryOf: (directory) => knowledgeEngine.registry.lookup(directory), hint: requestHint,
 });
 const requestsRoute = createRequestsRoute({ service: requestsEngine, readJsonBody: (req) => readJsonBody(req), respondJson });
+// The work-item tracker (src/server/tracker; spec 2026-12-07-work-item-tracker): items, labels and the launch queue live in the request store's file.
+// The agents engine says who is calling and launches a handler; the sorter and chaser are one budgeted model call per project each.
+const trackerHost = agentsEngine.trackerHost;
+const trackerAsk = askThroughRunner(knowledgeRunner);
+const trackerEngine = createTrackerEngine({
+  requestStore: requestsEngine.store,
+  seed: JSON.parse(readFileSync(new URL("./tracker/seed.json", import.meta.url), "utf8")),
+  hasSeat: trackerHost.hasSeat,
+  capabilities: trackerHost.capabilities,
+  instructionsFor: trackerHost.instructionsFor,
+  launch: trackerHost.launch,
+  // one hidden, internal conversation per project: the parent of every task the dispatcher starts (never led, never tracked as a request)
+  ensureTrackerSession: async (project, existing) => {
+    if (existing) {
+      const rs = await oc.readSession(existing);
+      if (rs?.state === "found") return existing;
+      if (rs?.state !== "missing") throw new Error("couldn't read the tracker conversation");
+    }
+    const created = await oc.createSession({ directory: await trackerHost.folderOf(project), title: "Tracker", metadata: withInternalMarker({ manta: { tracker: project } }) });
+    if (!created?.id) throw new Error("opencode created no tracker conversation");
+    return created.id;
+  },
+  jobById: async (id) => ((await delegateEngine.loadRecordsStrict()) ?? []).find((j) => j.id === id) ?? null,
+  ask: (prompt) => trackerAsk(prompt),
+  isInfrastructureEnd: (job) => job?.endReason === "stalled" || job?.endReason === "time-limit" || job?.error === LOST_RUN_MESSAGE,
+  // every code version of an item is in the project's default branch (a git failure reads as "not yet", never as landed)
+  landed: async (project, shas) => {
+    const folder = await trackerHost.folderOf(project);
+    const head = (await gitRun(["-C", folder, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"]).catch(() => null))?.stdout?.trim() || "origin/main";
+    for (const sha of shas) {
+      try { await gitRun(["-C", folder, "merge-base", "--is-ancestor", sha, head]); } catch { return false; }
+    }
+    return shas.length > 0;
+  },
+  onChange: requestHint,
+  log: console,
+});
+trackerJobEndedSink = (job) => trackerEngine.jobEnded(job);
+const trackerRoute = createTrackerRoute({ engine: trackerEngine, bind: (op, body) => trackerHost.caller(op, body), readJsonBody: (req) => readJsonBody(req), respondJson });
+// boot: settle what a restart left (a launch whose outcome is unknown, a task that ended meanwhile), arm the timer; the sweep is the backstop
+void trackerEngine.start().catch((e) => console.error("[tracker] boot pass failed:", e?.message ?? e));
+startPoller(() => trackerEngine.sweep(), { intervalMs: 60_000, label: "tracker-sweep", immediate: false });
 const requestArtifacts = registerRequestArtifacts({
   service: requestsEngine, oc, authEngine, getBaseUrl: publicBaseUrl,
   getProject: async (slug) => (await knowledgeEngine.registry?.get?.(slug)) ?? null,
@@ -3981,6 +4030,7 @@ const handleRequest = async (req, res) => {
     return projectsHandler(req, res);
   }
   if (await requestsRoute(req, res, url)) return;
+  if (await trackerRoute(req, res, url)) return;
   if (await requestArtifacts.tools(req, res, url)) return;
 
   if (req.method === "POST" && path === "/api/upload") {
