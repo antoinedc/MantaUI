@@ -89,6 +89,13 @@ test("a lead's chat turn answering a message a person typed is the user's own ca
   assert.deepEqual(scheduled.caller, { kind: "filer", project: RONDA, filerKind: "agent", filerId: "manta" });
 }));
 
+test("the user's words reach tracker_duty as the user's own call; any other turn is a filer", () => run(async (f) => {
+  const asked = await f.host.caller("duty", call(f, "duty", "ses_lead", { duty: "chase", agent: "dev" }, { agent: "build", parentID: "msg_user_9" }));
+  assert.deepEqual(asked.caller, { kind: "you", project: RONDA, id: "user", sourceMessageId: "msg_user_9", principal: "build" });
+  f.world.human = false;
+  assert.equal((await f.host.caller("duty", call(f, "duty", "ses_lead", { duty: "chase", agent: "dev" }, { agent: "build" }))).caller.kind, "filer");
+}));
+
 test("a call that is not the live running tool call with the same arguments is refused, and so is a session the tracker doesn't know", () => run(async (f) => {
   const body = call(f, "file", "ses_lead", { title: "t", why: "w" }, { agent: "build" });
   assert.match((await f.host.caller("file", { ...body, title: "changed after the fact" })).refused, /./);
@@ -283,6 +290,39 @@ test("the remote's default branch is the one that counts when there is a remote"
     assert.equal(await f.host.landed(RONDA, [{ directory: repo, commitSha: tip }]), false);
     git(repo, "push", "-q", "origin", "main"); git(repo, "fetch", "-q");
     assert.equal(await f.host.landed(RONDA, [{ directory: repo, commitSha: tip }]), true);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}));
+
+test("with a remote whose default branch can't be verified nothing counts as landed, whatever the local branch holds; a repository with no remote still uses its one local main", () => run(async (f) => {
+  const dir = mkdtempSync(join(tmpdir(), "tracker-landed-unverified-"));
+  try {
+    const origin = join(dir, "origin.git"), repo = join(dir, "repo");
+    git(dir, "init", "-q", "--bare", "-b", "main", origin);
+    mkdirSync(repo);
+    // `git init`, then `git remote add` and a push: origin/HEAD is never set
+    git(repo, "init", "-q", "-b", "main");
+    commit(repo, "a.txt", "one\n", "base");
+    git(repo, "remote", "add", "origin", origin); git(repo, "push", "-q", "-u", "origin", "main");
+    const local = commit(repo, "l.txt", "l\n", "committed here, never published");
+    assert.equal(await f.host.landed(RONDA, [{ directory: repo, commitSha: local }]), false, "an unpublished commit on the local main is not landed");
+    git(repo, "push", "-q", "origin", "main");
+    assert.equal(await f.host.landed(RONDA, [{ directory: repo, commitSha: local }]), false, "even a published one waits while the remote's default branch is unverified");
+    git(repo, "remote", "set-head", "origin", "main");
+    assert.equal(await f.host.landed(RONDA, [{ directory: repo, commitSha: local }]), true, "verified: landed");
+    // a remote whose recorded default no longer exists is unverified too, not a reason to read the local branch
+    const gone = join(dir, "gone");
+    mkdirSync(gone);
+    git(gone, "init", "-q", "-b", "main");
+    const base = commit(gone, "a.txt", "one\n", "base");
+    git(gone, "remote", "add", "origin", origin);
+    git(gone, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk");
+    assert.equal(await f.host.landed(RONDA, [{ directory: gone, commitSha: base }]), false);
+    // no remote at all: the one local main is the default
+    const solo = join(dir, "solo");
+    mkdirSync(solo);
+    git(solo, "init", "-q", "-b", "main");
+    const only = commit(solo, "a.txt", "one\n", "base");
+    assert.equal(await f.host.landed(RONDA, [{ directory: solo, commitSha: only }]), true);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }));
 

@@ -8575,7 +8575,8 @@ export function createAgentsEngine({
   }
   /**
    * Has every recorded code version of an item reached the project's DEFAULT branch? The default branch is the remote's (`origin/HEAD`), or
-   * the only local `main` / `master`; none verifiable is "not landed". Each version is the recorded commit itself: an ancestor of that
+   * the only local `main` / `master` of a repository with NO remote; one that can't be verified (a remote whose default branch is unknown) is
+   * "not landed yet", never a read of the local branch. Each version is the recorded commit itself: an ancestor of that
    * branch, or its whole change squash-merged there (the comparison Fleet uses, on the commit, so it holds after the topic branch was cleaned
    * up). A branch that is gone, an unmerged one, or a checkout of the topic branch prove nothing.
    */
@@ -8594,6 +8595,10 @@ export function createAgentsEngine({
   async function defaultTargetRef(directory) {
     const remote = await gitStdout(["-C", directory, "symbolic-ref", "-q", "refs/remotes/origin/HEAD"]);
     if (remote && (await gitExitCode(["-C", directory, "show-ref", "--verify", "--quiet", remote])) === 0) return remote;
+    // A repository with a remote has its default branch there. When that can't be verified (origin/HEAD unset, or pointing at a branch that
+    // isn't there) the local branches say nothing about what the others can see: not landed yet, never the local main.
+    // (a remote list git couldn't give is unverified too)
+    if ((await gitStdout(["-C", directory, "remote"])) !== "") return null;
     const locals = [];
     for (const b of ["main", "master"]) if ((await gitExitCode(["-C", directory, "show-ref", "--verify", "--quiet", `refs/heads/${b}`])) === 0) locals.push(`refs/heads/${b}`);
     return locals.length === 1 ? locals[0] : null;

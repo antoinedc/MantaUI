@@ -2,7 +2,7 @@
 // The caller is bound by the host (verified live call, then how that session is connected to the tracker); the engine decides what it may do.
 import { RequestError } from "../requests/errors.mjs";
 
-const OPS = new Set(["file", "read", "suggest", "comment", "label", "set"]);
+const OPS = new Set(["file", "read", "suggest", "comment", "label", "set", "duty"]);
 const META = ["sessionID", "messageID", "callID"];
 
 export function createTrackerRoute({ engine, bind, readJsonBody, respondJson, warn = console.warn }) {

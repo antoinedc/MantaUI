@@ -1016,6 +1016,28 @@ test("build, report as told, end with a different head: the next step follows ex
   assert.equal(w.engine.dispatchRows(other).filter((r) => r.handler === "h4").length, 0);
 });
 
+test("an item dropped while its handler is finishing still settles the dispatch and books the task's usage; the version is recorded and no step is added to the closed item", async (t) => {
+  const charged = [];
+  const w = world(t, { chargeBackground: async (job) => { charged.push(job.id); } });
+  for (const reported of [true, false]) {
+    const id = await idOf(w, reported ? "Reported then dropped" : "Dropped while building", filer("a")); // filed by an agent: background work
+    await w.engine.label(you, { item: id, add: ["L3"], note: "n" });
+    await w.engine.dispatchDue();
+    const spec = w.launches.at(-1);
+    if (reported) await w.engine.label({ ...dutyOf(id, labelId(w, "L3")), round: 1 }, { item: id, note: "built it" });
+    await w.engine.set(you, { item: id, state: "dropped", reason: "superseded" }); // dropped while the job winds down
+    const out = await w.engine.jobEnded(endJob(w, spec, { worktree: "/wt/x", baseSha: "a", endHead: "b".repeat(40) }));
+    assert.equal(out.handled, true, String(reported));
+    assert.equal(w.engine.dispatchRows(id).find((r) => r.job_id === spec.ids.jobId).state, "ended", "the dispatch is settled");
+    assert.equal(events(w, id, "work-ended").length, 1);
+    assert.equal(events(w, id, "code-version").length, 1, "the version is still a fact of the item");
+    assert.equal(w.engine.dispatchRows(id).filter((r) => r.handler === "h4").length, 0, "nothing is started for a closed item");
+    assert.equal(w.engine.item(id).state, "dropped");
+    assert.ok(charged.includes(spec.ids.jobId), "its usage is booked on the background budget");
+  }
+  assert.equal(charged.length, 2);
+});
+
 test("a label only Manta handles: when its settings let it act, it is asked once in the project's chat and its answer closes the label; with no chat, or when settings say ask or never, the item waits on the user, and the user's answer closes the label", async (t) => {
   const posts = [];
   const make = (mode, post) => world(t, { mantaDecision: async () => mode, postToManta: async (p) => { posts.push(p); return post; } });
@@ -1057,6 +1079,79 @@ test("a label only Manta handles: when its settings let it act, it is asked once
     assert.equal(w.engine.item(id).held, null);
   }
   assert.equal(posts.length, 0, "nothing was posted for ask, never or unreadable settings");
+});
+
+test("answering a hold that isn't about a Manta-only label leaves that label's pending ask to Manta alone; answering the hold that IS about it still closes it", async (t) => {
+  const posts = [];
+  const w = world(t, { mantaDecision: async () => "auto", postToManta: async (p) => { posts.push(p); return { ok: true }; } });
+  const id = await idOf(w);
+  await w.engine.label(you, { item: id, add: ["L5"], note: "ready" }); // Manta's ask is queued, not yet posted
+  await w.engine.set(you, { item: id, ask: { reason: "scope", text: "which part is ready?" } }); // an unrelated question holds the item
+  await w.engine.dispatchDue();
+  assert.equal(posts.length, 0, "held: nothing is asked of Manta meanwhile");
+  await w.engine.set(you, { item: id, ask: null }); // the user answers it
+  assert.deepEqual(w.engine.item(id).labels.map((l) => l.name), ["L5"], "the label is still open: the answer was not about it");
+  await w.engine.dispatchDue();
+  assert.equal(posts.length, 1, "the pending ask resumes and is posted once");
+  // a hold that IS about the label (the user's settings say ask): the answer handles it, as before
+  const ask = world(t, { mantaDecision: async () => "ask" });
+  const other = await idOf(ask, "Second");
+  await ask.engine.label(you, { item: other, add: ["L5"], note: "ready" });
+  assert.equal(ask.engine.item(other).held.reason, "user-visible");
+  await ask.engine.set(you, { item: other, ask: null });
+  assert.deepEqual(ask.engine.item(other).labels, []);
+});
+
+test("the user can give a project's sorting, chasing or one label's handling to a seated agent in chat: it stays in that project, survives the team pass, and never seats anyone", async (t) => {
+  const seated = [];
+  const w = world(t, { seedSeats: async (project, slugs) => { seated.push([project, slugs]); } });
+  await idOf(w); // P is set up (its first use seats the setup's default handlers: that call is not ours)
+  await w.engine.file({ ...you, project: "proj-2" }, { title: "Elsewhere", why: "w" });
+  seated.length = 0;
+  const dutiesOf = (project) => w.store.trackerHandle().all("SELECT duty, label_id, agent_slug FROM duty WHERE project_slug=? ORDER BY duty, COALESCE(label_id,'')", project).map((r) => [r.duty, r.label_id, r.agent_slug]);
+  const elsewhere = dutiesOf("proj-2");
+  // chasing and sorting go to a seated agent; a label's handler too
+  const chase = await w.engine.duty(you, { duty: "chase", agent: "h2" });
+  assert.deepEqual({ project: chase.project, duty: chase.duty, agent: chase.agent, changed: chase.changed }, { project: P, duty: "chase", agent: "h2", changed: true });
+  await w.engine.duty(you, { duty: "handle", label: "l2", agent: "h1" });
+  assert.equal((await w.engine.duty(you, { duty: "chase", agent: "h2" })).changed, false, "the same again changes nothing");
+  // it survives the pass that follows the team, and the other project is untouched
+  await w.engine.reconcileDuties();
+  assert.deepEqual(dutiesOf(P).filter(([d]) => d === "chase").map((r) => r[2]), ["h2"]);
+  assert.equal(sql(w, "SELECT agent_slug FROM duty WHERE project_slug=? AND duty='handle' AND label_id=?", P, labelId(w, "L2")).agent_slug, "h1");
+  assert.deepEqual(dutiesOf("proj-2"), elsewhere, "another project's duties are not changed");
+  // the new handler is the one a label launches
+  const id = await idOf(w, "Needs handling");
+  await w.engine.label(you, { item: id, add: ["L2"], note: "n" });
+  await w.engine.dispatchDue();
+  assert.equal(w.launches.at(-1).handler, "h1");
+  // handing sorting back to Manta is kept too (the team pass doesn't give it to the one agent that can take it again)
+  await w.engine.duty(you, { duty: "sort", agent: "manta" });
+  await w.engine.reconcileDuties();
+  assert.equal(sql(w, "SELECT agent_slug FROM duty WHERE project_slug=? AND duty='sort'", P).agent_slug, "manta");
+  w.now += SORT_DEBOUNCE_MS + 1;
+  w.askResult = () => ({ ok: true, text: "[]" });
+  const instructionsAsked = [];
+  const again = w.restart({ instructionsFor: async (duty, project, slug) => { instructionsAsked.push([duty, slug]); return ""; } });
+  await idOf(w, "To sort");
+  w.now += SORT_DEBOUNCE_MS + 1;
+  await again.tick();
+  const sorts = instructionsAsked.filter(([d]) => d === "sort");
+  assert.ok(sorts.length >= 1 && sorts.every(([, slug]) => slug === null), "Manta sorts: the batches are built with no agent's instructions");
+  // refusals: an agent with no seat gets nothing and is not seated; a label that isn't there; Manta can't take a label; only the user
+  w.seats = new Set(["h1", "h2"]);
+  await rejects(w.engine.duty(you, { duty: "chase", agent: "h3" }), "NO_HANDLER", /no seat in this project/);
+  assert.equal(dutiesOf(P).find(([d]) => d === "chase")[2], "h2", "nothing changed");
+  await rejects(w.engine.duty(you, { duty: "handle", label: "Nope", agent: "h1" }), "INVALID", /No label "Nope"/);
+  await rejects(w.engine.duty(you, { duty: "handle", label: "L1", agent: "manta" }), "INVALID");
+  await rejects(w.engine.duty(you, { duty: "dance", agent: "h1" }), "INVALID");
+  await rejects(w.engine.duty(filer("a"), { duty: "chase", agent: "h1" }), "NOT_ALLOWED", /Only the user/);
+  await rejects(w.engine.duty({ kind: "sorter", id: "h1" }, { duty: "chase", agent: "h1" }), "NOT_ALLOWED");
+  assert.deepEqual(seated, [], "no seat was added or restored by any of this");
+  // an agent that leaves the project loses its duty back to Manta (the team pass), as before
+  w.seats = new Set(["h1"]);
+  await again.reconcileDuties();
+  assert.equal(dutiesOf(P).some(([d, , a]) => d === "chase" && a === "h2"), false);
 });
 
 test("an agent-only launch stays classified as background after a request is linked to its item, and its usage is booked against that", async (t) => {
