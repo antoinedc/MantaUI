@@ -44,7 +44,7 @@ const TRACKER_TABLES = `
   CREATE TABLE dispatch (
     id TEXT PRIMARY KEY, item_id TEXT NOT NULL REFERENCES item(id), label_id TEXT NOT NULL REFERENCES label(id),
     round INTEGER NOT NULL, state TEXT NOT NULL, handler TEXT, job_id TEXT NOT NULL, session_id TEXT NOT NULL, message_id TEXT NOT NULL,
-    completion_message_id TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, relaunched INTEGER NOT NULL DEFAULT 0,
+    completion_message_id TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, relaunched INTEGER NOT NULL DEFAULT 0, background INTEGER,
     next_at INTEGER NOT NULL, claimed_at INTEGER, note TEXT, UNIQUE(item_id, label_id, round));
   CREATE INDEX dispatch_state ON dispatch(state, next_at);
   CREATE UNIQUE INDEX dispatch_job ON dispatch(job_id);

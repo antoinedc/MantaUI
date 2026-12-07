@@ -42,6 +42,8 @@ export function createTrackerEngine({
   now = Date.now,
   capabilities = async () => [], // (project) → [{ slug, duties }] of the agents that hold a seat in that project and say what they can take
   mantaDecision = async () => null, // () → the user's own setting for merging work ("auto" | "tell" | "ask" | "never"): what a label only Manta may handle goes through
+  seedSeats = async () => {}, // (project, slugs) → gives the seed's handlers a seat in a project with no tracker configuration yet (never one the user removed)
+  postToManta = null, // ({ project, messageId, text }) → { ok } | { ok:false, code:"NO_CHAT" }: asks Manta, in the project's own open chat, to act on a label only it handles
   chargeBackground = async () => {}, // (job) → books a finished agent-only task's real usage on the background budget
   hasSeat = async () => true, // (project, slug) → does this agent hold a seat in that project
   ensureTrackerSession = async () => { throw new Error("no tracker conversation maker is wired"); },
@@ -146,6 +148,8 @@ export function createTrackerEngine({
   // ---------------------------------------------------------------------------------------------------------------------------
   async function ensureProject(project) {
     if (get("SELECT 1 AS x FROM label WHERE project_slug=? LIMIT 1", project)) return false;
+    // a project with no tracker configuration is set up at its first use: the seed's handlers are seated in it (what the user removed stays removed)
+    try { await seedSeats(project, [...new Set(seed.labels.flatMap((l) => l.handlers).filter((s) => s !== "manta"))]); } catch (e) { log.warn?.(`[tracker] couldn't seat the seed's handlers in ${project}: ${e?.message ?? e}`); }
     let caps = [];
     try { caps = (await capabilities(project)) ?? []; } catch (e) { log.warn?.(`[tracker] couldn't read the agents' tracker duties: ${e?.message ?? e}`); }
     return h.tx(() => {
@@ -242,13 +246,22 @@ export function createTrackerEngine({
     const seq = event(i.id, "label-added", actor, { label: label.name, round, note }, cause);
     if (handler === null) { hold(i.id, "no-handler", `Nobody can take "${label.name}" on #${i.number}`, actor, seq); return { status: "no-handler" }; }
     if (handler === "manta") {
-      // work only Manta handles goes through the user's own setting; the tracker never merges. Asking: the item waits on the user's OK.
-      if (seats?.__manta === "ask") hold(i.id, "user-visible", `"${label.name}" on #${i.number} is waiting on your OK`, actor, seq);
+      // Work only Manta handles goes through the user's own setting; the tracker never merges. Auto or tell: Manta is asked, in the project's own
+      // chat, to act as the settings allow (a durable row the dispatcher posts, so it is made once and retried). Ask or never (or unreadable
+      // settings): the item waits on the user. Either way the label is closed by whoever acts (Manta on that message, or the user's answer).
+      const mode = seats?.__manta;
+      if ((mode === "auto" || mode === "tell") && postToManta) queueLaunch(i, label, round, "manta", note);
+      else hold(i.id, "user-visible", mode === "never" ? `"${label.name}" on #${i.number} waits for you: merging is set to never, so Manta won't do it` : `"${label.name}" on #${i.number} is waiting on your OK`, actor, seq);
       return { status: "added" };
     }
+    queueLaunch(i, label, round, handler, note);
+    return { status: "added" };
+  }
+
+  /** The durable launch row of a label's episode, with the ids minted now. */
+  function queueLaunch(i, label, round, handler, note) {
     run("INSERT INTO dispatch(id,item_id,label_id,round,state,handler,job_id,session_id,message_id,completion_message_id,next_at,note) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
       mint("dsp"), i.id, label.id, round, "waiting", handler, mint("job"), mint("ses"), mint("msg"), mint("msg"), now(), note);
-    return { status: "added" };
   }
 
   /** The launches an item no longer needs (it was dropped, merged or finished) are ended, so none waits for ever. */
@@ -266,11 +279,21 @@ export function createTrackerEngine({
   }
 
   /** A code version the item's work left: recorded, then the project's code-version rules run (close one label, add another). */
-  function recordCodeVersion(i, commitSha, actor, extra, seats) {
+  function recordCodeVersion(i, commitSha, actor, extra, seats, episode) {
     const seq = event(i.id, "code-version", actor, { commitSha, ...extra });
+    const system = { kind: "system", id: "code-version-rule" };
     for (const rule of all("SELECT * FROM label_rule WHERE project_slug=? AND kind='code-version'", i.project_slug)) {
-      const open = get("SELECT 1 AS x FROM item_label WHERE item_id=? AND label_id=? AND removed_at IS NULL", i.id, rule.while_label_id);
-      if (open) removeLabel(itemRow(i.id), labelRow(rule.while_label_id), { kind: "system", id: "code-version-rule" }, { next: rule.add_label_id, note: "a code version was recorded", cause: seq, seats, soft: true });
+      // The rule belongs to the episode whose work made the version. Still open at that round: close it and add the next. Already closed by
+      // the handler's own report (as its brief tells it): the next step is added now, once. A LATER round of the label open: it is not this
+      // work's to touch.
+      const openRound = get("SELECT round FROM item_label WHERE item_id=? AND label_id=? AND removed_at IS NULL", i.id, rule.while_label_id)?.round ?? null;
+      const close = () => removeLabel(itemRow(i.id), labelRow(rule.while_label_id), system, { next: rule.add_label_id, note: "a code version was recorded", cause: seq, seats, soft: true });
+      if (rule.while_label_id === episode?.labelId) {
+        if (openRound === episode.round) close();
+        else if (openRound === null && get("SELECT 1 AS x FROM item_label WHERE item_id=? AND label_id=? AND round=? AND removed_at IS NOT NULL", i.id, episode.labelId, episode.round)) {
+          addLabel(itemRow(i.id), labelRow(rule.add_label_id), system, { note: "a code version was recorded", cause: seq, seats, soft: true });
+        }
+      } else if (openRound !== null) close();
     }
     return seq;
   }
@@ -447,16 +470,17 @@ export function createTrackerEngine({
       // a handler's own label is closed for it, with or without a next one (the tool says so)
       if (!removes.length) input = { ...input, remove: [labelRow(caller.labelId)?.name] };
       if (!note) fail("INVALID", "Write a note: what you did and found, for whoever is next");
-      // a handler closes the round it was started for: a label closed and added again is a later round's, with a handler of its own
-      if (caller.round != null && !get("SELECT 1 AS x FROM item_label WHERE item_id=? AND label_id=? AND round=? AND removed_at IS NULL", target.id, caller.labelId, caller.round)) {
-        fail("NOT_ALLOWED", `This task's round of "${labelRow(caller.labelId)?.name}" is over; a later round was started for another handler`, 403);
-      }
     } else if (input.next != null && !can(caller.kind, "label-add")) deny(caller, "label-next");
     const project = target.project_slug;
     if (project == null) fail("INVALID", "Place the item in a project before it gets a label");
     const seats = await seatsFor(project);
     return transact(() => {
       target = itemRow(target.id);
+      // A handler closes the round it was started for: a label closed and added again is a later round's, with a handler of its own. Checked HERE, in
+      // the transaction that closes it, not before the seat lookup above (a reopening could land in between).
+      if (handlerOfOwn && caller.round != null && !get("SELECT 1 AS x FROM item_label WHERE item_id=? AND label_id=? AND round=? AND removed_at IS NULL", target.id, caller.labelId, caller.round)) {
+        fail("NOT_ALLOWED", `This task's round of "${labelRow(caller.labelId)?.name}" is over; a later round was started for another handler`, 403);
+      }
       const actor = actorOf(caller);
       const known = labelsOfProject(project);
       const named = (name) => {
@@ -549,6 +573,8 @@ export function createTrackerEngine({
       if (input.ask === null) {
         run("UPDATE item SET held=NULL WHERE id=?", target.id);
         event(target.id, "answered", actor, {});
+        // the user's answer to a question about a label only Manta handles IS the handling of it: the label is closed (the work it waited on is theirs to have decided)
+        for (const l of openLabels(target.id)) if (handlerOf(labelRow(l.id), {}) === "manta") removeLabel(itemRow(target.id), labelRow(l.id), actor, { note: "answered by the user" });
       } else if (input.ask) hold(target.id, input.ask.reason, input.ask.text, actor);
       return { ok: true, item: view(itemRow(target.id)) };
     });
@@ -590,7 +616,9 @@ export function createTrackerEngine({
     return h.tx(() => {
       const d = get(`SELECT d.* ${FROM_ROWS} WHERE d.id=? AND ${ELIGIBLE}`, dispatchId, 1, now(), now());
       if (!d) return null;
-      run("UPDATE dispatch SET state='claimed', claimed_at=?, attempts=attempts+1 WHERE id=? AND state='waiting'", now(), d.id);
+      // The admission classification is made now, with the claim, and kept on the row: what the launch was admitted as is what its usage is
+      // booked against, whatever is linked to the item later.
+      run("UPDATE dispatch SET state='claimed', claimed_at=?, attempts=attempts+1, background=? WHERE id=? AND state='waiting'", now(), humanLinked(d.item_id) ? 0 : 1, d.id);
       return { id: d.id, jobId: d.job_id };
     });
   }
@@ -634,6 +662,7 @@ export function createTrackerEngine({
     const d = get("SELECT * FROM dispatch WHERE id=?", claim.id);
     const dispatchId = d.id;
     const i = itemRow(d.item_id), lab = labelRow(d.label_id);
+    if (d.handler === "manta") return askManta(d, claim, i, lab);
     let spec;
     try {
       const sessionId = await trackerSession(i.project_slug);
@@ -643,7 +672,7 @@ export function createTrackerEngine({
         trackerSessionId: sessionId, title: i.title, prompt: promptFor(i, lab, d.round, d.note),
         tracker: { itemId: i.id, labelId: lab.id, label: lab.name, round: d.round, dispatchId: d.id, project: i.project_slug },
         // work for an item a person is behind is ordinary work; for one only agents and routines filed, background work (the budget may say wait)
-        background: !humanLinked(i.id),
+        background: d.background === 1,
       };
     } catch (e) {
       log.warn?.(`[tracker] couldn't prepare the launch of #${i.number}: ${e?.message ?? e}`);
@@ -656,6 +685,12 @@ export function createTrackerEngine({
       return { dispatchId, state: "claimed", unknown: true };
     }
     if (out?.ok || out?.code === "ALREADY_STARTED") return started(d.id, claim.jobId);
+    // the work was no longer wanted when the approval came (the item was dropped, the label closed): the row ends; an item only held right now keeps its row
+    if (out?.code === "NOT_WANTED") {
+      const gone = !wantedEpisode(d);
+      h.tx(() => { if (gone) run("UPDATE dispatch SET state='ended' WHERE id=? AND state='claimed' AND job_id=?", d.id, claim.jobId); });
+      return gone ? { dispatchId, state: "ended", why: out.error } : release(d, claim.jobId, out.error);
+    }
     // the user said no to this task (or an approval timed out): the item waits for the user, the launch is not asked again until it is let go
     if (out?.code === "DECLINED") {
       h.tx(() => {
@@ -666,6 +701,44 @@ export function createTrackerEngine({
       return { dispatchId, state: "waiting", held: true };
     }
     return release(d, claim.jobId, out?.error ?? "the launch was refused");
+  }
+
+  /** Is the episode a row stands for still wanted: its item open or active, and this round of its label still open? */
+  function wantedEpisode(d) {
+    const i = itemRow(d.item_id);
+    return !!i && (i.state_category === "open" || i.state_category === "active") && !!get("SELECT 1 AS x FROM item_label WHERE item_id=? AND label_id=? AND round=? AND removed_at IS NULL", d.item_id, d.label_id, d.round);
+  }
+  /**
+   * The check a launch makes after the user's approval and before the task is admitted (delegate's own admission seam): this claim is still
+   * the live one, and its item and label round are still wanted and not held. A drop or a closed label during the wait ends the launch.
+   */
+  function stillWanted({ dispatchId, ids } = {}) {
+    const d = get("SELECT * FROM dispatch WHERE id=?", dispatchId);
+    if (!d || d.state !== "claimed" || d.job_id !== ids?.jobId) return false;
+    return wantedEpisode(d) && !itemRow(d.item_id).held;
+  }
+
+  /** A label only Manta handles, with the user's settings allowing it to act: it is asked once, in the project's own chat. The answer closes the label. */
+  async function askManta(d, claim, i, lab) {
+    const text = `Item #${i.number} "${oneLine(i.title, 120)}" now has the label "${lab.name}", which only you handle. Do what the user's settings allow for it (merge finished work only as they allow), then close the label with tracker_label (item "${i.id}", a note saying what you did).`;
+    let out;
+    try { out = await postToManta({ project: i.project_slug, messageId: d.message_id, text }); } catch (e) {
+      log.warn?.(`[tracker] couldn't ask Manta about #${i.number}: ${e?.message ?? e}`);
+      return release(d, claim.jobId, `couldn't ask Manta: ${e?.message ?? e}`);
+    }
+    const actor = { kind: "system", id: "dispatcher" };
+    h.tx(() => {
+      const mine = run("UPDATE dispatch SET state='ended' WHERE id=? AND state='claimed' AND job_id=?", d.id, claim.jobId).changes;
+      if (!mine) return;
+      if (out?.ok) event(i.id, "commented", actor, { text: `Asked Manta to act on "${lab.name}" in the project's chat` });
+      else hold(i.id, "user-visible", `"${lab.name}" on #${i.number} waits for you: no chat of this project is open for Manta to act in`, actor);
+    });
+    return { dispatchId: d.id, state: "ended", asked: !!out?.ok };
+  }
+  /** The tracker's own question to Manta that a chat turn answers: `{ project, itemId, labelId, round }` (the turn that answers it may close that label), or null. */
+  function mantaTurn(messageId) {
+    const d = get("SELECT d.*, i.project_slug AS project FROM dispatch d JOIN item i ON i.id=d.item_id WHERE d.handler='manta' AND d.message_id=?", messageId);
+    return d ? { project: d.project, itemId: d.item_id, labelId: d.label_id, round: d.round } : null;
   }
 
   /** The launch is confirmed (or found already made). Only the claim that made it can say so: a row that moved on (ended, relaunched with new ids) is left alone. */
@@ -712,9 +785,11 @@ export function createTrackerEngine({
     if (!d || d.job_id !== job.id || d.state === "ended" || d.state === "waiting") return { handled: false };
     const i = itemRow(d.item_id);
     const seats = await seatsFor(i.project_slug);
-    const background = !humanLinked(i.id);
+    let background = false;
     const out = transact(() => {
       const fresh = get("SELECT * FROM dispatch WHERE id=?", d.id);
+      // what the launch was admitted as (a row from before it was kept on the row is classified now)
+      background = fresh.background == null ? !humanLinked(i.id) : fresh.background === 1;
       if (fresh.job_id !== job.id || fresh.state === "ended" || fresh.state === "waiting") return { handled: false };
       const actor = { kind: "system", id: "dispatcher", jobId: job.id };
       const lab = labelRow(d.label_id);
@@ -728,7 +803,7 @@ export function createTrackerEngine({
       // the worktree's head moved off its base, or the first commit of a folder that had none. Only the handler of a one-at-a-time label
       // makes the item's code version, so a parallel handler's commit never runs another label's rule.
       const moved = job.endHead && (job.worktree ? !!job.baseSha && job.endHead !== job.baseSha : job.startedBare === true);
-      if (moved && lab.one_at_a_time) recordCodeVersion(itemRow(i.id), job.endHead, actor, { jobId: job.id, label: lab.name, branch: job.branch ?? null, directory: job.parentDirectory ?? null }, seats);
+      if (moved && lab.one_at_a_time) recordCodeVersion(itemRow(i.id), job.endHead, actor, { jobId: job.id, label: lab.name, branch: job.branch ?? null, directory: job.parentDirectory ?? null }, seats, { labelId: lab.id, round: d.round });
       const stillOpen = open();
       if (stillOpen && relaunch) {
         run("UPDATE dispatch SET state='waiting', attempts=0, relaunched=1, next_at=?, claimed_at=NULL, job_id=?, session_id=?, message_id=?, completion_message_id=? WHERE id=?", now(), mint("job"), mint("ses"), mint("msg"), mint("msg"), d.id);
@@ -804,8 +879,9 @@ export function createTrackerEngine({
 
   async function sortBatch(project, items) {
     const slug = dutyAgent(project, "sort");
-    const labels = labelsOfProject(project);
     const seats = await seatsFor(project);
+    // the sorter is offered only labels somebody can take here (a label nobody can handle would be refused when added)
+    const labels = labelsOfProject(project).filter((l) => handlerOf(l, seats) !== null);
     const owners = [...new Set(labels.flatMap((l) => parse(l.handlers)).filter((s) => s !== "manta" && seats[s]))];
     let instructions = "";
     try { instructions = await instructionsFor("sort", project, slug); } catch (e) { log.warn?.(`[tracker] couldn't read the sorter's instructions: ${e?.message ?? e}`); }
@@ -832,10 +908,12 @@ export function createTrackerEngine({
     }
     // The due marker an item had when it was read is cleared once it had its turn; one whose choice was discarded stays unsorted and the chaser
     // covers it when its time is up. An item that changed meanwhile keeps its marker (its newer wake is not ours to clear).
+    if ([...outcome.values()].includes("invalid")) batchBackoff.set(`sort:${project}`, now() + BATCH_RETRY_MS);
     transact(() => {
       for (const i of items) {
         const o = outcome.get(i.id);
-        if (o === "stale" || itemRow(i.id).sort_due_at !== i.due) continue;
+        // a stale answer, or a choice that was discarded as invalid, did no useful work: the item keeps its wake (the pause before the next try is in memory)
+        if (o === "stale" || o === "invalid" || itemRow(i.id).sort_due_at !== i.due) continue;
         if (o !== "applied" && lastSeq(i.id) !== i.seq) continue;
         run("UPDATE item SET sort_due_at=NULL WHERE id=? AND sort_due_at=?", i.id, i.due);
       }
@@ -991,7 +1069,7 @@ export function createTrackerEngine({
   return {
     file, read, suggest, comment, label, set,
     tools: { file, read, suggest, comment, label, set },
-    ensureProject, dispatchDue, claim: claimRow, recover, jobEnded, linkWork, reconcileDuties, tick, sweep: tick,
+    ensureProject, dispatchDue, claim: claimRow, stillWanted, mantaTurn, recover, jobEnded, linkWork, reconcileDuties, tick, sweep: tick,
     /** Boot: settle what a restart left, then run a pass (which re-arms the timer). */
     async start() { await tick(); },
     stop() { disposed = true; if (timer) { clearTimer(timer); timer = null; } },

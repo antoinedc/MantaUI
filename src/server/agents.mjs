@@ -305,7 +305,7 @@ const SQUASH_IDENTITY = { GIT_AUTHOR_NAME: "manta", GIT_AUTHOR_EMAIL: "manta@loc
  * throwaway commit (its tree on the merge base); `git cherry` then says whether the target holds a commit with the same patch ("-").
  * The one object that writes is unreferenced (git collects it); nothing else in the repository changes.
  */
-async function squashLanded(directory, tip, target) {
+export async function squashLanded(directory, tip, target) {
   const g = (args, env) => gitStdout(["-C", directory, ...args], env);
   const base = await g(["merge-base", target, tip]);
   const tree = base ? await g(["rev-parse", `${tip}^{tree}`]) : null;
@@ -1206,6 +1206,7 @@ export function buildArchitectContext({ roster = [], named = [], routingNotes = 
 const isPlanName = (name) => name === "plan" || name === "manta-plan";
 /** The assistants that are the lead's own in a chat it leads (its primary agents); a specialist's package key or any other agent is not. */
 const LEAD_PRINCIPALS = new Set(["build", "plan", "manta-plan"]);
+const TRACKER_NOT_WANTED = "This work isn't wanted any more";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const same = (a, b) => (a ?? "") === (b ?? "");
 
@@ -1301,6 +1302,8 @@ export function createAgentsEngine({
   checkupSummaries = null, // short summaries of the week's conversations (checkupSummaries.mjs): `section()` feeds the check-up's fact sheet (team.conversations); `screen(text)` is the privacy check a project description passes before it goes into the sheet
   projectOverview = null, // async (projectSlug) → the knowledge layer's `## Briefing` of the project (what the project is), "" when it has none: the check-up's project descriptions
   backgroundGate = null, // the background budget: `check({workType, model})` → { ok, reason } — agent-only work the tracker starts waits when it says no
+  trackerStillWanted = null, // (spec) → boolean | Promise<boolean>: is the tracker launch still wanted (its item open, its label round open, its claim live): asked after the user's approval, before the task is admitted
+  trackerMantaTurn = null, // (messageId) → { project, itemId, labelId, round } | null: the tracker's own question to Manta that a lead's turn answers
   trackerLink = null, // ({ item, project, jobId, requestId }) → Promise: links a handoff that names an item to it (the tracker's `linkWork`); never part of the launch
   isUserAuthored = null, // (messageID, {sessionID}) → boolean | Promise<boolean>: the prompt-origin record says a person typed this message (the tracker's "you" caller)
   handoffClusters = null, // the counter of repeated work (handoffClusters.mjs): `noteHandoff` is told of every accepted new task for Dev (its work is in the background); `facts()` feeds the check-up's fact sheet
@@ -2810,6 +2813,7 @@ export function createAgentsEngine({
         ...(architect ? { architect: { mode: roundMode } } : {}),
       });
       if (!res?.ok) return refuse(handoffError(res?.error, "The task couldn't be continued"));
+      await linkNamedItem(b.item, await storedProjectId(stored), res.job);
       return { ok: true, jobId: res.job.id, agentName: agent.meta.name, ...(res.uncertain ? { uncertain: true } : {}) };
     }
 
@@ -2853,15 +2857,7 @@ export function createAgentsEngine({
     }
     if (target) await countLaunchForProject(slug, target.id);
     else await countLaunch(slug, directory);
-    // a handoff that names a tracker item is linked to it. The task is already running: a tracker that can't be reached never undoes or delays it.
-    if (b.item && typeof trackerLink === "function") {
-      try {
-        const itemProject = target ? target.id : (await registry?.identify?.(directory))?.slug ?? null;
-        await trackerLink({ item: b.item, project: itemProject, jobId: res.job.id, requestId: res.job.requestTracking?.request?.requestId ?? null });
-      } catch (e) {
-        log.warn?.(`[agents] couldn't link the task ${res.job.id} to ${b.item}: ${e?.message ?? e}`);
-      }
-    }
+    await linkNamedItem(b.item, target ? target.id : (await registry?.identify?.(directory))?.slug ?? null, res.job);
     if (isBuiltInDev(agent)) {
       let project = target ? target.id : "";
       if (!target) {
@@ -2874,6 +2870,19 @@ export function createAgentsEngine({
       noteDevTask({ agent, jobId: res.job.id, title, brief: b.brief, project, chat: b.sessionID });
     }
     return { ok: true, jobId: res.job.id, agentName: agent.meta.name, ...(res.uncertain ? { uncertain: true } : {}) };
+  }
+
+  /**
+   * A handoff (new or a continued round) that names a tracker item is linked to it, with the request the task came from when there is one. The
+   * task is already running: a tracker that can't be reached never undoes or delays it.
+   */
+  async function linkNamedItem(item, project, job) {
+    if (!item || typeof trackerLink !== "function") return;
+    try {
+      await trackerLink({ item, project, jobId: job.id, requestId: job.requestTracking?.request?.requestId ?? null });
+    } catch (e) {
+      log.warn?.(`[agents] couldn't link the task ${job.id} to ${item}: ${e?.message ?? e}`);
+    }
   }
 
   /** The id of the project a stored task belongs to: its record's own, else the project owning the folder it ran in (null: unknown). */
@@ -8512,6 +8521,11 @@ export function createAgentsEngine({
     const classified = lead ? await classify(b.sessionID, lead, rs) : { kind: "not-led" };
     if (classified.kind === "unknown") return { refused: CHAT_COULDNT_CHECK };
     if (classified.kind !== "led") return { refused: trackerVerify().notLead };
+    // The turn answers the tracker's own question to Manta about a label only Manta handles: it may close that label (and nothing else)
+    if (typeof trackerMantaTurn === "function" && verified.turnId && LEAD_PRINCIPALS.has(verified.callerAgent)) {
+      const turn = await trackerMantaTurn(verified.turnId);
+      if (turn && turn.project === project) return { caller: { kind: "duty", project, itemId: turn.itemId, labelId: turn.labelId, round: turn.round, id: "manta", filerKind: "agent", filerId: "manta", sourceMessageId: verified.turnId, principal: verified.callerAgent } };
+    }
     // The user's words need BOTH facts: this turn answers a message a person typed (the prompt-origin record, not a scheduled prompt or a
     // peer's), AND the assistant that made the call is the lead's own (Manta's primary agent): another assistant in the same chat, an
     // @-mentioned agent or a script's session is a filer however the turn began.
@@ -8559,37 +8573,66 @@ export function createAgentsEngine({
     }
   }
   /**
-   * Are the code versions of an item all in the project's default branch? The check Fleet uses (`branchState`: ancestry, then squash
-   * and rebase equivalence) for a version made on a branch; a commit made in the folder itself counts when it is in the checkout's HEAD or
-   * the remote's default branch. A version with no folder to ask is not landed.
+   * Has every recorded code version of an item reached the project's DEFAULT branch? The default branch is the remote's (`origin/HEAD`), or
+   * the only local `main` / `master`; none verifiable is "not landed". Each version is the recorded commit itself: an ancestor of that
+   * branch, or its whole change squash-merged there (the comparison Fleet uses, on the commit, so it holds after the topic branch was cleaned
+   * up). A branch that is gone, an unmerged one, or a checkout of the topic branch prove nothing.
    */
   async function trackerLanded(project, versions) {
     if (!Array.isArray(versions) || versions.length === 0) return false;
     for (const v of versions) {
-      if (typeof v.directory !== "string" || !v.directory) return false;
-      if (v.branch) {
-        if ((await branchState({ directory: v.directory, branch: v.branch })) !== "landed") return false;
-        continue;
-      }
-      let inTarget = false;
-      for (const target of ["HEAD", "refs/remotes/origin/HEAD"]) {
-        if ((await gitExitCode(["-C", v.directory, "merge-base", "--is-ancestor", v.commitSha, target])) === 0) { inTarget = true; break; }
-      }
-      if (!inTarget) return false;
+      if (typeof v.directory !== "string" || !v.directory || !/^[0-9a-f]{40}$/.test(v.commitSha ?? "")) return false;
+      const target = await defaultTargetRef(v.directory);
+      if (!target) return false;
+      if ((await gitExitCode(["-C", v.directory, "merge-base", "--is-ancestor", v.commitSha, target])) === 0) continue;
+      if (await squashLanded(v.directory, v.commitSha, target)) continue;
+      return false;
     }
     return true;
   }
-  /** The chat a task that needs the user's OK can ask in: the newest chat Manta leads in the project's workspace; null when none is open. */
-  async function trackerApprovalChat(folder) {
+  async function defaultTargetRef(directory) {
+    const remote = await gitStdout(["-C", directory, "symbolic-ref", "-q", "refs/remotes/origin/HEAD"]);
+    if (remote && (await gitExitCode(["-C", directory, "show-ref", "--verify", "--quiet", remote])) === 0) return remote;
+    const locals = [];
+    for (const b of ["main", "master"]) if ((await gitExitCode(["-C", directory, "show-ref", "--verify", "--quiet", `refs/heads/${b}`])) === 0) locals.push(`refs/heads/${b}`);
+    return locals.length === 1 ? locals[0] : null;
+  }
+  /**
+   * The chat Manta leads in this project that a question can be asked in: the newest in the project's workspace whose OWN folder is verified
+   * to belong to the same project (a workspace can hold chats of several) and that Manta leads. null when none is open.
+   */
+  async function trackerLedChat(project, folder) {
     const projects = (await tmux.listProjects()) ?? [];
     const owner = resolveDirectoryOwner(projects, folder);
     const workspace = owner ? projects.find((p) => p.tmuxSession === owner.tmuxSession) : null;
     const windows = [...(workspace?.windows ?? [])].filter((w) => typeof w?.opencodeSessionId === "string" && w.opencodeSessionId).sort((a, b) => (b.index ?? 0) - (a.index ?? 0));
     const lead = await leadEntry();
+    if (!lead) return null;
     for (const w of windows) {
-      if (lead && (await classify(w.opencodeSessionId, lead)).kind === "led") return w.opencodeSessionId;
+      let rs;
+      try { rs = await oc.readSession(w.opencodeSessionId); } catch { continue; }
+      if (rs?.state !== "found" || (await trackerProjectOf(rs.session?.directory)) !== project) continue;
+      if ((await classify(w.opencodeSessionId, lead, rs)).kind === "led") return w.opencodeSessionId;
     }
     return null;
+  }
+  /** The tracker's question to Manta, posted into the project's led chat under the id the row minted (so a retry is the same message). */
+  async function trackerPostToManta({ project, messageId, text }) {
+    const sid = await trackerLedChat(project, await trackerFolder(project));
+    if (!sid) return { ok: false, code: "NO_CHAT" };
+    await oc.sendPrompt({ sessionId: sid, text, messageID: messageId, delivery: "queue" });
+    return { ok: true };
+  }
+  /** First use of a project: the seed's handlers get a seat there through the ordinary seat-add, except one the user removed (kept under seats/.removed). */
+  async function trackerSeedSeats(project, slugs) {
+    for (const slug of slugs) {
+      const agent = await find(slug);
+      if (!agent || agent.info.role !== "specialist" || isArchitect(agent)) continue;
+      if ((await readSeatFile(agent.dir, project)) !== null) continue;
+      const removed = await fs.readdir(join(agent.dir, "seats", ".removed")).catch(() => []);
+      if (removed.some((name) => name.startsWith(`${project}-`))) continue;
+      await ensureSeatInProject(agent, project, null, "handoff");
+    }
   }
 
   /**
@@ -8625,7 +8668,7 @@ export function createAgentsEngine({
       let trust = false;
       try { trust = !!(await configGet?.())?.chatAutoAllow; } catch { trust = false; }
       if (!trust) {
-        approvalSessionID = (await trackerApprovalChat(project.folder)) ?? undefined;
+        approvalSessionID = (await trackerLedChat(project.id, project.folder)) ?? undefined;
         if (!approvalSessionID) return { ok: false, code: "DECLINED", error: `"${spec.label.name}" on #${spec.number} needs your OK to start, and no chat of this project is open to ask in. Open one` };
       }
     }
@@ -8654,9 +8697,12 @@ export function createAgentsEngine({
       tracker: spec.tracker,
       ...(targetProject ? { targetProject } : {}),
       ...(approvalSessionID ? { approvalSessionID } : {}),
+      // asked after the approval, before the task is admitted: a drop or a closed label during the wait ends this launch
+      admit: async () => (typeof trackerStillWanted === "function" && !(await trackerStillWanted(spec)) ? TRACKER_NOT_WANTED : null),
       ...specialistAutonomy({ writer, handoff: true }),
     };
     const res = await startSpecialistTask(job, writer);
+    if (!res?.ok && res?.error === TRACKER_NOT_WANTED) return { ok: false, code: "NOT_WANTED", error: TRACKER_NOT_WANTED };
     if (!res?.ok && (res?.error === "declined" || res?.error === "approval timed out")) {
       return { ok: false, code: "DECLINED", error: `The user declined the task for "${spec.label.name}" on #${spec.number}` };
     }
@@ -8665,7 +8711,7 @@ export function createAgentsEngine({
     return { ok: true, jobId: res.job.id, ...(res.uncertain ? { uncertain: true } : {}) };
   }
 
-  const trackerHost = { caller: trackerCaller, hasSeat: trackerHasSeat, capabilities: trackerCapabilities, instructionsFor: trackerInstructions, folderOf: trackerFolder, mantaDecision: trackerMantaDecision, landed: trackerLanded, launch: trackerLaunch };
+  const trackerHost = { caller: trackerCaller, hasSeat: trackerHasSeat, capabilities: trackerCapabilities, instructionsFor: trackerInstructions, folderOf: trackerFolder, mantaDecision: trackerMantaDecision, landed: trackerLanded, seedSeats: trackerSeedSeats, postToManta: trackerPostToManta, launch: trackerLaunch };
 
   return {
     init,
