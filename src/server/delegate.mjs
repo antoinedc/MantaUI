@@ -5803,6 +5803,10 @@ async function launchDelegate(job, deps) {
       id: job.childSessionID,
       parentID: job.parentSessionID,
       title: job.name,
+      // OpenCode copies the parent's metadata onto a child created without its own, so a task started under a hidden parent (the tracker's
+      // conversation, stamped `manta.internal`) would itself read as internal: the knowledge pin refuses such a session, and a launch
+      // that must be pinned to its project is then undone. A job's child is its own session, whoever its parent is.
+      metadata: { manta: {} },
       agent: job.agent,
       model: job.launch.model ?? undefined,
       // a job can never wait on a person: its ruleset ends with a `question` deny (a specialist's task may ask: the server captures it)
