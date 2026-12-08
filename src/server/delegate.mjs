@@ -1350,7 +1350,7 @@ export function findDuplicateLaunch(jobs, { input, prompt, parentDirectory }, no
   const agent = typeof input?.agent === "string" && input.agent.trim() ? input.agent.trim() : V2_JOB_AGENT;
   const wanted = projectKeyOf(input?.projectKey ?? input?.project?.slug, parentDirectory);
   const title = normText(initialTitle(input, prompt).title);
-  const brief = briefKeyOf(input?.brief ?? prompt);
+  const brief = briefKeyOf(input?.taskBrief ?? prompt);
   const twin = (Array.isArray(jobs) ? jobs : []).find(
     (j) =>
       j?.status === "running" &&
@@ -5590,7 +5590,7 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       ...initialTitle(input, prompt),
       prompt,
       // what two launches are compared by (findDuplicateLaunch) and the project the work runs in (the lead's running-work list)
-      ...(briefKeyOf(input?.brief ?? prompt) ? { briefKey: briefKeyOf(input?.brief ?? prompt) } : {}),
+      ...(briefKeyOf(input?.taskBrief ?? prompt) ? { briefKey: briefKeyOf(input?.taskBrief ?? prompt) } : {}),
       ...(typeof input?.projectKey === "string" && input.projectKey ? { projectKey: input.projectKey } : {}),
       model: requestedModel ?? null,
       requestedModel: requestedModel ?? null,

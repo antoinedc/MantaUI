@@ -2895,7 +2895,7 @@ export function createAgentsEngine({
     const job = {
       prompt: buildDispatchPrompt({ text: b.brief.trim(), seat, learned, excerpt }) + archCtx,
       // the brief as the lead wrote it, without the chat excerpt and project notes around the prompt: what a duplicate launch is recognised by
-      brief: b.brief.trim(),
+      taskBrief: b.brief.trim(),
       ...(projectKey ? { projectKey } : {}),
       contextParts: await contextPartsFor(agent, { seat, learned, excerpt, extra: archCtx }),
       parentSessionID: b.sessionID,
@@ -3331,7 +3331,7 @@ export function createAgentsEngine({
     // 7. the launch: the same engine, worktree, approval card and cap as a handoff
     const job = {
       prompt: buildDispatchPrompt({ text: b.brief.trim(), seat, learned }),
-      brief: b.brief.trim(), // what a duplicate launch is recognised by
+      taskBrief: b.brief.trim(), // what a duplicate launch is recognised by
       contextParts: await contextPartsFor(agent, { seat, learned }),
       parentSessionID: b.sessionID,
       parentDirectory: project.folder,

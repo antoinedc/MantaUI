@@ -5200,10 +5200,10 @@ test("dedupe: an explicit continuation is never asked, even with the same work r
 
 test("dedupe: a duplicate on a FULL box is still 'already running', not 'no slot'; and the stored brief — not the wrapped prompt — is what is compared", async () => {
   const w = world();
-  const twin = await startJob(input(dev({ brief: "Send the status and stamp it.", prompt: "NOTES A\n\nChat excerpt one\n\nSend the status and stamp it." })), w.deps);
+  const twin = await startJob(input(dev({ taskBrief: "Send the status and stamp it.", prompt: "NOTES A\n\nChat excerpt one\n\nSend the status and stamp it." })), w.deps);
   assert.equal(twin.ok, true);
   for (let i = 1; i < MAX_RUNNING_JOBS; i++) assert.equal((await startJob(input({ name: `filler ${i}`, prompt: `Filler work ${i}`, title: `Filler ${i}` }), w.deps)).ok, true);
-  const again = await startJob(input(dev({ title: "Another title", brief: "send the STATUS and stamp it", prompt: "NOTES A\n\nA different chat excerpt\n\nsend the STATUS and stamp it" })), w.deps);
+  const again = await startJob(input(dev({ title: "Another title", taskBrief: "send the STATUS and stamp it", prompt: "NOTES A\n\nA different chat excerpt\n\nsend the STATUS and stamp it" })), w.deps);
   assert.deepEqual([again.ok, again.code, again.jobId], [false, "ALREADY_RUNNING", twin.job.id]);
   const other = await startJob(input({ prompt: "Genuinely new work", title: "New work" }), w.deps);
   assert.deepEqual(other, { ok: false, error: CAP_ERROR }, "other work on a full box is refused for the slot");
