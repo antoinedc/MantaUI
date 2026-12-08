@@ -230,6 +230,48 @@ test("a refused launch (the cap) stays waiting with its ids and goes once the ca
   assert.equal(w.engine.dispatchRows(id)[0].state, "launched");
 });
 
+test("a refused launch says why in the log, once per row and reason; a changed reason is logged again, a launch that goes through clears it", async (t) => {
+  const w = world(t);
+  const id = await idOf(w);
+  await w.engine.label(you, { item: id, add: ["L1"], note: "n" });
+  const refusals = () => w.warnings.filter((m) => m.includes("wasn't started"));
+  w.launchResult = () => ({ ok: false, error: "the notes of the project couldn't be attached" });
+  await w.engine.dispatchDue();
+  assert.equal(refusals().length, 1);
+  assert.match(refusals()[0], /#1/, "names the item");
+  assert.match(refusals()[0], /L1/, "names the label");
+  assert.match(refusals()[0], /the notes of the project couldn't be attached/, "carries the refusal itself");
+  for (let n = 0; n < 3; n++) { w.now += 11 * 60_000; await w.engine.dispatchDue(); }
+  assert.equal(w.launches.length, 4, "it was tried again each time");
+  assert.equal(refusals().length, 1, "the same reason is not logged again");
+  w.launchResult = () => ({ ok: false, error: "10 background jobs are already running" });
+  w.now += 11 * 60_000;
+  await w.engine.dispatchDue();
+  assert.equal(refusals().length, 2, "a different reason is");
+  assert.match(refusals()[1], /10 background jobs are already running/);
+  // a launch that goes through clears what was said, so a later refusal of the same row speaks again
+  w.launchResult = () => ({ ok: true });
+  w.now += 11 * 60_000;
+  await w.engine.dispatchDue();
+  assert.equal(w.engine.dispatchRows(id)[0].state, "launched");
+  assert.equal(refusals().length, 2);
+});
+
+test("a launch that couldn't be prepared (the tracker conversation) is logged once per reason as well", async (t) => {
+  let fail = true;
+  const w = world(t, { ensureTrackerSession: async (project, existing) => { if (fail) throw new Error("couldn't read the tracker conversation"); return existing ?? `ses_tracker_${project}`; } });
+  const id = await idOf(w);
+  await w.engine.label(you, { item: id, add: ["L1"], note: "n" });
+  await w.engine.dispatchDue();
+  w.now += 11 * 60_000;
+  await w.engine.dispatchDue();
+  assert.equal(w.warnings.filter((m) => m.includes("couldn't read the tracker conversation")).length, 1, "one line per reason, not one per retry");
+  fail = false;
+  w.now += 11 * 60_000;
+  await w.engine.dispatchDue();
+  assert.equal(w.engine.dispatchRows(id)[0].state, "launched");
+});
+
 test("restart recovery: a launch that threw is settled from the job store by id; found means adopt, absent means launch once with the same ids", async (t) => {
   const w = world(t);
   const a = await idOf(w, "First"), b = await idOf(w, "Second");

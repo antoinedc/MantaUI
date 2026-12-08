@@ -809,8 +809,7 @@ export function createTrackerEngine({
         background: d.background === 1,
       };
     } catch (e) {
-      log.warn?.(`[tracker] couldn't prepare the launch of #${i.number}: ${e?.message ?? e}`);
-      return release(d, claim.jobId, `couldn't prepare the launch: ${e?.message ?? e}`);
+      return release(d, claim.jobId, `couldn't prepare the launch: ${e?.message ?? e}`); // release() logs it, once per reason
     }
     let out;
     try { out = await launch(spec); } catch (e) {
@@ -857,8 +856,7 @@ export function createTrackerEngine({
     const text = `Item #${i.number} "${oneLine(i.title, 120)}" now has the label "${lab.name}", which only you handle. Do what the user's settings allow for it (merge finished work only as they allow), then close the label with tracker_label (item "${i.id}", a note saying what you did).`;
     let out;
     try { out = await postToManta({ project: i.project_slug, messageId: d.message_id, text }); } catch (e) {
-      log.warn?.(`[tracker] couldn't ask Manta about #${i.number}: ${e?.message ?? e}`);
-      return release(d, claim.jobId, `couldn't ask Manta: ${e?.message ?? e}`);
+      return release(d, claim.jobId, `couldn't ask Manta: ${e?.message ?? e}`); // release() logs it, once per reason
     }
     const actor = { kind: "system", id: "dispatcher" };
     h.tx(() => {
@@ -881,15 +879,28 @@ export function createTrackerEngine({
       const d = get("SELECT * FROM dispatch WHERE id=?", dispatchId);
       if (!d || d.state !== "claimed" || d.job_id !== jobId) return { dispatchId, state: d?.state ?? "gone", stale: true };
       run("UPDATE dispatch SET state='launched' WHERE id=?", dispatchId);
+      lastWhy.delete(dispatchId); // a later refusal of this row is news again
       const i = itemRow(d.item_id);
       if (i.state_category === "open") run("UPDATE item SET state_category='active' WHERE id=?", i.id);
       event(i.id, "work-started", { kind: "system", id: "dispatcher" }, { label: labelRow(d.label_id).name, round: d.round, jobId: d.job_id, handler: d.handler });
       return { dispatchId, state: "launched" };
     });
   }
-  /** A refused or failed launch goes back to waiting with the same ids; it is never dropped. */
+  /**
+   * A refused or failed launch goes back to waiting with the same ids; it is never dropped. The reason is logged — once per row and reason,
+   * so a row that keeps being refused for the same cause says so once, not on every retry; a different reason, or the same one after the
+   * launch went through, is a new line. (A launch that waits for a person or a full box is not an error, but nothing else says why a row
+   * isn't moving.)
+   */
+  const lastWhy = new Map(); // dispatch id → the reason last logged for it
   function release(d, jobId, why) {
-    h.tx(() => run("UPDATE dispatch SET state='waiting', next_at=?, claimed_at=NULL WHERE id=? AND state='claimed' AND job_id=?", now() + backoff(d.attempts), d.id, jobId));
+    const released = h.tx(() => run("UPDATE dispatch SET state='waiting', next_at=?, claimed_at=NULL WHERE id=? AND state='claimed' AND job_id=?", now() + backoff(d.attempts), d.id, jobId).changes);
+    const reason = String(why ?? "no reason given");
+    if (released && lastWhy.get(d.id) !== reason) {
+      lastWhy.set(d.id, reason);
+      const i = itemRow(d.item_id), lab = labelRow(d.label_id);
+      log.warn?.(`[tracker] the task for "${lab?.name}" on #${i?.number} (${i?.project_slug}) wasn't started (attempt ${d.attempts}, tried again in ${Math.round(backoff(d.attempts) / 1000)}s): ${reason}`);
+    }
     return { dispatchId: d.id, state: "waiting", why };
   }
 

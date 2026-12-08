@@ -7,6 +7,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { jobStoreFakes, listProjectsFake, windowFakes, sayAndFinish, timelineFakes } from "./fixtures/delegateWorldFakes.mjs";
+import { isMarkedInternal } from "./internalSessionMarker.mjs";
+import { sessionExclusion } from "./knowledge/sessionMap.mjs";
 import {
   countsTowardCap,
   startJob,
@@ -135,7 +137,10 @@ function world({ jobs: seed = [], git = true } = {}) {
       calls.create.push(input);
       storeAt("create");
       if (fail.create) throw fail.create;
-      sessions.set(input.id, { id: input.id, parentID: input.parentID, directory: REPO, agent: input.agent, permissions: input.permission });
+      // OpenCode V2 gives a child created WITHOUT `metadata` a copy of its parent's (probed on the pinned binary: a child of a session
+      // stamped `manta.internal` reads back as internal); given metadata replaces it wholesale
+      const metadata = input.metadata ?? sessions.get(input.parentID)?.metadata;
+      sessions.set(input.id, { id: input.id, parentID: input.parentID, directory: REPO, agent: input.agent, permissions: input.permission, ...(metadata ? { metadata: structuredClone(metadata) } : {}) });
       return { id: input.id };
     },
     moveSession: async (sid, directory) => {
@@ -4275,6 +4280,17 @@ for (const [label, pin] of [
     await assertPinRefusedLaunch(w);
   });
 }
+
+test("a task started under a hidden (internal) parent never inherits its marker: the pin of a named project sees an ordinary task session and the launch goes on", async () => {
+  const w = world();
+  w.sessions.set("ses_hidden", { id: "ses_hidden", directory: REPO, metadata: { manta: { tracker: "p", internal: true } } });
+  // the production pin refuses (null) a session Manta marked internal: `sessionExclusion` is its own check
+  w.deps.pinKnowledgeSession = async ({ sessionID }) => (sessionExclusion(w.sessions.get(sessionID)) ? null : { slug: RONDA });
+  const res = await startJob(chatTask({ parentSessionID: "ses_hidden" }), w.deps);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(w.calls.send.length, 1, "the opening prompt was sent");
+  assert.equal(isMarkedInternal(w.sessions.get(res.job.childSessionID)), false, "the child is not an internal session");
+});
 
 test("AC-5.3c with the knowledge layer off (`{disabled:true}`) the launch goes on", async () => {
   const w = world();
