@@ -2422,12 +2422,17 @@ test("startJobWithApproval auto-approves (no card) when trust mode is on", async
   assert.equal(h.published.find((e) => e.kind === "delegate.approval.requested"), undefined, "no approval requested in trust mode");
 });
 
+// The duplicate look before the card reads the task list first, so the card is published a tick after the call.
+async function startAwaitingCard(h) {
+  const p = h.engine.startJobWithApproval({ ...approvalInput(), trustMode: false });
+  await new Promise((r) => setImmediate(r));
+  return { p, req: h.published.find((e) => e.kind === "delegate.approval.requested") };
+}
+
 test("startJobWithApproval requests approval + declines when the user says Not now", async () => {
   const h = approvalEngineHarness([]);
-  const p = h.engine.startJobWithApproval({ ...approvalInput(), trustMode: false });
-  await new Promise((r) => setImmediate(r)); // (the duplicate look before the card reads the task list first)
   // The approval request was published.
-  const req = h.published.find((e) => e.kind === "delegate.approval.requested");
+  const { p, req } = await startAwaitingCard(h);
   assert.ok(req, "approval requested");
   // User declines.
   assert.ok(h.engine.decline(req.payload.id));
@@ -2438,9 +2443,7 @@ test("startJobWithApproval requests approval + declines when the user says Not n
 
 test("startJobWithApproval starts the job on approve and forwards the ruleset", async () => {
   const h = approvalEngineHarness([]);
-  const p = h.engine.startJobWithApproval({ ...approvalInput(), trustMode: false });
-  await new Promise((r) => setImmediate(r)); // (the duplicate look before the card reads the task list first)
-  const req = h.published.find((e) => e.kind === "delegate.approval.requested");
+  const { p, req } = await startAwaitingCard(h);
   // User approves with edited tools.
   assert.ok(h.engine.approve(req.payload.id, [{ permission: "bash", pattern: "pytest * -x" }]));
   const res = await p;
