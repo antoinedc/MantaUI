@@ -513,19 +513,19 @@ test("only the project-actions scan and the upgrade's test turn ask for the chea
   assert.deepEqual(cheapest, ["knowledge-actions", "upgrade-verify"]);
 });
 
-test("the project-actions scan and the learning class run on an agent that answers the instruction, with tools denied; every other class keeps the primitive's defaults", async () => {
-  // opencode's default one-shot agent (`title`) answers every prompt with a thread title, which is no answer to a JSON request.
+test("every class that runs a one-shot session runs on an agent that answers the instruction, with tools denied (never the title agent)", async () => {
+  // opencode's default one-shot agent (`title`) answers prompts with a thread title, which is no answer to a JSON request.
   const seen = {};
   const oc = { async runEphemeralSession(opts) { seen[opts.title] = opts; return { text: "ok", sid: "s" }; } };
   const deps = { preflight: allow, oc, engineState: fakeEngineState(), resolveModel: async () => OPUS };
-  for (const taskClass of Object.keys(TASK_CLASSES).filter((c) => !getTaskClass(c).resolutionOnly && c !== "budget-only")) await runEphemeral({ taskClass, deps });
-  for (const [title, opts] of Object.entries(seen)) {
-    if (title === `${KNOWLEDGE_TITLE_PREFIX}knowledge-actions` || title === `${KNOWLEDGE_TITLE_PREFIX}agent-learning`) assert.deepEqual([opts.agent, opts.denyTools], ["general", true], title);
-    else assert.deepEqual(["agent" in opts, "denyTools" in opts], [false, false], title);
+  const ran = Object.keys(TASK_CLASSES).filter((c) => !getTaskClass(c).resolutionOnly && c !== "budget-only");
+  for (const taskClass of ran) await runEphemeral({ taskClass, deps });
+  for (const taskClass of ran) {
+    const opts = seen[`${KNOWLEDGE_TITLE_PREFIX}${taskClass}`];
+    assert.ok(opts, `${taskClass} ran`);
+    assert.deepEqual([opts.agent, opts.denyTools], ["general", true], taskClass);
   }
-  assert.ok(seen[`${KNOWLEDGE_TITLE_PREFIX}knowledge-actions`], "the scan class ran");
-  assert.ok(seen[`${KNOWLEDGE_TITLE_PREFIX}agent-learning`], "the learning class ran");
-  assert.ok(Object.keys(seen).length > 5);
+  for (const c of ["knowledge-capture", "knowledge-corrections", "agent-learning", "knowledge-actions", "curator-notes", "curator-rules", "curator-skills"]) assert.ok(ran.includes(c), c);
 });
 
 test("a `cheapest` class is routed with the economy ordering whatever preset the user runs; the others keep the user's preset", async () => {
