@@ -59,6 +59,9 @@ export function createDeliveryJournal(store, path = statePath("requests", "state
       return data;
     },
     rows(kind) { return open().prepare("SELECT data FROM request_delivery WHERE kind=? ORDER BY rowid").all(kind).map((r) => JSON.parse(r.data)); },
+    entries(kind) { return open().prepare("SELECT id,data FROM request_delivery WHERE kind=? ORDER BY rowid").all(kind).map((r) => ({ id: r.id, data: JSON.parse(r.data) })); },
+    /** True when no operation of the request is still going (prepared, launching, started, unknown or waiting to bind). */
+    requestSettled(requestId) { return !open().prepare("SELECT 1 FROM operation WHERE request_id=? AND status NOT IN ('terminal','never_started') LIMIT 1").get(requestId); },
     transaction(fn) { const d = open(); d.exec("BEGIN IMMEDIATE"); try { const out = fn(); d.exec("COMMIT"); return out; } catch (e) { d.exec("ROLLBACK"); throw e; } },
     rebindExecution(attemptId, predecessor, successor) {
       const d = open(); d.exec("BEGIN IMMEDIATE");
@@ -104,7 +107,7 @@ export function createDeliveryJournal(store, path = statePath("requests", "state
 
 export function createRequestDelivery({ store, path, listMessages, readJobs, readChild, readPrompt, repositoryOf, isLed = async () => false, snapshots: suppliedSnapshots, snapshotRoot, now = Date.now, warn = console.warn }) {
   const journal = createDeliveryJournal(store, path);
-  const snapshots = suppliedSnapshots ?? createSnapshots({ root: snapshotRoot, journal });
+  const snapshots = suppliedSnapshots ?? createSnapshots({ root: snapshotRoot, journal, now, warn });
   const owners = new Set();
   let onChanged = () => {};
   const keyOf = (b) => canonical([b.sessionID, b.messageID, b.callID]);
@@ -442,6 +445,10 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     if (["launching", "unknown"].includes(op.status)) store.transitionOperation(op.operationId, "started");
     store.transitionOperation(op.operationId, "terminal");
     journal.put("terminal", job.id, { at, complete: true });
+    // The commit stays pinned; the temporary checkout this job may have started from is not needed once it ends. A failure here only leaves
+    // the checkout for the next maintenance pass (`maintain`), which retries it.
+    const named = job.requestCheckout ?? job.requestReviewCheckout;
+    if (named?.directory) await snapshots.releaseDirectory?.(named.directory).catch((e) => warn("[requests] couldn't remove a finished job's checkout:", e?.message));
     onChanged(t.request);
   }
   // A reservation that provably never created a session (no job was ever bound to it): its operation never started. Idempotent.
@@ -459,8 +466,28 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     }
     return settled;
   }
+  // Housekeeping for saved code versions, safe to run as often as the reconcile poller does: a checkout is removed once the work that
+  // needed it is over (a launch that never started, or a job that ended), the one-time migration of older snapshot directories finishes
+  // (it is skipped once done), and refs of long-finished requests are pruned at most every 6 hours.
+  let maintaining = null, lastPrune = 0;
+  const PRUNE_EVERY_MS = 6 * 60 * 60 * 1000;
+  async function checkoutFinished(operationId) {
+    const op = store.resolvePending(operationId);
+    if (op.status === "never_started") return true;
+    return !!op.jobId && !!journal.get("terminal", op.jobId)?.complete;
+  }
+  function maintain() {
+    if (!snapshots.migrateLegacy) return Promise.resolve();
+    maintaining ??= (async () => {
+      const finished = (id) => checkoutFinished(id).catch(() => false);
+      await snapshots.releaseFinished({ finished });
+      await snapshots.migrateLegacy({ finished });
+      if (now() - lastPrune >= PRUNE_EVERY_MS) { await snapshots.prune({ settled: (id) => journal.requestSettled(id) }); lastPrune = now(); }
+    })().finally(() => { maintaining = null; });
+    return maintaining;
+  }
   const api = {
-    dispatch, journal, snapshots, report, jobPrepared, afterJobEnded, validateDirectory, abandonReservation,
+    dispatch, journal, snapshots, maintain, report, jobPrepared, afterJobEnded, validateDirectory, abandonReservation,
     setOnChanged(callback) { onChanged = callback; },
     async resume(job, launch) {
       const rec = journal.reserveResume(job);
