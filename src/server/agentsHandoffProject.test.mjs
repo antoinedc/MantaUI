@@ -566,7 +566,7 @@ test("through the real delegate: a target folder that is not a git repository is
     assert.deepEqual(rec.asked, [f.folders[RONDA]], "still the target's own page");
     assert.deepEqual([job.project, job.knowledgeProject], [{ slug: RONDA, name: "Ronda" }, RONDA]);
     // the same folder reached from the lead's own conversation behaves the same
-    const again = await f.engine.handoff(hCall(f, { project: RONDA }));
+    const again = await f.engine.handoff(hCall(f, { project: RONDA, title: "Brand board mockups, second look", brief: "A different piece of work in the same folder." })); // (the same work again would be refused as already running)
     assert.equal(again.ok, true, JSON.stringify(again));
     assert.equal(f.d._jobs.at(-1).isolation, "worktree");
   } finally {
