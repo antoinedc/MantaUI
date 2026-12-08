@@ -18,26 +18,30 @@ export function createDeliveryBridge(read) {
 export function registerRequestDelivery({ core, path, oc, delegate, agents, repositoryOf, snapshotRoot, hint = () => {}, configGet = async () => ({}), now = Date.now }) {
   const delivery = createRequestDelivery({ store: core.store, path, isLed: (sessionId) => core.isLed(sessionId),
     listMessages: (id, opts) => oc.listMessages(id, opts), readJobs: () => delegate.loadRecordsStrict(),
-    readChild: (sid) => oc.readSession(sid), readPrompt: (sid, mid) => oc.readMessageStrict(sid, mid), repositoryOf, snapshotRoot, now });
+    readChild: (sid) => oc.readSession(sid), readPrompt: (sid, mid) => oc.readMessageStrict(sid, mid), moveSession: (sid, directory) => oc.moveSession(sid, directory), repositoryOf, snapshotRoot, now });
   delivery.setOnChanged(() => hint());
   const launch = {
     agent_handoff: (body) => agents.handoff(body), agent_start_task: (body) => agents.chatStart(body),
     delegate: async (body) => delegate.startJobWithApproval({ prompt: body.prompt, parentSessionID: body.sessionID, parentDirectory: body.directory, model: body.model, subagent_type: body.subagent_type, tools: body.tools, maxDurationMinutes: body.maxDurationMinutes, trustMode: !!(await configGet())?.chatAutoAllow }),
     delegate_send: (body) => delegate.continueJob(body.id, { prompt: body.prompt, sessionID: body.sessionID }),
   };
+  // Saved code versions: temporary checkouts removed when their work is over, the one-time pinning of older snapshot directories, and
+  // retention. A failure is logged and retried on the next pass; it never blocks the reconcile.
+  const maintain = () => delivery.maintain().catch((e) => console.warn("[requests] code-version housekeeping failed; it will retry:", e?.message ?? e));
   let running = null;
   // Repairs launches whose outcome a restart left unknown; never starts new work on its own.
   async function reconnect() {
     if (running) return running;
     running = Promise.resolve().then(async () => {
       await delivery.reconcile({ launch });
+      await maintain();
       hint();
     }).finally(() => { running = null; });
     return running;
   }
   const adapter = { supported: true, report: (body) => delivery.report(body), reconnect };
   core.registerAdapters({ delivery: adapter });
-  return { delivery, adapter, reconnect, launch,
+  return { delivery, adapter, reconnect, maintain, launch,
     dispatch: (tool, input) => delivery.dispatch({ tool, input, launch: launch[tool] }),
     close() { delivery.close(); },
   };

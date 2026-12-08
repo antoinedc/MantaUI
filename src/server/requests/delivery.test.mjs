@@ -6,9 +6,9 @@ import { join } from "node:path";
 import { createRequestStore } from "./store.mjs";
 import { createRequestDelivery, currentRequestLaunch, currentUntrackedLaunch } from "./delivery.mjs";
 import { git } from "./snapshots.mjs";
-import { writeFile, symlink } from "node:fs/promises";
+import { writeFile, readFile, symlink, stat } from "node:fs/promises";
 
-async function world(t) {
+async function world(t, extra = {}) {
   const root = await mkdtemp(join(tmpdir(), "request-delivery-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const store = createRequestStore({ path: join(root, "state.sqlite"), now: () => 10 });
@@ -21,7 +21,7 @@ async function world(t) {
   const messages = [{ info: { id: "assistant", role: "assistant", agent: "build" }, parts: [{ type: "tool", tool: "agent_handoff", callID: "call", state: { status: "running", input: args, time: { start: 11 } } }] }];
   const warnings = [];
   const delivery = createRequestDelivery({ store, path: join(root, "state.sqlite"), listMessages: async () => messages, warn: (...a) => warnings.push(a.join(" ")),
-    isLed: async (sid) => sid === "lead", snapshotRoot: join(root, "snapshots"), repositoryOf: async () => ({ slug: "pilot-1234567890", canonicalId: "path:synthetic" }) });
+    isLed: async (sid) => sid === "lead", snapshotRoot: join(root, "snapshots"), repositoryOf: async () => ({ slug: "pilot-1234567890", canonicalId: "path:synthetic" }), ...extra });
   t.after(() => { delivery.close(); store.close(); });
   const classify = () => store.classify({ sessionId: "lead", messageId: "human", intents: [{ kind: "new", span: { start: 0, end: 22, quote: source.quote }, title: "Sort table" }] });
   return { store, delivery, messages, args, body, classify, root, warnings };
@@ -809,4 +809,153 @@ test("a code version is recorded only when the job left a commit its checkout di
   assert.equal(versions(), 3);
   assert.equal(kindsOf(w).filter((k) => k === "ended-uncommitted").length, 2, "still only the genuinely uncommitted ones");
   assert.equal(w.store.context({ sessionId: quiet.job.childSessionID }).attempt.status, "terminal");
+});
+
+// ---- saved code versions: a finished job's chat, and retention -----------------------------------------------------------------------
+const exists = async (p) => { try { await stat(p); return true; } catch { return false; } };
+// A code version of `dir`'s HEAD recorded on the lead's request, as a finished tracked job would have left it.
+async function savedVersion(w, dir, key) {
+  const snapshot = await w.delivery.snapshots.capture({ directory: dir, key, committedOnly: true });
+  const request = w.store.context({ sessionId: "lead" }).requests[0].request;
+  const version = w.store.recordEvidence({ request, requestRevision: 1, sourceKey: key, kind: "code-version", summary: "v", payload: { commitSha: snapshot.commitSha, treeSha: snapshot.treeSha, snapshotReceiptId: snapshot.snapshotReceiptId }, observedAt: 10 });
+  return { snapshot, version, request };
+}
+const launchNaming = (w, version, callID, seen = {}) => {
+  w.messages[0].parts.push({ type: "tool", tool: "agent_handoff", callID, state: { status: "running", input: { ...w.args, inputEvidenceIds: [version.id] }, time: { start: 11 } } });
+  const launch = async () => { seen.checkout = currentRequestLaunch()?.checkout; seen.tracking = currentRequestLaunch()?.requestTracking; seen.launched = true; currentRequestLaunch()?.beginLaunch(); return { ok: true }; };
+  return { launch, input: { ...w.body, callID, inputEvidenceIds: [version.id] }, seen };
+};
+// A read-only job that started from a named code version: its chat (`sessions`) lives in the temporary checkout.
+async function namedReadOnlyJob(w, sessions, parent) {
+  w.classify();
+  const { version } = await savedVersion(w, parent, "named-input");
+  const call = launchNaming(w, version, "named-call");
+  const started = await w.delivery.dispatch({ tool: "agent_handoff", input: call.input, launch: call.launch });
+  assert.equal(started.status, "started", JSON.stringify(started));
+  const job = { id: started.jobId, childSessionID: started.childSessionId, launch: { messageId: started.launchMessageId }, requestTracking: call.seen.tracking, executionDirectory: call.seen.checkout.directory, parentDirectory: parent, requestCheckout: call.seen.checkout, status: "done" };
+  sessions.set(job.childSessionID, job.executionDirectory);
+  await w.delivery.jobPrepared(job);
+  return job;
+}
+const chatWorld = (t) => {
+  const sessions = new Map(), moves = [], faults = { move: null };
+  const extra = {
+    readChild: async (id) => sessions.has(id) ? { state: "found", session: { directory: sessions.get(id) } } : { state: "missing" },
+    moveSession: async (id, directory) => { if (faults.move) throw faults.move; moves.push([id, directory]); sessions.set(id, directory); },
+    moveWait: { attempts: 3, intervalMs: 1 },
+  };
+  return world(t, extra).then((w) => ({ w, sessions, moves, faults }));
+};
+
+test("a named read-only job's chat is moved to the project folder before its checkout is deleted, so a follow-up has a directory", async (t) => {
+  const { w, sessions, moves } = await chatWorld(t);
+  const parent = await repo(w, "project");
+  const job = await namedReadOnlyJob(w, sessions, parent);
+  assert.equal(await exists(job.executionDirectory), true);
+  await w.delivery.afterJobEnded(job);
+  assert.deepEqual(moves, [[job.childSessionID, parent]]);
+  assert.equal(sessions.get(job.childSessionID), parent, "the chat now sits in the project folder");
+  assert.equal(await exists(sessions.get(job.childSessionID)), true, "a follow-up in the ended chat has a directory to work in");
+  assert.equal(await exists(job.executionDirectory), false, "and the temporary checkout is gone");
+});
+
+test("a checkout stays while its chat can't be moved off it, and goes on a later pass once it can", async (t) => {
+  const { w, sessions, moves, faults } = await chatWorld(t);
+  const parent = await repo(w, "project");
+  const job = await namedReadOnlyJob(w, sessions, parent);
+  faults.move = new Error("opencode is restarting");
+  await w.delivery.afterJobEnded(job);
+  assert.equal(await exists(job.executionDirectory), true, "never deleted under a chat that still works there");
+  assert.equal(sessions.get(job.childSessionID), job.executionDirectory);
+  assert.match(w.warnings.join("\n"), /couldn't remove a finished job's checkout/);
+  faults.move = null;
+  await w.delivery.maintain();
+  assert.equal(sessions.get(job.childSessionID), parent);
+  assert.equal(await exists(job.executionDirectory), false);
+  assert.equal(moves.length, 1);
+});
+
+test("a chat already working somewhere else isn't moved when its job's checkout goes", async (t) => {
+  const { w, sessions, moves } = await chatWorld(t);
+  const parent = await repo(w, "project");
+  const job = await namedReadOnlyJob(w, sessions, parent);
+  sessions.set(job.childSessionID, "/somewhere/the/user/moved/it");
+  await w.delivery.afterJobEnded(job);
+  assert.deepEqual(moves, []);
+  assert.equal(await exists(job.executionDirectory), false);
+});
+
+const DAY = 24 * 60 * 60 * 1000;
+// A pin whose work ended long ago, on a request with nothing going.
+async function oldPin(w, dir) {
+  w.classify();
+  const pin = await savedVersion(w, dir, "old-job");
+  w.delivery.journal.put("job", "old-job", { tracking: { request: pin.request } });
+  w.delivery.journal.put("terminal", "old-job", { at: 1, complete: true });
+  return pin;
+}
+
+test("a launch reserved while a retention pass is deciding keeps the pin it names", async (t) => {
+  const w = await world(t);
+  const dir = await repo(w, "project");
+  const { snapshot, version } = await oldPin(w, dir);
+  const call = launchNaming(w, version, "late-call");
+  let reply;
+  const real = w.delivery.snapshots.prune;
+  w.delivery.snapshots.prune = (opts) => { const pass = real(opts); reply = w.delivery.dispatch({ tool: "agent_handoff", input: call.input, launch: call.launch }); return pass; };
+  await w.delivery.maintain();
+  const result = await reply;
+  assert.equal(result.status, "started", JSON.stringify(result));
+  assert.equal(await git(dir, ["rev-parse", "--verify", snapshot.ref]), snapshot.commitSha, "the pin is still there");
+  assert.equal(w.delivery.journal.get("snapshot", "old-job").pruned, undefined);
+  assert.equal(await git(call.seen.checkout.directory, ["rev-parse", "HEAD"]), snapshot.commitSha, "and the launch started from exactly that version");
+});
+
+test("a launch naming a pruned code version is refused with the reason; it never starts the work somewhere else", async (t) => {
+  const w = await world(t);
+  const dir = await repo(w, "project");
+  const { version } = await oldPin(w, dir);
+  await w.delivery.maintain();
+  assert.equal(w.delivery.journal.get("snapshot", "old-job").pruned, true);
+  const call = launchNaming(w, version, "after-prune");
+  const result = await w.delivery.dispatch({ tool: "agent_handoff", input: call.input, launch: call.launch });
+  assert.equal(result.ok, false, JSON.stringify(result));
+  assert.equal(result.launchState, "never_started");
+  assert.match(result.error, /code version.*pruned/i);
+  assert.equal(call.seen.launched, undefined, "nothing was launched, tracked or not");
+});
+
+test("boot and the housekeeping pass leave an older snapshot directory exactly where it is, and its receipt keeps working", async (t) => {
+  const w = await world(t);
+  const dir = await repo(w, "project");
+  const legacyDir = join(w.root, "snapshots", "legacy-old");
+  await mkdir(join(w.root, "snapshots"), { recursive: true });
+  await git(dir, ["worktree", "add", "-q", "--detach", legacyDir, "HEAD"]);
+  await writeFile(join(legacyDir, "scratch.txt"), "work in a directory that doubled as a session folder");
+  const receipt = { commitSha: await git(legacyDir, ["rev-parse", "HEAD"]), treeSha: await git(legacyDir, ["rev-parse", "HEAD^{tree}"]), dirty: false, snapshotReceiptId: "snapshot_legacy-old", directory: legacyDir };
+  w.delivery.journal.put("snapshot", "legacy-old", receipt);
+  w.delivery.journal.put("job", "legacy-old", { tracking: { request: { requestId: "r-done" } } });
+  w.delivery.journal.put("terminal", "legacy-old", { at: 1, complete: true });
+  const before = { head: await git(legacyDir, ["rev-parse", "HEAD"]), status: await git(legacyDir, ["status", "--porcelain", "--untracked-files=all"]), worktrees: await git(dir, ["worktree", "list", "--porcelain"]) };
+  await w.delivery.maintain();
+  await w.delivery.maintain();
+  assert.equal(await readFile(join(legacyDir, "scratch.txt"), "utf8"), "work in a directory that doubled as a session folder");
+  assert.deepEqual({ head: await git(legacyDir, ["rev-parse", "HEAD"]), status: await git(legacyDir, ["status", "--porcelain", "--untracked-files=all"]), worktrees: await git(dir, ["worktree", "list", "--porcelain"]) }, before);
+  assert.deepEqual(w.delivery.journal.get("snapshot", "legacy-old"), receipt, "the receipt still names its directory");
+  assert.equal(w.delivery.journal.get("migration", "snapshot-pins"), null, "nothing recorded a migration");
+  assert.equal(await git(dir, ["for-each-ref", "refs/manta/snapshots/"]), "", "and nothing was pinned for it");
+});
+
+test("while an operation is still waiting to bind to a request, no request counts as settled and nothing is pruned", async (t) => {
+  const w = await world(t);
+  const dir = await repo(w, "project");
+  const { request } = await oldPin(w, dir);
+  assert.equal(w.delivery.journal.requestSettled(request.requestId), true);
+  w.store.reserveHuman({ sessionId: "lead", messageId: "unsorted", text: "one more thing", createdAt: 10 }); // delivered, not classified yet
+  w.store.delivered({ sessionId: "lead", messageId: "unsorted", origin: "user" });
+  const waiting = w.store.reserveOperation({ sessionId: "lead", messageId: "assistant", callId: "unbound", agent: "dev", source: { userMessageId: "unsorted", start: 0, end: 3, quote: "one" }, inputEvidenceIds: [], intent: { tool: "agent_handoff", input: {} } });
+  assert.equal(waiting.status, "pending_binding", "the fixture really made an unbound operation");
+  assert.equal(w.delivery.journal.requestSettled(request.requestId), false);
+  await w.delivery.maintain();
+  assert.equal(w.delivery.journal.get("snapshot", "old-job").pruned, undefined);
 });
