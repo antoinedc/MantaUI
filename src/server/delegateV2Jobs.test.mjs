@@ -5005,6 +5005,22 @@ test("settle: a re-send whose answer is unknown again stays unconfirmed, is trie
   assert.deepEqual(abandoned.map((a) => a.operationId), ["op_unconfirmed"]);
 });
 
+test("settle: a re-send answered 'conflict' (opencode already holds that message id) is not a refusal — nothing is taken back", async () => {
+  const w = world();
+  w.fail.send = netErr();
+  const id = (await startJob(input(), w.deps)).job.id;
+  moveRanBeforeTheSend(w, id);
+  const abandoned = operationsOf(w, id);
+  w.fail.send = httpErr(409, "message already exists");
+  at(w, 4);
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.calls.send.length, 2, "it was sent again");
+  assert.equal(w.jobs.length, 1, "and nothing was taken back");
+  assert.equal(w.calls.del.length, 0);
+  assert.deepEqual(abandoned, []);
+  assert.equal(w.job(id).launchState, "uncertain", "left for the next check, which finds the message");
+});
+
 test("settle: a launch is never taken back or re-sent on a read that failed — an unreadable source proves nothing", async () => {
   const w = world();
   w.fail.send = netErr();
