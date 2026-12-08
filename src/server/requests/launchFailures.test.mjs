@@ -244,6 +244,38 @@ test("an operation an older build left unknown after a refused launch undid its 
   assert.deepEqual(w.operations().map((o) => o.status), ["never_started"]);
 });
 
+// What the lead is told next turn: the launches the BOX found never started (its caller got "couldn't confirm"), with the id to retry by.
+test("a launch the box settles as never started is listed for the lead (this conversation only, newest first) until it is retried and starts", async (t) => {
+  const w = await world(t);
+  const gone = async () => { currentRequestLaunch().beginLaunch(); return { ok: false, error: "refused after the reservation" }; };
+  const first = await w.dispatch("call-1", gone, { title: "Pin commits", agent: "dev" });
+  assert.equal(first.code, "START_UNKNOWN");
+  assert.deepEqual(w.delivery.settledNeverStarted("lead", 0), [], "still unconfirmed: nothing to say yet");
+  await w.delivery.reconcile({ launch: { delegate: gone } });
+  const [listed, ...rest] = w.delivery.settledNeverStarted("lead", 0);
+  assert.deepEqual(rest, []);
+  assert.deepEqual({ ...listed, at: typeof listed.at }, { operationId: first.operationId, agent: "dev", title: "Pin commits", at: "number" });
+  assert.deepEqual(w.delivery.settledNeverStarted("another-chat", 0), []);
+  assert.deepEqual(w.delivery.settledNeverStarted("lead", listed.at + 1), [], "older than the window");
+  const retried = await w.dispatch("call-2", w.startJob(), { resumeOperationId: first.operationId });
+  assert.equal(retried.status, "started", JSON.stringify(retried));
+  assert.deepEqual(w.delivery.settledNeverStarted("lead", 0), [], "retried and started: no longer news");
+});
+
+// A launch the sweep released keeps its record (and so can be deleted or reconciled later): ending it must not push its operation to "started".
+test("a job whose launch the box released as never started can end, and be deleted, without its operation moving", async (t) => {
+  const w = await world(t);
+  w.hooks.sendChildPrompt = async () => { throw new Error("socket hang up"); };
+  const res = await w.dispatch("call-1", w.startJob(), { title: "Pin commits", agent: "dev" });
+  assert.equal(res.code, "START_UNKNOWN");
+  const [job] = w.jobs();
+  w.delivery.abandonReservation(res.operationId, "The task's opening prompt never reached it; nothing was started");
+  assert.deepEqual(w.operations().map((o) => o.status), ["never_started"]);
+  await w.delivery.afterJobEnded({ ...job, status: "failed", launchState: "never_started" }); // what a user's delete (or any ending) calls
+  await w.delivery.afterJobEnded({ ...job, status: "failed", launchState: "never_started" }); // and it is idempotent
+  assert.deepEqual(w.operations().map((o) => o.status), ["never_started"], "still never started: not started, not terminal");
+});
+
 test("an unknown operation is NOT settled while its session exists: that proves nothing about being unstarted", async (t) => {
   const w = await world(t);
   const ghost = await w.dispatch("call-1", async () => { currentRequestLaunch().beginLaunch(); return { ok: true, uncertain: true }; });
@@ -307,12 +339,12 @@ test("a chat that lost its window launches into the workspace that holds the fol
   assert.equal(res.ok, true, JSON.stringify(res));
   assert.equal(w.jobs()[0].tmuxSession, "pilot");
   // tracked too
-  const tracked = await w.dispatch("call-1", w.startJob());
+  const tracked = await w.dispatch("call-1", w.startJob(), { prompt: "Fix the build, tracked" });
   assert.equal(tracked.status, "started", JSON.stringify(tracked));
   assert.equal(w.jobs().at(-1).tmuxSession, "pilot");
   // a folder no workspace holds is still refused, with the same sentence as before
   w.setProjects([{ tmuxSession: "elsewhere", defaultCwd: join(w.root, "other"), windows: [] }]);
-  const refused = await w.delegate.startJob({ prompt: "Fix the build", parentSessionID: "lead", parentDirectory: w.project });
+  const refused = await w.delegate.startJob({ prompt: "Fix the build, in a folder no workspace holds", parentSessionID: "lead", parentDirectory: w.project });
   assert.equal(refused.ok, false);
   assert.match(refused.error, /could not resolve the tmux session owning lead/);
 });

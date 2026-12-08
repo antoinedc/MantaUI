@@ -4211,13 +4211,25 @@ const handleRequest = async (req, res) => {
   // GET  /api/agents/lead-brief?sessionID=  → {text} (empty when the chat is not led / there is no lead; {text:"", cache:false} when
   //                                           it is not led yet but can become so — a routine run's chat: the plugin caches nothing); 503 {error}
   //                                           when the chat can't be classified right now (the plugin retries, caches nothing)
+  // GET  /api/agents/running-work?sessionID= → {text} the work already going in the chat's project (empty when the chat isn't led or nothing is
+  //                                           going); 503 {error} when a fact couldn't be read (the plugin asks again at its next reply)
   // POST /api/agents/handoff  body {sessionID, messageID, callID?, agent, title, brief, continueJob?, model?, project?}
   //                                         → {ok:true, jobId, agentName} | {ok:false, error} (a refusal is HTTP 200: the tool relays the sentence)
   // Consumer is the `manta` plugin (class-2 errors: raw bodies). Engine: src/server/agents.mjs.
   // POST /api/agents/change   body {sessionID, messageID, callID, action, agent?, draft}  (Phase 4: `agent_change`)
   //                                         → {ok:true, change} | {ok:false, error, change?} (a refusal is HTTP 200, like a handoff)
-  if (path === "/api/agents/lead-brief" || path === "/api/agents/handoff" || path === "/api/agents/change") {
+  if (path === "/api/agents/lead-brief" || path === "/api/agents/running-work" || path === "/api/agents/handoff" || path === "/api/agents/change") {
     try {
+      if (path === "/api/agents/running-work") {
+        if (req.method !== "GET") {
+          respondJson(res, 405, { error: "method not allowed" });
+          return;
+        }
+        const r = await agentsEngine.runningWork(url.searchParams.get("sessionID") || "");
+        if (r.status === "unknown") respondJson(res, 503, { error: "couldn't read the running work right now" });
+        else respondJson(res, 200, { text: r.text });
+        return;
+      }
       if (path === "/api/agents/lead-brief") {
         if (req.method !== "GET") {
           respondJson(res, 405, { error: "method not allowed" });

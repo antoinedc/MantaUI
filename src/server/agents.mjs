@@ -38,7 +38,8 @@ import { buildResearchBlock, appendResearchBlock } from "./researchBlock.mjs";
 import { createMutex, writeJsonAtomic } from "./jsonStore.mjs";
 import { isMarkedInternal } from "./internalSessionMarker.mjs";
 import { agentOfDirectory, buildAgentConversations } from "./agentConversations.mjs";
-import { WORKTREE_AGENT_GRANTS, CAP_ERROR, rootJobOf, countsTowardCap, MAX_RUNNING_JOBS, resolveDirectoryOwner } from "./delegate.mjs";
+import { WORKTREE_AGENT_GRANTS, CAP_ERROR, ALREADY_RUNNING, rootJobOf, countsTowardCap, MAX_RUNNING_JOBS, resolveDirectoryOwner, completionOwnerOf } from "./delegate.mjs";
+import { renderRunningWork } from "./runningWork.mjs";
 import { recentEndedOf, shapeFleetProjects, shapeFleetTasks } from "./agentsFleetTasks.mjs";
 import { jobModelOf } from "./jobModel.mjs";
 import { rateText } from "./agentTrialGrader.mjs";
@@ -2609,6 +2610,60 @@ export function createAgentsEngine({
   }
 
   /**
+   * The work already going in the project of a chat the lead leads (launch visibility): the tasks running there or whose launch isn't
+   * confirmed yet, whichever chat started them, plus this chat's launches the box found never started. `{ status: "ok", text }` (empty
+   * when the chat isn't led or nothing is going) or `{ status: "unknown" }` when a fact couldn't be read (the plugin asks again).
+   */
+  async function runningWork(sessionID) {
+    const lead = await leadEntry();
+    if (!lead) return { status: "ok", text: "" };
+    const classified = await classify(sessionID, lead);
+    if (classified.kind === "unknown") return { status: "unknown" };
+    if (classified.kind !== "led") return { status: "ok", text: "" };
+    const directory = typeof classified.session?.directory === "string" ? classified.session.directory : "";
+    let jobs;
+    try {
+      jobs = (await delegate.loadRecordsStrict()) ?? [];
+    } catch (e) {
+      log.warn?.(`[agents] couldn't read the running work for ${sessionID}: ${e?.message ?? e}`);
+      return { status: "unknown" };
+    }
+    const projectOf = async (dir) => {
+      try {
+        return dir ? (await registry?.identify?.(dir))?.slug ?? null : null;
+      } catch {
+        return null; // a folder that can't be identified belongs to no project here
+      }
+    };
+    const here = await projectOf(directory);
+    // ONE identity per task: the project it RUNS in (set when it was launched), else its record's project, else the project of its folder.
+    // The chat that started it plays no part: a task handed from another project's chat belongs to the project it runs in.
+    const live = jobs.filter((j) => j?.status === "running" && j.origin === "delegate" && completionOwnerOf(j) === "manta" && !j.supersededBy && !j.architect && j.launchState !== "request-reserved");
+    const inProject = !here ? [] : (await Promise.all(live.map(async (j) => ((j.projectKey ?? j.project?.slug ?? (await projectOf(j.parentDirectory))) === here ? j : null)))).filter(Boolean); // (a chat in no known project lists no work, but still hears its retry ids)
+    const running = await Promise.all(inProject.map(async (j) => {
+      let chat = null;
+      if (j.parentSessionID !== sessionID) {
+        try {
+          // the starting chat is named only when it is itself one of THIS project's chats: another project's chat titles stay out of this context
+          const rs = await oc.readSession(j.parentSessionID);
+          const title = rs?.state === "found" && typeof rs.session?.title === "string" ? rs.session.title.trim() : "";
+          chat = title && (await projectOf(rs.session.directory)) === here ? title : null;
+        } catch {
+          chat = null; // the chat's name is a courtesy: "another chat" says enough
+        }
+      }
+      return { agent: j.agentName ?? null, title: j.title || j.name, startedAt: j.startedAt ?? j.createdAt ?? now(), confirmed: j.launchState === "running", fromThisChat: j.parentSessionID === sessionID, chat };
+    }));
+    let notStarted = [];
+    try {
+      notStarted = (await requestDelivery?.settledNeverStarted?.(sessionID, now() - 24 * 3_600_000)) ?? [];
+    } catch (e) {
+      log.warn?.(`[agents] couldn't read the launches settled as never started for ${sessionID}: ${e?.message ?? e}`);
+    }
+    return { status: "ok", text: renderRunningWork({ running, notStarted, now: now() }) };
+  }
+
+  /**
    * Step 1 of a handoff (spec §5): is this the lead's own live `agent_handoff` call? Reads the calling assistant
    * message and requires the running tool part with this callID whose input equals the body — the box bearer is
    * box-wide, so the body alone proves nothing. Returns `{ callerAgent }` or `{ refused }`.
@@ -2828,8 +2883,20 @@ export function createAgentsEngine({
     const excerpt = await excerptFor(b.sessionID);
     const learned = target ? await learnedBlockForProject(slug, target.id) : await learnedBlockFor(slug, taskDirectory);
     const archCtx = architect ? await architectContextFor(b.brief, { directory: taskDirectory }) : "";
+    // the project the task RUNS in (the target's, else the folder it works in): what two launches are compared by and what the lead's running list is scoped by
+    let projectKey = target ? target.id : "";
+    if (!target) {
+      try {
+        projectKey = (await registry?.identify?.(taskDirectory))?.slug ?? "";
+      } catch {
+        projectKey = ""; // a folder that can't be identified is compared by its path
+      }
+    }
     const job = {
       prompt: buildDispatchPrompt({ text: b.brief.trim(), seat, learned, excerpt }) + archCtx,
+      // the brief as the lead wrote it, without the chat excerpt and project notes around the prompt: what a duplicate launch is recognised by
+      taskBrief: b.brief.trim(),
+      ...(projectKey ? { projectKey } : {}),
       contextParts: await contextPartsFor(agent, { seat, learned, excerpt, extra: archCtx }),
       parentSessionID: b.sessionID,
       parentDirectory: taskDirectory,
@@ -2857,7 +2924,8 @@ export function createAgentsEngine({
     }
     if (!res?.ok) {
       await undoSeat(seated);
-      return refuse(handoffError(res?.error, "The task couldn't be started"));
+      // a duplicate keeps its structured answer: the code and the job that is already running
+      return { ...refuse(handoffError(res?.error, "The task couldn't be started")), ...(res?.code === ALREADY_RUNNING ? { code: ALREADY_RUNNING, jobId: res.jobId } : {}) };
     }
     if (target) await countLaunchForProject(slug, target.id);
     else await countLaunch(slug, directory);
@@ -3263,6 +3331,7 @@ export function createAgentsEngine({
     // 7. the launch: the same engine, worktree, approval card and cap as a handoff
     const job = {
       prompt: buildDispatchPrompt({ text: b.brief.trim(), seat, learned }),
+      taskBrief: b.brief.trim(), // what a duplicate launch is recognised by
       contextParts: await contextPartsFor(agent, { seat, learned }),
       parentSessionID: b.sessionID,
       parentDirectory: project.folder,
@@ -3284,7 +3353,7 @@ export function createAgentsEngine({
     };
     const res = await startSpecialistTask(job, writer);
     if (writer && !res?.ok && (res?.error === "declined" || res?.error === "approval timed out")) return refuse("The user declined the task");
-    if (!res?.ok) return refuse(handoffError(res?.error, "The task couldn't be started"));
+    if (!res?.ok) return { ...refuse(handoffError(res?.error, "The task couldn't be started")), ...(res?.code === ALREADY_RUNNING ? { code: ALREADY_RUNNING, jobId: res.jobId } : {}) };
 
     // 8. confirmed (the opening prompt was accepted) → the seat; an uncertain launch waits for the reconcile
     let seatAdded = false;
@@ -8870,6 +8939,7 @@ export function createAgentsEngine({
     trackerHost,
     registeredFoldersOf,
     leadBrief,
+    runningWork,
     classifySession,
     conversationKind,
     routineAgent,

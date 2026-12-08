@@ -22,6 +22,11 @@
 // conversation holds (a tool result is not one). A second reply never repeats the note: the box no longer has it. When the turns can't be
 // counted (no messages in the event) each request asks, so a note shows once and is not kept. A failed ask adds nothing and is retried in seconds.
 // Never throws, never delays a request beyond the timeout.
+//
+// The work already going in the chat's project (launch visibility: what other chats, and this chat's earlier turns, have running or
+// unconfirmed, and launches the box found never started) rides after the brief the same way, but it is a STATE, not a one-time note: the box
+// answers it afresh at the first request of each reply (GET /api/agents/running-work?sessionID=) and every model request of that reply carries
+// the same text (byte-stable within the reply). A failed ask adds nothing and is retried in seconds.
 
 import { append, remember } from "./briefing.ts";
 import { authHeaders, serverUrl } from "./server.ts";
@@ -56,12 +61,15 @@ export interface LeadDeps {
   now?: () => number;
   /** Ask the box for the tracker's one-line notes (the real plugin does; a bare lead brief does not). */
   notes?: boolean;
+  /** Ask the box for the work already going in the chat's project (the real plugin does; a bare lead brief does not). */
+  work?: boolean;
 }
 
 export function createLead(deps: LeadDeps) {
   const timeoutMs = deps.timeoutMs ?? LEAD_TIMEOUT_MS;
   const now = deps.now ?? Date.now;
   const notesCache = new Map<string, { turn: number; text: string; retryAt: number | null }>(); // sessionID → the notes handed over for the reply they were handed in ("" = none)
+  const workCache = new Map<string, { turn: number; text: string; retryAt: number | null }>(); // sessionID → the running work read for the reply it was read in
   const cache = new Map<string, string>(); // sessionID → the brief ("" = deliberately not led)
   const inflight = new Map<string, Promise<string | typeof FALLBACK | typeof UNCACHED | null>>();
   let forgets = 0; // bumped by every forget: an answer fetched across one is not cached (it may be stale)
@@ -95,14 +103,15 @@ export function createLead(deps: LeadDeps) {
     }
   }
 
-  async function notesFor(sessionID: string, messages: unknown): Promise<string> {
+  // One block per reply: asked at the first model request of a reply, kept for the rest of it (see the header).
+  async function replyBlock(cacheOf: typeof notesCache, path: string, sessionID: string, messages: unknown): Promise<string> {
     const turn = userTurns(messages);
-    const kept = notesCache.get(sessionID);
+    const kept = cacheOf.get(sessionID);
     if (turn !== null && kept && kept.turn === turn && (kept.retryAt === null || now() < kept.retryAt)) return kept.text;
     let text = "";
     let ok = false;
     try {
-      const res = await deps.fetch(`${deps.base()}/api/tracker/notes?${new URLSearchParams({ sessionID })}`, {
+      const res = await deps.fetch(`${deps.base()}${path}?${new URLSearchParams({ sessionID })}`, {
         method: "GET",
         headers: deps.headers(),
         signal: AbortSignal.timeout(timeoutMs),
@@ -117,9 +126,11 @@ export function createLead(deps: LeadDeps) {
     } catch {
       /* no notes this time */
     }
-    if (turn !== null) remember(notesCache, sessionID, { turn, text, retryAt: ok ? null : now() + NOTES_FAIL_TTL_MS }, MAX_TRACKED);
+    if (turn !== null) remember(cacheOf, sessionID, { turn, text, retryAt: ok ? null : now() + NOTES_FAIL_TTL_MS }, MAX_TRACKED);
     return text;
   }
+  const notesFor = (sessionID: string, messages: unknown) => replyBlock(notesCache, "/api/tracker/notes", sessionID, messages);
+  const workFor = (sessionID: string, messages: unknown) => replyBlock(workCache, "/api/agents/running-work", sessionID, messages);
 
   function forget(sessionID: unknown): void {
     if (typeof sessionID !== "string") return;
@@ -161,6 +172,8 @@ export function createLead(deps: LeadDeps) {
           append(system, text);
           const notes = deps.notes ? await notesFor(sessionID, event?.messages) : "";
           if (notes) append(system, notes);
+          const work = deps.work ? await workFor(sessionID, event?.messages) : "";
+          if (work) append(system, work);
         }
       } catch {
         /* fail open — a lead-brief bug must degrade to "no brief", never a broken turn */
@@ -183,5 +196,6 @@ export function createDefaultLead() {
     base: () => serverUrl(),
     headers: (body) => authHeaders(body),
     notes: true,
+    work: true,
   });
 }

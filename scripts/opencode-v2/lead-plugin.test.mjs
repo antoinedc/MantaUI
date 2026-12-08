@@ -157,6 +157,62 @@ describe("the tracker's one-line notes ride after the brief, for one reply", () 
   });
 });
 
+describe("the work already going in the project rides after the brief, asked once per reply", () => {
+  const WORK = "Work already going in this project (read from Manta's records at the start of this turn).\n- Dev · \"Pin commits\" · started less than 15 min ago · from this chat";
+  const workRoutes = (answer) => ({ "GET /api/agents/lead-brief": () => ({ body: { text: LEAD } }), "GET /api/agents/running-work": answer });
+  const user = (text) => ({ role: "user", content: [{ type: "text", text }] });
+  const evm = (sessionID, messages) => ({ sessionID, system: [IDENTITY], messages });
+  const asks = (srv) => srv.calls.filter((c) => c.path === "/api/agents/running-work");
+
+  test("the first request of a reply asks, every request of the reply carries the same text, the next reply asks again and gets the box's new answer", async () => {
+    let t = 1_000;
+    let text = WORK;
+    const { srv, lead } = leadWith(workRoutes(() => ({ body: { text } })), { work: true, now: () => t });
+    const first = [user("hello")];
+    const a = evm("ses_w", first);
+    await lead.onContext(a);
+    assert.deepEqual(texts(a.system), [IDENTITY.text, LEAD, WORK]);
+    assert.deepEqual(asks(srv).map((c) => c.query), [{ sessionID: "ses_w" }]);
+    const step = evm("ses_w", [...first, { role: "assistant", content: [{ type: "tool-call", id: "t1" }] }, { role: "user", content: [{ type: "tool-result", id: "t1", output: "ok" }] }]);
+    await lead.onContext(step);
+    assert.deepEqual(texts(step.system), [IDENTITY.text, LEAD, WORK], "byte-identical within the reply");
+    assert.equal(asks(srv).length, 1);
+    // a second reply: the task finished meanwhile, so the box says nothing and nothing is added
+    text = "";
+    t += 60_000;
+    const second = evm("ses_w", [...first, { role: "assistant", content: [{ type: "text", text: "ok" }] }, user("and now?")]);
+    await lead.onContext(second);
+    assert.deepEqual(texts(second.system), [IDENTITY.text, LEAD]);
+    assert.equal(asks(srv).length, 2);
+  });
+
+  test("a chat with no brief is never asked; a failed ask adds nothing, breaks nothing and is retried in seconds; a bare lead brief never asks", async () => {
+    const none = leadWith({ "GET /api/agents/lead-brief": () => ({ body: { text: "" } }), "GET /api/agents/running-work": () => ({ body: { text: WORK } }) }, { work: true });
+    const quiet = evm("ses_q", [user("hi")]);
+    await none.lead.onContext(quiet);
+    assert.deepEqual(texts(quiet.system), [IDENTITY.text]);
+    assert.equal(asks(none.srv).length, 0);
+    let t = 5_000;
+    let fail = true;
+    const { srv, lead } = leadWith(workRoutes(() => (fail ? { status: 503, body: {} } : { body: { text: WORK } })), { work: true, now: () => t });
+    const msgs = [user("hi")];
+    const down = evm("ses_f", msgs);
+    await lead.onContext(down);
+    assert.deepEqual(texts(down.system), [IDENTITY.text, LEAD], "the brief is still there");
+    fail = false;
+    t += 11_000;
+    const back = evm("ses_f", msgs);
+    await lead.onContext(back);
+    assert.deepEqual(texts(back.system), [IDENTITY.text, LEAD, WORK]);
+    assert.equal(asks(srv).length, 2);
+    const bare = leadWith(workRoutes(() => ({ body: { text: WORK } })));
+    const e = ev("ses_b");
+    await bare.lead.onContext(e);
+    assert.deepEqual(texts(e.system), [IDENTITY.text, LEAD]);
+    assert.equal(asks(bare.srv).length, 0);
+  });
+});
+
 describe("lead brief: fetch, cache, fail open", () => {
   test("appends the brief after the existing blocks, with the session id and the bearer token", async () => {
     const { srv, lead } = leadWith({ "GET /api/agents/lead-brief": () => ({ body: { text: LEAD } }) });

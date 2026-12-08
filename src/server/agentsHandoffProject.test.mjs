@@ -566,12 +566,62 @@ test("through the real delegate: a target folder that is not a git repository is
     assert.deepEqual(rec.asked, [f.folders[RONDA]], "still the target's own page");
     assert.deepEqual([job.project, job.knowledgeProject], [{ slug: RONDA, name: "Ronda" }, RONDA]);
     // the same folder reached from the lead's own conversation behaves the same
-    const again = await f.engine.handoff(hCall(f, { project: RONDA }));
+    const again = await f.engine.handoff(hCall(f, { project: RONDA, title: "Brand board mockups, second look", brief: "A different piece of work in the same folder." })); // (the same work again would be refused as already running)
     assert.equal(again.ok, true, JSON.stringify(again));
     assert.equal(f.d._jobs.at(-1).isolation, "worktree");
   } finally {
     await f.cleanup();
   }
+});
+
+// ---- the same work is never started twice: the real handoff path, the real delegate ----
+
+const asChatTurn = (f, sessionID, text) => (f.world.messages[sessionID] ??= []).push({ info: { id: `u${++seq}`, role: "user" }, parts: [{ type: "text", text }] });
+const pinned = { slug: MANTAUI }; // what the knowledge pin answers: the project the launch is for
+const dedupeFixture = () => realFixture((ctx) => ({ git: new Set([ctx.folders[RONDA], ctx.folders[MANTAUI]]), pin: async () => ({ slug: pinned.slug }) }));
+
+test("the real handoff path: the same work 62 s later — another title, a changed chat excerpt — is refused as already running, with the code and the running job", async () => {
+  const f = await dedupeFixture();
+  try {
+    asChatTurn(f, PROJ_SES, "first thing the user said");
+    const first = await f.engine.handoff(hCall(f, { title: "Closed restaurants: send status + stamp", brief: "Send the status and stamp it." }, PROJ_SES));
+    assert.equal(first.ok, true, JSON.stringify(first));
+    asChatTurn(f, PROJ_SES, "something new said a minute later, so the dispatch prompt's chat excerpt is different now");
+    const again = await f.engine.handoff(hCall(f, { title: "Send closed status (retry)", brief: "Send the status and stamp it." }, PROJ_SES));
+    assert.deepEqual([again.ok, again.code, again.jobId], [false, "ALREADY_RUNNING", first.jobId], JSON.stringify(again));
+    assert.match(again.error, new RegExp(`already running: Dev's "Closed restaurants: send status \\+ stamp" \\(${first.jobId}\\)`));
+    assert.equal(f.d._jobs.length, 1, "no second job");
+    assert.equal(f.d._rec.create.length, 1, "no second session");
+  } finally { await f.cleanup(); }
+});
+
+test("the real handoff path: a chat in a sibling folder of the same project is refused too — the project is the resolved one, not the folder", async () => {
+  const f = await dedupeFixture();
+  try {
+    const sibling = join(f.base, "projects", "mantaui-sibling-worktree");
+    f.world.dirSlug.set(sibling, MANTAUI);
+    f.world.sessions.ses_sibling = { id: "ses_sibling", directory: sibling };
+    const first = await f.engine.handoff(hCall(f, { title: "Fix the palette", brief: "Make the palette darker." }, PROJ_SES));
+    assert.equal(first.ok, true, JSON.stringify(first));
+    const again = await f.engine.handoff(hCall(f, { title: "Fix the palette", brief: "Make the palette darker." }, "ses_sibling"));
+    assert.deepEqual([again.ok, again.code, again.jobId], [false, "ALREADY_RUNNING", first.jobId], JSON.stringify(again));
+  } finally { await f.cleanup(); }
+});
+
+test("the real handoff path: distinct work is started; the same TITLE with a different brief is refused (the stated rule), and the refusal says how to start it anyway", async () => {
+  const f = await dedupeFixture();
+  try {
+    const first = await f.engine.handoff(hCall(f, { title: "Fix the palette", brief: "Make the palette darker." }, PROJ_SES));
+    assert.equal(first.ok, true);
+    assert.equal((await f.engine.handoff(hCall(f, { title: "Rework the logo", brief: "Redraw the logo." }, PROJ_SES))).ok, true, "different title and brief");
+    assert.equal((await f.engine.handoff(hCall(f, { agent: "architect", title: "Fix the palette", brief: "Make the palette darker." }, PROJ_SES))).ok, true, "another agent");
+    const sameTitle = await f.engine.handoff(hCall(f, { title: "Fix the palette", brief: "A completely different brief about fonts." }, PROJ_SES));
+    assert.equal(sameTitle.code, "ALREADY_RUNNING");
+    assert.match(sameTitle.error, /give it a different title and brief/);
+    // the same work in ANOTHER project is not a duplicate
+    pinned.slug = RONDA;
+    assert.equal((await f.engine.handoff(hCall(f, { project: RONDA, title: "Fix the palette", brief: "Make the palette darker." }, PROJ_SES))).ok, true);
+  } finally { pinned.slug = MANTAUI; await f.cleanup(); }
 });
 
 // ---- the lead leads a job's session once the job has ended (through the real delegate: its own nesting rule is in the way) ----
