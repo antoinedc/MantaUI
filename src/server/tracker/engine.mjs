@@ -1017,6 +1017,21 @@ export function createTrackerEngine({
     log.warn?.(`[tracker] the background budget says wait (${answer.reason ?? "no reason given"}): the ${what} for ${project} is tried again in ${BUDGET_RETRY_MS / 60_000} minutes`);
   }
 
+  /**
+   * What a model call answered, parsed. The runner already asked once more on a stronger model when the first reply didn't parse; a reply it
+   * gave up on comes back `schema-invalid` with the text it ended on, so it is read (and logged) like any other unreadable reply.
+   */
+  function readBatchAnswer(kind, answer) {
+    if (typeof answer?.text === "string" && (answer.ok || answer.code === "schema-invalid")) return parseBatchReply(kind, answer.text);
+    return { ok: false, why: `the call failed (${answer?.code ?? "no answer"})` };
+  }
+
+  /** Entries that parsed but didn't match the format are dropped one by one; this makes their number visible. */
+  function reportBadEntries(kind, project, parsed) {
+    if (!parsed.bad.length) return;
+    log.warn?.(`[tracker] the ${kind} batch for ${project}: ${parsed.bad.length} entries didn't match the format (items ${parsed.bad.map((n) => (Number.isInteger(n) ? `#${n}` : "none")).join(", ")})`);
+  }
+
   async function runSortBatches() {
     if (budgetPaused()) return 0;
     let ran = 0;
@@ -1044,15 +1059,16 @@ export function createTrackerEngine({
     let instructions = "";
     try { instructions = await instructionsFor("sort", project, slug); } catch (e) { log.warn?.(`[tracker] couldn't read the sorter's instructions: ${e?.message ?? e}`); }
     const prompt = buildSortPrompt({ instructions, labels: labels.map((l) => l.name), owners, items: items.map((i) => ({ ...view(i), number: i.number, filerKind: i.filer_kind, notes: notesOf(i.id) })) });
-    const answer = await ask(prompt);
+    const answer = await ask(prompt, { kind: "sort" });
     // the budget says no: nothing is lost, the items stay due and the next pass asks again
     if (!answer?.ok && answer?.code === "budget") { budgetSaidWait("sort batch", project, answer); return { waiting: true }; }
-    const parsed = answer?.ok ? parseBatchReply("sort", answer.text) : { ok: false, why: `the call failed (${answer?.code ?? "no answer"})` };
+    const parsed = readBatchAnswer("sort", answer);
     if (!parsed.ok) {
-      log.warn?.(`[tracker] the sort batch for ${project} was discarded: ${parsed.why}${answer?.ok ? ` (reply began: ${replyExcerpt(answer.text)})` : ""}`);
+      log.warn?.(`[tracker] the sort batch for ${project} was discarded: ${parsed.why}${typeof answer?.text === "string" ? ` (reply began: ${replyExcerpt(answer.text)})` : ""}`);
       batchBackoff.set(`sort:${project}`, now() + BATCH_RETRY_MS);
       return { waiting: true };
     }
+    reportBadEntries("sort", project, parsed);
     const byNumber = new Map(items.map((i) => [i.number, i]));
     const outcome = new Map(); // item id → "applied" | "stale" | "invalid"
     for (const c of parsed.choices) {
@@ -1143,14 +1159,15 @@ export function createTrackerEngine({
     const labels = labelsOfProject(project);
     let instructions = "";
     try { instructions = await instructionsFor("chase", project, slug); } catch (e) { log.warn?.(`[tracker] couldn't read the chaser's instructions: ${e?.message ?? e}`); }
-    const answer = await ask(buildChasePrompt({ instructions, labels: labels.map((l) => l.name), items: items.map((i) => ({ ...view(i), number: i.number, filerKind: i.filer_kind, notes: notesOf(i.id), idleSince: day(i.updated_at) })) }));
+    const answer = await ask(buildChasePrompt({ instructions, labels: labels.map((l) => l.name), items: items.map((i) => ({ ...view(i), number: i.number, filerKind: i.filer_kind, notes: notesOf(i.id), idleSince: day(i.updated_at) })) }), { kind: "chase" });
     if (!answer?.ok && answer?.code === "budget") { budgetSaidWait("chase batch", project, answer); return { waiting: true }; }
-    const parsed = answer?.ok ? parseBatchReply("chase", answer.text) : { ok: false, why: `the call failed (${answer?.code ?? "no answer"})` };
+    const parsed = readBatchAnswer("chase", answer);
     if (!parsed.ok) {
-      log.warn?.(`[tracker] the chase batch for ${project} was discarded: ${parsed.why}${answer?.ok ? ` (reply began: ${replyExcerpt(answer.text)})` : ""}`);
+      log.warn?.(`[tracker] the chase batch for ${project} was discarded: ${parsed.why}${typeof answer?.text === "string" ? ` (reply began: ${replyExcerpt(answer.text)})` : ""}`);
       batchBackoff.set(`chase:${project}`, now() + BATCH_RETRY_MS);
       return { waiting: true };
     }
+    reportBadEntries("chase", project, parsed);
     const caller = chaserCaller(slug), actor = actorOf(caller);
     const choiceOf = new Map(parsed.choices.map((c) => [c.item, c]));
     for (const item of items) {

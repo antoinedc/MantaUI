@@ -33,7 +33,7 @@ function world(t, extra = {}) {
   const dir = mkdtempSync(join(tmpdir(), "manta-tracker-"));
   const setupData = extra.setupData ?? SETUP;
   const path = join(dir, "state.sqlite");
-  const w = { now: T0, launches: [], jobs: new Map(), asks: [], timers: [], seats: null, launchResult: () => ({ ok: true }), askResult: () => ({ ok: false, code: "budget" }), warnings: [], path };
+  const w = { now: T0, launches: [], jobs: new Map(), asks: [], askOpts: [], timers: [], seats: null, launchResult: () => ({ ok: true }), askResult: () => ({ ok: false, code: "budget" }), warnings: [], path };
   const make = (overrides = {}) => {
     const store = createRequestStore({ path, now: () => w.now });
     const engine = createTrackerEngine({
@@ -47,7 +47,7 @@ function world(t, extra = {}) {
         return out;
       },
       jobById: async (id) => w.jobs.get(id) ?? null,
-      ask: async (prompt) => { w.asks.push(prompt); return w.askResult(prompt); },
+      ask: async (prompt, opts) => { w.asks.push(prompt); w.askOpts.push(opts); return w.askResult(prompt); },
       setTimer: (fn, ms) => { w.timers.push(ms); return { unref() {} }; }, clearTimer: () => {},
       log: { warn: (m) => w.warnings.push(m) },
       ...extra, ...overrides,
@@ -538,6 +538,67 @@ test("the sorter is one call per project after a 10 minute pause; one bad choice
   assert.equal(w.engine.item(c).state, "open", "a drop without a reason is discarded");
   assert.match(w.asks[1], /Labels .*"L1".*"L5"/);
   assert.deepEqual({ ...sql(w, "SELECT COUNT(*) AS n, MIN(number) AS first FROM item WHERE sort_due_at IS NOT NULL") }, { n: 1, first: 2 }, "every item had its turn but the one whose choice was discarded as invalid: it keeps its wake");
+});
+
+test("the sorter and the chaser tell the ask which answer they expect, so an unreadable reply can be retried at once", async (t) => {
+  const w = world(t);
+  const ids = [await idOf(w, "Alpha"), await idOf(w, "Beta")];
+  w.now += SORT_DEBOUNCE_MS + 1;
+  w.askResult = () => ({ ok: true, text: "[]" });
+  await w.engine.tick();
+  assert.deepEqual(w.askOpts, [{ kind: "sort" }]);
+  for (const id of ids) { await w.engine.set(you, { item: id, priority: "normal" }); await w.engine.label(you, { item: id, add: ["L1"], note: "n" }); }
+  await w.engine.dispatchDue();
+  w.now += ACTIVE_MS + 1;
+  await w.engine.tick();
+  assert.deepEqual(w.askOpts.at(-1), { kind: "chase" });
+});
+
+test("an entry that doesn't match the format is logged by item number, and the entries that do match still apply", async (t) => {
+  const w = world(t);
+  const [a, b] = [await idOf(w, "Alpha"), await idOf(w, "Beta")];
+  w.now += SORT_DEBOUNCE_MS + 1;
+  w.askResult = () => ({ ok: true, text: JSON.stringify([{ item: 1, priority: "high" }, { item: 2, priority: "urgent-ish" }, { priority: "low" }]) });
+  await w.engine.tick();
+  assert.equal(w.engine.item(a).priority, "high");
+  assert.equal(w.engine.item(b).priority, null);
+  const lines = w.warnings.filter((m) => m.includes("didn't match the format"));
+  assert.equal(lines.length, 1, "one line per batch");
+  assert.match(lines[0], /the sort batch for .*: 2 entries didn't match the format \(items #2, none\)/);
+});
+
+test("a chaser entry that doesn't match the format is logged too", async (t) => {
+  const w = world(t);
+  const id = await idOf(w, "Stalled");
+  await w.engine.set(you, { item: id, priority: "normal" }); await w.engine.label(you, { item: id, add: ["L1"], note: "n" });
+  await w.engine.dispatchDue();
+  w.now += ACTIVE_MS + 1;
+  w.askResult = () => ({ ok: true, text: JSON.stringify([{ item: 1, comment: "" }]) });
+  await w.engine.tick();
+  assert.match(w.warnings.join("\n"), /the chase batch for .*: 1 entries didn't match the format \(items #1\)/);
+});
+
+test("a reply the runner gave up on after its retry is logged with the start of what the model said, and waits the usual 30 minutes", async (t) => {
+  const w = world(t);
+  await idOf(w, "Alpha");
+  w.now += SORT_DEBOUNCE_MS + 1;
+  w.askResult = () => ({ ok: false, code: "schema-invalid", text: "Tracker sorter schema triage" });
+  await w.engine.tick();
+  assert.match(w.warnings.join("\n"), /the sort batch for .* was discarded: the reply was not JSON \(reply began: Tracker sorter schema triage\)/);
+  const asked = w.asks.length;
+  w.now += 30 * 60_000 - 1;
+  await w.engine.tick();
+  assert.equal(w.asks.length, asked, "not asked again before the pause is over");
+});
+
+test("the sorter and chaser alike keep their items due when the runner's retry is refused by the budget", async (t) => {
+  const w = world(t);
+  const a = await idOf(w, "Alpha");
+  w.now += SORT_DEBOUNCE_MS + 1;
+  w.askResult = () => ({ ok: false, code: "budget", reason: "window-busy" });
+  await w.engine.tick();
+  assert.ok(sql(w, "SELECT sort_due_at FROM item WHERE id=?", a).sort_due_at, "still due");
+  assert.equal(w.warnings.filter((m) => m.includes("was discarded")).length, 0, "waiting, not discarding");
 });
 
 test("the sorter can merge into an older item, drop with a reason, or ask the user", async (t) => {
