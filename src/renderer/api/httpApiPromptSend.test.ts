@@ -12,11 +12,12 @@ import type { AddressInfo } from "node:net";
 import { httpApi } from "./httpApi.js";
 import { sendWithRetry } from "../sendRetry";
 
-type Step = "ok" | "cut-reply" | "gateway-503" | "stall" | "stall-reply" | "refuse";
+type Step = "ok" | "slow-ok" | "cut-reply" | "gateway-503" | "stall" | "stall-reply" | "refuse";
 
 let server: Server;
 let plan: Step[];
 let seenIds: string[];
+let seenPayloads: Array<Record<string, unknown>>;
 
 const store: Record<string, string> = {};
 const HEX32 = "0123456789abcdef0123456789abcdef";
@@ -24,15 +25,21 @@ const HEX32 = "0123456789abcdef0123456789abcdef";
 beforeEach(async () => {
   plan = [];
   seenIds = [];
+  seenPayloads = [];
   server = createServer((req, res) => {
     let body = "";
     req.on("data", (c) => (body += c));
     req.on("end", () => {
-      seenIds.push(JSON.parse(body).args[0].messageID);
+      const payload = JSON.parse(body).args[0];
+      seenIds.push(payload.messageID);
+      seenPayloads.push(payload);
       const step = plan.shift() ?? "ok";
       const json = { "content-type": "application/json" };
       if (step === "ok") {
         res.writeHead(200, json).end(JSON.stringify({ result: { ok: true } }));
+      } else if (step === "slow-ok") {
+        // Admission that takes longer than the composer's attempt deadline.
+        setTimeout(() => res.writeHead(200, json).end(JSON.stringify({ result: { ok: true } })), 200);
       } else if (step === "cut-reply") {
         res.writeHead(200, { ...json, "content-length": "500" });
         res.write('{"result":{"o');
@@ -116,5 +123,27 @@ describe("composer send over the real HTTP adapter", () => {
     plan = ["refuse"];
     await expect(sendRetried()).rejects.toThrow("Permission denied");
     expect(seenIds).toHaveLength(1);
+  });
+
+  it("a direct prompt with no message id (Build here) waits past the composer's deadline and succeeds", async () => {
+    shortDeadline(); // 60 ms stands in for the 20 s deadline; the box accepts at 200 ms
+    plan = ["slow-ok"];
+    await expect(
+      httpApi.opencodePrompt("ses_1", "the plan", undefined, [], undefined, undefined, { appGenerated: true }),
+    ).resolves.toEqual({ ok: true });
+    expect(seenPayloads).toHaveLength(1);
+    expect(seenPayloads[0].messageID).toBeUndefined();
+  });
+
+  it("a direct prompt with no options waits too (first prompt of a new project)", async () => {
+    shortDeadline();
+    plan = ["slow-ok"];
+    await expect(httpApi.opencodePrompt("ses_1", "hello")).resolves.toEqual({ ok: true });
+  });
+
+  it("a prompt with a stable message id still hits the deadline when the box is slow", async () => {
+    shortDeadline();
+    plan = ["slow-ok"];
+    await expect(send()).rejects.toMatchObject({ name: "TimeoutError" });
   });
 });

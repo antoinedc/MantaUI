@@ -1175,12 +1175,20 @@ export const httpApi: Api = {
    *   ipcRenderer.invoke(IPC.opencodePrompt, { sessionId, text, model, attachments, mentions })
    * We mirror that packing exactly.
    */
-  opencodePrompt: (sessionId, text, model, attachments, mentions, agent, opts) =>
-    rpcInner(IPC.opencodePrompt, [{
+  // Only a send with a stable `messageID` (the composer's, retried by
+  // sendWithRetry) gets the attempt deadline and the strict reply check: a retry
+  // is safe there because the box de-duplicates on the id. Every other caller
+  // (Build here, plan feedback, the first prompt of a new project) has no id, so
+  // a client-side timeout would report a failure for a prompt the box still
+  // accepts — and a resubmission could run it twice. Those wait as before.
+  opencodePrompt: (sessionId, text, model, attachments, mentions, agent, opts) => {
+    const retried = Boolean(opts?.messageID);
+    return rpcInner(IPC.opencodePrompt, [{
       sessionId, text, model, attachments, mentions, agent, delivery: opts?.delivery,
       ...(opts?.messageID ? { messageID: opts.messageID } : {}),
       ...(opts?.appGenerated === true ? { appGenerated: true } : {}),
-    }], PROMPT_ATTEMPT_TIMEOUT_MS, true),
+    }], retried ? PROMPT_ATTEMPT_TIMEOUT_MS : undefined, retried);
+  },
 
   opencodeAbort: (sessionId) => rpc(IPC.opencodeAbort, sessionId),
   opencodeInbox: (sessionId) => rpc(IPC.opencodeInbox, sessionId),
