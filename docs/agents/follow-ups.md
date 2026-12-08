@@ -519,3 +519,10 @@ Spec `docs/superpowers/specs/2026-12-07-work-item-tracker.md` §3. Left out of v
 5. **A board or list screen** (v1: chat + Fleet).
 6. **GitHub / Linear sync.**
 7. **A post-ship "did it work?" label** for the data analyst.
+
+## From the tracker addendum: requests as items, a full box queues (2026-12-08)
+
+Spec `docs/superpowers/specs/2026-12-08-tracker-requests-and-queue.md` §3. Left out on purpose:
+1. **Queueing the other launch callers** (an agent's own task start, the background-job tool, `delegate_send`) when the box is full: same refusal,
+   decide after two weeks of queue data.
+2. **Steer** a running task (user decision, 2026-12-08).
