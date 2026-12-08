@@ -2880,7 +2880,7 @@ const requestsRoute = createRequestsRoute({ service: requestsEngine, readJsonBod
 // The work-item tracker (src/server/tracker; spec 2026-12-07-work-item-tracker): items, labels and the launch queue live in the request store's file.
 // The agents engine says who is calling and launches a handler; the sorter and chaser are one budgeted model call per project each.
 const trackerHost = agentsEngine.trackerHost;
-const trackerAsk = askThroughRunner(knowledgeRunner);
+const trackerAsk = askThroughRunner(knowledgeRunner, { workType: "tracker-triage" });
 const trackerEngine = createTrackerEngine({
   requestStore: requestsEngine.store,
   setup: createSetupReader(), // the box's tracker setup (~/.manta/agents/.tracker.json): what the labels the agents declare may be followed by, and the link rules

@@ -375,8 +375,8 @@ export const KNOWLEDGE_WORK_TYPES: readonly string[] = [
   "knowledge-trial",
   "knowledge-actions",
 ];
-/** The agents' own background work: an Architect's trial runs of a drafted agent, and the reading of a finished task for the user's corrections (Architect v2). */
-export const AGENT_WORK_TYPES: readonly string[] = ["agent-trial", "agent-learning"];
+/** The agents' own background work: an Architect's trial runs of a drafted agent, the reading of a finished task for the user's corrections (Architect v2) and the tracker's sorting and chasing. */
+export const AGENT_WORK_TYPES: readonly string[] = ["agent-trial", "agent-learning", "tracker-triage"];
 
 /** "Knowledge work today: 14 calls · 1.2M tokens" for the given work types (KNOWLEDGE_WORK_TYPES / AGENT_WORK_TYPES). */
 export function shareLine(status: BudgetStatus, workTypes: readonly string[], noun: string): string | null {

@@ -390,6 +390,19 @@ test("an Architect's trial run (agent-trial) is a known work type: continuous (a
 
 const OR = { providerID: "openrouter", modelID: "x" };
 
+test("the tracker's sorting and chasing (tracker-triage) is continuous fast-band work: it is still on the budget, but batch work's ceiling doesn't stop it", async () => {
+  assert.equal(WORK_CLASS["tracker-triage"], "continuous");
+  assert.equal(WORK_BANDS["tracker-triage"], "fast");
+  const off = rig({ bw: { level: "off" } });
+  await off.b.check({ workType: "tracker-triage", model: OPUS });
+  off.b.flushEvidence();
+  assert.deepEqual(off.logs.filter((l) => l.type === "refused").map((x) => [x.workType, x.reason, x.class]), [["tracker-triage", "off", "continuous"]], "the user's setting still applies");
+  const r = rig({ snaps: [], bw: { dailyCapUsd: 5 } });
+  await r.b.record({ workType: "knowledge-tidy", model: OR, usd: 3 }); // batch work has used its 60 % share
+  assert.equal((await r.b.check({ workType: "agent-learning", model: OR })).ok, false, "batch work is stopped");
+  assert.equal((await r.b.check({ workType: "tracker-triage", model: OR })).ok, true, "the tracker's work is not");
+});
+
 test("pay-per-token: refuses at the daily cap, resumes at local midnight; a cap of 0 means no background work", async () => {
   const r = rig({ snaps: [], bw: { dailyCapUsd: 5 } });
   assert.equal((await r.b.check({ workType: "knowledge-capture", model: OR })).ok, true);
