@@ -9,6 +9,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { ChatPanel } from "./ChatPanel";
+import { httpApi } from "./api/httpApi";
 import {
   installMockApi,
   resetStore,
@@ -129,6 +130,38 @@ describe("ChatPanel send retry", () => {
       });
     });
   }
+
+  // The same two failures through the real HTTP adapter (a stubbed fetch with the
+  // response shapes seen from a flaky network), in both composer paths.
+  describe("through the real HTTP adapter", () => {
+    const bodyThatDies = () =>
+      new Response(
+        new ReadableStream({ start: (c) => c.error(new TypeError("terminated")) }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    const gateway503 = () =>
+      new Response(JSON.stringify({ error: "upstream unavailable" }), { status: 503, headers: { "content-type": "application/json" } });
+    const realAdapter = (...a: Parameters<typeof httpApi.opencodePrompt>) => httpApi.opencodePrompt(...a);
+
+    afterEach(() => vi.unstubAllGlobals());
+
+    for (const [label, running] of [["idle", false], ["while the agent is working", true]] as const) {
+      for (const [failure, respond] of [["a reply cut off mid-body", bodyThatDies], ["a JSON 503 from the gateway", gateway503]] as const) {
+        it(`${label}: ${failure} on every attempt is retried 3 times with one id, and the text comes back`, async () => {
+          localStorage.setItem("manta_server", "https://box.test");
+          const fetchMock = vi.fn(async (_url: string) => respond());
+          vi.stubGlobal("fetch", fetchMock);
+          await open({ opencodePrompt: realAdapter }, running);
+          await type("do not lose me");
+          await enter();
+          expect(fetchMock.mock.calls.filter(([u]) => u.endsWith("/rpc/opencode%3Aprompt"))).toHaveLength(3);
+          expect(new Set(ids()).size).toBe(1);
+          expect(textarea().value).toBe("do not lose me");
+          expect(sendError()).toContain("back in the composer");
+        });
+      }
+    }
+  });
 
   it("a slash command has no message id, so a reset is NOT retried (it could run twice); the text comes back", async () => {
     await open({

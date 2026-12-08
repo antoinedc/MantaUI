@@ -13,14 +13,19 @@ export const SEND_RETRY_DELAYS_MS: readonly number[] = [2500, 5000];
 
 /**
  * A failure of the connection or of a gateway in front of the box, not a
- * refusal of the message: ECONNRESET, ETIMEDOUT, "socket hang up", 502/503/504,
+ * refusal of the message: ECONNRESET, ETIMEDOUT, "socket hang up", 502/503/504 (by status),
+ * the attempt's own deadline, a reply lost mid-read,
  * and the browser's own "Failed to fetch" (the same reset seen from the app's
  * side). The RPC layer turns a non-JSON gateway answer into "HTTP <status>" and
  * the box words an opencode refusal as "opencode <call> <status>: <body>".
  */
 export function isTransientSendError(error: unknown): boolean {
-  const message = (error as { message?: string } | null)?.message ?? "";
-  return /ECONNRESET|ETIMEDOUT|socket hang up|failed to fetch|\bHTTP 50[234]\b|\bopencode \w+ 50[234]\b/i.test(message);
+  const e = error as { message?: string; name?: string; status?: number } | null;
+  // By status first: a JSON gateway error carries the body's own words, not "HTTP 503".
+  if (e?.status === 502 || e?.status === 503 || e?.status === 504) return true;
+  // The attempt's own deadline (a native TimeoutError).
+  if (e?.name === "TimeoutError") return true;
+  return /ECONNRESET|ETIMEDOUT|socket hang up|failed to fetch|connection lost while reading the reply|\bHTTP 50[234]\b|\bopencode \w+ 50[234]\b/i.test(e?.message ?? "");
 }
 
 /**
