@@ -4359,7 +4359,7 @@ export const UNCERTAIN_RESEND_UNTIL_MS = 30 * 60_000;
 const UNCERTAIN_RESENDS_MAX = 4; // per process: a restart inside the window starts the count again (the same message id bounds what that costs)
 const uncertainResends = new Map(); // job id → re-sends tried by this process
 
-const isFirstLaunch = (j) => !!j?.launch && !j.launch.continuation && !j.launch.restore && completionOwnerOf(j) === "manta" && j.status === "running" && j.launchState === "uncertain";
+const isFirstLaunch = (j, states = ["uncertain"]) => !!j?.launch && !j.launch.continuation && !j.launch.restore && completionOwnerOf(j) === "manta" && j.status === "running" && states.includes(j.launchState);
 const clockOf = (deps) => (deps.now ?? (() => Date.now()))();
 const graceOf = (deps) => deps.uncertainGraceMs ?? UNCERTAIN_GRACE_MS;
 
@@ -4393,7 +4393,7 @@ async function releaseLaunch(job, message, deps) {
     job.id,
     { status: "failed", launchState: "never_started", error: message, endReason: "never-started", finishedAt: clockOf(deps), completionDelivery: "not-needed", cleanedUp: false, cleanupReason: "kept" },
     deps,
-    { onlyIf: (j) => isFirstLaunch(j) && j.submittedAt === job.submittedAt }, // the LIVE record, atomically with the write
+    { onlyIf: (j) => isFirstLaunch(j, ["uncertain", "submitting"]) && j.submittedAt === job.submittedAt }, // the LIVE record, atomically with the write (`submitting`: a reconcile that claimed the send and was refused before it went out)
   );
   if (!released) return false;
   deps.liveness?.drop(job.id);
@@ -4608,6 +4608,11 @@ async function submitCommand(job, deps, { reconciled = false, undo = {}, resend 
         else await rollbackContinuation(job, deps, undo);
       } else if (reconciled && delegate && !job.launch.restore && !e?.pinRefused) {
         await finishV2Job(job, "failed", `could not start: ${String(e?.message ?? e)}`, deps);
+      } else if (reconciled && delegate && !job.launch.restore) {
+        // A launch a RECONCILE was finishing (a lost create that landed) and that was refused before anything was sent (its notes couldn't be
+        // attached): the launch is released, never rolled back — the sweep deletes nothing — so the record, session, window and worktree stay,
+        // the slot is freed and the request's operation can be retried by its id.
+        await releaseLaunch(job, `${String(e?.message ?? e)}; nothing was started. Retry it by its operation id`, deps);
       } else {
         // A refused opening prompt admitted nothing: once the child, window, worktree and record are all taken back, the request's
         // operation never started (see `settleRefusedLaunch`).

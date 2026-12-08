@@ -4301,20 +4301,28 @@ test("AC-5.3 the pin is awaited for every delegate job, but without a knowledgeP
   assert.deepEqual(order, ["pin", "prompt"], "awaited: a slow pin can no longer lose the race");
 });
 
-test("AC-7.8 a restart between the record and the pin: the reconcile runs the same awaited pin; a failure removes the record, child, window and worktree", async () => {
+test("AC-7.8 a restart between the record and the pin: the reconcile runs the same awaited pin; a failure RELEASES the launch — nothing is deleted, the slot is freed, the request can retry", async () => {
   const w = world();
+  const abandoned = [];
+  w.deps.requestDelivery = { abandonReservation: (operationId, message) => abandoned.push({ operationId, message }), afterJobEnded: async () => {} };
   w.fail.create = netErr();
   await startJob(chatTask(), w.deps);
   const job = w.jobs[0];
   assert.equal(job.launchState, "uncertain");
+  w.job(job.id).requestTracking = { operationId: "op_pin" }; // the tracked variant: the request holds this launch as "couldn't confirm"
   w.sessions.set(job.childSessionID, { id: job.childSessionID, parentID: PARENT, directory: REPO });
   w.deps.pinKnowledgeSession = async () => { throw new Error("knowledge exploded"); };
   await reconcileV2Jobs(w.deps);
-  assert.equal(w.jobs.length, 0, "no `failed` record is kept");
+  assert.equal(w.calls.send.length, 0, "nothing was sent to the task");
   assert.equal(w.records.size, 0, "and no result message");
-  assert.equal(w.calls.send.length, 0);
-  assert.deepEqual(w.calls.rmWorktree.map((r) => r.path), [WT]);
-  assert.deepEqual(w.calls.del, [job.childSessionID]);
+  assert.deepEqual(w.calls.rmWorktree.concat(w.calls.del, w.calls.kill), [], "no worktree removed, no session deleted, no window closed");
+  assert.ok(w.sessions.has(job.childSessionID));
+  const kept = w.job(job.id);
+  assert.ok(kept, "the record is kept: it still points at the session and the worktree");
+  assert.deepEqual([kept.status, kept.launchState, kept.endReason, kept.cleanedUp], ["failed", "never_started", "never-started", false]);
+  assert.equal(w.jobs.filter(countsTowardCap).length, 0, "the running slot is freed");
+  assert.deepEqual(abandoned.map((a) => a.operationId), ["op_pin"], "the request operation is made retryable");
+  assert.match(abandoned[0].message, /notes|nothing was started/);
   // the same restart with a pin that works completes the launch
   const ok = world();
   ok.fail.create = netErr();
