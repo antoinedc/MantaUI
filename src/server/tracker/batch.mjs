@@ -33,16 +33,50 @@ const chaseEntry = {
 const ajv = new Ajv({ allErrors: false, strict: true });
 const validators = { sort: ajv.compile(sortEntry), chase: ajv.compile(chaseEntry) };
 
+const isList = (v) => Array.isArray(v) && v.every((e) => e && typeof e === "object" && !Array.isArray(e));
+const tryJson = (s) => { try { return { value: JSON.parse(s) }; } catch { return null; } };
+
+/** The text of the `[` … matching `]` that starts at `from` (strings and escapes respected), or null when it never closes. */
+function bracketSpan(text, from) {
+  let depth = 0, inString = false;
+  for (let i = from; i < text.length; i++) {
+    const c = text[i];
+    if (inString) { if (c === "\\") i++; else if (c === '"') inString = false; continue; }
+    if (c === '"') inString = true;
+    else if (c === "[") depth++;
+    else if (c === "]" && --depth === 0) return text.slice(from, i + 1);
+  }
+  return null;
+}
+
+/** The first list of objects in a reply that may carry prose around it: the whole reply, a code fence anywhere, then each `[` in turn. */
+function findList(text) {
+  const whole = tryJson(text);
+  if (whole) return { whole: whole.value };
+  for (const m of text.matchAll(/```[a-zA-Z]*\s*\n([\s\S]*?)\n\s*```/g)) {
+    const inner = tryJson(m[1].trim());
+    if (inner && isList(inner.value)) return { list: inner.value };
+  }
+  for (let at = text.indexOf("["); at !== -1; at = text.indexOf("[", at + 1)) {
+    const span = bracketSpan(text, at);
+    const found = span && tryJson(span);
+    if (found && isList(found.value)) return { list: found.value };
+  }
+  return null;
+}
+
+/** A short, one-line excerpt of a model's reply for a log line (item titles and model text only). */
+export const replyExcerpt = (text, max = 200) => String(text ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+
 /**
- * The JSON array in a model's reply (plain, or inside one Markdown code fence). Entries are validated one by one: a bad entry discards
- * that item only (`bad` names it), the rest stand. `{ ok:true, choices, bad }`, or `{ ok:false, why }` when the reply is no list at all.
+ * The JSON array in a model's reply: the reply itself, or the first list of objects inside it when the model wrapped it in prose or a
+ * Markdown fence. Entries are validated one by one: a bad entry discards that item only (`bad` names it), the rest stand.
+ * `{ ok:true, choices, bad }`, or `{ ok:false, why }` when the reply holds no list at all.
  */
 export function parseBatchReply(kind, text) {
-  let body = String(text ?? "").trim();
-  const fence = /^```[a-zA-Z]*\n([\s\S]*?)\n```$/.exec(body);
-  if (fence) body = fence[1].trim();
-  let value;
-  try { value = JSON.parse(body); } catch { return { ok: false, why: "the reply was not JSON" }; }
+  const found = findList(String(text ?? "").trim());
+  if (!found) return { ok: false, why: "the reply was not JSON" };
+  const value = found.list ?? found.whole;
   if (!Array.isArray(value)) return { ok: false, why: "the reply was not a list" };
   const one = validators[kind];
   const choices = [], bad = [];
@@ -69,10 +103,12 @@ export function buildSortPrompt({ instructions, labels, owners, items }) {
     `Owners: ${owners.length ? owners.join(", ") : "none"}.`,
     "",
     "For each item answer ONE of: a priority (with optionally an owner and labels to add), mergeInto (the number of an older item that is the same work), drop (with a one-line reason), or ask (reason scope, priority or user-visible, and a short text for the user).",
-    'Reply with ONLY a JSON array, one entry per item you decide: [{"item": 12, "priority": "normal", "owner": null, "labels": ["<a label from the list>"]}].',
     "",
     "Items:",
     JSON.stringify(items.map(itemBlock)),
+    "",
+    // last, so it is the final thing the model reads, after whatever the agent's own instructions say about how it answers
+    'Reply with ONLY a JSON array, with no other text before or after it, one entry per item you decide: [{"item": 12, "priority": "normal", "owner": null, "labels": ["<a label from the list>"]}].',
   ].join("\n");
 }
 
@@ -83,9 +119,10 @@ export function buildChasePrompt({ instructions, labels, items }) {
     "",
     "Each item below has made no progress for its allowed time. For each you may: add a short comment, suggest a next label or priority, or ask the user (reason scope, priority or user-visible).",
     `Labels you may suggest: ${labels.length ? labels.map((l) => JSON.stringify(l)).join(", ") : "none"}.`,
-    'Reply with ONLY a JSON array: [{"item": 12, "comment": "...", "suggest": {"labels": ["<a label from the list>"]}}]. Leave an item out to do nothing for it.',
     "",
     "Items:",
     JSON.stringify(items.map((i) => ({ ...itemBlock(i), idleSince: i.idleSince }))),
+    "",
+    'Reply with ONLY a JSON array, with no other text before or after it: [{"item": 12, "comment": "...", "suggest": {"labels": ["<a label from the list>"]}}]. Leave an item out to do nothing for it.',
   ].join("\n");
 }
