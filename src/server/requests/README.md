@@ -17,6 +17,13 @@ The facts (schema 3, `store.mjs`):
 | report | an agent calls `request_report`: free text, an optional label in its own words, optionally the code version and earlier reports it is about |
 | `legacy` | records an older version wrote (build, deployment, check plan, verification): kept read-only |
 
+**A code version is a pinned commit, not a copy of the files** (`snapshots.mjs`). Recording one adds a ref `refs/manta/snapshots/<hash>` in the
+source repository, so the commit outlives the job's worktree and branch; nothing is copied. Work that starts from a code version gets a
+temporary worktree under `<snapshots root>/checkouts/` (`prepare`), removed when that job ends or its launch never started (`maintain`, run at
+boot and with the reconcile poller). Boot also runs a one-time migration (marker `migration/snapshot-pins` in the delivery journal) that pins and
+removes the older full checkouts. A pin is dropped 90 days after the work that made it ended, once no operation of its request is still going;
+the receipt stays, marked `pruned`.
+
 `request_report` (`delivery.report`, `POST /api/requests/report`, class 2) works for tracked work about its own request and for Manta's lead
 (any tracked conversation it leads) naming a request by id. It stores the words and label as given and two facts the box computes at that
 moment for tracked work: it began on the named code version, and its checkout is still what it began as. No verdict, finding list, resolved
