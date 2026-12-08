@@ -28,6 +28,16 @@ describe("isTransientSendError", () => {
     expect(isTransientSendError(new Error(message))).toBe(false);
   });
 
+  it("a gateway status counts whatever the body said; a refusal status does not", () => {
+    for (const status of [502, 503, 504]) expect(isTransientSendError(Object.assign(new Error("upstream unavailable"), { status }))).toBe(true);
+    expect(isTransientSendError(Object.assign(new Error("upstream unavailable"), { status: 400 }))).toBe(false);
+  });
+
+  it("the attempt's own deadline (a TimeoutError) and a reply lost mid-read are transient", () => {
+    expect(isTransientSendError(new DOMException("The operation timed out.", "TimeoutError"))).toBe(true);
+    expect(isTransientSendError(new Error("connection lost while reading the reply: terminated"))).toBe(true);
+  });
+
   it("is not transient for a non-error value with no message", () => {
     expect(isTransientSendError(undefined)).toBe(false);
   });
