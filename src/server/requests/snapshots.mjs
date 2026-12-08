@@ -127,12 +127,13 @@ export function createSnapshots({ root = statePath("requests", "snapshots"), jou
   }
 
   /** Removes the checkouts whose work is over. `finished(operationId)` says so; a checkout of work still going is left alone. */
-  async function releaseFinished({ finished }) {
+  async function releaseFinished({ finished, release = (_id, directory) => releaseDirectory(directory) }) {
     const released = [];
     for (const { id, data } of journal.entries("code-checkout")) {
       if (data.released || !data.directory || dirname(resolve(data.directory)) !== checkoutsRoot) continue;
       if (!await finished(id)) continue;
-      if (await releaseDirectory(data.directory)) released.push(id);
+      // One checkout that can't be released (`release` throws) is logged and left for the next pass; the others still go.
+      try { if (await release(id, data.directory)) released.push(id); } catch (e) { warn(`[requests] checkout ${id}: left in place (${String(e?.message ?? e).split("\n")[0].slice(0, 160)})`); }
     }
     return released;
   }

@@ -18,7 +18,7 @@ export function createDeliveryBridge(read) {
 export function registerRequestDelivery({ core, path, oc, delegate, agents, repositoryOf, snapshotRoot, hint = () => {}, configGet = async () => ({}), now = Date.now }) {
   const delivery = createRequestDelivery({ store: core.store, path, isLed: (sessionId) => core.isLed(sessionId),
     listMessages: (id, opts) => oc.listMessages(id, opts), readJobs: () => delegate.loadRecordsStrict(),
-    readChild: (sid) => oc.readSession(sid), readPrompt: (sid, mid) => oc.readMessageStrict(sid, mid), repositoryOf, snapshotRoot, now });
+    readChild: (sid) => oc.readSession(sid), readPrompt: (sid, mid) => oc.readMessageStrict(sid, mid), moveSession: (sid, directory) => oc.moveSession(sid, directory), repositoryOf, snapshotRoot, now });
   delivery.setOnChanged(() => hint());
   const launch = {
     agent_handoff: (body) => agents.handoff(body), agent_start_task: (body) => agents.chatStart(body),
