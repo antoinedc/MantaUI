@@ -480,6 +480,16 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     }
     return settled;
   }
+  // A bound launch proven gone (see `reconcile`): launching/unknown → started → terminal, with the receipt that said "couldn't confirm" replaced by what is
+  // true. Terminal never replays, so a retry by the operation id gets this answer and starts nothing. Idempotent: a terminal operation is left alone.
+  function endUnrecorded(rec, op) {
+    if (op.status === "launching") store.transitionOperation(op.operationId, "unknown");
+    store.transitionOperation(op.operationId, "started");
+    store.transitionOperation(op.operationId, "terminal");
+    journal.put("launch-recovery", op.operationId, { state: "ended-unrecorded", reason: "The work ran earlier; its end wasn't recorded" });
+    const reply = { ok: false, code: "ENDED_UNRECORDED", operationId: op.operationId, launchState: "ended_unrecorded", error: "This work ran earlier and its outcome wasn't recorded; start it again as new work if it is still needed" };
+    journal.put(rec.family, rec.key, { ...rec, reply });
+  }
   // The launches of this conversation that the box found never started (an unconfirmed launch it settled), newest first, and not retried since:
   // what the lead is told at its next turn so it retries them by operation id instead of waiting for work that will never come.
   function settledNeverStarted(sessionId, sinceMs) {
@@ -600,6 +610,14 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
           const wasBound = !!journal.get("job", op.jobId) || !!journal.get("session-binding", op.childSessionId);
           if (rec.family === "dispatch" && !wasBound && !jobs.some((j) => j.id === op.jobId) && child?.state === "missing" && !journal.get("terminal", op.jobId)) {
             abandonReservation(op.operationId, "The launch was refused and undone; nothing was started");
+            continue;
+          }
+          // A BOUND launch whose job record is gone from the strict read, whose session reads a definite 404 and that has no finished end
+          // on record: the work did start (so it is never "never started" and never retried), and nothing is left that could still run it
+          // (a job needs its record to run, and the record is written before the session). Nothing later can change either fact, so it
+          // ends here as "ran, outcome not recorded" rather than "checking" forever. No fact is recorded: none is known.
+          if (wasBound && !jobs.some((j) => j.id === op.jobId) && child?.state === "missing" && !journal.get("terminal", op.jobId)?.complete) {
+            endUnrecorded(rec, op);
             continue;
           }
           if (!job || child?.state !== "found" || prompt?.state !== "found") {

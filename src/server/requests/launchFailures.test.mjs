@@ -206,7 +206,7 @@ test("an operation settled as never started by reconcile replays that, and a ret
   assert.deepEqual(w.operations().map((o) => o.status), ["started"]);
 });
 
-test("work that was bound and later pruned with its child deleted is not called never started", async (t) => {
+test("work that was bound and later pruned with its child deleted ends as 'ran, outcome not recorded': never 'never started', never replayed", async (t) => {
   const w = await world(t);
   w.hooks.sendChildPrompt = async () => { throw new Error("socket hang up"); };
   const res = await w.dispatch("call-1", w.startJob());
@@ -217,10 +217,59 @@ test("work that was bound and later pruned with its child deleted is not called 
   await w.deps.save([]);
   w.sessions.delete(job.childSessionID);
   assert.deepEqual(await w.delivery.reconcile({ launch: {} }), []);
-  assert.deepEqual(w.operations().map((o) => o.status), ["unknown"], "bound work stays unconfirmed");
-  const retried = await w.dispatch("call-2", w.startJob(), { resumeOperationId: res.operationId });
-  assert.equal(retried.code, "START_UNKNOWN", "and it is never replayed");
-  assert.equal(w.jobs().length, 0);
+  assert.deepEqual(w.operations().map((o) => o.status), ["terminal"], "bound work is closed, not left unconfirmed forever");
+  assert.notEqual(w.operations()[0].status, "never_started", "it did start: it must not become retryable");
+  assert.deepEqual(w.delivery.journal.get("launch-recovery", res.operationId), { state: "ended-unrecorded", reason: "The work ran earlier; its end wasn't recorded" });
+  assert.equal(w.delivery.journal.get("dispatch-refusal", res.operationId), null, "no never-started refusal is written");
+  assert.deepEqual(w.delivery.settledNeverStarted("lead", 0), [], "and the lead is not told to retry it");
+  // a pass again changes nothing
+  assert.deepEqual(await w.delivery.reconcile({ launch: {} }), []);
+  assert.deepEqual(w.operations().map((o) => o.status), ["terminal"]);
+  // the stored reply no longer says "checking": a replay and a retry by the operation id both get the honest answer and start nothing
+  for (const again of [await w.dispatch("call-1", w.startJob()), await w.dispatch("call-2", w.startJob(), { resumeOperationId: res.operationId })]) {
+    assert.equal(again.code, "ENDED_UNRECORDED", JSON.stringify(again));
+    assert.equal(again.ok, false);
+    assert.equal(again.operationId, res.operationId);
+    assert.match(again.error, /ran earlier.*wasn.t recorded.*new work/i);
+  }
+  assert.equal(w.jobs().length, 0, "nothing was started again");
+});
+
+test("bound work whose job record is gone stays unconfirmed while its session still exists, and closes once the session is proven gone", async (t) => {
+  const w = await world(t);
+  w.hooks.sendChildPrompt = async () => { throw new Error("socket hang up"); };
+  const res = await w.dispatch("call-1", w.startJob());
+  assert.equal(res.code, "START_UNKNOWN", JSON.stringify(res));
+  const [job] = w.jobs();
+  await w.deps.save([]);
+  await w.delivery.reconcile({ launch: {} });
+  assert.deepEqual(w.operations().map((o) => o.status), ["unknown"], "the session exists: nothing proves the work ended");
+  w.sessions.delete(job.childSessionID);
+  await w.delivery.reconcile({ launch: {} });
+  assert.deepEqual(w.operations().map((o) => o.status), ["terminal"]);
+});
+
+test("a job whose end was only half recorded (its end-of-job record threw) and was then pruned with its session also closes", async (t) => {
+  const w = await world(t);
+  w.hooks.sendChildPrompt = async () => { throw new Error("socket hang up"); };
+  const res = await w.dispatch("call-1", w.startJob());
+  const [job] = w.jobs();
+  w.delivery.journal.put("terminal", job.id, { at: 11, complete: false }); // what afterJobEnded leaves before it fails
+  await w.deps.save([]);
+  w.sessions.delete(job.childSessionID);
+  await w.delivery.reconcile({ launch: {} });
+  assert.deepEqual(w.operations().map((o) => o.status), ["terminal"]);
+  assert.equal(res.code, "START_UNKNOWN");
+});
+
+test("bound work that is still in the job store is left to the job's own end, even when its session is gone", async (t) => {
+  const w = await world(t);
+  w.hooks.sendChildPrompt = async () => { throw new Error("socket hang up"); };
+  const res = await w.dispatch("call-1", w.startJob());
+  assert.equal(res.code, "START_UNKNOWN", JSON.stringify(res));
+  w.sessions.delete(w.jobs()[0].childSessionID);
+  await w.delivery.reconcile({ launch: {} });
+  assert.deepEqual(w.operations().map((o) => o.status), ["unknown"]);
 });
 
 test("a launch whose child session failed ambiguously is still unconfirmed: the record stays and nothing is started twice", async (t) => {
