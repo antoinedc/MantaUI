@@ -2876,7 +2876,7 @@ requestDeliveryRegistration = registerRequestDelivery({
   core: requestsEngine, oc, delegate: delegateEngine, agents: agentsEngine, configGet: () => local.configGet(),
   repositoryOf: (directory) => knowledgeEngine.registry.lookup(directory), hint: requestHint,
 });
-// Once at boot (the migration of older snapshot directories is guarded by a marker; later passes run with the reconcile poller).
+// Once at boot (later passes run with the reconcile poller).
 void requestDeliveryRegistration.maintain();
 const requestsRoute = createRequestsRoute({ service: requestsEngine, readJsonBody: (req) => readJsonBody(req), respondJson });
 // The work-item tracker (src/server/tracker; spec 2026-12-07-work-item-tracker): items, labels and the launch queue live in the request store's file.

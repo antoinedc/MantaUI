@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile, readFile, rm, readdir, lstat, rename, symlink } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, readFile, rm, readdir, lstat, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createSnapshots, git } from "./snapshots.mjs";
@@ -122,60 +122,54 @@ async function legacy(w, key, { file = key } = {}) {
   return { receipt, dir };
 }
 
-test("migration pins every older snapshot, removes its checkout, keeps the receipt valid, and runs once", async (t) => {
+// ---- older snapshot directories: still usable exactly as before, and never touched by Manta ------------------------------------------
+// What is on disk for one legacy directory, so "untouched" is a comparison and not an assertion about a few files.
+async function fingerprint(w, dir) {
+  return { head: await git(dir, ["rev-parse", "HEAD"]), status: await git(dir, ["status", "--porcelain", "--untracked-files=all", "--ignored"]), files: (await readdir(dir)).sort(), gitFile: await readFile(join(dir, ".git"), "utf8") };
+}
+
+test("a receipt that names a directory (no ref) still validates and prepares exactly as before", async (t) => {
   const w = await world(t);
-  const one = await legacy(w, "one"), two = await legacy(w, "two");
-  // A finished review checkout of the first commit, and one still in use by running work.
-  const checkoutDir = join(w.snapshotRoot, "legacy-checkout");
-  await git(w.repo, ["worktree", "add", "-q", "--detach", checkoutDir, one.receipt.commitSha]);
-  w.journal.put("code-checkout", "op-old", { commitSha: one.receipt.commitSha, treeSha: one.receipt.treeSha, dirty: false, directory: checkoutDir });
-  const result = await w.snapshots.migrateLegacy({ finished: async () => true });
-  assert.deepEqual(result.removed.sort(), ["legacy-checkout", "legacy-one", "legacy-two"]);
-  assert.deepEqual(await readdir(w.snapshotRoot), [], "nothing left under the snapshot root");
-  assert.equal((await w.worktrees()).length, 1, "worktree records are gone");
-  for (const { receipt } of [one, two]) {
-    const migrated = w.journal.get("snapshot", receipt.snapshotReceiptId.slice(9));
-    assert.equal(migrated.directory, undefined);
-    assert.equal(migrated.commitSha, receipt.commitSha);
-    assert.equal(await git(w.repo, ["rev-parse", migrated.ref]), receipt.commitSha);
-    await w.snapshots.validate(migrated);
-  }
-  const prepared = await w.snapshots.prepare({ operation: { operationId: "new-op" }, revision: { id: "ev", payload: w.journal.get("snapshot", "two") } });
-  assert.equal(await git(prepared.directory, ["rev-parse", "HEAD"]), two.receipt.commitSha, "prepare works from a migrated receipt");
-  assert.ok(w.journal.get("migration", "snapshot-pins"), "the marker is written");
-  const refs = (await git(w.repo, ["for-each-ref", "--format=%(refname)", "refs/manta/snapshots/"])).split("\n");
-  assert.equal(refs.length, 2, "the checkout's commit was already pinned by its snapshot: no extra ref");
-  // Once: a new legacy-looking directory after the marker is not touched.
-  const late = await legacy(w, "late");
-  assert.deepEqual(await w.snapshots.migrateLegacy({ finished: async () => true }), { skipped: "done" });
-  assert.equal(await exists(late.dir), true);
+  const one = await legacy(w, "one");
+  const tree = await w.snapshots.validate(one.receipt);
+  assert.deepEqual(tree, { commitSha: one.receipt.commitSha, treeSha: one.receipt.treeSha, dirty: false });
+  const checkout = await w.snapshots.prepare({ operation: { operationId: "op-from-legacy" }, revision: { id: "ev", payload: one.receipt } });
+  assert.equal(await git(checkout.directory, ["rev-parse", "HEAD"]), one.receipt.commitSha, "the temporary checkout is of the receipt's commit");
+  assert.equal(checkout.directory.startsWith(join(w.snapshotRoot, "checkouts")), true);
+  assert.equal(await exists(one.dir), true, "preparing from it leaves the directory in place");
+  await writeFile(join(one.dir, "later.txt"), "edited after it was recorded");
+  await assert.rejects(w.snapshots.validate(one.receipt), /clean|changed/i, "a legacy directory that changed is still refused");
 });
 
-test("migration leaves what it cannot pin, logs it, and waits for a checkout still in use", async (t) => {
+test("a legacy snapshot directory is never removed or modified by retention or the housekeeping sweep", async (t) => {
   const w = await world(t);
-  const gone = join(w.root, "other-repo"); await mkdir(gone); await git(gone, ["init", "-q"]);
-  await writeFile(join(gone, "f"), "f"); await git(gone, ["add", "."]); await git(gone, [...COMMIT, "S"]);
-  const orphan = join(w.snapshotRoot, "legacy-orphan"); await mkdir(w.snapshotRoot, { recursive: true });
-  await git(gone, ["worktree", "add", "-q", "--detach", orphan, "HEAD"]);
-  await rm(gone, { recursive: true, force: true }); // its repository is gone: the worktree is the only copy
-  const plain = join(w.snapshotRoot, "notes"); await mkdir(plain); await writeFile(join(plain, "keep.txt"), "mine");
-  const busy = await legacy(w, "busy");
-  w.journal.put("code-checkout", "op-running", { commitSha: busy.receipt.commitSha, treeSha: busy.receipt.treeSha, directory: busy.dir });
-  const result = await w.snapshots.migrateLegacy({ finished: async () => false });
-  assert.deepEqual(result.removed, []);
-  assert.deepEqual(result.inUse, ["legacy-busy"]);
-  assert.deepEqual(result.left.map((l) => l.name).sort(), ["legacy-orphan", "notes"]);
-  assert.equal(await exists(orphan), true);
-  assert.equal(await exists(join(plain, "keep.txt")), true);
-  assert.equal(await exists(busy.dir), true);
-  assert.equal(w.journal.get("migration", "snapshot-pins"), null, "not done while a checkout is in use: the next boot retries");
-  assert.match(w.warnings.join("\n"), /legacy-orphan.*left in place/);
-  // The work ends: the next pass removes it (and writes the marker).
-  const again = await w.snapshots.migrateLegacy({ finished: async () => true });
-  assert.deepEqual(again.removed, ["legacy-busy"]);
-  assert.equal(await exists(busy.dir), false);
-  assert.ok(w.journal.get("migration", "snapshot-pins"));
+  const day = 24 * 60 * 60 * 1000;
+  const clean = await legacy(w, "clean"), notes = await legacy(w, "notes"), shared = await legacy(w, "shared");
+  await writeFile(join(notes.dir, "mine.txt"), "my notes");
+  // A checkout receipt naming a legacy directory whose work is over, and an unreceipted worktree sitting in the same root.
+  w.journal.put("code-checkout", "op-old", { commitSha: clean.receipt.commitSha, treeSha: clean.receipt.treeSha, dirty: false, directory: clean.dir });
+  const stray = join(w.snapshotRoot, "stray");
+  await git(w.repo, ["worktree", "add", "-q", "--detach", stray, "HEAD"]);
+  // Every legacy receipt ended long ago on a request with nothing going: the most prunable a receipt can be.
+  for (const key of ["clean", "notes", "shared"]) { w.journal.put("job", key, { tracking: { request: { requestId: "r-done" } } }); w.journal.put("terminal", key, { at: w.clock() - 400 * day, complete: true }); }
+  const dirs = [clean.dir, notes.dir, shared.dir, stray];
+  const before = await Promise.all(dirs.map((d) => fingerprint(w, d)));
+  const receipts = ["clean", "notes", "shared"].map((k) => structuredClone(w.journal.get("snapshot", k)));
+  const worktreesBefore = await w.worktrees();
+  const rowsBefore = [...w.rows.keys()].sort();
+
+  assert.deepEqual(await w.snapshots.releaseFinished({ finished: async () => true }), [], "the sweep releases only what is under checkouts/");
+  assert.deepEqual(await w.snapshots.prune({ settled: () => true }), [], "retention acts only on pins");
+
+  assert.deepEqual(await Promise.all(dirs.map((d) => fingerprint(w, d))), before, "every directory is as it was");
+  assert.equal(await readFile(join(notes.dir, "mine.txt"), "utf8"), "my notes");
+  assert.deepEqual(["clean", "notes", "shared"].map((k) => w.journal.get("snapshot", k)), receipts, "the receipts still name their directories");
+  assert.deepEqual(await w.worktrees(), worktreesBefore, "git still lists every worktree");
+  assert.deepEqual([...w.rows.keys()].sort(), rowsBefore, "no row was added or removed: no marker, no migrated receipt");
+  assert.equal(await git(w.repo, ["for-each-ref", "refs/manta/snapshots/"]), "", "no pin was made for them");
+  assert.equal(w.warnings.length, 0, w.warnings.join("\n"));
 });
+
 
 test("retention prunes a pin 90 days after its work ended, once its request has nothing going; never earlier, never while going", async (t) => {
   const w = await world(t);
@@ -196,79 +190,6 @@ test("retention prunes a pin 90 days after its work ended, once its request has 
   await w.snapshots.validate(recent);
   await w.snapshots.validate(going);
   assert.deepEqual(await w.snapshots.prune({ settled: () => true }), ["going"], "once its request has nothing going it follows");
-});
-
-// ---- migration only removes what it has proven it can lose nothing from ------------------------------------------------------------
-test("migration leaves a legacy directory holding an untracked or ignored file, and keeps its receipt as it was", async (t) => {
-  const w = await world(t);
-  const untracked = await legacy(w, "untracked"), ignored = await legacy(w, "ignored");
-  await writeFile(join(untracked.dir, "note.txt"), "my notes");
-  await writeFile(join(w.repo, ".git", "info", "exclude"), "*.log\n"); // shared by every worktree of the repository
-  await writeFile(join(ignored.dir, "build.log"), "output");
-  const result = await w.snapshots.migrateLegacy({ finished: async () => true });
-  assert.deepEqual(result.removed, []);
-  assert.deepEqual(result.left.map((l) => l.name).sort(), ["legacy-ignored", "legacy-untracked"]);
-  assert.equal(await readFile(join(untracked.dir, "note.txt"), "utf8"), "my notes", "the file is still there");
-  assert.equal(await readFile(join(ignored.dir, "build.log"), "utf8"), "output");
-  assert.deepEqual(w.journal.get("snapshot", "untracked"), untracked.receipt, "its receipt still names the directory");
-  assert.match(w.warnings.join("\n"), /legacy-untracked.*left in place/);
-  assert.ok(result.left.every((l) => /uncommitted, untracked or ignored/.test(l.why)), JSON.stringify(result.left));
-});
-
-test("migration leaves a directory whose HEAD moved on from the recorded commit, and loses no commit", async (t) => {
-  const w = await world(t);
-  const one = await legacy(w, "one");
-  await writeFile(join(one.dir, "later.txt"), "later"); await git(one.dir, ["add", "."]); await git(one.dir, [...COMMIT, "Later work"]);
-  const advanced = await git(one.dir, ["rev-parse", "HEAD"]);
-  const result = await w.snapshots.migrateLegacy({ finished: async () => true });
-  assert.deepEqual(result.removed, []);
-  assert.equal(await exists(one.dir), true);
-  assert.equal(await git(one.dir, ["rev-parse", "HEAD"]), advanced);
-});
-
-test("migration only removes a linked worktree it has a receipt for, physically inside the snapshot root", async (t) => {
-  const w = await world(t);
-  await mkdir(w.snapshotRoot, { recursive: true });
-  // No receipt: a worktree that merely sits where Manta's used to be.
-  const stray = join(w.snapshotRoot, "stray");
-  await git(w.repo, ["worktree", "add", "-q", "--detach", stray, "HEAD"]);
-  // A symlink in the root to a worktree somewhere else, with a receipt.
-  const elsewhere = join(w.root, "elsewhere");
-  await git(w.repo, ["worktree", "add", "-q", "--detach", elsewhere, "HEAD"]);
-  const link = join(w.snapshotRoot, "linked"); await symlink(elsewhere, link);
-  w.journal.put("snapshot", "linked", { commitSha: await git(w.repo, ["rev-parse", "HEAD"]), treeSha: await git(w.repo, ["rev-parse", "HEAD^{tree}"]), dirty: false, snapshotReceiptId: "snapshot_linked", directory: link });
-  // A full clone (its .git is a directory) with a receipt.
-  const clone = join(w.snapshotRoot, "clone");
-  await git(w.root, ["clone", "-q", w.repo, clone]);
-  w.journal.put("snapshot", "clone", { commitSha: await git(clone, ["rev-parse", "HEAD"]), treeSha: await git(clone, ["rev-parse", "HEAD^{tree}"]), dirty: false, snapshotReceiptId: "snapshot_clone", directory: clone });
-  const result = await w.snapshots.migrateLegacy({ finished: async () => true });
-  assert.deepEqual(result.removed, []);
-  assert.deepEqual(result.left.map((l) => l.name).sort(), ["clone", "linked", "stray"]);
-  for (const dir of [stray, elsewhere, clone]) assert.equal(await exists(join(dir, "index.html")), true, `${dir} is untouched`);
-});
-
-test("migration leaves a directory whose repository borrows its objects, since the pin would not keep them", async (t) => {
-  const w = await world(t);
-  const lender = w.repo, borrower = join(w.root, "borrower");
-  await git(w.root, ["clone", "-q", "--shared", lender, borrower]);
-  const dir = join(w.snapshotRoot, "legacy-shared"); await mkdir(w.snapshotRoot, { recursive: true });
-  await git(borrower, ["worktree", "add", "-q", "--detach", dir, "HEAD"]);
-  w.journal.put("snapshot", "shared", { commitSha: await git(dir, ["rev-parse", "HEAD"]), treeSha: await git(dir, ["rev-parse", "HEAD^{tree}"]), dirty: false, snapshotReceiptId: "snapshot_shared", directory: dir });
-  const result = await w.snapshots.migrateLegacy({ finished: async () => true });
-  assert.deepEqual(result.removed, []);
-  assert.match(result.left[0].why, /borrow/);
-  assert.equal(await exists(join(dir, "index.html")), true);
-});
-
-test("migration waits while ANY checkout receipt naming the directory is unfinished", async (t) => {
-  const w = await world(t);
-  const one = await legacy(w, "one");
-  const sha = one.receipt.commitSha;
-  w.journal.put("code-checkout", "live-op", { commitSha: sha, treeSha: one.receipt.treeSha, directory: one.dir });
-  w.journal.put("code-checkout", "done-op", { commitSha: sha, treeSha: one.receipt.treeSha, directory: one.dir });
-  const result = await w.snapshots.migrateLegacy({ finished: async (id) => id === "done-op" });
-  assert.deepEqual(result.inUse, ["legacy-one"]);
-  assert.equal(await exists(one.dir), true);
 });
 
 // ---- retention -------------------------------------------------------------------------------------------------------------------
