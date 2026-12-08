@@ -415,6 +415,8 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     }
     if (prepared.childSessionId !== job.childSessionID || prepared.tracking.attemptId !== job.requestTracking.attemptId) refuse("NOT_BOUND", "The terminal job has no verified request launch", 403);
     if (journal.get("terminal", job.id)?.complete) return;
+    // A launch the box released as never started has no work to record (its operation says so): nothing may advance it to a started end.
+    if (store.resolvePending(job.requestTracking.operationId).status === "never_started") { journal.put("terminal", job.id, { at: now(), complete: true, neverStarted: true }); return; }
     const at = journal.get("terminal", job.id)?.at ?? now();
     journal.put("terminal", job.id, { at, complete: false });
     const t = job.requestTracking;

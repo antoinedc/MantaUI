@@ -8,6 +8,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { jobStoreFakes, listProjectsFake, windowFakes, sayAndFinish, timelineFakes } from "./fixtures/delegateWorldFakes.mjs";
 import {
+  countsTowardCap,
   startJob,
   resumeJob,
   pauseJob,
@@ -4913,9 +4914,18 @@ const operationsOf = (w, id) => {
 const at = (w, minutes) => { w.state.now = T0 + minutes * MIN; };
 // what the live box showed: the child's only execution is the one that applied the move into its worktree, and it ended BEFORE the prompt was
 // submitted (the frozen test clock makes them equal, which would read as the prompt's own outcome)
+// a released launch keeps everything it made: the record (failed, never started, kept from retention), the session and the worktree
+const assertReleasedKeepingEverything = (w, id) => {
+  const job = w.job(id);
+  assert.ok(job, "the record is kept: it still points at the session and the worktree");
+  assert.deepEqual([job.status, job.launchState, job.endReason, job.cleanedUp], ["failed", "never_started", "never-started", false]);
+  assert.deepEqual(w.calls.del, [], "no session is deleted");
+  assert.deepEqual(w.calls.rmWorktree, [], "no worktree is removed");
+  assert.deepEqual(w.calls.kill, [], "no window is closed");
+};
 const moveRanBeforeTheSend = (w, id) => { w.sessions.get(w.job(id).childSessionID).time = { idle: T0 - 1000 }; };
 
-test("settle: a lost create is taken back as never started after the grace — record, worktree and the request's operation", async () => {
+test("settle: a lost create is RELEASED as never started after the grace — slot and request operation given back, nothing deleted", async () => {
   const w = world();
   w.fail.create = netErr();
   const res = await startJob(input(), w.deps);
@@ -4927,8 +4937,8 @@ test("settle: a lost create is taken back as never started after the grace — r
   assert.deepEqual(abandoned, []);
   at(w, 4);
   await reconcileV2Jobs(w.deps);
-  assert.equal(w.jobs.length, 0, "the record no longer holds a running slot");
-  assert.equal(w.calls.rmWorktree.length, 1, "the worktree it made is removed");
+  assertReleasedKeepingEverything(w, res.job.id);
+  assert.equal(w.jobs.filter(countsTowardCap).length, 0, "the record no longer holds a running slot");
   assert.deepEqual(abandoned.map((a) => a.operationId), ["op_unconfirmed"]);
   assert.match(abandoned[0].message, /never created|nothing was started/);
   assert.equal(w.calls.create.length, 1, "never a second create");
@@ -4974,7 +4984,7 @@ test("settle: an opening prompt that never landed (child there, no user message)
   assert.deepEqual(abandoned, [], "it started: the operation is not abandoned");
 });
 
-test("settle: a re-send that is definitely refused takes the launch back as never started", async () => {
+test("settle: a re-send that is definitely refused releases the launch as never started — and deletes nothing", async () => {
   const w = world();
   w.fail.send = netErr();
   const id = (await startJob(input(), w.deps)).job.id;
@@ -4983,12 +4993,12 @@ test("settle: a re-send that is definitely refused takes the launch back as neve
   w.fail.send = httpErr(400, "bad model");
   at(w, 4);
   await reconcileV2Jobs(w.deps);
-  assert.equal(w.jobs.length, 0);
-  assert.equal(w.calls.del.length, 1, "the child is deleted");
+  assertReleasedKeepingEverything(w, id);
+  assert.ok(w.sessions.has(w.job(id).childSessionID), "the child session is still there");
   assert.deepEqual(abandoned.map((a) => a.operationId), ["op_unconfirmed"]);
 });
 
-test("settle: a re-send whose answer is unknown again stays unconfirmed, is tried only a few times, and past 30 minutes is taken back instead of re-sent", async () => {
+test("settle: a re-send whose answer is unknown again stays unconfirmed, is tried only a few times, and past 30 minutes is released instead of re-sent", async () => {
   const w = world();
   w.fail.send = netErr();
   const id = (await startJob(input(), w.deps)).job.id;
@@ -5001,7 +5011,7 @@ test("settle: a re-send whose answer is unknown again stays unconfirmed, is trie
   at(w, 31);
   await reconcileV2Jobs(w.deps);
   assert.equal(w.calls.send.length, 5, "too late to start it unasked");
-  assert.equal(w.jobs.length, 0);
+  assertReleasedKeepingEverything(w, id);
   assert.deepEqual(abandoned.map((a) => a.operationId), ["op_unconfirmed"]);
 });
 
@@ -5015,7 +5025,7 @@ test("settle: a re-send answered 'conflict' (opencode already holds that message
   at(w, 4);
   await reconcileV2Jobs(w.deps);
   assert.equal(w.calls.send.length, 2, "it was sent again");
-  assert.equal(w.jobs.length, 1, "and nothing was taken back");
+  assert.equal(w.job(id).status, "running", "and nothing was released");
   assert.equal(w.calls.del.length, 0);
   assert.deepEqual(abandoned, []);
   assert.equal(w.job(id).launchState, "uncertain", "left for the next check, which finds the message");
@@ -5046,6 +5056,80 @@ test("settle: a prompt that WAS admitted (its message is in the child) is confir
   assert.equal(w.job(id).launchState, "running");
   assert.equal(w.calls.send.length, 1);
   assert.deepEqual(abandoned, []);
+});
+
+test("settle: a dirty worktree is never touched — the sweep removes no worktree at all, whatever git says", async () => {
+  const w = world();
+  w.fail.create = netErr();
+  w.fail.dirty = true; // what `git worktree remove` would answer for uncommitted work: `{ removed: false, reason: "dirty" }`
+  const res = await startJob(input(), w.deps);
+  const abandoned = operationsOf(w, res.job.id);
+  at(w, 40);
+  await reconcileV2Jobs(w.deps);
+  assertReleasedKeepingEverything(w, res.job.id);
+  assert.equal(w.job(res.job.id).worktree, WT, "the record still names the worktree");
+  assert.equal(abandoned.length, 1);
+});
+
+test("settle: a session that can't be read (a failed or unknown read) with every other reader empty changes nothing", async () => {
+  for (const readSession of [async () => { throw netErr(); }, async () => ({ state: "unknown" })]) {
+    const w = world();
+    w.fail.send = netErr();
+    const id = (await startJob(input(), w.deps)).job.id;
+    moveRanBeforeTheSend(w, id);
+    const abandoned = operationsOf(w, id);
+    w.fail.send = null;
+    const real = w.deps.readSession;
+    w.deps.readSession = readSession;
+    at(w, 40);
+    await reconcileV2Jobs(w.deps);
+    assert.equal(w.job(id).status, "running");
+    assert.equal(w.job(id).launchState, "uncertain");
+    assert.equal(w.calls.send.length, 1, "nothing was sent");
+    assert.deepEqual(abandoned, []);
+    // and the same for a create that was never confirmed
+    const v = world();
+    v.fail.create = netErr();
+    const vid = (await startJob(input(), v.deps)).job.id;
+    v.deps.readSession = readSession;
+    at(v, 40);
+    await reconcileV2Jobs(v.deps);
+    assert.equal(v.job(vid).status, "running");
+    assert.equal(v.job(vid).launchState, "uncertain");
+    w.deps.readSession = real;
+  }
+});
+
+test("settle: a prompt admitted between the reads is not released — the later read sees it, and the final write re-checks the live record", async () => {
+  // the prompt lands after the inbox was read (empty): the timeline read that follows finds it
+  const w = world();
+  w.fail.send = netErr();
+  const id = (await startJob(input(), w.deps)).job.id;
+  moveRanBeforeTheSend(w, id);
+  const abandoned = operationsOf(w, id);
+  w.fail.send = null;
+  const inbox = w.deps.listInbox;
+  w.deps.listInbox = async (sid) => { const out = await inbox(sid); w.timelines.set(sid, [{ type: "user", id: w.job(id).launch.messageId }]); return out; };
+  at(w, 40);
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.job(id).status, "running", "not released");
+  assert.equal(w.job(id).launchState, "running", "confirmed by the message that arrived");
+  assert.equal(w.calls.send.length, 1);
+  assert.deepEqual(abandoned, []);
+  // the job changes under the sweep after its reads (it was confirmed running elsewhere): the write is refused by the live-record check
+  const v = world();
+  v.fail.send = netErr();
+  const vid = (await startJob(input(), v.deps)).job.id;
+  moveRanBeforeTheSend(v, vid);
+  const vAbandoned = operationsOf(v, vid);
+  v.fail.send = null;
+  const active = v.deps.listActiveIds;
+  let reads = 0;
+  v.deps.listActiveIds = async () => { const out = await active(); if (++reads === 2) v.job(vid).launchState = "running"; return out; }; // the sweep's own read, after settleV2Job's
+  at(v, 40);
+  await reconcileV2Jobs(v.deps);
+  assert.equal(v.job(vid).status, "running");
+  assert.deepEqual(vAbandoned, []);
 });
 
 const dev = (extra = {}) => ({ agent: "agent-dev", agentName: "Dev", title: "Closed restaurants: send status + stamp (design B)", prompt: "Brief: send the status and stamp", ...extra });
@@ -5112,6 +5196,17 @@ test("dedupe: an explicit continuation is never asked, even with the same work r
   assert.equal(twin.ok, true);
   const next = await continueJob(first.job.id, { prompt: "next round", sessionID: PARENT }, w.deps);
   assert.equal(next.ok, true, JSON.stringify(next));
+});
+
+test("dedupe: a duplicate on a FULL box is still 'already running', not 'no slot'; and the stored brief — not the wrapped prompt — is what is compared", async () => {
+  const w = world();
+  const twin = await startJob(input(dev({ brief: "Send the status and stamp it.", prompt: "NOTES A\n\nChat excerpt one\n\nSend the status and stamp it." })), w.deps);
+  assert.equal(twin.ok, true);
+  for (let i = 1; i < MAX_RUNNING_JOBS; i++) assert.equal((await startJob(input({ name: `filler ${i}`, prompt: `Filler work ${i}`, title: `Filler ${i}` }), w.deps)).ok, true);
+  const again = await startJob(input(dev({ title: "Another title", brief: "send the STATUS and stamp it", prompt: "NOTES A\n\nA different chat excerpt\n\nsend the STATUS and stamp it" })), w.deps);
+  assert.deepEqual([again.ok, again.code, again.jobId], [false, "ALREADY_RUNNING", twin.job.id]);
+  const other = await startJob(input({ prompt: "Genuinely new work", title: "New work" }), w.deps);
+  assert.deepEqual(other, { ok: false, error: CAP_ERROR }, "other work on a full box is refused for the slot");
 });
 
 test("dedupe: with the approval card in play a duplicate is refused BEFORE any card is raised", async () => {

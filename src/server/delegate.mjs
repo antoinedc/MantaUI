@@ -29,7 +29,7 @@
 // Sessions Manta merely observes (origin "observed", found by the active-session
 // reconciler) are track-only: they never count toward the cap and never get a result posted.
 
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { currentRequestLaunch, currentUntrackedLaunch, TRACKING_FIELDS } from "./requests/delivery.mjs";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -1331,8 +1331,15 @@ function launchRefusal(jobs, parentSessionID) {
 // tracker's pre-minted ids names its own idempotency and is not asked either.
 export const ALREADY_RUNNING = "ALREADY_RUNNING";
 const normText = (s) => String(s ?? "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
-const sameProject = (a, b) => (a.slug && b.slug && a.slug === b.slug) || (a.dir && b.dir && a.dir === b.dir);
+// The project is the RESOLVED project (`projectKey` / `project.slug`) when both sides have one, else the same folder.
+const sameProject = (a, b) => (a.slug && b.slug ? a.slug === b.slug : !!(a.dir && b.dir && a.dir === b.dir));
 const projectKeyOf = (slug, dir) => ({ slug: typeof slug === "string" && slug ? slug : null, dir: dir ? resolvePath(String(dir)) : null });
+// The brief the caller wrote, as a short key: the dispatch prompt around it (project brief, learned rules, a chat excerpt) differs from one
+// launch to the next, so the stored key — not the prompt — is what two launches are compared by.
+const briefKeyOf = (text) => {
+  const t = normText(text);
+  return t ? createHash("sha1").update(t).digest("hex").slice(0, 16) : null;
+};
 
 /**
  * The running task a new launch duplicates, or null. `input` is the launch's own input (`agent`, `title`, `project`), `prompt` its brief.
@@ -1341,9 +1348,9 @@ const projectKeyOf = (slug, dir) => ({ slug: typeof slug === "string" && slug ? 
 export function findDuplicateLaunch(jobs, { input, prompt, parentDirectory }, now = Date.now()) {
   if (input?.premint !== undefined) return null;
   const agent = typeof input?.agent === "string" && input.agent.trim() ? input.agent.trim() : V2_JOB_AGENT;
-  const wanted = projectKeyOf(input?.project?.slug, parentDirectory);
+  const wanted = projectKeyOf(input?.projectKey ?? input?.project?.slug, parentDirectory);
   const title = normText(initialTitle(input, prompt).title);
-  const brief = normText(prompt);
+  const brief = briefKeyOf(input?.brief ?? prompt);
   const twin = (Array.isArray(jobs) ? jobs : []).find(
     (j) =>
       j?.status === "running" &&
@@ -1352,15 +1359,15 @@ export function findDuplicateLaunch(jobs, { input, prompt, parentDirectory }, no
       !j.supersededBy &&
       j.launchState !== "request-reserved" &&
       (j.agent ?? V2_JOB_AGENT) === agent &&
-      sameProject(wanted, projectKeyOf(j.project?.slug, j.parentDirectory)) &&
-      ((title && normText(j.title) === title) || (brief && normText(j.prompt) === brief)),
+      sameProject(wanted, projectKeyOf(j.projectKey ?? j.project?.slug, j.parentDirectory)) &&
+      ((title && normText(j.title) === title) || (brief && (j.briefKey ?? briefKeyOf(j.prompt)) === brief)),
   );
   if (!twin) return null;
   const minutes = Math.max(0, Math.round((now - (twin.startedAt ?? twin.createdAt ?? now)) / 60_000));
   const unconfirmed = twin.launchState !== "running" ? "; its launch isn't confirmed yet, Manta is checking it" : "";
   return {
     job: twin,
-    error: `already running: ${twin.agentName ? `${twin.agentName}'s ` : ""}"${twin.title || twin.name}" (${twin.id}), started ${minutes} min ago${unconfirmed}. Nothing was started; wait for its result instead of starting it again`,
+    error: `already running: ${twin.agentName ? `${twin.agentName}'s ` : ""}"${twin.title || twin.name}" (${twin.id}), started ${minutes} min ago${unconfirmed}. Nothing was started; wait for its result instead of starting it again (if this is different work, give it a different title and brief)`,
   };
 }
 
@@ -4339,28 +4346,38 @@ export async function settleLeftoverReservation(job, deps) {
 // A launch whose create or opening prompt got no answer is kept `uncertain`: nothing proves the request was NOT admitted. That proof never
 // arrived on its own (a lost create left the record "running" for 38 hours; an opening prompt that never landed did too), the record held one of
 // the box's running slots, and the caller, told "unconfirmed", started the same work again. So after a short grace the sweep decides:
-//  • the session was never created                      → the launch never started: record, worktree and request operation are taken back;
-//  • the opening prompt is provably absent (a clean read of the child's user messages, its inbox and the active set shows nothing):
+//  • the session was never created (a clean 404)         → the launch is released;
+//  • the opening prompt is absent (clean reads, in the order inbox → user messages → active set, and the session itself readable):
 //      within RESEND_UNTIL the SAME prompt is sent again under its own message id (opencode admits an id once), so the work starts as the
-//      caller intended; later than that it is too late to start it unasked, and the launch is taken back as never started.
-// An unreadable source proves nothing: nothing here acts on a read that failed.
+//      caller intended; later than that it is too late to start it unasked, and the launch is released.
+// RELEASING NEVER DELETES ANYTHING. No snapshot of three services can exclude a late admission, or someone typing into the job's window, so the
+// sweep never removes a session, a window or a worktree: the record stays (failed, `launchState: "never_started"`, kept from retention) and
+// still points at whatever exists; only the running slot, the "running" rows and the request operation (never_started, retryable by its id)
+// are given back. An unreadable source proves nothing: nothing here acts on a read that failed.
 export const UNCERTAIN_GRACE_MS = 3 * 60_000;
 export const UNCERTAIN_RESEND_UNTIL_MS = 30 * 60_000;
-const UNCERTAIN_RESENDS_MAX = 4;
+const UNCERTAIN_RESENDS_MAX = 4; // per process: a restart inside the window starts the count again (the same message id bounds what that costs)
 const uncertainResends = new Map(); // job id → re-sends tried by this process
 
 const isFirstLaunch = (j) => !!j?.launch && !j.launch.continuation && !j.launch.restore && completionOwnerOf(j) === "manta" && j.status === "running" && j.launchState === "uncertain";
 const clockOf = (deps) => (deps.now ?? (() => Date.now()))();
 const graceOf = (deps) => deps.uncertainGraceMs ?? UNCERTAIN_GRACE_MS;
 
-/** The child holds no user message, no inbox item beyond Manta's own move, and is not running — each read succeeded. */
+/**
+ * The child holds no user message and no inbox item beyond Manta's own move, is not running, and can itself be read — each read succeeded.
+ * Read in the order an admitted prompt travels in reverse (inbox, then the timeline it moves to, then the active set) so one that moves
+ * between two reads is seen by the later one.
+ */
 async function launchProvenUnadmitted(job, deps) {
-  if (typeof deps.listRawTimeline !== "function" || typeof deps.listInbox !== "function" || typeof deps.listActiveIds !== "function") return false;
+  if (["listInbox", "listRawTimeline", "listActiveIds", "readSession"].some((k) => typeof deps[k] !== "function")) return false;
   try {
     const child = job.childSessionID;
-    const [active, users, inbox] = await Promise.all([deps.listActiveIds(), deps.listRawTimeline(child, { type: "user" }), deps.listInbox(child)]);
-    if (!Array.isArray(active) || !Array.isArray(users) || !Array.isArray(inbox)) return false;
-    return !active.includes(child) && users.length === 0 && inbox.every((i) => i?.type === "move");
+    const inbox = await deps.listInbox(child);
+    const users = await deps.listRawTimeline(child, { type: "user" });
+    const active = await deps.listActiveIds();
+    const rs = await deps.readSession(child);
+    if (!Array.isArray(inbox) || !Array.isArray(users) || !Array.isArray(active) || rs?.state !== "found") return false;
+    return inbox.every((i) => i?.type === "move") && users.length === 0 && !active.includes(child);
   } catch {
     return false; // an unreadable source proves nothing
   }
@@ -4370,37 +4387,50 @@ async function liveRecord(id, deps) {
   return ((await (deps.load ?? loadJobs)()) ?? []).find((j) => j.id === id) ?? null;
 }
 
+/** Give back what an unconfirmed launch holds, keeping the session, window and worktree and a record that points at them. */
+async function releaseLaunch(job, message, deps) {
+  const released = await patchJob(
+    job.id,
+    { status: "failed", launchState: "never_started", error: message, endReason: "never-started", finishedAt: clockOf(deps), completionDelivery: "not-needed", cleanedUp: false, cleanupReason: "kept" },
+    deps,
+    { onlyIf: (j) => isFirstLaunch(j) && j.submittedAt === job.submittedAt }, // the LIVE record, atomically with the write
+  );
+  if (!released) return false;
+  deps.liveness?.drop(job.id);
+  abandonRequestOf(released, message, deps);
+  return true;
+}
+
 async function settleNeverCreated(job, deps) {
   if (clockOf(deps) - (job.createdAt ?? clockOf(deps)) < graceOf(deps)) return false;
   const live = await liveRecord(job.id, deps);
   if (!live || !isFirstLaunch(live) || live.submittedAt != null || inLaunch.has(live.id) || resuming.has(live.id)) return false;
   const rs = await deps.readSession(live.childSessionID);
-  if (rs.state !== "missing") return false;
-  console.warn(`[delegate] ${live.id}: its session was never created; the launch is taken back as never started`);
-  await rollbackDelegateLaunch(live, deps, { childExists: false });
-  abandonRequestOf(live, "The task's session was never created; nothing was started. Retry it by its operation id", deps);
-  return true;
+  if (rs?.state !== "missing") return false; // found: the recovery finishes it; anything else proves nothing
+  console.warn(`[delegate] ${live.id}: its session was never created; the launch is released as never started (nothing was deleted)`);
+  return releaseLaunch(live, "The task's session was never created; nothing was started. Retry it by its operation id", deps);
 }
 
 async function settleUnadmitted(job, deps) {
   if (!job.submittedAt || clockOf(deps) - job.submittedAt < graceOf(deps) || inLaunch.has(job.id) || resuming.has(job.id)) return;
   resuming.add(job.id);
   try {
-    const live = await liveRecord(job.id, deps);
+    let live = await liveRecord(job.id, deps);
     if (!live || !isFirstLaunch(live) || live.submittedAt == null || !(await launchProvenUnadmitted(live, deps))) return;
+    live = await liveRecord(job.id, deps); // the record may have moved while the reads ran
+    if (!live || !isFirstLaunch(live)) return;
     if (clockOf(deps) - live.submittedAt <= (deps.uncertainResendUntilMs ?? UNCERTAIN_RESEND_UNTIL_MS)) {
       const tries = (uncertainResends.get(live.id) ?? 0) + 1;
       if (tries > UNCERTAIN_RESENDS_MAX) return;
       uncertainResends.set(live.id, tries);
-      // (a definite refusal is taken back by submitCommand itself, request operation included; an unknown answer stays unconfirmed for the next check)
+      // (a refusal of the re-send releases the launch inside submitCommand; an unknown answer stays unconfirmed for the next check)
       await submitCommand(live, deps, { resend: true });
       return;
     }
-    console.warn(`[delegate] ${live.id}: the opening prompt never reached its session; the launch is taken back as never started`);
-    if ((await rollbackLaunch(live, deps)) === true) abandonRequestOf(live, "The task's opening prompt never reached it; nothing was started. Retry it by its operation id", deps);
+    console.warn(`[delegate] ${live.id}: the opening prompt never reached its session; the launch is released as never started (nothing was deleted)`);
+    await releaseLaunch(live, "The task's opening prompt never reached it; nothing was started. Retry it by its operation id", deps);
   } finally {
     resuming.delete(job.id);
-    if (!(await liveRecord(job.id, deps).catch(() => null))) uncertainResends.delete(job.id);
   }
 }
 
@@ -4560,7 +4590,12 @@ async function submitCommand(job, deps, { reconciled = false, undo = {}, resend 
   } catch (e) {
     // A re-send of the same message id answered "conflict" means opencode already holds it: that is not a refusal, and nothing is rolled back
     // on it (the next check finds the message and confirms the launch).
-    if (!(resend && e?.status === 409) && isDefiniteRefusal(e)) {
+    if (resend && isDefiniteRefusal(e) && e?.status !== 409) {
+      // a refused RE-SEND: the launch is released, never rolled back — a refusal of the retry says nothing about the first send, so the session stays
+      await releaseLaunch(job, `The opening prompt was refused when it was sent again (${String(e?.message ?? e)}); nothing was started. Retry it by its operation id`, deps);
+      return { ok: false, error: String(e?.message ?? e) };
+    }
+    if (!resend && isDefiniteRefusal(e)) {
       // A delegate whose launch was finished by a RECONCILE (not by the call that
       // started it) was reported to its caller as started: it must not vanish, so
       // it ends `failed` with its one result — unless it is a resume, which simply
@@ -4577,7 +4612,7 @@ async function submitCommand(job, deps, { reconciled = false, undo = {}, resend 
       } else {
         // A refused opening prompt admitted nothing: once the child, window, worktree and record are all taken back, the request's
         // operation never started (see `settleRefusedLaunch`).
-        settleRefusedLaunch(job, String(e?.message ?? e), await rollbackLaunch(job, deps), deps);
+        settleRefusedLaunch(job, String(e?.message ?? e), await rollbackLaunch(job, deps));
       }
       return { ok: false, error: String(e?.message ?? e) };
     }
@@ -5426,6 +5461,10 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       if (typeof input?.admit === "function") return { ok: false, error: ADMIT_STORE_ERROR };
       throw e;
     }
+    // the same work is already going (decided under the registration lock, so two launches can't both pass it) — asked BEFORE the box-wide cap:
+    // a duplicate on a full box is still a duplicate, and the lead must hear "already running", not "no slot"
+    const twin = findDuplicateLaunch(jobs, { input, prompt, parentDirectory }, now());
+    if (twin) return { ok: false, code: ALREADY_RUNNING, jobId: twin.job.id, error: twin.error };
     const refused = launchRefusal(jobs, parentSessionID);
     if (refused) return refused;
     // The caller's admission check (a generic hook: a refusal leaves nothing allocated) runs BEFORE anything is allocated, so a
@@ -5440,9 +5479,6 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
     const preminted = premintOf(input);
     if (input?.premint !== undefined && !preminted) return { ok: false, error: "the launch carries ids that are not valid" };
     if (preminted && jobs.some((j) => j.id === preminted.jobId || j.childSessionID === preminted.childSessionId)) return { ok: false, code: "ALREADY_STARTED", jobId: preminted.jobId, error: "a task with these ids already exists" };
-    // the same work is already going (decided under the registration lock: two launches can't both pass it)
-    const twin = findDuplicateLaunch(jobs, { input, prompt, parentDirectory }, now());
-    if (twin) return { ok: false, code: ALREADY_RUNNING, jobId: twin.job.id, error: twin.error };
 
     // Which workspace hosts the window — resolved before anything is created.
     let tmuxSession = input?.targetProject ?? null;
@@ -5554,6 +5590,9 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       name,
       ...initialTitle(input, prompt),
       prompt,
+      // what two launches are compared by (findDuplicateLaunch) and the project the work runs in (the lead's running-work list)
+      ...(briefKeyOf(input?.brief ?? prompt) ? { briefKey: briefKeyOf(input?.brief ?? prompt) } : {}),
+      ...(typeof input?.projectKey === "string" && input.projectKey ? { projectKey: input.projectKey } : {}),
       model: requestedModel ?? null,
       requestedModel: requestedModel ?? null,
       parentSessionID,
@@ -5872,12 +5911,8 @@ async function rollbackDelegateLaunch(job, deps, { childExists = true } = {}) {
 // request operation never started, and retrying it by its id may start it once. Left as it was, the refusal read as "couldn't confirm
 // this started" for good. An incomplete undo, or a resume (which restores its paused job instead), stays unconfirmed. The ticket exists
 // only inside the live launch call, never in a reconcile.
-function settleRefusedLaunch(job, message, undone, deps) {
-  if (undone !== true || job.launch?.restore) return;
-  const ticket = currentRequestLaunch();
-  if (ticket) ticket.abandonLaunch({ reason: message, tracking: false });
-  // a refusal found by a reconcile has no ticket: the request's own operation is settled directly
-  else abandonRequestOf(job, message, deps);
+function settleRefusedLaunch(job, message, undone) {
+  if (undone === true && !job.launch?.restore) currentRequestLaunch()?.abandonLaunch({ reason: message, tracking: false });
 }
 
 /**
@@ -5904,7 +5939,7 @@ async function abandonLaunch(job, message, deps, { childExists = true, reconcile
     await finishV2Job(job, "failed", `could not start: ${message}`, deps);
     return;
   }
-  settleRefusedLaunch(job, message, await rollbackDelegateLaunch(job, deps, { childExists }), deps);
+  settleRefusedLaunch(job, message, await rollbackDelegateLaunch(job, deps, { childExists }));
 }
 
 /**

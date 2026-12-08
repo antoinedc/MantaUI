@@ -262,6 +262,20 @@ test("a launch the box settles as never started is listed for the lead (this con
   assert.deepEqual(w.delivery.settledNeverStarted("lead", 0), [], "retried and started: no longer news");
 });
 
+// A launch the sweep released keeps its record (and so can be deleted or reconciled later): ending it must not push its operation to "started".
+test("a job whose launch the box released as never started can end, and be deleted, without its operation moving", async (t) => {
+  const w = await world(t);
+  w.hooks.sendChildPrompt = async () => { throw new Error("socket hang up"); };
+  const res = await w.dispatch("call-1", w.startJob(), { title: "Pin commits", agent: "dev" });
+  assert.equal(res.code, "START_UNKNOWN");
+  const [job] = w.jobs();
+  w.delivery.abandonReservation(res.operationId, "The task's opening prompt never reached it; nothing was started");
+  assert.deepEqual(w.operations().map((o) => o.status), ["never_started"]);
+  await w.delivery.afterJobEnded({ ...job, status: "failed", launchState: "never_started" }); // what a user's delete (or any ending) calls
+  await w.delivery.afterJobEnded({ ...job, status: "failed", launchState: "never_started" }); // and it is idempotent
+  assert.deepEqual(w.operations().map((o) => o.status), ["never_started"], "still never started: not started, not terminal");
+});
+
 test("an unknown operation is NOT settled while its session exists: that proves nothing about being unstarted", async (t) => {
   const w = await world(t);
   const ghost = await w.dispatch("call-1", async () => { currentRequestLaunch().beginLaunch(); return { ok: true, uncertain: true }; });

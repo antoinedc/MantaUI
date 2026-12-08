@@ -18,6 +18,8 @@ const AGENT = (name) => `---\nname: ${name}\ndescription: Does ${name} things.\n
 
 const CHAT = "ses_chat";
 const OTHER_CHAT = "ses_other_chat";
+const MENUS_CHAT = "ses_menus_chat";
+const MENUS = "menus-1a2b3c4d5e";
 const JOB_SES = "ses_job_child";
 const RONDA = "ronda-0f9e8d7c6b";
 const NOW = 1_800_000_000_000;
@@ -33,11 +35,14 @@ async function fixture() {
   for (const t of ["manta", "architect"]) await cp(join(REAL_TEMPLATES, t), join(templatesDir, t), { recursive: true });
   await mkdir(join(base, "projects", "ronda"), { recursive: true });
   const rondaDir = await realpath(join(base, "projects", "ronda"));
+  await mkdir(join(base, "projects", "menus"), { recursive: true });
+  const menusDir = await realpath(join(base, "projects", "menus"));
   const world = {
     messages: {},
     sessions: {
       [CHAT]: { id: CHAT, directory: rondaDir, title: "Ronda work" },
       [OTHER_CHAT]: { id: OTHER_CHAT, directory: rondaDir, title: "Menu sourcing" },
+      [MENUS_CHAT]: { id: MENUS_CHAT, directory: menusDir, title: "Menus chat" },
       [JOB_SES]: { id: JOB_SES, directory: rondaDir, parentID: CHAT }, // a job's child is created under the chat that started it
     },
     runs: {},
@@ -105,7 +110,7 @@ async function fixture() {
     now: () => NOW,
     tmux: { listProjects: async () => [], newWindow: async () => ({ windowIndex: 3 }), newSession: async () => ({ windowIndex: 0 }), restampSessionId: async () => {} },
     registry: {
-      identify: async (d) => (d === rondaDir ? { slug: RONDA } : null),
+      identify: async (d) => (d === rondaDir ? { slug: RONDA } : d === menusDir ? { slug: MENUS } : null),
       list: async () => [{ slug: RONDA, displayName: "Ronda", paths: [rondaDir] }],
       get: async (slug) => (slug === RONDA ? { slug: RONDA, displayName: "Ronda", paths: [rondaDir] } : null),
       lookup: async (d) => (d === rondaDir ? { slug: RONDA } : null),
@@ -116,11 +121,11 @@ async function fixture() {
     syncState: { refreshNow: async () => {} },
   });
   await engine.init();
-  return { base, engine, world, calls, rondaDir, cleanup: () => rm(base, { recursive: true, force: true }) };
+  return { base, engine, world, calls, rondaDir, menusDir, cleanup: () => rm(base, { recursive: true, force: true }) };
 }
 
 
-const job = (over = {}) => ({ id: `job_${Math.random().toString(16).slice(2, 8)}`, status: "running", launchState: "running", origin: "delegate", completionOwner: "manta", specialist: true, agentName: "Dev", title: "Fix the thing", parentSessionID: CHAT, startedAt: NOW - 20 * 60_000, ...over });
+const job = (over = {}) => ({ id: `job_${Math.random().toString(16).slice(2, 8)}`, projectKey: RONDA, status: "running", launchState: "running", origin: "delegate", completionOwner: "manta", specialist: true, agentName: "Dev", title: "Fix the thing", parentSessionID: CHAT, startedAt: NOW - 20 * 60_000, ...over });
 const textOf = async (f, sid = CHAT) => (await f.engine.runningWork(sid)).text;
 
 test("running work: nothing going → nothing is added to the turn", async () => {
@@ -136,7 +141,7 @@ test("running work: lists what runs in the project — this chat's task, another
     f.world.records.push(
       job({ title: "Request snapshots: pin commits", launchState: "uncertain", startedAt: NOW - 12 * 60_000 }),
       job({ agentName: "Tech Lead", title: "Improve menu sourcing", parentSessionID: OTHER_CHAT, parentDirectory: f.rondaDir, startedAt: NOW - 4 * 3_600_000 }),
-      job({ title: "Another project's work", parentDirectory: "/somewhere/else", parentSessionID: "ses_x" }),
+      job({ title: "Another project's work", projectKey: "some-other-project", parentSessionID: "ses_x" }),
       job({ title: "Done long ago", status: "done" }),
       job({ title: "The Architect's round", architect: { mode: "build" } }),
       job({ title: "An opencode-owned subagent", completionOwner: "opencode", origin: "subagent" }),
@@ -155,7 +160,7 @@ test("running work: lists what runs in the project — this chat's task, another
 test("running work: a task placed in the project by its record (another folder) counts; the same text twice is byte-identical (the block sits in the prompt cache)", async () => {
   const f = await fixture();
   try {
-    f.world.records.push(job({ title: "Placed", parentSessionID: OTHER_CHAT, parentDirectory: "/worktrees/ronda-x", project: { slug: RONDA, name: "Ronda" } }));
+    f.world.records.push(job({ title: "Placed", projectKey: undefined, parentSessionID: OTHER_CHAT, parentDirectory: "/worktrees/ronda-x", project: { slug: RONDA, name: "Ronda" } }));
     const a = await textOf(f);
     f.world.records[0].startedAt -= 60_000; // a minute later: same step
     assert.match(a, /Placed/);
@@ -169,6 +174,36 @@ test("running work: a chat the lead does not lead (a live task's own session) ge
     f.world.records.push(job());
     f.world.jobs[JOB_SES] = "live";
     assert.deepEqual(await f.engine.runningWork(JOB_SES), { status: "ok", text: "" });
+  } finally { await f.cleanup(); }
+});
+
+test("running work: tasks are scoped by the project they RUN in — a cross-project handoff shows in the target's list only, and never carries the source chat's title across", async () => {
+  const f = await fixture();
+  try {
+    // handed from the Ronda chat into the Menus project, and the other way round
+    f.world.records.push(
+      job({ title: "Menu job", projectKey: MENUS, parentSessionID: CHAT, parentDirectory: f.menusDir }),
+      job({ title: "Ronda job", projectKey: RONDA, parentSessionID: MENUS_CHAT, parentDirectory: f.rondaDir }),
+    );
+    const inRonda = await textOf(f, CHAT);
+    assert.match(inRonda, /Ronda job/);
+    assert.doesNotMatch(inRonda, /Menu job/, "the source project's list doesn't show work that runs elsewhere");
+    assert.match(inRonda, /Ronda job" · .* · from another chat$/m, "the Menus chat's title stays out of the Ronda context");
+    assert.doesNotMatch(inRonda, /Menus chat/);
+    const inMenus = await textOf(f, MENUS_CHAT);
+    assert.match(inMenus, /Menu job/);
+    assert.doesNotMatch(inMenus, /Ronda job/);
+    assert.match(inMenus, /Menu job" · .* · from another chat$/m, "and the Ronda chat's title stays out of the Menus context");
+    assert.doesNotMatch(inMenus, /Ronda work/);
+  } finally { await f.cleanup(); }
+});
+
+test("running work: a task whose record names a project is placed by it, even where its folder says otherwise", async () => {
+  const f = await fixture();
+  try {
+    f.world.records.push(job({ title: "Named by its record", projectKey: undefined, project: { slug: RONDA, name: "Ronda" }, parentDirectory: f.menusDir, parentSessionID: OTHER_CHAT }));
+    assert.match(await textOf(f, CHAT), /Named by its record/);
+    assert.equal(await textOf(f, MENUS_CHAT), "");
   } finally { await f.cleanup(); }
 });
 

@@ -38,7 +38,7 @@ import { buildResearchBlock, appendResearchBlock } from "./researchBlock.mjs";
 import { createMutex, writeJsonAtomic } from "./jsonStore.mjs";
 import { isMarkedInternal } from "./internalSessionMarker.mjs";
 import { agentOfDirectory, buildAgentConversations } from "./agentConversations.mjs";
-import { WORKTREE_AGENT_GRANTS, CAP_ERROR, rootJobOf, countsTowardCap, MAX_RUNNING_JOBS, resolveDirectoryOwner, completionOwnerOf } from "./delegate.mjs";
+import { WORKTREE_AGENT_GRANTS, CAP_ERROR, ALREADY_RUNNING, rootJobOf, countsTowardCap, MAX_RUNNING_JOBS, resolveDirectoryOwner, completionOwnerOf } from "./delegate.mjs";
 import { renderRunningWork } from "./runningWork.mjs";
 import { recentEndedOf, shapeFleetProjects, shapeFleetTasks } from "./agentsFleetTasks.mjs";
 import { jobModelOf } from "./jobModel.mjs";
@@ -2632,21 +2632,22 @@ export function createAgentsEngine({
       try {
         return dir ? (await registry?.identify?.(dir))?.slug ?? null : null;
       } catch {
-        return null; // a folder that can't be identified is matched by its path only
+        return null; // a folder that can't be identified belongs to no project here
       }
     };
     const here = await projectOf(directory);
+    // ONE identity per task: the project it RUNS in (set when it was launched), else its record's project, else the project of its folder.
+    // The chat that started it plays no part: a task handed from another project's chat belongs to the project it runs in.
     const live = jobs.filter((j) => j?.status === "running" && j.origin === "delegate" && completionOwnerOf(j) === "manta" && !j.supersededBy && !j.architect && j.launchState !== "request-reserved");
-    const inProject = (await Promise.all(live.map(async (j) => {
-      if (j.parentSessionID === sessionID || (directory && j.parentDirectory === directory) || (here && j.project?.slug === here)) return j;
-      return here && (await projectOf(j.parentDirectory)) === here ? j : null;
-    }))).filter(Boolean);
+    const inProject = !here ? [] : (await Promise.all(live.map(async (j) => ((j.projectKey ?? j.project?.slug ?? (await projectOf(j.parentDirectory))) === here ? j : null)))).filter(Boolean); // (a chat in no known project lists no work, but still hears its retry ids)
     const running = await Promise.all(inProject.map(async (j) => {
       let chat = null;
       if (j.parentSessionID !== sessionID) {
         try {
+          // the starting chat is named only when it is itself one of THIS project's chats: another project's chat titles stay out of this context
           const rs = await oc.readSession(j.parentSessionID);
-          chat = rs?.state === "found" && typeof rs.session?.title === "string" && rs.session.title.trim() ? rs.session.title.trim() : null;
+          const title = rs?.state === "found" && typeof rs.session?.title === "string" ? rs.session.title.trim() : "";
+          chat = title && (await projectOf(rs.session.directory)) === here ? title : null;
         } catch {
           chat = null; // the chat's name is a courtesy: "another chat" says enough
         }
@@ -2882,8 +2883,20 @@ export function createAgentsEngine({
     const excerpt = await excerptFor(b.sessionID);
     const learned = target ? await learnedBlockForProject(slug, target.id) : await learnedBlockFor(slug, taskDirectory);
     const archCtx = architect ? await architectContextFor(b.brief, { directory: taskDirectory }) : "";
+    // the project the task RUNS in (the target's, else the folder it works in): what two launches are compared by and what the lead's running list is scoped by
+    let projectKey = target ? target.id : "";
+    if (!target) {
+      try {
+        projectKey = (await registry?.identify?.(taskDirectory))?.slug ?? "";
+      } catch {
+        projectKey = ""; // a folder that can't be identified is compared by its path
+      }
+    }
     const job = {
       prompt: buildDispatchPrompt({ text: b.brief.trim(), seat, learned, excerpt }) + archCtx,
+      // the brief as the lead wrote it, without the chat excerpt and project notes around the prompt: what a duplicate launch is recognised by
+      brief: b.brief.trim(),
+      ...(projectKey ? { projectKey } : {}),
       contextParts: await contextPartsFor(agent, { seat, learned, excerpt, extra: archCtx }),
       parentSessionID: b.sessionID,
       parentDirectory: taskDirectory,
@@ -2911,7 +2924,8 @@ export function createAgentsEngine({
     }
     if (!res?.ok) {
       await undoSeat(seated);
-      return refuse(handoffError(res?.error, "The task couldn't be started"));
+      // a duplicate keeps its structured answer: the code and the job that is already running
+      return { ...refuse(handoffError(res?.error, "The task couldn't be started")), ...(res?.code === ALREADY_RUNNING ? { code: ALREADY_RUNNING, jobId: res.jobId } : {}) };
     }
     if (target) await countLaunchForProject(slug, target.id);
     else await countLaunch(slug, directory);
@@ -3317,6 +3331,7 @@ export function createAgentsEngine({
     // 7. the launch: the same engine, worktree, approval card and cap as a handoff
     const job = {
       prompt: buildDispatchPrompt({ text: b.brief.trim(), seat, learned }),
+      brief: b.brief.trim(), // what a duplicate launch is recognised by
       contextParts: await contextPartsFor(agent, { seat, learned }),
       parentSessionID: b.sessionID,
       parentDirectory: project.folder,
@@ -3338,7 +3353,7 @@ export function createAgentsEngine({
     };
     const res = await startSpecialistTask(job, writer);
     if (writer && !res?.ok && (res?.error === "declined" || res?.error === "approval timed out")) return refuse("The user declined the task");
-    if (!res?.ok) return refuse(handoffError(res?.error, "The task couldn't be started"));
+    if (!res?.ok) return { ...refuse(handoffError(res?.error, "The task couldn't be started")), ...(res?.code === ALREADY_RUNNING ? { code: ALREADY_RUNNING, jobId: res.jobId } : {}) };
 
     // 8. confirmed (the opening prompt was accepted) → the seat; an uncertain launch waits for the reconcile
     let seatAdded = false;
