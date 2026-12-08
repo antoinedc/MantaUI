@@ -38,7 +38,8 @@ import { buildResearchBlock, appendResearchBlock } from "./researchBlock.mjs";
 import { createMutex, writeJsonAtomic } from "./jsonStore.mjs";
 import { isMarkedInternal } from "./internalSessionMarker.mjs";
 import { agentOfDirectory, buildAgentConversations } from "./agentConversations.mjs";
-import { WORKTREE_AGENT_GRANTS, CAP_ERROR, rootJobOf, countsTowardCap, MAX_RUNNING_JOBS, resolveDirectoryOwner } from "./delegate.mjs";
+import { WORKTREE_AGENT_GRANTS, CAP_ERROR, rootJobOf, countsTowardCap, MAX_RUNNING_JOBS, resolveDirectoryOwner, completionOwnerOf } from "./delegate.mjs";
+import { renderRunningWork } from "./runningWork.mjs";
 import { recentEndedOf, shapeFleetProjects, shapeFleetTasks } from "./agentsFleetTasks.mjs";
 import { jobModelOf } from "./jobModel.mjs";
 import { rateText } from "./agentTrialGrader.mjs";
@@ -2606,6 +2607,59 @@ export function createAgentsEngine({
     }
     // the research base block (sources, search-first rule, library rules) follows the brief: Manta's own agent.md stays as shipped
     return { status: "ok", text: appendResearchBlock(buildLeadBrief({ body: lead.body, roster, policy, routingNotes: renderRoutingNotes(findDanglingReferences(entries)) }), await researchBaseBlock()) };
+  }
+
+  /**
+   * The work already going in the project of a chat the lead leads (launch visibility): the tasks running there or whose launch isn't
+   * confirmed yet, whichever chat started them, plus this chat's launches the box found never started. `{ status: "ok", text }` (empty
+   * when the chat isn't led or nothing is going) or `{ status: "unknown" }` when a fact couldn't be read (the plugin asks again).
+   */
+  async function runningWork(sessionID) {
+    const lead = await leadEntry();
+    if (!lead) return { status: "ok", text: "" };
+    const classified = await classify(sessionID, lead);
+    if (classified.kind === "unknown") return { status: "unknown" };
+    if (classified.kind !== "led") return { status: "ok", text: "" };
+    const directory = typeof classified.session?.directory === "string" ? classified.session.directory : "";
+    let jobs;
+    try {
+      jobs = (await delegate.loadRecordsStrict()) ?? [];
+    } catch (e) {
+      log.warn?.(`[agents] couldn't read the running work for ${sessionID}: ${e?.message ?? e}`);
+      return { status: "unknown" };
+    }
+    const projectOf = async (dir) => {
+      try {
+        return dir ? (await registry?.identify?.(dir))?.slug ?? null : null;
+      } catch {
+        return null; // a folder that can't be identified is matched by its path only
+      }
+    };
+    const here = await projectOf(directory);
+    const live = jobs.filter((j) => j?.status === "running" && j.origin === "delegate" && completionOwnerOf(j) === "manta" && !j.supersededBy && !j.architect && j.launchState !== "request-reserved");
+    const inProject = (await Promise.all(live.map(async (j) => {
+      if (j.parentSessionID === sessionID || (directory && j.parentDirectory === directory) || (here && j.project?.slug === here)) return j;
+      return here && (await projectOf(j.parentDirectory)) === here ? j : null;
+    }))).filter(Boolean);
+    const running = await Promise.all(inProject.map(async (j) => {
+      let chat = null;
+      if (j.parentSessionID !== sessionID) {
+        try {
+          const rs = await oc.readSession(j.parentSessionID);
+          chat = rs?.state === "found" && typeof rs.session?.title === "string" && rs.session.title.trim() ? rs.session.title.trim() : null;
+        } catch {
+          chat = null; // the chat's name is a courtesy: "another chat" says enough
+        }
+      }
+      return { agent: j.agentName ?? null, title: j.title || j.name, startedAt: j.startedAt ?? j.createdAt ?? now(), confirmed: j.launchState === "running", fromThisChat: j.parentSessionID === sessionID, chat };
+    }));
+    let notStarted = [];
+    try {
+      notStarted = (await requestDelivery?.settledNeverStarted?.(sessionID, now() - 24 * 3_600_000)) ?? [];
+    } catch (e) {
+      log.warn?.(`[agents] couldn't read the launches settled as never started for ${sessionID}: ${e?.message ?? e}`);
+    }
+    return { status: "ok", text: renderRunningWork({ running, notStarted, now: now() }) };
   }
 
   /**
@@ -8870,6 +8924,7 @@ export function createAgentsEngine({
     trackerHost,
     registeredFoldersOf,
     leadBrief,
+    runningWork,
     classifySession,
     conversationKind,
     routineAgent,

@@ -874,8 +874,8 @@ test("C1 N7: a repo-less job closes its window but keeps its record, and the tex
 
 test("C1 completion: failed → failed with the error; interrupted → failed 'interrupted'", async () => {
   const w = world();
-  const a = await start(w, { name: "alpha" });
-  const b = await start(w, { name: "beta" });
+  const a = await start(w, { name: "alpha", prompt: "Alpha: fix the parser" });
+  const b = await start(w, { name: "beta", prompt: "Beta: fix the lexer" });
   const engine = createDelegateEngine(w.deps);
   w.finish(w.job(a).childSessionID, "failed");
   await engine.observeRaw(raw("session.execution.failed", w.job(a).childSessionID, { error: { message: "provider exploded" } }));
@@ -3338,14 +3338,14 @@ test("question: the sweep settles a captured task whose interrupted outcome even
 test("question: the 5-task cap and the stall timer are unaffected — the captured task stops counting at once, and is never judged stalled", async () => {
   const w = withQuestionDeps(specialistWorld());
   const ids = [];
-  for (let i = 0; i < MAX_RUNNING_JOBS; i++) ids.push(await start(w, autonomyInput(w, { isolation: "none" })));
-  const full = await startJob(input(autonomyInput(w, { isolation: "none" })), w.deps);
+  for (let i = 0; i < MAX_RUNNING_JOBS; i++) ids.push(await start(w, autonomyInput(w, { isolation: "none", prompt: `Task number ${i}` })));
+  const full = await startJob(input(autonomyInput(w, { isolation: "none", prompt: "One task too many" })), w.deps);
   assert.deepEqual(full, { ok: false, error: CAP_ERROR }, "at the cap");
   const child = w.job(ids[0]).childSessionID;
   await w.engine.handleQuestion(FORM(child));
   await w.engine.observeRaw(raw("session.execution.interrupted", child));
   assert.equal(w.job(ids[0]).status, "done");
-  const again = await startJob(input(autonomyInput(w, { isolation: "none" })), w.deps);
+  const again = await startJob(input(autonomyInput(w, { isolation: "none", prompt: "One task too many" })), w.deps);
   assert.equal(again.ok, true, "a slot is free again");
   // a long silence after the question ends no other judgement on it: it is already done, not `stalled`
   w.state.now += 2 * HOUR;
@@ -4375,7 +4375,7 @@ test("§6.7 settleSeat: clears seatOwed once, sets seatAdded only when the calle
   assert.deepEqual(w.job(a.job.id).seatAdded, { project: RONDA, projectName: "Ronda" });
   assert.equal("seatOwed" in w.job(a.job.id), false);
   assert.equal((await engine.settleSeat(a.job.id, { created: true })).ok, true, "idempotent");
-  const b = await startJob(chatTask({ name: "second", seatOwed: { project: RONDA, projectName: "Ronda" } }), w.deps);
+  const b = await startJob(chatTask({ name: "second", prompt: "A second task", seatOwed: { project: RONDA, projectName: "Ronda" } }), w.deps);
   await engine.settleSeat(b.job.id, { created: false });
   assert.equal("seatAdded" in w.job(b.job.id), false, "someone else made the file: no seatAdded");
   assert.equal("seatOwed" in w.job(b.job.id), false);
@@ -4756,7 +4756,7 @@ test("tracker launch: a task started for a label may use all six tracker tools; 
   const w = world();
   const dispatcher = await start(w, { premint: MINTED, tracker: TRACKER_REF, permission: [{ permission: "*", pattern: "**", action: "deny" }] });
   assert.deepEqual(tools(w.job(dispatcher)), ["tracker_comment", "tracker_file", "tracker_label", "tracker_read", "tracker_set", "tracker_suggest"]);
-  const plain = await start(w, { permission: [{ permission: "*", pattern: "**", action: "deny" }] });
+  const plain = await start(w, { prompt: "A plain job", permission: [{ permission: "*", pattern: "**", action: "deny" }] });
   assert.deepEqual(tools(w.job(plain)), []);
 });
 
@@ -4896,4 +4896,215 @@ test("tracker launch, composed: an approval given after the work stopped being w
     wanted = true;
     assert.equal((await d.agents.trackerHost.launch(d.spec)).ok, true, "wanted: it starts");
   } finally { await d.cleanup(); }
+});
+
+// ---------------------------------------------------------------------------
+// Launch visibility: an unconfirmed launch is settled, never left "unknown"; the same work is never started twice
+// (live evidence, 2026-12-08: a lost create sat "running" for 38 h, an opening prompt that never landed for 12 min and counting, each one held
+// a running slot, and the caller — told "unconfirmed" — started the same work again)
+// ---------------------------------------------------------------------------
+
+const operationsOf = (w, id) => {
+  const abandoned = [];
+  w.deps.requestDelivery = { abandonReservation: (operationId, message) => abandoned.push({ operationId, message }), afterJobEnded: async () => {} };
+  w.job(id).requestTracking = { operationId: "op_unconfirmed" };
+  return abandoned;
+};
+const at = (w, minutes) => { w.state.now = T0 + minutes * MIN; };
+// what the live box showed: the child's only execution is the one that applied the move into its worktree, and it ended BEFORE the prompt was
+// submitted (the frozen test clock makes them equal, which would read as the prompt's own outcome)
+const moveRanBeforeTheSend = (w, id) => { w.sessions.get(w.job(id).childSessionID).time = { idle: T0 - 1000 }; };
+
+test("settle: a lost create is taken back as never started after the grace — record, worktree and the request's operation", async () => {
+  const w = world();
+  w.fail.create = netErr();
+  const res = await startJob(input(), w.deps);
+  assert.equal(res.uncertain, true);
+  const abandoned = operationsOf(w, res.job.id);
+  at(w, 2);
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.jobs.length, 1, "inside the grace nothing is decided");
+  assert.deepEqual(abandoned, []);
+  at(w, 4);
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.jobs.length, 0, "the record no longer holds a running slot");
+  assert.equal(w.calls.rmWorktree.length, 1, "the worktree it made is removed");
+  assert.deepEqual(abandoned.map((a) => a.operationId), ["op_unconfirmed"]);
+  assert.match(abandoned[0].message, /never created|nothing was started/);
+  assert.equal(w.calls.create.length, 1, "never a second create");
+  await reconcileV2Jobs(w.deps);
+  assert.equal(abandoned.length, 1, "settled once");
+});
+
+test("settle: a create that landed late is not taken back — the existing recovery finishes the launch", async () => {
+  const w = world();
+  w.fail.create = netErr();
+  const res = await startJob(input(), w.deps);
+  const job = res.job;
+  w.sessions.set(job.childSessionID, { id: job.childSessionID, parentID: PARENT, directory: REPO });
+  at(w, 10);
+  await reconcileV2Jobs(w.deps);
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.jobs.length, 1);
+  assert.equal(w.job(job.id).launchState, "running");
+  assert.equal(w.calls.send.length, 1);
+});
+
+test("settle: an opening prompt that never landed (child there, no user message) is sent again under its OWN message id, once the grace is over", async () => {
+  const w = world();
+  w.fail.send = netErr();
+  const res = await startJob(input(), w.deps);
+  assert.equal(res.uncertain, true);
+  const id = res.job.id;
+  moveRanBeforeTheSend(w, id);
+  const messageId = w.job(id).launch.messageId;
+  const abandoned = operationsOf(w, id);
+  w.fail.send = null;
+  at(w, 2);
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.calls.send.length, 1, "inside the grace the prompt may still be admitted: nothing is sent");
+  at(w, 4);
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.calls.send.length, 2);
+  assert.equal(w.calls.send[1].messageID, messageId, "the same id: opencode admits it once");
+  assert.equal(w.job(id).launchState, "running", "the launch is confirmed");
+  assert.equal(w.job(id).submittedAt, T0, "submittedAt is never rewritten");
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.calls.send.length, 2, "confirmed: never sent again");
+  assert.deepEqual(abandoned, [], "it started: the operation is not abandoned");
+});
+
+test("settle: a re-send that is definitely refused takes the launch back as never started", async () => {
+  const w = world();
+  w.fail.send = netErr();
+  const id = (await startJob(input(), w.deps)).job.id;
+  moveRanBeforeTheSend(w, id);
+  const abandoned = operationsOf(w, id);
+  w.fail.send = httpErr(400, "bad model");
+  at(w, 4);
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.jobs.length, 0);
+  assert.equal(w.calls.del.length, 1, "the child is deleted");
+  assert.deepEqual(abandoned.map((a) => a.operationId), ["op_unconfirmed"]);
+});
+
+test("settle: a re-send whose answer is unknown again stays unconfirmed, is tried only a few times, and past 30 minutes is taken back instead of re-sent", async () => {
+  const w = world();
+  w.fail.send = netErr();
+  const id = (await startJob(input(), w.deps)).job.id;
+  moveRanBeforeTheSend(w, id);
+  const abandoned = operationsOf(w, id);
+  for (let m = 4; m <= 12; m++) { at(w, m); await reconcileV2Jobs(w.deps); }
+  assert.equal(w.calls.send.length, 1 + 4, "the first send plus four re-sends, then no more");
+  assert.equal(w.job(id).launchState, "uncertain");
+  assert.deepEqual(abandoned, []);
+  at(w, 31);
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.calls.send.length, 5, "too late to start it unasked");
+  assert.equal(w.jobs.length, 0);
+  assert.deepEqual(abandoned.map((a) => a.operationId), ["op_unconfirmed"]);
+});
+
+test("settle: a launch is never taken back or re-sent on a read that failed — an unreadable source proves nothing", async () => {
+  const w = world();
+  w.fail.send = netErr();
+  const id = (await startJob(input(), w.deps)).job.id;
+  moveRanBeforeTheSend(w, id);
+  const abandoned = operationsOf(w, id);
+  w.deps.listRawTimeline = async () => { throw netErr(); };
+  at(w, 60);
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.jobs.length, 1);
+  assert.equal(w.calls.send.length, 1);
+  assert.deepEqual(abandoned, []);
+});
+
+test("settle: a prompt that WAS admitted (its message is in the child) is confirmed, never re-sent and never taken back, however late", async () => {
+  const w = world();
+  w.fail.send = netErr();
+  const id = (await startJob(input(), w.deps)).job.id;
+  const abandoned = operationsOf(w, id);
+  w.timelines.set(w.job(id).childSessionID, [{ type: "user", id: w.job(id).launch.messageId }]);
+  at(w, 45);
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.job(id).launchState, "running");
+  assert.equal(w.calls.send.length, 1);
+  assert.deepEqual(abandoned, []);
+});
+
+const dev = (extra = {}) => ({ agent: "agent-dev", agentName: "Dev", title: "Closed restaurants: send status + stamp (design B)", prompt: "Brief: send the status and stamp", ...extra });
+
+test("dedupe: the same work started again 62 s later is refused — 'already running', naming the task, nothing started", async () => {
+  const w = world();
+  const first = await startJob(input(dev()), w.deps);
+  assert.equal(first.ok, true);
+  at(w, 1.03);
+  const again = await startJob(input(dev({ prompt: "Brief: send the status and stamp.\n\nRecent chat: …" })), w.deps); // same title, a reworded brief
+  assert.equal(again.ok, false);
+  assert.equal(again.code, "ALREADY_RUNNING");
+  assert.equal(again.jobId, first.job.id);
+  assert.match(again.error, /^already running: Dev's "Closed restaurants: send status \+ stamp \(design B\)"/);
+  assert.match(again.error, new RegExp(first.job.id));
+  assert.match(again.error, /started 1 min ago/);
+  assert.equal(w.jobs.length, 1);
+  assert.equal(w.calls.create.length, 1, "no second session");
+});
+
+test("dedupe: the same brief under another title is the same work; the title is compared as plain words", async () => {
+  const w = world();
+  await startJob(input(dev()), w.deps);
+  assert.equal((await startJob(input(dev({ title: "something else", prompt: "brief: send the STATUS and stamp" })), w.deps)).code, "ALREADY_RUNNING");
+  assert.equal((await startJob(input(dev({ title: "CLOSED restaurants - send status + stamp (design b)", prompt: "other brief" })), w.deps)).code, "ALREADY_RUNNING");
+});
+
+test("dedupe: a launch that is still unconfirmed counts as running (it may well be), and says so", async () => {
+  const w = world();
+  w.fail.send = netErr();
+  const first = await startJob(input(dev()), w.deps);
+  assert.equal(first.uncertain, true);
+  const again = await startJob(input(dev()), w.deps);
+  assert.equal(again.code, "ALREADY_RUNNING");
+  assert.match(again.error, /launch isn't confirmed yet/);
+  assert.equal(w.calls.create.length, 1);
+});
+
+test("dedupe: another title AND brief, another agent, another project, a finished task and a tracker launch are not duplicates", async () => {
+  const w = world();
+  const first = await startJob(input(dev()), w.deps);
+  assert.equal(first.ok, true);
+  assert.equal((await startJob(input(dev({ title: "Mockup of the closed stamp", prompt: "Design the stamp" })), w.deps)).ok, true, "other work, same agent");
+  assert.equal((await startJob(input(dev({ agent: "agent-reviewer", agentName: "Reviewer" })), w.deps)).ok, true, "another agent");
+  assert.equal((await startJob(input(dev({ parentDirectory: "/elsewhere", project: { slug: "other", name: "Other" } })), w.deps)).ok, true, "another project");
+  // a finished task is never a duplicate
+  const engine = createDelegateEngine(w.deps);
+  w.finish(first.job.childSessionID, "succeeded", T0 + 5);
+  await engine.observeRaw(raw("session.execution.succeeded", first.job.childSessionID));
+  assert.equal(w.job(first.job.id).status, "done");
+  const rerun = await startJob(input(dev()), w.deps);
+  assert.equal(rerun.ok, true, JSON.stringify(rerun));
+  // …and a launch carrying the tracker's own pre-minted ids is not asked, even with the same work running
+  assert.equal((await startJob(input(dev({ premint: MINTED, tracker: TRACKER_REF })), w.deps)).ok, true, "the tracker names its own idempotency");
+});
+
+test("dedupe: an explicit continuation is never asked, even with the same work running", async () => {
+  const w = world();
+  const first = await startJob(input(dev({ agent: undefined })), w.deps);
+  const engine = createDelegateEngine(w.deps);
+  w.finish(first.job.childSessionID, "succeeded", T0 + 5);
+  await engine.observeRaw(raw("session.execution.succeeded", first.job.childSessionID));
+  const twin = await startJob(input(dev({ agent: undefined })), w.deps); // a rerun of the finished one: running now, same work
+  assert.equal(twin.ok, true);
+  const next = await continueJob(first.job.id, { prompt: "next round", sessionID: PARENT }, w.deps);
+  assert.equal(next.ok, true, JSON.stringify(next));
+});
+
+test("dedupe: with the approval card in play a duplicate is refused BEFORE any card is raised", async () => {
+  const w = world();
+  const engine = createDelegateEngine(w.deps);
+  await engine.startJobWithApproval({ ...input(dev()), trustMode: true });
+  const raised = [];
+  w.deps.publish = (e) => raised.push(e);
+  const again = await createDelegateEngine({ ...w.deps, publish: (e) => raised.push(e) }).startJobWithApproval({ ...input(dev()), tools: [{ permission: "bash", pattern: "pytest *" }], trustMode: false });
+  assert.equal(again.code, "ALREADY_RUNNING");
+  assert.equal(raised.some((e) => e.kind === "delegate.approval.requested"), false, "the user was not asked to approve work that is refused");
 });

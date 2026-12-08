@@ -449,7 +449,8 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     const op = store.resolvePending(operationId);
     if (!["launching", "unknown"].includes(op.status)) return op;
     const settled = store.transitionOperation(operationId, "never_started");
-    const refusal = { ok: false, code: "never_started", error, launchState: "never_started", operationId };
+    // `settledBy: "box"`: no caller was told this (its call got "couldn't confirm"), so the lead hears it from the box (`settledNeverStarted`)
+    const refusal = { ok: false, code: "never_started", error, launchState: "never_started", operationId, settledBy: "box", at: now() };
     journal.put("dispatch-refusal", operationId, refusal);
     // The receipt of the call that left this operation unconfirmed still says START_UNKNOWN: replayed, it would keep saying so, and a
     // retry by the operation's id would refuse to reopen it. It now says what is true.
@@ -459,8 +460,21 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     }
     return settled;
   }
+  // The launches of this conversation that the box found never started (an unconfirmed launch it settled), newest first, and not retried since:
+  // what the lead is told at its next turn so it retries them by operation id instead of waiting for work that will never come.
+  function settledNeverStarted(sessionId, sinceMs) {
+    const out = [];
+    for (const rec of journal.rows("dispatch")) {
+      if (rec.input?.sessionID !== sessionId) continue;
+      const refusal = journal.get("dispatch-refusal", rec.operationId);
+      if (refusal?.settledBy !== "box" || !(refusal.at >= sinceMs)) continue;
+      if (store.resolvePending(rec.operationId).status !== "never_started") continue;
+      out.push({ operationId: rec.operationId, agent: rec.input.agent ?? null, title: rec.input.title ?? null, at: refusal.at });
+    }
+    return out.sort((a, b) => b.at - a.at);
+  }
   const api = {
-    dispatch, journal, snapshots, report, jobPrepared, afterJobEnded, validateDirectory, abandonReservation,
+    dispatch, journal, snapshots, report, jobPrepared, afterJobEnded, validateDirectory, abandonReservation, settledNeverStarted,
     setOnChanged(callback) { onChanged = callback; },
     async resume(job, launch) {
       const rec = journal.reserveResume(job);
