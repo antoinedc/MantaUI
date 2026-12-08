@@ -4415,10 +4415,9 @@ async function settleUnadmitted(job, deps) {
   if (!job.submittedAt || clockOf(deps) - job.submittedAt < graceOf(deps) || inLaunch.has(job.id) || resuming.has(job.id)) return;
   resuming.add(job.id);
   try {
-    let live = await liveRecord(job.id, deps);
+    const live = await liveRecord(job.id, deps);
     if (!live || !isFirstLaunch(live) || live.submittedAt == null || !(await launchProvenUnadmitted(live, deps))) return;
-    live = await liveRecord(job.id, deps); // the record may have moved while the reads ran
-    if (!live || !isFirstLaunch(live)) return;
+    // (the record may move while the reads run: the release re-checks the LIVE record atomically with its write, and a re-send of the same id is idempotent)
     if (clockOf(deps) - live.submittedAt <= (deps.uncertainResendUntilMs ?? UNCERTAIN_RESEND_UNTIL_MS)) {
       const tries = (uncertainResends.get(live.id) ?? 0) + 1;
       if (tries > UNCERTAIN_RESENDS_MAX) return;
