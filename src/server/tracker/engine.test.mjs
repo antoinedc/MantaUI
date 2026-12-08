@@ -79,6 +79,22 @@ async function itemBuilding(t, extra) {
   return { w, id };
 }
 const endJob = (w, spec, patch = {}) => ({ id: spec.ids.jobId, status: "done", tracker: spec.tracker, ...patch });
+/** The caller of a late `tracker_label`: the session of a handler whose job already ended (what the box's caller binding returns for it). */
+const lateOf = (spec, patch = {}) => ({ kind: "duty", late: true, project: P, itemId: spec.itemId, labelId: spec.label.id, round: spec.round, id: spec.handler, jobId: spec.ids.jobId, filerKind: "agent", filerId: spec.handler, capKey: "root", ...patch });
+/** A world whose handler of L2 (next: L3) has started on a new item; `nudges` records every follow-up turn the box sent. */
+async function itemHandled(t, { working = false, ...extra } = {}) {
+  const state = { nudges: [], working, report: "Verdict: approve, tests pass." };
+  const w = world(t, {
+    nudge: async (n) => { state.nudges.push(n); },
+    sessionWorking: async () => state.working,
+    lastReport: async () => state.report,
+    ...extra,
+  });
+  const id = await idOf(w);
+  await w.engine.label(you, { item: id, add: ["L2"], note: "n" });
+  await w.engine.dispatchDue();
+  return { w, id, spec: w.launches[0], state };
+}
 
 test("filing stores an open item with no priority, keeps suggestions apart, writes a created event and makes sorting due", async (t) => {
   const w = world(t);
@@ -383,6 +399,154 @@ test("a handler that finishes without closing its label holds the item; a task c
   const before = events(w, other).length;
   await w.engine.jobEnded(endJob(w, w.launches[2]));
   assert.equal(events(w, other).length, before);
+});
+
+test("a late label from the session that handled this label's round is accepted after its job ended, and clears the hold it left", async (t) => {
+  const w = world(t); // no follow-up turn is wired here: the item is held at once
+  const id = await idOf(w);
+  await w.engine.label(you, { item: id, add: ["L2"], note: "n" });
+  await w.engine.dispatchDue();
+  const spec = w.launches[0];
+  await w.engine.jobEnded(endJob(w, spec));
+  assert.equal(w.engine.item(id).held.reason, "no-next-label");
+  const out = await w.engine.label(lateOf(spec), { item: id, next: "L3", note: "verdict: approve" });
+  assert.deepEqual(out.item.labels.map((l) => l.name), ["L3"], "L2 closed, L3 added");
+  assert.equal(w.engine.item(id).held, null, "the hold for this round is cleared");
+  await w.engine.dispatchDue();
+  assert.equal(w.launches.at(-1).label.name, "L3", "and the next label's handler starts");
+});
+
+test("a late label from another session, for an older round, or on an item held for another reason is refused", async (t) => {
+  const w = world(t);
+  const id = await idOf(w);
+  await w.engine.label(you, { item: id, add: ["L2"], note: "n" });
+  await w.engine.dispatchDue();
+  const spec = w.launches[0];
+  await w.engine.jobEnded(endJob(w, spec));
+  // another session (a job that never handled this label's round)
+  await rejects(w.engine.label(lateOf(spec, { jobId: "job_other" }), { item: id, next: "L3", note: "x" }), "NOT_ALLOWED", /isn't the handler/);
+  assert.equal(w.engine.item(id).held.reason, "no-next-label", "nothing changed");
+  // a question the user has not answered is not this handler's to clear
+  await w.engine.set(you, { item: id, ask: null });
+  await w.engine.set(you, { item: id, ask: { reason: "scope", text: "which one?" } });
+  await rejects(w.engine.label(lateOf(spec), { item: id, next: "L3", note: "x" }), "NOT_ALLOWED", /waiting on you/);
+  assert.equal(w.engine.item(id).held.reason, "scope");
+  // an older round: the label was closed and added again, so round 1's session has no say in round 2
+  await w.engine.set(you, { item: id, ask: null });
+  await w.engine.label(you, { item: id, remove: ["L2"], note: "restart" });
+  await w.engine.label(you, { item: id, add: ["L2"], note: "again" });
+  await rejects(w.engine.label(lateOf(spec), { item: id, next: "L3", note: "x" }), "NOT_ALLOWED", /is over; a later round/);
+  assert.deepEqual(w.engine.item(id).labels.map((l) => [l.name, l.round]), [["L2", 2]]);
+});
+
+test("an idle handler that ended without naming next gets exactly one follow-up turn, then the item is held with its last report", async (t) => {
+  const { w, id, spec, state } = await itemHandled(t);
+  await w.engine.jobEnded(endJob(w, spec));
+  assert.equal(state.nudges.length, 1, "one follow-up turn");
+  assert.equal(state.nudges[0].sessionId, spec.ids.childSessionId, "to the same session");
+  assert.match(state.nudges[0].text, /item #1/);
+  assert.match(state.nudges[0].text, /tracker_label/);
+  assert.match(state.nudges[0].text, /"L3"/, "the allowed next labels are named");
+  assert.equal(w.engine.item(id).held, null, "not held yet: the nudge may be answered");
+  // the nudged turn is still running (or has only just been sent): no verdict on it yet, no second nudge
+  await w.engine.tick();
+  w.now += 5_000;
+  await w.engine.tick();
+  assert.equal(w.engine.item(id).held, null);
+  // the session is idle and the label is still open: now it is held
+  w.now += 60_000;
+  await w.engine.tick();
+  const held = w.engine.item(id).held;
+  assert.equal(held.reason, "no-next-label");
+  assert.match(held.text, /Verdict: approve, tests pass\./, "the hold carries the handler's last report");
+  await w.engine.tick();
+  await w.engine.tick();
+  assert.equal(state.nudges.length, 1, "never a second nudge for this round");
+  assert.equal(events(w, id, "held").length, 1);
+});
+
+test("the hold falls back to the report the job ended with when the session can't be read, and says so when a follow-up can't be sent", async (t) => {
+  const first = await itemHandled(t, { lastReport: async () => { throw new Error("opencode is down"); } });
+  await first.w.engine.jobEnded(endJob(first.w, first.spec, { result: "Ended with: all green, ship it." }));
+  first.w.now += 120_000;
+  await first.w.engine.tick();
+  assert.match(first.w.engine.item(first.id).held.text, /Ended with: all green, ship it\./);
+  const broken = await itemHandled(t, { nudge: async () => { throw new Error("session is gone"); } });
+  await broken.w.engine.jobEnded(endJob(broken.w, broken.spec, { result: "Reviewed." }));
+  const held = broken.w.engine.item(broken.id).held;
+  assert.equal(held.reason, "no-next-label", "a follow-up that can't be sent escalates at once, loudly");
+  assert.match(held.text, /session is gone/);
+  assert.equal(broken.w.warnings.some((m) => /follow-up/.test(m)), true);
+});
+
+test("a nudged handler that names next is accepted, nothing is held, and the sweep leaves it alone", async (t) => {
+  const { w, id, spec, state } = await itemHandled(t);
+  await w.engine.jobEnded(endJob(w, spec));
+  await w.engine.label(lateOf(spec), { item: id, next: "L3", note: "approved" });
+  w.now += 120_000;
+  await w.engine.tick();
+  assert.equal(w.engine.item(id).held, null);
+  assert.equal(state.nudges.length, 1);
+  assert.deepEqual(w.engine.item(id).labels.map((l) => l.name), ["L3"]);
+});
+
+test("a handler that names next before its job ends is unaffected: no follow-up turn, no hold", async (t) => {
+  const { w, id, spec, state } = await itemHandled(t);
+  await w.engine.label(dutyOf(id, spec.label.id), { item: id, next: "L3", note: "done" });
+  await w.engine.jobEnded(endJob(w, spec));
+  w.now += 120_000;
+  await w.engine.tick();
+  assert.equal(state.nudges.length, 0);
+  assert.equal(w.engine.item(id).held, null);
+  assert.deepEqual(w.engine.item(id).labels.map((l) => l.name), ["L3"]);
+});
+
+test("a handler whose session still has a command running is not finished: nothing is held or nudged until the session is idle", async (t) => {
+  const { w, id, spec, state } = await itemHandled(t, { working: true });
+  // the job ended while its background command was still running (the fact the job's end records)
+  await w.engine.jobEnded(endJob(w, spec, { commandsAtEnd: { checked: true, running: [{ command: "make test", startedAt: T0 }] } }));
+  assert.equal(w.engine.item(id).held, null);
+  assert.equal(state.nudges.length, 0);
+  w.now += 120_000;
+  await w.engine.tick();
+  assert.equal(w.engine.item(id).held, null, "still working");
+  assert.equal(state.nudges.length, 0);
+  // the command finishes, the session wakes, writes its verdict and names next: accepted, and no follow-up was ever needed
+  await w.engine.label(lateOf(spec), { item: id, next: "L3", note: "verdict after the run" });
+  state.working = false;
+  w.now += 120_000;
+  await w.engine.tick();
+  assert.equal(state.nudges.length, 0);
+  assert.equal(w.engine.item(id).held, null);
+  assert.deepEqual(w.engine.item(id).labels.map((l) => l.name), ["L3"]);
+});
+
+test("a handler that is idle once its command ended, and still names nothing, gets the one follow-up and then the hold", async (t) => {
+  const { w, id, spec, state } = await itemHandled(t, { working: true });
+  await w.engine.jobEnded(endJob(w, spec, { commandsAtEnd: { checked: true, running: [{ command: "make test", startedAt: T0 }] } }));
+  state.working = false;
+  await w.engine.tick();
+  assert.equal(state.nudges.length, 1);
+  state.working = true; // the nudged turn runs
+  w.now += 120_000;
+  await w.engine.tick();
+  assert.equal(w.engine.item(id).held, null, "a turn in flight is not an ending");
+  state.working = false;
+  await w.engine.tick();
+  assert.equal(w.engine.item(id).held.reason, "no-next-label");
+  assert.equal(state.nudges.length, 1);
+});
+
+test("a label with no label allowed after it has nothing to name: it is held at once, with the last report", async (t) => {
+  const state = { nudges: [] };
+  const w = world(t, { nudge: async (n) => { state.nudges.push(n); }, sessionWorking: async () => false, lastReport: async () => "Built it." });
+  const id = await idOf(w);
+  await w.engine.label(you, { item: id, add: ["L3"], note: "n" }); // L3 lists no next label
+  await w.engine.dispatchDue();
+  await w.engine.jobEnded(endJob(w, w.launches[0]));
+  assert.equal(state.nudges.length, 0);
+  assert.equal(w.engine.item(id).held.reason, "no-next-label");
+  assert.match(w.engine.item(id).held.text, /Built it\./);
 });
 
 test("a code version from a handler's task closes the label the rule names and adds the next one, with one new launch", async (t) => {

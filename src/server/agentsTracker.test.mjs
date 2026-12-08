@@ -74,6 +74,17 @@ test("a task the dispatcher started calls as a handler with rights for its one i
   assert.deepEqual(caller, { kind: "duty", project: RONDA, itemId: "itm_1", labelId: "lbl_1", round: 1, id: "dev", jobId: "job_duty", filerKind: "agent", filerId: "dev", capKey: "job_duty_root" });
 }));
 
+test("a handler's session whose job already ended still calls tracker_label as that handler, marked late; any other tool from it is not accepted", () => run(async (f) => {
+  f.world.sessions.ses_latejob = { id: "ses_latejob", parentID: "ses_tracker", directory: "/wt/late", metadata: { manta: { internal: true } } };
+  f.world.records.push({ id: "job_late", childSessionID: "ses_latejob", status: "done", agent: "agent-dev", rootJobId: "job_late_root", tracker: { itemId: "itm_2", labelId: "lbl_2", label: "L2", round: 3, dispatchId: "dsp_2", project: RONDA } });
+  const { caller } = await f.host.caller("label", call(f, "label", "ses_latejob", { item: "itm_2", next: "L3", note: "verdict after the run" }));
+  assert.deepEqual(caller, { kind: "duty", late: true, project: RONDA, itemId: "itm_2", labelId: "lbl_2", round: 3, id: "dev", jobId: "job_late", filerKind: "agent", filerId: "dev", capKey: "job_late_root" });
+  // a late session may close its round and nothing else: filing, commenting or asking is refused as before
+  assert.match((await f.host.caller("file", call(f, "file", "ses_latejob", { title: "t", why: "w" }))).refused, /isn't connected to the tracker/);
+  // a session that never was a handler's gets nothing from this
+  assert.match((await f.host.caller("label", call(f, "label", "ses_hidden", { item: "itm_2", note: "x" }))).refused, /isn't connected to the tracker/);
+}));
+
 test("any other task, a routine run and an agent's own conversation call as filers; a task's cap follows its root, a run's its run", () => run(async (f) => {
   const job = await f.host.caller("file", call(f, "file", "ses_job", { title: "t", why: "w" }));
   assert.deepEqual(job.caller, { kind: "filer", project: RONDA, filerKind: "agent", filerId: "dev", jobId: "job_plain", capKey: "job_root" });

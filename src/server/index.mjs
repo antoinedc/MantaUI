@@ -2909,6 +2909,10 @@ const trackerEngine = createTrackerEngine({
   mantaDecision: trackerHost.mantaDecision,
   seedSeats: trackerHost.seedSeats, // a project's first item seats the setup's default handlers there (never one the user removed)
   postToManta: trackerHost.postToManta, // a label only Manta handles, when the user's settings let it act: asked in the project's own chat
+  // a handler isn't finished while its session works; one that ends idle without naming what comes next is asked once; the hold carries its last message
+  sessionWorking: trackerHost.sessionWorking,
+  nudge: trackerHost.nudge,
+  lastReport: trackerHost.lastReport,
   // an agent-only task's real usage is booked on the background budget (work a person is behind follows ordinary admission and is not)
   chargeBackground: (job) => backgroundBudget.record({ workType: "agent-trial", model: job.launch?.model ?? null, usage: job.jobProgress?.usage?.tokens, ...(typeof job.jobProgress?.usage?.costUsd === "number" ? { usd: job.jobProgress.usage.costUsd } : {}), inLedger: true }),
   onChange: requestHint,
