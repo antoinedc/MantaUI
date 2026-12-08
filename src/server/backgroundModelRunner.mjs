@@ -43,7 +43,10 @@ export const TASK_CLASSES = Object.freeze({
   "knowledge-capture": Object.freeze({ tier: "nano", contextBudget: 8000, timeoutMs: 90_000, titlePrefix: K }),
   "knowledge-corrections": Object.freeze({ tier: "nano", contextBudget: 8000, timeoutMs: 90_000, titlePrefix: K }),
   // Architect v2 §5.1: one cheap call per finished agent task, reading the user's corrections of it (src/server/agentLearning.mjs).
-  "agent-learning": Object.freeze({ tier: "nano", contextBudget: 8000, timeoutMs: 90_000, titlePrefix: K }),
+  // Its callers (the learning, the check-up's conversation summaries, the tracker's sorter and chaser) all ask for a JSON answer to a prompt and need no tools, so it runs
+  // on the agent that answers the instruction with tools denied (see "knowledge-actions" below). On the primitive's default `title` agent the reply is a thread title:
+  // the sorter's replies were "Tracker sorter tool-call schema triage" and "Triage of ronda repo, file-read and start issues".
+  "agent-learning": Object.freeze({ tier: "nano", contextBudget: 8000, timeoutMs: 90_000, titlePrefix: K, agent: "general", denyTools: true }),
   // Agents Phase 3c: the one-shot scan that lists which commands of a project trigger each autonomy action.
   // `cheapest` orders the band by price (the router's economy ordering) instead of by quality: a plain read-and-list
   // job needs no more than the cheapest model of its band (live: the quality ordering put Opus 5.5 — the top of a

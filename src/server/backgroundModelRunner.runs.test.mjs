@@ -513,17 +513,18 @@ test("only the project-actions scan and the upgrade's test turn ask for the chea
   assert.deepEqual(cheapest, ["knowledge-actions", "upgrade-verify"]);
 });
 
-test("the project-actions scan runs on an agent that answers the instruction, with its tools denied; every other class keeps the primitive's defaults", async () => {
+test("the project-actions scan and the learning class run on an agent that answers the instruction, with tools denied; every other class keeps the primitive's defaults", async () => {
   // opencode's default one-shot agent (`title`) answers every prompt with a thread title, which is no answer to a JSON request.
   const seen = {};
   const oc = { async runEphemeralSession(opts) { seen[opts.title] = opts; return { text: "ok", sid: "s" }; } };
   const deps = { preflight: allow, oc, engineState: fakeEngineState(), resolveModel: async () => OPUS };
   for (const taskClass of Object.keys(TASK_CLASSES).filter((c) => !getTaskClass(c).resolutionOnly && c !== "budget-only")) await runEphemeral({ taskClass, deps });
   for (const [title, opts] of Object.entries(seen)) {
-    if (title === `${KNOWLEDGE_TITLE_PREFIX}knowledge-actions`) assert.deepEqual([opts.agent, opts.denyTools], ["general", true]);
+    if (title === `${KNOWLEDGE_TITLE_PREFIX}knowledge-actions` || title === `${KNOWLEDGE_TITLE_PREFIX}agent-learning`) assert.deepEqual([opts.agent, opts.denyTools], ["general", true], title);
     else assert.deepEqual(["agent" in opts, "denyTools" in opts], [false, false], title);
   }
   assert.ok(seen[`${KNOWLEDGE_TITLE_PREFIX}knowledge-actions`], "the scan class ran");
+  assert.ok(seen[`${KNOWLEDGE_TITLE_PREFIX}agent-learning`], "the learning class ran");
   assert.ok(Object.keys(seen).length > 5);
 });
 
