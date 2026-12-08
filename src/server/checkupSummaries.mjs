@@ -173,11 +173,13 @@ export function buildSummaryPrompt(conversation) {
  * own). `gate` is the check-up's dispatch gate: the runner takes it before every model dispatch (a retry included) and bounds the wait by what is left.
  *
  * @param {Function} runner  `createKnowledgeRunner(...)`
+ * @param {{workType?: string}} [opts]  `workType`: the budget's work type for the call when it is not the learning class's own (the tracker's sorting is continuous work, not batch); the model class stays the learning one
  */
-export function askThroughRunner(runner) {
+export function askThroughRunner(runner, { workType } = {}) {
   return async (prompt, gate) => {
-    const r = await runner({ taskClass: "agent-learning", context: [{ priority: 10, text: prompt }], directory: "~", deps: { dispatchGate: gate } });
-    return r && r.ok !== false ? { ok: true, text: String(r.text ?? "") } : { ok: false, code: String(r?.code ?? "run-failed") };
+    const r = await runner({ taskClass: "agent-learning", ...(workType ? { workType } : {}), context: [{ priority: 10, text: prompt }], directory: "~", deps: { dispatchGate: gate } });
+    if (r && r.ok !== false) return { ok: true, text: String(r.text ?? "") };
+    return { ok: false, code: String(r?.code ?? "run-failed"), ...(r?.reason ? { reason: String(r.reason) } : {}) };
   };
 }
 

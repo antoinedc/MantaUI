@@ -21,6 +21,8 @@ export const CHASES_BEFORE_STUCK = 2;
 export const DAY_MS = 24 * HOUR;
 const BACKOFF_MAX_MS = 10 * 60_000;
 const BATCH_RETRY_MS = 30 * 60_000;
+/** After the background budget says wait, no model call (sorter or chaser) is made for this long; the items stay due. */
+export const BUDGET_RETRY_MS = 5 * 60_000;
 const STALLED_RETRY_MS = 30_000;
 const READ_PAGE = 50;
 
@@ -997,9 +999,18 @@ export function createTrackerEngine({
   const isStale = (e) => e instanceof RequestError && e.code === "STALE";
   const withSeq = (i) => ({ ...i, seq: lastSeq(i.id), due: i.sort_due_at });
 
+  // The background budget said wait (the model was already resolved, so each try costs a router call): one answer pauses every sort and chase call.
+  const budgetPaused = () => (batchBackoff.get("budget") ?? 0) > now();
+  function budgetSaidWait(what, project, answer) {
+    batchBackoff.set("budget", now() + BUDGET_RETRY_MS);
+    log.warn?.(`[tracker] the background budget says wait (${answer.reason ?? "no reason given"}): the ${what} for ${project} is tried again in ${BUDGET_RETRY_MS / 60_000} minutes`);
+  }
+
   async function runSortBatches() {
+    if (budgetPaused()) return 0;
     let ran = 0;
     for (const { project_slug: project } of all("SELECT DISTINCT project_slug FROM item WHERE sort_due_at IS NOT NULL AND state_category IN ('open','active') AND project_slug IS NOT NULL")) {
+      if (budgetPaused()) break; // another project's call was just refused
       const first = get("SELECT MIN(sort_due_at) AS at FROM item WHERE project_slug=? AND sort_due_at IS NOT NULL AND state_category IN ('open','active')", project)?.at;
       if (first == null || first + SORT_DEBOUNCE_MS > now()) continue;
       if ((batchBackoff.get(`sort:${project}`) ?? 0) > now()) continue;
@@ -1024,7 +1035,7 @@ export function createTrackerEngine({
     const prompt = buildSortPrompt({ instructions, labels: labels.map((l) => l.name), owners, items: items.map((i) => ({ ...view(i), number: i.number, filerKind: i.filer_kind, notes: notesOf(i.id) })) });
     const answer = await ask(prompt);
     // the budget says no: nothing is lost, the items stay due and the next pass asks again
-    if (!answer?.ok && answer?.code === "budget") return { waiting: true };
+    if (!answer?.ok && answer?.code === "budget") { budgetSaidWait("sort batch", project, answer); return { waiting: true }; }
     const parsed = answer?.ok ? parseBatchReply("sort", answer.text) : { ok: false, why: `the call failed (${answer?.code ?? "no answer"})` };
     if (!parsed.ok) {
       log.warn?.(`[tracker] the sort batch for ${project} was discarded: ${parsed.why}`);
@@ -1092,9 +1103,11 @@ export function createTrackerEngine({
   }
 
   async function runChaseBatches() {
+    if (budgetPaused()) return 0;
     let ran = 0;
     const projects = [...new Set(chaseCandidates().map((i) => i.project_slug))];
     for (const project of projects) {
+      if (budgetPaused()) break; // another project's call was just refused
       if ((batchBackoff.get(`chase:${project}`) ?? 0) > now()) continue;
       const slug = dutyAgent(project, "chase");
       const candidates = chaseCandidates(project).map(withSeq);
@@ -1120,7 +1133,7 @@ export function createTrackerEngine({
     let instructions = "";
     try { instructions = await instructionsFor("chase", project, slug); } catch (e) { log.warn?.(`[tracker] couldn't read the chaser's instructions: ${e?.message ?? e}`); }
     const answer = await ask(buildChasePrompt({ instructions, labels: labels.map((l) => l.name), items: items.map((i) => ({ ...view(i), number: i.number, filerKind: i.filer_kind, notes: notesOf(i.id), idleSince: day(i.updated_at) })) }));
-    if (!answer?.ok && answer?.code === "budget") return { waiting: true };
+    if (!answer?.ok && answer?.code === "budget") { budgetSaidWait("chase batch", project, answer); return { waiting: true }; }
     const parsed = answer?.ok ? parseBatchReply("chase", answer.text) : { ok: false, why: `the call failed (${answer?.code ?? "no answer"})` };
     if (!parsed.ok) {
       log.warn?.(`[tracker] the chase batch for ${project} was discarded: ${parsed.why}`);

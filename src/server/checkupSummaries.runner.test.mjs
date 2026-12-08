@@ -64,6 +64,16 @@ test("askThroughRunner runs the budgeted learning class and hands the runner the
   assert.deepEqual(await askThroughRunner(async () => ({ ok: false, code: "budget" }))("p", gate), { ok: false, code: "budget" });
 });
 
+test("askThroughRunner with a work type books the call under it, keeps the learning model class, and tells the budget's reason; without one it is unchanged", async () => {
+  let got = null;
+  const ask = askThroughRunner(async (args) => ((got = args), { ok: false, code: "budget", reason: "window-busy" }), { workType: "tracker-triage" });
+  assert.deepEqual(await ask("p"), { ok: false, code: "budget", reason: "window-busy" });
+  assert.equal(got.workType, "tracker-triage");
+  assert.equal(got.taskClass, "agent-learning");
+  await askThroughRunner(async (args) => ((got = args), { ok: true, text: "x" }))("p");
+  assert.equal("workType" in got, false, "the check-up's calls stay on their own class's work type");
+});
+
 test(`the ${CALLS_MAX} calls are counted at the model, retries included: a first answer that fails and is asked again costs two`, async () => {
   // every first attempt of a conversation comes back empty (the runner's one tier-escalation retry), the second answers
   const pending = new Set();

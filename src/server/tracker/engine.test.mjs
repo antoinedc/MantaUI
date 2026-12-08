@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequestStore } from "../requests/store.mjs";
-import { ACTIVE_MS, DAY_MS as DAY, FILE_CAP_PER_PROJECT_DAY, HOUR, SORT_DEBOUNCE_MS, UNSORTED_MS, createTrackerEngine } from "./engine.mjs";
+import { ACTIVE_MS, BUDGET_RETRY_MS, DAY_MS as DAY, FILE_CAP_PER_PROJECT_DAY, HOUR, SORT_DEBOUNCE_MS, UNSORTED_MS, createTrackerEngine } from "./engine.mjs";
 import { parseSetup } from "./setup.mjs";
 
 const T0 = 1_800_000_000_000;
@@ -408,6 +408,7 @@ test("stalled items are chased as one batch per project; a budget refusal leaves
   await w.engine.tick();
   assert.equal(w.asks.length, 1, "one call for all three");
   assert.equal(events(w, ids[0], "chased").length, 0, "the budget said wait: nothing was counted");
+  w.now += BUDGET_RETRY_MS; // the budget's back-off is over
   w.askResult = (prompt) => ({ ok: true, text: JSON.stringify([{ item: 1, comment: "Is this still going?" }]) });
   await w.engine.tick();
   assert.equal(w.asks.length, 2);
@@ -425,6 +426,30 @@ test("stalled items are chased as one batch per project; a budget refusal leaves
     assert.equal(w.engine.item(id).held.reason, "stuck");
     assert.match(w.engine.item(id).held.text, /has been stuck since 20/);
   }
+});
+
+test("when the budget says wait, no model call is made again for BUDGET_RETRY_MS, for the sorter and the chaser alike, and the reason is logged once", async (t) => {
+  const w = world(t);
+  const [a, b] = [await idOf(w, "Alpha"), await idOf(w, "Beta")];
+  await w.engine.set(you, { item: b, priority: "normal" });
+  await w.engine.label(you, { item: b, add: ["L1"], note: "n" });
+  await w.engine.dispatchDue();
+  w.now += ACTIVE_MS + SORT_DEBOUNCE_MS + 1; // the sorter's pause is over and the working item has stalled: both are due
+  w.askResult = () => ({ ok: false, code: "budget", reason: "window-busy" });
+  await w.engine.tick();
+  assert.equal(w.asks.length, 1, "the first refusal ends the pass: neither the sorter nor the chaser asks again");
+  assert.equal(w.warnings.filter((m) => /window-busy/.test(m)).length, 1, "the budget's reason is in the log");
+  for (const gap of [31_000, 60_000, 3 * 60_000]) { // 4 min 31 s in all: still inside the back-off
+    w.now += gap;
+    await w.engine.tick();
+  }
+  assert.equal(w.asks.length, 1, "the 30 s retry timer ticks but asks nothing while the budget is backing off");
+  assert.ok(sql(w, "SELECT sort_due_at FROM item WHERE id=?", a).sort_due_at, "the item is still due");
+  w.now += BUDGET_RETRY_MS;
+  w.askResult = () => ({ ok: true, text: JSON.stringify([{ item: 1, priority: "high" }]) });
+  await w.engine.tick();
+  assert.ok(w.asks.length >= 2, "asked again once the back-off is over");
+  assert.equal(w.engine.item(a).priority, "high");
 });
 
 test("a low-priority item's deadline wakes nothing", async (t) => {
@@ -450,7 +475,7 @@ test("the sorter is one call per project after a 10 minute pause; one bad choice
   assert.equal(w.asks.length, 1);
   assert.equal(w.engine.item(a).priority, null);
   assert.ok(sql(w, "SELECT sort_due_at FROM item WHERE id=?", a).sort_due_at, "still due");
-  w.now += 31_000;
+  w.now += BUDGET_RETRY_MS;
   w.askResult = () => ({ ok: true, text: "```json\n" + JSON.stringify([
     { item: 1, priority: "high", owner: "h1", labels: ["L2"] },
     { item: 2, priority: "normal", labels: ["a label that is not in the list"] },

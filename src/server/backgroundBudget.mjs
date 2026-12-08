@@ -69,6 +69,8 @@ export const WORK_CLASS = Object.freeze({
   "knowledge-trial": CLASS.BATCH,
   // an Architect's trial run of a drafted agent: asked for by a person's request, so it is not deferred to a quiet moment
   "agent-trial": CLASS.CONTINUOUS,
+  // the work-item tracker's sorting of new items and chasing of stalled ones: event-driven and time-sensitive, so never held for a quiet moment or batch's share
+  "tracker-triage": CLASS.CONTINUOUS,
 });
 export const WORK_TYPES = Object.freeze(Object.keys(WORK_CLASS));
 /** Router band that prices a model with no price of its own (§5.5). */
@@ -80,6 +82,7 @@ export const WORK_BANDS = Object.freeze({
   "knowledge-tidy": "fast",
   "knowledge-trial": "balanced",
   "agent-trial": "balanced",
+  "tracker-triage": "fast",
   "curator-notes": "balanced",
   "curator-rules": "deep",
   "curator-skills": "deep",

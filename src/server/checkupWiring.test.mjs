@@ -51,6 +51,10 @@ function callArgument(name) {
   return arg;
 }
 
+test("the tracker's sorter and chaser ask on the continuous tracker-triage work type, not on the batch learning one", () => {
+  assert.match(index, /const trackerAsk = askThroughRunner\(knowledgeRunner, \{ workType: "tracker-triage" \}\)/);
+});
+
 test("the agents engine is given the conversation summariser, built over the secret scanner and the budgeted agent-learning class", () => {
   const engine = callArgument("createAgentsEngine");
   assert.ok(engine, "createAgentsEngine({ … }) must exist in index.mjs");
