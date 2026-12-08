@@ -233,6 +233,11 @@ export async function submitPairingCode(code: string): Promise<ClaimOutcome> {
  * is generous for a ~100ms direct round-trip while still bounding the worst
  * case.
  */
+// One prompt send attempt, request through reply body. The box answers once the
+// message is accepted; a longer silence is a stalled connection, which the
+// composer retries (same message id) instead of hanging on "sending".
+const PROMPT_ATTEMPT_TIMEOUT_MS = 20000;
+
 async function fetchWithTimeout(
   url: string,
   init: RequestInit,
@@ -286,6 +291,11 @@ async function rpcInner<T>(
   channel: string,
   args: unknown[],
   timeoutMs: number | undefined,
+  // `wholeReply`: for a call the caller retries (the composer's prompt). The
+  // deadline then covers reading the reply body too, and an unreadable body on a
+  // 200 is a FAILURE — resolving `undefined` would read as "sent" when the
+  // connection was reset mid-reply and the box's answer is unknown.
+  wholeReply = false,
 ): Promise<T> {
   // BET-187: track timing so we can ship one structured warn event when an
   // RPC call exceeds the 1s slow-call threshold. The instrumentation lives
@@ -298,11 +308,14 @@ async function rpcInner<T>(
     method: "POST",
     headers: authHeaders(clientToken(), { "content-type": "application/json" }),
     body: JSON.stringify({ args }),
+    // Native deadline: unlike fetchWithTimeout's timer it keeps running through
+    // the body read, and it rejects with a `TimeoutError`.
+    ...(wholeReply && timeoutMs != null ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
   };
   let res: Response;
   try {
     res =
-      timeoutMs != null
+      timeoutMs != null && !wholeReply
         ? await fetchWithTimeout(url, init, timeoutMs)
         : await fetch(url, init);
   } catch (err) {
@@ -315,14 +328,26 @@ async function rpcInner<T>(
   // "HTTP 401" toast.
   if (res.status === 401) throw new AuthRequiredError();
   let json: { result?: unknown; error?: string; upgrade?: boolean } = {};
-  try { json = await res.json(); } catch { /* non-JSON body (proxy/HTML error) */ }
+  try {
+    json = await res.json();
+  } catch (err) {
+    if (wholeReply && res.ok) {
+      ship("error", "rpc failed", { channel, ms: Date.now() - t0, error: String(err) });
+      throw err instanceof Error && err.name === "TimeoutError"
+        ? err
+        : new Error(`connection lost while reading the reply: ${(err as Error)?.message ?? err}`);
+    }
+    /* non-JSON body (proxy/HTML error) */
+  }
   // K3: a box in upgrade mode answers every data route `503 {upgrade:true}`.
   // Tell the upgrade gate so the user lands on the progress screen instead of an
   // app full of unexplained errors. The call still rejects as before.
   if (res.status === 503 && json.upgrade === true) noteBoxUpgrading();
   if (!res.ok || json.error) {
     ship("error", "rpc failed", { channel, ms, error: json.error ?? `HTTP ${res.status}` });
-    throw new Error(json.error ?? `HTTP ${res.status}`);
+    // The status travels with the error so a caller can tell a gateway failure
+    // (502/503/504) from a refusal even when the body is JSON.
+    throw Object.assign(new Error(json.error ?? `HTTP ${res.status}`), { status: res.status });
   }
   if (ms > 1000) ship("warn", "rpc slow", { channel, ms });
   return json.result as T;
@@ -1150,12 +1175,20 @@ export const httpApi: Api = {
    *   ipcRenderer.invoke(IPC.opencodePrompt, { sessionId, text, model, attachments, mentions })
    * We mirror that packing exactly.
    */
-  opencodePrompt: (sessionId, text, model, attachments, mentions, agent, opts) =>
-    rpc(IPC.opencodePrompt, {
+  // Only a send with a stable `messageID` (the composer's, retried by
+  // sendWithRetry) gets the attempt deadline and the strict reply check: a retry
+  // is safe there because the box de-duplicates on the id. Every other caller
+  // (Build here, plan feedback, the first prompt of a new project) has no id, so
+  // a client-side timeout would report a failure for a prompt the box still
+  // accepts — and a resubmission could run it twice. Those wait as before.
+  opencodePrompt: (sessionId, text, model, attachments, mentions, agent, opts) => {
+    const retried = Boolean(opts?.messageID);
+    return rpcInner(IPC.opencodePrompt, [{
       sessionId, text, model, attachments, mentions, agent, delivery: opts?.delivery,
       ...(opts?.messageID ? { messageID: opts.messageID } : {}),
       ...(opts?.appGenerated === true ? { appGenerated: true } : {}),
-    }),
+    }], retried ? PROMPT_ATTEMPT_TIMEOUT_MS : undefined, retried);
+  },
 
   opencodeAbort: (sessionId) => rpc(IPC.opencodeAbort, sessionId),
   opencodeInbox: (sessionId) => rpc(IPC.opencodeInbox, sessionId),

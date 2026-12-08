@@ -123,6 +123,7 @@ import { UPDATE_BOX_NOTE_TEXT } from "./components/UpdateBoxNote";
 import type { RowLocation } from "./toolActivity";
 import type { OpencodeInboxItem, ScheduledJob, VoiceNoteRecord } from "../shared/types";
 import { planBusySend, shouldClearDraft } from "./inboxState";
+import { sendWithRetry, transientSendFailureCopy } from "./sendRetry";
 import { pickAgentDispatch } from "./agentDispatch";
 import { usePackageAgents } from "./packageAgents";
 import { useAgentConversation } from "./useAgentConversation";
@@ -1709,7 +1710,9 @@ export function ChatPanel({
             delivery,
           });
         } else {
-          await window.api.opencodePrompt(
+          // Same `messageID` on every attempt: a retry after a request that did
+          // reach the box never makes a second message (see sendRetry.ts).
+          await sendWithRetry(() => window.api.opencodePrompt(
             sessionId,
             text,
             undefined,
@@ -1717,7 +1720,7 @@ export function ChatPanel({
             resolvedMentions.length > 0 ? resolvedMentions : undefined,
             undefined,
             { delivery, messageID: rowId },
-          );
+          ));
         }
         // Accepted. The row stays (now settled) until the box's list shows the
         // message, or briefly if it was delivered before ever being listed.
@@ -1734,11 +1737,14 @@ export function ChatPanel({
         // (if the user hasn't started a new one) with its attachments.
         setLocalPending((prev) => prev.filter((l) => l.id !== rowId));
         if (sentAttachments.length > 0) setAttachments((prev) => [...sentAttachments, ...prev]);
-        if (clearedDraft && draft !== null && (inputRef.current?.value ?? "") === "") {
+        const restored = clearedDraft && draft !== null && (inputRef.current?.value ?? "") === "";
+        if (restored) {
           setInput(draft);
           setAgentMentions(sentMentions);
         }
-        setSendError((posting ? uncertainChatSendCopy(e) : null) ?? `Couldn't send the message: ${String((e as Error)?.message ?? e)}`);
+        setSendError(
+          (posting ? uncertainChatSendCopy(e) ?? transientSendFailureCopy(e, restored) : null) ?? `Couldn't send the message: ${String((e as Error)?.message ?? e)}`,
+        );
       }
     };
     const run = busyChainRef.current.then(send);
@@ -2116,7 +2122,9 @@ export function ChatPanel({
         // Resolve agent mentions to {value, start, end} offsets against the
         // text actually being submitted.
         const resolvedMentions = resolveAgentMentions(text, agentMentions);
-        await window.api.opencodePrompt(
+        // Same `messageID` on every attempt: a retry after a request that did
+        // reach the box never makes a second message (see sendRetry.ts).
+        await sendWithRetry(() => window.api.opencodePrompt(
           sessionId,
           text,
           sendModel ?? undefined,
@@ -2124,12 +2132,21 @@ export function ChatPanel({
           resolvedMentions.length > 0 ? resolvedMentions : undefined,
           planAgent,
           { messageID: optimisticUserId },
-        );
+        ));
       }
       setAttachments([]);
       setAgentMentions([]);
     } catch (e) {
-      setSendError(uncertainChatSendCopy(e) ?? String((e as Error)?.message ?? e));
+      // The composer was cleared above: put the message back unless the user has
+      // already started a new one. Attachments were never cleared (only a
+      // success clears them), so they are still on the composer.
+      // (A fast failure can land before the clear has rendered, so the box still
+      // showing the sent text counts as "nothing newer typed".)
+      const sentText = textOverride ?? input;
+      const shown = inputRef.current?.value ?? "";
+      const restored = shown === "" || shown === sentText;
+      if (restored) setInput(sentText);
+      setSendError(uncertainChatSendCopy(e) ?? transientSendFailureCopy(e, restored) ?? String((e as Error)?.message ?? e));
       setRunning(false);
       // Strip the optimistic user entry so the transcript doesn't show a
       // message that never reached the server.
