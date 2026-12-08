@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import { RequestError } from "../requests/errors.mjs";
 import { can, WHY_NOT } from "./rights.mjs";
 import { EMPTY_SETUP } from "./setup.mjs";
-import { ASK_REASONS, BATCH_MAX, MODEL_ASK_REASONS, PRIORITIES, buildChasePrompt, buildSortPrompt, parseBatchReply } from "./batch.mjs";
+import { ASK_REASONS, BATCH_MAX, MODEL_ASK_REASONS, PRIORITIES, buildChasePrompt, buildSortPrompt, parseBatchReply, replyExcerpt } from "./batch.mjs";
 
 export const HOUR = 3_600_000;
 export const ACTIVE_MS = 24 * HOUR;
@@ -1038,7 +1038,7 @@ export function createTrackerEngine({
     if (!answer?.ok && answer?.code === "budget") { budgetSaidWait("sort batch", project, answer); return { waiting: true }; }
     const parsed = answer?.ok ? parseBatchReply("sort", answer.text) : { ok: false, why: `the call failed (${answer?.code ?? "no answer"})` };
     if (!parsed.ok) {
-      log.warn?.(`[tracker] the sort batch for ${project} was discarded: ${parsed.why}`);
+      log.warn?.(`[tracker] the sort batch for ${project} was discarded: ${parsed.why}${answer?.ok ? ` (reply began: ${replyExcerpt(answer.text)})` : ""}`);
       batchBackoff.set(`sort:${project}`, now() + BATCH_RETRY_MS);
       return { waiting: true };
     }
@@ -1136,7 +1136,7 @@ export function createTrackerEngine({
     if (!answer?.ok && answer?.code === "budget") { budgetSaidWait("chase batch", project, answer); return { waiting: true }; }
     const parsed = answer?.ok ? parseBatchReply("chase", answer.text) : { ok: false, why: `the call failed (${answer?.code ?? "no answer"})` };
     if (!parsed.ok) {
-      log.warn?.(`[tracker] the chase batch for ${project} was discarded: ${parsed.why}`);
+      log.warn?.(`[tracker] the chase batch for ${project} was discarded: ${parsed.why}${answer?.ok ? ` (reply began: ${replyExcerpt(answer.text)})` : ""}`);
       batchBackoff.set(`chase:${project}`, now() + BATCH_RETRY_MS);
       return { waiting: true };
     }
