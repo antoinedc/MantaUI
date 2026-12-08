@@ -638,6 +638,29 @@ test("sendPrompt registers its id as ours BEFORE the POST; a definitive 4xx drop
   assert.equal(c.isOurPromptId("ses_a", "msg_5xx"), true, "a 5xx might have been accepted");
 });
 
+test("sendPrompt: a retry after a connection reset that DID reach opencode re-posts the same id, so opencode keeps ONE message", async () => {
+  // opencode answers a repeated prompt id with the original message (docs/opencode-v2/spikes/round1-b.md B2).
+  const stored = new Map();
+  let posts = 0;
+  await withV2(
+    {
+      "GET /api/session/ses_a": { data: SESSION() },
+      "POST /api/session/ses_a/prompt": (call) => {
+        posts += 1;
+        if (!stored.has(call.body.id)) stored.set(call.body.id, call.body.text);
+        if (posts === 1) throw new Error("read ECONNRESET"); // accepted, but the answer never came back
+        return { data: {} };
+      },
+    },
+    async () => {
+      await assert.rejects(sendPrompt({ sessionId: "ses_a", text: "hello", messageID: "msg_client" }), /ECONNRESET/);
+      await sendPrompt({ sessionId: "ses_a", text: "hello", messageID: "msg_client" });
+    },
+  );
+  assert.equal(posts, 2);
+  assert.deepEqual([...stored], [["msg_client", "hello"]]);
+});
+
 test("sendPrompt: attachments → files, mentions → agents, messageID → id, delivery passed through", async () => {
   const calls = await withV2(
     { "GET /api/session/ses_a": { data: SESSION() }, "POST /api/session/ses_a/prompt": { data: {} } },
