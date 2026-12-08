@@ -20,9 +20,16 @@ The facts (schema 3, `store.mjs`):
 **A code version is a pinned commit, not a copy of the files** (`snapshots.mjs`). Recording one adds a ref `refs/manta/snapshots/<hash>` in the
 source repository, so the commit outlives the job's worktree and branch; nothing is copied. Work that starts from a code version gets a
 temporary worktree under `<snapshots root>/checkouts/` (`prepare`), removed when that job ends or its launch never started (`maintain`, run at
-boot and with the reconcile poller). Boot also runs a one-time migration (marker `migration/snapshot-pins` in the delivery journal) that pins and
-removes the older full checkouts. A pin is dropped 90 days after the work that made it ended, once no operation of its request is still going;
-the receipt stays, marked `pruned`.
+boot and with the reconcile poller). The ended job's chat stays usable, so before its checkout is removed the session is moved to the folder the
+job started from and the removal waits until the session reports it is there; if that fails the checkout stays and the next pass retries. A launch
+that names a code version that is no longer available is refused with the reason; it is never started untracked.
+Boot also runs a one-time migration (marker `migration/snapshot-pins` in the delivery journal) that pins and removes the older full checkouts, only
+those it can prove lose nothing: a linked worktree a receipt names, physically inside the snapshot root, idle, on the recorded commit, with no
+modified, untracked or ignored file, in a repository that holds its objects itself (no alternates, no partial clone); removal is git's own
+non-forced `worktree remove`. Everything else stays and is logged. A pin is dropped 90 days after the work that made it ended, once no
+operation of its request is still going and the request is known (an operation still waiting to bind counts as going for every request); a
+repository that can't be opened keeps its pins untouched; the receipt is marked `pruned` only after the ref is confirmed gone. The decision and
+the mark that stops new launches from using the pin are one synchronous step, so a launch is either reserved first (the pin stays) or refused.
 
 `request_report` (`delivery.report`, `POST /api/requests/report`, class 2) works for tracked work about its own request and for Manta's lead
 (any tracked conversation it leads) naming a request by id. It stores the words and label as given and two facts the box computes at that

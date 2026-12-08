@@ -2,6 +2,8 @@
 // store remains the sole owner of its tables. No network/git I/O in a txn.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { DatabaseSync } from "node:sqlite";
+import { stat } from "node:fs/promises";
+import { resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { statePath } from "../../shared/paths.mjs";
 import { RequestError, refuse, requireObject } from "./errors.mjs";
@@ -60,8 +62,13 @@ export function createDeliveryJournal(store, path = statePath("requests", "state
     },
     rows(kind) { return open().prepare("SELECT data FROM request_delivery WHERE kind=? ORDER BY rowid").all(kind).map((r) => JSON.parse(r.data)); },
     entries(kind) { return open().prepare("SELECT id,data FROM request_delivery WHERE kind=? ORDER BY rowid").all(kind).map((r) => ({ id: r.id, data: JSON.parse(r.data) })); },
-    /** True when no operation of the request is still going (prepared, launching, started, unknown or waiting to bind). */
-    requestSettled(requestId) { return !open().prepare("SELECT 1 FROM operation WHERE request_id=? AND status NOT IN ('terminal','never_started') LIMIT 1").get(requestId); },
+    /** True when no operation of the request is still going (prepared, launching, started, unknown or waiting to bind). An operation still
+     * waiting to bind has no request yet, so it could end up on any: while one exists no request can be shown to be settled. */
+    requestSettled(requestId) {
+      const d = open();
+      return !d.prepare("SELECT 1 FROM operation WHERE request_id=? AND status NOT IN ('terminal','never_started') LIMIT 1").get(requestId)
+        && !d.prepare("SELECT 1 FROM operation WHERE request_id IS NULL AND status='pending_binding' LIMIT 1").get();
+    },
     transaction(fn) { const d = open(); d.exec("BEGIN IMMEDIATE"); try { const out = fn(); d.exec("COMMIT"); return out; } catch (e) { d.exec("ROLLBACK"); throw e; } },
     rebindExecution(attemptId, predecessor, successor) {
       const d = open(); d.exec("BEGIN IMMEDIATE");
@@ -105,7 +112,7 @@ export function createDeliveryJournal(store, path = statePath("requests", "state
   };
 }
 
-export function createRequestDelivery({ store, path, listMessages, readJobs, readChild, readPrompt, repositoryOf, isLed = async () => false, snapshots: suppliedSnapshots, snapshotRoot, now = Date.now, warn = console.warn }) {
+export function createRequestDelivery({ store, path, listMessages, readJobs, readChild, readPrompt, repositoryOf, moveSession, moveWait = {}, isLed = async () => false, snapshots: suppliedSnapshots, snapshotRoot, now = Date.now, warn = console.warn }) {
   const journal = createDeliveryJournal(store, path);
   const snapshots = suppliedSnapshots ?? createSnapshots({ root: snapshotRoot, journal, now, warn });
   const owners = new Set();
@@ -165,10 +172,12 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     if (op.status !== "prepared") return unknown(op);
     const acceptedInput = rec.acceptedInput ?? rec.input;
     owners.add(op.operationId);
+    let namesVersion = false;
     try {
       const evidence = inputsFor(op, acceptedInput);
       // A launch that names a code version starts from exactly that version, in a fresh checkout prepared BEFORE it starts.
       const codeVersion = evidence.find((e) => e.kind === "code-version");
+      namesVersion = !!codeVersion;
       const checkout = codeVersion ? await snapshots.prepare({ operation: op, revision: codeVersion, input: rec.input }) : null;
       if (codeVersion && !checkout) refuse("unavailable", "The code version's checkout could not be prepared", 503);
       // `abandonLaunch`: the launch took back everything it made before any child session existed, so nothing started. `tracking` says
@@ -214,9 +223,11 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
       }
       if (op.status === "prepared") {
         store.transitionOperation(op.operationId, "never_started");
-        // Nothing was launched yet: the tracked preparation failed, so the work starts untracked instead of being refused.
-        if (fallback) return await settleUntracked(rec, fallback, `the tracked launch couldn't be prepared (${e?.message ?? "error"})`); // awaited: `finally` must not release the operation while the fallback runs
-        const reply = { ok: false, code: e.code ?? "unavailable", error: e instanceof RequestError ? e.message : "The request input couldn't be prepared; continue in chat", operationId: op.operationId, launchState: "never_started" };
+        // Nothing was launched yet: the tracked preparation failed, so the work starts untracked instead of being refused. Not a launch that
+        // names a code version: untracked it would start from somewhere else, so it is refused with the reason instead.
+        if (fallback && !namesVersion) return await settleUntracked(rec, fallback, `the tracked launch couldn't be prepared (${e?.message ?? "error"})`); // awaited: `finally` must not release the operation while the fallback runs
+        const why = namesVersion ? `The code version this launch names isn't available (${String(e?.message ?? e).split("\n")[0].slice(0, 160)}); nothing was started` : "The request input couldn't be prepared; continue in chat";
+        const reply = { ok: false, code: e.code ?? "unavailable", error: e instanceof RequestError ? e.message : why, operationId: op.operationId, launchState: "never_started" };
         journal.put("dispatch", rec.key, { ...rec, reply });
         return reply;
       }
@@ -349,7 +360,7 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     const repo = await validateDirectory(job.parentDirectory, t);
     const named = job.requestCheckout ?? job.requestReviewCheckout; // the older name of the same persisted field
     if (named && before.treeSha !== named.treeSha) refuse("changed", "The job checkout differs from its input revision", 409);
-    journal.put("job", job.id, { jobId: job.id, childSessionId: job.childSessionID, tracking: t, repo, before, directory: job.executionDirectory, at: now() });
+    journal.put("job", job.id, { jobId: job.id, childSessionId: job.childSessionID, tracking: t, repo, before, directory: job.executionDirectory, parentDirectory: job.parentDirectory, at: now() });
     journal.put("session-binding", job.childSessionID, { jobId: job.id, attemptId: t.attemptId, operationId: t.operationId });
   }
   // Where the work starts from. A folder with no commit (no repository, or none yet) has no start to compare with: the work began with
@@ -450,7 +461,7 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     // The commit stays pinned; the temporary checkout this job may have started from is not needed once it ends. A failure here only leaves
     // the checkout for the next maintenance pass (`maintain`), which retries it.
     const named = job.requestCheckout ?? job.requestReviewCheckout;
-    if (named?.directory) await snapshots.releaseDirectory?.(named.directory).catch((e) => warn("[requests] couldn't remove a finished job's checkout:", e?.message));
+    if (named?.directory) await releaseCheckout(named.directory, job.id, job.parentDirectory).catch((e) => warn("[requests] couldn't remove a finished job's checkout:", e?.message));
     onChanged(t.request);
   }
   // A reservation that provably never created a session (no job was ever bound to it): its operation never started. Idempotent.
@@ -482,6 +493,35 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     }
     return out.sort((a, b) => b.at - a.at);
   }
+  // The ended job's chat stays usable (a follow-up, a continuation), so it must not be left in a checkout that is about to be deleted: the
+  // session moves to the project folder the job was started from (checked again to be the request's project) and the checkout goes only once
+  // the session reports it is there. Anything that fails leaves the checkout in place; the next maintenance pass tries again.
+  async function rehome(jobId, checkoutDirectory, parentHint) {
+    const rec = journal.get("job", jobId);
+    if (!rec) return; // no launch was ever bound: no session was made
+    const session = await readChild?.(rec.childSessionId);
+    if (session?.state === "missing") return;
+    if (session?.state !== "found") throw new Error("couldn't read the job's session");
+    const inside = (d) => typeof d === "string" && (d === checkoutDirectory || d.startsWith(`${checkoutDirectory}/`));
+    if (!inside(session.session?.directory)) return; // already somewhere else
+    const parent = parentHint ?? rec.parentDirectory ?? (await readJobs?.())?.find((j) => j.id === jobId)?.parentDirectory;
+    if (!parent) throw new Error("the folder the job started from isn't known");
+    await validateDirectory(parent, rec.tracking);
+    if (!(await stat(parent)).isDirectory()) throw new Error("the folder the job started from is gone");
+    if (!moveSession) throw new Error("can't move the job's session off its checkout");
+    await moveSession(rec.childSessionId, parent);
+    const { attempts = 50, intervalMs = 200 } = moveWait;
+    for (let i = 0; i < attempts; i++) {
+      const now2 = await readChild(rec.childSessionId);
+      if (now2?.state === "found" && now2.session?.directory === parent) return;
+      if (i < attempts - 1) await new Promise((r) => setTimeout(r, intervalMs));
+    }
+    throw new Error("the job's session didn't move off its checkout");
+  }
+  async function releaseCheckout(directory, jobId, parentHint) {
+    if (jobId) await rehome(jobId, resolve(directory), parentHint);
+    return snapshots.releaseDirectory?.(directory);
+  }
   // Housekeeping for saved code versions, safe to run as often as the reconcile poller does: a checkout is removed once the work that
   // needed it is over (a launch that never started, or a job that ended), the one-time migration of older snapshot directories finishes
   // (it is skipped once done), and refs of long-finished requests are pruned at most every 6 hours.
@@ -496,7 +536,10 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     if (!snapshots.migrateLegacy) return Promise.resolve();
     maintaining ??= (async () => {
       const finished = (id) => checkoutFinished(id).catch(() => false);
-      await snapshots.releaseFinished({ finished });
+      await snapshots.releaseFinished({ finished, release: async (operationId, directory) => {
+        const jobId = store.resolvePending(operationId).jobId;
+        await releaseCheckout(directory, jobId);
+      } });
       await snapshots.migrateLegacy({ finished });
       if (now() - lastPrune >= PRUNE_EVERY_MS) { await snapshots.prune({ settled: (id) => journal.requestSettled(id) }); lastPrune = now(); }
     })().finally(() => { maintaining = null; });
