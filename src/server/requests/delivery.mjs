@@ -523,8 +523,8 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     return snapshots.releaseDirectory?.(directory);
   }
   // Housekeeping for saved code versions, safe to run as often as the reconcile poller does: a checkout is removed once the work that
-  // needed it is over (a launch that never started, or a job that ended), the one-time migration of older snapshot directories finishes
-  // (it is skipped once done), and refs of long-finished requests are pruned at most every 6 hours.
+  // needed it is over (a launch that never started, or a job that ended), and refs of long-finished requests are pruned at most every 6 hours.
+  // Older snapshot directories (receipts with no ref) are left exactly where they are.
   let maintaining = null, lastPrune = 0;
   const PRUNE_EVERY_MS = 6 * 60 * 60 * 1000;
   async function checkoutFinished(operationId) {
@@ -533,14 +533,13 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     return !!op.jobId && !!journal.get("terminal", op.jobId)?.complete;
   }
   function maintain() {
-    if (!snapshots.migrateLegacy) return Promise.resolve();
+    if (!snapshots.releaseFinished) return Promise.resolve();
     maintaining ??= (async () => {
       const finished = (id) => checkoutFinished(id).catch(() => false);
       await snapshots.releaseFinished({ finished, release: async (operationId, directory) => {
         const jobId = store.resolvePending(operationId).jobId;
         await releaseCheckout(directory, jobId);
       } });
-      await snapshots.migrateLegacy({ finished });
       if (now() - lastPrune >= PRUNE_EVERY_MS) { await snapshots.prune({ settled: (id) => journal.requestSettled(id) }); lastPrune = now(); }
     })().finally(() => { maintaining = null; });
     return maintaining;

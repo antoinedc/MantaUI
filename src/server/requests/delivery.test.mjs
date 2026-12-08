@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { createRequestStore } from "./store.mjs";
 import { createRequestDelivery, currentRequestLaunch, currentUntrackedLaunch } from "./delivery.mjs";
 import { git } from "./snapshots.mjs";
-import { writeFile, symlink, stat } from "node:fs/promises";
+import { writeFile, readFile, symlink, stat } from "node:fs/promises";
 
 async function world(t, extra = {}) {
   const root = await mkdtemp(join(tmpdir(), "request-delivery-"));
@@ -923,6 +923,27 @@ test("a launch naming a pruned code version is refused with the reason; it never
   assert.equal(result.launchState, "never_started");
   assert.match(result.error, /code version.*pruned/i);
   assert.equal(call.seen.launched, undefined, "nothing was launched, tracked or not");
+});
+
+test("boot and the housekeeping pass leave an older snapshot directory exactly where it is, and its receipt keeps working", async (t) => {
+  const w = await world(t);
+  const dir = await repo(w, "project");
+  const legacyDir = join(w.root, "snapshots", "legacy-old");
+  await mkdir(join(w.root, "snapshots"), { recursive: true });
+  await git(dir, ["worktree", "add", "-q", "--detach", legacyDir, "HEAD"]);
+  await writeFile(join(legacyDir, "scratch.txt"), "work in a directory that doubled as a session folder");
+  const receipt = { commitSha: await git(legacyDir, ["rev-parse", "HEAD"]), treeSha: await git(legacyDir, ["rev-parse", "HEAD^{tree}"]), dirty: false, snapshotReceiptId: "snapshot_legacy-old", directory: legacyDir };
+  w.delivery.journal.put("snapshot", "legacy-old", receipt);
+  w.delivery.journal.put("job", "legacy-old", { tracking: { request: { requestId: "r-done" } } });
+  w.delivery.journal.put("terminal", "legacy-old", { at: 1, complete: true });
+  const before = { head: await git(legacyDir, ["rev-parse", "HEAD"]), status: await git(legacyDir, ["status", "--porcelain", "--untracked-files=all"]), worktrees: await git(dir, ["worktree", "list", "--porcelain"]) };
+  await w.delivery.maintain();
+  await w.delivery.maintain();
+  assert.equal(await readFile(join(legacyDir, "scratch.txt"), "utf8"), "work in a directory that doubled as a session folder");
+  assert.deepEqual({ head: await git(legacyDir, ["rev-parse", "HEAD"]), status: await git(legacyDir, ["status", "--porcelain", "--untracked-files=all"]), worktrees: await git(dir, ["worktree", "list", "--porcelain"]) }, before);
+  assert.deepEqual(w.delivery.journal.get("snapshot", "legacy-old"), receipt, "the receipt still names its directory");
+  assert.equal(w.delivery.journal.get("migration", "snapshot-pins"), null, "nothing recorded a migration");
+  assert.equal(await git(dir, ["for-each-ref", "refs/manta/snapshots/"]), "", "and nothing was pinned for it");
 });
 
 test("while an operation is still waiting to bind to a request, no request counts as settled and nothing is pruned", async (t) => {

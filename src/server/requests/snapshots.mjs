@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdir, lstat, readdir, realpath, rm, unlink } from "node:fs/promises";
-import { join, resolve, dirname, basename } from "node:path";
+import { mkdir, lstat, rm, unlink } from "node:fs/promises";
+import { join, resolve, dirname } from "node:path";
 import { createHash } from "node:crypto";
 import { statePath } from "../../shared/paths.mjs";
 
@@ -39,7 +39,8 @@ export async function repositoryOf(directory) {
  * when a caller needs files on disk — checks it out into a temporary worktree that is removed when its operation is done.
  *
  * Receipt: `{commitSha, treeSha, dirty:false, snapshotReceiptId, repository, ref}`. A receipt written before refs (it has `directory` and no
- * `ref`) is still validated and prepared from that directory until the one-time migration pins it.
+ * `ref`) is still validated and prepared from that directory, exactly as before. Those older directories are never moved, pinned,
+ * removed or otherwise touched by Manta: nothing here (boot, `releaseFinished`, `prune`) acts on a path outside `checkouts/` or on a receipt without a `ref`.
  */
 export function createSnapshots({ root = statePath("requests", "snapshots"), journal, now = Date.now, warn = console.warn }) {
   const checkoutsRoot = join(root, "checkouts");
@@ -139,81 +140,6 @@ export function createSnapshots({ root = statePath("requests", "snapshots"), jou
   }
 
   /**
-   * One-time: every snapshot directory made before refs existed gets its commit pinned in its source repository, then its worktree is removed.
-   * Removal is the one irreversible step, so a directory is removed only when ALL of this is proven; anything else is left and logged:
-   *  - it is a worktree Manta made: physically inside the snapshot root (real path, no symlink on the way), a linked worktree (`.git` is a
-   *    file) its repository lists, and named by a receipt of Manta's;
-   *  - no work still uses it (every checkout receipt naming it is finished);
-   *  - its HEAD is the commit the receipt recorded, so that commit is what the pin keeps;
-   *  - it is clean, untracked and ignored files included (a legacy directory doubled as a session directory);
-   *  - its repository keeps the commit's objects itself (no alternates, no partial clone), so the pin outlives its lender.
-   * Git's own non-forced `worktree remove` is the last check. A directory still in use by running work is left for a later boot, and the marker
-   * is not written until none is.
-   */
-  async function migrateLegacy({ finished }) {
-    if (journal.get("migration", "snapshot-pins")) return { skipped: "done" };
-    let names = [];
-    try { names = await readdir(root); } catch (e) { if (e.code !== "ENOENT") throw e; }
-    const result = { removed: [], left: [], inUse: [] };
-    const byDirectory = new Map(journal.entries("snapshot").filter(({ data }) => data.directory && !data.ref).map((e) => [resolve(e.data.directory), e]));
-    const checkouts = new Map();
-    for (const e of journal.entries("code-checkout").filter(({ data }) => data.directory)) {
-      const key = resolve(e.data.directory);
-      checkouts.set(key, [...(checkouts.get(key) ?? []), e]);
-    }
-    // Snapshot directories first: a checkout of the same commit is then already pinned by its snapshot's ref.
-    const dirs = names.filter((n) => n !== "checkouts" && !n.startsWith(".")).map((n) => join(root, n)).sort((a, b) => (byDirectory.has(resolve(b)) ? 1 : 0) - (byDirectory.has(resolve(a)) ? 1 : 0));
-    const left = (why) => { throw Object.assign(new Error(why), { left: true }); };
-    for (const dir of dirs) {
-      const name = basename(dir);
-      try {
-        const st = await lstat(dir);
-        if (st.isSymbolicLink() || !st.isDirectory()) left("not a git worktree");
-        const dotGit = await lstat(join(dir, ".git")).catch(() => null);
-        if (!dotGit?.isFile()) left("not a linked git worktree");
-        const real = await realpath(dir);
-        if (real !== join(await realpath(root), name)) left("not physically inside the snapshot root");
-        const snapshot = byDirectory.get(resolve(dir));
-        const owners = checkouts.get(resolve(dir)) ?? [];
-        if (!snapshot && !owners.length) left("no receipt of Manta's names this directory");
-        const unfinished = [];
-        for (const o of owners) if (!await finished(o.id)) unfinished.push(o.id);
-        if (unfinished.length) { result.inUse.push(name); continue; }
-        const commits = new Set([...(snapshot ? [snapshot.data.commitSha] : []), ...owners.map((o) => o.data.commitSha)]);
-        if (commits.size !== 1) left("its receipts name different commits");
-        const [commitSha] = commits;
-        const repository = await repositoryOf(dir);
-        const registered = (await gitIn(repository, ["worktree", "list", "--porcelain"])).split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice(9));
-        if (!registered.includes(real)) left("its repository doesn't list it as a worktree");
-        if (await exists(join(repository, "objects", "info", "alternates"))) left("its repository borrows objects from another (alternates)");
-        if (await gitIn(repository, ["config", "--get-regexp", "^remote\\..*\\.promisor$"]).catch(() => "")) left("its repository is a partial clone");
-        await gitIn(repository, ["cat-file", "-e", `${commitSha}^{commit}`]);
-        if (await git(dir, ["rev-parse", "HEAD"]) !== commitSha) left("its HEAD is not the recorded commit");
-        await cleanTree(dir).catch(() => left("it holds uncommitted, untracked or ignored files"));
-        const ref = `${SNAPSHOT_REF_PREFIX}${name}`;
-        const already = snapshot ? "" : await gitIn(repository, ["for-each-ref", "--points-at", commitSha, "--format=%(refname)", SNAPSHOT_REF_PREFIX]);
-        await pin(repository, snapshot ? ref : (already.split("\n")[0] || ref), commitSha);
-        if (snapshot) {
-          const { directory: _gone, ...receipt } = snapshot.data;
-          const migrated = { ...receipt, repository, ref };
-          await validate(migrated); // the ref resolves to the receipt's own commit and tree, or nothing is changed
-          journal.put("snapshot", snapshot.id, migrated);
-        }
-        try { await gitIn(repository, ["worktree", "remove", dir]); } // never forced: git refuses anything it finds modified or locked
-        catch (e) { if (snapshot) journal.put("snapshot", snapshot.id, snapshot.data); throw e; }
-        await gitIn(repository, ["worktree", "prune"]);
-        result.removed.push(name);
-        warn(`[requests] snapshot ${name}: commit ${commitSha.slice(0, 12)} pinned, checkout removed`);
-      } catch (e) {
-        result.left.push({ name, why: String(e?.message ?? e).split("\n")[0].slice(0, 160) });
-        warn(`[requests] snapshot ${name}: left in place (${String(e?.message ?? e).split("\n")[0].slice(0, 160)})`);
-      }
-    }
-    if (!result.inUse.length) journal.put("migration", "snapshot-pins", { at: now(), removed: result.removed.length, left: result.left });
-    return result;
-  }
-
-  /**
    * Retention: a pin goes 90 days after the work that made it ended, once nothing of its request is still going (`settled(requestId)`).
    * A request has no state of its own here, only its operations: "finished" is "no operation of it is prepared, launching, started or unknown".
    * Work with no end on record, or whose request isn't known, is never pruned. Nothing is pruned from a repository that can't be opened
@@ -254,5 +180,5 @@ export function createSnapshots({ root = statePath("requests", "snapshots"), jou
     return pruned;
   }
 
-  return { capture, validate, prepare, releaseDirectory, releaseFinished, migrateLegacy, prune };
+  return { capture, validate, prepare, releaseDirectory, releaseFinished, prune };
 }

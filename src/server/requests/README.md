@@ -23,10 +23,8 @@ temporary worktree under `<snapshots root>/checkouts/` (`prepare`), removed when
 boot and with the reconcile poller). The ended job's chat stays usable, so before its checkout is removed the session is moved to the folder the
 job started from and the removal waits until the session reports it is there; if that fails the checkout stays and the next pass retries. A launch
 that names a code version that is no longer available is refused with the reason; it is never started untracked.
-Boot also runs a one-time migration (marker `migration/snapshot-pins` in the delivery journal) that pins and removes the older full checkouts, only
-those it can prove lose nothing: a linked worktree a receipt names, physically inside the snapshot root, idle, on the recorded commit, with no
-modified, untracked or ignored file, in a repository that holds its objects itself (no alternates, no partial clone); removal is git's own
-non-forced `worktree remove`. Everything else stays and is logged. A pin is dropped 90 days after the work that made it ended, once no
+Older snapshot directories (receipts that name a `directory` and have no `ref`) are left in place: nothing at boot, in retention or in `maintain` moves,
+pins, removes or edits one, and their receipts keep validating and preparing from the directory as before. A pin is dropped 90 days after the work that made it ended, once no
 operation of its request is still going and the request is known (an operation still waiting to bind counts as going for every request); a
 repository that can't be opened keeps its pins untouched; the receipt is marked `pruned` only after the ref is confirmed gone. The decision and
 the mark that stops new launches from using the pin are one synchronous step, so a launch is either reserved first (the pin stays) or refused.
