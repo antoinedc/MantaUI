@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile, rm, readdir, lstat } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, readFile, rm, readdir, lstat, rename, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createSnapshots, git } from "./snapshots.mjs";
@@ -196,4 +196,133 @@ test("retention prunes a pin 90 days after its work ended, once its request has 
   await w.snapshots.validate(recent);
   await w.snapshots.validate(going);
   assert.deepEqual(await w.snapshots.prune({ settled: () => true }), ["going"], "once its request has nothing going it follows");
+});
+
+// ---- migration only removes what it has proven it can lose nothing from ------------------------------------------------------------
+test("migration leaves a legacy directory holding an untracked or ignored file, and keeps its receipt as it was", async (t) => {
+  const w = await world(t);
+  const untracked = await legacy(w, "untracked"), ignored = await legacy(w, "ignored");
+  await writeFile(join(untracked.dir, "note.txt"), "my notes");
+  await writeFile(join(w.repo, ".git", "info", "exclude"), "*.log\n"); // shared by every worktree of the repository
+  await writeFile(join(ignored.dir, "build.log"), "output");
+  const result = await w.snapshots.migrateLegacy({ finished: async () => true });
+  assert.deepEqual(result.removed, []);
+  assert.deepEqual(result.left.map((l) => l.name).sort(), ["legacy-ignored", "legacy-untracked"]);
+  assert.equal(await readFile(join(untracked.dir, "note.txt"), "utf8"), "my notes", "the file is still there");
+  assert.equal(await readFile(join(ignored.dir, "build.log"), "utf8"), "output");
+  assert.deepEqual(w.journal.get("snapshot", "untracked"), untracked.receipt, "its receipt still names the directory");
+  assert.match(w.warnings.join("\n"), /legacy-untracked.*left in place/);
+  assert.ok(result.left.every((l) => /uncommitted, untracked or ignored/.test(l.why)), JSON.stringify(result.left));
+});
+
+test("migration leaves a directory whose HEAD moved on from the recorded commit, and loses no commit", async (t) => {
+  const w = await world(t);
+  const one = await legacy(w, "one");
+  await writeFile(join(one.dir, "later.txt"), "later"); await git(one.dir, ["add", "."]); await git(one.dir, [...COMMIT, "Later work"]);
+  const advanced = await git(one.dir, ["rev-parse", "HEAD"]);
+  const result = await w.snapshots.migrateLegacy({ finished: async () => true });
+  assert.deepEqual(result.removed, []);
+  assert.equal(await exists(one.dir), true);
+  assert.equal(await git(one.dir, ["rev-parse", "HEAD"]), advanced);
+});
+
+test("migration only removes a linked worktree it has a receipt for, physically inside the snapshot root", async (t) => {
+  const w = await world(t);
+  await mkdir(w.snapshotRoot, { recursive: true });
+  // No receipt: a worktree that merely sits where Manta's used to be.
+  const stray = join(w.snapshotRoot, "stray");
+  await git(w.repo, ["worktree", "add", "-q", "--detach", stray, "HEAD"]);
+  // A symlink in the root to a worktree somewhere else, with a receipt.
+  const elsewhere = join(w.root, "elsewhere");
+  await git(w.repo, ["worktree", "add", "-q", "--detach", elsewhere, "HEAD"]);
+  const link = join(w.snapshotRoot, "linked"); await symlink(elsewhere, link);
+  w.journal.put("snapshot", "linked", { commitSha: await git(w.repo, ["rev-parse", "HEAD"]), treeSha: await git(w.repo, ["rev-parse", "HEAD^{tree}"]), dirty: false, snapshotReceiptId: "snapshot_linked", directory: link });
+  // A full clone (its .git is a directory) with a receipt.
+  const clone = join(w.snapshotRoot, "clone");
+  await git(w.root, ["clone", "-q", w.repo, clone]);
+  w.journal.put("snapshot", "clone", { commitSha: await git(clone, ["rev-parse", "HEAD"]), treeSha: await git(clone, ["rev-parse", "HEAD^{tree}"]), dirty: false, snapshotReceiptId: "snapshot_clone", directory: clone });
+  const result = await w.snapshots.migrateLegacy({ finished: async () => true });
+  assert.deepEqual(result.removed, []);
+  assert.deepEqual(result.left.map((l) => l.name).sort(), ["clone", "linked", "stray"]);
+  for (const dir of [stray, elsewhere, clone]) assert.equal(await exists(join(dir, "index.html")), true, `${dir} is untouched`);
+});
+
+test("migration leaves a directory whose repository borrows its objects, since the pin would not keep them", async (t) => {
+  const w = await world(t);
+  const lender = w.repo, borrower = join(w.root, "borrower");
+  await git(w.root, ["clone", "-q", "--shared", lender, borrower]);
+  const dir = join(w.snapshotRoot, "legacy-shared"); await mkdir(w.snapshotRoot, { recursive: true });
+  await git(borrower, ["worktree", "add", "-q", "--detach", dir, "HEAD"]);
+  w.journal.put("snapshot", "shared", { commitSha: await git(dir, ["rev-parse", "HEAD"]), treeSha: await git(dir, ["rev-parse", "HEAD^{tree}"]), dirty: false, snapshotReceiptId: "snapshot_shared", directory: dir });
+  const result = await w.snapshots.migrateLegacy({ finished: async () => true });
+  assert.deepEqual(result.removed, []);
+  assert.match(result.left[0].why, /borrow/);
+  assert.equal(await exists(join(dir, "index.html")), true);
+});
+
+test("migration waits while ANY checkout receipt naming the directory is unfinished", async (t) => {
+  const w = await world(t);
+  const one = await legacy(w, "one");
+  const sha = one.receipt.commitSha;
+  w.journal.put("code-checkout", "live-op", { commitSha: sha, treeSha: one.receipt.treeSha, directory: one.dir });
+  w.journal.put("code-checkout", "done-op", { commitSha: sha, treeSha: one.receipt.treeSha, directory: one.dir });
+  const result = await w.snapshots.migrateLegacy({ finished: async (id) => id === "done-op" });
+  assert.deepEqual(result.inUse, ["legacy-one"]);
+  assert.equal(await exists(one.dir), true);
+});
+
+// ---- retention -------------------------------------------------------------------------------------------------------------------
+const DAY = 24 * 60 * 60 * 1000;
+async function ended(w, key, { requestId = "r1", daysAgo = 100, mapped = true } = {}) {
+  await writeFile(join(w.repo, `${key}.txt`), key); await git(w.repo, ["add", "."]); await git(w.repo, [...COMMIT, key]);
+  const s = await w.snapshots.capture({ directory: w.repo, key });
+  if (mapped) w.journal.put("job", key, { tracking: { request: { requestId } } });
+  w.journal.put("terminal", key, { at: w.clock() - daysAgo * DAY, complete: true });
+  return s;
+}
+
+test("retention decides after its checks, so a request that became busy meanwhile keeps its pin", async (t) => {
+  const w = await world(t);
+  const s = await ended(w, "k");
+  let settled = true;
+  const pass = w.snapshots.prune({ settled: () => settled });
+  settled = false; // a launch reserved an operation of the request just after the pass began
+  assert.deepEqual(await pass, []);
+  assert.equal(await git(w.repo, ["rev-parse", "--verify", s.ref]), s.commitSha, "the ref is still there");
+  assert.equal(w.journal.get("snapshot", "k").pruned, undefined);
+  assert.equal(w.journal.get("snapshot", "k").pruning, undefined, "and nothing is left marked");
+  await w.snapshots.validate(w.journal.get("snapshot", "k"));
+});
+
+test("retention never prunes a pin whose request isn't known", async (t) => {
+  const w = await world(t);
+  const s = await ended(w, "k", { mapped: false });
+  assert.deepEqual(await w.snapshots.prune({ settled: () => true }), []);
+  await w.snapshots.validate(s);
+  assert.match(w.warnings.join("\n"), /request isn't known/);
+});
+
+test("a pin being pruned refuses new use, and one whose request turned out busy is released again", async (t) => {
+  const w = await world(t);
+  const s = await ended(w, "k");
+  w.journal.put("snapshot", "k", { ...s, pruning: true });
+  await assert.rejects(w.snapshots.validate(w.journal.get("snapshot", "k")), /being pruned/);
+  assert.deepEqual(await w.snapshots.prune({ settled: () => false }), []);
+  assert.equal(w.journal.get("snapshot", "k").pruning, undefined);
+  await w.snapshots.validate(w.journal.get("snapshot", "k"));
+});
+
+test("retention leaves a pin alone while its repository can't be opened, and prunes it for real once it can", async (t) => {
+  const w = await world(t);
+  const s = await ended(w, "k");
+  const moved = `${w.repo}-moved`;
+  await rename(w.repo, moved);
+  assert.deepEqual(await w.snapshots.prune({ settled: () => true }), []);
+  assert.equal(w.journal.get("snapshot", "k").pruned, undefined, "not marked pruned: nothing was removed");
+  assert.equal(w.journal.get("snapshot", "k").pruning, undefined);
+  assert.match(w.warnings.join("\n"), /couldn't prune/);
+  assert.equal(await git(moved, ["rev-parse", "--verify", s.ref]), s.commitSha, "the ref is untouched in the moved repository");
+  await rename(moved, w.repo);
+  assert.deepEqual(await w.snapshots.prune({ settled: () => true }), ["k"]);
+  await assert.rejects(git(w.repo, ["rev-parse", "--verify", "--quiet", s.ref]));
 });

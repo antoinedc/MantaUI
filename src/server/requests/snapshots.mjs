@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdir, lstat, readdir, rm, unlink } from "node:fs/promises";
+import { mkdir, lstat, readdir, realpath, rm, unlink } from "node:fs/promises";
 import { join, resolve, dirname, basename } from "node:path";
 import { createHash } from "node:crypto";
 import { statePath } from "../../shared/paths.mjs";
@@ -59,6 +59,7 @@ export function createSnapshots({ root = statePath("requests", "snapshots"), jou
   }
   async function validate(snapshot) {
     if (snapshot.pruned) throw new Error("The snapshot was pruned after its retention period");
+    if (snapshot.pruning) throw new Error("The snapshot is being pruned after its retention period");
     const tree = snapshot.ref ? await pinned(snapshot) : await cleanTree(snapshot.directory);
     if (tree.commitSha !== snapshot.commitSha || tree.treeSha !== snapshot.treeSha) throw new Error("The immutable snapshot changed");
     return tree;
@@ -138,8 +139,15 @@ export function createSnapshots({ root = statePath("requests", "snapshots"), jou
 
   /**
    * One-time: every snapshot directory made before refs existed gets its commit pinned in its source repository, then its worktree is removed.
-   * A directory is removed only once its commit is pinned; one that can't be pinned (the repository is gone, the commit isn't there) is left
-   * and logged. A directory still in use by running work is left for a later boot, and the marker is not written until none is.
+   * Removal is the one irreversible step, so a directory is removed only when ALL of this is proven; anything else is left and logged:
+   *  - it is a worktree Manta made: physically inside the snapshot root (real path, no symlink on the way), a linked worktree (`.git` is a
+   *    file) its repository lists, and named by a receipt of Manta's;
+   *  - no work still uses it (every checkout receipt naming it is finished);
+   *  - its HEAD is the commit the receipt recorded, so that commit is what the pin keeps;
+   *  - it is clean, untracked and ignored files included (a legacy directory doubled as a session directory);
+   *  - its repository keeps the commit's objects itself (no alternates, no partial clone), so the pin outlives its lender.
+   * Git's own non-forced `worktree remove` is the last check. A directory still in use by running work is left for a later boot, and the marker
+   * is not written until none is.
    */
   async function migrateLegacy({ finished }) {
     if (journal.get("migration", "snapshot-pins")) return { skipped: "done" };
@@ -147,20 +155,40 @@ export function createSnapshots({ root = statePath("requests", "snapshots"), jou
     try { names = await readdir(root); } catch (e) { if (e.code !== "ENOENT") throw e; }
     const result = { removed: [], left: [], inUse: [] };
     const byDirectory = new Map(journal.entries("snapshot").filter(({ data }) => data.directory && !data.ref).map((e) => [resolve(e.data.directory), e]));
-    const checkouts = new Map(journal.entries("code-checkout").filter(({ data }) => data.directory).map((e) => [resolve(e.data.directory), e]));
+    const checkouts = new Map();
+    for (const e of journal.entries("code-checkout").filter(({ data }) => data.directory)) {
+      const key = resolve(e.data.directory);
+      checkouts.set(key, [...(checkouts.get(key) ?? []), e]);
+    }
     // Snapshot directories first: a checkout of the same commit is then already pinned by its snapshot's ref.
     const dirs = names.filter((n) => n !== "checkouts" && !n.startsWith(".")).map((n) => join(root, n)).sort((a, b) => (byDirectory.has(resolve(b)) ? 1 : 0) - (byDirectory.has(resolve(a)) ? 1 : 0));
+    const left = (why) => { throw Object.assign(new Error(why), { left: true }); };
     for (const dir of dirs) {
       const name = basename(dir);
       try {
         const st = await lstat(dir);
-        if (st.isSymbolicLink() || !st.isDirectory() || !await exists(join(dir, ".git"))) { result.left.push({ name, why: "not a git worktree" }); continue; }
-        const checkout = checkouts.get(resolve(dir));
-        if (checkout && !await finished(checkout.id)) { result.inUse.push(name); continue; }
-        const repository = await repositoryOf(dir);
+        if (st.isSymbolicLink() || !st.isDirectory()) left("not a git worktree");
+        const dotGit = await lstat(join(dir, ".git")).catch(() => null);
+        if (!dotGit?.isFile()) left("not a linked git worktree");
+        const real = await realpath(dir);
+        if (real !== join(await realpath(root), name)) left("not physically inside the snapshot root");
         const snapshot = byDirectory.get(resolve(dir));
-        const commitSha = snapshot ? snapshot.data.commitSha : await git(dir, ["rev-parse", "HEAD"]);
+        const owners = checkouts.get(resolve(dir)) ?? [];
+        if (!snapshot && !owners.length) left("no receipt of Manta's names this directory");
+        const unfinished = [];
+        for (const o of owners) if (!await finished(o.id)) unfinished.push(o.id);
+        if (unfinished.length) { result.inUse.push(name); continue; }
+        const commits = new Set([...(snapshot ? [snapshot.data.commitSha] : []), ...owners.map((o) => o.data.commitSha)]);
+        if (commits.size !== 1) left("its receipts name different commits");
+        const [commitSha] = commits;
+        const repository = await repositoryOf(dir);
+        const registered = (await gitIn(repository, ["worktree", "list", "--porcelain"])).split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice(9));
+        if (!registered.includes(real)) left("its repository doesn't list it as a worktree");
+        if (await exists(join(repository, "objects", "info", "alternates"))) left("its repository borrows objects from another (alternates)");
+        if (await gitIn(repository, ["config", "--get-regexp", "^remote\\..*\\.promisor$"]).catch(() => "")) left("its repository is a partial clone");
         await gitIn(repository, ["cat-file", "-e", `${commitSha}^{commit}`]);
+        if (await git(dir, ["rev-parse", "HEAD"]) !== commitSha) left("its HEAD is not the recorded commit");
+        await cleanTree(dir).catch(() => left("it holds uncommitted, untracked or ignored files"));
         const ref = `${SNAPSHOT_REF_PREFIX}${name}`;
         const already = snapshot ? "" : await gitIn(repository, ["for-each-ref", "--points-at", commitSha, "--format=%(refname)", SNAPSHOT_REF_PREFIX]);
         await pin(repository, snapshot ? ref : (already.split("\n")[0] || ref), commitSha);
@@ -170,7 +198,8 @@ export function createSnapshots({ root = statePath("requests", "snapshots"), jou
           await validate(migrated); // the ref resolves to the receipt's own commit and tree, or nothing is changed
           journal.put("snapshot", snapshot.id, migrated);
         }
-        await gitIn(repository, ["worktree", "remove", "--force", dir]);
+        try { await gitIn(repository, ["worktree", "remove", dir]); } // never forced: git refuses anything it finds modified or locked
+        catch (e) { if (snapshot) journal.put("snapshot", snapshot.id, snapshot.data); throw e; }
         await gitIn(repository, ["worktree", "prune"]);
         result.removed.push(name);
         warn(`[requests] snapshot ${name}: commit ${commitSha.slice(0, 12)} pinned, checkout removed`);
@@ -186,7 +215,12 @@ export function createSnapshots({ root = statePath("requests", "snapshots"), jou
   /**
    * Retention: a pin goes 90 days after the work that made it ended, once nothing of its request is still going (`settled(requestId)`).
    * A request has no state of its own here, only its operations: "finished" is "no operation of it is prepared, launching, started or unknown".
-   * Work with no end on record is never pruned. A pruned receipt stays, marked, so a launch naming it is refused with a clear reason.
+   * Work with no end on record, or whose request isn't known, is never pruned. Nothing is pruned from a repository that can't be opened
+   * (it may have moved): the pin is kept as it is and tried again. A receipt is marked pruned only once the ref is confirmed gone; it stays,
+   * marked, so a launch naming it is refused with a clear reason.
+   *
+   * The decision and the mark that stops new launches from using the pin (`pruning`) happen in one synchronous step after every await, so a
+   * launch is either already reserved (then the request isn't settled and the pin stays) or comes after the mark (then it is refused).
    */
   async function prune({ settled, maxAgeMs = NO_PRUNE_MS }) {
     const pruned = [];
@@ -195,12 +229,26 @@ export function createSnapshots({ root = statePath("requests", "snapshots"), jou
       const endedAt = journal.get("terminal", id)?.at;
       if (!Number.isFinite(endedAt) || now() - endedAt < maxAgeMs) continue;
       const requestId = journal.get("job", id)?.tracking?.request?.requestId;
-      if (requestId && !settled(requestId)) continue;
+      if (!requestId) { warn(`[requests] snapshot ${id}: kept, its request isn't known`); continue; }
+      let marked = false;
       try {
-        if (await exists(data.repository)) await gitIn(data.repository, ["update-ref", "-d", data.ref]);
-        journal.put("snapshot", id, { ...data, pruned: true, prunedAt: now() });
+        await gitIn(data.repository, ["rev-parse", "--git-dir"]); // throws when the repository can't be opened
+        const at = await gitIn(data.repository, ["rev-parse", "--verify", "--quiet", `${data.ref}^{commit}`]).catch(() => "");
+        if (at && at !== data.commitSha) throw new Error("its ref points at another commit");
+        const fresh = journal.get("snapshot", id);
+        const { pruning: _was, ...plain } = fresh ?? {};
+        if (!fresh || fresh.pruned) continue;
+        if (!settled(requestId)) { if (fresh.pruning) journal.put("snapshot", id, plain); continue; }
+        journal.put("snapshot", id, { ...plain, pruning: true });
+        marked = true;
+        if (at) await gitIn(data.repository, ["update-ref", "-d", data.ref, at]);
+        if (await gitIn(data.repository, ["rev-parse", "--verify", "--quiet", data.ref]).catch(() => "")) throw new Error("its ref is still there");
+        journal.put("snapshot", id, { ...plain, pruned: true, prunedAt: now() });
         pruned.push(id);
-      } catch (e) { warn(`[requests] snapshot ${id}: couldn't prune its ref (${String(e?.message ?? e).split("\n")[0].slice(0, 160)})`); }
+      } catch (e) {
+        if (marked) { const { pruning: _m, ...plain } = journal.get("snapshot", id) ?? data; journal.put("snapshot", id, plain); }
+        warn(`[requests] snapshot ${id}: couldn't prune its ref (${String(e?.message ?? e).split("\n")[0].slice(0, 160)})`);
+      }
     }
     return pruned;
   }
