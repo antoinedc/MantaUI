@@ -94,8 +94,9 @@ has a seat.
   event is written, and Ronda's sort batch is due; And the filer applies no label.
 - Given an open item with the same dedupe key in Ronda, When a routine re-files it, Then no new item is made: the item's "seen again" count rises,
   the run is linked, and its deadline does **not** restart.
-- Given a job or a routine run that already filed 3 items, When it files a 4th, Then it is refused (`FILE_CAP`, "This task already filed 3 items;
-  put the rest in your report"); And nothing is stored.
+- Given a job that already filed 3 items, When it files a 4th, Then it is refused (`FILE_CAP`, "This task already filed 3 items;
+  put the rest in your report"); And nothing is stored. A routine run has no per-run limit (amended 2026-12-08: a Ronda run's 4th item was
+  refused); it still counts towards the project's 30 a day.
 - Given a routine run as @delivery-lead, Ronda's sorter, When it calls `tracker_label`, Then it is refused (`NOT_ALLOWED`, "A routine run can file
   and suggest, not sort"); filing, suggesting and reading still work.
 - Given a chat or task with no project, When an item is filed without `project`, Then it is stored unplaced and Manta places it, or asks (US-8).
@@ -199,7 +200,7 @@ Label names below are this box's seed data, used as examples; the tests build th
 - **FR-007** Sorter and chaser: one batched, tool-less cheap call per project per pass, charged to the background budget, debounced 10 min. A
   handler for an item that traces to a human request is ordinary work; one for an item filed only by agents or routines is background work.
 - **FR-008** Permissions come from the verified caller (§7.4), never from an agent's name or a model's claim.
-- **FR-009** Filing caps: 3 per job (across its rounds), 3 per routine run, 30 per project per day; over the cap → refused, into the report.
+- **FR-009** Filing caps: 3 per job (across its rounds), none per routine run (amended 2026-12-08), 30 per project per day; over the cap → refused, into the report.
 - **FR-010** Deadlines and `notBefore` are stored on the item with an index; one timer for the earliest, re-armed at boot and after each write;
   the 60 s sweep is the backstop. Only progress events reset.
 - **FR-011** Tracking never refuses or holds up a launch it did not start: a handoff from the user or Manta that names an item is recorded and

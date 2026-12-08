@@ -504,8 +504,8 @@ export function createTrackerEngine({
         event(existing.id, "seen-again", actor, { title });
         return { ok: true, deduped: true, item: view(itemRow(existing.id)) };
       }
-      if (caller.capKey && Number(get("SELECT COUNT(*) AS n FROM item_event WHERE kind='created' AND json_extract(actor,'$.capKey')=?", caller.capKey).n) >= FILE_CAP_PER_JOB) {
-        fail("FILE_CAP", `This ${caller.filerKind === "routine" ? "run" : "task"} already filed ${FILE_CAP_PER_JOB} items; put the rest in your report`, 429);
+      if (caller.capKey && caller.filerKind !== "routine" && Number(get("SELECT COUNT(*) AS n FROM item_event WHERE kind='created' AND json_extract(actor,'$.capKey')=?", caller.capKey).n) >= FILE_CAP_PER_JOB) {
+        fail("FILE_CAP", `This task already filed ${FILE_CAP_PER_JOB} items; put the rest in your report`, 429);
       }
       if (Number(get("SELECT COUNT(*) AS n FROM item i JOIN item_event e ON e.item_id=i.id AND e.kind='created' WHERE COALESCE(i.project_slug,'')=COALESCE(?,'') AND e.at>?", project, now() - 24 * HOUR).n) >= FILE_CAP_PER_PROJECT_DAY) {
         fail("FILE_CAP", `This project already got ${FILE_CAP_PER_PROJECT_DAY} new items in the last day; put the rest in your report`, 429);

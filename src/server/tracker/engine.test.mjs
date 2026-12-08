@@ -154,21 +154,29 @@ test("re-filing the same thing updates the existing item: one item, a seen-again
   assert.equal((await w.engine.file(routine("run-6"), { title: "Signup is slow", why: "again" })).deduped, false);
 });
 
-test("filing caps: three per job, three per routine run, thirty per project per day", async (t) => {
+test("filing caps: three per job, none per routine run, thirty per project per day", async (t) => {
   const w = world(t);
   const job = filer("job-1");
   for (const n of [1, 2, 3]) await w.engine.file(job, { title: `Finding ${n}`, why: "w" });
   await rejects(w.engine.file(job, { title: "Finding 4", why: "w" }), "FILE_CAP", /already filed 3 items; put the rest in your report/);
   assert.equal(sql(w, "SELECT COUNT(*) AS n FROM item").n, 3, "nothing was stored for the refused one");
-  for (const n of [1, 2, 3]) await w.engine.file(routine("run-1"), { title: `Routine finding ${n}`, why: "w" });
-  await rejects(w.engine.file(routine("run-1"), { title: "Routine finding 4", why: "w" }), "FILE_CAP");
-  assert.equal((await w.engine.file(routine("run-2"), { title: "Next run's finding", why: "w" })).ok, true, "a new run has its own three");
+  // a routine run is not limited per run: a fourth and more are filed
+  for (const n of [1, 2, 3, 4, 5, 6]) assert.equal((await w.engine.file(routine("run-1"), { title: `Routine finding ${n}`, why: "w" })).ok, true, `routine finding ${n}`);
+  assert.equal(sql(w, "SELECT COUNT(*) AS n FROM item").n, 9);
   // thirty a day for the project
   let n = 0;
   while (sql(w, "SELECT COUNT(*) AS c FROM item").c < FILE_CAP_PER_PROJECT_DAY) await w.engine.file(filer(`job-${100 + n}`), { title: `Bulk ${n++}`, why: "w" });
   await rejects(w.engine.file(filer("job-final"), { title: "One too many", why: "w" }), "FILE_CAP", /30 new items/);
   w.now += 25 * HOUR;
   assert.equal((await w.engine.file(filer("job-final"), { title: "One too many", why: "w" })).ok, true, "the day passed");
+});
+
+test("a routine run still stops at the thirty-per-project-per-day cap", async (t) => {
+  const w = world(t);
+  let n = 0;
+  while (sql(w, "SELECT COUNT(*) AS c FROM item").c < FILE_CAP_PER_PROJECT_DAY) await w.engine.file(routine("run-big"), { title: `Routine bulk ${n++}`, why: "w" });
+  assert.equal(n, FILE_CAP_PER_PROJECT_DAY, "one run filed all thirty");
+  await rejects(w.engine.file(routine("run-big"), { title: "Routine one too many", why: "w" }), "FILE_CAP", /30 new items/);
 });
 
 test("a label commits with its event and one launch row; a handler launches once even when the dispatcher runs concurrently", async (t) => {

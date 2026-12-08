@@ -14,7 +14,7 @@ const send = (op: string, args: Record<string, unknown>, context: ToolContext) =
 export const tools: ToolDef[] = [
   {
     name: "tracker_file",
-    description: "File a piece of work you found but are not doing yourself, so it is not lost: a bug, a gap, a follow-up, a check for later. One item per distinct thing. Give a short title and why it matters. The tracker sorts it; you do not choose its priority or labels, you may only suggest them. Filing the same thing again updates the existing item instead of making a second one. A task or a routine run can file at most 3 items (the rest goes in your report). A dated follow-up (notBefore) stays hidden until that date: use it instead of a routine for a one-off check.",
+    description: "File a piece of work you found but are not doing yourself, so it is not lost: a bug, a gap, a follow-up, a check for later. One item per distinct thing. Give a short title and why it matters. The tracker sorts it; you do not choose its priority or labels, you may only suggest them. Filing the same thing again updates the existing item instead of making a second one. A task can file at most 3 items (the rest goes in your report); a routine run has no limit of its own. A dated follow-up (notBefore) stays hidden until that date: use it instead of a routine for a one-off check.",
     input: input({
       title: str("What it is, in at most 120 characters."),
       why: str("Why it matters and for whom, in at most 500 characters."),
