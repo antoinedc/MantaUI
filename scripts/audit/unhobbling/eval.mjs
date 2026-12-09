@@ -53,7 +53,7 @@ function plan() {
 
 const sh = async (cmd, a, o = {}) => {
   try {
-    const r = await exec(cmd, a, { cwd: o.cwd ?? ROOT, timeout: o.timeoutMs ?? 120_000, maxBuffer: 64 * 1024 * 1024 });
+    const r = await exec(cmd, a, { cwd: o.cwd ?? ROOT, timeout: o.timeoutMs ?? 120_000, maxBuffer: 64 * 1024 * 1024, uid: o.uid, gid: o.gid });
     return { code: 0, stdout: r.stdout, stderr: r.stderr };
   } catch (e) {
     if (typeof e.code === "number") return { code: e.code, stdout: e.stdout ?? "", stderr: e.stderr ?? "" };
@@ -109,7 +109,7 @@ async function run() {
   const judgeModel = split(judgeArg);
   if (model.providerID === judgeModel.providerID) throw new Error("the judge must come from a different provider (model family) than the model that runs the tasks");
   if (modelArg !== meteredModels[0] || judgeArg !== meteredModels[1]) throw new Error(`meter supports ${meteredModels.join(" and ")}`);
-  if (!process.env.EVAL_OPENCODE_BIN || !process.env.EVAL_KEY_DIR) throw new Error("run on a disposable VM with EVAL_OPENCODE_BIN and EVAL_KEY_DIR set");
+  if (!process.env.EVAL_OPENCODE_BIN || !process.env.EVAL_KEY_DIR || !process.env.EVAL_PREPARE_DIR) throw new Error("run on a disposable VM with the isolated OpenCode and worktree wrappers and key directory configured");
   plan();
   const key = async (name) => (await readFile(join(process.env.EVAL_KEY_DIR, name), "utf8")).trim();
   const gateway = await startProviderMeter({ cap: maxUsd, anthropicKey: await key("ANTHROPIC_API_KEY"), openaiKey: await key("OPENAI_API_KEY") });
@@ -124,21 +124,27 @@ async function run() {
   } });
   process.env.MANTA_OPENCODE_PASSWORD = sandbox.password;
   process.env.MANTA_STATE_HOME = join(work, "state");
+  process.env.HOME = sandbox.root + "/home"; // the one-shot helper expands '~' on the client
   const oc = await import("../../../src/server/opencode.mjs");
   oc._setApiBase(sandbox.url);
   await mkdir(join(work, "empty"), { recursive: true });
-  if (process.env.EVAL_PREPARE_DIR) await sh(process.env.EVAL_PREPARE_DIR, [join(work, "empty")]);
+  const permissions = { uid: 65534, gid: 65534 }; // nobody:nogroup on the Freestyle Ubuntu image
+  const prepare = async (dir) => {
+    if ((await sh(process.env.EVAL_PREPARE_DIR, [dir])).code !== 0) throw new Error("could not prepare isolated task directory");
+  };
+  await prepare(join(work, "empty"));
   const cases = (await readFile(join(ROOT, "docs", "agents", "lead-routing-eval.jsonl"), "utf-8")).split("\n").filter(Boolean).map((l) => JSON.parse(l));
   const runnerSh = async (cmd, a, o) => {
-    if (cmd === "ln" && process.env.EVAL_PREPARE_DIR) {
-      const prepared = await sh(process.env.EVAL_PREPARE_DIR, [dirname(a.at(-1))]);
-      if (prepared.code !== 0) throw new Error("could not prepare isolated task directory");
-    }
-    return sh(cmd, a, o);
+    if (cmd === "ln") await prepare(dirname(a.at(-1)));
+    return sh(cmd, a, { ...o, ...permissions });
+  };
+  const writeHiddenTest = async (file, text) => {
+    const written = await sh("node", ["-e", 'require("node:fs").writeFileSync(process.argv[1], process.argv[2])', file, text], permissions);
+    if (written.code !== 0) throw new Error("could not install hidden test in the isolated worktree");
   };
   const runners = {
     routing: createRoutingRunner({ oc, model, cases, priceOf: () => ({ in: 2, out: 10 }) }),
-    coding: createCodingRunner({ oc, model, sh: runnerSh, git, tmpRoot: work, root: ROOT, readFileAtSha, writeFile }),
+    coding: createCodingRunner({ oc, model, sh: runnerSh, git, tmpRoot: work, root: ROOT, readFileAtSha, writeFile: writeHiddenTest }),
     research: createResearchRunner({ oc, model, emptyDir: join(work, "empty") }),
   };
   const metered = async (call) => {

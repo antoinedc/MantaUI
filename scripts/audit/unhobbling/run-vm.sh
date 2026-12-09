@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Run a fresh eval on a disposable Freestyle VM. Usage: bash run-vm.sh <output-dir>
+# Secret arguments are file paths; the CLI uploads them into a root-only directory.
+set -euo pipefail
+umask 077
+root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
+out=${1:?provide an output directory}
+mkdir -p "$out"
+out=$(realpath "$out")
+scratch=$(mktemp -d "${FSRUN_TMPDIR:-/tmp}/unhobbling.XXXXXX")
+export PATH="$HOME/.local/bin:$PATH"
+secrets=${EVAL_LOCAL_KEY_DIR:-"$HOME/.manta-secrets"}
+export FREESTYLE_API_KEY="$(tr -d '\r\n' < "$secrets/FREESTYLE_API_TOKEN")"
+slug="dev-manta-unhobbling-$(date +%s)-$$"
+cleanup() {
+  if freestyle vm delete "$slug" >/dev/null 2>&1 || freestyle vm delete "$slug" >/dev/null 2>&1; then
+    echo "Cleaned up $slug"
+  else
+    echo "Could not confirm cleanup of $slug" >&2
+  fi
+  rm -rf "$scratch"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+echo "VM: $slug; eval commit: $(git -C "$root" rev-parse --short HEAD)"
+git -C "$root" archive HEAD | gzip > "$scratch/tree.tgz"
+freestyle vm create --snapshot-id freestyle/ubuntu-lg --slug "$slug" --no-ssh --idle-timeout-seconds 900 \
+  --metadata purpose=dev-build --metadata project=manta >/dev/null
+freestyle vm scp "$scratch/tree.tgz" "$slug:/root/tree.tgz" >/dev/null
+freestyle vm exec "$slug" --linux-user root --timeout-ms 300000 -- bash -s <<'SETUP'
+set -euo pipefail
+mkdir -p /work/out
+install -d -m 700 /root/eval-keys
+cd /work
+tar xzf /root/tree.tgz
+git init -q
+mapfile -t fixes < <(node -e 'for(const row of require("fs").readFileSync("scripts/audit/unhobbling/tasks.jsonl","utf8").trim().split("\n")){const {sha}=JSON.parse(row); if(sha) console.log(sha)}')
+git fetch -q --depth=2 https://github.com/antoinedc/MantaUI.git "${fixes[@]}"
+git -c user.email=eval@example.invalid -c user.name=Eval commit -q --allow-empty -m harness
+ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --no-audit --no-fund > /work/out/npm.log 2>&1
+node scripts/release/stage-opencode.mjs --arch x64 --dest /opt/eval
+cat > /opt/eval/serve <<'SERVE'
+#!/usr/bin/env bash
+set -euo pipefail
+chown -R nobody:nogroup "${HOME%/home}"
+exec setpriv --reuid=nobody --regid=nogroup --clear-groups --no-new-privs /opt/eval/vendor/opencode/opencode "$@"
+SERVE
+cat >/opt/eval/prepare <<'PREPARE'
+#!/usr/bin/env bash
+exec chown -R nobody:nogroup "$1"
+PREPARE
+chmod 755 /opt/eval/serve /opt/eval/prepare
+SETUP
+for name in ANTHROPIC_API_KEY OPENAI_API_KEY; do
+  freestyle vm fs write "$slug" "/root/eval-keys/$name" "$secrets/$name" >/dev/null
+done
+rc=0
+freestyle vm exec "$slug" --linux-user root --timeout-ms 9000000 -- bash -s <<'RUN' || rc=$?
+set -euo pipefail
+cd /work
+chmod 600 /root/eval-keys/*
+export EVAL_KEY_DIR=/root/eval-keys EVAL_OPENCODE_BIN=/opt/eval/serve EVAL_PREPARE_DIR=/opt/eval/prepare
+node scripts/audit/unhobbling/eval.mjs --run --model anthropic/claude-sonnet-5-5 --judge-model openai/gpt-5.4-mini --repeats 3 --max-usd 40 --out out/results.json | tee out/run.log
+RUN
+freestyle vm scp "$slug:/work/out" "$out" >/dev/null
+exit "$rc"
