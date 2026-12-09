@@ -2607,3 +2607,35 @@ test("the recorded YouTube player fixture holds no live signature: every caption
     await f.cleanup();
   }
 });
+
+test("github: a shared token can see private and internal repositories, but only public ones are returned, recorded or cached — repository search and the skills source's code search alike", async () => {
+  const vis = (name, over) => repoItem({ full_name: `acme/${name}`, html_url: `https://github.com/acme/${name}`, ...over });
+  const items = [
+    vis("pub", { private: false, visibility: "public" }),
+    vis("secret-repo", { private: true, visibility: "private" }),
+    vis("internal-repo", { private: false, visibility: "internal" }),
+    vis("flag-only", { private: true }),
+  ];
+  const file = (name, repository) => ({ name: "SKILL.md", path: `skills/${name}/SKILL.md`, html_url: `https://github.com/acme/${name}/blob/main/skills/${name}/SKILL.md`, repository: { full_name: `acme/${name}`, description: "d", ...repository } });
+  const code = [file("pub", { private: false, visibility: "public" }), file("secret-repo", { private: true, visibility: "private" }), file("internal-repo", { private: false, visibility: "internal" })];
+  const f = await fixture({
+    secrets: [{ key: "GITHUB_TOKEN", scope: "shared", value: "ghp_secretvalue" }],
+    engineExtra: { exec: skillsExec([]) },
+    routes: { "*": (req) => (new URL(req.url).pathname === "/search/code" ? ghJson({ items: code }) : ghJson({ items })) },
+  });
+  try {
+    const r = await f.engine.search(call({ source: "github", query: "cro" }));
+    assert.deepEqual(r.results.map((x) => x.title), ["acme/pub"]);
+    // the cache holds the filtered answer: a second identical search (served from it, with no request) has no private repository either
+    const again = await f.engine.search(call({ source: "github", query: "cro" }));
+    assert.deepEqual(again.results.map((x) => x.title), ["acme/pub"]);
+    assert.equal(f.calls.length, 1);
+    assert.ok(!JSON.stringify(await f.engine.searchesOf("ses_child")).includes("secret-repo"), "the search record holds no private repository");
+    const skills = await f.engine.search(call({ source: "skills", query: "cro" }));
+    const titles = skills.results.map((x) => x.title ?? x.ref);
+    assert.ok(titles.some((t) => t === "acme/pub — skills/pub/SKILL.md"));
+    assert.ok(!JSON.stringify(skills).includes("secret-repo") && !JSON.stringify(skills).includes("internal-repo"));
+  } finally {
+    await f.cleanup();
+  }
+});

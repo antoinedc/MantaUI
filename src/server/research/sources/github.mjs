@@ -5,6 +5,9 @@ import { ResearchError, BYTE_CAP, FETCH_DEADLINE_MS } from "../transport.mjs";
 import { APPLIED, collapse, windowStart, ymd } from "./util.mjs";
 
 const GITHUB_API = "https://api.github.com/search/";
+// The shared token may see private and internal repositories; this lane is labelled outside and its answers go into a box-wide cache, so anything
+// GitHub says isn't public is dropped before it is returned or cached (GitHub always sets `private` / `visibility`; only an explicit non-public is dropped).
+const isPublic = (repo) => repo?.private !== true && (repo?.visibility === undefined || repo.visibility === "public");
 const LIMIT = "GitHub's search limit was reached; wait a minute, or use the built-in websearch with site:github.com";
 
 export function createGithub(kit) {
@@ -46,7 +49,7 @@ export function createGithub(kit) {
       const repos = await get("repositories", `q=${encodeURIComponent(q)}&per_page=10`, await token());
       return {
         ...(days ? { applied: APPLIED.provider } : {}),
-        results: repos.slice(0, 10).map((r) => ({
+        results: repos.filter(isPublic).slice(0, 10).map((r) => ({
           title: r.full_name ?? null,
           url: r.html_url ?? null,
           stars: r.stargazers_count ?? 0,
@@ -63,7 +66,7 @@ export function createGithub(kit) {
       try {
         const files = await get("code", `q=${encodeURIComponent(`${query} filename:SKILL.md`)}&per_page=8`, t);
         return {
-          results: files.slice(0, 8).map((f) => ({
+          results: files.filter((f) => isPublic(f.repository)).slice(0, 8).map((f) => ({
             title: `${f.repository?.full_name ?? "?"} — ${f.path ?? f.name ?? "?"}`,
             url: f.html_url ?? null,
             description: f.repository?.description ? collapse(f.repository.description).slice(0, 300) : null,
