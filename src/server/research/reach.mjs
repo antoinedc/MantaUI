@@ -18,6 +18,7 @@
 // ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 import { ResearchError } from "./transport.mjs";
+import { isBlockPage, statusOfHttp } from "./status.mjs";
 
 export const EXA_ENDPOINT = "https://mcp.exa.ai/mcp";
 export const JINA_ORIGIN = "https://r.jina.ai/";
@@ -26,6 +27,7 @@ export const RESERVED_HOSTS = Object.freeze(["r.jina.ai", "mcp.exa.ai", "s.jina.
 export const RESERVED_SENTENCE = "Use research_search, or a Reddit or X post address, instead";
 export const RATE_LIMIT_SENTENCE = "Exa's search limit was reached; use the built-in websearch with site: instead";
 export const UNREADABLE_SENTENCE = "X/Reddit didn't return readable content";
+const RESTRICTION_RE = /no results matched the site restriction/i; // what Exa says when it could not apply `site:`
 
 const EXA_LIMIT_RE =
   /\b429\b|rate[ _-]?limit|too many requests|\bquota\b|(?:usage|request|daily|monthly|free)[ _-]+limit|(?:credit|credits|balance).{0,40}(?:exhaust|deplet|insufficient|exceed|reach)|(?:out of|insufficient|exhausted).{0,20}credits?/i;
@@ -101,9 +103,9 @@ export function exaSearchBody(query, platform, limit = 10) {
 }
 
 /**
- * Search one platform through Exa. `hop` is the guarded transport's single request. Returns the in-scope results
- * `{ title, url, published, snippet }[]` (an out-of-scope result is dropped; a response with no recognisable result is an
- * error, never a "successful empty search").
+ * Search one platform through Exa. `hop` is the guarded transport's single request. Returns `{ results, status?, note? }`: the in-scope results
+ * `{ title, url, published, snippet }[]` (an out-of-scope result is dropped); when Exa could not apply the site restriction the answer is
+ * `partial` with a note — never a filtered-down "no results". A response with no recognisable result is an error, never a "successful empty search".
  */
 export async function exaSearch(hop, query, platform, { deadlineAt, limit = 10 } = {}) {
   const res = await hop({
@@ -117,12 +119,20 @@ export async function exaSearch(hop, query, platform, { deadlineAt, limit = 10 }
   const raw = res.body.toString("utf-8");
   if (res.status === 429) throw exaError(raw, 429);
   if (res.status >= 400) throw exaError(raw.slice(0, 300));
-  const items = parseExaText(parseExaResponse(raw));
-  if (items.length === 0) throw new ResearchError("Exa returned no recognisable results", "broken");
-  return items
+  const text = parseExaResponse(raw);
+  const items = parseExaText(text);
+  const dropped = RESTRICTION_RE.test(text);
+  if (items.length === 0 && !dropped) throw new ResearchError("Exa returned no recognisable results", "broken");
+  const results = items
     .filter((it) => it.url && inScope(it.url, platform))
     .slice(0, limit)
     .map((it) => ({ title: it.title, url: it.url, published: it.published, snippet: it.text.replace(/\s+/g, " ").slice(0, 200) }));
+  // Exa ignored `site:` (it says so, or gave only other sites): that is a coverage failure, never a quiet "no results"
+  if (dropped || results.length === 0) {
+    const host = SCOPES[platform].hosts[0];
+    return { results, status: "partial", note: `Exa couldn't limit this search to ${host}, so results from other sites were dropped and coverage is thin; try the built-in websearch with site:${host}` };
+  }
+  return { results };
 }
 
 // ---- reading a post through Jina ----
@@ -153,6 +163,7 @@ export function canonicalPost(input) {
 
 /** A Jina challenge / captcha response (high-confidence signs only). */
 export function isAntibotPage(body) {
+  if (isBlockPage(body)) return true;
   const sample = String(body ?? "").slice(0, 4096).toLowerCase();
   const captchaWarning = sample.includes("warning:") && sample.includes("requiring captcha");
   const challenge = ["title: just a moment...", "## performing security verification", "title: attention required! | cloudflare"].some((m) => sample.includes(m));
@@ -181,6 +192,12 @@ export function isReadable({ title, text }) {
   return !new RegExp(`^${LOGIN_ONLY}$`, "i").test(t);
 }
 
+/** A clear login / challenge page (the post is behind a wall), as opposed to an empty shell. */
+export function isLoginWall({ title, text }) {
+  const head = String(title ?? "").trim();
+  return new RegExp(`^(?:${WALL})(?:\\s*[-|·:].*)?$`, "i").test(head) || new RegExp(`^${LOGIN_ONLY}$`, "i").test(String(text ?? "").trim());
+}
+
 /**
  * Read one canonical post through Jina. The URL must already have passed `canonicalPost` (the only caller builds the
  * request from validated components). `{ title, published, text }` or throws the fixed "didn't return readable content".
@@ -188,8 +205,10 @@ export function isReadable({ title, text }) {
 export async function jinaRead(hop, canonicalUrl, { deadlineAt, bytesLeft }) {
   const res = await hop({ url: `${JINA_ORIGIN}${canonicalUrl}`, headers: { Accept: "text/plain" }, deadlineAt, bytesLeft });
   const body = res.body.toString("utf-8");
-  if (res.status !== 200 || isAntibotPage(body)) throw new ResearchError(UNREADABLE_SENTENCE, "unreadable");
+  // a block page may come back as HTTP 200 (Reddit's "You've been blocked by network security"): it is never the post, so nothing is stored
+  if (isAntibotPage(body)) throw new ResearchError(UNREADABLE_SENTENCE, "blocked");
+  if (res.status !== 200) throw new ResearchError(UNREADABLE_SENTENCE, statusOfHttp(res.status));
   const page = parseJina(body);
-  if (!isReadable(page)) throw new ResearchError(UNREADABLE_SENTENCE, "unreadable");
+  if (!isReadable(page)) throw new ResearchError(UNREADABLE_SENTENCE, isLoginWall(page) ? "blocked" : "failed");
   return page;
 }

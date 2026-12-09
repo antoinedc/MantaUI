@@ -535,3 +535,33 @@ test("migrate leaves a corrupt file alone (nothing imported, nothing moved) and 
     await w.cleanup();
   }
 });
+
+test("a user's own source whose id a built-in took keeps its definition as `<id>-mine` — on read at once, in the file after the boot migration, with a notice; never silently the built-in", async () => {
+  const w = await fixture();
+  try {
+    // a file from before the built-in existed: the user's own source `x` sits beside the built-in rows, kind command
+    await writeFile(w.file, JSON.stringify({ version: 1, migration: { architect: "none" }, sources: [{ ...user("x"), kind: "command", enabled: true, addedBy: "user", addedAt: "2026-01-01T00:00:00.000Z" }, { id: "hn", kind: "builtin", enabled: false }] }));
+    const before = await w.store.list();
+    const mine = before.sources.find((s) => s.id === "x-mine");
+    assert.ok(mine, "the user's source is still there, renamed");
+    assert.equal(mine.builtin, false);
+    assert.deepEqual(mine.command, ["lookup", "{query}"]);
+    const builtinX = before.sources.find((s) => s.id === "x");
+    assert.equal(builtinX.builtin, true, "the built-in is the built-in");
+    assert.equal(before.sources.find((s) => s.id === "hn").enabled, false, "other rows are untouched");
+    assert.equal((await stored(w)).sources[0].id, "x", "the file is not rewritten by a read");
+
+    await w.store.migrate();
+    const file = await stored(w);
+    assert.equal(file.sources[0].id, "x-mine");
+    assert.equal(file.sources[0].command[0], "lookup");
+    assert.deepEqual((await w.store.list()).notices, ["Renamed because a built-in source took the id: x → x-mine"]);
+    assert.equal(w.changes, 1, "the agents are recompiled once");
+    // idempotent: a second boot changes nothing
+    await w.store.migrate();
+    assert.equal(w.changes, 1);
+    assert.equal((await w.store.list()).notices.length, 1);
+  } finally {
+    await w.cleanup();
+  }
+});

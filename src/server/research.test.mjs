@@ -390,7 +390,7 @@ test("transport: a PDF may be up to the PDF cap, any other page keeps the 2 MiB 
 const ghJson = (obj, headers = {}) => reply(200, { "content-type": "application/json; charset=utf-8", ...headers }, JSON.stringify(obj));
 const repoItem = (over = {}) => ({ full_name: "acme/cro-skill", html_url: "https://github.com/acme/cro-skill", stargazers_count: 1234, pushed_at: "2026-11-02T10:00:00Z", license: { spdx_id: "MIT" }, description: "A skill for landing page reviews", topics: ["agent-skills", "cro"], ...over });
 
-test("research_search github: repositories with name, url, stars, last push, licence and description; unauthenticated, one request, a note says code search needs a token", async () => {
+test("research_search github: repositories with name, url, stars, last push, licence and description; unauthenticated, one request, the query goes out as typed (no appended word)", async () => {
   const f = await fixture({ routes: { "*": (req) => ghJson({ items: [repoItem(), repoItem({ full_name: "x/y", html_url: "https://github.com/x/y", stargazers_count: 3, license: null, description: null, topics: [] })] }) } });
   try {
     const r = await f.engine.search(call({ source: "github", query: "landing page conversion" }));
@@ -398,11 +398,12 @@ test("research_search github: repositories with name, url, stars, last push, lic
     assert.equal(r.source, "github");
     assert.deepEqual(r.results[0], { title: "acme/cro-skill", url: "https://github.com/acme/cro-skill", stars: 1234, pushed: "2026-11-02", license: "MIT", description: "A skill for landing page reviews" });
     assert.deepEqual(r.results[1], { title: "x/y", url: "https://github.com/x/y", stars: 3, pushed: "2026-11-02", license: null, description: null });
-    assert.match(r.note, /code search/i);
+    assert.equal(r.status, "ok");
+    assert.equal(r.note, undefined);
     assert.equal(f.calls.length, 1);
     const u = new URL(f.calls[0].url);
     assert.equal(u.origin + u.pathname, "https://api.github.com/search/repositories");
-    assert.match(u.searchParams.get("q"), /^landing page conversion skill/);
+    assert.equal(u.searchParams.get("q"), "landing page conversion", "no `skill` (or any other word) is appended to a repository search");
     assert.equal(f.calls[0].headers.Authorization, undefined);
     assert.match(f.calls[0].headers.Accept, /github/);
   } finally {
@@ -410,7 +411,7 @@ test("research_search github: repositories with name, url, stars, last push, lic
   }
 });
 
-test("research_search github with a shared GITHUB_TOKEN: the token goes to api.github.com only, code search for SKILL.md files is added, and no redirect is followed", async () => {
+test("research_search github with a shared GITHUB_TOKEN: the token goes to api.github.com only, the search is repositories only, and no redirect is followed", async () => {
   const f = await fixture({
     secrets: [{ key: "GITHUB_TOKEN", scope: "shared", value: "ghp_secretvalue" }],
     routes: {
@@ -425,12 +426,10 @@ test("research_search github with a shared GITHUB_TOKEN: the token goes to api.g
   try {
     const r = await f.engine.search(call({ source: "github", query: "cro" }));
     assert.equal(r.ok, true, r.error);
-    assert.equal(r.results.length, 2);
-    assert.deepEqual(r.results[1], { title: "acme/cro-skill — skills/cro/SKILL.md", url: "https://github.com/acme/cro-skill/blob/main/skills/cro/SKILL.md", description: "A skill" });
+    assert.equal(r.results.length, 1);
     assert.equal(r.note, undefined);
-    assert.equal(f.calls.length, 2);
-    for (const c of f.calls) assert.equal(c.headers.Authorization, "Bearer ghp_secretvalue");
-    assert.match(new URL(f.calls[1].url).searchParams.get("q"), /cro filename:SKILL\.md/);
+    assert.equal(f.calls.length, 1, "no code search for a plain repository search");
+    assert.equal(f.calls[0].headers.Authorization, "Bearer ghp_secretvalue");
   } finally {
     await f.cleanup();
   }
@@ -445,7 +444,7 @@ test("research_search github with a shared GITHUB_TOKEN: the token goes to api.g
   }
 });
 
-test("research_search github: a project- or session-scoped GITHUB_TOKEN is ignored; an unreadable secrets store refuses the search (fail closed); a failing code search keeps the repositories", async () => {
+test("research_search github: a project- or session-scoped GITHUB_TOKEN is ignored; an unreadable secrets store refuses the search (fail closed)", async () => {
   const f = await fixture({ secrets: [{ key: "GITHUB_TOKEN", scope: "project", value: "ghp_nope" }], routes: { "*": ghJson({ items: [repoItem()] }) } });
   try {
     assert.equal((await f.engine.search(call({ source: "github", query: "cro" }))).ok, true);
@@ -457,20 +456,37 @@ test("research_search github: a project- or session-scoped GITHUB_TOKEN is ignor
   const g = await fixture({ secrets: "throw", routes: { "*": ghJson({ items: [repoItem()] }) } });
   try {
     const r = await g.engine.search(call({ source: "github", query: "cro" }));
-    assert.deepEqual(r, { ok: false, error: "Couldn't check this query for private material; try again" });
+    assert.deepEqual(r, { ok: false, status: "refused", error: "Couldn't check this query for private material; try again" });
     assert.equal(g.calls.length, 0);
   } finally {
     await g.cleanup();
   }
-  const h = await fixture({
-    secrets: [{ key: "GITHUB_TOKEN", scope: "shared", value: "ghp_x" }],
-    routes: { "*": (req) => (new URL(req.url).pathname === "/search/code" ? reply(422, { "content-type": "application/json" }, "{}") : ghJson({ items: [repoItem()] })) },
-  });
+});
+
+test("the skills source also lists SKILL.md files on GitHub when a shared GITHUB_TOKEN exists (code search moved here from the plain github source); a failing code search keeps the skills index and says so", async () => {
+  const code = (req) => {
+    const u = new URL(req.url);
+    if (u.pathname === "/search/code") return ghJson({ items: [{ name: "SKILL.md", path: "skills/cro/SKILL.md", html_url: "https://github.com/acme/cro-skill/blob/main/skills/cro/SKILL.md", repository: { full_name: "acme/cro-skill", description: "A skill" } }] });
+    throw new Error("unexpected");
+  };
+  const f = await fixture({ secrets: [{ key: "GITHUB_TOKEN", scope: "shared", value: "ghp_secretvalue" }], routes: { "*": code }, engineExtra: { exec: skillsExec([]) } });
   try {
-    const r = await h.engine.search(call({ source: "github", query: "cro" }));
+    const r = await f.engine.search(call({ source: "skills", query: "cro" }));
     assert.equal(r.ok, true, r.error);
-    assert.equal(r.results.length, 1);
-    assert.match(r.note, /code search/i);
+    assert.equal(r.results[0].ref, "acme/cro-skills@landing-pages");
+    assert.deepEqual(r.results.at(-1), { title: "acme/cro-skill — skills/cro/SKILL.md", url: "https://github.com/acme/cro-skill/blob/main/skills/cro/SKILL.md", description: "A skill" });
+    assert.equal(f.calls.length, 1);
+    assert.equal(f.calls[0].headers.Authorization, "Bearer ghp_secretvalue");
+    assert.match(new URL(f.calls[0].url).searchParams.get("q"), /cro filename:SKILL\.md/);
+  } finally {
+    await f.cleanup();
+  }
+  const h = await fixture({ secrets: [{ key: "GITHUB_TOKEN", scope: "shared", value: "ghp_x" }], routes: { "*": reply(422, { "content-type": "application/json" }, "{}") }, engineExtra: { exec: skillsExec([]) } });
+  try {
+    const r = await h.engine.search(call({ source: "skills", query: "cro" }));
+    assert.equal(r.ok, true, r.error);
+    assert.equal(r.results.length, 2, "the skills index results stand");
+    assert.match(r.note, /Code search for SKILL\.md files on GitHub failed/);
   } finally {
     await h.cleanup();
   }
@@ -874,7 +890,7 @@ test("AC-1.5 / FR-007: a source that is turned off is refused with its sentence 
   try {
     await withProgram(f, "yc");
     const off = await f.engine.search(call({ source: "bookface", query: "agents" }));
-    assert.deepEqual(off, { ok: false, error: 'The source "bookface" is turned off in Settings → Research sources' });
+    assert.deepEqual(off, { ok: false, status: "refused", error: 'The source "bookface" is turned off in Settings → Research sources' });
     assert.equal((await f.engine.search(call({ source: "hn", query: "agents" }))).error, 'The source "hn" is turned off in Settings → Research sources');
     assert.equal((await f.engine.search(call({ source: "web", query: "agents" }))).error, 'The source "web" is turned off in Settings → Research sources');
     const unknown = await f.engine.search(call({ source: "nope", query: "agents" }));
@@ -1175,7 +1191,7 @@ test("AC-2.8: research_search to an outside source refuses a secret in the query
     await withProgram(f, "yc");
     for (const source of ["hn", "arxiv", "github", "packages", "stackoverflow", "reddit", "x", "pubsrc"]) {
       const r = await f.engine.search(call({ source, query: `queue library for ${SECRET}` }));
-      assert.deepEqual(r, { ok: false, error: OUTSIDE }, source);
+      assert.deepEqual(r, { ok: false, status: "refused", error: OUTSIDE }, source);
     }
     assert.equal(f.calls.length, 0, "nothing was requested");
     const priv = await f.engine.search(call({ source: "bookface", query: `queue library for ${SECRET}` }));
@@ -1194,9 +1210,9 @@ test("AC-2.8: a url source's whole built address is checked (a secret in its pat
     routes: { "*": reply(200, { "content-type": "text/plain" }, "ok") },
   });
   try {
-    assert.deepEqual(await f.engine.fetch(call({ url: `https://example.com/docs/${SECRET}/plans` })), { ok: false, error: OUTSIDE });
-    assert.deepEqual(await f.engine.fetch(call({ url: "https://example.com/u/jane.doe%40halvorsen.no/" })), { ok: false, error: OUTSIDE });
-    assert.deepEqual(await f.engine.fetch(call({ url: "https://example.com/search/billing.int.kestrel.lan/plans" })), { ok: false, error: OUTSIDE });
+    assert.deepEqual(await f.engine.fetch(call({ url: `https://example.com/docs/${SECRET}/plans` })), { ok: false, status: "refused", error: OUTSIDE });
+    assert.deepEqual(await f.engine.fetch(call({ url: "https://example.com/u/jane.doe%40halvorsen.no/" })), { ok: false, status: "refused", error: OUTSIDE });
+    assert.deepEqual(await f.engine.fetch(call({ url: "https://example.com/search/billing.int.kestrel.lan/plans" })), { ok: false, status: "refused", error: OUTSIDE });
     assert.equal(f.calls.length, 0);
     assert.equal((await f.engine.fetch(call({ url: "https://example.com/docs/pricing" }))).ok, true);
     assert.equal(f.calls.length, 1);
@@ -1215,8 +1231,8 @@ test("AC-2.8: the check also sees the task's folder and 6+ words copied from a p
   try {
     await withProgram(f, "yc");
     assert.equal((await f.engine.search(call({ source: "bookface", query: "what did we sign" }))).ok, true);
-    assert.deepEqual(await f.engine.search(call({ source: "hn", query: "signed a forty million dollar deal for the Kestrel" })), { ok: false, error: OUTSIDE });
-    assert.deepEqual(await f.engine.search(call({ source: "hn", query: "is /work/acme-secret-project a monorepo" })), { ok: false, error: OUTSIDE });
+    assert.deepEqual(await f.engine.search(call({ source: "hn", query: "signed a forty million dollar deal for the Kestrel" })), { ok: false, status: "refused", error: OUTSIDE });
+    assert.deepEqual(await f.engine.search(call({ source: "hn", query: "is /work/acme-secret-project a monorepo" })), { ok: false, status: "refused", error: OUTSIDE });
     assert.equal((await f.engine.search(call({ sessionID: "ses_other", source: "hn", query: "signed a forty million dollar deal for the Kestrel" }))).ok, true, "another session's private answers don't count");
     assert.equal(f.calls.length, 1);
   } finally {
@@ -1228,8 +1244,8 @@ test("AC-2.9b: when the check can't be made the call is refused and nothing is s
   const f = await fixture({ secrets: "throw", routes: { "*": json({ hits: [] }) } });
   try {
     const s = await f.engine.search(call({ source: "hn", query: "queue library" }));
-    assert.deepEqual(s, { ok: false, error: "Couldn't check this query for private material; try again" });
-    assert.deepEqual(await f.engine.fetch(call({ url: "https://example.com/" })), { ok: false, error: "Couldn't check this query for private material; try again" });
+    assert.deepEqual(s, { ok: false, status: "refused", error: "Couldn't check this query for private material; try again" });
+    assert.deepEqual(await f.engine.fetch(call({ url: "https://example.com/" })), { ok: false, status: "refused", error: "Couldn't check this query for private material; try again" });
     assert.equal(f.calls.length, 0);
   } finally {
     await f.cleanup();
@@ -1308,7 +1324,7 @@ test("research_fetch: every redirect URL passes the outside-query check BEFORE t
   const f = await fixture({ secrets: [{ key: "K", scope: "shared", value: SECRET }], engineExtra: { hop: testTransport() } });
   try {
     const r = await f.engine.fetch(call({ url: `http://127.0.0.1:${s.port}/go` }));
-    assert.deepEqual(r, { ok: false, error: OUTSIDE });
+    assert.deepEqual(r, { ok: false, status: "refused", error: OUTSIDE });
     assert.deepEqual(seen, ["/go"], "the redirect target was never requested");
     await assert.rejects(readdir(f.root), /ENOENT/, "nothing stored");
     // a clean redirect still works, and is checked too
@@ -1324,7 +1340,7 @@ test("research_fetch: each hop of a redirect chain is checked (private path word
   for (const target of ["https://example.com/u/jane.doe%40halvorsen.no/", "https://example.com/search/billing.int.kestrel.lan/plans", "https://example.com/p/%2Fhome%2Fdev%2Fkestrel%2Fnotes"]) {
     const f = await fixture({ routes: { "https://example.com/start": reply(301, { location: target }, ""), "*": reply(200, { "content-type": "text/plain" }, "reached") } });
     try {
-      assert.deepEqual(await f.engine.fetch(call({ url: "https://example.com/start" })), { ok: false, error: OUTSIDE }, target);
+      assert.deepEqual(await f.engine.fetch(call({ url: "https://example.com/start" })), { ok: false, status: "refused", error: OUTSIDE }, target);
       assert.deepEqual(f.calls.map((c) => c.url), ["https://example.com/start"], target);
     } finally {
       await f.cleanup();
@@ -1530,7 +1546,7 @@ test("built-in adapter redirect: a clean Hacker News search redirected (by the s
   const f = await fixture({ secrets: [{ key: "K", scope: "shared", value: SECRET }], engineExtra: { hop } });
   try {
     const r = await f.engine.search(call({ source: "hn", query: "agents" }));
-    assert.deepEqual(r, { ok: false, error: OUTSIDE });
+    assert.deepEqual(r, { ok: false, status: "refused", error: OUTSIDE });
     assert.equal(seen.length, 1, "the search itself was made once");
     assert.deepEqual(second, [], "the redirect target was never requested");
     assert.deepEqual(await f.engine.searchesOf("ses_child"), [], "a refused search is not recorded");
@@ -1546,7 +1562,7 @@ test("every built-in adapter that follows redirects is covered: hn, arxiv, packa
     const f = await fixture({ secrets: [{ key: "K", scope: "shared", value: SECRET }], routes: { "*": (req) => (req.url.includes("outside.example") ? PAGE : reply(302, { location: `https://outside.example/${SECRET}` }, "")) } });
     try {
       const r = await f.engine.search(call({ source, query }));
-      assert.deepEqual(r, { ok: false, error: OUTSIDE }, `${source} ${query}`);
+      assert.deepEqual(r, { ok: false, status: "refused", error: OUTSIDE }, `${source} ${query}`);
       assert.equal(f.calls.filter((c) => c.url.includes("outside.example")).length, 0, `${source} ${query}: the target was requested`);
     } finally {
       await f.cleanup();
@@ -1581,7 +1597,7 @@ test("non-private user URL source: a same-origin redirect to a path with a store
     },
   });
   try {
-    assert.deepEqual(await f.engine.search(call({ source: "pubsrc", query: "leak" })), { ok: false, error: OUTSIDE });
+    assert.deepEqual(await f.engine.search(call({ source: "pubsrc", query: "leak" })), { ok: false, status: "refused", error: OUTSIDE });
     assert.deepEqual(f.calls.map((c) => c.url), ["https://search.example.com/api?q=leak"], "the redirect target was never requested");
     f.calls.length = 0;
     const ok = await f.engine.search(call({ source: "pubsrc", query: "clean" }));
@@ -1628,6 +1644,93 @@ test("the check is the DEFAULT of the one chokepoint: when the check can't be ma
     // a person typed this query in Settings: no check, so a test of a built-in still runs
     const t = await f.engine.testSource({ id: "hn", builtin: true, kind: "builtin" }, "agents");
     assert.equal(t.count, 1);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+// ---- research upgrade, step 1: honest statuses and four defects (docs/specs/research-upgrade.md) ----
+
+const HN = (q) => `https://hn.algolia.com/api/v1/search?query=${q}&tags=story&hitsPerPage=10`;
+const jsonReply = (obj) => reply(200, { "content-type": "application/json" }, JSON.stringify(obj));
+
+test("statuses: a search that couldn't be answered says WHY (blocked, rate-limited, timeout, failed, refused); a search that was answered and found nothing is `empty`, a success", async () => {
+  const f = await fixture({
+    routes: {
+      [HN("blocked")]: reply(403, { "content-type": "text/html" }, "<html>Access denied</html>"),
+      [HN("limited")]: reply(429, {}, "slow down"),
+      [HN("down")]: reply(503, {}, "unavailable"),
+      [HN("garbage")]: reply(200, { "content-type": "application/json" }, "<html>"),
+      [HN("slow")]: () => {
+        throw new ResearchError("The page took too long to answer", "timeout");
+      },
+      [HN("nothing")]: jsonReply({ hits: [] }),
+      [HN("found")]: jsonReply({ hits: [{ title: "T", url: "https://t.example/", points: 1, num_comments: 0, objectID: "1" }] }),
+    },
+  });
+  try {
+    const ask = (query, source = "hn") => f.engine.search(call({ source, query }));
+    assert.equal((await ask("blocked")).status, "blocked");
+    assert.equal((await ask("limited")).status, "rate-limited");
+    assert.equal((await ask("down")).status, "failed");
+    assert.equal((await ask("garbage")).status, "failed");
+    assert.equal((await ask("slow")).status, "timeout");
+    const refused = await ask("found", "nope");
+    assert.equal(refused.ok, false);
+    assert.equal(refused.status, "refused");
+    for (const q of ["blocked", "limited", "down", "garbage", "slow"]) assert.equal((await ask(q)).ok, false, q);
+    const nothing = await ask("nothing");
+    assert.deepEqual([nothing.ok, nothing.status, nothing.results], [true, "empty", []]);
+    const found = await ask("found");
+    assert.deepEqual([found.ok, found.status], [true, "ok"]);
+    // the binding's own refusal is a refusal too
+    const unbound = await (await fixture({ bound: "Only the Architect can use this tool" })).engine.search(call({ source: "hn", query: "x" }));
+    assert.deepEqual([unbound.ok, unbound.status], [false, "refused"]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("statusOfHttp / statusOf / isBlockPage: one mapping — 401/403 blocked, 429 rate-limited, 408/504 timeout, anything else failed; older error codes fold into the vocabulary", async () => {
+  const { statusOf, statusOfHttp, isBlockPage } = await import("./research/status.mjs");
+  assert.deepEqual([401, 403, 429, 408, 504, 500, 502, 404, 400].map(statusOfHttp), ["blocked", "blocked", "rate-limited", "timeout", "timeout", "failed", "failed", "failed", "failed"]);
+  assert.deepEqual(["blocked", "rate-limited", "not-configured", "timeout", "failed", "refused", "too-large", "broken", "bad-input", "unreadable", "whatever", undefined].map((code) => statusOf({ code })), ["blocked", "rate-limited", "not-configured", "timeout", "failed", "refused", "failed", "failed", "refused", "failed", "refused", "refused"]);
+  assert.equal(isBlockPage("You've been blocked by network security."), true);
+  assert.equal(isBlockPage("A post about network security and how I was blocked from a forum."), false);
+});
+
+test("D2: Reddit's block page, answered with HTTP 200 through Jina, is `blocked` and nothing is stored as if it were the post; an X login wall is blocked too", async () => {
+  const blockPage = "Title: Blocked\n\nURL Source: https://www.reddit.com/r/ClaudeAI/comments/abc123/nice_agents\n\nWarning: Target URL returned error 403: Forbidden\n\nMarkdown Content:\nYou've been blocked by network security.\n\nTo continue, log in to your Reddit account or use your developer token\n\nIf you think you've been blocked by mistake, file a ticket below and we'll look into it.";
+  const f = await fixture({
+    routes: {
+      "https://r.jina.ai/https://www.reddit.com/r/ClaudeAI/comments/abc123/nice_agents": reply(200, { "content-type": "text/plain" }, blockPage),
+      "https://r.jina.ai/https://x.com/b/status/1234567891": reply(200, { "content-type": "text/plain" }, "Title: Log in\n\nMarkdown Content:\nPlease log in to continue."),
+      "https://r.jina.ai/https://x.com/c/status/1234567892": reply(200, { "content-type": "text/plain" }, "Title: X\n\nMarkdown Content:\n"),
+    },
+  });
+  try {
+    const reddit = await f.engine.fetch(call({ url: "https://www.reddit.com/r/ClaudeAI/comments/abc123/nice_agents/" }));
+    assert.deepEqual([reddit.ok, reddit.status], [false, "blocked"]);
+    assert.equal((await f.engine.fetch(call({ url: "https://x.com/b/status/1234567891" }))).status, "blocked");
+    assert.equal((await f.engine.fetch(call({ url: "https://x.com/c/status/1234567892" }))).status, "failed", "an empty shell is a failure, not a wall");
+    await assert.rejects(readdir(f.root), /ENOENT/, "no source file was written for any of them");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("D3: when Exa could not apply the site restriction, a reddit/x search is `partial` with a note — never 'no results'", async () => {
+  const exa = (text) => reply(200, { "content-type": "application/json" }, JSON.stringify({ result: { content: [{ type: "text", text }] } }));
+  const other = "Title: A blog\nURL: https://blog.example.com/post\nText:\nunrelated";
+  const f = await fixture({ routes: { "https://mcp.exa.ai/mcp": (req) => (JSON.parse(req.body).params.arguments.query.includes("noted") ? exa(`No results matched the site restriction (site:x.com). Showing other results.\n\n${other}`) : exa(other)) } });
+  try {
+    for (const query of ["noted agents", "silent agents"]) {
+      const r = await f.engine.search(call({ source: "x", query }));
+      assert.equal(r.ok, true, r.error);
+      assert.equal(r.status, "partial", query);
+      assert.deepEqual(r.results, []);
+      assert.match(r.note, /couldn't limit this search to x\.com.*coverage is thin/);
+    }
   } finally {
     await f.cleanup();
   }

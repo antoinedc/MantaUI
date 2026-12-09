@@ -25,7 +25,7 @@ function sourceText(res: any): string {
 function searchText(res: any): string {
   if (res.sourceId) return sourceText(res); // an extra source: its answer is stored as one source
   const list = Array.isArray(res.results) ? res.results : [];
-  if (list.length === 0) return `No results from ${res.source}.`;
+  if (list.length === 0) return `No results from ${res.source}${res.status === "partial" ? " (partial: the search could not be run as asked)" : ""}.${res.note ? `\n\n${res.note}` : ""}`;
   const lines = list.map((r: any, i: number) => {
     const bits = [r.title ?? r.ref ?? "(untitled)"];
     if (r.url) bits.push(r.url);
@@ -119,7 +119,7 @@ export const tools: ToolDef[] = [
       } catch (e: any) {
         return `Not fetched: ${e?.message ?? e}`;
       }
-      return res?.ok === true ? sourceText(res) : `Not fetched: ${res?.error ?? "the page was refused"}`;
+      return res?.ok === true ? sourceText(res) : `Not fetched${res?.status ? ` — ${res.status}` : ""}: ${res?.error ?? "the page was refused"}`;
     },
   },
   {
@@ -157,7 +157,7 @@ export const tools: ToolDef[] = [
       } catch (e: any) {
         return `Not searched: ${e?.message ?? e}`;
       }
-      return res?.ok === true ? searchText(res) : `Not searched: ${res?.error ?? "the search was refused"}`;
+      return res?.ok === true ? searchText(res) : `Not searched${res?.status ? ` — ${res.status}` : ""}: ${res?.error ?? "the search was refused"}`;
     },
   },
   {
