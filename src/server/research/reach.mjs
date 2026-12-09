@@ -123,7 +123,11 @@ export async function exaSearch(hop, query, platform, { deadlineAt, limit = 10, 
   });
   const raw = res.body.toString("utf-8");
   if (res.status === 429) throw exaError(raw, 429);
-  if (res.status >= 400) throw exaError(raw.slice(0, 300));
+  if (res.status >= 400) {
+    // Exa's own quota wording stays a rate limit; any other HTTP error takes the shared status map (403 blocked, 5xx failed, 504 timeout)
+    const e = exaError(raw.slice(0, 300));
+    throw e.code === "rate-limited" ? e : new ResearchError(e.message, statusOfHttp(res.status));
+  }
   const text = parseExaResponse(raw);
   const items = parseExaText(text);
   const dropped = RESTRICTION_RE.test(text);

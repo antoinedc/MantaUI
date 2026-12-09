@@ -2420,3 +2420,50 @@ test("bluesky with days: the window is the provider's own `since`; a post withou
     await f.cleanup();
   }
 });
+
+test("statuses end to end: a generic fetch, a Reddit/X search (Exa) and a user URL source map an upstream HTTP error with the ONE shared map (403 blocked, 429 rate-limited, 504 timeout, 500 failed); a success says `ok`; Manta's own refusal stays `refused`", async () => {
+  const PAGE = (n) => `https://pages.example/${n}`;
+  const EXA = "https://mcp.exa.ai/mcp";
+  let exaStatus = 200;
+  const exaOk = JSON.stringify({ result: { content: [{ type: "text", text: "Title: T\nURL: https://www.reddit.com/r/x/comments/abc123/t\nText:\nbody" }] } });
+  const f = await fixture({
+    extras: [urlSource()],
+    routes: {
+      [PAGE("ok")]: reply(200, { "content-type": "text/plain" }, "hello"),
+      [PAGE("403")]: reply(403, {}, "no"),
+      [PAGE("429")]: reply(429, {}, "slow"),
+      [PAGE("504")]: reply(504, {}, "late"),
+      [PAGE("500")]: reply(500, {}, "oops"),
+      [EXA]: () => reply(exaStatus, { "content-type": "application/json" }, exaStatus === 200 ? exaOk : "upstream said no"),
+      "https://search.example.com/api?q=blocked&limit=5": reply(403, {}, "no"),
+      "https://search.example.com/api?q=limited&limit=5": reply(429, {}, "slow"),
+      "https://search.example.com/api?q=down&limit=5": reply(500, {}, "oops"),
+    },
+  });
+  try {
+    const fetched = (n) => f.engine.fetch(call({ url: PAGE(n) }));
+    const ok = await fetched("ok");
+    assert.deepEqual([ok.ok, ok.status], [true, "ok"]);
+    for (const [n, status] of [["403", "blocked"], ["429", "rate-limited"], ["504", "timeout"], ["500", "failed"]]) {
+      const r = await fetched(n);
+      assert.deepEqual([r.ok, r.status], [false, status], `fetch ${n}`);
+    }
+    const bad = await f.engine.fetch(call({ url: "ftp://pages.example/x" }));
+    assert.deepEqual([bad.ok, bad.status], [false, "refused"]);
+
+    const exa = async () => f.engine.search(call({ source: "reddit", query: "rules" }));
+    assert.deepEqual((({ ok, status }) => [ok, status])(await exa()), [true, "ok"]);
+    for (const [code, status] of [[403, "blocked"], [429, "rate-limited"], [504, "timeout"], [500, "failed"]]) {
+      exaStatus = code;
+      const r = await f.engine.search(call({ source: "reddit", query: `rules ${code}` }));
+      assert.deepEqual([r.ok, r.status], [false, status], `Exa ${code}`);
+    }
+
+    for (const [q, status] of [["blocked", "blocked"], ["limited", "rate-limited"], ["down", "failed"]]) {
+      const r = await f.engine.search(call({ source: "internal", query: q }));
+      assert.deepEqual([r.ok, r.status], [false, status], `user source ${q}`);
+    }
+  } finally {
+    await f.cleanup();
+  }
+});

@@ -344,7 +344,7 @@ export function createResearchEngine({
   // ---- research_fetch ----
 
   async function contentOf(res, finalUrl) {
-    if (res.status < 200 || res.status >= 300) throw new ResearchError(`The page answered with status ${res.status}`);
+    if (res.status < 200 || res.status >= 300) throw httpError(`The page answered with status ${res.status}`, res);
     const type = String(res.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase();
     if (type === "application/pdf") {
       const pdf = await extractPdf(res.body);
@@ -393,7 +393,7 @@ export function createResearchEngine({
         if (video.empty) return { ok: true, status: "empty", title: video.title, note: "This video has no captions, so there is no transcript to read" };
         const head = [video.title ?? "(untitled video)", `https://www.youtube.com/watch?v=${videoId}`, video.channel ? `Channel: ${video.channel}` : null, video.date ? `Published: ${video.date}` : null, `Transcript language: ${video.language}`].filter(Boolean).join("\n");
         const stored = await storeSource(b.child, { url, finalUrl: `https://www.youtube.com/watch?v=${videoId}`, title: video.title, text: `${head}\n\n${video.text}` });
-        return { ok: true, ...windowed(stored) };
+        return { ok: true, status: "ok", ...windowed(stored) };
       }
       const post = canonicalPost(url);
       let rec;
@@ -427,7 +427,7 @@ export function createResearchEngine({
         const content = await contentOf(res, res.finalUrl);
         rec = await storeSource(b.child, { url, finalUrl: res.finalUrl, title: content.title, text: content.text });
       }
-      return { ok: true, ...windowed(rec) };
+      return { ok: true, status: "ok", ...windowed(rec) };
     }));
   }
 
@@ -477,7 +477,7 @@ export function createResearchEngine({
       ({ text } = await runCommandSource(source, query, { home, cwd: agentHome, pathEnv, exec, fs, resolveSecrets }));
     } else {
       const res = await runUrlSource(source, query, { hop, resolveSecrets });
-      if (res.status < 200 || res.status >= 300) throw new ResearchError(`The source answered with status ${res.status}`);
+      if (res.status < 200 || res.status >= 300) throw httpError(`The source answered with status ${res.status}`, res);
       const type = String(res.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase();
       const body = decodeBody(res.body, res.headers["content-type"]);
       if (type === "text/html") text = htmlText(body);
