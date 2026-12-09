@@ -9,11 +9,10 @@ by hand, step by step (no `/claude-api` command exists on this box to run them).
 
 ## Status in one paragraph
 
-The audit and the proposed rewordings are done. The **live before/after measurement was not run**: this job has no model
-access (the `claude` CLI is not logged in, `codex` answers 401, and the opencode password lives outside what this job may
-read). What *was* measured: the size of every instruction surface before and after, and that the four real coding tasks of the
-eval fail at the commit before the fix and pass at the fix. Because nothing has shown a result yet, **no shipped prompt was
-changed**: the revised texts are in `scripts/audit/unhobbling/variants/` and are used only by the eval.
+The audit and proposed rewordings are done. The disposable VM now passes a direct Anthropic smoke call, but the OpenAI judge
+reported an exhausted API credit balance, so the 60-run before/after measurement did not start. The instruction sizes are
+measured and the four coding tasks have fail-to-pass checks. **No shipped prompt was changed**: the revised texts are in
+`scripts/audit/unhobbling/variants/` and are used only by the eval.
 
 ## Scope and assumptions
 
@@ -98,29 +97,48 @@ Group 4 / harness: F-01, F-05, F-06, F-08, F-18. Kept on purpose: F-09, F-15, F-
 - **Variants.** `baseline` = what ships; `revised` = GUIDANCE, lead brief and job prompt rewordings above. Tool descriptions, the roster,
   the autonomy rules and the Dev template are identical in both. The eval puts the guidance text at the top of the task message, an
   approximation of its place in the system prompt.
-- **Runs.** 2 per task and variant (40 runs). Cost and tokens are read off opencode's message records (routing is estimated from
-  bytes at list price: the one-shot call returns no usage). Wall time, steps, and "capped" (a run that never finished is not a result).
+- **Runs.** 3 per task and variant on the VM (60 planned runs). The VM meter prices model requests from provider-reported usage,
+  including routing and judging. The table shows wall time and flags incomplete runs.
 - **Scoring.** Coding: the real tests (0.7) + a blind judge (0.3). Routing: accuracy. Research: judge against the key. The judge is a
   different provider than the runner (the run refuses otherwise), sees only an opaque id, the task and the work (no variant, run number
   or cost), in shuffled order. Cost per **passed** task is reported, and a change smaller than the gap between the two baseline runs of a
   task is called "within noise" (prompt-audit Step 7).
-- **Spend guard.** Every run is checked against `--max-usd` before it starts; the cap stops the whole eval and the table says so.
-- **Estimate for the full run** (Sonnet-class at list price, assumptions in `eval.mjs`): low $13, central $32, high $78. The central
-  figure is under the $50 line, the high case is not: run R1–R4 first (cents), then the rest, with the cap you accept.
+- **Spend guard.** The $40 cap covers preflight and benchmark model calls; the meter reserves cost before sending a request.
+  Startup also stops if the first three benchmark runs all fail with the same non-transient error.
+- **Estimate for the full run** (assumptions in `eval.mjs`): low $19.44, central $47.40, high $116.40. The cap can stop the run
+  before all 60 comparisons are collected.
 - **Tested:** 25 tests with fakes (`node --test scripts/audit/unhobbling/*.test.mjs`): the spend cap, blinding, aggregation, noise
   floor, worktree lifecycle, hidden tests laid over the work only after it. **Not proven:** the shape of opencode's live message records.
 
 ### Results
 
-| kind | runs/variant | cost/run base → rev | wall s | score | pass | $/pass | verdict |
-|---|---|---|---|---|---|---|---|
-| all | — | — | — | — | — | — | **not run: no model access in this job** |
+| Kind | Benchmark runs (completed / planned) | Cost/run | Score | Pass rate | Result |
+|---|---:|---|---|---|---|
+| Routing | 0 / 24 | — | — | — | One baseline case passed in preflight only; no comparison |
+| Coding | 0 / 24 | — | — | — | Not run |
+| Research | 0 / 12 | — | — | — | Not run |
 
-Run it on the box, with the opencode password available to the process (as `scripts/agents/lead-eval.mjs` needs):
+**Noise floor:** not measurable without repeated baseline runs. The previous VM attempt's 60 input-validation failures ($0.00)
+are not quality or cost observations. A local wire capture of pinned OpenCode 2.0.30 showed that its native Anthropic adapter
+adds `thinking.adaptive.block_binding` and an opt-in beta header with no Manta plugin or explicit model variant. The VM's
+meter does not forward beta headers. The eval now disables that capability on Sonnet 5.5 in the disposable VM only.
+
+**VM preflight (`5c09b64f`):** direct `anthropic/claude-sonnet-5-5` returned the expected `answer` for one R1 case in one
+baseline repeat. The `openai/gpt-5.4-mini` judge reached the public API through the same metered path, but its request
+returned `credit_balance_exhausted`. The launcher stopped before any benchmark runs, copied the log, and deleted the VM.
+**Confirmed model spend:** $0.01451. The meter retained a conservative $0.87600 reservation for the OpenAI error without
+usage; that is not a confirmed charge. Freestyle compute is separate from the model meter.
+
+Rerun with a funded OpenAI API credential; the VM launcher keeps the judge on OpenAI:
 
 ```
-node scripts/audit/unhobbling/eval.mjs --run --model anthropic/<sonnet> --judge-model openai/<model> --max-usd 45 --out results.json
+bash scripts/audit/unhobbling/run-vm.sh <output-dir>
 ```
+
+**Recommendations:** Hold F-03 (global guidance), F-04 (lead brief), F-10 (report broken work), F-11 (progress cadence), and
+the guidance portion of F-12 (emphatic wording): none has a measured before/after comparison. Hold F-01, F-02, F-05–F-08,
+the tool-description portion of F-12, F-13 and F-14; this eval does not isolate those proposals. Keep the existing behavior
+for F-09 and F-15–F-18; do not adopt new changes based on this run.
 
 Adopt a rewording only where its row is "cheaper" or "within noise" with the score and pass rate not lower. Where a row regresses,
 read the transcripts first and re-add the line in its smallest form (Step 7). Some existing tests assert shipped wording
@@ -176,6 +194,5 @@ guidance and 4K of lead brief ride every session, and a task in this repo adds 8
 guidance by 59% and the lead brief by 20% on paper, and the biggest remaining savings need harness or documentation changes: loading Architect and CTO tools only where
 they are used (about 39% of the tool bytes) and splitting the 87K-token `AGENTS.md` into a short core plus on-demand area files.
 
-What the data says today: the sizes above are measured; the claim that the rewordings keep quality and lower cost per completed task is **not
-yet measured**, because this job could not call a model. The eval is built and tested; one run on the box produces the table. Confidence in
-the savings in tokens: high. Confidence in "no quality loss": none until that run.
+The sizes above are measured, but the rewordings have not been shown to preserve quality or lower the cost per completed task.
+The direct Sonnet smoke call passed; a funded OpenAI judge is needed before the benchmark can produce a comparison.
