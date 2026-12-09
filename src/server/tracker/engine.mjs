@@ -393,9 +393,12 @@ export function createTrackerEngine({
   /**
    * A label's round ended and nothing follows it: the item has no open label and is not held, closed or unplaced. It goes to the sorter like
    * a new item, which picks a next step. Only from now on: an item that already had no label is not looked at. A hold is a question for the
-   * user, so a held item is left to its answer. An earlier due marker keeps its time.
+   * user, so a held item is left to its answer. An earlier due marker keeps its time. `closed`: the label row(s) whose round just ended. A round
+   * whose label allows no next label is a terminal step: nothing is meant to follow it (work that shipped is closed out, not restarted), so it
+   * is never sent to the sorter; the box's setup says which labels those are.
    */
-  function markNoNextStep(itemId) {
+  function markNoNextStep(itemId, closed) {
+    if (![closed].flat().some((l) => l && parse(l.next).length > 0)) return false;
     const i = itemRow(itemId);
     if (!i || isClosed(i) || i.held || i.project_slug == null || openLabels(itemId).length > 0) return false;
     run("UPDATE item SET sort_due_at=? WHERE id=? AND sort_due_at IS NULL", now(), itemId);
@@ -649,7 +652,7 @@ export function createTrackerEngine({
       }
       // The call is done: what it closed and what it added are settled, so an item left with no label is due for the sorter. A handler's own item
       // is settled when its task ends (`jobEnded`): a code version may still add the label that follows.
-      if (closing.length && !handlerOfOwn) markNoNextStep(target.id);
+      if (closing.length && !handlerOfOwn) markNoNextStep(target.id, closing);
       if (handlerOfOwn) event(target.id, "handler-report", actor, { note });
       return { ok: true, result, item: view(itemRow(target.id)) };
     });
@@ -721,11 +724,11 @@ export function createTrackerEngine({
         // The user's answer to a question ABOUT a label only Manta handles IS the handling of it: that label is closed (the work it waited on is theirs
         // to have decided). An answer to any other question (a scope question, a stall) leaves a Manta-only label and its pending ask alone.
         const answered = target.held ? parse(target.held) : null;
-        let closed = false;
+        const closed = [];
         for (const l of openLabels(target.id)) {
-          if (handlerOf(labelRow(l.id), {}) === "manta" && answered?.labelId === l.id && answered.round === l.round) closed = removeLabel(itemRow(target.id), labelRow(l.id), actor, { note: "answered by the user" }).removed || closed;
+          if (handlerOf(labelRow(l.id), {}) === "manta" && answered?.labelId === l.id && answered.round === l.round && removeLabel(itemRow(target.id), labelRow(l.id), actor, { note: "answered by the user" }).removed) closed.push(labelRow(l.id));
         }
-        if (closed) markNoNextStep(target.id); // the answer closed a round: if it was the item's only label, nothing follows it
+        if (closed.length) markNoNextStep(target.id, closed); // the answer closed a round: if it was the item's only label, nothing follows it
       } else if (input.ask) hold(target.id, input.ask.reason, input.ask.text, actor);
       return { ok: true, item: view(itemRow(target.id)) };
     });
@@ -973,7 +976,7 @@ export function createTrackerEngine({
         hold(i.id, "no-next-label", `The handler of "${lab.name}" finished #${i.number} without saying what comes next`, actor, ended, { agent: d.handler });
       } else if (!stillOpen) {
         // the handler closed its round (with or without a next label, a code version's rule included): an item left with no label goes to the sorter
-        markNoNextStep(i.id);
+        markNoNextStep(i.id, lab);
       }
       return { handled: true };
     });
@@ -1257,7 +1260,7 @@ export function createTrackerEngine({
   // ---------------------------------------------------------------------------------------------------------------------------
   // what Fleet, Needs you and the agent page read
   // ---------------------------------------------------------------------------------------------------------------------------
-  const emptySplit = () => ({ running: 0, waiting: 0, waitingBackground: 0, waitingMarks: [], manta: [], noNext: 0, noNextItems: [], toDo: 0, you: 0 });
+  const emptySplit = () => ({ running: 0, waiting: 0, waitingBackground: 0, waitingMarks: [], manta: [], noNext: 0, noNextSorting: 0, noNextItems: [], toDo: 0, you: 0 });
   const NO_NEXT_LISTED = 4;
   const WAITING_MARKS_LISTED = 3;
   /**
@@ -1265,7 +1268,7 @@ export function createTrackerEngine({
    * `you` (held, waiting for the user), `running` (a handler's task, or the task a chat handed it to, is running), `manta` (a label only Manta handles is open; by label name),
    * `waiting` (a next step is open or queued but nothing runs; `waitingBackground`: how many of them are queued background work, the kind the
    * background budget can hold back; `waitingMarks`: the labels they wait on), `noNext` (started, nothing open: `noNextItems` are the first
-   * numbers) and `toDo` (not started, nothing open). The first fact that applies wins, in that order.
+   * numbers; `noNextSorting`: how many of them are due for the sorter, which will pick a next step; an older one that ended before sorting came back is not) and `toDo` (not started, nothing open). The first fact that applies wins, in that order.
    */
   function workSplit(t, runningJobIds) {
     // an item a chat handed over (`linkWork`) is worked on by that task while it runs, label or none
@@ -1276,26 +1279,30 @@ export function createTrackerEngine({
     const labelsOf = new Map(); // item id → [label rows]
     for (const r of all("SELECT il.item_id AS itemId, l.* FROM item_label il JOIN label l ON l.id=il.label_id WHERE il.removed_at IS NULL ORDER BY il.rowid")) labelsOf.set(r.itemId, [...(labelsOf.get(r.itemId) ?? []), r]);
     const dispatchesOf = new Map(); // item id → Set of states of its live dispatch rows
-    for (const r of all("SELECT item_id AS itemId, state FROM dispatch WHERE state IN ('waiting','claimed','launched')")) dispatchesOf.set(r.itemId, (dispatchesOf.get(r.itemId) ?? new Set()).add(r.state));
+    const taskRunning = new Set(); // item ids whose launched task is running NOW (a paused or just-ended task is not: the dispatch row only catches up later)
+    for (const r of all("SELECT item_id AS itemId, state, job_id AS jobId FROM dispatch WHERE state IN ('waiting','claimed','launched')")) {
+      dispatchesOf.set(r.itemId, (dispatchesOf.get(r.itemId) ?? new Set()).add(r.state));
+      if (r.state === "launched" && runningJobIds?.has(r.jobId)) taskRunning.add(r.itemId);
+    }
     const mantaLabel = new Map(); // label id → is it a label only Manta handles
     const isManta = (l) => { if (!mantaLabel.has(l.id)) mantaLabel.set(l.id, handlerOf(l, {}) === "manta"); return mantaLabel.get(l.id); };
     const out = {};
     const marks = {}; // project → Map(label name → count)
     const mantaBy = {}; // project → Map(label name → count)
-    for (const i of all("SELECT id, project_slug AS p, number, state_category AS s, held FROM item WHERE project_slug IS NOT NULL AND state_category IN ('open','active') AND (not_before IS NULL OR not_before<=?) ORDER BY number", t)) {
+    for (const i of all("SELECT id, project_slug AS p, number, state_category AS s, held, sort_due_at AS sortDue FROM item WHERE project_slug IS NOT NULL AND state_category IN ('open','active') AND (not_before IS NULL OR not_before<=?) ORDER BY number", t)) {
       const w = (out[i.p] ??= emptySplit());
       const labels = labelsOf.get(i.id) ?? [];
       const live = dispatchesOf.get(i.id) ?? new Set();
       const mantas = labels.filter(isManta);
       if (i.held) w.you += 1;
-      else if (live.has("launched") || handedOver.has(i.id)) w.running += 1;
+      else if (taskRunning.has(i.id) || handedOver.has(i.id)) w.running += 1;
       else if (mantas.length > 0) { const m = (mantaBy[i.p] ??= new Map()); m.set(mantas[0].name, (m.get(mantas[0].name) ?? 0) + 1); }
       else if (labels.length > 0 || live.size > 0) {
         w.waiting += 1;
-        if (live.size > 0 && !humanLinked(i.id)) w.waitingBackground += 1;
+        if (live.has("waiting") && !humanLinked(i.id)) w.waitingBackground += 1; // queued, not started: a task already launched (running, paused, just ended) is not held by the budget
         const m = (marks[i.p] ??= new Map());
         for (const name of new Set(labels.map((l) => l.name))) m.set(name, (m.get(name) ?? 0) + 1);
-      } else if (i.s === "active") { w.noNext += 1; if (w.noNextItems.length < NO_NEXT_LISTED) w.noNextItems.push(i.number); }
+      } else if (i.s === "active") { w.noNext += 1; if (i.sortDue != null) w.noNextSorting += 1; if (w.noNextItems.length < NO_NEXT_LISTED) w.noNextItems.push(i.number); }
       else w.toDo += 1;
     }
     const ranked = (m, max) => [...(m ?? [])].map(([label, count]) => ({ label, count })).sort((a, b) => b.count - a.count || (a.label < b.label ? -1 : 1)).slice(0, max);
@@ -1307,7 +1314,7 @@ export function createTrackerEngine({
   const SCREEN_WORDED = new Set(["no-handler", "label-repeat", "no-next-label", "stuck", "no-project", "duty-conflict"]);
   /**
    * The read the Fleet page needs: per project how many items are open and where each stands (`work`); the item a running task is for; every question the
-   * tracker holds for the user. `runningJobIds`: the tasks running now, so a handed-over item can be told apart from one nobody works on. Throws when the store can't be read (the caller then leaves the tracker out of the page).
+   * tracker holds for the user. `runningJobIds`: the tasks running now (not paused, not ended), so an item whose task runs, or a chat handed over, is told apart from one nobody works on. Throws when the store can't be read (the caller then leaves the tracker out of the page).
    */
   function fleetView({ runningJobIds = null } = {}) {
     const t = now();

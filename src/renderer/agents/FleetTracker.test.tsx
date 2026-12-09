@@ -72,7 +72,7 @@ describe("the Projects builder with tracked items", () => {
   });
 });
 
-const W = (over: Partial<FleetProjectWork> = {}): FleetProjectWork => ({ running: 0, waiting: 0, waitingBackground: 0, waitingMarks: [], manta: [], noNext: 0, noNextItems: [], toDo: 0, you: 0, ...over });
+const W = (over: Partial<FleetProjectWork> = {}): FleetProjectWork => ({ running: 0, waiting: 0, waitingBackground: 0, waitingMarks: [], manta: [], noNext: 0, noNextSorting: 0, noNextItems: [], toDo: 0, you: 0, ...over });
 const itemsOf = (work: FleetProjectWork) => ({ open: work.toDo, active: work.running + work.waiting + work.noNext, dueFollowUps: 0, work });
 /** The box's resume instant as the user reads it (local time): the tests compare against the app's own clock format, not a fixed zone. */
 const RESUMES = formatResumes(NOW + 2 * HOUR, NOW);
@@ -127,14 +127,14 @@ describe("ProjectsView: the work items line and the decision card's words", () =
   });
 
   it("the line opens (a native details, closed at first) to one sentence per state, with the paused reason and the item numbers of 'no next step'", () => {
-    render(tasks({ projects: [project({ items: itemsOf(W({ waiting: 2, waitingBackground: 2, waitingMarks: [{ label: "needs spec", count: 1 }], noNext: 7, noNextItems: [4, 9, 12, 15], toDo: 1 })) })] }), needs(), { budget: PAUSE });
+    render(tasks({ projects: [project({ items: itemsOf(W({ waiting: 2, waitingBackground: 2, waitingMarks: [{ label: "needs spec", count: 1 }], noNext: 7, noNextSorting: 7, noNextItems: [4, 9, 12, 15], toDo: 1 })) })] }), needs(), { budget: PAUSE });
     const details = $("fleet-work-details") as HTMLDetailsElement;
     expect(details.tagName).toBe("DETAILS");
     expect(details.open).toBe(false);
     const rows = [...details.querySelectorAll('[data-testid="fleet-work-row"]')].map((r) => r.textContent);
     expect(rows).toEqual([
       `Waiting to start · 2Paused with all background work; it resumes ${RESUMES}. Includes 1 marked “needs spec”.`,
-      "No next step · 7Their last task ended without saying what comes next. Manta picks one for each; nothing is needed from you.#4, #9, #12, #15 and 3 more",
+      "No next step · 7Their last step ended without a next one. Manta picks one for each; nothing is needed from you.#4, #9, #12, #15 and 3 more",
       "To do · 1Not sorted yet; sorting waits too.",
     ]);
   });

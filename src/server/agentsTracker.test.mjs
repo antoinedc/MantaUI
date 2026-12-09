@@ -411,10 +411,10 @@ const asked = [];
 const plan = { adapter: "claude", windows: [], paused: { reason: "level-cap", resumesAt: 5_000 } };
 
 test("Fleet lists the work items of a project that has had items but has none open, with their split", () => run(async (f) => {
-  const work = { running: 0, waiting: 0, waitingBackground: 0, waitingMarks: [], manta: [], noNext: 0, noNextItems: [], toDo: 0, you: 0 };
+  const work = { running: 0, waiting: 0, waitingBackground: 0, waitingMarks: [], manta: [], noNext: 0, noNextSorting: 0, noNextItems: [], toDo: 0, you: 0 };
   const out = await f.engine.fleetTasks();
   assert.deepEqual(out.projects.find((p) => p.slug === RONDA).items, { open: 0, active: 0, dueFollowUps: 0, work });
-}, { extra: { trackerFleetView: () => ({ projects: { [RONDA]: { open: 0, active: 0, dueFollowUps: 0, work: { running: 0, waiting: 0, waitingBackground: 0, waitingMarks: [], manta: [], noNext: 0, noNextItems: [], toDo: 0, you: 0 } } }, itemOfJob: {}, waits: [VIEW.waits[0]] }) } }));
+}, { extra: { trackerFleetView: () => ({ projects: { [RONDA]: { open: 0, active: 0, dueFollowUps: 0, work: { running: 0, waiting: 0, waitingBackground: 0, waitingMarks: [], manta: [], noNext: 0, noNextSorting: 0, noNextItems: [], toDo: 0, you: 0 } } }, itemOfJob: {}, waits: [VIEW.waits[0]] }) } }));
 
 test("the tracker is asked which tasks run now, so an item a chat handed over can be told from one nobody works on", () => run(async (f) => {
   f.world.records.push({ id: "job_run", rootJobId: "job_run", childSessionID: "ses_dutyjob2", status: "running", specialist: true, agent: "agent-dev", parentDirectory: f.folders[RONDA], title: "Fix the table", createdAt: Date.now() - 60_000, project: { slug: RONDA, name: "Ronda" }, requestedBy: "manta", parentSessionID: "ses_lead" });
@@ -425,10 +425,42 @@ test("the tracker is asked which tasks run now, so an item a chat handed over ca
   assert.equal(ids.has("job_run"), true);
   assert.equal(ids.has("job_old"), false);
 }, { extra: { trackerFleetView: (opts) => { asked.push(opts); return VIEW; } } }));
-test("Fleet carries the background budget's pause once, for the page: the first plan refusal, else the API-key one, else null", () => run(async (f) => {
-  const out = await f.engine.fleetTasks();
-  assert.deepEqual(out.budget, { paused: { reason: "level-cap", resumesAt: 5_000 }, plan, dailyCapUsd: 5 });
-}, { gate: { status: async () => ({ plans: [{ adapter: "claude", windows: [], paused: null }, plan], payg: { providers: [], paused: { reason: "usd-cap", resumesAt: 9 } }, dailyCapUsd: 5 }) }, extra: { trackerFleetView: () => VIEW } }));
+const paused = (reason, resumesAt) => ({ reason, resumesAt });
+const statusOf = (over) => async () => ({ level: "normal", dailyCapUsd: 5, plans: [], payg: { providers: [], paused: null }, ...over });
+const budgetOf = async (over) => { let out; await run(async (f) => { out = (await f.engine.fleetTasks()).budget; }, { gate: { status: statusOf(over) }, extra: { trackerFleetView: () => VIEW } }); return out; };
+
+test("Fleet carries the background budget's pause once, only when EVERY billing path background work can use is paused", async () => {
+  // one plan, paused: that is the box's pause
+  assert.deepEqual(await budgetOf({ plans: [plan] }), { paused: plan.paused, plan, dailyCapUsd: 5 });
+  // two plans, both paused: the one that ends first is quoted
+  const later = { adapter: "codex", windows: [], paused: paused("window-busy", 9_000) };
+  assert.deepEqual(await budgetOf({ plans: [later, plan] }), { paused: plan.paused, plan, dailyCapUsd: 5 });
+  // API-key billing in use and paused as well
+  assert.deepEqual(await budgetOf({ plans: [plan], payg: { providers: ["openai"], paused: paused("usd-cap", 9_000) } }), { paused: plan.paused, plan, dailyCapUsd: 5 });
+  // the level "off" stops everything, whatever the plans say
+  assert.deepEqual(await budgetOf({ level: "off", plans: [{ adapter: "claude", windows: [], paused: null }], payg: { providers: [], paused: paused("off", null) } }), { paused: paused("off", null), plan: null, dailyCapUsd: 5 });
+});
+
+test("Fleet says no box-wide pause when one provider is paused and another can still start work (mixed billing)", async () => {
+  const open = { adapter: "codex", windows: [], paused: null };
+  assert.equal(await budgetOf({ plans: [plan, open] }), null, "one plan paused, another not");
+  assert.equal(await budgetOf({ plans: [plan], payg: { providers: ["openai"], paused: null } }), null, "a paused plan, API-key work still allowed");
+  assert.deepEqual(await budgetOf({ plans: [], payg: { providers: ["openai"], paused: paused("usd-cap", 9) } }), { paused: paused("usd-cap", 9), plan: null, dailyCapUsd: 5 }, "a box billed only per token: its cap is the pause");
+});
+
+test("Fleet does not count API-key billing nobody uses: a paused plan alone is the box's pause, and a box with no provider says nothing is paused", async () => {
+  // no API-key provider connected: its (cap-based) answer is not a path background work can take, whether paused or not
+  assert.deepEqual(await budgetOf({ plans: [plan], payg: { providers: [], paused: null } }), { paused: plan.paused, plan, dailyCapUsd: 5 });
+  assert.equal(await budgetOf({ plans: [], payg: { providers: [], paused: paused("usd-cap", 9) } }), null);
+});
+
+test("Fleet quotes no end time when any paused path has none known", async () => {
+  const unknown = { adapter: "codex", windows: [], paused: paused("exhausted", null) };
+  const out = await budgetOf({ plans: [plan, unknown] });
+  assert.equal(out.paused.resumesAt, null);
+  assert.equal(out.plan, unknown);
+});
+
 test("Fleet says null when nothing is paused, and says nothing about the budget when the box has none or can't read it", async () => {
   await run(async (f) => assert.equal((await f.engine.fleetTasks()).budget, null), { gate: { status: async () => ({ plans: [{ adapter: "claude", windows: [], paused: null }], payg: { providers: [], paused: null }, dailyCapUsd: 5 }) } });
   await run(async (f) => assert.equal("budget" in (await f.engine.fleetTasks()), false), { gate: { check: async () => ({ ok: true }) } });

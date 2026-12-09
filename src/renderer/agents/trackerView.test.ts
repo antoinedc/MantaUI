@@ -8,7 +8,7 @@ const BANNED = /\b(label|labels|duty|duties|workflow|category|categories|config)
 const NOW = new Date(2026, 11, 7, 12, 0, 0).getTime(); // Monday 7 Dec, local
 const wait = (over: Partial<NeedsYouItemWait>): NeedsYouItemWait => ({ itemId: "itm_1", number: 17, project: "p", title: "New headline", reason: "scope", text: "", since: NOW - 3_600_000, ...over });
 
-const work = (over: Partial<FleetProjectWork> = {}): FleetProjectWork => ({ running: 0, waiting: 0, waitingBackground: 0, waitingMarks: [], manta: [], noNext: 0, noNextItems: [], toDo: 0, you: 0, ...over });
+const work = (over: Partial<FleetProjectWork> = {}): FleetProjectWork => ({ running: 0, waiting: 0, waitingBackground: 0, waitingMarks: [], manta: [], noNext: 0, noNextSorting: 0, noNextItems: [], toDo: 0, you: 0, ...over });
 const parts = (w: FleetProjectWork, nothingRunning = true) => workItemParts(w, { nothingRunning }).map((p) => (p.n == null ? p.word : `${p.n} ${p.word}`));
 const pause = (over: Partial<FleetBudgetPause["paused"]> = {}): FleetBudgetPause => ({ paused: { reason: "level-cap", windowKey: "five", value: 10, resumesAt: new Date(2026, 11, 7, 14, 0).getTime(), ...over }, plan: { adapter: "claude", fallback: false, paused: null, windows: [{ key: "five", kind: "session", label: "5-hour", pct: 40, bgPct: 10, cap: 10, projectedPct: null, resetsAt: null, windowStart: null, spanMs: 5 * 3_600_000 }] }, dailyCapUsd: 5 });
 const ctx = (over: Partial<WorkContext> = {}): WorkContext => ({ budget: null, full: false, cap: 10, now: NOW, ...over });
@@ -48,10 +48,10 @@ describe("the work items line", () => {
 describe("the work items details", () => {
   const rows = (w: FleetProjectWork, c = ctx()) => workItemRows(w, c).map((r) => [r.title, r.n, r.text, r.ids]);
   it("one row per state that is not zero, with the sentence that says why and who acts", () => {
-    expect(rows(work({ running: 1, manta: [{ label: "ready to ship", count: 2 }], noNext: 1, noNextItems: [11], toDo: 3, you: 1 }))).toEqual([
+    expect(rows(work({ running: 1, manta: [{ label: "ready to ship", count: 2 }], noNext: 1, noNextSorting: 1, noNextItems: [11], toDo: 3, you: 1 }))).toEqual([
       ["Running", 1, "Shown under Working now.", null],
       ["Ready to ship", 2, "Marked “ready to ship”. Manta does this step itself.", null],
-      ["No next step", 1, "Its last task ended without saying what comes next. Manta picks one; nothing is needed from you.", "#11"],
+      ["No next step", 1, "Its last step ended without a next one. Manta picks one; nothing is needed from you.", "#11"],
       ["To do", 3, "Not sorted yet. Manta sorts new items on its next pass.", null],
       ["Waiting on you", 1, "Shown in this project’s decision card.", null],
     ]);
@@ -60,14 +60,23 @@ describe("the work items details", () => {
     expect(itemNumbersText([4, 9, 12, 15], 4)).toBe("#4, #9, #12, #15");
     expect(itemNumbersText([4, 9, 12, 15], 7)).toBe("#4, #9, #12, #15 and 3 more");
     expect(itemNumbersText([], 0)).toBeNull();
-    expect(rows(work({ noNext: 7, noNextItems: [4, 9, 12, 15] }))[0][3]).toBe("#4, #9, #12, #15 and 3 more");
-    expect(rows(work({ noNext: 2, noNextItems: [4, 9] }))[0][2]).toBe("Their last task ended without saying what comes next. Manta picks one for each; nothing is needed from you.");
+    expect(rows(work({ noNext: 7, noNextSorting: 7, noNextItems: [4, 9, 12, 15] }))[0][3]).toBe("#4, #9, #12, #15 and 3 more");
+    expect(rows(work({ noNext: 2, noNextSorting: 2, noNextItems: [4, 9] }))[0][2]).toBe("Their last step ended without a next one. Manta picks one for each; nothing is needed from you.");
   });
-  it("waiting items say why: paused with all background work and when it ends, or waiting for a free slot, or just that they haven't started", () => {
+  it("'no next step' promises a pick only for the items the box has queued for its sorter, and says it neutrally for the others", () => {
+    // none queued (older items, or a last step that nothing follows): no promise
+    expect(rows(work({ noNext: 1, noNextSorting: 0, noNextItems: [3] }))[0][2]).toBe("Its last step ended without a next one.");
+    expect(rows(work({ noNext: 18, noNextItems: [1, 2, 3, 4] }))[0][2]).toBe("Their last step ended without a next one.");
+    // some queued: the promise names how many
+    expect(rows(work({ noNext: 5, noNextSorting: 2, noNextItems: [1, 2, 3, 4] }))[0][2]).toBe("Their last step ended without a next one. Manta picks one for 2 of them.");
+    // never more than there are
+    expect(rows(work({ noNext: 1, noNextSorting: 4, noNextItems: [1] }))[0][2]).toBe("Its last step ended without a next one. Manta picks one; nothing is needed from you.");
+  });
+  it("waiting items say why: paused with all background work and when it ends, or that all the task slots are in use, or just that they haven't started", () => {
     const w = work({ waiting: 2, waitingBackground: 2, waitingMarks: [{ label: "needs spec", count: 1 }] });
     expect(rows(w, ctx({ budget: pause() }))[0][2]).toBe("Paused with all background work; it resumes at 14:00. Includes 1 marked “needs spec”.");
     expect(rows(work({ waiting: 3, waitingBackground: 1 }), ctx({ budget: pause({ resumesAt: null }) }))[0][2]).toBe("1 of them paused with all background work.");
-    expect(rows(work({ waiting: 2 }), ctx({ full: true, cap: 10 }))[0][2]).toBe("Waiting for a free slot: 10 tasks are already running. It starts when one finishes.");
+    expect(rows(work({ waiting: 2 }), ctx({ full: true, cap: 10 }))[0][2]).toBe("All 10 task slots are in use right now.");
     expect(rows(work({ waiting: 2 }))[0][2]).toBe("Waiting to start.");
     // work a person is behind is not held back by the budget
     expect(rows(work({ waiting: 2, waitingBackground: 0 }), ctx({ budget: pause() }))[0][2]).toBe("Waiting to start.");

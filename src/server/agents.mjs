@@ -6892,17 +6892,25 @@ export function createAgentsEngine({
   const readTrackerView = (opts) => readTracker(opts).view;
 
   /**
-   * The background budget's one answer for the pages: the first refusal that holds back continuous background work (a plan's, else the
-   * API-key one), with what its sentence quotes. `null`: nothing is paused. `undefined`: this box has no budget, or couldn't read it (said in
-   * the log); the page then says nothing about it.
+   * The background budget's one answer for the pages: the pause that holds back ALL continuous background work, with what its sentence quotes.
+   * Work is admitted against the budget of its own model's provider, so one plan's pause is not the box's: the answer is a pause only when
+   * every billing path the box's background work can use is paused (each plan, and the API-key one only when a provider is billed that way;
+   * the level "off" stops all of it). Of several, the page quotes the one that ends first, and no end time when any of them has none known.
+   * `null`: something can still start (or nothing says what runs). `undefined`: this box has no budget, or couldn't read it (said in the log);
+   * the page then says nothing about it.
    */
   async function readBudgetPause() {
     if (typeof backgroundGate?.status !== "function") return undefined;
     try {
       const status = await backgroundGate.status();
-      const plan = (status?.plans ?? []).find((p) => p?.paused) ?? null;
-      const paused = plan?.paused ?? status?.payg?.paused ?? null;
-      return paused ? { paused, plan, dailyCapUsd: status.dailyCapUsd } : null;
+      const paths = status?.level === "off" ? [{ paused: status.payg?.paused ?? null, plan: null }] : [
+        ...(status?.plans ?? []).map((plan) => ({ paused: plan?.paused ?? null, plan })),
+        ...((status?.payg?.providers ?? []).length > 0 ? [{ paused: status.payg.paused ?? null, plan: null }] : []),
+      ];
+      if (paths.length === 0 || paths.some((p) => !p.paused)) return null;
+      const known = paths.filter((p) => p.paused.resumesAt != null);
+      const quoted = known.length < paths.length ? paths.find((p) => p.paused.resumesAt == null) : known.reduce((a, b) => (b.paused.resumesAt < a.paused.resumesAt ? b : a));
+      return { paused: quoted.paused, plan: quoted.plan, dailyCapUsd: status.dailyCapUsd };
     } catch (e) {
       log.warn?.(`[agents] couldn't read the background budget: ${e?.message ?? e}`);
       return undefined;

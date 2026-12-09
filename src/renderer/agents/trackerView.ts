@@ -71,11 +71,23 @@ function waitingSentence(w: FleetProjectWork, ctx: WorkContext): string {
     const resumes = resumesText(ctx.budget, ctx.now);
     sentences.push(`${held === waiting ? "Paused" : `${held} of them paused`} with all background work${resumes ? `; ${resumes}` : ""}.`);
   }
-  if (ctx.full && waiting > held) sentences.push(`Waiting for a free slot: ${ctx.cap} tasks are already running. It starts when one finishes.`);
+  // a fact about the box, not a promise about an item: nothing says which waiting item a freed slot would go to
+  if (ctx.full && waiting > held) sentences.push(`All ${ctx.cap} task slots are in use right now.`);
   if (sentences.length === 0) sentences.push("Waiting to start.");
   const marks = (w.waitingMarks ?? []).filter((m) => count(m.count) > 0);
   if (marks.length > 0) sentences.push(`Includes ${marksText(marks)}.`);
   return sentences.join(" ");
+}
+
+/**
+ * Why an item has no next step, and who acts. Manta picks one only for the items the box has queued for its sorter (`sorting`): a step that
+ * ended before sorting came back is left as it was, so it is not promised anything. Nothing is asked of the user either way.
+ */
+function noNextSentence(n: number, sorting: number): string {
+  const ended = `${n === 1 ? "Its" : "Their"} last step ended without a next one.`;
+  if (sorting === 0) return ended;
+  if (sorting === n) return `${ended} Manta picks one${n === 1 ? "" : " for each"}; nothing is needed from you.`;
+  return `${ended} Manta picks one for ${sorting} of them.`;
 }
 
 /** The opened details: one row per state that is not zero, one sentence each. */
@@ -89,7 +101,7 @@ export function workItemRows(work: FleetProjectWork | null | undefined, ctx: Wor
   for (const m of work.manta ?? []) if (count(m.count) > 0) row("ok", capital(m.label), count(m.count), `Marked “${m.label}”. Manta does this step itself.`);
   if (count(work.noNext) > 0) {
     const n = count(work.noNext);
-    row("idle", "No next step", n, `${n === 1 ? "Its" : "Their"} last task ended without saying what comes next. Manta picks one${n === 1 ? "" : " for each"}; nothing is needed from you.`, itemNumbersText(work.noNextItems ?? [], n));
+    row("idle", "No next step", n, noNextSentence(n, Math.min(n, count(work.noNextSorting))), itemNumbersText(work.noNextItems ?? [], n));
   }
   if (count(work.toDo) > 0) row("default", "To do", count(work.toDo), paused ? "Not sorted yet; sorting waits too." : "Not sorted yet. Manta sorts new items on its next pass.");
   if (count(work.you) > 0) row("att", "Waiting on you", count(work.you), "Shown in this project’s decision card.");

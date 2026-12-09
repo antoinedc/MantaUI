@@ -4720,6 +4720,8 @@ export interface FleetProjectWork {
   manta: Array<{ label: string; count: number }>;
   /** Started, nothing open after the last step. */
   noNext: number;
+  /** Of `noNext`: how many are due for the sorter, which picks a next step for them. The others ended before sorting came back and are left as they are. */
+  noNextSorting: number;
   /** The first numbers of those (at most 4). */
   noNextItems: number[];
   /** Not started, not sorted into a step yet. */
