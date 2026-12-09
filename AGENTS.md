@@ -4681,7 +4681,7 @@ page + profile line (slice 3) are separate.
 - **ONE box-wide, ordered list of sources** — `src/server/researchSources.mjs`, store `~/.manta/research-sources.json` (`{version, migration:
   {architect, at, notices}, sources[]}`; array order IS priority; atomic writes, one mutex; `rows()` / `list()` are lock-free reads so an agent
   recompile called from a mutation can read the store). Built-in rows carry only `{id, kind:"builtin", enabled}` (names / descriptions from
-  `src/shared/researchSources.mjs`, default order `web, github, packages, stackoverflow, hn, reddit, arxiv, x`); a built-in missing from the file
+  `src/shared/researchSources.mjs`, default order `web, github, packages, stackoverflow, hn, reddit, arxiv, x, polymarket, youtube, bluesky`); a built-in missing from the file
   is added enabled at its default place on read (FR-011). User rows are `architectSources.mjs` sources + `{kind, enabled, addedBy, addedAt}`;
   validation, credential rules (`{secret:NAME}` only; scanner over every literal; unreadable store/scanner REFUSES) and execution are the
   existing ones. `SOURCES_MAX` is 20; `BASE_SOURCE_IDS` gained `packages` / `stackoverflow`; `LEGACY_BASE_SOURCE_IDS` is FROZEN at the old set.
@@ -4734,6 +4734,29 @@ page + profile line (slice 3) are separate.
   a refusal, not a wait); one 10-minute answer cache for identical built-in queries. **Per-turn caps** (§10): at most 30 `research_search` and 40
   `research_fetch` calls (counted apart) per task round / chat turn; the binding names the turn (`turnKey` = session + job + the user message the call
   answers for a task, session + user message for a chat; `scope` round|turn), counters live in memory, a binding without a turn isn't capped.
+- **The research tools upgrade (2026-12-09; spec `docs/specs/research-upgrade.md`, branch `research-upgrade/*`).** One module per built-in search in
+  `src/server/research/sources/<id>.mjs` (`createBuiltinSources(kit)`; `kit` = `hop`, `getResponse`, `getJson`, `throttled`, `resolveSecrets`, …: every adapter
+  request still goes through the `hop` chokepoint, so the outside-query check can't be skipped). Rules worth keeping:
+  - **Honest statuses** (`research/status.mjs`): a failed search / fetch answers `{ok:false, status, error}` with `blocked | rate-limited | not-configured |
+    timeout | failed | refused` (HTTP mapped in ONE place: 401/403 blocked, 429 rate-limited, 408/504 timeout, else failed; the plugin prints
+    `Not searched — <status>: …`); a success carries `ok | empty | partial`. `empty` = the source answered and nothing matched; `partial` = an answer with a
+    known gap, said in `note` (Exa couldn't apply `site:`, a lookup failed, undated results dropped from a window). Never turn a failure into `empty`.
+  - **`days` (1–365)** on `research_search` (it is a verified key of the binding, `ARCHITECT_TOOL_KEYS`, and part of the answer-cache key). Each adapter
+    returns `applied` (`provider` / `filtered`); the engine answers `window:{days, applied}`, and `not-supported` for a source that can't (packages, user
+    sources, Polymarket where `days` is the price-history span). Never silently ignore a window.
+  - **Reddit is read only through Exa** (the official API closed, direct reads are blocked): the engagement line `Posted by u/x in r/y · N points · M comments`
+    is parsed into `engagement` with `engagementAsOf:"crawl"`; each result's text (≤1,500 characters) is stored per call as a source of the CALLING session
+    (`sourceText` → `sourceId`; the answer cache holds the text, never another session's ids). `research_fetch` of a Reddit address is `blocked` with no request.
+  - **X is free routes only** (no paid X API; `X_BEARER_TOKEN` is deliberately not read): Exa finds posts, `research/fxtwitter.mjs` adds counts + date
+    (≤8 lookups per search, 4 at a time; a failed lookup → `partial`) and reads a single post (Jina is the fallback). A window is applied after the lookups.
+  - **YouTube**: InnerTube WEB `search`, ANDROID `player` → caption track → timed-text XML (`sources/youtube.mjs`; the client names are ONE constant
+    `INNERTUBE`, the caption address must be YouTube's own and is kept byte for byte: it is signed). **YouTube decides per video whether the box is a bot:
+    on 2026-12-09 only the most popular video answered, every ordinary one was `LOGIN_REQUIRED` → `blocked`.** Polymarket (Gamma + CLOB) and Bluesky
+    (`api.bsky.app`; `public.api.bsky.app` answers 403) are keyless. All three are on by default and in `BASE_SOURCE_IDS` (a user can't take the id).
+  - **A user source whose id a built-in later takes is renamed `<id>-mine`** on read and persisted at boot (`researchSources.mjs` `renameClashes`), with a notice.
+  - **Probe**: `node scripts/research/probe-sources.mjs [--json] [--only a,b]` (`research/probe.mjs`) runs one generic query per source through the real
+    transport and prints a verdict per source (`ok`, `expected` = blocked by design, `degraded`, `empty`, `broken`); exit 1 when any needs attention. Run it
+    before a release and weekly; a source that turned `blocked` / `failed` is the signal that an unofficial route moved.
 - **The page and the profile line (slice 3, renderer).** Settings → **Research sources** (section `research`, AGENT group, right after Knowledge, wide) is
   `src/renderer/settings/ResearchSourcesCard.tsx` + `ResearchSourceDialog.tsx` over the pure `researchSourcesView.ts`; design `docs/screens/research/`
   (sources.html, decisions.md). It reads `research:sources-list` and every change (switch, ↑/↓, Add, Edit, Remove) sends the WHOLE ordered list through

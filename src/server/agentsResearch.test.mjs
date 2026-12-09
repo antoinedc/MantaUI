@@ -17,7 +17,7 @@ const REAL_TEMPLATES = fileURLToPath(new URL("./agentTemplates", import.meta.url
 
 // ---- the binding ----
 
-const KEYS = { research_fetch: ["url"], research_read: ["sourceId", "offset"], research_search: ["source", "query"], research_library_find: ["query"], research_library_save: ["topic", "summary", "findings", "shelfLifeDays", "shelfLifeWhy", "shelfLifeVerified", "scope", "keep"] };
+const KEYS = { research_fetch: ["url"], research_read: ["sourceId", "offset"], research_search: ["source", "query", "days"], research_library_find: ["query"], research_library_save: ["topic", "summary", "findings", "shelfLifeDays", "shelfLifeWhy", "shelfLifeVerified", "scope", "keep"] };
 
 let n = 0;
 async function world({ jobs, registry, trials } = {}) {
@@ -550,7 +550,7 @@ test("AC-6.1 / AC-1.1 end to end: on the first boot of this release the store is
     assert.ok(!/^sources:/m.test(await readFile(file, "utf-8")), "the key is gone from the Architect's file");
     const list = await first.store.list();
     assert.deepEqual(list.sources.slice(0, 2).map((r) => [r.id, r.private, r.addedBy]), [["bookface", true, "migration"], ["packages-mine", true, "migration"]]);
-    assert.equal(list.sources.length, 2 + 8);
+    assert.equal(list.sources.length, 2 + BUILTIN_SOURCES.length);
     for (const slug of ["dev", "architect"]) {
       const compiled = await readFile(join(root, slug, ".compiled.md"), "utf-8");
       assert.ok(compiled.includes(BASE_MARKER), slug);
