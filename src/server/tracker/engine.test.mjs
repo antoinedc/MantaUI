@@ -2521,6 +2521,30 @@ test("a late close of a terminal round (no label allowed after it) enrols nothin
   assert.equal(dueAt(w, id), null, "the sorter would otherwise re-label finished work");
 });
 
+test("a terminal round that settles late doesn't clear a sort requested by a newer round that ended meanwhile (parallel handlers, jobs settling out of order)", async (t) => {
+  const w = world(t);
+  const id = await idOf(w, "Two handlers");
+  await w.engine.label(you, { item: id, add: ["L3", "L1"], note: "n" }); // L3 lists no next label, L1 lists some
+  await w.engine.dispatchDue();
+  const [terminal, nonTerminal] = ["L3", "L1"].map((name) => w.launches.find((l) => l.label.name === name));
+  assert.ok(terminal && nonTerminal, "both handlers started");
+  clearDue(w, id); // the sorting that came with filing is over
+  await w.engine.label(dutyOf(id, labelId(w, "L3")), { item: id, note: "shipped" }); // the terminal one reports first, its job is still winding down
+  w.now += 60_000;
+  await w.engine.label(dutyOf(id, labelId(w, "L1")), { item: id, note: "done" });
+  await w.engine.jobEnded(endJob(w, nonTerminal)); // closed with no next label: a fresh sort request, newer than the terminal round
+  const requested = dueAt(w, id);
+  assert.equal(requested, w.now);
+  w.now += 60_000;
+  await w.engine.jobEnded(endJob(w, terminal)); // the older, terminal job settles last
+  assert.equal(dueAt(w, id), requested, "the newer sort request is kept");
+  w.now += SORT_DEBOUNCE_MS + 1;
+  w.askResult = () => ({ ok: true, text: JSON.stringify([{ item: 1, priority: "normal", labels: ["L2"] }]) });
+  await w.engine.tick();
+  assert.equal(w.asks.length, 1, "the sorter is asked");
+  assert.deepEqual(w.engine.item(id).labels.map((l) => l.name), ["L2"], "and the item has a next step");
+});
+
 test("a round closed by the user's side with no next label also makes the item due", async (t) => {
   const w = world(t);
   const id = await idOf(w);
