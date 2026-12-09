@@ -4467,6 +4467,14 @@ Spec `docs/superpowers/specs/2026-11-27-architect-v2.md` §5; deferred bits in `
   more than the case ceiling), delegate, routines, the worktree list and the learning module's commit reader. Full clone kept (not `--depth 1`: a local-path clone
   ignores it and `file://` would drop the history a trial agent may read). An installed skill taken by reference is NOT refused for a description over 300
   characters (the model wrote nothing; the file is copied untouched and the compiled index clips it) — the cap still holds for a SKILL.md the model sends.
+  `local.mjs`'s worktree functions (`gitAddWorktree` / `gitRemoveWorktree` / `gitListWorktrees`), scratch-project init and `gitRemoteOrigin` run through `gitRun` too
+  (2026-12-09: a launch was refused with "git timed out after 10s" on a large project's checkout); `worktree add` gets 120 s. The repo scanner's own injected runner is unchanged.
+- **A reset on a reused opencode connection is retried once (GET / HEAD only).** opencode closes idle keep-alive connections ~5 s after the last response; while the
+  server's event loop lags a pooled socket whose close isn't processed yet is handed out and the request is reset (`req.reusedSocket`, Node's documented race). That
+  surfaced everywhere as `read ECONNRESET` (941 lines in ~19 h) and, for the tracker, as "couldn't read the tracker conversation". `pooledOcRequest` (`opencode.mjs`)
+  resends an idempotent request ONCE when `reusedSocket` is true, no response had started and the caller's signal isn't aborted; a reset on a fresh connection, a
+  POST/PUT/DELETE, or a second reset still fails as before (the prompt path keeps its own message-id retry). Counts are logged as ONE
+  `[oc] reused connection reset: retried N, failed M` line a minute while non-zero; if resets persist with `reusedSocket` false, that is opencode dropping work, not this race.
 
 ## Projects that aren't git repositories (2026-12-05)
 

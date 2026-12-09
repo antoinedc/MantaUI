@@ -67,6 +67,7 @@ import {
   moveSession,
   listAgents,
   _pooledOcRequest,
+  _reuseResetStats,
   discardBody,
   getProviders,
   invalidateProvidersCache,
@@ -2639,6 +2640,97 @@ test("pooled ocFetch reuses one socket across sequential calls", async () => {
       `expected sequential calls to reuse ~1 socket, saw ${remotePorts.size}`,
     );
   } finally {
+    server.close();
+  }
+});
+
+
+// A server that answers a connection's first request and drops every later request on that same (now reused) connection
+// without a reply — what a pooled socket opencode has already closed looks like to the client.
+async function startDroppingServer({ dropFirst = false, onDrop } = {}) {
+  const { createServer } = await import("node:http");
+  const served = new WeakSet();
+  const hits = [];
+  const server = createServer((req, res) => {
+    hits.push(req.method);
+    const reused = served.has(req.socket);
+    if (dropFirst || reused) {
+      onDrop?.();
+      req.socket.destroy();
+      return;
+    }
+    served.add(req.socket);
+    res.end("ok");
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  return { server, hits, base: `http://127.0.0.1:${server.address().port}` };
+}
+
+test("pooled transport: a GET reset on a reused connection is retried once and succeeds", async () => {
+  const { server, hits, base } = await startDroppingServer();
+  const before = _reuseResetStats();
+  try {
+    await (await _pooledOcRequest(base + "/a")).text(); // opens the connection, now pooled
+    const res = await _pooledOcRequest(base + "/b"); // reused socket → dropped → retried on a new one
+    assert.equal(await res.text(), "ok");
+    assert.deepEqual(hits, ["GET", "GET", "GET"]);
+    assert.equal(_reuseResetStats().retried - before.retried, 1);
+    assert.equal(_reuseResetStats().failed - before.failed, 0);
+  } finally {
+    server.closeAllConnections?.();
+    server.close();
+  }
+});
+
+test("pooled transport: a POST reset on a reused connection is NOT retried", async () => {
+  const { server, hits, base } = await startDroppingServer();
+  try {
+    await (await _pooledOcRequest(base + "/a", { method: "POST", body: "{}" })).text();
+    await assert.rejects(_pooledOcRequest(base + "/b", { method: "POST", body: "{}" }), /socket hang up|ECONNRESET/);
+    assert.deepEqual(hits, ["POST", "POST"]);
+  } finally {
+    server.closeAllConnections?.();
+    server.close();
+  }
+});
+
+test("pooled transport: a reset on a fresh connection is NOT retried", async () => {
+  const { server, hits, base } = await startDroppingServer({ dropFirst: true });
+  try {
+    await assert.rejects(_pooledOcRequest(base + "/a"), /socket hang up|ECONNRESET/);
+    assert.deepEqual(hits, ["GET"]);
+  } finally {
+    server.closeAllConnections?.();
+    server.close();
+  }
+});
+
+test("pooled transport: a second reset after the retry surfaces, once, and is counted", async () => {
+  const { server, hits, base } = await startDroppingServer();
+  const before = _reuseResetStats();
+  try {
+    await (await _pooledOcRequest(base + "/a")).text();
+    // From now on every request is dropped, so the retry (on a fresh socket) is dropped too.
+    server.removeAllListeners("request");
+    server.on("request", (req) => { hits.push(req.method); req.socket.destroy(); });
+    await assert.rejects(_pooledOcRequest(base + "/b"), /socket hang up|ECONNRESET/);
+    assert.deepEqual(hits, ["GET", "GET", "GET"]); // first + one try + one retry, never a loop
+    assert.equal(_reuseResetStats().failed - before.failed, 1);
+  } finally {
+    server.closeAllConnections?.();
+    server.close();
+  }
+});
+
+test("pooled transport: an aborted request is not retried", async () => {
+  const ac = new AbortController();
+  const { server, hits, base } = await startDroppingServer({ onDrop: () => ac.abort() });
+  try {
+    await (await _pooledOcRequest(base + "/a")).text();
+    await assert.rejects(_pooledOcRequest(base + "/b", { signal: ac.signal }));
+    assert.deepEqual(hits, ["GET", "GET"]);
+  } finally {
+    server.closeAllConnections?.();
     server.close();
   }
 });
