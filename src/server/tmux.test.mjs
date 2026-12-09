@@ -172,6 +172,19 @@ test("isMissingSessionError returns false for non-Error inputs", () => {
   assert.equal(isMissingSessionError("can't find session: x", "x"), false);
 });
 
+// Runs `fn(cwd)` in a fresh real tmp dir (resolveCwdOrThrow rejects a missing one), then drops the fake tmux and the dir.
+// Resolves to the dir's path (it no longer exists) for the caller's assertions.
+async function withTmpCwd(prefix, fn) {
+  const cwd = await mkdtemp(join(tmpdir(), prefix));
+  try {
+    await fn(cwd);
+  } finally {
+    _setRun(null);
+    await rm(cwd, { recursive: true, force: true });
+  }
+  return cwd;
+}
+
 // ---- chat-mode (BET-113 regression) --------------------------------------
 //
 // The "chat mode (opencode)" toggle in the new-session / new-window dialog
@@ -185,19 +198,7 @@ test("newWindow chatMode:true creates an opencode session AND stamps @manta-sess
   const oc = fakeOc("ses_abc");
   // BET-307: resolveCwdOrThrow rejects a missing dir — use a real tmp dir
   // so the test is hermetic and runs in any cwd.
-  const cwd = await mkdtemp(join(tmpdir(), "tmux-nw-chat-"));
-  try {
-    await newWindow({
-      sessionName: "better-ui",
-      windowName: "chat",
-      cwd,
-      chatMode: true,
-      oc,
-    });
-  } finally {
-    _setRun(null);
-    await rm(cwd, { recursive: true, force: true });
-  }
+  const cwd = await withTmpCwd("tmux-nw-chat-", (dir) => newWindow({ sessionName: "better-ui", windowName: "chat", cwd: dir, chatMode: true, oc }));
   // (1) opencode session created in the window's cwd.
   assert.equal(oc.created.length, 1, "one opencode session created");
   assert.equal(oc.created[0].directory, cwd);
@@ -241,19 +242,7 @@ test("newWindow chatMode:false stays a plain window — no session, no stamp, no
 test("newSession chatMode:true creates an opencode session AND stamps @manta-session-id", async () => {
   const cmds = installFakeTmux();
   const oc = fakeOc("ses_sess1");
-  const cwd = await mkdtemp(join(tmpdir(), "tmux-ns-chat-"));
-  try {
-    await newSession({
-      name: "newproj",
-      cwd,
-      windowName: "chat",
-      chatMode: true,
-      oc,
-    });
-  } finally {
-    _setRun(null);
-    await rm(cwd, { recursive: true, force: true });
-  }
+  const cwd = await withTmpCwd("tmux-ns-chat-", (dir) => newSession({ name: "newproj", cwd: dir, windowName: "chat", chatMode: true, oc }));
   assert.equal(oc.created.length, 1, "one opencode session created");
   assert.equal(oc.created[0].directory, cwd);
   assertCreatedEmptyTitle(oc, "chat session (new-session) created with an empty title so opencode auto-titles");
@@ -825,14 +814,12 @@ test("parseSessions resolves @manta-owner with a user default", () => {
   const wins =
     "Capo\t1\tmain\t0\t/home/dev/projects/capo\t\t\t\n" +      // absent owner -> user
     "Capo\t2\tjob\t0\t/home/dev/projects/capo\tses_job\t\tjob\n" + // delegate job
-    "Capo\t3\tcto\t0\t/home/dev/projects/capo\tses_cto\t\tcto\n" + // reserved cto
     "Capo\t4\tweird\t0\t/home/dev/projects/capo\t\t\tgarbage\n" +   // unrecognized -> user
     "Capo\t5\tviewer\t0\t/home/dev/projects/capo\tses_view\t\tview";    // opened only to look
   const out = parseSessions(sess, wins);
   const cap = out.find((p) => p.tmuxSession === "Capo");
   assert.equal(cap.windows.find((w) => w.index === 1).owner, "user");
   assert.equal(cap.windows.find((w) => w.index === 2).owner, "job");
-  assert.equal(cap.windows.find((w) => w.index === 3).owner, "cto");
   assert.equal(cap.windows.find((w) => w.index === 4).owner, "user");
   assert.equal(cap.windows.find((w) => w.index === 5).owner, "view");
 });
@@ -846,7 +833,6 @@ test("resolveOwner defaults to user for absent, empty and unrecognized values", 
   assert.equal(resolveOwner("job"), "job");
   assert.equal(resolveOwner("view"), "view");
   assert.equal(resolveOwner("View"), "user");
-  assert.equal(resolveOwner("cto"), "cto");
 });
 
 test("parseSessions defaults mantaOwned to false when no owned set is passed", () => {
@@ -1276,4 +1262,61 @@ test("stampViewArmed sets @manta-view-armed to 1 on the window", async () => {
 
 test("a timeout names the command that timed out, not always tmux", async () => {
   await assert.rejects(spawnRun("sleep", ["5"], 100), /^Error: sleep timed out after 0\.1s$/);
+});
+
+// ---- exact-session targeting for auto-allocated windows ---------------------
+//
+// `new-window -t envie` parses "envie" as a WINDOW target first: a window whose
+// name merely starts with the session's name (`envie-ios-build-map-design-c`)
+// wins over the session, so tmux tries to create at THAT window's index and
+// fails "create window failed: index 4 in use". These run real tmux on a
+// disposable socket (TMUX_TMPDIR) so they never touch the box's live sessions.
+
+let tmuxAvailable = true;
+try { await spawnRun("tmux", ["-V"]); } catch { tmuxAvailable = false; }
+
+async function withDisposableTmux(fn) {
+  const home = await mkdtemp(join(tmpdir(), "tmux-exact-"));
+  const saved = { TMUX_TMPDIR: process.env.TMUX_TMPDIR, TMUX: process.env.TMUX };
+  process.env.TMUX_TMPDIR = home;
+  delete process.env.TMUX; // inside tmux, $TMUX would override the socket choice
+  try {
+    // A session with a window named after the session's own name as a prefix,
+    // at an explicit index, and a DIFFERENT window current.
+    await spawnRun("tmux", ["new-session", "-d", "-s", "envie", "-n", "main", "-c", home]);
+    await spawnRun("tmux", ["new-window", "-t", "=envie:10", "-n", "w10", "-c", home]);
+    await spawnRun("tmux", ["new-window", "-t", "=envie:14", "-n", "envie-ios-build-map-design-c", "-c", home]);
+    await spawnRun("tmux", ["select-window", "-t", "=envie:10"]);
+    const list = async () =>
+      (await spawnRun("tmux", ["list-windows", "-t", "=envie:", "-F", "#{window_index}:#{window_name}"])).stdout.trim().split("\n");
+    return await fn({ home, list });
+  } finally {
+    await spawnRun("tmux", ["kill-server"]).catch(() => {});
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+    await rm(home, { recursive: true, force: true });
+  }
+}
+
+test("newWindowGetIndex allocates in the exact session when a window name starts with the session name", { skip: !tmuxAvailable }, async () => {
+  await withDisposableTmux(async ({ home, list }) => {
+    const before = await list();
+    const idx = await newWindowGetIndex("envie", "fresh", home, false);
+    const after = await list();
+    assert.ok(!before.some((l) => l.startsWith(`${idx}:`)), "took a free index");
+    assert.ok(after.includes(`${idx}:fresh`));
+    for (const l of before) assert.ok(after.includes(l), `existing window ${l} untouched`);
+  });
+});
+
+test("createStampedChatWindow allocates in the exact session when a window name starts with the session name", { skip: !tmuxAvailable }, async () => {
+  await withDisposableTmux(async ({ home, list }) => {
+    const before = await list();
+    const idx = await createStampedChatWindow({ sessionName: "envie", tempName: "stamp-tmp", cwd: home, sessionId: "ses_x" });
+    const after = await list();
+    assert.ok(!before.some((l) => l.startsWith(`${idx}:`)), "took a free index");
+    assert.ok(after.includes(`${idx}:stamp-tmp`));
+    for (const l of before) assert.ok(after.includes(l), `existing window ${l} untouched`);
+  });
 });

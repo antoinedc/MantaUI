@@ -11,7 +11,7 @@ import { parse as parseYaml, parseDocument, visit } from "yaml";
 export const SOURCE_ID_RE = /^[a-z][a-z0-9-]{0,29}$/;
 // The ids no user source may take: every built-in research source, plus `skills` (the Architect's own search). The research
 // layer (docs/superpowers/specs/2026-11-28-research-layer.md) added `packages` and `stackoverflow`.
-export const BASE_SOURCE_IDS = Object.freeze(["hn", "arxiv", "reddit", "x", "github", "web", "skills", "packages", "stackoverflow"]);
+export const BASE_SOURCE_IDS = Object.freeze(["hn", "arxiv", "reddit", "x", "github", "web", "skills", "packages", "stackoverflow", "polymarket", "youtube", "bluesky"]);
 // The set as it was BEFORE the research layer, frozen: the Architect's own `sources:` are parsed against it on migration, so a
 // legacy source called `packages` or `stackoverflow` is valid there and renamed afterwards, never dropped (spec §6.2).
 export const LEGACY_BASE_SOURCE_IDS = Object.freeze(["hn", "arxiv", "reddit", "x", "github", "web", "skills"]);

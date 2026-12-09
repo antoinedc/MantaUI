@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fsListDirs, parseWorktrees, shouldSkipDir, dedupeRepoHits, sortRepoHits, parseGhAuthStatus, parseCloneProgress, gitPush, gitClone, scanRepos, createScratchProject, configGet, configUpdate } from "./local.mjs";
@@ -433,6 +434,24 @@ test("createScratchProject: fresh root creates the dir, returns an absolute path
   }
 });
 
+test("createScratchProject: plain git init — the user's own git default decides the branch, and no commit is made", async () => {
+  const root = await mkdtemp(join(tmpdir(), "scratch-plain-"));
+  const gitConfig = join(root, "gitconfig");
+  await writeFile(gitConfig, "[init]\n\tdefaultBranch = their-own-default\n");
+  const saved = process.env.GIT_CONFIG_GLOBAL;
+  process.env.GIT_CONFIG_GLOBAL = gitConfig;
+  try {
+    const out = await createScratchProject({ root, name: "plain" });
+    const head = execFileSync("git", ["-C", out.path, "symbolic-ref", "HEAD"], { encoding: "utf8" }).trim();
+    assert.equal(head, "refs/heads/their-own-default");
+    assert.throws(() => execFileSync("git", ["-C", out.path, "rev-parse", "--verify", "HEAD"], { stdio: "ignore" }), "no first commit");
+  } finally {
+    if (saved === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+    else process.env.GIT_CONFIG_GLOBAL = saved;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("createScratchProject: colliding name resolves to name-2 and leaves the original untouched", async () => {
   const root = await mkdtemp(join(tmpdir(), "scratch-collide-"));
   await mkdir(join(root, "foo"), { recursive: true });
@@ -476,14 +495,14 @@ test("createScratchProject: empty root and empty name each reject with the state
 });
 
 test("configUpdate({remove}) drops the named stored keys, and a patch in the same call can still set them", async () => {
-  await configUpdate({ ctoNightCapUsd: 3, ctoAmbientCap: 2, keepMe: "x" });
-  assert.equal((await configGet()).ctoNightCapUsd, 3);
-  await configUpdate({ keepMe: "y" }, { remove: ["ctoNightCapUsd", "ctoAmbientCap", "ctoAmbientCapUsd"] });
+  await configUpdate({ retiredCapA: 3, retiredCapB: 2, keepMe: "x" });
+  assert.equal((await configGet()).retiredCapA, 3);
+  await configUpdate({ keepMe: "y" }, { remove: ["retiredCapA", "retiredCapB", "retiredCapC"] });
   const cfg = await configGet();
-  assert.equal("ctoNightCapUsd" in cfg, false);
-  assert.equal("ctoAmbientCap" in cfg, false);
+  assert.equal("retiredCapA" in cfg, false);
+  assert.equal("retiredCapB" in cfg, false);
   assert.equal(cfg.keepMe, "y");
-  await configUpdate({ ctoNightCapUsd: 5 }, { remove: ["ctoNightCapUsd"] });
-  assert.equal((await configGet()).ctoNightCapUsd, 5, "removal happens before the patch");
-  await configUpdate({}, { remove: ["ctoNightCapUsd", "keepMe"] });
+  await configUpdate({ retiredCapA: 5 }, { remove: ["retiredCapA"] });
+  assert.equal((await configGet()).retiredCapA, 5, "removal happens before the patch");
+  await configUpdate({}, { remove: ["retiredCapA", "keepMe"] });
 });

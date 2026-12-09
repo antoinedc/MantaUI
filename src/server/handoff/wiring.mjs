@@ -17,7 +17,6 @@ import { parseGitStatus } from "../peers.mjs";
  * @param {() => Promise<any>} p.configGet
  * @param {(evt: any) => void} p.publish  the bus
  * @param {() => any} p.delegate  lazy: the delegate engine
- * @param {(sid: string) => Promise<boolean>} p.isCtoConversationSession
  * @param {(providerID: string, modelID: string) => number|null} p.contextLimitFor
  * @param {{ snapshot: () => Promise<any> }} p.constraints  the optimizer constraint store
  * @param {(sid: string, opts?: { messages?: any[] }) => Promise<void>} p.extractConstraints
@@ -110,7 +109,6 @@ export function createProductionHandoff(p) {
     summaryModel: p.summaryModel,
     generateCheap: p.generateCheap,
     listPrice: p.listPrice,
-    isExcluded: (sid) => p.isCtoConversationSession(sid),
     runningJobOwner: (sid) => p.delegate().runningJobOwner(sid),
     jobStatusOf: (sid) => p.delegate().jobStatusOf(sid),
     isJobSession: (sid) => p.delegate().isRunningJobSession(sid),

@@ -2,7 +2,7 @@
 // Test data and byte transports exist only here, never in the app/demo bootstrap.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { readFile, mkdir } from "node:fs/promises";
+import { readFile, mkdir, rm } from "node:fs/promises";
 import { resolve, extname } from "node:path";
 import { createHash } from "node:crypto";
 import { _electron } from "playwright";
@@ -10,6 +10,7 @@ import { expect } from "@playwright/test";
 import { cap, report, mockup, csv } from "../../out/request-fixtures.mjs";
 import { downloadRequestFile } from "../../out/request-download.mjs";
 await mkdir("out/request-shots", { recursive: true });
+await rm("out/downloads", { recursive: true, force: true }); // a rerun must not meet its own earlier saves ("rows (1).csv")
 const policyOf = text => text.match(/http-equiv="Content-Security-Policy" content="([^"]+)"/)[1];
 assert.equal(policyOf(await readFile("tests/requests/index.html", "utf8")), policyOf(await readFile("src/renderer/index.html", "utf8")));
 const root = resolve("out/request-client");
@@ -21,7 +22,7 @@ const server = createServer(async (req, res) => {
   } catch { res.statusCode = 404; res.end("not found"); }
 });
 await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
-let application = null;
+let application = null, page = null;
 async function desktopEscape() {
   // CDP Page.keyboard bypasses Electron's before-input-event for an opaque
   // child frame. Send through the desktop input path this bridge handles.
@@ -42,11 +43,13 @@ try {
     const p = await application.firstWindow();
     await application.evaluate(({ BrowserWindow }, width) => BrowserWindow.getAllWindows()[0].setSize(width, 900), width);
     const errors = []; p.on("pageerror", (e) => errors.push(e.message));
-    let rows = [structuredClone(mockup), structuredClone(csv)], revision = 1, off = false, fail = false;
+    page = p;
+    let rows = [structuredClone(mockup), structuredClone(csv)], revision = 1, fail = false;
+    const channels = [];
     rows[1].currentAnswer.artifacts[0].sha256 = sha; rows[1].currentAnswer.artifacts[0].size = Buffer.byteLength(csvBytes);
     let revealed = null, saved = null;
     await p.exposeFunction("testDownload", async (input) => {
-      saved = await downloadRequestFile({ serverUrl: "https://box.example", boxToken: "isolated-fixture-token", defaultDir: resolve("out/downloads") }, input, async () => new Response(csvBytes)); return saved;
+      saved = await downloadRequestFile({ serverUrl: "https://box.example", boxToken: "isolated-fixture-token", defaultDir: resolve("out/downloads", String(width)) }, input, async () => new Response(csvBytes)); return saved;
     });
     await p.exposeFunction("testReveal", (path) => { revealed = path; });
     await p.route("https://box.example/**", async (route) => {
@@ -63,21 +66,26 @@ try {
         value = { v: 1, ok: true, artifact, contentPath: `/api/requests/${requestId}/artifacts/${artifact.id}/content?projectSlug=fixture&requestRevision=${body.requestRevision}${body.historical ? "&historical=1" : ""}`, checkedAt: 123, viewer: artifact.kind === "page" ? { viewId: "view_fixture", url: "https://box.example/api/requests/view/" + "a".repeat(43), expiresAt: Date.now() + 60000 } : null };
         return route.fulfill({ json: value });
       }
-      const channel = decodeURIComponent(u.pathname.slice(5)), input = body.args[0];
+      const channel = decodeURIComponent(u.pathname.slice(5)); channels.push(channel);
       if (channel === "requests:capabilities") value = cap;
-      else if (channel === "requests:viewer-status") value = { v: 1, state: off ? "revoked" : "served", error: null };
-      else if (channel === "requests:detail") value = { v: 1, projectionRevision: revision, asOf: 10, tracking: { state: off ? "off" : "current", message: null }, request: { ...rows.find(r => r.request.requestId === input.request.requestId), objective: "Make a self-contained table", enrollment: { id: "enr1", enabled: !off, projectSlug: "fixture" } } };
-      else if (channel === "requests:history") value = { v: 1, projectionRevision: revision, asOf: 10, items: [mockup.currentAnswer], nextCursor: null };
-      else if (channel === "requests:evidence") value = { v: 1, projectionRevision: revision, asOf: 10, items: [{ type: "evidence", sequence: 1, item: { id: "ev1", requestRevision: 1, kind: "review", summary: "C1 needs changes", availability: "available", payload: { verdict: "changes-required", reviewedTreeShaBefore: "tree-C1", reviewedTreeShaAfter: "tree-C1" } } }], nextCursor: null };
-      else { if (fail) return route.fulfill({ status: 503, json: { v: 1, ok: false, code: "unavailable", error: "Unavailable" } }); value = { ...report(rows, revision), tracking: { state: off ? "off" : "current", message: null } }; }
+      else if (channel === "requests:viewer-status") value = { v: 1, state: "served", error: null };
+      else if (channel === "requests:list") { if (fail) return route.fulfill({ status: 503, json: { v: 1, ok: false, code: "unavailable", error: "Unavailable" } }); value = report(rows, revision); }
+      else return route.fulfill({ status: 404, json: { v: 1, ok: false, code: "unknown", error: `unexpected channel ${channel}` } });
       return route.fulfill({ json: { result: value } });
     });
+    const reconnect = async () => { await p.evaluate(() => window.requestTest.reconnect()); };
+    const outcome = p.locator('[data-testid="fleet-outcome"]');
+    const decisions = p.locator('[data-testid="fleet-decisions"]');
     await p.goto(`http://127.0.0.1:${server.address().port}/tests/requests/index.html`);
-    await p.getByText("Alpha has the most rows. Alpha appears twice; Beta appears once.", { exact: true }).waitFor();
-    await p.getByRole("button", { name: "Download rows.csv", exact: true }).click();
-    await p.getByRole("button", { name: "Reveal", exact: true }).waitFor();
-    assert.equal(await readFile(saved, "utf8"), csvBytes);
-    await p.getByRole("button", { name: "Reveal", exact: true }).click(); assert.equal(revealed, saved);
+
+    // Fleet: the decision first, the project once, and ONE outcome sentence for it (the newest usable one), with its working link.
+    await decisions.getByText("1 decision is waiting for you").waitFor();
+    await outcome.filter({ hasText: "Try the private table" }).waitFor();
+    assert.equal(await p.locator('[data-testid="fleet-project"]').count(), 1);
+    assert.equal(await outcome.count(), 1, "one outcome per project, however many requests exist");
+    assert.equal(await p.getByRole("button", { name: /^Download/ }).count(), 0, "the second request is not drawn");
+    assert.equal(await p.locator("article, blockquote, .request-card").count(), 0);
+    assert(await decisions.evaluate((d) => d.compareDocumentPosition(document.querySelector('[data-testid="fleet-project"]')) & Node.DOCUMENT_POSITION_FOLLOWING), "the decision is above the project");
     const opener = p.getByRole("button", { name: "Open mockup", exact: true }); await opener.focus(); await p.keyboard.press("Enter");
     await p.frameLocator("iframe").getByRole("button", { name: "Confirm selection" }).click();
     await p.frameLocator("iframe").getByText("Selection confirmed", { exact: true }).waitFor();
@@ -101,39 +109,65 @@ try {
     assert.equal(await application.evaluate(() => global.requestEscapeKeys), 1);
     assert(await opener.evaluate(el => el === document.activeElement));
     await p.screenshot({ path: `out/request-shots/${width}-fleet.png`, fullPage: true });
+
+    // The mockup's ask is revised: its old answer is not drawn for the new revision, so the project's sentence becomes the other request's, with its Download.
     rows[0] = { ...rows[0], recordRevision: 2, requestRevision: 2 }; revision++;
-    await p.evaluate(() => window.requestTest.reconnect());
-    await p.getByText("Your revised answer is pending", { exact: true }).waitFor(); assert.equal(await p.getByRole("button", { name: "Open mockup", exact: true }).count(), 0);
-    await p.getByRole("button", { name: "Details", exact: true }).first().click();
-    await p.getByText("Answer history", { exact: true }).press("Enter");
-    await p.getByRole("button", { name: /Open mockup · revision 1/ }).click();
-    await p.getByRole("dialog").getByText(/Outdated/).waitFor(); await p.getByRole("dialog").getByRole("button", { name: "Close", exact: true }).click();
-    await p.getByText("Work and evidence", { exact: true }).press("Enter"); await p.getByText("C1 needs changes", { exact: true }).waitFor();
-    await p.getByRole("button", { name: "Close Details" }).click();
-    // A matching revised answer restores the default action; the export/finding
-    // are independent and unchanged. Exercise that actual private frame too.
-    rows[0] = { ...rows[0], recordRevision: 3, currentAnswer: { ...rows[0].currentAnswer, id: "ans_mockup_v2", requestRevision: 2, finding: "Totals first; confirm inline", artifacts: [{ ...rows[0].currentAnswer.artifacts[0], id: "rcp_html_v2" }] } }; revision++;
-    await p.evaluate(() => window.requestTest.reconnect());
-    await p.getByText("Totals first; confirm inline", { exact: true }).waitFor();
+    await reconnect();
+    await outcome.filter({ hasText: "Alpha has the most rows." }).waitFor();
+    assert.equal(await p.getByRole("button", { name: "Open mockup", exact: true }).count(), 0);
+    assert.equal(await outcome.count(), 1);
+    await p.getByRole("button", { name: "Download rows.csv", exact: true }).click();
+    await p.getByRole("button", { name: "Reveal", exact: true }).waitFor();
+    assert.equal(await readFile(saved, "utf8"), csvBytes);
+    assert.match(await p.locator('[data-testid="fleet-outcome-saved"]').textContent(), /Saved rows\.csv to /);
+    await p.getByRole("button", { name: "Reveal", exact: true }).click(); assert.equal(revealed, saved);
+
+    // A matching revised answer, reported later, becomes the project's sentence; its private page opens and works. The CSV stays as it was.
+    rows[0] = { ...rows[0], recordRevision: 3, currentAnswer: { ...rows[0].currentAnswer, id: "ans_mockup_v2", requestRevision: 2, finding: "Totals first; confirm inline", sources: rows[0].currentAnswer.sources.map((s) => ({ ...s, sourceCompletedAt: s.sourceCompletedAt + 100000 })), artifacts: [{ ...rows[0].currentAnswer.artifacts[0], id: "rcp_html_v2" }] } }; revision++;
+    await reconnect();
+    await outcome.filter({ hasText: "Totals first; confirm inline" }).waitFor();
+    assert.equal(await outcome.count(), 1);
     await p.getByRole("button", { name: "Open mockup", exact: true }).click();
-    await p.getByRole("dialog").getByRole("heading", { name: /Revision 2/ }).waitFor();
+    await p.getByRole("dialog").getByRole("heading", { name: "table.html" }).waitFor();
     await p.frameLocator("iframe").getByText("Total: 45", { exact: true }).waitFor();
     await p.frameLocator("iframe").getByRole("button", { name: "Confirm selection", exact: true }).click();
     await p.frameLocator("iframe").getByText("Selection confirmed", { exact: true }).waitFor();
     await desktopEscape(); await p.getByRole("dialog").waitFor({ state: "detached" });
-    await p.getByText("Alpha has the most rows. Alpha appears twice; Beta appears once.", { exact: true }).waitFor();
+
+    // A refresh that fails after a good read: the earlier answers are not shown (no outcome, no banner); the decision and the project stay; the next good read brings it back.
+    fail = true; await reconnect();
+    await outcome.waitFor({ state: "detached" });
+    assert.equal(await p.getByText("Couldn't refresh", { exact: false }).count(), 0, "a failed request read adds no banner");
+    await decisions.getByText("1 decision is waiting for you").waitFor();
+    assert.equal(await p.locator('[data-testid="fleet-project"]').count(), 1);
+    fail = false; await reconnect();
+    await outcome.filter({ hasText: "Totals first; confirm inline" }).waitFor();
+
+    // Chat: the same conversation draws no request card, quote, status or control; its reply and its linked job's cards (with Open session) are as for any job.
     await p.getByRole("button", { name: "Chat surface" }).click();
     await p.getByText("Original unrelated conversation stays visible", { exact: true }).waitFor();
-    assert.equal(await p.locator("article").count(), 2);
-    assert.equal(await p.getByRole("button", { name: "Track requests", exact: true }).count(), 0, "there is no control to start or stop tracking");
-    assert.equal(await p.locator("article").count(), 2);
-    fail = true; await p.evaluate(() => window.requestTest.reconnect());
-    await p.getByText("Couldn't refresh — showing the last report", { exact: true }).waitFor(); assert.equal(await p.locator("article").count(), 2);
+    await p.locator('[data-testid="background-card"]').first().waitFor();
+    assert.equal(await p.locator('[data-testid="background-card"]').count(), 1);
+    assert.equal(await p.locator('[data-testid="background-card"] [data-testid="background-open-session"]').count(), 1);
+    await p.locator('[data-testid="background-result-card"]').getByText("BACKGROUND_RESULT_MARK").waitFor();
+    assert.equal(await p.locator('[data-testid="background-result-card"] [data-testid="background-open-session"]').count(), 1);
+    const noRequestUi = async () => {
+      assert.equal(await p.locator("article, blockquote, .request-card, .request-chat-status").count(), 0);
+      assert.equal(await p.getByRole("button", { name: "Track requests", exact: true }).count(), 0, "there is no control to start or stop tracking");
+      assert.doesNotMatch(await p.locator("body").innerText(), /Revision \d|Retained requests|Tracking is partial|Retry tracking|Waiting for an answer|Couldn't refresh/);
+    };
+    await noRequestUi();
+    fail = true; await reconnect(); await p.getByText("Original unrelated conversation stays visible", { exact: true }).waitFor(); await noRequestUi();
     fail = false;
+    assert(!channels.includes("requests:conversation"), "chat reads no request");
+    assert.deepEqual([...new Set(channels)].filter((c) => !["requests:capabilities", "requests:list", "requests:viewer-status"].includes(c)), []);
     if (width === 390) await p.getByRole("button", { name: "Theme", exact: true }).click();
     assert(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await p.screenshot({ path: `out/request-shots/${width}-chat.png`, fullPage: true });
     assert.deepEqual(errors, []); await application.close(); application = null;
-    console.log(`PASS ${width}: real React Fleet/chat, private iframe controls, keyboard close/focus, exact CSV save/Reveal, revision history/evidence, reconnect, no tracking control, no overflow`);
+    console.log(`PASS ${width}: real React Fleet (decision first, one outcome per project, private mockup, exact CSV save/Reveal, revision change, no outcome after a failed refresh) and real chat (no request UI, linked job cards kept), reconnect, no overflow`);
   }
+} catch (e) {
+  if (page) console.error("PAGE TEXT AT FAILURE:\n" + await page.locator("body").innerText().catch(() => "(unreadable)"));
+  throw e;
 } finally { await application?.close(); await new Promise(ok => server.close(ok)); }

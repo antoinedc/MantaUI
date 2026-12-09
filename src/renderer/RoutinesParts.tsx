@@ -53,10 +53,10 @@ export function CrumbSep() {
   return <span className="text-text-quiet">/</span>;
 }
 
-/** The page column — identical to the CTO pane's. */
+/** The page column of the full-pane views. */
 export function PageColumn({ children }: { children: ReactNode }) {
   return (
-    <div className="mx-auto px-6 py-8" style={{ maxWidth: "var(--cto-col-max-w)" }}>
+    <div className="mx-auto px-6 py-8" style={{ maxWidth: "var(--page-col-max-w)" }}>
       {children}
     </div>
   );

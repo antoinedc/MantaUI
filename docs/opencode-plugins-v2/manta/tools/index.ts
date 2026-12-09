@@ -3,9 +3,7 @@
 
 import type { ToolDef } from "../lib/types.ts";
 import { tools as agents } from "./agents.ts";
-import { tools as ctoFact } from "./cto-fact.ts";
-import { tools as cto } from "./cto.ts";
-import { tools as ctoVerdict } from "./cto-verdict.ts";
+import { tools as boxRead } from "./box-read.ts";
 import { tools as delegate } from "./delegate.ts";
 import { tools as forgeRules } from "./forge-rules.ts";
 import { tools as handoff } from "./handoff.ts";
@@ -25,17 +23,15 @@ import { tools as schedule } from "./schedule.ts";
 import { tools as secrets } from "./secrets.ts";
 import { tools as sessionLinks } from "./session-links.ts";
 import { tools as sendFile } from "./send-file.ts";
-import { tools as sendToCto } from "./send-to-cto.ts";
 import { tools as servePage } from "./serve-page.ts";
 import { tools as todo } from "./todo.ts";
+import { tools as tracker } from "./tracker.ts";
 import { tools as webhook } from "./webhook.ts";
 import { tools as widget } from "./widget.ts";
 
 export const allTools: ToolDef[] = [
   ...agents,
-  ...ctoFact,
-  ...cto,
-  ...ctoVerdict,
+  ...boxRead,
   ...delegate,
   ...forgeRules,
   ...handoff,
@@ -55,9 +51,9 @@ export const allTools: ToolDef[] = [
   ...secrets,
   ...sessionLinks,
   ...sendFile,
-  ...sendToCto,
   ...servePage,
   ...todo,
+  ...tracker,
   ...webhook,
   ...widget,
 ];

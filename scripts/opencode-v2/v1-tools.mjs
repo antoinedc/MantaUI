@@ -18,7 +18,7 @@ const STUB_URL = pathToFileURL(join(HERE, "v1-plugin-stub.mjs")).href;
  * V1 tool name for an export in a tool file. opencode registers
  * `<file>_<export>`; the Manta tools are written so the model-facing name is the
  * export itself whenever the export already is the full name (it contains `_`,
- * e.g. `cto_fact`, `media_show`, `manta_compact_session`, or equals the file
+ * e.g. `box_read`, `media_show`, `manta_compact_session`, or equals the file
  * stem, e.g. `notify`), otherwise `<file>_<export>` (`schedule.ts` `create` →
  * `schedule_create`). File stems drop `-` → `_`.
  */

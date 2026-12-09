@@ -21,6 +21,7 @@ import {
   matchModel,
   allModels,
   buildPriceMap,
+  catalogContextLimit,
 } from "./modelCatalog.mjs";
 
 const FIXTURE = JSON.parse(
@@ -51,6 +52,26 @@ test("matchModel resolves an opaque local id to its exact catalogue entry", () =
   assert.equal(res.kind, "exact");
   assert.equal(res.candidates.length, 1);
   assert.equal(res.candidates[0].id, "qwen/qwen3.6-27b");
+});
+
+test("catalogContextLimit: the context window of the one catalogue entry a model id matches; none when it is unknown or ambiguous", () => {
+  const index = createModelIndex(FIXTURE);
+  assert.equal(catalogContextLimit("qwen3.6-27b", index.matchModel), 131072, "an exact match gives the entry's own window");
+  assert.equal(catalogContextLimit("chutes/Ornith-397B", index.matchModel), 262144, "a catalogue id too");
+  assert.equal(catalogContextLimit("ornith", index.matchModel), null, "several sizes: never pick one");
+  assert.equal(catalogContextLimit("default", index.matchModel), null, "unidentifiable");
+  // no word in the id decides anything: a made-up id with a 'mini' / 'opus' in it is simply not listed
+  for (const id of ["acme-mini-1", "acme-opus-9", "acme-flash"]) assert.equal(catalogContextLimit(id, index.matchModel), null, id);
+  // a lookalike the matcher only infers ("probable") is not the catalogue entry: no window
+  assert.equal(catalogContextLimit("x", () => ({ kind: "exact", confidence: "probable", candidates: [{ limit: { context: 200000 } }] })), null);
+  assert.equal(catalogContextLimit("x", () => ({ kind: "exact", confidence: "certain", candidates: [{ limit: { context: 200000 } }] })), 200000);
+  assert.equal(catalogContextLimit("", index.matchModel), null);
+  assert.equal(catalogContextLimit(undefined, index.matchModel), null);
+  // an entry with no usable window is no answer
+  const odd = createModelIndex([{ id: "acme/odd-1", name: "Odd 1", family: "odd", limit: { context: 0 } }]);
+  assert.equal(catalogContextLimit("acme/odd-1", odd.matchModel), null);
+  // a matcher that fails is no answer either, never an exception
+  assert.equal(catalogContextLimit("x", () => { throw new Error("boom"); }), null);
 });
 
 test("matchModel returns every same-family size rather than guessing (ambiguous)", () => {

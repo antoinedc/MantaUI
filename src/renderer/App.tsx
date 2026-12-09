@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { launcherSpawnPayload } from "./launcherSpawn";
 import { MotionConfig } from "framer-motion";
-import { Bell, PhoneCall, Terminal as TerminalIcon, type LucideIcon } from "lucide-react";
+import { Bell, Terminal as TerminalIcon, type LucideIcon } from "lucide-react";
 import { Sidebar, type SidebarHandle } from "./Sidebar";
 import { Terminal } from "./Terminal";
 import { ChatPanel } from "./ChatPanel";
@@ -40,7 +40,6 @@ import { inProgressCount, sidebarNeeds } from "./agents/fleetView";
 import { useAgentsRead } from "./agents/useAgentsRead";
 import { TaskSidePanel } from "./TaskSidePanel";
 import { useRoutinesSummary } from "./routinesData";
-import { CtoPanel } from "./CtoPanel";
 import { SearchPalette } from "./SearchPalette";
 import { SETTING_SECTIONS, type SettingSectionId } from "../shared/settingsSchema";
 import { Onboarding } from "./Onboarding";
@@ -56,8 +55,8 @@ import {
   writeSavedMode,
 } from "./chatShared";
 import { setSessionChoice } from "./modelPrefs";
-import type { SyncPayload, CtoState } from "../shared/api";
-import { chooseUpdateSkewVariant, isTransientUpdateNetworkError, isUnknownChannelError, pruneVisitedSessions, registerMountedTerminal, dispatchAppControl, dispatchMedia, applyMediaEvent, dispatchWidget, applyWidgetEvent, formatResetAt, formatWindowReset, voiceUi, boxUpgradeLanded, createSidebarFrameHandler, type AppControlHandlers, type MountedTerminal } from "./chatUtils";
+import type { SyncPayload } from "../shared/api";
+import { chooseUpdateSkewVariant, isTransientUpdateNetworkError, isUnknownChannelError, pruneVisitedSessions, registerMountedTerminal, dispatchAppControl, dispatchMedia, applyMediaEvent, dispatchWidget, applyWidgetEvent, formatResetAt, formatWindowReset, boxUpgradeLanded, createSidebarFrameHandler, type AppControlHandlers, type MountedTerminal } from "./chatUtils";
 import { useCompatibilityCard } from "./hooks/useCompatibilityCard";
 import { useUpgradeGate } from "./hooks/useUpgradeGate";
 import { refreshBoxCapabilities, resetBoxCapabilities, useBoxCapability } from "./hooks/useBoxCapabilities";
@@ -243,9 +242,6 @@ function Shell() {
   const projects = useStore((s) => s.projects);
   const activeProjectName = useStore((s) => s.activeProjectName);
   const activeWindowByProject = useStore((s) => s.activeWindowByProject);
-  // On-call CTO (BET-1166): whether the call window is available + a handler
-  // that opens it via the genuine preload bridge (window.api is httpApi here).
-  const ctoEnabled = useStore((s) => s.cto?.enabled === true);
   const setActive = useStore((s) => s.setActive);
   const refresh = useStore((s) => s.refresh);
   const applyStatusBatch = useStore((s) => s.applyStatusBatch);
@@ -283,33 +279,20 @@ function Shell() {
     return () => window.removeEventListener("manta-api-installed", bump);
   }, []);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  // BET-1384: the Adaptive CTO overview pane (replaces the active session
-  // panel in the main content area, mirroring how Settings opens from the
-  // sidebar). Selecting any session closes it again.
-  const [ctoOpen, setCtoOpenRaw] = useState(false);
-  // Routines pane (spec §7): null = closed, else which page. Mutually exclusive with the CTO pane.
+  // Routines pane (spec §7): null = closed, else which page. Mutually exclusive with the Agents pane.
   const [routinesView, setRoutinesViewRaw] = useState<RoutinesView>(null);
   // Agent pages (agent screens spec §1.1): null = closed, else the Fleet page or one agent's profile. One full-pane view at a
-  // time, like the CTO and Routines panes: opening one closes the others.
+  // time, like the Routines pane: opening one closes the other.
   const [agentsView, setAgentsViewRaw] = useState<AgentsView>(null);
-  const setCtoOpen = useCallback((open: boolean) => {
-    setCtoOpenRaw(open);
-    if (open) {
-      setRoutinesViewRaw(null);
-      setAgentsViewRaw(null);
-    }
-  }, []);
   const setRoutinesView = useCallback((v: RoutinesView) => {
     setRoutinesViewRaw(v);
     if (v) {
-      setCtoOpenRaw(false);
       setAgentsViewRaw(null);
     }
   }, []);
   const setAgentsView = useCallback((v: AgentsView) => {
     setAgentsViewRaw(v);
     if (v) {
-      setCtoOpenRaw(false);
       setRoutinesViewRaw(null);
     }
   }, []);
@@ -326,9 +309,6 @@ function Shell() {
     () => ({ needsYou: routinesSummary?.needsYou ?? 0, unread: routinesSummary?.unread ?? 0 }),
     [routinesSummary],
   );
-  // Live CTO state, held here so the always-mounted Sidebar badge/dot and the
-  // CtoPanel share ONE subscription + initial GET (no per-consumer polling).
-  const [ctoState, setCtoState] = useState<CtoState | null>(null);
   // ⌘F conversation search palette (SearchPalette). Only reachable in chat
   // mode with an active session (see the keydown handler).
   const [searchOpen, setSearchOpen] = useState(false);
@@ -341,18 +321,6 @@ function Shell() {
       void activateWindow(tmuxSession, windowIndex).catch(() => {});
     },
     [activateWindow],
-  );
-  // BET-1385: the CTO overview pane routes session navigation here — resolve an
-  // opencode session id to its owning tmux window, activate it, and close the
-  // CTO pane (selecting a session closes the overview, §10.2).
-  const onOpenSessionFromCto = useCallback(
-    (sessionId: string) => {
-      const owner = resolveSessionOwner(projects, sessionId);
-      if (!owner) return;
-      void activateWindow(owner.tmuxSession, owner.windowIndex).catch(() => {});
-      setCtoOpen(false);
-    },
-    [projects, activateWindow],
   );
   // Section the Settings modal lands on when the `manta-open-settings` bridge
   // fires (e.g. "Manage models…" → Models). The modal re-targets to it on
@@ -425,26 +393,6 @@ function Shell() {
         ?.windows.find((w) => w.index === activeWindowByProject[activeProjectName])
     : null;
   const activeChatSessionId = activeWin?.opencodeSessionId ?? null;
-
-  // BET-1437: probe blocker cards deep-link to the secrets surface. The chat
-  // panels stay mounted under the CTO pane, so dispatching the existing
-  // manta-open-secrets bridge with the ACTIVE session id opens the SecretsCard
-  // there (key pre-filled via the detail's `key`); closing the pane reveals it.
-  // Returns false when there is no active chat session — the caller falls back
-  // to the ledger modal.
-  const onOpenSecretsFromCto = useCallback(
-    (key: string | null): boolean => {
-      if (!activeChatSessionId) return false;
-      window.dispatchEvent(
-        new CustomEvent("manta-open-secrets", {
-          detail: { sessionId: activeChatSessionId, key: key ?? undefined },
-        }),
-      );
-      setCtoOpen(false);
-      return true;
-    },
-    [activeChatSessionId],
-  );
 
   // BET-730: record the active chat in an effect, not during render (render-
   // time ref mutation is a StrictMode hazard). A re-render that just touches
@@ -815,19 +763,7 @@ function Shell() {
     });
   }, [apiGeneration, pullUsageStopped]);
 
-  // ---- Adaptive CTO state (BET-1384) ----
-  // One subscription to the `{kind:"ctoState"}` bus event + a `GET
-  // /api/cto/state` read on mount (no polling). Held at App so the always-
-  // mounted Sidebar badge/dot and the CtoPanel share the same value.
-  useEffect(() => {
-    if (window.api.ctoStateGet) {
-      void window.api.ctoStateGet().then(setCtoState).catch(() => {});
-    }
-    if (!window.api.onCtoState) return;
-    return window.api.onCtoState((s) => setCtoState(s));
-  }, [apiGeneration]);
-
-  // Selecting any session or draft closes the CTO and Routines panes (they
+  // Selecting any session or draft closes the Routines and Agents panes (they
   // "replace the active session panel", so leaving to a session must reveal that
   // panel again). Keyed on the navigation counter, not on the selection: picking a
   // session in the project you came from — or the very session that was active —
@@ -837,10 +773,9 @@ function Shell() {
   useEffect(() => {
     if (navSeq === prevNavSeq.current) return;
     prevNavSeq.current = navSeq;
-    setCtoOpen(false);
     setRoutinesViewRaw(null);
     setAgentsViewRaw(null);
-  }, [navSeq, setCtoOpen]);
+  }, [navSeq]);
 
   // ---- Subscription usage alerts (BET-739, server-first WS09) ----
   // The BOX decides when a 90% / limit alert fires (src/server/usageAlerts.mjs)
@@ -1489,7 +1424,7 @@ function Shell() {
 
   // The Explorer's window keys only apply while a chat pane is the visible view.
   const explorerKeysLive =
-    activeChatSessionId != null && mode === "chat" && !ctoOpen && !routinesView && !agentsView && !settingsOpen;
+    activeChatSessionId != null && mode === "chat" && !routinesView && !agentsView && !settingsOpen;
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -2150,8 +2085,6 @@ function Shell() {
         onNewProject={openNewProject}
         onNewSessionInProject={openNewSessionInProject}
         onOpenResumeModal={() => setResumeModalOpen(true)}
-        onOpenCto={() => setCtoOpen(true)}
-        ctoState={ctoState}
         onOpenRoutines={() => setRoutinesView({ page: "list" })}
         routinesBadge={routinesBadge}
         routinesOpen={routinesView != null}
@@ -2257,9 +2190,9 @@ function Shell() {
             busyLabel={boxRestarting ? "Restarting the server…" : "Updating the server…"}
           />
         )}
-        {/* The CTO and Routines panes carry their own header; this one would
+        {/* The Routines and Agents panes carry their own header; this one would
             stack above it naming the hidden terminal. */}
-        {!isChatPaneActive && !routinesView && !agentsView && !ctoOpen && (
+        {!isChatPaneActive && !routinesView && !agentsView && (
         <div
           className="titlebar-drag h-11 border-b border-border flex items-center pr-4 gap-2 min-w-0"
           style={{ paddingLeft: "max(var(--sp-4), var(--pane-inset-x, 0px))" }}
@@ -2306,27 +2239,6 @@ function Shell() {
               </span>
             )}
           </div>
-
-          {/* On-call CTO (BET-1166): opens the floating voice-call window via
-              the genuine preload bridge (window.api is httpApi here). Gated on
-              the feature being enabled so it doesn't clutter an unconfigured
-              app, AND on the BET-1191 build flag so the voice UI is not
-              reachable in a normal build. */}
-          {ctoEnabled && voiceUi && (
-            <button
-              type="button"
-              onClick={() => {
-                const pre = getMantaPreload();
-                pre?.call?.show?.();
-              }}
-              className="text-text-faint hover:text-text hover:bg-fill-hover rounded-xs p-1 inline-flex items-center"
-              style={{ WebkitAppRegion: "no-drag" } as CSSProperties}
-              title="On-call CTO"
-              aria-label="Open on-call CTO call window"
-            >
-              <PhoneCall size={16} aria-hidden="true" />
-            </button>
-          )}
 
           {/* Session-mode toggle (BET-459): a terminal glyph that swaps
               Terminal ↔ Chat — the icon-button presentation of the old
@@ -2389,7 +2301,6 @@ function Shell() {
                   share this loop — `tmuxTarget` is the only diff (BET-347). */}
               {[...visitedModes.current.entries()].map(([key, m]) => {
                 const isActiveThisMode =
-                  !ctoOpen &&
                   !routinesView &&
                   !agentsView &&
                   activeProjectName === m.tmuxSession &&
@@ -2421,7 +2332,7 @@ function Shell() {
                 // still has the panel mounted — fork/delete buttons
                 // gracefully no-op then.
                 const owner = resolveSessionOwner(projects, sid);
-                const isActiveChat = !ctoOpen && !routinesView && !agentsView && sid === activeChatSessionId && mode === "chat";
+                const isActiveChat = !routinesView && !agentsView && sid === activeChatSessionId && mode === "chat";
                 const ownerWinName = owner
                   ? (projects
                       .find((p) => p.tmuxSession === owner.tmuxSession)
@@ -2454,13 +2365,6 @@ function Shell() {
                   </PanelShell>
                 );
               })}
-              {/* Adaptive CTO overview pane (BET-1384 / §10). Replaces the
-                  active session panel in the main content area; the session
-                  panels above are suppressed while it is open (their `active`
-                  flips on !ctoOpen). Selecting a session closes it. */}
-              <PanelShell key="cto" active={ctoOpen}>
-                <CtoPanel state={ctoState} onOpenSession={onOpenSessionFromCto} onOpenSecrets={onOpenSecretsFromCto} />
-              </PanelShell>
               {/* New-session DRAFT layer: shown over the always-mounted
                   session panels when a draft is the active view (user hit +
                   / Cmd+N/T). The session panels below stay mounted, so
@@ -2483,7 +2387,7 @@ function Shell() {
               <PanelShell key="agents" active={agentsView != null}>
                 {agentsView && <AgentsRoot view={agentsView} setView={setAgentsView} needs={needs} tasks={fleetTasks} />}
               </PanelShell>
-              {activeDraft && !ctoOpen && !routinesView && !agentsView && (
+              {activeDraft && !routinesView && !agentsView && (
                 <div className="absolute inset-0 z-30 bg-bg">
                   <NewSessionScreen draftId={activeDraft.id} />
                 </div>

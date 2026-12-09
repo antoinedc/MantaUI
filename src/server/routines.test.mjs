@@ -136,7 +136,8 @@ function makeWorld({ concurrency = 2, shared = true, backupStore = null } = {}) 
   const local = {
     isDirectory: (p) => w.dirs.has(p),
     gitAddWorktree: async ({ cwd, name }) => {
-      if (w.git.notRepo) throw new Error("git exited 128: fatal: not a git repository");
+      if (w.git.notRepo || w.git.unborn) throw new Error("git exited 128: fatal: not a git repository");
+      if (w.git.addFails) throw new Error("git exited 128: fatal: a branch with that name already exists");
       const path = `${cwd}-wt-${w.git.adds.length}`;
       w.git.adds.push({ cwd, name, path });
       w.dirs.add(path);
@@ -148,6 +149,11 @@ function makeWorld({ concurrency = 2, shared = true, backupStore = null } = {}) 
       return w.git.removeResult;
     },
     git: async (args) => {
+      // `rev-parse --verify` is the question "does this folder have a commit?"
+      if (args.includes("--verify")) {
+        if (w.git.notRepo) throw new Error("git exited 128: fatal: not a git repository (or any of the parent directories): .git");
+        if (w.git.unborn) throw new Error("git exited 1: ");
+      }
       if (args.includes("rev-parse")) return { stdout: "abc123\n" };
       if (args.includes("status")) return { stdout: w.git.status };
       if (args.includes("rev-list")) return { stdout: w.git.ahead };
@@ -237,6 +243,10 @@ function makeWorld({ concurrency = 2, shared = true, backupStore = null } = {}) 
       checkupHighlights: async (id) => w.highlightsDb.get(id) ?? [],
       changesForJob: async (id) => w.changesDb.get(id) ?? [],
       outcomeLinesForJob: async (id) => w.outcomeDb.get(id) ?? [],
+    },
+    itemsOfRun: (runId) => {
+      if (w.itemsFail) throw new Error("the tracker couldn't be read");
+      return w.filed?.[runId] ?? [];
     },
     getJob: async (id) => {
       if (w.getJobFails) throw new Error("the job store couldn't be read");
@@ -599,7 +609,7 @@ test("start: a vanished folder fails the run without creating a session", async 
   assert.equal(w.created.length, 0);
 });
 
-test('edit access: runs in a fresh worktree (fail-closed); a non-git folder says so', async () => {
+test('edit access: runs in a fresh worktree; one that can\'t be made fails the run — never the user\'s checkout', async () => {
   const w = makeWorld();
   const r = await w.make({ access: "edit", name: "Dep audit" });
   await w.tickAt(at(9, 0, 5));
@@ -612,12 +622,26 @@ test('edit access: runs in a fresh worktree (fail-closed); a non-git folder says
 
   const x = makeWorld();
   await x.make({ access: "edit" });
-  x.git.notRepo = true;
+  x.git.addFails = true;
   await x.tickAt(at(9, 0, 5));
   assert.equal(x.runs()[0].status, "failed");
-  assert.equal(x.runs()[0].error, '"Make changes" needs a git folder');
   assert.equal(x.created.length, 0, "no fallback to the user's checkout");
 });
+
+for (const [what, flag] of [["is not a git repository", "notRepo"], ["is a repository with no commit yet", "unborn"]]) {
+  test(`edit access: a folder that ${what} is worked in directly — the run starts, no worktree is made`, async () => {
+    const w = makeWorld();
+    const r = await w.make({ access: "edit", name: "Dep audit" });
+    w.git[flag] = true;
+    await w.tickAt(at(9, 0, 5));
+    const run = w.runs(r.id)[0];
+    assert.equal(run.status, "running", run.error);
+    assert.equal(run.worktree ?? null, null);
+    assert.deepEqual(w.git.adds, []);
+    assert.equal(w.created[0].directory, "/proj", "the session works in the folder itself");
+    assert.deepEqual(w.created[0].permission, [{ permission: "*", pattern: "**", action: "allow" }], "the same grants as in a worktree");
+  });
+}
 
 test("edit access: settle removes an untouched worktree, keeps (and notes) one with changes", async () => {
   const { w, run } = await runningRoutine({ access: "edit" });
@@ -2448,17 +2472,22 @@ test("refresh: only the agents engine can make one — the charter is fixed, the
   await assert.rejects(w.engine.createInternal({ kind: "prompt", agentSlug: "seo", name: "r", cron: "0 9 * * *", directory: "/proj" }), /agent-refresh/);
 });
 
+/** An internal routine takes only a new schedule and on/off: every other patch is refused, it can't move into a chat, and deleting it is allowed. */
+async function refusesEveryEditButTheSchedule(w, routine, patches) {
+  for (const patch of patches) {
+    await assert.rejects(w.engine.update(routine.id, patch), /Only the schedule and on\/off/, JSON.stringify(patch));
+  }
+  await assert.rejects(w.engine.moveToChat(routine.id, { type: "new" }), /can't run inside a chat/);
+  assert.deepEqual(await w.engine.remove(routine.id), { deleted: true });
+}
+
 test("refresh: the editor can switch it on or off and move its time, and nothing else; deleting it is allowed", async () => {
   const { w, routine } = await refreshWorld();
   const off = await w.engine.update(routine.id, { enabled: false });
   assert.equal(off.enabled, false);
   assert.equal(off.nextRunAt, null);
   assert.equal((await w.engine.update(routine.id, { cron: "30 10 5 * *" })).cron, "30 10 5 * *");
-  for (const patch of [{ prompt: "Do something else" }, { name: "Other" }, { directory: "/other" }, { access: "edit" }, { agent: "seo" }, { model: null }]) {
-    await assert.rejects(w.engine.update(routine.id, patch), /Only the schedule and on\/off/, JSON.stringify(patch));
-  }
-  await assert.rejects(w.engine.moveToChat(routine.id, { type: "new" }), /can't run inside a chat/);
-  assert.deepEqual(await w.engine.remove(routine.id), { deleted: true });
+  await refusesEveryEditButTheSchedule(w, routine, [{ prompt: "Do something else" }, { name: "Other" }, { directory: "/other" }, { access: "edit" }, { agent: "seo" }, { model: null }]);
 });
 
 test("refresh: the run creates a headless session with no prompt, starts the agents engine's task under it, and stores the job id with submittedAt", async () => {
@@ -2626,11 +2655,7 @@ test("check-up: the editor can switch it on or off and move its time, and nothin
   const { w, routine } = await checkupWorld();
   assert.equal((await w.engine.update(routine.id, { enabled: false })).enabled, false);
   assert.equal((await w.engine.update(routine.id, { cron: "30 10 * * 1" })).cron, "30 10 * * 1");
-  for (const patch of [{ prompt: "Do something else" }, { name: "Other" }, { directory: "/other" }, { access: "edit" }]) {
-    await assert.rejects(w.engine.update(routine.id, patch), /Only the schedule and on\/off/, JSON.stringify(patch));
-  }
-  await assert.rejects(w.engine.moveToChat(routine.id, { type: "new" }), /can't run inside a chat/);
-  assert.deepEqual(await w.engine.remove(routine.id), { deleted: true });
+  await refusesEveryEditButTheSchedule(w, routine, [{ prompt: "Do something else" }, { name: "Other" }, { directory: "/other" }, { access: "edit" }]);
 });
 
 test("check-up: the run creates a headless session with no prompt and starts the agents engine's check-up task under it", async () => {
@@ -2643,6 +2668,46 @@ test("check-up: the run creates a headless session with no prompt and starts the
   assert.equal(run.jobId, "job_c1");
   assert.ok(run.submittedAt != null);
   assert.equal(w.created[0].metadata.manta.routineId, routine.id);
+});
+
+test("check-up: a manual run may carry a lookback of 7 to 35 days to the check-up, for that run only; the scheduled run and a plain manual run carry none", async () => {
+  const { w, routine } = await checkupWorld();
+  const manual = await w.engine.runNow(routine.id, { windowDays: 35 });
+  await w.engine.drain();
+  assert.equal(manual.run.windowDays, 35, "the run says what it was asked");
+  assert.deepEqual(w.checkupCalls, [{ runId: manual.run.id, runSessionId: w.run(manual.run.id).sessionID, windowDays: 35 }]);
+  await w.engine.settleFromJob({ id: w.run(manual.run.id).jobId, status: "done", result: "Done." });
+
+  const plain = await w.engine.runNow(routine.id);
+  await w.engine.drain();
+  assert.equal(plain.run.windowDays, undefined);
+  assert.deepEqual(w.checkupCalls[1], { runId: plain.run.id, runSessionId: w.run(plain.run.id).sessionID }, "no lookback key at all");
+  await w.engine.settleFromJob({ id: w.run(plain.run.id).jobId, status: "done", result: "Done." });
+
+  await w.tickAt(at(9, 0, 10)); // the schedule fires: it never reads a wider window
+  const scheduled = w.runs(routine.id).find((r) => r.trigger === "scheduled");
+  assert.ok(scheduled, "the scheduled run started");
+  assert.equal(scheduled.windowDays, undefined);
+  assert.deepEqual(w.checkupCalls[2], { runId: scheduled.id, runSessionId: scheduled.sessionID });
+});
+
+test("check-up: a lookback outside 7 to 35 days, a lookback on any other routine, and one asked of a run already waiting are refused with a sentence and start nothing", async () => {
+  const { w, routine } = await checkupWorld();
+  for (const windowDays of [6, 36, 12.5, "28", null]) await assert.rejects(w.engine.runNow(routine.id, { windowDays }), /whole number of days from 7 to 35/, String(windowDays));
+  assert.equal(w.runs(routine.id).length, 0);
+  const ordinary = await w.make({ name: "Ordinary" });
+  await assert.rejects(w.engine.runNow(ordinary.id, { windowDays: 28 }), /only the team check-up/i);
+  assert.equal(w.runs(ordinary.id).length, 0);
+
+  const busy = await checkupWorld({ concurrency: 1 });
+  await busy.w.engine.runNow(busy.routine.id); // takes the one slot
+  await busy.w.engine.drain();
+  const waiting = await busy.w.engine.runNow(busy.routine.id);
+  assert.equal(waiting.run.status, "queued");
+  await assert.rejects(busy.w.engine.runNow(busy.routine.id, { windowDays: 28 }), /already waiting/i);
+  assert.equal(busy.w.runs(busy.routine.id).length, 2, "no third run, and the waiting one is untouched");
+  assert.equal(busy.w.run(waiting.run.id).windowDays, undefined);
+  assert.deepEqual(busy.w.checkupCalls.map((c) => c.windowDays), [undefined]);
 });
 
 test("check-up: a refused task fails the run with that sentence; the 30-minute timeout never ends a run that has a task", async () => {
@@ -2786,4 +2851,27 @@ test("liveRunStarts: a running run's session id → the instant that run started
   assert.ok(started.startedAt > 0);
   assert.deepEqual(await w.engine.liveRunStarts(), { [started.sessionID]: started.startedAt });
   assert.equal(done.sessionID in (await w.engine.liveRunStarts()), false);
+});
+
+test("a report links the items its run filed, by number and title; none filed adds nothing; an unreadable tracker still files the report and says so", async () => {
+  const filedBody = async (filed, body = "- a\n- b", { fail = false } = {}) => {
+    const { w, run } = await runningRoutine();
+    w.filed = { [run.id]: filed };
+    w.itemsFail = fail;
+    await w.report(run.sessionID, { body });
+    return { text: w.run(run.id).report.body, w, run };
+  };
+  const two = [{ number: 12, project: "p", title: "Slow signup" }, { number: 13, project: "p", title: "Broken link" }];
+  assert.equal((await filedBody(two)).text, "- a\n- b\n\n**Filed in the tracker:** #12 Slow signup; #13 Broken link");
+  // a second call for the same run says the same, once
+  const again = await filedBody(two);
+  await again.w.report(again.run.sessionID, { body: "- a" });
+  assert.equal(again.w.run(again.run.id).report.body, "- a\n\n**Filed in the tracker:** #12 Slow signup; #13 Broken link");
+  // seven items: five shown, the rest counted; an item with no project has no number; no body is fine
+  const seven = Array.from({ length: 7 }, (_, i) => ({ number: i === 0 ? null : i, project: i === 0 ? null : "p", title: `T${i}` }));
+  assert.equal((await filedBody(seven, "")).text, "**Filed in the tracker:** T0; #1 T1; #2 T2; #3 T3; #4 T4; and 2 more");
+  assert.equal((await filedBody([], "- plain")).text, "- plain");
+  const broken = await filedBody(two, "- still filed", { fail: true });
+  assert.equal(broken.text, "- still filed");
+  assert.match(broken.w.logs.join("\n"), /couldn't list the items run .* filed: the tracker couldn't be read/);
 });

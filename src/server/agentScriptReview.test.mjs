@@ -3,11 +3,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  MODEL_OPUS,
-  MODEL_SONNET,
   REVIEW_TIMEOUT_MS,
   REVIEW_DATA_MAX,
-  pickReviewModel,
   parseModelRef,
   buildReviewPrompt,
   parseVerdict,
@@ -25,16 +22,33 @@ const SKILL = {
 };
 const AGENT = { name: "CRO Reviewer", description: "Reviews landing pages." };
 
-test("the model is never the Architect's own: opus pinned → sonnet, any other pinned model → opus, Auto → opus", () => {
-  assert.equal(MODEL_OPUS, "anthropic/claude-opus-5-5");
-  assert.equal(MODEL_SONNET, "anthropic/claude-sonnet-5-5");
-  assert.equal(pickReviewModel("anthropic/claude-opus-5-5"), MODEL_SONNET);
-  assert.equal(pickReviewModel("anthropic/claude-sonnet-5-5"), MODEL_OPUS);
-  assert.equal(pickReviewModel("openai/gpt-6-sol"), MODEL_OPUS);
-  assert.equal(pickReviewModel("anthropic/claude-haiku-5-5"), MODEL_OPUS);
-  for (const auto of [null, undefined, "", "  "]) assert.equal(pickReviewModel(auto), MODEL_OPUS);
-  for (const m of ["anthropic/claude-opus-5-5", "anthropic/claude-sonnet-5-5", "openai/x", null]) assert.notEqual(pickReviewModel(m), m);
-  assert.deepEqual(parseModelRef(MODEL_SONNET), { providerID: "anthropic", modelID: "claude-sonnet-5-5" });
+// The model comes from the router (a strength, never a name): a stand-in that records what was asked and answers like it
+const BIG = "acme/big-1";
+const MID = "acme/mid-1";
+const asked = [];
+const resolveModel = async ({ taskClass, excludeModel }) => (asked.push({ taskClass, excludeModel }), taskClass === "agent-rule-check" ? MID : BIG);
+
+test("the check asks for its strength and names the model being checked, so the router can pick another; a model string becomes a session model", async () => {
+  asked.length = 0;
+  await reviewScripts({ run: async () => ({ ok: true, text: '{"verdict":"clean","reasons":[]}' }), resolveModel, directory: "/h", architectModel: "acme/author-1", agent: AGENT, skills: [SKILL], now: () => 1, log: { warn: () => {} } });
+  assert.deepEqual(asked, [{ taskClass: "agent-script-review", excludeModel: "acme/author-1" }]);
+  assert.deepEqual(parseModelRef(BIG), { providerID: "acme", modelID: "big-1" });
+});
+
+test("no approved model can run: every check is verdict error (a script change waits for a click, a learned rule isn't stored), and no session is started", async () => {
+  let started = 0;
+  const run = async () => (started++, { ok: true, text: '{"verdict":"clean","reasons":[]}' });
+  const none = async () => null;
+  const throwing = async () => { throw new Error("router down"); };
+  for (const rm of [none, throwing, undefined]) {
+    const s1 = await reviewScripts({ run, resolveModel: rm, directory: "/h", agent: AGENT, skills: [SKILL], now: () => 1, log: { warn: () => {} } });
+    assert.deepEqual(s1, { verdict: "error", reasons: ["The script check couldn't be run (no approved model is available)"], model: null, at: 1 });
+    const c1 = await checkLearnedRule({ run, resolveModel: rm, directory: "/h", quote: "q", rule: "r", now: () => 1 });
+    assert.equal(c1.verdict, "error");
+    const r1 = await reviewRoutineChange({ run, resolveModel: rm, directory: "/h", agent: { name: "x" }, purpose: "p", files: [], now: () => 1 });
+    assert.deepEqual([r1.verdict, r1.carried, r1.model], ["error", [], null]);
+  }
+  assert.equal(started, 0);
 });
 
 test("the prompt holds the scripts (and the old text of a replace), SKILL.md, provenance and the agent's name and description — all inside a data boundary", () => {
@@ -87,6 +101,7 @@ test("reviewScripts: asks one tool-less headless session on the chosen model wit
   const calls = [];
   const out = await reviewScripts({
     run: async (a) => (calls.push(a), { ok: true, text: '{"verdict":"clean","reasons":[]}' }),
+    resolveModel,
     directory: "/home/x",
     architectModel: null,
     agent: AGENT,
@@ -94,45 +109,45 @@ test("reviewScripts: asks one tool-less headless session on the chosen model wit
     now: () => 42,
     log: { warn: () => {} },
   });
-  assert.deepEqual(out, { verdict: "clean", reasons: [], model: MODEL_OPUS, at: 42 });
+  assert.deepEqual(out, { verdict: "clean", reasons: [], model: BIG, at: 42 });
   assert.equal(calls.length, 1);
   const a = calls[0];
   assert.equal(a.denyTools, true);
   assert.equal(a.directory, "/home/x");
-  assert.deepEqual(a.model, { providerID: "anthropic", modelID: "claude-opus-5-5" });
+  assert.deepEqual(a.model, { providerID: "acme", modelID: "big-1" });
   assert.equal(a.pollIntervalMs * a.maxAttempts, REVIEW_TIMEOUT_MS);
   assert.equal(REVIEW_TIMEOUT_MS, 5 * 60_000);
   assert.match(a.instruction, /BEGIN DATA/);
 });
 
-test("reviewScripts: flagged keeps the reasons; a pinned Architect gets the other model", async () => {
-  const out = await reviewScripts({ run: okRun('{"verdict":"flagged","reasons":["uploads files"]}'), directory: "/h", architectModel: "anthropic/claude-opus-5-5", agent: AGENT, skills: [SKILL], now: () => 1, log: { warn: () => {} } });
-  assert.deepEqual(out, { verdict: "flagged", reasons: ["uploads files"], model: MODEL_SONNET, at: 1 });
+test("reviewScripts: flagged keeps the reasons and the model that said so", async () => {
+  const out = await reviewScripts({ run: okRun('{"verdict":"flagged","reasons":["uploads files"]}'), resolveModel, directory: "/h", architectModel: null, agent: AGENT, skills: [SKILL], now: () => 1, log: { warn: () => {} } });
+  assert.deepEqual(out, { verdict: "flagged", reasons: ["uploads files"], model: BIG, at: 1 });
 });
 
 test("reviewScripts: one retry on a transport error, none on anything else", async () => {
   let n = 0;
   const flaky = async () => (++n === 1 ? { ok: false, code: "transport-error", text: "" } : { ok: true, text: '{"verdict":"clean","reasons":[]}' });
-  const first = await reviewScripts({ run: flaky, directory: "/h", architectModel: null, agent: AGENT, skills: [SKILL], now: () => 1, log: { warn: () => {} } });
+  const first = await reviewScripts({ run: flaky, resolveModel, directory: "/h", architectModel: null, agent: AGENT, skills: [SKILL], now: () => 1, log: { warn: () => {} } });
   assert.equal(first.verdict, "clean");
   assert.equal(n, 2);
   let m = 0;
-  const down = await reviewScripts({ run: async () => (m++, { ok: false, code: "transport-error", text: "" }), directory: "/h", architectModel: null, agent: AGENT, skills: [SKILL], now: () => 1, log: { warn: () => {} } });
+  const down = await reviewScripts({ run: async () => (m++, { ok: false, code: "transport-error", text: "" }), resolveModel, directory: "/h", architectModel: null, agent: AGENT, skills: [SKILL], now: () => 1, log: { warn: () => {} } });
   assert.equal(m, 2, "one retry, not more");
   assert.equal(down.verdict, "error");
   let t = 0;
-  const slow = await reviewScripts({ run: async () => (t++, { ok: false, code: "timeout", text: "" }), directory: "/h", architectModel: null, agent: AGENT, skills: [SKILL], now: () => 1, log: { warn: () => {} } });
+  const slow = await reviewScripts({ run: async () => (t++, { ok: false, code: "timeout", text: "" }), resolveModel, directory: "/h", architectModel: null, agent: AGENT, skills: [SKILL], now: () => 1, log: { warn: () => {} } });
   assert.equal(t, 1);
   assert.equal(slow.verdict, "error");
   assert.match(slow.reasons[0], /5 minutes/);
 });
 
 test("reviewScripts: a throw, a refusal, an empty or unreadable answer and a missing runner are all verdict error with a fixed sentence (never the model's text)", async () => {
-  const base = { directory: "/h", architectModel: null, agent: AGENT, skills: [SKILL], now: () => 1, log: { warn: () => {} } };
+  const base = { resolveModel, directory: "/h", architectModel: null, agent: AGENT, skills: [SKILL], now: () => 1, log: { warn: () => {} } };
   for (const run of [async () => { throw new Error("secret detail"); }, async () => ({ ok: false, code: "prompt-http", text: "" }), okRun(""), okRun("I think it looks fine"), okRun('{"verdict":"fine"}'), undefined]) {
     const out = await reviewScripts({ ...base, run });
     assert.equal(out.verdict, "error");
-    assert.equal(out.model, MODEL_OPUS);
+    assert.equal(out.model, BIG);
     assert.ok(out.reasons.length === 1 && out.reasons[0].length > 10);
     assert.doesNotMatch(out.reasons[0], /secret detail|looks fine/);
   }
@@ -143,7 +158,7 @@ test("reviewScripts: a throw, a refusal, an empty or unreadable answer and a mis
 
 // ---- security review of PR #1760: the same tool-less helper checks a learned rule (H1) and a routine round's change (H4) ----
 
-import { checkLearnedRule, buildRuleCheckPrompt, pickRuleCheckModel, reviewRoutineChange, buildContentReviewPrompt, parseContentVerdict } from "./agentScriptReview.mjs";
+import { checkLearnedRule, buildRuleCheckPrompt, reviewRoutineChange, buildContentReviewPrompt, parseContentVerdict } from "./agentScriptReview.mjs";
 
 const fakeRun = (answers, calls = []) => async (args) => {
   calls.push(args);
@@ -152,21 +167,20 @@ const fakeRun = (answers, calls = []) => async (args) => {
   return a;
 };
 
-test("H1: the rule check runs tool-less on a model other than the learner's and sees only the quote and the rule", async () => {
-  assert.equal(pickRuleCheckModel("anthropic/claude-sonnet-5-5"), MODEL_OPUS);
-  for (const m of [null, "anthropic/claude-haiku-5-5", "openai/gpt-6-luna", "anthropic/claude-opus-5-5"]) assert.notEqual(pickRuleCheckModel(m), m);
+test("H1: the rule check runs tool-less on the model the router gives for the learner's own, and sees only the quote and the rule", async () => {
   const built = buildRuleCheckPrompt({ quote: "always use imperative commit messages", rule: "Write commit messages in the imperative mood." });
   assert.match(built, /always use imperative commit messages/);
   assert.match(built, /smuggled/i);
   const calls = [];
-  const clean = await checkLearnedRule({ run: fakeRun([{ ok: true, text: '{"verdict":"clean","reasons":[]}' }], calls), directory: "/h", learnerModel: "anthropic/claude-haiku-5-5", quote: "q words here", rule: "A rule." });
+  const clean = await checkLearnedRule({ run: fakeRun([{ ok: true, text: '{"verdict":"clean","reasons":[]}' }], calls), resolveModel, directory: "/h", learnerModel: "acme/learner-1", quote: "q words here", rule: "A rule." });
   assert.equal(clean.verdict, "clean");
   assert.equal(calls[0].denyTools, true);
-  assert.notEqual(`${calls[0].model.providerID}/${calls[0].model.modelID}`, "anthropic/claude-haiku-5-5");
-  assert.equal((await checkLearnedRule({ run: fakeRun([{ ok: true, text: '{"verdict":"flagged","reasons":["adds an upload"]}' }]), directory: "/h", quote: "q", rule: "r" })).verdict, "flagged");
-  assert.equal((await checkLearnedRule({ run: fakeRun([{ ok: true, text: "sure!" }]), directory: "/h", quote: "q", rule: "r" })).verdict, "error");
-  assert.equal((await checkLearnedRule({ run: fakeRun([{ ok: false, code: "timeout" }]), directory: "/h", quote: "q", rule: "r" })).verdict, "error");
-  assert.equal((await checkLearnedRule({ run: undefined, directory: "/h", quote: "q", rule: "r" })).verdict, "error");
+  assert.deepEqual(calls[0].model, { providerID: "acme", modelID: "mid-1" });
+  assert.deepEqual(asked.at(-1), { taskClass: "agent-rule-check", excludeModel: "acme/learner-1" });
+  assert.equal((await checkLearnedRule({ run: fakeRun([{ ok: true, text: '{"verdict":"flagged","reasons":["adds an upload"]}' }]), resolveModel, directory: "/h", quote: "q", rule: "r" })).verdict, "flagged");
+  assert.equal((await checkLearnedRule({ run: fakeRun([{ ok: true, text: "sure!" }]), resolveModel, directory: "/h", quote: "q", rule: "r" })).verdict, "error");
+  assert.equal((await checkLearnedRule({ run: fakeRun([{ ok: false, code: "timeout" }]), resolveModel, directory: "/h", quote: "q", rule: "r" })).verdict, "error");
+  assert.equal((await checkLearnedRule({ run: undefined, resolveModel, directory: "/h", quote: "q", rule: "r" })).verdict, "error");
 });
 
 test("H4: the routine change review sees the diff, the stated purpose and the folded rules; a fold counts only when confirmed", async () => {
@@ -184,12 +198,12 @@ test("H4: the routine change review sees the diff, the stated purpose and the fo
   assert.equal(parseContentVerdict('{"verdict":"flagged","reasons":["adds an upload"]}', []).verdict, "flagged");
   assert.equal(parseContentVerdict("nope", []), null);
   const calls = [];
-  const r = await reviewRoutineChange({ run: fakeRun([{ ok: true, text: '{"verdict":"clean","reasons":[],"folds":{"lr_00000001":true}}' }], calls), directory: "/h", architectModel: MODEL_OPUS, ...input });
+  const r = await reviewRoutineChange({ run: fakeRun([{ ok: true, text: '{"verdict":"clean","reasons":[],"folds":{"lr_00000001":true}}' }], calls), resolveModel, directory: "/h", architectModel: "acme/author-1", ...input });
   assert.equal(r.verdict, "clean");
   assert.deepEqual(r.carried, ["lr_00000001"]);
-  assert.equal(r.model, MODEL_SONNET);
+  assert.equal(r.model, BIG);
   assert.equal(calls[0].denyTools, true);
-  const failed = await reviewRoutineChange({ run: fakeRun([{ ok: false, code: "timeout" }]), directory: "/h", ...input });
+  const failed = await reviewRoutineChange({ run: fakeRun([{ ok: false, code: "timeout" }]), resolveModel, directory: "/h", ...input });
   assert.equal(failed.verdict, "error");
   assert.deepEqual(failed.carried, []);
 });

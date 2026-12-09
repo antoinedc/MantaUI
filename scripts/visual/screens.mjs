@@ -262,8 +262,8 @@ export const SCREENS = [
     // session shell is mounted underneath (the gate is an overlay), so its popup
     // triggers are present in the capture but not opened by it. No design exists.
     //
-    // PIXELS ARE A REGION CROP on purpose: the demo's always-mounted CTO panel
-    // fires reads the demo transport doesn't stub, and the resulting error
+    // PIXELS ARE A REGION CROP on purpose: a demo panel
+    // that fires reads the demo transport doesn't stub, and the resulting error
     // toasts (z-60, top-right) land in a full-page capture at a timing-dependent
     // moment. The gate's own column never overlaps them; the structure contract
     // stays the whole dialog (`snapshot`).

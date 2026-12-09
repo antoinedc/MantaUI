@@ -350,8 +350,6 @@ type State = {
   // Auto-rename chat-mode windows from the conversation (opt-in). See
   // AppConfig.autoRenameSessions.
   autoRenameSessions: boolean;
-  // "Suggest agents for repeated work": on unless the box config says false. See AppConfig.agentSuggestions.
-  agentSuggestions: boolean;
   // BET-738: show the composer usage dial even when every window is under
   // 70% (the dial's normal "quiet unless it matters" threshold). Settings-
   // only — rides the generic configUpdate path. See AppConfig.alwaysShowUsage.
@@ -414,10 +412,6 @@ type State = {
   // built-in default (whisper-large-v3-turbo).
   groqApiKey: string;
   voiceTranscriptionModel: string;
-  openaiApiKey: string;
-  // On-call CTO feature (BET-1166). Nested block mirrors AppConfig#cto; the
-  // call window + settings read it off the store.
-  cto: AppConfig["cto"];
   // Model routing (BET-1215). Nested block mirrors AppConfig#modelRouting;
   // Settings reads it off the store (config-only — no wiring yet).
   modelRouting: AppConfig["modelRouting"];
@@ -452,8 +446,8 @@ type State = {
   // the sense that navigating to a real session (setActive) clears it.
   activeDraftId: string | null;
   // Bumped on every user navigation to a session or a draft (setActive / createDraft /
-  // setActiveDraft) — even onto the one already active — so full-pane views (CTO,
-  // Routines) can step aside. Selection state alone can't say "the user clicked the
+  // setActiveDraft) — even onto the one already active — so full-pane views
+  // (Routines, Agents) can step aside. Selection state alone can't say "the user clicked the
   // session that was already selected".
   navSeq: number;
   drafts: NewSessionDraft[];
@@ -469,10 +463,8 @@ type State = {
   // sessionName -> windowIndex -> status
   status: Record<string, Record<number, WindowStatusUI>>;
   // opencode sessionId -> accumulated cost (USD), read off the same
-  // `opencodeListSessions` response as the `lastMessageAt` backfill. Feeds the
-  // CTO panel's Now-rail `project · cost · elapsed` line (§10.4). Absent when
-  // the box hasn't reported a cost yet — the renderer omits the segment.
-  sessionCost: Record<string, number | undefined>;
+  // `opencodeListSessions` response as the `lastMessageAt` backfill. Absent when
+  // the box hasn't reported a cost yet.
   // Background-delegation jobs keyed by childSessionID (BET-381). Drives the
   // sidebar's per-row activity second line (desktop + mobile). Fed by the
   // single app-level 10s poll — see JobRow comment above.
@@ -867,7 +859,6 @@ export const useStore = create<State>((set, get) => ({
   pairLinkError: null,
   chatAutoAllow: false,
   autoRenameSessions: false,
-  agentSuggestions: true,
   alwaysShowUsage: false,
   optimizerEnabled: false,
   hiddenStatusItems: [],
@@ -885,8 +876,6 @@ export const useStore = create<State>((set, get) => ({
   cacheTtl: "5m",
   groqApiKey: "",
   voiceTranscriptionModel: "",
-  openaiApiKey: "",
-  cto: undefined,
   modelRouting: undefined,
   shareAnalytics: true,
   theme: "system",
@@ -901,7 +890,6 @@ export const useStore = create<State>((set, get) => ({
   autoSubmitPrompt: null,
   seedPrompt: null,
   status: {},
-  sessionCost: {},
   jobs: {},
   jobSkew: {},
   liveRunning: {},
@@ -1160,7 +1148,6 @@ export const useStore = create<State>((set, get) => ({
       onboardingSkipped: c.onboardingSkipped ?? false,
       chatAutoAllow: c.chatAutoAllow ?? false,
       autoRenameSessions: c.autoRenameSessions ?? false,
-      agentSuggestions: c.agentSuggestions !== false,
       alwaysShowUsage: c.alwaysShowUsage ?? false,
       optimizerEnabled: c.optimizerEnabled === true,
       hiddenStatusItems: Array.isArray(c.hiddenStatusItems) ? c.hiddenStatusItems : [],
@@ -1180,8 +1167,6 @@ export const useStore = create<State>((set, get) => ({
       cacheTtl: c.cacheTtl === "1h" ? "1h" : "5m",
       groqApiKey: c.groqApiKey ?? "",
       voiceTranscriptionModel: c.voiceTranscriptionModel ?? "",
-      openaiApiKey: c.openaiApiKey ?? "",
-      cto: c.cto ? { ...c.cto } : undefined,
       modelRouting: c.modelRouting ? { ...c.modelRouting } : undefined,
       shareAnalytics: c.shareAnalytics ?? true,
       pinnedWindows: Array.isArray(c.pinnedWindows) ? c.pinnedWindows : [],
@@ -1693,7 +1678,6 @@ export const useStore = create<State>((set, get) => ({
     if (dirs.size === 0) return;
     if (!window.api.opencodeListSessions) return;
     const updatedBySessionId = new Map<string, number>();
-    const costBySessionId = new Map<string, number | undefined>();
     await runWithConcurrency(
       [...dirs],
       OPENCODE_FANOUT_CONCURRENCY,
@@ -1705,16 +1689,13 @@ export const useStore = create<State>((set, get) => ({
             if (typeof updated === "number" && updated > 0) {
               updatedBySessionId.set(s.id, updated);
             }
-            if (typeof s.cost === "number" && Number.isFinite(s.cost)) {
-              costBySessionId.set(s.id, s.cost);
-            }
           }
         } catch {
           // Per-directory failure is non-fatal — best-effort backfill.
         }
       },
     );
-    if (updatedBySessionId.size === 0 && costBySessionId.size === 0) return;
+    if (updatedBySessionId.size === 0) return;
     set((prev) => {
       let changed = false;
       const next: Record<string, Record<number, WindowStatusUI>> = {
@@ -1742,12 +1723,7 @@ export const useStore = create<State>((set, get) => ({
           changed = true;
         }
       }
-      const sessionCost = costBySessionId.size
-        ? { ...prev.sessionCost, ...Object.fromEntries(costBySessionId) }
-        : prev.sessionCost;
-      const costChanged = costBySessionId.size > 0;
-      changed = changed || costChanged;
-      return changed ? { status: next, ...(costChanged ? { sessionCost } : {}) } : prev;
+      return changed ? { status: next } : prev;
     });
   },
 

@@ -2,7 +2,17 @@
 # sync_opencode_guidance removes one from a box's ~/.config/opencode/AGENTS.md only when that copy is a version Manta itself
 # shipped; a section the user edited is left alone, with a warning. See scripts/lib/release.sh.
 #
-# 2026-11-30: written for the CTO conversation alone. Its prompt (docs/opencode/skills/cto/prompt.md) and the `cto` / `send_to_cto`
+# 2026-11-30: written for the CTO conversation alone. Its prompt (docs/opencode/skills/cto/prompt.md, since deleted) and the `cto` / `send_to_cto`
 # tool descriptions carry what it needs; every other session was getting ~4 KB of them for nothing.
 ## manta on-call CTO reads
 ## manta on-call CTO inbound — `send_to_cto` + watchers (BET-1165)
+#
+# 2026-12-04: the Adaptive CTO and its blackboard are gone. `cto_fact` is replaced by `knowledge_note` (same kind + text + refs);
+# a blocker now goes through `notify` with `urgent:true`. The `cto_fact`, `cto_verdict` and `send_to_cto` tools are removed and the
+# read tool `cto` is now `box_read` (docs/opencode-tools/box-read.ts).
+## manta cto_fact — Adaptive CTO blackboard (BET-1390)
+#
+# 2026-12-05: guidance budget (28 KiB). The tools ship inside the V2 plugin, so the shared-module install text had no reader left; the widget
+# sizing rules moved into the one `MantaUI inline widgets` section.
+## Shared auth module — `manta-auth.ts`
+## MantaUI inline widgets — sizing is a hard constraint

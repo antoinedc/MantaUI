@@ -8,7 +8,7 @@
 // enabled, addedBy, addedAt }`. Validation, credential rules and execution are the existing ones (architectSources.mjs,
 // research/extra.mjs): a literal credential is refused at save, `{secret:NAME}` references only. The store never returns a secret value.
 //
-// The Architect's own `sources:` (Bookface) are migrated ONCE, at boot (`migrate`): parsed against the OLD built-in id set, renamed `-mine`
+// The Architect's own `sources:` (the user's own) are migrated ONCE, at boot (`migrate`): parsed against the OLD built-in id set, renamed `-mine`
 // when they collide with a new built-in, forced private, validated against the new rules, written first; then the key is stripped from the
 // Architect's agent.md (`stripArchitectSources`, a recorded change) — the strip is retried at every boot until it lands, the import never repeats.
 //
@@ -109,11 +109,31 @@ export function createResearchSources({
 
   const writeDoc = (doc) => writeJsonAtomic(file, `${JSON.stringify({ version: 1, migration: doc.migration, sources: doc.sources }, null, 2)}\n`, { mode: 0o600 });
 
+  const isUserRow = (r) => isPlain(r) && (r.kind === "command" || r.kind === "url");
+
+  /**
+   * A user's own source whose id a built-in has since taken (a release added `youtube` while the user already had a source called that) keeps
+   * its definition under `<id>-mine` (`-mine-2`, …) instead of silently turning into the built-in. `{ sources, renames: ["youtube → youtube-mine"] }`.
+   */
+  function renameClashes(stored) {
+    const taken = new Set([...DEFAULT_ORDER, ...stored.filter((r) => isPlain(r) && typeof r.id === "string").map((r) => r.id)]);
+    const renames = [];
+    const sources = stored.map((r) => {
+      if (!isUserRow(r) || !isBuiltinSourceId(r.id)) return r;
+      const id = renamedId(r.id, taken);
+      taken.add(id);
+      renames.push(`${r.id} → ${id}`);
+      return { ...r, id };
+    });
+    return { sources, renames };
+  }
+
   /**
    * The stored rows with every built-in present (FR-011): a missing one is added enabled at its default place — right after the nearest
    * earlier built-in, else before the nearest later one, else at the end. Unknown or malformed rows are dropped.
    */
-  function withBuiltins(stored) {
+  function withBuiltins(storedRows) {
+    const stored = renameClashes(storedRows).sources;
     const out = [];
     const seen = new Set();
     for (const r of stored) {
@@ -342,6 +362,17 @@ export function createResearchSources({
     return { ok: true, notices, rows: migrated.map((s) => ({ ...s, kind: s.command ? "command" : "url", enabled: true, addedBy: "migration", addedAt: at })) };
   }
 
+  /** Writes the renames `renameClashes` makes on read into the file, with a notice for the page; true when it changed the file. */
+  async function persistRenames(doc) {
+    const { sources, renames } = renameClashes(doc.sources);
+    if (renames.length === 0) return false;
+    const notice = `Renamed because a built-in source took the id: ${renames.join(", ")}`;
+    doc.sources = sources;
+    doc.migration = { ...doc.migration, notices: [...(Array.isArray(doc.migration?.notices) ? doc.migration.notices : []), notice] };
+    await writeDoc(doc);
+    return true;
+  }
+
   /**
    * Run once at boot, idempotent, never throws. Unset → import the Architect's sources (written first), then strip the key from its file;
    * `pending-strip` → only the strip is retried. Returns the state it ends in.
@@ -352,6 +383,7 @@ export function createResearchSources({
     try {
       await mutex.runExclusive(async () => {
         const doc = await readDoc();
+        if (await persistRenames(doc)) changedNow = true;
         state = doc.migration?.architect ?? null;
         if (state === "done" || state === "none") return;
         if (!state) {

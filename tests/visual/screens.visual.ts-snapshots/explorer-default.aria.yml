@@ -3,7 +3,6 @@
   - button "Hide sidebar"
   - button "Search sessions"
   - tree "Sessions":
-    - button "Open the CTO overview"
     - button "Open Routines": Routines 1 3
     - button "New workspace Ctrl+N"
     - treeitem "manta Close project" [expanded]:

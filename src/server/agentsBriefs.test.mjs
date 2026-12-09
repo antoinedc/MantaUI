@@ -4,14 +4,14 @@
 // held, shown and undone with the agent change. A real temp folder stands in for ~/.manta/agents; the rest are fakes.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile, readFile, rm, access, cp, readdir } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, writeFile, readFile, rm, access, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createAgentsEngine, parseSeatText, renderSeat, SEAT_BRIEF_MAX, checkDraft } from "./agents.mjs";
 import { draftHash } from "./agentTrials.mjs";
 import { MODES } from "../shared/autonomyShared.mjs";
 import { fakeConfigWriter } from "./fixtures/agentConfigFake.mjs";
+import { agentTemplatesBase } from "./fixtures/agentTemplatesDir.mjs";
 
 const REAL_TEMPLATES = fileURLToPath(new URL("./agentTemplates", import.meta.url));
 const PROJECT = "site-aaaaaaaaaa";
@@ -23,11 +23,7 @@ const BRIEF = "The product is Hexproof, on-demand audits. Offer and copy live in
 const ok = (p) => access(p).then(() => true, () => false);
 
 async function fixture({ level = "auto", parentDirectory = "/repo/site", extra = {} } = {}) {
-  const base = await mkdtemp(join(tmpdir(), "agents-briefs-"));
-  const root = join(base, "agents");
-  const templatesDir = join(base, "templates");
-  await mkdir(templatesDir, { recursive: true });
-  for (const t of ["dev", "manta", "architect"]) await cp(join(REAL_TEMPLATES, t), join(templatesDir, t), { recursive: true });
+  const { base, root, templatesDir } = await agentTemplatesBase("agents-briefs-", REAL_TEMPLATES);
   const config = { cfg: { agent: {} }, edits: [], reloads: 0 };
   const fakeConfig = fakeConfigWriter(config);
   const w = {
@@ -51,7 +47,6 @@ async function fixture({ level = "auto", parentDirectory = "/repo/site", extra =
     root,
     templatesDir,
     home: "/h",
-    isGitRepo: async () => true,
     // `w.failConfig`: the writer applies a real change but its reload fails, as in a half-applied change
     editConfig: async (fn) => {
       const r = await fakeConfig(fn);
@@ -64,6 +59,7 @@ async function fixture({ level = "auto", parentDirectory = "/repo/site", extra =
     autonomyPolicy: async () => ({ ...MODES.balanced, agent_change: w.level }),
     listApprovedModels: async () => ["anthropic/claude-sonnet-5-5"],
     publish: (p) => w.pubs.push(p),
+    resolveCheckModel: async () => "acme/big-1",
     oc: { listMessages: async () => w.messages, runSynchronousSession: async (a) => (w.reviews.push(a), w.reviewAnswer(a)) },
     delegate: { loadRecordsStrict: async () => w.jobs },
     tmux: { listProjects: async () => [] },

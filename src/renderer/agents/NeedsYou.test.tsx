@@ -6,7 +6,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
-import type { AgentChange, AgentInfo, FleetTasks, NeedsYou, NeedsYouReview, TaskQuestion } from "../../shared/types";
+import type { AgentChange, AgentInfo, FleetTasks, NeedsYou, NeedsYouItemWait, NeedsYouReview, TaskQuestion } from "../../shared/types";
 import { resetPackageAgentsForTest } from "../packageAgents";
 import { installMockApi, mount, resetStore, type Harness, type MockApi } from "../testHarness";
 import type { AgentsRead } from "./useAgentsRead";
@@ -387,5 +387,82 @@ describe("NeedsYouPage", () => {
   it("the header counts it as a decision", async () => {
     await open(data({ chatQuestions: [cq(), cq({ id: "form_2", slug: "pd", agentName: "Product Designer" })], count: 2 }));
     expect(q('[data-testid="needs-header-counts"]')!.textContent).toBe("2 decisions");
+  });
+
+  // ---- the work tracker's questions (docs/screens/tracker/design.md §3) ----
+  const wait = (over: Partial<NeedsYouItemWait> = {}): NeedsYouItemWait => ({ itemId: "itm_17", number: 17, project: "mantaui", title: "New headline for the pricing page", reason: "user-visible", text: "It replaces “Simple pricing”.", since: NOW - 2 * 3_600_000, ...over });
+  const withWaits = (waits: NeedsYouItemWait[], more: Partial<NeedsYou> = {}) => data({ itemWaits: waits, count: waits.length, ...more });
+
+  it("an item waiting on the user is a red 'Waiting on you' decision under its project: the item as the title, Manta as who, the reason's sentence, one Open conversation button", async () => {
+    await open(withWaits([wait()]));
+    const it0 = items()[0];
+    expect(it0.dataset.kind).toBe("item-wait");
+    expect(it0.dataset.reason).toBe("user-visible");
+    expect(it0.dataset.urgency).toBe("decision");
+    expect(it0.className).toContain("border-l-danger");
+    expect(it0.querySelector('[data-testid="needs-you-label"]')!.textContent).toContain("Waiting on you");
+    expect(it0.querySelector("h3")!.textContent).toBe("#17New headline for the pricing page");
+    expect(it0.querySelector("h3 span")!.textContent).toBe("#17");
+    expect(it0.textContent).toContain("Manta");
+    expect(it0.textContent).toContain("needs your OK");
+    expect(it0.textContent).toContain("This changes what people see, so Manta wants your OK before it goes ahead. It replaces “Simple pricing”.");
+    expect(it0.textContent).toContain("2h ago");
+    expect(qa('[data-testid="needs-you-project"] h2').map((h2) => h2.textContent)).toEqual(["MantaUI"]);
+    expect([...it0.querySelectorAll("button")].map((b) => (b.textContent ?? "").trim())).toEqual(["Open conversation"]);
+    expect(btn(it0, "Open conversation")!.getAttribute("aria-describedby")).toBe(it0.querySelector("h3")!.id);
+  });
+
+  it("each reason is worded as the design says, and an item with no project is under 'No project' with no number", async () => {
+    await open(withWaits([
+      wait({ itemId: "a", reason: "label-repeat", subject: "needs build", text: "" }),
+      wait({ itemId: "b", number: null, project: null, title: "Check the help center", reason: "no-project", text: "Filed by the weekly SEO check." }),
+      wait({ itemId: null, number: null, title: "Who should sort new items in MantaUI?", reason: "duty-conflict", duty: "sort", agentNames: ["Delivery lead", "Product manager"], text: "" }),
+    ]));
+    const byReason = Object.fromEntries(items().map((i) => [i.dataset.reason, i]));
+    expect(byReason["label-repeat"].textContent).toContain("stopped it after three rounds");
+    expect(byReason["label-repeat"].textContent).toContain("This has gone back to “needs build” three times");
+    expect(byReason["no-project"].textContent).toContain("doesn’t know which project this is for");
+    expect(byReason["no-project"].textContent).toContain("Filed by the weekly SEO check. Tell Manta where it goes.");
+    expect(byReason["no-project"].querySelector("h3")!.textContent).toBe("Check the help center");
+    expect(byReason["duty-conflict"].querySelector("h3")!.textContent).toBe("Who should sort new items in MantaUI?");
+    expect(byReason["duty-conflict"].textContent).toContain("Delivery lead and Product manager can both sort this project’s new items. Manta sorts them until you choose.");
+    expect(qa('[data-testid="needs-you-project"] h2').map((h2) => h2.textContent).sort()).toEqual(["MantaUI", "No project"]);
+    expect(h!.container.textContent).not.toMatch(/\b(label|duty|workflow|category|config)\b/i);
+  });
+
+  it("they are counted: the header says decisions, the Fleet header too", async () => {
+    await open(withWaits([wait(), wait({ itemId: "b", number: 18 })], { chatQuestions: [cq()], count: 3 }));
+    expect(q('[data-testid="needs-header-counts"]')!.textContent).toBe("3 decisions");
+  });
+
+  it("Open conversation opens the project's chat with Manta and selects its window", async () => {
+    const activate = vi.fn(() => Promise.resolve());
+    resetStore({ jobs: {}, jobSkew: {}, connectionState: { state: "connected" }, refresh: () => Promise.resolve(), activateWindow: activate, projects: [{ tmuxSession: "ws", windows: [{ index: 2 }] }] } as never);
+    await open(withWaits([wait()]), {}, { agentsOpenProjectChat: () => Promise.resolve({ tmuxSession: "ws", windowIndex: 2 }) });
+    await click(btn(items()[0], "Open conversation"));
+    expect(api.calls.agentsOpenProjectChat).toEqual([[{ project: "mantaui" }]]);
+    expect(activate).toHaveBeenCalledWith("ws", 2);
+    expect(q('[data-testid="needs-you-item-open-error"]')).toBeNull();
+  });
+
+  it("with no project the chat is asked for with none; and a failure says so in a role=alert line — never silence", async () => {
+    await open(withWaits([wait({ project: null, number: null })]), {}, { agentsOpenProjectChat: () => Promise.reject(new Error("No chat with Manta is open")) });
+    await click(btn(items()[0], "Open conversation"));
+    expect(api.calls.agentsOpenProjectChat).toEqual([[{ project: null }]]);
+    const alert = q('[data-testid="needs-you-item-open-error"]')!;
+    expect(alert.getAttribute("role")).toBe("alert");
+    expect(alert.textContent).toBe("Couldn’t open a conversation with Manta; try again");
+  });
+
+  it("an older box (no itemWaits) shows nothing new", async () => {
+    await open(data({ chatQuestions: [cq()], count: 1 }));
+    expect(items().map((i) => i.dataset.kind)).toEqual(["chat-question"]);
+  });
+
+  it("re-reading keeps an entry's place (its key is its item), so the list doesn't jump under the pointer", async () => {
+    await open(withWaits([wait({ itemId: "a", since: NOW - 3 * 3_600_000 }), wait({ itemId: "b", number: 18, since: NOW - 3_600_000 })]));
+    const first = items().map((i) => i.querySelector("h3")!.textContent);
+    expect(first).toEqual(["#17New headline for the pricing page", "#18New headline for the pricing page"]);
+    expect(items().map((i) => i.querySelector("h3")!.id)).toEqual(["todo-item:a", "todo-item:b"]);
   });
 });

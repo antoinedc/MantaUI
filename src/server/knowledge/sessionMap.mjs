@@ -11,8 +11,8 @@
 //     `session.created{parentID}`.
 //   • A session with no mapping is `private` for every sharing decision (fail
 //     closed) — callers use `get(id) === null` to mean that.
-//   • Sessions Manta created for its own purposes (internal marker, the CTO
-//     conversation, routine runs, curator/trial sessions) are never mapped.
+//   • Sessions Manta created for its own purposes (internal marker,
+//     routine runs, curator/trial sessions) are never mapped.
 //   • One-time, resumable history backfill: pass 1 maps sessions from their
 //     recorded directory when it still resolves; pass 2 maps the rest through
 //     opencode's own `project_id`, joined to a session of the same project that
@@ -20,14 +20,10 @@
 
 import { isMarkedInternal } from "../internalSessionMarker.mjs";
 
-/** Why a session must never be mapped / briefed / captured; null when it may be. */
-const EXCLUDED_TITLE_PREFIXES = ["knowledge:", "cto:"];
-
-export function sessionExclusion(session, { isCto = false } = {}) {
-  if (isCto) return "cto-conversation";
+/** Why a session must never be mapped / briefed / captured; null when it may be. A session's title never decides: only what Manta stamped on it. */
+export function sessionExclusion(session) {
   if (!session || typeof session !== "object") return null;
   if (isMarkedInternal(session)) return "internal";
-  if (typeof session.title === "string" && EXCLUDED_TITLE_PREFIXES.some((p) => session.title.startsWith(p))) return "knowledge-session";
   const m = session.metadata?.manta;
   if (m && typeof m === "object") {
     if (m.routineId) return "routine";
@@ -68,7 +64,7 @@ export function classifyChildId(id) {
 const REPINNABLE_SOURCES = new Set(["parent", "move", "prompt", "note"]);
 const FORCED_SOURCE = "first-prompt";
 
-export function createSessionMap({ state, registry, getSession, isCtoSession, isManagedSession, listSessionsPage, now = Date.now, log = console.warn } = {}) {
+export function createSessionMap({ state, registry, getSession, isManagedSession, listSessionsPage, now = Date.now, log = console.warn } = {}) {
   const db = state.db;
   const get_ = db.prepare("SELECT * FROM session_project WHERE session_id = ?");
   const upsert = db.prepare(`INSERT INTO session_project (session_id, slug, canonical_id, directory, oc_project_id, parent_id, source, captured, pinned_at)
@@ -86,13 +82,7 @@ export function createSessionMap({ state, registry, getSession, isCtoSession, is
   const get = (sessionID) => wire(get_.get(sessionID));
 
   async function excluded(sessionID, session) {
-    let cto = false;
-    try {
-      cto = (await isCtoSession?.(sessionID)) === true;
-    } catch {
-      return "unknown"; // can't tell what kind of session this is → don't map it (a later prompt retries)
-    }
-    return sessionExclusion(session, { isCto: cto });
+    return sessionExclusion(session);
   }
 
   function serial(sessionID, fn) {
@@ -220,7 +210,7 @@ export function createSessionMap({ state, registry, getSession, isCtoSession, is
         for (const row of rows) {
           scanned++;
           if (get_.get(row.id)) continue;
-          if (row.internal === true) continue; // a Manta/CTO inference session (the internal-session registry)
+          if (row.internal === true) continue; // a Manta inference session (the internal-session registry)
           if (Number.isFinite(row.createdAt) && row.createdAt >= boundary) continue;
           const sess = { agent: row.agent, metadata: row.metadata, title: row.title };
           if (isMarkedInternal(sess) || (await excluded(row.id, sess))) continue;

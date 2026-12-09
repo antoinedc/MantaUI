@@ -30,14 +30,17 @@ import {
 // ----------------------------------------------------------------------------
 
 test("isValidToken accepts 32 lowercase hex chars only", () => {
-  assert.equal(isValidToken("a".repeat(32)), true);
-  assert.equal(isValidToken("0123456789abcdef0123456789abcdef"), true);
-  assert.equal(isValidToken("A".repeat(32)), false); // uppercase
-  assert.equal(isValidToken("a".repeat(31)), false); // too short
-  assert.equal(isValidToken("a".repeat(33)), false); // too long
-  assert.equal(isValidToken("../etc/passwd"), false);
-  assert.equal(isValidToken(""), false);
-  assert.equal(isValidToken(null), false);
+  const cases = [
+    ["a".repeat(32), true],
+    ["0123456789abcdef0123456789abcdef", true],
+    ["A".repeat(32), false], // uppercase
+    ["a".repeat(31), false], // too short
+    ["a".repeat(33), false], // too long
+    ["../etc/passwd", false],
+    ["", false],
+    [null, false],
+  ];
+  for (const [token, valid] of cases) assert.equal(isValidToken(token), valid, String(token));
 });
 
 // ----------------------------------------------------------------------------
@@ -455,26 +458,6 @@ test("deliverWebhook dedupes a redelivered X-GitHub-Delivery (acts once)", async
   assert.ok(saved.at(-1)?.includes("dlv-123"));
 });
 
-test("deliverWebhook reports a CTO-terminal dedupe as 200-deduped, never 202-queued (round 4)", async () => {
-  const { res } = await deliverToBusySession({
-    // The conversation redirect's honest result for a delivery replayed to a
-    // TERMINAL receipt (e.g. a cancelled-by-policy tombstone): nothing is
-    // queued and nothing is running. 202 "queued" would promise a run that
-    // will never happen.
-    enqueue: async () => ({
-      delivered: false,
-      queued: false,
-      deduped: true,
-      ctoId: "sched:j1:m1",
-      ctoStatus: "cancelled",
-      persisted: false,
-    }),
-  });
-  assert.equal(res.status, 200);
-  assert.equal(res.deduped, true, "the redelivery dedupe shape — seen, not acted on");
-  assert.equal(res.queued, undefined, "never a lying 202");
-});
-
 test("deliverWebhook drops an event type the hook was not registered for", async () => {
   const body = '{"something":"else"}';
   const headers = {
@@ -630,21 +613,20 @@ test("deliverWebhook returns a SAFE literal on the public 429 body and warns the
         load: async () => [fakeHook({ unsigned: true })],
         save: async () => {},
         sendPrompt: async () => {},
-        // A CTO admission refusal (e.g. binding unavailable) — its message
-        // carries absolute internal paths that must never reach the public
-        // body of the one unauthenticated route (P3a3 review round 3).
+        // A delivery refusal whose message carries absolute internal paths that
+        // must never reach the public body of the one unauthenticated route.
         enqueue: async () => ({
           delivered: false,
           queued: false,
           rejected: true,
-          error: "binding unavailable — refusing to admit (store /home/dev/.manta/cto/binding.json unreadable)",
+          error: "store unavailable — refusing to admit (store /home/dev/.manta/state.json unreadable)",
         }),
       },
     );
     assert.equal(res.status, 429);
     assert.equal(res.error, "queue full", "the public body carries the safe literal only");
     assert.ok(
-      warns.some((w) => w.includes("binding unavailable") && w.includes("/home/dev/.manta")),
+      warns.some((w) => w.includes("store unavailable") && w.includes("/home/dev/.manta")),
       "the REAL cause is warned server-side",
     );
   } finally {

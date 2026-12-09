@@ -14,41 +14,10 @@ import { OPENCODE_V2_VERSION } from "../../scripts/opencode-v2/version.mjs";
 import { permissionKeyToV2 } from "../shared/opencodeV2.mjs";
 import { createUpgradeV2Calls } from "./opencodeUpgradeCalls.mjs";
 import * as oc from "./opencode.mjs";
+import { json, makeWithV2 } from "./fixtures/opencodeV2Router.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const json = (body, status = 200, headers = {}) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
-
-/** Route table "METHOD /path" → body | Response | (call) => …; anything else is a 599. Records every request. */
-async function withV2(routes, fn) {
-  const calls = [];
-  oc._setOcTransport(async (url, init = {}) => {
-    const u = new URL(String(url));
-    const method = init.method ?? "GET";
-    const call = {
-      method,
-      path: u.pathname,
-      query: Object.fromEntries(u.searchParams),
-      body: init.body ? JSON.parse(init.body) : undefined,
-      headers: init.headers ?? {},
-      signal: init.signal,
-      url: String(url),
-    };
-    calls.push(call);
-    const h = routes[`${method} ${u.pathname}`];
-    if (h === undefined) return new Response(`unexpected ${method} ${u.pathname}`, { status: 599 });
-    const out = typeof h === "function" ? await h(call) : h;
-    if (out instanceof Response) return out;
-    return out === undefined || out === null ? new Response(null, { status: 204 }) : json(out);
-  });
-  try {
-    await fn(calls);
-  } finally {
-    oc._setOcTransport(null);
-    oc._resetSessionDirectoryCache();
-  }
-  return calls;
-}
+const withV2 = makeWithV2({ setTransport: oc._setOcTransport, resetSessionDirectoryCache: oc._resetSessionDirectoryCache });
 
 afterEach(() => {
   oc._setApiBase(null);
@@ -603,6 +572,9 @@ for (const [name, routes, run, expected, opts = {}] of WIRE) {
 // The upgrade's own calls (own base URL / fetch / password; V2 messages kept)
 // ---------------------------------------------------------------------------
 
+// the model the router picked for the upgrade's test turn
+const TURN_MODEL = { providerID: "acme", id: "cheap-1" };
+
 test("upgrade calls: wire shape, own base URL + per-request password, and the `<METHOD> <path> → <status>` error", async () => {
   const seen = [];
   let pw = "one";
@@ -622,7 +594,7 @@ test("upgrade calls: wire shape, own base URL + per-request password, and the `<
   assert.deepEqual(await calls.migrationStatus(), { status: "completed" });
   pw = "two";
   assert.deepEqual(await calls.pluginIds(), ["a", "c"]);
-  assert.deepEqual(await calls.tinyTurn(), { ok: true });
+  assert.deepEqual(await calls.tinyTurn(TURN_MODEL), { ok: true });
   assert.ok(seen.every((r) => r.origin === "http://127.0.0.1:9999" && r.signal));
   assert.equal(seen[0].auth, `Basic ${Buffer.from("opencode:one").toString("base64")}`);
   assert.equal(seen[1].auth, `Basic ${Buffer.from("opencode:two").toString("base64")}`);
@@ -631,7 +603,7 @@ test("upgrade calls: wire shape, own base URL + per-request password, and the `<
     [
       ["GET", "/api/experimental/migration/v1", {}, undefined],
       ["GET", "/api/plugin", { "location[directory]": "/home/u" }, undefined],
-      ["POST", "/api/session", {}, { location: { directory: "/home/u" }, model: { providerID: "anthropic", id: "claude-haiku-4-5" }, metadata: { manta: { internal: true } } }],
+      ["POST", "/api/session", {}, { location: { directory: "/home/u" }, model: TURN_MODEL, metadata: { manta: { internal: true } } }],
       ["POST", "/api/session/ses_u/prompt", {}, { text: "Reply with the single word: ok" }],
       ["POST", "/api/experimental/session/ses_u/wait", {}, undefined],
       ["GET", "/api/session/ses_u/message", { limit: "20" }, undefined],
@@ -640,7 +612,7 @@ test("upgrade calls: wire shape, own base URL + per-request password, and the `<
   );
   const failing = createUpgradeV2Calls({ fetchImpl: async () => new Response("x".repeat(500), { status: 500 }), opencodeUrl: "http://127.0.0.1:9999", password: async () => "p", home: "/h" });
   await assert.rejects(() => failing.migrationStatus(), (e) => e.message === `GET /api/experimental/migration/v1 → 500 ${"x".repeat(200)}`);
-  assert.deepEqual(await failing.tinyTurn(), { ok: false, kind: "api", error: `POST /api/session → 500 ${"x".repeat(200)}` });
+  assert.deepEqual(await failing.tinyTurn(TURN_MODEL), { ok: false, kind: "api", error: `POST /api/session → 500 ${"x".repeat(200)}` });
 });
 
 test("upgrade calls: tinyTurn classifies the turn outcome and always deletes its session", async () => {
@@ -655,7 +627,7 @@ test("upgrade calls: tinyTurn classifies the turn outcome and always deletes its
       return new Response(null, { status: 204 });
     };
     const calls = createUpgradeV2Calls({ fetchImpl, opencodeUrl: "http://127.0.0.1:9999", password: async () => "p", home: "/h" });
-    return { result: await calls.tinyTurn(), seen };
+    return { result: await calls.tinyTurn(TURN_MODEL), seen };
   };
   const text = { type: "assistant", content: [{ type: "text", text: "ok" }] };
 

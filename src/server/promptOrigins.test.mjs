@@ -38,7 +38,7 @@ test("the default store file lives under the sandboxed Manta state home", () => 
 });
 
 test("origins are a closed set; anything else normalizes to unknown, never user", () => {
-  assert.deepEqual([...PROMPT_ORIGINS], ["user", "schedule", "webhook", "peer", "job", "routine", "cto", "plugin", "unknown"]);
+  assert.deepEqual([...PROMPT_ORIGINS], ["user", "schedule", "webhook", "peer", "job", "routine", "plugin", "unknown"]);
   for (const o of PROMPT_ORIGINS) assert.equal(normalizeOrigin(o), o);
   for (const bad of [undefined, null, "", "USER", "human", "user ", 7, {}]) assert.equal(normalizeOrigin(bad), "unknown");
 });
@@ -147,5 +147,35 @@ test("getRecord returns the origin AND the session it was recorded for", async (
     store.record({ messageID: "msg_1", sessionID: "ses_a", origin: "user" });
     assert.deepEqual(store.getRecord("msg_1"), { origin: "user", sessionID: "ses_a" });
     assert.equal(store.getRecord("msg_none"), null);
+  });
+});
+
+test("userSessions: the sessions with a user-typed prompt and when the record begins; scripts, jobs and routines don't count", async (t) => {
+  if (!hasSqlite) return t.skip("node:sqlite unavailable on this runtime");
+  await withStore((s, clock) => {
+    s.record({ messageID: "m1", sessionID: "ses_script", origin: "unknown" });
+    clock.advance(DAY);
+    s.record({ messageID: "m2", sessionID: "ses_job", origin: "job" });
+    s.record({ messageID: "m3", sessionID: "ses_mine", origin: "user" });
+    s.record({ messageID: "m4", sessionID: "ses_mine", origin: "user" });
+    s.record({ messageID: "m5", sessionID: "ses_mixed", origin: "schedule" });
+    s.record({ messageID: "m6", sessionID: "ses_mixed", origin: "user" });
+    const r = s.userSessions();
+    assert.deepEqual([...r.sessions].sort(), ["ses_mine", "ses_mixed"]);
+    assert.equal(r.since, 1_700_000_000_000, "the oldest row of any origin");
+  });
+});
+
+test("userSessions throws when the store can't be used: no record is not 'nobody typed'", () => {
+  const s = createPromptOrigins({ path: "/nonexistent/x.sqlite", sqliteModule: null, warn: () => {} });
+  assert.throws(() => s.userSessions(), /isn't available/);
+});
+
+test("userSessions on a store with no rows is empty, with no start", async (t) => {
+  if (!hasSqlite) return t.skip("node:sqlite unavailable on this runtime");
+  await withStore((s) => {
+    const r = s.userSessions();
+    assert.equal(r.sessions.size, 0);
+    assert.equal(r.since, null);
   });
 });
