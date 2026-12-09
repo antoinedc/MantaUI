@@ -1,0 +1,73 @@
+# secrets tool
+
+Read this on demand: secrets.mjs, secret_* tools, ~/.manta-secrets. Moved out of the root AGENTS.md with the text unchanged.
+
+## Secrets — MantaUI-native AI tool (`src/server/secrets.mjs`)
+
+The fifth **MantaUI-native opencode tool**: a secure key→value store so the user can
+hand a secret (a GitHub PAT, an API key…) to a working agent WITHOUT the value
+ever entering the AI transcript. Same "MantaUI tools" pattern as schedule/serve-page/
+peers/notify. Key facts:
+
+- **THE INVARIANT: the store NEVER returns a value to the agent.** A secret
+  leaks the instant its value lands in the agent's context (a tool result, a
+  command the agent types, or command OUTPUT it reads). So `secret_list` returns
+  NAMES + hints only, and `secret_provide` MATERIALIZES the value to a 0600 file
+  on the box and returns ONLY the path. The agent uses it by reference —
+  `git push https://x-access-token:$(cat <path>)@github.com/…` — so the value is
+  substituted by the shell at run time and never printed. There is deliberately
+  **no `secret_get` and no `secret_set` tool**: storing is a HUMAN action via the
+  UI (else the value would route through the transcript).
+- **Two namespaces.** `shared` (every session) + `session` (scoped to one
+  opencode `sessionID`; a session-scoped key SHADOWS a shared key of the same
+  name for that session). `visibleSecrets` / `resolveSecret` (pure, tested)
+  implement the resolution; session wins over shared.
+- **Global opencode tool**, `docs/opencode-tools/secrets.ts`, **COPIED** (not
+  symlinked — same `@opencode-ai/plugin` gotcha) to
+  `~/.config/opencode/tools/secrets.ts`, **plus the shared `manta-auth.ts` module
+  it imports** (`→ ~/.config/opencode/tools/manta-auth.ts`). Two exports → `secret_list`,
+  `secret_provide`. Guidance appended to `~/.config/opencode/AGENTS.md` from
+  `docs/opencode-tools/GUIDANCE.md` (## MantaUI secrets). **Install/update =
+  `systemctl --user restart opencode-serve`.**
+- **Thin registrar** — `fetch`es manta-server (no SSH hop). `secret_list` GETs
+  `/api/secrets?sessionID=`; `secret_provide` POSTs `/api/secrets/provide
+  {key, sessionID}` → `{path, key, hint}`.
+- **Server-owned + durable.** Store `~/.manta/secrets.json` (atomic write,
+  chmod 0600). Materialized value files under `~/.manta-secrets/` (dir 0700, files
+  0600): shared → `<key>`, session → `sessions/<sessionID>/<key>`. `deleteSecret`
+  also removes the materialized file so a deleted secret can't be re-read off
+  disk.
+- **Specialists' background tasks may USE a handed secret, nothing else under `~/.manta-secrets`.**
+  `jobRules` (`src/server/autonomy.mjs`, last match wins) opens, for bash and for OpenCode's per-folder
+  `external_directory` check, the shared files and the task's OWN session folder
+  (`sessions/<child session id>/`, so the child id is minted BEFORE its rules, also on resume). Still denied:
+  other sessions' and the `projects/` folders, `..` / `//` / `./` detours, any write (edit/write tools and shell
+  redirects / `rm` / `mv` / `cp` / `tee`…), and every file tool — a `read` would put the value in the transcript, so
+  use `$(cat <path>)`. Those allows sit BEFORE the other protected / merge / kind denies, so a command that also
+  touches `~/.manta/secrets.json`, `auth.json`, a merge or an Ask-level action still ends on a deny. Command-text
+  matching is best effort (`cat <own> <other>` in ONE command is allowed). `matchKinds` evaluates the same rules, so
+  a task that used its secret is not reported as touching "Manta settings or credentials". Probe:
+  `scripts/opencode-v2/autonomy-rules.e2e.mjs`.
+- **UI card**: `SecretsCard` in `ChatPanel.tsx` (pinned card above the composer,
+  modeled on `ScheduledTasksCard` → renders desktop AND mobile, no mobile-CSS
+  edits). Opened by the `🔑 secrets` button in `SessionToolbar` (desktop) or the
+  `Secrets` item in the mobile `⋯` sheet (`SessionScreen.tsx` → `manta-open-secrets`
+  window CustomEvent). The card has an add/edit form (key + value [type=password]
+  + scope + hint) and a metadata-only list (the value is cleared from component
+  state on save and never re-displayed). Refetch-driven (open + 10s poll).
+- **Transport: `secrets:*` channels** (mirror schedule's). Desktop reaches the
+  server store over direct HTTPS (`<serverUrl>/api/secrets`,
+  `src/main/secrets.ts`); mobile is in-process (`src/server/rpc.mjs` →
+  `secrets.mjs`). `window.api.secretsList/secretsSet/secretsDelete` wired across
+  all 6 sites. **list returns metadata only**; the value travels renderer → box
+  on set and never comes back.
+- **Migration**: `scripts/migrate-secrets.mjs` consolidates secrets scattered in
+  credential files (gh `hosts.yml`, `~/.aws/credentials`, `~/.netrc`,
+  `~/.modal.toml`) into the store. LEAK-SAFE: it runs on the box, reads each
+  source locally, and POSTs the value straight to manta-server — values NEVER pass
+  through the AI transcript (the script prints only key names + sources). Dry-run
+  by default; `--apply` to import. Canonical credential files are left untouched.
+- Tests: `src/server/secrets.test.mjs` (isValidKey, visibleSecrets shadowing,
+  resolveSecret precedence, materializedPath, CRUD round-trip, provideSecret
+  writes 0600 + returns path-not-value — 21). Pure/IO-injected logic only.
+
