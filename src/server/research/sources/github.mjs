@@ -23,7 +23,8 @@ export function createGithub(kit) {
     if (res.status !== 200) throw kit.httpError(`GitHub answered with status ${res.status}`, res);
     try {
       const json = JSON.parse(text);
-      return Array.isArray(json?.items) ? json.items : [];
+      if (!Array.isArray(json?.items)) throw new Error("no items list");
+      return json.items;
     } catch {
       throw new ResearchError("GitHub's answer wasn't understood", "failed");
     }
@@ -69,7 +70,7 @@ export function createGithub(kit) {
           })),
         };
       } catch {
-        return { results: [], note: "Code search for SKILL.md files on GitHub failed; only the skills index is listed." };
+        return { results: [], failed: true, note: "Code search for SKILL.md files on GitHub failed; only the skills index is listed." };
       }
     },
   };

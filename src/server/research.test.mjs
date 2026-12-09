@@ -2467,3 +2467,80 @@ test("statuses end to end: a generic fetch, a Reddit/X search (Exa) and a user U
     await f.cleanup();
   }
 });
+
+test("unreadable answers are `failed`, never `empty`: HTTP 200 `{}` for HN, GitHub and the npm search, HTML for arXiv (a block page is `blocked`); only a valid answer with no match is `empty`", async () => {
+  const GH = "https://api.github.com/search/repositories?q=nothing&per_page=10";
+  const NPM = (q) => `https://registry.npmjs.org/-/v1/search?text=${q}&size=8`;
+  const ARX = (q) => `https://export.arxiv.org/api/query?search_query=all:${q}&start=0&max_results=8&sortBy=relevance`;
+  const xml = (body) => reply(200, { "content-type": "application/atom+xml" }, body);
+  const f = await fixture({
+    routes: {
+      [HN("junk")]: jsonReply({}),
+      [HN("none")]: jsonReply({ hits: [] }),
+      "https://api.github.com/search/repositories?q=junk&per_page=10": ghJson({}),
+      [GH]: ghJson({ items: [] }),
+      [NPM("junk")]: jsonReply({}),
+      [NPM("none")]: jsonReply({ objects: [] }),
+      [ARX("junk")]: reply(200, { "content-type": "text/html" }, "<!DOCTYPE html><html><body>Service temporarily unavailable</body></html>"),
+      [ARX("walled")]: reply(200, { "content-type": "text/html" }, "<html><head><title>Attention Required! | Cloudflare</title></head><body>You have been blocked</body></html>"),
+      [ARX("none")]: xml('<feed xmlns="http://www.w3.org/2005/Atom"><title>arXiv Query</title></feed>'),
+    },
+  });
+  try {
+    const ask = (source, query) => f.engine.search(call({ source, query }));
+    for (const source of ["hn", "github", "packages", "arxiv"]) {
+      const r = await ask(source, "junk");
+      assert.deepEqual([source, r.ok, r.status], [source, false, "failed"]);
+    }
+    const walled = await ask("arxiv", "walled");
+    assert.deepEqual([walled.ok, walled.status], [false, "blocked"]);
+    for (const [source, query] of [["hn", "none"], ["github", "nothing"], ["packages", "none"], ["arxiv", "none"]]) {
+      const r = await ask(source, query);
+      assert.deepEqual([source, r.ok, r.status, r.results], [source, true, "empty", []]);
+    }
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("a known gap in an answer that still has usable results is `partial` with the reason: deps.dev version details missing, the Architect's code search failing next to an empty skills index, a Polymarket history with no `history` list", async () => {
+  // deps.dev: the package is found, its version details are not (licence and advisories are missing)
+  const f = await fixture({
+    routes: {
+      [`${DEPS}/NPM/packages/react`]: json(depsPackage("NPM", "react", [["19.1.0", "2025-03-28T19:59:42Z", true]])),
+      [`${DEPS}/NPM/packages/react/versions/19.1.0`]: reply(500, {}, "down"),
+    },
+  });
+  try {
+    const r = await f.engine.search(call({ source: "packages", query: "npm:react" }));
+    assert.equal(r.ok, true, r.error);
+    assert.equal(r.status, "partial");
+    assert.equal(r.results[0].version, "19.1.0", "the package line stands");
+    assert.equal(r.results[0].license, null);
+    assert.match(r.note, /Licence and advisories are missing.*status 500/);
+  } finally {
+    await f.cleanup();
+  }
+  // the skills source: an index with no hit and a code search that failed is not "nothing matched"
+  const noSkills = async (file, args, opts) => (file === "npm" ? skillsExec([])(file, args, opts) : { stdout: 'No skills found for "cro"' });
+  const g = await fixture({ secrets: [{ key: "GITHUB_TOKEN", scope: "shared", value: "ghp_x" }], routes: { "*": reply(422, { "content-type": "application/json" }, "{}") }, engineExtra: { exec: noSkills } });
+  try {
+    const r = await g.engine.search(call({ source: "skills", query: "cro" }));
+    assert.equal(r.ok, true, r.error);
+    assert.deepEqual(r.results, []);
+    assert.equal(r.status, "partial");
+    assert.match(r.note, /Code search for SKILL\.md files on GitHub failed/);
+  } finally {
+    await g.cleanup();
+  }
+  // Polymarket: `{}` instead of `{ history: [...] }` is a failed lookup; `{ history: [] }` is a valid empty series
+  const h = await fixture({ now: () => PM_NOW, routes: { [PM_URL]: jsonReply(PM_SEARCH), [pmHistoryUrl(pmM1)]: jsonReply({}), [pmHistoryUrl(pmM2)]: jsonReply({ history: [] }), [pmHistoryUrl(pmM3)]: jsonReply({ history: [] }) } });
+  try {
+    const r = await h.engine.search(call({ source: "polymarket", query: "bitcoin price" }));
+    assert.equal(r.ok, true, r.error);
+    assert.equal(r.status, "partial");
+    assert.match(r.note, /Price history is missing for 1 of 3 markets/);
+  } finally {
+    await h.cleanup();
+  }
+});

@@ -549,7 +549,8 @@ export function createResearchEngine({
           // SKILL.md files on GitHub (needs the shared GITHUB_TOKEN): the Architect's own lookup, not part of everyone's repository search
           const files = await builtinSources.get("github").skillFiles(query);
           const note = [found.note, files.note].filter(Boolean).join(" ");
-          return { ...found, results: [...found.results, ...files.results], ...(note ? { note } : {}) };
+          // a failed code search is a known gap: the answer is `partial`, even when the index had no hit (never "nothing matched")
+          return { ...found, results: [...found.results, ...files.results], ...(note ? { note } : {}), ...(files.failed ? { status: "partial" } : {}) };
         })) };
       } else {
         if (!row) throw unknown();

@@ -54,7 +54,10 @@ export function createPolymarket(kit) {
     const { name, fidelity } = interval(days);
     const res = await kit.getResponse(`${CLOB}?market=${tokenId}&interval=${name}&fidelity=${fidelity}`);
     if (res.status !== 200) throw kit.httpError(`Polymarket's price history answered with status ${res.status}`, res);
-    return summariseHistory(kit.parseJson(res.body.toString("utf-8"), "Polymarket's price history").history, days, kit.now());
+    const json = kit.parseJson(res.body.toString("utf-8"), "Polymarket's price history");
+    // a missing or malformed `history` is a failed lookup (the answer is then `partial`), not "no price points"; only `history: []` is empty
+    if (!Array.isArray(json?.history)) throw new ResearchError("Polymarket's price history answer wasn't understood", "failed");
+    return summariseHistory(json.history, days, kit.now());
   }
 
   return {

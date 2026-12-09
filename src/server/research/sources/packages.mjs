@@ -23,16 +23,18 @@ export function createPackages(kit) {
     const chosen = versions.find((v) => v.isDefault === true) ?? newest.find((v) => !v.isDeprecated) ?? newest[0];
     const out = { title: `${ecosystem}:${name}`, url: `https://deps.dev/${ecosystem}/${enc}`, version: chosen.versionKey.version, date: isoDay(chosen.publishedAt) };
     let detail = null;
+    let gap = null;
     try {
       const d = await kit.getResponse(`${DEPS_API}/${system}/packages/${enc}/versions/${encodeURIComponent(chosen.versionKey.version)}`);
       if (d.status === 200) detail = kit.parseJson(d.body.toString("utf-8"), "deps.dev");
-    } catch {
-      detail = null; // the package line stands without its licence and advisories
+      else gap = `deps.dev answered with status ${d.status}`;
+    } catch (e) {
+      gap = String(e?.message ?? e); // the package line stands without its licence and advisories, and the answer says so
     }
     const licenses = Array.isArray(detail?.licenses) ? detail.licenses.filter((l) => typeof l === "string") : [];
     const deprecated = chosen.isDeprecated === true || detail?.isDeprecated === true;
     const link = (label) => (Array.isArray(detail?.links) ? detail.links.find((l) => l?.label === label)?.url : undefined);
-    return {
+    const result = {
       ...out,
       license: licenses.length > 0 ? licenses.join(", ") : null,
       deprecated,
@@ -42,16 +44,21 @@ export function createPackages(kit) {
       ...(link("SOURCE_REPO") ? { repo: repoUrl(link("SOURCE_REPO")) } : {}),
       recent: newest.slice(0, 5).map((v) => ({ version: v.versionKey.version, date: isoDay(v.publishedAt) })),
     };
+    return { result, gap };
   }
 
   return {
     id: "packages",
     async search(query) {
       const m = PACKAGE_PREFIX_RE.exec(query.trim());
-      if (m) return { results: [await facts(PACKAGE_SYSTEMS[m[1].toLowerCase()], m[1].toLowerCase(), m[2].trim())] };
+      if (m) {
+        const { result, gap } = await facts(PACKAGE_SYSTEMS[m[1].toLowerCase()], m[1].toLowerCase(), m[2].trim());
+        return { results: [result], ...(gap ? { status: "partial", note: `Licence and advisories are missing: the version details couldn't be read (${gap})` } : {}) };
+      }
       const json = kit.parseJson(await kit.getJson(`${NPM_SEARCH}?text=${encodeURIComponent(query)}&size=8`), "The npm registry");
+      if (!Array.isArray(json?.objects)) throw new ResearchError("The npm registry's answer wasn't understood", "failed");
       return {
-        results: (Array.isArray(json.objects) ? json.objects : []).slice(0, 8).flatMap((o) => {
+        results: json.objects.slice(0, 8).flatMap((o) => {
           const p = o?.package;
           if (typeof p?.name !== "string") return [];
           return [
