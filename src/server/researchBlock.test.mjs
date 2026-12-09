@@ -20,7 +20,7 @@ test("the block carries the versioned marker, the ordered source list, the searc
   assert.match(block, /3\. Don't search for facts already in the project \(read the code and docs instead\) or for stable, widely known knowledge\./);
   assert.doesNotMatch(block, /say plainly it is a judgement call/);
   assert.match(block, /Never put confidential or project-specific material/i);
-  const order = ["bookface", "web", "github", "packages", "stackoverflow", "hn", "reddit", "arxiv", "x", "polymarket", "youtube"].map((id) => block.indexOf(`- ${id} `));
+  const order = ["bookface", "web", "github", "packages", "stackoverflow", "hn", "reddit", "arxiv", "x", "polymarket", "youtube", "bluesky"].map((id) => block.indexOf(`- ${id} `));
   assert.ok(order.every((i) => i >= 0), JSON.stringify(order));
   assert.deepEqual([...order].sort((a, b) => a - b), order, "in priority order");
 });

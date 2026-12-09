@@ -10,8 +10,9 @@ import { createReddit } from "./reddit.mjs";
 import { createX } from "./x.mjs";
 import { createPolymarket } from "./polymarket.mjs";
 import { createYoutube } from "./youtube.mjs";
+import { createBluesky } from "./bluesky.mjs";
 
-const FACTORIES = [createHn, createArxiv, createGithub, createPackages, createStackOverflow, createReddit, createX, createPolymarket, createYoutube];
+const FACTORIES = [createHn, createArxiv, createGithub, createPackages, createStackOverflow, createReddit, createX, createPolymarket, createYoutube, createBluesky];
 
 /** `Map<id, source>` of every built-in search adapter. */
 export function createBuiltinSources(kit) {

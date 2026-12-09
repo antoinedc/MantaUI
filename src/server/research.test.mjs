@@ -300,7 +300,7 @@ test("research_search hn and arxiv: compact results; web is not a source; an unk
     assert.equal(ax.results[0].url, "https://arxiv.org/abs/2602.12670v1");
     assert.ok(ax.results[0].summary.length <= 300);
     assert.match((await f.engine.search(call({ source: "web", query: "q" }))).error, /websearch/);
-    assert.match((await f.engine.search(call({ source: "nope", query: "q" }))).error, /Available: bookface, github, packages, stackoverflow, hn, reddit, arxiv, x, polymarket, youtube, skills$/);
+    assert.match((await f.engine.search(call({ source: "nope", query: "q" }))).error, /Available: bookface, github, packages, stackoverflow, hn, reddit, arxiv, x, polymarket, youtube, bluesky, skills$/);
     assert.match((await f.engine.search(call({ source: "hn", query: "-x" }))).error, /dash/);
     assert.match((await f.engine.search(call({ source: "hn", query: "x".repeat(201) }))).error, /1 to 200/);
     assert.match((await f.engine.search(call({ source: "hn", query: "" }))).error, /1 to 200/);
@@ -897,7 +897,7 @@ test("AC-1.5 / FR-007: a source that is turned off is refused with its sentence 
     assert.equal((await f.engine.search(call({ source: "hn", query: "agents" }))).error, 'The source "hn" is turned off in Settings → Research sources');
     assert.equal((await f.engine.search(call({ source: "web", query: "agents" }))).error, 'The source "web" is turned off in Settings → Research sources');
     const unknown = await f.engine.search(call({ source: "nope", query: "agents" }));
-    assert.equal(unknown.error, 'Unknown source "nope". Available: github, packages, stackoverflow, reddit, arxiv, x, polymarket, youtube');
+    assert.equal(unknown.error, 'Unknown source "nope". Available: github, packages, stackoverflow, reddit, arxiv, x, polymarket, youtube, bluesky');
     assert.equal(ran, 0);
     assert.equal(f.calls.length, 0);
   } finally {
@@ -905,7 +905,7 @@ test("AC-1.5 / FR-007: a source that is turned off is refused with its sentence 
   }
   const g = await fixture({ architect: true });
   try {
-    assert.equal((await g.engine.search(call({ source: "nope", query: "q" }))).error, "Unknown source \"nope\". Available: github, packages, stackoverflow, hn, reddit, arxiv, x, polymarket, youtube, skills");
+    assert.equal((await g.engine.search(call({ source: "nope", query: "q" }))).error, "Unknown source \"nope\". Available: github, packages, stackoverflow, hn, reddit, arxiv, x, polymarket, youtube, bluesky, skills");
     assert.equal((await g.engine.search(call({ source: "web", query: "q" }))).error, "Use the built-in websearch for the web");
   } finally {
     await g.cleanup();
@@ -991,7 +991,7 @@ test("the skills source refuses a query that starts with a dash before anything 
     assert.equal(runs.length, 0);
     assert.deepEqual(await f.engine.searchesOf("ses_child"), []);
     const unknown = await f.engine.search(call({ source: "nope", query: "q" }));
-    assert.match(unknown.error, /Available: github, packages, stackoverflow, hn, reddit, arxiv, x, polymarket, youtube, skills$/);
+    assert.match(unknown.error, /Available: github, packages, stackoverflow, hn, reddit, arxiv, x, polymarket, youtube, bluesky, skills$/);
   } finally {
     await f.cleanup();
   }
@@ -1003,7 +1003,7 @@ test("a specialist that isn't the Architect has no skills source: unknown, nothi
   try {
     const r = await f.engine.search(call({ source: "skills", query: "landing pages" }));
     assert.equal(r.ok, false);
-    assert.match(r.error, /Unknown source "skills"\. Available: github, packages, stackoverflow, hn, reddit, arxiv, x, polymarket, youtube$/);
+    assert.match(r.error, /Unknown source "skills"\. Available: github, packages, stackoverflow, hn, reddit, arxiv, x, polymarket, youtube, bluesky$/);
     assert.equal(runs.length, 0);
   } finally {
     await f.cleanup();
@@ -2358,4 +2358,65 @@ test("youtube helpers: addresses, relative dates, the transcript parser and mark
   assert.equal(captionUrl("https://www.youtube.com/api/timedtext?v=x&sig=a,b&fmt=srv3"), "https://www.youtube.com/api/timedtext?v=x&sig=a,b&fmt=srv3");
   assert.equal(captionUrl("https://www.youtube.com/api/timedtext?v=x&sig=a,b"), "https://www.youtube.com/api/timedtext?v=x&sig=a,b&fmt=srv3");
   for (const bad of ["https://evil.example.com/api/timedtext?v=x", "http://www.youtube.com/api/timedtext?v=x", "https://www.youtube.com/other?v=x", "garbage"]) assert.equal(captionUrl(bad), null, bad);
+});
+
+// ---- research upgrade, step 7: Bluesky ----
+
+// a real answer of searchPosts for `coding agents` (sort=top, 3 posts kept), recorded 2026-12-09
+const BSKY = yt("bluesky-search-2026-12-09.json");
+const BSKY_URL = (q, since = "") => `https://api.bsky.app/xrpc/app.bsky.feed.searchPosts?q=${encodeURIComponent(q)}&sort=top&limit=10${since}`;
+
+test("bluesky: the most engaged posts, with likes, reposts, replies and quotes (live), the date and the address of the post on bsky.app; only the query goes out", async () => {
+  const f = await fixture({ routes: { [BSKY_URL("coding agents")]: ytJson(BSKY) } });
+  try {
+    const r = await f.engine.search(call({ source: "bluesky", query: "coding agents" }));
+    assert.equal(r.ok, true, r.error);
+    assert.equal(r.status, "ok");
+    assert.equal(r.results.length, 3);
+    assert.deepEqual(r.results[1], {
+      title: "@davidcrespo.bsky.social",
+      url: "https://bsky.app/profile/davidcrespo.bsky.social/post/3n46236flxs2o",
+      author: "@davidcrespo.bsky.social",
+      date: "2026-12-08",
+      engagement: { likes: 41, reposts: 2, replies: 6, quotes: 0 },
+      engagementAsOf: "live",
+      snippet: JSON.parse(BSKY).posts[1].record.text.replace(/\s+/g, " ").trim().slice(0, 300),
+    });
+    assert.equal(r.window, undefined);
+    assert.equal(f.calls.length, 1);
+    assert.equal(f.calls[0].method, "GET");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("bluesky with days: the window is the provider's own `since`; a post without a usable handle or id is skipped; 403 is blocked, 429 rate-limited, junk failed, no hits empty", async () => {
+  const NOWB = Date.UTC(2026, 11, 9, 12);
+  const sinceOf = (days) => `&since=${encodeURIComponent(new Date(NOWB - days * 86_400_000).toISOString())}`;
+  const odd = { posts: [{ uri: "at://did:plc:x/app.bsky.feed.post/3n46236flxs2o", author: { handle: "not a handle" }, record: { text: "x" } }, { uri: "at://did:plc:x/app.bsky.feed.post/3n46236flxs2o", author: { handle: "ok.example.com" }, record: { text: "kept", createdAt: "2026-12-01T00:00:00.000Z" } }, { uri: "at://did:plc:x/app.bsky.feed.post/..", author: { handle: "bad.example.com" }, record: { text: "y" } }] };
+  const f = await fixture({
+    now: () => NOWB,
+    routes: {
+      [BSKY_URL("windowed", sinceOf(14))]: ytJson(JSON.stringify(odd)),
+      [BSKY_URL("blocked")]: reply(403, {}, "Forbidden"),
+      [BSKY_URL("limited")]: reply(429, {}, "slow"),
+      [BSKY_URL("junk")]: ytJson("{}"),
+      [BSKY_URL("nothing")]: ytJson(JSON.stringify({ posts: [] })),
+    },
+  });
+  try {
+    const w = await f.engine.search(call({ source: "bluesky", query: "windowed", days: 14 }));
+    assert.equal(w.ok, true, w.error);
+    assert.deepEqual(w.window, { days: 14, applied: "provider" });
+    assert.deepEqual(w.results.map((x) => x.author), ["@ok.example.com"]);
+    assert.equal(w.results[0].engagement && Object.keys(w.results[0].engagement).length, 0, "no counts means no numbers, not zeros");
+    const ask = (query) => f.engine.search(call({ source: "bluesky", query }));
+    assert.equal((await ask("blocked")).status, "blocked");
+    assert.equal((await ask("limited")).status, "rate-limited");
+    assert.equal((await ask("junk")).status, "failed");
+    const nothing = await ask("nothing");
+    assert.deepEqual([nothing.ok, nothing.status, nothing.results], [true, "empty", []]);
+  } finally {
+    await f.cleanup();
+  }
 });

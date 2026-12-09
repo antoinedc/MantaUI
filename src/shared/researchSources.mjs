@@ -15,6 +15,7 @@ export const BUILTIN_SOURCES = Object.freeze(
     { id: "x", name: "X", description: "Announcements, practitioner threads (searched through a third party, Exa); likes, reposts, replies and views for the posts found" },
     { id: "polymarket", name: "Polymarket", description: "Prediction markets: the odds people bet on an outcome, with price change, volume, liquidity and a price history" },
     { id: "youtube", name: "YouTube", description: "Video search (title, channel, views, date) and transcripts of a video's captions; the way to read what was said in a talk or a review" },
+    { id: "bluesky", name: "Bluesky", description: "Posts on Bluesky, most engaged first, with likes, reposts, replies and quotes; practitioner and developer chatter" },
   ].map((s) => Object.freeze(s)),
 );
 
