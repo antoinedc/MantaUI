@@ -1742,6 +1742,17 @@ test("a round that ends with a next label added, or that leaves the item held, m
   await w3.engine.jobEnded(endJob(w3, w3.launches[0]));
   assert.equal(w3.engine.item(held).held.reason, "no-next-label");
   assert.equal(dueAt(w3, held), null);
+  // an item held for another question when its handler closes its round: the question comes first
+  const w4 = world(t);
+  const asked = await idOf(w4, "Asked while building");
+  await w4.engine.label(you, { item: asked, add: ["L1"], note: "n" });
+  await w4.engine.dispatchDue();
+  await w4.engine.set(you, { item: asked, ask: { reason: "scope", text: "which part?" } });
+  clearDue(w4, asked);
+  await w4.engine.label(dutyOf(asked, labelId(w4, "L1")), { item: asked, note: "done" });
+  await w4.engine.jobEnded(endJob(w4, w4.launches[0]));
+  assert.equal(w4.engine.item(asked).held.reason, "scope");
+  assert.equal(dueAt(w4, asked), null);
 });
 
 test("an item that already had no label is not sent to the sorter: only a round that ends now is", async (t) => {

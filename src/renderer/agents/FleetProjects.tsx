@@ -82,7 +82,7 @@ function BudgetLine({ budget, now }: { budget: FleetBudgetPause; now: number }) 
   if (!line) return null;
   return (
     <div role="status" data-testid="fleet-budget-line" className="mb-5 flex flex-wrap items-baseline gap-x-3 gap-y-1 rounded-md bg-warn-bg px-[14px] py-[10px] text-label leading-[1.45] text-text">
-      <span className="self-center"><SessionDot status="halted" /></span>
+      <span className="flex self-center"><SessionDot status="halted" /></span>
       <span className="min-w-0 flex-[1_1_30ch]">
         <span className="font-semibold">{line.lead}</span> {line.text}
       </span>
@@ -141,7 +141,7 @@ function WorkItems({ slug, work, ctx, nothingRunning }: { slug: string; work: Fl
         <div role="list" className="mt-[6px] rounded-md bg-fill px-[14px] py-1">
           {workItemRows(work, ctx).map((r) => (
             <div key={r.title} role="listitem" data-testid="fleet-work-row" className="grid grid-cols-[12px_minmax(0,1fr)] items-start gap-x-[10px] gap-y-[2px] py-[9px] text-label leading-[1.45] [&+&]:border-t [&+&]:border-border-subtle">
-              <span className="mt-[6px]">
+              <span className="mt-[6px] flex">
                 <SessionDot status={r.dot} />
               </span>
               <span className="whitespace-nowrap font-semibold text-text">
@@ -466,7 +466,7 @@ export function ProjectsView(props: ProjectsViewProps) {
       {props.budget && <BudgetLine budget={props.budget} now={now} />}
       {props.workItemsUnreadable && (
         <div role="status" data-testid="fleet-work-unreadable" className="mb-5 flex items-baseline gap-x-3 rounded-md bg-fill px-[14px] py-[10px] text-label leading-[1.45] text-text">
-          <span className="self-center">
+          <span className="flex self-center">
             <SessionDot status="default" />
           </span>
           <span>Couldn’t read work items just now, so their counts are left out until the next refresh.</span>

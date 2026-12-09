@@ -190,7 +190,7 @@ describe("ProjectsView: the work items line and the decision card's words", () =
   });
 
   it("a Quiet row carries 'Work items: 3 to do' as a second line, and no 'Nothing running'", () => {
-    render(tasks({ projects: [project({ slug: "capo", name: "Capo", activeWithin7d: false, items: itemsOf(W({ toDo: 3 })) }), project({ slug: "atlas", name: "Atlas", activeWithin7d: false, items: itemsOf(W({ toDo: 1, waiting: 2 })) })] }), needs());
+    render(tasks({ projects: [project({ slug: "capo", name: "Capo", activeWithin7d: false, items: itemsOf(W({ toDo: 3 })) }), project({ slug: "atlas", name: "Atlas", activeWithin7d: false, items: { open: 3, active: 0, dueFollowUps: 0, work: W({ toDo: 1, waiting: 2 }) } })] }), needs());
     const rows = [...h!.container.querySelectorAll('[data-testid="fleet-quiet-row"]')];
     expect(rows.map((r) => r.querySelector('[data-testid="fleet-quiet-work"]')!.textContent)).toEqual(["Work items: 2 waiting · 1 to do", "Work items: 3 to do"]);
     expect(rows[1].textContent).toContain("Nothing is running.");
