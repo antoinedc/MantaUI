@@ -29,6 +29,7 @@ import { createGuardedTransport, fetchFollowing, ResearchError, BYTE_CAP, PDF_BY
 import { extractPdfText } from "./research/pdf.mjs";
 import { RESERVED_HOSTS, RESERVED_SENTENCE, canonicalPost, jinaRead } from "./research/reach.mjs";
 import { statusOf, httpError } from "./research/status.mjs";
+import { fxLookup, statusParts, renderTweet } from "./research/fxtwitter.mjs";
 import { collapse, htmlText } from "./research/sources/util.mjs";
 import { createBuiltinSources } from "./research/sources/index.mjs";
 import { runCommandSource, runUrlSource, queryRefusal } from "./research/extra.mjs";
@@ -390,9 +391,22 @@ export function createResearchEngine({
         throw new ResearchError("Reddit doesn't allow reading posts from here. research_search with source reddit stores the text Exa returned for each post (its sourceId is on the result): read or quote that", "blocked");
       }
       if (post.platform) {
-        // X: the Jina reader, from the validated components only
-        const page = await jinaRead(hop, post.url, { deadlineAt: now() + FETCH_DEADLINE_MS, bytesLeft: BYTE_CAP });
-        rec = await storeSource(b.child, { url, finalUrl: post.url, title: page.title, text: page.text });
+        // X: the post reader (fxtwitter: text, quoted post, counts), then the Jina reader as a fallback, from the validated components only
+        const deadlineAt = now() + FETCH_DEADLINE_MS;
+        let title;
+        let text;
+        try {
+          const tweet = await fxLookup(hop, statusParts(post.url), { deadlineAt });
+          title = `${tweet.name ? `${tweet.name} ` : ""}@${tweet.handle ?? "?"} on X`;
+          text = renderTweet(tweet, post.url);
+        } catch (e) {
+          // a post that isn't there stays "not found"; anything else (blocked, limited, down) falls back to the Jina reader
+          if (!(e instanceof ResearchError) || /wasn't found/.test(e.message)) throw e;
+          const page = await jinaRead(hop, post.url, { deadlineAt, bytesLeft: BYTE_CAP });
+          title = page.title;
+          text = page.text;
+        }
+        rec = await storeSource(b.child, { url, finalUrl: post.url, title, text });
       } else {
         const hn = HN_ITEM_PAGE.exec(url);
         const target = hn ? `https://hn.algolia.com/api/v1/items/${hn[1]}` : (githubRawUrl(url) ?? url);

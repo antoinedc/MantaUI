@@ -181,11 +181,11 @@ test("X posts are read through Jina from validated components; a Reddit post is 
   try {
     const t = await f.engine.fetch(call({ url: "https://twitter.com/someone/status/1234567890123" }));
     assert.equal(t.ok, true, t.error);
-    assert.equal(f.calls.length, 1);
+    assert.deepEqual(f.calls.map((c) => new URL(c.url).hostname), ["api.fxtwitter.com", "r.jina.ai"], "the post reader first (not routed here), then Jina");
     const r = await f.engine.fetch(call({ url: "https://old.reddit.com/r/ClaudeAI/comments/abc123/nice_agents/" }));
     assert.deepEqual([r.ok, r.status], [false, "blocked"]);
     assert.match(r.error, /research_search with source reddit stores the text Exa returned/);
-    assert.equal(f.calls.length, 1, "Reddit is never requested, not even through Jina");
+    assert.equal(f.calls.length, 2, "Reddit is never requested, not even through Jina");
     const before = f.calls.length;
     for (const url of [
       "https://www.reddit.com/r/ClaudeAI/", // a listing
@@ -1928,6 +1928,140 @@ test("reddit search: only the first 1,500 characters of a long result are stored
     assert.match(head, /\nr\/x · u\/someone · 2026-12-01 · 7 points, 7 comments \(as of Exa's crawl\)$/);
     assert.equal(body.join("\n\n").length, 1500);
     assert.ok(!stored.text.includes("END"));
+  } finally {
+    await f.cleanup();
+  }
+});
+
+// ---- research upgrade, step 4: X through the free route only (Exa to find posts, the X post reader for counts) ----
+
+// a real answer of https://api.fxtwitter.com/jack/status/20, recorded 2026-12-09 (served here under a longer, valid-looking id)
+const FX_JACK = readFileSync(new URL("./fixtures/research/fxtwitter-jack-20-2026-12-09.json", import.meta.url), "utf-8");
+const fxReply = (over = {}) => reply(200, { "content-type": "application/json" }, JSON.stringify({ ...JSON.parse(FX_JACK), ...over }));
+const exaItems = (urls) => reply(200, { "content-type": "application/json" }, JSON.stringify({ result: { content: [{ type: "text", text: urls.map((u, i) => `Title: Post ${i}\nURL: ${u}\nPublished: N/A\nAuthor: N/A\nText:\nbody ${i}`).join("\n\n") }] } }));
+const status = (user, id) => `https://x.com/${user}/status/${id}`;
+
+test("x search: each X post Exa found is looked up for likes, reposts, replies, quotes, views and its date (live); a profile address is left as it is", async () => {
+  const f = await fixture({ routes: { "https://mcp.exa.ai/mcp": exaItems([status("jack", "1234567890"), "https://x.com/jack"]), "https://api.fxtwitter.com/jack/status/1234567890": fxReply() } });
+  try {
+    const r = await f.engine.search(call({ source: "x", query: "first tweet" }));
+    assert.equal(r.ok, true, r.error);
+    assert.equal(r.status, "ok");
+    assert.deepEqual(r.results[0].engagement, { likes: 325117, reposts: 126116, replies: 19255, quotes: 8094 });
+    assert.equal(r.results[0].engagementAsOf, "live");
+    assert.equal(r.results[0].date, "2006-03-21");
+    assert.equal(r.results[0].author, "@jack");
+    assert.equal(r.results[1].engagement, undefined);
+    assert.deepEqual(f.calls.map((c) => c.url), ["https://mcp.exa.ai/mcp", "https://api.fxtwitter.com/jack/status/1234567890"]);
+    assert.equal(r.results.every((x) => x.text === undefined), true);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("x search: at most 8 posts are looked up, 4 at a time; the rest are said to be unchecked", async () => {
+  let live = 0;
+  let peak = 0;
+  const lookup = async () => {
+    live += 1;
+    peak = Math.max(peak, live);
+    await new Promise((r) => setTimeout(r, 15));
+    live -= 1;
+    return fxReply();
+  };
+  const urls = Array.from({ length: 10 }, (_, i) => status(`user${i}`, `${1000000 + i}`));
+  const f = await fixture({ routes: { "https://mcp.exa.ai/mcp": exaItems(urls), ...Object.fromEntries(urls.map((u) => [u.replace("https://x.com/", "https://api.fxtwitter.com/"), lookup])) } });
+  try {
+    const r = await f.engine.search(call({ source: "x", query: "many posts" }));
+    assert.equal(f.calls.filter((c) => c.url.startsWith("https://api.fxtwitter.com/")).length, 8);
+    assert.ok(peak > 1 && peak <= 4, `peak ${peak}`);
+    assert.equal(r.status, "partial");
+    assert.match(r.note, /Counts were looked up for the first 8 posts only/);
+    assert.equal(r.results.filter((x) => x.engagement).length, 8);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("x search: a lookup that fails (429, 404, not JSON) leaves the post without numbers and makes the answer `partial` with the reason — never a quiet empty", async () => {
+  const f = await fixture({
+    routes: {
+      "https://mcp.exa.ai/mcp": exaItems([status("a", "1111111"), status("b", "2222222"), status("c", "3333333")]),
+      "https://api.fxtwitter.com/a/status/1111111": reply(429, {}, "slow down"),
+      "https://api.fxtwitter.com/b/status/2222222": fxReply(),
+      "https://api.fxtwitter.com/c/status/3333333": reply(200, { "content-type": "text/html" }, "<html>"),
+    },
+  });
+  try {
+    const r = await f.engine.search(call({ source: "x", query: "some posts" }));
+    assert.equal(r.ok, true, r.error);
+    assert.equal(r.status, "partial");
+    assert.equal(r.results.length, 3);
+    assert.deepEqual(r.results.map((x) => Boolean(x.engagement)), [false, true, false]);
+    assert.match(r.note, /Counts and dates are missing for 2 of 3 posts \(the X post reader failed: /);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("x search with days: the window is applied after the lookups on each post's own date; a post with no date is left out and said so", async () => {
+  const NOWX = Date.UTC(2026, 11, 9, 12);
+  const created = (iso) => fxReply({ tweet: { ...JSON.parse(FX_JACK).tweet, created_timestamp: Date.parse(iso) / 1000 } });
+  const f = await fixture({
+    now: () => NOWX,
+    routes: {
+      "https://mcp.exa.ai/mcp": exaItems([status("new", "1111111"), status("old", "2222222"), "https://x.com/profile_only"]),
+      "https://api.fxtwitter.com/new/status/1111111": created("2026-12-05T10:00:00Z"),
+      "https://api.fxtwitter.com/old/status/2222222": created("2026-01-05T10:00:00Z"),
+    },
+  });
+  try {
+    const r = await f.engine.search(call({ source: "x", query: "recent posts", days: 30 }));
+    assert.deepEqual(r.results.map((x) => x.url), [status("new", "1111111")]);
+    assert.deepEqual(r.window, { days: 30, applied: "filtered" });
+    assert.equal(r.status, "partial");
+    assert.match(r.note, /1 post had no date/);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("x search: the paid X API is never used — no request to api.x.com, whatever secrets exist; only provider-returned, well-formed status ids reach the post reader", async () => {
+  const f = await fixture({
+    secrets: [{ key: "X_BEARER_TOKEN", scope: "shared", value: "bearer-token-value-123" }],
+    routes: { "https://mcp.exa.ai/mcp": exaItems([status("jack", "1234567890"), "https://x.com/<script>/status/12345", "https://x.com/jack/status/12", "https://x.com/jack/status/1234567890/photo/1?x=1"]), "*": fxReply() },
+  });
+  try {
+    await f.engine.search(call({ source: "x", query: "first tweet" }));
+    assert.equal(f.calls.some((c) => new URL(c.url).hostname.endsWith("api.x.com")), false);
+    assert.equal(f.calls.some((c) => JSON.stringify(c).includes("bearer-token-value-123")), false);
+    // `<script>` isn't a handle, `12` isn't an id: no lookup; the photo address is the same status
+    assert.deepEqual(f.calls.filter((c) => c.url.includes("fxtwitter")).map((c) => c.url), ["https://api.fxtwitter.com/jack/status/1234567890", "https://api.fxtwitter.com/jack/status/1234567890"]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("research_fetch of an X post reads it through the post reader (text, quoted post, counts) and stores it; Jina is only the fallback; a missing post stays not found", async () => {
+  const quoted = fxReply({ tweet: { ...JSON.parse(FX_JACK).tweet, quote: { text: "the quoted words", author: { screen_name: "someone" } } } });
+  const f = await fixture({ routes: { "https://api.fxtwitter.com/jack/status/1234567890": quoted, "https://api.fxtwitter.com/down/status/1234567": reply(500, {}, "no"), "https://r.jina.ai/https://x.com/down/status/1234567": reply(200, { "content-type": "text/plain" }, `Title: Down\n\nMarkdown Content:\n${"A post body that is long enough to count as content for the reader check. ".repeat(3)}`), "https://api.fxtwitter.com/gone/status/7654321": reply(404, {}, "not found") } });
+  try {
+    const r = await f.engine.fetch(call({ url: "https://twitter.com/jack/status/1234567890" }));
+    assert.equal(r.ok, true, r.error);
+    assert.match(r.text, /^jack @jack · 2006-03-21\nhttps:\/\/x\.com\/jack\/status\/1234567890\n\njust setting up my twttr\n\nQuoted post by @someone: the quoted words\n\n325117 likes, 126116 reposts, 19255 replies, 8094 quotes \(live, from the X post reader\)$/);
+    assert.equal(r.title, "jack @jack on X");
+    assert.equal(f.calls.length, 1, "Jina was not asked");
+    assert.equal((await f.engine.getSource("ses_child", r.sourceId)).finalUrl, "https://x.com/jack/status/1234567890");
+
+    const fallback = await f.engine.fetch(call({ url: "https://x.com/down/status/1234567" }));
+    assert.equal(fallback.ok, true, fallback.error);
+    assert.match(fallback.text, /A post body that is long enough/);
+
+    const before = f.calls.length;
+    const gone = await f.engine.fetch(call({ url: "https://x.com/gone/status/7654321" }));
+    assert.deepEqual([gone.ok, gone.status], [false, "failed"]);
+    assert.match(gone.error, /wasn't found/);
+    assert.equal(f.calls.length, before + 1, "a post that isn't there is not retried through Jina");
   } finally {
     await f.cleanup();
   }
