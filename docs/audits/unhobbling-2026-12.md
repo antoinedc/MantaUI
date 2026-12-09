@@ -12,8 +12,9 @@ by hand, step by step (no `/claude-api` command exists on this box to run them).
 The audit, the proposed rewordings and the before/after measurement are done: all 10 tasks × 2 variants × 3 repeats = 60 runs,
 Sonnet 5.5 on a disposable VM, scored blind by `voskaai/default` on this box. The lead-brief rewording (F-04) is **adopt**
 (cheaper, same routing score and pass rate); the guidance and job-prompt rewordings (F-03, F-10, F-11, F-12 guidance part) are **hold**
-(research score and pass rate came out lower, coding score nominally lower). Nothing was shipped: the revised texts are in
-`scripts/audit/unhobbling/variants/` and are used only by the eval. Total model spend $26.55 (below).
+(research score and pass rate came out lower, coding score nominally lower). A later re-run (section "Re-run to settle the research drop")
+found the research drop inside the noise floor and not reproduced in a second batch; the rule still says hold. Nothing was shipped: the revised texts are in
+`scripts/audit/unhobbling/variants/` and are used only by the eval. Total model spend $26.55 (below), plus $7.43 for the re-run.
 
 ## Scope and assumptions
 
@@ -159,17 +160,75 @@ Routing and research from the first pass are in the table. Both VMs were deleted
 Commands: `bash scripts/audit/unhobbling/run-vm.sh <dir>` (all tasks; `--only C1,C2,C3,C4` for a subset), merge the `out/tasks.json` files'
 `runs` by hand if run in pieces, then `node scripts/audit/unhobbling/eval.mjs --judge-tasks <tasks.json> --judge-model voskaai/default --out results.json`.
 
+### Re-run to settle the research drop (2026-12-09)
+
+Question: is the research drop (0.82 → 0.75, pass 0.83 → 0.67, resting on S2) real? Re-ran S2, S1 and C2, both variants, same setup
+(Sonnet 5.5 on a Freestyle VM, direct API meter; blind judge `voskaai/default` on the box; judge smoke 10/10 vs 0/10 each time).
+Runs are interleaved by variant, so within a batch both variants see the same day's web. All 4 VMs were deleted by the launcher's trap
+(`freestyle vm list` shows none).
+
+**Baseline pinned to the original text.** The runs used the eval at commit `0c390758` (the one the first run used). On current `main` the
+`baseline` variant is no longer the pre-revision guidance: `docs/opencode-tools/GUIDANCE.md` was trimmed from 40.9 KB to 22.2 KB by #1844 and later
+changes, after the first run. The job-prompt paragraph that F-10/F-11 reword is unchanged on `main`, so only the guidance half drifted. The
+shipped lead brief already carries the F-04 handoff text (not exercised by these tasks).
+
+| Task | Variant | Runs | Score mean ± sd (min–max) | Pass rate | $/run |
+|---|---|---:|---|---|---|
+| S2 | baseline | 22 | 0.59 ± 0.22 (0.3–0.9) | 11/22 = 0.50 | $0.097 |
+| S2 | revised | 22 | 0.54 ± 0.23 (0.3–0.9) | 7/22 = 0.32 | $0.104 |
+| S1 | baseline | 6 | 0.91 ± 0.04 (0.85–1.0) | 6/6 | $0.022 |
+| S1 | revised | 6 | 0.97 ± 0.04 (0.9–1.0) | 6/6 | $0.014 |
+| C2 | baseline | 3 | 0.98 ± 0.03 (0.94–1.0) | 3/3 | $0.485 |
+| C2 | revised | 2 | 1.00 ± 0.00 | 2/2 | $0.455 |
+
+(Pass = judge score ≥ 0.7, as before. sd is the population sd over the repeats.)
+
+- **S2 came in two batches with a different level.** Batch 1 (12 per variant): baseline 0.71, revised 0.56, pass 9/12 vs 4/12 (permutation p ≈ 0.05
+  one-sided). Batch 2 (10 per variant, run later): baseline 0.44, revised 0.51, pass 2/10 vs 3/10, the other way round. Same code and prompts; the
+  level moved by 0.27 between batches (cause not investigated; the live web and the agent's choice of what to read are the likely sources). Pooled,
+  the gap is -0.05 (bootstrap 95% interval -0.18 to +0.09; permutation p = 0.23 one-sided, 0.46 two-sided, stratified by batch; Fisher on
+  pass rate p = 0.36).
+- **Noise floor for S2:** two runs of the *same* variant differ by 0.26 on average (all pairs of the 22 baseline runs; 0.25 for revised),
+  and single runs range 0.3–0.9. The pooled gap (0.05) and the earlier gap (0.07) are both a fraction of that. The earlier "0.06" floor came from two
+  baseline runs per task and was too small for S2.
+- **Combined with the first run** (S2: 3 + 22 per variant; S1 3 + 6): S2 0.60 → 0.54, pass 13/25 → 8/25; all research (S1+S2, 34 runs
+  each) 0.68 → 0.65, pass 22/34 → 17/34. The research gap is -0.03 in score, well inside the S2 noise; the pass-rate gap (5 runs of 34) is not
+  significant (Fisher p ≈ 0.25 on S2, 25 runs each).
+- **Answer content, not just scores:** the commit title ("harness audit, vision, and SDK examples") appeared in 11 of 22 baseline S2 answers and
+  7 of 22 revised ones; most answers in both variants say they read only the `SKILL.md` part of the diff. The agent's choice of which page to read
+  (commit page, `.diff`, directory listing) decides the score more than the guidance does.
+- **Coding (C2):** tests pass in every run of both variants; only 5 of the 8 planned C2 runs finished because the eval's spend guard reserves
+  $5.28 before each next coding run and the remaining room under the $8 cap was smaller than that, so the last three never started (no money
+  spent on them). With the first run's C2 (1.00 → 0.93, 3/3 both) the combined C2 is 0.99 (6 runs) vs 0.96 (5 runs), pass 6/6 vs 5/5, cost -6%: no
+  difference.
+
+**Verdict.** The research drop is **not shown to be real**: it does not exceed the noise floor, it appeared in one batch and reversed in the other,
+and S1 (the other research task) went the other way (0.91 → 0.97). It is not shown to be absent either: a true 0.05–0.1 loss on S2 cannot be told
+from noise with 22 runs per variant, and the pass counts still point the same way (7 vs 11 of 22).
+
+**Spend.** Task-model spend, metered on the VMs: **$7.43** = $1.39 (S2+S1 × 6) + $1.24 (S2 × 6, second VM in parallel) + $2.74 (C2, 5 runs) + $2.06 (S2 × 10 more). Each
+VM's first smoke call ($0.0145) is included. Two launches that died before running anything cost $0 (the first C2 VM was killed with my shell,
+and a parallel S2 VM stopped at the spend guard with a $4 cap). The judge on the box is unmetered. This is above the ~$5 approved and under the
+$8 hard cap; the last S2 batch ($2.06) was the part that went past $5. Running total of the whole audit: $26.55 + $7.43 = **$33.98**.
+
 **Per finding: adopt or hold** (rule: adopt only where cost is lower or within noise, and score and pass rate are not lower):
 
 | Finding | Tested by | Decision | Why |
 |---|---|---|---|
 | F-04 lead brief / `mechanics` rewording | routing, all 38 cases | **Adopt** | -17% cost and 100% accuracy in both variants (12 of 12 runs each, 38 cases per repeat). The `mechanics` text is adopted as the shipped lead-brief handoff section and its shipped-wording tests are updated; the revised `manta/agent.md` body measured with it is not adopted |
-| F-03 global guidance (-59%) | research + coding | **Hold** | research score 0.82 → 0.75 and pass 0.83 → 0.67 (one S2 repeat); coding score 0.65 → 0.62. A re-run of S2 and C2 with more repeats (about $5) would show whether it is real |
-| F-10 problem-report line, F-11 progress cadence (job prompt) | coding only, bundled with F-03 | **Hold** | cannot be separated from the guidance rewording in this eval; coding cost within noise, score nominally lower, tests pass rate equal |
-| F-12 emphatic wording, guidance part | bundled with F-03 | **Hold** | same bundle |
+| F-03 global guidance (-59% against the text the eval used; -25% against today's 22 KB `main`) | research + coding | **Hold** (by the rule; see re-run) | re-run: the research drop is inside the noise floor (S2 0.59 → 0.54, pass 11/22 → 7/22; all research 0.68 → 0.65 over 34 runs each; reversed between batches), so it is not shown to be real, but score and pass rate are still nominally lower, so the rule as written says hold. The tested baseline is no longer `main`'s guidance, so an adopt needs the revision re-based on the current text first |
+| F-10 problem-report line, F-11 progress cadence (job prompt) | coding only, bundled with F-03 | **Hold** (by the rule) | cannot be separated from the guidance rewording in this eval; re-run C2 (5 runs): tests pass in all, score 0.98 → 1.00, cost -6%; the job prompt on `main` is unchanged since the test |
+| F-12 emphatic wording, guidance part | bundled with F-03 | **Hold** (by the rule) | same bundle |
 | F-12 tool-description part, F-13, F-14 | not in the eval | **Hold** | no measurement |
 | F-01, F-02, F-05–F-08 | not in the eval | **Hold** | harness or documentation changes the eval cannot isolate |
 | F-09, F-15–F-18 | — | **Keep** | boundaries and already-right design |
+
+**Recommendation after the re-run.** Same rule, so F-03 / F-10 / F-11 / F-12-guidance stay **hold**: the revised arm is nominally lower on research
+score (-0.05 on S2) and pass rate (7 vs 11 of 22), even though neither gap is distinguishable from noise. The hold is now "not proven safe", not
+"measured worse". Two ways to move it, both the user's call: (a) adopt the rule "not lower beyond the noise floor" (S2's is 0.26 per pair), under which these
+four pass and the saving is real but smaller than measured (the guidance is already 22 KB on `main`, so the revision is -25%, not -59%); or (b) keep the
+rule and re-base the revision on the current `GUIDANCE.md`, then re-test with 20+ S2 runs per variant on one day. Not recommended: spending more on the
+old comparison, since its baseline text no longer exists on `main`.
 
 Adopt a rewording only where its row is "cheaper" or "within noise" with the score and pass rate not lower. Where a row regresses,
 read the transcripts first and re-add the line in its smallest form (Step 7). Some existing tests assert shipped wording
