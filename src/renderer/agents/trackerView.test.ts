@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { NeedsYouItemWait } from "../../shared/types";
-import { itemLineOf, itemWaitWords, projectList, sinceWhen, trackerCounts, trackerLineText } from "./trackerView";
+import type { FleetBudgetPause, FleetProjectWork, NeedsYouItemWait } from "../../shared/types";
+import { budgetLine, idleBecausePaused, itemLineOf, itemNumbersText, itemWaitWords, noOpenWorkItems, projectList, sinceWhen, trackerLineText, workItemParts, workItemRows, workPartsText, type WorkContext } from "./trackerView";
 import { itemWaitTitle } from "../../shared/fleetProjects.mjs";
 
 // the words the screens never show (design.md: Must keep)
@@ -8,14 +8,95 @@ const BANNED = /\b(label|labels|duty|duties|workflow|category|categories|config)
 const NOW = new Date(2026, 11, 7, 12, 0, 0).getTime(); // Monday 7 Dec, local
 const wait = (over: Partial<NeedsYouItemWait>): NeedsYouItemWait => ({ itemId: "itm_1", number: 17, project: "p", title: "New headline", reason: "scope", text: "", since: NOW - 3_600_000, ...over });
 
-describe("the counts line", () => {
-  it("keeps only the parts that are not zero, and says nothing with both zero or no read", () => {
-    expect(trackerCounts({ open: 4, active: 2, dueFollowUps: 0 })).toEqual({ inProgress: 2, toDo: 4 });
-    expect(trackerCounts({ open: 4, active: 0, dueFollowUps: 0 })).toEqual({ inProgress: 0, toDo: 4 });
-    expect(trackerCounts({ open: 0, active: 1, dueFollowUps: 3 })).toEqual({ inProgress: 1, toDo: 0 });
-    expect(trackerCounts({ open: 0, active: 0, dueFollowUps: 2 })).toBeNull();
-    expect(trackerCounts(undefined)).toBeNull();
-    expect(trackerCounts(null)).toBeNull();
+const work = (over: Partial<FleetProjectWork> = {}): FleetProjectWork => ({ running: 0, waiting: 0, waitingBackground: 0, waitingMarks: [], manta: [], noNext: 0, noNextItems: [], toDo: 0, you: 0, ...over });
+const parts = (w: FleetProjectWork, nothingRunning = true) => workItemParts(w, { nothingRunning }).map((p) => (p.n == null ? p.word : `${p.n} ${p.word}`));
+const pause = (over: Partial<FleetBudgetPause["paused"]> = {}): FleetBudgetPause => ({ paused: { reason: "level-cap", windowKey: "five", value: 10, resumesAt: new Date(2026, 11, 7, 14, 0).getTime(), ...over }, plan: { adapter: "claude", fallback: false, paused: null, windows: [{ key: "five", kind: "session", label: "5-hour", pct: 40, bgPct: 10, cap: 10, projectedPct: null, resetsAt: null, windowStart: null, spanMs: 5 * 3_600_000 }] }, dailyCapUsd: 5 });
+const ctx = (over: Partial<WorkContext> = {}): WorkContext => ({ budget: null, full: false, cap: 10, now: NOW, ...over });
+
+describe("the work items line", () => {
+  it("keeps only the parts that are not zero, in the order running · waiting · Manta's own markers · no next step · to do", () => {
+    expect(parts(work({ running: 2, waiting: 1, manta: [{ label: "ready to ship", count: 3 }], noNext: 1, toDo: 4 }))).toEqual(["2 running", "1 waiting", "3 ready to ship", "1 no next step", "4 to do"]);
+    expect(parts(work({ toDo: 4 }))).toEqual(["Nothing running", "4 to do"]);
+    expect(parts(work({ manta: [{ label: "ready to ship", count: 2 }, { label: "needs review", count: 1 }] }))).toEqual(["Nothing running", "2 ready to ship", "1 needs review"]);
+  });
+  it("says 'Nothing running' when items are open and none runs, but not while background work is paused, and not with nothing open", () => {
+    expect(parts(work({ waiting: 3, noNext: 2 }))).toEqual(["Nothing running", "3 waiting", "2 no next step"]);
+    expect(parts(work({ waiting: 3, noNext: 2 }), false)).toEqual(["3 waiting", "2 no next step"]);
+    expect(parts(work())).toEqual([]);
+    expect(workItemParts(null, { nothingRunning: true })).toEqual([]);
+    expect(workItemParts(undefined, { nothingRunning: true })).toEqual([]);
+  });
+  it("a running item says no 'Nothing running'", () => {
+    expect(parts(work({ running: 1, toDo: 2 }))).toEqual(["1 running", "2 to do"]);
+  });
+  it("items waiting on the user are the decision card's: a part of the line only when they are all there is", () => {
+    expect(parts(work({ waiting: 1, you: 2 }))).toEqual(["Nothing running", "1 waiting"]);
+    expect(parts(work({ you: 2 }))).toEqual(["2 waiting on you"]);
+  });
+  it("says 'No open work items' for a project that has had items and has none open, never for one with items waiting on the user", () => {
+    expect(noOpenWorkItems(work())).toBe(true);
+    expect(noOpenWorkItems(work({ you: 1 }))).toBe(false);
+    expect(noOpenWorkItems(work({ toDo: 1 }))).toBe(false);
+    expect(noOpenWorkItems(undefined)).toBe(false);
+  });
+  it("reads as one sentence for a screen reader", () => {
+    expect(workPartsText(workItemParts(work({ running: 1, toDo: 2 }), { nothingRunning: true }))).toBe("1 running, 2 to do");
+    expect(workPartsText(workItemParts(work({ toDo: 2 }), { nothingRunning: true }))).toBe("Nothing running, 2 to do");
+  });
+});
+
+describe("the work items details", () => {
+  const rows = (w: FleetProjectWork, c = ctx()) => workItemRows(w, c).map((r) => [r.title, r.n, r.text, r.ids]);
+  it("one row per state that is not zero, with the sentence that says why and who acts", () => {
+    expect(rows(work({ running: 1, manta: [{ label: "ready to ship", count: 2 }], noNext: 1, noNextItems: [11], toDo: 3, you: 1 }))).toEqual([
+      ["Running", 1, "Shown under Working now.", null],
+      ["Ready to ship", 2, "Marked “ready to ship”. Manta does this step itself.", null],
+      ["No next step", 1, "Its last task ended without saying what comes next. Manta picks one; nothing is needed from you.", "#11"],
+      ["To do", 3, "Not sorted yet. Manta sorts new items on its next pass.", null],
+      ["Waiting on you", 1, "Shown in this project’s decision card.", null],
+    ]);
+  });
+  it("names the item numbers of 'no next step': at most four, then how many more", () => {
+    expect(itemNumbersText([4, 9, 12, 15], 4)).toBe("#4, #9, #12, #15");
+    expect(itemNumbersText([4, 9, 12, 15], 7)).toBe("#4, #9, #12, #15 and 3 more");
+    expect(itemNumbersText([], 0)).toBeNull();
+    expect(rows(work({ noNext: 7, noNextItems: [4, 9, 12, 15] }))[0][3]).toBe("#4, #9, #12, #15 and 3 more");
+    expect(rows(work({ noNext: 2, noNextItems: [4, 9] }))[0][2]).toBe("Their last task ended without saying what comes next. Manta picks one for each; nothing is needed from you.");
+  });
+  it("waiting items say why: paused with all background work and when it ends, or waiting for a free slot, or just that they haven't started", () => {
+    const w = work({ waiting: 2, waitingBackground: 2, waitingMarks: [{ label: "needs spec", count: 1 }] });
+    expect(rows(w, ctx({ budget: pause() }))[0][2]).toBe("Paused with all background work; it resumes at 14:00. Includes 1 marked “needs spec”.");
+    expect(rows(work({ waiting: 3, waitingBackground: 1 }), ctx({ budget: pause({ resumesAt: null }) }))[0][2]).toBe("1 of them paused with all background work.");
+    expect(rows(work({ waiting: 2 }), ctx({ full: true, cap: 10 }))[0][2]).toBe("Waiting for a free slot: 10 tasks are already running. It starts when one finishes.");
+    expect(rows(work({ waiting: 2 }))[0][2]).toBe("Waiting to start.");
+    // work a person is behind is not held back by the budget
+    expect(rows(work({ waiting: 2, waitingBackground: 0 }), ctx({ budget: pause() }))[0][2]).toBe("Waiting to start.");
+  });
+  it("'to do' says sorting waits too while background work is paused", () => {
+    expect(rows(work({ toDo: 1 }), ctx({ budget: pause() }))[0][2]).toBe("Not sorted yet; sorting waits too.");
+  });
+  it("no sentence uses the words the screens never show", () => {
+    const all = workItemRows(work({ running: 1, waiting: 2, waitingBackground: 2, manta: [{ label: "ready to ship", count: 1 }], noNext: 7, noNextItems: [1], toDo: 1, you: 1 }), ctx({ budget: pause(), full: true })).flatMap((r) => [r.title, r.text]);
+    all.push(budgetLine(pause(), NOW)?.text ?? "", budgetLine(pause({ reason: "off" }), NOW)?.text ?? "");
+    for (const s of all) expect(s).not.toMatch(BANNED);
+  });
+});
+
+describe("the one line at the top while background work is paused", () => {
+  it("the Settings wording for the reason, then what it holds back; nothing when nothing is paused", () => {
+    const line = budgetLine(pause(), NOW)!;
+    expect(line.lead).toBe("Background work is paused.");
+    expect(line.text).toBe("It has used its share of your 5-hour window (10%). It resumes at 14:00 when that window resets. Until then, work items that agents and routines filed don’t start, and new ones aren’t sorted, in any project.");
+    expect(budgetLine(null, NOW)).toBeNull();
+    expect(budgetLine(undefined, NOW)).toBeNull();
+  });
+  it("a reason that already says 'off' isn't said twice", () => {
+    expect(budgetLine(pause({ reason: "off" }), NOW)).toEqual({ lead: "Background work is off.", text: "While it is off, work items that agents and routines filed don’t start, and new ones aren’t sorted, in any project." });
+  });
+  it("an empty project says why nobody works on it only when background work it is waiting on is paused", () => {
+    expect(idleBecausePaused(work({ waiting: 2, waitingBackground: 2 }), { budget: pause(), now: NOW })).toBe("background work is paused; it resumes at 14:00.");
+    expect(idleBecausePaused(work({ waiting: 2, waitingBackground: 0 }), { budget: pause(), now: NOW })).toBeNull();
+    expect(idleBecausePaused(work({ waiting: 2, waitingBackground: 2 }), { budget: null, now: NOW })).toBeNull();
   });
 });
 

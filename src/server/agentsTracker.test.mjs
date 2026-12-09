@@ -407,6 +407,40 @@ test("Fleet carries the tracker's counts on its projects and the item a running 
   assert.equal(out.running.filter((r) => r.item).length, 1, "a task for no item carries none");
 }, { extra: { trackerFleetView: () => VIEW } }));
 
+const asked = [];
+const plan = { adapter: "claude", windows: [], paused: { reason: "level-cap", resumesAt: 5_000 } };
+
+test("Fleet lists the work items of a project that has had items but has none open, with their split", () => run(async (f) => {
+  const work = { running: 0, waiting: 0, waitingBackground: 0, waitingMarks: [], manta: [], noNext: 0, noNextItems: [], toDo: 0, you: 0 };
+  const out = await f.engine.fleetTasks();
+  assert.deepEqual(out.projects.find((p) => p.slug === RONDA).items, { open: 0, active: 0, dueFollowUps: 0, work });
+}, { extra: { trackerFleetView: () => ({ projects: { [RONDA]: { open: 0, active: 0, dueFollowUps: 0, work: { running: 0, waiting: 0, waitingBackground: 0, waitingMarks: [], manta: [], noNext: 0, noNextItems: [], toDo: 0, you: 0 } } }, itemOfJob: {}, waits: [VIEW.waits[0]] }) } }));
+
+test("the tracker is asked which tasks run now, so an item a chat handed over can be told from one nobody works on", () => run(async (f) => {
+  f.world.records.push({ id: "job_run", rootJobId: "job_run", childSessionID: "ses_dutyjob2", status: "running", specialist: true, agent: "agent-dev", parentDirectory: f.folders[RONDA], title: "Fix the table", createdAt: Date.now() - 60_000, project: { slug: RONDA, name: "Ronda" }, requestedBy: "manta", parentSessionID: "ses_lead" });
+  f.world.records.push({ id: "job_old", rootJobId: "job_old", childSessionID: "ses_old", status: "done", specialist: true, agent: "agent-dev", parentDirectory: f.folders[RONDA], title: "Old", createdAt: Date.now() - 60_000, finishedAt: Date.now() - 30_000, project: { slug: RONDA, name: "Ronda" }, requestedBy: "manta", parentSessionID: "ses_lead" });
+  await f.engine.fleetTasks();
+  assert.ok(asked.length > 0);
+  const ids = asked.at(-1).runningJobIds;
+  assert.equal(ids.has("job_run"), true);
+  assert.equal(ids.has("job_old"), false);
+}, { extra: { trackerFleetView: (opts) => { asked.push(opts); return VIEW; } } }));
+test("Fleet carries the background budget's pause once, for the page: the first plan refusal, else the API-key one, else null", () => run(async (f) => {
+  const out = await f.engine.fleetTasks();
+  assert.deepEqual(out.budget, { paused: { reason: "level-cap", resumesAt: 5_000 }, plan, dailyCapUsd: 5 });
+}, { gate: { status: async () => ({ plans: [{ adapter: "claude", windows: [], paused: null }, plan], payg: { providers: [], paused: { reason: "usd-cap", resumesAt: 9 } }, dailyCapUsd: 5 }) }, extra: { trackerFleetView: () => VIEW } }));
+test("Fleet says null when nothing is paused, and says nothing about the budget when the box has none or can't read it", async () => {
+  await run(async (f) => assert.equal((await f.engine.fleetTasks()).budget, null), { gate: { status: async () => ({ plans: [{ adapter: "claude", windows: [], paused: null }], payg: { providers: [], paused: null }, dailyCapUsd: 5 }) } });
+  await run(async (f) => assert.equal("budget" in (await f.engine.fleetTasks()), false), { gate: { check: async () => ({ ok: true }) } });
+  await run(async (f) => assert.equal("budget" in (await f.engine.fleetTasks()), false), { gate: { status: async () => { throw new Error("the budget store is unreadable"); } } });
+});
+
+test("a tracker that can't be read is said on Fleet; a box with no tracker, or one that was read, says nothing", async () => {
+  await run(async (f) => assert.equal((await f.engine.fleetTasks()).workItemsUnreadable, true), { extra: { trackerFleetView: () => { throw new Error("The tracker couldn't read its store"); } } });
+  await run(async (f) => assert.equal("workItemsUnreadable" in (await f.engine.fleetTasks()), false), { extra: { trackerFleetView: () => VIEW } });
+  await run(async (f) => assert.equal("workItemsUnreadable" in (await f.engine.fleetTasks()), false), { extra: { trackerFleetView: null } });
+});
+
 test("a tracker that can't be read leaves it out of Fleet and Needs you: no zero, no item line, nothing counted", () => run(async (f) => {
   const out = await f.engine.fleetTasks();
   assert.equal(out.projects.some((p) => p.items), false);

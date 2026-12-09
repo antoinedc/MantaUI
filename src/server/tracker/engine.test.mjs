@@ -1607,3 +1607,171 @@ test("the user's owner corrections apply every time, one after another", async (
   for (const owner of ["x", "y", "x", "y"]) assert.equal((await w.engine.set(you, { item: id, owner })).item.owner, owner);
   assert.equal(events(w, id, "owner-set").length, 4);
 });
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// Fleet's per-project split of the open items (docs/screens/fleet-tracker-counts/): every visible open item is in exactly one part
+// ---------------------------------------------------------------------------------------------------------------------------
+const split = (w, opts) => w.engine.fleetView(opts).projects[P].work;
+const ZERO = { running: 0, waiting: 0, waitingBackground: 0, waitingMarks: [], manta: [], noNext: 0, noNextItems: [], toDo: 0, you: 0 };
+/** An item whose handler (L1) started and closed its label with no next one, and whose task has ended: started, nothing open after it. */
+async function itemWithNoNextStep(w, title = "Finished its step") {
+  const id = await idOf(w, title);
+  await w.engine.label(you, { item: id, add: ["L1"], note: "n" });
+  await w.engine.dispatchDue();
+  await w.engine.label(dutyOf(id, labelId(w, "L1")), { item: id, note: "done" });
+  await w.engine.jobEnded(endJob(w, w.launches.at(-1)));
+  return id;
+}
+
+test("split: an item nobody has started is 'to do'", async (t) => {
+  const w = world(t);
+  await idOf(w);
+  assert.deepEqual(split(w), { ...ZERO, toDo: 1 });
+});
+
+test("split: an item whose handler's task is running is 'running', and a queued next step that is not running is 'waiting' with the marker it waits on", async (t) => {
+  const { w } = await itemBuilding(t);
+  const queued = await idOf(w, "Queued behind");
+  await w.engine.label(you, { item: queued, add: ["L1"], note: "n" }); // not dispatched yet
+  assert.deepEqual(split(w), { ...ZERO, running: 1, waiting: 1, waitingMarks: [{ label: "L1", count: 1 }] });
+});
+
+test("split: of the waiting items, only those no person is behind count as background work", async (t) => {
+  const w = world(t);
+  const byUser = await idOf(w, "Asked for by the user", you);
+  const byAgent = await idOf(w, "Found by an agent", filer("a"));
+  for (const id of [byUser, byAgent]) await w.engine.label(you, { item: id, add: ["L1"], note: "n" });
+  assert.deepEqual(split(w), { ...ZERO, waiting: 2, waitingBackground: 1, waitingMarks: [{ label: "L1", count: 2 }] });
+});
+
+test("split: an item in a step only Manta does is counted under the project's own marker, not as waiting", async (t) => {
+  const w = world(t, { mantaDecision: async () => "auto", postToManta: async () => ({ ok: true }) });
+  for (const title of ["One", "Two"]) await w.engine.label(you, { item: await idOf(w, title), add: ["L5"], note: "ready" });
+  assert.deepEqual(split(w), { ...ZERO, manta: [{ label: "L5", count: 2 }] });
+});
+
+test("split: a started item with nothing open after its last step is 'no next step', and the box names at most four of them", async (t) => {
+  const w = world(t);
+  const ids = [];
+  for (let n = 1; n <= 6; n++) ids.push(await itemWithNoNextStep(w, `Step ${n}`));
+  assert.deepEqual(split(w), { ...ZERO, noNext: 6, noNextItems: [1, 2, 3, 4] });
+});
+
+test("split: an item held for the user is counted once, as 'you', whatever else is true of it", async (t) => {
+  const w = world(t);
+  const id = await idOf(w, "Needs a call");
+  await w.engine.label(you, { item: id, add: ["L1"], note: "n" });
+  await w.engine.set(you, { item: id, ask: { reason: "scope", text: "which part?" } });
+  assert.deepEqual(split(w), { ...ZERO, you: 1 });
+});
+
+test("split: an item a chat handed over counts as running while that task runs, and is 'no next step' once it doesn't", async (t) => {
+  const w = world(t);
+  const id = await idOf(w, "Handed over");
+  await w.engine.linkWork({ item: "#1", project: P, jobId: "job_handoff" });
+  assert.deepEqual(split(w, { runningJobIds: new Set(["job_handoff"]) }), { ...ZERO, running: 1 });
+  assert.deepEqual(split(w, { runningJobIds: new Set() }), { ...ZERO, noNext: 1, noNextItems: [1] });
+  assert.ok(id);
+});
+
+test("split: the parts add up to the open items, and a project that has had items but has none open is still listed, with zeros", async (t) => {
+  const w = world(t);
+  await idOf(w, "To do");
+  await itemWithNoNextStep(w, "No next step");
+  const v = w.engine.fleetView().projects[P];
+  const s = v.work;
+  assert.equal(s.toDo + s.noNext + s.running + s.waiting + s.you + s.manta.length, v.open + v.active);
+  for (const n of [1, 2]) await w.engine.set(you, { item: `#${n}`, state: "done" });
+  assert.deepEqual(w.engine.fleetView().projects[P], { open: 0, active: 0, dueFollowUps: 0, work: ZERO });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// A round that ends with no next step goes back to the sorter (from now on; items already without a label are left alone)
+// ---------------------------------------------------------------------------------------------------------------------------
+const dueAt = (w, id) => sql(w, "SELECT sort_due_at FROM item WHERE id=?", id).sort_due_at;
+const clearDue = (w, id) => w.store.trackerHandle().run("UPDATE item SET sort_due_at=NULL WHERE id=?", id);
+
+test("a handler's round that ends with no label added makes the item due for the sorter, which then picks a next step", async (t) => {
+  const w = world(t);
+  const id = await idOf(w, "Needs a next step");
+  await w.engine.label(you, { item: id, add: ["L1"], note: "n" });
+  await w.engine.dispatchDue();
+  clearDue(w, id); // the sorting that came with filing is over
+  await w.engine.label(dutyOf(id, labelId(w, "L1")), { item: id, note: "done" });
+  assert.equal(dueAt(w, id), null, "not yet: the task is still ending, and a code version may still add the next step");
+  await w.engine.jobEnded(endJob(w, w.launches[0]));
+  assert.equal(dueAt(w, id), T0, "due as a new item is");
+  w.now += SORT_DEBOUNCE_MS + 1;
+  w.askResult = () => ({ ok: true, text: JSON.stringify([{ item: 1, priority: "normal", labels: ["L2"] }]) });
+  await w.engine.tick();
+  assert.equal(w.asks.length, 1);
+  assert.deepEqual(w.engine.item(id).labels.map((l) => l.name), ["L2"], "the sorter picked a next step");
+  assert.equal(dueAt(w, id), null);
+});
+
+test("a round closed by the user's side with no next label also makes the item due", async (t) => {
+  const w = world(t);
+  const id = await idOf(w);
+  await w.engine.label(you, { item: id, add: ["L2"], note: "n" });
+  clearDue(w, id);
+  await w.engine.label(you, { item: id, remove: ["L2"], note: "settled" });
+  assert.equal(dueAt(w, id), T0);
+});
+
+test("a round that ends with a next label added, or that leaves the item held, makes nothing due", async (t) => {
+  const w = world(t);
+  // a next label named in the same call
+  const a = await idOf(w, "Has a next step");
+  await w.engine.label(you, { item: a, add: ["L1"], note: "n" });
+  clearDue(w, a);
+  await w.engine.label(you, { item: a, remove: ["L1"], next: "L2", note: "n" });
+  assert.equal(dueAt(w, a), null);
+  // a code version's rule adds the next label when the task ends
+  const { w: w2, id } = await itemBuilding(t);
+  clearDue(w2, id);
+  await w2.engine.label(dutyOf(id, labelId(w2, "L3")), { item: id, note: "built" });
+  await w2.engine.jobEnded(endJob(w2, w2.launches[0], { worktree: "/wt/x", baseSha: "a".repeat(40), endHead: "b".repeat(40) }));
+  assert.deepEqual(w2.engine.item(id).labels.map((l) => l.name), ["L4"]);
+  assert.equal(dueAt(w2, id), null);
+  // a handler that never closed its label holds the item: the user's question, not the sorter's
+  const w3 = world(t);
+  const held = await idOf(w3, "Left open");
+  await w3.engine.label(you, { item: held, add: ["L1"], note: "n" });
+  await w3.engine.dispatchDue();
+  clearDue(w3, held);
+  await w3.engine.jobEnded(endJob(w3, w3.launches[0]));
+  assert.equal(w3.engine.item(held).held.reason, "no-next-label");
+  assert.equal(dueAt(w3, held), null);
+});
+
+test("an item that already had no label is not sent to the sorter: only a round that ends now is", async (t) => {
+  const w = world(t);
+  const old = await idOf(w, "Old item without a label");
+  w.store.trackerHandle().run("UPDATE item SET state_category='active', sort_due_at=NULL WHERE id=?", old); // as it was before this change
+  const fresh = await itemWithNoNextStep(w, "Fresh round");
+  w.now += SORT_DEBOUNCE_MS + 1;
+  w.askResult = () => ({ ok: true, text: "[]" });
+  await w.engine.tick();
+  assert.equal(w.asks.length, 1);
+  assert.match(w.asks[0], /Fresh round/);
+  assert.doesNotMatch(w.asks[0], /Old item without a label/);
+  assert.equal(dueAt(w, old), null);
+  assert.ok(fresh);
+});
+
+test("answering a question that closed the item's only Manta-only label sends it to the sorter, but any other answer does not", async (t) => {
+  const w = world(t, { mantaDecision: async () => "ask" });
+  const a = await idOf(w, "Asked about its step");
+  await w.engine.label(you, { item: a, add: ["L5"], note: "ready" }); // the user's setting says ask: held about that label
+  assert.equal(w.engine.item(a).held.reason, "user-visible");
+  clearDue(w, a);
+  await w.engine.set(you, { item: a, ask: null });
+  assert.deepEqual(w.engine.item(a).labels, []);
+  assert.equal(dueAt(w, a), T0);
+  // an answer to a scope question closes no round
+  const b = await idOf(w, "Asked about its scope");
+  await w.engine.set(you, { item: b, ask: { reason: "scope", text: "which part?" } });
+  clearDue(w, b);
+  await w.engine.set(you, { item: b, ask: null });
+  assert.equal(dueAt(w, b), null);
+});

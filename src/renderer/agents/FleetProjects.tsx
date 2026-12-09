@@ -127,7 +127,11 @@ function WorkItems({ slug, work, ctx, nothingRunning }: { slug: string; work: Fl
             {parts.map((p) => (
               <span key={`${p.dot}:${p.word}`} className="inline-flex items-center gap-[6px] whitespace-nowrap">
                 <SessionDot status={p.dot} />
-                {p.n != null && <b className="font-semibold tabular-nums text-text">{p.n}</b>}
+                {p.n != null && (
+                  <>
+                    <b className="font-semibold tabular-nums text-text">{p.n}</b>{" "}
+                  </>
+                )}
                 {p.word}
               </span>
             ))}
