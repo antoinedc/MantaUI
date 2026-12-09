@@ -4266,6 +4266,26 @@ const handleRequest = async (req, res) => {
     return;
   }
 
+  // ---------- Which Manta tools a session keeps (docs/specs/token-optimisation.md, step 2) ----------
+  // GET  /api/agents/tool-set?sessionID=  → {keep:[group…]} ({keep, cache:false} when the answer changes by itself — the plugin asks again);
+  //                                         503 {error} when a fact couldn't be read (the plugin then keeps every tool and asks again shortly)
+  // Consumer is the `manta` plugin's context hook only (lib/toolScope.ts). Groups: src/server/toolScopes.mjs. Engine: agents.mjs `toolSet`.
+  if (path === "/api/agents/tool-set") {
+    try {
+      if (req.method !== "GET") {
+        respondJson(res, 405, { error: "method not allowed" });
+        return;
+      }
+      const r = await agentsEngine.toolSet(url.searchParams.get("sessionID") || "");
+      if (r.status === "unknown") respondJson(res, 503, { error: "couldn't work out this session's tools right now" });
+      else respondJson(res, 200, r.cache === false ? { keep: r.keep, cache: false } : { keep: r.keep });
+    } catch (e) {
+      // class-2 (BET-1460): the manta plugin's context hook — never reaches a screen; it fails open on any error.
+      respondJson(res, 500, { error: String(e?.message ?? e) });
+    }
+    return;
+  }
+
   // ---------- Agent chat tasks (docs/superpowers/specs/2026-11-28-agent-chat-tasks.md §6.2) ----------
   // POST /api/agents/chat-projects body {sessionID, messageID, callID, offset?} → {ok:true, agent, projects, total, offset, nextOffset} | {ok:false, error}
   // POST /api/agents/chat-start    body {sessionID, messageID, callID, project, title, brief, continueJob?} → {ok:true, jobId, project, seatAdded, branch, isolation} | {ok:false, error}
