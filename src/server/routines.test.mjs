@@ -70,6 +70,11 @@ function makeWorld({ concurrency = 2, shared = true, backupStore = null, jobMode
     deleted: [],
     messages: new Map(),
     userMessages: new Map(),
+    assistantRaw: new Map(), // session id -> raw assistant records (their tool blocks name a backgrounded shell)
+    syntheticRaw: new Map(), // session id -> raw synthetic records (a finished shell's result)
+    shells: [],
+    shellsFail: false,
+    inbox: [],
     notes: [],
     published: [],
     windows: [],
@@ -139,7 +144,14 @@ function makeWorld({ concurrency = 2, shared = true, backupStore = null, jobMode
       w.sessions.delete(id);
     },
     listMessages: async (id) => w.messages.get(id) ?? [],
-    listRawTimeline: async (id) => w.userMessages.get(id) ?? [{ id: "u" }],
+    listRawTimeline: async (id, { type } = {}) =>
+      type === "assistant" ? (w.assistantRaw.get(id) ?? []) : type === "synthetic" ? (w.syntheticRaw.get(id) ?? []) : (w.userMessages.get(id) ?? [{ id: "u" }]),
+    // the run's own background shell commands (tracker #16): what opencode lists as running, and what is still queued for the session
+    listShells: async () => {
+      if (w.shellsFail) throw new Error("opencode is not answering");
+      return w.shells;
+    },
+    listInbox: async () => w.inbox,
   };
   const tmux = {
     listProjects: async () => w.projects,
@@ -3478,4 +3490,87 @@ test("routinesWithoutProjectFolder: the ordinary routines on a folder no project
   ]);
   assert.deepEqual(w.folderLookups.sort(), [MANTA_HOME, "/proj", "/scratch"].sort(), "one lookup per folder");
   assert.equal(JSON.stringify(w.store), before, "the routines are only read");
+});
+
+// ---------------------------------------------------------------------------
+// a run's own background shell command keeps the run running (tracker #16, same hole as #9)
+// ---------------------------------------------------------------------------
+
+const bgShellBlock = (id, command = "npm test") => ({
+  type: "tool",
+  state: { status: "completed", input: { command, background: true }, metadata: { shellID: id, status: "running" }, time: { start: 1 } },
+});
+const shellResult = (id, created, state = "completed") => ({ type: "synthetic", time: { created }, metadata: { source: "shell", shellID: id, state } });
+
+/** A running routine run whose turn started a command in the background (listed by opencode as running). */
+async function runWithBackgroundShell() {
+  const x = await runningRoutine();
+  const { w, run } = x;
+  w.assistantRaw.set(run.sessionID, [{ type: "assistant", content: [bgShellBlock("shl_1")] }]);
+  w.shells = [{ id: "shl_1", status: "running", command: "npm test", sessionID: run.sessionID }];
+  return x;
+}
+
+test("background shell: the turn ending while the run's own command runs does not finish the run, nor re-prompt it for a report", async () => {
+  const { w, run } = await runWithBackgroundShell();
+  await w.settle(run.sessionID);
+  assert.equal(w.run(run.id).status, "running");
+  assert.equal(w.run(run.id).reprompted ?? false, false, "no 'file your report' prompt before the command's result is in");
+  assert.equal(w.prompts.length, 1);
+  assert.equal(w.notes.length, 0);
+});
+
+test("background shell: once the result is in and the run has replied to it, the run finishes with its report", async () => {
+  const { w, run } = await runWithBackgroundShell();
+  await w.settle(run.sessionID);
+  assert.equal(w.run(run.id).status, "running");
+  // the command ends: opencode posts its result and wakes the session, which files the report and ends its turn
+  w.shells = [];
+  w.syntheticRaw.set(run.sessionID, [shellResult("shl_1", w.t + 1000)]);
+  w.sessions.get(run.sessionID).time = { idle: w.t + 5000 };
+  await w.report(run.sessionID);
+  await w.settle(run.sessionID);
+  assert.equal(w.run(run.id).status, "done");
+  assert.equal(w.run(run.id).report.title, "Signups up 18%");
+  assert.equal(w.prompts.length, 1);
+});
+
+test("background shell: a result the run has not replied to yet holds the run", async () => {
+  const { w, run } = await runWithBackgroundShell();
+  w.shells = [];
+  w.syntheticRaw.set(run.sessionID, [shellResult("shl_1", w.t + 1000)]);
+  w.sessions.get(run.sessionID).time = { idle: w.t }; // the turn that ended is older than the result
+  await w.report(run.sessionID);
+  await w.settle(run.sessionID);
+  assert.equal(w.run(run.id).status, "running");
+});
+
+test("background shell: a command that is neither running nor reported ends the run after the grace, with a note", async () => {
+  const { w, run } = await runWithBackgroundShell();
+  w.shells = []; // opencode restarted: the command is gone and never reported
+  await w.report(run.sessionID);
+  await w.settle(run.sessionID);
+  assert.equal(w.run(run.id).status, "running", "first check: it may just have ended");
+  w.t += 120_000;
+  w.sessions.get(run.sessionID).outcome = "succeeded";
+  w.sessions.get(run.sessionID).time = { idle: w.t };
+  await w.engine.sweep();
+  await w.engine.drain();
+  assert.equal(w.run(run.id).status, "done");
+  assert.ok(w.run(run.id).notes.some((n) => /background command "npm test" was cut off/.test(n)), JSON.stringify(w.run(run.id).notes));
+});
+
+test("background shell: a command that can't be listed leaves the run running and says so", async () => {
+  const { w, run } = await runWithBackgroundShell();
+  w.shellsFail = true;
+  await w.report(run.sessionID);
+  await w.settle(run.sessionID);
+  assert.equal(w.run(run.id).status, "running");
+  assert.ok(w.logs.some((l) => /could not read the background commands of run/.test(l)), w.logs.join("\n"));
+});
+
+test("background shell: a stop (interrupted) still ends the run while its command runs", async () => {
+  const { w, run } = await runWithBackgroundShell();
+  await w.settle(run.sessionID, "interrupted");
+  assert.equal(w.run(run.id).status, "cancelled");
 });

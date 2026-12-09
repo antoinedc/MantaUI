@@ -97,6 +97,7 @@ import {
 import { projectPatterns as buildProjectPatterns } from "./projectActions.mjs";
 import { displayTitle, firstSentence, sanitizeTitle } from "./jobTitle.mjs";
 import { checkoutState, hasNothingToBranchFrom } from "./gitState.mjs";
+import { judgeSessionShells, shellCutOffNote } from "./sessionShells.mjs";
 import { buildReport, bytesOf, instructionFiles, withPart, OUTSIDE_PROMPT_KINDS } from "./contextReport.mjs";
 import { TERMINAL_RETENTION_MS, MAX_TERMINAL_JOBS } from "./jobRetention.mjs";
 import { END_LINE_PREFIX, commandsLines, endLineOf, runningCommandsOf } from "../shared/jobEndFacts.mjs";
@@ -4564,14 +4565,9 @@ async function descendantEvidence(job, active, deps) {
 }
 
 // ---- The job's own background shell commands -------------------------------
-// A shell started with `background: true` (or moved there by ctrl+b) returns at once: its tool block is `completed` with
-// `metadata.status: "running"` + `metadata.shellID`, the agent ends its turn, and opencode emits the turn's outcome. When the
-// command ends opencode posts a `synthetic` (`metadata.shellID`, `metadata.state` completed|error|cancelled) into the SAME
-// session and, unless it was cancelled by a restart (`resume:false`), wakes it for a turn that reads the result. The job is
-// therefore not finished until that result is in and the session has replied to it. Completion evidence is the synthetic in
-// the timeline; `listShells` only says "still running" (a finished shell leaves the list, so absence alone is not "done").
+// The judgement itself (a backgrounded shell has no result yet / its result is unanswered / it was cut off) is shared with
+// the routine engine: sessionShells.mjs. A job is not finished until each command has reported and the job has replied to it.
 
-const SHELL_NOTE_COMMAND_MAX = 80;
 const lostShells = new Map(); // job id -> { key, firstSeenAt, checks, updatedAt }
 
 /** Test seam: forget every cut-off-shell record. */
@@ -4579,59 +4575,9 @@ export function _resetLostShells() {
   lostShells.clear();
 }
 
-const firstLineOf = (s) => String(s ?? "").split(/\r?\n/, 1)[0].trim().slice(0, SHELL_NOTE_COMMAND_MAX);
+export { shellCutOffNote };
+
 const jobDirectory = (job) => job.executionDirectory ?? job.worktree ?? job.parentDirectory ?? undefined;
-
-/** Every backgrounded shell command in a session's assistant records: Map shellID -> { id, command, startedAt }. */
-function backgroundedShells(assistantRecords) {
-  const out = new Map();
-  for (const rec of assistantRecords) {
-    for (const block of Array.isArray(rec?.content) ? rec.content : []) {
-      if (block?.type !== "tool") continue;
-      const st = block.state;
-      const id = st?.metadata?.shellID;
-      if (typeof id !== "string" || !id) continue;
-      const moved = st?.input?.background === true || (st?.status === "completed" && st?.metadata?.status === "running");
-      if (!moved) continue;
-      out.set(id, { id, command: firstLineOf(st?.input?.command), startedAt: Number.isFinite(st?.time?.start) ? st.time.start : null });
-    }
-  }
-  return out;
-}
-
-/**
- * Where each backgrounded shell of the job's own session stands, from its timeline. Throws when it can't be read (the caller
- * treats that as "unknown", never "finished").
- * @returns {{ any: boolean, unresolved: Array<{id,command,startedAt}>, cancelled: Array<{id,command,startedAt}>, newestReplyAt: number|null, cancelledAt: number|null }}
- *   `newestReplyAt`: the newest result that wakes the session; `cancelledAt`: the newest `cancelled` result (a restart's
- *   cancellation does not wake it).
- */
-async function shellEvidence(job, deps) {
-  const none = { any: false, unresolved: [], cancelled: [], newestReplyAt: null, cancelledAt: null };
-  if (typeof deps.listRawTimeline !== "function") return none;
-  const shells = backgroundedShells((await deps.listRawTimeline(job.childSessionID, { type: "assistant" })) ?? []);
-  if (shells.size === 0) return none;
-  const synthetics = (await deps.listRawTimeline(job.childSessionID, { type: "synthetic" })) ?? [];
-  const unresolved = [];
-  const cancelled = [];
-  let newestReplyAt = null;
-  let cancelledAt = null;
-  for (const s of shells.values()) {
-    const results = synthetics.filter((r) => r?.metadata?.shellID === s.id);
-    if (results.length === 0) {
-      unresolved.push(s);
-      continue;
-    }
-    for (const r of results) {
-      const at = r?.time?.created ?? 0;
-      if (r?.metadata?.state === "cancelled") {
-        cancelledAt = Math.max(cancelledAt ?? 0, at);
-        if (!cancelled.includes(s)) cancelled.push(s);
-      } else newestReplyAt = Math.max(newestReplyAt ?? 0, at);
-    }
-  }
-  return { any: true, unresolved, cancelled, newestReplyAt, cancelledAt };
-}
 
 /**
  * The shell part of the completion rule (a `manta` job whose turn ended). `{ hold }` names why the job must stay running;
@@ -4640,56 +4586,24 @@ async function shellEvidence(job, deps) {
  * Throws when something can't be read.
  */
 async function judgeBackgroundShells(job, idleAt, deps) {
-  const ev = await shellEvidence(job, deps);
-  if (!ev.any) {
-    lostShells.delete(job.id);
-    deps.liveness?.setBackgroundShells(job.id, []);
-    return { hold: null, newestReplyAt: null, cutOff: [] };
+  const r = await judgeSessionShells({
+    id: job.id,
+    sessionID: job.childSessionID,
+    directory: jobDirectory(job),
+    idleAt,
+    lost: lostShells,
+    deps,
+    graceMs: LOST_RUN_GRACE_MS,
+  });
+  if (r.running) {
+    deps.liveness?.setBackgroundShells(
+      job.id,
+      r.running.map((s) => ({ shellID: s.id, command: s.command, sessionId: job.childSessionID, startedAt: s.startedAt })),
+    );
   }
-  // a result (or anything else) still queued for the session means another turn is about to run
-  if ((((await deps.listInbox?.(job.childSessionID)) ?? []).filter((i) => i?.type !== "move").length) > 0) return { hold: "background-shell" };
-
-  let running = [];
-  if (ev.unresolved.length > 0) {
-    if (typeof deps.listShells !== "function") throw new Error("running shell commands can't be listed");
-    const listed = (await deps.listShells({ directory: jobDirectory(job) })) ?? [];
-    running = ev.unresolved.filter((u) => listed.some((s) => s.id === u.id && s.status === "running"));
-  }
-  deps.liveness?.setBackgroundShells(
-    job.id,
-    running.map((s) => ({ shellID: s.id, command: s.command, sessionId: job.childSessionID, startedAt: s.startedAt })),
-  );
-  if (running.length > 0) {
-    lostShells.delete(job.id);
-    return { hold: "background-shell" };
-  }
-
-  // Not running and no result: the shell ended just now (its result is about to land) or was cut off. A `cancelled` result the
-  // session has not replied to may never wake it (a restart posts it that way). Either way: wait out the grace, then end.
-  const gone = ev.unresolved;
-  const unansweredCancel = ev.cancelledAt != null && !(idleAt != null && idleAt > ev.cancelledAt);
-  if (gone.length === 0 && !unansweredCancel) {
-    lostShells.delete(job.id);
-    return { hold: null, newestReplyAt: ev.newestReplyAt, cutOff: [] };
-  }
-  const now = (deps.now ?? Date.now)();
-  for (const [id, r] of lostShells) if (now - r.updatedAt > LOST_RUN_RECORD_TTL_MS) lostShells.delete(id);
-  while (lostShells.size >= LOST_RUN_MAX_RECORDS) lostShells.delete(lostShells.keys().next().value);
-  const key = `${gone.map((s) => s.id).join(",")}|${ev.cancelledAt ?? ""}`;
-  let rec = lostShells.get(job.id);
-  if (!rec || rec.key !== key) rec = { key, firstSeenAt: now, checks: 0, updatedAt: now };
-  rec.checks += 1;
-  rec.updatedAt = now;
-  lostShells.set(job.id, rec);
-  if (rec.checks < 2 || now - rec.firstSeenAt < LOST_RUN_GRACE_MS) return { hold: "background-shell" };
-  lostShells.delete(job.id);
-  return { hold: null, newestReplyAt: ev.newestReplyAt, cutOff: (gone.length > 0 ? gone : ev.cancelled).map((s) => s.command || "a command") };
+  return { hold: r.hold, newestReplyAt: r.newestReplyAt, cutOff: r.cutOff };
 }
 
-/** The sentence a job's result gets when a background command of its own was cut off. */
-export function shellCutOffNote(commands) {
-  return commands.map((c) => `Its background command "${c}" was cut off before it finished.`).join(" ");
-}
 
 /**
  * Terminate the shell commands a job started (best effort, logged): its own session's and its descendants'. A job that
