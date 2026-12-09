@@ -2279,6 +2279,8 @@ test("YouTube video questions send only a canonical clip and store a labelled mo
     { file_data: { file_uri: ORDINARY_VIDEO }, video_metadata: { start_offset: "30s", end_offset: "45s" } },
     { text: question },
   ]);
+  // thinking counts against the output cap on Gemini 3.x; a 1,024 cap cut live answers short
+  assert.deepEqual(JSON.parse(f.calls[0].body).generation_config, { max_output_tokens: 4096, thinking_config: { thinking_level: "low" } });
   const stored = await f.engine.read(call({ sourceId: r.sourceId }));
   assert.match(stored.text, /model's description.*not the creator's words/i);
   assert.ok(stored.text.includes(ORDINARY_VIDEO));
