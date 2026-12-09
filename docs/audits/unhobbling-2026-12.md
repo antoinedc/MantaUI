@@ -163,7 +163,7 @@ Commands: `bash scripts/audit/unhobbling/run-vm.sh <dir>` (all tasks; `--only C1
 
 | Finding | Tested by | Decision | Why |
 |---|---|---|---|
-| F-04 lead brief / `mechanics` rewording | routing, all 38 cases | **Adopt** | -17% cost and 100% accuracy in both variants (12 of 12 runs each, 38 cases per repeat). Adopting needs the shipped-wording tests in `agents.test.mjs` updated (see below); not done here |
+| F-04 lead brief / `mechanics` rewording | routing, all 38 cases | **Adopt** | -17% cost and 100% accuracy in both variants (12 of 12 runs each, 38 cases per repeat). The `mechanics` text is adopted as the shipped lead-brief handoff section and its shipped-wording tests are updated; the revised `manta/agent.md` body measured with it is not adopted |
 | F-03 global guidance (-59%) | research + coding | **Hold** | research score 0.82 → 0.75 and pass 0.83 → 0.67 (one S2 repeat); coding score 0.65 → 0.62. A re-run of S2 and C2 with more repeats (about $5) would show whether it is real |
 | F-10 problem-report line, F-11 progress cadence (job prompt) | coding only, bundled with F-03 | **Hold** | cannot be separated from the guidance rewording in this eval; coding cost within noise, score nominally lower, tests pass rate equal |
 | F-12 emphatic wording, guidance part | bundled with F-03 | **Hold** | same bundle |

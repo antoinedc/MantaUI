@@ -1627,7 +1627,7 @@ import { DECISION_MARKER } from "./taskDecision.mjs";
 
 test("lead brief: a teammate's question is shown by the app and never asked again; the old decision-block instruction stays for the fallback", () => {
   const brief = buildLeadBrief({ body: "You are Manta.", roster: [] });
-  assert.match(brief, /A teammate's question is shown to the user as a card in this chat; never ask it again or answer it\. The server sends the answer to the task\./);
+  assert.match(brief, /A teammate's own question appears to the user as a card in this chat; don't ask it again or answer it, since the server sends the answer to the task\./);
   assert.match(brief, new RegExp(DECISION_MARKER));
 });
 
