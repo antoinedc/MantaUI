@@ -2125,6 +2125,14 @@ test("polymarket: days is the history span (a one-day span asks for hourly point
   }
 });
 
+// queries "limited" (429), "garbage" (unreadable 200) and "nothing" (valid, no hits) must each get their own status
+async function assertLimitedGarbageNothing(ask) {
+  assert.equal((await ask("limited")).status, "rate-limited");
+  assert.equal((await ask("garbage")).status, "failed");
+  const nothing = await ask("nothing");
+  assert.deepEqual([nothing.ok, nothing.status, nothing.results], [true, "empty", []]);
+}
+
 test("polymarket: a refusal, a limit and an unreadable answer are told apart; nothing matched is `empty`; closed markets and events without a usable slug are skipped", async () => {
   const closed = { events: [{ slug: "old-event", markets: [{ question: "Old?", active: true, closed: true, outcomes: "[]", outcomePrices: "[]" }] }, { slug: "has spaces", markets: [{ question: "Bad slug?", active: true, outcomes: "[]", outcomePrices: "[]" }] }] };
   const f = await fixture({
@@ -2139,10 +2147,7 @@ test("polymarket: a refusal, a limit and an unreadable answer are told apart; no
   try {
     const ask = (query) => f.engine.search(call({ source: "polymarket", query }));
     assert.deepEqual([(await ask("blocked")).ok, (await ask("blocked")).status], [false, "blocked"]);
-    assert.equal((await ask("limited")).status, "rate-limited");
-    assert.equal((await ask("garbage")).status, "failed");
-    const nothing = await ask("nothing");
-    assert.deepEqual([nothing.ok, nothing.status, nothing.results], [true, "empty", []]);
+    await assertLimitedGarbageNothing(ask);
     assert.deepEqual((await ask("closed")).results, []);
   } finally {
     await f.cleanup();
@@ -2232,10 +2237,7 @@ test("youtube search: a refusal, a limit, an unreadable answer and no hits are t
   try {
     const ask = (query) => f.engine.search(call({ source: "youtube", query }));
     assert.equal((await ask("blocked")).status, "blocked");
-    assert.equal((await ask("limited")).status, "rate-limited");
-    assert.equal((await ask("garbage")).status, "failed");
-    const nothing = await ask("nothing");
-    assert.deepEqual([nothing.ok, nothing.status, nothing.results], [true, "empty", []]);
+    await assertLimitedGarbageNothing(ask);
   } finally {
     await f.cleanup();
   }
