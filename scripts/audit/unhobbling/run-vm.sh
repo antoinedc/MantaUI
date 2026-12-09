@@ -28,7 +28,7 @@ git -C "$root" archive HEAD | gzip > "$scratch/tree.tgz"
 freestyle vm create --snapshot-id freestyle/ubuntu-lg --slug "$slug" --no-ssh --idle-timeout-seconds 900 \
   --metadata purpose=dev-build --metadata project=manta >/dev/null
 freestyle vm scp "$scratch/tree.tgz" "$slug:/root/tree.tgz" >/dev/null
-freestyle vm exec "$slug" --linux-user root --timeout-ms 300000 -- bash -s <<'SETUP'
+cat > "$scratch/setup.sh" <<'SETUP'
 set -euo pipefail
 mkdir -p /work/out
 install -d -m 700 /root/eval-keys
@@ -52,16 +52,20 @@ exec chown -R nobody:nogroup "$1"
 PREPARE
 chmod 755 /opt/eval/serve /opt/eval/prepare
 SETUP
+freestyle vm scp "$scratch/setup.sh" "$slug:/root/setup.sh" >/dev/null
+freestyle vm exec "$slug" --linux-user root --timeout-ms 300000 -- bash /root/setup.sh
 for name in ANTHROPIC_API_KEY OPENAI_API_KEY; do
   freestyle vm fs write "$slug" "/root/eval-keys/$name" "$secrets/$name" >/dev/null
 done
-rc=0
-freestyle vm exec "$slug" --linux-user root --timeout-ms 9000000 -- bash -s <<'RUN' || rc=$?
+cat > "$scratch/run.sh" <<'RUN'
 set -euo pipefail
 cd /work
 chmod 600 /root/eval-keys/*
 export EVAL_KEY_DIR=/root/eval-keys EVAL_OPENCODE_BIN=/opt/eval/serve EVAL_PREPARE_DIR=/opt/eval/prepare
 node scripts/audit/unhobbling/eval.mjs --run --model anthropic/claude-sonnet-5-5 --judge-model openai/gpt-5.4-mini --repeats 3 --max-usd 40 --out out/results.json | tee out/run.log
 RUN
+freestyle vm scp "$scratch/run.sh" "$slug:/root/run.sh" >/dev/null
+rc=0
+freestyle vm exec "$slug" --linux-user root --timeout-ms 9000000 -- bash /root/run.sh || rc=$?
 freestyle vm scp "$slug:/work/out" "$out" >/dev/null
 exit "$rc"
