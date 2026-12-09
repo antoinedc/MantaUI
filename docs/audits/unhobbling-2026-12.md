@@ -9,10 +9,11 @@ by hand, step by step (no `/claude-api` command exists on this box to run them).
 
 ## Status in one paragraph
 
-The audit and proposed rewordings are done. The disposable VM now passes a direct Anthropic smoke call, but the OpenAI judge
-reported an exhausted API credit balance, so the 60-run before/after measurement did not start. The instruction sizes are
-measured and the four coding tasks have fail-to-pass checks. **No shipped prompt was changed**: the revised texts are in
-`scripts/audit/unhobbling/variants/` and are used only by the eval.
+The audit, the proposed rewordings and the before/after measurement are done: all 10 tasks × 2 variants × 3 repeats = 60 runs,
+Sonnet 5.5 on a disposable VM, scored blind by `voskaai/default` on this box. The lead-brief rewording (F-04) is **adopt**
+(cheaper, same routing score and pass rate); the guidance and job-prompt rewordings (F-03, F-10, F-11, F-12 guidance part) are **hold**
+(research score and pass rate came out lower, coding score nominally lower). Nothing was shipped: the revised texts are in
+`scripts/audit/unhobbling/variants/` and are used only by the eval. Total model spend $26.55 (below).
 
 ## Scope and assumptions
 
@@ -97,48 +98,78 @@ Group 4 / harness: F-01, F-05, F-06, F-08, F-18. Kept on purpose: F-09, F-15, F-
 - **Variants.** `baseline` = what ships; `revised` = GUIDANCE, lead brief and job prompt rewordings above. Tool descriptions, the roster,
   the autonomy rules and the Dev template are identical in both. The eval puts the guidance text at the top of the task message, an
   approximation of its place in the system prompt.
-- **Runs.** 3 per task and variant on the VM (60 planned runs). The VM meter prices model requests from provider-reported usage,
-  including routing and judging. The table shows wall time and flags incomplete runs.
-- **Scoring.** Coding: the real tests (0.7) + a blind judge (0.3). Routing: accuracy. Research: judge against the key. The judge is a
-  different provider than the runner (the run refuses otherwise), sees only an opaque id, the task and the work (no variant, run number
-  or cost), in shuffled order. Cost per **passed** task is reported, and a change smaller than the gap between the two baseline runs of a
+- **Runs.** 3 per task and variant (60 runs). The **tasks run on the disposable VM** against the direct Anthropic API
+  (`run-vm.sh` → `tasks.json`); the **judge runs on this box** (`eval.mjs --judge-tasks`) through the box's own OpenCode, so the VM
+  needs no judge credential. The VM meter prices task requests from provider-reported usage. The table shows wall time and flags incomplete runs.
+- **Scoring.** Coding: the real tests (0.7) + a blind judge (0.3). Routing: accuracy. Research: judge against the key. One judge
+  scores a whole run (`voskaai/default`, never mixed within a task kind); it is a different provider than the runner (the judge step
+  refuses otherwise), sees only an opaque id, the task and the work (no variant, run number or cost), in shuffled order, with the
+  words "baseline"/"revised" masked. Judge calls retry dropped connections and unusable (non-JSON, out-of-range) verdicts up to 3
+  attempts, and a smoke check refuses a judge that does not score a right answer ≥7 and a wrong one ≤3. Cost per **passed** task is reported, and a change smaller than the gap between the two baseline runs of a
   task is called "within noise" (prompt-audit Step 7).
-- **Spend guard.** The $40 cap covers preflight and benchmark model calls; the meter reserves cost before sending a request.
-  Startup also stops if the first three benchmark runs all fail with the same non-transient error.
-- **Estimate for the full run** (assumptions in `eval.mjs`): low $19.44, central $47.40, high $116.40. The cap can stop the run
-  before all 60 comparisons are collected.
-- **Tested:** 25 tests with fakes (`node --test scripts/audit/unhobbling/*.test.mjs`): the spend cap, blinding, aggregation, noise
-  floor, worktree lifecycle, hidden tests laid over the work only after it. **Not proven:** the shape of opencode's live message records.
+- **Spend guard.** The $40 cap covers preflight and task model calls on the VM; the meter reserves cost before sending a request.
+  The box judge's gateway reports no usage, so **judge spend is not metered** (see Results). Startup also stops if the first three
+  benchmark runs all fail with the same non-transient error.
+- **Estimate for the task runs** (assumptions in `eval.mjs`): low $18.24, central $44.40, high $109.20. The measured task cost was lower
+  than the central estimate (coding runs cost about $0.45 each, not $1.20).
+- **Tested:** 33 tests with fakes (`node --test scripts/audit/unhobbling/*.test.mjs`): the spend cap, blinding, aggregation, noise
+  floor, worktree lifecycle, hidden tests laid over the work only after it, the task/judge split (records survive a JSON hand-off and
+  score the same as one process) and the judge's retries. The live run confirmed the shape of opencode's message records.
 
 ### Results
 
-| Kind | Benchmark runs (completed / planned) | Cost/run | Score | Pass rate | Result |
-|---|---:|---|---|---|---|
-| Routing | 0 / 24 | — | — | — | One baseline case passed in preflight only; no comparison |
-| Coding | 0 / 24 | — | — | — | Not run |
-| Research | 0 / 12 | — | — | — | Not run |
+Task model `anthropic/claude-sonnet-5-5` (VM, direct API). Judge `voskaai/default` (box OpenCode) for every coding and research run:
+36 judged, 0 unscored, 0 judge retries needed. Routing is scored by accuracy and needs no judge. Task retries: 0 across 60 runs.
+Baseline = shipped text, revised = the rewordings.
 
-**Noise floor:** not measurable without repeated baseline runs. The previous VM attempt's 60 input-validation failures ($0.00)
-are not quality or cost observations. A local wire capture of pinned OpenCode 2.0.30 showed that its native Anthropic adapter
-adds `thinking.adaptive.block_binding` and an opt-in beta header with no Manta plugin or explicit model variant. The VM's
-meter does not forward beta headers. The eval now disables that capability on Sonnet 5.5 in the disposable VM only.
+| Kind (what it exercises) | Runs/variant | Cost/run base → rev | Score base → rev | Pass rate base → rev | $/pass base → rev | Verdict |
+|---|---:|---|---|---|---|---|
+| Routing R1–R4 (lead brief, F-04) | 12 | $0.13 → $0.11 (-17%) | 1.00 → 1.00 | 1.00 → 1.00 | $0.13 → $0.11 | cheaper; the harness table says "within noise" because the cost gap ($0.02) equals the noise floor |
+| Coding C1–C4 (guidance + job prompt: F-03, F-10–F-12) | 12 | $0.48 → $0.46 (-4%) | 0.65 → 0.62 | 0.50 → 0.50 | $0.97 → $0.93 | within noise |
+| Research S1–S2 (guidance: F-03) | 6 | $0.10 → $0.09 (-11%) | 0.82 → 0.75 | 0.83 → 0.67 | $0.12 → $0.13 | quality regressed (score -0.07 against a 0.06 noise floor; 1 pass fewer of 6) |
 
-**VM preflight (`5c09b64f`):** direct `anthropic/claude-sonnet-5-5` returned the expected `answer` for one R1 case in one
-baseline repeat. The `openai/gpt-5.4-mini` judge reached the public API through the same metered path, but its request
-returned `credit_balance_exhausted`. The launcher stopped before any benchmark runs, copied the log, and deleted the VM.
-**Confirmed model spend:** $0.01451. The meter retained a conservative $0.87600 reservation for the OpenAI error without
-usage; that is not a confirmed charge. Freestyle compute is separate from the model meter.
+Per task (score over the 3 repeats; passes of 3): R1–R4 3/3 and 1.00 in both variants. C2 1.00 → 0.93 (3/3 both: judge part only), C4 1.00 → 1.00 (3/3 both),
+**C1 0.30 → 0.30 and C3 0.28 → 0.26 (0/3 both: Sonnet did not pass the real fix's tests in either variant)**, S1 0.97 → 0.97 (3/3 both),
+S2 0.67 → 0.53 (2/3 → 1/3; single runs range 0.3–0.9 within one variant).
 
-Rerun with a funded OpenAI API credential; the VM launcher keeps the judge on OpenAI:
+**Noise floor** (mean gap between the two baseline runs of one task): $0.02 per run, score 0.06. The research difference rests on S2 alone
+(S1 is identical) and S2 varies from 0.3 to 0.9 between repeats of the same variant, so it is a small sample, not proof of harm; under
+the adopt rule it still counts as lower. The coding score gap (-0.03) is inside the noise floor and the tests passed identically
+(6 of 12 both), so the revised text did not change whether the fix worked; it is held only because the rule requires score and pass rate not lower.
+**Retries:** 0 task retries, 0 judge retries.
 
-```
-bash scripts/audit/unhobbling/run-vm.sh <output-dir>
-```
+**Judge.** `voskaai/default` is an OpenAI-compatible endpoint (api.voska.org) that the box's OpenCode lists as a model named "default"; it
+followed the scoring format on every call and separated a right from a wrong answer in the smoke check (10/10 vs 0/10), so no fallback to DeepSeek
+was used and the judge was never mixed within a kind. Its model family is not published; asked, it answered that OpenAI trained it
+(a self-report, weak evidence). Nothing suggests it is a Claude model, so the judge is probably a different family from the task model. Not verified.
+**Weakness:** the judge's identity and version are unknown and not pinned (the endpoint's "default" can change), and it scores 30% of a
+coding run and all of a research run, so research differences carry the most judge uncertainty. 2 artifacts contained a variant word, masked before judging.
 
-**Recommendations:** Hold F-03 (global guidance), F-04 (lead brief), F-10 (report broken work), F-11 (progress cadence), and
-the guidance portion of F-12 (emphatic wording): none has a measured before/after comparison. Hold F-01, F-02, F-05–F-08,
-the tool-description portion of F-12, F-13 and F-14; this eval does not isolate those proposals. Keep the existing behavior
-for F-09 and F-15–F-18; do not adopt new changes based on this run.
+**Spend.** Task model spend, metered on the VM: **$26.55** = $0.46 (the 4-run R1/S1 end-to-end proof, not in the table) + $14.68 (the full run's first pass:
+$3.90 routing/research that is in the table, $10.77 on 24 coding runs discarded, see below, and the $0.015 preflight) + $11.41 (the coding rerun). Everything
+else: the judge on the box is **unmetered** (its gateway returns no usage; ~64 short calls), and Freestyle compute is separate from the model meter.
+Earlier attempts, not in the $26.55: $0.01451 (the Sonnet smoke call; the OpenAI judge's $0.876 reservation was never a confirmed charge). The $40 cap held.
+
+**What went wrong on the way (and was fixed).** In the first full pass the 24 coding runs failed after the agent finished: the runner's own
+`git add` ran as root in a directory owned by the unprivileged user, and git refused ("dubious ownership"). Those runs are
+infrastructure failures, not observations; all 24 were discarded (the 4 that happened to complete too, for a uniform setup) and the
+coding half was rerun on a fresh VM after `git config --system safe.directory '*'` in the VM setup (`run-vm.sh`, commit after `8b485351`).
+Routing and research from the first pass are in the table. Both VMs were deleted by the launcher's trap ("Cleaned up …" in each log).
+
+Commands: `bash scripts/audit/unhobbling/run-vm.sh <dir>` (all tasks; `--only C1,C2,C3,C4` for a subset), merge the `out/tasks.json` files'
+`runs` by hand if run in pieces, then `node scripts/audit/unhobbling/eval.mjs --judge-tasks <tasks.json> --judge-model voskaai/default --out results.json`.
+
+**Per finding: adopt or hold** (rule: adopt only where cost is lower or within noise, and score and pass rate are not lower):
+
+| Finding | Tested by | Decision | Why |
+|---|---|---|---|
+| F-04 lead brief / `mechanics` rewording | routing, all 38 cases | **Adopt** | -17% cost and 100% accuracy in both variants (12 of 12 runs each, 38 cases per repeat). Adopting needs the shipped-wording tests in `agents.test.mjs` updated (see below); not done here |
+| F-03 global guidance (-59%) | research + coding | **Hold** | research score 0.82 → 0.75 and pass 0.83 → 0.67 (one S2 repeat); coding score 0.65 → 0.62. A re-run of S2 and C2 with more repeats (about $5) would show whether it is real |
+| F-10 problem-report line, F-11 progress cadence (job prompt) | coding only, bundled with F-03 | **Hold** | cannot be separated from the guidance rewording in this eval; coding cost within noise, score nominally lower, tests pass rate equal |
+| F-12 emphatic wording, guidance part | bundled with F-03 | **Hold** | same bundle |
+| F-12 tool-description part, F-13, F-14 | not in the eval | **Hold** | no measurement |
+| F-01, F-02, F-05–F-08 | not in the eval | **Hold** | harness or documentation changes the eval cannot isolate |
+| F-09, F-15–F-18 | — | **Keep** | boundaries and already-right design |
 
 Adopt a rewording only where its row is "cheaper" or "within noise" with the score and pass rate not lower. Where a row regresses,
 read the transcripts first and re-add the line in its smallest form (Step 7). Some existing tests assert shipped wording
@@ -195,4 +226,6 @@ guidance by 59% and the lead brief by 20% on paper, and the biggest remaining sa
 they are used (about 39% of the tool bytes) and splitting the 87K-token `AGENTS.md` into a short core plus on-demand area files.
 
 The sizes above are measured, but the rewordings have not been shown to preserve quality or lower the cost per completed task.
-The direct Sonnet smoke call passed; a funded OpenAI judge is needed before the benchmark can produce a comparison.
+The comparison now exists: the lead-brief rewording is cheaper with the same routing accuracy (adopt); the global-guidance and job-prompt
+rewordings did not show a saving large enough to outweigh a lower research score and pass rate on a small sample (hold, with a cheap re-run suggested).
+Total model spend of the whole exercise was $26.55 on the task side; the judge ran on this box and was not metered.
