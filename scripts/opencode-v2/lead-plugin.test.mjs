@@ -804,8 +804,9 @@ describe("research tools (Phase 5A)", () => {
     assert.deepEqual(Object.keys(fetchTool.input.properties), ["url"]);
     assert.deepEqual(Object.keys(readTool.input.properties), ["sourceId", "offset"]);
     assert.deepEqual(readTool.input.required, ["sourceId"]);
-    assert.deepEqual(Object.keys(searchTool.input.properties), ["source", "query"]);
+    assert.deepEqual(Object.keys(searchTool.input.properties), ["source", "query", "days"]);
     assert.deepEqual(searchTool.input.required, ["source", "query"]);
+    assert.deepEqual(searchTool.input.properties.days, { type: "integer", minimum: 1, maximum: 365, description: "Only results from the last N days. Each source says whether it applied the window." });
   });
 
   test("research_fetch posts the call identity and answers the source id, then the page text marked as data", async () => {

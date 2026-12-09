@@ -4143,7 +4143,7 @@ export function createAgentsEngine({
     agent_trial_read: ["trialId", "case", "offset"],
     research_fetch: ["url"],
     research_read: ["sourceId", "offset"],
-    research_search: ["source", "query"],
+    research_search: ["source", "query", "days"],
   };
 
   /**

@@ -16,7 +16,7 @@ const REAL_TEMPLATES = fileURLToPath(new URL("./agentTemplates", import.meta.url
 
 // ---- the binding ----
 
-const KEYS = { research_fetch: ["url"], research_read: ["sourceId", "offset"], research_search: ["source", "query"], research_library_find: ["query"], research_library_save: ["topic", "summary", "findings", "shelfLifeDays", "shelfLifeWhy", "shelfLifeVerified", "scope", "keep"] };
+const KEYS = { research_fetch: ["url"], research_read: ["sourceId", "offset"], research_search: ["source", "query", "days"], research_library_find: ["query"], research_library_save: ["topic", "summary", "findings", "shelfLifeDays", "shelfLifeWhy", "shelfLifeVerified", "scope", "keep"] };
 
 let n = 0;
 async function world({ jobs, registry, trials } = {}) {

@@ -2,5 +2,5 @@
 import { exaSearch } from "../reach.mjs";
 
 export function createX(kit) {
-  return { id: "x", search: (query) => exaSearch(kit.hop, query, "x", { deadlineAt: kit.deadline() }) };
+  return { id: "x", search: (query, { days } = {}) => exaSearch(kit.hop, query, "x", { deadlineAt: kit.deadline(), days, now: kit.now }) };
 }

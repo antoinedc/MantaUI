@@ -1,7 +1,7 @@
 // stackoverflow — the Stack Exchange API, keyless (300 requests a day per address): stops for the day when `quota_remaining` hits 0 and
 // honours `backoff`.
 import { ResearchError } from "../transport.mjs";
-import { collapse, htmlText } from "./util.mjs";
+import { APPLIED, collapse, htmlText, windowStart } from "./util.mjs";
 
 const SE_API = "https://api.stackexchange.com/2.3/search/advanced";
 const SE_DAILY = "Stack Overflow's free daily limit was reached; use websearch with site:stackoverflow.com";
@@ -16,10 +16,10 @@ export function createStackOverflow(kit) {
 
   return {
     id: "stackoverflow",
-    async search(query) {
+    async search(query, { days } = {}) {
       if (se.exhaustedUntil > kit.now()) throw new ResearchError(SE_DAILY, "rate-limited");
       if (se.backoffUntil > kit.now()) throw pause(se.backoffUntil - kit.now());
-      const res = await kit.getResponse(`${SE_API}?order=desc&sort=relevance&q=${encodeURIComponent(query)}&site=stackoverflow&pagesize=8`);
+      const res = await kit.getResponse(`${SE_API}?order=desc&sort=relevance&q=${encodeURIComponent(query)}&site=stackoverflow&pagesize=8${days ? `&fromdate=${Math.floor(windowStart(kit.now(), days) / 1000)}` : ""}`);
       const json = (() => {
         try {
           return JSON.parse(res.body.toString("utf-8"));
@@ -36,6 +36,7 @@ export function createStackOverflow(kit) {
       if (res.status !== 200) throw kit.httpError(`Stack Overflow answered with status ${res.status}`, res);
       if (!json || !Array.isArray(json.items)) throw new ResearchError("Stack Overflow's answer wasn't understood", "failed");
       return {
+        ...(days ? { applied: APPLIED.provider } : {}),
         results: json.items.slice(0, 8).map((q) => ({
           title: collapse(htmlText(String(q.title ?? ""))).slice(0, 300),
           url: q.link ?? null,

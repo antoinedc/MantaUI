@@ -22,10 +22,20 @@ function sourceText(res: any): string {
   return `${head}\n${PAGE_IS_DATA}\n\n${res.text}${res.note ? `\n\n${res.note}` : ""}`;
 }
 
+// the "last N days" window, said back: how it was applied, or that this source can't apply one
+const WINDOW_HOW: Record<string, string> = {
+  provider: "applied by the source",
+  filtered: "applied here on each result's date, over a small set of results",
+  "not-supported": "this source cannot limit by date, so its results are NOT limited to it",
+};
+function windowLine(res: any): string {
+  return res.window ? `Window: last ${res.window.days} day${res.window.days === 1 ? "" : "s"} — ${WINDOW_HOW[res.window.applied] ?? res.window.applied}.\n` : "";
+}
+
 function searchText(res: any): string {
-  if (res.sourceId) return sourceText(res); // an extra source: its answer is stored as one source
+  if (res.sourceId) return `${windowLine(res)}${sourceText(res)}`; // an extra source: its answer is stored as one source
   const list = Array.isArray(res.results) ? res.results : [];
-  if (list.length === 0) return `No results from ${res.source}${res.status === "partial" ? " (partial: the search could not be run as asked)" : ""}.${res.note ? `\n\n${res.note}` : ""}`;
+  if (list.length === 0) return `${windowLine(res)}No results from ${res.source}${res.status === "partial" ? " (partial: the search could not be run as asked)" : ""}.${res.note ? `\n\n${res.note}` : ""}`;
   const lines = list.map((r: any, i: number) => {
     const bits = [r.title ?? r.ref ?? "(untitled)"];
     if (r.url) bits.push(r.url);
@@ -37,12 +47,11 @@ function searchText(res: any): string {
     if (r.item) bits.push(`discussion: ${r.item}`);
     if (r.authors?.length) bits.push(r.authors.join(", "));
     if (r.date) bits.push(r.date);
-    if (r.published) bits.push(r.published);
     const extra = r.summary ?? r.snippet ?? r.description;
     return `${i + 1}. ${bits.join(" | ")}${extra ? `\n   ${extra}` : ""}`;
   });
   const note = res.note ? `\n\n${res.note}` : "";
-  return `Results from ${res.source} (snippets are leads, not evidence: read the page with research_fetch before quoting it):\n${lines.join("\n")}${note}`;
+  return `${windowLine(res)}Results from ${res.source}${res.status === "partial" ? " (partial)" : ""} (snippets are leads, not evidence: read the page with research_fetch before quoting it):\n${lines.join("\n")}${note}`;
 }
 
 // a package: its version and publish date, licence, advisories and deprecation, then the newest versions (deps.dev), or the weekly downloads (npm search)
@@ -146,14 +155,19 @@ export const tools: ToolDef[] = [
       "Results are leads: read a page with research_fetch before you rely on it.",
       "Never put confidential or project-specific material in a query to an outside source (every built-in, including Reddit and X which go through a third-party search service, and any source your instructions don't mark private): the server refuses the clear cases before anything is sent.",
     ].join(" "),
-    input: input({
-      source: str('One of "hn", "arxiv", "github", "packages", "stackoverflow", "reddit", "x", "skills" (the Architect only), or a source id from your instructions.'),
-      query: str("What to search for, at most 200 characters."),
-    }),
+    // `days` is optional and LAST: an optional key before a required one is silently dropped by strict tool schemas
+    input: input(
+      {
+        source: str('One of "hn", "arxiv", "github", "packages", "stackoverflow", "reddit", "x", "skills" (the Architect only), or a source id from your instructions.'),
+        query: str("What to search for, at most 200 characters."),
+        days: { type: "integer", minimum: 1, maximum: 365, description: "Only results from the last N days. Each source says whether it applied the window." },
+      },
+      ["days"],
+    ),
     async execute(args, context) {
       let res: any;
       try {
-        res = await post("/api/research/search", context, { source: args.source, query: args.query });
+        res = await post("/api/research/search", context, { source: args.source, query: args.query, ...(args.days !== undefined ? { days: args.days } : {}) });
       } catch (e: any) {
         return `Not searched: ${e?.message ?? e}`;
       }

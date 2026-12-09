@@ -38,6 +38,7 @@ import { createOutsideCheck } from "./research/outsideQuery.mjs";
 export const WINDOW_CHARS = 40_000;
 export const STORE_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 export const STORE_MAX_BYTES = 200 * 1024 * 1024;
+export const WINDOW_DAYS_MAX = 365;
 export const ANSWER_CACHE_MS = 10 * 60 * 1000;
 /** Per task round / chat turn (spec §10): research_search and research_fetch calls, counted apart. */
 export const TURN_CAPS = Object.freeze({ search: 30, fetch: 40 });
@@ -472,17 +473,17 @@ export function createResearchEngine({
   // ---- built-in sources: one answer cache (10 minutes, identical query) for every session ----
 
   const answerCache = new Map();
-  async function queryBuiltin(source, query) {
+  async function queryBuiltin(source, query, ctx = {}) {
     const adapter = builtinSources.get(source);
     if (!adapter) throw new ResearchError(`Unknown source "${source}"`);
-    return adapter.search(query, {});
+    return adapter.search(query, ctx);
   }
 
-  async function builtinAnswer(source, query) {
-    const key = `${source}\n${query}`;
+  async function builtinAnswer(source, query, days) {
+    const key = `${source}\n${days ?? 0}\n${query}`;
     const hit = answerCache.get(key);
     if (hit && now() - hit.at < ANSWER_CACHE_MS) return structuredClone(hit.answer);
-    const answer = await queryBuiltin(source, query);
+    const answer = await queryBuiltin(source, query, { days });
     answerCache.set(key, { at: now(), answer: structuredClone(answer) });
     while (answerCache.size > ANSWER_CACHE_MAX) answerCache.delete(answerCache.keys().next().value);
     return answer;
@@ -491,13 +492,15 @@ export function createResearchEngine({
   const OFF = (id) => `The source "${id}" is turned off in Settings → Research sources`;
 
   async function searchTool(input) {
-    const b = await bound(input, "research_search", ["source", "query"]);
+    const b = await bound(input, "research_search", ["source", "query", "days"]);
     if (b.refused) return { ok: false, status: "refused", error: b.refused };
     return guard(async () => {
       useAllowance(b, "search");
       const source = typeof b.raw.source === "string" ? b.raw.source : "";
       const query = b.raw.query;
       if (typeof query !== "string" || query.trim() === "" || query.length > QUERY_MAX) throw new ResearchError(`The query must be 1 to ${QUERY_MAX} characters`);
+      const days = b.raw.days;
+      if (days !== undefined && (!Number.isInteger(days) || days < 1 || days > WINDOW_DAYS_MAX)) throw new ResearchError(`days must be a whole number from 1 to ${WINDOW_DAYS_MAX}`);
       const rows = await sourceList();
       const row = rows.find((r) => r.id === source);
       const unknown = () => {
@@ -531,7 +534,7 @@ export function createResearchEngine({
         } else {
           const refused = queryRefusal(query);
           if (refused) throw new ResearchError(refused);
-          answer = { ok: true, source, ...(await net(false, () => builtinAnswer(source, query))) };
+          answer = { ok: true, source, ...(await net(false, () => builtinAnswer(source, query, days))) };
         }
       }
       // what the search asked and returned is kept for the server's later checks; a failed search throws above and leaves nothing
@@ -540,7 +543,9 @@ export function createResearchEngine({
       } catch (e) {
         log.warn?.(`[research] couldn't record a search: ${e?.message ?? e}`);
       }
-      return { ...answer, status: answer.status ?? (answer.sourceId || answer.results?.length > 0 ? "ok" : "empty") };
+      // a window is said back: how it was applied, or that this source can't apply one (never silently dropped)
+      const { applied, ...rest } = answer;
+      return { ...rest, status: answer.status ?? (answer.sourceId || answer.results?.length > 0 ? "ok" : "empty"), ...(days ? { window: { days, applied: applied ?? "not-supported" } } : {}) };
     });
   }
 

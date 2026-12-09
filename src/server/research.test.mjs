@@ -1735,3 +1735,115 @@ test("D3: when Exa could not apply the site restriction, a reddit/x search is `p
     await f.cleanup();
   }
 });
+
+// ---- research upgrade, step 2: a "last N days" window ----
+
+const NOW = Date.UTC(2026, 11, 9, 12, 0, 0); // 2026-12-09 12:00 UTC
+const secs = (days) => Math.floor((NOW - days * 86_400_000) / 1000);
+
+test("days: Hacker News, GitHub, Stack Overflow and arXiv get the provider's own date filter, and the answer says it was applied by the source", async () => {
+  const f = await fixture({
+    now: () => NOW,
+    routes: {
+      [`https://hn.algolia.com/api/v1/search?query=agents&tags=story&hitsPerPage=10&numericFilters=${encodeURIComponent(`created_at_i>${secs(30)}`)}`]: jsonReply({ hits: [{ title: "New", url: "https://n.example/", points: 9, num_comments: 2, objectID: "5", created_at: "2026-12-01T08:00:00.000Z" }] }),
+      "*": (req) => {
+        const u = new URL(req.url);
+        if (u.hostname === "api.github.com") return ghJson({ items: [repoItem()] });
+        if (u.hostname === "api.stackexchange.com") return jsonReply({ items: [{ title: "Q", link: "https://so.example/q", score: 1, answer_count: 0, creation_date: secs(3) }], quota_remaining: 200 });
+        if (u.hostname === "export.arxiv.org") return reply(200, { "content-type": "application/atom+xml" }, `<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"><entry><id>http://arxiv.org/abs/2612.00001v1</id><published>2026-12-05T00:00:00Z</published><title>T</title><summary>s</summary></entry></feed>`);
+        throw new Error(`unexpected ${req.url}`);
+      },
+    },
+  });
+  try {
+    const ask = (source, days = 30) => f.engine.search(call({ source, query: "agents", days }));
+    const hn = await ask("hn");
+    assert.equal(hn.ok, true, hn.error);
+    assert.deepEqual(hn.window, { days: 30, applied: "provider" });
+    assert.equal(hn.results[0].date, "2026-12-01", "HN results carry a date");
+    assert.equal(hn.applied, undefined, "the internal marker is not part of the answer");
+
+    const gh = await ask("github");
+    assert.equal(new URL(f.calls.find((c) => c.url.includes("api.github.com")).url).searchParams.get("q"), "agents pushed:>=2006-11-09".replace("2006", "2026"));
+    assert.deepEqual(gh.window, { days: 30, applied: "provider" });
+
+    const so = await ask("stackoverflow", 7);
+    assert.equal(new URL(f.calls.find((c) => c.url.includes("stackexchange")).url).searchParams.get("fromdate"), String(secs(7)));
+    assert.deepEqual(so.window, { days: 7, applied: "provider" });
+
+    const ax = await ask("arxiv", 14);
+    const axUrl = new URL(f.calls.find((c) => c.url.includes("arxiv")).url);
+    assert.equal(axUrl.searchParams.get("search_query"), "all:agents AND submittedDate:[202611251200 TO 202612091200]");
+    assert.equal(axUrl.searchParams.get("sortBy"), "submittedDate");
+    assert.deepEqual(ax.window, { days: 14, applied: "provider" });
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("days: a source that cannot apply a window (packages, a user's source) says so instead of pretending; without days no window is mentioned", async () => {
+  const f = await fixture({
+    now: () => NOW,
+    extras: [{ id: "internal", name: "Internal", description: "d", url: "https://search.example.com/api?q={query}", private: true }],
+    routes: { "*": jsonReply({ objects: [{ package: { name: "left-pad", version: "1.0.0", date: "2020-01-01T00:00:00Z" }, downloads: { weekly: 5 } }] }) },
+  });
+  try {
+    const pkg = await f.engine.search(call({ source: "packages", query: "left pad", days: 30 }));
+    assert.deepEqual(pkg.window, { days: 30, applied: "not-supported" });
+    assert.equal(pkg.results.length, 1, "nothing is dropped on a window the source can't apply");
+    const mine = await f.engine.search(call({ source: "internal", query: "x", days: 30 }));
+    assert.deepEqual(mine.window, { days: 30, applied: "not-supported" });
+    const plain = await f.engine.search(call({ source: "packages", query: "left pad" }));
+    assert.equal(Object.hasOwn(plain, "window"), false);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("days: Reddit and X are filtered here on each result's published date (Exa has no date filter): nothing older comes back, 25 are asked for, an undated result is left out and said so", async () => {
+  const block = (title, url, published) => `Title: ${title}\nURL: ${url}${published ? `\nPublished: ${published}` : ""}\nText:\nbody of ${title}`;
+  const text = [block("Fresh", "https://www.reddit.com/r/x/comments/aaa111/fresh", "2026-12-05T10:00:00.000Z"), block("Old", "https://www.reddit.com/r/x/comments/bbb222/old", "2026-01-05T10:00:00.000Z"), block("Undated", "https://www.reddit.com/r/x/comments/ccc333/undated", "")].join("\n\n");
+  const f = await fixture({ now: () => NOW, routes: { "https://mcp.exa.ai/mcp": reply(200, { "content-type": "application/json" }, JSON.stringify({ result: { content: [{ type: "text", text }] } })) } });
+  try {
+    const r = await f.engine.search(call({ source: "reddit", query: "agents", days: 30 }));
+    assert.equal(r.ok, true, r.error);
+    assert.deepEqual(r.results.map((x) => x.title), ["Fresh"]);
+    assert.equal(r.results[0].date, "2026-12-05");
+    assert.deepEqual(r.window, { days: 30, applied: "filtered" });
+    assert.equal(r.status, "partial");
+    assert.match(r.note, /1 result had no published date/);
+    assert.equal(JSON.parse(f.calls[0].body).params.arguments.numResults, 25);
+    // without a window the ask stays 10 and nothing is filtered
+    const all = await f.engine.search(call({ source: "reddit", query: "agents" }));
+    assert.equal(all.results.length, 3);
+    assert.equal(JSON.parse(f.calls[1].body).params.arguments.numResults, 10);
+    // a window with everything older: empty is a success, not a failure
+    const none = await f.engine.search(call({ source: "reddit", query: "agents", days: 1 }));
+    assert.deepEqual([none.ok, none.results.length], [true, 0]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("days: must be a whole number from 1 to 365 (else refused before any request); it is part of the answer-cache key and of what the binding verifies", async () => {
+  const f = await fixture({ now: () => NOW, routes: { "*": jsonReply({ hits: [] }) } });
+  try {
+    for (const days of [0, 366, 1.5, "7", null, -3]) {
+      const r = await f.engine.search(call({ source: "hn", query: "agents", days }));
+      assert.deepEqual([r.ok, r.status], [false, "refused"], String(days));
+      assert.match(r.error, /days must be a whole number from 1 to 365/);
+    }
+    assert.equal(f.calls.length, 0);
+    await f.engine.search(call({ source: "hn", query: "agents", days: 7 }));
+    await f.engine.search(call({ source: "hn", query: "agents", days: 7 }));
+    assert.equal(f.calls.length, 1, "the same window is answered from the cache");
+    await f.engine.search(call({ source: "hn", query: "agents", days: 30 }));
+    await f.engine.search(call({ source: "hn", query: "agents" }));
+    assert.equal(f.calls.length, 3, "another window, or none, is another request");
+    const sent = f.binds.at(-1).b.raw;
+    assert.deepEqual(Object.keys(sent), ["source", "query"], "days is verified only when the model sent it");
+    assert.equal(f.binds.find((x) => x.b.raw.days === 7) !== undefined, true);
+  } finally {
+    await f.cleanup();
+  }
+});

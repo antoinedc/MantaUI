@@ -2,5 +2,5 @@
 import { exaSearch } from "../reach.mjs";
 
 export function createReddit(kit) {
-  return { id: "reddit", search: (query) => exaSearch(kit.hop, query, "reddit", { deadlineAt: kit.deadline() }) };
+  return { id: "reddit", search: (query, { days } = {}) => exaSearch(kit.hop, query, "reddit", { deadlineAt: kit.deadline(), days, now: kit.now }) };
 }

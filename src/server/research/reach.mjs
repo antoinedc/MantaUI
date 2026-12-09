@@ -27,6 +27,9 @@ export const RESERVED_HOSTS = Object.freeze(["r.jina.ai", "mcp.exa.ai", "s.jina.
 export const RESERVED_SENTENCE = "Use research_search, or a Reddit or X post address, instead";
 export const RATE_LIMIT_SENTENCE = "Exa's search limit was reached; use the built-in websearch with site: instead";
 export const UNREADABLE_SENTENCE = "X/Reddit didn't return readable content";
+const DAY_MS = 24 * 60 * 60 * 1000;
+const WINDOW_ASK = 25; // results asked of Exa when a window will cut them down
+const dayOf = (v) => (typeof v === "string" && /^\d{4}-\d{2}-\d{2}/.test(v) ? v.slice(0, 10) : "");
 const RESTRICTION_RE = /no results matched the site restriction/i; // what Exa says when it could not apply `site:`
 
 const EXA_LIMIT_RE =
@@ -103,16 +106,18 @@ export function exaSearchBody(query, platform, limit = 10) {
 }
 
 /**
- * Search one platform through Exa. `hop` is the guarded transport's single request. Returns `{ results, status?, note? }`: the in-scope results
- * `{ title, url, published, snippet }[]` (an out-of-scope result is dropped); when Exa could not apply the site restriction the answer is
- * `partial` with a note — never a filtered-down "no results". A response with no recognisable result is an error, never a "successful empty search".
+ * Search one platform through Exa. `hop` is the guarded transport's single request. Returns `{ results, status?, note?, applied? }`: the in-scope
+ * results `{ title, url, date, snippet }[]` (an out-of-scope result is dropped); when Exa could not apply the site restriction the answer is
+ * `partial` with a note — never a filtered-down "no results". A response with no recognisable result is an error, never a "successful empty
+ * search". Exa has no date filter in its free tool, so a window (`days`) is applied here on each result's published date: Exa is asked for more
+ * (`WINDOW_ASK`) and `limit` come back; a result with no date can't be placed in a window and is left out, said in the note.
  */
-export async function exaSearch(hop, query, platform, { deadlineAt, limit = 10 } = {}) {
+export async function exaSearch(hop, query, platform, { deadlineAt, limit = 10, days = 0, now = Date.now } = {}) {
   const res = await hop({
     url: EXA_ENDPOINT,
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
-    body: exaSearchBody(query, platform, limit),
+    body: exaSearchBody(query, platform, days ? Math.max(limit, WINDOW_ASK) : limit),
     deadlineAt,
     bytesLeft: 1024 * 1024,
   });
@@ -123,16 +128,29 @@ export async function exaSearch(hop, query, platform, { deadlineAt, limit = 10 }
   const items = parseExaText(text);
   const dropped = RESTRICTION_RE.test(text);
   if (items.length === 0 && !dropped) throw new ResearchError("Exa returned no recognisable results", "broken");
-  const results = items
-    .filter((it) => it.url && inScope(it.url, platform))
-    .slice(0, limit)
-    .map((it) => ({ title: it.title, url: it.url, published: it.published, snippet: it.text.replace(/\s+/g, " ").slice(0, 200) }));
+  const scoped = items.filter((it) => it.url && inScope(it.url, platform));
+  const notes = [];
   // Exa ignored `site:` (it says so, or gave only other sites): that is a coverage failure, never a quiet "no results"
-  if (dropped || results.length === 0) {
+  if (dropped || scoped.length === 0) {
     const host = SCOPES[platform].hosts[0];
-    return { results, status: "partial", note: `Exa couldn't limit this search to ${host}, so results from other sites were dropped and coverage is thin; try the built-in websearch with site:${host}` };
+    notes.push(`Exa couldn't limit this search to ${host}, so results from other sites were dropped and coverage is thin; try the built-in websearch with site:${host}`);
   }
-  return { results };
+  let kept = scoped;
+  if (days) {
+    const from = now() - days * DAY_MS;
+    let undated = 0;
+    kept = scoped.filter((it) => {
+      const at = Date.parse(it.published ?? "");
+      if (!Number.isFinite(at)) {
+        undated += 1;
+        return false;
+      }
+      return at >= from;
+    });
+    if (undated > 0) notes.push(`${undated} result${undated === 1 ? "" : "s"} had no published date, so ${undated === 1 ? "it" : "they"} could not be placed in the last ${days} days and ${undated === 1 ? "was" : "were"} left out`);
+  }
+  const results = kept.slice(0, limit).map((it) => ({ title: it.title, url: it.url, ...(dayOf(it.published) ? { date: dayOf(it.published) } : {}), snippet: it.text.replace(/\s+/g, " ").slice(0, 200) }));
+  return { results, ...(days ? { applied: "filtered" } : {}), ...(notes.length > 0 ? { status: "partial", note: notes.join(". ") } : {}) };
 }
 
 // ---- reading a post through Jina ----

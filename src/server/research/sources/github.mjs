@@ -2,7 +2,7 @@
 // unauthenticated code search) and belongs to the Architect's `skills` source (`skillFiles`), not to everyone's repository search.
 // The token goes to api.github.com only and no redirect is ever followed.
 import { ResearchError, BYTE_CAP, FETCH_DEADLINE_MS } from "../transport.mjs";
-import { collapse } from "./util.mjs";
+import { APPLIED, collapse, windowStart, ymd } from "./util.mjs";
 
 const GITHUB_API = "https://api.github.com/search/";
 const LIMIT = "GitHub's search limit was reached; wait a minute, or use the built-in websearch with site:github.com";
@@ -39,9 +39,12 @@ export function createGithub(kit) {
 
   return {
     id: "github",
-    async search(query) {
-      const repos = await get("repositories", `q=${encodeURIComponent(query)}&per_page=10`, await token());
+    async search(query, { days } = {}) {
+      // a window is `pushed:>=<day>`: repositories with a push inside it
+      const q = days ? `${query} pushed:>=${ymd(windowStart(kit.now(), days))}` : query;
+      const repos = await get("repositories", `q=${encodeURIComponent(q)}&per_page=10`, await token());
       return {
+        ...(days ? { applied: APPLIED.provider } : {}),
         results: repos.slice(0, 10).map((r) => ({
           title: r.full_name ?? null,
           url: r.html_url ?? null,
