@@ -4,10 +4,26 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CHECKS, judge, runProbe, formatReport, exitCodeOf, createProbeEngine } from "./probe.mjs";
+import { CHECKS, judge, runProbe, formatReport, exitCodeOf, createProbeEngine, probeChecks } from "./probe.mjs";
 import { BUILTIN_SOURCES } from "../../shared/researchSources.mjs";
 
 const search = { kind: "search", source: "hn", query: "q" };
+
+test("the opt-in probe checks one search, one transcript and one short clip, and flags fallback as degraded", async () => {
+  const calls = [];
+  const engine = {
+    search: async (args) => { calls.push(args); return { ok: true, route: "YouTube direct" }; },
+    fetch: async (args) => {
+      calls.push(args);
+      return args.question ? { ok: true, route: "Gemini", tokens: { prompt: 400, total: 420 } } : { ok: true, route: "TranscriptAPI" };
+    },
+  };
+  const results = await runProbe({ engine, checks: probeChecks(true), only: ["youtube"] });
+  assert.deepEqual(results.map((r) => r.verdict), ["degraded", "ok", "ok"]);
+  assert.deepEqual(calls.map((args) => Object.keys(args)), [["source", "query"], ["url"], ["url", "question", "endSeconds"]]);
+  assert.equal(calls[2].endSeconds, 30);
+  assert.match(results[2].detail, /400 prompt \/ 420 total tokens/);
+});
 
 test("every built-in source except the web has a check, and the two fragile reads are checked on their own", () => {
   const covered = new Set(CHECKS.filter((c) => c.kind === "search").map((c) => c.source));

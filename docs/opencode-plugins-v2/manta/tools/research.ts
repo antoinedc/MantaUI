@@ -24,6 +24,8 @@ function sourceText(res: any): string {
   return `${head}\n${PAGE_IS_DATA}\n\n${res.text}${res.note ? `\n\n${res.note}` : ""}`;
 }
 
+const routeLine = (res: any) => res.route ? `Route: ${res.route}${res.status === "partial" ? " (partial)" : ""}.\n` : "";
+
 // the "last N days" window, said back: how it was applied, or that this source can't apply one
 const WINDOW_HOW: Record<string, string> = {
   provider: "applied by the source",
@@ -47,7 +49,7 @@ function engagementText(r: any): string {
 function searchText(res: any): string {
   if (res.sourceId) return `${windowLine(res)}${sourceText(res)}`; // an extra source: its answer is stored as one source
   const list = Array.isArray(res.results) ? res.results : [];
-  if (list.length === 0) return `${windowLine(res)}No results from ${res.source}${res.status === "partial" ? " (partial: the search could not be run as asked)" : ""}.${res.note ? `\n\n${res.note}` : ""}`;
+  if (list.length === 0) return `${routeLine(res)}${windowLine(res)}No results from ${res.source}${res.status === "partial" ? " (partial: the search could not be run as asked)" : ""}.${res.note ? `\n\n${res.note}` : ""}`;
   const lines = list.map((r: any, i: number) => {
     const bits = [r.title ?? r.ref ?? "(untitled)"];
     if (r.url) bits.push(r.url);
@@ -57,7 +59,7 @@ function searchText(res: any): string {
     if (r.installs !== undefined && r.installs !== null) bits.push(`${r.installs} installs`);
     if (r.points !== undefined) bits.push(`${r.points} points, ${r.comments} comments`);
     const engagement = engagementText(r);
-    if (engagement) bits.push(engagement);
+    if (engagement || r.viewsText) bits.push(engagement || r.viewsText);
     if (r.stars !== undefined) bits.push(`${r.stars} stars`, `pushed ${r.pushed || "unknown"}`, r.license ?? "no licence listed");
     if (r.item) bits.push(`discussion: ${r.item}`);
     if (r.authors?.length) bits.push(r.authors.join(", "));
@@ -69,7 +71,7 @@ function searchText(res: any): string {
     return `${i + 1}. ${bits.join(" | ")}${extra ? `\n   ${extra}` : ""}`;
   });
   const note = res.note ? `\n\n${res.note}` : "";
-  return `${RESULTS_ARE_DATA}\n${windowLine(res)}Results from ${res.source}${res.status === "partial" ? " (partial)" : ""} (snippets are leads, not evidence: a result marked "stored as src_…" is already stored, so read or quote it with research_read(sourceId); read any other page with research_fetch before quoting it):\n${lines.join("\n")}${note}`;
+  return `${RESULTS_ARE_DATA}\n${routeLine(res)}${windowLine(res)}Results from ${res.source}${res.status === "partial" ? " (partial)" : ""} (snippets are leads, not evidence: a result marked "stored as src_…" is already stored, so read or quote it with research_read(sourceId); read any other page with research_fetch before quoting it):\n${lines.join("\n")}${note}`;
 }
 
 // a package: its version and publish date, licence, advisories and deprecation, then the newest versions (deps.dev), or the weekly downloads (npm search)
@@ -151,18 +153,25 @@ export const tools: ToolDef[] = [
       "A PDF (a paper) is read as text, up to 10 MiB; a scanned PDF with no text layer is refused. A github.com .../blob/... address is read as the raw file.",
       "The server stores the text and gives you a sourceId; quote only from sources you fetched.",
       "An X post address (/<user>/status/<id>) is read with its counts. A YouTube address (watch?v=, youtu.be/, shorts/) gives the video's transcript with [mm:ss] markers. Reddit can't be read from here: research_search with source reddit stores each post's text; read it with research_read(sourceId).",
+      "For a public YouTube video, optionally ask a question about a clip's audio or visuals. This sends the public video address and question to Gemini after privacy checks. The answer is a model description, not words from the creator. Omit the question to get captions instead.",
       "Returns the first 40 000 characters; read on with research_read.",
     ].join(" "),
-    input: input({ url: str("The page's https address.") }),
+    input: input({
+      url: str("The page's https address."),
+      question: { ...str("Public YouTube video only: what to look or listen for in the clip. No private material."), minLength: 1, maxLength: 2000 },
+      startSeconds: { type: "integer", minimum: 0, description: "With a video question, start of the clip in seconds. Default 0." },
+      endSeconds: { type: "integer", minimum: 1, description: "Exclusive end in seconds, up to 60 seconds after the start. Default: start plus 60 seconds." },
+    }, ["question", "startSeconds", "endSeconds"]),
     async execute(args, context) {
       let res: any;
       try {
-        res = await post("/api/research/fetch", context, { url: args.url });
+        const { url, question, startSeconds, endSeconds } = args;
+        res = await post("/api/research/fetch", context, { url, question, startSeconds, endSeconds });
       } catch (e: any) {
         return `Not fetched: ${e?.message ?? e}`;
       }
-      if (res?.ok === true && res.status === "empty") return `Nothing to read${res.title ? ` in "${res.title}"` : ""}: ${res.note ?? "it has no text"}`; // e.g. a video with no captions
-      return res?.ok === true ? sourceText(res) : `Not fetched${res?.status ? ` — ${res.status}` : ""}: ${res?.error ?? "the page was refused"}`;
+      if (res?.ok === true && res.status === "empty") return `${routeLine(res)}Nothing to read${res.title ? ` in "${res.title}"` : ""}: ${res.note ?? "it has no text"}`;
+      return res?.ok === true ? `${routeLine(res)}${sourceText(res)}` : `Not fetched${res?.status ? ` — ${res.status}` : ""}: ${res?.error ?? "the page was refused"}`;
     },
   },
   {

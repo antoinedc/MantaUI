@@ -127,6 +127,11 @@ test("refusals: a caller that is not an agent package, a job that is not running
     await refused("research_nope", {});
     await refused("research_fetch", sample.research_fetch, { status: "completed" }); // not the live call
     await refused("research_fetch", { url: "https://other.example/" }, { input: { url: "https://example.com/" } }); // what the tool posted differs from the running call
+    const clip = { url: "https://youtu.be/EZrCg0xJklc", question: "What is shown?", startSeconds: 30, endSeconds: 45 };
+    assert.equal((await f.engine.bindResearcher(call(f.w, "research_fetch", clip), "research_fetch")).childSessionID, "ses_c");
+    for (const [field, value] of Object.entries({ question: "What is said?", startSeconds: 31, endSeconds: 46 })) {
+      await refused("research_fetch", { ...clip, [field]: value }, { input: clip });
+    }
     // an unreadable jobs store refuses with a try-again sentence
     const b = call(f.w, "research_fetch", sample.research_fetch);
     f.w.jobs = null;

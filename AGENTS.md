@@ -4749,14 +4749,19 @@ page + profile line (slice 3) are separate.
     (`sourceText` → `sourceId`; the answer cache holds the text, never another session's ids). `research_fetch` of a Reddit address is `blocked` with no request.
   - **X is free routes only** (no paid X API; `X_BEARER_TOKEN` is deliberately not read): Exa finds posts, `research/fxtwitter.mjs` adds counts + date
     (≤8 lookups per search, 4 at a time; a failed lookup → `partial`) and reads a single post (Jina is the fallback). A window is applied after the lookups.
-  - **YouTube**: InnerTube WEB `search`, ANDROID `player` → caption track → timed-text XML (`sources/youtube.mjs`; the client names are ONE constant
-    `INNERTUBE`, the caption address must be YouTube's own and is kept byte for byte: it is signed). **YouTube decides per video whether the box is a bot:
-    on 2026-12-09 only the most popular video answered, every ordinary one was `LOGIN_REQUIRED` → `blocked`.** Polymarket (Gamma + CLOB) and Bluesky
-    (`api.bsky.app`; `public.api.bsky.app` answers 403) are keyless. All three are on by default and in `BASE_SOURCE_IDS` (a user can't take the id).
+  - **YouTube** (`sources/youtube.mjs`): search and timestamped captions prefer TranscriptAPI (one credit per successful request), with the box's shared
+    `TRANSCRIPT_API_KEY` from the existing server-side secrets store. Without it, or if the provider fails, the answer names the direct InnerTube fallback
+    and why it was used. YouTube direct may block caption reads from the box. A confirmed no-captions answer is `empty`, not a fallback trigger.
+    `research_fetch` optionally takes `question`, `startSeconds` and `endSeconds` for a public video; it defaults to a 60-second clip and never requests
+    a longer one. The question and URL pass the outside-query check before Gemini is called using the shared `GOOGLE_AI_STUDIO_API_KEY`. Its stored answer
+    is labelled as a model description, not a transcript. Polymarket (Gamma + CLOB) and Bluesky (`api.bsky.app`) are keyless. All three sources are on by
+    default and in `BASE_SOURCE_IDS` (a user can't take the id).
   - **A user source whose id a built-in later takes is renamed `<id>-mine`** on read and persisted at boot (`researchSources.mjs` `renameClashes`), with a notice.
   - **Probe**: `node scripts/research/probe-sources.mjs [--json] [--only a,b]` (`research/probe.mjs`) runs one generic query per source through the real
     transport and prints a verdict per source (`ok`, `expected` = blocked by design, `degraded`, `empty`, `broken`); exit 1 when any needs attention. Run it
     before a release and weekly; a source that turned `blocked` / `failed` is the signal that an unofficial route moved.
+    `node scripts/research/probe-sources.mjs --hosted-youtube --only youtube` explicitly opts into one hosted search, one transcript (at most two credits
+    total), and a 30-second Gemini request (reports actual token counts when supplied). The default probe does not use either credential.
 - **The page and the profile line (slice 3, renderer).** Settings → **Research sources** (section `research`, AGENT group, right after Knowledge, wide) is
   `src/renderer/settings/ResearchSourcesCard.tsx` + `ResearchSourceDialog.tsx` over the pure `researchSourcesView.ts`; design `docs/screens/research/`
   (sources.html, decisions.md). It reads `research:sources-list` and every change (switch, ↑/↓, Add, Edit, Remove) sends the WHOLE ordered list through
