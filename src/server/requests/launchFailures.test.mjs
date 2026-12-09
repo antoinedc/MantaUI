@@ -206,6 +206,15 @@ test("an operation settled as never started by reconcile replays that, and a ret
   assert.deepEqual(w.operations().map((o) => o.status), ["started"]);
 });
 
+// A launch whose child prompt failed ambiguously: the operation is bound to a job but unconfirmed.
+async function unconfirmedLaunch(t) {
+  const w = await world(t);
+  w.hooks.sendChildPrompt = async () => { throw new Error("socket hang up"); };
+  const res = await w.dispatch("call-1", w.startJob());
+  assert.equal(res.code, "START_UNKNOWN", JSON.stringify(res));
+  return { w, res, job: w.jobs()[0] };
+}
+
 test("work that was bound and later pruned with its child deleted ends as 'ran, outcome not recorded': never 'never started', never replayed", async (t) => {
   const w = await world(t);
   w.hooks.sendChildPrompt = async () => { throw new Error("socket hang up"); };
@@ -236,11 +245,7 @@ test("work that was bound and later pruned with its child deleted ends as 'ran, 
 });
 
 test("bound work whose job record is gone stays unconfirmed while its session still exists, and closes once the session is proven gone", async (t) => {
-  const w = await world(t);
-  w.hooks.sendChildPrompt = async () => { throw new Error("socket hang up"); };
-  const res = await w.dispatch("call-1", w.startJob());
-  assert.equal(res.code, "START_UNKNOWN", JSON.stringify(res));
-  const [job] = w.jobs();
+  const { w, job } = await unconfirmedLaunch(t);
   await w.deps.save([]);
   await w.delivery.reconcile({ launch: {} });
   assert.deepEqual(w.operations().map((o) => o.status), ["unknown"], "the session exists: nothing proves the work ended");
@@ -263,11 +268,8 @@ test("a job whose end was only half recorded (its end-of-job record threw) and w
 });
 
 test("bound work that is still in the job store is left to the job's own end, even when its session is gone", async (t) => {
-  const w = await world(t);
-  w.hooks.sendChildPrompt = async () => { throw new Error("socket hang up"); };
-  const res = await w.dispatch("call-1", w.startJob());
-  assert.equal(res.code, "START_UNKNOWN", JSON.stringify(res));
-  w.sessions.delete(w.jobs()[0].childSessionID);
+  const { w, job } = await unconfirmedLaunch(t);
+  w.sessions.delete(job.childSessionID);
   await w.delivery.reconcile({ launch: {} });
   assert.deepEqual(w.operations().map((o) => o.status), ["unknown"]);
 });
