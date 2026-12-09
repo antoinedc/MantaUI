@@ -14,7 +14,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { AlertCircle, ChevronRight, ExternalLink, RefreshCw } from "lucide-react";
-import type { AgentInfo, FleetTask, ProjectSummaryRefreshResult } from "../../shared/types";
+import type { AgentInfo, FleetBudgetPause, FleetProjectWork, FleetTask, ProjectSummaryRefreshResult } from "../../shared/types";
 import { AgentBadge } from "../AgentBadge";
 import { IconButton } from "../IconButton";
 import { SessionDot } from "../SessionRow";
@@ -22,7 +22,8 @@ import { relativeAgo } from "../jobProgress";
 import { fallbackAgentName, projectFactualLine, runningFor, UNREACHABLE_TITLE, updatedLabel, type DecisionsCard as DecisionsCardView, type ProjectsOverviewView } from "./fleetView";
 import { FleetOutcome } from "./FleetOutcome";
 import { usableSummary, type Outcome } from "./fleetOutcomes";
-import { trackerCounts } from "./trackerView";
+import { ChangeBudgetLink } from "../BackgroundStatusLine";
+import { budgetLine, idleBecausePaused, noOpenWorkItems, workItemParts, workItemRows, workPartsText, type WorkContext } from "./trackerView";
 
 type Section = ProjectsOverviewView["sections"][number];
 type WorkingAgent = Section["working"][number];
@@ -47,11 +48,18 @@ export type ProjectsViewProps = {
    * can't do it, so no icon is drawn.
    */
   onRefreshSummary?: (slug: string) => Promise<ProjectSummaryRefreshResult>;
+  /** The background budget's pause, said once at the top (null / absent: nothing is paused, or this box doesn't say). */
+  budget?: FleetBudgetPause | null;
+  /** The box's running-task cap, and whether every slot is taken (the waiting work items then wait for a free one). */
+  full?: boolean;
+  cap?: number;
+  /** The work items couldn't be read just now: their counts are left out and one line says so. */
+  workItemsUnreadable?: boolean;
 };
 
-/** One project's status: always words, never colour alone. A decision is the solid red label. */
-function Status({ waiting }: { waiting: boolean }) {
-  if (waiting) {
+/** One project's status: always words, never colour alone. A decision is the solid red label; "In progress" only while a task runs; open work with nothing running is "Waiting to start". */
+function Status({ status }: { status: Section["status"] }) {
+  if (status === "waiting") {
     return (
       <span data-testid="fleet-project-status" className="inline-flex min-h-6 items-center gap-[6px] whitespace-nowrap rounded-xs bg-danger px-2 py-[2px] text-meta font-semibold text-on-accent">
         <AlertCircle size={13} aria-hidden="true" className="shrink-0" />
@@ -59,36 +67,107 @@ function Status({ waiting }: { waiting: boolean }) {
       </span>
     );
   }
+  const running = status === "in-progress";
   return (
-    <span data-testid="fleet-project-status" className="inline-flex min-h-6 items-center gap-[6px] whitespace-nowrap text-label font-medium text-text">
-      <SessionDot status="run" />
-      In progress
+    <span data-testid="fleet-project-status" title={running ? undefined : "Open work items are waiting; no task is running"} className="inline-flex min-h-6 items-center gap-[6px] whitespace-nowrap text-label font-medium text-text">
+      <SessionDot status={running ? "run" : "halted"} />
+      {running ? "In progress" : "Waiting to start"}
     </span>
   );
 }
 
-/**
- * "In the tracker: 2 in progress · 4 to do" (docs/screens/tracker/design.md §1): only the parts that are not zero, nothing at all with none or
- * no read. The numbers are tabular figures; "in progress" is the word the status above already uses. A Quiet row carries it as a second line.
- */
-function TrackerCounts({ items, tight = false }: { items: Parameters<typeof trackerCounts>[0]; tight?: boolean }) {
-  const c = trackerCounts(items);
-  if (!c) return null;
-  const num = (n: number) => <span className="font-medium tabular-nums text-text">{n}</span>;
+/** The line at the top while background work is paused: said once for the whole box, with the Settings wording and the link to its card. */
+function BudgetLine({ budget, now }: { budget: FleetBudgetPause; now: number }) {
+  const line = budgetLine(budget, now);
+  if (!line) return null;
   return (
-    <p data-testid="fleet-tracker-counts" className={`m-0 ${tight ? "mt-[2px]" : "mt-2"} text-meta leading-[1.45] text-text-muted`}>
-      In the tracker:{" "}
-      {c.inProgress > 0 && (
-        <>
-          {num(c.inProgress)} in progress
-        </>
-      )}
-      {c.inProgress > 0 && c.toDo > 0 && " · "}
-      {c.toDo > 0 && (
-        <>
-          {num(c.toDo)} to do
-        </>
-      )}
+    <div role="status" data-testid="fleet-budget-line" className="mb-5 flex flex-wrap items-baseline gap-x-3 gap-y-1 rounded-md bg-warn-bg px-[14px] py-[10px] text-label leading-[1.45] text-text">
+      <span className="self-center"><SessionDot status="halted" /></span>
+      <span className="min-w-0 flex-[1_1_30ch]">
+        <span className="font-semibold">{line.lead}</span> {line.text}
+      </span>
+      <ChangeBudgetLink />
+    </div>
+  );
+}
+
+/**
+ * "Work items" of a project: ONE line of what is true now (zero parts left out), which opens (a native <details>) to one sentence per state:
+ * why it waits, until when, who acts. A project that has had work items and has none open says so. The words are trackerView's.
+ */
+function WorkItems({ slug, work, ctx, nothingRunning }: { slug: string; work: FleetProjectWork | undefined; ctx: WorkContext; nothingRunning: boolean }) {
+  const id = `fleet-work-${slug}`;
+  if (noOpenWorkItems(work)) {
+    return (
+      <div data-testid="fleet-work-items" className="mt-4">
+        <h3 id={id} className="m-0 mb-1 text-meta font-medium text-text-muted">
+          Work items
+        </h3>
+        <p data-testid="fleet-work-none" className="m-0 flex items-center gap-2 text-label text-text-muted">
+          <SessionDot status="ok" />
+          No open work items.
+        </p>
+      </div>
+    );
+  }
+  const parts = workItemParts(work, { nothingRunning });
+  if (parts.length === 0) return null;
+  return (
+    <div data-testid="fleet-work-items" className="mt-4">
+      <h3 id={id} className="m-0 mb-1 text-meta font-medium text-text-muted">
+        Work items
+      </h3>
+      <details data-testid="fleet-work-details" className="group">
+        <summary
+          aria-describedby={id}
+          className="-mx-[6px] flex min-h-7 cursor-pointer list-none flex-wrap items-center gap-x-3 gap-y-1 rounded-sm px-[6px] py-[2px] text-label leading-[1.4] text-text hover:bg-fill-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden"
+        >
+          <span className="sr-only">{workPartsText(parts)}. Show what each means.</span>
+          <span aria-hidden="true" data-testid="fleet-work-line" className="contents">
+            {parts.map((p) => (
+              <span key={`${p.dot}:${p.word}`} className="inline-flex items-center gap-[6px] whitespace-nowrap">
+                <SessionDot status={p.dot} />
+                {p.n != null && <b className="font-semibold tabular-nums text-text">{p.n}</b>}
+                {p.word}
+              </span>
+            ))}
+          </span>
+          <ChevronRight size={10} aria-hidden="true" className="-ml-1 shrink-0 text-text-muted transition-transform group-open:rotate-90 motion-reduce:transition-none" />
+        </summary>
+        <div role="list" className="mt-[6px] rounded-md bg-fill px-[14px] py-1">
+          {workItemRows(work, ctx).map((r) => (
+            <div key={r.title} role="listitem" data-testid="fleet-work-row" className="grid grid-cols-[12px_minmax(0,1fr)] items-start gap-x-[10px] gap-y-[2px] py-[9px] text-label leading-[1.45] [&+&]:border-t [&+&]:border-border-subtle">
+              <span className="mt-[6px]">
+                <SessionDot status={r.dot} />
+              </span>
+              <span className="whitespace-nowrap font-semibold text-text">
+                {r.title} · <span className="tabular-nums">{r.n}</span>
+              </span>
+              <span className="col-start-2 text-text-muted [text-wrap:pretty]">
+                {r.text}
+                {r.ids && <span className="mt-[2px] block text-meta tabular-nums text-text-faint">{r.ids}</span>}
+              </span>
+            </div>
+          ))}
+        </div>
+      </details>
+    </div>
+  );
+}
+
+/** A Quiet row's second line: "Work items: 3 to do · 2 waiting" (nothing at all with none). */
+function QuietWork({ work }: { work: FleetProjectWork | undefined }) {
+  const parts = workItemParts(work, { nothingRunning: false });
+  if (parts.length === 0) return null;
+  return (
+    <p data-testid="fleet-quiet-work" className="m-0 mt-[2px] text-meta leading-[1.45] text-text-muted">
+      Work items:{" "}
+      {parts.map((p, i) => (
+        <span key={`${p.dot}:${p.word}`}>
+          {i > 0 && " · "}
+          <span className="font-medium tabular-nums text-text">{p.n}</span> {p.word}
+        </span>
+      ))}
     </p>
   );
 }
@@ -370,9 +449,25 @@ export function ProjectsView(props: ProjectsViewProps) {
     const section = [...document.querySelectorAll<HTMLElement>('[data-testid="fleet-project"]')].find((el) => el.dataset.project === slug);
     section?.querySelector<HTMLElement>('button[aria-label="Refresh summary"]:not(:disabled)')?.focus();
   }, [pending]);
+  const workCtx: WorkContext = { budget: props.budget ?? null, full: props.full === true, cap: props.cap ?? 0, now };
+  // the reason a project has nobody working comes first: the box-wide pause of background work, else the decision it waits on
+  const idleEmptyText = (s: Section) => {
+    const why = idleBecausePaused(s.project?.items?.work, workCtx);
+    if (why) return `Nobody is working on ${s.name} right now — ${why}`;
+    return s.status === "waiting" ? `Nobody is working on ${s.name} right now — it’s waiting on your decision.` : `Nobody is working on ${s.name} right now.`;
+  };
   const working = { now, offline: props.offline, infoOf: props.infoOf, canOpen: props.canOpen, busyId: props.busyId, onDetails: props.onDetails, onOpen: props.onOpen };
   return (
     <>
+      {props.budget && <BudgetLine budget={props.budget} now={now} />}
+      {props.workItemsUnreadable && (
+        <div role="status" data-testid="fleet-work-unreadable" className="mb-5 flex items-baseline gap-x-3 rounded-md bg-fill px-[14px] py-[10px] text-label leading-[1.45] text-text">
+          <span className="self-center">
+            <SessionDot status="default" />
+          </span>
+          <span>Couldn’t read work items just now, so their counts are left out until the next refresh.</span>
+        </div>
+      )}
       {props.decisions && <DecisionsCard card={props.decisions} onOpenNeeds={onOpenNeeds} />}
 
       {overview.empty ? (
@@ -391,7 +486,7 @@ export function ProjectsView(props: ProjectsViewProps) {
                   <h2 id={id} className={heading}>
                     {s.name}
                   </h2>
-                  <Status waiting={s.status === "waiting"} />
+                  <Status status={s.status} />
                   {(updated || onRefreshSummary) && (
                     <span className="ml-auto inline-flex items-center gap-1">
                       {updated && (
@@ -411,7 +506,7 @@ export function ProjectsView(props: ProjectsViewProps) {
                 <div data-testid="fleet-body" className="grid grid-cols-1 gap-x-12 gap-y-3 [@container(min-width:720px)]:grid-cols-2">
                   <div className="min-w-0">
                     <SummaryBlock section={s} now={now} outcome={props.outcomes.get(s.slug) ?? null} moreOpen={openMore.has(s.slug)} onMoreToggle={(open) => setMore(s.slug, open)} />
-                    <TrackerCounts items={s.project?.items} />
+                    <WorkItems slug={s.slug} work={s.project?.items?.work} ctx={workCtx} nothingRunning={!props.budget} />
                   </div>
                   <div data-testid="fleet-side" className="min-w-0 [container-type:inline-size]">
                     {s.decision && <DecisionCard decision={s.decision} now={now} onOpenNeeds={onOpenNeeds} />}
@@ -428,7 +523,7 @@ export function ProjectsView(props: ProjectsViewProps) {
                     )}
                     <Working
                       working={s.working}
-                      emptyText={s.status === "waiting" ? `Nobody is working on ${s.name} right now — it’s waiting on your decision.` : `Nobody is working on ${s.name} right now.`}
+                      emptyText={idleEmptyText(s)}
                       {...working}
                     />
                   </div>
@@ -465,7 +560,7 @@ export function ProjectsView(props: ProjectsViewProps) {
                 <span className="break-words text-body font-semibold text-text">{r.name}</span>
                 <span className="min-w-0">
                   <span className="text-label leading-[1.45] text-text-muted">{r.text}</span>
-                  <TrackerCounts items={r.items} tight />
+                  <QuietWork work={r.items?.work} />
                 </span>
                 {r.at != null && <span className="whitespace-nowrap text-meta text-text-muted">{relativeAgo(now - r.at)}</span>}
               </li>

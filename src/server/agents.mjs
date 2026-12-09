@@ -1302,12 +1302,12 @@ export function createAgentsEngine({
   successorOf = () => null, // (sessionId) → the session that replaced it after a context handoff (the handoff engine's own link); a continued conversation is one entry
   checkupSummaries = null, // short summaries of the week's conversations (checkupSummaries.mjs): `section()` feeds the check-up's fact sheet (team.conversations); `screen(text)` is the privacy check a project description passes before it goes into the sheet
   projectOverview = null, // async (projectSlug) → the knowledge layer's `## Briefing` of the project (what the project is), "" when it has none: the check-up's project descriptions
-  backgroundGate = null, // the background budget: `check({workType, model})` → { ok, reason } — agent-only work the tracker starts waits when it says no
+  backgroundGate = null, // the background budget: `check({workType, model})` → { ok, reason } — agent-only work the tracker starts waits when it says no; `status()` is the pause the Fleet page says once
   postPrompt = null, // (args) → Promise: writes a message into a chat through the handoff admission seam (a chat a handoff replaced is followed to its successor)
   trackerStillWanted = null, // (spec) → boolean | Promise<boolean>: is the tracker launch still wanted (its item open, its label round open, its claim live): asked after the user's approval, before the task is admitted
   trackerMantaTurn = null, // (messageId) → { project, itemId, labelId, round } | null: the tracker's own question to Manta that a lead's turn answers
   trackerLink = null, // ({ item, project, jobId, requestId }) → Promise: links a handoff that names an item to it (the tracker's `linkWork`); never part of the launch
-  trackerFleetView = null, // () → the tracker's Fleet read ({ projects, itemOfJob, waits }); throws when its store can't be read (the page then leaves the tracker out)
+  trackerFleetView = null, // ({ runningJobIds }) → the tracker's Fleet read ({ projects, itemOfJob, waits }); throws when its store can't be read (the page then leaves the tracker out)
   trackerAgentLine = null, // (slug) → { sort, chase, handle } | null: what an agent does in the tracker, per project (slugs)
   trackerTakeNotes = null, // (project | null) → the one-line notes waiting for a chat of that project, as one block, or null
   isUserAuthored = null, // (messageID, {sessionID}) → boolean | Promise<boolean>: the prompt-origin record says a person typed this message (the tracker's "you" caller)
@@ -6880,13 +6880,32 @@ export function createAgentsEngine({
    * The work tracker's read for the pages (counts per project, the item a running task is for, what it asks the user). `null` when there is no
    * tracker or its store can't be read: the pages then draw nothing of it, and never a count of zero that isn't known.
    */
-  function readTrackerView() {
-    if (typeof trackerFleetView !== "function") return null;
+  function readTracker(opts) {
+    if (typeof trackerFleetView !== "function") return { view: null, failed: false };
     try {
-      return trackerFleetView();
+      return { view: trackerFleetView(opts), failed: false };
     } catch (e) {
       log.warn?.(`[agents] couldn't read the tracker: ${e?.message ?? e}`);
-      return null;
+      return { view: null, failed: true };
+    }
+  }
+  const readTrackerView = (opts) => readTracker(opts).view;
+
+  /**
+   * The background budget's one answer for the pages: the first refusal that holds back continuous background work (a plan's, else the
+   * API-key one), with what its sentence quotes. `null`: nothing is paused. `undefined`: this box has no budget, or couldn't read it (said in
+   * the log); the page then says nothing about it.
+   */
+  async function readBudgetPause() {
+    if (typeof backgroundGate?.status !== "function") return undefined;
+    try {
+      const status = await backgroundGate.status();
+      const plan = (status?.plans ?? []).find((p) => p?.paused) ?? null;
+      const paused = plan?.paused ?? status?.payg?.paused ?? null;
+      return paused ? { paused, plan, dailyCapUsd: status.dailyCapUsd } : null;
+    } catch (e) {
+      log.warn?.(`[agents] couldn't read the background budget: ${e?.message ?? e}`);
+      return undefined;
     }
   }
 
@@ -7025,7 +7044,7 @@ export function createAgentsEngine({
     }
     for (const job of rounds) if (isOpenDecision(job, reviewed)) noteDecision(projectByJob.get(job.id));
     // the tracker: an item waiting on the user's OK makes its project a decision project; a project with items is listed (Quiet when nothing else is going on)
-    const tracked = readTrackerView();
+    const { view: tracked, failed: trackerFailed } = readTracker({ runningJobIds: new Set(rounds.filter((j) => j.status === "running").map((j) => j.id)) });
     const itemProjects = new Map();
     for (const w of tracked?.waits ?? []) if (w.project) noteDecision({ slug: w.project, name: names.get(w.project) ?? w.project });
     for (const [slug, c] of Object.entries(tracked?.projects ?? {})) if (c.open + c.active > 0) itemProjects.set(slug, names.get(slug) ?? slug);
@@ -7057,7 +7076,7 @@ export function createAgentsEngine({
     const scheduledProjects = new Map(Object.entries(scheduled).map(([slug, e]) => [slug, e.name]));
     const projects = shapeFleetProjects({ ...input, running: shaped.running, decisionProjects, scheduledProjects, itemProjects, summaryOf: (slug) => summaries[slug] ?? null });
     if (tracked) {
-      for (const p of projects) if (tracked.projects[p.slug] && tracked.projects[p.slug].open + tracked.projects[p.slug].active > 0) p.items = tracked.projects[p.slug];
+      for (const p of projects) if (tracked.projects[p.slug]) p.items = tracked.projects[p.slug];
       // a running row serves the item its task was started for (the dispatcher's launch) or was handed over for (a handoff that named it)
       shaped.running = shaped.running.map((row) => {
         const item = tracked.itemOfJob[row.jobId] ?? tracked.itemOfJob[row.rootJobId] ?? null;
@@ -7065,7 +7084,9 @@ export function createAgentsEngine({
       });
     }
     // `summaryRefresh`: this box can rewrite one project's summary on request, so the page may offer the refresh icon (an older box has no such key)
-    return { ...shaped, projects, ...(typeof projectSummaries?.refresh === "function" ? { summaryRefresh: true } : {}) };
+    // the background budget is read once for the page (`budget`: the pause it is under, or null); a tracker that couldn't be read is said, never drawn as zeros
+    const budget = await readBudgetPause();
+    return { ...shaped, projects, ...(typeof projectSummaries?.refresh === "function" ? { summaryRefresh: true } : {}), ...(budget !== undefined ? { budget } : {}), ...(trackerFailed ? { workItemsUnreadable: true } : {}) };
   }
 
   /**

@@ -1,7 +1,7 @@
 // ===== Fleet → Projects overview — the pure builder (docs/superpowers/specs/2026-11-29-fleet-projects-overview.md §5 FR-005) =====
 //
 // ONE function decides everything the page and the box's summary writer must agree on: which projects have a section, their status
-// (Waiting on you / In progress — from facts, never a model), what "Working now" lists, the decision card, the question line, the Quiet
+// (Waiting on you / In progress / Waiting to start — from facts, never a model), what "Working now" lists, the decision card, the question line, the Quiet
 // lines, and the header counts. The renderer builds the page from it; the box's writer (src/server/projectSummaries.mjs) reads the same
 // answer to know which projects to summarise, so the two can never disagree. No DOM, no I/O.
 //
@@ -17,7 +17,7 @@
 /** @typedef {{ title: string, who: string, at: number, more: number, ask: "decision" | "ok" }} DecisionCard */
 /** @typedef {{ key: string, text: string, startedAt: number | null, task: FleetTask }} WorkingLine */
 /** @typedef {{ agentSlug: string, name: string, lines: WorkingLine[] }} WorkingAgent */
-/** @typedef {{ slug: string, name: string, status: "waiting" | "in-progress", running: FleetTask[], working: WorkingAgent[], decision: DecisionCard | null, question: { text: string } | null, project: FleetProject | null, summary: import("./types").FleetProjectSummary | null, finishedToday: number }} ProjectSection */
+/** @typedef {{ slug: string, name: string, status: "waiting" | "in-progress" | "waiting-to-start", running: FleetTask[], working: WorkingAgent[], decision: DecisionCard | null, question: { text: string } | null, project: FleetProject | null, summary: import("./types").FleetProjectSummary | null, finishedToday: number }} ProjectSection */
 /** @typedef {{ slug: string, name: string, kind: "paused" | "summary" | "ended" | "none", text: string, at: number | null, sortAt: number | null, items: import("./types").FleetProjectItems | null }} QuietLine */
 /** @typedef {{ sections: ProjectSection[], unassigned: { working: WorkingAgent[], running: FleetTask[] } | null, loose: DecisionCard | null, quiet: QuietLine[], counts: { projects: number, agents: number, tasks: number }, header: string, anyDecision: boolean, empty: boolean }} ProjectsOverview */
 
@@ -138,7 +138,8 @@ export function buildProjectsOverview({ tasks, needs, agentName }) {
       sections.push({
         slug,
         name: nameOf(slug),
-        status: decisionList.length > 0 ? "waiting" : "in-progress",
+        // from facts: a decision wins; "In progress" only while a task runs in the project; open work items with nothing running are waiting to start
+        status: decisionList.length > 0 ? "waiting" : running.length > 0 ? "in-progress" : "waiting-to-start",
         running,
         working: workingOf(running, summary?.phrases, agentName),
         decision: cardOf(decisionList),
@@ -169,7 +170,7 @@ export function buildProjectsOverview({ tasks, needs, agentName }) {
     else if (ended) quiet.push({ slug, name: nameOf(slug), kind: "ended", ...ended, sortAt: ended.at, items });
     else quiet.push({ slug, name: nameOf(slug), kind: "none", text: project?.scheduled ? "Scheduled work is set up for this project." : "Nothing is running.", at: null, sortAt: null, items });
   }
-  const rank = { waiting: 0, "in-progress": 1 };
+  const rank = { waiting: 0, "in-progress": 1, "waiting-to-start": 2 };
   sections.sort((a, b) => rank[a.status] - rank[b.status] || b.running.length - a.running.length || byNameThen(a.name, b.name));
   quiet.sort((a, b) => (b.sortAt ?? -Infinity) - (a.sortAt ?? -Infinity) || byNameThen(a.name, b.name));
 

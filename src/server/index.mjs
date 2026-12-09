@@ -2665,7 +2665,7 @@ const agentsEngine = createAgentsEngine({
   backgroundGate: backgroundBudget, // agent-only work the tracker starts waits when the background budget says no
   trackerLink: (link) => trackerEngine.linkWork(link), // a handoff that names an item is linked to it (the engine is built further down)
   postPrompt: (args) => handoffEngine.admitPrompt(args), // the tracker's question to Manta goes through the same admission as every message into a chat
-  trackerFleetView: () => trackerEngine.fleetView(), // Fleet and Needs you read what the tracker holds (the engine is built further down)
+  trackerFleetView: (opts) => trackerEngine.fleetView(opts), // Fleet and Needs you read what the tracker holds (the engine is built further down)
   trackerAgentLine: (slug) => trackerEngine.agentLine(slug), // the agent page's one line
   trackerTakeNotes: (project) => trackerEngine.takeNotes(project), // the one-line notes Manta says in the project's next chat reply
   trackerStillWanted: (spec) => trackerEngine.stillWanted(spec), // after an approval: is the tracker launch still wanted

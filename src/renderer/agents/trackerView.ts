@@ -3,14 +3,118 @@
 // Pure: every sentence the four tracker pieces draw is made here, so the wording is in one place and testable. The screens never show the
 // words label, duty, workflow, category or config: the box's markers appear as "items marked “X”", and what an agent does as plain sentences.
 
-import type { AgentTrackerLine, FleetProjectItems, FleetTask, NeedsYouItemWait } from "../../shared/types";
+import type { AgentTrackerLine, FleetBudgetPause, FleetProjectWork, FleetTask, NeedsYouItemWait } from "../../shared/types";
+import { formatResumes, pausedCopy } from "../backgroundWorkFormat";
 
-/** The counts line of a project ("In the tracker: 2 in progress · 4 to do"): only the parts that are not zero; null when there is nothing to say. */
-export function trackerCounts(items: FleetProjectItems | null | undefined): { inProgress: number; toDo: number } | null {
-  if (!items) return null;
-  const inProgress = Math.max(0, Math.floor(Number(items.active) || 0));
-  const toDo = Math.max(0, Math.floor(Number(items.open) || 0));
-  return inProgress > 0 || toDo > 0 ? { inProgress, toDo } : null;
+// ---- the work items of a project (docs/screens/fleet-tracker-counts/) ----
+
+export type WorkDot = "run" | "halted" | "ok" | "idle" | "default" | "att";
+/** One part of the counts line. `n` is null for "Nothing running", which is a state and has no number. */
+export type WorkPart = { dot: WorkDot; n: number | null; word: string };
+/** One row of the opened details: what the state is, how many, and the one sentence that says why, until when and who acts. */
+export type WorkRow = { dot: WorkDot; title: string; n: number; text: string; ids: string | null };
+/** What the sentences need beyond the counts: the box's pause (from the Fleet read) and whether its task slots are all taken. */
+export type WorkContext = { budget: FleetBudgetPause | null | undefined; full: boolean; cap: number; now: number };
+
+const sum = (list: ReadonlyArray<{ count: number }>) => list.reduce((n, x) => n + x.count, 0);
+const count = (n: unknown): number => Math.max(0, Math.floor(Number(n) || 0));
+const capital = (text: string) => (text ? text[0].toUpperCase() + text.slice(1) : text);
+
+/** Open items that are not waiting on the user: what "Nothing running" is about. */
+const openOf = (w: FleetProjectWork) => count(w.running) + count(w.waiting) + sum(w.manta) + count(w.noNext) + count(w.toDo);
+
+/**
+ * The counts line of a project, from facts: running · waiting · the project's own markers for Manta's steps · no next step · to do. A part with
+ * zero is left out. One exception: "Nothing running" says so when items are open and nothing runs (`nothingRunning`: false while background work
+ * is paused, and on a Quiet row, where the line at the top of the page or the row itself already says it). Items waiting on the user are said by the decision card and the opened details; they
+ * are a part of the line only when they are all there is.
+ */
+export function workItemParts(work: FleetProjectWork | null | undefined, { nothingRunning }: { nothingRunning: boolean }): WorkPart[] {
+  if (!work) return [];
+  const parts: WorkPart[] = [];
+  if (count(work.running) > 0) parts.push({ dot: "run", n: count(work.running), word: "running" });
+  else if (openOf(work) > 0 && nothingRunning) parts.push({ dot: "default", n: null, word: "Nothing running" });
+  if (count(work.waiting) > 0) parts.push({ dot: "halted", n: count(work.waiting), word: "waiting" });
+  for (const m of work.manta ?? []) if (count(m.count) > 0) parts.push({ dot: "ok", n: count(m.count), word: m.label });
+  if (count(work.noNext) > 0) parts.push({ dot: "idle", n: count(work.noNext), word: "no next step" });
+  if (count(work.toDo) > 0) parts.push({ dot: "default", n: count(work.toDo), word: "to do" });
+  if (parts.length === 0 && count(work.you) > 0) parts.push({ dot: "att", n: count(work.you), word: "waiting on you" });
+  return parts;
+}
+
+/** The line as one sentence for a screen reader and a tooltip: "2 running, 1 waiting". */
+export const workPartsText = (parts: ReadonlyArray<WorkPart>): string => parts.map((p) => (p.n == null ? p.word : `${p.n} ${p.word}`)).join(", ");
+
+/** The project has had work items and none is open now: "No open work items". */
+export const noOpenWorkItems = (work: FleetProjectWork | null | undefined): boolean => !!work && openOf(work) === 0 && count(work.you) === 0;
+
+const marksText = (marks: ReadonlyArray<{ label: string; count: number }>) => marks.map((m) => `${m.count} marked “${m.label}”`).join(", ");
+/** "#4, #9, #12 and 3 more": at most four numbers, then how many more (the box sends the first four). */
+export function itemNumbersText(numbers: ReadonlyArray<number>, total: number): string | null {
+  if (numbers.length === 0) return null;
+  const shown = numbers.slice(0, 4).map((n) => `#${n}`).join(", ");
+  return total > numbers.length ? `${shown} and ${total - numbers.length} more` : shown;
+}
+
+/** When the pause ends, in the user's own words: "it resumes at 14:00" ("" when the box doesn't know). */
+const resumesText = (b: FleetBudgetPause, now: number): string => {
+  const at = formatResumes(b.paused.resumesAt, now);
+  return at ? `it resumes ${at}` : "";
+};
+
+/** Why the items that wait do, said once for the project: the pause of background work (with when it ends), the full task slots, or just that they haven't started. */
+function waitingSentence(w: FleetProjectWork, ctx: WorkContext): string {
+  const waiting = count(w.waiting);
+  const held = ctx.budget ? Math.min(waiting, count(w.waitingBackground)) : 0;
+  const sentences: string[] = [];
+  if (held > 0 && ctx.budget) {
+    const resumes = resumesText(ctx.budget, ctx.now);
+    sentences.push(`${held === waiting ? "Paused" : `${held} of them paused`} with all background work${resumes ? `; ${resumes}` : ""}.`);
+  }
+  if (ctx.full && waiting > held) sentences.push(`Waiting for a free slot: ${ctx.cap} tasks are already running. It starts when one finishes.`);
+  if (sentences.length === 0) sentences.push("Waiting to start.");
+  const marks = (w.waitingMarks ?? []).filter((m) => count(m.count) > 0);
+  if (marks.length > 0) sentences.push(`Includes ${marksText(marks)}.`);
+  return sentences.join(" ");
+}
+
+/** The opened details: one row per state that is not zero, one sentence each. */
+export function workItemRows(work: FleetProjectWork | null | undefined, ctx: WorkContext): WorkRow[] {
+  if (!work) return [];
+  const rows: WorkRow[] = [];
+  const paused = !!ctx.budget;
+  const row = (dot: WorkDot, title: string, n: number, text: string, ids: string | null = null) => rows.push({ dot, title, n, text, ids });
+  if (count(work.running) > 0) row("run", "Running", count(work.running), "Shown under Working now.");
+  if (count(work.waiting) > 0) row("halted", "Waiting to start", count(work.waiting), waitingSentence(work, ctx));
+  for (const m of work.manta ?? []) if (count(m.count) > 0) row("ok", capital(m.label), count(m.count), `Marked “${m.label}”. Manta does this step itself.`);
+  if (count(work.noNext) > 0) {
+    const n = count(work.noNext);
+    row("idle", "No next step", n, `${n === 1 ? "Its" : "Their"} last task ended without saying what comes next. Manta picks one${n === 1 ? "" : " for each"}; nothing is needed from you.`, itemNumbersText(work.noNextItems ?? [], n));
+  }
+  if (count(work.toDo) > 0) row("default", "To do", count(work.toDo), paused ? "Not sorted yet; sorting waits too." : "Not sorted yet. Manta sorts new items on its next pass.");
+  if (count(work.you) > 0) row("att", "Waiting on you", count(work.you), "Shown in this project’s decision card.");
+  return rows;
+}
+
+/** The status of a project's work that nothing is doing: why "Nobody is working on X right now" has a reason, or null. */
+export function idleBecausePaused(work: FleetProjectWork | null | undefined, ctx: Pick<WorkContext, "budget" | "now">): string | null {
+  if (!ctx.budget || !work || count(work.waitingBackground) === 0) return null;
+  const resumes = resumesText(ctx.budget, ctx.now);
+  return `background work is paused${resumes ? `; ${resumes}` : ""}.`;
+}
+
+/**
+ * The one line at the top of the page when background work is paused: the box's own sentence for the reason (the Settings wording, with "It"
+ * for who waits), after "Background work is paused.", and what that holds back. `null`: nothing is paused.
+ */
+export function budgetLine(budget: FleetBudgetPause | null | undefined, now: number): { lead: string; text: string } | null {
+  if (!budget) return null;
+  const off = budget.paused.reason === "off";
+  const reason = off ? "" : pausedCopy(budget.paused, { plan: budget.plan ?? null, dailyCapUsd: budget.dailyCapUsd, now, subject: "It" });
+  // "default": the copy for a reason this client doesn't know is just "It is paused.", which the lead already says
+  const known = reason && reason !== "It is paused.";
+  const holds = `${off ? "While it is off" : "Until then"}, work items that agents and routines filed don’t start, and new ones aren’t sorted, in any project.`;
+  return { lead: off ? "Background work is off." : "Background work is paused.", text: [known ? reason : "", holds].filter(Boolean).join(" ") };
 }
 
 /** The line under a running row ("For #14 · Second confirmation email"): just "For #14" when the task is titled as its item is. */
