@@ -12,7 +12,8 @@ export const BUILTIN_SOURCES = Object.freeze(
     { id: "hn", name: "Hacker News", description: "Practitioner discussion, launches, opinions on tools" },
     { id: "reddit", name: "Reddit", description: "Practitioner experience (searched through a third party, Exa)" },
     { id: "arxiv", name: "arXiv", description: "Research papers" },
-    { id: "x", name: "X", description: "Announcements, practitioner threads (searched through a third party, Exa)" },
+    { id: "x", name: "X", description: "Announcements, practitioner threads (searched through a third party, Exa); likes, reposts, replies and views for the posts found" },
+    { id: "polymarket", name: "Polymarket", description: "Prediction markets: the odds people bet on an outcome, with price change, volume, liquidity and a price history" },
   ].map((s) => Object.freeze(s)),
 );
 

@@ -119,7 +119,7 @@ describe("source lists", () => {
   });
 
   it("the built-in id set has the two new defaults; the legacy set is frozen at the old ids (AC-1.13, AC-1.14)", () => {
-    expect([...BASE_SOURCE_IDS].sort()).toEqual(["arxiv", "github", "hn", "packages", "reddit", "skills", "stackoverflow", "web", "x"]);
+    expect([...BASE_SOURCE_IDS].sort()).toEqual(["arxiv", "github", "hn", "packages", "polymarket", "reddit", "skills", "stackoverflow", "web", "x"]);
     expect([...LEGACY_BASE_SOURCE_IDS].sort()).toEqual(["arxiv", "github", "hn", "reddit", "skills", "web", "x"]);
     expect(Object.isFrozen(LEGACY_BASE_SOURCE_IDS)).toBe(true);
     for (const id of ["packages", "stackoverflow", "web", "skills", "github"]) expect(err(cmd({ id }))).toMatch(/is a built-in source id/);

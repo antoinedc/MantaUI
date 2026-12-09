@@ -892,6 +892,32 @@ describe("research tools (research layer): every agent, the user's sources, pack
     assert.match(out, /1\. How do I use "pg-boss"\? \| https:\/\/stackoverflow\.com\/questions\/1\/x \| score 12 \| 3 answers, accepted answer \| 2023-05-16 \| postgresql, queue/);
     assert.match(out, /2\. Plain \| https:\/\/stackoverflow\.com\/questions\/2\/y \| score 0 \| 0 answers \| 2019-04-25$/m);
   });
+
+  test("the upgrade's answers read plainly: the window, the status, engagement with what it counts and when it was measured, a prediction market's odds", async () => {
+    const calls = serveJson(200, { ok: true, source: "reddit", status: "partial", window: { days: 30, applied: "filtered" }, note: "1 result had no published date", results: [{ title: "A post", url: "https://www.reddit.com/r/x/comments/abc123/a", date: "2026-12-05", engagement: { points: 23, comments: 5 }, engagementAsOf: "crawl", sourceId: "src_0123456789abcdef", snippet: "text" }] });
+    const reddit = await searchTool.execute({ source: "reddit", query: "agents", days: 30 }, CTX);
+    assert.equal(calls[0].body.days, 30, "days is sent when given");
+    assert.match(reddit, /^Window: last 30 days — applied here on each result's date, over a small set of results\.\nResults from reddit \(partial\) /);
+    assert.match(reddit, /1\. A post \| https:\/\/www\.reddit\.com\/r\/x\/comments\/abc123\/a \| 23 points, 5 comments \(as of Exa's crawl, not live\) \| 2026-12-05 \| stored as src_0123456789abcdef/);
+    assert.match(reddit, /1 result had no published date$/);
+    serveJson(200, { ok: true, source: "packages", status: "ok", window: { days: 7, applied: "not-supported" }, results: [] });
+    assert.match(await searchTool.execute({ source: "packages", query: "x", days: 7 }, CTX), /^Window: last 7 days — this source cannot limit by date, so its results are NOT limited to it\.\nNo results from packages/);
+    const nodays = serveJson(200, { ok: true, source: "hn", results: [] });
+    await searchTool.execute({ source: "hn", query: "x" }, CTX);
+    assert.equal(Object.hasOwn(nodays[0].body, "days"), false);
+
+    serveJson(200, { ok: true, source: "x", status: "ok", results: [{ title: "Post 0", url: "https://x.com/a/status/1234567", author: "@a", date: "2026-12-01", engagement: { likes: 10, reposts: 2, replies: 1, quotes: 0, views: 900 }, engagementAsOf: "live" }] });
+    assert.match(await searchTool.execute({ source: "x", query: "agents" }, CTX), /1\. Post 0 \| https:\/\/x\.com\/a\/status\/1234567 \| 10 likes, 2 reposts, 1 replies, 0 quotes, 900 views \| 2026-12-01/);
+
+    serveJson(200, { ok: true, source: "polymarket", status: "ok", results: [{ title: "Will it rain?", url: "https://polymarket.com/event/rain", outcomes: [{ name: "Yes", price: 0.872 }, { name: "No", price: 0.128 }], change: { day: 0.033, month: -0.1 }, endDate: "2026-12-09", engagement: { volume24h: 10299.6, volume: 15210.7, liquidity: 34155.7 }, history: { from: 0.021, to: 0.8745, min: 0.021, max: 0.9325, days: 30 } }] });
+    const pm = await searchTool.execute({ source: "polymarket", query: "rain" }, CTX);
+    assert.match(pm, /1\. Will it rain\? \| https:\/\/polymarket\.com\/event\/rain \| Yes 87\.2% \/ No 12\.8% \| change 1d \+3\.3 pts, 1m -10 pts \| 24h volume \$10300, volume \$15211, liquidity \$34156 \| ends 2026-12-09\n {3}price over 30 days: 2\.1% → 87\.5% \(low 2\.1%, high 93\.3%\)/);
+
+    serveJson(200, { ok: false, status: "blocked", error: "Reddit doesn't allow reading posts from here." });
+    assert.equal(await searchTool.execute({ source: "reddit", query: "x" }, CTX), "Not searched — blocked: Reddit doesn't allow reading posts from here.");
+    serveJson(200, { ok: false, status: "blocked", error: "Reddit doesn't allow reading posts from here." });
+    assert.equal(await fetchTool.execute({ url: "https://www.reddit.com/r/x/comments/abc123/a" }, CTX), "Not fetched — blocked: Reddit doesn't allow reading posts from here.");
+  });
 });
 
 describe("research library tools", () => {

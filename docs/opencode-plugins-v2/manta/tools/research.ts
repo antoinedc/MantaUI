@@ -50,6 +50,7 @@ function searchText(res: any): string {
     const bits = [r.title ?? r.ref ?? "(untitled)"];
     if (r.url) bits.push(r.url);
     if (r.version !== undefined) return packageLine(i, bits, r); // packages (deps.dev / the npm registry)
+    if (Array.isArray(r.outcomes)) return marketLine(i, bits, r); // a prediction market (Polymarket)
     if (r.score !== undefined && r.answers !== undefined) return stackOverflowLine(i, bits, r);
     if (r.installs !== undefined && r.installs !== null) bits.push(`${r.installs} installs`);
     if (r.points !== undefined) bits.push(`${r.points} points, ${r.comments} comments`);
@@ -80,6 +81,21 @@ function packageLine(i: number, bits: string[], r: any): string {
   if (Array.isArray(r.recent) && r.recent.length) extra.push(`recent: ${r.recent.map((v: any) => `${v.version}${v.date ? ` (${v.date})` : ""}`).join(", ")}`);
   if (r.homepage) extra.push(`homepage: ${r.homepage}`);
   if (r.repo) extra.push(`repository: ${r.repo}`);
+  return `${i + 1}. ${bits.join(" | ")}${extra.map((l) => `\n   ${l}`).join("")}`;
+}
+
+// a prediction market: each outcome's price as a percentage, how it moved, volume and liquidity, when it ends, and how the price ran over the history span
+function marketLine(i: number, bits: string[], r: any): string {
+  const pct = (p: number) => `${Math.round(p * 1000) / 10}%`;
+  if (r.outcomes.length) bits.push(r.outcomes.map((o: any) => `${o.name} ${pct(o.price)}`).join(" / "));
+  const move = [["day", "1d"], ["week", "1w"], ["month", "1m"]].filter(([k]) => typeof r.change?.[k] === "number").map(([k, label]) => `${label} ${r.change[k] > 0 ? "+" : ""}${Math.round(r.change[k] * 1000) / 10} pts`);
+  if (move.length) bits.push(`change ${move.join(", ")}`);
+  const e = r.engagement ?? {};
+  const money = [["volume24h", "24h volume"], ["volume", "volume"], ["liquidity", "liquidity"]].filter(([k]) => typeof e[k] === "number").map(([k, label]) => `${label} $${Math.round(e[k])}`);
+  if (money.length) bits.push(money.join(", "));
+  if (r.endDate) bits.push(`ends ${r.endDate}`);
+  const extra: string[] = [];
+  if (r.history) extra.push(`price over ${days(r.history.days)}: ${pct(r.history.from)} → ${pct(r.history.to)} (low ${pct(r.history.min)}, high ${pct(r.history.max)})`);
   return `${i + 1}. ${bits.join(" | ")}${extra.map((l) => `\n   ${l}`).join("")}`;
 }
 

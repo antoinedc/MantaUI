@@ -299,7 +299,7 @@ test("research_search hn and arxiv: compact results; web is not a source; an unk
     assert.equal(ax.results[0].url, "https://arxiv.org/abs/2602.12670v1");
     assert.ok(ax.results[0].summary.length <= 300);
     assert.match((await f.engine.search(call({ source: "web", query: "q" }))).error, /websearch/);
-    assert.match((await f.engine.search(call({ source: "nope", query: "q" }))).error, /Available: bookface, github, packages, stackoverflow, hn, reddit, arxiv, x, skills$/);
+    assert.match((await f.engine.search(call({ source: "nope", query: "q" }))).error, /Available: bookface, github, packages, stackoverflow, hn, reddit, arxiv, x, polymarket, skills$/);
     assert.match((await f.engine.search(call({ source: "hn", query: "-x" }))).error, /dash/);
     assert.match((await f.engine.search(call({ source: "hn", query: "x".repeat(201) }))).error, /1 to 200/);
     assert.match((await f.engine.search(call({ source: "hn", query: "" }))).error, /1 to 200/);
@@ -896,7 +896,7 @@ test("AC-1.5 / FR-007: a source that is turned off is refused with its sentence 
     assert.equal((await f.engine.search(call({ source: "hn", query: "agents" }))).error, 'The source "hn" is turned off in Settings → Research sources');
     assert.equal((await f.engine.search(call({ source: "web", query: "agents" }))).error, 'The source "web" is turned off in Settings → Research sources');
     const unknown = await f.engine.search(call({ source: "nope", query: "agents" }));
-    assert.equal(unknown.error, 'Unknown source "nope". Available: github, packages, stackoverflow, reddit, arxiv, x');
+    assert.equal(unknown.error, 'Unknown source "nope". Available: github, packages, stackoverflow, reddit, arxiv, x, polymarket');
     assert.equal(ran, 0);
     assert.equal(f.calls.length, 0);
   } finally {
@@ -904,7 +904,7 @@ test("AC-1.5 / FR-007: a source that is turned off is refused with its sentence 
   }
   const g = await fixture({ architect: true });
   try {
-    assert.equal((await g.engine.search(call({ source: "nope", query: "q" }))).error, "Unknown source \"nope\". Available: github, packages, stackoverflow, hn, reddit, arxiv, x, skills");
+    assert.equal((await g.engine.search(call({ source: "nope", query: "q" }))).error, "Unknown source \"nope\". Available: github, packages, stackoverflow, hn, reddit, arxiv, x, polymarket, skills");
     assert.equal((await g.engine.search(call({ source: "web", query: "q" }))).error, "Use the built-in websearch for the web");
   } finally {
     await g.cleanup();
@@ -990,7 +990,7 @@ test("the skills source refuses a query that starts with a dash before anything 
     assert.equal(runs.length, 0);
     assert.deepEqual(await f.engine.searchesOf("ses_child"), []);
     const unknown = await f.engine.search(call({ source: "nope", query: "q" }));
-    assert.match(unknown.error, /Available: github, packages, stackoverflow, hn, reddit, arxiv, x, skills$/);
+    assert.match(unknown.error, /Available: github, packages, stackoverflow, hn, reddit, arxiv, x, polymarket, skills$/);
   } finally {
     await f.cleanup();
   }
@@ -1002,7 +1002,7 @@ test("a specialist that isn't the Architect has no skills source: unknown, nothi
   try {
     const r = await f.engine.search(call({ source: "skills", query: "landing pages" }));
     assert.equal(r.ok, false);
-    assert.match(r.error, /Unknown source "skills"\. Available: github, packages, stackoverflow, hn, reddit, arxiv, x$/);
+    assert.match(r.error, /Unknown source "skills"\. Available: github, packages, stackoverflow, hn, reddit, arxiv, x, polymarket$/);
     assert.equal(runs.length, 0);
   } finally {
     await f.cleanup();
@@ -2062,6 +2062,103 @@ test("research_fetch of an X post reads it through the post reader (text, quoted
     assert.deepEqual([gone.ok, gone.status], [false, "failed"]);
     assert.match(gone.error, /wasn't found/);
     assert.equal(f.calls.length, before + 1, "a post that isn't there is not retried through Jina");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+// ---- research upgrade, step 5: Polymarket ----
+
+// the real Gamma answer for `bitcoin price` (2 events, 3 markets each kept), recorded 2026-12-09, and a real CLOB price history of its first market
+const PM_SEARCH = JSON.parse(readFileSync(new URL("./fixtures/research/polymarket-search-2026-12-09.json", import.meta.url), "utf-8"));
+const PM_HISTORY = { history: [{ t: 1796256038, p: 0.021 }, { t: 1796515228, p: 0.887 }, { t: 1796601631, p: 0.792 }, { t: 1796688017, p: 0.813 }, { t: 1796774426, p: 0.9325 }, { t: 1796817971, p: 0.8745 }] };
+const PM_NOW = 1796818000 * 1000;
+const PM_URL = "https://gamma-api.polymarket.com/public-search?q=bitcoin%20price&limit_per_type=10&events_status=active";
+const pmToken = (market) => JSON.parse(market.clobTokenIds)[0];
+const pmHistoryUrl = (market, interval = "1m", fidelity = 1440) => `https://clob.polymarket.com/prices-history?market=${pmToken(market)}&interval=${interval}&fidelity=${fidelity}`;
+const [pmM1, pmM2, pmM3] = PM_SEARCH.events[0].markets;
+
+test("polymarket: markets with outcome prices (as probabilities), 1-day change, volume, liquidity, end date, and a price-history summary for the top 3; every market is its event's busiest three", async () => {
+  const f = await fixture({ now: () => PM_NOW, routes: { [PM_URL]: jsonReply(PM_SEARCH), [pmHistoryUrl(pmM1)]: jsonReply(PM_HISTORY), [pmHistoryUrl(pmM2)]: jsonReply(PM_HISTORY), [pmHistoryUrl(pmM3)]: jsonReply(PM_HISTORY) } });
+  try {
+    const r = await f.engine.search(call({ source: "polymarket", query: "bitcoin price" }));
+    assert.equal(r.ok, true, r.error);
+    assert.equal(r.status, "ok");
+    assert.equal(r.results.length, 6);
+    assert.deepEqual(r.results[0], {
+      title: "Will the price of Bitcoin be less than $50,000 on December 9?",
+      url: "https://polymarket.com/event/bitcoin-price-on-december-9-2026",
+      outcomes: [{ name: "Yes", price: 0.872 }, { name: "No", price: 0.128 }],
+      change: { day: 0.033 },
+      endDate: "2026-12-09",
+      closed: false,
+      engagement: { volume24h: 10299.612879, volume: 15210.71368, liquidity: 34155.69453 },
+      engagementAsOf: "live",
+      history: { from: 0.021, to: 0.8745, min: 0.021, max: 0.9325, days: 30 },
+    });
+    assert.deepEqual(r.results.slice(3).map((x) => x.title.match(/\$[\d,]+/)[0]), ["$46,000", "$48,000", "$46,000"], "the second event's markets, busiest first (46-48k, 48-50k, under 46k)");
+    assert.equal(r.results[3].history, undefined, "history only for the top 3 markets");
+    assert.equal(r.results.some((x) => "tokenId" in x), false, "the internal token id is not part of the answer");
+    assert.match(r.note, /Prices are probabilities/);
+    assert.equal(f.calls.length, 4, "one search and three price histories");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("polymarket: days is the history span (a one-day span asks for hourly points and clips the series); the answer says markets are not filtered by it; a history failure keeps the market and is `partial`", async () => {
+  const f = await fixture({ now: () => PM_NOW, routes: { [PM_URL]: jsonReply(PM_SEARCH), [pmHistoryUrl(pmM1, "1d", 60)]: jsonReply(PM_HISTORY), [pmHistoryUrl(pmM2, "1d", 60)]: reply(500, {}, "no"), [pmHistoryUrl(pmM3, "1d", 60)]: jsonReply({ history: [] }) } });
+  try {
+    const r = await f.engine.search(call({ source: "polymarket", query: "bitcoin price", days: 1 }));
+    assert.equal(r.ok, true, r.error);
+    assert.deepEqual(r.results[0].history, { from: 0.9325, to: 0.8745, min: 0.8745, max: 0.9325, days: 1 });
+    assert.equal(r.results[1].history, undefined);
+    assert.equal(r.results[2].history, undefined, "an empty series is not a failure");
+    assert.equal(r.status, "partial");
+    assert.match(r.note, /days is the price history span \(default 30\); markets are not filtered by date/);
+    assert.match(r.note, /Price history is missing for 1 of 3 markets/);
+    assert.deepEqual(r.window, { days: 1, applied: "not-supported" });
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("polymarket: a refusal, a limit and an unreadable answer are told apart; nothing matched is `empty`; closed markets and events without a usable slug are skipped", async () => {
+  const closed = { events: [{ slug: "old-event", markets: [{ question: "Old?", active: true, closed: true, outcomes: "[]", outcomePrices: "[]" }] }, { slug: "has spaces", markets: [{ question: "Bad slug?", active: true, outcomes: "[]", outcomePrices: "[]" }] }] };
+  const f = await fixture({
+    routes: {
+      "https://gamma-api.polymarket.com/public-search?q=blocked&limit_per_type=10&events_status=active": reply(403, {}, "forbidden"),
+      "https://gamma-api.polymarket.com/public-search?q=limited&limit_per_type=10&events_status=active": reply(429, {}, "slow"),
+      "https://gamma-api.polymarket.com/public-search?q=garbage&limit_per_type=10&events_status=active": reply(200, { "content-type": "text/html" }, "<html>"),
+      "https://gamma-api.polymarket.com/public-search?q=nothing&limit_per_type=10&events_status=active": jsonReply({ events: [] }),
+      "https://gamma-api.polymarket.com/public-search?q=closed&limit_per_type=10&events_status=active": jsonReply(closed),
+    },
+  });
+  try {
+    const ask = (query) => f.engine.search(call({ source: "polymarket", query }));
+    assert.deepEqual([(await ask("blocked")).ok, (await ask("blocked")).status], [false, "blocked"]);
+    assert.equal((await ask("limited")).status, "rate-limited");
+    assert.equal((await ask("garbage")).status, "failed");
+    const nothing = await ask("nothing");
+    assert.deepEqual([nothing.ok, nothing.status, nothing.results], [true, "empty", []]);
+    assert.deepEqual((await ask("closed")).results, []);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("polymarket: an event with many brackets shows its three busiest markets only, so other events still appear; at most 10 markets in all", async () => {
+  const market = (i) => ({ question: `Bracket ${i}?`, active: true, closed: false, outcomes: '["Yes","No"]', outcomePrices: '["0.5","0.5"]', volume24hr: i * 10, clobTokenIds: "[]" });
+  const events = [
+    { slug: "big", markets: [1, 2, 3, 4, 5].map(market) },
+    ...Array.from({ length: 5 }, (_, n) => ({ slug: `e${n}`, markets: [market(100 + n), market(200 + n), market(300 + n)] })),
+  ];
+  const f = await fixture({ routes: { "*": jsonReply({ events }) } });
+  try {
+    const r = await f.engine.search(call({ source: "polymarket", query: "many brackets" }));
+    assert.deepEqual(r.results.slice(0, 3).map((x) => x.title), ["Bracket 5?", "Bracket 4?", "Bracket 3?"]);
+    assert.equal(r.results.length, 10);
+    assert.equal(r.results[3].url, "https://polymarket.com/event/e0");
   } finally {
     await f.cleanup();
   }

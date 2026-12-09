@@ -8,8 +8,9 @@ import { createPackages } from "./packages.mjs";
 import { createStackOverflow } from "./stackoverflow.mjs";
 import { createReddit } from "./reddit.mjs";
 import { createX } from "./x.mjs";
+import { createPolymarket } from "./polymarket.mjs";
 
-const FACTORIES = [createHn, createArxiv, createGithub, createPackages, createStackOverflow, createReddit, createX];
+const FACTORIES = [createHn, createArxiv, createGithub, createPackages, createStackOverflow, createReddit, createX, createPolymarket];
 
 /** `Map<id, source>` of every built-in search adapter. */
 export function createBuiltinSources(kit) {
