@@ -245,6 +245,7 @@ import { createAgentTrials, projectCheckoutCandidates, TRIAL_PROGRESS_PREFIX, tr
 import { createAgentLearning, createLearningStore, createUserCommitReader } from "./agentLearning.mjs";
 import { createHandoffClusters, createClusterStore } from "./handoffClusters.mjs";
 import { createCheckupSummaries, askThroughRunner } from "./checkupSummaries.mjs";
+import { makeTrackerAsk } from "./tracker/ask.mjs";
 import { checkLearnedRule } from "./agentScriptReview.mjs";
 import { gradeRun } from "./agentTrialGrader.mjs";
 import { createCheckModelResolver } from "./checkModel.mjs";
@@ -2882,7 +2883,7 @@ const requestsRoute = createRequestsRoute({ service: requestsEngine, readJsonBod
 // The work-item tracker (src/server/tracker; spec 2026-12-07-work-item-tracker): items, labels and the launch queue live in the request store's file.
 // The agents engine says who is calling and launches a handler; the sorter and chaser are one budgeted model call per project each.
 const trackerHost = agentsEngine.trackerHost;
-const trackerAsk = askThroughRunner(knowledgeRunner, { workType: "tracker-triage" });
+const trackerAsk = makeTrackerAsk(knowledgeRunner);
 const trackerEngine = createTrackerEngine({
   requestStore: requestsEngine.store,
   setup: createSetupReader(), // the box's tracker setup (~/.manta/agents/.tracker.json): what the labels the agents declare may be followed by, and the link rules
@@ -2902,7 +2903,7 @@ const trackerEngine = createTrackerEngine({
     return created.id;
   },
   jobById: async (id) => ((await delegateEngine.loadRecordsStrict()) ?? []).find((j) => j.id === id) ?? null,
-  ask: (prompt) => trackerAsk(prompt),
+  ask: (prompt, opts) => trackerAsk(prompt, opts),
   isInfrastructureEnd: (job) => job?.endReason === "stalled" || job?.endReason === "time-limit" || job?.error === LOST_RUN_MESSAGE,
   // the check Fleet uses for a task's branch (squash merges included); the user's own setting for merging decides what work only Manta handles does
   landed: trackerHost.landed,

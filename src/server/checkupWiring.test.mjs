@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import ts from "typescript";
 
 const index = readFileSync(new URL("./index.mjs", import.meta.url), "utf-8");
+const askSource = readFileSync(new URL("./tracker/ask.mjs", import.meta.url), "utf-8");
 const source = ts.createSourceFile("index.mjs", index, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
 
 function routinesAgentHooks() {
@@ -52,7 +53,10 @@ function callArgument(name) {
 }
 
 test("the tracker's sorter and chaser ask on the continuous tracker-triage work type, not on the batch learning one", () => {
-  assert.match(index, /const trackerAsk = askThroughRunner\(knowledgeRunner, \{ workType: "tracker-triage" \}\)/);
+  assert.match(index, /const trackerAsk = makeTrackerAsk\(knowledgeRunner\)/);
+  assert.match(askSource, /workType: "tracker-triage"/);
+  // the engine says which answer it expects; dropping that on the way would silently turn the reply check off
+  assert.match(index, /ask: \(prompt, opts\) => trackerAsk\(prompt, opts\)/);
 });
 
 test("the agents engine is given the conversation summariser, built over the secret scanner and the budgeted agent-learning class", () => {
