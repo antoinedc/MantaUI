@@ -3,7 +3,6 @@ import {
   type AgentChangeEvent,
   type AgentFileReady,
   type TaskQuestionEvent,
-  type AgentSuggestionEvent,
   type AuthPairResult,
   type DelegateJob,
   type DelegateApproval,
@@ -37,25 +36,6 @@ import {
 import type {
   Api,
   SyncDelta,
-  CtoState,
-  CtoCard,
-  CtoHeldRow,
-  CtoFinishedItem,
-  CtoTonightTask,
-  CtoTonightWindow,
-  CtoDigest,
-  CtoHealthStat,
-  CtoCalibrationTable,
-  CtoLedgerRow,
-  CtoLedgerPage,
-  CtoProfileRender,
-  CtoFactsRender,
-  CtoFactsArchivePage,
-  CtoToolsRender,
-  CtoConversationOpenResult,
-  CtoConversationState,
-  CtoSubmitReceipt,
-  CtoConversationInterruptResult,
   UpgradeActionResult,
   UpgradeStatus,
   ReclaimResult,
@@ -253,13 +233,10 @@ export async function submitPairingCode(code: string): Promise<ClaimOutcome> {
  * is generous for a ~100ms direct round-trip while still bounding the worst
  * case.
  */
-// The CTO admission send/interrupt BOUND: an unbounded rpc pins the composer
-// on "Sending…" forever (the busy flag clears only in the send's finally).
-// The bound converts a hung transport into the UI's designed "outcome
-// unknown" path — the retry reuses the SAME id + payload, which the server's
-// dedup makes idempotent. Generous (not the 15s metadata default) because a
-// legitimate send can queue behind the server's admission mutex.
-const CTO_ADMISSION_TIMEOUT_MS = 20000;
+// One prompt send attempt, request through reply body. The box answers once the
+// message is accepted; a longer silence is a stalled connection, which the
+// composer retries (same message id) instead of hanging on "sending".
+const PROMPT_ATTEMPT_TIMEOUT_MS = 20000;
 
 async function fetchWithTimeout(
   url: string,
@@ -314,6 +291,11 @@ async function rpcInner<T>(
   channel: string,
   args: unknown[],
   timeoutMs: number | undefined,
+  // `wholeReply`: for a call the caller retries (the composer's prompt). The
+  // deadline then covers reading the reply body too, and an unreadable body on a
+  // 200 is a FAILURE — resolving `undefined` would read as "sent" when the
+  // connection was reset mid-reply and the box's answer is unknown.
+  wholeReply = false,
 ): Promise<T> {
   // BET-187: track timing so we can ship one structured warn event when an
   // RPC call exceeds the 1s slow-call threshold. The instrumentation lives
@@ -326,11 +308,14 @@ async function rpcInner<T>(
     method: "POST",
     headers: authHeaders(clientToken(), { "content-type": "application/json" }),
     body: JSON.stringify({ args }),
+    // Native deadline: unlike fetchWithTimeout's timer it keeps running through
+    // the body read, and it rejects with a `TimeoutError`.
+    ...(wholeReply && timeoutMs != null ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
   };
   let res: Response;
   try {
     res =
-      timeoutMs != null
+      timeoutMs != null && !wholeReply
         ? await fetchWithTimeout(url, init, timeoutMs)
         : await fetch(url, init);
   } catch (err) {
@@ -343,14 +328,26 @@ async function rpcInner<T>(
   // "HTTP 401" toast.
   if (res.status === 401) throw new AuthRequiredError();
   let json: { result?: unknown; error?: string; upgrade?: boolean } = {};
-  try { json = await res.json(); } catch { /* non-JSON body (proxy/HTML error) */ }
+  try {
+    json = await res.json();
+  } catch (err) {
+    if (wholeReply && res.ok) {
+      ship("error", "rpc failed", { channel, ms: Date.now() - t0, error: String(err) });
+      throw err instanceof Error && err.name === "TimeoutError"
+        ? err
+        : new Error(`connection lost while reading the reply: ${(err as Error)?.message ?? err}`);
+    }
+    /* non-JSON body (proxy/HTML error) */
+  }
   // K3: a box in upgrade mode answers every data route `503 {upgrade:true}`.
   // Tell the upgrade gate so the user lands on the progress screen instead of an
   // app full of unexplained errors. The call still rejects as before.
   if (res.status === 503 && json.upgrade === true) noteBoxUpgrading();
   if (!res.ok || json.error) {
     ship("error", "rpc failed", { channel, ms, error: json.error ?? `HTTP ${res.status}` });
-    throw new Error(json.error ?? `HTTP ${res.status}`);
+    // The status travels with the error so a caller can tell a gateway failure
+    // (502/503/504) from a refusal even when the body is JSON.
+    throw Object.assign(new Error(json.error ?? `HTTP ${res.status}`), { status: res.status });
   }
   if (ms > 1000) ship("warn", "rpc slow", { channel, ms });
   return json.result as T;
@@ -446,11 +443,8 @@ type Kind =
   | "stream"
   | "runningSet"
   | "sync"
-  | "ctoState"
   | "routines.updated"
   | "agentChange"
-  | "agentSuggestion"
-  | "agentSuggestion.resolved"
   | "taskQuestion"
   | "agentFleet";
 
@@ -484,11 +478,8 @@ const listeners: Record<Kind, Set<(p: unknown) => void>> = {
   stream: new Set(),
   runningSet: new Set(),
   sync: new Set(),
-  ctoState: new Set(),
   "routines.updated": new Set(),
   agentChange: new Set(),
-  agentSuggestion: new Set(),
-  "agentSuggestion.resolved": new Set(),
   taskQuestion: new Set(),
   agentFleet: new Set(),
 };
@@ -1184,12 +1175,20 @@ export const httpApi: Api = {
    *   ipcRenderer.invoke(IPC.opencodePrompt, { sessionId, text, model, attachments, mentions })
    * We mirror that packing exactly.
    */
-  opencodePrompt: (sessionId, text, model, attachments, mentions, agent, opts) =>
-    rpc(IPC.opencodePrompt, {
+  // Only a send with a stable `messageID` (the composer's, retried by
+  // sendWithRetry) gets the attempt deadline and the strict reply check: a retry
+  // is safe there because the box de-duplicates on the id. Every other caller
+  // (Build here, plan feedback, the first prompt of a new project) has no id, so
+  // a client-side timeout would report a failure for a prompt the box still
+  // accepts — and a resubmission could run it twice. Those wait as before.
+  opencodePrompt: (sessionId, text, model, attachments, mentions, agent, opts) => {
+    const retried = Boolean(opts?.messageID);
+    return rpcInner(IPC.opencodePrompt, [{
       sessionId, text, model, attachments, mentions, agent, delivery: opts?.delivery,
       ...(opts?.messageID ? { messageID: opts.messageID } : {}),
       ...(opts?.appGenerated === true ? { appGenerated: true } : {}),
-    }),
+    }], retried ? PROMPT_ATTEMPT_TIMEOUT_MS : undefined, retried);
+  },
 
   opencodeAbort: (sessionId) => rpc(IPC.opencodeAbort, sessionId),
   opencodeInbox: (sessionId) => rpc(IPC.opencodeInbox, sessionId),
@@ -1367,6 +1366,7 @@ export const httpApi: Api = {
   agentsCreate: (input) => rpc(IPC.agentsCreate, input),
   agentsDispatch: (input) => rpc(IPC.agentsDispatch, input),
   agentsOpenChat: (input) => rpc(IPC.agentsOpenChat, input),
+  agentsOpenProjectChat: (input) => rpc(IPC.agentsOpenProjectChat, input),
   agentsSettingsSet: (input) => rpc(IPC.agentsSettingsSet, input),
   agentsClearChat: (input) => rpc(IPC.agentsClearChat, input),
   agentsChats: () => rpc(IPC.agentsChats),
@@ -1407,16 +1407,9 @@ export const httpApi: Api = {
   agentsChangeFile: (input) => rpc("agents:change-file", input),
   agentsLearnedUndo: (input) => rpc("agents:learned-undo", input),
   // The box publishes `taskQuestion` ({id, parentSessionID, rootJobId, state}) and `agentFleet` ({}): hints, refetch.
-  agentsSuggestions: (input) => rpc("agents:suggestions", input),
-  agentsSuggestionSeen: (input) => rpc("agents:suggestion-seen", input),
-  agentsSuggestionAct: (input) => rpc("agents:suggestion-act", input),
   researchSourcesList: () => rpc("research:sources-list"),
   researchSourcesSave: (input) => rpc("research:sources-save", input),
   researchSourcesTest: (input) => rpc("research:sources-test", input),
-  onAgentSuggestion: (cb) => {
-    const offs = [on<AgentSuggestionEvent>("agentSuggestion", cb), on<AgentSuggestionEvent>("agentSuggestion.resolved", cb)];
-    return () => offs.forEach((off) => off());
-  },
   onTaskQuestion: (cb) => on<TaskQuestionEvent>("taskQuestion", cb),
   onAgentFleet: (cb) => on<unknown>("agentFleet", () => cb()),
   // BET-418 §A: pre-flight approval poll + approve/decline. The renderer polls
@@ -1896,608 +1889,7 @@ export const httpApi: Api = {
   connectionRetryNow: () => {
     if (_controller) _controller.retryNow();
   },
-
-  // -- adaptive CTO (BET-1384) --
-  // The engine publishes `{kind:"ctoState"}` on the /events WS on every state
-  // change; the sidebar badge/dot, the Digest-now spinner and the tonight line
-  // all render from this ONE event (§10.1). No polling.
-  onCtoState: (cb) => on<CtoState>("ctoState", cb),
-
-  // GET /api/cto/state — the initial-mount read of the same shape the bus
-  // event carries (§10.1). A rejected promise (server down / incompatible)
-  // degrades to "no known state" (inert dot, no badge) via the caller's catch.
-  ctoStateGet: async (): Promise<CtoState> => {
-    const url = `${serverBase()}/api/cto/state`;
-    const res = await fetch(url, { method: "GET", headers: authHeaders(clientToken()) });
-    if (res.status === 401) throw new AuthRequiredError();
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return (await res.json()) as CtoState;
-  },
-
-  // --- CTO conversation (P3a3, spec §3.1 + §8.3) — the four authenticated
-  // `cto:conversation-*` RPC channels. Errors surface as thrown Errors with
-  // the server's actionable message (the standard rpc error pattern) — no
-  // fake success. The composer UI is a later phase; these are the exact
-  // signatures the worker consumes. ---
-  ctoConversationOpen: async (): Promise<CtoConversationOpenResult> =>
-    rpc<CtoConversationOpenResult>("cto:conversation-open"),
-  ctoConversationState: async (): Promise<CtoConversationState> =>
-    rpc<CtoConversationState>("cto:conversation-state"),
-  ctoConversationSubmit: async (input): Promise<CtoSubmitReceipt> =>
-    rpcWithTimeout("cto:conversation-submit", CTO_ADMISSION_TIMEOUT_MS, input),
-  ctoConversationInterrupt: async (input): Promise<CtoConversationInterruptResult> =>
-    rpcWithTimeout("cto:conversation-interrupt", CTO_ADMISSION_TIMEOUT_MS, input),
-
-  // POST /api/cto/digest — joins or starts the §5.5 single-flight generation
-  // (server interplay keeps two views/devices from double-generating). The
-  // renderer reflects the server's `generationInFlight` as the button spinner.
-  // Failure returns {ok:false, error} (never a throw) so the pane can toast the
-  // cause per §10.2.
-  ctoDigestNow: async (): Promise<{ ok: boolean; error?: string }> => {
-    const url = `${serverBase()}/api/cto/digest`;
-    let res: Response;
-    try {
-      res = await fetch(url, { method: "POST", headers: authHeaders(clientToken()) });
-    } catch (e) {
-      return { ok: false, error: e instanceof Error ? e.message : String(e) };
-    }
-    if (res.status === 401) throw new AuthRequiredError();
-    let json: { ok?: boolean; error?: string } = {};
-    try { json = (await res.json()) as typeof json; } catch { /* non-JSON body */ }
-    if (!res.ok) return { ok: false, error: json.error ?? `HTTP ${res.status}` };
-    return { ok: json.ok !== false, error: json.error };
-  },
-
-  // GET /api/cto/health (A12, §10.5 card 2) — the P1 Health-card stats +
-  // BET-1521's §9.5 calibration table. Read on settings-open (no polling). A
-  // rejection degrades to empty stats so the card renders collecting rows
-  // rather than crashing.
-  ctoHealthGet: async (): Promise<{ stats: CtoHealthStat[]; calibration?: CtoCalibrationTable | null }> => {
-    const url = `${serverBase()}/api/cto/health`;
-    let res: Response;
-    try {
-      res = await fetch(url, { method: "GET", headers: authHeaders(clientToken()) });
-    } catch {
-      return { stats: [], calibration: null };
-    }
-    if (res.status === 401) throw new AuthRequiredError();
-    if (!res.ok) return { stats: [], calibration: null };
-    let json: { stats?: CtoHealthStat[]; calibration?: CtoCalibrationTable | null } = {};
-    try { json = await res.json() as typeof json; } catch { /* non-JSON */ }
-    return {
-      stats: Array.isArray(json?.stats) ? json.stats : [],
-      calibration: json?.calibration ?? null,
-    };
-  },
-
-  // RPC `quota:read` (BET-1405) — the persisted budget payload (day buckets +
-  // §11.3 quota cache) for the Tonight's-budget card (§10.5 card 3).
-  ctoQuotaRead: async (): Promise<{
-    days?: Record<string, { usd?: number; calls?: number } | undefined>;
-    quota?: Record<
-      string,
-      { provider?: string; mode?: string | null; reserve?: number | null; spendable?: number | null; mape14?: number | null } | undefined
-    >;
-  } | null> => {
-    try {
-      return await rpc("quota:read");
-    } catch (e) {
-      if (e instanceof AuthRequiredError) throw e;
-      return null;
-    }
-  },
-
-  // GET /api/cto/ledger (A12) — reverse-chron Activity-ledger page, cursor-
-  // paginated with `before` and filterable. `limit` clamped to avoid absurd
-  // responses. A rejection (no ledger yet / server down) → empty page.
-  ctoLedgerGet: async (opts: {
-    before?: number;
-    actor?: string;
-    kind?: string;
-    limit?: number;
-  } = {}): Promise<CtoLedgerPage> => {
-    const qp = new URLSearchParams();
-    if (opts.before != null) qp.set("before", String(opts.before));
-    if (opts.actor) qp.set("actor", opts.actor);
-    if (opts.kind) qp.set("kind", opts.kind);
-    const limit = Math.min(Math.max(1, opts.limit ?? 100), 500);
-    qp.set("limit", String(limit));
-    const url = `${serverBase()}/api/cto/ledger?${qp.toString()}`;
-    let res: Response;
-    try {
-      res = await fetch(url, { method: "GET", headers: authHeaders(clientToken()) });
-    } catch {
-      return { rows: [], nextBefore: null };
-    }
-    if (res.status === 401) throw new AuthRequiredError();
-    if (!res.ok) return { rows: [], nextBefore: null };
-    let json: { rows?: CtoLedgerRow[]; nextBefore?: number | null } = {};
-    try { json = (await res.json()) as typeof json; } catch { /* non-JSON */ }
-    return {
-      rows: Array.isArray(json?.rows) ? json.rows : [],
-      nextBefore: json?.nextBefore ?? null,
-    };
-  },
-
-  // POST /api/cto/pause — the §10.6-5 kill switch. Idempotent; mirrors
-  // ctoDigestNow's {ok, error} (never throws). The engine publishes a fresh
-  // ctoState (dot → paused) that the pane re-renders from.
-  ctoPause: async (): Promise<{ ok: boolean; error?: string }> => {
-    const res = await fetch(`${serverBase()}/api/cto/pause`, {
-      method: "POST",
-      headers: authHeaders(clientToken()),
-    });
-    if (res.status === 401) throw new AuthRequiredError();
-    let json: { error?: string } = {};
-    try { json = (await res.json()) as typeof json; } catch { /* non-JSON */ }
-    if (!res.ok) return { ok: false, error: json.error ?? `HTTP ${res.status}` };
-    return { ok: true };
-  },
-
-  // POST /api/cto/cards/dismiss {id} — dismiss one open card.
-  ctoCardDismiss: async (id: string): Promise<{ ok: boolean; error?: string }> => {
-    const res = await fetch(`${serverBase()}/api/cto/cards/dismiss`, {
-      method: "POST",
-      headers: authHeaders(clientToken(), { "content-type": "application/json" }),
-      body: JSON.stringify({ id }),
-    });
-    if (res.status === 401) throw new AuthRequiredError();
-    let json: { error?: string } = {};
-    try { json = (await res.json()) as typeof json; } catch { /* non-JSON */ }
-    if (!res.ok) return { ok: false, error: json.error ?? `HTTP ${res.status}` };
-    return { ok: true };
-  },
-
-  // POST /api/cto/resume — lift the kill switch. Idempotent.
-  ctoResume: async (): Promise<{ ok: boolean; error?: string }> => {
-    const res = await fetch(`${serverBase()}/api/cto/resume`, {
-      method: "POST",
-      headers: authHeaders(clientToken()),
-    });
-    if (res.status === 401) throw new AuthRequiredError();
-    let json: { error?: string } = {};
-    try { json = (await res.json()) as typeof json; } catch { /* non-JSON */ }
-    if (!res.ok) return { ok: false, error: json.error ?? `HTTP ${res.status}` };
-    return { ok: true };
-  },
-
-  // POST /api/cto — dispatch an existing cto tool by name (the §11 work
-  // cards read `work_list` / `work_inspect` through it). Mirrors ctoPause's
-  // never-throw shape for reads: failures come back as {ok:false, error}.
-  ctoWorkRun: async (
-    tool: string,
-    args?: Record<string, unknown>,
-  ): Promise<{ ok: boolean; error?: string; data?: unknown }> => {
-    const url = `${serverBase()}/api/cto`;
-    let res: Response;
-    try {
-      res = await fetch(url, {
-        method: "POST",
-        headers: { ...authHeaders(clientToken()), "Content-Type": "application/json" },
-        body: JSON.stringify({ tool, args: args ?? {} }),
-      });
-    } catch (e) {
-      return { ok: false, error: e instanceof Error ? e.message : String(e) };
-    }
-    if (res.status === 401) throw new AuthRequiredError();
-    let json: { ok?: boolean; error?: string; data?: unknown } = {};
-    try { json = (await res.json()) as typeof json; } catch { /* non-JSON body */ }
-    if (!res.ok) return { ok: false, error: json.error ?? `HTTP ${res.status}` };
-    return { ok: json.ok !== false, error: json.error, data: json.data };
-  },
-
-  // GET /api/cto/digest — the view read of the latest stored digest (§5.5).
-  // `digest` is null when nothing has been generated yet; `stale` mirrors the
-  // server's own staleness check so the section can badge "needs regenerating".
-  ctoDigestGet: async (): Promise<{ digest: CtoDigest | null; stale: boolean }> => {
-    const url = `${serverBase()}/api/cto/digest`;
-    const res = await fetch(url, { method: "GET", headers: authHeaders(clientToken()) });
-    if (res.status === 401) throw new AuthRequiredError();
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const json = (await res.json()) as { digest: CtoDigest | null; stale: boolean };
-    if (json.digest && typeof json.digest.generated === "number") {
-      json.digest.id = String(json.digest.generated);
-    }
-    return json;
-  },
-
-  // GET /api/cto/cards — the open needs-you cards (§10.3). Backs the Blocker
-  // section; the live open count rides the `{kind:"ctoState"}` bus event.
-  ctoCardsGet: async (): Promise<{ cards: CtoCard[]; count: number }> => {
-    const url = `${serverBase()}/api/cto/cards`;
-    const res = await fetch(url, { method: "GET", headers: authHeaders(clientToken()) });
-    if (res.status === 401) throw new AuthRequiredError();
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return (await res.json()) as { cards: CtoCard[]; count: number };
-  },
-
-  // GET /api/cto/finished — the Just-finished rail (§10.4): latest completed
-  // turns (A6 cached one-liners) + finished CTO jobs (D21), cap 6, 24h window,
-  // most recent first.
-  ctoFinishedGet: async (): Promise<{ items: CtoFinishedItem[] }> => {
-    const url = `${serverBase()}/api/cto/finished`;
-    const res = await fetch(url, { method: "GET", headers: authHeaders(clientToken()) });
-    if (res.status === 401) throw new AuthRequiredError();
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return (await res.json()) as { items: CtoFinishedItem[] };
-  },
-
-  // POST /api/cto/digest/opened — §14.1 per-item open / expand instrumentation
-  // (feeds the importance-learning ledger). Best-effort: a failure is swallowed
-  // (the ledger is non-critical to rendering).
-  ctoDigestOpened: async (input: {
-    item: string;
-    expand?: boolean;
-    digestId?: string | null;
-  }): Promise<{ ok: boolean }> => {
-    const url = `${serverBase()}/api/cto/digest/opened`;
-    try {
-      const res = await fetch(url, {
-        method: "POST",
-        headers: { ...authHeaders(clientToken()), "Content-Type": "application/json" },
-        body: JSON.stringify({
-          item: input.item,
-          expand: input.expand === true,
-          digestId: input.digestId ?? null,
-        }),
-      });
-      if (res.status === 401) throw new AuthRequiredError();
-      return { ok: res.ok };
-    } catch {
-      return { ok: false };
-    }
-  },
-
-  // POST /api/cto/verdict — the §9.5 verdict-ledger write (BET-1391). One
-  // append-only path the opencode `cto_verdict` tool and the engine both reach
-  // (digest-opened rewires here too). Returns `{ok:false,error}` on invalid
-  // input (400); a network failure degrades to `{ok:false}`.
-  ctoVerdict: async (input: {
-    subject: { type: string; id: string; class?: string; sender?: string | { sessionID: string } };
-    verdict:
-      | "accept"
-      | "dismiss"
-      | "edit"
-      | "veto"
-      | "expire"
-      | "correct"
-      | "open";
-    never?: boolean;
-  }): Promise<{ ok: boolean; error?: string; effects?: { success?: boolean; rejection?: boolean; access?: boolean; decay?: boolean } }> => {
-    const url = `${serverBase()}/api/cto/verdict`;
-    try {
-      const res = await fetch(url, {
-        method: "POST",
-        headers: { ...authHeaders(clientToken()), "Content-Type": "application/json" },
-        body: JSON.stringify({
-          subject: input.subject,
-          verdict: input.verdict,
-          ...(input.never !== undefined ? { never: input.never } : {}),
-        }),
-      });
-      if (res.status === 401) throw new AuthRequiredError();
-      if (res.ok) return { ok: true };
-      let json: { error?: string; effects?: { success?: boolean; rejection?: boolean; access?: boolean; decay?: boolean } } = {};
-      try { json = (await res.json()) as typeof json; } catch { /* non-JSON */ }
-      return { ok: false, error: json.error ?? `HTTP ${res.status}`, effects: json.effects };
-    } catch {
-      return { ok: false };
-    }
-  },
-
-  // POST /api/cto/facts — the §8.2 fact proposal route (BET-1392 decision-card
-  // `record-decision` executor). Writes a gatekeeper-reviewed fact.
-  ctoFact: async (input: {
-    project?: string | null;
-    kind?: string;
-    statement: string;
-    refs?: string[];
-    valid_until?: string | null;
-    supersedes?: string | null;
-  }): Promise<{ ok: boolean; error?: string }> => {
-    const url = `${serverBase()}/api/cto/facts`;
-    try {
-      const res = await fetch(url, {
-        method: "POST",
-        headers: { ...authHeaders(clientToken()), "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ...(input.project !== undefined ? { project: input.project } : {}),
-          kind: input.kind ?? "decision",
-          statement: input.statement,
-          ...(Array.isArray(input.refs) ? { refs: input.refs } : {}),
-          ...(input.valid_until != null ? { valid_until: input.valid_until } : {}),
-          ...(input.supersedes != null ? { supersedes: input.supersedes } : {}),
-        }),
-      });
-      if (res.status === 401) throw new AuthRequiredError();
-      if (res.ok) return { ok: true };
-      let json: { error?: string } = {};
-      try { json = (await res.json()) as typeof json; } catch { /* non-JSON */ }
-      return { ok: false, error: json.error ?? `HTTP ${res.status}` };
-    } catch (e) {
-      if (e instanceof AuthRequiredError) throw e;
-      return { ok: false, error: e instanceof Error ? e.message : String(e) };
-    }
-  },
-
-  // GET /api/cto/suggest/held — §14.3 silence audit read.
-  ctoHeldList: async (input?: { before?: number; limit?: number }): Promise<{ rows: CtoHeldRow[]; count: number }> => {
-    const qp = new URLSearchParams();
-    if (input?.before != null) qp.set("before", String(input.before));
-    if (input?.limit != null) qp.set("limit", String(input.limit));
-    const qs = qp.toString();
-    try {
-      const res = await fetch(`${serverBase()}/api/cto/suggest/held${qs ? `?${qs}` : ""}`, {
-        headers: authHeaders(clientToken()),
-      });
-      if (res.status === 401) throw new AuthRequiredError();
-      const json = (await res.json()) as { rows?: CtoHeldRow[]; count?: number };
-      return { rows: json.rows ?? [], count: json.count ?? 0 };
-    } catch (e) {
-      if (e instanceof AuthRequiredError) throw e;
-      return { rows: [], count: 0 };
-    }
-  },
-
-  // POST /api/cto/suggest/held — a judgment on a held suggestion.
-  ctoHeldVerdict: async (input: { id: string; verdict: "accept" | "dismiss"; never?: boolean }): Promise<{ ok: boolean; error?: string }> => {
-    const url = `${serverBase()}/api/cto/suggest/held`;
-    try {
-      const res = await fetch(url, {
-        method: "POST",
-        headers: { ...authHeaders(clientToken()), "Content-Type": "application/json" },
-        body: JSON.stringify({ id: input.id, verdict: input.verdict, ...(input.never !== undefined ? { never: input.never } : {}) }),
-      });
-      if (res.status === 401) throw new AuthRequiredError();
-      if (res.ok) return { ok: true };
-      let json: { error?: string } = {};
-      try { json = (await res.json()) as typeof json; } catch { /* non-JSON */ }
-      return { ok: false, error: json.error ?? `HTTP ${res.status}` };
-    } catch (e) {
-      if (e instanceof AuthRequiredError) throw e;
-      return { ok: false, error: e instanceof Error ? e.message : String(e) };
-    }
-  },
-
-  // GET /api/cto/tonight — BET-1419 (§10.4/§11.4): tonight's queue + the
-  // window state machine's current row.
-  ctoTonightGet: async (): Promise<{ tasks: CtoTonightTask[]; window: CtoTonightWindow }> => {
-    const url = `${serverBase()}/api/cto/tonight`;
-    try {
-      const res = await fetch(url, { headers: authHeaders(clientToken()) });
-      if (res.status === 401) throw new AuthRequiredError();
-      if (!res.ok) return { tasks: [], window: null };
-      return (await res.json()) as { tasks: CtoTonightTask[]; window: CtoTonightWindow };
-    } catch (e) {
-      if (e instanceof AuthRequiredError) throw e;
-      return { tasks: [], window: null };
-    }
-  },
-
-  // POST /api/cto/tonight — the tonight verbs (add/remove/reorder/cancel/
-  // run-now). A 400 carries the server's refusal reason.
-  ctoTonightAct: async (input: {
-    action: "add" | "remove" | "reorder" | "cancel" | "run-now";
-    task?: {
-      name: string;
-      prompt?: string;
-      project?: string | null;
-      value?: number;
-      confidence?: number;
-      predictedCost?: number;
-      refs?: string[];
-      cls?: string;
-      originId?: string | null;
-    };
-    id?: string;
-    ids?: string[];
-  }): Promise<{ ok: boolean; error?: string; task?: CtoTonightTask; pinned?: string[] }> => {
-    const url = `${serverBase()}/api/cto/tonight`;
-    try {
-      const res = await fetch(url, {
-        method: "POST",
-        headers: { ...authHeaders(clientToken()), "Content-Type": "application/json" },
-        body: JSON.stringify(input),
-      });
-      if (res.status === 401) throw new AuthRequiredError();
-      const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string; task?: CtoTonightTask; pinned?: string[] };
-      return { ok: !!json.ok, error: json.error, task: json.task, pinned: json.pinned };
-    } catch (e) {
-      if (e instanceof AuthRequiredError) throw e;
-      return { ok: false, error: e instanceof Error ? e.message : String(e) };
-    }
-  },
-
-  // GET /api/cto/profile — the §8.5 profile & §3.2 journal drill-down render
-  // model, composed server-side (Settings → Internals → Profile & rhythm).
-  // Throws on failure (engine off / server down / HTTP error), like ctoStateGet
-  // — the caller's catch renders the failure instead of a "no data yet" state.
-  ctoProfileGet: async (): Promise<CtoProfileRender> => {
-    const url = `${serverBase()}/api/cto/profile`;
-    const res = await fetch(url, { method: "GET", headers: authHeaders(clientToken()) });
-    if (res.status === 401) throw new AuthRequiredError();
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return (await res.json()) as CtoProfileRender;
-  },
-
-  // POST /api/cto/profile/edit — inline profile edit (stated wins, §8.5).
-  ctoProfileEdit: async (input: {
-    dimension: string;
-    value: number | string;
-    label?: string;
-  }): Promise<CtoProfileRender & { ok: boolean; error?: string }> => {
-    const url = `${serverBase()}/api/cto/profile/edit`;
-    let res: Response;
-    try {
-      res = await fetch(url, {
-        method: "POST",
-        headers: { ...authHeaders(clientToken()), "Content-Type": "application/json" },
-        body: JSON.stringify({ dimension: input.dimension, value: input.value, ...(input.label ? { label: input.label } : {}) }),
-      });
-    } catch {
-      return { ...emptyProfileRender(), ok: false, error: "network error" };
-    }
-    if (res.status === 401) throw new AuthRequiredError();
-    let json: CtoProfileRender & { ok?: boolean; error?: string } = { ...emptyProfileRender(), ok: false, error: `HTTP ${res.status}` };
-    try { json = (await res.json()) as typeof json; } catch { /* non-JSON */ }
-    return { ...emptyProfileRender(), ...json, ok: json.ok !== false };
-  },
-
-  // POST /api/cto/profile/suppress — delete a sensitive inference (90d
-  // suppression, §8.5). Resolves with the fresh render model, class omitted.
-  ctoProfileSuppress: async (input: {
-    inference: string;
-  }): Promise<CtoProfileRender & { ok: boolean; error?: string }> => {
-    const url = `${serverBase()}/api/cto/profile/suppress`;
-    let res: Response;
-    try {
-      res = await fetch(url, {
-        method: "POST",
-        headers: { ...authHeaders(clientToken()), "Content-Type": "application/json" },
-        body: JSON.stringify({ inference: input.inference }),
-      });
-    } catch {
-      return { ...emptyProfileRender(), ok: false, error: "network error" };
-    }
-    if (res.status === 401) throw new AuthRequiredError();
-    let json: CtoProfileRender & { ok?: boolean; error?: string } = { ...emptyProfileRender(), ok: false, error: `HTTP ${res.status}` };
-    try { json = (await res.json()) as typeof json; } catch { /* non-JSON */ }
-    return { ...emptyProfileRender(), ...json, ok: json.ok !== false };
-  },
-
-  // POST /api/cto/journal/delete — §3.2 per-entry journal delete.
-  ctoJournalDelete: async (input: { id: string }): Promise<{ ok: boolean }> => {
-    const url = `${serverBase()}/api/cto/journal/delete`;
-    try {
-      const res = await fetch(url, {
-        method: "POST",
-        headers: { ...authHeaders(clientToken()), "Content-Type": "application/json" },
-        body: JSON.stringify({ id: input.id }),
-      });
-      if (res.status === 401) throw new AuthRequiredError();
-      return { ok: res.ok };
-    } catch {
-      return { ok: false };
-    }
-  },
-
-  // GET /api/cto/facts — the Blackboard drill-down render model (§10.5 row 1,
-  // BET-1399), composed server-side. Throws on failure, like ctoStateGet.
-  ctoFactsGet: async (input?: { project?: string | null; asOf?: number | null }): Promise<CtoFactsRender> => {
-    const qs = new URLSearchParams();
-    if (input?.project) qs.set("project", input.project);
-    if (input?.asOf != null && Number.isFinite(input.asOf)) qs.set("asOf", String(Math.floor(input.asOf)));
-    const url = `${serverBase()}/api/cto/facts${qs.toString() ? `?${qs.toString()}` : ""}`;
-    const res = await fetch(url, { method: "GET", headers: authHeaders(clientToken()) });
-    if (res.status === 401) throw new AuthRequiredError();
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return (await res.json()) as CtoFactsRender;
-  },
-
-  // GET /api/cto/facts/archive — read-only paginated archive browser (§6.3).
-  ctoFactsArchiveGet: async (input?: { project?: string | null; before?: number | null; limit?: number }): Promise<CtoFactsArchivePage> => {
-    const qs = new URLSearchParams();
-    if (input?.project) qs.set("project", input.project);
-    if (input?.before != null && Number.isFinite(input.before)) qs.set("before", String(Math.floor(input.before)));
-    if (input?.limit != null && Number.isFinite(input.limit)) qs.set("limit", String(Math.floor(input.limit)));
-    const url = `${serverBase()}/api/cto/facts/archive${qs.toString() ? `?${qs.toString()}` : ""}`;
-    try {
-      const res = await fetch(url, { method: "GET", headers: authHeaders(clientToken()) });
-      if (res.status === 401) throw new AuthRequiredError();
-      const json = (await res.json().catch(() => null)) as CtoFactsArchivePage | null;
-      if (!json || typeof json !== "object") return { ok: false, error: `HTTP ${res.status}`, entries: [], nextBefore: null, total: 0 };
-      return { ok: json.ok !== false && res.ok, error: json.error, project: json.project, entries: json.entries ?? [], nextBefore: json.nextBefore ?? null, total: json.total ?? 0 };
-    } catch (e) {
-      if (e instanceof AuthRequiredError) throw e;
-      return { ok: false, error: "network error", entries: [], nextBefore: null, total: 0 };
-    }
-  },
-
-  // POST /api/cto/facts/correct — the `wrong` action (§10.5 row 1).
-  ctoFactCorrect: async (input: { project: string; factId: string; statement: string }): Promise<{
-    ok: boolean;
-    error?: string;
-    proposalId?: string;
-    queued?: boolean;
-    supersededBy?: string | null;
-  }> => {
-    const url = `${serverBase()}/api/cto/facts/correct`;
-    try {
-      const res = await fetch(url, {
-        method: "POST",
-        headers: { ...authHeaders(clientToken()), "Content-Type": "application/json" },
-        body: JSON.stringify({ project: input.project, factId: input.factId, statement: input.statement }),
-      });
-      if (res.status === 401) throw new AuthRequiredError();
-      const json = (await res.json().catch(() => null)) as { ok?: boolean; error?: string; proposalId?: string; queued?: boolean; supersededBy?: string | null } | null;
-      return { ok: res.ok && json?.ok !== false, error: json?.error, proposalId: json?.proposalId, queued: json?.queued, supersededBy: json?.supersededBy };
-    } catch (e) {
-      if (e instanceof AuthRequiredError) throw e;
-      return { ok: false, error: "network error" };
-    }
-  },
-
-  // POST /api/cto/facts/pin — the `pin` action (resets the access clock).
-  ctoFactPin: async (input: { project: string; factId: string }): Promise<{ ok: boolean; error?: string; touched?: number }> => {
-    const url = `${serverBase()}/api/cto/facts/pin`;
-    try {
-      const res = await fetch(url, {
-        method: "POST",
-        headers: { ...authHeaders(clientToken()), "Content-Type": "application/json" },
-        body: JSON.stringify({ project: input.project, factId: input.factId }),
-      });
-      if (res.status === 401) throw new AuthRequiredError();
-      const json = (await res.json().catch(() => null)) as { ok?: boolean; error?: string; touched?: number } | null;
-      return { ok: res.ok && json?.ok !== false, error: json?.error, touched: json?.touched };
-    } catch (e) {
-      if (e instanceof AuthRequiredError) throw e;
-      return { ok: false, error: "network error" };
-    }
-  },
-
-  // GET /api/cto/tools — the tool-integrations drill-down render (§10.5 row
-  // 4). Read-only: access is granted by adding a secret and revoked by
-  // deleting it, so there is no tool action to call. Throws on failure, like
-  // ctoStateGet.
-  ctoToolsGet: async (): Promise<CtoToolsRender> => {
-    const url = `${serverBase()}/api/cto/tools`;
-    const res = await fetch(url, { method: "GET", headers: authHeaders(clientToken()) });
-    if (res.status === 401) throw new AuthRequiredError();
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return (await res.json()) as CtoToolsRender;
-  },
-
 };
-
-// A safe all-empty default so a failed profile edit/suppress still resolves
-// with the `{ok:false,error}` shape the caller checks explicitly.
-function emptyProfileRender(): CtoProfileRender {
-  return {
-    compiledAt: 0,
-    skills: [],
-    rhythm: {
-      tzOffset: null,
-      tzConfidence: 0,
-      lowConfidence: true,
-      dayCount: 0,
-      histogram: [],
-      components: [],
-      rBar: 0,
-      weekendRatio: 0,
-    },
-    interaction: {
-      promptFreqEwma: null,
-      sessionLenMedian: null,
-      questionMix: {},
-      correctionRate: { corrected: 0, total: 0 },
-      verbosityPref: { value: 0, source: "inferred" },
-      depthPref: { value: 0, source: "inferred" },
-    },
-    repository: [],
-    sensitive: [],
-    journal: [],
-  };
-}
 
 // Base64-encode an ArrayBuffer in chunks. `btoa(String.fromCharCode(...))`
 // blows the call stack past ~125k bytes; chunked apply keeps it safe for

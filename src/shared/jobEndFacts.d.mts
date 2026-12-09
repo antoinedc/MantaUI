@@ -1,0 +1,10 @@
+export const END_LINE_MAX: number;
+export const END_LINE_PREFIX: string;
+export const STILL_RUNNING_PREFIX: string;
+export const COULDNT_CHECK_COMMANDS: string;
+export function isEndFactLine(line: unknown): boolean;
+export function firstLine(text: unknown, max?: number): string;
+export function endLineOf(a: { messages?: object[]; resultText?: string | null }): string | null;
+export function runningCommandsOf(shells: object[], sessionId: string): { command: string; startedAt: number | null }[];
+export function stillRunningText(commandsAtEnd: { running?: { command: string; startedAt: number | null }[] } | null | undefined, endedAt: number | null | undefined): string | null;
+export function commandsLines(commandsAtEnd: { checked?: boolean; running?: { command: string; startedAt: number | null }[] } | null | undefined, endedAt: number | null | undefined): string[];

@@ -40,18 +40,13 @@ async function bareRemote() {
   return { remote, g, show: (ref, path = "AGENTS.md") => g.run(["--git-dir", remote, "show", `${ref}:${path}`]).catch(() => null) };
 }
 
-async function e2eRig({ stored, transcripts = {}, runner, sessions = { ses_one: "widget", ses_two: "widget" }, projects = { widget: "https://github.com/acme/widget.git" }, userMessages = USER_MESSAGES, remote = null, facts = null, over = {}, partsOver = {} } = {}) {
+async function e2eRig({ stored, transcripts = {}, runner, sessions = { ses_one: "widget", ses_two: "widget" }, projects = { widget: "https://github.com/acme/widget.git" }, userMessages = USER_MESSAGES, remote = null, over = {}, partsOver = {} } = {}) {
   const dir = await tmpDir("knowledge-e2e-");
   const home = await tmpDir("knowledge-e2e-home-");
   const repos = {};
   for (const [name, url] of Object.entries(projects)) repos[name] = await makeRepo({ remote: url });
   const clock = { t: Date.parse("2026-11-17T10:00:00") };
   const config = memConfig({ knowledge: stored });
-  if (facts) {
-    // the engine's first maintenance pass runs at start: the blackboard has to be there already
-    await mkdir(join(home, "facts"), { recursive: true });
-    for (const [name, doc] of Object.entries(facts)) await writeFile(join(home, "facts", `${name}.json`), JSON.stringify(doc));
-  }
   const notes = [];
   const calls = [];
   const forge = { created: [], updated: [], prs: [] };
@@ -102,10 +97,8 @@ async function e2eRig({ stored, transcripts = {}, runner, sessions = { ses_one: 
           gitRemoveWorktree: async () => {},
         },
         runDbTask: async (task) => (task === "sessionsInRange" ? [] : { rows: [], complete: true }),
-        listTmuxProjects: async () => [{ tmuxSession: "widget-session", windows: [{ paneCurrentPath: repos.widget }] }],
         isUserAuthored: createIsUserAuthored(promptOrigins),
         getSession: async (id) => ({ directory: repos[sessions[id]] ?? repos[Object.keys(repos)[0]] }),
-        isCtoSession: async () => false,
         forge: {
           repoAccess: async () => ({ ok: true, canPush: true, isFork: false, defaultBranch: "main" }),
           findOpenPullRequest: async (_t, head) => ({ ok: true, pr: forge.prs.find((p) => p.headRef === head && p.state === "open") ?? null }),
@@ -125,7 +118,6 @@ async function e2eRig({ stored, transcripts = {}, runner, sessions = { ses_one: 
         resolveToken: async () => null,
         fireNotify: async (n) => notes.push(n),
         skillsDir,
-        factsDir: join(home, "facts"),
         remoteUrlFor: remote ? () => `file://${remote.remote}` : undefined,
         ...partsOver,
       }),
@@ -148,7 +140,7 @@ async function e2eRig({ stored, transcripts = {}, runner, sessions = { ses_one: 
 test("every part reports on with the production wiring", async () => {
   const r = await e2eRig({});
   const { parts } = await r.engine.status();
-  for (const k of ["curator", "userAuthorship", "commandCheck", "corrections", "repoWriter", "skills", "globalBlock", "capture", "trial", "blackboardImport", "ctoMirror", "weeklyNotice"]) {
+  for (const k of ["curator", "userAuthorship", "commandCheck", "corrections", "repoWriter", "skills", "globalBlock", "capture", "trial", "weeklyNotice"]) {
     assert.equal(parts[k], "on", `${k}: ${parts[k]}`);
   }
   await r.engine.stop();
@@ -270,18 +262,16 @@ test("the weekly summary is sent once, by the weekly notice — not by the tidy-
   await r.engine.stop();
 });
 
-test("capture runs from the maintenance tick, the blackboard import and the cto_fact mirror enqueue notes", async () => {
+test("capture runs from the maintenance tick and enqueues notes", async () => {
   const idle = [msg("msg_a", "user", "how do I run the e2e suite?", 1), msg("msg_b", "assistant", "npm run e2e", 2, ["npm run e2e"]), msg("msg_c", "user", "ok thanks, always use the e2e suite", 3), msg("msg_d", "user", "and build first", 4)];
   const r = await e2eRig({
     transcripts: { ses_cap: idle },
     sessions: { ses_cap: "widget" },
-    facts: { "widget-session": { v: 1, facts: [{ kind: "decision", statement: "Releases are cut from main", refs: [], sender: {} }] } },
     runner: (a) => (a.taskClass === "knowledge-capture" ? { text: JSON.stringify({ notes: [{ kind: "howto", text: "Run the e2e suite with npm run e2e", refs: ["m1"] }] }) } : decide([])),
   });
 
   const slug = await r.slugOf("ses_cap");
-  await r.engine.maintenance(); // the blackboard import resumes until done
-  assert.ok((await r.engine.queue.list(slug)).some((n) => n.origin === "import" && /Releases are cut from main/.test(n.text)), "blackboard import");
+  await r.engine.maintenance();
   assert.equal((await r.engine.queue.list(slug)).filter((n) => n.origin === "capture").length, 0, "not idle yet");
 
   r.clock.t += 11 * 60_000;
@@ -292,11 +282,6 @@ test("capture runs from the maintenance tick, the blackboard import and the cto_
   assert.equal(r.calls.filter((c) => c.taskClass === "knowledge-capture").length, 1);
   assert.ok(r.engine.budget.spentToday() > 0, "capture's model spend is on the budget");
 
-  const m = await r.engine.mirrorCtoFact({ project: "widget-session", kind: "decision", statement: "Deploys happen on tags", refs: [] });
-  assert.equal(m.enqueued, true, JSON.stringify(m));
-  assert.ok((await r.engine.queue.list(slug)).some((n) => n.origin === "cto" && /Deploys happen on tags/.test(n.text)));
-  const none = await r.engine.mirrorCtoFact({ project: "no-such-session", kind: "decision", statement: "x", refs: [] });
-  assert.equal(none.enqueued, false);
   await r.engine.stop();
 });
 

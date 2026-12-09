@@ -34,7 +34,7 @@ import {
   type Draft,
 } from "./researchSourcesView";
 
-const OLDER_BOX = "Update the box to manage research sources here. Until then only the Architect searches Bookface and other sources of your own.";
+const OLDER_BOX = "Update the box to manage research sources here. Until then only the Architect searches sources of your own.";
 const INTRO = "When a decision rests on facts that change — a library, a version, a price, how others do it — agents check the research library first, then search these sources, top first. Sources here are shared by every agent on this box.";
 const NOTICE_KEY = "manta:researchNoticeHidden";
 const errText = (e: unknown): string => String((e as Error)?.message ?? e ?? "");
@@ -630,7 +630,7 @@ export function ResearchSourcesCard({ onOpenSecrets }: {
   );
 }
 
-// "Remove “Bookface posts”?" — a native modal <dialog> (guide `dialog`, like StopTaskDialog): Cancel is the focused choice, so a stray
+// "Remove “Team wiki”?" — a native modal <dialog> (guide `dialog`, like StopTaskDialog): Cancel is the focused choice, so a stray
 // Enter or Esc leaves the source alone. Which button closed it is read from `returnValue` ("" = Escape = just close).
 function RemoveDialog({ name, open, onClose }: { name: string; open: boolean; onClose: (remove: boolean) => void }) {
   const ref = useRef<HTMLDialogElement>(null);

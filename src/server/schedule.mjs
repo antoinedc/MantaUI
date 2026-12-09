@@ -452,15 +452,9 @@ export function createScheduler({
               console.warn(`[schedule] fire job ${job.id}: kind "notify" but fireNotify was not injected`);
             }
           } else {
-            // P3a3: the firing identity (job id + this tick's minute key)
-            // becomes the CTO admission dedupe id for the delivery — a
-            // genuine retry of the same fire dedups, and every NEW firing
-            // minute is a NEW occurrence (content must never be the
-            // identity: recurring identical prompts would fire once ever).
             const delivery = await sendPrompt({
               sessionId: job.sessionID,
               text: job.preamble ? `${job.preamble}\n\n${job.prompt}` : job.prompt,
-              ctoKey: `sched:${job.id}:${key}`,
               // Recurring firings of one job coalesce while the session is busy
               // (promptDelivery) instead of stacking into a burst.
               coalesceKey: `sched:${job.id}`,

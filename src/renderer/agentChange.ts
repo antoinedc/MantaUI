@@ -83,6 +83,7 @@ export function agentChangeReason(change: Pick<AgentChange, "needsClick" | "reas
   if (change.reason === "change-flagged") return "An independent check flagged this scheduled change — read the reasons before applying";
   if (change.reason === "change-unchecked") return "The independent check of this scheduled change couldn't run — read it before applying";
   if (change.reason === "routine-create") return "A scheduled round proposed a new agent — review before adding it";
+  if (change.reason === "checkup") return "The weekly check-up only suggests — you decide";
   if (change.reason === "unfinished") return "The task didn't finish — review before applying";
   if (change.reason === "plan") return "Proposed while planning or outside a hand-off — review before applying";
   return null;
@@ -142,7 +143,7 @@ export interface AgentMdView {
   description: string;
   useWhen: string | null;
   notFor: string | null;
-  /** True when the agent works on its own branch (isolation worktree). */
+  /** True when the agent can edit files (isolation worktree). */
   editsCode: boolean;
   model: string | null;
   body: string;

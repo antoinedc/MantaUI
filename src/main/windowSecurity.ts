@@ -1,9 +1,8 @@
 // windowSecurity.ts — shared window-hardening helpers for the Electron main
 // process (BET-1324).
 //
-// Both BrowserWindows (the main one in index.ts and the call window in
-// callWindow.ts) apply the same two guards, so the logic lives here once
-// instead of being duplicated across two files:
+// The main BrowserWindow (index.ts) applies two guards; the logic lives here
+// so it can be unit-tested without Electron:
 //
 //   • will-navigate   — deny any top-level navigation away from the app's own
 //                       URL, so embedded/foreign content can't replace the

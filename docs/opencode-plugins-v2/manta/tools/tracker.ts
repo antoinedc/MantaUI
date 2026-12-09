@@ -1,0 +1,100 @@
+// The work-item tracker's seven tools (spec docs/superpowers/specs/2026-12-07-work-item-tracker.md §7.3). Thin registrars over
+// POST /api/tracker/<op>: the box binds the caller from the live call (this session, message and call ids) and decides what it may do.
+// Required properties come first (a strict-schema provider drops an optional property written before a required one).
+import { call } from "../lib/server.ts";
+import { arr, input, oneOf, str } from "../lib/schema.ts";
+import type { ToolDef, ToolContext } from "../lib/types.ts";
+
+const PRIORITIES = ["urgent", "high", "normal", "low"];
+const STATES = ["open", "active", "done", "dropped"];
+
+const send = (op: string, args: Record<string, unknown>, context: ToolContext) =>
+  call("POST", `/api/tracker/${op}`, { ...args, sessionID: context.sessionID, messageID: context.messageID, callID: context.callID }).then((r) => JSON.stringify(r));
+
+export const tools: ToolDef[] = [
+  {
+    name: "tracker_file",
+    description: "File a piece of work you found but are not doing yourself, so it is not lost: a bug, a gap, a follow-up, a check for later. One item per distinct thing. Give a short title and why it matters. The tracker sorts it; you do not choose its priority or labels, you may only suggest them. Filing the same thing again updates the existing item instead of making a second one. A task can file at most 3 items (the rest goes in your report); a routine run has no limit of its own. A dated follow-up (notBefore) stays hidden until that date: use it instead of a routine for a one-off check.",
+    input: input({
+      title: str("What it is, in at most 120 characters."),
+      why: str("Why it matters and for whom, in at most 500 characters."),
+      project: str("The project id; leave out for the project you are working in."),
+      parent: str("An item this follows up (its id or #number)."),
+      notBefore: str("YYYY-MM-DD: hide it and wake nothing until this date."),
+      dedupeKey: str("A stable key so filing the same thing again updates one item (default: the title)."),
+      suggestLabels: arr(str(), "Labels you think apply; only a suggestion."),
+      suggestPriority: oneOf(PRIORITIES, "A priority you think applies; only a suggestion."),
+    }, ["project", "parent", "notBefore", "dedupeKey", "suggestLabels", "suggestPriority"]),
+    execute: (args, context) => send("file", args, context),
+  },
+  {
+    name: "tracker_read",
+    description: "Read the project's work items: one item with its recent events (give item), or a page of items (up to 50, newest change first). By default only open and active items; dated follow-ups stay hidden until their date unless includeHidden is true. Follow nextCursor for the next page.",
+    input: input({
+      item: str("One item's id (itm_…) or #number."),
+      project: str("A project id (the user may read any; others read their own)."),
+      state: arr(oneOf(STATES), "Which states to list; default open and active."),
+      includeHidden: { type: "boolean", description: "Include dated follow-ups that are not due yet." },
+      cursor: str("The nextCursor of the previous page."),
+    }, ["item", "project", "state", "includeHidden", "cursor"]),
+    execute: (args, context) => send("read", args, context),
+  },
+  {
+    name: "tracker_suggest",
+    description: "Suggest labels or a priority for an item, or add a note for whoever sorts it. This only suggests: it changes nothing by itself and wakes the sorter.",
+    input: input({
+      item: str("The item's id (itm_…) or #number."),
+      labels: arr(str(), "Labels you think apply."),
+      priority: oneOf(PRIORITIES, "The priority you think applies."),
+      note: str("Why, in at most 1000 characters."),
+    }, ["labels", "priority", "note"]),
+    execute: (args, context) => send("suggest", args, context),
+  },
+  {
+    name: "tracker_comment",
+    description: "Add a comment to an item (at most 1000 characters). A comment is not progress: it does not restart the item's clock.",
+    input: input({
+      item: str("The item's id (itm_…) or #number."),
+      text: str("The comment."),
+    }),
+    execute: (args, context) => send("comment", args, context),
+  },
+  {
+    name: "tracker_label",
+    description: "Change an item's labels. A label means the item is waiting on something and starts the handler named for it. If you were started to handle a label, call this when you are done: give the item, a note saying what you did and found (the next person reads it), and next: the label that comes next, chosen from the allowed ones listed in your brief (or leave next out when nothing follows). Your own label is closed for you. Other callers may add and remove labels only where the project's rules allow it.",
+    input: input({
+      item: str("The item's id (itm_…) or #number."),
+      note: str("What you did and found, or why the labels change."),
+      add: arr(str(), "Label names to add."),
+      remove: arr(str(), "Label names to close."),
+      next: str("The label that comes next; must be one your label allows."),
+    }, ["add", "remove", "next"]),
+    execute: (args, context) => send("label", args, context),
+  },
+  {
+    name: "tracker_set",
+    description: "Set an item's priority, owner or state, merge it into an older item, place it in a project, or hold it with a question for the user. Only the sorter and the user (through Manta) may do this; others suggest instead.",
+    input: input({
+      item: str("The item's id (itm_…) or #number."),
+      priority: oneOf(PRIORITIES, "The priority."),
+      owner: { type: ["string", "null"], description: "The owner's name, or null for none." },
+      state: oneOf(["open", "done", "dropped"], "The state."),
+      reason: str("Required when dropping: one line."),
+      mergeInto: str("The older item this is the same work as (id or #number)."),
+      project: str("The project to place an unplaced item in."),
+      ask: { type: ["object", "null"], additionalProperties: false, required: ["reason", "text"], properties: { reason: { type: "string", enum: ["scope", "priority", "user-visible"] }, text: { type: "string", description: "A short question for the user." } }, description: "Hold the item with a question for the user; null clears it (the user's answer)." },
+    }, ["priority", "owner", "state", "reason", "mergeInto", "project", "ask"]),
+    execute: (args, context) => send("set", args, context),
+  },
+  {
+    name: "tracker_duty",
+    description: "Change who does one of a project's tracker duties, on the user's words only (\"let @tech-lead chase Ronda\", \"Dev takes the items marked X in this project\"). It changes this project alone, only to an agent that has a seat in it (it never seats anyone), or hands sorting or chasing back to Manta with agent \"manta\". Do not use it to guess: when the user didn't say, ask.",
+    input: input({
+      duty: oneOf(["sort", "chase", "handle"], "Which duty: sort new items, chase stuck ones, or handle one label."),
+      agent: str("The agent's slug (from the roster), or \"manta\" to take sorting or chasing back."),
+      label: str("For handle: the label's name."),
+      project: str("The project id; leave out for the project of this chat."),
+    }, ["label", "project"]),
+    execute: (args, context) => send("duty", args, context),
+  },
+];

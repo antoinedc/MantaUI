@@ -19,9 +19,9 @@ export const SEAT_BRIEF_MAX = 4000;
 
 /**
  * null = closed. Needs you is its own page (Fleet redesign): the Fleet page, the Needs you page, the Conversations page, or one agent's
- * profile (`tab`: which tab it opens on — "All N conversations" in the sidebar lands on its Conversations tab).
+ * profile (always opens on its Overview).
  */
-export type AgentsView = null | { page: "fleet" } | { page: "needs" } | { page: "conversations" } | { page: "profile"; slug: string; tab?: ProfileTab };
+export type AgentsView = null | { page: "fleet" } | { page: "needs" } | { page: "conversations" } | { page: "profile"; slug: string };
 
 export type ProfileTab = "overview" | "conversations" | "skills" | "seats" | "learned" | "history" | "research" | "settings";
 const TAB_LABEL: Record<ProfileTab, string> = {
@@ -108,7 +108,7 @@ export function cellView(cell: FleetCell | null | undefined): CellView {
     case "needs-you":
       return { kind: "cell", title: cell.title, line: withDetail("Needs you"), tone: "warn", openable: !!cell.jobId };
     case "done":
-      return { kind: "cell", title: cell.title, line: withDetail("Done"), tone: "ok", openable: !!cell.jobId };
+      return { kind: "cell", title: cell.title, line: withDetail("Ended"), tone: "ok", openable: !!cell.jobId };
     case "failed":
       return { kind: "cell", title: cell.title, line: withDetail("Failed"), tone: "error", openable: !!cell.jobId };
     default:
@@ -136,7 +136,7 @@ export function reviewPart(r: NeedsYouReview): BackgroundResultPart {
 
 const ROLE_LABEL: Record<AgentProfile["info"]["role"], string> = { lead: "Lead", architect: "Architect", specialist: "Specialist" };
 
-/** The header's one line: `@seo · Specialist · Edits code · Auto` (and where it works, for Manta and the Architect). */
+/** The header's one line: `@dev · Specialist · Edits code · Auto` (and where it works, for Manta and the Architect). */
 export function factsLine(profile: AgentProfile): string[] {
   const { info } = profile;
   const facts = [`@${info.slug}`, ROLE_LABEL[info.role] ?? "Specialist", info.isolation === "worktree" ? "Edits code" : "Read-only", info.model || "Auto"];

@@ -92,17 +92,6 @@ describe("SecretsCard (chat popover)", () => {
     expect(h!.container.querySelector('input[type="password"]')).not.toBeNull();
   });
 
-  it("BET-1437 deep link: opens the form pre-filled, focuses the value, highlights the row", () => {
-    mountCard({ prefillKey: "GITHUB_PAT" });
-    const pw = h!.container.querySelector('input[type="password"]') as HTMLInputElement;
-    expect(pw).not.toBeNull();
-    expect(document.activeElement).toBe(pw);
-    const key = h!.container.querySelector('input[placeholder^="KEY"]') as HTMLInputElement;
-    expect(key.value).toBe("GITHUB_PAT");
-    const row = Array.from(h!.container.querySelectorAll("div.group")).find((d) => d.textContent?.includes("GITHUB_PAT"));
-    expect((row as HTMLElement).style.boxShadow).toContain("inset");
-  });
-
   it("renames in place: the patch carries only the new name", async () => {
     const { onUpdate } = mountCard();
     click(h!.container.querySelector('button[aria-label="Edit GITHUB_PAT"]'));
@@ -221,26 +210,6 @@ describe("SecretsCard (chat popover)", () => {
     expect(outer).toHaveBeenCalledTimes(1);
   });
 
-  it("a deep link arriving while the card is open clears the search so the target row shows", () => {
-    const props = {
-      secrets,
-      error: null,
-      sessionId: "ses_1",
-      onSave: vi.fn().mockResolvedValue(true),
-      onUpdate: vi.fn().mockResolvedValue({ ok: true }),
-      onDelete: vi.fn(),
-      onClose: () => {},
-    };
-    h = mount(<SecretsCard {...props} />);
-    const search = h.container.querySelector('input[aria-label="Search secrets"]') as HTMLInputElement;
-    typeInto(search, "aws");
-    expect(h.text()).not.toContain("GITHUB_PAT");
-    h.rerender(<SecretsCard {...props} prefillKey="GITHUB_PAT" />);
-    expect(h.container.querySelector('input[aria-label="Search secrets"]')).toBeNull(); // add form replaced the search row
-    const row = Array.from(h.container.querySelectorAll("div.group")).find((d) => d.textContent?.includes("GITHUB_PAT"));
-    expect((row as HTMLElement).style.boxShadow).toContain("inset");
-  });
-
   it("search sits next to '+ Add secret'; opening the add form clears it; no search when there are no secrets", () => {
     mountCard();
     expect(h!.text()).not.toContain("Agents use these via secret_provide");
@@ -298,15 +267,15 @@ describe("SecretsSettings (Settings → Secrets)", () => {
     meta({ id: "3", key: "STRIPE_TEST_KEY", scope: "project", project: "manta" }),
     meta({ id: "4", key: "AWS_KEY", scope: "session", sessionID: "ses_a", hint: "staging" }),
     meta({ id: "5", key: "TMP_DB_URL", scope: "session", sessionID: "ses_gone_1234567890" }),
-    meta({ id: "6", key: "CTO_TOKEN", scope: "session", sessionID: "ses_cto" }),
+    meta({ id: "6", key: "JOB_TOKEN", scope: "session", sessionID: "ses_bg" }),
   ];
   const sessionInfo = (ids: string[]) =>
     Promise.resolve(
       Object.fromEntries(
         ids.map((id) => [
           id,
-          id === "ses_cto"
-            ? { state: "found", title: "On-call CTO" }
+          id === "ses_bg"
+            ? { state: "found", title: "Background job" }
             : { state: "missing", title: null },
         ]),
       ),
@@ -335,7 +304,7 @@ describe("SecretsSettings (Settings → Secrets)", () => {
     expect(text).toContain("manta / secrets-ui");
     expect(text).toContain("ses_gone…7890");
     expect(text).toContain("chat closed");
-    expect(text).toContain("On-call CTO");
+    expect(text).toContain("Background job");
     expect(text).toContain("no open window");
     expect(text).toContain("overrides shared");
     expect(text).toContain("no hint");
@@ -345,20 +314,20 @@ describe("SecretsSettings (Settings → Secrets)", () => {
 
   it("asks the server only about sessions with no window", async () => {
     await mountSettings();
-    expect(api.calls.secretsSessionInfo[0]).toEqual([["ses_cto", "ses_gone_1234567890"]]);
+    expect(api.calls.secretsSessionInfo[0]).toEqual([["ses_bg", "ses_gone_1234567890"]]);
   });
 
-  it("a live session with no window (the CTO chat) is labelled by its title and cannot be 'Delete all'-ed; a closed chat can", async () => {
+  it("a live session with no window (a background job) is labelled by its title and cannot be 'Delete all'-ed; a closed chat can", async () => {
     await mountSettings();
     const deleteAll = Array.from(h!.container.querySelectorAll("button")).filter((b) => b.textContent?.trim() === "Delete all");
     expect(deleteAll).toHaveLength(1);
-    const ctoHeader = Array.from(h!.container.querySelectorAll("div")).find(
-      (d) => d.textContent?.startsWith("On-call CTO") && d.textContent.includes("no open window"),
+    const jobHeader = Array.from(h!.container.querySelectorAll("div")).find(
+      (d) => d.textContent?.startsWith("Background job") && d.textContent.includes("no open window"),
     )!;
-    expect(ctoHeader.textContent).not.toContain("Delete all");
-    expect(ctoHeader.textContent).not.toContain("chat closed");
+    expect(jobHeader.textContent).not.toContain("Delete all");
+    expect(jobHeader.textContent).not.toContain("chat closed");
     // its own row is still individually deletable
-    expect(h!.container.querySelector('button[aria-label="Delete CTO_TOKEN"]')).not.toBeNull();
+    expect(h!.container.querySelector('button[aria-label="Delete JOB_TOKEN"]')).not.toBeNull();
   });
 
   it("when the existence check fails, windowless sessions show no badge and no 'Delete all', and the failure is said", async () => {

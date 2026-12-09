@@ -298,7 +298,7 @@ describe("FleetPage", () => {
     expect(rows[0].textContent).toContain("Dev");
     expect(rows[0].textContent).toContain("mantaui · 40m ago");
     expect(rows[0].textContent).toContain("Its changes are in the project.");
-    expect(rows.map((r) => q(`[data-job="${r.dataset.job}"] [data-testid="fleet-ended-badge"]`)?.textContent)).toEqual(["Done", "Didn’t finish", "Interrupted", "Stopped by you"]);
+    expect(rows.map((r) => q(`[data-job="${r.dataset.job}"] [data-testid="fleet-ended-badge"]`)?.textContent)).toEqual(["Ended", "Didn’t finish", "Interrupted", "Stopped by you"]);
     expect(byLabel("Open session: Give skill trials more disk space")).toBeTruthy();
     expect(text()).not.toMatch(/\bNew\b/);
     expect(text()).not.toMatch(/Undo|Earlier days|Should have asked/);
@@ -553,6 +553,20 @@ describe("FleetPage", () => {
     expect(d.textContent).toContain("It ran out of time.");
     expect(d.textContent).toContain("6 files changed");
     expect(d.textContent).not.toMatch(/branch/i);
+  });
+
+  it("an ended row shows the agent's own line where the box's sentence was, and a short extra line when commands were still running; Details show both", async () => {
+    const stillRunning = "Still running when it ended: `npm test` (started 12 min before it ended)";
+    await open({ tasks: read(tasksData({ ended: [ended({ jobId: "own", title: "Draft the outreach email", sentence: "draft sent to Ana for review", stillRunning }), ended({ jobId: "plain", title: "Plain one" })] })) });
+    const row = q('[data-job="own"]')!;
+    expect(row.textContent).toContain("draft sent to Ana for review");
+    expect(row.textContent).not.toContain("Its report is in the chat that asked.");
+    expect(row.querySelector('[data-testid="fleet-ended-still-running"]')?.textContent).toBe(stillRunning);
+    expect(q('[data-job="plain"]')!.querySelector('[data-testid="fleet-ended-still-running"]')).toBeNull();
+    await click(byLabel("Details: Draft the outreach email"));
+    const d = q('[data-testid="fleet-details"]')!;
+    expect(d.textContent).toContain("Ended. draft sent to Ana for review");
+    expect(d.querySelector('[data-testid="fleet-details-still-running"]')?.textContent).toBe(stillRunning);
   });
 
   it("an ended task whose only fact is the branch shows no facts line", async () => {
@@ -811,7 +825,8 @@ describe("FleetPage", () => {
       await open({ tasks: read(overview()), needs: read(decision) });
       expect(q('[data-testid="fleet-header-counts"]')?.textContent).toBe("3 active projects · 2 agents on 4 tasks");
       expect(q('[data-testid="fleet-calm"]')).toBeNull();
-      expect(q('[data-testid="fleet-needs-card"]')).toBeNull(); // the page-top decisions card is gone in Projects
+      expect(q('[data-testid="fleet-needs-card"]')).toBeNull(); // Projects has its own decisions card (fleet-decisions), not the one-line card of the rows view
+      expect(q('[data-testid="fleet-decisions"]')).not.toBeNull();
       h!.unmount();
       await open({ tasks: read(overview()), needs: read(needs()) });
       expect(q('[data-testid="fleet-calm"]')).toBeNull();
@@ -936,13 +951,15 @@ describe("FleetPage", () => {
       expect(text()).not.toContain("Hidden question?");
     });
 
-    it("AC-26/27: rows with no project sit under 'Not in a project' (no summary); decisions with no project show one 'Not tied to a project' card on top", async () => {
+    it("AC-26/27: rows with no project sit under 'Not in a project' (no summary); a decision with no project is a row of the decisions card, with no project name", async () => {
       const loose = task({ jobId: "l1", title: "Loose task", project: null, projectName: null });
       const ask = { id: "cq", slug: "pd", agentName: "Product Designer", sessionId: "s", question: "Which colour?", options: [], askedAt: NOW - 3 * MIN };
       await open({ tasks: read(overview({ running: [loose] , projects: [] })), needs: read(needs({ chatQuestions: [ask] })) });
-      const top = q('[data-testid="fleet-untied"]')!;
-      expect(top.textContent).toContain("Not tied to a project");
+      const top = q('[data-testid="fleet-decisions"]')!;
+      expect(top.textContent).toContain("1 decision is waiting for you");
       expect(top.textContent).toContain("Which colour?");
+      expect(top.textContent).toContain("Product Designer · 3 minutes ago");
+      expect(q('[data-testid="fleet-untied"]')).toBeNull(); // the old "Not tied to a project" section is this card now
       expect(top.compareDocumentPosition(q('[data-testid="fleet-project-none"]')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       expect(q('[data-testid="fleet-project-none"]')?.textContent).toContain("Not in a project");
       expect(q('[data-testid="fleet-project-none"]')?.textContent).toContain("Loose task");
@@ -1033,7 +1050,7 @@ describe("FleetPage", () => {
         expect((row.lastElementChild as HTMLElement).className).toContain("ml-auto");
         expect(by.className).toContain("text-meta");
         expect(by.className).toContain("text-text-muted");
-        expect(by.title).toMatch(/Written by Manta/);
+        expect(by.getAttribute("title")).toBeNull(); // only the relative freshness, no "by Manta" attribution
         expect(section(slug).querySelectorAll('[data-testid="fleet-summary-by"]')).toHaveLength(1);
       }
       expect(section("ethernal").querySelector('[data-testid="fleet-summary-by"]')).toBeNull();
@@ -1148,17 +1165,17 @@ describe("FleetPage", () => {
       expect(single.className).not.toContain("before:rounded-full");
     });
 
-    it("review 2: no divider above the first project when nothing sits above it; later projects keep theirs; a card above (Not tied to a project) brings it back", async () => {
+    it("review 2: no divider above the first project, with or without the decisions card above it (the card keeps its own spacing); later projects keep theirs", async () => {
       await open({ tasks: read(overview()), needs: read(needs()) });
       const [first, ...rest] = sections();
       expect(first.className).not.toContain("border-t");
       expect(rest.length).toBeGreaterThan(0);
       for (const sec of rest) expect(sec.className).toContain("border-t");
       h!.unmount();
-      const ask = { id: "cq", slug: "pd", agentName: "Product Designer", sessionId: "s", question: "Which colour?", options: [], askedAt: NOW - 3 * MIN };
-      await open({ tasks: read(overview()), needs: read(needs({ chatQuestions: [ask] })) });
-      expect(q('[data-testid="fleet-untied"]')).not.toBeNull();
-      for (const sec of sections()) expect(sec.className).toContain("border-t");
+      await open({ tasks: read(overview()), needs: read(decision) });
+      expect(q('[data-testid="fleet-decisions"]')).not.toBeNull();
+      expect(sections()[0].className).not.toContain("border-t");
+      for (const sec of sections().slice(1)) expect(sec.className).toContain("border-t");
     });
 
     it("review 4: In progress uses the sidebar's blue pulsing running dot (the shared SessionDot), not a green one", async () => {

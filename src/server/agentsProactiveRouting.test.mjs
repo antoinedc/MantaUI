@@ -28,7 +28,7 @@ async function box(customize = (s) => s) {
     await writeFile(join(root, slug, "agent.md"), customize(originals[slug], slug));
   }
   const engine = createAgentsEngine({ root, templatesDir: templates, home: "/h", retryDelayMs: 0,
-    isGitRepo: async () => true, log: { warn() {} }, editConfig: async () => ({ ok: true, changed: false }), reload: async () => ({ ok: true }),
+    log: { warn() {} }, editConfig: async () => ({ ok: true, changed: false }), reload: async () => ({ ok: true }),
     oc: { readSession: async () => ({ state: "missing" }), listMessages: async () => [] },
     delegate: { loadRecordsStrict: async () => [] }, tmux: { listProjects: async () => [] },
   });

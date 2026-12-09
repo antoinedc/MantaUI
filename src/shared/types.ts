@@ -124,9 +124,6 @@ export type AppConfig = {
   // set by hand — so it's OFF by default and opt-in via Settings. See the
   // "Auto-rename" notes in AGENTS.md.
   autoRenameSessions?: boolean;
-  // "Suggest agents for repeated work" (Settings → Sessions): when the same kind of work has been handed to Dev 3 times, Manta offers once to
-  // make an agent or a skill for it. Absent = on; `false` stops the offers (counting continues). Written through the generic configUpdate path.
-  agentSuggestions?: boolean;
   // BET-738: show the composer's usage dial even when every window is under
   // the dial's normal 70% threshold. Off by default — the dial's whole point
   // is to be absent unless it matters; this is the opt-out for someone who
@@ -240,11 +237,6 @@ export type AppConfig = {
   // manta credentials (ssh identity path, opencode auth). Settings UI shows
   // a masked password input. Absent → mic button is hidden in the UI.
   groqApiKey?: string;
-  // ----- On-call CTO (BET-1166) -----
-  // OpenAI API key for the Realtime voice transport. Stored on the box (like
-  // groqApiKey) and never reaches the renderer — the call window relays audio
-  // through the box's /call WS. Absent → the call window can't start a call.
-  openaiApiKey?: string;
   // ----- Analytics (BET-217) -----
   // When true (the default), this instance ships console.* output + a handful
   // of structured events to Axiom for remote debugging. When false, the
@@ -288,80 +280,18 @@ export type AppConfig = {
   // render. Rides the generic configGet/configUpdate path — no dedicated IPC
   // channel. Absent/empty = no pins.
   pinnedWindows?: string[];
-  // ----- On-call CTO (BET-1164) -----
-  // The "on-call CTO" feature: a deterministic read-only tool belt (the `cto`
-  // engine's dispatch surface) surfaced as an opencode agent + voice window.
-  // This issue (1/3) wires ONLY `enabled`; the rest of the shape is defined
-  // now (with the engine/store) so the later issues (2 = inbound feed, 3 =
-  // call window + voice) just plumb through fields already agreed. Absent =
-  // the whole feature off.
-  cto?: {
-    // Master switch. False (the default) until the feature is shipped — with
-    // it off the box never registers the `cto` agent nor wires the engine.
-    enabled?: boolean;
-    // Transport for voice narration of tool boundaries (Issue 3). "realtime"
-    // (default) = the eventual walkie-talkie transport; "groq" = TTS via Groq.
-    transport?: "realtime" | "groq";
-    // The model the `cto` agent runs on (Issue 3). Absent → opencode default.
-    model?: string;
-    // Voice/narration model id (Issue 3).
-    voice?: string;
-    // Tool names the user has allowed to run without narration/confirm
-    // (Issue 2, the inbound feed's trusted set). Absent/empty = none trusted.
-    trustedActions?: string[];
-    // Whether the call window listens continuously (Issue 3). Default false.
-    alwaysListening?: boolean;
-  };
-  // ----- Adaptive CTO (BET-1376) -----
-  // Top-level master switch for the background engine. DISTINCT from the
-  // nested on-call CTO `cto.enabled` above (that gates the voice call window /
-  // read belt). Default false until the system is shipped. With it OFF the
-  // engine reports `disabled` and starts no work.
-  ctoEnabled?: boolean;
-  // Adaptive CTO (BET-1386): the §12.1 / D12 user effort dial — Low / Medium
-  // / High. Defaults to Low. Enforcement (which feature classes run) rides the
-  // engine in a later effort-routing issue; the setting itself persists here.
-  ctoTier?: "low" | "medium" | "high";
-  // Adaptive CTO (BET-1386): push the pre-generated digest to the phone (§5.5
-  // notify). Off by default.
-  ctoDigestPush?: boolean;
-  // Adaptive CTO (BET-1405): the §11 Overnight-work switch — gates the entire
-  // overnight pool; only visible/effective at High (§10.5 card 1). Default off.
-  ctoOvernight?: boolean;
-  // Background work budget (spec 2026-11-17): ONE budget for shared knowledge
-  // and the background CTO. `level` is the share of plan quota windows background
-  // work may use; `dailyCapUsd` (0–100) is the cap on pay-per-token API keys.
-  // The CTO's old ambient/night caps and knowledge's daily cap are retired.
+  // Background work budget (spec 2026-11-17): ONE budget for shared knowledge.
+  // `level` is the share of plan quota windows background work may use;
+  // `dailyCapUsd` (0–100) is the cap on pay-per-token API keys.
   // A partial object is merged by the box.
   backgroundWork?: { level?: "off" | "light" | "normal"; dailyCapUsd?: number; runWhenBusy?: boolean };
-  // Adaptive CTO (BET-1521, §9.3/§9.4): the autonomy threshold τ (0..1,
-  // default 0.7) — act on its own when the candidate's confidence clears this
-  // bar. The Settings τ control writes it; the gate + calibration read it.
-  ctoAutonomyThreshold?: number;
   // Agents Phase 3: autonomy settings (spec 2026-11-23-agents-phase3-autonomy.md). Read/written through
   // agents:autonomy-get / agents:autonomy-set only.
   agentAutonomy?: AgentAutonomy;
-  // On-call CTO operating doctrine (BET-1164 follow-up, docs/opencode/skills/
-  // cto/prompt.md + src/server/ctoDoctrine.mjs): the preset governing the
-  // on-call CTO agent's tone/initiative/reporting — never its read-only
-  // guardrails. Default "executive". Changing this re-materializes the
-  // agent's prompt and restarts opencode (see rpc.mjs `config:update` +
-  // providers.createCtoDoctrineRestarter — the restart is DEFERRED while any
-  // opencode session is mid-turn, applied on the next idle poll).
-  ctoStyle?: "executive" | "balanced" | "handson";
-  // Free-text house rules appended verbatim, last, on top of the preset
-  // above — refine the doctrine but can never remove a guardrail. Default "".
-  ctoHouseRules?: string;
   // The desktop's IANA timezone as last reported on the presence heartbeat; the
   // box adopts it (src/server/boxTimeZone.mjs). Server-owned — never written by
   // the client. null/absent until a desktop has reported one.
   boxTimeZone?: string | null;
-  // TRANSIENT, server-computed projection — never persisted by the client
-  // and never written via config:update. True while a deferred doctrine
-  // restart is queued (box was busy at save time); the config:get /
-  // config:update responses report it so the UI can show "applies when the
-  // box is idle". Absent on boxes without the manager.
-  ctoDoctrineRestartPending?: boolean;
   // ----- Manta Optimizer (BET-1342 / Phase 2) -----
   // Master switch for the optimizer. DEFAULT FALSE. Opt-in: with it OFF the
   // optimizer changes nothing. It does NOT gate Automatic Manta Routing —
@@ -389,9 +319,6 @@ export type AppConfig = {
       }
     >;
   };
-  // Position/size of the floating on-call CTO window (BET-1166). Persisted so
-  // the window remembers where the user parked it across runs.
-  callWindowBounds?: { x?: number; y?: number; width: number; height: number };
 };
 
 // ----- Live tmux state -----
@@ -543,7 +470,7 @@ export type WorktreeInfo = {
 export type DirEntry = {
   /** Directory basename, e.g. "projects". */
   name: string;
-  /** Absolute path, e.g. "/home/dev/projects". */
+  /** Absolute path, e.g. "/home/me/projects". */
   path: string;
   /** True when `name` starts with "." — the renderer filters on this. */
   hidden: boolean;
@@ -1640,17 +1567,6 @@ export const IPC = {
   // that session, else shows it via the Notification API + deep-links on click.
   desktopNotify: "desktop:notify",
 
-  // ---- on-call CTO voice window (BET-1166) ----
-  // Renderer → main controls for the floating call window. `show` reveals it
-  // (creating it on first use), `park` hides it while keeping the window
-  // alive, `hangup` destroys it. `callGetConfig` returns the {serverUrl,
-  // boxToken} the call renderer needs to open its /call WS (no second
-  // transport, no API key — audio + events ride the /call WS).
-  callWindowShow: "call:window-show",
-  callWindowPark: "call:window-park",
-  callWindowHangup: "call:window-hangup",
-  callGetConfig: "call:get-config",
-
   // ---- opencode chat-mode ----
   // Fetch a session's transcript (one-shot HTTP call on the remote).
   // args[1] is an optional {limit} — opencode returns the chronological TAIL.
@@ -1680,8 +1596,7 @@ export const IPC = {
   // runs pending STEERING input (interrupt?resume=true); queued prompts stay parked.
   opencodeAbort: "opencode:abort",
   // The session's pending user messages (V2 inbox), as the box interpreter's
-  // snapshot `{epoch, rev, items}` — never a raw pass-through. Refused for the
-  // CTO conversation session.
+  // snapshot `{epoch, rev, items}` — never a raw pass-through.
   opencodeInbox: "opencode:inbox",
   // Cancel one pending inbox item; the outcome is decided from authoritative
   // evidence only (`cancelled` | `delivered` | `unknown`).
@@ -2023,6 +1938,7 @@ export const IPC = {
   agentsCreate: "agents:create", // (AgentCreateInput) → AgentInfo; throws with a human message
   agentsDispatch: "agents:dispatch", // (AgentDispatchInput) → { jobId }; throws with a human message
   agentsOpenChat: "agents:open-chat", // ({ slug, sessionId? }) → { tmuxSession, windowIndex }; throws with a human message
+  agentsOpenProjectChat: "agents:open-project-chat", // ({ project: slug | null }) → { tmuxSession, windowIndex }: the project's most recent chat with Manta, else a new one; throws with a human message
   agentsSettingsSet: "agents:settings-set", // ({ slug, field, value }) → { outcome, change }; a refusal is a sentence
   agentsClearChat: "agents:clear-chat", // ({ slug, fromSessionId? }) → { sessionId, windowIndex } — "New conversation"
   agentsChats: "agents:chats", // () → { [slug]: sessionId } (each agent's recorded conversation)
@@ -2524,7 +2440,7 @@ export type SecretPatch = { key?: string; value?: string; hint?: string };
 // ~/.manta/webhooks.json.
 export type WebhookMeta = {
   id: string; // 8-char hex store id (used for delete)
-  label: string; // human label, e.g. "multica CAPO-123 done"
+  label: string; // human label, e.g. "CI build done"
   url: string | null; // public delivery URL (https://app.mantaui.com/hook/<token>)
   unsigned: boolean; // true = no HMAC signature required (discouraged)
   sessionID: string | null; // the session this hook wakes
@@ -2924,16 +2840,10 @@ export type DelegateJob = {
   // worktree; false when a dirty worktree kept both (record is retained so
   // the window stays recognisable as a job). Undefined for pre-§B records.
   cleanedUp?: boolean;
-  // §8.1: present on jobs started by the CTO's work tools ({kind:"work", ...}).
-  // Those workers open as ordinary, writable sessions (the user can talk to
-  // them); plain delegate jobs stay read-only.
-  correlation?: { kind?: string; workId?: string } | null;
   // P4 — all optional, absent on records from before Stage B.
   // "delegate" | "subagent" | "command" (a background slash command, wrapped or V2-native)
   // | "observed" (a session Manta only watches — started by a script or another tool).
   origin?: string;
-  // "cto" marks CTO-dispatched jobs.
-  actor?: string;
   // "v2" = a real V2 child session; absent / "legacy" = the pre-V2 engine.
   engine?: "v2" | "legacy";
   completionOwner?: DelegateCompletionOwner;
@@ -2961,7 +2871,7 @@ export type DelegateJob = {
   project?: { slug: string; name: string };
   startedFrom?: "agent-chat" | "lead-handoff"; // "lead-handoff": the lead handed it to a project other than its chat's
   seatOwed?: { project: string; projectName: string };
-  // Whether the job runs on its own branch ("worktree") or read-only in the folder ("none").
+  // Whether the job can edit files ("worktree": in its own checkout when the folder is a git repository with a commit, else in the folder) or is read-only in the folder ("none").
   isolation?: "worktree" | "none";
   // Never post this job's result (refresh tasks); inherited by continuations.
   deliverResult?: false;
@@ -3011,7 +2921,7 @@ export type DelegateJobProgressView = {
 };
 
 // delegate:job-for-session — the box decides whether a session is a read-only
-// background job (a CTO work worker is not) and writes the bar's copy.
+// background job and writes the bar's copy.
 export type DelegateJobView = {
   id: string;
   status: string;
@@ -3257,7 +3167,7 @@ export interface AgentChange {
   callID: string;
   state: AgentChangeState;
   needsClick: boolean;
-  reason: "ask" | "lead" | "isolation" | "core" | "unfinished" | "plan" | "script-flagged" | "script-unchecked" | "change-flagged" | "change-unchecked" | "routine-create" | null;
+  reason: "ask" | "lead" | "isolation" | "core" | "unfinished" | "plan" | "script-flagged" | "script-unchecked" | "change-flagged" | "change-unchecked" | "routine-create" | "checkup" | null;
   before: string | null;
   after: string;
   createdAt: number;
@@ -3266,7 +3176,7 @@ export interface AgentChange {
   // Phase 5A. Records written before 5A read as origin {kind:"chat"}, mode null, releasedAt = createdAt,
   // decidedBy null, summary null, empty arrays.
   origin: AgentChangeOrigin;
-  mode: "build" | "plan" | "routine" | "unknown" | null;
+  mode: "build" | "plan" | "routine" | "checkup" | "unknown" | null;
   releasedAt: number | null;
   decidedBy: "auto" | "click" | null;
   summary: string | null;
@@ -3290,9 +3200,9 @@ export interface AgentChange {
   /** Architect v2 Stage 3: what a learned-preference record added, took back (`removedId`), or what a proposal folded into the instructions (`foldedIds`). */
   learned?: { added?: LearnedRule; removedId?: string; foldedIds?: string[]; removed?: LearnedRule[]; archivedIds?: string[]; retired?: LearnedRule[]; kept?: string[] };
   /** The independent script review (a tool-less session on another model reads the scripts as data): "error" = it failed, timed out or couldn't be read. Absent until it has run, and when there are no scripts. */
-  scriptReview?: { verdict: "clean" | "flagged" | "error"; reasons: string[]; model: string; at: number };
+  scriptReview?: { verdict: "clean" | "flagged" | "error"; reasons: string[]; model: string | null; at: number };
   /** Security review H4: the independent review of a routine round's change (instruction diff and changed skill texts vs. the round's purpose); `carried`: the folded learned rules it confirmed. */
-  contentReview?: { verdict: "clean" | "flagged" | "error"; reasons: string[]; carried: string[]; model: string; at: number };
+  contentReview?: { verdict: "clean" | "flagged" | "error"; reasons: string[]; carried: string[]; model: string | null; at: number };
 }
 /** The profile fields `agents:settings-set` can save (the @handle is read-only). */
 export type AgentSettingsField = "name" | "description" | "useWhen" | "notFor" | "model" | "isolation";
@@ -3305,7 +3215,7 @@ export interface AgentChangeEvent {
 export interface AgentCreateInput {
   name: string;
   description: string;
-  /** Omitted = the default (its own branch). */
+  /** Omitted = the default (it can edit files). */
   isolation?: AgentIsolation;
 }
 export interface AgentDispatchInput {
@@ -3964,9 +3874,9 @@ export type OpencodeReferenceUpsert = {
 // A custom provider entry as seen by the renderer (API key value is never
 // forwarded — only whether one is set).
 export type ProviderEndpoint = {
-  id: string;            // opencode provider id, e.g. "voska"
-  name: string;          // display name, e.g. "VoskaAI"
-  baseURL: string;       // e.g. "https://api.voska.org/v1"
+  id: string;            // opencode provider id, e.g. "my-provider"
+  name: string;          // display name, e.g. "My provider"
+  baseURL: string;       // e.g. "https://api.example.com/v1"
   hasApiKey: boolean;    // true if an apiKey is set; the value never leaves main
   enabledModels: string[]; // model ids present in this provider's opencode `models` map
 };
@@ -4561,34 +4471,6 @@ export interface TaskQuestionEvent {
   rootJobId: string;
   state: TaskQuestionState;
 }
-/** What the user can answer to Manta's "this might deserve an agent" offer. */
-export type AgentSuggestionAction = "agent" | "skill" | "later" | "never";
-/**
- * One stored offer, as `agents:suggestions` returns it (docs/superpowers/specs/2026-11-28-research-layer.md §6.6). `final`: this "Not now"
- * was the second, so Manta won't suggest it again. `accept` exists only for an answered agent/skill offer.
- */
-export interface AgentSuggestion {
-  id: string;
-  anchorMessageId: string;
-  label: string;
-  verdict: "agent" | "skill";
-  why: string;
-  count: number;
-  state: "pending" | "answered";
-  answer?: AgentSuggestionAction;
-  final?: boolean;
-  accept?: { state: "posting" | "posted" | "failed"; messageId: string };
-  seenAt: string | null;
-  createdAt: string;
-}
-export type AgentSuggestionActResult =
-  | { ok: true; posted?: string; sending?: true; failed?: true; already?: AgentSuggestionAction; disabled?: true }
-  | { ok: false; error: string };
-/** Bus kinds `agentSuggestion` (an offer was created) and `agentSuggestion.resolved` (answered or withdrawn): hints, re-read. */
-export interface AgentSuggestionEvent {
-  sessionId: string;
-  id: string;
-}
 // ---- Settings → Research sources (docs/superpowers/specs/2026-11-28-research-layer.md §6.6) ----
 /** One row of `research:sources-list`: the box-wide ordered list agents search (array order = priority). Built-ins carry only code-owned fields. */
 export interface ResearchSource {
@@ -4637,6 +4519,14 @@ export interface AgentResearchLine {
   /** null when the library couldn't be read. */
   library: { entries: number; savedByAgent: number } | null;
 }
+export interface AgentTrackerLine {
+  /** Projects where it sorts new items. */
+  sort: string[];
+  /** Projects where it chases stuck ones. */
+  chase: string[];
+  /** The markers it takes items for, and where. */
+  handle: Array<{ label: string; projects: string[] }>;
+}
 export interface AgentSeat {
   project: string;
   projectName: string;
@@ -4671,6 +4561,8 @@ export interface AgentProfile {
   research: AgentResearchEntry[];
   /** The sources every agent searches, in order, and the library's size (the Research tab's line). Absent on an older box and when the sources can't be read. */
   researchLine?: AgentResearchLine;
+  /** What the agent does in the work tracker, per project (project names). Absent when it does nothing there, on an older box and when the tracker can't be read. */
+  tracker?: AgentTrackerLine;
   /** Architect v2 §3.4: the agent's trial runs, newest first (≤ 20). Absent on an older box. */
   trials?: AgentTrial[];
   /** Architect v2 §4: the skills the agent has, with where each came from. Absent on an older box. */
@@ -4737,6 +4629,8 @@ export interface FleetSub {
 export interface FleetRowSession {
   /** The model the task ran on ("provider/model"), as its newest round was sent; null when none was recorded. Absent on an older box. */
   model?: string | null;
+  /** The tracked item this task is for, when it is for one (absent otherwise, and on an older box). */
+  item?: { number: number; title: string };
   /** The row's identity: a chat row's session id, a task row's job id. */
   key?: string;
   /** `chat`: a session that is working (no job of its own); `task`: the row is a job (Stop and Resume apply). */
@@ -4775,10 +4669,12 @@ export interface FleetEnded extends FleetRowSession {
   askedBy: FleetAskedBy;
   endedAt: number;
   outcome: FleetOutcome;
-  /** One plain sentence from recorded facts. */
+  /** One plain sentence: the agent's own line for an ordinary end, else the box's own from recorded facts. */
   sentence: string;
   /** The technical record, shown in Details. */
   facts: string;
+  /** "Still running when it ended: …": commands the task's session had started that were still running when it ended. Absent when none (or on an older box). */
+  stillRunning?: string;
 }
 /**
  * Fleet → Projects overview (docs/superpowers/specs/2026-11-29-fleet-projects-overview.md §6.6): what the box wrote about one project.
@@ -4799,9 +4695,19 @@ export interface FleetProjectSummary {
   /** running row key → phrase (≤ 6 words) */
   phrases: Record<string, string>;
 }
+/** What the work tracker holds for a project (absent on an older box and when the tracker can't be read; a project with nothing in it has none). */
+export interface FleetProjectItems {
+  /** Waiting its turn ("to do"). */
+  open: number;
+  /** Being worked on, or its next step waits for a free slot ("in progress"). */
+  active: number;
+  /** Dated follow-ups that have come due and are not sorted yet (said by the summary, not drawn as a count). */
+  dueFollowUps: number;
+}
 export interface FleetProject {
   slug: string;
   name: string;
+  items?: FleetProjectItems;
   /** null: nothing stored and no attempt yet */
   summary: FleetProjectSummary | null;
   /** The newest task that ended in the last 7 days. */
@@ -4837,7 +4743,34 @@ export interface ChatQuestion {
   options: string[];
   askedAt: number;
 }
+/**
+ * A tracked item the tracker can't move without the user (or, for `duty-conflict`, a choice that isn't about one item). `reason` is one of
+ * user-visible, scope, priority, no-handler, label-repeat, no-next-label, stuck, no-project, duty-conflict; a newer box may send another.
+ */
+export interface NeedsYouItemWait {
+  /** null for a question that isn't about one item (`duty-conflict`). */
+  itemId: string | null;
+  /** The item's number in its project; null for an item with no project, and for `duty-conflict`. */
+  number: number | null;
+  /** Registry slug; null: the item has no project yet. */
+  project: string | null;
+  /** The item's title; for `duty-conflict` the question itself ("Who should sort new items in Ronda?"). */
+  title: string;
+  reason: string;
+  /** The box's or the model's own sentence, shown as given; "" for the reasons the screen words itself. */
+  text: string;
+  since: number;
+  /** The marker or agent the question names (`no-handler`, `label-repeat`: the marker; `no-next-label`: the agent's name). */
+  subject?: string;
+  /** The agents' names (`duty-conflict`) and which of the two jobs they can both take. */
+  agentNames?: string[];
+  duty?: "sort" | "chase";
+  /** When the item last moved (`stuck`). */
+  progressAt?: number;
+}
 export interface NeedsYou {
+  /** Questions the work tracker holds for the user. Absent on an older box. */
+  itemWaits?: NeedsYouItemWait[];
   questions: TaskQuestion[];
   /** Open questions asked in an agent's own conversation (absent on an older box). */
   chatQuestions?: ChatQuestion[];

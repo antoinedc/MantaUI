@@ -20,8 +20,8 @@ function schemaSectionIds() {
   return ids;
 }
 
-test("WHATS_NEW_SETTINGS_SECTIONS equals SETTING_SECTIONS minus cto", () => {
-  assert.deepEqual([...WHATS_NEW_SETTINGS_SECTIONS], schemaSectionIds().filter((id) => id !== "cto"));
+test("WHATS_NEW_SETTINGS_SECTIONS equals SETTING_SECTIONS", () => {
+  assert.deepEqual([...WHATS_NEW_SETTINGS_SECTIONS], schemaSectionIds());
 });
 
 test("the default icon is in the icon list", () => {
@@ -32,7 +32,7 @@ test("the default icon is in the icon list", () => {
 test("isWhatsNewAction: routines and settings:<section> only", () => {
   assert.equal(isWhatsNewAction("routines"), true);
   for (const id of WHATS_NEW_SETTINGS_SECTIONS) assert.equal(isWhatsNewAction(`settings:${id}`), true);
-  for (const bad of ["settings:cto", "settings:", "settings", "settings:nope", "Routines", "routines ", "", null, undefined, 3, {}]) {
+  for (const bad of ["settings:", "settings", "settings:nope", "Routines", "routines ", "", null, undefined, 3, {}]) {
     assert.equal(isWhatsNewAction(bad), false, String(bad));
   }
 });

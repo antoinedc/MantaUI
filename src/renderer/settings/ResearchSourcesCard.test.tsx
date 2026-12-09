@@ -172,7 +172,7 @@ describe("Settings → Research sources", () => {
 
     it("an older box (unknown channel): the update note and no controls", async () => {
       await open(() => Promise.reject(new Error("unknown rpc channel: research:sources-list")));
-      expect(text(q('[role="note"]'))).toContain("Update the box to manage research sources here. Until then only the Architect searches Bookface and other sources of your own.");
+      expect(text(q('[role="note"]'))).toContain("Update the box to manage research sources here. Until then only the Architect searches sources of your own.");
       expect(rows()).toHaveLength(0);
       expect(q('[role="switch"]')).toBeNull();
     });

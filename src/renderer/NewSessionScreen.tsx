@@ -101,6 +101,25 @@ function normalizeCreate(
   };
 }
 
+// The window a create call opened in `sessionName` and the chat session id it
+// carries: the id comes from the create result, with a window lookup fallback
+// for older servers that return only the projects array. Shared by submit() and
+// submitFanOut(), which both read the store AFTER the new session is applied.
+function findCreatedWindow(
+  createdNorm: ReturnType<typeof normalizeCreate>,
+  sessionName: string,
+) {
+  const proj = useStore
+    .getState()
+    .projects.find((p) => p.tmuxSession === sessionName);
+  const win =
+    createdNorm.windowIndex != null
+      ? proj?.windows.find((w) => w.index === createdNorm.windowIndex)
+      : proj?.windows.find((w) => w.active) ?? proj?.windows[0];
+  const sessionId = createdNorm.sessionId ?? win?.opencodeSessionId ?? null;
+  return { win, sessionId };
+}
+
 // Upload one staged draft attachment and return its remote path, or null on
 // failure. Shared by submit() and submitFanOut() so both creation paths run
 // the exact same read+upload round-trip. The caller decides the abort.
@@ -705,14 +724,7 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
       const sessionName = newProject ? createdNorm.name : projectName!;
       if (!sessionName) throw new Error("The box didn't report the new session's name.");
 
-      const proj = useStore
-        .getState()
-        .projects.find((p) => p.tmuxSession === sessionName);
-      const win =
-        createdNorm.windowIndex != null
-          ? proj?.windows.find((w) => w.index === createdNorm.windowIndex)
-          : proj?.windows.find((w) => w.active) ?? proj?.windows[0];
-      const sessionId = createdNorm.sessionId ?? win?.opencodeSessionId ?? null;
+      const { win, sessionId } = findCreatedWindow(createdNorm, sessionName);
 
       // Queue the first prompt for the App-mounted ChatPanel (which auto-submits
       // it through its own optimistic path) and navigate to the new session.
@@ -771,7 +783,7 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
 
   // ---- fan-out submit: one session, one window per worktree ----
   // Each window is named worktreeName(w) (path basename, not branch) — so
-  // "leasebot" not "main" shows in the sidebar. The first prompt goes to the
+  // "webapp" not "main" shows in the sidebar. The first prompt goes to the
   // first window.
   const submitFanOut = async (baseCwd: string, wts: WorktreeInfo[]) => {
     if (sending || namingBlocked) return;
@@ -804,18 +816,9 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
 
       await refresh();
 
-      // The initial window of the new session is the created window. The
-      // session id comes from the create result, with a window lookup fallback
-      // for older servers that return only the projects array.
+      // The initial window of the new session is the created window.
       const createdNorm = normalizeCreate(created);
-      const proj = useStore
-        .getState()
-        .projects.find((p) => p.tmuxSession === sessionName);
-      const win =
-        createdNorm.windowIndex != null
-          ? proj?.windows.find((w) => w.index === createdNorm.windowIndex)
-          : proj?.windows.find((w) => w.active) ?? proj?.windows[0];
-      const sessionId = createdNorm.sessionId ?? win?.opencodeSessionId ?? null;
+      const { win, sessionId } = findCreatedWindow(createdNorm, sessionName);
 
       if (win) {
         try {

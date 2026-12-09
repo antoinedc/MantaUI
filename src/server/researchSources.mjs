@@ -8,7 +8,7 @@
 // enabled, addedBy, addedAt }`. Validation, credential rules and execution are the existing ones (architectSources.mjs,
 // research/extra.mjs): a literal credential is refused at save, `{secret:NAME}` references only. The store never returns a secret value.
 //
-// The Architect's own `sources:` (Bookface) are migrated ONCE, at boot (`migrate`): parsed against the OLD built-in id set, renamed `-mine`
+// The Architect's own `sources:` (the user's own) are migrated ONCE, at boot (`migrate`): parsed against the OLD built-in id set, renamed `-mine`
 // when they collide with a new built-in, forced private, validated against the new rules, written first; then the key is stripped from the
 // Architect's agent.md (`stripArchitectSources`, a recorded change) — the strip is retried at every boot until it lands, the import never repeats.
 //

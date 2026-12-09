@@ -68,6 +68,151 @@ function leadWith(routes, extra = {}) {
 const ev = (sessionID, system = [IDENTITY]) => ({ sessionID, system, messages: [] });
 const texts = (system) => system.map((b) => b.text);
 
+describe("the tracker's one-line notes ride after the brief, for one reply", () => {
+  const notesRoutes = (answer) => ({ "GET /api/agents/lead-brief": () => ({ body: { text: LEAD } }), "GET /api/tracker/notes": answer });
+  const user = (text) => ({ role: "user", content: [{ type: "text", text }] });
+  const assistant = (...parts) => ({ role: "assistant", content: parts });
+  const toolResult = { role: "user", content: [{ type: "tool-result", id: "t1", output: "ok" }] };
+  const evm = (sessionID, messages) => ({ sessionID, system: [IDENTITY], messages });
+  const NOTE = "Tracker notes for this chat.\n- one";
+  const notesAsks = (srv) => srv.calls.filter((c) => c.path === "/api/tracker/notes");
+
+  test("every model request of ONE reply carries the note (one ask); a second reply, even within the minute, asks again and, the box having handed it over, repeats nothing", async () => {
+    let t = 1_000;
+    let handed = false;
+    const { srv, lead } = leadWith(notesRoutes(() => { const text = handed ? "" : NOTE; handed = true; return { body: { text } }; }), { notes: true, now: () => t });
+    const first = [user("hello")];
+    const a = evm("ses_n", first);
+    await lead.onContext(a);
+    assert.deepEqual(texts(a.system), [IDENTITY.text, LEAD, NOTE]);
+    // the same reply goes on: a tool call and its result, then the next model request (several steps)
+    const step2 = evm("ses_n", [...first, assistant({ type: "tool-call", id: "t1" }), toolResult]);
+    await lead.onContext(step2);
+    const step3 = evm("ses_n", [...step2.messages, assistant({ type: "text", text: "working" })]);
+    await lead.onContext(step3);
+    for (const e of [step2, step3]) assert.deepEqual(texts(e.system), [IDENTITY.text, LEAD, NOTE], "the whole reply carries it");
+    assert.equal(notesAsks(srv).length, 1, "one ask for the reply, not one per request");
+    // the user answers 10 seconds later: a new reply, nothing to say any more
+    t += 10_000;
+    const second = evm("ses_n", [...step3.messages, assistant({ type: "text", text: "done" }), user("yes, the first one")]);
+    await lead.onContext(second);
+    assert.deepEqual(texts(second.system), [IDENTITY.text, LEAD], "not repeated");
+    assert.equal(notesAsks(srv).length, 2);
+    // and its own steps stay quiet without asking again
+    await lead.onContext(evm("ses_n", [...second.messages, assistant({ type: "tool-call", id: "t2" }), toolResult]));
+    assert.equal(notesAsks(srv).length, 2);
+  });
+  test("a note that arrives later is carried by the reply it arrived in, and not by the ones before or after", async () => {
+    let text = "";
+    const { lead } = leadWith(notesRoutes(() => ({ body: { text } })), { notes: true });
+    const r1 = [user("one")];
+    await lead.onContext(evm("ses_l", r1));
+    text = "Tracker notes for this chat.\n- later";
+    const r2 = [...r1, assistant({ type: "text", text: "a" }), user("two")];
+    const e2 = evm("ses_l", r2);
+    await lead.onContext(e2);
+    assert.deepEqual(texts(e2.system), [IDENTITY.text, LEAD, text]);
+    text = "";
+    const e3 = evm("ses_l", [...r2, assistant({ type: "text", text: "b" }), user("three")]);
+    await lead.onContext(e3);
+    assert.deepEqual(texts(e3.system), [IDENTITY.text, LEAD]);
+  });
+  test("a chat with no brief is never asked; a failed ask adds nothing, breaks nothing and is retried in seconds within the reply", async () => {
+    const none = leadWith({ "GET /api/agents/lead-brief": () => ({ body: { text: "" } }), "GET /api/tracker/notes": () => ({ body: { text: "x" } }) }, { notes: true });
+    const quiet = evm("ses_q", [user("hi")]);
+    await none.lead.onContext(quiet);
+    assert.deepEqual(texts(quiet.system), [IDENTITY.text]);
+    assert.equal(notesAsks(none.srv).length, 0);
+    let t = 5_000;
+    let fail = true;
+    const { srv, lead } = leadWith(notesRoutes(() => (fail ? { status: 503, body: {} } : { body: { text: "later note" } })), { notes: true, now: () => t });
+    const msgs = [user("hi")];
+    const down = evm("ses_f", msgs);
+    await lead.onContext(down);
+    assert.deepEqual(texts(down.system), [IDENTITY.text, LEAD], "the brief is still there");
+    fail = false;
+    t += 5_000; // inside the failure's short memory: not asked again yet
+    await lead.onContext(evm("ses_f", msgs));
+    assert.equal(notesAsks(srv).length, 1);
+    t += 6_000;
+    const back = evm("ses_f", msgs);
+    await lead.onContext(back);
+    assert.deepEqual(texts(back.system), [IDENTITY.text, LEAD, "later note"]);
+  });
+  test("when the turns can't be counted each request asks and nothing is kept; the real plugin asks, a bare lead brief does not", async () => {
+    let n = 0;
+    const { srv, lead } = leadWith(notesRoutes(() => ({ body: { text: n++ === 0 ? NOTE : "" } })), { notes: true });
+    const blind = (sid) => ({ sessionID: sid, system: [IDENTITY] }); // no messages in the event
+    const a = blind("ses_u");
+    await lead.onContext(a);
+    assert.deepEqual(texts(a.system), [IDENTITY.text, LEAD, NOTE]);
+    const b = blind("ses_u");
+    await lead.onContext(b);
+    assert.deepEqual(texts(b.system), [IDENTITY.text, LEAD]);
+    assert.equal(notesAsks(srv).length, 2);
+    const bare = leadWith(notesRoutes(() => ({ body: { text: "n" } })));
+    const e = ev("ses_b");
+    await bare.lead.onContext(e);
+    assert.deepEqual(texts(e.system), [IDENTITY.text, LEAD]);
+  });
+});
+
+describe("the work already going in the project rides after the brief, asked once per reply", () => {
+  const WORK = "Work already going in this project (read from Manta's records at the start of this turn).\n- Dev · \"Pin commits\" · started less than 15 min ago · from this chat";
+  const workRoutes = (answer) => ({ "GET /api/agents/lead-brief": () => ({ body: { text: LEAD } }), "GET /api/agents/running-work": answer });
+  const user = (text) => ({ role: "user", content: [{ type: "text", text }] });
+  const evm = (sessionID, messages) => ({ sessionID, system: [IDENTITY], messages });
+  const asks = (srv) => srv.calls.filter((c) => c.path === "/api/agents/running-work");
+
+  test("the first request of a reply asks, every request of the reply carries the same text, the next reply asks again and gets the box's new answer", async () => {
+    let t = 1_000;
+    let text = WORK;
+    const { srv, lead } = leadWith(workRoutes(() => ({ body: { text } })), { work: true, now: () => t });
+    const first = [user("hello")];
+    const a = evm("ses_w", first);
+    await lead.onContext(a);
+    assert.deepEqual(texts(a.system), [IDENTITY.text, LEAD, WORK]);
+    assert.deepEqual(asks(srv).map((c) => c.query), [{ sessionID: "ses_w" }]);
+    const step = evm("ses_w", [...first, { role: "assistant", content: [{ type: "tool-call", id: "t1" }] }, { role: "user", content: [{ type: "tool-result", id: "t1", output: "ok" }] }]);
+    await lead.onContext(step);
+    assert.deepEqual(texts(step.system), [IDENTITY.text, LEAD, WORK], "byte-identical within the reply");
+    assert.equal(asks(srv).length, 1);
+    // a second reply: the task finished meanwhile, so the box says nothing and nothing is added
+    text = "";
+    t += 60_000;
+    const second = evm("ses_w", [...first, { role: "assistant", content: [{ type: "text", text: "ok" }] }, user("and now?")]);
+    await lead.onContext(second);
+    assert.deepEqual(texts(second.system), [IDENTITY.text, LEAD]);
+    assert.equal(asks(srv).length, 2);
+  });
+
+  test("a chat with no brief is never asked; a failed ask adds nothing, breaks nothing and is retried in seconds; a bare lead brief never asks", async () => {
+    const none = leadWith({ "GET /api/agents/lead-brief": () => ({ body: { text: "" } }), "GET /api/agents/running-work": () => ({ body: { text: WORK } }) }, { work: true });
+    const quiet = evm("ses_q", [user("hi")]);
+    await none.lead.onContext(quiet);
+    assert.deepEqual(texts(quiet.system), [IDENTITY.text]);
+    assert.equal(asks(none.srv).length, 0);
+    let t = 5_000;
+    let fail = true;
+    const { srv, lead } = leadWith(workRoutes(() => (fail ? { status: 503, body: {} } : { body: { text: WORK } })), { work: true, now: () => t });
+    const msgs = [user("hi")];
+    const down = evm("ses_f", msgs);
+    await lead.onContext(down);
+    assert.deepEqual(texts(down.system), [IDENTITY.text, LEAD], "the brief is still there");
+    fail = false;
+    t += 11_000;
+    const back = evm("ses_f", msgs);
+    await lead.onContext(back);
+    assert.deepEqual(texts(back.system), [IDENTITY.text, LEAD, WORK]);
+    assert.equal(asks(srv).length, 2);
+    const bare = leadWith(workRoutes(() => ({ body: { text: WORK } })));
+    const e = ev("ses_b");
+    await bare.lead.onContext(e);
+    assert.deepEqual(texts(e.system), [IDENTITY.text, LEAD]);
+    assert.equal(asks(bare.srv).length, 0);
+  });
+});
+
 describe("lead brief: fetch, cache, fail open", () => {
   test("appends the brief after the existing blocks, with the session id and the bearer token", async () => {
     const { srv, lead } = leadWith({ "GET /api/agents/lead-brief": () => ({ body: { text: LEAD } }) });
@@ -339,7 +484,7 @@ describe("agent_handoff tool", () => {
 
   test("registered with the pinned input: agent, title, brief required; continuation, model, project and request binding optional and LAST", () => {
     assert.ok(tool);
-    assert.deepEqual(Object.keys(tool.input.properties), ["agent", "title", "brief", "continueJob", "model", "project", "source", "requestId", "requestRevision", "stage", "inputEvidenceIds", "resumeOperationId"]);
+    assert.deepEqual(Object.keys(tool.input.properties), ["agent", "title", "brief", "continueJob", "model", "project", "item", "source", "requestId", "requestRevision", "inputEvidenceIds", "resumeOperationId"]);
     assert.deepEqual([...tool.input.required].sort(), ["agent", "brief", "title"]);
     assert.equal(tool.input.additionalProperties, false);
     assert.match(tool.description, /Hand a piece of real work to one of your team's agents/);
@@ -421,10 +566,10 @@ describe("agent_change tool", () => {
     assert.deepEqual(tool.input.properties.action.enum, ["create", "update"]);
     const d = tool.input.properties.draft;
     assert.equal(d.additionalProperties, false);
-    assert.deepEqual(Object.keys(d.properties), ["name", "description", "isolation", "instructions", "useWhen", "notFor", "model", "color", "sources"]);
+    assert.deepEqual(Object.keys(d.properties), ["name", "description", "isolation", "instructions", "useWhen", "notFor", "model", "color", "trackerDuties", "sources"]);
     assert.equal(d.required, undefined, "an update names only the fields that change");
     assert.deepEqual(d.properties.isolation.enum, ["worktree", "none"]);
-    for (const k of ["useWhen", "notFor", "model", "color"]) assert.deepEqual(d.properties[k].type, ["string", "null"]);
+    for (const k of ["useWhen", "notFor", "model", "color", "trackerDuties"]) assert.deepEqual(d.properties[k].type, ["string", "null"]);
     assert.match(tool.description, /only in a chat you lead/);
     // Phase 5A (§4.7): a new agent or a substantial rework goes to the Architect; this tool is for small dictated edits
     assert.match(tool.description, /For a new agent \(even one the user fully specified\) or a substantial rework, write the charter yourself from the request/);
@@ -551,7 +696,7 @@ describe("agent_propose tool (Phase 5A)", () => {
     assert.equal(tool.input.additionalProperties, false);
     const d = tool.input.properties.draft;
     assert.equal(d.additionalProperties, false);
-    assert.deepEqual(Object.keys(d.properties), ["name", "description", "isolation", "instructions", "useWhen", "notFor", "model", "color", "skills", "brief"]);
+    assert.deepEqual(Object.keys(d.properties), ["name", "description", "isolation", "instructions", "useWhen", "notFor", "model", "color", "trackerDuties", "skills", "brief"]);
     const ev = tool.input.properties.evidence.items;
     assert.deepEqual(Object.keys(ev.properties), ["sourceId", "quote", "claim"]);
     assert.deepEqual(ev.required, ["sourceId", "quote", "claim"]);
@@ -741,7 +886,7 @@ describe("trial tools (Architect v2 Stage 1)", () => {
     assert.deepEqual(c.required, ["name", "task", "expect", "checks"]);
     assert.deepEqual(c.properties.expect.enum, ["does", "declines"]);
     assert.equal(c.additionalProperties, false);
-    assert.deepEqual(Object.keys(trial.input.properties.draft.properties), ["name", "description", "isolation", "instructions", "useWhen", "notFor", "model", "color", "skills", "brief"], "no sources; skills and the project brief come with the draft");
+    assert.deepEqual(Object.keys(trial.input.properties.draft.properties), ["name", "description", "isolation", "instructions", "useWhen", "notFor", "model", "color", "trackerDuties", "skills", "brief"], "no sources; skills and the project brief come with the draft");
     assert.deepEqual(Object.keys(wait.input.properties), ["trialId"]);
     assert.deepEqual(wait.input.required, ["trialId"]);
     assert.deepEqual(Object.keys(read.input.properties), ["trialId", "case", "offset"]);
@@ -779,6 +924,25 @@ describe("trial tools (Architect v2 Stage 1)", () => {
     calls = serveJson(200, { ok: true, text: "end", nextOffset: null });
     assert.match(await read.execute({ trialId: "tr_1", case: "main" }, CTX), /\[end of transcript\]$/);
     assert.equal(Object.hasOwn(calls[0].body, "offset"), false);
+  });
+
+  test("an update's trial says which runs are the agent as it is (no verdict needed) and how every run was graded, quotes included, never by whom", async () => {
+    serveJson(200, { ok: true, trialId: "tr_1", draftHash: "h", cases: ["main"], comparisonRuns: ["main (live agent)"], reusedRuns: ["main (live agent)"] });
+    assert.match(await trial.execute(args, CTX), /Also running, for comparison \(no verdict needed\): main \(live agent\) \(already done from an earlier trial: main \(live agent\)\)\./);
+    const grades = [{ check: 1, text: "It says the title is missing.", result: "met", quote: "found no title tag" }, { check: 2, text: "It fixes it.", result: "cant-tell", quote: null }];
+    serveJson(200, { ok: true, state: "done", cases: [
+      { name: "main", arm: "draft", expect: "does", state: "done", finalAnswer: "x", tools: [], filesChanged: 0, refused: [], wouldAsk: [], grades, blank: false, gradeError: null },
+      { name: "main (live agent)", arm: "live", expect: "does", state: "done", finalAnswer: "x", tools: [], filesChanged: 0, refused: [], wouldAsk: [], grades: null, blank: true, gradeError: null },
+      { name: "other", arm: "draft", expect: "does", state: "done", finalAnswer: "x", tools: [], filesChanged: 0, refused: [], wouldAsk: [], grades: null, blank: false, gradeError: "couldn't grade: no approved model is available" },
+    ] });
+    const waited = await wait.execute({ trialId: "tr_1" }, CTX);
+    assert.match(waited, /- main \(should do it\): done[^]*graded: 1 met, 0 not met, 1 can't tell/);
+    assert.match(waited, /- main \(live agent\) \[the agent as it is\][^]*graded: blank/);
+    assert.match(waited, /not graded: couldn't grade: no approved model is available/);
+    serveJson(200, { ok: true, text: "abc", nextOffset: null, grading: [{ run: "main", arm: "draft", grades, blank: false, gradeError: null }, { run: "main (live agent)", arm: "live agent", grades: null, blank: false, gradeError: "couldn't grade" }] });
+    const text = await read.execute({ trialId: "tr_1", case: "main" }, CTX);
+    assert.match(text, /How every run of this case was graded[^]*- main \[draft\]: graded: 1 met, 0 not met, 1 can't tell\n    1\. met: It says the title is missing\. — "found no title tag"\n    2\. cant-tell: It fixes it\.\n- main \(live agent\) \[live agent\]: not graded: couldn't grade/);
+    assert.doesNotMatch(text + waited, /grader\/|graderModel/);
   });
 
   test("a refusal is a sentence, never a throw", async () => {
@@ -1130,7 +1294,7 @@ describe("agent_start_task tool", () => {
 
   test("registered with the pinned input order: project, title, brief required; continuation and request binding optional and LAST", () => {
     assert.ok(tool);
-    assert.deepEqual(Object.keys(tool.input.properties), ["project", "title", "brief", "continueJob", "source", "requestId", "requestRevision", "stage", "inputEvidenceIds", "resumeOperationId"]);
+    assert.deepEqual(Object.keys(tool.input.properties), ["project", "title", "brief", "continueJob", "source", "requestId", "requestRevision", "inputEvidenceIds", "resumeOperationId"]);
     assert.deepEqual([...tool.input.required].sort(), ["brief", "project", "title"]);
     assert.equal(tool.input.additionalProperties, false);
     assert.match(tool.input.properties.project.description, /id from agent_projects \(not its name\)/);

@@ -3,7 +3,7 @@
 // PROBLEM: today "wake a session on an external event" is faked with a recurring
 // `schedule` job that re-asks "is it done yet?" every N minutes — a full LLM turn
 // per tick, almost always a no-op. A webhook flips that to push: an external
-// actor (Multica, GitHub, CI) POSTs ONCE, exactly when something happened, and
+// actor (GitHub, CI) POSTs ONCE, exactly when something happened, and
 // only then do we spend a turn.
 //
 // A webhook is schedule.mjs minus the cron, plus a token registry and a PUBLIC
@@ -470,11 +470,10 @@ export async function listHooks(sessionID, { load = loadHooks } = {}) {
  * HMAC signature (unless the hook is `unsigned`), parses the JSON body, formats
  * the turn, and routes it through the SHARED delivery engine, which sends it
  * now when the session is idle and defers it until idle when busy (it NEVER
- * drains the in-flight turn). A CTO-conversation target is intercepted by the
- * engine's redirect into the durable admission queue regardless of busy state.
+ * drains the in-flight turn).
  *
  * Returns { ok, status } where status is the HTTP status to send the SENDER:
- *   200 delivered now · 202 queued (busy, or admitted by the CTO queue) ·
+ *   200 delivered now · 202 queued (busy) ·
  *   400 bad body ·
  *   401 bad/missing signature · 404 unknown token · 429 rate-limited,
  *   or "queue full" when the defer queue rejected the delivery (BET-772).
@@ -587,20 +586,13 @@ export async function deliverWebhook(
     return { ok: true, status: 200, queued: false };
   }
 
-  // P3a3: BOTH the busy and the idle branch flow through the SAME shared
-  // delivery engine path (`enqueue` → delivery.deliver). This is what keeps a
-  // webhook aimed at the CTO conversation session on the durable admission
-  // queue whether the session is busy or idle (an idle raw sendPrompt here
-  // used to bypass admission entirely). For an ordinary session the engine's
-  // idle path is the same raw sendPrompt as before, so the response
-  // semantics are unchanged: 200 delivered now · 202 queued (busy) ·
-  // 429 overflow. A CTO-conversation delivery is accepted by the durable
-  // queue, so it now reports honestly as 202-queued in both busy states.
+  // BOTH the busy and the idle branch flow through the SAME shared delivery
+  // engine path (`enqueue` → delivery.deliver): 200 delivered now · 202
+  // queued (busy) · 429 overflow.
   if (typeof enqueue === "function") {
     const result = await enqueue(hook.sessionID, text);
     // The shared engine may reject a deferred delivery when the session's
-    // pending queue is at its cap (BET-772), and admission refusals for a
-    // confirmed CTO target surface through the same rejected shape. The
+    // pending queue is at its cap (BET-772). The
     // /hook/<token> route is the one EXTERNALLY-reachable unauthenticated
     // endpoint (BET-1460 class-1): never echo the raw internal error into
     // the response body (it can carry absolute paths) — return a safe
@@ -610,14 +602,6 @@ export async function deliverWebhook(
         `[webhook] delivery rejected for hook ${hook.id} (${hook.sessionID}): ${result.error ?? "queue full"}`,
       );
       return { ok: false, status: 429, error: "queue full" };
-    }
-    if (result?.deduped) {
-      // A CTO-targeted delivery replayed to a TERMINAL receipt (a genuine
-      // retry of a settled delivery — or a cancelled-by-policy drop): nothing
-      // is queued and nothing is running. 202 "queued" would promise a run
-      // that will never happen; acknowledge honestly with the redelivery
-      // dedupe shape instead.
-      return { ok: true, status: 200, deduped: true };
     }
     if (result?.queued) {
       return { ok: true, status: 202, queued: true };

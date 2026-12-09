@@ -89,10 +89,10 @@ describe("AutonomyCard", () => {
     expect(h!.text()).toContain(
       "What your agents may do on their own. Manta and the agents it hands work to are instructed to follow this: each action is " +
         "explained to them, they are told to stop when unsure, and every task is asked to report what it did or was blocked from. " +
-        "Blocking only catches obvious commands, such as gh pr merge, fly deploy or the deploy scripts listed on a project's " +
+        "Blocking only catches obvious commands, such as gh pr merge or the deploy commands listed on a project's " +
         '"Actions in this project" page; an agent that goes another way can get around it. Changes apply to new chats.',
     );
-    expect(Array.from(h!.container.querySelectorAll("p code")).map((c) => c.textContent)).toEqual(["gh pr merge", "fly deploy"]);
+    expect(Array.from(h!.container.querySelectorAll("p code")).map((c) => c.textContent)).toEqual(["gh pr merge"]);
   });
 
   it("switching the mode saves {mode, overrides:{}} and the rows follow the box's answer", async () => {

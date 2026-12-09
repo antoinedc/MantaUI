@@ -27,7 +27,7 @@ import { startPoller } from "./startPoller.mjs";
 import { createOcClient, statusError, plainError } from "./opencodeClient.mjs";
 import { beginInternalSession } from "./internalSessions.mjs";
 import { withInternalMarker } from "./internalSessionMarker.mjs";
-import { assistantCompletion, classifyModelErrorCode } from "./ctoRunOutcome.mjs";
+import { assistantCompletion, classifyModelErrorCode } from "./runOutcome.mjs";
 import { endpointKey } from "../shared/endpointKey.mjs";
 import { createCommandCorrelator, createOriginStore, mintPromptId, stampCommandOrigins } from "./commandOrigins.mjs";
 import { endpointAttempts, newAttemptId } from "./endpointAttempts.mjs";
@@ -287,7 +287,7 @@ const { call: ocCall } = createOcClient({ send: (url, init) => ocFetch(url, init
  */
 // opencode requires an ABSOLUTE directory: given `~/projects/x` it resolves
 // the tilde against its own server cwd ($HOME), persisting the corrupt
-// `/home/dev/~/projects/x`. resolveProjectCwd-fed callers (/clear) pass tilde
+// `/home/<user>/~/projects/x`. resolveProjectCwd-fed callers (/clear) pass tilde
 // paths. The server runs ON the opencode host, so `expandTilde` from
 // src/shared/paths.mjs expands against this process's own $HOME before
 // opencode sees the path.
@@ -322,8 +322,8 @@ export async function createSession({ directory, title = "", permission, metadat
   // An already-V2 ruleset (a session's own `permissions`, copied verbatim to a
   // child) wins over the Manta-spelled one.
   if (Array.isArray(permissions) && permissions.length > 0) body.permissions = permissions;
-  // P3a1 (unified-cto-spec §3.1): a free-form `metadata` object stamped at
-  // create — the role-session identity marker; it round-trips verbatim through
+  // A free-form `metadata` object stamped at
+  // create — a session identity marker; it round-trips verbatim through
   // GET /api/session/{id}. Only plain objects are forwarded.
   if (metadata !== undefined) {
     if (metadata === null || typeof metadata !== "object" || Array.isArray(metadata)) {
@@ -834,12 +834,12 @@ function fileInputs(attachments) {
  * session inbox and returns immediately; the response streams via the event
  * stream). The model/agent are session state in V2 (see syncSessionControls).
  *
- * `messageID` (P3a2, unified-cto-spec §8.3) is the caller-supplied identity:
+ * `messageID` is the caller-supplied identity:
  * opencode persists it verbatim as the user message id (V2 also treats it as an
  * idempotency key — re-posting the same id never enqueues twice), readable back
  * via getMessage/listMessages — the delivery receipt.
  *
- * `signal` (P3a2) bounds the call through the ACTUAL transport. Aborting the
+ * `signal` bounds the call through the ACTUAL transport. Aborting the
  * client request does NOT prove the server didn't accept; the admission layer
  * classifies an abort as uncertainty (unknown), never a refusal.
  *
@@ -910,8 +910,8 @@ export async function abortSession(sessionId, { signal } = {}) {
 /**
  * Interrupt with an explicit resume policy. `resume:true` is the USER's Stop:
  * V2 ends the turn, then runs pending STEERING input while queued prompts stay
- * parked. Every internal caller (seat retry, delegate pause, admission, usage
- * stop, CTO) keeps `abortSession` (resume=false).
+ * parked. Every internal caller (seat retry, delegate pause, usage
+ * stop) keeps `abortSession` (resume=false).
  * @param {string} sessionId
  * @param {{ resume?: boolean, signal?: AbortSignal }} [opts]
  */
@@ -987,6 +987,32 @@ export async function readShellOutput({ shellID, cursor = 0, directory }) {
     : null;
 }
 
+/**
+ * The commands OpenCode lists as running for a folder: `GET /api/shell?location[directory]=<dir>` ("Exited commands are not included").
+ * The list is per FOLDER, not per session; each entry carries `metadata.sessionID` of the session whose `shell` tool started it (the pinned
+ * 2.0.30 binary was probed: docs/superpowers/specs/2026-12-05-honest-trials-job-ends-guidance.opencode-check.md).
+ * Throws on a failed request or an answer that is not a list, so a caller never reads "nothing running" from a failure.
+ * @param {{ directory: string, timeoutMs?: number }} a
+ * @returns {Promise<{ id: string|null, status: string|null, command: string, sessionID: string|null, startedAt: number|null }[]>}
+ */
+export async function listRunningShells({ directory, timeoutMs = 4000 }) {
+  if (typeof directory !== "string" || directory === "") throw new Error("listRunningShells: directory required");
+  const body = await ocCall("listRunningShells", (c, o) => c.shell.list({ location: { directory } }, o), {
+    signal: AbortSignal.timeout(timeoutMs),
+    onHttpError: (f) => {
+      throw plainError("listRunningShells", f);
+    },
+  });
+  if (!Array.isArray(body?.data)) throw new Error("opencode listRunningShells: unexpected answer");
+  return body.data.map((s) => ({
+    id: typeof s?.id === "string" ? s.id : null,
+    status: typeof s?.status === "string" ? s.status : null,
+    command: typeof s?.command === "string" ? s.command : "",
+    sessionID: typeof s?.metadata?.sessionID === "string" ? s.metadata.sessionID : null,
+    startedAt: Number.isFinite(s?.time?.started) ? s.time.started : null,
+  }));
+}
+
 /** Ask opencode for a session's real status. Throws on non-2xx / network error
  *  so callers can leave their state untouched.
  *  @param {string} sessionId
@@ -1053,6 +1079,66 @@ export async function listSessions(directory, { signal } = {}) {
     if (!cursor || !Array.isArray(body?.data) || body.data.length < 100) break;
   }
   return out;
+}
+
+/** Pages `listSessionsSince` will follow before it gives up: 2000 × 100 = 200 000 sessions, far beyond any 35-day window. */
+export const SESSIONS_SINCE_MAX_PAGES = 2000;
+
+/** Times one page of `listSessionsSince` is retried after a transient failure (so 4 attempts), with the delay doubling from `retryDelayMs`: 250, 500, 1000 ms. */
+const SESSIONS_SINCE_PAGE_RETRIES = 3;
+const TRANSIENT_NETWORK_CODES = new Set(["ECONNRESET", "ETIMEDOUT"]);
+
+/** A dropped connection or an opencode that answered 502/503 for a moment: worth asking the same page again. */
+function isTransientPageError(e) {
+  for (let err = e, depth = 0; err && depth < 4; err = err.cause, depth++) {
+    if (TRANSIENT_NETWORK_CODES.has(err.code) || /socket hang up/i.test(String(err.message))) return true;
+    if (err.httpStatus === 502 || err.httpStatus === 503) return true;
+  }
+  return false;
+}
+
+/**
+ * Every session updated at or after `sinceMs`, newest update first, children and helper sessions included (the caller filters).
+ * opencode's session list is ordered by `time.updated` (its page cursor is anchored on the last session's id and update time), so the walk
+ * follows the cursor until the first session older than `sinceMs` and stops there: nothing further down can be newer. Unlike `listSessions`
+ * (the 500 newest, which on a busy box is a couple of days) it covers the whole window; it THROWS when the window is not reached within
+ * `SESSIONS_SINCE_MAX_PAGES` pages, never returning a silently short list. A session with no update time can't be placed and is kept.
+ * A 35-day walk is ~130 requests, so one page that hits a dropped connection (ECONNRESET, socket hang up, ETIMEDOUT) or a 502/503 is asked
+ * again from the same cursor up to `SESSIONS_SINCE_PAGE_RETRIES` times; once those are used up the error is thrown as it came.
+ * @param {number} sinceMs  epoch milliseconds
+ * @param {{ signal?: AbortSignal, retryDelayMs?: number }} [opts]  `retryDelayMs`: the first retry's delay (doubles each time; default 250)
+ */
+export async function listSessionsSince(sinceMs, { signal, retryDelayMs = 250 } = {}) {
+  if (!Number.isFinite(sinceMs)) throw new Error("listSessionsSince: a start time is required");
+  const out = [];
+  let cursor = null;
+  for (let page = 0; page < SESSIONS_SINCE_MAX_PAGES; page++) {
+    let body;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        body = await ocCall(
+          "listSessionsSince",
+          (c, o) => c.session.list({ limit: 100, ...(cursor ? { cursor } : { order: "desc" }) }, o),
+          { signal, onHttpError: (f) => { throw Object.assign(plainError("listSessionsSince", f), { httpStatus: f.status }); } },
+        );
+        break;
+      } catch (e) {
+        if (attempt >= SESSIONS_SINCE_PAGE_RETRIES || signal?.aborted || !isTransientPageError(e)) throw e;
+        await new Promise((resolve) => setTimeout(resolve, retryDelayMs * 2 ** attempt));
+      }
+    }
+    const data = Array.isArray(body?.data) ? body.data : [];
+    for (const s of data) {
+      const updated = s?.time?.updated;
+      if (typeof updated === "number" && updated < sinceMs) return out;
+      const mapped = sessionFromV2(s);
+      rememberSessionDirectory(mapped.id, mapped.directory);
+      out.push(mapped);
+    }
+    cursor = body?.cursor?.next ?? null;
+    if (!cursor || data.length < 100) return out; // a short page is the last one
+  }
+  throw new Error(`listSessionsSince: the sessions since ${new Date(sinceMs).toISOString()} didn't end within ${SESSIONS_SINCE_MAX_PAGES} pages`);
 }
 
 /** One session record, mapped; null on miss/error. */
@@ -1145,8 +1231,8 @@ export async function sessionExists(sessionId) {
 }
 
 /**
- * Read one session record with an EXPLICIT three-state outcome. The durable
- * CTO binding (ctoBinding.mjs) needs the distinction sessionExists collapses:
+ * Read one session record with an EXPLICIT three-state outcome. Callers that
+ * need the distinction sessionExists collapses read it here:
  * only a definitive 404 proves absence; anything else is "unknown" and must
  * never be read as "gone". Returns the FULL record (including `metadata`) so
  * callers can verify an identity marker stamped at create.
@@ -1508,13 +1594,13 @@ const DENY_ALL_TOOLS = Object.freeze([Object.freeze({ action: "*", resource: "*"
  * rather than error.
  *
  * Unlike generateText this runs a REAL session (an agent, tools, a pinned
- * model), which the Adaptive CTO's ephemeral sessions (BET-1378) and the W8
+ * model), which the background model runner's sessions (BET-1378) and the W8
  * health probes need — so it stays. It is the ONE create→prompt→poll→read→
  * delete primitive; a second copy must not be built.
  *
  * `onCreated(sid)` (optional) is awaited right AFTER create and BEFORE the
  * prompt is sent, so a caller that must track the session while it runs (the
- * CTO's `activeEphemeral` set, BET-1378) can record it before the model
+ * runner's `activeEphemeral` set, BET-1378) can record it before the model
  * starts, and clean it up in its own finally around this call.
  *
  * Parameters (one options object):
@@ -3402,10 +3488,8 @@ export async function listReferences() {
  * Invoke a slash command inside a session (POST /api/session/{id}/command
  * {name, text}); the expanded template arrives as the next user message.
  *
- * P3a3 (spec §8.3): the CTO admission queue admits slash commands too. V2's
- * command route takes no message id, so — unlike a prompt — a command carries
- * no delivery receipt; the admission engine's reconciliation treats it as
- * unknown (never resent), the safe direction.
+ * V2's command route takes no message id, so — unlike a prompt — a command
+ * carries no delivery receipt.
  *
  * `noSync` skips the model/agent sync (N2): a command whose definition always
  * runs in the background makes its own child session, and the parent's

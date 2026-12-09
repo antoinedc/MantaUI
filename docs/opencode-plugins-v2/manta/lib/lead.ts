@@ -15,11 +15,36 @@
 //   anything else (503 "couldn't classify", a transport error, a bad body) → cache NOTHING and append nothing: the next
 //   request asks again. Never throws, never delays a request beyond the timeout.
 //   session.compacted / session.deleted → forget, so the next request refetches (a roster change shows up then).
+//
+// The work tracker's one-line notes (spec 2026-12-07-work-item-tracker §11 Q1) ride after the brief of a chat that HAS one, for ONE reply: the
+// box hands each note over once (GET /api/tracker/notes?sessionID=), and the plugin keeps what it got for as long as the reply lasts (every model
+// request of the turn carries it), then asks again at the next user message. The reply is told apart by how many user messages with text the
+// conversation holds (a tool result is not one). A second reply never repeats the note: the box no longer has it. When the turns can't be
+// counted (no messages in the event) each request asks, so a note shows once and is not kept. A failed ask adds nothing and is retried in seconds.
+// Never throws, never delays a request beyond the timeout.
+//
+// The work already going in the chat's project (launch visibility: what other chats, and this chat's earlier turns, have running or
+// unconfirmed, and launches the box found never started) rides after the brief the same way, but it is a STATE, not a one-time note: the box
+// answers it afresh at the first request of each reply (GET /api/agents/running-work?sessionID=) and every model request of that reply carries
+// the same text (byte-stable within the reply). A failed ask adds nothing and is retried in seconds.
 
 import { append, remember } from "./briefing.ts";
 import { authHeaders, serverUrl } from "./server.ts";
 
 export const LEAD_TIMEOUT_MS = 1500;
+export const NOTES_FAIL_TTL_MS = 10_000;
+
+/** How many messages the user wrote (a message with a text part; a tool result carries none); null when the event has no messages to count. */
+function userTurns(messages: unknown): number | null {
+  if (!Array.isArray(messages)) return null;
+  let n = 0;
+  for (const m of messages) {
+    if (m?.role !== "user") continue;
+    const c = m.content;
+    if (typeof c === "string" ? c !== "" : Array.isArray(c) && c.some((p: any) => p?.type === "text")) n++;
+  }
+  return n;
+}
 export const AUTONOMY_FALLBACK =
   "Your lead settings couldn't be loaded for this turn. Don't hand off work, and don't merge, deploy, publish, send anything outside this box, delete data or spend money this turn.";
 const FALLBACK = Symbol("autonomy-unreadable");
@@ -33,10 +58,18 @@ export interface LeadDeps {
   base(): string;
   headers(body?: unknown): Record<string, string>;
   timeoutMs?: number;
+  now?: () => number;
+  /** Ask the box for the tracker's one-line notes (the real plugin does; a bare lead brief does not). */
+  notes?: boolean;
+  /** Ask the box for the work already going in the chat's project (the real plugin does; a bare lead brief does not). */
+  work?: boolean;
 }
 
 export function createLead(deps: LeadDeps) {
   const timeoutMs = deps.timeoutMs ?? LEAD_TIMEOUT_MS;
+  const now = deps.now ?? Date.now;
+  const notesCache = new Map<string, { turn: number; text: string; retryAt: number | null }>(); // sessionID → the notes handed over for the reply they were handed in ("" = none)
+  const workCache = new Map<string, { turn: number; text: string; retryAt: number | null }>(); // sessionID → the running work read for the reply it was read in
   const cache = new Map<string, string>(); // sessionID → the brief ("" = deliberately not led)
   const inflight = new Map<string, Promise<string | typeof FALLBACK | typeof UNCACHED | null>>();
   let forgets = 0; // bumped by every forget: an answer fetched across one is not cached (it may be stale)
@@ -69,6 +102,35 @@ export function createLead(deps: LeadDeps) {
       return null;
     }
   }
+
+  // One block per reply: asked at the first model request of a reply, kept for the rest of it (see the header).
+  async function replyBlock(cacheOf: typeof notesCache, path: string, sessionID: string, messages: unknown): Promise<string> {
+    const turn = userTurns(messages);
+    const kept = cacheOf.get(sessionID);
+    if (turn !== null && kept && kept.turn === turn && (kept.retryAt === null || now() < kept.retryAt)) return kept.text;
+    let text = "";
+    let ok = false;
+    try {
+      const res = await deps.fetch(`${deps.base()}${path}?${new URLSearchParams({ sessionID })}`, {
+        method: "GET",
+        headers: deps.headers(),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (res.ok) {
+        const json = await res.json();
+        if (typeof json?.text === "string") {
+          text = json.text;
+          ok = true;
+        }
+      }
+    } catch {
+      /* no notes this time */
+    }
+    if (turn !== null) remember(cacheOf, sessionID, { turn, text, retryAt: ok ? null : now() + NOTES_FAIL_TTL_MS }, MAX_TRACKED);
+    return text;
+  }
+  const notesFor = (sessionID: string, messages: unknown) => replyBlock(notesCache, "/api/tracker/notes", sessionID, messages);
+  const workFor = (sessionID: string, messages: unknown) => replyBlock(workCache, "/api/agents/running-work", sessionID, messages);
 
   function forget(sessionID: unknown): void {
     if (typeof sessionID !== "string") return;
@@ -106,7 +168,13 @@ export function createLead(deps: LeadDeps) {
         } else {
           remember(cache, sessionID, text, MAX_TRACKED); // most recently used
         }
-        if (text) append(system, text);
+        if (text) {
+          append(system, text);
+          const notes = deps.notes ? await notesFor(sessionID, event?.messages) : "";
+          if (notes) append(system, notes);
+          const work = deps.work ? await workFor(sessionID, event?.messages) : "";
+          if (work) append(system, work);
+        }
       } catch {
         /* fail open — a lead-brief bug must degrade to "no brief", never a broken turn */
       }
@@ -127,5 +195,7 @@ export function createDefaultLead() {
     fetch: (url, init) => fetch(url, init as any) as any,
     base: () => serverUrl(),
     headers: (body) => authHeaders(body),
+    notes: true,
+    work: true,
   });
 }

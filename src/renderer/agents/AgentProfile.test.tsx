@@ -10,7 +10,6 @@ import type { AgentChange, AgentFleet, AgentInfo, AgentProfile as Profile } from
 import { resetPackageAgentsForTest } from "../packageAgents";
 import { installMockApi, mount, resetStore, type Harness, type MockApi } from "../testHarness";
 import { AgentProfile } from "./AgentProfile";
-import type { ProfileTab } from "./agentsView";
 import { buttonIn, changeRecord, clickEl } from "./agentsTestFixtures";
 
 const NOW = 1_800_000_000_000;
@@ -80,7 +79,7 @@ describe("AgentProfile", () => {
     h = null;
   });
 
-  async function open(overrides: Record<string, unknown> = {}, slug = "seo", openOn?: ProfileTab) {
+  async function open(overrides: Record<string, unknown> = {}, slug = "seo") {
     ({ api } = installMockApi({
       agentsProfile: () => Promise.resolve(profile()),
       agentsHistory: () => Promise.resolve(HISTORY),
@@ -91,7 +90,7 @@ describe("AgentProfile", () => {
       agentsAutonomyGet: () => Promise.resolve({ mode: "balanced", overrides: {}, effective: { learn_preference: "tell" } }),
       ...overrides,
     }));
-    h = mount(<AgentProfile slug={slug} tab={openOn} onBack={onBack} onOpenWindow={onOpenWindow} />);
+    h = mount(<AgentProfile slug={slug} onBack={onBack} onOpenWindow={onOpenWindow} />);
     await h.flush();
     await h.flush();
   }
@@ -268,12 +267,13 @@ describe("AgentProfile", () => {
       expect(tab("Overview").getAttribute("aria-selected")).toBe("true");
     });
 
-    it("the sidebar's 'All N conversations' opens the Conversations tab, which lists this agent's conversations", async () => {
+    it("the Conversations tab lists this agent's conversations only", async () => {
       const conversations = [
         { id: "ses_1", slug: "seo", title: "Fix the sitemap", createdAt: 1, updatedAt: NOW - DAY, parts: 1, earlierIds: [], projects: [{ slug: "site", name: "Site" }] },
         { id: "ses_2", slug: "dev", title: "Not SEO's", createdAt: 1, updatedAt: NOW - DAY, parts: 1, earlierIds: [], projects: [] },
       ];
-      await open({ agentsConversations: () => Promise.resolve({ conversations }) }, "seo", "conversations");
+      await open({ agentsConversations: () => Promise.resolve({ conversations }) });
+      await click(tab("Conversations"));
       expect(tab("Conversations").getAttribute("aria-selected")).toBe("true");
       expect(panel("Conversations").hidden).toBe(false);
       expect(qa('[data-testid="conversation-row"]').map((r) => r.getAttribute("data-id"))).toEqual(["ses_1"]);
@@ -383,6 +383,31 @@ describe("AgentProfile", () => {
       expect(api.calls.agentsSettingsSet).toEqual([[{ slug: "seo", field: "name", value: "SEO Pro" }]]);
       expect((api.calls.agentsProfile ?? []).length).toBeGreaterThan(reads);
       expect((api.calls.agentsHistory ?? []).length).toBeGreaterThan(1);
+    });
+  });
+
+  describe("the work tracker's line", () => {
+    it("says what the agent does there, under the description, as plain sentences with project names", async () => {
+      await open({ agentsProfile: () => Promise.resolve(profile({ tracker: { sort: ["Ronda"], chase: ["Ronda"], handle: [{ label: "needs build", projects: ["Ronda", "MantaUI"] }] } })) });
+      const line = q('[data-testid="profile-tracker"]')!;
+      expect(line.textContent).toBe("In the tracker: sorts new items and chases stuck ones in Ronda; takes items marked “needs build” in Ronda and MantaUI.");
+      const desc = q('[data-testid="profile-header"] p')!;
+      expect(desc.textContent).toBe("Technical SEO and visibility in AI search.");
+      expect(desc.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(line.textContent).not.toMatch(/\b(label|duty|workflow|category|config)\b/i);
+    });
+    it("a long list of projects is cut and the whole list is in its tooltip", async () => {
+      await open({ agentsProfile: () => Promise.resolve(profile({ tracker: { sort: ["MantaUI", "Capo", "Ronda", "Leasebot"], chase: [], handle: [] } })) });
+      const line = q('[data-testid="profile-tracker"]')!;
+      expect(line.textContent).toBe("In the tracker: sorts new items in MantaUI, Capo and 2 more.");
+      expect(line.getAttribute("title")).toBe("MantaUI, Capo, Ronda and Leasebot");
+    });
+    it("nothing is drawn for an agent with no tracker work, an empty one, or an older box", async () => {
+      await open({ agentsProfile: () => Promise.resolve(profile({ tracker: undefined })) });
+      expect(q('[data-testid="profile-tracker"]')).toBeNull();
+      h!.unmount();
+      await open({ agentsProfile: () => Promise.resolve(profile({ tracker: { sort: [], chase: [], handle: [] } })) });
+      expect(q('[data-testid="profile-tracker"]')).toBeNull();
     });
   });
 });

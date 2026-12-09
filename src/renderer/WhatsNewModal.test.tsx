@@ -121,7 +121,6 @@ describe("WhatsNewModal", () => {
         ...ROUTINES_ENTRY,
         highlights: [
           { title: "A", icon: "zap", text: "routines but no handler", action: "routines" },
-          { title: "B", icon: "zap", text: "gated section", action: "settings:cto" },
           { title: "C", icon: "zap", text: "unknown section", action: "settings:nope" },
           { title: "D", icon: "zap", text: "not an action", action: "https://example.com" },
         ],
@@ -256,7 +255,6 @@ describe("pure helpers", () => {
     expect(resolveWhatsNewAction("settings:voice", { onOpenSettings: run })?.label).toBe("Open Voice settings");
     expect(resolveWhatsNewAction("settings:box", { onOpenSettings: run })?.label).toBe("Open Server settings");
     expect(resolveWhatsNewAction("settings:voice", {})).toBeNull();
-    expect(resolveWhatsNewAction("settings:cto", { onOpenSettings: run })).toBeNull();
     expect(resolveWhatsNewAction(null, { onOpenRoutines: run })).toBeNull();
   });
 });

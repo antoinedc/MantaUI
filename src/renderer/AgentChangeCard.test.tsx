@@ -116,13 +116,13 @@ describe("AgentChangeCard", () => {
     expect(byText(h!, "Undo")).toBeUndefined();
   });
 
-  it("says a worktree agent edits code on its own branch, and names a pinned model", async () => {
+  it("says a worktree agent edits files, and names a pinned model", async () => {
     current = change({
       after: "---\nname: Dev\ndescription: Builds\nisolation: worktree\nmodel: anthropic/claude-x\n---\nGo.\n",
     });
     open();
     await h!.flush();
-    expect(q(h!, "agent-change-facts")?.textContent).toBe("Edits code (own branch) · Model: anthropic/claude-x");
+    expect(q(h!, "agent-change-facts")?.textContent).toBe("Edits files · Model: anthropic/claude-x");
   });
 
   it("shows the reason line for a change that raises power", async () => {

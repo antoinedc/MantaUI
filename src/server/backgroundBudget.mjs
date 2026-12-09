@@ -1,5 +1,5 @@
 // backgroundBudget.mjs — ONE budget for everything the box does that the user did not ask for
-// (shared knowledge + the background CTO). Spec: docs/superpowers/specs/2026-11-17-background-work-budget.md
+// (shared knowledge). Spec: docs/superpowers/specs/2026-11-17-background-work-budget.md
 // (§17 amends earlier sections and wins).
 //
 // On a subscription plan the budget is a SHARE of the plan's quota windows (Off / Light / Normal);
@@ -69,9 +69,8 @@ export const WORK_CLASS = Object.freeze({
   "knowledge-trial": CLASS.BATCH,
   // an Architect's trial run of a drafted agent: asked for by a person's request, so it is not deferred to a quiet moment
   "agent-trial": CLASS.CONTINUOUS,
-  "cto-ambient": CLASS.CONTINUOUS,
-  "cto-overnight": CLASS.BATCH,
-  "cto-backfill": CLASS.BATCH,
+  // the work-item tracker's sorting of new items and chasing of stalled ones: event-driven and time-sensitive, so never held for a quiet moment or batch's share
+  "tracker-triage": CLASS.CONTINUOUS,
 });
 export const WORK_TYPES = Object.freeze(Object.keys(WORK_CLASS));
 /** Router band that prices a model with no price of its own (§5.5). */
@@ -83,12 +82,10 @@ export const WORK_BANDS = Object.freeze({
   "knowledge-tidy": "fast",
   "knowledge-trial": "balanced",
   "agent-trial": "balanced",
+  "tracker-triage": "fast",
   "curator-notes": "balanced",
   "curator-rules": "deep",
   "curator-skills": "deep",
-  "cto-ambient": "fast",
-  "cto-overnight": "balanced",
-  "cto-backfill": "fast",
 });
 
 export const REASONS = Object.freeze(["off", "level-cap", "window-busy", "projected-high", "exhausted", "usd-cap", "unavailable"]);

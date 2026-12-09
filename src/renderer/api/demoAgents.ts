@@ -4,6 +4,7 @@
 // so a capture reads the same whenever it is taken.
 
 import { nowMs } from "../clock.js";
+import { auditNeeds, auditTasks } from "../agents/fleetAudit.fixture.mjs";
 import type { AgentChange, AgentConversation, AgentFleet, AgentResearchLine, AgentInfo, AgentProfile, FleetEnded, FleetProject, FleetTask, FleetTasks, NeedsYou, ProjectSummaryRefreshResult, TaskQuestion } from "../../shared/types.js";
 
 const HOUR = 3_600_000;
@@ -397,11 +398,11 @@ export function demoHistory(now: number): AgentChange[] {
 
 // ---- Fleet → Projects overview (docs/screens/fleet/projects-overview.html): `?demo&state=agents&scenario=busy|waiting|quiet` ----
 // The plain `agents` state keeps the older rows view (its visual baseline is v10); a `scenario` switches Fleet to the Projects overview's data.
-export type ProjectsScenario = "busy" | "waiting" | "quiet";
+export type ProjectsScenario = "busy" | "waiting" | "quiet" | "audit";
 export function demoProjectsScenario(): ProjectsScenario | null {
   if (typeof window === "undefined") return null;
   const v = new URLSearchParams(window.location.search).get("scenario");
-  return v === "busy" || v === "waiting" || v === "quiet" ? v : null;
+  return v === "busy" || v === "waiting" || v === "quiet" || v === "audit" ? v : null;
 }
 
 const MANTA = { project: "manta-0a1b2c3d4e", projectName: "Manta" };
@@ -424,6 +425,8 @@ function demoRefreshMode(): { ms: number; fail: boolean } | null {
 }
 
 export function demoProjectsTasks(now: number, scenario: ProjectsScenario): FleetTasks {
+  // the synthetic acceptance box (docs/superpowers/specs/2026-12-05-fleet-layout-and-chat-cleanup.md §8): invented names, shared with the audit tests and captures
+  if (scenario === "audit") return auditTasks(now);
   const base = demoFleetTasks(now);
   const run = (over: Partial<FleetTask> & Pick<FleetTask, "jobId" | "title" | "agentSlug" | "project" | "projectName">): FleetTask => ({
     rootJobId: over.jobId,
@@ -502,6 +505,7 @@ export function demoProjectsTasks(now: number, scenario: ProjectsScenario): Flee
 }
 
 export function demoProjectsNeeds(now: number, scenario: ProjectsScenario): NeedsYou {
+  if (scenario === "audit") return auditNeeds(now);
   const needs = demoNeedsYou(now);
   const asked: TaskQuestion = { ...question(now), project: TENANTURE.project };
   if (scenario === "waiting") return { ...needs, questions: [], changes: [], changeProjects: {}, count: 1 };
@@ -544,6 +548,7 @@ export const demoAgentsApi = {
   agentsTaskResearch: ok([]),
   agentsChangesForJob: ok([]),
   agentsOpenChat: () => Promise.reject(new Error("Not available in the demo.")),
+  agentsOpenProjectChat: () => Promise.reject(new Error("Not available in the demo.")),
   agentsSettingsSet: () => Promise.reject(new Error("Not available in the demo.")),
   agentsClearChat: () => Promise.reject(new Error("Not available in the demo.")),
   agentsChats: ok({}),

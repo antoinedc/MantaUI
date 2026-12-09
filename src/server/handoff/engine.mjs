@@ -1135,7 +1135,7 @@ export function createHandoffEngine(deps = {}) {
       }
     }
     const successor = Object.values(state.records).find((r) => r.successorId === sid && r.internal.successorCreatedAt);
-    const budget = ctx ? handoffBudget({ providerID: ctx.providerID, modelID: ctx.modelID, contextLimit: contextLimitFor(ctx.providerID, ctx.modelID) }) : null;
+    const budget = ctx ? handoffBudget({ contextLimit: contextLimitFor(ctx.providerID, ctx.modelID) }) : null;
     const decision = decideAutoTrigger({
       mode,
       turnSucceeded: success,
@@ -1962,7 +1962,7 @@ export function createHandoffEngine(deps = {}) {
   async function policyFor(sessionId) {
     const ctx = stepCtx.get(sessionId);
     if (!ctx) return null;
-    const budget = handoffBudget({ providerID: ctx.providerID, modelID: ctx.modelID, contextLimit: contextLimitFor(ctx.providerID, ctx.modelID) });
+    const budget = handoffBudget({ contextLimit: contextLimitFor(ctx.providerID, ctx.modelID) });
     if (budget === null) return null;
     return { contextTokens: ctx.tokens, budget, measuredAt: ctx.at, mode: isDismissed(sessionId) ? "off" : await modeFor(sessionId) };
   }

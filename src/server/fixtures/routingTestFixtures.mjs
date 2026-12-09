@@ -1,7 +1,7 @@
 // fixtures/routingTestFixtures.mjs — shared routing-test fixtures (BET-1535
 // S3 review Block 3: the strict duplication gate flagged the provider-model
 // factory + RoutingServices builder repeated across delegate.test.mjs and
-// ctoSessions.test.mjs).
+// backgroundModelRunner.test.mjs).
 //
 // WHY IT EXISTS: tests NEVER construct router candidates or a RoutingServices
 // context by hand — they build them from these two factories so a shape drift

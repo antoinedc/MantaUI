@@ -24,7 +24,7 @@ try {
   defaultSqlite = null;
 }
 
-export const PROMPT_ORIGINS = Object.freeze(["user", "schedule", "webhook", "peer", "job", "routine", "cto", "plugin", "unknown"]);
+export const PROMPT_ORIGINS = Object.freeze(["user", "schedule", "webhook", "peer", "job", "routine", "plugin", "unknown"]);
 export const PROMPT_ORIGIN_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
 const PRUNE_EVERY_MS = 24 * 60 * 60 * 1000;
 const BUSY_TIMEOUT_MS = 5000;
@@ -50,6 +50,7 @@ export function normalizeOrigin(origin) {
  *   record: (o: { messageID: string, sessionID: string, origin?: string }) => boolean,
  *   get: (messageID: string) => string | null,
  *   isUserAuthored: (messageID: string) => boolean,
+ *   userSessions: () => { sessions: Set<string>, since: number | null },
  *   prune: () => number,
  *   close: () => void,
  * }}
@@ -80,6 +81,8 @@ export function createPromptOrigins(deps = {}) {
       stmts.insert = d.prepare("INSERT OR IGNORE INTO prompt_origin (message_id, session_id, origin, at) VALUES (?, ?, ?, ?)");
       stmts.get = d.prepare("SELECT origin, session_id FROM prompt_origin WHERE message_id = ?");
       stmts.prune = d.prepare("DELETE FROM prompt_origin WHERE at < ?");
+      stmts.userSessions = d.prepare("SELECT DISTINCT session_id FROM prompt_origin WHERE origin = 'user'");
+      stmts.firstAt = d.prepare("SELECT MIN(at) AS first FROM prompt_origin");
       db = d;
       return db;
     } catch (e) {
@@ -157,6 +160,23 @@ export function createPromptOrigins(deps = {}) {
     /** True only for a recorded `user` origin; no record, any other origin, or a store failure is false. */
     isUserAuthored(messageID) {
       return this.get(messageID) === "user";
+    },
+
+    /**
+     * Every session with at least one prompt recorded as typed by the user, and when the record begins (the oldest row of any origin, ms; null when
+     * it is empty). A session with no `user` row is one nobody typed in through Manta (a script or a job driving opencode, a routine, a trial).
+     * Unlike the lookups above this THROWS when the store can't be read: an answer of "nobody typed anywhere" would be wrong, not safe.
+     */
+    userSessions() {
+      const d = open();
+      if (!d) throw new Error("the record of what the user typed isn't available on this box");
+      try {
+        const sessions = new Set(stmts.userSessions.all().map((r) => r.session_id));
+        const first = stmts.firstAt.get()?.first;
+        return { sessions, since: typeof first === "number" ? first : null };
+      } catch (e) {
+        throw new Error(`the record of what the user typed couldn't be read: ${e?.message ?? e}`);
+      }
     },
 
     /** Drop rows older than the 90-day retention. Returns the number removed. */
