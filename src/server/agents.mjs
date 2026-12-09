@@ -8643,6 +8643,9 @@ export function createAgentsEngine({
     // follow-up turn. That session may still close ITS round with tracker_label: the tracker checks the round is the one it handled and still open.
     if (!job && op === "label") {
       const ended = jobs.find((j) => j.childSessionID === b.sessionID && j.tracker && ["done", "failed", "stopped"].includes(j.status));
+      // the session alone isn't the handler: the assistant making this live call must be the agent the round's task ran as (a finished
+      // conversation can be continued under another agent)
+      if (ended && verified.callerAgent !== ended.agent) return { refused: "This session's task was handled by another agent, so this call can't close its round" };
       if (ended) {
         const root = ended.rootJobId ?? ended.id;
         return { caller: { kind: "duty", late: true, project: ended.tracker.project, itemId: ended.tracker.itemId, labelId: ended.tracker.labelId, round: ended.tracker.round, id: slugOfJob(ended) ?? "agent", jobId: ended.id, filerKind: "agent", filerId: slugOfJob(ended) ?? "agent", capKey: root } };
@@ -8937,10 +8940,21 @@ export function createAgentsEngine({
     const shells = (await Promise.all(dirs.map((directory) => oc.listRunningShells({ directory })))).flat();
     return shells.some((s) => s?.status === "running" && s.sessionID === sessionId);
   }
-  /** The one follow-up turn to a handler's session, under the id the tracker minted (queued: it never cuts into a turn that is running). */
+  /**
+   * The one follow-up turn to a handler's session, under the id the tracker minted (queued: it never cuts into a turn that is running).
+   * Sending the same id again is the same message: OpenCode admits an id once, and its "already there" answer (409) is a delivery.
+   */
   async function trackerNudge({ sessionId, messageId, text }) {
     if (typeof postPrompt !== "function") throw new Error("posting into a session is not wired");
-    await postPrompt({ sessionId, text, messageID: messageId, delivery: "queue" });
+    try {
+      await postPrompt({ sessionId, text, messageID: messageId, delivery: "queue" });
+    } catch (e) {
+      if (e?.status !== 409) throw e;
+    }
+  }
+  /** Is the follow-up in the handler's session: "found", "missing" or "unknown" (couldn't ask; never read as missing). */
+  async function trackerNudgeState({ sessionId, messageId }) {
+    return (await oc.readMessageStrict(sessionId, messageId)).state;
   }
   /** What a handler last said in its session (its last assistant text), or null. Throws when the session can't be read. */
   async function trackerLastReport({ sessionId }) {
@@ -8952,7 +8966,7 @@ export function createAgentsEngine({
     }
     return null;
   }
-  const trackerHost = { notesFor: trackerNotesFor, caller: trackerCaller, hasSeat: trackerHasSeat, capabilities: trackerCapabilities, instructionsFor: trackerInstructions, folderOf: trackerFolder, mantaDecision: trackerMantaDecision, landed: trackerLanded, seedSeats: trackerSeedSeats, postToManta: trackerPostToManta, launch: trackerLaunch, sessionWorking: trackerSessionWorking, nudge: trackerNudge, lastReport: trackerLastReport };
+  const trackerHost = { notesFor: trackerNotesFor, caller: trackerCaller, hasSeat: trackerHasSeat, capabilities: trackerCapabilities, instructionsFor: trackerInstructions, folderOf: trackerFolder, mantaDecision: trackerMantaDecision, landed: trackerLanded, seedSeats: trackerSeedSeats, postToManta: trackerPostToManta, launch: trackerLaunch, sessionWorking: trackerSessionWorking, nudge: trackerNudge, nudgeState: trackerNudgeState, lastReport: trackerLastReport };
 
   return {
     init,

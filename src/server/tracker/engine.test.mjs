@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequestStore } from "../requests/store.mjs";
-import { ACTIVE_MS, BUDGET_RETRY_MS, DAY_MS as DAY, FILE_CAP_PER_PROJECT_DAY, HOUR, SORT_DEBOUNCE_MS, UNSORTED_MS, createTrackerEngine } from "./engine.mjs";
+import { ACTIVE_MS, BUDGET_RETRY_MS, DAY_MS as DAY, NUDGE_GIVE_UP_MS, FILE_CAP_PER_PROJECT_DAY, HOUR, SORT_DEBOUNCE_MS, UNSORTED_MS, createTrackerEngine } from "./engine.mjs";
 import { parseSetup } from "./setup.mjs";
 
 const T0 = 1_800_000_000_000;
@@ -81,13 +81,25 @@ async function itemBuilding(t, extra) {
 const endJob = (w, spec, patch = {}) => ({ id: spec.ids.jobId, status: "done", tracker: spec.tracker, ...patch });
 /** The caller of a late `tracker_label`: the session of a handler whose job already ended (what the box's caller binding returns for it). */
 const lateOf = (spec, patch = {}) => ({ kind: "duty", late: true, project: P, itemId: spec.itemId, labelId: spec.label.id, round: spec.round, id: spec.handler, jobId: spec.ids.jobId, filerKind: "agent", filerId: spec.handler, capKey: "root", ...patch });
-/** A world whose handler of L2 (next: L3) has started on a new item; `nudges` records every follow-up turn the box sent. */
+/**
+ * A world whose handler of L2 (next: L3) has started on a new item. `nudges` records every send of the follow-up turn; a send that works puts its
+ * message into the session (`inSession`), as OpenCode would; `failSends` makes the next sends fail; `working` is a boolean or `(sessionId) => boolean`.
+ */
 async function itemHandled(t, { working = false, ...extra } = {}) {
-  const state = { nudges: [], working, report: "Verdict: approve, tests pass." };
+  const state = { nudges: [], inSession: new Set(), failSends: 0, working, workingAsked: [], report: "Verdict: approve, tests pass.", reads: { working: null, state: null } };
   const w = world(t, {
-    nudge: async (n) => { state.nudges.push(n); },
-    sessionWorking: async () => state.working,
-    lastReport: async () => state.report,
+    nudge: async (n) => {
+      state.nudges.push(n);
+      if (state.failSends > 0) { state.failSends -= 1; throw new Error("opencode is down"); }
+      state.inSession.add(n.messageId);
+    },
+    nudgeState: async (n) => { if (state.reads.state) throw state.reads.state; return state.inSession.has(n.messageId) ? "found" : "missing"; },
+    sessionWorking: async (n) => {
+      state.workingAsked.push(n.sessionId);
+      if (state.reads.working) throw state.reads.working;
+      return typeof state.working === "function" ? state.working(n.sessionId) : state.working;
+    },
+    lastReport: async (n) => { state.reportAsked = n.sessionId; return state.report; },
     ...extra,
   });
   const id = await idOf(w);
@@ -439,7 +451,7 @@ test("a late label from another session, for an older round, or on an item held 
   assert.deepEqual(w.engine.item(id).labels.map((l) => [l.name, l.round]), [["L2", 2]]);
 });
 
-test("an idle handler that ended without naming next gets exactly one follow-up turn, then the item is held with its last report", async (t) => {
+test("an idle handler that ended without naming next gets exactly one follow-up turn, then the item is held with its last report once that turn has ended", async (t) => {
   const { w, id, spec, state } = await itemHandled(t);
   await w.engine.jobEnded(endJob(w, spec));
   assert.equal(state.nudges.length, 1, "one follow-up turn");
@@ -448,13 +460,13 @@ test("an idle handler that ended without naming next gets exactly one follow-up 
   assert.match(state.nudges[0].text, /tracker_label/);
   assert.match(state.nudges[0].text, /"L3"/, "the allowed next labels are named");
   assert.equal(w.engine.item(id).held, null, "not held yet: the nudge may be answered");
-  // the nudged turn is still running (or has only just been sent): no verdict on it yet, no second nudge
-  await w.engine.tick();
-  w.now += 5_000;
+  // the nudged turn is running: no verdict on it, however long it takes, and no second nudge
+  state.working = true;
+  w.now += 600_000;
   await w.engine.tick();
   assert.equal(w.engine.item(id).held, null);
-  // the session is idle and the label is still open: now it is held
-  w.now += 60_000;
+  // the turn has ended, the session is idle and the label is still open: now it is held
+  state.working = false;
   await w.engine.tick();
   const held = w.engine.item(id).held;
   assert.equal(held.reason, "no-next-label");
@@ -465,18 +477,73 @@ test("an idle handler that ended without naming next gets exactly one follow-up 
   assert.equal(events(w, id, "held").length, 1);
 });
 
-test("the hold falls back to the report the job ended with when the session can't be read, and says so when a follow-up can't be sent", async (t) => {
+test("the hold falls back to the report the job ended with when the session can't be read; a follow-up that never reaches the session is retried as the same message and held only after the give-up time", async (t) => {
   const first = await itemHandled(t, { lastReport: async () => { throw new Error("opencode is down"); } });
   await first.w.engine.jobEnded(endJob(first.w, first.spec, { result: "Ended with: all green, ship it." }));
-  first.w.now += 120_000;
   await first.w.engine.tick();
   assert.match(first.w.engine.item(first.id).held.text, /Ended with: all green, ship it\./);
-  const broken = await itemHandled(t, { nudge: async () => { throw new Error("session is gone"); } });
+  const broken = await itemHandled(t);
+  broken.state.failSends = 1000;
   await broken.w.engine.jobEnded(endJob(broken.w, broken.spec, { result: "Reviewed." }));
+  assert.equal(broken.w.engine.item(broken.id).held, null, "a send that failed is not a turn that ended");
+  broken.w.now += 31_000; // longer than the old timer: the send is still not delivered
+  await broken.w.engine.tick();
+  assert.equal(broken.w.engine.item(broken.id).held, null);
+  assert.equal(broken.state.nudges.length >= 2, true, "sent again on the next pass");
+  assert.equal(new Set(broken.state.nudges.map((n) => n.messageId)).size, 1, "always the same message id");
+  assert.equal(broken.w.warnings.some((m) => /follow-up/.test(m)), true, "loudly");
+  broken.w.now += NUDGE_GIVE_UP_MS;
+  await broken.w.engine.tick();
   const held = broken.w.engine.item(broken.id).held;
-  assert.equal(held.reason, "no-next-label", "a follow-up that can't be sent escalates at once, loudly");
-  assert.match(held.text, /session is gone/);
-  assert.equal(broken.w.warnings.some((m) => /follow-up/.test(m)), true);
+  assert.equal(held.reason, "no-next-label");
+  assert.match(held.text, /never reached its session/);
+  assert.match(held.text, /Verdict: approve, tests pass\./);
+});
+
+test("a follow-up that was claimed but not sent before a restart is sent once afterwards, as the same message, and not judged before it is in the session", async (t) => {
+  const { w, id, spec, state } = await itemHandled(t);
+  state.failSends = 1; // the process is gone before the send: the claim is on disk, the message is not in the session
+  await w.engine.jobEnded(endJob(w, spec));
+  const claimed = events(w, id, "handler-nudged").map((e) => JSON.parse(e.data).messageId);
+  assert.equal(claimed.length, 1);
+  w.now += 31_000;
+  w.restart();
+  await w.engine.tick();
+  assert.equal(w.engine.item(id).held, null, "30 s after the claim is not an answer");
+  assert.deepEqual(state.nudges.map((n) => n.messageId), [claimed[0], claimed[0]], "the same message, sent again");
+  assert.equal(state.inSession.size, 1, "one follow-up turn in the session");
+  await w.engine.tick();
+  assert.equal(state.nudges.length, 2, "once it is in the session it is not sent again");
+  assert.equal(w.engine.item(id).held.reason, "no-next-label", "and when its turn has ended the item is held");
+});
+
+test("a failed read of the handler's activity at its end does not strand the round: the owed decision is on disk and the next pass, even after a restart, takes it", async (t) => {
+  const { w, id, spec, state } = await itemHandled(t);
+  state.reads.working = new Error("timed out");
+  await w.engine.jobEnded(endJob(w, spec));
+  assert.equal(state.nudges.length, 0, "not knowing is not idle");
+  assert.equal(w.engine.item(id).held, null);
+  assert.equal(events(w, id, "handler-owed").length, 1, "the decision owed was written with the end");
+  state.reads.working = null;
+  w.restart();
+  await w.engine.tick();
+  assert.equal(state.nudges.length, 1, "the next pass reads again and sends the follow-up");
+  assert.equal(w.engine.item(id).held, null);
+});
+
+test("a handler that resumed in a new session is watched, reminded and reported in that session, not the one the dispatch started with", async (t) => {
+  const { w, id, spec, state } = await itemHandled(t, { working: (sid) => sid === "ses_resumed" });
+  const ended = endJob(w, spec, { childSessionID: "ses_resumed" });
+  await w.engine.jobEnded(ended);
+  assert.equal(state.nudges.length, 0, "the resumed session is still working: not idle, so no follow-up");
+  assert.deepEqual([...new Set(state.workingAsked)], ["ses_resumed"]);
+  state.working = false;
+  await w.engine.tick();
+  assert.equal(state.nudges.length, 1);
+  assert.equal(state.nudges[0].sessionId, "ses_resumed");
+  await w.engine.tick();
+  assert.equal(w.engine.item(id).held.reason, "no-next-label");
+  assert.equal(state.reportAsked, "ses_resumed");
 });
 
 test("a nudged handler that names next is accepted, nothing is held, and the sweep leaves it alone", async (t) => {
@@ -539,7 +606,7 @@ test("a handler that is idle once its command ended, and still names nothing, ge
 
 test("a label with no label allowed after it has nothing to name: it is held at once, with the last report", async (t) => {
   const state = { nudges: [] };
-  const w = world(t, { nudge: async (n) => { state.nudges.push(n); }, sessionWorking: async () => false, lastReport: async () => "Built it." });
+  const w = world(t, { nudge: async (n) => { state.nudges.push(n); }, nudgeState: async () => "found", sessionWorking: async () => false, lastReport: async () => "Built it." });
   const id = await idOf(w);
   await w.engine.label(you, { item: id, add: ["L3"], note: "n" }); // L3 lists no next label
   await w.engine.dispatchDue();

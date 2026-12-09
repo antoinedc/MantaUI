@@ -24,8 +24,8 @@ const BATCH_RETRY_MS = 30 * 60_000;
 /** After the background budget says wait, no model call (sorter or chaser) is made for this long; the items stay due. */
 export const BUDGET_RETRY_MS = 5 * 60_000;
 const STALLED_RETRY_MS = 30_000;
-/** After the one follow-up turn is sent, the handler's session is not judged idle for this long (the turn needs time to be admitted). */
-export const NUDGE_SETTLE_MS = 30_000;
+/** A follow-up turn that still isn't in the handler's session this long after it was claimed (and the session is idle) is given up: the item is held. */
+export const NUDGE_GIVE_UP_MS = 5 * 60_000;
 const REPORT_MAX = 600; // the handler's last message, as far as a hold carries it
 const READ_PAGE = 50;
 
@@ -60,7 +60,8 @@ export function createTrackerEngine({
   jobById = async () => null,
   // A handler's session is not finished while it has work running, and one that ends idle without naming what comes next is asked once.
   sessionWorking = null, // ({ sessionId, jobId }) → true while the session has a turn or a command running; throws when it can't be read
-  nudge = null, // ({ sessionId, messageId, text, itemId, project }) → sends the session ONE follow-up turn; throws when it can't be sent
+  nudge = null, // ({ sessionId, messageId, text, itemId, project }) → sends the session ONE follow-up turn (the same messageId again is the same message); throws when it can't be sent
+  nudgeState = null, // ({ sessionId, messageId }) → "found" (the message is in the session) | "missing" | "unknown" (couldn't ask)
   lastReport = null, // ({ sessionId, jobId }) → the handler's last message (text) or null; throws when it can't be read
   instructionsFor = async () => "",
   ask = async () => ({ ok: false, code: "unavailable" }),
@@ -957,7 +958,7 @@ export function createTrackerEngine({
     const i = itemRow(d.item_id);
     const seats = await seatsFor(i.project_slug);
     let background = false;
-    let settle = null; // the handler ended with its label still open: decided below, outside the transaction (it reads and sends)
+    let settle = null; // the handler ended with its label still open: owed a decision (recorded in this transaction), taken below, outside it (it reads and sends)
     const out = transact(() => {
       const fresh = get("SELECT * FROM dispatch WHERE id=?", d.id);
       // what the launch was admitted as (a row from before it was kept on the row is classified now)
@@ -980,7 +981,12 @@ export function createTrackerEngine({
       if (stillOpen && relaunch) {
         run("UPDATE dispatch SET state='waiting', attempts=0, relaunched=1, next_at=?, claimed_at=NULL, job_id=?, session_id=?, message_id=?, completion_message_id=? WHERE id=?", now(), mint("job"), mint("ses"), mint("msg"), mint("msg"), d.id);
       } else if (stillOpen && job.status === "done" && !isClosed(itemRow(i.id))) {
-        settle = { dispatchId: d.id, cause: ended };
+        // the decision this end owes is written with the end itself, so a failed read, a restart or a crash right here can't lose it. The session
+        // is the one of the attempt that ended (a resume gives the same job a new one)
+        if (fresh.handler !== "manta") {
+          event(i.id, "handler-owed", { kind: "system", id: "dispatcher" }, { dispatchId: d.id, label: lab.name, round: d.round, sessionId: job.childSessionID || fresh.session_id, ...(job.result ? { report: oneLine(job.result, REPORT_MAX) } : {}) });
+          settle = { dispatchId: d.id, cause: ended };
+        }
       }
       return { handled: true };
     });
@@ -997,18 +1003,22 @@ export function createTrackerEngine({
   //
   // The job ending is not the handler ending: its session may still run a command it started, and wake again to report. So the label's
   // round is settled only when the session is idle: while it works nothing is held (a late label closes the round, see `label`); once idle
-  // it is sent ONE follow-up turn asking what comes next (when the label lists labels that may follow); and only if that turn also ends
-  // without the label is the item held, with the handler's last message in the hold. What happened is kept as events of the round
-  // (handler-waiting, handler-nudged, handler-settled), so a restart or a repeated pass never repeats a step.
+  // it is sent ONE follow-up turn asking what comes next (when the label lists labels that may follow); and only when that turn has run and
+  // the session is idle again without the label is the item held, with the handler's last message in the hold.
+  // What is owed and what was done is kept as events of the round, so a restart or a repeated pass never loses or repeats a step:
+  //   handler-owed   written WITH the job's end: the decision is owed, for this session (the ended attempt's own);
+  //   handler-nudged the follow-up is claimed under a minted message id (sending it again is the same message);
+  //   handler-settled the item was held.
+  // Every pass asks again until the label closes or the item is held. A read that fails is "not known", never "idle".
   // ---------------------------------------------------------------------------------------------------------------------------
   const SYSTEM_DISPATCHER = Object.freeze({ kind: "system", id: "dispatcher" });
   const handlerMarks = (d) => {
-    const marks = { waiting: null, nudged: null, settled: false };
-    for (const e of all("SELECT kind, at, data FROM item_event WHERE item_id=? AND kind IN ('handler-waiting','handler-nudged','handler-settled') ORDER BY seq", d.item_id)) {
+    const marks = { owed: null, nudged: null, settled: false };
+    for (const e of all("SELECT kind, at, data FROM item_event WHERE item_id=? AND kind IN ('handler-owed','handler-nudged','handler-settled') ORDER BY seq", d.item_id)) {
       const data = parse(e.data);
       if (data.dispatchId !== d.id) continue;
       if (e.kind === "handler-settled") marks.settled = true;
-      else marks[e.kind === "handler-waiting" ? "waiting" : "nudged"] = { at: e.at, report: data.report ?? null };
+      else marks[e.kind === "handler-owed" ? "owed" : "nudged"] = { at: e.at, sessionId: data.sessionId ?? null, messageId: data.messageId ?? null, report: data.report ?? null };
     }
     return marks;
   };
@@ -1027,11 +1037,9 @@ export function createTrackerEngine({
     const d = get("SELECT * FROM dispatch WHERE id=?", dispatchId);
     if (!d || d.state !== "ended" || d.handler === "manta" || !owesNext(d)) return { settled: false };
     const marks = handlerMarks(d);
-    if (marks.settled) return { settled: false };
-    // the follow-up turn needs a moment to be admitted: a session that looks idle right after it was sent says nothing yet
-    if (marks.nudged && now() < marks.nudged.at + NUDGE_SETTLE_MS) return { settled: false, nudged: true };
+    if (!marks.owed || marks.settled) return { settled: false };
     const i = itemRow(d.item_id), lab = labelRow(d.label_id);
-    const sessionId = d.session_id;
+    const sessionId = marks.owed.sessionId || d.session_id;
     let working = (job?.commandsAtEnd?.running?.length ?? 0) > 0;
     if (!working && typeof sessionWorking === "function") {
       try { working = (await sessionWorking({ sessionId, jobId: d.job_id })) === true; } catch (e) {
@@ -1040,54 +1048,61 @@ export function createTrackerEngine({
         return { settled: false, unknown: true };
       }
     }
-    if (working) {
-      if (!marks.waiting && !marks.nudged) transact(() => { if (owesNext(d)) event(i.id, "handler-waiting", SYSTEM_DISPATCHER, { dispatchId: d.id, label: lab.name, round: d.round, ...(job?.result ? { report: oneLine(job.result, REPORT_MAX) } : {}) }); });
-      return { settled: false, working: true };
-    }
+    if (working) return { settled: false, working: true };
     const allowed = parse(lab.next).map((id) => labelRow(id)?.name).filter(Boolean);
-    if (!marks.nudged && allowed.length && typeof nudge === "function") {
+    const send = (messageId) => nudge({ sessionId, messageId, text: followUpText(i, lab, allowed), itemId: i.id, project: i.project_slug }).catch((e) => {
+      log.warn?.(`[tracker] the follow-up to the handler of "${lab.name}" on #${i.number} couldn't be sent (it is looked for again on the next pass): ${e?.message ?? e}`);
+    });
+    if (!marks.nudged) {
+      if (!allowed.length || typeof nudge !== "function" || typeof nudgeState !== "function") return holdUnnamed(d, { job, cause });
       const messageId = mint("msg");
-      // recorded BEFORE it is sent: a crash, a failed send or a repeated pass can never lead to a second one for this round
+      // claimed BEFORE it is sent, under its own message id: a crash, a failed send or a repeated pass never leads to a second turn for this
+      // round, and a send that didn't happen is made again, as the same message
       const mine = transact(() => {
         if (!owesNext(d) || handlerMarks(d).nudged || handlerMarks(d).settled) return false; // a concurrent pass got here first
-        event(i.id, "handler-nudged", SYSTEM_DISPATCHER, { dispatchId: d.id, label: lab.name, round: d.round, messageId, ...(job?.result ? { report: oneLine(job.result, REPORT_MAX) } : marks.waiting?.report ? { report: marks.waiting.report } : {}) });
+        event(i.id, "handler-nudged", SYSTEM_DISPATCHER, { dispatchId: d.id, label: lab.name, round: d.round, messageId, sessionId });
         return true;
       });
       if (!mine) return { settled: false };
-      try {
-        await nudge({ sessionId, messageId, text: followUpText(i, lab, allowed), itemId: i.id, project: i.project_slug });
-      } catch (e) {
-        log.warn?.(`[tracker] the follow-up to the handler of "${lab.name}" on #${i.number} couldn't be sent: ${e?.message ?? e}`);
-        return holdUnnamed(d, { job, cause, sendError: e?.message ?? String(e) });
-      }
+      await send(messageId);
       return { settled: false, nudged: true };
     }
-    return holdUnnamed(d, { job, cause });
+    // the follow-up was claimed: is it in the session (sent), and has its turn ended (the session is idle again, checked above)?
+    let seen;
+    try { seen = await nudgeState({ sessionId, messageId: marks.nudged.messageId }); } catch (e) {
+      log.warn?.(`[tracker] couldn't tell whether the follow-up to the handler of "${lab.name}" on #${i.number} arrived: ${e?.message ?? e}`);
+      return { settled: false, unknown: true };
+    }
+    if (seen === "found") return holdUnnamed(d, { job, cause, sessionId });
+    if (seen !== "missing") return { settled: false, unknown: true };
+    if (now() >= marks.nudged.at + NUDGE_GIVE_UP_MS) return holdUnnamed(d, { job, cause, sessionId, sendError: "the follow-up turn never reached its session" });
+    await send(marks.nudged.messageId);
+    return { settled: false, nudged: true };
   }
 
   /** The item is held because its handler finished without saying what comes next; the hold carries what the handler last said. */
-  async function holdUnnamed(d, { job = null, cause = null, sendError = null } = {}) {
+  async function holdUnnamed(d, { job = null, cause = null, sendError = null, sessionId = null } = {}) {
     const marks = handlerMarks(d);
     let report = null;
     if (typeof lastReport === "function") {
-      try { report = await lastReport({ sessionId: d.session_id, jobId: d.job_id }); } catch (e) { log.warn?.(`[tracker] couldn't read the last report of the handler of ${d.id}: ${e?.message ?? e}`); }
+      try { report = await lastReport({ sessionId: sessionId || marks.owed?.sessionId || d.session_id, jobId: d.job_id }); } catch (e) { log.warn?.(`[tracker] couldn't read the last report of the handler of ${d.id}: ${e?.message ?? e}`); }
     }
-    report = oneLine(report || job?.result || marks.nudged?.report || marks.waiting?.report || "", REPORT_MAX);
+    report = oneLine(report || job?.result || marks.owed?.report || "", REPORT_MAX);
     return transact(() => {
       if (!owesNext(d)) return { settled: false };
       const i = itemRow(d.item_id), lab = labelRow(d.label_id);
-      const text = `The handler of "${lab.name}" finished #${i.number} without saying what comes next${sendError ? ` (the follow-up turn couldn't be sent: ${oneLine(sendError, 120)})` : ""}${report ? `. Its last report: ${report}` : ""}`;
+      const text = `The handler of "${lab.name}" finished #${i.number} without saying what comes next${sendError ? ` (${oneLine(sendError, 120)})` : ""}${report ? `. Its last report: ${report}` : ""}`;
       hold(i.id, "no-next-label", text, SYSTEM_DISPATCHER, cause, { agent: d.handler, labelId: lab.id, round: d.round });
       event(i.id, "handler-settled", SYSTEM_DISPATCHER, { dispatchId: d.id, label: lab.name, round: d.round });
       return { settled: true, held: true };
     });
   }
 
-  /** Every pass: the rounds whose handler was waited on or asked and has not settled yet are looked at again. */
+  /** Every pass: each round whose end owes a decision (written with the end) and has not been settled is looked at again. */
   async function settleHandlerEnds() {
     const rows = all(`SELECT d.id AS id FROM dispatch d JOIN item i ON i.id=d.item_id WHERE d.state='ended' AND d.handler<>'manta' AND i.held IS NULL AND i.state_category IN ('open','active')
       AND EXISTS (SELECT 1 FROM item_label il WHERE il.item_id=d.item_id AND il.label_id=d.label_id AND il.round=d.round AND il.removed_at IS NULL)
-      AND EXISTS (SELECT 1 FROM item_event e WHERE e.item_id=d.item_id AND e.kind IN ('handler-waiting','handler-nudged') AND json_extract(e.data,'$.dispatchId')=d.id)
+      AND EXISTS (SELECT 1 FROM item_event e WHERE e.item_id=d.item_id AND e.kind='handler-owed' AND json_extract(e.data,'$.dispatchId')=d.id)
       AND NOT EXISTS (SELECT 1 FROM item_event e WHERE e.item_id=d.item_id AND e.kind='handler-settled' AND json_extract(e.data,'$.dispatchId')=d.id)`);
     for (const r of rows) {
       try { await settleEnded(r.id); } catch (e) { log.warn?.(`[tracker] couldn't settle the end of ${r.id}: ${e?.message ?? e}`); }
