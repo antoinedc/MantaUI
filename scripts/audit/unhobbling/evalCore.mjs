@@ -92,11 +92,12 @@ export function blindForJudge(runs, { seed = 1, variants = ["baseline", "revised
   const order = shuffle(runs, seed);
   order.forEach((r, n) => {
     const id = `j${String(n + 1).padStart(3, "0")}`;
-    const text = String(r.artifact ?? "");
+    let text = String(r.artifact ?? "");
     for (const v of variants) {
-      if (new RegExp(`\\b${v}\\b`, "i").test(text)) {
-        // a model reply that happens to contain the word is not a leak of OUR label, but it is flagged so a person can look
+      const label = new RegExp(`\\b${v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "gi");
+      if (label.test(text)) {
         r = { ...r, leak: v };
+        text = text.replace(label, "[redacted]");
       }
     }
     key.set(id, { taskId: r.taskId, variant: r.variant, run: r.run, leak: r.leak });
@@ -133,6 +134,7 @@ export function aggregate(results) {
         kind,
         variant,
         runs: rs.length,
+        retries: rs.reduce((a, r) => a + (r.retries ?? 0), 0),
         capped: rs.filter((r) => !r.complete).length,
         usd: mean(rs.map((r) => r.usd)),
         wallS: mean(rs.map((r) => r.wallMs)) / 1000,
@@ -151,8 +153,8 @@ const pct = (a, b) => (Number.isFinite(a) && Number.isFinite(b) && b !== 0 ? `${
 export function renderTable({ rows, noise }) {
   const kinds = [...new Set(rows.map((r) => r.kind))];
   const lines = [
-    "| kind | runs/variant | cost/run base → rev | wall s base → rev | score base → rev | pass base → rev | $/pass base → rev | verdict |",
-    "|---|---|---|---|---|---|---|---|",
+    "| kind | runs/variant | retries base → rev | cost/run base → rev | wall s base → rev | score base → rev | pass base → rev | $/pass base → rev | verdict |",
+    "|---|---|---|---|---|---|---|---|---|",
   ];
   for (const kind of kinds) {
     const b = rows.find((r) => r.kind === kind && r.variant === "baseline");
@@ -164,7 +166,7 @@ export function renderTable({ rows, noise }) {
     const verdict = b.capped || v.capped ? "capped runs: not a measurement" : inNoise ? "within noise" : dScore < -0.05 ? "quality regressed" : dUsd < 0 ? "cheaper" : "costlier";
     const f = (x, d = 2) => (Number.isFinite(x) ? x.toFixed(d) : "inf");
     lines.push(
-      `| ${kind} | ${b.runs}/${v.runs} | $${f(b.usd)} → $${f(v.usd)} (${pct(v.usd, b.usd)}) | ${f(b.wallS, 0)} → ${f(v.wallS, 0)} (${pct(v.wallS, b.wallS)}) | ${f(b.score)} → ${f(v.score)} | ${f(b.passRate)} → ${f(v.passRate)} | $${f(b.usdPerPass)} → $${f(v.usdPerPass)} | ${verdict} |`,
+      `| ${kind} | ${b.runs}/${v.runs} | ${b.retries} → ${v.retries} | $${f(b.usd)} → $${f(v.usd)} (${pct(v.usd, b.usd)}) | ${f(b.wallS, 0)} → ${f(v.wallS, 0)} (${pct(v.wallS, b.wallS)}) | ${f(b.score)} → ${f(v.score)} | ${f(b.passRate)} → ${f(v.passRate)} | $${f(b.usdPerPass)} → $${f(v.usdPerPass)} | ${verdict} |`,
     );
   }
   lines.push("", `Noise floor (mean gap between the two baseline runs of one task): $${Number.isFinite(noise.usd) ? noise.usd.toFixed(2) : "n/a"} per run, score ${Number.isFinite(noise.score) ? noise.score.toFixed(2) : "n/a"}.`);

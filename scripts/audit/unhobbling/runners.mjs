@@ -5,6 +5,7 @@
 // `info.cost` / `info.tokens` / `info.time`, the same shape src/server/streamInterp and agents.mjs already read). The first
 // live run is the check; `readUsage` reports `complete:false` rather than inventing numbers when a field is missing.
 
+import { randomUUID } from "node:crypto";
 import { readUsage } from "./evalCore.mjs";
 import { devInstructions, guidance, jobPrompt, leadBrief } from "./variants.mjs";
 import { parseJudge } from "./harness.mjs";
@@ -36,6 +37,30 @@ const lastText = (messages) => {
 };
 
 const standing = (variant) => `Standing instructions from the user's global AGENTS.md (they apply to everything below):\n\n${guidance(variant).trim()}\n\n---\n\n`;
+
+async function promptSession({ oc, sessionId, text, model, timeoutMs, now }) {
+  try {
+    await oc.sendPrompt({ sessionId, text, model, signal: AbortSignal.timeout(30_000) });
+    const { messages, timedOut } = await waitForFinish({ oc, sessionId, deadlineMs: now() + timeoutMs, now });
+    const usage = readUsage(messages);
+    if (timedOut) {
+      await oc.abortSession?.(sessionId, { signal: AbortSignal.timeout(15_000) });
+      return { messages, usage: { ...readUsage(await oc.listMessages(sessionId)), complete: false } };
+    }
+    const failure = messages.filter((m) => m.info?.role === "assistant").at(-1)?.info.error;
+    if (failure) throw Object.assign(new Error(failure.data?.message ?? failure.name ?? "session failed"), { status: failure.data?.statusCode });
+    return { messages, usage };
+  } catch (e) {
+    // A disconnected prompt may already have landed. Stop it and read its spend before launching a fresh attempt.
+    try {
+      await oc.abortSession?.(sessionId, { signal: AbortSignal.timeout(15_000) });
+      e.usd = readUsage(await oc.listMessages(sessionId)).usd;
+    } catch (settle) {
+      throw new Error(`cannot settle failed session after ${e.message}: ${settle.message}`, { cause: settle });
+    }
+    throw e;
+  }
+}
 
 /** One task of the lead-routing kind: every case of the task is asked once, one-shot, under the variant's real lead brief. */
 export function createRoutingRunner({ oc, model, cases, priceOf, now = Date.now }) {
@@ -78,8 +103,14 @@ export function createRoutingRunner({ oc, model, cases, priceOf, now = Date.now 
     for (const i of task.cases) {
       const c = cases[i];
       const text = instruction(variant, c);
-      const reply = await oc.generateTextStrict({ instruction: text, model });
       const { in: pin = 0, out: pout = 0 } = priceOf() ?? {};
+      let reply;
+      try {
+        reply = await oc.generateTextStrict({ instruction: text, model });
+      } catch (e) {
+        e.usd = usd;
+        throw e;
+      }
       // generateText returns no usage: cost is estimated from bytes / 4 at the model's list price (marked "estimated" in the report)
       usd += ((Buffer.byteLength(text) / 4) * pin + (Buffer.byteLength(reply ?? "") / 4) * pout) / 1e6;
       const got = label(parse(reply));
@@ -92,22 +123,22 @@ export function createRoutingRunner({ oc, model, cases, priceOf, now = Date.now 
 
 /** One coding task: a worktree at the commit BEFORE a real fix, the task text, a session, then the real fix's own tests as the check. */
 export function createCodingRunner({ oc, model, sh, git, tmpRoot, root, readFileAtSha, writeFile, timeoutMs = 25 * 60_000, now = Date.now }) {
-  return async function run(task, variant, runNo) {
-    const dir = `${tmpRoot}/${task.id}-${variant}-${runNo}`;
+  return async function run(task, variant) {
+    const label = `${task.id}-${randomUUID()}`;
+    const dir = `${tmpRoot}/${label}`;
     await git(["worktree", "add", "--detach", dir, `${task.sha}^`]);
+    let usd = 0;
     try {
       await sh("ln", ["-s", `${root}/node_modules`, `${dir}/node_modules`]);
-      const branch = `eval/${task.id}-${variant}-${runNo}`;
+      const branch = `eval/${label}`;
       const text =
         standing(variant) +
         `${devInstructions().trim()}\n\n---\n\n` +
         jobPrompt(variant, { prompt: task.prompt, worktree: dir, branch, ceilingMs: timeoutMs, specialist: true });
-      const session = await oc.createSession({ directory: dir, title: `eval ${task.id} ${variant} ${runNo}`, model, permission: ALLOW_ALL });
-      const t0 = now();
-      await oc.sendPrompt({ sessionId: session.id, text, model });
-      const { messages, timedOut } = await waitForFinish({ oc, sessionId: session.id, deadlineMs: t0 + timeoutMs, now });
-      const usage = readUsage(messages);
-      if (timedOut) usage.complete = false;
+      const session = await oc.createSession({ directory: dir, title: `eval ${label}`, model, permission: ALLOW_ALL, signal: AbortSignal.timeout(30_000) });
+      const { messages, usage } = await promptSession({ oc, sessionId: session.id, text, model, timeoutMs, now });
+      usd = usage.usd;
+      if (!usage.complete) return { artifact: "", usage, objective: {} };
       await git(["-C", dir, "add", "-A"]); // new files count as part of the change (node_modules is ignored)
       const diff = (await git(["-C", dir, "diff", "--cached", "HEAD"])).stdout;
       // the real fix's tests are laid over the agent's work only now: it never saw them
@@ -122,6 +153,9 @@ export function createCodingRunner({ oc, model, sh, git, tmpRoot, root, readFile
         testTail = `tests did not run: ${e?.message ?? e}`;
       }
       return { artifact: `FINAL MESSAGE:\n${lastText(messages)}\n\nDIFF:\n${diff}\n\nCHECK: ${testTail}`, usage, objective: { testsPass } };
+    } catch (e) {
+      e.usd ??= usd;
+      throw e;
     } finally {
       await git(["worktree", "remove", "--force", dir]);
     }
@@ -131,12 +165,8 @@ export function createCodingRunner({ oc, model, sh, git, tmpRoot, root, readFile
 /** One research task: a session in an empty folder, web tools allowed, the answer graded against the key. */
 export function createResearchRunner({ oc, model, emptyDir, timeoutMs = 15 * 60_000, now = Date.now }) {
   return async function run(task, variant) {
-    const session = await oc.createSession({ directory: emptyDir, title: `eval ${task.id} ${variant}`, model, permission: ALLOW_ALL });
-    const t0 = now();
-    await oc.sendPrompt({ sessionId: session.id, text: standing(variant) + task.prompt, model });
-    const { messages, timedOut } = await waitForFinish({ oc, sessionId: session.id, deadlineMs: t0 + timeoutMs, now });
-    const usage = readUsage(messages);
-    if (timedOut) usage.complete = false;
+    const session = await oc.createSession({ directory: emptyDir, title: `eval ${task.id}`, model, permission: ALLOW_ALL, signal: AbortSignal.timeout(30_000) });
+    const { messages, usage } = await promptSession({ oc, sessionId: session.id, text: standing(variant) + task.prompt, model, timeoutMs, now });
     return { artifact: lastText(messages), usage, objective: {} };
   };
 }

@@ -57,8 +57,9 @@ test("blindForJudge shows the judge only an opaque id, the task and the artifact
   assert.deepEqual(blindForJudge(runs, { seed: 7 }).items.map((i) => i.artifact), items.map((i) => i.artifact));
 });
 
-test("blindForJudge flags an artifact that names a variant", () => {
-  const { key } = blindForJudge([{ taskId: "C1", variant: "revised", run: 1, artifact: "this is the revised prompt" }], { seed: 1 });
+test("blindForJudge removes explicit variant labels but records the redaction privately", () => {
+  const { items, key } = blindForJudge([{ taskId: "C1", variant: "revised", run: 1, artifact: "in eval/C1-Revised-1: tests passed" }], { seed: 1 });
+  assert.equal(items[0].artifact, "in eval/C1-[redacted]-1: tests passed");
   assert.equal([...key.values()][0].leak, "revised");
 });
 

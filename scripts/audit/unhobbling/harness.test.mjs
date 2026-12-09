@@ -93,3 +93,26 @@ test("runEval: a budget error that is not the cap is not swallowed", async () =>
     /boom/,
   );
 });
+
+test("transport failures get at most two retries and each attempt's spend is counted once", async () => {
+  const calls = new Map();
+  const out = await runEval({
+    tasks: [tasks[0]], variants: ["baseline", "revised"], repeats: 1,
+    budget: createBudget(10), estimate: () => 1, sleep: async () => {},
+    run: async (_task, variant) => {
+      const n = (calls.get(variant) ?? 0) + 1;
+      calls.set(variant, n);
+      if (variant === "revised" || n < 3) {
+        throw Object.assign(new Error(n === 1 ? "read ECONNRESET" : "seat service unavailable"), {
+          status: n === 1 ? undefined : 503, usd: n === 1 ? 0.1 : 0,
+        });
+      }
+      return { usage: { usd: 0.2, complete: true, wallMs: 200 }, objective: { accuracy: 1 } };
+    },
+  });
+  assert.deepEqual([...calls.values()], [3, 3]);
+  assert.deepEqual(out.results.map((r) => [r.complete, r.retries]), [[true, 2], [false, 2]]);
+  assert.equal(out.spent.toFixed(2), "0.40");
+  assert.match(out.table, /retries base → rev/);
+  assert.match(out.table, /\| routing \| 1\/1 \| 2 → 2 \|/);
+});

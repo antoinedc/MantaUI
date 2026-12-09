@@ -1,7 +1,6 @@
 #!/usr/bin/env node
-// Before/after eval of the prompt changes proposed in docs/audits/unhobbling-2026-12.md. Not part of `npm test`: --run asks
-// models and costs money. Run it ON THE BOX from a session that has the opencode password (the same way
-// scripts/agents/lead-eval.mjs does: `oc` below is src/server/opencode.mjs and talks to the box's own opencode).
+// Before/after eval of the prompt changes proposed in docs/audits/unhobbling-2026-12.md. --run costs money;
+// it starts an isolated OpenCode with an eval-only direct-provider meter on the disposable VM.
 //
 //   node scripts/audit/unhobbling/eval.mjs                   # the plan and the spend estimate; no model call (default)
 //   node scripts/audit/unhobbling/eval.mjs --verify-tasks    # each coding task's real tests fail at the parent commit and pass at the fix; no model call
@@ -20,6 +19,8 @@ import { createBudget, estimateSpend } from "./evalCore.mjs";
 import { runEval } from "./harness.mjs";
 import { createCodingRunner, createJudge, createResearchRunner, createRoutingRunner } from "./runners.mjs";
 import { ROOT, VARIANTS } from "./variants.mjs";
+import { meteredModels, startProviderMeter } from "./providerMeter.mjs";
+import { startSandbox } from "../../opencode-v2/sandbox.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const exec = promisify(execFile);
@@ -107,37 +108,70 @@ async function run() {
   const model = split(modelArg);
   const judgeModel = split(judgeArg);
   if (model.providerID === judgeModel.providerID) throw new Error("the judge must come from a different provider (model family) than the model that runs the tasks");
-  const e = plan();
-  if (e.mid > maxUsd) throw new Error(`the central estimate $${e.mid.toFixed(2)} is above --max-usd ${maxUsd}: raise the cap on purpose or narrow the run with --only / --repeats`);
-
-  const oc = await import("../../../src/server/opencode.mjs");
-  const listed = await oc.listModels();
-  const m = listed.find((x) => x.providerID === model.providerID && x.id === model.modelID);
-  if (!m) throw new Error(`${modelArg} is not a connected model on this box`);
-  const priceOf = () => ({ in: m.cost?.input ?? 0, out: m.cost?.output ?? 0 });
+  if (modelArg !== meteredModels[0] || judgeArg !== meteredModels[1]) throw new Error(`meter supports ${meteredModels.join(" and ")}`);
+  if (!process.env.EVAL_OPENCODE_BIN || !process.env.EVAL_KEY_DIR) throw new Error("run on a disposable VM with EVAL_OPENCODE_BIN and EVAL_KEY_DIR set");
+  plan();
+  const key = async (name) => (await readFile(join(process.env.EVAL_KEY_DIR, name), "utf8")).trim();
+  const gateway = await startProviderMeter({ cap: maxUsd, anthropicKey: await key("ANTHROPIC_API_KEY"), openaiKey: await key("OPENAI_API_KEY") });
+  let sandbox;
   const work = join(process.env.EVAL_TMP ?? tmpdir(), `unhobbling-${Date.now()}`);
+  try {
+  const providerOption = (id) => ({ options: { apiKey: "eval-meter", baseURL: `${gateway.url}/${id}/v1` } });
+  sandbox = await startSandbox({ binary: process.env.EVAL_OPENCODE_BIN, config: {
+    model: modelArg, small_model: modelArg, enabled_providers: ["anthropic", "openai"],
+    provider: { anthropic: providerOption("anthropic"), openai: providerOption("openai") },
+    permission: { "*": "allow", question: "deny", external_directory: "deny" },
+  } });
+  process.env.MANTA_OPENCODE_PASSWORD = sandbox.password;
+  process.env.MANTA_STATE_HOME = join(work, "state");
+  const oc = await import("../../../src/server/opencode.mjs");
+  oc._setApiBase(sandbox.url);
   await mkdir(join(work, "empty"), { recursive: true });
+  if (process.env.EVAL_PREPARE_DIR) await sh(process.env.EVAL_PREPARE_DIR, [join(work, "empty")]);
   const cases = (await readFile(join(ROOT, "docs", "agents", "lead-routing-eval.jsonl"), "utf-8")).split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  const runnerSh = async (cmd, a, o) => {
+    if (cmd === "ln" && process.env.EVAL_PREPARE_DIR) {
+      const prepared = await sh(process.env.EVAL_PREPARE_DIR, [dirname(a.at(-1))]);
+      if (prepared.code !== 0) throw new Error("could not prepare isolated task directory");
+    }
+    return sh(cmd, a, o);
+  };
   const runners = {
-    routing: createRoutingRunner({ oc, model, cases, priceOf }),
-    coding: createCodingRunner({ oc, model, sh, git, tmpRoot: work, root: ROOT, readFileAtSha, writeFile }),
+    routing: createRoutingRunner({ oc, model, cases, priceOf: () => ({ in: 2, out: 10 }) }),
+    coding: createCodingRunner({ oc, model, sh: runnerSh, git, tmpRoot: work, root: ROOT, readFileAtSha, writeFile }),
     research: createResearchRunner({ oc, model, emptyDir: join(work, "empty") }),
   };
+  const metered = async (call) => {
+    const before = gateway.meter.spent;
+    try { return { result: await call(), usd: gateway.meter.spent - before }; }
+    catch (e) { e.usd = gateway.meter.spent - before; throw e; }
+  };
+  const judge = createJudge({ oc, model: judgeModel });
   const out = await runEval({
     tasks: selected,
     variants: VARIANTS,
     repeats,
     budget: createBudget(maxUsd),
-    estimate: (t) => PER_RUN[t.kind].high + JUDGE.high,
-    run: (t, v, n) => runners[t.kind](t, v, n),
-    judge: createJudge({ oc, model: judgeModel }),
+    estimate: (t) => PER_RUN[t.kind].high + JUDGE.high + gateway.meter.unconfirmed,
+    run: async (t, v, n) => {
+      const { result, usd } = await metered(() => runners[t.kind](t, v, n));
+      return { ...result, usage: { ...result.usage, usd } };
+    },
+    judge: async (item, task) => {
+      const { result, usd } = await metered(() => judge(item, task));
+      return { ...result, usd };
+    },
     log: (l) => console.log(l),
   });
-  console.log(`\n${out.table}\n\nspent $${out.spent.toFixed(2)} of $${maxUsd}${out.stoppedBy ? `\nSTOPPED EARLY: ${out.stoppedBy} — the table covers only the runs that happened` : ""}`);
-  if (out.leaks.length > 0) console.log(`NOTE: ${out.leaks.length} artifact(s) contain the word "baseline"/"revised"; read them before trusting the blind score`);
-  if (flag("--out")) await writeFile(flag("--out"), JSON.stringify({ model: modelArg, judge: judgeArg, repeats, results: out.results, noise: out.agg.noise, spent: out.spent, stoppedBy: out.stoppedBy }, null, 2));
-  await rm(work, { recursive: true, force: true });
-  process.exit(out.stoppedBy ? 2 : 0);
+  console.log(`\n${out.table}\n\nspent $${gateway.meter.spent.toFixed(2)} of $${maxUsd}; up to $${gateway.meter.unconfirmed.toFixed(2)} more unconfirmed${out.stoppedBy ? `\nSTOPPED EARLY: ${out.stoppedBy} — the table covers only the runs that happened` : ""}`);
+  if (out.leaks.length > 0) console.log(`Masked variant words in ${out.leaks.length} artifact(s) before judging.`);
+  if (flag("--out")) await writeFile(flag("--out"), JSON.stringify({ model: modelArg, judge: judgeArg, repeats, results: out.results, noise: out.agg.noise, spent: gateway.meter.spent, unconfirmed: gateway.meter.unconfirmed, stoppedBy: out.stoppedBy }, null, 2));
+  process.exitCode = out.stoppedBy ? 2 : 0;
+  } finally {
+    gateway.close();
+    try { await sandbox?.stop(); }
+    finally { await rm(work, { recursive: true, force: true }); }
+  }
 }
 
 if (has("--verify-tasks")) await verifyTasks();

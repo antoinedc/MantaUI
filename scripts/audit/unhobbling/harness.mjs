@@ -3,6 +3,47 @@
 // → score → aggregate. A run that throws is recorded as a failed, capped run; a spend cap stops the whole eval, loudly.
 
 import { BudgetExceeded, aggregate, blindForJudge, renderTable } from "./evalCore.mjs";
+import { setTimeout as delay } from "node:timers/promises";
+
+const statuses = new Set([408, 429, 502, 503, 504, 529]);
+const network = /\b(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|EAI_AGAIN|UND_ERR_SOCKET|UND_ERR_CONNECT_TIMEOUT|socket hang up)\b/i;
+function isTransportError(error) {
+  return Boolean(error && (statuses.has(Number(error.status ?? error.statusCode)) ||
+    network.test(`${error.code} ${error.message}`) ||
+    /\b(?:opencode \w+|HTTP) (?:408|429|502|503|504|529)\b/i.test(error.message) ||
+    (error.cause && error.cause !== error && isTransportError(error.cause))));
+}
+
+async function attemptRun({ run, estimate, budget, sleep, log, label }) {
+  let usd = 0;
+  let retries = 0;
+  let attemptError;
+  for (;;) {
+    budget.assertRoom(estimate);
+    try {
+      const r = await run();
+      budget.add(r.usage.usd);
+      return { ...r, usage: { ...r.usage, usd: usd + r.usage.usd }, retries };
+    } catch (e) {
+      if (e instanceof BudgetExceeded) throw e;
+      const cost = e?.usd ?? 0;
+      budget.add(cost);
+      usd += cost;
+      attemptError = String(e?.message ?? e);
+      log(`attempt ${retries + 1} failed ${label}: ${attemptError}`);
+      if (retries === 2 || !isTransportError(e)) return { usage: { usd, complete: false }, retries, error: attemptError };
+      await sleep(1000 * (retries + 1));
+      // Check admission before counting a retry; an unaffordable attempt never ran.
+      try {
+        budget.assertRoom(estimate);
+      } catch (stop) {
+        if (!(stop instanceof BudgetExceeded)) throw stop;
+        return { usage: { usd, complete: false }, retries, error: attemptError, stoppedBy: stop.message };
+      }
+      retries++;
+    }
+  }
+}
 
 /** Parse the judge's reply: `{"score": 0..10, "reason": "..."}`. Anything else is an error, never a silent zero. */
 export function parseJudge(text) {
@@ -33,31 +74,29 @@ export function scoreRun(kind, objective, judge) {
  *   log?: (line: string) => void,
  * }} o
  */
-export async function runEval({ tasks, variants, repeats, seed = 1, budget, estimate, run, judge, log = () => {} }) {
+export async function runEval({ tasks, variants, repeats, seed = 1, budget, estimate, run, judge, log = () => {}, sleep = delay, now = Date.now }) {
   const raw = [];
   let stoppedBy = null;
   outer: for (let rep = 1; rep <= repeats; rep++) {
     for (const task of tasks) {
       for (const variant of variants) {
+        const label = `${task.id}/${variant}/${rep}`;
+        const started = now();
         try {
-          budget.assertRoom(estimate(task));
+          const r = await attemptRun({ run: () => run(task, variant, rep), estimate: estimate(task), budget, sleep, log, label });
+          raw.push({ task, variant, run: rep, ...r, usage: { ...r.usage, wallMs: now() - started } });
+          log(`${label}: $${r.usage.usd.toFixed(3)}, ${r.retries} retries (total $${budget.spent.toFixed(2)} of $${budget.cap})`);
+          if (r.stoppedBy) {
+            stoppedBy = r.stoppedBy;
+            log(`STOP: ${stoppedBy}`);
+            break outer;
+          }
         } catch (e) {
           if (!(e instanceof BudgetExceeded)) throw e;
           stoppedBy = e.message;
           log(`STOP: ${e.message}`);
           break outer;
         }
-        let r;
-        try {
-          r = await run(task, variant, rep);
-        } catch (e) {
-          log(`run failed ${task.id}/${variant}/${rep}: ${e?.message ?? e}`);
-          raw.push({ task, variant, run: rep, artifact: "", usage: { usd: 0, wallMs: 0, complete: false }, objective: { accuracy: 0, testsPass: false }, error: String(e?.message ?? e) });
-          continue;
-        }
-        budget.add(r.usage.usd);
-        raw.push({ task, variant, run: rep, ...r });
-        log(`${task.id} ${variant} run ${rep}: $${r.usage.usd.toFixed(3)} (total $${budget.spent.toFixed(2)} of $${budget.cap})`);
       }
     }
   }
@@ -65,14 +104,27 @@ export async function runEval({ tasks, variants, repeats, seed = 1, budget, esti
   const judged = raw.filter((x) => x.usage.complete && x.task.kind !== "routing" && !x.error);
   const { items, key } = blindForJudge(judged.map((x) => ({ taskId: x.task.id, variant: x.variant, run: x.run, artifact: x.artifact })), { seed, variants });
   const verdicts = new Map();
+  const missingJudgments = new Map();
   for (const item of items) {
     const k = key.get(item.id);
-    verdicts.set(`${k.taskId}/${k.variant}/${k.run}`, await judge(item, tasks.find((t) => t.id === item.taskId)));
+    const ref = `${k.taskId}/${k.variant}/${k.run}`;
+    try {
+      const v = await judge(item, tasks.find((t) => t.id === item.taskId));
+      budget.add(v.usd ?? 0);
+      verdicts.set(ref, v);
+    } catch (e) {
+      budget.add(e.usd ?? 0);
+      missingJudgments.set(ref, e.message);
+      log(`judge failed ${item.id}: ${e.message}`);
+    }
   }
   const results = raw.map((x) => {
-    const v = verdicts.get(`${x.task.id}/${x.variant}/${x.run}`) ?? { score: 0, reason: "not judged: the run did not finish" };
-    const { score, passed } = x.usage.complete && !x.error ? scoreRun(x.task.kind, x.objective, v) : { score: 0, passed: false };
-    return { taskId: x.task.id, kind: x.task.kind, variant: x.variant, run: x.run, usd: x.usage.usd, wallMs: x.usage.wallMs, score, passed, complete: x.usage.complete && !x.error, judge: v.reason, error: x.error };
+    const ref = `${x.task.id}/${x.variant}/${x.run}`;
+    const error = x.error ?? missingJudgments.get(ref);
+    const complete = x.usage.complete && !error;
+    const v = verdicts.get(ref);
+    const { score, passed } = complete ? scoreRun(x.task.kind, x.objective, v) : { score: 0, passed: false };
+    return { taskId: x.task.id, kind: x.task.kind, variant: x.variant, run: x.run, usd: x.usage.usd, wallMs: x.usage.wallMs, score, passed, complete, retries: x.retries, judge: v?.reason, error };
   });
   const agg = aggregate(results);
   return { results, agg, table: renderTable(agg), spent: budget.spent, stoppedBy, leaks: [...key.values()].filter((k) => k.leak) };

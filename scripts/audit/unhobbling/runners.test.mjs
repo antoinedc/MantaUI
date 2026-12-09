@@ -86,20 +86,21 @@ test("the coding runner: worktree at the parent, the agent's work first, the hid
     },
     now: (() => { let t = 0; return () => (t += 1); })(),
   });
-  const r = await run({ id: "C1", kind: "coding", sha: "abc123", hiddenTests: ["src/server/a.test.mjs"], prompt: "Make /provider reads single-flight." }, "baseline", 1);
+  const r = await run({ id: "C1", kind: "coding", sha: "abc123", hiddenTests: ["src/server/a.test.mjs"], prompt: "Make /provider reads single-flight." }, "baseline");
   assert.equal(r.objective.testsPass, true);
   assert.equal(r.usage.usd, 0.4);
   assert.match(r.artifact, /FINAL MESSAGE:\nImplemented and ran the tests\./);
   assert.match(r.artifact, /\+changed line/);
   assert.match(r.artifact, /CHECK: # pass 3 # fail 0/);
-  assert.deepEqual(written, [["/tmp/ev/C1-baseline-1/src/server/a.test.mjs", "TEST abc123 src/server/a.test.mjs"]]);
+  assert.deepEqual(written, [[`${oc.calls.created[0].directory}/src/server/a.test.mjs`, "TEST abc123 src/server/a.test.mjs"]]);
   // the agent was prompted BEFORE the hidden test was written; the worktree was removed at the end
   assert.ok(order.indexOf("write hidden") > order.findIndex((o) => o.startsWith("git -C") && o.includes("diff")));
   assert.equal(order.at(-1).startsWith("git worktree remove"), true);
   const text = oc.calls.prompts[0].text;
   assert.match(text, /Make \/provider reads single-flight\./);
   assert.doesNotMatch(text, /TEST abc123/, "the agent never sees the hidden test");
-  assert.equal(oc.calls.created[0].directory, "/tmp/ev/C1-baseline-1");
+  assert.match(oc.calls.created[0].directory, /^\/tmp\/ev\/C1-[a-f0-9-]+$/);
+  assert.doesNotMatch(text + oc.calls.created[0].title, /\bC1-(?:baseline|revised)-/i);
 });
 
 test("the coding runner removes its worktree even when the session fails", async () => {
@@ -122,7 +123,8 @@ test("the coding runner removes its worktree even when the session fails", async
     writeFile: async () => {},
   });
   await assert.rejects(run({ id: "C2", kind: "coding", sha: "d", hiddenTests: ["t.test.mjs"], prompt: "p" }, "revised", 2), /no session for you/);
-  assert.deepEqual(removed, ["/tmp/ev/C2-revised-2"]);
+  assert.equal(removed.length, 1);
+  assert.match(removed[0], /^\/tmp\/ev\/C2-[a-f0-9-]+$/);
 });
 
 test("the coding runner records tests that could not run as a failure with the reason, not as a pass", async () => {
