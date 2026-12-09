@@ -3,6 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
+import { readFileSync } from "node:fs";
 import zlib from "node:zlib";
 import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -11,6 +12,8 @@ import { createResearchEngine, addressRefusal, WINDOW_CHARS } from "./research.m
 import { createGuardedTransport, fetchFollowing, ResearchError } from "./research/transport.mjs";
 import { parseExaResponse, parseExaText, canonicalPost, isAntibotPage, isReadable, inScope } from "./research/reach.mjs";
 import { queryRefusal, redact, searchDirs } from "./research/extra.mjs";
+import { createResearchLibrary } from "./researchLibrary.mjs";
+import { parseRedditEngagement } from "./research/sources/reddit.mjs";
 import { DEFAULT_ORDER, BUILTIN_SOURCES } from "../shared/researchSources.mjs";
 
 // the research sources store's rows, as `researchSources.rows()` gives them: the user's sources first, then the built-ins in order
@@ -172,18 +175,17 @@ test("provider endpoints are reserved: a direct r.jina.ai / mcp.exa.ai / s.jina.
   }
 });
 
-test("Reddit and X posts are read through Jina from validated components; anything out of scope makes zero provider calls", async () => {
+test("X posts are read through Jina from validated components; a Reddit post is `blocked` with zero provider calls; anything out of scope makes zero provider calls", async () => {
   const jina = (title, md) => reply(200, { "content-type": "text/plain" }, `Title: ${title}\nURL Source: https://www.reddit.com/r/x\nPublished Time: 2026-01-02\n\nMarkdown Content:\n${md}`);
   const f = await fixture({ routes: { "https://r.jina.ai/https://www.reddit.com/r/ClaudeAI/comments/abc123/nice_agents": jina("Nice agents", "A long enough post body that clearly has content, with real sentences about agents and how short rules help them. ".repeat(2)), "https://r.jina.ai/https://x.com/someone/status/1234567890123": jina("Tweet", "Short rules beat long ones, and here is a long enough tweet-thread body to count as content for the reader check. ".repeat(2)) } });
   try {
-    const r = await f.engine.fetch(call({ url: "https://old.reddit.com/r/ClaudeAI/comments/abc123/nice_agents/" }));
-    assert.equal(r.ok, true, r.error);
-    assert.equal(r.title, "Nice agents");
-    const stored = await f.engine.getSource("ses_child", r.sourceId);
-    assert.equal(stored.url, "https://old.reddit.com/r/ClaudeAI/comments/abc123/nice_agents/");
-    assert.equal(stored.finalUrl, "https://www.reddit.com/r/ClaudeAI/comments/abc123/nice_agents");
     const t = await f.engine.fetch(call({ url: "https://twitter.com/someone/status/1234567890123" }));
     assert.equal(t.ok, true, t.error);
+    assert.equal(f.calls.length, 1);
+    const r = await f.engine.fetch(call({ url: "https://old.reddit.com/r/ClaudeAI/comments/abc123/nice_agents/" }));
+    assert.deepEqual([r.ok, r.status], [false, "blocked"]);
+    assert.match(r.error, /research_search with source reddit stores the text Exa returned/);
+    assert.equal(f.calls.length, 1, "Reddit is never requested, not even through Jina");
     const before = f.calls.length;
     for (const url of [
       "https://www.reddit.com/r/ClaudeAI/", // a listing
@@ -1699,18 +1701,18 @@ test("statusOfHttp / statusOf / isBlockPage: one mapping — 401/403 blocked, 42
   assert.equal(isBlockPage("A post about network security and how I was blocked from a forum."), false);
 });
 
-test("D2: Reddit's block page, answered with HTTP 200 through Jina, is `blocked` and nothing is stored as if it were the post; an X login wall is blocked too", async () => {
+test("D2: Reddit's block page, answered with HTTP 200 by the Jina reader, is `blocked` and nothing is stored as if it were the post; an X login wall is blocked too", async () => {
   const blockPage = "Title: Blocked\n\nURL Source: https://www.reddit.com/r/ClaudeAI/comments/abc123/nice_agents\n\nWarning: Target URL returned error 403: Forbidden\n\nMarkdown Content:\nYou've been blocked by network security.\n\nTo continue, log in to your Reddit account or use your developer token\n\nIf you think you've been blocked by mistake, file a ticket below and we'll look into it.";
   const f = await fixture({
     routes: {
-      "https://r.jina.ai/https://www.reddit.com/r/ClaudeAI/comments/abc123/nice_agents": reply(200, { "content-type": "text/plain" }, blockPage),
+      "https://r.jina.ai/https://x.com/a/status/1234567890": reply(200, { "content-type": "text/plain" }, blockPage),
       "https://r.jina.ai/https://x.com/b/status/1234567891": reply(200, { "content-type": "text/plain" }, "Title: Log in\n\nMarkdown Content:\nPlease log in to continue."),
       "https://r.jina.ai/https://x.com/c/status/1234567892": reply(200, { "content-type": "text/plain" }, "Title: X\n\nMarkdown Content:\n"),
     },
   });
   try {
-    const reddit = await f.engine.fetch(call({ url: "https://www.reddit.com/r/ClaudeAI/comments/abc123/nice_agents/" }));
-    assert.deepEqual([reddit.ok, reddit.status], [false, "blocked"]);
+    const blocked = await f.engine.fetch(call({ url: "https://x.com/a/status/1234567890" }));
+    assert.deepEqual([blocked.ok, blocked.status], [false, "blocked"]);
     assert.equal((await f.engine.fetch(call({ url: "https://x.com/b/status/1234567891" }))).status, "blocked");
     assert.equal((await f.engine.fetch(call({ url: "https://x.com/c/status/1234567892" }))).status, "failed", "an empty shell is a failure, not a wall");
     await assert.rejects(readdir(f.root), /ENOENT/, "no source file was written for any of them");
@@ -1843,6 +1845,89 @@ test("days: must be a whole number from 1 to 365 (else refused before any reques
     const sent = f.binds.at(-1).b.raw;
     assert.deepEqual(Object.keys(sent), ["source", "query"], "days is verified only when the model sent it");
     assert.equal(f.binds.find((x) => x.b.raw.days === 7) !== undefined, true);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+// ---- research upgrade, step 3: Reddit through Exa, with engagement ----
+
+// a real Exa answer for `(best way to write prompts for coding agents) (site:reddit.com)`, recorded 2026-12-09 (the raw SSE response)
+const EXA_REDDIT = readFileSync(new URL("./fixtures/research/exa-reddit-2026-12-09.txt", import.meta.url), "utf-8");
+const exaReply = reply(200, { "content-type": "text/event-stream" }, EXA_REDDIT);
+
+test("reddit search: votes and comment counts are read from Exa's own header line, labelled as of the crawl; a result with no such line returns without numbers; a comment's points are never the post's", async () => {
+  const f = await fixture({ routes: { "https://mcp.exa.ai/mcp": exaReply } });
+  try {
+    const r = await f.engine.search(call({ source: "reddit", query: "best way to write prompts for coding agents" }));
+    assert.equal(r.ok, true, r.error);
+    assert.equal(r.status, "ok");
+    assert.equal(r.results.length, 3);
+    const [noHeader, withHeader, third] = r.results;
+    // the recorded post `Posted by **u/aiakos** in r/replit · 23 points · 5 comments · March 7, 2025 …`
+    assert.equal(withHeader.url, "https://www.reddit.com/r/replit/comments/1j5jjod/prompts_that_have_improved_agent_code_quality_and/");
+    assert.deepEqual(withHeader.engagement, { points: 23, comments: 5 });
+    assert.equal(withHeader.engagementAsOf, "crawl");
+    assert.equal(withHeader.subreddit, "replit");
+    assert.equal(withHeader.author, "u/aiakos");
+    assert.equal(withHeader.date, "2025-03-07");
+    // the first result's text only shows COMMENTS with points (`**u/Tight-Grocery9053** · 3 points`): not the post's numbers
+    assert.equal(noHeader.engagement, undefined);
+    assert.equal(noHeader.engagementAsOf, undefined);
+    assert.equal(noHeader.subreddit, "codex");
+    assert.equal(third.engagement, undefined);
+    for (const x of r.results) assert.equal(x.sourceText, undefined, "the internal text field never reaches the model");
+  } finally {
+    await f.cleanup();
+  }
+  assert.deepEqual(parseRedditEngagement("Posted by u/x in r/y · 7 points · 7 comments · Dec 9, 2026"), { points: 7, comments: 7 });
+  assert.deepEqual(parseRedditEngagement("Posted by **u/x** in r/y · 1 point · 1 comment · Dec 9, 2026"), { points: 1, comments: 1 });
+  assert.deepEqual(parseRedditEngagement("Posted by **u/x** in r/y · 1.2k points · 340 comments · Dec 9, 2026"), { points: 1200, comments: 340 });
+  assert.deepEqual(parseRedditEngagement("Posted by **u/x** in r/y · 12 points · Dec 9, 2026"), { points: 12 });
+  assert.equal(parseRedditEngagement("**u/x** · 3 points · August 30, 2026 at 4:10 PM UTC"), null);
+  assert.equal(parseRedditEngagement(""), null);
+});
+
+test("reddit search: each result's text (up to 1,500 characters) is stored as a source of the calling session; a quote from it passes the library's check; another session can't read it, even from the answer cache", async () => {
+  const f = await fixture({ routes: { "https://mcp.exa.ai/mcp": exaReply } });
+  try {
+    const r = await f.engine.search(call({ source: "reddit", query: "best way to write prompts for coding agents" }));
+    const hit = r.results[1];
+    assert.match(hit.sourceId, /^src_[0-9a-f]{16}$/);
+    const stored = await f.engine.getSource("ses_child", hit.sourceId);
+    assert.equal(stored.url, hit.url);
+    assert.equal(stored.finalUrl, hit.url);
+    assert.equal(stored.private, false);
+    assert.ok(stored.text.split("\n\n").slice(1).join("\n\n").length <= 1500, "the result's text is cut at 1,500 characters");
+    assert.match(stored.text, /^Prompts that have improved agent code quality and reduced errors\. : r\/replit\nhttps:\/\/www\.reddit\.com\/r\/replit\/.*\nr\/replit · u\/aiakos · 2025-03-07 · 23 points, 5 comments \(as of Exa's crawl\)\n\n/);
+
+    const library = createResearchLibrary({ root: join(f.base, "library"), bind: async (b) => ({ childSessionID: b.sessionID, project: "p", agent: "market" }), getSource: f.engine.getSource, log: { warn() {} } });
+    const saved = await library.save({ ...call(), topic: "Prompting coding agents", summary: "Ask for a plan first.", findings: [{ claim: "Plan first, then implement", sourceId: hit.sourceId, quote: "The first step is for you to propose a plan and implementation strategy" }], shelfLifeDays: 30, shelfLifeWhy: "Practice changes monthly.", shelfLifeVerified: false, scope: "global" });
+    assert.equal(saved.ok, true, JSON.stringify(saved));
+    const wrong = await library.save({ ...call(), topic: "Prompting coding agents 2", summary: "x", findings: [{ claim: "A made-up claim", sourceId: hit.sourceId, quote: "this sentence was never in the stored result text at all" }], shelfLifeDays: 30, shelfLifeWhy: "x", shelfLifeVerified: false, scope: "global" });
+    assert.equal(wrong.ok, false);
+
+    // a second session asking the same thing is served from the cache but gets its OWN stored sources
+    const again = await f.engine.search(call({ sessionID: "ses_other", source: "reddit", query: "best way to write prompts for coding agents" }));
+    assert.equal(f.calls.length, 1, "answered from the cache");
+    assert.notEqual(again.results[1].sourceId, hit.sourceId);
+    assert.ok(await f.engine.getSource("ses_other", again.results[1].sourceId));
+    assert.equal(await f.engine.getSource("ses_other", hit.sourceId), null);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("reddit search: only the first 1,500 characters of a long result are stored, and the header line carries the subreddit, author, date and engagement", async () => {
+  const long = `Title: Long thread : r/x\nURL: https://www.reddit.com/r/x/comments/abc123/long_thread/\nPublished: 2026-12-01T00:00:00.000Z\nAuthor: u/someone\nHighlights:\nPosted by **u/someone** in r/x · 7 points · 7 comments · December 1, 2026\n\n${"word ".repeat(1000)}END`;
+  const f = await fixture({ routes: { "https://mcp.exa.ai/mcp": reply(200, { "content-type": "application/json" }, JSON.stringify({ result: { content: [{ type: "text", text: long }] } })) } });
+  try {
+    const r = await f.engine.search(call({ source: "reddit", query: "long thread" }));
+    const stored = await f.engine.getSource("ses_child", r.results[0].sourceId);
+    const [head, ...body] = stored.text.split("\n\n");
+    assert.match(head, /\nr\/x · u\/someone · 2026-12-01 · 7 points, 7 comments \(as of Exa's crawl\)$/);
+    assert.equal(body.join("\n\n").length, 1500);
+    assert.ok(!stored.text.includes("END"));
   } finally {
     await f.cleanup();
   }

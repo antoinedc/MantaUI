@@ -107,7 +107,7 @@ export function exaSearchBody(query, platform, limit = 10) {
 
 /**
  * Search one platform through Exa. `hop` is the guarded transport's single request. Returns `{ results, status?, note?, applied? }`: the in-scope
- * results `{ title, url, date, snippet }[]` (an out-of-scope result is dropped); when Exa could not apply the site restriction the answer is
+ * results `{ title, url, author, date, snippet, text }[]` (an out-of-scope result is dropped); when Exa could not apply the site restriction the answer is
  * `partial` with a note — never a filtered-down "no results". A response with no recognisable result is an error, never a "successful empty
  * search". Exa has no date filter in its free tool, so a window (`days`) is applied here on each result's published date: Exa is asked for more
  * (`WINDOW_ASK`) and `limit` come back; a result with no date can't be placed in a window and is left out, said in the note.
@@ -149,7 +149,8 @@ export async function exaSearch(hop, query, platform, { deadlineAt, limit = 10, 
     });
     if (undated > 0) notes.push(`${undated} result${undated === 1 ? "" : "s"} had no published date, so ${undated === 1 ? "it" : "they"} could not be placed in the last ${days} days and ${undated === 1 ? "was" : "were"} left out`);
   }
-  const results = kept.slice(0, limit).map((it) => ({ title: it.title, url: it.url, ...(dayOf(it.published) ? { date: dayOf(it.published) } : {}), snippet: it.text.replace(/\s+/g, " ").slice(0, 200) }));
+  // `text` is Exa's whole text for the result (the Reddit adapter reads engagement from it and stores part of it); the adapter drops it
+  const results = kept.slice(0, limit).map((it) => ({ title: it.title, url: it.url, author: it.author, ...(dayOf(it.published) ? { date: dayOf(it.published) } : {}), snippet: it.text.replace(/\s+/g, " ").slice(0, 200), text: it.text }));
   return { results, ...(days ? { applied: "filtered" } : {}), ...(notes.length > 0 ? { status: "partial", note: notes.join(". ") } : {}) };
 }
 

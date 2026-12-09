@@ -32,6 +32,16 @@ function windowLine(res: any): string {
   return res.window ? `Window: last ${res.window.days} day${res.window.days === 1 ? "" : "s"} — ${WINDOW_HOW[res.window.applied] ?? res.window.applied}.\n` : "";
 }
 
+// engagement: what each count measures, and when it was measured (Exa's numbers are a snapshot from its crawl, not live)
+const ENGAGEMENT_LABELS: [string, string][] = [["points", "points"], ["likes", "likes"], ["reposts", "reposts"], ["replies", "replies"], ["quotes", "quotes"], ["comments", "comments"], ["views", "views"]];
+function engagementText(r: any): string {
+  const e = r.engagement;
+  if (!e || typeof e !== "object") return "";
+  const parts = ENGAGEMENT_LABELS.filter(([k]) => typeof e[k] === "number").map(([k, label]) => `${e[k]} ${label}`);
+  if (parts.length === 0) return "";
+  return `${parts.join(", ")}${r.engagementAsOf === "crawl" ? " (as of Exa's crawl, not live)" : ""}`;
+}
+
 function searchText(res: any): string {
   if (res.sourceId) return `${windowLine(res)}${sourceText(res)}`; // an extra source: its answer is stored as one source
   const list = Array.isArray(res.results) ? res.results : [];
@@ -43,10 +53,13 @@ function searchText(res: any): string {
     if (r.score !== undefined && r.answers !== undefined) return stackOverflowLine(i, bits, r);
     if (r.installs !== undefined && r.installs !== null) bits.push(`${r.installs} installs`);
     if (r.points !== undefined) bits.push(`${r.points} points, ${r.comments} comments`);
+    const engagement = engagementText(r);
+    if (engagement) bits.push(engagement);
     if (r.stars !== undefined) bits.push(`${r.stars} stars`, `pushed ${r.pushed || "unknown"}`, r.license ?? "no licence listed");
     if (r.item) bits.push(`discussion: ${r.item}`);
     if (r.authors?.length) bits.push(r.authors.join(", "));
     if (r.date) bits.push(r.date);
+    if (r.sourceId) bits.push(`stored as ${r.sourceId}`);
     const extra = r.summary ?? r.snippet ?? r.description;
     return `${i + 1}. ${bits.join(" | ")}${extra ? `\n   ${extra}` : ""}`;
   });

@@ -385,8 +385,12 @@ export function createResearchEngine({
       const post = canonicalPost(url);
       let rec;
       if (post.error) throw new ResearchError(post.error);
+      if (post.platform === "reddit") {
+        // Reddit blocks this box's reads (and Jina's, and every mirror): nothing is requested, and the model is told where the text is
+        throw new ResearchError("Reddit doesn't allow reading posts from here. research_search with source reddit stores the text Exa returned for each post (its sourceId is on the result): read or quote that", "blocked");
+      }
       if (post.platform) {
-        // Reddit / X: the Jina reader, from the validated components only
+        // X: the Jina reader, from the validated components only
         const page = await jinaRead(hop, post.url, { deadlineAt: now() + FETCH_DEADLINE_MS, bytesLeft: BYTE_CAP });
         rec = await storeSource(b.child, { url, finalUrl: post.url, title: page.title, text: page.text });
       } else {
@@ -542,6 +546,16 @@ export function createResearchEngine({
         await recordSearch(b.child, { source, query, refs: refsOf(answer.results) });
       } catch (e) {
         log.warn?.(`[research] couldn't record a search: ${e?.message ?? e}`);
+      }
+      // a result that carries its own text (Reddit, through Exa) is stored as a source of THIS session, so a quote from it can be checked later;
+      // the text lives in the cached answer and is stored per call, never shared with another session's store
+      if (Array.isArray(answer.results)) {
+        for (const r of answer.results) {
+          if (typeof r?.sourceText !== "string") continue;
+          const rec = await storeSource(b.child, { url: r.url ?? null, finalUrl: r.url ?? null, title: r.title ?? null, text: r.sourceText });
+          r.sourceId = rec.id;
+          delete r.sourceText;
+        }
       }
       // a window is said back: how it was applied, or that this source can't apply one (never silently dropped)
       const { applied, ...rest } = answer;
