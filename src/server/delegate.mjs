@@ -536,6 +536,11 @@ export function buildJobPrompt({ prompt, worktree, branch, ceilingMs, readOnly =
     "with a note that the question is waiting; keep working on what doesn't depend on the\n" +
     "answer. The answer arrives later as a message from the user. Put what you found and\n" +
     'what you recommend in the question itself (mark the option you recommend "(Recommended)").\n\n';
+  // A command the job puts in the background no longer ends the job (`judgeBackgroundShells`); the job still has to report from its result.
+  const background = readOnly
+    ? ""
+    : "Long commands: a command may run in the background. If you start one, end your turn: you will be\n" +
+      "woken with its result in this task and must report from it. Never report a result you haven't seen.\n\n";
   // a specialist's task (Agents Phase 3): what needs the user's go-ahead and what is not allowed
   const autonomySection = typeof autonomy === "string" && autonomy.trim() ? `${autonomy.trim()}\n\n` : "";
   if (!worktree) {
@@ -548,6 +553,7 @@ export function buildJobPrompt({ prompt, worktree, branch, ceilingMs, readOnly =
       (readOnly ? (canRun ? "You can read, search and run commands, but you cannot edit files.\n\n" : "You can read and search, but you cannot edit files or run commands.\n\n") : "") +
       autonomySection +
       budget +
+      background +
       (readOnly
         ? specialist
           ? "When you are done, write a short summary of what you found and recommend."
@@ -573,6 +579,7 @@ export function buildJobPrompt({ prompt, worktree, branch, ceilingMs, readOnly =
         "Never merge, never force-push, and never touch any other checkout.\n\n") +
     autonomySection +
     budget +
+    background +
     (specialist ? "When you are done, write a short summary of what you changed and why." : "When you are done, end with a short summary of what you changed and why.")
   );
 }
@@ -2979,6 +2986,7 @@ export async function stopJob(id, deps = {}, { error: stopError } = {}) {
   }, { allowPaused: true });
   if (stopped?.stopped) {
     await notifyJobEnded(stopped.stopped, deps);
+    if (completionOwnerOf(stopped.stopped) === "manta") await killJobShells(stopped.stopped, deps);
     if (stopped.deliver) await deliverJobResult(id, deps);
     await finishV2Cleanup(stopped.stopped, deps);
     return { ok: true };
@@ -3927,7 +3935,7 @@ async function readCommandsAtEnd(job, deps) {
  * (a launch / recovery that finishes its own record): the cleanup then runs its lock-held
  * variant instead of waiting on a lock it would never get.
  */
-export async function finishV2Job(job, status, error, deps = {}, { interrupted = false, resourcesHeld = false, resultFallback = null, endReason = null, onlyIf = null, settledBy = null, idleAt = null, detachTail = false } = {}) {
+export async function finishV2Job(job, status, error, deps = {}, { interrupted = false, resourcesHeld = false, resultFallback = null, endReason = null, onlyIf = null, settledBy = null, idleAt = null, detachTail = false, note = null } = {}) {
   // The reads that come before the terminal write (the child's last text, its actions, the branch head, the file count) are time-limited
   // too: a hung read must not keep the finished job's slot. (The cleanup after the write keeps the unlimited git runner.)
   const cleanupDeps = deps;
@@ -3980,6 +3988,8 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
       }
     }
     if (completionOwnerOf(job) === "manta") endLine = endLineOf({ messages: attemptMessages(job, messages), resultText });
+    // what the settle found out that the agent's own text can't say (a background command of its own was cut off)
+    if (note) result = result ? `${result}\n\n${note}` : note;
     if (wantsActions && messages) {
       try {
         actions = actionsOf(job, messages, deps, resultText);
@@ -4080,6 +4090,7 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
   if (guardSkipped) return { ok: true, skipped: "guard" };
   if (paused) {
     pauseInterrupts.delete(paused.id);
+    await killJobShells(paused, deps); // a parked job leaves no run of its own going on a runner
     // an Architect's round that is parked stops the trial runs it started (they cost money and hold a copy of a project), as when it ends
     if (paused.architect && typeof deps.onJobPaused === "function") {
       try {
@@ -4109,6 +4120,8 @@ async function finishV2Tail(updated, deps, { segment, resourcesHeld, clearProgre
   if (segment) void deps.livenessLog.appendSegment(segment);
 
   await notifyJobEnded(updated, deps);
+  // a job that ends without its own background commands having finished (stopped, over its limit, stalled) leaves none running
+  if (updated.status !== "done" && completionOwnerOf(updated) === "manta") await killJobShells(updated, deps);
   if (updated.childSessionID) {
     try {
       await clearProgress(updated.childSessionID);
@@ -4550,6 +4563,157 @@ async function descendantEvidence(job, active, deps) {
   return { complete: true, newestSyntheticAt: newest };
 }
 
+// ---- The job's own background shell commands -------------------------------
+// A shell started with `background: true` (or moved there by ctrl+b) returns at once: its tool block is `completed` with
+// `metadata.status: "running"` + `metadata.shellID`, the agent ends its turn, and opencode emits the turn's outcome. When the
+// command ends opencode posts a `synthetic` (`metadata.shellID`, `metadata.state` completed|error|cancelled) into the SAME
+// session and, unless it was cancelled by a restart (`resume:false`), wakes it for a turn that reads the result. The job is
+// therefore not finished until that result is in and the session has replied to it. Completion evidence is the synthetic in
+// the timeline; `listShells` only says "still running" (a finished shell leaves the list, so absence alone is not "done").
+
+const SHELL_NOTE_COMMAND_MAX = 80;
+const lostShells = new Map(); // job id -> { key, firstSeenAt, checks, updatedAt }
+
+/** Test seam: forget every cut-off-shell record. */
+export function _resetLostShells() {
+  lostShells.clear();
+}
+
+const firstLineOf = (s) => String(s ?? "").split(/\r?\n/, 1)[0].trim().slice(0, SHELL_NOTE_COMMAND_MAX);
+const jobDirectory = (job) => job.executionDirectory ?? job.worktree ?? job.parentDirectory ?? undefined;
+
+/** Every backgrounded shell command in a session's assistant records: Map shellID -> { id, command, startedAt }. */
+function backgroundedShells(assistantRecords) {
+  const out = new Map();
+  for (const rec of assistantRecords) {
+    for (const block of Array.isArray(rec?.content) ? rec.content : []) {
+      if (block?.type !== "tool") continue;
+      const st = block.state;
+      const id = st?.metadata?.shellID;
+      if (typeof id !== "string" || !id) continue;
+      const moved = st?.input?.background === true || (st?.status === "completed" && st?.metadata?.status === "running");
+      if (!moved) continue;
+      out.set(id, { id, command: firstLineOf(st?.input?.command), startedAt: Number.isFinite(st?.time?.start) ? st.time.start : null });
+    }
+  }
+  return out;
+}
+
+/**
+ * Where each backgrounded shell of the job's own session stands, from its timeline. Throws when it can't be read (the caller
+ * treats that as "unknown", never "finished").
+ * @returns {{ any: boolean, unresolved: Array<{id,command,startedAt}>, cancelled: Array<{id,command,startedAt}>, newestReplyAt: number|null, cancelledAt: number|null }}
+ *   `newestReplyAt`: the newest result that wakes the session; `cancelledAt`: the newest `cancelled` result (a restart's
+ *   cancellation does not wake it).
+ */
+async function shellEvidence(job, deps) {
+  const none = { any: false, unresolved: [], cancelled: [], newestReplyAt: null, cancelledAt: null };
+  if (typeof deps.listRawTimeline !== "function") return none;
+  const shells = backgroundedShells((await deps.listRawTimeline(job.childSessionID, { type: "assistant" })) ?? []);
+  if (shells.size === 0) return none;
+  const synthetics = (await deps.listRawTimeline(job.childSessionID, { type: "synthetic" })) ?? [];
+  const unresolved = [];
+  const cancelled = [];
+  let newestReplyAt = null;
+  let cancelledAt = null;
+  for (const s of shells.values()) {
+    const results = synthetics.filter((r) => r?.metadata?.shellID === s.id);
+    if (results.length === 0) {
+      unresolved.push(s);
+      continue;
+    }
+    for (const r of results) {
+      const at = r?.time?.created ?? 0;
+      if (r?.metadata?.state === "cancelled") {
+        cancelledAt = Math.max(cancelledAt ?? 0, at);
+        if (!cancelled.includes(s)) cancelled.push(s);
+      } else newestReplyAt = Math.max(newestReplyAt ?? 0, at);
+    }
+  }
+  return { any: true, unresolved, cancelled, newestReplyAt, cancelledAt };
+}
+
+/**
+ * The shell part of the completion rule (a `manta` job whose turn ended). `{ hold }` names why the job must stay running;
+ * `{ hold: null, newestReplyAt, cutOff }` lets it finish once the session has replied to `newestReplyAt`, with a note
+ * when a command was cut off. Registers the still-running shells with the liveness picture so the stall rule sees them.
+ * Throws when something can't be read.
+ */
+async function judgeBackgroundShells(job, idleAt, deps) {
+  const ev = await shellEvidence(job, deps);
+  if (!ev.any) {
+    lostShells.delete(job.id);
+    deps.liveness?.setBackgroundShells(job.id, []);
+    return { hold: null, newestReplyAt: null, cutOff: [] };
+  }
+  // a result (or anything else) still queued for the session means another turn is about to run
+  if ((((await deps.listInbox?.(job.childSessionID)) ?? []).filter((i) => i?.type !== "move").length) > 0) return { hold: "background-shell" };
+
+  let running = [];
+  if (ev.unresolved.length > 0) {
+    if (typeof deps.listShells !== "function") throw new Error("running shell commands can't be listed");
+    const listed = (await deps.listShells({ directory: jobDirectory(job) })) ?? [];
+    running = ev.unresolved.filter((u) => listed.some((s) => s.id === u.id && s.status === "running"));
+  }
+  deps.liveness?.setBackgroundShells(
+    job.id,
+    running.map((s) => ({ shellID: s.id, command: s.command, sessionId: job.childSessionID, startedAt: s.startedAt })),
+  );
+  if (running.length > 0) {
+    lostShells.delete(job.id);
+    return { hold: "background-shell" };
+  }
+
+  // Not running and no result: the shell ended just now (its result is about to land) or was cut off. A `cancelled` result the
+  // session has not replied to may never wake it (a restart posts it that way). Either way: wait out the grace, then end.
+  const gone = ev.unresolved;
+  const unansweredCancel = ev.cancelledAt != null && !(idleAt != null && idleAt > ev.cancelledAt);
+  if (gone.length === 0 && !unansweredCancel) {
+    lostShells.delete(job.id);
+    return { hold: null, newestReplyAt: ev.newestReplyAt, cutOff: [] };
+  }
+  const now = (deps.now ?? Date.now)();
+  for (const [id, r] of lostShells) if (now - r.updatedAt > LOST_RUN_RECORD_TTL_MS) lostShells.delete(id);
+  while (lostShells.size >= LOST_RUN_MAX_RECORDS) lostShells.delete(lostShells.keys().next().value);
+  const key = `${gone.map((s) => s.id).join(",")}|${ev.cancelledAt ?? ""}`;
+  let rec = lostShells.get(job.id);
+  if (!rec || rec.key !== key) rec = { key, firstSeenAt: now, checks: 0, updatedAt: now };
+  rec.checks += 1;
+  rec.updatedAt = now;
+  lostShells.set(job.id, rec);
+  if (rec.checks < 2 || now - rec.firstSeenAt < LOST_RUN_GRACE_MS) return { hold: "background-shell" };
+  lostShells.delete(job.id);
+  return { hold: null, newestReplyAt: ev.newestReplyAt, cutOff: (gone.length > 0 ? gone : ev.cancelled).map((s) => s.command || "a command") };
+}
+
+/** The sentence a job's result gets when a background command of its own was cut off. */
+export function shellCutOffNote(commands) {
+  return commands.map((c) => `Its background command "${c}" was cut off before it finished.`).join(" ");
+}
+
+/**
+ * Terminate the shell commands a job started (best effort, logged): its own session's and its descendants'. A job that
+ * ends without them finishing (stopped, paused, over its limit, stalled) must leave no orphan run behind.
+ */
+async function killJobShells(job, deps) {
+  if (typeof deps.listShells !== "function" || typeof deps.removeShell !== "function" || !job?.childSessionID) return;
+  try {
+    const sessions = new Set([job.childSessionID]);
+    if (typeof deps.listChildSessions === "function") for (const n of await listDescendants(job.childSessionID, deps)) sessions.add(n.id);
+    const directory = jobDirectory(job);
+    for (const s of (await deps.listShells({ directory })) ?? []) {
+      if (s.status !== "running" || !sessions.has(s.sessionID)) continue;
+      try {
+        await deps.removeShell({ shellID: s.id, directory });
+      } catch (e) {
+        console.warn(`[delegate] ending the background command ${s.id} of ${job.id} failed:`, e?.message ?? e);
+      }
+    }
+  } catch (e) {
+    console.warn(`[delegate] listing the background commands of ${job.id} failed:`, e?.message ?? e);
+  }
+}
+
 // ---- Lost runs: opencode stopped mid-turn and will never report an outcome ----
 // V2 records no outcome for a turn killed by a restart / crash and does not resume it: the
 // session just leaves the active set. A run is judged lost only after the child was seen in
@@ -4819,6 +4983,7 @@ async function settleV2JobInner(job, deps, { hint, settledBy = null, detachTail 
   if (active.has(job.childSessionID)) {
     lostRuns.delete(job.id);
     await clearResultUnread(job, deps);
+    lostShells.delete(job.id);
     return { settled: false, reason: "active" };
   }
   if (!outcome || !fresh) return judgeLostRun(job, session, active, deps, { confirmed });
@@ -4826,6 +4991,7 @@ async function settleV2JobInner(job, deps, { hint, settledBy = null, detachTail 
 
   // (An interrupted run is never going to reply to a descendant's result, so the
   // descendant predicate doesn't apply to it: a pause must not wait on a subagent.)
+  let cutOff = [];
   if (manta && outcome !== "interrupted") {
     let tree;
     try {
@@ -4835,9 +5001,20 @@ async function settleV2JobInner(job, deps, { hint, settledBy = null, detachTail 
       return { settled: false, reason: "unknown" };
     }
     if (!tree.complete) return { settled: false, reason: "descendants" };
-    if (tree.newestSyntheticAt != null && !(idleAt != null && idleAt > tree.newestSyntheticAt)) {
+    // the job's own background shell commands: not finished until each has reported and the job has replied to it
+    let shells;
+    try {
+      shells = await judgeBackgroundShells(job, idleAt, deps);
+    } catch (e) {
+      console.warn(`[delegate] could not read the background commands of ${job.id}:`, e?.message ?? e);
+      return { settled: false, reason: "unknown" };
+    }
+    if (shells.hold) return { settled: false, reason: shells.hold };
+    const newestReply = Math.max(tree.newestSyntheticAt ?? 0, shells.newestReplyAt ?? 0) || null;
+    if (newestReply != null && !(idleAt != null && idleAt > newestReply)) {
       return { settled: false, reason: "reply-pending" };
     }
+    cutOff = shells.cutOff;
   }
   let t = outcomeToTerminal(outcome, { error: hint?.error });
   if (!t) return { settled: false, reason: "no-outcome" };
@@ -4879,7 +5056,7 @@ async function settleV2JobInner(job, deps, { hint, settledBy = null, detachTail 
   // A specialist's round that finished well may hold an answer to its own question (steered in, or waiting for the round to end): the gate runs
   // BEFORE the terminal write so that write can say `deferred` (spec §4.3).
   if (manta && t.status === "done" && !interrupted) await runEndingGate(job, deps);
-  const finished = await finishV2Job(job, t.status, t.error, deps, { interrupted, resultFallback, settledBy, idleAt, detachTail });
+  const finished = await finishV2Job(job, t.status, t.error, deps, { interrupted, resultFallback, settledBy, idleAt, detachTail, note: cutOff.length > 0 ? shellCutOffNote(cutOff) : null });
   if (finished?.skipped === "result-unread") {
     await noteResultUnread(job, deps);
     return { settled: false, reason: "result-unread" };
@@ -7452,6 +7629,20 @@ async function reconstructLiveness(job, deps) {
   for (const ask of read.asks) if (deps.liveness.ownsSession(ask.sessionId)) await rejectAsk(ask, deps);
 }
 
+/** New output from a waiting job's background shells counts as progress (read by cursor; a failed read changes nothing). */
+async function sampleBackgroundShells(job, deps) {
+  const clock = deps.now ?? (() => Date.now());
+  const directory = jobDirectory(job);
+  for (const sh of deps.liveness.backgroundShells(job.id)) {
+    try {
+      const r = await deps.readShellOutput({ shellID: sh.shellID, cursor: sh.cursor, directory });
+      if (r && (r.output.length > 0 || r.cursor > sh.cursor)) deps.liveness.noteShellOutput(job.id, sh.shellID, clock(), r.cursor);
+    } catch (e) {
+      console.warn(`[delegate] reading the output of ${sh.shellID} for ${job.id} failed:`, e?.message ?? e);
+    }
+  }
+}
+
 function stallMessage(verdict, headline) {
   if (verdict.tool) {
     const label = verdict.tool.target || verdict.tool.name;
@@ -7560,6 +7751,12 @@ async function sweepLiveness(skipIds, deps) {
     const todo = jobs.filter((j) => manta(j) && eligible(j) && liveness.get(j.id)?.reconstructedAt == null);
     await pool(todo, SWEEP_IO_CONCURRENCY, (j) => reconstructLiveness(j, deps));
     await retryRejections(deps);
+  }
+
+  // A job waiting on its own background command is making progress while that command's output grows: read it (only for those jobs).
+  if (liveness && typeof deps.readShellOutput === "function") {
+    const waiting = jobs.filter((j) => manta(j) && liveness.backgroundShells(j.id).length > 0);
+    await pool(waiting, SWEEP_IO_CONCURRENCY, (j) => sampleBackgroundShells(j, deps));
   }
 
   // The store may have moved while those reads ran: judge from the current records (each end re-checks under the lock).

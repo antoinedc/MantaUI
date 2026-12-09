@@ -65,6 +65,7 @@ export function createJobLiveness({
       sessions: new Set([job.childSessionID]),
       lastProgressAt: now(),
       tools: new Map(),
+      shells: new Map(), // shell id -> a background shell command of the job's own that has not reported yet (see setBackgroundShells)
       ended: new Set(),
       generation: ++generation,
       reconstructedAt: null,
@@ -195,7 +196,7 @@ export function createJobLiveness({
     if (!live || live.reconstructedAt == null) return { stalled: false, reason: "unreconstructed" };
     if (nowMs - live.lastProgressAt <= STALL_WINDOW_MS) return { stalled: false, reason: "recent" };
     let expired = null;
-    for (const t of live.tools.values()) {
+    for (const t of [...live.tools.values(), ...live.shells.values()]) {
       if (nowMs <= allowanceEnd(t)) return { stalled: false, reason: "tool" };
       if (!expired || t.startedAt < expired.startedAt) expired = t;
     }
@@ -235,6 +236,45 @@ export function createJobLiveness({
     return true;
   }
 
+  /**
+   * The job's own shell commands that were moved to the background and have not reported yet (the settle reads them
+   * from opencode). They count like a running shell with no timeout: progress for as long as the output keeps growing,
+   * and for TOOL_SILENCE_MS after the last of it. A new entry starts its silence clock now. Replaces the whole set.
+   * @param {string} jobId
+   * @param {Array<{ shellID: string, command?: string, sessionId?: string }>} list
+   */
+  function setBackgroundShells(jobId, list) {
+    const live = jobs.get(jobId);
+    if (!live) return false;
+    const next = new Map();
+    for (const s of Array.isArray(list) ? list : []) {
+      if (!s?.shellID) continue;
+      next.set(
+        s.shellID,
+        live.shells.get(s.shellID) ?? {
+          sessionId: s.sessionId ?? live.root,
+          name: "bash",
+          target: activityTarget("bash", { command: s.command ?? "" }),
+          startedAt: now(),
+          timeoutMs: null,
+          lastOutputAt: now(),
+          cursor: 0,
+          observed: true,
+        },
+      );
+    }
+    live.shells = next;
+    return true;
+  }
+
+  /** A background shell produced output (the sweep's read): restart its silence clock and remember how far it was read. */
+  function noteShellOutput(jobId, shellID, at, cursor) {
+    const sh = jobs.get(jobId)?.shells.get(shellID);
+    if (!sh) return;
+    if (Number.isFinite(cursor)) sh.cursor = cursor;
+    if (at > (sh.lastOutputAt ?? 0)) sh.lastOutputAt = at;
+  }
+
   function snapshot(jobId) {
     const live = jobs.get(jobId);
     if (!live) return null;
@@ -268,7 +308,7 @@ export function createJobLiveness({
     return {
       lastProgressAt: live.lastProgressAt,
       contentRecordsLast15m: content,
-      toolsAtEnd: [...live.tools.values()].map((t) => ({ name: t.name, runningForMs: Math.max(0, nowMs - t.startedAt), timeoutMs: t.timeoutMs })),
+      toolsAtEnd: [...live.tools.values(), ...live.shells.values()].map((t) => ({ name: t.name, runningForMs: Math.max(0, nowMs - t.startedAt), timeoutMs: t.timeoutMs })),
     };
   }
 
@@ -294,6 +334,10 @@ export function createJobLiveness({
     },
     observe,
     judgeStall,
+    setBackgroundShells,
+    noteShellOutput,
+    /** The background shells registered for a job: `[{ shellID, cursor, sessionId }]`. */
+    backgroundShells: (jobId) => [...(jobs.get(jobId)?.shells ?? [])].map(([shellID, t]) => ({ shellID, cursor: t.cursor ?? 0, sessionId: t.sessionId })),
     applyReconstruction,
     snapshot,
     takeUsageDelta,

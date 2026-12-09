@@ -1127,6 +1127,39 @@ export async function listRunningShells({ directory, timeoutMs = 4000 }) {
   }));
 }
 
+/**
+ * The shell commands opencode is running for a location: `GET /api/shell?location[directory]=…`. Each carries the
+ * `metadata.sessionID` of the session whose shell tool started it. Throws on any failure (a caller treats that as
+ * "unknown", never as "no shells").
+ * @param {{ directory?: string }} [a]
+ * @returns {Promise<Array<{ id: string, status: string, command: string, sessionID: string|null }>>}
+ */
+export async function listShells({ directory } = {}) {
+  const body = await ocCall(
+    "listShells",
+    (c, o) => c.shell.list(directory ? { location: { directory } } : {}, o),
+    { signal: AbortSignal.timeout(8000), onHttpError: (f) => { throw plainError("listShells", f); } },
+  );
+  const rows = Array.isArray(body?.data) ? body.data : [];
+  return rows
+    .filter((s) => s && typeof s.id === "string")
+    .map((s) => ({
+      id: s.id,
+      status: typeof s.status === "string" ? s.status : "",
+      command: typeof s.command === "string" ? s.command : "",
+      sessionID: typeof s.metadata?.sessionID === "string" ? s.metadata.sessionID : null,
+    }));
+}
+
+/** `DELETE /api/shell/{id}` — terminate a shell command. A shell that is already gone (404) is success. Throws otherwise. */
+export async function removeShell({ shellID, directory }) {
+  await ocCall(
+    "removeShell",
+    (c, o) => c.shell.remove({ id: shellID, ...(directory ? { location: { directory } } : {}) }, o),
+    { signal: AbortSignal.timeout(8000), ignoreBody: true, onHttpError: (f) => { if (f.status === 404) return null; throw plainError("removeShell", f); } },
+  );
+}
+
 /** Ask opencode for a session's real status. Throws on non-2xx / network error
  *  so callers can leave their state untouched.
  *  @param {string} sessionId
