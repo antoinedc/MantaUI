@@ -16,10 +16,10 @@ import { startSandbox } from "./sandbox.mjs";
 import { startMockAnthropic } from "./mock-anthropic.mjs";
 import { startFakeMantaServer } from "./fake-manta-server.mjs";
 import { createChecker } from "./smoke-check.mjs";
+import { runOneTurn } from "./sandbox-turn.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_DIR = join(HERE, "..", "..", "docs", "opencode-plugins-v2", "manta");
-const MODEL = "claude-haiku-4-5";
 const TOKEN = "cd34".repeat(8);
 const SCOPES = {
   architect: ["agent_propose", "agent_trial", "agent_trial_wait", "agent_trial_read", "agent_read", "skills_installed"],
@@ -52,21 +52,9 @@ try {
     config: { provider: { anthropic: { options: { baseURL: `${mock.url}/v1`, apiKey: "mock" } } } },
     env: { ANTHROPIC_API_KEY: "mock", MANTA_SERVER_URL: fake.url, MANTA_BOX_TOKEN: TOKEN },
   });
-  const api = async (method, path, body) => {
-    const res = await fetch(sb.url + path, { method, headers: { authorization: sb.auth, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
-    const text = await res.text();
-    if (!res.ok) throw new Error(`${method} ${path} -> ${res.status} ${text.slice(0, 300)}`);
-    return text ? JSON.parse(text) : undefined;
-  };
   /** One turn in a fresh session; returns the tool names of the main request (the one that carries tools) it sent. */
   async function toolsOf(answer) {
-    const sid = (await api("POST", "/api/session", { location: { directory: sb.projectDir }, model: { providerID: "anthropic", id: MODEL } })).data.id;
-    keepBySession.set(sid, answer);
-    const from = mock.requests.length;
-    await api("POST", `/api/session/${sid}/prompt`, { text: "Reply with exactly these words: one" });
-    await api("POST", `/api/experimental/session/${sid}/wait`);
-    await new Promise((r) => setTimeout(r, 500));
-    const main = mock.requests.slice(from).find((r) => (r.body.tools ?? []).length > 0);
+    const { sid, main } = await runOneTurn(sb, mock, { onSession: (id) => keepBySession.set(id, answer) });
     return { sid, names: main ? main.body.tools.map((t) => t.name) : null };
   }
 

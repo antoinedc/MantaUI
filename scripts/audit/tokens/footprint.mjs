@@ -64,6 +64,7 @@ async function capture() {
   const { startSandbox } = await import("../../opencode-v2/sandbox.mjs");
   const { startMockAnthropic } = await import("../../opencode-v2/mock-anthropic.mjs");
   const { startFakeMantaServer } = await import("../../opencode-v2/fake-manta-server.mjs");
+  const { runOneTurn } = await import("../../opencode-v2/sandbox-turn.mjs");
   const { leadBrief, guidance, devInstructions } = await import("../unhobbling/variants.mjs");
   const { parseAgentMd } = await import("../../../src/server/agents.mjs");
   const { buildWorktreeAgentRuleset, buildArchitectRuleset, buildReadOnlyAgentRuleset } = await import("../../../src/server/delegate.mjs");
@@ -133,23 +134,17 @@ async function capture() {
       env: { ANTHROPIC_API_KEY: "mock", MANTA_SERVER_URL: fake.url, MANTA_BOX_TOKEN: TOKEN },
       files,
     });
-    const api = async (method, path, body) => {
-      const res = await fetch(sb.url + path, { method, headers: { authorization: sb.auth, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
-      const text = await res.text();
-      if (!res.ok) throw new Error(`${method} ${path} -> ${res.status} ${text.slice(0, 300)}`);
-      return text ? JSON.parse(text) : undefined;
-    };
     try {
       for (const k of kinds) {
         const one = async (keepAnswer) => {
-          const sid = (await api("POST", "/api/session", { location: { directory: sb.projectDir }, model: { providerID: "anthropic", id: MODEL }, ...(k.agent ? { agent: k.agent } : {}), ...(k.permissions ? { permissions: k.permissions } : {}) })).data.id;
-          answers.set(sid, keepAnswer);
-          if (k.brief) briefOf.set(sid, k.brief);
-          const from = mock.requests.length;
-          await api("POST", `/api/session/${sid}/prompt`, { text: "Reply with exactly these words: one" });
-          await api("POST", `/api/experimental/session/${sid}/wait`);
-          await new Promise((r) => setTimeout(r, 400));
-          const main = mock.requests.slice(from).find((r) => (r.body.tools ?? []).length > 0);
+          const { main } = await runOneTurn(sb, mock, {
+            model: MODEL,
+            session: { ...(k.agent ? { agent: k.agent } : {}), ...(k.permissions ? { permissions: k.permissions } : {}) },
+            onSession: (sid) => {
+              answers.set(sid, keepAnswer);
+              if (k.brief) briefOf.set(sid, k.brief);
+            },
+          });
           if (!main) throw new Error(`no request carrying tools for ${k.kind}`);
           return surfacesOf(main.body, { known: { guidance: GUIDANCE.trim(), projectAgents: scenario === "this repo" ? REPO_AGENTS.trim() : "", leadBrief: k.brief ?? "", agentPrompt: k.agentPrompt }, manta: names });
         };

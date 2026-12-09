@@ -11,9 +11,9 @@ import { fileURLToPath } from "node:url";
 import { ensureBinary } from "../../../../scripts/opencode-v2/fetch-binary.mjs";
 import { startSandbox } from "../../../../scripts/opencode-v2/sandbox.mjs";
 import { startMockAnthropic } from "../../../../scripts/opencode-v2/mock-anthropic.mjs";
+import { runOneTurn } from "../../../../scripts/opencode-v2/sandbox-turn.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const MODEL = "claude-haiku-4-5";
 const mode = process.env.SCOPE_MODE ?? "delete";
 const scratch = mkdtempSync(join(tmpdir(), "manta-tool-scope-spike-"));
 const LOG = join(scratch, "probe.jsonl");
@@ -26,18 +26,9 @@ const sb = await startSandbox({
   config: { provider: { anthropic: { options: { baseURL: `${mock.url}/v1`, apiKey: "mock" } } } },
   env: { ANTHROPIC_API_KEY: "mock", SCOPE_LOG: LOG, SCOPE_MODE: mode },
 });
-const api = async (method, path, body) => {
-  const res = await fetch(sb.url + path, { method, headers: { authorization: sb.auth, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
-  const text = await res.text();
-  if (!res.ok) throw new Error(`${method} ${path} -> ${res.status} ${text.slice(0, 300)}`);
-  return text ? JSON.parse(text) : undefined;
-};
 const out = { mode };
 try {
-  const sid = (await api("POST", "/api/session", { location: { directory: sb.projectDir }, model: { providerID: "anthropic", id: MODEL } })).data.id;
-  await api("POST", `/api/session/${sid}/prompt`, { text: "Reply with exactly these words: one" });
-  await api("POST", `/api/experimental/session/${sid}/wait`);
-  await new Promise((r) => setTimeout(r, 500));
+  await runOneTurn(sb, mock);
   const main = mock.requests.filter((r) => (r.body.tools ?? []).length > 0);
   out.requests = mock.requests.length;
   out.mainRequests = main.map((r) => {
