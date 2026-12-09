@@ -1,14 +1,31 @@
 // probe.mjs — the weekly source-health probe's logic (docs/specs/research-upgrade.md, PR 8): one generic query per built-in research source
 // (and the two fragile reads: an X post, a YouTube transcript) through the REAL transport, and a per-source verdict a person or a routine can act on.
 // The research sources are unofficial routes that can break without a release (Exa's free tier, fxtwitter, YouTube's InnerTube, Polymarket's and
-// Bluesky's public APIs); this is how that shows up before an agent trips on it. Pure: the engine and the clock are injected, so the CLI
-// (scripts/research/probe-sources.mjs) wires the real ones and the tests drive fakes.
+// Bluesky's public APIs); this is how that shows up before an agent trips on it. The runner and the verdicts are pure: the engine and the clock are
+// injected, so the tests drive fakes. `createProbeEngine` builds the engine the CLI (scripts/research/probe-sources.mjs) runs: the REAL engine with
+// its own outside-query check on every request (the probe is not a way around it), no secrets read, nothing stored beyond a throwaway folder.
 //
 // Verdicts: `ok` (answered with results), `expected` (the status the check says to expect, e.g. Reddit's read is blocked by design),
 // `degraded` (partial: an answer with a known gap), `empty` (answered but found nothing for a generic query: suspicious), `broken` (blocked,
 // rate-limited, not-configured, timeout, failed or refused). Anything but ok / expected needs attention.
 
+import { createResearchEngine } from "../research.mjs";
+
 export const CHECK_TIMEOUT_MS = 60_000;
+
+/**
+ * The engine the probe drives. No `outside` override: the engine builds its own outside-query check and runs it on every request, redirect hops and
+ * provider-derived follow-ups included. No secret is read (`loadSecretsStrict` is empty), so GitHub is probed without a token. `hop` is injectable for tests.
+ */
+export function createProbeEngine({ root, hop, log = { warn: (m) => console.error(m), info: () => {} } }) {
+  return createResearchEngine({
+    bind: async (b) => ({ childSessionID: b.sessionID || "probe" }),
+    root,
+    ...(hop ? { hop } : {}),
+    loadSecretsStrict: async () => [],
+    log,
+  });
+}
 
 /** The generic, public queries — nothing project-specific ever goes in this list (it goes out to the sources). */
 export const CHECKS = Object.freeze([

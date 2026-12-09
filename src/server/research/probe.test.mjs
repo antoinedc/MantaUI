@@ -1,7 +1,10 @@
 // probe.mjs: the verdicts, the runner (a throwing or hanging check never stops the others) and the report. The engine is a fake; nothing touches the network.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CHECKS, judge, runProbe, formatReport, exitCodeOf } from "./probe.mjs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { CHECKS, judge, runProbe, formatReport, exitCodeOf, createProbeEngine } from "./probe.mjs";
 import { BUILTIN_SOURCES } from "../../shared/researchSources.mjs";
 
 const search = { kind: "search", source: "hn", query: "q" };
@@ -74,4 +77,29 @@ test("formatReport and exitCodeOf: one line per check and a summary naming what 
   assert.match(report, /1 ok, 1 expected, 2 need attention: youtube \(transcript\) blocked; x partial$/);
   assert.equal(exitCodeOf(bad), 1);
   assert.equal(exitCodeOf([]), 0);
+});
+
+const reply = (status, headers, body) => {
+  const buf = Buffer.from(body ?? "");
+  return { status, headers, body: buf, bytes: buf.length };
+};
+
+test("the probe's engine runs the REAL outside-query check on every hop: a redirect to an internal host never reaches the transport", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "probe-test-"));
+  const seen = [];
+  const hop = async (req) => {
+    seen.push(req.url);
+    // the provider answers the (clean, fixed) search with a redirect to an internal host name: a derived request the fixed query list never sees
+    if (new URL(req.url).hostname === "hn.algolia.com") return reply(302, { location: "https://db.internal/admin" }, "");
+    return reply(200, { "content-type": "application/json" }, JSON.stringify({ hits: [] }));
+  };
+  try {
+    const engine = createProbeEngine({ root: join(dir, "research"), hop, log: { warn: () => {}, info: () => {} } });
+    const [r] = await runProbe({ engine, only: ["hn"], checks: CHECKS.filter((c) => c.id === "hn") });
+    assert.deepEqual(seen, [`https://hn.algolia.com/api/v1/search?query=${encodeURIComponent("retrieval augmented generation")}&tags=story&hitsPerPage=10`], "only the first request went out");
+    assert.equal(r.status, "refused");
+    assert.equal(r.verdict, "broken");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
