@@ -36,14 +36,14 @@ the session's rules allow is sent (what ships today); "after" = scoped.
 | @architect task | 4.3k | 0 | 5.6k | 0 | 1.1k | 10.2k | 10.2k | **21.2k** | **21.2k** | 0% |
 | other agent task | 466 | 0 | 5.6k | 0 | 1.3k | 3.1k | 3.1k | **10.5k** | **10.5k** | 0% |
 
-### A session in this repository (root `AGENTS.md`, 371 KB, loads)
+### A session in this repository (root `AGENTS.md`, loads; includes the section this branch adds)
 
 | kind | system prompt | AGENTS.md (project) | guidance | lead brief | OpenCode's own tools | Manta tools before | Manta tools after | **total before** | **total after** | change |
 |------|---------------|---------------------|----------|------------|----------------------|--------------------|-------------------|------------------|-----------------|--------|
-| lead chat | 2.2k | 94.9k | 5.6k | 3.5k | 3.3k | 29.4k | 21.7k | **138.9k** | **131.2k** | -6% |
-| @dev task | 853 | 94.9k | 5.6k | 0 | 2.3k | 3.1k | 3.1k | **106.8k** | **106.8k** | 0% |
-| @architect task | 4.3k | 94.9k | 5.6k | 0 | 1.1k | 10.2k | 10.2k | **116.1k** | **116.1k** | 0% |
-| other agent task | 483 | 94.9k | 5.6k | 0 | 1.3k | 3.1k | 3.1k | **105.4k** | **105.4k** | 0% |
+| lead chat | 2.2k | 95.5k | 5.6k | 3.5k | 3.3k | 29.4k | 21.7k | **139.5k** | **131.8k** | -5% |
+| @dev task | 853 | 95.5k | 5.6k | 0 | 2.3k | 3.1k | 3.1k | **107.4k** | **107.4k** | 0% |
+| @architect task | 4.3k | 95.5k | 5.6k | 0 | 1.1k | 10.2k | 10.2k | **116.7k** | **116.7k** | 0% |
+| other agent task | 483 | 95.5k | 5.6k | 0 | 1.3k | 3.1k | 3.1k | **106.0k** | **106.0k** | 0% |
 
 Reading the tables:
 - "system prompt" is OpenCode's base prompt (lead chat) or the agent's own prompt (Dev / Architect template bodies; the research block, skills index,
@@ -97,7 +97,7 @@ box, which sees the actual request body. That touches the live opencode, so it w
 
 | kind | Manta tools, before → after (tokens, bytes / 4) | total request, capture (other folders) | live first request, ledger median → estimated after |
 |---|---|---|---|
-| lead chat | 29.4k → 21.7k (-7.7k) | 44.0k → 36.3k (-17%) | 115.3k → about 107.6k (-6.7%), this repo: 138.9k → 131.2k captured (-6%) |
+| lead chat | 29.4k → 21.7k (-7.7k) | 44.0k → 36.3k (-17%) | 115.3k → about 107.6k (-6.7%), this repo: 139.5k → 131.8k captured (-5%) |
 | @dev task | 3.1k → 3.1k | 11.8k → 11.8k (0%) | 54.9k → 54.9k |
 | @architect task | 10.2k → 10.2k | 21.2k → 21.2k (0%) | 53.6k → 53.6k |
 | other agent task | 3.1k → 3.1k | 10.5k → 10.5k (0%) | 54.2k → 54.2k |
@@ -109,7 +109,7 @@ larger (JSON tool schemas tokenise at fewer bytes per token than prose). It is a
 
 - P1 (this step) is worth 7.7k per request on lead and plain chats and nothing on tasks. It is still correct and cheap, but it is not the 33% / 67% of
   the spec's cost sheet, and the spec's sheet for Dev tasks is wrong on the tool line (3.1k, not 28k).
-- The Dev-task cost in this repository is the root `AGENTS.md`: 95k of the 107k captured (about 89%), and 138k of the 192k real by the ledger's own
+- The Dev-task cost in this repository is the root `AGENTS.md`: 95.5k of the 107k captured (about 89%), and 138k of the 192k real by the ledger's own
   delta. That makes P2 (splitting `AGENTS.md`) the step that matters for tasks, and P3 (Code Mode for the long tail) a lead-chat-only saving, since a task's
   rules already leave those tools out.
 - The next measurement worth making is the attribution of the 43–71k above, which needs a capture of a real session's request.
