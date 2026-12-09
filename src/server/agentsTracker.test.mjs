@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { createAgentsEngine, checkDraft, parseAgentMd, parseTrackerDuties, buildCreateMd, editAgentMd } from "./agents.mjs";
 import { CAP_ERROR } from "./delegate.mjs";
+import { createBackgroundBudget } from "./backgroundBudget.mjs";
 import { MODES } from "../shared/autonomyShared.mjs";
 import { agentProjectEngineDeps, makeAgentProjectFixture, projectRegistry, RONDA } from "./fixtures/agentProjectFixture.mjs";
 
@@ -427,7 +428,9 @@ test("the tracker is asked which tasks run now, so an item a chat handed over ca
 }, { extra: { trackerFleetView: (opts) => { asked.push(opts); return VIEW; } } }));
 const paused = (reason, resumesAt) => ({ reason, resumesAt });
 const statusOf = (over) => async () => ({ level: "normal", dailyCapUsd: 5, plans: [], payg: { providers: [], paused: null }, ...over });
-const budgetOf = async (over) => { let out; await run(async (f) => { out = (await f.engine.fleetTasks()).budget; }, { gate: { status: statusOf(over) }, extra: { trackerFleetView: () => VIEW } }); return out; };
+// the admission check refuses on every model unless a test says otherwise (the status rows above it are what the page quotes)
+const refusing = async () => ({ ok: false, reason: "window-busy", resumesAt: 9_000 });
+const budgetOf = async (over, check = refusing) => { let out; await run(async (f) => { out = (await f.engine.fleetTasks()).budget; }, { gate: { status: statusOf(over), check }, extra: { trackerFleetView: () => VIEW } }); return out; };
 
 test("Fleet carries the background budget's pause once, only when EVERY billing path background work can use is paused", async () => {
   // one plan, paused: that is the box's pause
@@ -452,6 +455,58 @@ test("Fleet does not count API-key billing nobody uses: a paused plan alone is t
   // no API-key provider connected: its (cap-based) answer is not a path background work can take, whether paused or not
   assert.deepEqual(await budgetOf({ plans: [plan], payg: { providers: [], paused: null } }), { paused: plan.paused, plan, dailyCapUsd: 5 });
   assert.equal(await budgetOf({ plans: [], payg: { providers: [], paused: paused("usd-cap", 9) } }), null);
+});
+
+test("Fleet says no box-wide pause when the admission check lets work run on any model the box can use", async () => {
+  const askedModels = [];
+  const onlyOpus = async ({ model, quiet }) => { askedModels.push([model, quiet]); return model === "anthropic/opus" ? { ok: true } : { ok: false, reason: "exhausted", resumesAt: 9_000 }; };
+  let out;
+  await run(async (f) => { out = (await f.engine.fleetTasks()).budget; }, { gate: { status: statusOf({ plans: [plan] }), check: onlyOpus }, extra: { trackerFleetView: () => VIEW, listApprovedModels: async () => ["anthropic/fable", "anthropic/opus"] } });
+  assert.equal(out, null, "one model of the same plan is still admitted");
+  assert.ok(askedModels.length > 0 && askedModels.every(([, quiet]) => quiet === true), "the page asks without writing refusals to the evidence log");
+  // an answer that is not a plain refusal proves nothing
+  assert.equal(await budgetOf({ plans: [plan] }, async () => ({ ok: false, reason: "unavailable" })), null);
+  assert.equal(await budgetOf({ plans: [plan] }, async () => { throw new Error("x"); }), undefined);
+});
+
+// The REAL budget gate with simulated usage: one model's own weekly quota is used up while another model on the same subscription is fine.
+function realGate({ windows, defaultModel }) {
+  const T = new Date(2026, 10, 17, 12, 0, 0).getTime();
+  const snap = { provider: "claude", providerIDs: ["anthropic"], kind: "subscription", planLabel: "Max 20x", windows, fetchedAt: T };
+  let saved = null;
+  return createBackgroundBudget({
+    store: { load: async () => (saved ? structuredClone(saved) : null), save: async (d) => { saved = structuredClone(d); } },
+    log: { append: () => {} },
+    configGet: async () => ({ backgroundWork: { level: "normal", dailyCapUsd: 5 } }),
+    listSnapshots: () => [snap],
+    providerTokenTotals: async () => ({ byProvider: { anthropic: 0 } }),
+    getPrices: async () => ({ models: {} }),
+    bandOf: () => "deep",
+    adapterForProviderID: (p) => (p === "anthropic" ? "claude" : null),
+    resolveDefaultModel: async () => defaultModel,
+    desktopState: () => "present", lastUserPromptAt: () => 0,
+    listConnectedProviders: async () => ["anthropic"],
+    now: () => T,
+  });
+}
+const FABLE = { providerID: "anthropic", modelID: "claude-fable-5-1" };
+const budgetWithRealGate = async (gate, approved) => { let out; await run(async (f) => { out = (await f.engine.fleetTasks()).budget; }, { gate, extra: { trackerFleetView: () => VIEW, listApprovedModels: async () => approved } }); return out; };
+const T_NOW = new Date(2026, 10, 17, 12, 0, 0).getTime();
+
+test("Fleet shows no pause when only one model's own quota is used up and another model on the same plan can still start work (real budget gate)", async () => {
+  const scoped = { kind: "weekly_scoped:Fable", scope: "Fable", label: "Fable 7d", pct: 100, resetsAt: T_NOW + 3 * 86_400_000 };
+  const windows = [{ kind: "weekly", label: "7d", pct: 10, resetsAt: T_NOW + 3 * 86_400_000 }, scoped];
+  const models = ["anthropic/claude-fable-5-1", "anthropic/claude-opus-5-5"];
+  // the gate says Opus is admitted and Fable is not, and the status rows (written for the default model, Fable) say the plan is paused
+  const gate = realGate({ windows, defaultModel: FABLE });
+  assert.equal((await gate.check({ workType: "agent-trial", model: models[0], quiet: true })).ok, false, "the scoped model is refused");
+  assert.equal((await gate.check({ workType: "agent-trial", model: models[1], quiet: true })).ok, true, "the other model is admitted");
+  assert.equal((await gate.status()).plans[0].paused?.reason, "exhausted", "the plan's row alone reads as a pause");
+  assert.equal(await budgetWithRealGate(gate, models), null, "so Fleet shows none");
+  // when every model's quota is used up the pause is real
+  const all = realGate({ windows: [{ kind: "weekly", label: "7d", pct: 100, resetsAt: T_NOW + 3 * 86_400_000 }], defaultModel: FABLE });
+  const out = await budgetWithRealGate(all, models);
+  assert.equal(out?.paused?.reason, "exhausted");
 });
 
 test("Fleet quotes no end time when any paused path has none known", async () => {

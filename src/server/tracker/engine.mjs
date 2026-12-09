@@ -395,10 +395,15 @@ export function createTrackerEngine({
    * a new item, which picks a next step. Only from now on: an item that already had no label is not looked at. A hold is a question for the
    * user, so a held item is left to its answer. An earlier due marker keeps its time. `closed`: the label row(s) whose round just ended. A round
    * whose label allows no next label is a terminal step: nothing is meant to follow it (work that shipped is closed out, not restarted), so it
-   * is never sent to the sorter; the box's setup says which labels those are.
+   * is never sent to the sorter; the box's setup says which labels those are. An earlier due marker (the item was already due when the
+   * terminal round began, e.g. filed and assigned straight away) is cleared too, or the sorter would re-label finished work before the
+   * landed check runs.
    */
   function markNoNextStep(itemId, closed) {
-    if (![closed].flat().some((l) => l && parse(l.next).length > 0)) return false;
+    if (![closed].flat().some((l) => l && parse(l.next).length > 0)) {
+      if (openLabels(itemId).length === 0) run("UPDATE item SET sort_due_at=NULL WHERE id=?", itemId);
+      return false;
+    }
     const i = itemRow(itemId);
     if (!i || isClosed(i) || i.held || i.project_slug == null || openLabels(itemId).length > 0) return false;
     run("UPDATE item SET sort_due_at=? WHERE id=? AND sort_due_at IS NULL", now(), itemId);

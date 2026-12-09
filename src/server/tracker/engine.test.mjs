@@ -1837,21 +1837,21 @@ test("a terminal round (its label allows no next one) is never sent to the sorte
   const w = world(t, { mantaDecision: async () => "ask" });
   const a = await idOf(w, "Held at the last step");
   await w.engine.label(you, { item: a, add: ["L5"], note: "ready" });
-  clearDue(w, a);
+  assert.ok(dueAt(w, a), "the filing sort is still pending when the terminal round begins");
   await w.engine.set(you, { item: a, ask: null });
   assert.deepEqual(w.engine.item(a).labels, []);
   assert.equal(dueAt(w, a), null);
   // 2. someone other than the handler closes it
   const b = await idOf(w, "Closed by the user");
   await w.engine.label(you, { item: b, add: ["L3"], note: "n" });
-  clearDue(w, b);
+  assert.ok(dueAt(w, b));
   await w.engine.label(you, { item: b, remove: ["L3"], note: "settled" });
   assert.equal(dueAt(w, b), null);
   // 3. its handler closes it and the task ends with no code version
   const c = await idOf(w, "Handler at the last step");
   await w.engine.label(you, { item: c, add: ["L3"], note: "n" });
   await w.engine.dispatchDue();
-  clearDue(w, c);
+  assert.ok(dueAt(w, c));
   await w.engine.label(dutyOf(c, labelId(w, "L3")), { item: c, note: "done" });
   await w.engine.jobEnded(endJob(w, w.launches[0]));
   assert.equal(dueAt(w, c), null);
@@ -1860,7 +1860,7 @@ test("a terminal round (its label allows no next one) is never sent to the sorte
 test("work that landed after a held terminal step is closed out, not restarted by the sorter", async (t) => {
   const w = world(t, { mantaDecision: async () => "ask", landed: async (_project, versions) => versions.length > 0 });
   const id = await idOf(w, "Built and merged");
-  clearDue(w, id); // the sorting that came with filing is over
+  // the sorting that came with filing is NOT cleared by hand: it is still pending all the way to the closeout
   await w.engine.label(you, { item: id, add: ["L3"], note: "n" });
   await w.engine.dispatchDue();
   await w.engine.label(dutyOf(id, labelId(w, "L3")), { item: id, note: "built" });

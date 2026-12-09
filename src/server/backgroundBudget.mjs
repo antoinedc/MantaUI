@@ -598,11 +598,11 @@ export function createBackgroundBudget({
     };
   }
 
-  async function decide({ workType, model }) {
+  async function decide({ workType, model, quiet = false }) {
     const cls = WORK_CLASS[workType];
     if (!cls) {
       const d = unavailable();
-      noteRefusal(String(workType), CLASS.CONTINUOUS, d, {});
+      if (!quiet) noteRefusal(String(workType), CLASS.CONTINUOUS, d, {});
       return { d, cls: CLASS.CONTINUOUS };
     }
     const cfg = await readConfig();
@@ -613,21 +613,21 @@ export function createBackgroundBudget({
     const r = bm.mode === "payg"
       ? paygDecision({ cfg, cls, fallback: bm.fallback, ts })
       : await planDecision({ snapshot: bm.snapshot, windows: bm.windows, cls, level: cfg.level, runWhenBusy: cfg.runWhenBusy, ts });
-    if (!r.d.ok) noteRefusal(workType, cls, r.d, { cap: r.cap, ceiling: r.ceiling });
+    if (!r.d.ok && !quiet) noteRefusal(workType, cls, r.d, { cap: r.cap, ceiling: r.ceiling });
     return { ...r, cls };
   }
 
   const unavailable = () => ({ ok: false, mode: "payg", fallback: true, reason: "unavailable", resumesAt: null });
 
-  /** May this work start now? Never throws. */
-  async function check({ workType, model } = {}) {
+  /** May this work start now? Never throws. `quiet`: a page asking, not work starting: a refusal is not written to the evidence log. */
+  async function check({ workType, model, quiet = false } = {}) {
     try {
-      return (await decide({ workType, model })).d;
+      return (await decide({ workType, model, quiet })).d;
     } catch (e) {
       warn("check failed, refusing:", e?.message ?? e);
       const d = unavailable();
       try {
-        noteRefusal(String(workType), WORK_CLASS[workType] ?? CLASS.CONTINUOUS, d, {});
+        if (!quiet) noteRefusal(String(workType), WORK_CLASS[workType] ?? CLASS.CONTINUOUS, d, {});
       } catch {
         /* evidence only */
       }

@@ -6908,6 +6908,16 @@ export function createAgentsEngine({
         ...((status?.payg?.providers ?? []).length > 0 ? [{ paused: status.payg.paused ?? null, plan: null }] : []),
       ];
       if (paths.length === 0 || paths.some((p) => !p.paused)) return null;
+      // The rows above describe each plan for the default model only, but a quota can be scoped to one model and work can run on another. So the
+      // pause is claimed only when the budget's own admission check (the one a launch asks, per model) refuses work on every model it can use:
+      // the default, each agent's pinned one and every approved one. One that is admitted, or an answer that isn't a plain refusal, means no banner.
+      if (typeof backgroundGate.check !== "function") return null;
+      const models = new Set([null, ...(await scan()).entries.filter(isRefreshable).map((e) => e.info.model ?? null)]);
+      if (typeof listApprovedModels === "function") for (const key of await listApprovedModels()) models.add(key);
+      for (const model of models) {
+        const d = await backgroundGate.check({ workType: "agent-trial", model, quiet: true });
+        if (d?.ok || !d?.reason || d.reason === "unavailable") return null;
+      }
       const known = paths.filter((p) => p.paused.resumesAt != null);
       const quoted = known.length < paths.length ? paths.find((p) => p.paused.resumesAt == null) : known.reduce((a, b) => (b.paused.resumesAt < a.paused.resumesAt ? b : a));
       return { paused: quoted.paused, plan: quoted.plan, dailyCapUsd: status.dailyCapUsd };
