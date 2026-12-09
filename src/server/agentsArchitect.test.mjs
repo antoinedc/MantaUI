@@ -2783,10 +2783,10 @@ test("the lead's charter quotes the user's words verbatim and states the problem
   const { buildLeadBrief } = await import("./agents.mjs");
   const brief = buildLeadBrief({ body: "B", roster: [] });
   const tpl = await readFile(join(REAL_TEMPLATES, "manta", "agent.md"), "utf-8");
-  for (const text of [brief, tpl.replace(/\s+/g, " ")]) {
-    assert.match(text, /quotes the user's request word for word under "The user's words" and states the problem it solves; a role name the user used is part of their words, not a decision/);
-  }
-  assert.match(brief, /`Outcome: No change was proposed\.` means the Architect decided no change was needed: say so and give its reason from its result\./);
+  assert.match(tpl.replace(/\s+/g, " "), /quotes the user's request word for word under "The user's words" and states the problem it solves; a role name the user used is part of their words, not a decision/);
+  // the lead brief says the same in fewer words: the user's words verbatim and the problem it solves (the "role name is part of their words" clause is only in the template)
+  assert.match(brief, /write the charter yourself from the request \(job, trigger, never-do; "The user's words" quoted word for word; the problem it solves;/);
+  assert.match(brief, /`Outcome: No change was proposed\.` means the Architect decided no change was needed: say so and give its reason\./);
   const plugin = await readFile(new URL("../../docs/opencode-plugins-v2/manta/tools/agents.ts", import.meta.url), "utf-8");
   assert.match(plugin, /quotes the user's request word for word under \\"The user's words\\" and states the problem it solves/);
 });

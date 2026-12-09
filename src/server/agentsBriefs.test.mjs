@@ -445,10 +445,12 @@ test("the Architect researches the craft of the subject first: how a top practit
 test("the lead states a charter's role in general terms and lists the project's facts apart (template, lead brief and agent_change description)", async () => {
   const { buildLeadBrief } = await import("./agents.mjs");
   const plugin = await readFile(new URL("../../docs/opencode-plugins-v2/manta/tools/agents.ts", import.meta.url), "utf-8");
-  for (const text of [flat(buildLeadBrief({ body: "B", roster: [] })), flat(await tpl("manta", "agent.md")), flat(plugin)]) {
+  for (const text of [flat(await tpl("manta", "agent.md")), flat(plugin)]) {
     assert.match(text, /State the role in general terms, as an agent that works in any project, and list the facts of the current project separately under a heading For this project/);
     assert.match(text, /the Architect puts those in a brief for that project, never in the agent's instructions/);
   }
+  const brief = flat(buildLeadBrief({ body: "B", roster: [] }));
+  assert.match(brief, /the role in general terms, as an agent that works in any project; the facts of the current project listed separately under "For this project", which the Architect puts in a brief for that project and never in the agent's instructions/);
   assert.match(plugin, /draft\.brief/);
   assert.match(plugin, /const briefSchema/);
 });

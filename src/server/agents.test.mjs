@@ -864,10 +864,20 @@ test("buildLeadBrief: body, team JSON, policy, mechanics — in that order; byte
   assert.equal(json[1].notFor, null);
   assert.match(a, /agent_handoff/);
   assert.match(a, /continueJob: <jobId>/);
-  assert.match(a, /In plan mode, don't hand off code changes/);
+  assert.match(a, /In plan mode, propose code changes instead of handing them off\./);
   assert.ok(!/\d{4}-\d\d-\d\d/.test(a), "no dates");
   assert.equal(buildLeadBrief({ body: "B", roster: [] }).includes("You have no specialists yet; do the work yourself."), true);
   assert.ok(!buildLeadBrief({ body: "B", roster: [] }).includes("```json"));
+});
+
+test("buildLeadBrief: a `mechanics` text replaces the shipped handoff section (prompt eval seam) and the default is unchanged", () => {
+  const roster = [{ slug: "dev", name: "Dev", description: "Writes code.", isolation: "worktree", useWhen: "Use when code changes.", notFor: null }];
+  const shipped = buildLeadBrief({ body: "B", roster });
+  const swapped = buildLeadBrief({ body: "B", roster, mechanics: "## How to hand off work\n\nREWORDED" });
+  assert.match(shipped, /In plan mode, propose code changes instead of handing them off\./);
+  assert.ok(swapped.endsWith("## How to hand off work\n\nREWORDED\n"));
+  assert.ok(!swapped.includes("In plan mode"));
+  assert.equal(swapped.split("## When to ask the user").length, 2, "the rest of the brief is untouched");
 });
 
 test("buildLeadBrief: multi-line and fence-looking descriptions stay inside the one JSON block", () => {
@@ -1335,9 +1345,9 @@ test("lead brief: says to leave the model empty by default and when to set one (
   const f = await leadFixture();
   try {
     const text = (await f.engine.leadBrief("ses_chat")).text.replace(/\s+/g, " ");
-    assert.match(text, /By default leave `model` empty on `agent_handoff`: the agent's own model is used\./);
+    assert.match(text, /Leave `model` empty on `agent_handoff` so the agent's own model is used\./);
     assert.match(text, /Set it .*when the user asks.*different model family.*independence.*checking work another model wrote.*usage limit/);
-    assert.match(text, /`continueJob`\) keeps the model the task last ran on unless you set a new one/);
+    assert.match(text, /A fix round keeps the model the task last ran on unless you set a new one/);
   } finally {
     await f.cleanup();
   }
@@ -1360,10 +1370,9 @@ test("lead brief: no give-up-after-two-failures rule, no one-code-task-at-a-time
     const text = r.text.replace(/\s+/g, " ");
     assert.doesNotMatch(text, /more than twice|after two failures/);
     assert.doesNotMatch(text, /at most one of them edits code|no running teammate task/);
-    assert.match(text, /When a handoff fails for a reason that has since been fixed, send it again\. Stop and ask the user only when the same failure repeats and there is no fix in sight\./);
     assert.match(text, /several tasks for the same specialist at once/);
     // a refused handoff is something to fix and retry, never a stop (byte-stable line)
-    assert.ok(text.includes("- For a teammate's work use `agent_handoff`. If a handoff is refused, fix the cause and hand it off again. Use the generic `delegate` tool only when no teammate fits, or when the handoff stays blocked for a reason only the user can remove, and say so."));
+    assert.ok(text.includes("- When a handoff is refused or fails for a reason that has since been fixed, fix the cause and send it again; stop and ask the user only when the same failure repeats with no fix in sight. Use the generic `delegate` tool only when no teammate fits or the handoff stays blocked for a reason only the user can remove, and say so."));
     assert.doesNotMatch(text, /do not retry it through `delegate`|and stop\. Don't ask first/);
   } finally {
     await f.cleanup();
@@ -1505,19 +1514,16 @@ test("dispatch: a settings read failure refuses before anything starts", async (
 
 test("buildLeadBrief: the mechanics send a new agent to @architect and keep agent_change for small dictated edits (byte-stable line)", () => {
   const a = buildLeadBrief({ body: "B", roster: [] });
-  assert.ok(a.includes("- For a new agent (even one the user fully specified) or a substantial rework, write the charter yourself from the request (job, trigger, never-do; agents can edit files by default (isolation `worktree`; in a git repository each works on its own branch), so they can deliver finished work such as mockups, docs, specs and code; read-only (isolation `none`) only when the job is purely advisory and the user asked for that) and hand it straight to @architect, telling the user in one line what you assumed. The charter states what the user asked; it doesn't decide the design (scope, overlap, extend vs create); that's the Architect's call from its research, and it asks the user if needed. Never ask the user to review a charter; only if something essential is genuinely unclear, ask targeted questions, all at once in one question call. Use `agent_change` yourself only for small edits the user dictates, or when @architect is not on the team; never in place of @architect: if a handoff to @architect is refused, fix the cause and hand it off again, and tell the user plainly only if it stays blocked for a reason only they can remove. Don't ask first in words, and never promise or predict an approval step: whether a change is applied or waits for a click depends on the user's settings and is only known afterwards."));
+  assert.ok(a.includes("- A new agent (even one the user fully specified) or a substantial rework goes to @architect: write the charter yourself from the request (job, trigger, never-do; \"The user's words\" quoted word for word; the problem it solves; the role in general terms, as an agent that works in any project; the facts of the current project listed separately under \"For this project\", which the Architect puts in a brief for that project and never in the agent's instructions) and tell the user in one line what you assumed. The charter states what the user asked and leaves the design (scope, overlap, extend vs create) to the Architect, who asks the user if needed. Don't ask the user to review a charter; if something essential is unclear, ask targeted questions all at once in one question call. Use `agent_change` yourself only for small edits the user dictates or when @architect is not on the team, never in place of @architect. Whether a change is applied or waits for a click depends on the user's settings and is only known afterwards, so don't promise or predict an approval step, and say an agent exists only once the tool says it was created. When you draft an agent yourself, give it isolation `worktree` unless the job is purely advisory and the user asked for read-only, and leave the model empty (Auto) unless the user named one."));
   assert.ok(!a.includes("the user approves on the card when their settings require it"));
   assert.ok(!a.includes("Draft complete, specific instructions"));
-  assert.ok(a.includes("write what the user asked for"));
-  assert.ok(a.includes("give it isolation `worktree` (it can edit files) unless the job is purely advisory and the user asked for read-only; leave the model empty (Auto) unless the user named one. Only say an agent exists once the tool says it was created."));
-  assert.ok(a.includes("- When @architect's result arrives it ends with `Outcome:` lines written by the server, one per proposal. Report each as it says (live, waiting for a click, or discarded); never say a change needs approval or isn't live yet unless an Outcome line says so. With no Outcome line, say you don't know yet and point to the card."));
-  assert.ok(a.includes("leave the model empty (Auto) unless the user named one. Only say an agent exists once the tool says it was created."));
+  assert.ok(a.includes("- When @architect's result arrives it ends with `Outcome:` lines written by the server, one per proposal. Report each as it says (live, waiting for a click, or discarded); say a change needs approval or isn't live yet only when an Outcome line says so. With no Outcome line, say you don't know yet and point to the card."));
   assert.equal(a, buildLeadBrief({ body: "B", roster: [] }));
 });
 
 test("buildLeadBrief: the charter states what the user asked and does not decide the design; that is the Architect's call from its research", () => {
   const a = buildLeadBrief({ body: "B", roster: [] });
-  assert.ok(a.includes("The charter states what the user asked; it doesn't decide the design (scope, overlap, extend vs create); that's the Architect's call from its research, and it asks the user if needed."));
+  assert.ok(a.includes("The charter states what the user asked and leaves the design (scope, overlap, extend vs create) to the Architect, who asks the user if needed."));
   assert.ok(!a.includes("whose job looks close"), "which agents look close is itself a design judgement");
   const tpl = readFileSync(join(REAL_TEMPLATES, "manta", "agent.md"), "utf-8");
   assert.match(tpl, /charter states what the user asked/);
@@ -1593,12 +1599,12 @@ test("buildLeadBrief: a result carrying a question block is put to the user in o
   const line = a.split("\n").find((l) => l.includes(DECISION_MARKER));
   assert.ok(line, "a bullet about the question block");
   assert.ok(line.startsWith("- "));
-  assert.match(line, /ONE question call/);
-  assert.match(line, /all the questions of that turn at once/);
+  assert.match(line, /one question call/);
+  assert.match(line, /all questions of that turn at once/);
   assert.match(line, /recommended option first/);
   assert.match(line, /Concern/);
   assert.match(line, /plainly/);
-  assert.match(line, /never answer it (on the user's behalf|for the user)/i);
+  assert.match(line, /don't answer on the user's behalf/i);
   assert.match(line, /continueJob: <jobId>/);
   assert.match(line, /same task/);
   assert.equal(a.split(DECISION_MARKER).length - 1, 1, "stated once");
@@ -2369,7 +2375,7 @@ test("leadBrief: a dangling routing line becomes a server-written Routing note i
     const a = await text();
     assert.ok(a.includes(NOTE("seo", "not_for", "pricing-copy")), a);
     assert.ok(a.indexOf("Routing note:") > a.indexOf("## Your team") && a.indexOf("Routing note:") < a.indexOf("## When to ask the user"), "inside the team section");
-    assert.ok(a.includes('- When a "Routing note" line in your team section says an agent\'s routing line mentions an agent that doesn\'t exist, tell the user in one line and offer to fix it: a small edit they dictate (`agent_change`), or a rework through @architect. Never change an agent until the user says so.'));
+    assert.ok(a.includes('- When a "Routing note" line says an agent\'s routing line mentions an agent that doesn\'t exist, tell the user in one line and offer to fix it (a small edit they dictate with `agent_change`, or a rework through @architect). Change an agent only when the user says so.'));
     assert.equal(a, await text(), "byte-stable");
     // the agent it points to now exists: the note is gone
     await mkdir(join(f.root, "pricing-copy"));
