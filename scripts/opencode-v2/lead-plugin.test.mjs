@@ -913,6 +913,11 @@ describe("research tools (research layer): every agent, the user's sources, pack
     const pm = await searchTool.execute({ source: "polymarket", query: "rain" }, CTX);
     assert.match(pm, /1\. Will it rain\? \| https:\/\/polymarket\.com\/event\/rain \| Yes 87\.2% \/ No 12\.8% \| change 1d \+3\.3 pts, 1m -10 pts \| 24h volume \$10300, volume \$15211, liquidity \$34156 \| ends 2026-12-09\n {3}price over 30 days: 2\.1% → 87\.5% \(low 2\.1%, high 93\.3%\)/);
 
+    serveJson(200, { ok: true, source: "youtube", status: "ok", results: [{ title: "A talk", url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ", channel: "A Channel", duration: "9:03", publishedText: "3 days ago", date: "2026-12-06", engagement: { views: 1200 }, engagementAsOf: "live" }] });
+    assert.match(await searchTool.execute({ source: "youtube", query: "talk" }, CTX), /1\. A talk \| https:\/\/www\.youtube\.com\/watch\?v=dQw4w9WgXcQ \| 1200 views \| A Channel \| 9:03 \| 2026-12-06 \(approximate: 3 days ago\)/);
+    serveJson(200, { ok: true, status: "empty", title: "Silent film", note: "This video has no captions, so there is no transcript to read" });
+    assert.equal(await fetchTool.execute({ url: "https://youtu.be/dQw4w9WgXcQ" }, CTX), 'Nothing to read in "Silent film": This video has no captions, so there is no transcript to read');
+
     serveJson(200, { ok: false, status: "blocked", error: "Reddit doesn't allow reading posts from here." });
     assert.equal(await searchTool.execute({ source: "reddit", query: "x" }, CTX), "Not searched — blocked: Reddit doesn't allow reading posts from here.");
     serveJson(200, { ok: false, status: "blocked", error: "Reddit doesn't allow reading posts from here." });

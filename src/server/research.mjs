@@ -32,6 +32,7 @@ import { statusOf, httpError } from "./research/status.mjs";
 import { fxLookup, statusParts, renderTweet } from "./research/fxtwitter.mjs";
 import { collapse, htmlText } from "./research/sources/util.mjs";
 import { createBuiltinSources } from "./research/sources/index.mjs";
+import { youtubeVideoId } from "./research/sources/youtube.mjs";
 import { runCommandSource, runUrlSource, queryRefusal } from "./research/extra.mjs";
 import { createSkillsFinder } from "./research/skillsCli.mjs";
 import { createOutsideCheck } from "./research/outsideQuery.mjs";
@@ -383,6 +384,17 @@ export function createResearchEngine({
       const refused = addressRefusal(url);
       if (refused) throw new ResearchError(refused);
       await assertOutside(b.child, "research_fetch", { url });
+      const videoId = youtubeVideoId(url);
+      if (videoId) {
+        // a YouTube video: its transcript (InnerTube), stored as a source with a [mm:ss] marker at least every 30 seconds
+        const row = (await sourceList()).find((r) => r.id === "youtube");
+        if (row && row.enabled === false) throw new ResearchError(OFF("youtube"));
+        const video = await builtinSources.get("youtube").transcript(videoId);
+        if (video.empty) return { ok: true, status: "empty", title: video.title, note: "This video has no captions, so there is no transcript to read" };
+        const head = [video.title ?? "(untitled video)", `https://www.youtube.com/watch?v=${videoId}`, video.channel ? `Channel: ${video.channel}` : null, video.date ? `Published: ${video.date}` : null, `Transcript language: ${video.language}`].filter(Boolean).join("\n");
+        const stored = await storeSource(b.child, { url, finalUrl: `https://www.youtube.com/watch?v=${videoId}`, title: video.title, text: `${head}\n\n${video.text}` });
+        return { ok: true, ...windowed(stored) };
+      }
       const post = canonicalPost(url);
       let rec;
       if (post.error) throw new ResearchError(post.error);

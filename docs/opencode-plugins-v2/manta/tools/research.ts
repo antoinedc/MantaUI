@@ -59,7 +59,9 @@ function searchText(res: any): string {
     if (r.stars !== undefined) bits.push(`${r.stars} stars`, `pushed ${r.pushed || "unknown"}`, r.license ?? "no licence listed");
     if (r.item) bits.push(`discussion: ${r.item}`);
     if (r.authors?.length) bits.push(r.authors.join(", "));
-    if (r.date) bits.push(r.date);
+    if (r.channel) bits.push(r.channel);
+    if (r.duration) bits.push(r.duration);
+    if (r.date) bits.push(r.publishedText ? `${r.date} (approximate: ${r.publishedText})` : r.date);
     if (r.sourceId) bits.push(`stored as ${r.sourceId}`);
     const extra = r.summary ?? r.snippet ?? r.description;
     return `${i + 1}. ${bits.join(" | ")}${extra ? `\n   ${extra}` : ""}`;
@@ -146,7 +148,7 @@ export const tools: ToolDef[] = [
       "Read one public web page, PDF or GitHub file (Manta and its agents only: in a task, in a chat Manta leads, or in an agent's own conversation). The address is checked first: it must carry no confidential or project-specific material, not even in its path.",
       "A PDF (a paper) is read as text, up to 10 MiB; a scanned PDF with no text layer is refused. A github.com .../blob/... address is read as the raw file.",
       "The server stores the text and gives you a sourceId; quote only from sources you fetched.",
-      "Reddit and X posts must be post addresses (/r/<sub>/comments/<id>… or /<user>/status/<id>).",
+      "An X post address (/<user>/status/<id>) is read with its counts. A YouTube address (watch?v=, youtu.be/, shorts/) gives the video's transcript with [mm:ss] markers. Reddit can't be read from here: research_search with source reddit returns each post's text.",
       "Returns the first 40 000 characters; read on with research_read.",
     ].join(" "),
     input: input({ url: str("The page's https address.") }),
@@ -157,6 +159,7 @@ export const tools: ToolDef[] = [
       } catch (e: any) {
         return `Not fetched: ${e?.message ?? e}`;
       }
+      if (res?.ok === true && res.status === "empty") return `Nothing to read${res.title ? ` in "${res.title}"` : ""}: ${res.note ?? "it has no text"}`; // e.g. a video with no captions
       return res?.ok === true ? sourceText(res) : `Not fetched${res?.status ? ` — ${res.status}` : ""}: ${res?.error ?? "the page was refused"}`;
     },
   },

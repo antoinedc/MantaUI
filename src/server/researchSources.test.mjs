@@ -45,7 +45,7 @@ async function fixture({ architect = { found: false }, secrets = [{ key: "YC_TOK
   return w;
 }
 const ids = (r) => r.sources.map((s) => s.id);
-const DEFAULT_IDS = ["web", "github", "packages", "stackoverflow", "hn", "reddit", "arxiv", "x", "polymarket"];
+const DEFAULT_IDS = ["web", "github", "packages", "stackoverflow", "hn", "reddit", "arxiv", "x", "polymarket", "youtube"];
 const stored = async (w) => JSON.parse(await readFile(w.file, "utf-8"));
 
 test("AC-1.3: a fresh box lists the defaults in the default order, enabled, none private, no user sources", async () => {
@@ -212,7 +212,7 @@ test("FR-011: a built-in missing from an existing file is added enabled at its d
   try {
     await writeFile(w.file, JSON.stringify({ version: 1, migration: { architect: "done" }, sources: [{ id: "mine", kind: "command", enabled: true, private: true, name: "Mine", description: "d", command: ["x", "{query}"] }, { id: "web", kind: "builtin", enabled: false }, { id: "github", kind: "builtin", enabled: true }, { id: "hn", kind: "builtin", enabled: true }] }));
     const r = await w.store.list();
-    assert.deepEqual(ids(r), ["mine", "web", "github", "packages", "stackoverflow", "hn", "reddit", "arxiv", "x", "polymarket"]);
+    assert.deepEqual(ids(r), ["mine", "web", "github", "packages", "stackoverflow", "hn", "reddit", "arxiv", "x", "polymarket", "youtube"]);
     assert.equal(r.sources.find((s) => s.id === "web").enabled, false, "what the user turned off stays off");
     assert.equal(r.sources.find((s) => s.id === "packages").enabled, true);
   } finally {
@@ -243,7 +243,7 @@ test("AC-1.5/1.6: turning a source off is stored; `rows()` carries the flag; web
     const all = await w.store.rows();
     assert.equal(all.find((s) => s.id === "web").enabled, false);
     assert.equal(await w.store.webEnabled(), false);
-    assert.deepEqual((await w.store.enabledRows()).map((s) => s.id), ["github", "packages", "stackoverflow", "reddit", "arxiv", "x", "polymarket"]);
+    assert.deepEqual((await w.store.enabledRows()).map((s) => s.id), ["github", "packages", "stackoverflow", "reddit", "arxiv", "x", "polymarket", "youtube"]);
   } finally {
     await w.cleanup();
   }

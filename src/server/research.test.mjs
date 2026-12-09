@@ -14,6 +14,7 @@ import { parseExaResponse, parseExaText, canonicalPost, isAntibotPage, isReadabl
 import { queryRefusal, redact, searchDirs } from "./research/extra.mjs";
 import { createResearchLibrary } from "./researchLibrary.mjs";
 import { parseRedditEngagement } from "./research/sources/reddit.mjs";
+import { youtubeVideoId, parseTranscript, formatTranscript, pickTrack, captionUrl, relativeInstant, INNERTUBE } from "./research/sources/youtube.mjs";
 import { DEFAULT_ORDER, BUILTIN_SOURCES } from "../shared/researchSources.mjs";
 
 // the research sources store's rows, as `researchSources.rows()` gives them: the user's sources first, then the built-ins in order
@@ -299,7 +300,7 @@ test("research_search hn and arxiv: compact results; web is not a source; an unk
     assert.equal(ax.results[0].url, "https://arxiv.org/abs/2602.12670v1");
     assert.ok(ax.results[0].summary.length <= 300);
     assert.match((await f.engine.search(call({ source: "web", query: "q" }))).error, /websearch/);
-    assert.match((await f.engine.search(call({ source: "nope", query: "q" }))).error, /Available: bookface, github, packages, stackoverflow, hn, reddit, arxiv, x, polymarket, skills$/);
+    assert.match((await f.engine.search(call({ source: "nope", query: "q" }))).error, /Available: bookface, github, packages, stackoverflow, hn, reddit, arxiv, x, polymarket, youtube, skills$/);
     assert.match((await f.engine.search(call({ source: "hn", query: "-x" }))).error, /dash/);
     assert.match((await f.engine.search(call({ source: "hn", query: "x".repeat(201) }))).error, /1 to 200/);
     assert.match((await f.engine.search(call({ source: "hn", query: "" }))).error, /1 to 200/);
@@ -896,7 +897,7 @@ test("AC-1.5 / FR-007: a source that is turned off is refused with its sentence 
     assert.equal((await f.engine.search(call({ source: "hn", query: "agents" }))).error, 'The source "hn" is turned off in Settings → Research sources');
     assert.equal((await f.engine.search(call({ source: "web", query: "agents" }))).error, 'The source "web" is turned off in Settings → Research sources');
     const unknown = await f.engine.search(call({ source: "nope", query: "agents" }));
-    assert.equal(unknown.error, 'Unknown source "nope". Available: github, packages, stackoverflow, reddit, arxiv, x, polymarket');
+    assert.equal(unknown.error, 'Unknown source "nope". Available: github, packages, stackoverflow, reddit, arxiv, x, polymarket, youtube');
     assert.equal(ran, 0);
     assert.equal(f.calls.length, 0);
   } finally {
@@ -904,7 +905,7 @@ test("AC-1.5 / FR-007: a source that is turned off is refused with its sentence 
   }
   const g = await fixture({ architect: true });
   try {
-    assert.equal((await g.engine.search(call({ source: "nope", query: "q" }))).error, "Unknown source \"nope\". Available: github, packages, stackoverflow, hn, reddit, arxiv, x, polymarket, skills");
+    assert.equal((await g.engine.search(call({ source: "nope", query: "q" }))).error, "Unknown source \"nope\". Available: github, packages, stackoverflow, hn, reddit, arxiv, x, polymarket, youtube, skills");
     assert.equal((await g.engine.search(call({ source: "web", query: "q" }))).error, "Use the built-in websearch for the web");
   } finally {
     await g.cleanup();
@@ -990,7 +991,7 @@ test("the skills source refuses a query that starts with a dash before anything 
     assert.equal(runs.length, 0);
     assert.deepEqual(await f.engine.searchesOf("ses_child"), []);
     const unknown = await f.engine.search(call({ source: "nope", query: "q" }));
-    assert.match(unknown.error, /Available: github, packages, stackoverflow, hn, reddit, arxiv, x, polymarket, skills$/);
+    assert.match(unknown.error, /Available: github, packages, stackoverflow, hn, reddit, arxiv, x, polymarket, youtube, skills$/);
   } finally {
     await f.cleanup();
   }
@@ -1002,7 +1003,7 @@ test("a specialist that isn't the Architect has no skills source: unknown, nothi
   try {
     const r = await f.engine.search(call({ source: "skills", query: "landing pages" }));
     assert.equal(r.ok, false);
-    assert.match(r.error, /Unknown source "skills"\. Available: github, packages, stackoverflow, hn, reddit, arxiv, x, polymarket$/);
+    assert.match(r.error, /Unknown source "skills"\. Available: github, packages, stackoverflow, hn, reddit, arxiv, x, polymarket, youtube$/);
     assert.equal(runs.length, 0);
   } finally {
     await f.cleanup();
@@ -1145,7 +1146,8 @@ test("throttles: arXiv is one request per 3 s and GitHub ten per minute, box-wid
   try {
     assert.equal((await f.engine.search(call({ source: "arxiv", query: "q" }))).ok, true);
     assert.equal((await f.engine.search(call({ source: "github", query: "q" }))).ok, true);
-    const byOpts = Object.fromEntries(made.map((m) => [`${m.opts.limit}/${m.opts.interval}`, m]));
+    // the first made with a given limit is the one asked about (YouTube's search is also 10 / min: it is made after GitHub's)
+    const byOpts = Object.fromEntries([...made].reverse().map((m) => [`${m.opts.limit}/${m.opts.interval}`, m]));
     assert.ok(byOpts["1/3000"], "arxiv: 1 request / 3 s");
     assert.ok(byOpts["10/60000"], "github: 10 / min");
     assert.equal(byOpts["1/3000"].opts.strict, true);
@@ -2162,4 +2164,198 @@ test("polymarket: an event with many brackets shows its three busiest markets on
   } finally {
     await f.cleanup();
   }
+});
+
+// ---- research upgrade, step 6: YouTube search and transcripts ----
+
+// real InnerTube answers recorded 2026-12-09 from this box: a search (5 videos kept), the ANDROID player answer of a captioned video (3 tracks kept),
+// its timed-text file, and the bot wall every other video got that day
+const yt = (name) => readFileSync(new URL(`./fixtures/research/${name}`, import.meta.url), "utf-8");
+const YT_SEARCH = yt("youtube-search-2026-12-09.json");
+const YT_PLAYER = JSON.parse(yt("youtube-player-dQw4w9WgXcQ-2026-12-09.json"));
+const YT_TIMEDTEXT = yt("youtube-timedtext-dQw4w9WgXcQ-2026-12-09.xml");
+const YT_BLOCKED = yt("youtube-player-blocked-2026-12-09.json");
+const YT_NOW = Date.UTC(2026, 11, 9, 13, 0, 0);
+const YT_CAPTIONS = YT_PLAYER.captions.playerCaptionsTracklistRenderer.captionTracks;
+const ytJson = (text) => reply(200, { "content-type": "application/json" }, text);
+const ytRoutes = (over = {}) => ({ [INNERTUBE.searchUrl]: ytJson(YT_SEARCH), [INNERTUBE.playerUrl]: ytJson(JSON.stringify(YT_PLAYER)), [YT_CAPTIONS[0].baseUrl]: reply(200, { "content-type": "text/xml" }, YT_TIMEDTEXT), ...over });
+
+test("youtube search: title, channel, views, duration and the relative date as an approximate one; only the checked query goes out, from the WEB client; non-video shelves are skipped", async () => {
+  const f = await fixture({ now: () => YT_NOW, routes: ytRoutes() });
+  try {
+    const r = await f.engine.search(call({ source: "youtube", query: "coding agent prompts" }));
+    assert.equal(r.ok, true, r.error);
+    assert.equal(r.status, "ok");
+    assert.equal(r.results.length, 5);
+    assert.deepEqual(r.results[0], { title: "How to Use AI Coding Agents Effectively: 6 Prompts to Copy", url: "https://www.youtube.com/watch?v=J6bordGHpPc", channel: "Hot Weights", duration: "9:03", publishedText: "1 day ago", date: "2026-12-08", engagement: { views: 14 }, engagementAsOf: "live" });
+    assert.equal(r.results[2].engagement.views, 36111);
+    assert.equal(r.results[3].duration, "1:22:31");
+    assert.equal(r.results[4].date, "2026-12-09", "13 hours ago");
+    assert.match(r.note, /Dates are approximate/);
+    const [call0] = f.calls;
+    assert.deepEqual([call0.url, call0.method], [INNERTUBE.searchUrl, "POST"]);
+    assert.deepEqual(JSON.parse(call0.body), { context: { client: INNERTUBE.web }, query: "coding agent prompts" }, "the body is the client constant and the checked query, nothing else");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("youtube search with days: YouTube's own upload-date filter nearest to the window; a window between its buckets is cut here on the approximate date, and says so", async () => {
+  const f = await fixture({ now: () => YT_NOW, routes: ytRoutes() });
+  try {
+    const sent = () => JSON.parse(f.calls.at(-1).body).params;
+    const week = await f.engine.search(call({ source: "youtube", query: "q1", days: 7 }));
+    assert.equal(sent(), "EgIIAw==");
+    assert.deepEqual(week.window, { days: 7, applied: "provider" });
+    assert.equal(week.results.length, 5);
+    const day = await f.engine.search(call({ source: "youtube", query: "q2", days: 1 }));
+    assert.equal(sent(), "EgIIAg==");
+    assert.equal(day.window.applied, "provider");
+    const three = await f.engine.search(call({ source: "youtube", query: "q3", days: 3 }));
+    assert.equal(sent(), "EgIIAw==", "the week bucket, then cut to 3 days here");
+    assert.deepEqual(three.window, { days: 3, applied: "filtered" });
+    assert.deepEqual(three.results.map((x) => x.date), ["2026-12-08", "2026-12-07", "2026-12-07", "2026-12-09"].filter((d) => d >= "2026-12-06"));
+    assert.equal(three.results.some((x) => x.publishedText === "5 days ago"), false);
+    const month = await f.engine.search(call({ source: "youtube", query: "q4", days: 20 }));
+    assert.equal(sent(), "EgIIBA==");
+    assert.equal(month.window.applied, "filtered");
+    const year = await f.engine.search(call({ source: "youtube", query: "q5", days: 365 }));
+    assert.equal(sent(), "EgIIBQ==");
+    assert.equal(year.window.applied, "provider");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("youtube search: a refusal, a limit, an unreadable answer and no hits are told apart", async () => {
+  const f = await fixture({ routes: { "*": (req) => ({ blocked: reply(403, {}, "no"), limited: reply(429, {}, "slow"), garbage: ytJson("{}"), nothing: ytJson(JSON.stringify({ contents: { twoColumnSearchResultsRenderer: { primaryContents: { sectionListRenderer: { contents: [{ itemSectionRenderer: { contents: [] } }] } } } } })) })[JSON.parse(req.body).query] } });
+  try {
+    const ask = (query) => f.engine.search(call({ source: "youtube", query }));
+    assert.equal((await ask("blocked")).status, "blocked");
+    assert.equal((await ask("limited")).status, "rate-limited");
+    assert.equal((await ask("garbage")).status, "failed");
+    const nothing = await ask("nothing");
+    assert.deepEqual([nothing.ok, nothing.status, nothing.results], [true, "empty", []]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("youtube transcript: research_fetch of a watch, youtu.be or shorts address reads the manual English track through the ANDROID client, stores it with a [mm:ss] marker at least every 30 s, and a quote from it passes the library's check", async () => {
+  const f = await fixture({ routes: ytRoutes() });
+  try {
+    const r = await f.engine.fetch(call({ url: "https://youtu.be/dQw4w9WgXcQ?si=abc" }));
+    assert.equal(r.ok, true, r.error);
+    assert.equal(r.title, "Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster)");
+    const player = f.calls[0];
+    assert.deepEqual(JSON.parse(player.body), { context: { client: INNERTUBE.android }, videoId: "dQw4w9WgXcQ" });
+    assert.equal(player.headers["User-Agent"], INNERTUBE.androidUserAgent);
+    assert.equal(f.calls[1].url, YT_CAPTIONS[0].baseUrl, "the manual English track, address untouched (it is signed)");
+    const [head, body] = r.text.split("\n\n");
+    assert.equal(head, "Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster)\nhttps://www.youtube.com/watch?v=dQw4w9WgXcQ\nChannel: Rick Astley\nTranscript language: English");
+    const lines = body.split("\n");
+    assert.match(lines[0], /^\[0:01\] \[♪♪♪\] ♪ We're no strangers to love ♪ ♪ You know the rules and so do I ♪/);
+    assert.match(lines[1], /^\[0:35\] ♪ I just wanna tell you how I'm feeling ♪/, "a new marker after 30 seconds");
+    for (let i = 1; i < lines.length; i++) assert.ok(Number(/^\[(\d+):(\d\d)\]/.exec(lines[i])[1]) * 60 + Number(/^\[(\d+):(\d\d)\]/.exec(lines[i])[2]) - Number(/^\[(\d+):(\d\d)\]/.exec(lines[i - 1])[1]) * 60 - Number(/^\[(\d+):(\d\d)\]/.exec(lines[i - 1])[2]) >= 30);
+    const stored = await f.engine.getSource("ses_child", r.sourceId);
+    assert.equal(stored.finalUrl, "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+
+    const library = createResearchLibrary({ root: join(f.base, "library"), bind: async (b) => ({ childSessionID: b.sessionID, project: "p", agent: "market" }), getSource: f.engine.getSource, log: { warn() {} } });
+    const saved = await library.save({ ...call(), topic: "Never gonna", summary: "A song.", findings: [{ claim: "The refrain", sourceId: r.sourceId, quote: "Never gonna give you up" }], shelfLifeDays: 30, shelfLifeWhy: "Songs don't change.", shelfLifeVerified: false, scope: "global" });
+    assert.equal(saved.ok, true, JSON.stringify(saved));
+
+    for (const url of ["https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=30s", "https://m.youtube.com/shorts/dQw4w9WgXcQ"]) assert.equal((await f.engine.fetch(call({ url }))).ok, true, url);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("youtube transcript: the bot wall is `blocked` and stores nothing; a video with no captions is `empty`; an empty caption file is `blocked`; a caption address that isn't YouTube's is never requested; a video that can't be played fails", async () => {
+  const noCaptions = JSON.stringify({ playabilityStatus: { status: "OK" }, videoDetails: { title: "Silent film", author: "Someone" } });
+  const evil = JSON.stringify({ ...YT_PLAYER, captions: { playerCaptionsTracklistRenderer: { captionTracks: [{ baseUrl: "https://evil.example.com/api/timedtext?v=x", languageCode: "en", name: { runs: [{ text: "English" }] } }] } } });
+  const private_ = JSON.stringify({ playabilityStatus: { status: "UNPLAYABLE", reason: "Private video" } });
+  const byVideo = { loginonlyxx: JSON.stringify({ playabilityStatus: { status: "LOGIN_REQUIRED" } }), blockedxxxx: YT_BLOCKED, nocaptions1: noCaptions, evilcapxxxx: evil, privatexxxx: private_, emptyfilexx: JSON.stringify(YT_PLAYER) };
+  const f = await fixture({ routes: { [INNERTUBE.playerUrl]: (req) => ytJson(byVideo[JSON.parse(req.body).videoId]), [YT_CAPTIONS[0].baseUrl]: reply(200, { "content-type": "text/xml" }, "") } });
+  try {
+    const get = (id) => f.engine.fetch(call({ url: `https://www.youtube.com/watch?v=${id}` }));
+    const blocked = await get("blockedxxxx");
+    assert.deepEqual([blocked.ok, blocked.status], [false, "blocked"]);
+    assert.match(blocked.error, /sign in to confirm it isn't a bot/);
+    assert.equal((await get("loginonlyxx")).status, "blocked", "LOGIN_REQUIRED alone is the wall too");
+    const none = await get("nocaptions1");
+    assert.deepEqual([none.ok, none.status, none.title], [true, "empty", "Silent film"]);
+    assert.match(none.note, /no captions/);
+    assert.equal(none.sourceId, undefined);
+    const emptyFile = await get("emptyfilexx");
+    assert.deepEqual([emptyFile.ok, emptyFile.status], [false, "blocked"]);
+    assert.match(emptyFile.error, /empty caption file/);
+    const bad = await get("evilcapxxxx");
+    assert.deepEqual([bad.ok, bad.status], [false, "failed"]);
+    assert.equal(f.calls.some((c) => c.url.includes("evil.example.com")), false);
+    const gone = await get("privatexxxx");
+    assert.deepEqual([gone.ok, gone.status], [false, "failed"]);
+    assert.match(gone.error, /can't be played \(Private video\)/);
+    await assert.rejects(readdir(f.root), /ENOENT/, "nothing was stored for any of them");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("youtube: a source switched off in Settings refuses its transcripts too; the throttles are box-wide (10 searches and 20 player calls a minute) and a long queue is refused", async () => {
+  const off = await fixture({ disabled: ["youtube"], routes: ytRoutes() });
+  try {
+    const r = await off.engine.fetch(call({ url: "https://youtu.be/dQw4w9WgXcQ" }));
+    assert.deepEqual([r.ok, r.status], [false, "refused"]);
+    assert.match(r.error, /"youtube" is turned off/);
+    assert.equal(off.calls.length, 0);
+  } finally {
+    await off.cleanup();
+  }
+  const made = [];
+  const makeThrottle = (opts) => (fn) => {
+    const t = (...args) => fn(...args);
+    t.queueSize = 0;
+    made.push({ opts, t });
+    return t;
+  };
+  const f = await fixture({ engineExtra: { makeThrottle }, routes: ytRoutes() });
+  try {
+    const byOpts = Object.fromEntries(made.map((m) => [`${m.opts.limit}/${m.opts.interval}`, m]));
+    assert.ok(byOpts["10/60000"] && byOpts["20/60000"]);
+    byOpts["10/60000"].t.queueSize = 5;
+    byOpts["20/60000"].t.queueSize = 5;
+    const search = await f.engine.search(call({ source: "youtube", query: "q" }));
+    assert.deepEqual([search.ok, search.status], [false, "rate-limited"]);
+    const fetched = await f.engine.fetch(call({ url: "https://youtu.be/dQw4w9WgXcQ" }));
+    assert.deepEqual([fetched.ok, fetched.status], [false, "rate-limited"]);
+    assert.equal(f.calls.length, 0);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("youtube helpers: addresses, relative dates, the transcript parser and marker format, track choice", () => {
+  assert.equal(youtubeVideoId("https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=x"), "dQw4w9WgXcQ");
+  assert.equal(youtubeVideoId("https://youtu.be/dQw4w9WgXcQ"), "dQw4w9WgXcQ");
+  assert.equal(youtubeVideoId("https://www.youtube.com/shorts/dQw4w9WgXcQ"), "dQw4w9WgXcQ");
+  for (const bad of ["https://www.youtube.com/watch?v=short", "https://www.youtube.com/channel/UC1234567890", "https://evil.example.com/watch?v=dQw4w9WgXcQ", "https://www.youtube.com/watch", "ftp://youtu.be/dQw4w9WgXcQ", "nope"]) assert.equal(youtubeVideoId(bad), null, bad);
+  const t = Date.UTC(2026, 11, 9, 12);
+  assert.equal(relativeInstant("3 days ago", t), t - 3 * 86_400_000);
+  assert.equal(relativeInstant("Streamed 2 weeks ago", t), t - 14 * 86_400_000);
+  assert.equal(relativeInstant("13 hours ago", t), t - 13 * 3_600_000);
+  assert.equal(relativeInstant("Premiering soon", t), null);
+  const cues = parseTranscript(`<timedtext format="3"><body><p t="0" d="1000"><s>Tom &amp; Jerry</s> <s t="200">&#39;ok&#39;</s></p><p t="1000" d="10">  </p><p t="3725000" d="10">late</p></body></timedtext>`);
+  assert.deepEqual(cues, [{ at: 0, text: "Tom & Jerry 'ok'" }, { at: 3_725_000, text: "late" }]);
+  assert.equal(formatTranscript(cues), "[0:00] Tom & Jerry 'ok'\n[1:02:05] late");
+  assert.equal(formatTranscript([{ at: 0, text: "a" }, { at: 29_999, text: "b" }, { at: 30_000, text: "c" }]), "[0:00] a b\n[0:30] c");
+  const en = { languageCode: "en", name: { simpleText: "English" } };
+  const asr = { languageCode: "en", kind: "asr", name: { runs: [{ text: "English (auto-generated)" }] } };
+  const de = { languageCode: "de-DE", name: { simpleText: "German" } };
+  assert.deepEqual([pickTrack([de, asr, en]).track, pickTrack([de, asr, en]).language], [en, "English"]);
+  assert.deepEqual([pickTrack([de, asr]).track, pickTrack([de, asr]).language], [asr, "English (auto-generated)"]);
+  assert.deepEqual([pickTrack([de]).track, pickTrack([de]).language], [de, "German"]);
+  assert.equal(pickTrack([]), null);
+  assert.equal(captionUrl("https://www.youtube.com/api/timedtext?v=x&sig=a,b&fmt=srv3"), "https://www.youtube.com/api/timedtext?v=x&sig=a,b&fmt=srv3");
+  assert.equal(captionUrl("https://www.youtube.com/api/timedtext?v=x&sig=a,b"), "https://www.youtube.com/api/timedtext?v=x&sig=a,b&fmt=srv3");
+  for (const bad of ["https://evil.example.com/api/timedtext?v=x", "http://www.youtube.com/api/timedtext?v=x", "https://www.youtube.com/other?v=x", "garbage"]) assert.equal(captionUrl(bad), null, bad);
 });
