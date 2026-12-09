@@ -1,0 +1,480 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Fleet · Honest tracker counts — mockup</title>
+<!--
+  Mockup only (no app code). Fleet → Projects, with the per-project tracker line redesigned so the numbers say what is actually
+  happening. Tokens are copied from src/renderer/index.css (light + dark blocks, as in docs/screens/fleet/projects-overview.html);
+  sizes follow tailwind.config.js (title 17 / prose 15 / body 14 / label 13 / meta 12).
+  Everything marked "mock" in the script only shows a toast: no data is read or written.
+-->
+<style>
+:root{
+  --font-sans:"Inter Variable",Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --font-mono:"JetBrains Mono Variable","JetBrains Mono","SF Mono",Menlo,Consolas,monospace;
+  --r-xs:4px;--r-sm:6px;--r-md:8px;--r-lg:12px;--r-full:999px;
+  --need-edge-w:3px;--col-max:960px;
+  --shadow-sm:0 1px 2px rgb(0 0 0 / .4);
+  --note:#B0279E; /* mockup annotations only — not a product colour */
+}
+[data-theme="dark"]{
+  color-scheme:dark;
+  --canvas:#0B1020;--panel:#0F1526;--card:#151C33;--raised:#1C2440;--inset:#070B16;
+  --border-subtle:#222C49;--border:#33406B;--border-strong:#5E6C9B;
+  --tx1:#E3E8F2;--tx2:#BDC7DB;--tx3:#939FB8;--tx4:#6B7690;
+  --accent:#5A88FF;--accent-tx:#7BA0FF;--accent-solid:#5A88FF;--on-accent:#0B1020;
+  --ok:#3DD9A4;--warn:#FACC15;--danger:#FF6B7A;
+  --ok-bg:#3DD9A41f;--warn-bg:#FACC151f;--danger-bg:#FF6B7A1f;--accent-bg:#5A88FF1f;
+  --fill:rgba(255,255,255,.04);--fill-hover:rgba(255,255,255,.07);--fill-active:rgba(255,255,255,.10);
+  --note:#F07BE0;
+}
+[data-theme="light"]{
+  color-scheme:light;
+  --canvas:#FAF9F7;--panel:#F2F0EC;--card:#FFFFFF;--raised:#EAE7E1;--inset:#F5F3EF;
+  --border-subtle:#E8E4DD;--border:#DAD5CC;--border-strong:#857C6E;
+  --tx1:#33302B;--tx2:#48433C;--tx3:#665F55;--tx4:#8A8275;
+  --accent:#2E6BFF;--accent-tx:#1F55D6;--accent-solid:#1F55D6;--on-accent:#FFFFFF;
+  --ok:#0A7A53;--warn:#6E6200;--danger:#BE2F3C;
+  --ok-bg:#0A7A5314;--warn-bg:#6E620014;--danger-bg:#BE2F3C14;--accent-bg:#2E6BFF14;
+  --fill:rgba(26,24,21,.035);--fill-hover:rgba(26,24,21,.06);--fill-active:rgba(26,24,21,.09);
+  --shadow-sm:0 1px 2px rgb(26 24 21 / .06);
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--canvas);color:var(--tx1);font-family:var(--font-sans);-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;cursor:pointer}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:var(--r-xs)}
+.num{font-variant-numeric:tabular-nums}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+
+/* ---------- demo chrome (not the app) ---------- */
+.demo{position:sticky;top:0;z-index:20;display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;padding:8px 12px;background:var(--inset);border-bottom:1px solid var(--border);font-size:12px;color:var(--tx2)}
+.demo b{color:var(--tx1);font-weight:600}
+.demo .grp{display:inline-flex;align-items:center;gap:6px}
+.dseg{display:inline-flex;flex-wrap:wrap;background:var(--fill-active);border-radius:var(--r-sm);padding:2px}
+.dseg button{border:0;background:none;border-radius:var(--r-xs);padding:3px 9px;color:var(--tx3);font-size:12px;white-space:nowrap;min-height:24px}
+.dseg button[aria-pressed="true"]{background:var(--card);color:var(--tx1);font-weight:500;box-shadow:var(--shadow-sm)}
+
+/* ---------- app frame ---------- */
+.stage{padding:16px;background:var(--inset)}
+.app{margin:0 auto;background:var(--canvas);border:1px solid var(--border);width:1280px;max-width:100%;min-height:760px;container-type:inline-size;container-name:app}
+body[data-w="420"] .app{width:420px}
+.phead{height:44px;display:flex;align-items:center;gap:10px;padding:0 16px;border-bottom:1px solid var(--border)}
+.phead h1{margin:0;font-size:13px;font-weight:500}
+.phead .r{margin-left:auto;color:var(--tx2);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.seg{display:inline-flex;background:var(--fill-active);border-radius:var(--r-sm);padding:2px;font-size:12px}
+.seg button{border:0;background:none;border-radius:var(--r-xs);padding:3px 12px;color:var(--tx3);min-height:24px}
+.seg button[aria-pressed="true"]{background:var(--card);color:var(--tx1);font-weight:500;box-shadow:var(--shadow-sm)}
+.col{max-width:var(--col-max);margin:0 auto;padding:32px 24px 48px;container-type:inline-size;container-name:col}
+@container app (max-width:640px){.col{padding:24px 16px 40px}}
+
+/* ---------- status dots: the sidebar's vocabulary (SessionDot) ---------- */
+.dot{width:7px;height:7px;border-radius:50%;flex:none;display:inline-block}
+.dot.run{background:var(--accent);box-shadow:0 0 0 3px var(--accent-bg);animation:pulse 2s cubic-bezier(.4,0,.6,1) infinite}
+.dot.halted{background:transparent;border:1px solid var(--warn)}           /* waits on a clock, not on the user */
+.dot.ok{background:var(--ok)}
+.dot.idle{background:var(--warn)}
+.dot.default{background:var(--tx4)}
+.dot.att{background:var(--danger)}
+@keyframes pulse{50%{opacity:.5}}
+@media (prefers-reduced-motion:reduce){.dot.run,.sk{animation:none!important}}
+
+/* ---------- box-level budget line (NEW placement of the existing budget words) ---------- */
+.boxline{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px;padding:10px 14px;border-radius:var(--r-md);background:var(--warn-bg);margin:0 0 20px;font-size:13px;line-height:1.45;color:var(--tx1)}
+.boxline .dot{align-self:center;margin-right:2px;width:8px;height:8px}
+.boxline .lead{font-weight:600}
+.boxline .txt{flex:1 1 30ch;min-width:0}
+.boxline .link{font-size:12px;color:var(--accent-tx);text-decoration:underline;background:none;border:0;padding:0;min-height:24px}
+
+/* ---------- decisions card (existing) ---------- */
+.decisions{border:1px solid var(--border);border-left:var(--need-edge-w) solid var(--danger);border-radius:var(--r-md);background:var(--card);box-shadow:var(--shadow-sm);padding:14px 18px;margin-bottom:28px}
+.decisions h2{margin:0 0 10px;font-size:15px;font-weight:600}
+.decisions ul{list-style:none;margin:0;padding:0}
+.decisions li{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:center;padding:8px 0}
+.decisions li+li{border-top:1px solid var(--border-subtle)}
+.decisions .q{flex:1 1 18rem;min-width:0}
+.decisions .q b{display:block;font-size:14px;font-weight:500}
+.decisions .q span{font-size:12px;color:var(--tx2)}
+.golink{border:0;background:none;padding:0;color:var(--accent-tx);font-size:13px;font-weight:500;white-space:nowrap;min-height:28px}
+.golink:hover{text-decoration:underline}
+
+/* ---------- a project section (existing layout) ---------- */
+.proj{padding-top:20px}
+.proj+.proj,.decisions+.proj,.boxline+.proj{}
+.proj.rule{border-top:1px solid var(--border-subtle);margin-top:16px}
+.ph{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px}
+.ph h2{margin:0;font-size:17px;font-weight:600;letter-spacing:-.015em}
+.status{display:inline-flex;align-items:center;gap:6px;min-height:24px;font-size:13px;font-weight:500;white-space:nowrap}
+.status.waiting-you{background:var(--danger);color:var(--on-accent);border-radius:var(--r-xs);padding:2px 8px;font-size:12px;font-weight:600}
+[data-theme="dark"] .status.waiting-you{color:#0B1020}
+.upd{margin-left:auto;display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--tx3);white-space:nowrap}
+.ibtn{width:24px;height:24px;display:inline-grid;place-items:center;border:0;border-radius:var(--r-sm);background:none;color:var(--tx3)}
+.ibtn:hover{background:var(--fill-hover);color:var(--tx1)}
+.ibtn svg{width:13px;height:13px}
+.spin svg{animation:spin 1s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}
+.pbody{display:grid;grid-template-columns:1fr;gap:12px 48px}
+@container col (min-width:720px){.pbody{grid-template-columns:1fr 1fr}}
+.title{margin:12px 0 0;font-size:15px;font-weight:500;line-height:1.4;max-width:60ch;text-wrap:balance}
+.short{margin:4px 0 0;font-size:14px;line-height:1.55;color:var(--tx2);max-width:72ch;text-wrap:pretty}
+details.more{margin-top:4px}
+details.more>summary,.trk>summary{list-style:none;cursor:pointer}
+details>summary::-webkit-details-marker{display:none}
+details.more>summary{display:inline-flex;align-items:center;gap:4px;min-height:24px;font-size:12px;font-weight:500;color:var(--accent-tx)}
+.chev{width:10px;height:10px;flex:none;transition:transform .15s}
+details[open]>summary .chev{transform:rotate(90deg)}
+@media (prefers-reduced-motion:reduce){.chev{transition:none}}
+.morebox{margin-top:6px;border-radius:var(--r-md);background:var(--fill);padding:12px 16px}
+.morebox ul{margin:0;padding-left:18px;font-size:14px;line-height:1.5}
+
+/* ---------- side column: Working now (existing) ---------- */
+.side h3,.trkh{margin:0 0 4px;font-size:12px;font-weight:500;color:var(--tx3)}
+.side .wk{margin-top:12px}
+.agentrow{display:flex;gap:10px;align-items:flex-start;padding:10px 0}
+.agentrow+.agentrow{border-top:1px solid var(--border-subtle)}
+.av{width:22px;height:22px;border-radius:6px;display:inline-grid;place-items:center;font-size:11px;font-weight:600;flex:none;color:#fff;margin-top:1px}
+.aname{font-size:13px;font-weight:600;line-height:24px}
+.job{display:flex;align-items:flex-start;gap:4px 16px;flex-wrap:wrap}
+.job .t{flex:1 1 12rem;min-width:0;font-size:13px;line-height:1.4;padding:5px 0}
+.job .t small{display:block;font-size:12px;color:var(--tx3);margin-top:1px}
+.job .m{display:inline-flex;align-items:center;gap:8px;font-size:12px;color:var(--tx3);padding-top:4px}
+.none{margin:0;font-size:13px;line-height:1.45;color:var(--tx3)}
+
+/* ---------- the tracker block (CHANGED) ---------- */
+.trkwrap{margin-top:16px}
+.trk>summary{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;min-height:28px;padding:2px 6px;margin:0 -6px;border-radius:var(--r-sm);font-size:13px;line-height:1.4;color:var(--tx2)}
+.trk>summary:hover{background:var(--fill-hover)}
+.cnt{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.cnt b{font-weight:600;color:var(--tx1);font-variant-numeric:tabular-nums}
+.cnt.nothing{color:var(--tx2)}
+.trk>summary .chev{color:var(--tx3);margin-left:-4px}
+.trk>summary .cnt:last-of-type{}
+.cnt .dot{margin-right:-1px}
+.trkbox{margin-top:6px;border-radius:var(--r-md);background:var(--fill);padding:4px 14px}
+.trow{display:grid;grid-template-columns:12px minmax(0,1fr);gap:2px 10px;padding:9px 0;align-items:start;font-size:13px;line-height:1.45}
+.trow+.trow{border-top:1px solid var(--border-subtle)}
+.trow .dot{margin-top:6px}
+.trow .k{font-weight:600;color:var(--tx1);white-space:nowrap}
+.trow .k .n{font-variant-numeric:tabular-nums}
+.trow .v{color:var(--tx2);text-wrap:pretty}
+.trow .v .ids{display:block;margin-top:2px;font-size:12px;color:var(--tx3);font-variant-numeric:tabular-nums}
+.trow .v .who{color:var(--tx1)}
+.trow .v{grid-column:2}
+.trknone{margin:0;font-size:13px;color:var(--tx3);display:flex;align-items:center;gap:8px}
+
+/* ---------- Quiet (existing) ---------- */
+.quiet{margin-top:40px}
+.quiet h2{margin:0 0 8px;font-size:14px;font-weight:600}
+.quiet ul{list-style:none;margin:0;padding:0;border-top:1px solid var(--border-subtle)}
+.quiet li{display:grid;grid-template-columns:minmax(0,1fr);gap:2px 16px;padding:10px 0;border-bottom:1px solid var(--border-subtle)}
+@container col (min-width:560px){.quiet li{grid-template-columns:180px minmax(0,1fr) auto;align-items:baseline}}
+.quiet .nm{font-size:14px;font-weight:600}
+.quiet .tx{font-size:13px;color:var(--tx2)}
+.quiet .tx small{display:block;font-size:12px;color:var(--tx3);margin-top:2px}
+.quiet .ag{font-size:12px;color:var(--tx3);white-space:nowrap}
+
+/* ---------- loading skeleton (existing Fleet Skeleton) ---------- */
+.sk{display:block;height:12px;border-radius:var(--r-xs);background:var(--fill-active);animation:pulse 2s ease-in-out infinite}
+.skg{padding:20px 0}
+.skg+.skg{border-top:1px solid var(--border-subtle)}
+
+/* ---------- annotations (mockup only) ---------- */
+.note{display:none;font:600 10px/1 var(--font-sans);letter-spacing:.04em;color:var(--note);border:1px solid var(--note);border-radius:var(--r-full);padding:3px 6px;white-space:nowrap;vertical-align:middle}
+body[data-notes="on"] .note{display:inline-block}
+.was{display:none;margin-top:4px;font-size:12px;color:var(--note)}
+.was s{color:var(--tx3)}
+body[data-notes="on"] .was{display:block}
+.notes{display:none;max-width:var(--col-max);margin:16px auto 0;padding:14px 18px;border:1px dashed var(--note);border-radius:var(--r-md);font-size:13px;line-height:1.5;color:var(--tx2);background:var(--canvas)}
+body[data-notes="on"] .notes{display:block}
+.notes h2{margin:0 0 6px;font-size:13px;color:var(--note)}
+.notes ol{margin:0;padding-left:20px}
+.notes li{margin:3px 0}
+.toast{position:fixed;left:50%;bottom:20px;translate:-50% 0;background:var(--tx1);color:var(--canvas);padding:8px 14px;border-radius:var(--r-sm);font-size:13px;opacity:0;transition:opacity .15s;pointer-events:none;z-index:30}
+.toast.on{opacity:1}
+</style>
+</head>
+<body data-w="1280" data-notes="on">
+
+<div class="demo" role="region" aria-label="Mockup controls (not part of the app)">
+  <b>Fleet · honest tracker counts</b>
+  <span class="grp">State <span class="dseg" data-k="state">
+    <button data-v="normal">Normal</button>
+    <button data-v="paused">Paused by the budget</button>
+    <button data-v="clear">All clear</button>
+    <button data-v="loading">Loading</button>
+    <button data-v="unread">Tracker unreadable</button>
+  </span></span>
+  <span class="grp">Width <span class="dseg" data-k="w"><button data-v="1280">Desktop 1280</button><button data-v="420">Narrow 420</button></span></span>
+  <span class="grp">Theme <span class="dseg" data-k="theme"><button data-v="light">Light</button><button data-v="dark">Dark</button></span></span>
+  <span class="grp">Tracker details <span class="dseg" data-k="open"><button data-v="closed">Closed</button><button data-v="open">All open</button></span></span>
+  <span class="grp">Notes <span class="dseg" data-k="notes"><button data-v="on">On</button><button data-v="off">Off</button></span></span>
+</div>
+
+<div class="stage">
+  <div class="app">
+    <header class="phead">
+      <h1>Fleet</h1>
+      <span class="seg" role="group" aria-label="Group by">
+        <button aria-pressed="true">Projects</button>
+        <button aria-pressed="false" data-mock="The Agents view isn’t part of this mockup">Agents</button>
+      </span>
+      <span class="r" id="headr"></span>
+    </header>
+    <main class="col" id="col" aria-live="polite"></main>
+  </div>
+  <section class="notes" aria-label="Design notes (mockup only)">
+    <h2>What changed (notes are not part of the app)</h2>
+    <ol>
+      <li><b>Changed · tracker line.</b> “In the tracker: N in progress · M to do” becomes one line of what is true now: <i>running</i> (blue pulsing dot, the sidebar’s), <i>waiting</i> (the hollow ring the sidebar uses for “waits on a clock”), <i>Manta’s step</i> (named by the project’s own marker, e.g. “ready to ship”), <i>no next step</i>, <i>to do</i>. Zeros are hidden, except “Nothing running” when items are open: that zero is the fact the old line hid.</li>
+      <li><b>Changed · the line opens.</b> The line is the summary of a native <code>&lt;details&gt;</code>; open, it gives one plain sentence per state (why it waits, until when, who acts). Item numbers are listed only for “no next step”, at most four then “and N more”. No new screen, no list that grows.</li>
+      <li><b>New · one budget line for the whole box.</b> When background work is paused, the reason and resume time are said once at the top, with the existing words and the existing “Background work settings” link. Rows only say “waiting”; their open details say “until 11:00” without repeating why.</li>
+      <li><b>Changed · project status.</b> “In progress” (pulsing) only while a task really runs. A project whose open items are all waiting shows “Waiting to start” with the hollow ring. “Waiting on you” is unchanged and still wins.</li>
+      <li><b>Changed · Working now when nothing runs.</b> “Nobody is working on X right now” adds “— background work is paused until 11:00” when that is the reason.</li>
+      <li><b>Reused · “For #14”.</b> A running task tied to an item names it, as the Agents view rows already do, so “2 running” can be matched to the tasks beside it.</li>
+      <li><b>Not in Needs you on purpose.</b> “No next step” says Manta sorts these and nothing is needed from you; only items held for your OK reach Needs you, as today.</li>
+      <li><b>New · “Nothing open in the tracker”.</b> A project section whose tracker has nothing open says so, so an empty line can’t be mistaken for a failed read. Quiet rows stay silent about it.</li>
+      <li><b>Changed · tracker unreadable.</b> Today the line silently disappears. Now one line at the top says the counts are left out; rows show nothing (never a zero).</li>
+    </ol>
+  </section>
+</div>
+<div class="toast" id="toast" role="status"></div>
+
+<template id="i-refresh"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg></template>
+<template id="i-open"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg></template>
+
+<script>
+/* ============================== mock data (measured 2026-12-09 for "paused") ============================== */
+const AGENTS = { dev:{name:"Dev",c:"#2F7FD8"}, seo:{name:"SEO",c:"#0E9F6E"}, arch:{name:"Architect",c:"#7C5CD6"} };
+const RESUME = "11:00";
+// a project: tracker counts are facts the box would give per project; `manta` = items in a step only Manta takes, keyed by the project's own marker
+const STATES = {
+  paused: {
+    head: "3 active projects · nothing running",
+    budget: true,
+    decisions: [{ q: "Sign in with Apple needs a key from you", sub: "Manta · 2 hours ago · Envie" }],
+    projects: [
+      { slug:"mantaui", name:"MantaUI", updated:"Updated 6 minutes ago",
+        title:"Two of the three tracker fixes are merged",
+        short:"The sorter retry and the agent hand-off for background tasks are in. Cleaning up old launch records is waiting for its checks.",
+        more:["#1866 and #1867 merged this morning","#1868 re-running after a duplicated test block was moved into a helper","The tracker fix itself (#1869) is waiting for its checks"],
+        t:{ running:0, waiting:2, waitingReason:"budget", waitingMarks:[[1,"needs spec"]], manta:[[3,"ready to ship"]], nonext:1, nonextIds:["#11"], todo:3 },
+        working:[] },
+      { slug:"envie", name:"Envie", updated:"Updated 22 minutes ago", decision:{ q:"Sign in with Apple needs a key from you", sub:"Manta is waiting for your OK · 2h ago" },
+        title:"Signup works end to end; Apple sign-in waits on a key",
+        short:"Email signup and onboarding copy are done. Apple sign-in can’t be finished until its key is added.",
+        more:["Onboarding copy approved","Geocoding key found in Secrets under another name","Seven older items ended without a next step"],
+        t:{ running:0, waiting:10, waitingReason:"budget", waitingMarks:[[1,"needs tech check"]], manta:[[2,"ready to ship"]], nonext:7, nonextIds:["#4","#9","#12","#15","#18","#19","#22"], todo:5, you:1 },
+        working:[] },
+      { slug:"ronda", name:"Ronda", updated:"Updated 1 hour ago",
+        title:"Reminder fixes are ready; six older items need a next step",
+        short:"The duplicate-reminder fix is approved. Several items from last week finished their part without saying what comes next.",
+        more:["Duplicate reminders fixed and approved","Six items ended with no next step"],
+        t:{ running:0, waiting:4, waitingReason:"budget", manta:[[1,"ready to ship"]], nonext:6, nonextIds:["#31","#33","#34","#36","#40","#41"], todo:2 },
+        working:[] },
+    ],
+    quiet: [ { name:"Box", text:"Personal chats", at:"5h ago" } ],
+  },
+  normal: {
+    head: "3 active projects · 2 agents on 4 tasks",
+    budget: false,
+    decisions: [{ q: "Sign in with Apple needs a key from you", sub: "Manta · 2 hours ago · Envie" }],
+    projects: [
+      { slug:"mantaui", name:"MantaUI", updated:"Updated 4 minutes ago",
+        title:"Tracker fixes are going in one by one",
+        short:"Two fixes are being built now; one more is approved and waiting to be merged.",
+        more:["Sorter retry merged","Launch-record cleanup building","Old stuck records being settled"],
+        t:{ running:2, waiting:1, waitingReason:"slot", waitingMarks:[[1,"needs build"]], manta:[[1,"ready to ship"]], nonext:0, todo:3 },
+        working:[{ a:"dev", lines:[{ t:"Retrying an unreadable sorter reply", item:"For #14", m:"12m" }, { t:"Settling old launch records", item:"For #9", m:"4m" }] }] },
+      { slug:"envie", name:"Envie", updated:"Updated 10 minutes ago", decision:{ q:"Sign in with Apple needs a key from you", sub:"Manta is waiting for your OK · 2h ago" },
+        title:"Onboarding copy is being tightened",
+        short:"Email signup works. Apple sign-in waits on a key; the rest carries on.",
+        more:["Onboarding copy in review","Two items ended without a next step"],
+        t:{ running:1, waiting:0, manta:[[2,"ready to ship"]], nonext:2, nonextIds:["#4","#9"], todo:5, you:1 },
+        working:[{ a:"dev", lines:[{ t:"Tightening the onboarding copy", item:"For #21", m:"18m" }] }] },
+      { slug:"ronda", name:"Ronda", updated:"Updated just now",
+        title:"Landing page titles are being checked",
+        short:"An SEO pass on the landing pages, asked for in chat. Nothing is open in Ronda’s tracker.",
+        more:["Started from a chat, not a tracker item"],
+        t:{ clear:true },
+        working:[{ a:"seo", lines:[{ t:"Checking landing page titles", m:"9m" }] }] },
+    ],
+    quiet: [ { name:"Box", text:"Personal chats", at:"5h ago" }, { name:"Juniper", text:"Release 2.3 shipped", at:"1 day ago", t:{ todo:3 } } ],
+  },
+  clear: {
+    head: "1 active project · 1 agent on 1 task",
+    budget: false, decisions: [],
+    projects: [
+      { slug:"mantaui", name:"MantaUI", updated:"Updated 3 minutes ago",
+        title:"Every tracker item is closed",
+        short:"The last three fixes shipped this morning. Dev is tidying a test helper asked for in chat.",
+        more:["#1866, #1867, #1868 and #1869 merged"],
+        t:{ clear:true },
+        working:[{ a:"dev", lines:[{ t:"Tidying a shared test helper", m:"6m" }] }] },
+    ],
+    quiet: [ { name:"Envie", text:"Signup shipped", at:"2h ago" }, { name:"Ronda", text:"Reminder fixes shipped", at:"3h ago" } ],
+  },
+  unread: null, // built from normal below
+};
+STATES.unread = structuredClone(STATES.normal);
+STATES.unread.projects.forEach(p => { p.t = null; });
+STATES.unread.quiet[1].t = null;
+STATES.unread.unread = true;
+
+/* ============================== words (the pure view; one place) ============================== */
+const plural = (n, one, many) => n === 1 ? one : many;
+const marksText = (marks) => marks.map(([n, m]) => `${n} marked “${m}”`).join(", ");
+const mantaCount = (t) => (t.manta || []).reduce((s, [n]) => s + n, 0);
+function idsText(ids){ if(!ids?.length) return ""; const shown = ids.slice(0,4).join(", "); return ids.length > 4 ? `${shown} and ${ids.length-4} more` : shown; }
+function waitingSentence(t){
+  if (t.waitingReason === "budget") return `Paused with all background work until ${RESUME}.`;
+  if (t.waitingReason === "slot") return "Waiting for a free slot: this step takes one item at a time here. Starts when the one before it finishes.";
+  return "Waiting to start.";
+}
+/** the collapsed line: what shows on the project */
+function summaryParts(t){
+  const parts = [];
+  const open = t.running + t.waiting + mantaCount(t) + t.nonext + t.todo;
+  if (t.running > 0) parts.push({ dot:"run", n:t.running, w:"running" });
+  else if (open > 0) parts.push({ dot:"default", w:"Nothing running", nothing:true });
+  if (t.waiting > 0) parts.push({ dot:"halted", n:t.waiting, w:"waiting" });
+  for (const [n, m] of (t.manta || [])) if (n > 0) parts.push({ dot:"ok", n, w:m });
+  if (t.nonext > 0) parts.push({ dot:"idle", n:t.nonext, w:"no next step" });
+  if (t.todo > 0) parts.push({ dot:"default", n:t.todo, w:"to do" });
+  return parts;
+}
+/** the open details: one row per state, a sentence each */
+function detailRows(t){
+  const r = [];
+  if (t.running > 0) r.push({ dot:"run", k:"Running", n:t.running, v:"Shown under Working now." });
+  if (t.waiting > 0) r.push({ dot:"halted", k:"Waiting to start", n:t.waiting, v:waitingSentence(t) + (t.waitingMarks ? ` Includes ${marksText(t.waitingMarks)}.` : "") });
+  for (const [n, m] of (t.manta || [])) if (n > 0) r.push({ dot:"ok", k:m[0].toUpperCase()+m.slice(1), n, v:`Marked “${m}”. Manta does this step itself.` });
+  if (t.nonext > 0) r.push({ dot:"idle", k:"No next step", n:t.nonext, v:"Their last task ended without saying what comes next. Manta picks one for each; nothing is needed from you.", ids:idsText(t.nonextIds) });
+  if (t.todo > 0) r.push({ dot:"default", k:"To do", n:t.todo, v: t.waitingReason === "budget" ? "Not sorted yet; sorting waits too." : "Not sorted yet. Manta sorts new items on its next pass." });
+  if (t.you > 0) r.push({ dot:"att", k:"Waiting on you", n:t.you, v:"Shown in this project’s decision card." });
+  return r;
+}
+function projectStatus(p){
+  if (p.decision) return `<span class="status waiting-you" data-testid="fleet-project-status"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>Waiting on you</span>`;
+  const running = p.working.length > 0;
+  if (running) return `<span class="status"><span class="dot run" aria-hidden="true"></span>In progress</span>`;
+  return `<span class="status" title="Open items are waiting; no task is running"><span class="dot halted" aria-hidden="true"></span>Waiting to start</span> <span class="note">CHANGED 4</span>`;
+}
+
+/* ============================== rendering ============================== */
+const esc = (s) => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const icon = (id) => document.getElementById(id).innerHTML;
+let openAll = false;
+
+function trackerBlock(p, name){
+  const t = p.t;
+  if (!t) return "";
+  if (t.clear) return `<div class="trkwrap"><h3 class="trkh">In the tracker</h3><p class="trknone"><span class="dot ok" aria-hidden="true"></span>Nothing open in the tracker. <span class="note">NEW</span></p></div>`;
+  const parts = summaryParts(t);
+  const aria = parts.map(x => x.nothing ? x.w : `${x.n} ${x.w}`).join(", ");
+  const line = parts.map(x => `<span class="cnt${x.nothing ? " nothing" : ""}"><span class="dot ${x.dot}" aria-hidden="true"></span>${x.nothing ? esc(x.w) : `<b>${x.n}</b>${esc(x.w)}`}</span>`).join("");
+  const rows = detailRows(t).map(r => `<div class="trow" role="listitem"><span class="dot ${r.dot}" aria-hidden="true"></span><span class="k">${esc(r.k)} · <span class="n">${r.n}</span></span><span class="v">${esc(r.v)}${r.ids ? `<span class="ids">${esc(r.ids)}</span>` : ""}</span></div>`).join("");
+  const old = (t.running + t.waiting + mantaCount(t) + t.nonext);
+  return `<div class="trkwrap">
+    <h3 class="trkh" id="trk-${p.slug || name}">In the tracker <span class="note">CHANGED 1–2</span></h3>
+    <details class="trk"${openAll ? " open" : ""}>
+      <summary aria-describedby="trk-${p.slug || name}"><span class="sr">${esc(aria)}. Show what each means.</span><span aria-hidden="true" style="display:contents">${line}</span>
+        <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></summary>
+      <div class="trkbox" role="list">${rows}</div>
+    </details>
+    <div class="was">Was: <s>In the tracker: ${old > 0 ? `${old} in progress` : ""}${old > 0 && t.todo ? " · " : ""}${t.todo ? `${t.todo} to do` : ""}</s></div>
+  </div>`;
+}
+
+function working(p, budget){
+  if (!p.working.length) {
+    const tail = budget ? ` — background work is paused until ${RESUME}.` : p.decision ? " — it’s waiting on your decision." : ".";
+    return `<div class="wk"><h3>Working now</h3><p class="none">Nobody is working on ${esc(p.name)} right now${tail}${budget ? ' <span class="note">CHANGED 5</span>' : ""}</p></div>`;
+  }
+  return `<div class="wk"><h3>Working now</h3>${p.working.map(w => {
+    const a = AGENTS[w.a];
+    return `<div class="agentrow"><span class="av" style="background:${a.c}" aria-hidden="true">${a.name[0]}</span><div style="min-width:0;flex:1"><div class="aname">${a.name}</div>${w.lines.map(l => `
+      <div class="job"><span class="t">${esc(l.t)}${l.item ? `<small>${esc(l.item)} <span class="note">REUSED 6</span></small>` : ""}</span>
+      <span class="m num">${esc(l.m)}<button class="ibtn" aria-label="Open session: ${esc(l.t)}" title="Open session" data-mock="Would open the session “${esc(l.t)}”">${icon("i-open")}</button></span></div>`).join("")}</div></div>`;
+  }).join("")}</div>`;
+}
+
+function project(p, i, s){
+  return `<section class="proj${i > 0 ? " rule" : ""}" aria-labelledby="h-${p.slug}">
+    <div class="ph"><h2 id="h-${p.slug}">${esc(p.name)}</h2>${projectStatus(p)}
+      <span class="upd">${esc(p.updated)}<button class="ibtn" aria-label="Refresh summary" title="Refresh summary" data-refresh>${icon("i-refresh")}</button></span></div>
+    <div class="pbody">
+      <div style="min-width:0">
+        <p class="title">${esc(p.title)}</p>
+        <p class="short">${esc(p.short)}</p>
+        <details class="more"><summary><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>More details</summary>
+          <div class="morebox"><ul>${p.more.map(b => `<li>${esc(b)}</li>`).join("")}</ul></div></details>
+        ${trackerBlock(p)}
+      </div>
+      <div class="side" style="min-width:0">
+        ${p.decision ? `<div class="decisions" style="margin:12px 0 0;padding:10px 14px"><ul><li><span class="q"><b>${esc(p.decision.q)}</b><span>${esc(p.decision.sub)}</span></span><button class="golink" data-mock="Would open Needs you">Review →</button></li></ul></div>` : ""}
+        ${working(p, s.budget)}
+      </div>
+    </div>
+  </section>`;
+}
+
+function budgetLine(){
+  return `<div class="boxline" role="status" aria-label="Background work"><span class="dot halted" aria-hidden="true"></span>
+    <span class="txt"><span class="lead">Background work is paused.</span> It has used its share of your Claude 5-hour window (10%). It resumes ${RESUME} when that window resets. Until then no tracker task starts and new items aren’t sorted, in any project. <span class="note">NEW 3</span></span>
+    <button class="link" data-mock="Would open Settings → Background work">Background work settings</button></div>`;
+}
+
+function quiet(rows){
+  if (!rows.length) return "";
+  return `<section class="quiet" aria-labelledby="qh"><h2 id="qh">Quiet</h2><ul>${rows.map(r => {
+    let second = "";
+    if (r.t?.todo) second = `<small>In the tracker: <b class="num" style="color:var(--tx1);font-weight:600">${r.t.todo}</b> to do</small>`;
+    return `<li><span class="nm">${esc(r.name)}</span><span class="tx">${esc(r.text)}${second}</span><span class="ag">${esc(r.at)}</span></li>`;
+  }).join("")}</ul></section>`;
+}
+
+function skeleton(){
+  const g = (ws) => `<div class="skg"><span class="sk" style="height:16px;width:140px;margin-bottom:14px"></span>${ws.map(w => `<span class="sk" style="width:${w}%;margin:8px 0"></span>`).join("")}<span class="sk" style="width:33%;margin-top:14px"></span></div>`;
+  return `<div aria-busy="true" aria-label="Loading projects">${g([72,64,50])}${g([80,58])}</div>`;
+}
+
+function render(){
+  const st = document.body.dataset.state;
+  const col = document.getElementById("col");
+  if (st === "loading") { document.getElementById("headr").textContent = ""; col.innerHTML = skeleton(); return; }
+  const s = STATES[st];
+  document.getElementById("headr").textContent = s.head;
+  let html = "";
+  if (s.budget) html += budgetLine();
+  if (s.unread) html += `<div class="boxline" style="background:var(--fill)" role="status"><span class="dot default" aria-hidden="true"></span><span class="txt">Couldn’t read the tracker just now, so its counts are left out until the next refresh. <span class="note">NEW</span></span></div>`;
+  if (s.decisions.length) html += `<div class="decisions"><h2>${s.decisions.length} ${plural(s.decisions.length,"decision is","decisions are")} waiting for you</h2><ul>${s.decisions.map(d => `<li><span class="q"><b>${esc(d.q)}</b><span>${esc(d.sub)}</span></span><button class="golink" data-mock="Would open Needs you">Review →</button></li>`).join("")}</ul></div>`;
+  html += s.projects.map((p, i) => project(p, i, s)).join("");
+  html += quiet(s.quiet);
+  col.innerHTML = html;
+}
+
+/* ============================== demo controls + mock behaviour ============================== */
+const state = { state:"paused", w:"1280", theme:"light", open:"closed", notes:"on" };
+function apply(){
+  document.body.dataset.state = state.state;
+  document.body.dataset.w = state.w;
+  document.body.dataset.notes = state.notes;
+  document.documentElement.dataset.theme = state.theme;
+  openAll = state.open === "open";
+  document.querySelectorAll(".dseg").forEach(g => g.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", String(state[g.dataset.k] === b.dataset.v))));
+  render();
+}
+document.querySelectorAll(".dseg").forEach(g => g.addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return; state[g.dataset.k] = b.dataset.v; apply(); }));
+let tt;
+function toast(msg){ const t = document.getElementById("toast"); t.textContent = msg + " (mock)"; t.classList.add("on"); clearTimeout(tt); tt = setTimeout(() => t.classList.remove("on"), 2200); }
+document.addEventListener("click", e => {
+  const m = e.target.closest("[data-mock]"); if (m) { toast(m.dataset.mock); return; }
+  const r = e.target.closest("[data-refresh]");
+  if (r) { r.classList.add("spin"); r.disabled = true; setTimeout(() => { r.classList.remove("spin"); r.disabled = false; toast("Summary rewritten"); }, 1200); }
+});
+const q = new URLSearchParams(location.search);
+for (const k of Object.keys(state)) if (q.get(k)) state[k] = q.get(k);
+apply();
+</script>
+</body>
+</html>
