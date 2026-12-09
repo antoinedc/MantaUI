@@ -135,3 +135,10 @@ test("estimateSpend adds the judge call to every run and refuses a kind with no 
   assert.equal(e.high.toFixed(2), (4 * 3.3 + 10 * 0.33).toFixed(2));
   assert.throws(() => estimateSpend([{ kind: "x", runs: 1 }], {}, { low: 0, mid: 0, high: 0 }), /no per-run cost assumption/);
 });
+
+test("renderTable compares the baseline with whichever other variant ran, not only one named revised", () => {
+  const r = (variant, usd) => ({ kind: "coding", taskId: "C1", variant, run: 1, usd, wallMs: 1000, score: 1, passed: true, complete: true });
+  const table = renderTable(aggregate([r("baseline", 1), r("split", 0.5)]));
+  assert.match(table, /\| coding \| 1\/1 \|/);
+  assert.match(table, /-50%/);
+});

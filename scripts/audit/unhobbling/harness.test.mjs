@@ -207,3 +207,8 @@ test("a judge refusal that is not a transport error or an unusable verdict is no
   assert.equal(calls, 1);
   assert.equal(out.judgeFailures, 1);
 });
+
+test("a recall run passes only when its checks pass; the judge scores the other 30%", () => {
+  assert.deepEqual(scoreRun("recall", { checksPass: true }, { score: 10 }), { score: 1, passed: true });
+  assert.deepEqual(scoreRun("recall", { checksPass: false }, { score: 10 }), { score: 0.3, passed: false });
+});

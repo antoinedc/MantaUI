@@ -12,7 +12,7 @@
 // checked against the spend cap BEFORE it starts; the cap stops the whole eval. The box judge's gateway reports no usage: its spend is not metered.
 
 import { execFile } from "node:child_process";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -34,19 +34,23 @@ const tasks = (await readFile(join(HERE, "tasks.jsonl"), "utf-8")).split("\n").f
 const only = flag("--only")?.split(",");
 const selected = only ? tasks.filter((t) => only.includes(t.id)) : tasks;
 const repeats = Number(flag("--repeats") ?? 2);
+// `--variants baseline,agents-split` compares the root AGENTS.md of main against the split files (step 5 of docs/specs/token-optimisation.md); the
+// wording variants of the audit (baseline,revised) stay the default.
+const variants = flag("--variants")?.split(",") ?? VARIANTS;
+if (variants.length < 2 || variants[0] !== "baseline") throw new Error("--variants must list baseline first and at least one other variant");
 
 // What one run of a kind costs (USD): low / mid / high, assumptions for a Sonnet-class model at list price. A routing task is
 // 4–14 one-shot calls of ~4 K tokens in; a coding task is a 20–60 step agent session on a repo with an 87 K-token AGENTS.md
 // (mostly cache reads); a research task is a few web fetches.
-const PER_RUN = { routing: { low: 0.06, mid: 0.15, high: 0.3 }, coding: { low: 0.5, mid: 1.2, high: 3 }, research: { low: 0.4, mid: 1.0, high: 2.5 } };
+const PER_RUN = { routing: { low: 0.06, mid: 0.15, high: 0.3 }, coding: { low: 0.5, mid: 1.2, high: 3 }, recall: { low: 0.4, mid: 0.9, high: 2.5 }, research: { low: 0.4, mid: 1.0, high: 2.5 } };
 const NO_JUDGE = { low: 0, mid: 0, high: 0 }; // the judge runs on the box, outside the meter
 
 function plan() {
   const byKind = {};
-  for (const t of selected) byKind[t.kind] = (byKind[t.kind] ?? 0) + VARIANTS.length * repeats;
+  for (const t of selected) byKind[t.kind] = (byKind[t.kind] ?? 0) + variants.length * repeats;
   const rows = Object.entries(byKind).map(([kind, runs]) => ({ kind, runs }));
   const e = estimateSpend(rows, PER_RUN, NO_JUDGE);
-  console.log(`tasks: ${selected.map((t) => t.id).join(" ")}  variants: ${VARIANTS.join(", ")}  repeats: ${repeats}  runs: ${rows.reduce((a, r) => a + r.runs, 0)}`);
+  console.log(`tasks: ${selected.map((t) => t.id).join(" ")}  variants: ${variants.join(", ")}  repeats: ${repeats}  runs: ${rows.reduce((a, r) => a + r.runs, 0)}`);
   for (const r of rows) console.log(`  ${r.kind}: ${r.runs} runs`);
   console.log(`estimated spend (task runs; the judge is scored on the box, unmetered): low $${e.low.toFixed(2)}  central $${e.mid.toFixed(2)}  high $${e.high.toFixed(2)}`);
   if (e.high > 50) console.log("the high case is above $50: run the cheap kinds first (--only R1,R2,R3,R4), then the others, and keep --max-usd at the cap you accept");
@@ -148,9 +152,29 @@ async function run() {
     const written = await sh("node", ["-e", 'require("node:fs").writeFileSync(process.argv[1], process.argv[2])', file, text], permissions);
     if (written.code !== 0) throw new Error("could not install hidden test in the isolated worktree");
   };
+  // The split's files: the root AGENTS.md, the nested area files and the notes/history directories (agents-split.map.json names the areas).
+  const splitMap = JSON.parse(await readFile(join(HERE, "agents-split.map.json"), "utf8"));
+  const areaFiles = Object.keys(splitMap.areas).map((a) => `${a}/AGENTS.md`);
+  const applyDocs = variants.includes("agents-split")
+    ? async (dir, variant) => {
+        for (const rel of ["docs/repo-notes", "docs/history", ...areaFiles]) await rm(join(dir, rel), { recursive: true, force: true });
+        if (variant === "agents-split") {
+          for (const rel of ["AGENTS.md", "docs/repo-notes", "docs/history", ...areaFiles]) {
+            await mkdir(dirname(join(dir, rel)), { recursive: true });
+            await cp(join(ROOT, rel), join(dir, rel), { recursive: true });
+          }
+        } else {
+          if (!process.env.EVAL_BASELINE_AGENTS) throw new Error("EVAL_BASELINE_AGENTS must name the baseline AGENTS.md");
+          await cp(process.env.EVAL_BASELINE_AGENTS, join(dir, "AGENTS.md"));
+        }
+        await prepare(dir);
+      }
+    : undefined;
+  const coding = createCodingRunner({ oc, model, sh: runnerSh, git, tmpRoot: work, root: ROOT, readFileAtSha, writeFile: writeHiddenTest, applyDocs });
   const runners = {
     routing: createRoutingRunner({ oc, model, cases, priceOf: () => ({ in: 2, out: 10 }) }),
-    coding: createCodingRunner({ oc, model, sh: runnerSh, git, tmpRoot: work, root: ROOT, readFileAtSha, writeFile: writeHiddenTest }),
+    coding,
+    recall: coding,
     research: createResearchRunner({ oc, model, emptyDir: join(work, "empty") }),
   };
   const metered = async (call) => {
@@ -163,7 +187,7 @@ async function run() {
     const routing = tasks.find((t) => t.id === "R1");
     const probe = { ...routing, cases: routing.cases.slice(0, 1) };
     try {
-      const { result, usd } = await metered(() => runners.routing(probe, VARIANTS[0]));
+      const { result, usd } = await metered(() => runners.routing(probe, variants[0]));
       if (usd <= 0 || result.artifact.endsWith("got unparseable")) throw new Error("Anthropic routing reply was unmetered or unusable");
       console.log(`Smoke: Anthropic ${probe.id}, one case and one repeat: ${result.artifact.trim()} ($${usd.toFixed(5)})`);
     } finally {
@@ -175,7 +199,7 @@ async function run() {
   budget.add(smokeUsd);
   const out = await runTasks({
     tasks: selected,
-    variants: VARIANTS,
+    variants,
     repeats,
     budget,
     estimate: (t) => PER_RUN[t.kind].high + gateway.meter.unconfirmed,
@@ -187,7 +211,7 @@ async function run() {
   });
   const done = out.raw.filter((r) => r.usage.complete && !r.error).length;
   console.log(`\n${done} of ${out.raw.length} runs finished; spent $${gateway.meter.spent.toFixed(2)} of $${maxUsd}; up to $${gateway.meter.unconfirmed.toFixed(2)} more unconfirmed${out.stoppedBy ? `\nSTOPPED EARLY: ${out.stoppedBy} — the runs that happened are in the file` : ""}`);
-  await writeFile(flag("--out"), JSON.stringify({ model: modelArg, repeats, taskIds: selected.map((t) => t.id), runs: out.raw, smokeUsd, spent: gateway.meter.spent, unconfirmed: gateway.meter.unconfirmed, stoppedBy: out.stoppedBy }, null, 2));
+  await writeFile(flag("--out"), JSON.stringify({ model: modelArg, variants, repeats, taskIds: selected.map((t) => t.id), runs: out.raw, smokeUsd, spent: gateway.meter.spent, unconfirmed: gateway.meter.unconfirmed, stoppedBy: out.stoppedBy }, null, 2));
   process.exitCode = out.stoppedBy ? 2 : 0;
   } finally {
     gateway.close();
@@ -214,7 +238,7 @@ async function judgeTasks() {
   const [right, wrong] = [await probe("The answer is 4."), await probe("The answer is 5.")];
   console.log(`Judge ${judgeArg} smoke: right answer ${right}/10, wrong answer ${wrong}/10`);
   if (right < 7 || wrong > 3) throw new Error(`the judge ${judgeArg} does not separate a right answer (${right}) from a wrong one (${wrong})`);
-  const out = await judgeRuns({ runs: data.runs, tasks, variants: VARIANTS, judge, log: (l) => console.log(l), sleep });
+  const out = await judgeRuns({ runs: data.runs, tasks, variants: data.variants ?? VARIANTS, judge, log: (l) => console.log(l), sleep });
   console.log(`\n${out.table}\n\njudge ${judgeArg}: ${out.judged} runs judged, ${out.judgeFailures} not scored (unmetered gateway); task spend $${data.spent.toFixed(2)} + $${data.unconfirmed.toFixed(2)} unconfirmed${data.stoppedBy ? `\nTASKS STOPPED EARLY: ${data.stoppedBy}` : ""}`);
   if (out.leaks.length > 0) console.log(`Masked variant words in ${out.leaks.length} artifact(s) before judging.`);
   await writeFile(flag("--out"), JSON.stringify({ model: data.model, judge: judgeArg, repeats: data.repeats, results: out.results, noise: out.agg.noise, judged: out.judged, judgeFailures: out.judgeFailures, leaks: out.leaks.length, smokeUsd: data.smokeUsd, spent: data.spent, unconfirmed: data.unconfirmed, stoppedBy: data.stoppedBy }, null, 2));
