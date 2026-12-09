@@ -38,6 +38,8 @@ install -d -m 700 /root/eval-keys
 cd /work
 tar xzf /root/tree.tgz
 git init -q
+# task worktrees are handed to the unprivileged user; the runner's own git calls run as root
+git config --system --add safe.directory '*'
 mapfile -t fixes < <(node -e 'for(const row of require("fs").readFileSync("scripts/audit/unhobbling/tasks.jsonl","utf8").trim().split("\n")){const {sha}=JSON.parse(row); if(sha) console.log(sha)}')
 git fetch -q --depth=2 https://github.com/antoinedc/MantaUI.git "${fixes[@]}"
 git -c user.email=eval@example.invalid -c user.name=Eval commit -q --allow-empty -m harness
