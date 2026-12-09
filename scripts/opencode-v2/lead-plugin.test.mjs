@@ -866,6 +866,9 @@ describe("research tools (research layer): every agent, the user's sources, pack
     assert.match(searchTool.description, /packages/);
     assert.match(searchTool.description, /stackoverflow/);
     assert.match(searchTool.description, /a source listed in your instructions by its id/);
+    for (const id of ["polymarket", "youtube", "bluesky"]) assert.match(searchTool.description, new RegExp(id), `${id} is named`);
+    assert.match(searchTool.description, /days \(1 to 365\) limits results to the last N days/);
+    assert.match(searchTool.description, /blocked, rate-limited, not-configured, timeout, failed or refused\); empty means the source answered and nothing matched/);
     assert.doesNotMatch(searchTool.description, /only the Architect has extra sources/i);
     assert.match(searchTool.description, /skills \(.*the Architect only\)/, "skills stays the Architect's");
     assert.match(searchTool.description, /outside source/i, "a reminder to keep private material out of outside queries");
