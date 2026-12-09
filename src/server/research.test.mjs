@@ -2589,3 +2589,21 @@ test("reddit search with days: a window that removes everything of the returned 
     await f.cleanup();
   }
 });
+
+test("the recorded YouTube player fixture holds no live signature: every caption address carries an inert signature, event id and expiry, and is still forwarded byte for byte", async () => {
+  assert.ok(YT_CAPTIONS.length >= 3);
+  for (const track of YT_CAPTIONS) {
+    const q = new URL(track.baseUrl).searchParams;
+    assert.match(q.get("signature"), /^0+\.0+$/, "the signature is a placeholder");
+    assert.match(q.get("ei"), /^A+$/, "the per-request event id is a placeholder");
+    assert.ok(Number(q.get("expire")) * 1000 < Date.UTC(2024, 0, 1), "the expiry is long past, not a live one");
+  }
+  const f = await fixture({ routes: ytRoutes() });
+  try {
+    const r = await f.engine.fetch(call({ url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ" }));
+    assert.equal(r.ok, true, r.error);
+    assert.equal(f.calls[1].url, YT_CAPTIONS[0].baseUrl, "forwarded byte for byte");
+  } finally {
+    await f.cleanup();
+  }
+});
