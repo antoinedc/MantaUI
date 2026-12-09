@@ -2218,6 +2218,53 @@ test("hosted YouTube transcript is stored with timestamps, and no captions is an
 
 const VIDEO_KEY = { scope: "shared", key: "GOOGLE_AI_STUDIO_API_KEY", value: "fixture-video-credential" };
 const GEMINI = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent";
+const GEMINI_LITE = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent";
+const geminiDescription = jsonReply({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: "A blue slide." }] } }] });
+
+for (const [label, failure] of [["503", jsonReply({}, 503)], ["explicit overload", jsonReply({ error: { message: "High demand" } }, 500)]]) {
+  test(`Gemini video falls back on ${label} and stores the description under the answering model`, async (t) => {
+    const f = await fixture({ secrets: [VIDEO_KEY], routes: { [GEMINI]: failure, [GEMINI_LITE]: geminiDescription } });
+    t.after(f.cleanup);
+    const r = await f.engine.fetch(call({ url: ORDINARY_VIDEO, question: "What is shown?" }));
+    assert.deepEqual(f.calls.map((c) => c.url), [GEMINI, GEMINI_LITE]);
+    assert.equal(f.calls[1].body, f.calls[0].body);
+    assert.equal(r.status, "ok", r.error);
+    const stored = await f.engine.read(call({ sourceId: r.sourceId }));
+    assert.match(stored.text, /Gemini \(gemini-3\.5-flash-lite\).*model's description/);
+    assert.match(stored.text, /A blue slide\./);
+  });
+}
+
+test("Gemini video accepts a 34-second primary response and gives fallback only the remaining 90-second budget", async (t) => {
+  let now = Date.UTC(2026, 11, 9);
+  let primaryLatency = 34_000;
+  const f = await fixture({ now: () => now, secrets: [VIDEO_KEY], routes: {
+    [GEMINI]: ({ deadlineAt }) => {
+      now += primaryLatency;
+      if (now < deadlineAt) return geminiDescription;
+      now = deadlineAt;
+      throw new ResearchError("The page took too long to answer", "timeout");
+    },
+    [GEMINI_LITE]: ({ deadlineAt }) => {
+      assert.equal(deadlineAt, secondStart + 90_000);
+      assert.ok(deadlineAt - now >= 8_000, "leave time for Flash-Lite to answer");
+      return geminiDescription;
+    },
+  } });
+  t.after(f.cleanup);
+  const input = call({ url: ORDINARY_VIDEO, question: "What is shown?" });
+  const slow = await f.engine.fetch(input);
+  assert.equal(slow.status, "ok", slow.error);
+  assert.match(slow.text, /Gemini \(gemini-3\.5-flash\)/);
+  assert.deepEqual(f.calls.map((c) => c.url), [GEMINI]);
+
+  const secondStart = now;
+  primaryLatency = Infinity;
+  const recovered = await f.engine.fetch(input);
+  assert.equal(recovered.status, "ok", recovered.error);
+  assert.match(recovered.text, /Gemini \(gemini-3\.5-flash-lite\).*\n.*timed out/);
+  assert.deepEqual(f.calls.map((c) => c.url), [GEMINI, GEMINI, GEMINI_LITE]);
+});
 
 test("YouTube video questions send only a canonical clip and store a labelled model description", async (t) => {
   const f = await fixture({ secrets: [VIDEO_KEY], routes: { [GEMINI]: jsonReply({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: "A blue slide." }] } }], usageMetadata: { promptTokenCount: 123, totalTokenCount: 130 } }) } });
@@ -2268,7 +2315,7 @@ test("TranscriptAPI credit exhaustion falls back without hiding why; two unsucce
   assert.match(transcript.error, /no credits.*YouTube direct blocked/);
 });
 
-test("video questions distinguish missing credentials, refused clips, rate limits, retry, and partial output", async (t) => {
+test("video questions distinguish missing credentials, refused clips, rate limits and partial output", async (t) => {
   const missing = await fixture({ secrets: [{ ...VIDEO_KEY, scope: "session" }] });
   t.after(missing.cleanup);
   const input = call({ url: ORDINARY_VIDEO, question: "What is shown?" });
@@ -2277,15 +2324,16 @@ test("video questions distinguish missing credentials, refused clips, rate limit
   assert.equal((await missing.engine.fetch({ ...input, url: "https://example.com/" })).status, "refused");
   assert.deepEqual(missing.calls, []);
 
-  const replies = [jsonReply({}, 429), jsonReply({}, 503), jsonReply({ candidates: [{ finishReason: "MAX_TOKENS", content: { parts: [{ text: "A diagram." }] } }] })];
+  const replies = [jsonReply({}, 429), jsonReply({ candidates: [{ finishReason: "MAX_TOKENS", content: { parts: [{ text: "A diagram." }] } }] })];
   const f = await fixture({ secrets: [VIDEO_KEY], routes: { [GEMINI]: () => replies.shift() } });
   t.after(f.cleanup);
   assert.equal((await f.engine.fetch(input)).status, "rate-limited");
+  assert.deepEqual(f.calls.map((c) => c.url), [GEMINI]);
   const partial = await f.engine.fetch(input);
   assert.equal(partial.status, "partial");
   assert.match(partial.note, /incomplete/);
-  assert.equal(f.calls.length, 3);
-  assert.deepEqual(JSON.parse(f.calls[2].body).contents[0].parts[0].video_metadata, { start_offset: "0s", end_offset: "60s" });
+  assert.equal(f.calls.length, 2);
+  assert.deepEqual(JSON.parse(f.calls[1].body).contents[0].parts[0].video_metadata, { start_offset: "0s", end_offset: "60s" });
 });
 const YT_NOW = Date.UTC(2026, 11, 9, 13, 0, 0);
 const YT_CAPTIONS = YT_PLAYER.captions.playerCaptionsTracklistRenderer.captionTracks;
