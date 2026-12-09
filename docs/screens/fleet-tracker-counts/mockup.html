@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Fleet · Honest tracker counts — mockup</title>
+<title>Fleet · Honest work item counts — mockup</title>
 <!--
-  Mockup only (no app code). Fleet → Projects, with the per-project tracker line redesigned so the numbers say what is actually
+  Mockup only (no app code). Fleet → Projects, with the per-project work items line redesigned so the numbers say what is actually
   happening. Tokens are copied from src/renderer/index.css (light + dark blocks, as in docs/screens/fleet/projects-overview.html);
   sizes follow tailwind.config.js (title 17 / prose 15 / body 14 / label 13 / meta 12).
   Everything marked "mock" in the script only shows a toast: no data is read or written.
@@ -196,17 +196,17 @@ body[data-notes="on"] .notes{display:block}
 <body data-w="1280" data-notes="on">
 
 <div class="demo" role="region" aria-label="Mockup controls (not part of the app)">
-  <b>Fleet · honest tracker counts</b>
+  <b>Fleet · honest work item counts</b>
   <span class="grp">State <span class="dseg" data-k="state">
     <button data-v="normal">Normal</button>
     <button data-v="paused">Paused by the budget</button>
     <button data-v="clear">All clear</button>
     <button data-v="loading">Loading</button>
-    <button data-v="unread">Tracker unreadable</button>
+    <button data-v="unread">Work items unreadable</button>
   </span></span>
   <span class="grp">Width <span class="dseg" data-k="w"><button data-v="1280">Desktop 1280</button><button data-v="420">Narrow 420</button></span></span>
   <span class="grp">Theme <span class="dseg" data-k="theme"><button data-v="light">Light</button><button data-v="dark">Dark</button></span></span>
-  <span class="grp">Tracker details <span class="dseg" data-k="open"><button data-v="closed">Closed</button><button data-v="open">All open</button></span></span>
+  <span class="grp">Work item details <span class="dseg" data-k="open"><button data-v="closed">Closed</button><button data-v="open">All open</button></span></span>
   <span class="grp">Notes <span class="dseg" data-k="notes"><button data-v="on">On</button><button data-v="off">Off</button></span></span>
 </div>
 
@@ -225,15 +225,15 @@ body[data-notes="on"] .notes{display:block}
   <section class="notes" aria-label="Design notes (mockup only)">
     <h2>What changed (notes are not part of the app)</h2>
     <ol>
-      <li><b>Changed · tracker line.</b> “In the tracker: N in progress · M to do” becomes one line of what is true now: <i>running</i> (blue pulsing dot, the sidebar’s), <i>waiting</i> (the hollow ring the sidebar uses for “waits on a clock”), <i>Manta’s step</i> (named by the project’s own marker, e.g. “ready to ship”), <i>no next step</i>, <i>to do</i>. Zeros are hidden, except “Nothing running” when items are open: that zero is the fact the old line hid.</li>
+      <li><b>Changed · section and line.</b> The section is renamed “Work items” (was “In the tracker”). “In the tracker: N in progress · M to do” becomes one line of what is true now: <i>running</i> (blue pulsing dot, the sidebar’s), <i>waiting</i> (the hollow ring the sidebar uses for “waits on a clock”), <i>Manta’s step</i> (named by the project’s own marker, e.g. “ready to ship”), <i>no next step</i>, <i>to do</i>. Zeros are hidden, except “Nothing running” when items are open and background work isn’t paused: that zero is the fact the old line hid. While paused, the budget line at the top already says it.</li>
       <li><b>Changed · the line opens.</b> The line is the summary of a native <code>&lt;details&gt;</code>; open, it gives one plain sentence per state (why it waits, until when, who acts). Item numbers are listed only for “no next step”, at most four then “and N more”. No new screen, no list that grows.</li>
       <li><b>New · one budget line for the whole box.</b> When background work is paused, the reason and resume time are said once at the top, with the existing words and the existing “Background work settings” link. Rows only say “waiting”; their open details say “until 11:00” without repeating why.</li>
       <li><b>Changed · project status.</b> “In progress” (pulsing) only while a task really runs. A project whose open items are all waiting shows “Waiting to start” with the hollow ring. “Waiting on you” is unchanged and still wins.</li>
       <li><b>Changed · Working now when nothing runs.</b> “Nobody is working on X right now” adds “— background work is paused until 11:00” when that is the reason.</li>
       <li><b>Reused · “For #14”.</b> A running task tied to an item names it, as the Agents view rows already do, so “2 running” can be matched to the tasks beside it.</li>
-      <li><b>Not in Needs you on purpose.</b> “No next step” says Manta sorts these and nothing is needed from you; only items held for your OK reach Needs you, as today.</li>
-      <li><b>New · “Nothing open in the tracker”.</b> A project section whose tracker has nothing open says so, so an empty line can’t be mistaken for a failed read. Quiet rows stay silent about it.</li>
-      <li><b>Changed · tracker unreadable.</b> Today the line silently disappears. Now one line at the top says the counts are left out; rows show nothing (never a zero).</li>
+      <li><b>Not in Needs you on purpose.</b> “No next step” says Manta picks the next step for these and nothing is needed from you (decided: the automatic sorting picks one for items that end with no label, from now on); only items held for your OK reach Needs you, as today.</li>
+      <li><b>New · “No open work items”.</b> A project section with no open work items says so, so an empty line can’t be mistaken for a failed read. Quiet rows stay silent about it.</li>
+      <li><b>Changed · work items unreadable.</b> Today the line silently disappears. Now one line at the top says the counts are left out; rows show nothing (never a zero).</li>
     </ol>
   </section>
 </div>
@@ -293,8 +293,8 @@ const STATES = {
         working:[{ a:"dev", lines:[{ t:"Tightening the onboarding copy", item:"For #21", m:"18m" }] }] },
       { slug:"ronda", name:"Ronda", updated:"Updated just now",
         title:"Landing page titles are being checked",
-        short:"An SEO pass on the landing pages, asked for in chat. Nothing is open in Ronda’s tracker.",
-        more:["Started from a chat, not a tracker item"],
+        short:"An SEO pass on the landing pages, asked for in chat. Ronda has no open work items.",
+        more:["Started from a chat, not a work item"],
         t:{ clear:true },
         working:[{ a:"seo", lines:[{ t:"Checking landing page titles", m:"9m" }] }] },
     ],
@@ -305,7 +305,7 @@ const STATES = {
     budget: false, decisions: [],
     projects: [
       { slug:"mantaui", name:"MantaUI", updated:"Updated 3 minutes ago",
-        title:"Every tracker item is closed",
+        title:"Every work item is closed",
         short:"The last three fixes shipped this morning. Dev is tidying a test helper asked for in chat.",
         more:["#1866, #1867, #1868 and #1869 merged"],
         t:{ clear:true },
@@ -331,11 +331,11 @@ function waitingSentence(t){
   return "Waiting to start.";
 }
 /** the collapsed line: what shows on the project */
-function summaryParts(t){
+function summaryParts(t, budget){
   const parts = [];
   const open = t.running + t.waiting + mantaCount(t) + t.nonext + t.todo;
   if (t.running > 0) parts.push({ dot:"run", n:t.running, w:"running" });
-  else if (open > 0) parts.push({ dot:"default", w:"Nothing running", nothing:true });
+  else if (open > 0 && !budget) parts.push({ dot:"default", w:"Nothing running", nothing:true });
   if (t.waiting > 0) parts.push({ dot:"halted", n:t.waiting, w:"waiting" });
   for (const [n, m] of (t.manta || [])) if (n > 0) parts.push({ dot:"ok", n, w:m });
   if (t.nonext > 0) parts.push({ dot:"idle", n:t.nonext, w:"no next step" });
@@ -365,19 +365,19 @@ const esc = (s) => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">
 const icon = (id) => document.getElementById(id).innerHTML;
 let openAll = false;
 
-function trackerBlock(p, name){
+function trackerBlock(p, budget){
   const t = p.t;
   if (!t) return "";
-  if (t.clear) return `<div class="trkwrap"><h3 class="trkh">In the tracker</h3><p class="trknone"><span class="dot ok" aria-hidden="true"></span>Nothing open in the tracker. <span class="note">NEW</span></p></div>`;
-  const parts = summaryParts(t);
+  if (t.clear) return `<div class="trkwrap"><h3 class="trkh">Work items</h3><p class="trknone"><span class="dot ok" aria-hidden="true"></span>No open work items. <span class="note">NEW</span></p></div>`;
+  const parts = summaryParts(t, budget);
   const aria = parts.map(x => x.nothing ? x.w : `${x.n} ${x.w}`).join(", ");
   const line = parts.map(x => `<span class="cnt${x.nothing ? " nothing" : ""}"><span class="dot ${x.dot}" aria-hidden="true"></span>${x.nothing ? esc(x.w) : `<b>${x.n}</b>${esc(x.w)}`}</span>`).join("");
   const rows = detailRows(t).map(r => `<div class="trow" role="listitem"><span class="dot ${r.dot}" aria-hidden="true"></span><span class="k">${esc(r.k)} · <span class="n">${r.n}</span></span><span class="v">${esc(r.v)}${r.ids ? `<span class="ids">${esc(r.ids)}</span>` : ""}</span></div>`).join("");
   const old = (t.running + t.waiting + mantaCount(t) + t.nonext);
   return `<div class="trkwrap">
-    <h3 class="trkh" id="trk-${p.slug || name}">In the tracker <span class="note">CHANGED 1–2</span></h3>
+    <h3 class="trkh" id="trk-${p.slug}">Work items <span class="note">CHANGED 1–2</span></h3>
     <details class="trk"${openAll ? " open" : ""}>
-      <summary aria-describedby="trk-${p.slug || name}"><span class="sr">${esc(aria)}. Show what each means.</span><span aria-hidden="true" style="display:contents">${line}</span>
+      <summary aria-describedby="trk-${p.slug}"><span class="sr">${esc(aria)}. Show what each means.</span><span aria-hidden="true" style="display:contents">${line}</span>
         <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></summary>
       <div class="trkbox" role="list">${rows}</div>
     </details>
@@ -408,7 +408,7 @@ function project(p, i, s){
         <p class="short">${esc(p.short)}</p>
         <details class="more"><summary><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>More details</summary>
           <div class="morebox"><ul>${p.more.map(b => `<li>${esc(b)}</li>`).join("")}</ul></div></details>
-        ${trackerBlock(p)}
+        ${trackerBlock(p, s.budget)}
       </div>
       <div class="side" style="min-width:0">
         ${p.decision ? `<div class="decisions" style="margin:12px 0 0;padding:10px 14px"><ul><li><span class="q"><b>${esc(p.decision.q)}</b><span>${esc(p.decision.sub)}</span></span><button class="golink" data-mock="Would open Needs you">Review →</button></li></ul></div>` : ""}
@@ -420,7 +420,7 @@ function project(p, i, s){
 
 function budgetLine(){
   return `<div class="boxline" role="status" aria-label="Background work"><span class="dot halted" aria-hidden="true"></span>
-    <span class="txt"><span class="lead">Background work is paused.</span> It has used its share of your Claude 5-hour window (10%). It resumes ${RESUME} when that window resets. Until then no tracker task starts and new items aren’t sorted, in any project. <span class="note">NEW 3</span></span>
+    <span class="txt"><span class="lead">Background work is paused.</span> It has used its share of your Claude 5-hour window (10%). It resumes ${RESUME} when that window resets. Until then no work item starts and new ones aren’t sorted, in any project. <span class="note">NEW 3</span></span>
     <button class="link" data-mock="Would open Settings → Background work">Background work settings</button></div>`;
 }
 
@@ -428,7 +428,7 @@ function quiet(rows){
   if (!rows.length) return "";
   return `<section class="quiet" aria-labelledby="qh"><h2 id="qh">Quiet</h2><ul>${rows.map(r => {
     let second = "";
-    if (r.t?.todo) second = `<small>In the tracker: <b class="num" style="color:var(--tx1);font-weight:600">${r.t.todo}</b> to do</small>`;
+    if (r.t?.todo) second = `<small>Work items: <b class="num" style="color:var(--tx1);font-weight:600">${r.t.todo}</b> to do</small>`;
     return `<li><span class="nm">${esc(r.name)}</span><span class="tx">${esc(r.text)}${second}</span><span class="ag">${esc(r.at)}</span></li>`;
   }).join("")}</ul></section>`;
 }
@@ -446,7 +446,7 @@ function render(){
   document.getElementById("headr").textContent = s.head;
   let html = "";
   if (s.budget) html += budgetLine();
-  if (s.unread) html += `<div class="boxline" style="background:var(--fill)" role="status"><span class="dot default" aria-hidden="true"></span><span class="txt">Couldn’t read the tracker just now, so its counts are left out until the next refresh. <span class="note">NEW</span></span></div>`;
+  if (s.unread) html += `<div class="boxline" style="background:var(--fill)" role="status"><span class="dot default" aria-hidden="true"></span><span class="txt">Couldn’t read work items just now, so their counts are left out until the next refresh. <span class="note">NEW</span></span></div>`;
   if (s.decisions.length) html += `<div class="decisions"><h2>${s.decisions.length} ${plural(s.decisions.length,"decision is","decisions are")} waiting for you</h2><ul>${s.decisions.map(d => `<li><span class="q"><b>${esc(d.q)}</b><span>${esc(d.sub)}</span></span><button class="golink" data-mock="Would open Needs you">Review →</button></li>`).join("")}</ul></div>`;
   html += s.projects.map((p, i) => project(p, i, s)).join("");
   html += quiet(s.quiet);
