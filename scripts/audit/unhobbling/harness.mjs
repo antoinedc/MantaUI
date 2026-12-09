@@ -81,17 +81,18 @@ export function scoreRun(kind, objective, judge) {
 }
 
 /**
+ * The task half of the eval: every task × variant × repeat, each run budget-checked first. Returns serialisable run records
+ * (`{taskId, kind, variant, run, artifact, usage, objective, retries, error?, permanentFailure?}`) so the judge can run elsewhere.
  * @param {{
  *   tasks: {id: string, kind: "routing"|"coding"|"research"}[],
- *   variants: string[], repeats: number, seed?: number,
+ *   variants: string[], repeats: number,
  *   budget: ReturnType<import("./evalCore.mjs").createBudget>,
  *   estimate: (task) => number,
  *   run: (task, variant, run) => Promise<{artifact: string, usage: {usd: number, wallMs: number, complete: boolean}, objective: object}>,
- *   judge: (item: {id: string, taskId: string, artifact: string}, task: object) => Promise<{score: number, reason: string}>,
  *   log?: (line: string) => void,
  * }} o
  */
-export async function runEval({ tasks, variants, repeats, seed = 1, budget, estimate, run, judge, log = () => {}, sleep = delay, now = Date.now }) {
+export async function runTasks({ tasks, variants, repeats, budget, estimate, run, log = () => {}, sleep = delay, now = Date.now }) {
   const raw = [];
   let stoppedBy = null;
   outer: for (let rep = 1; rep <= repeats; rep++) {
@@ -101,7 +102,7 @@ export async function runEval({ tasks, variants, repeats, seed = 1, budget, esti
         const started = now();
         try {
           const r = await attemptRun({ run: () => run(task, variant, rep), estimate: estimate(task), budget, sleep, log, label });
-          raw.push({ task, variant, run: rep, ...r, usage: { ...r.usage, wallMs: now() - started } });
+          raw.push({ taskId: task.id, kind: task.kind, variant, run: rep, ...r, usage: { ...r.usage, wallMs: now() - started } });
           log(`${label}: $${r.usage.usd.toFixed(3)}, ${r.retries} retries (total $${budget.spent.toFixed(2)} of $${budget.cap})`);
           if (r.stoppedBy) {
             stoppedBy = r.stoppedBy;
@@ -122,32 +123,66 @@ export async function runEval({ tasks, variants, repeats, seed = 1, budget, esti
       }
     }
   }
-  // the judge sees the artifacts of the runs that finished, shuffled, with no variant, run number or cost
-  const judged = raw.filter((x) => x.usage.complete && x.task.kind !== "routing" && !x.error);
-  const { items, key } = blindForJudge(judged.map((x) => ({ taskId: x.task.id, variant: x.variant, run: x.run, artifact: x.artifact })), { seed, variants });
+  return { raw, stoppedBy };
+}
+
+const JUDGE_ATTEMPTS = 3;
+
+/** One judge call with up to three attempts: a dropped connection or an unusable (non-JSON, out-of-range) verdict is asked again. */
+export async function judgeWithRetries({ judge, item, task, sleep, log }) {
+  let usd = 0;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const v = await judge(item, task);
+      return { ...v, usd: usd + (v.usd ?? 0), retries: attempt - 1 };
+    } catch (e) {
+      usd += e?.usd ?? 0;
+      const retryable = isTransportError(e) || /^the judge/.test(String(e?.message));
+      if (!retryable || attempt === JUDGE_ATTEMPTS) throw Object.assign(e, { usd, retries: attempt - 1 });
+      log(`judge attempt ${attempt} failed ${item.id}: ${e.message}`);
+      await sleep(1000 * attempt);
+    }
+  }
+}
+
+/**
+ * The judge half: blind the finished coding and research runs (opaque ids, variant words masked, shuffled), score them with ONE
+ * judge, then aggregate. `runs` are the records `runTasks` returns. A run the judge could not score stays in the table as
+ * incomplete, and `judgeFailures` counts them so the caller can decide the judge is unfit.
+ */
+export async function judgeRuns({ runs, tasks, variants, seed = 1, judge, budget, log = () => {}, sleep = delay }) {
+  const judged = runs.filter((x) => x.usage.complete && x.kind !== "routing" && !x.error);
+  const { items, key } = blindForJudge(judged.map((x) => ({ taskId: x.taskId, variant: x.variant, run: x.run, artifact: x.artifact })), { seed, variants });
   const verdicts = new Map();
   const missingJudgments = new Map();
   for (const item of items) {
     const k = key.get(item.id);
     const ref = `${k.taskId}/${k.variant}/${k.run}`;
     try {
-      const v = await judge(item, tasks.find((t) => t.id === item.taskId));
-      budget.add(v.usd ?? 0);
+      const v = await judgeWithRetries({ judge, item, task: tasks.find((t) => t.id === item.taskId), sleep, log });
+      budget?.add(v.usd ?? 0);
       verdicts.set(ref, v);
     } catch (e) {
-      budget.add(e.usd ?? 0);
+      budget?.add(e.usd ?? 0);
       missingJudgments.set(ref, e.message);
       log(`judge failed ${item.id}: ${e.message}`);
     }
   }
-  const results = raw.map((x) => {
-    const ref = `${x.task.id}/${x.variant}/${x.run}`;
+  const results = runs.map((x) => {
+    const ref = `${x.taskId}/${x.variant}/${x.run}`;
     const error = x.error ?? missingJudgments.get(ref);
     const complete = x.usage.complete && !error;
     const v = verdicts.get(ref);
-    const { score, passed } = complete ? scoreRun(x.task.kind, x.objective, v) : { score: 0, passed: false };
-    return { taskId: x.task.id, kind: x.task.kind, variant: x.variant, run: x.run, usd: x.usage.usd, wallMs: x.usage.wallMs, score, passed, complete, retries: x.retries, judge: v?.reason, error };
+    const { score, passed } = complete ? scoreRun(x.kind, x.objective, v) : { score: 0, passed: false };
+    return { taskId: x.taskId, kind: x.kind, variant: x.variant, run: x.run, usd: x.usage.usd, wallMs: x.usage.wallMs, score, passed, complete, retries: x.retries, judge: v?.reason, judgeRetries: v?.retries, error };
   });
   const agg = aggregate(results);
-  return { results, agg, table: renderTable(agg), spent: budget.spent, stoppedBy, leaks: [...key.values()].filter((k) => k.leak) };
+  return { results, agg, table: renderTable(agg), judged: items.length, judgeFailures: missingJudgments.size, leaks: [...key.values()].filter((k) => k.leak) };
+}
+
+/** Both halves in one process: tasks, then the blind judge. */
+export async function runEval({ tasks, variants, repeats, seed = 1, budget, estimate, run, judge, log = () => {}, sleep = delay, now = Date.now }) {
+  const { raw, stoppedBy } = await runTasks({ tasks, variants, repeats, budget, estimate, run, log, sleep, now });
+  const out = await judgeRuns({ runs: raw, tasks, variants, seed, judge, budget, log, sleep });
+  return { ...out, spent: budget.spent, stoppedBy };
 }

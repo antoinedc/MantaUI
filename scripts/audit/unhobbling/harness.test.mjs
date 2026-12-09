@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createBudget } from "./evalCore.mjs";
-import { parseJudge, runEval, scoreRun } from "./harness.mjs";
+import { judgeRuns, parseJudge, runEval, runTasks, scoreRun } from "./harness.mjs";
 
 test("parseJudge: a JSON verdict parses; prose or an out-of-range score is an error, never a silent zero", () => {
   assert.deepEqual(parseJudge('ok {"score": 7.5, "reason": "close"}'), { score: 7.5, reason: "close" });
@@ -152,4 +152,58 @@ test("different startup errors, repeated transient errors, and a failure streak 
     assert.equal(out.results.length, 8);
     assert.equal(out.stoppedBy, null);
   }
+});
+
+const done = (taskId, kind, variant, run, artifact = `work of ${taskId}`) => ({
+  taskId, kind, variant, run, artifact, retries: 0, usage: { usd: 1, wallMs: 10, complete: true }, objective: { testsPass: true },
+});
+
+test("split run: task records survive a JSON hand-off and score the same as a single-process run", async () => {
+  const f = fakes();
+  const split = await runTasks({ tasks, variants: ["baseline", "revised"], repeats: 2, budget: createBudget(100), now: () => 0, ...f });
+  const runs = JSON.parse(JSON.stringify(split.raw));
+  const later = await judgeRuns({ runs, tasks, variants: ["baseline", "revised"], judge: f.judge, sleep: async () => {} });
+  const whole = await runEval({ tasks, variants: ["baseline", "revised"], repeats: 2, budget: createBudget(100), now: () => 0, ...fakes() });
+  assert.deepEqual(later.results, whole.results);
+  assert.equal(later.judgeFailures, 0);
+});
+
+test("the judge is asked again after a dropped connection or an unusable verdict, and spend of failed calls still counts", async () => {
+  const replies = [
+    () => { throw Object.assign(new Error("read ECONNRESET"), { usd: 0.01 }); },
+    () => { throw new Error("the judge did not answer with JSON: sorry"); },
+    () => ({ score: 9, reason: "good", usd: 0.02 }),
+  ];
+  let calls = 0;
+  const budget = createBudget(10);
+  const out = await judgeRuns({
+    runs: [done("C1", "coding", "baseline", 1)], tasks: [tasks[1]], variants: ["baseline", "revised"], budget, sleep: async () => {},
+    judge: async () => replies[calls++](),
+  });
+  assert.equal(calls, 3);
+  assert.equal(out.judgeFailures, 0);
+  assert.equal(out.results[0].judgeRetries, 2);
+  assert.equal(out.results[0].complete, true);
+  assert.equal(budget.spent.toFixed(2), "0.03");
+});
+
+test("a judge that keeps failing leaves the run incomplete and is counted, not scored as zero quietly", async () => {
+  let calls = 0;
+  const out = await judgeRuns({
+    runs: [done("C1", "coding", "baseline", 1), done("C1", "coding", "revised", 1)], tasks: [tasks[1]], variants: ["baseline", "revised"], sleep: async () => {},
+    judge: async () => { calls++; throw new Error("the judge's score is not a number from 0 to 10: \"high\""); },
+  });
+  assert.equal(calls, 6, "three attempts for each of the two runs");
+  assert.equal(out.judgeFailures, 2);
+  assert.deepEqual(out.results.map((r) => [r.complete, /score is not a number/.test(r.error)]), [[false, true], [false, true]]);
+});
+
+test("a judge refusal that is not a transport error or an unusable verdict is not retried", async () => {
+  let calls = 0;
+  const out = await judgeRuns({
+    runs: [done("C1", "coding", "baseline", 1)], tasks: [tasks[1]], variants: ["baseline", "revised"], sleep: async () => {},
+    judge: async () => { calls++; throw Object.assign(new Error("opencode generate 400: unknown model"), { status: 400 }); },
+  });
+  assert.equal(calls, 1);
+  assert.equal(out.judgeFailures, 1);
 });

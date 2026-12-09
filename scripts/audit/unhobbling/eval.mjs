@@ -1,13 +1,15 @@
 #!/usr/bin/env node
-// Before/after eval of the prompt changes proposed in docs/audits/unhobbling-2026-12.md. --run costs money;
-// it starts an isolated OpenCode with an eval-only direct-provider meter on the disposable VM.
+// Before/after eval of the prompt changes proposed in docs/audits/unhobbling-2026-12.md. Two halves, run in two places:
 //
 //   node scripts/audit/unhobbling/eval.mjs                   # the plan and the spend estimate; no model call (default)
 //   node scripts/audit/unhobbling/eval.mjs --verify-tasks    # each coding task's real tests fail at the parent commit and pass at the fix; no model call
-//   node scripts/audit/unhobbling/eval.mjs --run --model anthropic/claude-sonnet-5-5 --judge-model openai/<model> --max-usd 45 [--repeats 2] [--only R1,C1] [--out results.json]
+//   node scripts/audit/unhobbling/eval.mjs --run --model anthropic/claude-sonnet-5-5 --max-usd 40 [--repeats 3] [--only R1,C1] [--preflight] --out tasks.json
+//       the TASKS, on the disposable VM: an isolated OpenCode with an eval-only direct-provider meter. No judge there.
+//   node scripts/audit/unhobbling/eval.mjs --judge-tasks tasks.json --judge-model voskaai/default --out results.json
+//       the blind JUDGE, on the box, through the box's own OpenCode (src/server/opencode.mjs). Scores the coding and research runs.
 //
-// The judge must be a different provider than the model that runs the tasks (a different model family scores the work);
-// the run refuses otherwise. Every run is checked against the spend cap BEFORE it starts; the cap stops the whole eval.
+// The judge must be a different provider than the model that ran the tasks; the judge half refuses otherwise. Every task run is
+// checked against the spend cap BEFORE it starts; the cap stops the whole eval. The box judge's gateway reports no usage: its spend is not metered.
 
 import { execFile } from "node:child_process";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -16,10 +18,10 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { createBudget, estimateSpend } from "./evalCore.mjs";
-import { runEval } from "./harness.mjs";
+import { judgeRuns, judgeWithRetries, runTasks } from "./harness.mjs";
 import { createCodingRunner, createJudge, createResearchRunner, createRoutingRunner } from "./runners.mjs";
 import { ROOT, VARIANTS } from "./variants.mjs";
-import { meteredModels, startProviderMeter } from "./providerMeter.mjs";
+import { meteredModel, startProviderMeter } from "./providerMeter.mjs";
 import { startSandbox } from "../../opencode-v2/sandbox.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -35,18 +37,18 @@ const repeats = Number(flag("--repeats") ?? 2);
 
 // What one run of a kind costs (USD): low / mid / high, assumptions for a Sonnet-class model at list price. A routing task is
 // 4–14 one-shot calls of ~4 K tokens in; a coding task is a 20–60 step agent session on a repo with an 87 K-token AGENTS.md
-// (mostly cache reads); a research task is a few web fetches. The judge is one call of 2–8 K tokens per run.
+// (mostly cache reads); a research task is a few web fetches.
 const PER_RUN = { routing: { low: 0.06, mid: 0.15, high: 0.3 }, coding: { low: 0.5, mid: 1.2, high: 3 }, research: { low: 0.4, mid: 1.0, high: 2.5 } };
-const JUDGE = { low: 0.02, mid: 0.05, high: 0.12 };
+const NO_JUDGE = { low: 0, mid: 0, high: 0 }; // the judge runs on the box, outside the meter
 
 function plan() {
   const byKind = {};
   for (const t of selected) byKind[t.kind] = (byKind[t.kind] ?? 0) + VARIANTS.length * repeats;
   const rows = Object.entries(byKind).map(([kind, runs]) => ({ kind, runs }));
-  const e = estimateSpend(rows, PER_RUN, JUDGE);
+  const e = estimateSpend(rows, PER_RUN, NO_JUDGE);
   console.log(`tasks: ${selected.map((t) => t.id).join(" ")}  variants: ${VARIANTS.join(", ")}  repeats: ${repeats}  runs: ${rows.reduce((a, r) => a + r.runs, 0)}`);
   for (const r of rows) console.log(`  ${r.kind}: ${r.runs} runs`);
-  console.log(`estimated spend (runs + judge): low $${e.low.toFixed(2)}  central $${e.mid.toFixed(2)}  high $${e.high.toFixed(2)}`);
+  console.log(`estimated spend (task runs; the judge is scored on the box, unmetered): low $${e.low.toFixed(2)}  central $${e.mid.toFixed(2)}  high $${e.high.toFixed(2)}`);
   if (e.high > 50) console.log("the high case is above $50: run the cheap kinds first (--only R1,R2,R3,R4), then the others, and keep --max-usd at the cap you accept");
   return e;
 }
@@ -97,28 +99,25 @@ async function verifyTasks() {
 
 async function run() {
   const modelArg = flag("--model");
-  const judgeArg = flag("--judge-model");
   const maxUsd = Number(flag("--max-usd"));
-  if (!modelArg || !judgeArg || !Number.isFinite(maxUsd)) throw new Error("--run needs --model provider/model, --judge-model provider/model and --max-usd N");
+  if (!modelArg || !Number.isFinite(maxUsd) || !flag("--out")) throw new Error("--run needs --model provider/model, --max-usd N and --out tasks.json");
   const split = (s) => {
     const i = s.indexOf("/");
     if (i <= 0) throw new Error(`"${s}" must look like provider/model`);
     return { providerID: s.slice(0, i), modelID: s.slice(i + 1) };
   };
   const model = split(modelArg);
-  const judgeModel = split(judgeArg);
-  if (model.providerID === judgeModel.providerID) throw new Error("the judge must come from a different provider (model family) than the model that runs the tasks");
-  if (modelArg !== meteredModels[0] || judgeArg !== meteredModels[1]) throw new Error(`meter supports ${meteredModels.join(" and ")}`);
+  if (modelArg !== meteredModel) throw new Error(`meter supports ${meteredModel}`);
   if (!process.env.EVAL_OPENCODE_BIN || !process.env.EVAL_KEY_DIR || !process.env.EVAL_PREPARE_DIR) throw new Error("run on a disposable VM with the isolated OpenCode and worktree wrappers and key directory configured");
   plan();
   const key = async (name) => (await readFile(join(process.env.EVAL_KEY_DIR, name), "utf8")).trim();
-  const gateway = await startProviderMeter({ cap: maxUsd, anthropicKey: await key("ANTHROPIC_API_KEY"), openaiKey: await key("OPENAI_API_KEY") });
+  const gateway = await startProviderMeter({ cap: maxUsd, anthropicKey: await key("ANTHROPIC_API_KEY") });
   let sandbox;
   const work = join(process.env.EVAL_TMP ?? tmpdir(), `unhobbling-${Date.now()}`);
   try {
   const providerOption = (id) => ({ settings: { apiKey: "eval-meter", baseURL: `${gateway.url}/${id}/v1` } });
   sandbox = await startSandbox({ binary: process.env.EVAL_OPENCODE_BIN, config: {
-    model: modelArg, enabled_providers: ["anthropic", "openai"],
+    model: modelArg, enabled_providers: ["anthropic"],
     providers: {
       anthropic: {
         ...providerOption("anthropic"),
@@ -126,7 +125,6 @@ async function run() {
         // This eval meter deliberately calls the public API without beta headers.
         models: { [model.modelID]: { compatibility: { supportsThinkingBlockBinding: false } } },
       },
-      openai: providerOption("openai"),
     },
     permission: { "*": "allow", question: "deny", external_directory: "deny" },
   } });
@@ -160,7 +158,6 @@ async function run() {
     try { return { result: await call(), usd: gateway.meter.spent - before }; }
     catch (e) { e.usd = gateway.meter.spent - before; throw e; }
   };
-  const judge = createJudge({ oc, model: judgeModel });
   let smokeUsd = 0;
   if (has("--preflight")) {
     const routing = tasks.find((t) => t.id === "R1");
@@ -169,12 +166,6 @@ async function run() {
       const { result, usd } = await metered(() => runners.routing(probe, VARIANTS[0]));
       if (usd <= 0 || result.artifact.endsWith("got unparseable")) throw new Error("Anthropic routing reply was unmetered or unusable");
       console.log(`Smoke: Anthropic ${probe.id}, one case and one repeat: ${result.artifact.trim()} ($${usd.toFixed(5)})`);
-      const fixture = {
-        kind: "research", prompt: "What is 2 + 2?", key: ["The answer is 4."],
-      };
-      const verdict = await metered(() => judge({ id: "smoke", artifact: "The answer is 4." }, fixture));
-      if (verdict.usd <= 0) throw new Error("OpenAI judge reply was not metered");
-      console.log(`Smoke: OpenAI judge returned ${verdict.result.score}/10 ($${verdict.usd.toFixed(5)})`);
     } finally {
       smokeUsd = gateway.meter.spent;
       console.log(`Smoke spend: $${smokeUsd.toFixed(5)}; up to $${gateway.meter.unconfirmed.toFixed(5)} more unconfirmed`);
@@ -182,25 +173,21 @@ async function run() {
   }
   const budget = createBudget(maxUsd);
   budget.add(smokeUsd);
-  const out = await runEval({
+  const out = await runTasks({
     tasks: selected,
     variants: VARIANTS,
     repeats,
     budget,
-    estimate: (t) => PER_RUN[t.kind].high + JUDGE.high + gateway.meter.unconfirmed,
+    estimate: (t) => PER_RUN[t.kind].high + gateway.meter.unconfirmed,
     run: async (t, v, n) => {
       const { result, usd } = await metered(() => runners[t.kind](t, v, n));
       return { ...result, usage: { ...result.usage, usd } };
     },
-    judge: async (item, task) => {
-      const { result, usd } = await metered(() => judge(item, task));
-      return { ...result, usd };
-    },
     log: (l) => console.log(l),
   });
-  console.log(`\n${out.table}\n\nspent $${gateway.meter.spent.toFixed(2)} of $${maxUsd}; up to $${gateway.meter.unconfirmed.toFixed(2)} more unconfirmed${out.stoppedBy ? `\nSTOPPED EARLY: ${out.stoppedBy} — the table covers only the runs that happened` : ""}`);
-  if (out.leaks.length > 0) console.log(`Masked variant words in ${out.leaks.length} artifact(s) before judging.`);
-  if (flag("--out")) await writeFile(flag("--out"), JSON.stringify({ model: modelArg, judge: judgeArg, repeats, results: out.results, noise: out.agg.noise, smokeUsd, spent: gateway.meter.spent, unconfirmed: gateway.meter.unconfirmed, stoppedBy: out.stoppedBy }, null, 2));
+  const done = out.raw.filter((r) => r.usage.complete && !r.error).length;
+  console.log(`\n${done} of ${out.raw.length} runs finished; spent $${gateway.meter.spent.toFixed(2)} of $${maxUsd}; up to $${gateway.meter.unconfirmed.toFixed(2)} more unconfirmed${out.stoppedBy ? `\nSTOPPED EARLY: ${out.stoppedBy} — the runs that happened are in the file` : ""}`);
+  await writeFile(flag("--out"), JSON.stringify({ model: modelArg, repeats, taskIds: selected.map((t) => t.id), runs: out.raw, smokeUsd, spent: gateway.meter.spent, unconfirmed: gateway.meter.unconfirmed, stoppedBy: out.stoppedBy }, null, 2));
   process.exitCode = out.stoppedBy ? 2 : 0;
   } finally {
     gateway.close();
@@ -209,6 +196,32 @@ async function run() {
   }
 }
 
+/** The box half: score the VM's coding and research runs blind with one judge through the box's OpenCode. */
+async function judgeTasks() {
+  const judgeArg = flag("--judge-model");
+  if (!flag("--judge-tasks") || !judgeArg || !flag("--out")) throw new Error("--judge-tasks needs a tasks.json, --judge-model provider/model and --out results.json");
+  const data = JSON.parse(await readFile(flag("--judge-tasks"), "utf8"));
+  const i = judgeArg.indexOf("/");
+  if (i <= 0) throw new Error(`"${judgeArg}" must look like provider/model`);
+  const judgeModel = { providerID: judgeArg.slice(0, i), modelID: judgeArg.slice(i + 1) };
+  if (data.model.startsWith(`${judgeModel.providerID}/`)) throw new Error("the judge must come from a different provider (model family) than the model that ran the tasks");
+  const oc = await import("../../../src/server/opencode.mjs");
+  const judge = createJudge({ oc, model: judgeModel });
+  // Before the real runs: can this judge follow the scoring format, and does it tell a right answer from a wrong one?
+  const fixture = { kind: "research", prompt: "What is 2 + 2?", key: ["The answer is 4."] };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const probe = async (artifact) => (await judgeWithRetries({ judge, item: { id: "smoke", artifact }, task: fixture, sleep, log: console.log })).score;
+  const [right, wrong] = [await probe("The answer is 4."), await probe("The answer is 5.")];
+  console.log(`Judge ${judgeArg} smoke: right answer ${right}/10, wrong answer ${wrong}/10`);
+  if (right < 7 || wrong > 3) throw new Error(`the judge ${judgeArg} does not separate a right answer (${right}) from a wrong one (${wrong})`);
+  const out = await judgeRuns({ runs: data.runs, tasks, variants: VARIANTS, judge, log: (l) => console.log(l), sleep });
+  console.log(`\n${out.table}\n\njudge ${judgeArg}: ${out.judged} runs judged, ${out.judgeFailures} not scored (unmetered gateway); task spend $${data.spent.toFixed(2)} + $${data.unconfirmed.toFixed(2)} unconfirmed${data.stoppedBy ? `\nTASKS STOPPED EARLY: ${data.stoppedBy}` : ""}`);
+  if (out.leaks.length > 0) console.log(`Masked variant words in ${out.leaks.length} artifact(s) before judging.`);
+  await writeFile(flag("--out"), JSON.stringify({ model: data.model, judge: judgeArg, repeats: data.repeats, results: out.results, noise: out.agg.noise, judged: out.judged, judgeFailures: out.judgeFailures, leaks: out.leaks.length, smokeUsd: data.smokeUsd, spent: data.spent, unconfirmed: data.unconfirmed, stoppedBy: data.stoppedBy }, null, 2));
+  process.exitCode = out.judgeFailures > 0 || data.stoppedBy ? 2 : 0;
+}
+
 if (has("--verify-tasks")) await verifyTasks();
 else if (has("--run")) await run();
+else if (has("--judge-tasks")) await judgeTasks();
 else plan();

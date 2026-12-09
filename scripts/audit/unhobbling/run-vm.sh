@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
-# Run a fresh eval on a disposable Freestyle VM. Usage: bash run-vm.sh <output-dir>
+# Run the TASK half of the eval on a disposable Freestyle VM; <output-dir>/out/tasks.json comes back to the box, where
+# `eval.mjs --judge-tasks` scores it. Usage: bash run-vm.sh <output-dir> [extra eval.mjs flags, e.g. --only R1 --repeats 1]
 # Secret arguments are file paths; the CLI uploads them into a root-only directory.
 set -euo pipefail
 umask 077
 root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 out=${1:?provide an output directory}
+shift
+extra=$*
 mkdir -p "$out"
 out=$(realpath "$out")
 scratch=$(mktemp -d "${FSRUN_TMPDIR:-/tmp}/unhobbling.XXXXXX")
@@ -54,15 +57,13 @@ chmod 755 /opt/eval/serve /opt/eval/prepare
 SETUP
 freestyle vm scp "$scratch/setup.sh" "$slug:/root/setup.sh" >/dev/null
 freestyle vm exec "$slug" --linux-user root --timeout-ms 300000 -- bash /root/setup.sh
-for name in ANTHROPIC_API_KEY OPENAI_API_KEY; do
-  freestyle vm fs write "$slug" "/root/eval-keys/$name" "$secrets/$name" >/dev/null
-done
-cat > "$scratch/run.sh" <<'RUN'
+freestyle vm fs write "$slug" /root/eval-keys/ANTHROPIC_API_KEY "$secrets/ANTHROPIC_API_KEY" >/dev/null
+cat > "$scratch/run.sh" <<RUN
 set -euo pipefail
 cd /work
 chmod 600 /root/eval-keys/*
 export EVAL_KEY_DIR=/root/eval-keys EVAL_OPENCODE_BIN=/opt/eval/serve EVAL_PREPARE_DIR=/opt/eval/prepare
-node scripts/audit/unhobbling/eval.mjs --run --preflight --model anthropic/claude-sonnet-5-5 --judge-model openai/gpt-5.4-mini --repeats 3 --max-usd 40 --out out/results.json 2>&1 | tee out/run.log
+node scripts/audit/unhobbling/eval.mjs --run $extra --preflight --model anthropic/claude-sonnet-5-5 --repeats 3 --max-usd 40 --out out/tasks.json 2>&1 | tee out/run.log
 RUN
 freestyle vm scp "$scratch/run.sh" "$slug:/root/run.sh" >/dev/null
 rc=0
