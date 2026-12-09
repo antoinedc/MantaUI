@@ -413,13 +413,27 @@ test("a handler that finishes without closing its label holds the item; a task c
   assert.equal(events(w, other).length, before);
 });
 
-test("a late label from the session that handled this label's round is accepted after its job ended, and clears the hold it left", async (t) => {
-  const w = world(t); // no follow-up turn is wired here: the item is held at once
+// An item whose L2 handler ended without naming next (no follow-up turn wired): held for no-next-label.
+async function heldWithoutNext(t) {
+  const w = world(t);
   const id = await idOf(w);
   await w.engine.label(you, { item: id, add: ["L2"], note: "n" });
   await w.engine.dispatchDue();
   const spec = w.launches[0];
   await w.engine.jobEnded(endJob(w, spec));
+  return { w, id, spec };
+}
+// Two minutes later: no follow-up turn was sent, nothing is held, and the item moved on to L3.
+async function expectMovedOnQuietly(w, id, state) {
+  w.now += 120_000;
+  await w.engine.tick();
+  assert.equal(state.nudges.length, 0);
+  assert.equal(w.engine.item(id).held, null);
+  assert.deepEqual(w.engine.item(id).labels.map((l) => l.name), ["L3"]);
+}
+
+test("a late label from the session that handled this label's round is accepted after its job ended, and clears the hold it left", async (t) => {
+  const { w, id, spec } = await heldWithoutNext(t); // no follow-up turn is wired here: the item is held at once
   assert.equal(w.engine.item(id).held.reason, "no-next-label");
   const out = await w.engine.label(lateOf(spec), { item: id, next: "L3", note: "verdict: approve" });
   assert.deepEqual(out.item.labels.map((l) => l.name), ["L3"], "L2 closed, L3 added");
@@ -429,12 +443,7 @@ test("a late label from the session that handled this label's round is accepted 
 });
 
 test("a late label from another session, for an older round, or on an item held for another reason is refused", async (t) => {
-  const w = world(t);
-  const id = await idOf(w);
-  await w.engine.label(you, { item: id, add: ["L2"], note: "n" });
-  await w.engine.dispatchDue();
-  const spec = w.launches[0];
-  await w.engine.jobEnded(endJob(w, spec));
+  const { w, id, spec } = await heldWithoutNext(t);
   // another session (a job that never handled this label's round)
   await rejects(w.engine.label(lateOf(spec, { jobId: "job_other" }), { item: id, next: "L3", note: "x" }), "NOT_ALLOWED", /isn't the handler/);
   assert.equal(w.engine.item(id).held.reason, "no-next-label", "nothing changed");
@@ -561,11 +570,7 @@ test("a handler that names next before its job ends is unaffected: no follow-up 
   const { w, id, spec, state } = await itemHandled(t);
   await w.engine.label(dutyOf(id, spec.label.id), { item: id, next: "L3", note: "done" });
   await w.engine.jobEnded(endJob(w, spec));
-  w.now += 120_000;
-  await w.engine.tick();
-  assert.equal(state.nudges.length, 0);
-  assert.equal(w.engine.item(id).held, null);
-  assert.deepEqual(w.engine.item(id).labels.map((l) => l.name), ["L3"]);
+  await expectMovedOnQuietly(w, id, state);
 });
 
 test("a handler whose session still has a command running is not finished: nothing is held or nudged until the session is idle", async (t) => {
@@ -581,11 +586,7 @@ test("a handler whose session still has a command running is not finished: nothi
   // the command finishes, the session wakes, writes its verdict and names next: accepted, and no follow-up was ever needed
   await w.engine.label(lateOf(spec), { item: id, next: "L3", note: "verdict after the run" });
   state.working = false;
-  w.now += 120_000;
-  await w.engine.tick();
-  assert.equal(state.nudges.length, 0);
-  assert.equal(w.engine.item(id).held, null);
-  assert.deepEqual(w.engine.item(id).labels.map((l) => l.name), ["L3"]);
+  await expectMovedOnQuietly(w, id, state);
 });
 
 test("a handler that is idle once its command ended, and still names nothing, gets the one follow-up and then the hold", async (t) => {
