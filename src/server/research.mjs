@@ -32,7 +32,8 @@ import { statusOf, httpError } from "./research/status.mjs";
 import { fxLookup, statusParts, renderTweet } from "./research/fxtwitter.mjs";
 import { collapse, htmlText } from "./research/sources/util.mjs";
 import { createBuiltinSources } from "./research/sources/index.mjs";
-import { youtubeVideoId } from "./research/sources/youtube.mjs";
+import { youtubeVideoId, youtubeWatchUrl } from "./research/sources/youtube.mjs";
+import { askGeminiVideo, videoClip } from "./research/sources/geminiVideo.mjs";
 import { runCommandSource, runUrlSource, queryRefusal } from "./research/extra.mjs";
 import { createSkillsFinder } from "./research/skillsCli.mjs";
 import { createOutsideCheck } from "./research/outsideQuery.mjs";
@@ -375,7 +376,7 @@ export function createResearchEngine({
   }
 
   async function fetchTool(input) {
-    const b = await bound(input, "research_fetch", ["url"]);
+    const b = await bound(input, "research_fetch", ["url", "question", "startSeconds", "endSeconds"]);
     if (b.refused) return { ok: false, status: "refused", error: b.refused };
     return guard(() => asOutside(b.child, "research_fetch", async () => {
       useAllowance(b, "fetch");
@@ -385,15 +386,33 @@ export function createResearchEngine({
       if (refused) throw new ResearchError(refused);
       await assertOutside(b.child, "research_fetch", { url });
       const videoId = youtubeVideoId(url);
+      const { question, startSeconds, endSeconds } = b.raw;
+      if (question !== undefined || startSeconds !== undefined || endSeconds !== undefined) {
+        if (!videoId || typeof question !== "string" || !question.trim() || question.length > 2000) {
+          throw new ResearchError("For a video question, give a public YouTube video address and a question of 1 to 2000 characters");
+        }
+      }
       if (videoId) {
-        // a YouTube video: its transcript (InnerTube), stored as a source with a [mm:ss] marker at least every 30 seconds
+        // A YouTube transcript is stored as a timestamped source.
         const row = (await sourceList()).find((r) => r.id === "youtube");
         if (row && row.enabled === false) throw new ResearchError(OFF("youtube"));
+        const finalUrl = youtubeWatchUrl(videoId);
+        if (question !== undefined) {
+          const clip = videoClip(startSeconds, endSeconds);
+          await assertOutside(b.child, "research_fetch", { query: question });
+          await assertOutside(b.child, "research_fetch", { url: finalUrl });
+          const { text, ...answer } = await askGeminiVideo(researchKit, finalUrl, question, clip);
+          if (answer.status === "empty") return { ok: true, ...answer };
+          const stored = await storeSource(b.child, { url, finalUrl, title: answer.title, text });
+          return { ok: true, ...windowed(stored), ...answer };
+        }
         const video = await builtinSources.get("youtube").transcript(videoId);
-        if (video.empty) return { ok: true, status: "empty", title: video.title, note: "This video has no captions, so there is no transcript to read" };
-        const head = [video.title ?? "(untitled video)", `https://www.youtube.com/watch?v=${videoId}`, video.channel ? `Channel: ${video.channel}` : null, video.date ? `Published: ${video.date}` : null, `Transcript language: ${video.language}`].filter(Boolean).join("\n");
-        const stored = await storeSource(b.child, { url, finalUrl: `https://www.youtube.com/watch?v=${videoId}`, title: video.title, text: `${head}\n\n${video.text}` });
-        return { ok: true, status: "ok", ...windowed(stored) };
+        const { route } = video;
+        if (video.empty) return { ok: true, status: "empty", route, title: video.title, note: ["This video has no captions, so there is no transcript to read", video.note].filter(Boolean).join(". ") };
+        const head = [video.title ?? "(untitled video)", finalUrl, video.channel ? `Channel: ${video.channel}` : null, video.date ? `Published: ${video.date}` : null, `Transcript language: ${video.language}`].filter(Boolean).join("\n");
+        const stored = await storeSource(b.child, { url, finalUrl, title: video.title, text: `${head}\n\n${video.text}` });
+        const page = windowed(stored);
+        return { ok: true, status: video.status ?? "ok", route, ...page, note: [video.note, page.note].filter(Boolean).join(". ") };
       }
       const post = canonicalPost(url);
       let rec;
@@ -498,7 +517,8 @@ export function createResearchEngine({
   const skillsFinder = createSkillsFinder({ toolsRoot, exec, fs, pathEnv, now, log });
 
   // what a source adapter (research/sources/) may use: every network call goes through `hop`, the outside-query chokepoint
-  const builtinSources = createBuiltinSources({ hop, now, makeThrottle, throttled, getResponse, getJson, parseJson, httpError, resolveSecrets, deadline: () => now() + FETCH_DEADLINE_MS });
+  const researchKit = { hop, now, makeThrottle, throttled, getResponse, getJson, parseJson, httpError, resolveSecrets, deadline: () => now() + FETCH_DEADLINE_MS };
+  const builtinSources = createBuiltinSources(researchKit);
 
   // ---- built-in sources: one answer cache (10 minutes, identical query) for every session ----
 

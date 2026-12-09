@@ -3,26 +3,28 @@
 // The research sources are unofficial routes that can break without a release (Exa's free tier, fxtwitter, YouTube's InnerTube, Polymarket's and
 // Bluesky's public APIs); this is how that shows up before an agent trips on it. The runner and the verdicts are pure: the engine and the clock are
 // injected, so the tests drive fakes. `createProbeEngine` builds the engine the CLI (scripts/research/probe-sources.mjs) runs: the REAL engine with
-// its own outside-query check on every request (the probe is not a way around it), no secrets read, nothing stored beyond a throwaway folder.
+// its own outside-query check on every request (the probe is not a way around it), nothing stored beyond a throwaway folder.
 //
 // Verdicts: `ok` (answered with results), `expected` (the status the check says to expect, e.g. Reddit's read is blocked by design),
 // `degraded` (partial: an answer with a known gap), `empty` (answered but found nothing for a generic query: suspicious), `broken` (blocked,
 // rate-limited, not-configured, timeout, failed or refused). Anything but ok / expected needs attention.
 
 import { createResearchEngine } from "../research.mjs";
+import { loadSecretsStrict as loadBoxSecrets } from "../secrets.mjs";
+import { TRANSCRIPT_ROUTE } from "./sources/youtube.mjs";
 
 export const CHECK_TIMEOUT_MS = 60_000;
 
 /**
  * The engine the probe drives. No `outside` override: the engine builds its own outside-query check and runs it on every request, redirect hops and
- * provider-derived follow-ups included. No secret is read (`loadSecretsStrict` is empty), so GitHub is probed without a token. `hop` is injectable for tests.
+ * provider-derived follow-ups included. Reads shared credentials from the box store only for the opt-in hosted checks. `hop` is injectable for tests.
  */
-export function createProbeEngine({ root, hop, log = { warn: (m) => console.error(m), info: () => {} } }) {
+export function createProbeEngine({ root, hop, hosted = false, loadSecrets = loadBoxSecrets, log = { warn: (m) => console.error(m), info: () => {} } }) {
   return createResearchEngine({
     bind: async (b) => ({ childSessionID: b.sessionID || "probe" }),
     root,
     ...(hop ? { hop } : {}),
-    loadSecretsStrict: async () => [],
+    loadSecretsStrict: hosted ? async () => (await loadSecrets()).filter((s) => s.key !== "GITHUB_TOKEN") : async () => [],
     log,
   });
 }
@@ -47,6 +49,15 @@ export const CHECKS = Object.freeze([
   { id: "bluesky", kind: "search", source: "bluesky", query: "open source" },
 ]);
 
+const PROBE_VIDEO = "https://www.youtube.com/watch?v=EZrCg0xJklc";
+export const HOSTED_CHECKS = Object.freeze([
+  { id: "youtube (hosted search)", kind: "search", source: "youtube", query: "python tutorial", route: TRANSCRIPT_ROUTE },
+  { id: "youtube (hosted transcript)", kind: "fetch", source: "youtube", url: PROBE_VIDEO, route: TRANSCRIPT_ROUTE },
+  { id: "youtube (Gemini clip)", kind: "fetch", source: "youtube", url: PROBE_VIDEO, question: "Describe what is visible on the screen in this clip.", endSeconds: 30, route: "Gemini" },
+]);
+
+export const probeChecks = (hosted) => hosted ? [...CHECKS.filter((c) => !c.id.startsWith("youtube")), ...HOSTED_CHECKS] : CHECKS;
+
 const sentence = (text) => String(text ?? "").replace(/\s+/g, " ").trim().slice(0, 160);
 
 /** The verdict of one answer: `{ status, verdict, detail }`. */
@@ -54,9 +65,10 @@ export function judge(check, answer) {
   const status = answer?.status ?? (answer?.ok === true ? "ok" : "failed");
   const expected = check.expect ?? "ok";
   if (answer?.ok === true) {
+    if (check.route && answer.route !== check.route) return { status, verdict: "degraded", detail: `Expected ${check.route}, got ${answer.route ?? "unknown route"}. ${sentence(answer.note)}` };
     const count = Array.isArray(answer.results) ? answer.results.length : null;
     const first = Array.isArray(answer.results) ? answer.results[0] : null;
-    const detail = [count !== null ? `${count} result${count === 1 ? "" : "s"}` : answer.title ? `read "${sentence(answer.title)}"` : "read", first?.title ? `first: ${sentence(first.title)}` : null, answer.note ? sentence(answer.note) : null].filter(Boolean).join("; ");
+    const detail = [answer.route, count !== null ? `${count} result${count === 1 ? "" : "s"}` : answer.title ? `read "${sentence(answer.title)}"` : "read", first?.title ? `first: ${sentence(first.title)}` : null, answer.tokens ? `${answer.tokens.prompt} prompt / ${answer.tokens.total} total tokens` : null, answer.note ? sentence(answer.note) : null].filter(Boolean).join("; ");
     if (status === "ok") return { status, verdict: expected === "ok" ? "ok" : "broken", detail: expected === "ok" ? detail : `expected ${expected} but it answered: ${detail}` };
     if (status === "partial") return { status, verdict: "degraded", detail };
     return { status, verdict: status === expected ? "expected" : "empty", detail: status === expected ? detail : `answered but found nothing: ${detail}` };
@@ -77,7 +89,8 @@ export async function runProbe({ engine, checks = CHECKS, only = null, now = Dat
     let timer;
     let result;
     try {
-      const run = check.kind === "fetch" ? engine.fetch({ url: check.url }) : engine.search({ source: check.source, query: check.query, ...(check.days ? { days: check.days } : {}) });
+      const { url, question, endSeconds } = check;
+      const run = check.kind === "fetch" ? engine.fetch({ url, ...(question ? { question, endSeconds } : {}) }) : engine.search({ source: check.source, query: check.query, ...(check.days ? { days: check.days } : {}) });
       const timeout = new Promise((_, reject) => {
         timer = setTimeout(() => reject(Object.assign(new Error(`no answer within ${Math.round(timeoutMs / 1000)} s`), { probeTimeout: true })), timeoutMs);
       });

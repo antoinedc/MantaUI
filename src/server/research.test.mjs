@@ -1656,7 +1656,7 @@ test("the check is the DEFAULT of the one chokepoint: when the check can't be ma
 // ---- research upgrade, step 1: honest statuses and four defects (docs/specs/research-upgrade.md) ----
 
 const HN = (q) => `https://hn.algolia.com/api/v1/search?query=${q}&tags=story&hitsPerPage=10`;
-const jsonReply = (obj) => reply(200, { "content-type": "application/json" }, JSON.stringify(obj));
+const jsonReply = (obj, status = 200) => reply(status, { "content-type": "application/json" }, JSON.stringify(obj));
 
 test("statuses: a search that couldn't be answered says WHY (blocked, rate-limited, timeout, failed, refused); a search that was answered and found nothing is `empty`, a success", async () => {
   const f = await fixture({
@@ -2180,6 +2180,163 @@ const YT_SEARCH = yt("youtube-search-2026-12-09.json");
 const YT_PLAYER = JSON.parse(yt("youtube-player-dQw4w9WgXcQ-2026-12-09.json"));
 const YT_TIMEDTEXT = yt("youtube-timedtext-dQw4w9WgXcQ-2026-12-09.xml");
 const YT_BLOCKED = yt("youtube-player-blocked-2026-12-09.json");
+
+const HOSTED_KEY = { scope: "shared", key: "TRANSCRIPT_API_KEY", value: "fixture-transcript-credential" };
+const HOSTED_YOUTUBE = "https://transcriptapi.com/api/v2/youtube";
+const ORDINARY_VIDEO = "https://www.youtube.com/watch?v=EZrCg0xJklc";
+
+test("hosted YouTube search uses one authenticated page and identifies its route", async (t) => {
+  const search = `${HOSTED_YOUTUBE}/search?q=python+tutorial&type=video`;
+  const f = await fixture({ secrets: [HOSTED_KEY], routes: { [search]: jsonReply({ results: [{ videoId: "EZrCg0xJklc", title: "A tutorial", channelTitle: "A channel", publishedTimeText: "2 days ago", lengthText: "12:34", viewCountText: "3.4M views" }], has_more: true }) } });
+  t.after(f.cleanup);
+  const r = await f.engine.search(call({ source: "youtube", query: "python tutorial" }));
+  assert.equal(r.status, "ok");
+  assert.equal(r.route, "TranscriptAPI");
+  assert.equal(r.results[0].viewsText, "3.4M views");
+  assert.equal(r.results[0].channel, "A channel");
+  assert.equal(r.results[0].duration, "12:34");
+  assert.ok(r.results[0].date);
+  assert.deepEqual(f.calls.map((c) => c.url), [search]);
+  assert.equal(f.calls[0].headers.Authorization, `Bearer ${HOSTED_KEY.value}`);
+});
+
+test("hosted YouTube transcript is stored with timestamps, and no captions is an authoritative empty result", async (t) => {
+  const endpoint = `${HOSTED_YOUTUBE}/transcript?video_url=EZrCg0xJklc&send_metadata=true`;
+  let answer = jsonReply({ video_id: "EZrCg0xJklc", transcript: [{ start: 32.5, text: "A caption" }], language: "en" });
+  const f = await fixture({ secrets: [HOSTED_KEY], routes: { [endpoint]: () => answer } });
+  t.after(f.cleanup);
+  const get = () => f.engine.fetch(call({ url: ORDINARY_VIDEO }));
+  const found = await get();
+  assert.equal(found.route, "TranscriptAPI");
+  assert.match((await f.engine.read(call({ sourceId: found.sourceId }))).text, /\[0:32\] A caption/);
+  answer = jsonReply({ code: "no_captions" }, 404);
+  const empty = await get();
+  assert.equal(empty.status, "empty");
+  assert.equal(empty.sourceId, undefined);
+  assert.deepEqual(f.calls.map((c) => c.url), [endpoint, endpoint]);
+});
+
+const VIDEO_KEY = { scope: "shared", key: "GOOGLE_AI_STUDIO_API_KEY", value: "fixture-video-credential" };
+const GEMINI = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent";
+const GEMINI_LITE = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent";
+const geminiDescription = jsonReply({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: "A blue slide." }] } }] });
+
+for (const [label, failure] of [["503", jsonReply({}, 503)], ["explicit overload", jsonReply({ error: { message: "High demand" } }, 500)]]) {
+  test(`Gemini video falls back on ${label} and stores the description under the answering model`, async (t) => {
+    const f = await fixture({ secrets: [VIDEO_KEY], routes: { [GEMINI]: failure, [GEMINI_LITE]: geminiDescription } });
+    t.after(f.cleanup);
+    const r = await f.engine.fetch(call({ url: ORDINARY_VIDEO, question: "What is shown?" }));
+    assert.deepEqual(f.calls.map((c) => c.url), [GEMINI, GEMINI_LITE]);
+    assert.equal(f.calls[1].body, f.calls[0].body);
+    assert.equal(r.status, "ok", r.error);
+    const stored = await f.engine.read(call({ sourceId: r.sourceId }));
+    assert.match(stored.text, /Gemini \(gemini-3\.5-flash-lite\).*model's description/);
+    assert.match(stored.text, /A blue slide\./);
+  });
+}
+
+test("Gemini video accepts a 34-second primary response and gives fallback only the remaining 90-second budget", async (t) => {
+  let now = Date.UTC(2026, 11, 9);
+  let primaryLatency = 34_000;
+  const f = await fixture({ now: () => now, secrets: [VIDEO_KEY], routes: {
+    [GEMINI]: ({ deadlineAt }) => {
+      now += primaryLatency;
+      if (now < deadlineAt) return geminiDescription;
+      now = deadlineAt;
+      throw new ResearchError("The page took too long to answer", "timeout");
+    },
+    [GEMINI_LITE]: ({ deadlineAt }) => {
+      assert.equal(deadlineAt, secondStart + 90_000);
+      assert.ok(deadlineAt - now >= 8_000, "leave time for Flash-Lite to answer");
+      return geminiDescription;
+    },
+  } });
+  t.after(f.cleanup);
+  const input = call({ url: ORDINARY_VIDEO, question: "What is shown?" });
+  const slow = await f.engine.fetch(input);
+  assert.equal(slow.status, "ok", slow.error);
+  assert.match(slow.text, /Gemini \(gemini-3\.5-flash\)/);
+  assert.deepEqual(f.calls.map((c) => c.url), [GEMINI]);
+
+  const secondStart = now;
+  primaryLatency = Infinity;
+  const recovered = await f.engine.fetch(input);
+  assert.equal(recovered.status, "ok", recovered.error);
+  assert.match(recovered.text, /Gemini \(gemini-3\.5-flash-lite\).*\n.*timed out/);
+  assert.deepEqual(f.calls.map((c) => c.url), [GEMINI, GEMINI, GEMINI_LITE]);
+});
+
+test("YouTube video questions send only a canonical clip and store a labelled model description", async (t) => {
+  const f = await fixture({ secrets: [VIDEO_KEY], routes: { [GEMINI]: jsonReply({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: "A blue slide." }] } }], usageMetadata: { promptTokenCount: 123, totalTokenCount: 130 } }) } });
+  t.after(f.cleanup);
+  const url = "https://youtu.be/EZrCg0xJklc?t=32";
+  const question = "What is on screen?";
+  const r = await f.engine.fetch(call({ url, question, startSeconds: 30, endSeconds: 45 }));
+  assert.equal(r.status, "ok");
+  assert.deepEqual(f.binds[0].b.raw, { url, question, startSeconds: 30, endSeconds: 45 });
+  assert.equal(f.calls[0].headers["x-goog-api-key"], VIDEO_KEY.value);
+  assert.deepEqual(JSON.parse(f.calls[0].body).contents[0].parts, [
+    { file_data: { file_uri: ORDINARY_VIDEO }, video_metadata: { start_offset: "30s", end_offset: "45s" } },
+    { text: question },
+  ]);
+  // thinking counts against the output cap on Gemini 3.x; a 1,024 cap cut live answers short
+  assert.deepEqual(JSON.parse(f.calls[0].body).generation_config, { max_output_tokens: 4096, thinking_config: { thinking_level: "low" } });
+  const stored = await f.engine.read(call({ sourceId: r.sourceId }));
+  assert.match(stored.text, /model's description.*not the creator's words/i);
+  assert.ok(stored.text.includes(ORDINARY_VIDEO));
+  assert.match(stored.text, /0:30–0:45/);
+  assert.match(stored.text, /A blue slide\./);
+});
+
+test("YouTube question, URL and hosted search privacy refusals make no external requests", async (t) => {
+  const f = await fixture({ secrets: [VIDEO_KEY, HOSTED_KEY] });
+  t.after(f.cleanup);
+  const privateText = "/home/example/private-work/report.txt";
+  for (const r of [
+    await f.engine.fetch(call({ url: ORDINARY_VIDEO, question: `Read ${privateText}` })),
+    await f.engine.fetch(call({ url: `${ORDINARY_VIDEO}&note=${encodeURIComponent(privateText)}`, question: "What is shown?" })),
+    await f.engine.search(call({ source: "youtube", query: `Find ${privateText}` })),
+  ]) assert.equal(r.status, "refused");
+  assert.deepEqual(f.calls, []);
+});
+
+test("TranscriptAPI credit exhaustion falls back without hiding why; two unsuccessful routes do not return empty", async (t) => {
+  const f = await fixture({ secrets: [HOSTED_KEY], routes: {
+    [`${HOSTED_YOUTUBE}/search?q=python+tutorial&type=video`]: jsonReply({}, 402),
+    [`${HOSTED_YOUTUBE}/transcript?video_url=EZrCg0xJklc&send_metadata=true`]: jsonReply({}, 402),
+    [INNERTUBE.searchUrl]: reply(200, {}, YT_SEARCH),
+    [INNERTUBE.playerUrl]: reply(200, {}, YT_BLOCKED),
+  } });
+  t.after(f.cleanup);
+  const search = await f.engine.search(call({ source: "youtube", query: "python tutorial" }));
+  assert.equal(search.status, "ok");
+  assert.equal(search.route, "YouTube direct");
+  assert.match(search.note, /TranscriptAPI rate-limited.*no credits/);
+  const transcript = await f.engine.fetch(call({ url: ORDINARY_VIDEO }));
+  assert.equal(transcript.status, "rate-limited");
+  assert.match(transcript.error, /no credits.*YouTube direct blocked/);
+});
+
+test("video questions distinguish missing credentials, refused clips, rate limits and partial output", async (t) => {
+  const missing = await fixture({ secrets: [{ ...VIDEO_KEY, scope: "session" }] });
+  t.after(missing.cleanup);
+  const input = call({ url: ORDINARY_VIDEO, question: "What is shown?" });
+  assert.equal((await missing.engine.fetch(input)).status, "not-configured");
+  assert.equal((await missing.engine.fetch({ ...input, endSeconds: 61 })).status, "refused");
+  assert.equal((await missing.engine.fetch({ ...input, url: "https://example.com/" })).status, "refused");
+  assert.deepEqual(missing.calls, []);
+
+  const replies = [jsonReply({}, 429), jsonReply({ candidates: [{ finishReason: "MAX_TOKENS", content: { parts: [{ text: "A diagram." }] } }] })];
+  const f = await fixture({ secrets: [VIDEO_KEY], routes: { [GEMINI]: () => replies.shift() } });
+  t.after(f.cleanup);
+  assert.equal((await f.engine.fetch(input)).status, "rate-limited");
+  assert.deepEqual(f.calls.map((c) => c.url), [GEMINI]);
+  const partial = await f.engine.fetch(input);
+  assert.equal(partial.status, "partial");
+  assert.match(partial.note, /incomplete/);
+  assert.equal(f.calls.length, 2);
+  assert.deepEqual(JSON.parse(f.calls[1].body).contents[0].parts[0].video_metadata, { start_offset: "0s", end_offset: "60s" });
+});
 const YT_NOW = Date.UTC(2026, 11, 9, 13, 0, 0);
 const YT_CAPTIONS = YT_PLAYER.captions.playerCaptionsTracklistRenderer.captionTracks;
 const ytJson = (text) => reply(200, { "content-type": "application/json" }, text);

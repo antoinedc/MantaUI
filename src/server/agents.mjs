@@ -4267,7 +4267,7 @@ export function createAgentsEngine({
     agent_trial: ["action", "agent", "baseHash", "draft", "cases"],
     agent_trial_wait: ["trialId"],
     agent_trial_read: ["trialId", "case", "offset"],
-    research_fetch: ["url"],
+    research_fetch: ["url", "question", "startSeconds", "endSeconds"],
     research_read: ["sourceId", "offset"],
     research_search: ["source", "query", "days"],
   };

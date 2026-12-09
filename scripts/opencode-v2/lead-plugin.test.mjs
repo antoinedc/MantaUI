@@ -965,7 +965,8 @@ describe("research tools (Phase 5A)", () => {
   const server = (body, status = 200) => serveJson(status, body);
 
   test("inputs: research_read's optional offset is LAST; search takes source and query", () => {
-    assert.deepEqual(Object.keys(fetchTool.input.properties), ["url"]);
+    assert.deepEqual(Object.keys(fetchTool.input.properties), ["url", "question", "startSeconds", "endSeconds"]);
+    assert.deepEqual(fetchTool.input.required, ["url"]);
     assert.deepEqual(Object.keys(readTool.input.properties), ["sourceId", "offset"]);
     assert.deepEqual(readTool.input.required, ["sourceId"]);
     assert.deepEqual(Object.keys(searchTool.input.properties), ["source", "query", "days"]);
@@ -984,6 +985,15 @@ describe("research tools (Phase 5A)", () => {
     assert.equal(await fetchTool.execute({ url: "https://r.jina.ai/x" }, CTX), "Not fetched: Use research_search, or a Reddit or X post address, instead");
     server("x", "throw");
     assert.match(await fetchTool.execute({ url: "https://example.com/" }, CTX), /^Not fetched: /);
+  });
+
+  test("research_fetch forwards clip options and identifies a partial Gemini answer", async () => {
+    const calls = server({ ok: true, status: "partial", route: "Gemini", sourceId: "src_clip", total: 14, offset: 0, text: "A blue slide.", note: "The description is incomplete" });
+    const clip = { url: "https://youtu.be/EZrCg0xJklc", question: "What is visible?", startSeconds: 30, endSeconds: 45 };
+    const out = await fetchTool.execute(clip, CTX);
+    assert.deepEqual(calls[0].body, { sessionID: CTX.sessionID, messageID: CTX.messageID, callID: CTX.callID, ...clip });
+    assert.match(out, /^Route: Gemini \(partial\)\.\nSource src_clip/);
+    assert.match(out, /The description is incomplete$/);
   });
 
   test("research_read sends the offset only when given and shows the follow-on note", async () => {
