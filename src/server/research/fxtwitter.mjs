@@ -19,6 +19,7 @@ export function statusParts(url) {
 
 const count = (v) => (Number.isFinite(v) ? v : undefined);
 const day = (seconds) => (Number.isFinite(seconds) ? new Date(seconds * 1000).toISOString().slice(0, 10) : "");
+const instant = (seconds) => (Number.isFinite(seconds) ? seconds * 1000 : null);
 
 function shape(tweet) {
   const handle = typeof tweet?.author?.screen_name === "string" ? tweet.author.screen_name : null;
@@ -27,11 +28,11 @@ function shape(tweet) {
     if (count(value) !== undefined) engagement[key] = value;
   }
   const quoted = tweet.quote && typeof tweet.quote.text === "string" ? { handle: tweet.quote.author?.screen_name ?? null, text: tweet.quote.text } : null;
-  return { text: typeof tweet.text === "string" ? tweet.text : "", handle, name: typeof tweet.author?.name === "string" ? tweet.author.name : null, date: day(tweet.created_timestamp), engagement, quoted };
+  return { text: typeof tweet.text === "string" ? tweet.text : "", handle, name: typeof tweet.author?.name === "string" ? tweet.author.name : null, date: day(tweet.created_timestamp), createdAt: instant(tweet.created_timestamp), engagement, quoted };
 }
 
 /**
- * One post: `{ text, handle, name, date, engagement, quoted }`. Throws a ResearchError whose code says why: 404 → "failed" (deleted or
+ * One post: `{ text, handle, name, date, createdAt (epoch ms, the full timestamp a window is compared on), engagement, quoted }`. Throws a ResearchError whose code says why: 404 → "failed" (deleted or
  * protected), 403 → blocked, 429 → rate-limited, an answer that isn't a post → failed.
  */
 export async function fxLookup(hop, { user, id }, { deadlineAt }) {

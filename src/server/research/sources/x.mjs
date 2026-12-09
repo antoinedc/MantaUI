@@ -3,11 +3,12 @@
 // paid X API path. Exa's X coverage is thin (it often can't apply `site:`, said as `partial`), so the answer says what is missing.
 //
 // At most LOOKUPS_MAX posts are looked up per search, PARALLEL at a time; a failed lookup keeps the result without numbers and makes the answer
-// `partial` with the reason. A window (`days`) is applied AFTER the lookups, on the post's own date (Exa dates few X results): a post with no
-// date can't be placed in the window and is left out, said in the note.
+// `partial` with the reason. A window (`days`) is applied AFTER the lookups, on the post's own full timestamp (Exa dates few X results; a date
+// with no time of day counts from the start of that day): a post with no date can't be placed in the window and is left out, said in the note.
+// A window that leaves nothing of the posts the search returned is said to be a bounded sample, never an exhaustive empty window.
 import { exaSearch } from "../reach.mjs";
 import { fxLookup, statusParts } from "../fxtwitter.mjs";
-import { APPLIED, windowStart, ymd } from "./util.mjs";
+import { APPLIED, windowStart } from "./util.mjs";
 
 export const LOOKUPS_MAX = 8;
 const PARALLEL = 4;
@@ -30,6 +31,7 @@ export function createX(kit) {
       const targets = results.map((result) => ({ result, parts: statusParts(result.url) })).filter((t) => t.parts);
       const lookups = targets.slice(0, LOOKUPS_MAX);
       const failures = [];
+      const instants = new Map(); // result → the full timestamp of the post, in epoch ms (from the post reader)
       await inParallel(lookups, PARALLEL, async ({ result, parts }) => {
         try {
           const post = await fxLookup(kit.hop, parts, { deadlineAt: kit.deadline() });
@@ -37,6 +39,7 @@ export function createX(kit) {
           result.engagementAsOf = "live";
           if (post.handle) result.author = `@${post.handle}`;
           if (post.date) result.date = post.date;
+          if (Number.isFinite(post.createdAt)) instants.set(result, post.createdAt);
         } catch (e) {
           failures.push(e);
         }
@@ -45,9 +48,12 @@ export function createX(kit) {
       if (targets.length > lookups.length) notes.push(`Counts were looked up for the first ${LOOKUPS_MAX} posts only`);
 
       if (days) {
-        const from = ymd(windowStart(kit.now(), days));
-        const undated = results.filter((r) => !r.date).length;
-        results = results.filter((r) => r.date && r.date >= from);
+        const from = windowStart(kit.now(), days);
+        const instantOf = (r) => instants.get(r) ?? (r.date ? Date.parse(r.date) : NaN);
+        const sample = results.length;
+        const undated = results.filter((r) => !Number.isFinite(instantOf(r))).length;
+        results = results.filter((r) => instantOf(r) >= from);
+        if (results.length === 0 && sample > undated) notes.push(`The last ${days} days were checked in the ${sample} post${sample === 1 ? "" : "s"} this search returned, and none is inside them; that doesn't show nothing was posted in the window, so try a more specific or more recent query`);
         if (undated > 0) notes.push(`${undated} post${undated === 1 ? "" : "s"} had no date, so ${undated === 1 ? "it" : "they"} could not be placed in the last ${days} days and ${undated === 1 ? "was" : "were"} left out`);
       }
       return { results, ...(days ? { applied: APPLIED.filtered } : {}), ...(notes.length > 0 ? { status: "partial", note: notes.join(". ") } : {}) };

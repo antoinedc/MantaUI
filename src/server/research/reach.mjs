@@ -151,6 +151,7 @@ export async function exaSearch(hop, query, platform, { deadlineAt, limit = 10, 
       }
       return at >= from;
     });
+    if (kept.length === 0 && scoped.length > undated) notes.push(`The last ${days} days were checked in the ${scoped.length} result${scoped.length === 1 ? "" : "s"} this search returned, and none is inside them; that doesn't show nothing was posted in the window, so try a more specific or more recent query`);
     if (undated > 0) notes.push(`${undated} result${undated === 1 ? "" : "s"} had no published date, so ${undated === 1 ? "it" : "they"} could not be placed in the last ${days} days and ${undated === 1 ? "was" : "were"} left out`);
   }
   // `text` is Exa's whole text for the result (the Reddit adapter reads engagement from it and stores part of it); the adapter drops it

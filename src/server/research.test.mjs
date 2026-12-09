@@ -2544,3 +2544,48 @@ test("a known gap in an answer that still has usable results is `partial` with t
     await h.cleanup();
   }
 });
+
+test("x search with days compares the post's FULL timestamp: a post from the morning of the cutoff day is outside an evening cutoff, one just after it is inside; a window with nothing left says it only checked the returned sample", async () => {
+  const NOWX = Date.UTC(2026, 11, 9, 20); // 1 day back = 2026-12-08T20:00Z
+  const created = (iso) => fxReply({ tweet: { ...JSON.parse(FX_JACK).tweet, created_timestamp: Date.parse(iso) / 1000 } });
+  const f = await fixture({
+    now: () => NOWX,
+    routes: {
+      "https://mcp.exa.ai/mcp": exaItems([status("early", "1111111"), status("late", "2222222")]),
+      "https://api.fxtwitter.com/early/status/1111111": created("2026-12-08T08:00:00Z"), // same DAY as the cutoff, 12 hours before it
+      "https://api.fxtwitter.com/late/status/2222222": created("2026-12-08T20:00:01Z"), // one second after the cutoff
+    },
+  });
+  try {
+    const r = await f.engine.search(call({ source: "x", query: "recent posts", days: 1 }));
+    assert.deepEqual(r.results.map((x) => x.url), [status("late", "2222222")]);
+    assert.equal(r.results[0].date, "2026-12-08", "the display stays a day");
+    assert.equal(r.status, "ok", "a window that kept a post needs no sample warning");
+  } finally {
+    await f.cleanup();
+  }
+  // everything of the sample is before the cutoff: partial with a sample note — not an empty window
+  const g = await fixture({
+    now: () => NOWX,
+    routes: { "https://mcp.exa.ai/mcp": exaItems([status("early", "1111111")]), "https://api.fxtwitter.com/early/status/1111111": created("2026-12-08T19:59:59Z") },
+  });
+  try {
+    const r = await g.engine.search(call({ source: "x", query: "recent posts", days: 1 }));
+    assert.deepEqual([r.ok, r.results.length, r.status], [true, 0, "partial"]);
+    assert.match(r.note, /checked in the 1 post this search returned, and none is inside them.*doesn't show nothing was posted/);
+  } finally {
+    await g.cleanup();
+  }
+});
+
+test("reddit search with days: a window that removes everything of the returned sample is `partial` with a sample note, not an exhaustive `empty`", async () => {
+  const text = "Title: Old\nURL: https://www.reddit.com/r/x/comments/bbb222/old\nPublished: 2026-01-05T10:00:00.000Z\nText:\nbody";
+  const f = await fixture({ now: () => NOW, routes: { "https://mcp.exa.ai/mcp": reply(200, { "content-type": "application/json" }, JSON.stringify({ result: { content: [{ type: "text", text }] } })) } });
+  try {
+    const r = await f.engine.search(call({ source: "reddit", query: "agents", days: 1 }));
+    assert.deepEqual([r.ok, r.results.length, r.status], [true, 0, "partial"]);
+    assert.match(r.note, /checked in the 1 result this search returned, and none is inside them/);
+  } finally {
+    await f.cleanup();
+  }
+});
