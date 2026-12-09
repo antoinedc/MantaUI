@@ -307,7 +307,7 @@ export function FleetPage({
                 )}
 
                 {overview ? (
-                  <ProjectsView overview={overview} now={now} offline={offline} infoOf={infoOf} canOpen={canOpen} busyId={busyId} onDetails={setDetailId} onOpen={(row) => void openRow(row)} onOpenNeeds={onOpenNeeds} decisions={decisions} outcomes={outcomes} onRefreshSummary={canRefreshSummary ? refreshSummary : undefined} />
+                  <ProjectsView overview={overview} now={now} offline={offline} infoOf={infoOf} canOpen={canOpen} busyId={busyId} onDetails={setDetailId} onOpen={(row) => void openRow(row)} onOpenNeeds={onOpenNeeds} decisions={decisions} outcomes={outcomes} onRefreshSummary={canRefreshSummary ? refreshSummary : undefined} budget={data.budget} full={data.full} cap={data.cap} workItemsUnreadable={data.workItemsUnreadable === true} />
                 ) : (
                   <>
                   {data.running.length > 0 ? (

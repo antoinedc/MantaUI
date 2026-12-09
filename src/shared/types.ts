@@ -4697,12 +4697,43 @@ export interface FleetProjectSummary {
 }
 /** What the work tracker holds for a project (absent on an older box and when the tracker can't be read; a project with nothing in it has none). */
 export interface FleetProjectItems {
-  /** Waiting its turn ("to do"). */
+  /** Open items not started yet (kept for older clients; the page draws `work`). */
   open: number;
-  /** Being worked on, or its next step waits for a free slot ("in progress"). */
+  /** Open items started once (kept for older clients; they are not all running: see `work`). */
   active: number;
   /** Dated follow-ups that have come due and are not sorted yet (said by the summary, not drawn as a count). */
   dueFollowUps: number;
+  /** Where each open item stands now (absent on an older box: the page then says nothing about counts). Every visible open item is in exactly one part. */
+  work?: FleetProjectWork;
+}
+/** The open work items of a project, split by facts the box holds. */
+export interface FleetProjectWork {
+  /** A handler's task is running for them. */
+  running: number;
+  /** A next step is open or queued, but nothing runs for them. */
+  waiting: number;
+  /** Of `waiting`: queued background work, the kind the background budget can hold back. */
+  waitingBackground: number;
+  /** The labels the waiting items wait on, most first (at most 3). */
+  waitingMarks: Array<{ label: string; count: number }>;
+  /** Items in a step only Manta does, by the project's own marker. */
+  manta: Array<{ label: string; count: number }>;
+  /** Started, nothing open after the last step. */
+  noNext: number;
+  /** Of `noNext`: how many are due for the sorter, which picks a next step for them. The others ended before sorting came back and are left as they are. */
+  noNextSorting: number;
+  /** The first numbers of those (at most 4). */
+  noNextItems: number[];
+  /** Not started, not sorted into a step yet. */
+  toDo: number;
+  /** Held for the user's answer (the decision card shows them). */
+  you: number;
+}
+/** The background budget's pause, said once on the Fleet page: what its sentence quotes (null on the page's read: nothing is paused). */
+export interface FleetBudgetPause {
+  paused: import("./api.js").BudgetPaused;
+  plan: import("./api.js").BudgetPlanStatus | null;
+  dailyCapUsd: number;
 }
 export interface FleetProject {
   slug: string;
@@ -4725,6 +4756,10 @@ export interface FleetTasks {
   /** The box-wide running-jobs cap, and whether it is reached (a resume would be refused). */
   cap: number;
   full: boolean;
+  /** The background budget is holding back background work: why and until when. null: it isn't. Absent on an older box, or when the budget couldn't be read. */
+  budget?: FleetBudgetPause | null;
+  /** The work items couldn't be read just now, so no counts are drawn (absent: they were read, or this box has none). */
+  workItemsUnreadable?: boolean;
   /** Projects overview: every project with something to show (absent on an older box: Projects then lists today's grouped rows). */
   projects?: FleetProject[];
   /** The box can rewrite one project's summary on request (`agentsProjectSummaryRefresh`): the page may offer the refresh icon. Absent on an older box. */
