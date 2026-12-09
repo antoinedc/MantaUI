@@ -40,8 +40,13 @@ export const TASK_CLASSES = Object.freeze({
   // synchronous-session wait; `strict` refuses to widen the band or fall back to
   // the box default (typed `no-qualifying-model`); `resolutionOnly` classes only
   // resolve a model for the caller's own session and are never run here.
-  "knowledge-capture": Object.freeze({ tier: "nano", contextBudget: 8000, timeoutMs: 90_000, titlePrefix: K }),
-  "knowledge-corrections": Object.freeze({ tier: "nano", contextBudget: 8000, timeoutMs: 90_000, titlePrefix: K }),
+  //
+  // `agent: "general"` + `denyTools` on every class that runs a session (see "knowledge-actions" below for why): each of them asks for a JSON answer to a prompt and needs no
+  // tools. Left on the primitive's default `title` agent, whose system prompt says "You output ONLY a thread title", a reply is only as good as the prompt's pull against it:
+  // the tracker's sorter (agent-learning) got thread titles for every batch. These classes' recorded replies were still right (capture, wiki edits, rules), so this closes
+  // the same hole before it shows rather than fixing a seen failure.
+  "knowledge-capture": Object.freeze({ tier: "nano", contextBudget: 8000, timeoutMs: 90_000, titlePrefix: K, agent: "general", denyTools: true }),
+  "knowledge-corrections": Object.freeze({ tier: "nano", contextBudget: 8000, timeoutMs: 90_000, titlePrefix: K, agent: "general", denyTools: true }),
   // Architect v2 §5.1: one cheap call per finished agent task, reading the user's corrections of it (src/server/agentLearning.mjs).
   // Its callers (the learning, the check-up's conversation summaries, the tracker's sorter and chaser) all ask for a JSON answer to a prompt and need no tools, so it runs
   // on the agent that answers the instruction with tools denied (see "knowledge-actions" below). On the primitive's default `title` agent the reply is a thread title:
@@ -70,9 +75,9 @@ export const TASK_CLASSES = Object.freeze({
   // The V1 → V2 upgrade's one test turn (upgradeV2.mjs verify): the cheapest usable model of the user's approved ones, whatever the
   // subscription. Only resolves a model; the upgrade drives the turn itself and skips it when none is found.
   "upgrade-verify": Object.freeze({ tier: "nano", cheapest: true, resolutionOnly: true }),
-  "curator-notes": Object.freeze({ tier: "mid", contextBudget: 12000, timeoutMs: 180_000, titlePrefix: K }),
-  "curator-rules": Object.freeze({ tier: "deep", contextBudget: 24000, timeoutMs: 300_000, strict: true, titlePrefix: K }),
-  "curator-skills": Object.freeze({ tier: "deep", contextBudget: 24000, timeoutMs: 300_000, strict: true, titlePrefix: K }),
+  "curator-notes": Object.freeze({ tier: "mid", contextBudget: 12000, timeoutMs: 180_000, titlePrefix: K, agent: "general", denyTools: true }),
+  "curator-rules": Object.freeze({ tier: "deep", contextBudget: 24000, timeoutMs: 300_000, strict: true, titlePrefix: K, agent: "general", denyTools: true }),
+  "curator-skills": Object.freeze({ tier: "deep", contextBudget: 24000, timeoutMs: 300_000, strict: true, titlePrefix: K, agent: "general", denyTools: true }),
 });
 
 // Route-band per §12.3 tier — what the existing router is asked to satisfy.
