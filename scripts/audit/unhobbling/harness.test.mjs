@@ -1,0 +1,95 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createBudget } from "./evalCore.mjs";
+import { parseJudge, runEval, scoreRun } from "./harness.mjs";
+
+test("parseJudge: a JSON verdict parses; prose or an out-of-range score is an error, never a silent zero", () => {
+  assert.deepEqual(parseJudge('ok {"score": 7.5, "reason": "close"}'), { score: 7.5, reason: "close" });
+  assert.throws(() => parseJudge("looks fine to me"), /did not answer with JSON/);
+  assert.throws(() => parseJudge('{"score": 11}'), /0 to 10/);
+  assert.throws(() => parseJudge('{"score": "high"}'), /0 to 10/);
+});
+
+test("scoreRun: failing hidden tests cap a coding score at 0.3 whatever the judge thinks; routing is its accuracy", () => {
+  assert.deepEqual(scoreRun("coding", { testsPass: false }, { score: 10 }), { score: 0.3, passed: false });
+  const ok = scoreRun("coding", { testsPass: true }, { score: 5 });
+  assert.equal(ok.passed, true);
+  assert.equal(ok.score.toFixed(2), "0.85");
+  assert.deepEqual(scoreRun("routing", { accuracy: 0.9 }, null), { score: 0.9, passed: true });
+  assert.equal(scoreRun("research", {}, { score: 6 }).passed, false);
+  assert.throws(() => scoreRun("poetry", {}, {}), /unknown task kind/);
+});
+
+const tasks = [
+  { id: "R1", kind: "routing" },
+  { id: "C1", kind: "coding" },
+];
+
+function fakes({ usd = { baseline: 2, revised: 1 }, judgeSeen = [] } = {}) {
+  return {
+    estimate: (t) => (t.kind === "coding" ? 2 : 0.1),
+    run: async (task, variant) => ({
+      artifact: `artifact of ${task.id}`,
+      usage: { usd: task.kind === "coding" ? usd[variant] : 0.05, wallMs: 1000, complete: true },
+      objective: { accuracy: variant === "baseline" ? 1 : 0.5, testsPass: true },
+    }),
+    judge: async (item) => {
+      judgeSeen.push(item);
+      return { score: 8, reason: "fine" };
+    },
+  };
+}
+
+test("runEval: runs every task × variant × repeat, judges coding blind, never judges routing, and aggregates", async () => {
+  const seen = [];
+  const out = await runEval({ tasks, variants: ["baseline", "revised"], repeats: 2, budget: createBudget(100), ...fakes({ judgeSeen: seen }) });
+  assert.equal(out.results.length, 8);
+  assert.equal(seen.length, 4, "only the 4 coding runs reach the judge");
+  for (const it of seen) {
+    assert.deepEqual(Object.keys(it).sort(), ["artifact", "id", "taskId"]);
+    assert.equal(it.taskId, "C1");
+  }
+  assert.equal(out.spent.toFixed(2), (2 * (2 + 1) + 4 * 0.05).toFixed(2));
+  const routing = out.agg.rows.filter((r) => r.kind === "routing");
+  assert.equal(routing.find((r) => r.variant === "baseline").score, 1);
+  assert.equal(routing.find((r) => r.variant === "revised").score, 0.5);
+  assert.match(out.table, /routing/);
+  assert.equal(out.stoppedBy, null);
+});
+
+test("runEval: the spend cap stops the eval before the run that would pass it, and says so", async () => {
+  const logs = [];
+  const out = await runEval({ tasks, variants: ["baseline", "revised"], repeats: 2, budget: createBudget(2.2), log: (l) => logs.push(l), ...fakes() });
+  // R1 base 0.05, R1 rev 0.05 → 0.10; C1 base estimates 2 → 2.10 <= 2.2 runs and costs 2 → 2.10 spent; C1 rev estimate 2 → 4.10 > 2.2: stop
+  assert.match(out.stoppedBy, /spend cap reached/);
+  assert.ok(out.spent <= 2.2);
+  assert.equal(out.results.length, 3);
+  assert.ok(logs.some((l) => l.startsWith("STOP:")));
+});
+
+test("runEval: a run that throws is a capped failure in the table, not a missing row and not a stopped eval", async () => {
+  const f = fakes();
+  const out = await runEval({
+    tasks,
+    variants: ["baseline", "revised"],
+    repeats: 1,
+    budget: createBudget(100),
+    ...f,
+    run: async (task, variant) => {
+      if (task.id === "C1" && variant === "revised") throw new Error("opencode refused the session");
+      return f.run(task, variant);
+    },
+  });
+  const bad = out.results.find((r) => r.taskId === "C1" && r.variant === "revised");
+  assert.equal(bad.complete, false);
+  assert.equal(bad.score, 0);
+  assert.match(bad.error, /refused/);
+  assert.equal(out.results.length, 4);
+});
+
+test("runEval: a budget error that is not the cap is not swallowed", async () => {
+  await assert.rejects(
+    runEval({ tasks, variants: ["baseline"], repeats: 1, budget: { assertRoom() { throw new Error("boom"); }, add() {}, spent: 0, cap: 1 }, ...fakes() }),
+    /boom/,
+  );
+});

@@ -1,0 +1,145 @@
+#!/usr/bin/env node
+// Before/after eval of the prompt changes proposed in docs/audits/unhobbling-2026-12.md. Not part of `npm test`: --run asks
+// models and costs money. Run it ON THE BOX from a session that has the opencode password (the same way
+// scripts/agents/lead-eval.mjs does: `oc` below is src/server/opencode.mjs and talks to the box's own opencode).
+//
+//   node scripts/audit/unhobbling/eval.mjs                   # the plan and the spend estimate; no model call (default)
+//   node scripts/audit/unhobbling/eval.mjs --verify-tasks    # each coding task's real tests fail at the parent commit and pass at the fix; no model call
+//   node scripts/audit/unhobbling/eval.mjs --run --model anthropic/claude-sonnet-5-5 --judge-model openai/<model> --max-usd 45 [--repeats 2] [--only R1,C1] [--out results.json]
+//
+// The judge must be a different provider than the model that runs the tasks (a different model family scores the work);
+// the run refuses otherwise. Every run is checked against the spend cap BEFORE it starts; the cap stops the whole eval.
+
+import { execFile } from "node:child_process";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { promisify } from "node:util";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { tmpdir } from "node:os";
+import { createBudget, estimateSpend } from "./evalCore.mjs";
+import { runEval } from "./harness.mjs";
+import { createCodingRunner, createJudge, createResearchRunner, createRoutingRunner } from "./runners.mjs";
+import { ROOT, VARIANTS } from "./variants.mjs";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const exec = promisify(execFile);
+const args = process.argv.slice(2);
+const flag = (n) => (args.includes(n) ? args[args.indexOf(n) + 1] : undefined);
+const has = (n) => args.includes(n);
+
+const tasks = (await readFile(join(HERE, "tasks.jsonl"), "utf-8")).split("\n").filter(Boolean).map((l) => JSON.parse(l));
+const only = flag("--only")?.split(",");
+const selected = only ? tasks.filter((t) => only.includes(t.id)) : tasks;
+const repeats = Number(flag("--repeats") ?? 2);
+
+// What one run of a kind costs (USD): low / mid / high, assumptions for a Sonnet-class model at list price. A routing task is
+// 4–14 one-shot calls of ~4 K tokens in; a coding task is a 20–60 step agent session on a repo with an 87 K-token AGENTS.md
+// (mostly cache reads); a research task is a few web fetches. The judge is one call of 2–8 K tokens per run.
+const PER_RUN = { routing: { low: 0.06, mid: 0.15, high: 0.3 }, coding: { low: 0.5, mid: 1.2, high: 3 }, research: { low: 0.4, mid: 1.0, high: 2.5 } };
+const JUDGE = { low: 0.02, mid: 0.05, high: 0.12 };
+
+function plan() {
+  const byKind = {};
+  for (const t of selected) byKind[t.kind] = (byKind[t.kind] ?? 0) + VARIANTS.length * repeats;
+  const rows = Object.entries(byKind).map(([kind, runs]) => ({ kind, runs }));
+  const e = estimateSpend(rows, PER_RUN, JUDGE);
+  console.log(`tasks: ${selected.map((t) => t.id).join(" ")}  variants: ${VARIANTS.join(", ")}  repeats: ${repeats}  runs: ${rows.reduce((a, r) => a + r.runs, 0)}`);
+  for (const r of rows) console.log(`  ${r.kind}: ${r.runs} runs`);
+  console.log(`estimated spend (runs + judge): low $${e.low.toFixed(2)}  central $${e.mid.toFixed(2)}  high $${e.high.toFixed(2)}`);
+  if (e.high > 50) console.log("the high case is above $50: run the cheap kinds first (--only R1,R2,R3,R4), then the others, and keep --max-usd at the cap you accept");
+  return e;
+}
+
+const sh = async (cmd, a, o = {}) => {
+  try {
+    const r = await exec(cmd, a, { cwd: o.cwd ?? ROOT, timeout: o.timeoutMs ?? 120_000, maxBuffer: 64 * 1024 * 1024 });
+    return { code: 0, stdout: r.stdout, stderr: r.stderr };
+  } catch (e) {
+    if (typeof e.code === "number") return { code: e.code, stdout: e.stdout ?? "", stderr: e.stderr ?? "" };
+    throw e; // a timeout or a missing binary is not "the tests failed"
+  }
+};
+const git = async (a) => {
+  const r = await sh("git", a);
+  if (r.code !== 0) throw new Error(`git ${a.slice(0, 3).join(" ")} failed: ${r.stderr.slice(0, 200)}`);
+  return r;
+};
+const readFileAtSha = async (sha, f) => (await git(["show", `${sha}:${f}`])).stdout;
+
+async function verifyTasks() {
+  const base = join(process.env.EVAL_TMP ?? tmpdir(), `unhobbling-verify-${process.pid}`);
+  await mkdir(base, { recursive: true });
+  let bad = 0;
+  for (const t of selected.filter((x) => x.kind === "coding")) {
+    const dir = join(base, t.id);
+    await git(["worktree", "add", "--detach", dir, `${t.sha}^`]);
+    try {
+      await sh("ln", ["-s", `${ROOT}/node_modules`, `${dir}/node_modules`]);
+      for (const f of t.hiddenTests) await writeFile(join(dir, f), await readFileAtSha(t.sha, f));
+      const before = await sh("node", ["--import", "./scripts/testSandbox.mjs", "--test", ...t.hiddenTests], { cwd: dir, timeoutMs: 300_000 });
+      await git(["-C", dir, "checkout", "--quiet", "--force", t.sha]);
+      const after = await sh("node", ["--import", "./scripts/testSandbox.mjs", "--test", ...t.hiddenTests], { cwd: dir, timeoutMs: 300_000 });
+      const ok = before.code !== 0 && after.code === 0;
+      if (!ok) bad++;
+      const tail = (r) => r.stdout.split("\n").filter((l) => /^# (pass|fail)/.test(l)).join(" ");
+      console.log(`${ok ? "ok  " : "BAD "} ${t.id} ${t.sha.slice(0, 8)}: at parent + tests → exit ${before.code} (${tail(before)}); at the fix → exit ${after.code} (${tail(after)})`);
+    } finally {
+      await git(["worktree", "remove", "--force", dir]);
+    }
+  }
+  await rm(base, { recursive: true, force: true });
+  if (bad > 0) {
+    console.error(`${bad} coding task(s) are not fail-to-pass: fix the task before running the eval`);
+    process.exit(1);
+  }
+}
+
+async function run() {
+  const modelArg = flag("--model");
+  const judgeArg = flag("--judge-model");
+  const maxUsd = Number(flag("--max-usd"));
+  if (!modelArg || !judgeArg || !Number.isFinite(maxUsd)) throw new Error("--run needs --model provider/model, --judge-model provider/model and --max-usd N");
+  const split = (s) => {
+    const i = s.indexOf("/");
+    if (i <= 0) throw new Error(`"${s}" must look like provider/model`);
+    return { providerID: s.slice(0, i), modelID: s.slice(i + 1) };
+  };
+  const model = split(modelArg);
+  const judgeModel = split(judgeArg);
+  if (model.providerID === judgeModel.providerID) throw new Error("the judge must come from a different provider (model family) than the model that runs the tasks");
+  const e = plan();
+  if (e.mid > maxUsd) throw new Error(`the central estimate $${e.mid.toFixed(2)} is above --max-usd ${maxUsd}: raise the cap on purpose or narrow the run with --only / --repeats`);
+
+  const oc = await import("../../../src/server/opencode.mjs");
+  const listed = await oc.listModels();
+  const m = listed.find((x) => x.providerID === model.providerID && x.id === model.modelID);
+  if (!m) throw new Error(`${modelArg} is not a connected model on this box`);
+  const priceOf = () => ({ in: m.cost?.input ?? 0, out: m.cost?.output ?? 0 });
+  const work = join(process.env.EVAL_TMP ?? tmpdir(), `unhobbling-${Date.now()}`);
+  await mkdir(join(work, "empty"), { recursive: true });
+  const cases = (await readFile(join(ROOT, "docs", "agents", "lead-routing-eval.jsonl"), "utf-8")).split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  const runners = {
+    routing: createRoutingRunner({ oc, model, cases, priceOf }),
+    coding: createCodingRunner({ oc, model, sh, git, tmpRoot: work, root: ROOT, readFileAtSha, writeFile }),
+    research: createResearchRunner({ oc, model, emptyDir: join(work, "empty") }),
+  };
+  const out = await runEval({
+    tasks: selected,
+    variants: VARIANTS,
+    repeats,
+    budget: createBudget(maxUsd),
+    estimate: (t) => PER_RUN[t.kind].high + JUDGE.high,
+    run: (t, v, n) => runners[t.kind](t, v, n),
+    judge: createJudge({ oc, model: judgeModel }),
+    log: (l) => console.log(l),
+  });
+  console.log(`\n${out.table}\n\nspent $${out.spent.toFixed(2)} of $${maxUsd}${out.stoppedBy ? `\nSTOPPED EARLY: ${out.stoppedBy} — the table covers only the runs that happened` : ""}`);
+  if (out.leaks.length > 0) console.log(`NOTE: ${out.leaks.length} artifact(s) contain the word "baseline"/"revised"; read them before trusting the blind score`);
+  if (flag("--out")) await writeFile(flag("--out"), JSON.stringify({ model: modelArg, judge: judgeArg, repeats, results: out.results, noise: out.agg.noise, spent: out.spent, stoppedBy: out.stoppedBy }, null, 2));
+  await rm(work, { recursive: true, force: true });
+  process.exit(out.stoppedBy ? 2 : 0);
+}
+
+if (has("--verify-tasks")) await verifyTasks();
+else if (has("--run")) await run();
+else plan();

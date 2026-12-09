@@ -1060,16 +1060,17 @@ export function describeProposalOutcome(rec, level = null) {
  * fenced JSON block (data, not instructions), the autonomy policy and the fixed handoff mechanics. Deterministic: no
  * clock, roster sorted by slug — the same input is the same bytes (the prompt cache depends on it).
  *
- * @param {{ body: string, roster: object[], policy?: object, routingNotes?: string[] }} input  `roster`: AgentInfo of the valid specialists; `routingNotes`: the server's `renderRoutingNotes` lines
+ * @param {{ body: string, roster: object[], policy?: object, routingNotes?: string[], mechanics?: string }} input  `roster`: AgentInfo of the valid specialists; `routingNotes`: the server's `renderRoutingNotes` lines;
+ *   `mechanics`: the handoff-mechanics section (only the prompt eval in scripts/audit/unhobbling passes one, to compare a rewording; production always uses `MECHANICS`)
  */
-export function buildLeadBrief({ body, roster, policy = autonomy.DEFAULT_POLICY, routingNotes = [] }) {
+export function buildLeadBrief({ body, roster, policy = autonomy.DEFAULT_POLICY, routingNotes = [], mechanics = MECHANICS }) {
   const sorted = [...roster].sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
   const team =
     sorted.length === 0
       ? "You have no specialists yet; do the work yourself."
       : `${TEAM_INTRO}\n\n\`\`\`json\n${JSON.stringify(sorted.map(rosterEntry), null, 2).replace(/`/g, "\\u0060")}\n\`\`\``;
   const notes = routingNotes.length > 0 ? `\n\n${routingNotes.join("\n")}` : "";
-  return [String(body ?? "").trim(), `## Your team\n\n${team}${notes}`, autonomy.renderPolicy(policy), MECHANICS].filter(Boolean).join("\n\n") + "\n";
+  return [String(body ?? "").trim(), `## Your team\n\n${team}${notes}`, autonomy.renderPolicy(policy), mechanics].filter(Boolean).join("\n\n") + "\n";
 }
 
 /**
