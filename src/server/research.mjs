@@ -3,8 +3,8 @@
 //
 // The server, not the model, fetches every page, keeps its raw text and later checks every quote against it (agents.mjs,
 // `agent_propose`). Three tools: `research_fetch` (a public page), `research_read` (further into a stored source) and
-// `research_search` (HN, arXiv, GitHub, packages, Stack Overflow, Reddit, X, and the user's own sources, all of them in the box-wide list
-// of Settings → Research sources, `researchSources.mjs`). A fetch reads web pages, text, JSON, PDFs
+// `research_search` (the built-in sources — one adapter module each in research/sources/ — and the user's own, all of them in the box-wide list
+// of Settings → Research sources, `researchSources.mjs`). A failed call answers with a `status` (research/status.mjs), a successful search with ok | empty | partial. A fetch reads web pages, text, JSON, PDFs
 // (papers; extracted to text in a worker thread) and GitHub files (a github.com blob address is read raw). Every call is bound first: the exact running tool
 // part, the calling agent, and the calling session being the child of that agent's RUNNING job (`bind`, injected from the
 // agents engine; the Architect also carries its capability stamp) — a refusal is a sentence, before any fetch, command or
