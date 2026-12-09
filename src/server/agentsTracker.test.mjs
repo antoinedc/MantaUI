@@ -15,7 +15,7 @@ import { agentProjectEngineDeps, makeAgentProjectFixture, projectRegistry, RONDA
 
 const PREMINT = { jobId: "job_11111111-aaaa", childSessionId: "ses_22222222-bbbb", launchMessageId: "msg_33333333-cccc", completionMessageId: "msg_44444444-dddd" };
 
-async function fixture({ human = true, gate = null, link = null, branchState = null, wanted = null, mantaTurn = null, extra = {} } = {}) {
+async function fixture({ human = true, gate = null, link = null, branchState = null, wanted = null, mantaTurn = null, oc = {}, extra = {} } = {}) {
   const base = await mkdtemp(join(tmpdir(), "agents-tracker-"));
   const root = join(base, "agents"), home = join(base, "home");
   const { templatesDir, folders, dirSlug } = await makeAgentProjectFixture(base, { scout: true });
@@ -46,7 +46,7 @@ async function fixture({ human = true, gate = null, link = null, branchState = n
   };
   const engine = createAgentsEngine({
     ...baseDeps, root, home, templatesDir, delegate,
-    oc: { ...baseDeps.oc },
+    oc: { ...baseDeps.oc, ...oc },
     postPrompt: async (i) => { world.prompts.push(i); },
     tmux: { listProjects: async () => world.tmuxProjects.map((p) => ({ ...p })), newWindow: async (a) => (world.newWindows.push(a), { windowIndex: 3 }), newSession: async () => ({ windowIndex: 0 }), restampSessionId: async () => {} },
     registry: projectRegistry(world), jobSessionState: async (sid) => (world.records.some((j) => j.childSessionID === sid && j.status === "running") ? "live" : "none"),
@@ -74,6 +74,55 @@ test("a task the dispatcher started calls as a handler with rights for its one i
   const { caller } = await f.host.caller("label", call(f, "label", "ses_dutyjob", { item: "itm_1", note: "done" }));
   assert.deepEqual(caller, { kind: "duty", project: RONDA, itemId: "itm_1", labelId: "lbl_1", round: 1, id: "dev", jobId: "job_duty", filerKind: "agent", filerId: "dev", capKey: "job_duty_root" });
 }));
+
+test("a handler's session whose job already ended still calls tracker_label as that handler, marked late; any other tool from it is not accepted", () => run(async (f) => {
+  f.world.sessions.ses_latejob = { id: "ses_latejob", parentID: "ses_tracker", directory: "/wt/late", metadata: { manta: { internal: true } } };
+  f.world.records.push({ id: "job_late", childSessionID: "ses_latejob", status: "done", agent: "agent-dev", rootJobId: "job_late_root", tracker: { itemId: "itm_2", labelId: "lbl_2", label: "L2", round: 3, dispatchId: "dsp_2", project: RONDA } });
+  const { caller } = await f.host.caller("label", call(f, "label", "ses_latejob", { item: "itm_2", next: "L3", note: "verdict after the run" }));
+  assert.deepEqual(caller, { kind: "duty", late: true, project: RONDA, itemId: "itm_2", labelId: "lbl_2", round: 3, id: "dev", jobId: "job_late", filerKind: "agent", filerId: "dev", capKey: "job_late_root" });
+  // a late session may close its round and nothing else: filing, commenting or asking is refused as before
+  assert.match((await f.host.caller("file", call(f, "file", "ses_latejob", { title: "t", why: "w" }))).refused, /isn't connected to the tracker/);
+  // a session that never was a handler's gets nothing from this
+  assert.match((await f.host.caller("label", call(f, "label", "ses_hidden", { item: "itm_2", note: "x" }))).refused, /isn't connected to the tracker/);
+}));
+
+test("a late tracker_label needs the verified calling agent to be the agent the round's task ran as, not only the session", () => run(async (f) => {
+  f.world.sessions.ses_latejob = { id: "ses_latejob", parentID: "ses_tracker", directory: "/wt/late", metadata: { manta: { internal: true } } };
+  f.world.records.push({ id: "job_late", childSessionID: "ses_latejob", status: "done", agent: "agent-dev", rootJobId: "job_late_root", tracker: { itemId: "itm_2", labelId: "lbl_2", label: "L2", round: 3, dispatchId: "dsp_2", project: RONDA } });
+  const other = await f.host.caller("label", call(f, "label", "ses_latejob", { item: "itm_2", next: "L3", note: "x" }, { agent: "agent-scout" }));
+  assert.equal(other.caller, undefined);
+  assert.match(other.refused, /another agent/);
+  const plain = await f.host.caller("label", call(f, "label", "ses_latejob", { item: "itm_2", next: "L3", note: "x" }, { agent: "build" }));
+  assert.match(plain.refused, /another agent/);
+  assert.equal((await f.host.caller("label", call(f, "label", "ses_latejob", { item: "itm_2", next: "L3", note: "x" }, { agent: "agent-dev" }))).caller.late, true);
+}));
+
+test("a handler that resumed in a new session: the retired session no longer closes its round, the current one does", () => run(async (f) => {
+  f.world.sessions.ses_retired = { id: "ses_retired", parentID: "ses_tracker", directory: "/wt/late", metadata: { manta: { internal: true } } };
+  f.world.sessions.ses_current = { id: "ses_current", parentID: "ses_tracker", directory: "/wt/late", metadata: { manta: { internal: true } } };
+  // the job record carries the CURRENT attempt's session (a resume replaces it under the same job id)
+  f.world.records.push({ id: "job_resumed", childSessionID: "ses_current", attempt: 2, status: "done", agent: "agent-dev", rootJobId: "job_resumed_root", tracker: { itemId: "itm_2", labelId: "lbl_2", label: "L2", round: 3, dispatchId: "dsp_2", project: RONDA } });
+  assert.match((await f.host.caller("label", call(f, "label", "ses_retired", { item: "itm_2", next: "L3", note: "x" }))).refused, /isn't connected to the tracker/);
+  assert.equal((await f.host.caller("label", call(f, "label", "ses_current", { item: "itm_2", next: "L3", note: "x" }))).caller.jobId, "job_resumed");
+}));
+
+test("the follow-up send treats OpenCode's 'already there' as delivered and any other refusal as a failure; its arrival is read strictly", async () => {
+  const posted = [];
+  const asked = [];
+  const g = await fixture({
+    oc: { readMessageStrict: async (sid, mid) => (asked.push([sid, mid]), { state: mid === "msg_here" ? "found" : mid === "msg_gone" ? "missing" : "unknown" }) },
+    extra: { postPrompt: async (i) => { posted.push(i); if (i.messageID === "msg_dup") throw Object.assign(new Error("exists"), { status: 409 }); if (i.messageID === "msg_bad") throw Object.assign(new Error("down"), { status: 500 }); } },
+  });
+  try {
+    await g.host.nudge({ sessionId: "ses_a", messageId: "msg_dup", text: "t" });
+    await assert.rejects(g.host.nudge({ sessionId: "ses_a", messageId: "msg_bad", text: "t" }), /down/);
+    assert.deepEqual(posted.map((p) => [p.sessionId, p.messageID, p.delivery]), [["ses_a", "msg_dup", "queue"], ["ses_a", "msg_bad", "queue"]]);
+    assert.equal(await g.host.nudgeState({ sessionId: "ses_a", messageId: "msg_here" }), "found");
+    assert.equal(await g.host.nudgeState({ sessionId: "ses_a", messageId: "msg_gone" }), "missing");
+    assert.equal(await g.host.nudgeState({ sessionId: "ses_a", messageId: "msg_x" }), "unknown");
+    assert.deepEqual(asked[0], ["ses_a", "msg_here"]);
+  } finally { await g.cleanup(); }
+});
 
 test("any other task, a routine run and an agent's own conversation call as filers; a task's cap follows its root, a run's its run", () => run(async (f) => {
   const job = await f.host.caller("file", call(f, "file", "ses_job", { title: "t", why: "w" }));
