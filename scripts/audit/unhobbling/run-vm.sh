@@ -62,7 +62,7 @@ set -euo pipefail
 cd /work
 chmod 600 /root/eval-keys/*
 export EVAL_KEY_DIR=/root/eval-keys EVAL_OPENCODE_BIN=/opt/eval/serve EVAL_PREPARE_DIR=/opt/eval/prepare
-node scripts/audit/unhobbling/eval.mjs --run --model anthropic/claude-sonnet-5-5 --judge-model openai/gpt-5.4-mini --repeats 3 --max-usd 40 --out out/results.json | tee out/run.log
+node scripts/audit/unhobbling/eval.mjs --run --preflight --model anthropic/claude-sonnet-5-5 --judge-model openai/gpt-5.4-mini --repeats 3 --max-usd 40 --out out/results.json 2>&1 | tee out/run.log
 RUN
 freestyle vm scp "$scratch/run.sh" "$slug:/root/run.sh" >/dev/null
 rc=0

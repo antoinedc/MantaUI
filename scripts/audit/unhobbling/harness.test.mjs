@@ -116,3 +116,40 @@ test("transport failures get at most two retries and each attempt's spend is cou
   assert.match(out.table, /retries base → rev/);
   assert.match(out.table, /\| routing \| 1\/1 \| 2 → 2 \|/);
 });
+
+test("the first three identical permanent failures stop the eval, even through OpenCode's 503 wrapper", async () => {
+  const reason = "thinking.adaptive.block_binding: Extra inputs are not permitted";
+  const wrapped = `opencode sessionGenerate 503: ${JSON.stringify({ _tag: "ServiceUnavailableError", message: reason })}`;
+  const errors = [wrapped, wrapped, reason];
+  let calls = 0;
+  const out = await runEval({
+    tasks, variants: ["baseline", "revised"], repeats: 3,
+    budget: createBudget(100), ...fakes(), sleep: async () => {},
+    run: async () => { throw new Error(errors[calls++] ?? reason); },
+  });
+  assert.equal(calls, 3);
+  assert.deepEqual(out.results.map((r) => [r.complete, r.retries]), [[false, 0], [false, 0], [false, 0]]);
+  assert.equal(out.stoppedBy, `first 3 runs failed with the same non-transient error: ${reason}`);
+});
+
+test("different startup errors, repeated transient errors, and a failure streak after startup do not abort", async () => {
+  const f = fakes();
+  for (const [prefix, remaining] of [
+    [["invalid model", "unknown provider", "invalid model"], "invalid model"],
+    [["HTTP 503", "HTTP 503", "HTTP 503"], "HTTP 503"],
+    [[null], "invalid model"],
+  ]) {
+    let runs = 0;
+    const out = await runEval({
+      tasks, variants: ["baseline", "revised"], repeats: 2,
+      budget: createBudget(100), ...f, sleep: async () => {},
+      run: async (task, variant) => {
+        const error = runs < prefix.length ? prefix[runs++] : remaining;
+        if (error) throw new Error(error);
+        return f.run(task, variant);
+      },
+    });
+    assert.equal(out.results.length, 8);
+    assert.equal(out.stoppedBy, null);
+  }
+});

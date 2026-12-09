@@ -116,10 +116,18 @@ async function run() {
   let sandbox;
   const work = join(process.env.EVAL_TMP ?? tmpdir(), `unhobbling-${Date.now()}`);
   try {
-  const providerOption = (id) => ({ options: { apiKey: "eval-meter", baseURL: `${gateway.url}/${id}/v1` } });
+  const providerOption = (id) => ({ settings: { apiKey: "eval-meter", baseURL: `${gateway.url}/${id}/v1` } });
   sandbox = await startSandbox({ binary: process.env.EVAL_OPENCODE_BIN, config: {
-    model: modelArg, small_model: modelArg, enabled_providers: ["anthropic", "openai"],
-    provider: { anthropic: providerOption("anthropic"), openai: providerOption("openai") },
+    model: modelArg, enabled_providers: ["anthropic", "openai"],
+    providers: {
+      anthropic: {
+        ...providerOption("anthropic"),
+        // 2.0.30's native adapter auto-adds block_binding and its beta header on Claude 5.1+.
+        // This eval meter deliberately calls the public API without beta headers.
+        models: { [model.modelID]: { compatibility: { supportsThinkingBlockBinding: false } } },
+      },
+      openai: providerOption("openai"),
+    },
     permission: { "*": "allow", question: "deny", external_directory: "deny" },
   } });
   process.env.MANTA_OPENCODE_PASSWORD = sandbox.password;
@@ -153,11 +161,32 @@ async function run() {
     catch (e) { e.usd = gateway.meter.spent - before; throw e; }
   };
   const judge = createJudge({ oc, model: judgeModel });
+  let smokeUsd = 0;
+  if (has("--preflight")) {
+    const routing = tasks.find((t) => t.id === "R1");
+    const probe = { ...routing, cases: routing.cases.slice(0, 1) };
+    try {
+      const { result, usd } = await metered(() => runners.routing(probe, VARIANTS[0]));
+      if (usd <= 0 || result.artifact.endsWith("got unparseable")) throw new Error("Anthropic routing reply was unmetered or unusable");
+      console.log(`Smoke: Anthropic ${probe.id}, one case and one repeat: ${result.artifact.trim()} ($${usd.toFixed(5)})`);
+      const fixture = {
+        kind: "research", prompt: "What is 2 + 2?", key: ["The answer is 4."],
+      };
+      const verdict = await metered(() => judge({ id: "smoke", artifact: "The answer is 4." }, fixture));
+      if (verdict.usd <= 0) throw new Error("OpenAI judge reply was not metered");
+      console.log(`Smoke: OpenAI judge returned ${verdict.result.score}/10 ($${verdict.usd.toFixed(5)})`);
+    } finally {
+      smokeUsd = gateway.meter.spent;
+      console.log(`Smoke spend: $${smokeUsd.toFixed(5)}; up to $${gateway.meter.unconfirmed.toFixed(5)} more unconfirmed`);
+    }
+  }
+  const budget = createBudget(maxUsd);
+  budget.add(smokeUsd);
   const out = await runEval({
     tasks: selected,
     variants: VARIANTS,
     repeats,
-    budget: createBudget(maxUsd),
+    budget,
     estimate: (t) => PER_RUN[t.kind].high + JUDGE.high + gateway.meter.unconfirmed,
     run: async (t, v, n) => {
       const { result, usd } = await metered(() => runners[t.kind](t, v, n));
@@ -171,7 +200,7 @@ async function run() {
   });
   console.log(`\n${out.table}\n\nspent $${gateway.meter.spent.toFixed(2)} of $${maxUsd}; up to $${gateway.meter.unconfirmed.toFixed(2)} more unconfirmed${out.stoppedBy ? `\nSTOPPED EARLY: ${out.stoppedBy} — the table covers only the runs that happened` : ""}`);
   if (out.leaks.length > 0) console.log(`Masked variant words in ${out.leaks.length} artifact(s) before judging.`);
-  if (flag("--out")) await writeFile(flag("--out"), JSON.stringify({ model: modelArg, judge: judgeArg, repeats, results: out.results, noise: out.agg.noise, spent: gateway.meter.spent, unconfirmed: gateway.meter.unconfirmed, stoppedBy: out.stoppedBy }, null, 2));
+  if (flag("--out")) await writeFile(flag("--out"), JSON.stringify({ model: modelArg, judge: judgeArg, repeats, results: out.results, noise: out.agg.noise, smokeUsd, spent: gateway.meter.spent, unconfirmed: gateway.meter.unconfirmed, stoppedBy: out.stoppedBy }, null, 2));
   process.exitCode = out.stoppedBy ? 2 : 0;
   } finally {
     gateway.close();

@@ -7,7 +7,23 @@ import { setTimeout as delay } from "node:timers/promises";
 
 const statuses = new Set([408, 429, 502, 503, 504, 529]);
 const network = /\b(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|EAI_AGAIN|UND_ERR_SOCKET|UND_ERR_CONNECT_TIMEOUT|socket hang up)\b/i;
+const STARTUP_FAILURE_LIMIT = 3;
+
+function failureMessage(error) {
+  const message = String(error?.message ?? error);
+  const wrapped = /^opencode \w+ \d+: (\{[\s\S]*\})$/.exec(message);
+  if (!wrapped) return message;
+  try {
+    const body = JSON.parse(wrapped[1]);
+    return typeof body?.message === "string" && body.message ? body.message : message;
+  } catch {
+    return message; // not an OpenCode JSON error envelope
+  }
+}
+
 function isTransportError(error) {
+  // OpenCode's sessionGenerate can report upstream validation refusals as 503.
+  if (/\bExtra inputs are not permitted\b/i.test(failureMessage(error))) return false;
   return Boolean(error && (statuses.has(Number(error.status ?? error.statusCode)) ||
     network.test(`${error.code} ${error.message}`) ||
     /\b(?:opencode \w+|HTTP) (?:408|429|502|503|504|529)\b/i.test(error.message) ||
@@ -31,7 +47,8 @@ async function attemptRun({ run, estimate, budget, sleep, log, label }) {
       usd += cost;
       attemptError = String(e?.message ?? e);
       log(`attempt ${retries + 1} failed ${label}: ${attemptError}`);
-      if (retries === 2 || !isTransportError(e)) return { usage: { usd, complete: false }, retries, error: attemptError };
+      const transient = isTransportError(e);
+      if (retries === 2 || !transient) return { usage: { usd, complete: false }, retries, error: attemptError, permanentFailure: transient ? null : failureMessage(e) };
       await sleep(1000 * (retries + 1));
       // Check admission before counting a retry; an unaffordable attempt never ran.
       try {
@@ -88,6 +105,11 @@ export async function runEval({ tasks, variants, repeats, seed = 1, budget, esti
           log(`${label}: $${r.usage.usd.toFixed(3)}, ${r.retries} retries (total $${budget.spent.toFixed(2)} of $${budget.cap})`);
           if (r.stoppedBy) {
             stoppedBy = r.stoppedBy;
+            log(`STOP: ${stoppedBy}`);
+            break outer;
+          }
+          if (raw.length === STARTUP_FAILURE_LIMIT && r.permanentFailure && raw.every((x) => x.permanentFailure === r.permanentFailure)) {
+            stoppedBy = `first ${STARTUP_FAILURE_LIMIT} runs failed with the same non-transient error: ${r.permanentFailure}`;
             log(`STOP: ${stoppedBy}`);
             break outer;
           }
