@@ -82,7 +82,7 @@ A reference to a section "above" or "below" in a moved text means that heading o
 - `renderer-visual-gate` — removing a manta-* class, tests/visual selectors
 - `multica-board` — multica scripts, issue sweeps, agent-branch-pr
 - `agents-learning-checkup` — agentLearning, the check-up, handoffClusters, checkupSummaries
-- `agents-handoff-and-tasks` — agent_handoff, launch settling, non-git folders, contextReport
+- `agents-handoff-and-tasks` — agent_handoff, launch settling, non-git folders, contextReport, tool scoping per session
 - `agents-architect` — agent_propose, agent_trial, briefs, trial harness
 - `agents-fleet-and-profile` — Fleet data, agent profile, agent conversations, agent_start_task
 - `research-layer` — research_search/fetch, researchSources, outside-query check
