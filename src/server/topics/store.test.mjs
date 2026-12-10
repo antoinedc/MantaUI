@@ -117,7 +117,7 @@ test("undoRun deletes what the run added but keeps a membership the founder chan
     // the founder moves one message of top_1 into top_2 (a journal row and a membership whose reason is "moved")
     const raw = new DatabaseSync(s.path);
     raw.prepare("INSERT INTO topic_move (session_id, message_id, from_topic, to_topic, at, by) VALUES (?,?,?,?,?,?)").run("ses_a", "msg_top_1_2", "top_1", "top_2", 9000, "user");
-    raw.prepare("UPDATE topic_message SET topic_id='top_2', reason='moved', run_id=NULL WHERE message_id='msg_top_1_2'").run();
+    raw.prepare("UPDATE topic_message SET topic_id='top_2', reason='moved' WHERE message_id='msg_top_1_2'").run(); // the row keeps its run id: only its reason says a person moved it
     raw.close();
 
     const r = store.undoRun("run1");
