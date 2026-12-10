@@ -441,3 +441,8 @@ These override the sections named; `phase-2-dev-brief.md` has the details.
    decided in the phase-3 brief.
 4. **§7.7:** `applyRun` / `undoRun` are built and tested in phase 2 but called only by tests and the corpus-gate script; the
    boot path plans only. Plans are re-run at most once a day or on a planner version change; the sweep only resumes.
+5. **Built in stage 2 (decisions the build settled; two-way doors):** (a) the background-work budget knows the work type `topic-sorting` (batch); (b) a message is
+   background when its recorded sender is not a person, or it opens with a peer / webhook / plugin-job / background-job / handoff-summary prefix, or equals a
+   scheduled prompt, or one text of 80+ characters is sent 3+ times in one conversation; (c) a conversation with more than 3 messages of a person is sent to the
+   model when the records don't already make it one group, in windows of 60 (newest 360 messages; older ones become one "Earlier in …" topic); (d) a failed
+   read is tried once more at once, then the unit is `failed: read budget` until the next run; (e) the model prompt asks for few, large topics.
