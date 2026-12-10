@@ -200,4 +200,21 @@ function sessionsInRange(db, { start, end, slackMs = 10 * 60 * 1000 }) {
   return out;
 }
 
-export const TASKS = { sessionsInRange, windowedRows, endpointStats, sessionSearch, ledgerScan, ledgerLatestFor };
+/**
+ * Which of `ids` hold no message at all, and when each session was created: one primary-key read and one indexed `LIMIT 1` seek on
+ * (session_id, time_created) per id — never a count. A session that does not exist is simply absent from the answer.
+ * @returns {{ results: Record<string, { empty: boolean, createdAt: number|null }> }}
+ */
+function sessionEmptiness(db, { ids }) {
+  const session = db.prepare("SELECT time_created FROM session_v2 WHERE id = ?");
+  const any = db.prepare("SELECT 1 AS x FROM session_message WHERE session_id = ? LIMIT 1");
+  const results = {};
+  for (const id of Array.isArray(ids) ? ids : []) {
+    const s = session.get(id);
+    if (!s) continue;
+    results[id] = { empty: any.get(id) === undefined, createdAt: typeof s.time_created === "number" ? s.time_created : null };
+  }
+  return { results };
+}
+
+export const TASKS = { sessionsInRange, windowedRows, endpointStats, sessionSearch, ledgerScan, ledgerLatestFor, sessionEmptiness };

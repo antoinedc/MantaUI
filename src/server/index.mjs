@@ -463,6 +463,8 @@ const BUS_PUBLISH_DEPS = { publish: (evt) => bus.publish(evt) };
 // WS11 D7: every window of the session list carries its background-job `job` ({id, status, parentWindowIndex}),
 // annotated from the status aggregator's delegate records (assigned below, once the delegate engine exists).
 const sessionStatusRef = { current: null };
+// The agents engine is built far below the session status; the role facts read it through this once it exists.
+const agentsEngineRef = { current: null };
 const syncState = createSyncState({
   listProjects: async () => {
     const projects = await tmux.listProjects();
@@ -1538,6 +1540,10 @@ const sessionStatus = createSessionStatus({
   successorOf: (sid) => handoffEngine.successorOf(sid),
   // Manta's own sessions are never rows (same predicate the delegate engine uses).
   isInternalSession: (sid) => isInternalSession(sid),
+  // A row's role (consolidated work, phase 1): routine runs, agent homes and empty conversations are read in the background.
+  loadRoutineRunSessions: () => routinesEngine.runSessionIds(),
+  loadAgentHomes: async () => (agentsEngineRef.current ? agentsEngineRef.current.agentHomes() : null), // null = not built yet: asked again on the next pass
+  sessionEmptiness: async (ids) => (await knowledgeRunDbTask("sessionEmptiness", { ids }, { timeoutMs: 8_000 })).results,
 });
 sessionStatusRef.current = sessionStatus;
 const sessionLinkAction = createSessionLinkActions({ store: sessionLinks, readSession: (sid) => oc.readSession(sid), sessionStatus });
@@ -2757,6 +2763,7 @@ const agentsEngine = createAgentsEngine({
     bus.publish({ kind: "agentFleet", payload: {} });
   },
 });
+agentsEngineRef.current = agentsEngine;
 // then, once the built-ins are installed, the Architect's own research sources move into the box-wide list (idempotent, never fatal)
 void agentsEngine
   .init()

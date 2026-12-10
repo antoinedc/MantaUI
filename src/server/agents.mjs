@@ -12,7 +12,7 @@
 import { fileURLToPath } from "node:url";
 import { currentRequestLaunch, currentUntrackedLaunch, TRACKING_FIELDS } from "./requests/delivery.mjs";
 import { execFile } from "node:child_process";
-import { isAbsolute, join, relative, resolve as resolvePath } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve as resolvePath } from "node:path";
 import { randomBytes, createHash } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import { homedir } from "node:os";
@@ -8429,6 +8429,35 @@ export function createAgentsEngine({
     return hit ? { slug: hit.slug, architect: isArchitect(hit), lead: hit.info.role === "lead" } : null;
   }
 
+  /**
+   * Every folder an agent conversation can run in, for the sidebar's session roles: the home of each valid agent that is not the
+   * lead, and the home of each agent in a retired agents folder (`agents-removed-*` beside the agents folder). A session in one of
+   * them is an agent's conversation, never a chat row.
+   * @returns {Promise<Array<{ slug: string, homes: string[] }>>}
+   */
+  async function agentHomes() {
+    const entries = (await scan()).entries.filter((e) => !e.info.error && e.info.role !== "lead");
+    const live = await Promise.all(entries.map(async (e) => ({ slug: e.slug, homes: await homeSpellings(e) })));
+    const parent = dirname(resolvePath(root));
+    let retiredDirs = [];
+    try {
+      retiredDirs = (await fs.readdir(parent, { withFileTypes: true })).filter((e) => e.isDirectory() && e.name.startsWith("agents-removed-")).map((e) => e.name).sort();
+    } catch {
+      /* no retired folders */
+    }
+    const retired = [];
+    for (const name of retiredDirs) {
+      let slugs = [];
+      try {
+        slugs = (await fs.readdir(join(parent, name), { withFileTypes: true })).filter((e) => e.isDirectory() && !e.name.startsWith(".")).map((e) => e.name).sort();
+      } catch {
+        continue;
+      }
+      for (const slug of slugs) retired.push({ slug: `${name}/${slug}`, homes: [join(parent, name, slug, "home")] });
+    }
+    return [...live, ...retired];
+  }
+
   /** The agents that have conversations (valid, not the Architect), with every spelling of their home folder. */
   async function conversationAgents() {
     const entries = (await scan()).entries.filter((e) => !e.info.error && !isArchitect(e));
@@ -9138,6 +9167,7 @@ export function createAgentsEngine({
     refresh,
     factSheet,
     homeOwnerOf,
+    agentHomes,
     checkup,
     checkupHighlights,
   };

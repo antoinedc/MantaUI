@@ -1,7 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { computeJobNesting, annotateJobs, sessionsWithActiveWork, deriveWindowStatus, runningChildCounts, descendantSummary, createSessionStatus } from "./sessionStatus.mjs";
+import { computeJobNesting, annotateJobs, sessionsWithActiveWork, deriveWindowStatus, runningChildCounts, descendantSummary, createSessionStatus, sessionRole } from "./sessionStatus.mjs";
+import { createFixtureDb, sqliteAvailable, withFixtureDb } from "./fixtures/opencodeV2DbFixture.mjs";
+import { runDbTask, _setOffloadMode, _shutdownOffload, _stats } from "./dbOffload.mjs";
 
 const mkProject = (name, windows) => ({ tmuxSession: name, windows });
 
@@ -659,7 +661,7 @@ const fgBlock = (child) => ({ content: [{ type: "tool", state: { metadata: { ses
  * A harness over createSessionStatus with the readers the tree needs. `sessions`: sid → { parentID, title, directory, metadata }
  * (a session absent from it does not exist); `timelines`: parent sid → assistant records; `links`: sid → { parent }.
  */
-function treeHarness({ projects, sessions = {}, timelines = {}, jobRecords = [], chains = {}, succ = {}, active = [], asks = [], links = {}, isSuccessor, special, closeViewWindow, armViewWindow } = {}) {
+function treeHarness({ projects, sessions = {}, timelines = {}, jobRecords = [], chains = {}, succ = {}, active = [], asks = [], links = {}, isSuccessor, special, closeViewWindow, armViewWindow, deps = {} } = {}) {
   const calls = { read: [], timeline: [], changed: 0 };
   const clock = { t: 1_000_000 };
   const state = { projects, jobs: jobRecords, active, asks, links, readFails: false };
@@ -695,6 +697,7 @@ function treeHarness({ projects, sessions = {}, timelines = {}, jobRecords = [],
     setTimer: (fn, ms) => timers.push({ fn, ms }),
     now: () => clock.t,
     onJobsChanged: () => { calls.changed++; h.st.annotateProjects(state.projects); },
+    ...deps,
   });
   h.annotate = () => h.st.annotateProjects(state.projects);
   h.tree = (name) => h.annotate().find((p) => (name ? p.tmuxSession === name : true)).tree;
@@ -1513,4 +1516,168 @@ test("view windows: an arm the box refuses (the window is no longer that viewer)
   await h.tick(10 * LINGER_MS);
   assert.ok(h.arms.length >= 1);
   assert.deepEqual(h.closed, [], "never armed → stays");
+});
+
+// ---- session roles (consolidated work, phase 1) ----
+
+test("sessionRole: one role per combination of facts, in the order job > subagent > routine run > agent conversation > chat", () => {
+  assert.equal(sessionRole({ sessionId: null }), "terminal");
+  assert.equal(sessionRole({}), "terminal");
+  assert.equal(sessionRole({ sessionId: "s" }), "chat");
+  assert.equal(sessionRole({ sessionId: "s", jobRecord: true }), "job");
+  assert.equal(sessionRole({ sessionId: "s", jobRecord: true, parentID: "p" }), "job", "a record wins over the parent");
+  assert.equal(sessionRole({ sessionId: "s", parentID: "p" }), "subagent", "a child with no record (pruned, or a backgrounded task child)");
+  assert.equal(sessionRole({ sessionId: "s", routineRun: true }), "routineRun");
+  assert.equal(sessionRole({ sessionId: "s", routineRun: true, agentHome: true }), "routineRun");
+  assert.equal(sessionRole({ sessionId: "s", agentHome: true }), "agentConversation");
+  assert.equal(sessionRole({ sessionId: "s", parentID: null, jobRecord: false, routineRun: false, agentHome: false }), "chat");
+});
+
+const byKey = (tree) => Object.fromEntries(flatNodes(tree).map((n) => [n.key, n]));
+
+test("tree: every node carries its role and live; a superseded job record, a record-less child, a routine run found by metadata, an agent home (live and retired) and Manta's home are told apart", async () => {
+  const projects = [pj("p", [
+    w(0, "chat"), w(1, "supersededJob"), w(2, "orphanChild"), w(3, "routineByMeta"), w(4, "routineByRun"), w(5, "agentConv"), w(6, "retiredConv"), w(7, "mantaHome"), w(8, null),
+  ])];
+  const h = treeHarness({
+    projects,
+    sessions: {
+      chat: { directory: "/work/p" },
+      supersededJob: { parentID: "chat", directory: "/work/p" },
+      orphanChild: { parentID: "chat", directory: "/work/p" },
+      routineByMeta: { directory: "/work/p", metadata: { manta: { routineId: "rt_1" } } },
+      routineByRun: { directory: "/work/p" },
+      agentConv: { directory: "/home/u/.manta/agents/dev/home" },
+      retiredConv: { directory: "/home/u/.manta/agents-removed-20261128/seo/home" },
+      mantaHome: { directory: "/home/u/.manta/agents/manta/home" },
+    },
+    jobRecords: [{ ...delegateRec("old", "supersededJob", "chat", { status: "done" }), supersededBy: "new" }],
+    deps: {
+      loadRoutineRunSessions: async () => ["routineByRun"],
+      // the lead's home is not in the list: Manta's own conversations are chats
+      loadAgentHomes: async () => [{ slug: "dev", homes: ["/home/u/.manta/agents/dev/home"] }, { slug: "agents-removed-20261128/seo", homes: ["/home/u/.manta/agents-removed-20261128/seo/home"] }],
+    },
+  });
+  await h.boot();
+  const nodes = flatNodes(h.tree("p"));
+  const role = (key) => nodes.find((n) => n.key === key).role;
+  assert.equal(role("chat"), "chat");
+  assert.equal(role("supersededJob"), "job");
+  assert.equal(role("orphanChild"), "subagent");
+  assert.equal(role("routineByMeta"), "routineRun");
+  assert.equal(role("routineByRun"), "routineRun");
+  assert.equal(role("agentConv"), "agentConversation");
+  assert.equal(role("retiredConv"), "agentConversation");
+  assert.equal(role("mantaHome"), "chat");
+  assert.equal(role("window:p:8"), "terminal");
+  assert.ok(nodes.every((n) => typeof n.live === "boolean"), "live is on every node");
+});
+
+test("tree: live = running, waiting on an answer, a live or paused job, or a result still being delivered; an ended job is not live", async () => {
+  const projects = [pj("p", [w(0, "chat"), w(1, "running"), w(2, "asking"), w(3, "paused"), w(4, "pending"), w(5, "ended"), w(6, "idle")])];
+  const h = treeHarness({
+    projects,
+    sessions: Object.fromEntries(["chat", "running", "asking", "paused", "pending", "ended", "idle"].map((id) => [id, { parentID: id === "chat" ? undefined : "chat" }])),
+    jobRecords: [
+      delegateRec("j1", "paused", "chat", { status: "paused" }),
+      delegateRec("j2", "pending", "chat", { status: "done", completionDelivery: "pending" }),
+      delegateRec("j3", "ended", "chat", { status: "done" }),
+    ],
+    active: ["running"],
+    asks: ["asking"],
+  });
+  await h.boot();
+  const live = Object.fromEntries(flatNodes(h.tree("p")).map((n) => [n.key, n.live]));
+  assert.deepEqual(live, { chat: false, running: true, asking: true, paused: true, pending: true, ended: false, idle: false });
+});
+
+test("tree: the roles' background facts are read once, then reused; a failed read leaves the rows as chats and says so", async () => {
+  const projects = [pj("p", [w(0, "a")])];
+  let reads = 0;
+  const h = treeHarness({ projects, sessions: { a: { directory: "/x" } }, deps: { loadRoutineRunSessions: async () => { reads++; throw new Error("store unreadable"); }, loadAgentHomes: async () => [] } });
+  const warns = [];
+  const warn = console.warn;
+  console.warn = (...a) => warns.push(a.join(" "));
+  try {
+    await h.boot();
+    h.annotate();
+    await h.settle();
+  } finally {
+    console.warn = warn;
+  }
+  assert.equal(reads, 1, "not re-read inside the minute");
+  assert.equal(h.tree("p")[0].role, "chat");
+  assert.ok(warns.some((m) => m.includes("routine runs")), "the failure is reported");
+});
+
+test("tree: a chat root with no message is sent empty with its creation time; it clears when a turn runs; a failed read never reads as empty", async () => {
+  const projects = [pj("p", [w(0, "empty1"), w(1, "full"), w(2, "unknown")])];
+  const asked = [];
+  let fail = false;
+  const answers = { empty1: { empty: true, createdAt: 5_000 }, full: { empty: false, createdAt: 6_000 } };
+  const h = treeHarness({
+    projects,
+    sessions: { empty1: {}, full: {}, unknown: {} },
+    deps: {
+      sessionEmptiness: async (ids) => {
+        asked.push(ids);
+        if (fail) throw new Error("db busy");
+        return Object.fromEntries(ids.filter((i) => answers[i]).map((i) => [i, answers[i]]));
+      },
+    },
+  });
+  const warn = console.warn;
+  const warns = [];
+  console.warn = (...a) => warns.push(a.join(" "));
+  try {
+    await h.boot();
+    await h.settle();
+    const t = byKey(h.tree("p"));
+    assert.equal(t.empty1.empty, true);
+    assert.equal(t.empty1.createdAt, 5_000);
+    assert.equal(t.full.empty, undefined, "empty is sent only when true");
+    assert.equal(t.unknown.empty, undefined, "a session the db does not know is not empty");
+    assert.deepEqual(asked.flat().sort(), ["empty1", "full", "unknown"], "one batched read for the chat roots");
+    const before = asked.length;
+    h.annotate();
+    await h.settle();
+    assert.equal(asked.length, before, "an answer is reused, not re-read, inside the minute");
+    // a turn starts in it: a message exists now
+    h.st.observe({ kind: "stream", sub: "running", sessionId: "empty1", payload: { running: true } });
+    assert.equal(byKey(h.tree("p")).empty1.empty, undefined);
+    // an empty answer is re-read after a minute; a failed read keeps what is known and warns
+    h.st.observe({ kind: "stream", sub: "turnComplete", sessionId: "empty1", payload: { running: false } });
+    answers.empty1 = { empty: true, createdAt: 5_000 };
+    h.clock.t += 61_000;
+    fail = true;
+    const askedBefore = asked.length;
+    h.annotate();
+    await h.settle();
+    assert.equal(asked.length, askedBefore + 1, "re-read after the minute");
+    assert.equal(warns.length, 1, "the failed read is reported");
+    assert.equal(byKey(h.tree("p")).empty1.empty, undefined, "a failed read keeps what is known: never empty by guess");
+    h.annotate();
+    await h.settle();
+    assert.equal(asked.length, askedBefore + 1, "no retry loop inside the failure backoff");
+  } finally {
+    console.warn = warn;
+  }
+});
+
+test("sessionEmptiness: answered by a db worker thread from a (fixture) V2 store — empty sessions and creation times, absent sessions omitted", { skip: !(await sqliteAvailable()) }, async () => {
+  const fx = await createFixtureDb({
+    sessions: [{ id: "ses_empty", timeCreated: 1_000 }, { id: "ses_full", timeCreated: 2_000 }],
+    messages: [{ id: "msg_1", sessionId: "ses_full", timeCreated: 2_100, data: { role: "user", text: "hi" } }],
+  });
+  _setOffloadMode("worker");
+  try {
+    await withFixtureDb(fx, async () => {
+      const { results } = await runDbTask("sessionEmptiness", { ids: ["ses_empty", "ses_full", "ses_nope"] }, { timeoutMs: 10_000 });
+      assert.deepEqual(results, { ses_empty: { empty: true, createdAt: 1_000 }, ses_full: { empty: false, createdAt: 2_000 } });
+      assert.ok(_stats().workers > 0, "the read ran in the worker pool, not on the main thread");
+    });
+  } finally {
+    await _shutdownOffload();
+    fx.close();
+  }
 });
