@@ -55,7 +55,7 @@ test("buildReport: rows before → after per workspace, by role, with live work 
   assert.deepEqual(p.noChatToSitUnder, ["tracker job"]);
   assert.deepEqual(r.workspaces.find((x) => x.workspace === "q"), { workspace: "q", before: 1, after: 0, left: { agentConversation: 1 }, agentWork: {}, noChatToSitUnder: [] });
   assert.deepEqual(r.totals, { before: 9, after: 3, workspaces: 2 });
-  assert.match(formatReport(r), /total: 9 rows → 3 rows over 2 workspaces/);
+  assert.match(formatReport(r), /total \(rail workspaces only\): 9 rows → 3 rows over 2 workspaces/);
 });
 
 test("a superseded record still makes its session a job; a job record's parent beats opencode's parent for the chat it sits under", () => {
@@ -65,4 +65,61 @@ test("a superseded record still makes its session a job; a job record's parent b
   const r = buildReport({ windows, sessions, jobs, routineSessions: new Set(), isAgentHome: none, now: NOW });
   assert.deepEqual(r.workspaces[0].agentWork, { chat: ["job"] });
   assert.equal(r.workspaces[0].after, 2);
+});
+
+import { projectLookup } from "./sidebar-roles-report.mjs";
+
+test("the agents' hidden workspace is left out of the rail totals and reported on a line of its own, with the home-folder conversations counted", () => {
+  const windows = [w("p", 0, "chat", "ses_chat"), w("manta-agents", 0, "manta home chat", "ses_home"), w("manta-agents", 1, "dev conversation", "ses_dev"), w("manta-agents", 2, "a job", "ses_job")];
+  const sessions = {
+    ses_chat: { directory: "/w", empty: false },
+    ses_home: { directory: "/a/manta/home", empty: false },
+    ses_dev: { directory: "/a/dev/home", empty: false },
+    ses_job: { parentID: "ses_home", directory: "/w", empty: false },
+  };
+  const r = buildReport({ windows, sessions, jobs: [job("ses_job", "ses_home")], routineSessions: new Set(), isAgentHome: (d) => d.startsWith("/a/") && !d.startsWith("/a/manta/"), now: NOW, homeConversations: { lead: 38, specialists: { dev: 1 } } });
+  assert.deepEqual(r.totals, { before: 1, after: 1, workspaces: 1 }, "only the rail's own workspace counts");
+  assert.deepEqual(r.workspaces.map((x) => x.workspace), ["p"]);
+  assert.equal(r.hidden.windows, 3);
+  assert.deepEqual(r.hidden.byRole, { chat: 1, agentConversation: 1, job: 1 });
+  assert.deepEqual(r.hidden.underHomeChats, ['a job → "manta home chat"'], "work started from a Manta home chat is named, not lost");
+  const text = formatReport(r);
+  assert.match(text, /total \(rail workspaces only\): 1 rows → 1 rows over 1 workspaces/);
+  assert.match(text, /still listed under the Manta row of the Agents section: 38/);
+  assert.match(text, /profiles only .*: 1 \(dev 1\)/);
+});
+
+test("work a hidden session started hangs under the project's most recently active chat, wherever that chat's row is; with none it is ONE combined line", () => {
+  const registry = { projects: { "ronda-1": { slug: "ronda-1", paths: ["/proj/ronda"] }, "atlas-2": { slug: "atlas-2", paths: ["/proj/atlas"] } } };
+  const projectOfDirectory = projectLookup(registry);
+  assert.equal(projectOfDirectory("/proj/ronda/src"), "ronda-1");
+  assert.equal(projectOfDirectory("/proj/rondax"), null, "a path prefix is a folder boundary");
+  const windows = [
+    w("a", 0, "older ronda chat", "ses_old"),
+    w("b", 0, "newer ronda chat", "ses_new"),
+    w("b", 1, "atlas chat", "ses_atlas"),
+    w("a", 1, "tracker job", "ses_tj"),
+    w("a", 2, "atlas tracker job", "ses_tj2"),
+    w("a", 3, "no-project tracker job", "ses_tj3"),
+  ];
+  const sessions = {
+    ses_old: { directory: "/proj/ronda", updatedAt: 10, empty: false },
+    ses_new: { directory: "/proj/ronda", updatedAt: 20, empty: false },
+    ses_atlas: { directory: "/proj/atlas", updatedAt: 99, empty: true, createdAt: NOW - 5 * 3_600_000 }, // an old empty chat is not drawn: not a place to hang work
+    ses_tj: { parentID: "ses_tracker", directory: "/proj/ronda", empty: false },
+    ses_tj2: { parentID: "ses_tracker", directory: "/proj/atlas", empty: false },
+    ses_tj3: { parentID: "ses_tracker", directory: "/proj/ronda", empty: false },
+    ses_tracker: { directory: "/proj/ronda", internal: true },
+  };
+  const jobs = [
+    job("ses_tj", "ses_tracker", "running", { project: { slug: "ronda-1" } }),
+    job("ses_tj2", "ses_tracker", "running", { project: { slug: "atlas-2" } }),
+    job("ses_tj3", "ses_tracker", "running"),
+  ];
+  const r = buildReport({ windows, sessions, jobs, routineSessions: new Set(), isAgentHome: none, now: NOW, projectOfDirectory });
+  const a = r.workspaces.find((x) => x.workspace === "a");
+  const b = r.workspaces.find((x) => x.workspace === "b");
+  assert.deepEqual(b.agentWork, { "newer ronda chat": ["tracker job (hung there by the box: its starter is a hidden session)"] }, "the newest chat of the project, in ITS workspace");
+  assert.deepEqual(a.noChatToSitUnder, ["atlas tracker job", "no-project tracker job"], "no drawn chat of the project / no project on the record: one combined line");
+  assert.match(formatReport(r), /ONE "Agent work · 2" line/);
 });

@@ -12,9 +12,17 @@
 // window is a row today) → after (chat and terminal rows only, an old empty chat gone), what left and why, and the live work that
 // shows under a chat as "Agent work · N".
 //
+// The agents' hidden workspace ("manta-agents") is not a rail workspace: the rail never draws it. It is left out of the totals and printed
+// on a line of its own: Manta's chats in its home folder (still listed under the Manta row of the Agents section) and the specialists'
+// conversations (readable from their profiles only).
+//
+// Live work started by a hidden session (the tracker's own conversation) has no chat above it. The box hangs it under the project's led
+// chat — the most recently active chat of that project, the one the tracker posts its questions into — wherever that chat's row is; the
+// report does the same with the same facts (the job record's project, each chat's folder against the project registry's paths, each
+// session's last update). With no such chat row, that work is ONE combined "Agent work" line, and the report lists it as such.
+//
 // What this cannot see (the box answers it live, this reads files): which subagents are RUNNING (a session's own turn is not in a file;
-// only job records say a task is live), and handoff chains (a replaced session is counted as the window it is stamped on). A live job whose
-// chat is not a window of its workspace is listed as "no chat to sit under".
+// only job records say a task is live), and handoff chains (a replaced session is counted as the window it is stamped on).
 
 import { DatabaseSync } from "node:sqlite";
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
@@ -43,7 +51,9 @@ export function parseTmuxWindows(text) {
  * The pure core: windows + facts → the report. `facts.sessions[sid]` = { parentID, directory, createdAt, empty, routineId }; `jobs` = every delegate
  * record; `routineSessions` = session ids routine runs name; `isAgentHome(directory)`; `now`.
  */
-export function buildReport({ windows, sessions, jobs, routineSessions, isAgentHome, now }) {
+export function buildReport({ windows: allWindows, sessions, jobs, routineSessions, isAgentHome, now, hiddenWorkspace = "manta-agents", projectOfDirectory = () => null, homeConversations = null }) {
+  const windows = allWindows.filter((w) => w.workspace !== hiddenWorkspace);
+  const hiddenWindows = allWindows.filter((w) => w.workspace === hiddenWorkspace);
   const jobByChild = new Map();
   const jobChildren = new Set();
   for (const j of jobs) {
@@ -51,7 +61,7 @@ export function buildReport({ windows, sessions, jobs, routineSessions, isAgentH
     jobChildren.add(j.childSessionID);
     if (!j.supersededBy) jobByChild.set(j.childSessionID, j);
   }
-  const bySid = new Map(windows.filter((w) => w.sessionId).map((w) => [w.sessionId, w]));
+  const bySid = new Map(allWindows.filter((w) => w.sessionId).map((w) => [w.sessionId, w]));
   const info = (sid) => sessions[sid] ?? null;
   const roleOf = (w) => {
     const s = w.sessionId ? info(w.sessionId) : null;
@@ -81,36 +91,85 @@ export function buildReport({ windows, sessions, jobs, routineSessions, isAgentH
     return null;
   };
 
-  const rows = windows.map((w) => ({ ...w, role: roleOf(w), live: liveOf(w), empty: !!w.sessionId && info(w.sessionId)?.empty === true, createdAt: w.sessionId ? info(w.sessionId)?.createdAt ?? null : null }));
+  const describe = (w) => ({ ...w, role: roleOf(w), live: liveOf(w), empty: !!w.sessionId && info(w.sessionId)?.empty === true, createdAt: w.sessionId ? info(w.sessionId)?.createdAt ?? null : null });
+  const rows = windows.map(describe);
+  const drawnRow = (w) => isRootRole(w.role) && !isHiddenEmptyChat({ role: w.role, empty: w.empty, createdAt: w.createdAt ?? undefined }, now, false);
+
+  /** The chat the tracker posts a project's questions into: the most recently active drawn chat whose folder belongs to the project. */
+  const ledChatOf = (slug) => {
+    let best = null;
+    for (const w of rows) {
+      if (w.role !== "chat" || !w.sessionId || !drawnRow(w)) continue;
+      const s = info(w.sessionId);
+      if (!s || projectOfDirectory(s.directory) !== slug) continue;
+      if (!best || (s.updatedAt ?? 0) > (info(best.sessionId)?.updatedAt ?? 0)) best = w;
+    }
+    return best;
+  };
+  /** Where a live piece of work sits: under the chat that started it, else (started by a hidden session) under its project's led chat, else nowhere. */
+  const placeWork = (w) => {
+    const host = hostOf(w);
+    if (host && isRootRole(roleOf(host))) return host.workspace === hiddenWorkspace ? { hiddenChat: host } : { chat: host, how: "started it" };
+    const j = jobByChild.get(w.sessionId);
+    const slug = typeof j?.project === "string" ? j.project : j?.project?.slug;
+    const parentHidden = !!j?.parentSessionID && info(j.parentSessionID)?.internal === true;
+    if (slug && parentHidden) {
+      const led = ledChatOf(slug);
+      if (led) return { chat: led, how: "project's chat" };
+    }
+    return null;
+  };
+
   const workspaces = new Map();
+  const wsOf = (name) => {
+    const ws = workspaces.get(name) ?? { workspace: name, before: 0, after: 0, left: {}, agentWork: new Map(), noChat: [] };
+    workspaces.set(name, ws);
+    return ws;
+  };
+  const addWork = (workspace, chatName, workName, how) => {
+    const ws = wsOf(workspace);
+    const list = ws.agentWork.get(chatName) ?? [];
+    list.push(how === "project's chat" ? `${workName} (hung there by the box: its starter is a hidden session)` : workName);
+    ws.agentWork.set(chatName, list);
+  };
+  const hidden = { workspace: hiddenWorkspace, windows: hiddenWindows.length, byRole: {}, placedUnderChats: [], underHomeChats: [], notDrawn: [] };
   for (const w of rows) {
-    const ws = workspaces.get(w.workspace) ?? { workspace: w.workspace, before: 0, after: 0, left: {}, agentWork: new Map(), noChat: [] };
-    workspaces.set(w.workspace, ws);
+    const ws = wsOf(w.workspace);
     ws.before++;
-    const drawn = isRootRole(w.role) && !isHiddenEmptyChat({ role: w.role, empty: w.empty, createdAt: w.createdAt ?? undefined }, now, false);
-    if (drawn) {
+    if (drawnRow(w)) {
       ws.after++;
       continue;
     }
     const why = isRootRole(w.role) ? "empty chat" : w.role;
     ws.left[why] = (ws.left[why] ?? 0) + 1;
     if (!isRootRole(w.role) && w.live) {
-      const host = hostOf(w);
-      if (host && isRootRole(roleOf(host))) {
-        const list = ws.agentWork.get(host.name) ?? [];
-        list.push(w.name);
-        ws.agentWork.set(host.name, list);
+      const placed = placeWork(w);
+      if (placed?.chat) addWork(placed.chat.workspace, placed.chat.name, w.name, placed.how);
+      else ws.noChat.push(w.name);
+    }
+  }
+  for (const h of hiddenWindows.map(describe)) {
+    hidden.byRole[h.role] = (hidden.byRole[h.role] ?? 0) + 1;
+    if (!isRootRole(h.role) && h.live) {
+      const placed = placeWork(h);
+      if (placed?.hiddenChat) {
+        hidden.underHomeChats.push(`${h.name} → "${placed.hiddenChat.name}"`);
+      } else if (placed) {
+        addWork(placed.chat.workspace, placed.chat.name, h.name, placed.how);
+        hidden.placedUnderChats.push(`${h.name} → "${placed.chat.name}" in ${placed.chat.workspace}`);
       } else {
-        ws.noChat.push(w.name);
+        hidden.notDrawn.push(h.name);
       }
     }
   }
+  hidden.homeConversations = homeConversations;
   const list = [...workspaces.values()].sort((a, b) => b.before - a.before || (a.workspace < b.workspace ? -1 : 1));
   return {
     now,
     emptyGraceMs: EMPTY_CHAT_GRACE_MS,
     workspaces: list.map((ws) => ({ workspace: ws.workspace, before: ws.before, after: ws.after, left: ws.left, agentWork: Object.fromEntries(ws.agentWork), noChatToSitUnder: ws.noChat })),
     totals: { before: list.reduce((n, w) => n + w.before, 0), after: list.reduce((n, w) => n + w.after, 0), workspaces: list.length },
+    hidden,
   };
 }
 
@@ -124,9 +183,23 @@ export function formatReport(report) {
     const left = Object.entries(ws.left).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${n} ${k}`).join(", ");
     lines.push(`${ws.workspace.padEnd(w)}  ${String(ws.before).padStart(6)}  ${String(ws.after).padStart(5)}  ${left}`);
     for (const [chat, work] of Object.entries(ws.agentWork)) lines.push(`${" ".repeat(w)}                 Agent work · ${work.length} under "${chat}": ${work.join("; ")}`);
-    if (ws.noChatToSitUnder.length) lines.push(`${" ".repeat(w)}                 live, no chat to sit under (${ws.noChatToSitUnder.length}): ${ws.noChatToSitUnder.join("; ")}`);
+    if (ws.noChatToSitUnder.length) lines.push(`${" ".repeat(w)}                 live work with no chat of its project to hang under: ONE "Agent work · ${ws.noChatToSitUnder.length}" line: ${ws.noChatToSitUnder.join("; ")}`);
   }
-  lines.push("", `total: ${report.totals.before} rows → ${report.totals.after} rows over ${report.totals.workspaces} workspaces`);
+  lines.push("", `total (rail workspaces only): ${report.totals.before} rows → ${report.totals.after} rows over ${report.totals.workspaces} workspaces`);
+  const h = report.hidden;
+  if (h) {
+    const roles = Object.entries(h.byRole).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${n} ${k}`).join(", ");
+    lines.push("", `${h.workspace} — the agents' workspace, never drawn in the rail, so not in the totals above: ${h.windows} windows (${roles || "none"}).`);
+    const hc = h.homeConversations;
+    if (hc) {
+      const spec = Object.entries(hc.specialists).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k} ${n}`).join(", ");
+      lines.push(`  Manta's chats outside any project, still listed under the Manta row of the Agents section: ${hc.lead} (every top-level session in its home folder, windowed or not).`);
+      lines.push(`  Specialists' conversations, readable from their profiles only (no list in the sidebar, none can be started): ${Object.values(hc.specialists).reduce((n, x) => n + x, 0)}${spec ? ` (${spec})` : ""}.`);
+    }
+    for (const x of h.underHomeChats) lines.push(`  live work started from a Manta chat outside any project (no row anywhere draws it; Fleet lists it): ${x}`);
+    for (const x of h.placedUnderChats) lines.push(`  live work of this workspace shown under a project chat: ${x}`);
+    if (h.notDrawn.length) lines.push(`  live work with no chat of its project to hang under (the rail hides this workspace, so it has no line): ${h.notDrawn.join("; ")}`);
+  }
   return lines.join("\n");
 }
 
@@ -157,25 +230,64 @@ function readSessionFacts(dbPath, ids) {
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
     db.exec("PRAGMA query_only = 1");
-    const session = db.prepare("SELECT parent_id, directory, metadata, time_created FROM session_v2 WHERE id = ?");
+    const session = db.prepare("SELECT parent_id, directory, metadata, agent, time_created, time_updated FROM session_v2 WHERE id = ?");
     const anyMessage = db.prepare("SELECT 1 AS x FROM session_message WHERE session_id = ? LIMIT 1");
     const out = {};
     for (const id of ids) {
       const s = session.get(id);
       if (!s) continue;
       let routineId = null;
+      let internal = ["title", "compaction", "summary"].includes(s.agent);
       try {
         const md = s.metadata ? JSON.parse(s.metadata) : null;
         routineId = typeof md?.manta?.routineId === "string" && md.manta.routineId ? md.manta.routineId : null;
+        if (md?.manta?.internal === true) internal = true;
       } catch {
         routineId = null;
       }
-      out[id] = { parentID: s.parent_id || null, directory: s.directory || "", createdAt: s.time_created ?? null, empty: anyMessage.get(id) === undefined, routineId };
+      out[id] = { parentID: s.parent_id || null, directory: s.directory || "", createdAt: s.time_created ?? null, updatedAt: s.time_updated ?? null, empty: anyMessage.get(id) === undefined, routineId, internal };
     }
     return out;
   } finally {
     db.close();
   }
+}
+
+/** Top-level sessions in each agent's home folder, counted: the lead's (still listed in the sidebar) and each specialist's (profiles only). */
+function countHomeConversations(dbPath, homes) {
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    db.exec("PRAGMA query_only = 1");
+    const rows = db.prepare("SELECT directory, metadata, agent FROM session_v2 WHERE parent_id IS NULL AND directory LIKE ?").all("%/home");
+    const out = { lead: 0, specialists: {} };
+    for (const r of rows) {
+      let internal = ["title", "compaction", "summary"].includes(r.agent);
+      try {
+        if ((r.metadata ? JSON.parse(r.metadata) : null)?.manta?.internal === true) internal = true;
+      } catch {
+        /* unreadable metadata: not marked */
+      }
+      if (internal) continue;
+      for (const root of homes.roots) {
+        const base = root.replace(/\/+$/, "");
+        if (!r.directory.startsWith(`${base}/`)) continue;
+        const parts = r.directory.slice(base.length + 1).split("/");
+        if (parts.length !== 2 || parts[1] !== "home" || !parts[0]) continue;
+        if (homes.leads.includes(parts[0])) out.lead++;
+        else out.specialists[parts[0]] = (out.specialists[parts[0]] ?? 0) + 1;
+      }
+    }
+    return out;
+  } finally {
+    db.close();
+  }
+}
+
+/** The registered project (slug) a directory belongs to, by the longest registered path that contains it (the project registry, read-only). */
+export function projectLookup(registry) {
+  const entries = Object.values(registry?.projects ?? {}).flatMap((p) => (p.paths ?? []).map((path) => ({ slug: p.slug, path: String(path).replace(/\/+$/, "") })));
+  entries.sort((a, b) => b.path.length - a.path.length);
+  return (directory) => (typeof directory === "string" && directory ? entries.find((e) => directory === e.path || directory.startsWith(`${e.path}/`))?.slug ?? null : null);
 }
 
 async function main() {
@@ -196,9 +308,11 @@ async function main() {
     const routines = readJsonCopy(join(stateDir, "routines.json"), tmp);
     const routineSessions = new Set((routines?.runs ?? []).map((r) => r.sessionID).filter(Boolean));
     const homes = agentHomeRoots(stateDir);
-    const ids = [...new Set(windows.map((w) => w.sessionId).filter(Boolean))];
+    // sessions the report needs to know: every window's, and the starters of the jobs (is a starter a hidden session?)
+    const ids = [...new Set([...windows.map((w) => w.sessionId), ...jobs.map((j) => j?.parentSessionID)].filter(Boolean))];
     const sessions = readSessionFacts(dbPath, ids);
-    const report = buildReport({ windows, sessions, jobs, routineSessions, isAgentHome: (d) => isAgentHomeDir(d, homes), now });
+    const registry = readJsonCopy(join(stateDir, "knowledge", "projects.json"), tmp);
+    const report = buildReport({ windows, sessions, jobs, routineSessions, isAgentHome: (d) => isAgentHomeDir(d, homes), now, projectOfDirectory: projectLookup(registry), homeConversations: countHomeConversations(dbPath, homes) });
     console.log(argv.includes("--json") ? JSON.stringify(report, null, 2) : formatReport(report));
   } finally {
     rmSync(tmp, { recursive: true, force: true });
