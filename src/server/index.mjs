@@ -143,6 +143,7 @@ import { runDbTask as knowledgeRunDbTask } from "./dbOffload.mjs";
 import { createListPrices as createKnowledgeListPrices } from "./knowledge/pricing.mjs";
 import { createMessageReader as createKnowledgeMessageReader } from "./knowledge/search.mjs";
 import { createPromptOrigins } from "./promptOrigins.mjs";
+import { createTopicsLeadRoutes } from "./topics/leadRoutes.mjs"; // topics lead (phase 3c)
 import { createTranscriptIndex } from "./transcriptIndex.mjs";
 import { describeModel } from "../shared/modelGuide.mjs";
 import { createRoutinesEngine, startRoutinesPoller, compactRoutinesStore, defaultStoreDeps as routinesStoreDeps, RoutineError } from "./routines.mjs";
@@ -2677,7 +2678,11 @@ const readProjectBriefing = async (slug) => {
   const src = await knowledgeEngine.store?.read(`projects/${slug}/overview.md`);
   return src ? (getSection(src, "Briefing") ?? "") : "";
 };
+// topics lead (phase 3c): the topics engine (phase 3a) is assigned here by its own wiring block; null = this box has no topics yet, so the
+// lead brief carries no topic rules and the four topic tools say so.
+const topicsLeadRef = { current: null };
 const agentsEngine = createAgentsEngine({
+  topicsLead: { projectChatOf: async (sid) => (topicsLeadRef.current ? topicsLeadRef.current.projectChatOf(sid) : null) }, // topics lead (phase 3c)
   handoffClusters,
   isUserAuthored: createKnowledgeIsUserAuthored(promptOrigins), // the tracker's "you" caller: this turn answers a message a person typed
   backgroundGate: backgroundBudget, // agent-only work the tracker starts waits when the background budget says no
@@ -2772,6 +2777,13 @@ const agentsEngine = createAgentsEngine({
   },
 });
 agentsEngineRef.current = agentsEngine;
+// topics lead (phase 3c): Manta's four topic tools and the per-reply topic line (src/server/topics/leadRoutes.mjs)
+const topicsLeadRoutes = createTopicsLeadRoutes({
+  engine: () => topicsLeadRef.current,
+  bind: (body, tool) => agentsEngine.bindTopicCall(body, tool),
+  listMessages: (sid, opts) => oc.listMessages(sid, opts),
+  isUserAuthored: (id) => promptOrigins.isUserAuthored(id),
+});
 // then, once the built-ins are installed, the Architect's own research sources move into the box-wide list (idempotent, never fatal)
 void agentsEngine
   .init()
@@ -4339,6 +4351,36 @@ const handleRequest = async (req, res) => {
       respondJson(res, 200, await (path === "/api/agents/change" ? agentsEngine.change(body) : agentsEngine.handoff(body)));
     } catch (e) {
       // class-2 (BET-1460): the manta plugin (lead brief hook, agent_handoff / agent_change tools) — relays the message to the model.
+      respondJson(res, 500, { error: String(e?.message ?? e) });
+    }
+    return;
+  }
+
+  // ---------- Topics lead (phase 3c) ----------
+  // POST /api/topics/lead/{start,suggest,done,title}  body {sessionID, messageID, callID, ...the tool's arguments}
+  //                                         → {ok:true, ...} | {ok:false, error} (a refusal is HTTP 200: the tool relays the sentence)
+  // GET  /api/topics/lead/turn-context?sessionID= → {text} ("" outside a project chat); 503 {error} when the engine couldn't answer
+  // Consumer is the `manta` plugin (topic_* tools, lib/lead.ts). Engine: src/server/topics (phase 3a); routes: topics/leadRoutes.mjs.
+  if (path.startsWith("/api/topics/lead/")) {
+    try {
+      const op = path.slice("/api/topics/lead/".length);
+      if (op === "turn-context") {
+        if (req.method !== "GET") {
+          respondJson(res, 405, { error: "method not allowed" });
+          return;
+        }
+        const r = await topicsLeadRoutes.turnContext(url.searchParams.get("sessionID") || "");
+        if (r.status === "unknown") respondJson(res, 503, { error: "couldn't read the topic context right now" });
+        else respondJson(res, 200, { text: r.text });
+        return;
+      }
+      if (req.method !== "POST") {
+        respondJson(res, 405, { error: "method not allowed" });
+        return;
+      }
+      respondJson(res, 200, await topicsLeadRoutes.handle(op, (await readJsonBody(req)) ?? {}));
+    } catch (e) {
+      // class-2 (BET-1460): the manta plugin (topic_* tools, lead.ts context hook) — relays the message to the model; the hook fails open.
       respondJson(res, 500, { error: String(e?.message ?? e) });
     }
     return;

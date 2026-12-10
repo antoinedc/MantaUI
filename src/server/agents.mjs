@@ -751,6 +751,41 @@ const HANDOFF_VERIFY = {
   notLead: "Only the lead can hand off work",
   matches: (given, b) => ["agent", "title", "brief", "continueJob", "model", "project", "item"].every((k) => same(given[k], b[k])),
 };
+// Topic tools (consolidated work, phase 3c): the four tools of Manta's topic rules, bound like `agent_handoff`. The fields each one
+// posts are the ones compared with the live running call (an omitted field is not the same as a present one, `same`).
+const TOPICS_ONLY = "Topics exist only in a project's chat with Manta.";
+const TOPIC_TOOL_FIELDS = {
+  topic_start: ["title", "earlierMessages"],
+  topic_suggest: ["topicId"],
+  topic_done: ["topicId", "conclusion", "kind"],
+  topic_title: ["topicId", "title"],
+};
+const topicVerify = (tool) => ({
+  tool,
+  couldnt: "Couldn't verify this call; try again",
+  notLead: TOPICS_ONLY,
+  matches: (given, b) => TOPIC_TOOL_FIELDS[tool].every((k) => (given[k] ?? "") === (b[k] ?? "")),
+});
+
+/**
+ * The topic rules of the lead brief (phase 3c, rules.md §2–§4), for a project chat only. Plain words, deterministic bytes (the prompt
+ * cache depends on it). There is no "keep as chat", no hand-made topic and no confirmation step: the founder places a message with a
+ * chip or a card answer, and Manta decides the rest.
+ */
+export const TOPIC_RULES = [
+  "## Topics in this chat",
+  "",
+  "This chat is the project's one long conversation. A topic is one piece of work or one subject inside it; the founder sees topics as chips above the composer. A message that belongs to no topic is plain chat. A chip the founder selected, and their answer to a question card, already place a message: you decide only for a message with no topic (the topic note after this brief says \"This message has no topic yet\").",
+  "",
+  "- Start a topic with `topic_start` (a short title in plain words) when you hand work to an agent, start a background task or set up a check-in; when something is to be made or changed, even if you do it yourself (code, a mockup, a document, a plan, a release); or for open-ended thinking the founder will come back to (a brainstorm, a plan, comparing options). When in doubt, start one: a topic nobody needed closes itself after three quiet days, while a missing one loses track of work.",
+  "- Stay in plain chat for something one reply settles and leaves nothing to follow: a fact, a status, a how-to, a yes or no, a one-line instruction about how you should behave.",
+  "- Promotion: when a plain-chat exchange reaches its third round on one subject (the founder's third message about it), start a topic and pass `earlierMessages: 2` so the two earlier messages come into it.",
+  "- A message about a topic that already exists doesn't start another one. Answer it and call `topic_suggest` with that topic's id; the founder can then move it there.",
+  "- Closing: when work ends (a background result arrives), check that nothing is running or queued and nothing waits on the founder, judge whether the ask is answered, then call `topic_done` with a short conclusion. A brainstorm is done when it reaches a decision. When the founder says it's done or dropped, call `topic_done` (kind \"stopped\" when they dropped it). Never ask the founder to confirm first. When a failure leaves you unable to continue, ask the founder with the question tool; that topic isn't done.",
+  "- `topic_title` renames a topic whose subject has moved. If a topic call is refused, the reason is in plain words: act on it, don't repeat the call unchanged.",
+  "- Titles are plain words, at most 80 characters, with no quotation marks and no full stop at the end. Never tell the founder a topic's id.",
+].join("\n");
+
 const CHANGE_VERIFY = {
   tool: "agent_change",
   couldnt: "Couldn't verify this change; try again",
@@ -1101,14 +1136,14 @@ export function describeProposalOutcome(rec, level = null) {
  * @param {{ body: string, roster: object[], policy?: object, routingNotes?: string[], mechanics?: string }} input  `roster`: AgentInfo of the valid specialists; `routingNotes`: the server's `renderRoutingNotes` lines;
  *   `mechanics`: the handoff-mechanics section (only the prompt eval in scripts/audit/unhobbling passes one, to compare a rewording; production always uses `MECHANICS`)
  */
-export function buildLeadBrief({ body, roster, policy = autonomy.DEFAULT_POLICY, routingNotes = [], mechanics = MECHANICS }) {
+export function buildLeadBrief({ body, roster, policy = autonomy.DEFAULT_POLICY, routingNotes = [], mechanics = MECHANICS, topicRules = "" }) {
   const sorted = [...roster].sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
   const team =
     sorted.length === 0
       ? "You have no specialists yet; do the work yourself."
       : `${TEAM_INTRO}\n\n\`\`\`json\n${JSON.stringify(sorted.map(rosterEntry), null, 2).replace(/`/g, "\\u0060")}\n\`\`\``;
   const notes = routingNotes.length > 0 ? `\n\n${routingNotes.join("\n")}` : "";
-  return [String(body ?? "").trim(), `## Your team\n\n${team}${notes}`, autonomy.renderPolicy(policy), mechanics].filter(Boolean).join("\n\n") + "\n";
+  return [String(body ?? "").trim(), `## Your team\n\n${team}${notes}`, autonomy.renderPolicy(policy), mechanics, topicRules].filter(Boolean).join("\n\n") + "\n";
 }
 
 /**
@@ -1308,6 +1343,7 @@ export function createAgentsEngine({
   trackerMantaTurn = null, // (messageId) → { project, itemId, labelId, round } | null: the tracker's own question to Manta that a lead's turn answers
   trackerLink = null, // ({ item, project, jobId, requestId }) → Promise: links a handoff that names an item to it (the tracker's `linkWork`); never part of the launch
   trackerFleetView = null, // ({ runningJobIds }) → the tracker's Fleet read ({ projects, itemOfJob, waits }); throws when its store can't be read (the page then leaves the tracker out)
+  topicsLead = null, // topics (phase 3c): { projectChatOf(sessionId) → {slug, liveSessionId} | null } — null (no topics on this box) → no topic rules, the topic tools refuse
   trackerAgentLine = null, // (slug) → { sort, chase, handle } | null: what an agent does in the tracker, per project (slugs)
   trackerTakeNotes = null, // (project | null) → the one-line notes waiting for a chat of that project, as one block, or null
   isUserAuthored = null, // (messageID, {sessionID}) → boolean | Promise<boolean>: the prompt-origin record says a person typed this message (the tracker's "you" caller)
@@ -2605,8 +2641,18 @@ export function createAgentsEngine({
       log.warn?.(`[agents] couldn't read the autonomy settings for the lead brief: ${e?.message ?? e}`);
       return { status: "unknown", reason: "autonomy" };
     }
+    // the topic rules are for a project chat only, and only where the box has topics; a failed look is "try again" (the plugin keeps a brief per chat)
+    let topicRules = "";
+    if (topicsLead) {
+      try {
+        topicRules = (await topicsLead.projectChatOf(sessionID)) ? TOPIC_RULES : "";
+      } catch (e) {
+        log.warn?.(`[agents] couldn't tell whether ${sessionID} is a project chat for the lead brief: ${e?.message ?? e}`);
+        return { status: "unknown" };
+      }
+    }
     // the research base block (sources, search-first rule, library rules) follows the brief: Manta's own agent.md stays as shipped
-    return { status: "ok", text: appendResearchBlock(buildLeadBrief({ body: lead.body, roster, policy, routingNotes: renderRoutingNotes(findDanglingReferences(entries)) }), await researchBaseBlock()) };
+    return { status: "ok", text: appendResearchBlock(buildLeadBrief({ body: lead.body, roster, policy, routingNotes: renderRoutingNotes(findDanglingReferences(entries)), topicRules }), await researchBaseBlock()) };
   }
 
   /**
@@ -3065,6 +3111,36 @@ export function createAgentsEngine({
     if (!hit) return { error: OWN_CHAT_ONLY };
     if (rs.session.parentID || isMarkedInternal(rs.session)) return { error: OWN_CHAT_ONLY };
     return { slug: hit.slug, agent: hit };
+  }
+
+  /**
+   * Topic tools (phase 3c): is this the lead's own live `topic_*` call, made in a chat Manta leads that is a project's chat?
+   * `{ error }` (a sentence) or `{ sessionId, turnMessageId, assistantMessageId }`: the call's own session, the user message its assistant
+   * message answers, and that assistant message. Nothing here comes from the model's arguments but the fields the live call is compared on.
+   */
+  async function bindTopicCall(input, tool) {
+    if (!Object.hasOwn(TOPIC_TOOL_FIELDS, tool)) return { error: `Unknown topic tool ${tool}` };
+    const b = {
+      sessionID: typeof input?.sessionID === "string" ? input.sessionID : "",
+      messageID: typeof input?.messageID === "string" ? input.messageID : "",
+      callID: typeof input?.callID === "string" ? input.callID : "",
+    };
+    for (const k of TOPIC_TOOL_FIELDS[tool]) b[k] = input?.[k];
+    const verified = await verifyInvocation(b, topicVerify(tool));
+    if (verified.refused) return { error: verified.refused };
+    const lead = await leadEntry();
+    if (!lead) return { error: TOPICS_ONLY };
+    const classified = await classify(b.sessionID, lead);
+    if (classified.kind === "unknown") return { error: CHAT_COULDNT_CHECK };
+    if (classified.kind === "not-led") return { error: TOPICS_ONLY };
+    let project;
+    try {
+      project = topicsLead ? await topicsLead.projectChatOf(b.sessionID) : null;
+    } catch {
+      return { error: CHAT_COULDNT_CHECK };
+    }
+    if (!project) return { error: TOPICS_ONLY };
+    return { sessionId: b.sessionID, turnMessageId: verified.turnId, assistantMessageId: b.messageID };
   }
 
   /** An agent's home folder as the box spells it and as the disk resolves it (a session records either). */
@@ -9126,6 +9202,7 @@ export function createAgentsEngine({
     handoff,
     chatProjects,
     chatStart,
+    bindTopicCall,
     trackerHost,
     registeredFoldersOf,
     leadBrief,
