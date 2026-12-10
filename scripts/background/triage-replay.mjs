@@ -251,11 +251,16 @@ function postedMark() {
 }
 
 say("");
+say("Every tell and ask in full (what the founder would be shown):");
+for (const r of rows.filter((x) => x.action === "tell" || x.action === "ask")) say(`  ${r.id} [${r.action}] ${r.text}`);
+say("");
 const verdict = judgeReplay(rows);
 const sum = (k) => rows.filter((r) => Number.isFinite(r[k])).reduce((a, r) => a + r[k], 0);
 const measured = rows.filter((r) => Number.isFinite(r.triageTokens) && Number.isFinite(r.chatTurnTokens));
 say(`decisions: ${["quiet", "card", "tell", "ask", "fallback", "none"].map((a) => `${a} ${rows.filter((r) => r.action === a).length}`).join(", ")}; model turns used: ${turns}; fallbacks delivered: ${fallbacks.length}`);
 say(`tokens: triage total ${sum("triageTokens")}; for the ${measured.length} messages with a measured chat turn: triage ${measured.reduce((a, r) => a + r.triageTokens, 0)} vs chat ${measured.reduce((a, r) => a + r.chatTurnTokens, 0)} (ratio ${measured.length ? (measured.reduce((a, r) => a + r.chatTurnTokens, 0) / Math.max(1, measured.reduce((a, r) => a + r.triageTokens, 0))).toFixed(1) : "n/a"}x)`);
+const couldNot = rows.filter((r) => (r.action === "tell" || r.action === "ask") && /could(n't| not)|can't|cannot|no (shell|tool)/i.test(r.text)).length;
+say(`${couldNot} of the ${rows.filter((r) => r.action === "tell" || r.action === "ask").length} tells / asks say a check or a log could not be read here: this replay's session has only the four bg_* tools (no shell, network or plugin tools, by design: it must not touch anything), a real triage run has the chat's own tools.`);
 say(`GATE: ${verdict.ok ? "PASS" : "FAIL"}${verdict.problems.map((p) => `\n  - ${p}`).join("")}`);
 say("The owner reads every tell and ask above.");
 await sb.stop().catch(() => {});
