@@ -4,6 +4,7 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { createWorld as createHandoffWorld, readyRecord as handoffReadyRecord, settle as handoffSettle } from "./handoff/testWorld.mjs";
+import { jobStoreFakes, sessionReadFakes } from "./fixtures/delegateWorldFakes.mjs";
 import { settleV2Job, reconcileV2Jobs, LOST_RUN_GRACE_MS, LOST_RUN_MESSAGE, BORN_SLACK_MS, _resetLostRuns } from "./delegate.mjs";
 
 const T0 = 1_700_000_000_000;
@@ -53,25 +54,8 @@ function world(jobOver = {}) {
   const pending = { permissions: [], questions: [] };
   const state = { now: T0 + 1000 };
   const deps = {
-    load: async () => jobs.map((j) => structuredClone(j)),
-    save: async (next) => {
-      jobs.splice(0, jobs.length, ...next.map((j) => structuredClone(j)));
-    },
-    publish: () => {},
-    now: () => state.now,
-    readSession: async (sid) => {
-      if (fail.readSession) throw fail.readSession;
-      const s = sessions.get(sid);
-      return s ? { state: "found", session: structuredClone(s) } : { state: "missing" };
-    },
-    listActiveIds: async () => {
-      if (fail.listActive) throw fail.listActive;
-      return [...active];
-    },
-    listChildSessions: async (sid) => {
-      if (fail.listChildren) throw fail.listChildren;
-      return [...sessions.values()].filter((s) => s.parentID === sid).map((s) => structuredClone(s));
-    },
+    ...jobStoreFakes({ jobs, state }),
+    ...sessionReadFakes({ sessions, active, fail }),
     listPermissions: async () => {
       if (fail.perms) throw fail.perms;
       return pending.permissions;
@@ -84,8 +68,6 @@ function world(jobOver = {}) {
     postSynthetic: async (sid, body) => {
       calls.synth.push({ sid, body });
     },
-    deliver: async () => ({ delivered: true }),
-    isCtoConversationSession: async () => false,
     openCommandWindows: () => [],
     listProjects: async () => [],
     killWindow: async () => {},

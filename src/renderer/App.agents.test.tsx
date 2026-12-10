@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 //
 // App-level wiring of the agent pages (agent screens spec §1.1, §2.5): the sidebar's Needs you / Fleet / agent rows open the
-// Fleet page and a profile in the main pane, one full-pane view at a time (like CTO and Routines), selecting a session or
+// Fleet page and a profile in the main pane, one full-pane view at a time (like Routines), selecting a session or
 // starting a chat closes them, and the task side panel mounts beside the chat pane when it owns the right slot.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -17,7 +17,6 @@ installCanvasStub();
 // The panes are stubs: this file is about how App routes to them.
 vi.mock("./ChatPanel", () => ({ ChatPanel: (p: { sessionId: string }) => <div data-testid={`chat-${p.sessionId}`} /> }));
 vi.mock("./Terminal", () => ({ Terminal: () => <div data-testid="terminal" /> }));
-vi.mock("./CtoPanel", () => ({ CtoPanel: () => <div data-testid="cto" /> }));
 vi.mock("./RoutinesRoot", () => ({ RoutinesRoot: () => <div data-testid="routines" /> }));
 vi.mock("./ArtifactsPanel", () => ({ ArtifactsPanel: () => <aside data-testid="artifacts" /> }));
 vi.mock("./TaskSidePanel", () => ({ TaskSidePanel: (p: { sessionId: string }) => <aside data-testid="task-panel" data-session={p.sessionId} /> }));
@@ -179,7 +178,7 @@ describe("agent pages in the main pane", () => {
     expect(useStore.getState().drafts.at(-1)?.input).toBe("Create an agent that ");
   });
 
-  it("one full-pane view at a time: Routines and the CTO close an open agent page", async () => {
+  it("one full-pane view at a time: Routines closes an open agent page", async () => {
     await mountApp();
     click(q('[data-testid="agents-nav-fleet"]'));
     click(q("button.manta-routines-nav"));

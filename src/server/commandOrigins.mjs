@@ -34,7 +34,7 @@ export const COMMAND_WINDOW_CLOSE_MS = 3000;
 /** A prompt id whose enqueue is still unobserved after this long is retired. */
 export const PROMPT_ID_RETIRE_MS = 10 * 60 * 1000;
 
-/** V2 requires message ids to start with `msg_` (same generator the CTO admission path uses). */
+/** V2 requires message ids to start with `msg_`. */
 export function mintPromptId(newId = randomUUID) {
   return `msg_${newId()}`;
 }

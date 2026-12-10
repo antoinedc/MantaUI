@@ -143,7 +143,7 @@ describe("the request hook", () => {
     forget() {},
     remember() {},
   });
-  const make = (answer, env) =>
+  const make = (answer, env, extra = {}) =>
     exchange.createExchange({
       resolver: resolver(answer ?? { seatId: null, live: true }),
       credentials: creds.createCredentialReader({ rootDir: () => join(stateRoot, ".manta-secrets", "accounts"), liveFile: () => liveFile }),
@@ -151,6 +151,7 @@ describe("the request hook", () => {
       send: async () => new Response("{}"),
       sleep: async () => {},
       env: { ANTHROPIC_CLI_VERSION: "2.1.300", ...env },
+      ...extra,
     });
   const ON = { [codex.SYSTEM_AS_DEVELOPER_ENV]: "gpt-6.2" };
   const zstd = (text) => new Uint8Array(zlib.zstdCompressSync(Buffer.from(text)));
@@ -273,5 +274,108 @@ describe("the request hook", () => {
     const withEnv = await run(make(null, ON), new Request("https://api.anthropic.com/v1/messages", { method: "POST", body }), { model: { id: "claude-haiku-5-5" } });
     const without = await run(make(null, {}), new Request("https://api.anthropic.com/v1/messages", { method: "POST", body }), { model: { id: "claude-haiku-5-5" } });
     assert.equal(await withEnv.request.text(), await without.request.text());
+  });
+
+  // ── round 2 of the review of PR #1881: the default path, and the composition with the R3 fingerprint ──────────────────────
+  const seatAnswer = () => {
+    const file = join(stateRoot, ".manta-secrets", "accounts", "codex", "seat-d", "auth.json");
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify({ openai: { type: "oauth", access: "CODEX-TOKEN", accountId: "acct-9", expires: Date.now() + 9e6 } }));
+    return { seatId: "seat-d", live: false, credentialFile: file };
+  };
+  const wireRequest = (bytes, headers) =>
+    new Request(CODEX_URL, { method: "POST", headers: { authorization: "Bearer opencode-own", "content-type": "application/json", ...headers, "content-length": String(bytes.length) }, body: bytes });
+  const wireBytes = async (req) => new Uint8Array(await req.clone().arrayBuffer());
+
+  describe("fingerprint (R3) composes with the Codex byte body", () => {
+    const record = () => {
+      const seen = [];
+      const logs = [];
+      return { seen, logs, extra: { fingerprint: (r) => seen.push(r), log: (tag, f) => logs.push([tag, f]) } };
+    };
+    const cases = [
+      ["list empty", {}],
+      ["list on", ON],
+    ];
+    for (const [name, env] of cases) {
+      for (const [who, answer] of [["live login", null], ["seat", "seat"]]) {
+        test(`zstd Codex request, ${name}, ${who}: the fingerprint gets STRINGS and no fingerprint_error is logged`, { skip: !HAS_ZSTD }, async () => {
+          const r = record();
+          await run(make(answer === "seat" ? seatAnswer() : null, env, r.extra), codexRequest(CODEX_BODY));
+          assert.equal(r.seen.length, 1);
+          assert.equal(typeof r.seen[0].incoming, "string");
+          assert.equal(typeof r.seen[0].outgoing, "string");
+          assert.deepEqual(JSON.parse(r.seen[0].incoming), CODEX_BODY, "incoming is what OpenCode built");
+          const out = JSON.parse(r.seen[0].outgoing);
+          if (name === "list on") {
+            assert.equal(developerText(out), CODEX_BODY.instructions, "outgoing is the REWRITTEN text");
+            assert.equal(out.instructions, codex.CODEX_INSTRUCTIONS_STUB);
+          } else assert.deepEqual(out, CODEX_BODY, "nothing rewritten: outgoing is the decoded original");
+          assert.deepEqual(r.logs.filter(([tag]) => tag === "fingerprint_error"), []);
+        });
+      }
+    }
+
+    test("the real fingerprinter writes a line for a zstd Codex request with the list on", { skip: !HAS_ZSTD }, async () => {
+      const fp = await load("fingerprint");
+      const dir = join(scratch, "fp-state");
+      const logs = [];
+      const f = fp.createFingerprinter({ dir: () => join(dir, ".manta"), log: (tag, x) => logs.push([tag, x]) });
+      await run(make(null, ON, { fingerprint: f.record, log: (tag, x) => logs.push([tag, x]) }), codexRequest(CODEX_BODY));
+      f.flushSync();
+      const lines = readFileSync(join(dir, ".manta", fp.FINGERPRINT_FILE), "utf8").trim().split("\n");
+      assert.equal(lines.length, 1);
+      assert.deepEqual(logs.filter(([tag]) => tag === "fingerprint_error"), []);
+    });
+
+    test("the Codex body is decoded only when something needs the text; the model then comes from the body, else from the event", { skip: !HAS_ZSTD }, async () => {
+      const modelsSeen = [];
+      const spy = (answer) => ({ ...resolver(answer), seatFor: async (_provider, ids) => (modelsSeen.push(ids.model), { ok: true, result: answer }) });
+      const go = async (env, extra) => {
+        const ex = exchange.createExchange({
+          resolver: spy(seatAnswer()),
+          credentials: creds.createCredentialReader({ rootDir: () => join(stateRoot, ".manta-secrets", "accounts"), liveFile: () => liveFile }),
+          parentOf: async () => null,
+          send: async () => new Response("{}"),
+          sleep: async () => {},
+          env: { ANTHROPIC_CLI_VERSION: "2.1.300", ...env },
+          ...extra,
+        });
+        await run(ex, codexRequest(CODEX_BODY), { model: { id: "event-model-id" } });
+      };
+      await go({}, {}); // list empty, no fingerprint dep: not decoded
+      await go({}, { fingerprint() {} }); // fingerprint wired: decoded
+      await go(ON, {}); // list on: decoded
+      assert.deepEqual(modelsSeen, ["event-model-id", "gpt-6.2-sol", "gpt-6.2-sol"]);
+    });
+  });
+
+  describe("default path (empty allow-list): the bytes OpenCode built are the bytes sent", () => {
+    const text = JSON.stringify(CODEX_BODY);
+    const bodies = [
+      ["plain UTF-8 JSON", () => new TextEncoder().encode(text), {}],
+      ["zstd", () => zstd(text), { "content-encoding": "zstd" }],
+      ["gzip (an encoding the plugin cannot read)", () => new Uint8Array(zlib.gzipSync(Buffer.from(text))), { "content-encoding": "gzip" }],
+      ["invalid UTF-8", () => Uint8Array.from([0x7b, 0x22, 0xc3, 0x28, 0xff, 0xfe, 0x22, 0x7d]), {}],
+    ];
+    for (const [name, make_, headers] of bodies) {
+      if (name === "zstd" && !HAS_ZSTD) continue;
+      for (const withFingerprint of [false, true]) {
+        test(`seat, ${name}${withFingerprint ? ", fingerprint wired" : ""}: forwarded byte for byte, content-length and content-encoding unchanged`, async () => {
+          const bytes = make_();
+          const request = wireRequest(bytes, headers);
+          const e = await run(make(seatAnswer(), {}, withFingerprint ? { fingerprint() {} } : {}), request);
+          assert.equal(e.request.headers.get("authorization"), "Bearer CODEX-TOKEN", "signed with the seat");
+          assert.deepEqual(await wireBytes(e.request), bytes);
+          assert.equal(e.request.headers.get("content-length"), String(bytes.length));
+          assert.equal(e.request.headers.get("content-encoding"), headers["content-encoding"] ?? null);
+        });
+      }
+      test(`live login, ${name}: the very same Request object`, async () => {
+        const request = wireRequest(make_(), headers);
+        const e = await run(make(null, {}), request);
+        assert.equal(e.request, request);
+      });
+    }
   });
 });

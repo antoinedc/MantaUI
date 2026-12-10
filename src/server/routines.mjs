@@ -28,6 +28,8 @@ import { startPoller } from "./startPoller.mjs";
 import { withInternalMarker } from "./internalSessionMarker.mjs";
 import { permissionKeysFor, mintSessionId } from "./delegate.mjs";
 import { buildReport, bytesOf, instructionFiles } from "./contextReport.mjs";
+import { checkLookbackDays } from "./checkupSummaries.mjs";
+import { checkoutState, hasNothingToBranchFrom } from "./gitState.mjs";
 import { deriveProjectName, slugifyProjectName, uniqueSessionName } from "../shared/projectName.mjs";
 import { firstCronMatchAtOrAfter, validateCron as validateFollowupCron } from "./schedule.mjs";
 
@@ -121,6 +123,13 @@ export function fmtStampYear(ms) {
 }
 /** "30 Oct 09:02" */
 const fmtTitleStamp = (ms) => fmtStamp(ms).slice(4);
+/** The newest run (highest sequence number) of a routine, or null. */
+const newestRunOf = (runs, routineId) => {
+  let last = null;
+  for (const run of runs) if (run.routineId === routineId && (!last || run.seq > last.seq)) last = run;
+  return last;
+};
+
 /** "20261030-0902" */
 const fmtFileStamp = (ms) => {
   const d = new Date(ms);
@@ -735,6 +744,7 @@ export function createRoutinesEngine(deps) {
     // the AGENTS.md files opencode loads for a folder, with sizes (the context report of a run); a failure is only logged
     contextFiles = (dir) => instructionFiles({ directory: dir, home }),
     getJob = async () => null,
+    itemsOfRun = null, // (runId) → [{ number, project, title }]: the work-tracker items this run filed (its report links them); a failure is logged and the report is filed without
     schedule = { listJobs: async () => [], createJob: async () => ({ ok: false, error: "follow-ups are unavailable" }), deleteJob: async () => ({ ok: true, deleted: false }) },
     log = (...a) => console.warn(...a),
     // Auto-handoff: the live session a follow-up's (possibly replaced) session id now fires into.
@@ -1027,8 +1037,7 @@ export function createRoutinesEngine(deps) {
     return store.routines
       .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }))
       .map((r) => {
-        let last = null;
-        for (const run of store.runs) if (run.routineId === r.id && (!last || run.seq > last.seq)) last = run;
+        const last = newestRunOf(store.runs, r.id);
         return {
           id: r.id,
           name: r.name,
@@ -1054,8 +1063,7 @@ export function createRoutinesEngine(deps) {
     const routines = store.routines
       .filter((r) => r.enabled !== false && !isInternalKind(r.kind) && r.destination?.type !== "session")
       .map((r) => {
-        let last = null;
-        for (const run of store.runs) if (run.routineId === r.id && (!last || run.seq > last.seq)) last = run;
+        const last = newestRunOf(store.runs, r.id);
         return {
           id: r.id,
           name: r.name,
@@ -1303,17 +1311,31 @@ export function createRoutinesEngine(deps) {
   }
 
   // ---- running ---------------------------------------------------------------
-  async function runNow(id, { trigger = "manual" } = {}) {
+  /**
+   * `windowDays` (7 to 35) is for the team check-up only, and only a run started here carries it: a one-off first check-up that reads further
+   * back than the scheduled week. The schedule never sets it. A wrong value, another kind of routine, or a run already waiting (which would
+   * keep its own window) is refused with a sentence, never ignored.
+   */
+  async function runNow(id, { trigger = "manual", windowDays } = {}) {
+    let lookback = null;
+    try {
+      lookback = checkLookbackDays(windowDays);
+    } catch (e) {
+      throw bad(e.message);
+    }
     const projs = await projects();
     const out = await txn(async (store, touch) => {
       const routine = store.routines.find((r) => r.id === id);
       if (!routine) throw bad("That routine no longer exists.", 404);
       if (routine.destination?.type === "session") throw bad("This routine runs inside a chat. Move it back to Routines to run it here.", 409);
+      if (lookback !== null && routine.kind !== CHECKUP_KIND) throw bad("Only the team check-up takes a lookback.");
       const queued = store.runs.find((r) => r.routineId === id && r.status === "queued");
+      if (queued && lookback !== null) throw bad("A check-up is already waiting to run; let it start, then ask for the wider one.", 409);
       if (queued) return { run: clone(queued), alreadyQueued: true };
       const t = now();
       const behind = [...new Set(store.runs.filter((r) => r.status === "running").map((r) => r.routineName))];
       const run = makeRun(store, routine, trigger, t, { projectName: projectNameFor(projs, routine), queuedBehind: behind });
+      if (lookback !== null) run.windowDays = lookback;
       touch({ routineId: id, runId: run.id });
       return { run: clone(run), alreadyQueued: false };
     });
@@ -1538,14 +1560,10 @@ export function createRoutinesEngine(deps) {
     let sessionCreated = false;
     try {
       if (!isDirectory(routine.directory)) throw new Error("The folder no longer exists.");
-      if (routine.access === "edit") {
-        let made;
-        try {
-          made = await local.gitAddWorktree({ cwd: routine.directory, name: `routine-${slugifyProjectName(routine.name) || "run"}-${fmtFileStamp(run.startedAt)}` });
-        } catch (e) {
-          if (/not a git repo/i.test(String(e?.message ?? e))) throw new Error('"Make changes" needs a git folder');
-          throw e;
-        }
+      // a folder with nothing to make a checkout from (no repository, or no commit yet) is worked in directly; any other
+      // folder gets its own worktree, and never falls back to the user's checkout
+      if (routine.access === "edit" && !hasNothingToBranchFrom(await checkoutState((args) => local.git(["-C", routine.directory, ...args])))) {
+        const made = await local.gitAddWorktree({ cwd: routine.directory, name: `routine-${slugifyProjectName(routine.name) || "run"}-${fmtFileStamp(run.startedAt)}` });
         let baseSha = "";
         try {
           baseSha = String((await local.git(["-C", made.path, "rev-parse", "HEAD"]))?.stdout ?? "").trim();
@@ -1615,7 +1633,7 @@ export function createRoutinesEngine(deps) {
       if (typeof (checkup ? agents?.checkup : agents?.refresh) !== "function") throw new Error(checkup ? "The team check-up isn't available on this box yet." : "Refreshing agents isn't available on this box yet.");
       await createRunSession(run, routine, { access: "read" });
       sessionCreated = true;
-      const ctx = { runId: run.id, runSessionId: run.sessionID };
+      const ctx = { runId: run.id, runSessionId: run.sessionID, ...(checkup && run.windowDays !== undefined ? { windowDays: run.windowDays } : {}) };
       const started = checkup ? await agents.checkup(ctx) : await agents.refresh(routine.agentSlug, ctx);
       const jobId = typeof started?.jobId === "string" ? started.jobId : "";
       if (!jobId) throw new Error(checkup ? "The check-up task didn't start." : "The refresh task didn't start.");
@@ -2072,6 +2090,20 @@ export function createRoutinesEngine(deps) {
   }
 
   // ---- reports ---------------------------------------------------------------
+  /** The last line of a report that filed work: the items by number and title (at most 5, then "and N more"); "" when the run filed none. */
+  function filedLine(runId) {
+    if (typeof itemsOfRun !== "function") return "";
+    let items;
+    try {
+      items = itemsOfRun(runId) ?? [];
+    } catch (e) {
+      log(`[routines] couldn't list the items run ${runId} filed: ${e?.message ?? e}`);
+      return "";
+    }
+    if (!items.length) return "";
+    const shown = items.slice(0, 5).map((i) => (i.number != null ? `#${i.number} ${i.title}` : i.title));
+    return `\n\n**Filed in the tracker:** ${shown.join("; ")}${items.length > 5 ? `; and ${items.length - 5} more` : ""}`;
+  }
   async function report({ sessionID, outcome, title, summary: sum, body, memory } = {}) {
     return txn(async (store, touch) => {
       const run = typeof sessionID === "string" && sessionID ? store.runs.find((r) => r.sessionID === sessionID) : null;
@@ -2090,7 +2122,7 @@ export function createRoutinesEngine(deps) {
       if (cleanBody.length > 8000) throw bad("body is too long (8000 characters at most)");
       if (memory !== undefined && typeof memory !== "string") throw bad("memory must be text");
 
-      run.report = { outcome, title: cleanTitle, summary: cleanSummary, body: cleanBody };
+      run.report = { outcome, title: cleanTitle, summary: cleanSummary, body: `${cleanBody}${filedLine(run.id)}`.trim() };
       run.reportCount += 1;
       run.reportRev = (run.reportRev ?? 0) + 1;
       if (graceful) {

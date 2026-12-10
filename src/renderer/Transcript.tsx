@@ -46,7 +46,6 @@ import { Button } from "./Button";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { PendingVoiceRow, type PendingVoiceNote } from "./VoiceNote";
 import { BackgroundRunCards } from "./BackgroundCards";
-import { RequestAnnotation } from "./requests/RequestsChat";
 import { anchorBackgroundCards, type BackgroundCard } from "./backgroundRun";
 import { TRANSCRIPT_TAIL_LIMIT } from "./hooks/useTranscriptState";
 import type { OpencodeMessage, ProgressRecord, QuestionRequest, TruncationView, VoiceNoteRecord } from "../shared/types";
@@ -512,9 +511,6 @@ export type TranscriptProps = {
   handoffCards?: React.ReactNode;
   // The continued conversation's "Earlier part" fold (see TranscriptContext.earlierPart).
   earlierPart?: React.ReactNode;
-  // Manta's "this might deserve an agent" offers: each card sits under the message that carried the handoff that completed the third
-  // (`anchorMessageId`); an anchor that isn't a drawn row (an older, unloaded message) falls back to the last row.
-  suggestionCards?: ReadonlyArray<{ id: string; anchorMessageId: string; node: React.ReactNode }>;
   // The Virtuoso scroll container, published upward so ChatPanel's
   // scrollToTail can address the real bottom (Footer included).
   scrollerElRef: React.MutableRefObject<HTMLElement | null>;
@@ -529,8 +525,8 @@ export type TranscriptProps = {
   motionStateRef: React.MutableRefObject<EntryMotionState | null>;
   // Filled by Transcript with a message-id → visible-row locator (see
   // locateVisibleRow). ChatPanel's jump-to-message paths read it; null until
-  // the first render. Optional: surfaces with no jump-to-message (the CTO
-  // chat) don't pass one.
+  // the first render. Optional: surfaces with no jump-to-message don't
+  // pass one.
   rowLocatorRef?: React.MutableRefObject<((messageId: string) => RowLocation | null) | null>;
 };
 
@@ -563,7 +559,6 @@ export function Transcript({
   backgroundCards,
   handoffCards,
   earlierPart,
-  suggestionCards,
   scrollerElRef,
   followingRef,
   onFollowingChange,
@@ -643,20 +638,6 @@ export function Transcript({
       ),
     [messages, layout, turnInfo, finishByMessageId, mediaByMessageId, widgetsByMessageId, liveMediaHandles],
   );
-
-  const suggestionsByRow = useMemo(() => {
-    const out = new Map<string, NonNullable<TranscriptProps["suggestionCards"]>[number][]>();
-    if (!suggestionCards?.length || visibleMessages.length === 0) return out;
-    const drawn = new Set(visibleMessages.map((m) => m.info.id));
-    const last = visibleMessages[visibleMessages.length - 1].info.id;
-    for (const c of suggestionCards) {
-      const id = drawn.has(c.anchorMessageId) ? c.anchorMessageId : last;
-      const list = out.get(id);
-      if (list) list.push(c);
-      else out.set(id, [c]);
-    }
-    return out;
-  }, [suggestionCards, visibleMessages]);
 
   const backgroundByRowRef = useRef<Map<string, BackgroundCard[]>>(new Map());
   const backgroundByRow = useMemo(() => {
@@ -1004,21 +985,12 @@ export function Transcript({
                 // Always wrapped, so a row whose turn-start status flips (an
                 // earlier row loads or settles) restyles instead of remounting.
                 const bg = backgroundByRow.get(m.info.id);
-                const sug = suggestionsByRow.get(m.info.id);
                 return (
                   <div style={turnStartIds.has(m.info.id) ? TURN_START_PAD : undefined}>
                     {row}
-                    <RequestAnnotation sessionId={sessionId} message={m} />
                     {bg && (
                       <div style={{ marginTop: "var(--block-gap)" }}>
                         <ErrorBoundary><BackgroundRunCards cards={bg} /></ErrorBoundary>
-                      </div>
-                    )}
-                    {sug && (
-                      <div className="flex flex-col" style={{ marginTop: "var(--block-gap)", gap: "var(--block-gap)" }}>
-                        {sug.map((c) => (
-                          <ErrorBoundary key={c.id}>{c.node}</ErrorBoundary>
-                        ))}
                       </div>
                     )}
                   </div>

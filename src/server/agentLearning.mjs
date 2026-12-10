@@ -369,7 +369,7 @@ const SHA_RE = /^[0-9a-f]{40}$/;
 /**
  * Signal 5: what the USER committed on a task's branch after the task's round ended — the commit MESSAGES (subject and body) only; a diff
  * is never read (it holds whatever the files hold, a hostile page included). Merges are skipped, and so is every commit reachable from the
- * repository's default branch (`origin/HEAD` and the local branch of that name; `main` / `master` when there is no remote): work merged
+ * repository's default branch (`origin/HEAD` and the local branch of that name; with no `origin/HEAD` nothing is read): work merged
  * in from elsewhere isn't the user correcting this task. No agent has a git identity of its own — it commits with the box's — so "not the
  * agent" means an author email that none of the task's own commits (base..endHead) carries; a commit by the same author as the agent's is
  * not seen (it can't be told apart; see docs/agents/follow-ups.md). `gitRun(args) → { stdout }`. Returns the messages as text, cut at
@@ -384,12 +384,12 @@ export function createUserCommitReader({ gitRun }) {
       return [];
     }
   };
-  /** The default branch's refs that exist here (never the task's own branch). */
+  /** The default branch's refs that exist here (never the task's own branch); null when git has no `origin/HEAD` (no name is guessed). */
   async function defaultRefs(dir, branch) {
     const out = [];
     const originHead = (await quiet(["-C", dir, "symbolic-ref", "-q", "refs/remotes/origin/HEAD"]))[0] ?? "";
-    const names = originHead.startsWith("refs/remotes/origin/") ? [originHead.slice("refs/remotes/origin/".length)] : ["main", "master"];
-    const candidates = [...(originHead ? ["refs/remotes/origin/HEAD"] : []), ...names.map((n) => `refs/heads/${n}`)];
+    if (!originHead.startsWith("refs/remotes/origin/")) return null;
+    const candidates = ["refs/remotes/origin/HEAD", `refs/heads/${originHead.slice("refs/remotes/origin/".length)}`];
     for (const ref of candidates) {
       if (ref === `refs/heads/${branch}`) continue;
       if ((await quiet(["-C", dir, "rev-parse", "--verify", "-q", `${ref}^{commit}`])).length > 0) out.push(ref);
@@ -401,6 +401,7 @@ export function createUserCommitReader({ gitRun }) {
       const { parentDirectory: dir, branch, baseSha, endHead } = job ?? {};
       if (typeof dir !== "string" || !dir || typeof branch !== "string" || !branch || branch.startsWith("-") || !SHA_RE.test(String(endHead)) || !SHA_RE.test(String(baseSha))) return null;
       const exclude = await defaultRefs(dir, branch);
+      if (exclude === null) return null; // no default branch known: reading every commit would take in work merged from elsewhere
       const after = await lines(["-C", dir, "log", "--no-merges", `--max-count=${COMMITS_MAX}`, "--format=%H%x09%ae", `${endHead}..${branch}`, ...(exclude.length > 0 ? ["--not", ...exclude] : [])]);
       if (after.length === 0) return null;
       const own = new Set((await lines(["-C", dir, "log", `--max-count=${COMMITS_MAX * 5}`, "--format=%ae", `${baseSha}..${endHead}`])).map((e) => e.toLowerCase()));

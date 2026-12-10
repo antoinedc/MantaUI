@@ -1,0 +1,74 @@
+// fixtures/delegateWorldFakes.mjs — the in-memory fakes the delegate test worlds (delegateReconcile, delegateLostRuns,
+// delegateV2, delegateV2Jobs) share: the jobs store, tmux window bookkeeping, opencode session reads, and the
+// say/finish helpers of a world. Each world keeps the fakes that differ (windows, git, launches) in its own file.
+
+/** A jobs store over the `jobs` array: structured copies in and out, nothing published, the clock from `state.now`. */
+export function jobStoreFakes({ jobs, state }) {
+  return {
+    load: async () => jobs.map((j) => structuredClone(j)),
+    save: async (next) => {
+      jobs.splice(0, jobs.length, ...next.map((j) => structuredClone(j)));
+    },
+    publish: () => {},
+    now: () => state.now,
+  };
+}
+
+/** One tmux project (`proj`) listing the live `windows`. */
+export function listProjectsFake({ windows, cwd }) {
+  return async () => [{ tmuxSession: "proj", defaultCwd: cwd, windows: windows.map((x) => ({ ...x })) }];
+}
+
+/** Owner stamps and window kills recorded on `calls`; a killed window leaves `windows`. */
+export function windowFakes({ calls, windows }) {
+  return {
+    stampOwner: async (...a) => calls.stamp.push(a),
+    killWindow: async (i) => {
+      calls.kill.push(i);
+      const at = windows.findIndex((x) => x.index === i.windowIndex);
+      if (at !== -1) windows.splice(at, 1);
+    },
+  };
+}
+
+/** opencode session reads over the `sessions` map; `fail.readSession` / `fail.listChildren` make them throw. */
+export function sessionReadFakes({ sessions, active, fail }) {
+  return {
+    readSession: async (sid) => {
+      if (fail.readSession) throw fail.readSession;
+      const s = sessions.get(sid);
+      return s ? { state: "found", session: structuredClone(s) } : { state: "missing" };
+    },
+    listActiveIds: async () => {
+      if (fail.listActive) throw fail.listActive;
+      return [...active];
+    },
+    listChildSessions: async (sid) => {
+      if (fail.listChildren) throw fail.listChildren;
+      return [...sessions.values()].filter((s) => s.parentID === sid).map((s) => structuredClone(s));
+    },
+  };
+}
+
+/** `say` (the child's last assistant text) and `finish` (a child session ended with `outcome`). */
+export function sayAndFinish({ messages, sessions, active, state }) {
+  return {
+    say(sid, text) {
+      messages.set(sid, [{ info: { role: "assistant" }, parts: [{ type: "text", text }] }]);
+    },
+    finish(sid, outcome, idleAt = state.now) {
+      const s = sessions.get(sid);
+      s.outcome = outcome;
+      s.time = { ...(s.time ?? {}), idle: idleAt };
+      active.delete(sid);
+    },
+  };
+}
+
+/** Raw timeline and inbox reads over the `timelines` / `inboxes` maps (a missing session reads as empty). */
+export function timelineFakes({ timelines, inboxes }) {
+  return {
+    listRawTimeline: async (sid, { type } = {}) => (timelines.get(sid) ?? []).filter((r) => !type || r.type === type),
+    listInbox: async (sid) => inboxes.get(sid) ?? [],
+  };
+}

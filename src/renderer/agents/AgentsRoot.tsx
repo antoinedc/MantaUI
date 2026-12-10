@@ -22,7 +22,7 @@ export function AgentsRoot({
   tasks: AgentsRead<FleetTasks>;
 }) {
   if (view.page === "profile") {
-    return <AgentProfile key={view.slug} slug={view.slug} tab={view.tab} onBack={() => setView({ page: "fleet" })} />;
+    return <AgentProfile key={view.slug} slug={view.slug} onBack={() => setView({ page: "fleet" })} />;
   }
   if (view.page === "conversations") return <ConversationsPage />;
   if (view.page === "needs") {

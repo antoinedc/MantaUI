@@ -63,10 +63,8 @@ function view(jobs, over = {}) {
 
 // ---- pure rules -----------------------------------------------------------
 
-test("isReadOnlyJob: delegate and subagent records are read-only, a CTO work worker is not", () => {
+test("isReadOnlyJob: delegate and subagent records are read-only, nothing is not", () => {
   assert.equal(isReadOnlyJob(job()), true);
-  assert.equal(isReadOnlyJob(job({ correlation: { kind: "delegate" } })), true);
-  assert.equal(isReadOnlyJob(job({ correlation: { kind: "work" } })), false);
   assert.equal(isReadOnlyJob(null), false);
 });
 
@@ -126,11 +124,6 @@ test("jobForSession: a non-job session is writable", async () => {
   assert.deepEqual(await v.jobForSession("ses_unrelated"), { readOnly: false });
   assert.deepEqual(await v.jobForSession(""), { readOnly: false });
   assert.deepEqual(await v.jobForSession(undefined), { readOnly: false });
-});
-
-test("jobForSession: a CTO work worker opens writable", async () => {
-  const { v } = view([job({ correlation: { kind: "work" } })]);
-  assert.deepEqual(await v.jobForSession("ses_child"), { readOnly: false });
 });
 
 test("jobForSession: a delegate job gets the full view with the catalog model name and parent window", async () => {
@@ -231,9 +224,8 @@ test("assertWritable throws the 409 error for a read-only job session", async ()
   );
 });
 
-test("assertWritable lets a work job, an ordinary session and a missing id through", async () => {
-  const { v } = view([job({ correlation: { kind: "work" } })]);
-  await v.assertWritable("ses_child");
+test("assertWritable lets an ordinary session and a missing id through", async () => {
+  const { v } = view([job()]);
   await v.assertWritable("ses_ordinary");
   await v.assertWritable(undefined);
 });

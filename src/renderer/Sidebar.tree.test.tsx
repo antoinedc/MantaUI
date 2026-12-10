@@ -66,8 +66,6 @@ describe("Sidebar — session tree rows", () => {
         onNewProject={() => {}}
         onNewSessionInProject={() => {}}
         onOpenResumeModal={() => {}}
-        onOpenCto={() => {}}
-        ctoState={null}
         onOpenRoutines={() => {}}
         routinesBadge={{ needsYou: 0, unread: 0 }}
         agentsView={null}

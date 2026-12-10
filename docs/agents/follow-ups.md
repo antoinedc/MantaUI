@@ -508,3 +508,14 @@ Noted while building it:
 3. **Blank trial runs.** About 1 run in 5 ended with no tool call and no answer (likely box load), each costing a manual re-run. Retry a blank run once automatically.
 4. **The 6,000-character instructions budget is soft.** Rebuilt drafts went over it with a reason (SEO about 7,000). Either enforce it, or have the Architect move the excess into a skill before proposing.
 5. **First versions for a new user are weaker (needs some thought before any work).** The Architect's blind drafts lost habits the live agents had learned in use; comparing with the live agent brought them back, but a new user has no live agent to compare with. One idea: ship a few strong example agents for the Architect to compare against. Not decided: what to ship, how it stays general, and whether it's worth it.
+
+## From the work-item tracker, first version (2026-12-07)
+
+Spec `docs/superpowers/specs/2026-12-07-work-item-tracker.md` §3. Left out of v1 on purpose:
+1. **Jev/TypeSafe decisions** — later, in shadow mode first; only facts would be sent, never code.
+2. **Dynamic labels and custom states** (v2), described by the user or learned from use. v1 already stores labels as project rows (seeded) and states as a category, so no migration is needed.
+3. **The chaser steering or stopping agents** (v1: comment or suggest a handoff only).
+4. **A batched decision digest** for the user.
+5. **A board or list screen** (v1: chat + Fleet).
+6. **GitHub / Linear sync.**
+7. **A post-ship "did it work?" label** for the data analyst.

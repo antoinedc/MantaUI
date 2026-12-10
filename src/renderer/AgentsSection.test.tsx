@@ -266,16 +266,67 @@ describe("AgentsSection", () => {
       expect(onOpen).not.toHaveBeenCalled(); // the chevron only discloses
     });
 
-    it("'All 5 conversations' appears only past three, and opens the profile's Conversations tab; 'New conversation' starts one", async () => {
+    const toggle = (slug: string) => block(slug).querySelector<HTMLButtonElement>('[data-testid="agent-conversations-toggle"]');
+    const rowOrder = (slug: string) => [...block(slug).querySelectorAll<HTMLElement>('[data-testid="conversation-row"], [data-testid="agent-conversations-toggle"], [data-testid="agent-new-conversation"]')].map((e) => e.getAttribute("data-testid") === "conversation-row" ? e.getAttribute("data-id") : e.getAttribute("data-testid"));
+
+    it("'All 5 conversations' appears only past three; 'New conversation' starts one", async () => {
       await setupConv();
       await click2(chevron("manta"));
-      await click2(block("manta").querySelector('[data-testid="agent-all-conversations"]'));
-      expect(block("manta").querySelector('[data-testid="agent-all-conversations"]')!.textContent).toBe("All 5 conversations");
-      expect(onOpenView).toHaveBeenLastCalledWith({ page: "profile", slug: "manta", tab: "conversations" });
+      expect(toggle("manta")!.textContent).toBe("All 5 conversations");
+      expect(rowOrder("manta")).toEqual(["m1", "m2", "m3", "agent-conversations-toggle", "agent-new-conversation"]);
       await click2(block("manta").querySelector('[data-testid="agent-new-conversation"]'));
       expect(onNew).toHaveBeenCalledWith("manta");
       await click2(chevron("dev"));
-      expect(block("dev").querySelector('[data-testid="agent-all-conversations"]')).toBeNull();
+      expect(toggle("dev")).toBeNull();
+    });
+
+    it("'All 5 conversations' expands every conversation inline (newest first) and becomes 'Show less'; it does not open the profile", async () => {
+      await setupConv();
+      await click2(chevron("manta"));
+      await click2(toggle("manta"));
+      expect(rowOrder("manta")).toEqual(["m1", "m2", "m3", "m4", "m5", "agent-conversations-toggle", "agent-new-conversation"]);
+      expect(toggle("manta")!.textContent).toBe("Show less");
+      expect(onOpenView).not.toHaveBeenCalled();
+      expect(onOpen).not.toHaveBeenCalled();
+      // another agent is untouched
+      await click2(chevron("dev"));
+      expect(rowOrder("dev")).toEqual(["d1", "agent-new-conversation"]);
+    });
+
+    it("'Show less' goes back to the three newest, with 'New conversation' still last", async () => {
+      await setupConv();
+      await click2(chevron("manta"));
+      await click2(toggle("manta"));
+      await click2(toggle("manta"));
+      expect(rowOrder("manta")).toEqual(["m1", "m2", "m3", "agent-conversations-toggle", "agent-new-conversation"]);
+      expect(toggle("manta")!.textContent).toBe("All 5 conversations");
+    });
+
+    it("the toggle is a native button whose aria-expanded follows the state and whose aria-controls names the agent's conversation list", async () => {
+      await setupConv();
+      await click2(chevron("manta"));
+      const t = toggle("manta")!;
+      expect(t.tagName).toBe("BUTTON");
+      expect(t.getAttribute("aria-expanded")).toBe("false");
+      const group = block("manta").querySelector('[role="group"]')!;
+      expect(group.id).toBeTruthy();
+      expect(t.getAttribute("aria-controls")).toBe(group.id);
+      await click2(t);
+      expect(toggle("manta")!.getAttribute("aria-expanded")).toBe("true");
+      expect(toggle("manta")!.getAttribute("aria-controls")).toBe(group.id);
+      // the other action is not a disclosure
+      expect(block("manta").querySelector('[data-testid="agent-new-conversation"]')!.hasAttribute("aria-expanded")).toBe(false);
+    });
+
+    it("an expanded agent stays expanded when its chevron is closed and reopened", async () => {
+      await setupConv();
+      await click2(chevron("manta"));
+      await click2(toggle("manta"));
+      await click2(chevron("manta"));
+      expect(kids("manta")).toHaveLength(0);
+      await click2(chevron("manta"));
+      expect(kids("manta")).toHaveLength(5);
+      expect(toggle("manta")!.textContent).toBe("Show less");
     });
 
     it("the agent's row opens its NEWEST conversation (an agent with none: the box makes a first one)", async () => {

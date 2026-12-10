@@ -36,6 +36,7 @@ import {
   systemAsDeveloperApplies,
   systemAsDeveloperRules,
 } from "./codex.ts";
+import type { FingerprintInput } from "./fingerprint.ts";
 import { expiresSoon, type CredentialReader, type Provider, type SeatCredentials } from "./creds.ts";
 import { LATE_RESOLVE_BUDGET_MS, RESOLVE_TIMEOUT_MS, type LimitReason, type RequestIds, type Resolved, type SeatResolver } from "./seats.ts";
 import { unprefixResponse } from "./sse.ts";
@@ -153,6 +154,8 @@ export interface ExchangeDeps {
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   env?: Record<string, string | undefined>;
   log?: (tag: string, fields: Record<string, unknown>) => void;
+  /** Called once per request that has a session, with what OpenCode built and what is sent (lib/fingerprint.ts). Diagnostics only. */
+  fingerprint?: (request: FingerprintInput) => void;
 }
 
 /** Abort-aware sleep. */
@@ -360,9 +363,12 @@ export function createExchange(deps: ExchangeDeps) {
       // Codex: the body OpenCode built, exactly as it will go out (zstd-compressed), so a replay can never alter it.
       let wire: Uint8Array | null = null;
       const hasBody = req.method !== "GET" && req.method !== "HEAD" && !!req.body;
+      // Codex text is needed by the R2 rewrite (allow-list non-empty) and by the fingerprint log (R3, wired in production), so it
+      // is decoded only when one of them exists. Without text a seat still gets the original bytes and the model comes from the event.
+      const developerRules = systemAsDeveloperRules(env);
       if (hasBody && provider === "codex") {
         wire = new Uint8Array(await req.clone().arrayBuffer());
-        text = await decodeBody(wire, req.headers.get("content-encoding"));
+        if (developerRules.length || deps.fingerprint) text = await decodeBody(wire, req.headers.get("content-encoding"));
       } else if (hasBody) text = await req.clone().text();
 
       // Every Anthropic request gets the cache_control fix, whatever happens next:
@@ -383,6 +389,8 @@ export function createExchange(deps: ExchangeDeps) {
 
       let model = typeof event.model?.id === "string" ? event.model.id : "";
       let body: string | Uint8Array | null = provider === "codex" ? wire : text;
+      // The body as TEXT, as it goes out (the fingerprint reads strings; Codex `body` is bytes). null when it could not be decoded.
+      let outgoingText: string | null = text;
       let nameMap = new Map<string, string>();
       let url = req.url;
       const incoming = new Headers(req.headers);
@@ -390,6 +398,7 @@ export function createExchange(deps: ExchangeDeps) {
         const tb = transformBody(text, env);
         if (tb.rewritten) {
           body = tb.body;
+          outgoingText = tb.body;
           nameMap = tb.nameMap;
         }
         if (tb.model) model = tb.model;
@@ -402,11 +411,12 @@ export function createExchange(deps: ExchangeDeps) {
         }
       }
       let developerSystem = false;
-      if (provider === "codex" && text !== null && systemAsDeveloperApplies(model, systemAsDeveloperRules(env))) {
+      if (provider === "codex" && text !== null && systemAsDeveloperApplies(model, developerRules)) {
         const rw = rewriteResponsesBody(text, CODEX_INSTRUCTIONS_STUB);
         const bytes = rw.changed ? await encodeBody(rw.body, req.headers.get("content-encoding")) : null;
         if (bytes) {
           body = bytes;
+          outgoingText = rw.body;
           incoming.delete("content-length"); // the body length changed
           developerSystem = true;
         }
@@ -426,6 +436,12 @@ export function createExchange(deps: ExchangeDeps) {
         log("pick_error", { msg: String((e as any)?.message ?? e) });
         const seats = provider === "claude" && credentials.hasSeats(provider);
         decision = { identity: null, seatsExist: seats, ...(seats ? { closed: "seat-service-unavailable" as const } : {}) };
+      }
+      try {
+        const via = decision.identity;
+        deps.fingerprint?.({ sessionID: event.sessionID, kind: event.kind ?? null, provider, model, seat: !via ? "none" : via.kind === "seat" ? (via.seatId ?? "seat") : "live", incoming: text, outgoing: outgoingText });
+      } catch (e) {
+        log("fingerprint_error", { msg: String((e as any)?.message ?? e) }); // diagnostics must never touch the request
       }
       const base: Base = {
         provider,

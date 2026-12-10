@@ -1,6 +1,6 @@
 // The profile's Conversations tab: every conversation with this agent, newest first, in the same aligned table as the Conversations
-// page (a dot column instead of an agent column). "All N conversations" in the sidebar lands here. The sidebar lists the three
-// newest; the older ones are here without anyone having to archive anything.
+// page (a dot column instead of an agent column). The sidebar lists the three newest (and all of them on "All N conversations");
+// every one is here too, without anyone having to archive anything.
 
 import { useState } from "react";
 import { nowMs, useAgeTick } from "../clock";

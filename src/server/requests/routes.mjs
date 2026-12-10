@@ -1,45 +1,45 @@
 import { RequestError, refuse, requireObject, requireString } from "./errors.mjs";
 
-export const UNSUPPORTED_REQUESTS = Object.freeze({ v: 1, supported: false, enabled: false, features: { answers: false, delivery: false }, reason: "Request tracking is unavailable on this box" });
+export const UNSUPPORTED_REQUESTS = Object.freeze({ v: 1, supported: false, enabled: false, features: { answers: false, delivery: false, work: false }, reason: "Request tracking is unavailable on this box" });
 const channels = {
   capabilities: ["capabilities", [], []],
   list: ["list", ["projectSlug", "cursor", "limit"], ["projectSlug"]], conversation: ["conversation", ["sessionId", "cursor", "limit"], ["sessionId"]],
   detail: ["detail", ["request"]], history: ["history", ["request", "cursor", "limit"], ["request"]], evidence: ["evidence", ["request", "cursor", "limit"], ["request"]],
-  retry: ["retry", ["sessionId", "mutationId"]], "viewer-status": ["viewerStatus", ["request", "viewId"]], "target-view": ["targetView", ["request", "targetId", "requestRevision"]],
+  retry: ["retry", ["sessionId", "mutationId"]], "viewer-status": ["viewerStatus", ["request", "viewId"]],
 };
 export function buildRequestHandlers(service, { warn = console.warn } = {}) {
   return Object.fromEntries(Object.entries(channels).map(([name, [method, allowed, required]]) => [`requests:${name}`, async (input = {}) => {
     try {
       requireObject(input, allowed, required ?? allowed);
-      for (const key of ["sessionId", "mutationId", "viewId", "targetId"]) if (Object.hasOwn(input, key)) requireString(input[key], 200);
+      for (const key of ["sessionId", "mutationId", "viewId"]) if (Object.hasOwn(input, key)) requireString(input[key], 200);
       if (Object.hasOwn(input, "projectSlug") && input.projectSlug !== null) requireString(input.projectSlug, 63);
       if (Object.hasOwn(input, "request")) { requireObject(input.request, ["projectSlug", "requestId"]); requireString(input.request.projectSlug, 63); requireString(input.request.requestId, 200); }
       if (input.cursor != null) requireString(input.cursor, 4096);
       if (input.limit !== undefined && (!Number.isInteger(input.limit) || input.limit < 1 || input.limit > (name === "history" ? 20 : 50))) refuse("invalid_input", "Invalid page size");
-      if (Object.hasOwn(input, "requestRevision") && (!Number.isInteger(input.requestRevision) || input.requestRevision < 1)) refuse("invalid_input", "Invalid request revision");
       if (!service) { if (name === "capabilities") return UNSUPPORTED_REQUESTS; refuse("unavailable", UNSUPPORTED_REQUESTS.reason, 503); }
       if (method === "viewerStatus") return service.adapter("artifacts").viewerStatus(input);
-      if (method === "targetView") return service.adapter("delivery").targetView(input);
       return await service[method](input);
     } catch (e) { if (e instanceof RequestError) throw e; warn("[requests] read/mutation failed", e?.code ?? "unavailable"); throw new RequestError("tracking_unavailable", "Couldn't load requests. Try again", 503); }
   }]));
 }
 
-// Installed behind the existing auth/upgrade gate in index.mjs. Only the two
-// model-only endpoints use class-2 errors. Artifact workers register a handler
+// Installed behind the existing auth/upgrade gate in index.mjs. Only the model-only
+// endpoints (context, report and the retired observe) use class-2 errors. Artifact workers register a handler
 // here; no caller-selected filesystem or remote URL is interpreted by this router.
 export function createRequestsRoute({ service, readJsonBody, respondJson, warn = console.warn }) {
   return async (req, res, url) => {
     if (!url.pathname.startsWith("/api/requests/")) return false;
-    if (url.pathname === "/api/requests/context" || url.pathname === "/api/requests/observe") {
+    if (["/api/requests/context", "/api/requests/report", "/api/requests/observe"].includes(url.pathname)) {
       try {
         const context = url.pathname.endsWith("/context");
         if (req.method !== (context ? "GET" : "POST")) { respondJson(res, 405, { error: "method not allowed" }); return true; }
+        // The old observe tool is answered for one release, for a session that still holds its tool list.
+        if (url.pathname.endsWith("/observe")) refuse("invalid_input", "This tool was replaced by request_report");
         const body = context ? Object.fromEntries(url.searchParams) : await readJsonBody(req);
-        const result = context ? await service.agentContext(body) : await service.adapter("delivery").observe(body);
+        const result = context ? await service.agentContext(body) : await service.adapter("delivery").report(body);
         respondJson(res, 200, result);
       } catch (e) {
-        // class-2 (BET-1460): request_context/request_observe are model-only tools, not UI reads.
+        // class-2 (BET-1460): request_context/request_report are model-only tools, not UI reads.
         respondJson(res, e instanceof RequestError ? e.status : 503, { v: 1, ok: false, code: e.code ?? "tracking_unavailable", error: e instanceof RequestError ? e.message : "Couldn't read request tool context", retryable: !(e instanceof RequestError) || e.status >= 500 });
         if (!(e instanceof RequestError)) warn("[requests] tool route failed", e?.code ?? "unavailable");
       }

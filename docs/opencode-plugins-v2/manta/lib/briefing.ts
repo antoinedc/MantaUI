@@ -11,13 +11,19 @@
 //                      resets nothing. Without the event stream the fallback is documented in onContext:
 //                      reset on the first request after the compaction hook ran.
 //
-// Fail-open everywhere: nothing here may delay a request beyond waitMs or break it.
+// A start gets its briefing at its first request or not at all: a timeout and a failed fetch both mean "missed for this start" (the next
+// compaction starts afresh), so the block never appears at request N+1 of a reply that request N lacked. A FAILED fetch (not a timeout)
+// is tried once more, within that same first request, for at most RETRY_WAIT_MS.
+//
+// Fail-open everywhere: nothing here may delay a request beyond waitMs (+ the one short retry of a failed fetch) or break it.
 // Only the `context` and `compaction` hook kinds are registered, so title / generate
 // requests never see it.
 
 import { authHeaders, serverUrl } from "./server.ts";
 
 export const BRIEFING_WAIT_MS = 1000;
+/** The one retry of a failed first fetch: a short attempt, never longer than the first wait. */
+export const BRIEFING_RETRY_WAIT_MS = 500;
 const REQUEST_TIMEOUT_MS = 5000;
 const RESET_TIMEOUT_MS = 2000;
 const MAX_TRACKED = 500;
@@ -170,19 +176,34 @@ export function createBriefing(deps: BriefingDeps) {
   }
 
   async function run(sessionID: string, assistants: number): Promise<Applied | null> {
-    const got = await raceTimeout(fetchFor(sessionID, assistants), waitMs);
+    let got = await raceTimeout(fetchFor(sessionID, assistants), waitMs);
+    if (got === null) {
+      // the fetch FAILED (not slow): one more short attempt in this same request, then missed for this start
+      got = await raceTimeout(
+        Promise.resolve(deps.directory(sessionID)).then((d) => fetchBriefing(sessionID, d, assistants)),
+        Math.min(waitMs, BRIEFING_RETRY_WAIT_MS),
+      );
+    }
     if (got === TIMEOUT) {
       missed.add(sessionID);
       return null;
     }
-    if (!got) return null; // transport / HTTP failure: try again on the next request
+    if (!got) {
+      // transport / HTTP failure: missed for this start, like a timeout. Asking again on the next request would add the
+      // briefing in the middle of a reply (a changed system prompt breaks the prompt cache); a compaction starts afresh.
+      missed.add(sessionID);
+      return null;
+    }
     if (got.text === "") {
       // A 2xx with no text is the server's deliberate "none" (an excluded session, the feature off, nothing
       // known): remember it for this start rather than asking again on every request.
       empty.add(sessionID);
       return null;
     }
-    if (got.token === null) return null; // text without a token cannot be acknowledged: treat as a failure
+    if (got.token === null) {
+      missed.add(sessionID); // text without a token cannot be acknowledged: a failure, missed for this start
+      return null;
+    }
     const entry: Applied = { text: got.text, token: got.token, ack: "no" };
     remember(applied, sessionID, entry);
     ack(sessionID, entry);
@@ -302,6 +323,8 @@ export interface InstallOptions {
   contextHook?: boolean;
   /** Called for every event of the plugin's event stream, after the briefing's own handling. Never throws into the stream. */
   onEvent?(ev: any): void;
+  /** Called for every `session.created` of this plugin instance's own location (the same filter the briefing's prefetch uses). Never throws into the stream. */
+  onSessionCreated?(data: any): void;
 }
 
 /** Wire the briefing into a plugin context: the two hooks + the session event stream. */
@@ -350,6 +373,11 @@ export async function installBriefing(ctx: any, overrides: Partial<BriefingDeps>
             if (typeof mine === "string" && mine !== "" && typeof d === "string" && d !== "" && d !== mine) continue;
             if (typeof ev?.data?.sessionID === "string" && typeof d === "string" && d !== "") remember(learned, ev.data.sessionID, d);
             briefing.onSessionCreated(ev.data);
+            try {
+              options.onSessionCreated?.(ev.data);
+            } catch {
+              /* a listener must never break the stream */
+            }
           } else if (ev?.type === "session.deleted") {
             briefing.onSessionDeleted(ev?.data?.sessionID);
           } else if (ev?.type === "session.compacted") {

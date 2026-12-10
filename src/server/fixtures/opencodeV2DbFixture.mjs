@@ -7,8 +7,8 @@
 // `MANTA_OPENCODE_DB` / `XDG_DATA_HOME` / `$HOME/.local/share/opencode`. A DB
 // integration test that forgets to set `MANTA_OPENCODE_DB` therefore reads the
 // maintainer's real opencode.db (and, since the OpenCode V2 cutover, also
-// `OPENCODE_DB`). The unified-CTO spec
-// (docs/unified-cto-spec.md §14) makes arming the env var BEFORE the shared
+// `OPENCODE_DB`). Every database fixture
+// must arm the env var BEFORE the shared
 // handle opens, plus an explicit no-fallback-to-live-path assertion, a
 // mandatory part of every database fixture.
 //
@@ -132,7 +132,7 @@ export async function sqliteAvailable() {
  */
 export async function createFixtureDb(seed = {}) {
   const { DatabaseSync } = await import("node:sqlite");
-  const dir = mkdtempSync(join(tmpdir(), "manta-cto-p0-fixture-"));
+  const dir = mkdtempSync(join(tmpdir(), "manta-v2-db-fixture-"));
   const dbPath = join(dir, "opencode.db");
   const db = new DatabaseSync(dbPath);
   try {

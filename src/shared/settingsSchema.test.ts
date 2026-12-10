@@ -146,14 +146,6 @@ describe("settingsForPlatform", () => {
     expect(mobileSections.has("general")).toBe(true);
     expect(mobileSections.has("extensions")).toBe(true);
   });
-
-  it("excludes cto entries from mobile (BET-1191 — iOS has no call surface)", () => {
-    // The on-call CTO sections are desktop-only: none of their entries
-    // (including the OpenAI key) may render in the native iOS settings screen.
-    const mobile = settingsForPlatform(ALL, "mobile");
-    expect(mobile.some((e) => e.section === "cto")).toBe(false);
-    expect(mobile.some((e) => e.id === "openaiApiKey")).toBe(false);
-  });
 });
 
 describe("settingsForSection", () => {
@@ -162,8 +154,6 @@ describe("settingsForSection", () => {
     expect(voiceDesktop.map((e) => e.id).sort()).toEqual(
       ["groqApiKey", "voiceTranscriptionModel"],
     );
-    const ctoDesktop = settingsForSection(ALL, "cto", "desktop");
-    expect(ctoDesktop.map((e) => e.id)).toContain("openaiApiKey");
   });
 });
 
@@ -255,7 +245,7 @@ describe("searchSettings", () => {
     expect(searchSettings(ALL, "background work", "mobile").some((e) => e.id === "backgroundWorkCard")).toBe(false);
   });
 
-  it.each(["research", "sources", "bookface", "priority"])("finds the Research sources section by %j", (term) => {
+  it.each(["research", "sources", "forum", "priority"])("finds the Research sources section by %j", (term) => {
     expect(searchSettings(ALL, term, "desktop").some((e) => e.id === "researchSourcesCard" && e.section === "research")).toBe(true);
   });
 
@@ -267,16 +257,6 @@ describe("searchSettings", () => {
     expect(entry.control).toBe("custom");
     expect(entry.configKey).toBeNull();
     expect(searchSettings(ALL, "research sources", "mobile").some((e) => e.id === "researchSourcesCard")).toBe(false);
-  });
-
-  it("returns nothing for cto fields once the cto section is filtered out (BET-1191 flag off)", () => {
-    // Settings hides the CTO section behind the VITE_MANTA_VOICE build flag by
-    // filtering the section out of the entries it searches (`VOICE_SETTINGS`).
-    // With that same filter applied, the OpenAI API key field and any "cto"
-    // talk must not surface through search.
-    const filtered = ALL.filter((e) => e.section !== "cto");
-    expect(searchSettings(filtered, "openai api key", "desktop")).toEqual([]);
-    expect(searchSettings(filtered, "on-call cto", "desktop")).toEqual([]);
   });
 });
 

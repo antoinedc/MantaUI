@@ -6,7 +6,7 @@
 import type { AgentChange, FleetAskedBy, FleetOutcome, FleetSub, FleetTask, NeedsYou, NeedsYouReview, TaskQuestion } from "../../shared/types";
 import { formatClockTime, formatTimerDuration } from "../chatUtils";
 import { relativeAgo } from "../jobProgress";
-import { buildProjectsOverview as buildOverview, changeTodo as sharedChangeTodo, projectFactualLine as factualLine } from "../../shared/fleetProjects.mjs";
+import { buildProjectsOverview as buildOverview, changeTodo as sharedChangeTodo, decisionsOf, itemWaitTitle, projectFactualLine as factualLine } from "../../shared/fleetProjects.mjs";
 
 // ---- which view ----
 
@@ -102,7 +102,7 @@ export type BadgeTone = "ok" | "bad" | "cut" | "neutral";
 export function endedBadge(outcome: FleetOutcome): { label: string; tone: BadgeTone } {
   switch (outcome) {
     case "done":
-      return { label: "Done", tone: "ok" };
+      return { label: "Ended", tone: "ok" };
     case "didnt-finish":
       return { label: "Didn’t finish", tone: "bad" };
     case "interrupted":
@@ -152,7 +152,7 @@ export const decisionReviews = (data: Pick<NeedsYou, "reviews"> | null | undefin
 /** Decisions block (a change waiting for a click, a task that ended on a decision, an agent asking in its own conversation before it starts anything); a task's open questions never do. */
 export function needsCounts(data: NeedsYou | null | undefined): { decisions: number; questions: number } {
   if (!data) return { decisions: 0, questions: 0 };
-  return { decisions: data.changes.length + decisionReviews(data).length + (data.chatQuestions?.length ?? 0), questions: data.questions.length };
+  return { decisions: data.changes.length + decisionReviews(data).length + (data.chatQuestions?.length ?? 0) + (data.itemWaits?.length ?? 0), questions: data.questions.length };
 }
 
 /** The sidebar's Needs you row: one red number (decisions only), or a small blue dot when only questions are open. */
@@ -168,7 +168,14 @@ export function needsTop(data: NeedsYou | null | undefined, agentName: (slug: st
   const change = data.changes[0];
   const review = decisionReviews(data)[0];
   const asking = data.chatQuestions?.[0];
-  const first = change ? `Approve the change to ${change.agentName || agentName(change.slug ?? "")}` : review ? `${review.name} needs your decision` : `${asking?.agentName || agentName(asking?.slug ?? "")} is waiting for your answer`;
+  const waiting = data.itemWaits?.[0];
+  const first = change
+    ? `Approve the change to ${change.agentName || agentName(change.slug ?? "")}`
+    : review
+      ? `${review.name} needs your decision`
+      : asking
+        ? `${asking.agentName || agentName(asking.slug ?? "")} is waiting for your answer`
+        : `Manta is waiting for your OK on ${waiting ? itemWaitTitle(waiting) : "an item"}`;
   return {
     heading: decisions === 1 ? "1 decision is waiting for you" : `${decisions} decisions are waiting for you`,
     detail: decisions === 1 ? first : `${first}, and ${decisions - 1} ${decisions === 2 ? "other" : "others"}`,
@@ -261,4 +268,33 @@ export function updatedLabel(writtenAt: number, now: number): string {
   const hours = Math.floor(minutes / 60);
   if (hours < 24) return n(hours, "hour");
   return n(Math.floor(hours / 24), "day");
+}
+
+/** "reported 3 minutes ago": the age of the evidence behind a project's outcome sentence, in lowercase words (it sits in parentheses after the sentence). */
+export const reportedLabel = (at: number, now: number): string => updatedLabel(at, now).replace(/^Updated /, "reported ");
+
+// ---- the decisions card: the first block of Projects ----
+
+/** How many decisions the card lists; the rest are counted in "and N more" and reached through Review all. */
+export const DECISIONS_VISIBLE = 5;
+export type DecisionsCard = { heading: string; items: Array<{ id: string; title: string; meta: string }>; more: number };
+
+/**
+ * The card at the top of Projects. Built only from the Needs you read (the same decisions the sidebar counts), so how many requests exist
+ * never moves it. Newest first, `DECISIONS_VISIBLE` of them; null when nothing waits (an open question is not a decision).
+ */
+export function decisionsCard(
+  needs: NeedsYou | null | undefined,
+  agentName: (slug: string) => string,
+  projectName: (slug: string | null) => string | null,
+  now: number,
+): DecisionsCard | null {
+  const all = [...decisionsOf(needs, agentName)].sort((a, b) => b.at - a.at);
+  if (all.length === 0) return null;
+  const ago = (at: number) => updatedLabel(at, now).replace(/^Updated /, "");
+  return {
+    heading: all.length === 1 ? "1 decision is waiting for you" : `${all.length} decisions are waiting for you`,
+    items: all.slice(0, DECISIONS_VISIBLE).map((d) => ({ id: d.id, title: d.title, meta: [d.who, ago(d.at), d.project ? projectName(d.project) : null].filter(Boolean).join(" · ") })),
+    more: Math.max(0, all.length - DECISIONS_VISIBLE),
+  };
 }
