@@ -105,6 +105,12 @@ export async function startMockAnthropic({ delayMs = 0, log = () => {}, decideFn
     const d = decideFn(body);
     requests.push({ at: Date.now(), body, decision: d });
     log(`[mock] request ${requests.length} → ${d.kind === "tool" ? `tool ${d.name}` : `text "${d.text}"`}`);
+    // `{kind:"error"}`: the provider refuses the request (a fault-injection probe's model that fails)
+    if (d.kind === "error") {
+      res.writeHead(400, { "content-type": "application/json" });
+      res.end(JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: "mock: scripted model failure" } }));
+      return;
+    }
     const id = `msg_mock${++n}`;
     const out = [];
     out.push(sse("message_start", { type: "message_start", message: { id, type: "message", role: "assistant", model: body.model ?? "claude-haiku-4-5", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 25, output_tokens: 1 } } }));
