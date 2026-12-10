@@ -1,5 +1,6 @@
 import type { FsResolveInput, FsResolveResult, FsListInput, FsListResult, FsGitStatusResult } from "./fsTypes.js";
 import type { ArtifactsListResult } from "./artifactsTypes.js";
+import type { TopicMembership, TopicMoveResult, TopicSummary, TopicThread } from "./topicsWire.js";
 import type { RequestCapabilities, RequestFailure, RequestRead, RequestDetailRead, RequestRef, RequestPage, RequestAnswer, RequestEvidenceItem, RequestListInput, RequestConversationInput, RequestPageInput } from "./requests.js";
 import type {
   FollowupRow,
@@ -1086,7 +1087,9 @@ export interface Api {
     // so it can recognise its own message in the pending list.
     // `appGenerated`: the text was composed by the app/agent, not typed by the user (e.g. "Build here"
     // re-sending the plan). The box then never records it as user-authored; a client can only lower this.
-    opts?: { delivery?: OpencodeDelivery; messageID?: string; appGenerated?: boolean },
+    // `topicId` (consolidated work, phase 3): the topic chip selected when the message was sent; the box records the message in that
+    // topic before posting it. Omit with no chip selected.
+    opts?: { delivery?: OpencodeDelivery; messageID?: string; appGenerated?: boolean; topicId?: string },
   ): Promise<void>;
   // The user's Stop: ends the turn; pending steered input then runs (K5).
   opencodeAbort(sessionId: string): Promise<void>;
@@ -1311,6 +1314,19 @@ export interface Api {
   routinesMoveBack(id: string): Promise<Routine>;
   /** The box published a routines change hint (`{kind:"routines.updated"}`); refetch. */
   onRoutinesUpdated(cb: (p: RoutinesUpdatedPayload) => void): () => void;
+
+  // ---- Topics in the project chat (consolidated work, phase 3; shapes in topicsWire.ts). Every channel takes a SESSION id; the box
+  // resolves the project and its project chat. A session it can't place answers `{ supported: false }`; an older box has no such
+  // channel — the read channels then resolve `{ supported: false }` and the two writes resolve `{ ok: false, error }`. Never throws for
+  // that, so the chat draws exactly as without topics.
+  topicsThread(input: { sessionId: string }): Promise<TopicThread>;
+  topicsList(input: { sessionId: string; include: "older" }): Promise<{ supported: true; topics: TopicSummary[] } | { supported: false }>;
+  topicsMembership(input: { sessionId: string }): Promise<TopicMembership>;
+  topicsMove(input: { sessionId: string; messageId: string; toTopicId: string | null }): Promise<TopicMoveResult>;
+  topicsUndoMove(input: { undoToken: string }): Promise<{ ok: true } | { ok: false; error: string }>;
+  topicsSeen(input: { sessionId: string; at: number; outcomeTopicIds?: string[] }): Promise<{ ok: true }>;
+  /** The box published a topics hint (`{kind:"topics.updated", payload:{sessionIds}}`); re-read the thread and membership if yours is listed. */
+  onTopicsUpdated(cb: (p: { sessionIds: string[] }) => void): () => void;
 
   // Subscription plan usage (manta-server owned; BET-737). Read-only —
   // snapshots are produced by the box's usage poller (src/server/usage.mjs),
