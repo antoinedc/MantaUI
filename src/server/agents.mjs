@@ -22,6 +22,7 @@ import YAML from "yaml";
 import { diff3Merge } from "node-diff3";
 import { draftHash, differingFiles } from "./agentTrials.mjs";
 import { modelNamedIn } from "./agentModelNames.mjs";
+import { TOOL_SCOPE } from "./toolScopes.mjs";
 import { checkLookbackDays } from "./checkupSummaries.mjs";
 import { DAY as CHECKUP_DAY, taskCounts, median, repeatedSentences, brokenReferenceCandidates, agentNeedsLook, renderFactSheet, factHighlights } from "./agentCheckup.mjs";
 import { reviewScripts, reviewRoutineChange } from "./agentScriptReview.mjs";
@@ -2603,6 +2604,40 @@ export function createAgentsEngine({
     }
     // the research base block (sources, search-first rule, library rules) follows the brief: Manta's own agent.md stays as shipped
     return { status: "ok", text: appendResearchBlock(buildLeadBrief({ body: lead.body, roster, policy, routingNotes: renderRoutingNotes(findDanglingReferences(entries)) }), await researchBaseBlock()) };
+  }
+
+  /**
+   * Which groups of Manta tools this session keeps (`toolScopes.mjs`), from facts the box already has — the same ones the tools themselves check:
+   * an Architect round (the RUNNING job whose child session this is, carrying the capability stamp) keeps `architect`; an agent's own conversation
+   * keeps `ownChat`; a chat the lead leads keeps `lead`; every other session keeps none. `{ status: "ok", keep, cache? }`, `cache: false` when the
+   * answer changes by itself (a live job's session, an Architect round included, is led once the job ends; a box with no lead yet) so the plugin asks again, or
+   * `{ status: "unknown" }` when a fact couldn't be read — the plugin then keeps EVERY tool: a fact that can't be read never makes a smaller set.
+   * The plugin asks on every model request of a session whose answer can change, so a live job's session is answered without any I/O beyond the
+   * shared jobs snapshot.
+   */
+  async function toolSet(sessionID) {
+    if (typeof sessionID !== "string" || !sessionID) return { status: "unknown" };
+    const jobs = await readJobsStrict();
+    if (!jobs) return { status: "unknown" };
+    if (jobs.some((j) => j?.childSessionID === sessionID && j.status === "running" && j.architect && typeof j.architect === "object")) return { status: "ok", keep: [TOOL_SCOPE.architect], cache: false }; // volatile: once the round ends its session is an ordinary chat
+    // the same two in-memory answers `leadBrief` gives first: a live job's session, a live routine run's chat
+    if (await liveJobHold(sessionID)) return { status: "ok", keep: [], cache: false };
+    let read = null;
+    try {
+      read = await oc.readSession(sessionID);
+    } catch {
+      read = null; // classify reads it again and answers unknown if it still can't
+    }
+    if (await liveRunHold(sessionID, read?.state === "found" ? read.session : null)) return { status: "ok", keep: [], cache: false };
+    const own = await ownChat(sessionID);
+    if (own.slug) return { status: "ok", keep: [TOOL_SCOPE.ownChat] };
+    if (own.error === CHAT_COULDNT_CHECK) return { status: "unknown" };
+    const lead = await leadEntry();
+    if (!lead) return { status: "ok", keep: [], cache: false };
+    const { kind, volatile } = await classify(sessionID, lead, read);
+    if (kind === "unknown") return { status: "unknown" };
+    if (kind === "led") return { status: "ok", keep: [TOOL_SCOPE.lead] };
+    return { status: "ok", keep: [], ...(volatile ? { cache: false } : {}) };
   }
 
   /**
@@ -9025,6 +9060,7 @@ export function createAgentsEngine({
     trackerHost,
     registeredFoldersOf,
     leadBrief,
+    toolSet,
     runningWork,
     classifySession,
     conversationKind,

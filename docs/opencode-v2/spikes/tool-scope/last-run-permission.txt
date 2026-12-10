@@ -1,0 +1,2 @@
+none → drop_me,edit,execute,glob,grep,keep_me,question,read,shell,skill,subagent,webfetch,websearch,write
+deny-all then allow read+keep_me → keep_me,read
