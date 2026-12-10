@@ -1,4 +1,4 @@
-// Spike plugin (NOT shipped). Token optimisation spec step 2: can the `context` hook remove tool definitions from
+// Spike plugin (NOT shipped). Token optimisation spec step 1: can the `context` hook remove tool definitions from
 // the request? Registers two tools (keep_me, drop_me), logs the shape of `event.tools`, and removes `drop_me`
 // (with `delete event.tools.drop_me` when $SCOPE_MODE is "delete", by reassigning `event.tools` when it is "assign", and not at all when it is "noop".
 import { Plugin } from "@opencode/plugin"

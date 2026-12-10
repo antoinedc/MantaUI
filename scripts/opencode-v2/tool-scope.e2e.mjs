@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// End-to-end proof of per-session tool scoping on the REAL pinned OpenCode V2 binary (docs/specs/token-optimisation.md, step 2).
+// End-to-end proof of per-session tool scoping on the REAL pinned OpenCode V2 binary (docs/specs/token-optimisation.md, step 1).
 //
 //   node scripts/opencode-v2/tool-scope.e2e.mjs        (no paid call: the model is scripts/opencode-v2/mock-anthropic.mjs)
 //

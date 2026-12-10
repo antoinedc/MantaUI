@@ -1,6 +1,6 @@
 # Token footprint of the first request, per kind of conversation (2026-12-09)
 
-Step 1 of `docs/specs/token-optimisation.md` (the spec's "step 0"), with the before/after of step 2 (per-session tool scoping).
+Step 0 (partial) of `docs/specs/token-optimisation.md`, with the before/after of its step 1 (per-session tool scoping). **Step 0 is partial:** built are the first-request footprint per kind and place (capture and ledger); per-job cache statistics (requests, cache writes after the first, cache share), the cache-bust rate and the per-project split are not built, and `measure-static.mjs` is not extended.
 Measured on c3137416 + this branch; OpenCode V2 2.0.30. No behaviour change comes from the script: `scripts/audit/tokens/footprint.mjs`
 is read-only (`--capture` runs the real binary in a throwaway sandbox against a scripted stand-in for the model, no paid call;
 `--ledger` opens the live store read-only, one indexed lookup per recent session).
@@ -14,7 +14,7 @@ prompt tokens (input + cache read + cache write) of each session's first assista
    session's permission rules deny it (probe: a session created with deny-all + allow `read` and one plugin tool sent exactly those two,
    against 13 tools without the rules). Every specialist task (Dev, Architect, reviewers…) is created with a deny-by-default ruleset
    (`buildWorktreeAgentRuleset`, `buildArchitectRuleset`, `buildReadOnlyAgentRuleset`), so a Dev task's request never carried
-   `agent_propose`, `agent_handoff` and the rest. **Step 2 therefore changes nothing for tasks**; it changes the requests of lead chats, plain
+   `agent_propose`, `agent_handoff` and the rest. **Step 1 (tool scoping) therefore changes nothing for tasks**; it changes the requests of lead chats, plain
    chats and an agent's own conversation (the sessions with no ruleset). The spec's "a Dev job's first request drops ≥ 7k tokens" does not hold:
    a Dev task carries 3.1k tokens of Manta tools, not 28k.
 2. **The static estimate in the spec is far below what real requests weigh.** Real first requests are 55k (Dev, other folders) and 115k (lead chat,
@@ -49,7 +49,7 @@ Reading the tables:
 - "system prompt" is OpenCode's base prompt (lead chat) or the agent's own prompt (Dev / Architect template bodies; the research block, skills index,
   seat brief and learned rules a real task adds are not in it; "other agent" has none because the prompt is the user's).
 - The lead chat's Manta tools fall by 7.7k tokens: the Architect's group (7.0k) and `agent_start_task` (0.7k) leave; the two lead tools stay.
-  That is the whole saving of step 2, and it applies to every request of every lead or plain chat (and about 9.4k for an agent's own conversation,
+  That is the whole saving of step 1, and it applies to every request of every lead or plain chat (and about 9.4k for an agent's own conversation,
   which keeps `agent_start_task` and drops the Architect and lead groups; not captured separately).
 - Manta tools are 3.1k in Dev, 10.2k in Architect tasks (their allowed set includes the Architect's six tools) and 29.4k in a lead chat.
 
@@ -93,7 +93,7 @@ What the capture cannot see, so the rest is unattributed, not explained (candida
 A follow-up that would attribute it exactly: run the harness-capture plugin (`scripts/opencode-v2/harness-capture-plugin.ts`) on a real session of this
 box, which sees the actual request body. That touches the live opencode, so it was not done here.
 
-## Before / after of step 2, per kind
+## Before / after of step 1, per kind
 
 | kind | Manta tools, before → after (tokens, bytes / 4) | total request, capture (other folders) | live first request, ledger median → estimated after |
 |---|---|---|---|

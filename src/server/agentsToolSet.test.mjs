@@ -1,4 +1,4 @@
-// Which groups of Manta tools a session keeps (docs/specs/token-optimisation.md, step 2). The box answers from facts it already has —
+// Which groups of Manta tools a session keeps (docs/specs/token-optimisation.md, step 1). The box answers from facts it already has —
 // an Architect round, a chat the lead leads, an agent's own conversation — and the plugin removes the rest from the request. One test per
 // kind of conversation, plus the rule that matters most: a fact that can't be read is "unknown" (the plugin then keeps every tool), never a
 // smaller set. Fakes for opencode, the delegate and the routines engine; real folders; nothing live.

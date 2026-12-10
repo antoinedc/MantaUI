@@ -63,7 +63,7 @@ export default Plugin.define({
     // System-prompt additions, ONE `context` hook composing both appenders in a fixed order: the lead brief (Agents
     // Phase 2: Manta leads a chat the box says is led) first, then the shared-knowledge briefing (spec
     // 2026-11-16-shared-knowledge §7.1). Each fails open independently — never blocks the tools.
-    // The same hook scopes the tool list (docs/specs/token-optimisation.md step 2): the box says which groups of
+    // The same hook scopes the tool list (docs/specs/token-optimisation.md step 1): the box says which groups of
     // tools (tools/scopes.ts) this session keeps, and the rest are removed from the request. It edits `event.tools`
     // and nothing else, so it runs beside the lead brief rather than after it; it fails open to every tool.
     try {

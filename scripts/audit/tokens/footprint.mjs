@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Read-only footprint report (docs/specs/token-optimisation.md, step 1): what the FIRST request of each kind of conversation carries,
+// Read-only footprint report (docs/specs/token-optimisation.md, step 0): what the FIRST request of each kind of conversation carries,
 // by surface (system prompt, tools, AGENTS.md, guidance), and what the live ledger says real first requests weigh. It changes no behaviour
 // and writes nothing outside the temp sandbox it creates and deletes.
 //

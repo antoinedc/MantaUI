@@ -4266,7 +4266,7 @@ const handleRequest = async (req, res) => {
     return;
   }
 
-  // ---------- Which Manta tools a session keeps (docs/specs/token-optimisation.md, step 2) ----------
+  // ---------- Which Manta tools a session keeps (docs/specs/token-optimisation.md, step 1) ----------
   // GET  /api/agents/tool-set?sessionID=  → {keep:[group…]} ({keep, cache:false} when the answer changes by itself — the plugin asks again);
   //                                         503 {error} when a fact couldn't be read (the plugin then keeps every tool and asks again shortly)
   // Consumer is the `manta` plugin's context hook only (lib/toolScope.ts). Groups: src/server/toolScopes.mjs. Engine: agents.mjs `toolSet`.

@@ -1,4 +1,4 @@
-// The groups of Manta tools that only some conversations can use (docs/specs/token-optimisation.md, step 2).
+// The groups of Manta tools that only some conversations can use (docs/specs/token-optimisation.md, step 1).
 //
 // Every Manta tool's definition rides every model request of every session, but a few groups are refused outside one kind of
 // conversation anyway, so sending them there is pure cost. The box says which groups a session KEEPS (`agents.toolSet`), and the

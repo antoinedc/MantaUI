@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Tool-scope spike (docs/specs/token-optimisation.md, step 2). Sandbox + mock Anthropic; no paid calls.
+// Tool-scope spike (docs/specs/token-optimisation.md, step 1). Sandbox + mock Anthropic; no paid calls.
 //   SCOPE_MODE=delete node docs/opencode-v2/spikes/tool-scope/run.mjs
 //   SCOPE_MODE=assign node docs/opencode-v2/spikes/tool-scope/run.mjs
 // Prints, per mode: the shape of `event.tools` in the context hook, and which of the two spike tools (and how many tools

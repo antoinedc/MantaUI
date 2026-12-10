@@ -1,4 +1,4 @@
-// The Manta tools that only some conversations can use (docs/specs/token-optimisation.md, step 2).
+// The Manta tools that only some conversations can use (docs/specs/token-optimisation.md, step 1).
 //
 // A tool's definition rides EVERY model request of the session, so a tool the session can never use is pure cost. These three groups are
 // refused by the box outside one kind of conversation anyway (the tools bind to the live call and check who is calling), so lib/toolScope.ts

@@ -1,15 +1,42 @@
 # Token optimisation plan for Manta's agent harness (2026-12-09)
 
-Author: @tech-lead (design pass). Status: **plan, nothing built**. Builds on `docs/audits/unhobbling-2026-12.md` (main, c3137416).
+Author: @tech-lead (design pass). Status: **plan; step 0 (partial) and step 1 are built in draft PR #1876** (see the amendment below). Builds on `docs/audits/unhobbling-2026-12.md` (main, c3137416).
 Reviewed against: main at c3137416, OpenCode V2 pinned at 2.0.30 (`scripts/opencode-v2/version.mjs`).
+
+## Amendment (2026-12-09, after step 0)
+
+Step 0's measurement (`docs/audits/token-footprint-2026-12-09.md`, real pinned binary, mock model) contradicts parts of this plan. Where the
+sections below disagree with this amendment, **this amendment wins**; figures it supersedes are marked "superseded".
+
+- **Tasks already get a deny-by-default ruleset.** OpenCode 2.0.30 leaves a tool out of the outgoing request when the session's permission rules
+  deny it, and every specialist task (Dev, Architect, reviewers) is created with such a ruleset. A Dev task therefore carries **3.1k tokens of Manta
+  tools, not 28k**, and its tool list was already scoped before this plan.
+- **P1 (per-session tool scoping) saves 7.7k tokens per request for lead chats and plain chats** (≈ -17% of the captured request, ≈ -6.7% of the
+  real first request, median 115.3k) **and 0 for tasks**; about 9.4k for an agent's own conversation (not captured separately). The spec's "every
+  non-Architect session" and "a Dev job drops ≥ 7k" are superseded.
+- **P3 (Code Mode for the long tail) is likewise a lead-chat saving only**, for the same reason: a task's rules already leave those tools out. The
+  spec's "≈6k on every session" is superseded.
+- **What dominates a Dev task in this repository is the root `AGENTS.md`**: 95.5k of 107.4k captured tokens (≈ 89%; 192.6k real by the ledger's
+  median). P2 is the saving that matters for tasks.
+- **Step 0 is partial.** Built: the first-request footprint per kind and place (capture and ledger). Not built: per-job cache statistics (requests,
+  cache writes after the first, cache share), the cache-bust rate, the per-project split, the extension of `measure-static.mjs`; the capture-versus-
+  ledger gap (44k vs 115k for a lead chat) is reported as unexplained. P4 and P7 stay undecided until those numbers exist.
+- **Step labels:** PR #1876 builds "steps 0–1 of the spec" (step 0 partial, step 1 = P1). Earlier names for the same work ("step 1" for the report,
+  "step 2" for tool scoping) are retired.
+- **Acceptance gate for step 1, relaxed (decision of the lead, 2026-12-10):** the routing eval R1–R4 and the Architect propose+trial smoke are
+  **not run**. They are replaced by the real-binary end-to-end `scripts/opencode-v2/tool-scope.e2e.mjs` (7/7: tool counts in the outgoing request
+  92 with no box answer, 85 lead chat, 89 Architect round, 84 an agent's own conversation, 83 Dev task, 92 on fallback) plus the unit tests
+  (`agentsToolSet.test.mjs`, `tool-scope.test.mjs`). Reason: the change is fail-open (any error keeps every tool), the lead keeps `agent_handoff`,
+  and the Architect keeps all six of its tools, so the remaining risk is a missing tool, which the end-to-end counts check directly.
 
 ## Verdict in one paragraph
 
 The cheapest large savings are not new machinery: **OpenCode V2 already ships the three state-of-the-art mechanisms** (Code Mode with a
 token-capped tool catalog, a per-request tool list filtered by permissions or by a plugin hook, and lazily loaded nested `AGENTS.md`), and
 Manta opts out of all three today (every plugin tool is registered `codemode:false`, every session gets every tool, and this repo keeps
-all its notes in one root `AGENTS.md`). Turning them back on, carefully, takes a Dev task in this repo from **~141k to ~47k tokens of fixed
-prefix per model request (-67%)** and a Manta-led chat from **~45k to ~30k (-33%)**, before any rewording. A fourth item fixes a cache leak:
+all its notes in one root `AGENTS.md`). Turning them back on, carefully, takes a Manta-led chat from **44k to 36k captured tokens of fixed prefix per model request (-17%; ≈ -6.7% of the real 115k first request)** (P1, measured), and a
+Dev task in this repo from **107k to ≈18k (-83%)** once the root `AGENTS.md` is split (P2; P1 and P3 change nothing for tasks), before any rewording. *The original
+figures here (141k → 47k for a Dev task, 45k → 30k for a led chat) are superseded by the amendment above.* A fourth item fixes a cache leak:
 blocks Manta adds to the system prompt per reply make the whole conversation re-cache when they change. We do **not** build our own MCP
 orchestration layer, we do **not** rewrite requests to use Anthropic's tool search, and we do **not** add context editing on top of the
 optimizer's sticky trims (reasons under "Set aside").
@@ -21,7 +48,7 @@ optimizer's sticky trims (reasons under "Set aside").
 
 | Surface | Where it applies | ≈ tokens per request | Source |
 |---|---|---:|---|
-| Manta plugin tool definitions, 80 tools (`codemode:false`) | every session | 28,253 | measured |
+| Manta plugin tool definitions, 80 tools (`codemode:false`) | every session **without a deny-by-default ruleset** (lead and plain chats, an agent's own conversation); a Dev task carries 3,100 of them | 28,253 | measured; scope superseded by the amendment |
 | — of which Architect-only (`agent_propose` 16.3 KB, `agent_trial` 9.2 KB, `agent_trial_wait/_read`, `agent_read`, `skills_installed`) | every session; used only by Architect rounds | 7,027 | measured |
 | — of which lead-only (`agent_handoff` 3.8 KB, `agent_change` 5.9 KB) | every session; refused outside a led chat | 2,444 | measured |
 | — of which long tail with no special rendering (plugin_*, forge_rules_*, webhook_*, schedule_*, peers_*, manta_* app, secrets_*, session_link/unlink, knowledge_*, tracker_*, box_read, routine_update/run/delete/list, stop_page/list_pages, resource_snapshot, plan_render) | every session | ≈8,500 | measured, grouping is mine |
@@ -32,9 +59,13 @@ optimizer's sticky trims (reasons under "Set aside").
 | OpenCode base prompt + `anthropic.txt` + built-in tool definitions + Code Mode catalog | every session | unverified, assumed 6–10k | not measurable from the repo |
 | Agent compiled prompt (Dev template + research base block + skills index) | agent tasks | unverified, assumed 3–5k | |
 
-So a Dev task in this repo starts each request at **≈141k tokens** (28.3 + 94.9 + 5.6 + ~8 + ~4), a led chat in another project at **≈45k**.
+So a Dev task in this repo starts each request at **≈141k tokens** (28.3 + 94.9 + 5.6 + ~8 + ~4), a led chat in another project at **≈45k**. *Superseded by the amendment: a Dev task carries 3.1k of Manta tools,
+so it is 107.4k captured (192.6k real by the ledger median); a led chat in another folder is 44.0k captured (115.3k real).*
 
 ## Cost and scale sheet
+
+*Superseded where marked: the "Per Dev task today" and "After P1–P3" columns used a 141k prefix and a P1/P3 saving on tasks that the measurement disproves. Corrected rows are given in
+italics under the table, with the same formulas and prices; the other assumptions are unchanged and still unverified.*
 
 Unit: one Dev task in this repo. Assumption (unverified, step 0 replaces it): 60 model requests per task, one cache write at the start,
 reads after; Sonnet 5.5 prices from Anthropic's pricing table fetched 2026-12-09 ($2 / MTok input, $2.50 5-minute write, $0.10 read,
@@ -49,6 +80,11 @@ windows is **unverified**.
 | **Fixed-prefix cost per task** | **≈$1.18** | **≈$0.40 (-66%)** | $11.80 → $4.00 /day | $118 → $40 /day | | |
 | Led chat, per reply with 10 requests | 45k prefix ≈ $0.16 | 30k ≈ $0.11 | | | | |
 | Cache bust when a per-reply system block changes, 80k-token conversation | 80k × ($2.50 − $0.10)/M = **$0.19** (Opus 5.5: $0.38) | $0 after P4 | | | | frequency unknown: step 0 counts it |
+
+*Corrected for a Dev task in this repo (superseded rows above): fixed prefix **107k** (captured; 192.6k by the ledger) today and **≈18k after P2 only** (P1 and P3 change nothing for tasks); cache write
+107.4k × $2.50/M = $0.27 → $0.045; reads 59 × 107.4k × $0.10/M = $0.63 → $0.11; fixed-prefix cost per task **≈$0.90 → ≈$0.15 (-83%)**; ×10 tasks/day $9.0 → $1.5, ×100 $90 → $15. Led chat in another
+folder, per reply with 10 requests: 44.0k captured ≈ $0.15 → 36.3k after P1 ≈ $0.12 (real prefix 115k, so ≈ $0.39 → ≈ $0.37 by the same formula). The context-window row: 107k captured is under the 120k
+auto-handoff budget on a 200k window; the ledger's 192.6k is not.*
 
 Levers used, cheapest first: don't send what the session cannot use (P1), send it only when the task touches it (P2), send a short
 catalog instead of full definitions (P3), keep the cached prefix stable (P4), then reword (P5–P6).
@@ -95,9 +131,9 @@ Saving = tokens off every request in the sessions it applies to. Effort: S ≤ 1
 
 | # | Change | Saving per request | Applies to | Effort | Quality risk | Decision |
 |---|---|---:|---|---|---|---|
-| P1 | Per-session tool scoping in the plugin hook: Architect-only tools only in Architect rounds; `agent_handoff`/`agent_change` only in led chats; `agent_start_task` only in an agent's own conversation | 7.0k–9.5k | every non-Architect session | S | low: those sessions are refused the tools today anyway | **build first** |
-| P2 | Split this repo's `AGENTS.md` into a ≤ 25 KB root plus per-area `AGENTS.md` files in the directories they describe | ≈80k (root 95k → ≤ 6k; areas load once, as messages, only when touched) | every session in this repo | M (doc work) | medium: a rule the task needs may not load. Eval + a rule-recall check | **build, user approves (authoritative doc)** |
-| P3 | Code Mode for the long tail (≈34 KB of tools without special rendering or call verification) | ≈6k net (8.5k out, catalog is already paid) | every session | M | medium: one extra step to reach a rare tool; risk of a broken tool that keys on its name | **build after a 2.0.30 spike** |
+| P1 | Per-session tool scoping in the plugin hook: Architect-only tools only in Architect rounds; `agent_handoff`/`agent_change` only in led chats; `agent_start_task` only in an agent's own conversation | 7.7k (lead and plain chats), ≈9.4k (own conversation), **0 for tasks** (amended) | lead chats, plain chats, an agent's own conversation | S | low: those sessions are refused the tools today anyway | **built (PR #1876)** |
+| P2 | Split this repo's `AGENTS.md` into a ≤ 25 KB root plus per-area `AGENTS.md` files in the directories they describe | ≈80k (root 95k → ≤ 6k; areas load once, as messages, only when touched) | every session in this repo; **the saving that matters for tasks** (≈ 89% of a Dev task here, amended) | M (doc work) | medium: a rule the task needs may not load. Eval + a rule-recall check | **build, user approves (authoritative doc)** |
+| P3 | Code Mode for the long tail (≈34 KB of tools without special rendering or call verification) | ≈6k net (8.5k out, catalog is already paid); **lead and plain chats only** (amended) | lead chats, plain chats, an agent's own conversation | M | medium: one extra step to reach a rare tool; risk of a broken tool that keys on its name | **build after a 2.0.30 spike** |
 | P4 | Move per-reply blocks (tracker notes, running work) out of `event.system` into OpenCode instruction entries / appended system messages | 0 per request; removes a full-conversation cache rewrite each time a block changes | led chats | M | low | **spike, then build if the bust rate is real** |
 | P5 | Trim the largest tool descriptions that stay direct (`delegate` 5.5 KB repeats the routing table also in GUIDANCE; `agent_handoff` 3.8 KB; `agent_propose` 16 KB, Architect-only after P1) | ≈1.5–2k | every session | S | low–medium | after P1–P3 |
 | P6 | Shorter global guidance (audit F-03) | ≈1.4k | every session, every box | S | research score dropped in the audit eval | **held: wait for the S2 re-run** |
@@ -117,7 +153,7 @@ Saving = tokens off every request in the sessions it applies to. Effort: S ≤ 1
 ## Walk-through of one real request after P1–P3
 
 A Dev task starts in a worktree of this repo. OpenCode sends: base prompt, the ≤ 2k Code Mode catalog, global `AGENTS.md`, the 6k root
-`AGENTS.md`, Dev's compiled prompt, and only the tools Dev sessions keep (≈13k instead of 28k). The task reads `src/server/delegate.mjs`;
+`AGENTS.md`, Dev's compiled prompt, and only the tools Dev sessions keep (3.1k; already so today, amended). The task reads `src/server/delegate.mjs`;
 OpenCode appends `src/server/AGENTS.md`'s delegation notes as one message (cache-friendly: appended, not inserted). It needs
 `schedule_create` (now in Code Mode): it calls `execute` with `await tools.manta.schedule_create(...)`; if the signature is not in the
 catalog it first returns `search("schedule")` — one extra step. **Failure:** if the plugin's tool-set answer cannot be fetched, the hook
@@ -148,8 +184,9 @@ user-facing control is added anywhere.
   lead tools; own conversation (`ownChat`) → keep `agent_start_task`. Everything else drops those groups. The groups are one exported
   table next to the tool definitions, with a test that every tool name in it exists.
 - **Must not change:** what Architect rounds, led chats and agent conversations can call; the refusals the server already gives.
-- **Accept:** routing eval R1–R4 and an Architect smoke (propose + trial on a fixture) unchanged; a Dev job's first request drops ≥ 7k
-  tokens in step 0's script; a plugin test proves fail-open.
+- **Accept (amended):** the real-binary end-to-end (`tool-scope.e2e.mjs`, 7/7) and the unit tests replace the routing eval R1–R4 and the Architect smoke (not run; see the
+  amendment for why); a plugin test proves fail-open. *"A Dev job's first request drops ≥ 7k tokens" is **not applicable**: a task's deny-by-default ruleset already removes
+  those tools, so its first request cannot drop. The lead-chat capture drops 7.7k.*
 
 ### Step 2 — P4 spike, then build (S spike + M build)
 - Spike on the pinned binary (sandbox harness `scripts/opencode-v2/sandbox.mjs`): does 2.0.30 expose instruction entries over the API, and
@@ -167,7 +204,7 @@ user-facing control is added anywhere.
   the live call by tool-part name (`agent_*`, `request_*` and anything through `verifyInvocation` stay direct), (c) it is rare (step 0
   gives call counts). A test pins the list against both rules.
 - **Accept:** a new eval kind "tool reach" (5 prompts that need a moved tool: list webhooks, save a plugin, read a tracker item, …)
-  passes 5/5 in 3 repeats; tool-definition tokens drop ≥ 5k net in step 0's script.
+  passes 5/5 in 3 repeats; tool-definition tokens drop ≥ 5k net in step 0's script (lead and plain chats; a task's tools are already 3.1k).
 
 ### Step 4 — P2 split this repo's AGENTS.md (M) — needs the user's go-ahead
 - Root (≤ 25 KB): what the product is, the pipeline, build/test commands, the Freestyle rule, the non-negotiable invariants (never stub a
@@ -204,10 +241,10 @@ user-facing control is added anywhere.
 ## Decisions for the user (recommendation first)
 
 1. **Split this repo's `AGENTS.md` (P2)** into a short root plus per-area files that load when a task touches that area. Recommended: it is
-   the largest single saving (≈80k tokens per request in every session working on Manta) and the file is the project's authoritative
-   doc, so it needs your go-ahead.
-2. **Code Mode for rarely used Manta tools (P3).** Recommended after the spike: a rare tool then costs one extra step, in exchange for
-   ≈6k tokens off every request.
+   the saving that matters for tasks (the root file is ≈ 89% of a Dev task's request in this repo, ≈80k tokens per request in every session working on Manta) and the file is the
+   project's authoritative doc, so it needs your go-ahead.
+2. **Code Mode for rarely used Manta tools (P3).** A lead-chat saving only (tasks already have those tools removed by their rules). Recommended after the spike if the ≈6k off
+   every lead and plain chat request is worth one extra step to reach a rare tool.
 3. Accept that `voskaai/default` (GLM) judges every eval here, as in the audit.
 
 ## Unverified

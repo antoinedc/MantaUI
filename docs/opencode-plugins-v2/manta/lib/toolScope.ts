@@ -1,4 +1,4 @@
-// Per-session tool scoping (docs/specs/token-optimisation.md, step 2).
+// Per-session tool scoping (docs/specs/token-optimisation.md, step 1).
 //
 // The `context` hook sees the request's tool definitions (`event.tools`: an OBJECT keyed by tool name on OpenCode 2.0.30, whose removal from it
 // takes the tool out of the real provider request — proven by scripts/opencode-v2/tool-scope.e2e.mjs). The tools in tools/scopes.ts are only
@@ -36,6 +36,8 @@ interface Answer {
   drop: string[];
   cache: boolean;
 }
+
+const SCOPED_NAMES = Object.values(TOOL_SCOPES).flat();
 
 /** The tool names of every group the session does NOT keep. Group names this plugin doesn't know are ignored; a known group is kept only when named. */
 function namesToDrop(keep: string[]): string[] {
@@ -89,6 +91,8 @@ export function createToolScope(deps: ToolScopeDeps) {
         const tools = event?.tools;
         // 2.0.30 gives an object keyed by tool name; anything else is not a shape this knows how to edit, so it is left alone
         if (typeof sessionID !== "string" || !sessionID || !tools || typeof tools !== "object" || Array.isArray(tools)) return;
+        // none of the scoped tools is in this request (a task whose rules already removed them, a tool-less one-shot): nothing to remove, so don't ask the box
+        if (!SCOPED_NAMES.some((n) => n in tools)) return;
         const kept = cache.get(sessionID);
         if (kept !== undefined) {
           remember(cache, sessionID, kept, MAX_TRACKED); // most recently used

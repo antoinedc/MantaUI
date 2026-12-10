@@ -1,4 +1,4 @@
-// Per-session tool scoping, the plugin half (docs/specs/token-optimisation.md, step 2):
+// Per-session tool scoping, the plugin half (docs/specs/token-optimisation.md, step 1):
 //   - tools/scopes.ts: the three groups of tools only some conversations can use; every name in it is a real tool, no tool is in two groups,
 //     and the group names are the ones the box answers with (src/server/toolScopes.mjs);
 //   - lib/toolScope.ts: asks the box which groups this session keeps and removes the others from the request's tool definitions.
@@ -12,6 +12,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { transpileTree } from "./ts-loader.mjs";
 import { TOOL_SCOPE_NAMES } from "../../src/server/toolScopes.mjs";
+import { ARCHITECT_SKILL_TOOLS, ARCHITECT_TRIAL_TOOLS } from "../../src/shared/agentsShared.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MANTA_DIR = join(HERE, "..", "..", "docs", "opencode-plugins-v2", "manta");
@@ -84,6 +85,10 @@ describe("the table of scoped tools", () => {
     assert.deepEqual(sorted(TOOL_SCOPES.lead), ["agent_change", "agent_handoff"]);
     assert.deepEqual(TOOL_SCOPES.ownChat, ["agent_start_task"]);
   });
+
+  test("the Architect's group is the box's own list of Architect tools (a tool added on one side only fails here)", () => {
+    assert.deepEqual(sorted(TOOL_SCOPES.architect), sorted([...ARCHITECT_TRIAL_TOOLS, ...ARCHITECT_SKILL_TOOLS, "agent_propose"]));
+  });
 });
 
 describe("each kind of conversation gets exactly its tools", () => {
@@ -144,6 +149,16 @@ describe("anything that goes wrong keeps every tool", () => {
     const fetchFn = (url, init) => Promise.race([srv.fetchFn(url, init), new Promise((_, rej) => init.signal.addEventListener("abort", () => rej(init.signal.reason)))]);
     await createToolScope({ fetch: fetchFn, base: () => "http://manta.test", headers: () => ({}), timeoutMs: 20 }).onContext(e);
     assert.deepEqual(kept(e), sorted([...ALL, ...OPENCODE_OWN]));
+  });
+
+  test("a request with none of the scoped tools (a task whose rules removed them) never asks the box", async () => {
+    const srv = box({ body: { keep: [] } });
+    const scopedNames = Object.values(TOOL_SCOPES).flat();
+    const e = ev("ses_task", Object.fromEntries([...ALL, ...OPENCODE_OWN].filter((n) => !scopedNames.includes(n)).map((n) => [n, { description: n, input: {} }])));
+    const before = kept(e);
+    await scoper(srv).onContext(e);
+    assert.equal(srv.calls.length, 0, "no question to the box when there is nothing to remove");
+    assert.deepEqual(kept(e), before);
   });
 
   test("a group name the plugin does not know changes nothing, and a known group is still honoured", async () => {

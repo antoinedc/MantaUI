@@ -1,4 +1,4 @@
-// Pure parts of the footprint report (docs/specs/token-optimisation.md, step 1): what the FIRST request of each kind of conversation
+// Pure parts of the footprint report (docs/specs/token-optimisation.md, step 0): what the FIRST request of each kind of conversation
 // carries, by surface. No I/O here; footprint.mjs feeds it captured requests and ledger rows.
 //
 // Tokens are bytes / 4, the repo's convention (src/server/contextReport.mjs: a tokenizer is a dependency for a number only used to compare).
