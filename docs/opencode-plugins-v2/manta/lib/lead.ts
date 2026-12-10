@@ -30,8 +30,11 @@
 // box hands each note over once (GET /api/tracker/notes?sessionID=), asked once per reply; the next reply asks again and hears
 // nothing, so a note shows in one reply only. The work already going in the chat's project (launch visibility, GET
 // /api/agents/running-work?sessionID=) rides after the brief the same way, but it is a STATE: the box answers it afresh at the
-// first request of each reply. For both, a failed ask reuses the session's last text byte-identical, else adds nothing, for the
-// whole reply (never a retry in the middle of it). Never throws, never delays a request beyond the timeout.
+// first request of each reply. The topic line (consolidated work, phase 3c: GET /api/topics/lead/turn-context — the topic of the message
+// being answered and the project's active topics; empty outside a project chat) rides after the running work, the same way: a STATE asked
+// afresh at each reply's first request and then repeated byte-identical for the rest of that reply. For all three, a failed ask
+// reuses the session's last text byte-identical, else adds nothing, for the whole reply (never a retry in the middle of it).
+// Never throws, never delays a request beyond the timeout.
 
 import { append, remember } from "./briefing.ts";
 import { authHeaders, serverUrl } from "./server.ts";
@@ -68,6 +71,8 @@ export interface LeadDeps {
   notes?: boolean;
   /** Ask the box for the work already going in the chat's project (the real plugin does; a bare lead brief does not). */
   work?: boolean;
+  /** Ask the box for the topic line of the reply (the real plugin does; a bare lead brief does not). */
+  topics?: boolean;
 }
 
 export function createLead(deps: LeadDeps) {
@@ -81,6 +86,7 @@ export function createLead(deps: LeadDeps) {
   const lastBrief = new Map<string, string>();
   const lastNotes = new Map<string, string>();
   const lastWork = new Map<string, string>();
+  const lastTopics = new Map<string, string>();
   let forgets = 0; // bumped by every forget: an answer fetched across one is not cached (it may be stale)
 
   async function fetchText(sessionID: string, timeout: number = timeoutMs): Promise<string | typeof FALLBACK | typeof UNCACHED | null> {
@@ -180,6 +186,8 @@ export function createLead(deps: LeadDeps) {
     if (notes) blocks.push(notes);
     const work = deps.work ? await blockText(lastWork, "/api/agents/running-work", sessionID) : "";
     if (work) blocks.push(work);
+    const topics = deps.topics ? await blockText(lastTopics, "/api/topics/lead/turn-context", sessionID) : "";
+    if (topics) blocks.push(topics);
     return { blocks, keep: forgets === before };
   }
 
@@ -215,6 +223,7 @@ export function createLead(deps: LeadDeps) {
       lastBrief.delete(sessionID);
       lastNotes.delete(sessionID);
       lastWork.delete(sessionID);
+      lastTopics.delete(sessionID);
     }
   }
 
@@ -266,5 +275,6 @@ export function createDefaultLead() {
     headers: (body) => authHeaders(body),
     notes: true,
     work: true,
+    topics: true,
   });
 }
