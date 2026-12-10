@@ -111,6 +111,9 @@ export function createTopicStore({ path = statePath("topics", "state.sqlite"), n
     return r;
   };
 
+  /** The project chat a topic of `project` belongs to: the one in the store (this run's chat units are applied first), else none. */
+  const threadKeyOf = (project) => get("SELECT key FROM project_thread WHERE project_slug = ?", project)?.key ?? "";
+
   /** One unit's rows, written inside the caller's transaction. */
   function applyUnit(runId, plan, at) {
     if (plan?.kind === "thread") {
@@ -124,7 +127,7 @@ export function createTopicStore({ path = statePath("topics", "state.sqlite"), n
          ON CONFLICT(id) DO UPDATE SET project_slug=excluded.project_slug, thread_key=excluded.thread_key, title=excluded.title, title_source=excluded.title_source,
            updated_at=excluded.updated_at, done_at=excluded.done_at, done_kind=excluded.done_kind, outcome_seen_at=excluded.outcome_seen_at
          WHERE topic.created_by = 'migration'`,
-        t.id, t.project, plan.threadKey ?? "", t.title, t.titleSource ?? "migration", t.createdAt ?? at, at, "migration", null, t.doneAt ?? null, t.doneKind ?? null, t.outcomeSeenAt ?? null, runId,
+        t.id, t.project, plan.threadKey ?? threadKeyOf(t.project), t.title, t.titleSource ?? "migration", t.startedAt ?? at, at, "migration", null, t.doneAt ?? null, t.doneKind ?? null, t.outcomeSeenAt ?? null, runId,
       );
       if (t.outcome) {
         run(

@@ -133,7 +133,7 @@ import { createOpencodeService } from "./upgradeV2Service.mjs";
 // outer catch recorded the catch-all `surfaces-unavailable` and the scan never
 // completed — the failure looked like an unavailable config surface rather
 // than a missing import.
-import { startSchedulePoller, createJob, listJobs, deleteJob } from "./schedule.mjs";
+import { startSchedulePoller, createJob, listJobs, deleteJob, loadJobs as loadScheduleJobs } from "./schedule.mjs";
 import { createKnowledgeEngine } from "./knowledge/engine.mjs";
 import { handleKnowledgeRoute } from "./knowledge/routes.mjs";
 import { createBandOf as createKnowledgeBandOf, createForgeAdapters as createKnowledgeForgeAdapters, createIsUserAuthored as createKnowledgeIsUserAuthored, createIsUserAuthoredRef as createKnowledgeIsUserAuthoredRef, createIsManagedSession as createKnowledgeIsManagedSession, forwardListMessages as forwardKnowledgeListMessages, createKnowledgeRunner, knowledgePaths } from "./knowledge/integration.mjs";
@@ -222,6 +222,7 @@ import {
   catalogContextLimit,
 } from "./modelCatalog.mjs";
 import { createSummaryModel } from "./summaryModel.mjs";
+import { createTopicsEngine } from "./topics/wiring.mjs";
 import { SUBSCRIPTION_PROVIDERS } from "./subscriptionProviders.mjs";
 import { endpointSummary as routingEndpointSummary, providerTokenTotals, ROUTING_LEDGER_WINDOW_MS, fetchLedgerRows, latestLedgerRowsBySession } from "./modelLedger.mjs";
 import * as appControl from "./appControl.mjs";
@@ -2892,6 +2893,28 @@ requestDeliveryRegistration = registerRequestDelivery({
 // Once at boot (later passes run with the reconcile poller).
 void requestDeliveryRegistration.maintain();
 const requestsRoute = createRequestsRoute({ service: requestsEngine, readJsonBody: (req) => readJsonBody(req), respondJson });
+// Consolidated work, phase 2: the topic planner. It reads (tmux, the stores, the history database in the db worker) and PLANS: it applies nothing,
+// posts nothing and writes only its own store (`topics/state.sqlite`) and report. First plan two minutes after boot; the 60 s sweep only carries an
+// unfinished run on, or starts the daily one.
+const topicsEngine = createTopicsEngine({
+  projects: () => syncState.snapshot().projects ?? [],
+  loadJobs: async () => (await delegateEngine.loadRecordsStrict()) ?? [],
+  runSessionIds: () => routinesEngine.runSessionIds(),
+  loadScheduleJobs: () => loadScheduleJobs(),
+  registry: { lookup: async (directory) => { await knowledgeEngine.ready?.(); return knowledgeEngine.registry?.lookup(directory) ?? null; } },
+  promptOrigins,
+  handoff: { chainOf: (sid) => handoffEngine.chainOf(sid), successorOf: (sid) => handoffEngine.successorOf(sid) },
+  agentHomes: async () => (agentsEngineRef.current ? agentsEngineRef.current.agentHomeRoots() : null),
+  windowStatus: () => sessionStatus.windowStatusMap(),
+  runDbTask: knowledgeRunDbTask,
+  summaryModel,
+  oc,
+  backgroundBudget,
+});
+topicsEngine.start();
+startPoller(() => topicsEngine.sweep(), { intervalMs: 60_000, label: "topics-sweep", immediate: false });
+process.once("exit", () => topicsEngine.stop());
+
 // The work-item tracker (src/server/tracker; spec 2026-12-07-work-item-tracker): items, labels and the launch queue live in the request store's file.
 // The agents engine says who is calling and launches a handler; the sorter and chaser are one budgeted model call per project each.
 const trackerHost = agentsEngine.trackerHost;
@@ -2950,6 +2973,7 @@ rpcHandlers = buildHandlers({
   usageCalibration,
   agents: agentsEngine,
   requests: requestsEngine,
+  topics: topicsEngine,
   researchSources,
   routines: routinesEngine,
   knowledge: knowledgeEngine,

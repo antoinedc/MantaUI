@@ -90,7 +90,8 @@ export function groupRequests(requests, jobsByChild = new Map()) {
 
 /**
  * Give every human message of a conversation to a candidate group. A message that is the source of one of a group's requests belongs to that
- * group; any other message follows the latest group that had started by then; a message before the first group starts is `null` (no group).
+ * group; any other message follows the request whose source message came last before it (so what is said after a request goes with that
+ * request's group, also when groups interleave); a message before the first source message is `null` (no group).
  *
  * @param {{ requestIds: string[] }[]} groups
  * @param {Map<string, RequestFacts>} requestsById
@@ -105,19 +106,11 @@ export function assignMessages(groups, requestsById, humans) {
     const times = g.requestIds.map((id) => atOf.get(requestsById.get(id)?.sourceMessageId)).filter((t) => Number.isFinite(t));
     return times.length ? Math.min(...times) : null;
   });
-  const order = starts.map((t, i) => ({ t, i })).filter((x) => x.t !== null).sort((a, b) => a.t - b.t || a.i - b.i);
   const assignment = new Map();
+  let current = null;
   for (const h of humans) {
-    if (sourceGroup.has(h.id)) {
-      assignment.set(h.id, sourceGroup.get(h.id));
-      continue;
-    }
-    let pick = null;
-    for (const x of order) {
-      if (x.t <= h.at) pick = x.i;
-      else break;
-    }
-    assignment.set(h.id, pick);
+    if (sourceGroup.has(h.id)) current = sourceGroup.get(h.id);
+    assignment.set(h.id, current);
   }
   return { assignment, starts };
 }

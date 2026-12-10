@@ -609,6 +609,8 @@ export function buildHandlers({
   // Agents engine (src/server/agents.mjs). Null when not wired (tests): the `agents:*` channels then answer a sentence.
   agents = null,
   requests = null,
+  // The topic planner (src/server/topics/wiring.mjs). Null when not wired (tests): `topics:migration` answers 503.
+  topics = null,
   // The box-wide research sources store (src/server/researchSources.mjs). Null when not wired (tests): the `research:sources-*` channels answer 503.
   researchSources = null,
   progress,
@@ -2783,6 +2785,17 @@ export function buildHandlers({
     // ---- shared knowledge (src/server/knowledge/; spec docs/superpowers/specs/2026-11-16-shared-knowledge.md §11.6) ----
     ...buildKnowledgeChannels(knowledge),
     ...buildRequestHandlers(requests),
+
+    // ---- sorting of old conversations into topics (consolidated work, phase 2): the latest plan and its report. Nothing here changes anything. ----
+    "topics:migration": async (input) => {
+      if (!topics) throw Object.assign(new Error("Sorting isn't available on this box yet."), { rpcStatus: 503 });
+      try {
+        return topics.migration(input ?? {});
+      } catch (e) {
+        console.warn("[topics] couldn't read the sorting report:", e?.message ?? e);
+        throw Object.assign(new Error("Couldn't read the sorting report"), { rpcStatus: 500 });
+      }
+    },
 
     // ---- research sources (research layer; src/server/researchSources.mjs): the box-wide list agents search ----
     "research:sources-list": () => researchCall("list", (r) => r.list()),

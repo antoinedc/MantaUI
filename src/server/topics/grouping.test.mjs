@@ -46,7 +46,7 @@ test("grouping is the same whatever the order requests arrive in", () => {
 const human = (id, at) => ({ id, at });
 const byId = (...rs) => new Map(rs.map((r) => [r.id, r]));
 
-test("a message that is a request's source belongs to its group; the others follow the latest group that had started; earlier ones belong to none", () => {
+test("a message that is a request's source belongs to its group; the others follow the request whose source message came last before them; earlier ones belong to none", () => {
   const a = req("a", { createdAt: 10 });
   const b = req("b", { createdAt: 20 });
   const c = req("c", { createdAt: 30, commits: ["z"] });
@@ -64,4 +64,14 @@ test("a group whose source messages are not among the messages read has no start
   const { assignment, starts } = assignMessages(groupRequests([a, b]), byId(a, b), [human("msg_b", 20), human("later", 30)]);
   assert.deepEqual(starts, [null, 20]);
   assert.deepEqual([...assignment], [["msg_b", 1], ["later", 1]]);
+});
+
+test("when groups interleave, what is said after a request goes with that request's group", () => {
+  const a = req("a", { createdAt: 10, commits: ["z"] });
+  const b = req("b", { createdAt: 20 });
+  const c = req("c", { createdAt: 30, commits: ["z"] });
+  const groups = groupRequests([a, b, c]); // [[a,c],[b]]
+  const humans = [human("msg_a", 10), human("t1", 15), human("msg_b", 20), human("t2", 25), human("msg_c", 30), human("t3", 35)];
+  const { assignment } = assignMessages(groups, byId(a, b, c), humans);
+  assert.deepEqual([...assignment], [["msg_a", 0], ["t1", 0], ["msg_b", 1], ["t2", 1], ["msg_c", 0], ["t3", 0]]);
 });

@@ -1,4 +1,4 @@
-// modelPass.mjs — the bounded model pass of the sorting plan (consolidated work, spec §7.6 and the phase-2 brief §D). It reads one conversation's
+// modelPass.mjs — the bounded model pass of the sorting plan (consolidated work, spec §7.6 and the stage-2 brief §D). It reads one conversation's
 // human messages and the candidate groups the records gave, and answers which messages belong together. Everything it may spend is capped HERE, in
 // code: the caps are exported constants, enforced before a call is made, and a unit that would not fit takes the deterministic result instead.
 //

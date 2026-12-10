@@ -1,11 +1,11 @@
 // migration.mjs — the planner that sorts every conversation a person can see into topics, in PLAN mode (consolidated work, spec §7 and the
-// phase-2 brief). It reads facts, makes a plan per unit (one conversation lineage), saves the plans and a report in the topic store, and APPLIES
+// stage-2 brief). It reads facts, makes a plan per unit (one conversation lineage), saves the plans and a report in the topic store, and APPLIES
 // NOTHING: no message is posted, no session, window or record of anyone else's is touched. `applyRun` / `undoRun` exist on the store and are
 // called by tests and the corpus script, not from here.
 //
 // Every I/O is injected (see `createTopicPlanner`); the planner holds no module state.
 import { randomUUID } from "node:crypto";
-import { sessionRole } from "../../shared/sessionRail.mjs";
+import { isAgentHomeDir, sessionRole } from "../../shared/sessionRail.mjs";
 import { createBackgroundClassifier, scheduledTexts } from "./background.mjs";
 import { createModelPass, estimateTokens } from "./modelPass.mjs";
 import { buildReport, reportMarkdown } from "./report.mjs";
@@ -27,7 +27,11 @@ export const READ_BUDGET_MS = 10_000;
 const TERMINAL = new Set(["done", "failed", "stopped"]);
 const isPseudoProject = (slug) => typeof slug !== "string" || slug === "" || slug.startsWith("box-");
 const jobProjectOf = (j) => (typeof j?.project === "string" ? j.project : j?.project?.slug) || null;
-const countBy = (xs) => xs.reduce((o, x) => ((o[x] = (o[x] ?? 0) + 1), o), {});
+/** Is `directory` the home of the lead (Manta's own conversations): `<root>/<lead>/home`. */
+function isLeadHomeDir(directory, where) {
+  const dir = String(directory ?? "").replace(/\/+$/, "");
+  return (where?.roots ?? []).some((root) => (where?.leads ?? []).some((lead) => dir === `${String(root).replace(/\/+$/, "")}/${lead}/home`));
+}
 
 /**
  * @param {object} d  every dependency is injected; none is optional unless marked.
@@ -44,7 +48,7 @@ const countBy = (xs) => xs.reduce((o, x) => ((o[x] = (o[x] ?? 0) + 1), o), {});
  * @param {(sid: string) => string|null} d.successorOf
  * @param {(messageId: string) => { origin?: string, sourceRef?: string|null } | null} d.originOf
  * @param {(directory: string) => Promise<string|null>} d.projectOf  READ-ONLY registry lookup: the project's slug, or null
- * @param {{ isAgentHome: (dir: string) => boolean, isLeadHome: (dir: string) => boolean }} d.homes
+ * @param {() => Promise<{ roots: string[], leads: string[] }>} d.homes  where agents' homes are (`<root>/<slug>/home`) and who leads
  * @param {() => { running: Set<string>, asks: Map<string, number> }} d.live
  * @param {{ resolveWriter: Function, generate: Function, budget?: object|null }} [d.model]  absent → every unit takes the deterministic result
  * @param {{ get: (key: string) => Promise<object|null>|object|null, put: (key: string, value: object) => Promise<void>|void }} [d.answerCache]
@@ -74,7 +78,7 @@ export function createTopicPlanner(d) {
   async function gather(runId) {
     const t = now();
     const since = t - SCOPE_WINDOW_MS;
-    const [windows, allJobs, runs, sched, req] = await Promise.all([d.windows(), d.jobs(), d.routineRuns(), d.scheduleJobs(), d.requestFacts()]);
+    const [windows, allJobs, runs, sched, req, homes] = await Promise.all([d.windows(), d.jobs(), d.routineRuns(), d.scheduleJobs(), d.requestFacts(), d.homes()]);
     const requests = req.requests;
     const jobs = allJobs.filter((j) => j && typeof j === "object");
     const jobByChild = new Map();
@@ -84,7 +88,7 @@ export function createTopicPlanner(d) {
       jobChildren.add(j.childSessionID);
       if (!j.supersededBy) jobByChild.set(j.childSessionID, j);
     }
-    const recentRuns = runs.filter((r) => r?.sessionID && Math.max(r.queuedAt ?? 0, r.startedAt ?? 0) >= since);
+    const recentRuns = runs.filter((r) => r?.sessionID && ((r.queuedAt === undefined && r.startedAt === undefined) || Math.max(r.queuedAt ?? 0, r.startedAt ?? 0) >= since));
     const routineSessions = new Set(runs.map((r) => r?.sessionID).filter(Boolean));
     const ids = new Set();
     for (const w of windows) if (w.sessionId) ids.add(w.sessionId);
@@ -98,7 +102,7 @@ export function createTopicPlanner(d) {
     if (missing.length) Object.assign(facts.sessions, (await d.sessionFacts({ ids: missing, scanHomes: false })).sessions);
     const sessions = facts.sessions;
     const present = [...ids].filter((id) => sessions[id]);
-    const out = { runId, now: t, windows, jobs, jobByChild, jobChildren, routineSessions, routineRuns: runs, requests, sessions, present, totals: facts.totals, scheduled: scheduledTexts(sched) };
+    const out = { runId, now: t, homes, windows, jobs, jobByChild, jobChildren, routineSessions, routineRuns: runs, requests, sessions, present, totals: facts.totals, scheduled: scheduledTexts(sched) };
     out.units = await discover(out);
     return out;
   }
@@ -132,7 +136,7 @@ export function createTopicPlanner(d) {
         jobRecord: sessions.some((s) => c.jobChildren.has(s)),
         parentID: rf.parentID,
         routineRun: sessions.some((s) => c.routineSessions.has(s)) || !!rf.routineId,
-        agentHome: d.homes.isAgentHome(rf.directory),
+        agentHome: isAgentHomeDir(rf.directory, c.homes),
       });
       const titles = [rf.title, ...sessions.map((s) => c.sessions[s].title)];
       const title = titles.find((t) => !isPlaceholderTitle(t)) ?? titles.find((t) => t) ?? "";
@@ -149,7 +153,7 @@ export function createTopicPlanner(d) {
 
   /** The project of a conversation and what that makes of it: placed, split across projects, or left alone. */
   async function classifyChat(u, c) {
-    if (d.homes.isLeadHome(u.directory)) {
+    if (isLeadHomeDir(u.directory, c.homes)) {
       const chain = new Set(u.sessions);
       const projects = new Set();
       for (const j of c.jobs) if (chain.has(j.parentSessionID) && !isPseudoProject(jobProjectOf(j))) projects.add(jobProjectOf(j));
@@ -251,7 +255,7 @@ export function createTopicPlanner(d) {
         });
         fresh = r.usage;
         if (r.ok) {
-          model = { ok: true, topics: r.topics, plainChat: r.plainChat, earlier: r.earlier, windows: r.windows };
+          model = { ok: true, topics: r.topics, plainChat: r.plainChat, earlier: r.earlier, windows: r.windows, usage: r.usage };
           await d.answerCache?.put(contentHash, model);
         } else {
           if (r.reason === "stopped") return { state: "stopped" };
@@ -261,7 +265,7 @@ export function createTopicPlanner(d) {
       }
     }
     const plan = assembleChatPlan({ unit, prep, model, fallback, perGroupProject, children, live, now: c.now });
-    plan.model = { ...plan.model, transient, fresh, calls: model ? (model.callsMade ?? fresh.calls) : 0 };
+    plan.model = { ...plan.model, transient, fresh, calls: model?.usage?.calls ?? 0, inTokens: model?.usage?.inTokens ?? 0, outTokens: model?.usage?.outTokens ?? 0 };
     const out = {
       ...stub(u, "sorted", plan.topics.length ? null : "every message is plain chat"),
       ...plan,
@@ -291,7 +295,7 @@ export function createTopicPlanner(d) {
     });
   }
 
-  const stub = (u, disposition, reason) => ({ v: 1, kind: u.kind, disposition, reason: reason ?? null, unitKey: u.key, root: u.root, sessions: u.sessions, liveEnd: u.liveEnd, title: clipTitle(u.title, 120), project: u.project ?? null, projects: u.projects ?? [], directory: u.directory, fromHome: u.fromHome === true });
+  const stub = (u, disposition, reason) => ({ v: 1, kind: u.kind, disposition, reason: reason ?? null, unitKey: u.key, root: u.root, sessions: u.sessions, liveEnd: u.liveEnd, title: clipTitle(u.title, 120), project: u.project ?? null, projects: u.projects ?? [], directory: u.directory, fromHome: u.fromHome === true, windowed: u.windowed === true });
   const saved = (plan, inputHash = null) => ({ state: "planned", plan, inputHash: inputHash ?? sha(plan) });
 
   /** The units that need no message reading: jobs and subagents (attached from the chat plans), routine runs, agents' conversations, internal and empty ones. */
