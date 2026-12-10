@@ -1283,7 +1283,8 @@ function useAge(status: WindowStatusUI | undefined): { text: string | undefined;
   const showAge = last != null && !status?.running && !status?.attention;
   if (!showAge) return { text: undefined, stale: false };
   const now = nowMs();
-  const ttl = selectCacheTtlMs(cacheTtl);
+  // Never chosen: a conversation's cache lives 1 hour (background work's 5 minutes), and a sidebar row is a conversation.
+  const ttl = selectCacheTtlMs(cacheTtl ?? "1h");
   const stale = classifyCacheAge(last, now, ttl) === "stale";
   return { text: formatAge(now - last), stale };
 }

@@ -1,6 +1,37 @@
 # Prompt-cache TTL setting and the stale-cache pill
 
-Read this on demand: cacheTtl, 1h cache, stale-cache pill, cache_control. Moved out of the root AGENTS.md with the text unchanged.
+Read this on demand: cacheTtl, 1h cache, stale-cache pill, cache_control. Moved out of the root AGENTS.md with the text unchanged,
+except the first section below, which supersedes where it disagrees (Brief R1, `docs/specs/token-optimisation.md`).
+
+## Per-session default: 1 hour for conversations, 5 minutes for background work (Brief R1)
+
+`AppConfig.cacheTtl` is now "what the user CHOSE". **Absent (or null) = never chosen**; a stored `"5m"` / `"1h"` is a choice and applies to
+every session exactly as described below. While nothing is chosen the lifetime depends on the session, decided per session and fixed for its life
+(`src/shared/cacheTtlPolicy.mjs` is the server's copy of the rule; `manta-claude-max/lib/cachePolicy.ts` the plugin's):
+
+- **conversation** = no parent session and not marked `metadata.manta.internal` (and not a housekeeping agent) → **1 hour**. A chat, Manta-led or not, an
+  agent's own conversation, the CTO conversation.
+- **everything else** (background jobs, subagents, routine runs, one-shots, trials) → OpenCode's own 5 minutes, request bodies untouched.
+
+How it is applied: the `manta-claude-max` plugin (`createExchange({ cacheTtlFor })`) asks `cacheTtlFor(sessionID)` on every Anthropic request.
+`createCacheTtlPolicy` returns `"1h"` only when the stored setting is "never chosen" (read from `<state home>/.manta/config.json`, mtime-cached) AND the
+session record (`ctx.session.get`, read once per session) is a root, non-internal session; otherwise null. `normalizeCacheControlBody(raw, ttl)` /
+`transformBody(raw, env, ttl)` then give every block-level breakpoint that ttl AFTER the existing fold (`setBreakpointTtl`): same ttl everywhere, count
+unchanged (≤ 4). A body that still carries a top-level `cache_control` (an explicit "1h" pick) is left to the fold. **Unknown → leave the request as OpenCode
+built it**: a missing/garbled setting read, a failed session read, no session id. Works with and without seats (the unsigned/API-key path calls
+`normalizeCacheControlBody` too). Nothing is written to opencode's config for the default; no restart.
+
+The pill: the box predicts staleness per session with the same rule (`streamInterp.mjs` `cacheTtlFor`, `rpc.mjs` `opencode:cache`), so a conversation's
+pill warns after 1 hour and a job's after 5 minutes (until the session kind is known it reads 5 minutes, then re-emits). Cache frames already carry `ttlMs`;
+the renderer reads nothing new. The optimizer's measured-vs-configured TTL check is skipped while nothing is chosen (`configured` is null).
+
+**The stored "5m" trap, and the one-time migration.** `config:get` used to copy opencode's live value into the mirror whenever they differed, and opencode's
+unset state reads "5m", so on every box that had run a desktop the mirror held a "5m" nobody picked (the older "1h"→"5m" default correction wrote more).
+`migrateCacheTtlChoice` (`src/shared/configMigration.mjs`, once, marker `cacheTtlChoiceMigrated`, run by `local.mjs` getConfig) therefore DROPS a stored "5m"
+and keeps a stored "1h"; `config:get` no longer writes "5m" for an absent mirror; a fresh config carries the marker. A deliberate "5m" picked after the migration
+sticks. Cost: an explicit "5m" chosen before the migration is read as never chosen. The Settings control shows neither option selected while nothing is chosen
+(store `cacheTtl: null`); the sidebar's age tint reads that as 1 hour. `config:update {cacheTtl: null}` returns to never chosen (opencode's key removed), and desktop Settings → "Reset all settings" sends exactly that (the entry's `resetValue: null` in `settingsSchema.ts`; the Modified dot treats null/absent as unmodified).
+Not changed: the iOS client (its generated schema carries no `resetValue`, so its Reset all still writes the default "5m", an explicit choice; it shows the "5m" option and tints ages at 5 minutes) and the usage-resume view (reads the stored value, 5 minutes when absent).
 
 <!-- from "## Chat-mode windows" -->
 

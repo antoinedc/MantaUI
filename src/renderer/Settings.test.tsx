@@ -100,6 +100,27 @@ describe("Settings — Escape + nested-confirm ownership (BET-724 regression)", 
     expect(closeCalls.length).toBe(0);
   });
 
+  it("Reset all settings sends cacheTtl: null (back to never chosen), not an explicit 5m", async () => {
+    const { api } = stubApi();
+    useStore.setState({ cacheTtl: "1h" });
+    h = mount(<Settings onClose={() => {}} />);
+    await h.flush();
+
+    clickResetConfirm();
+    await h.flush();
+    const reset = [...confirmDialog()!.querySelectorAll("button")].find(
+      (b) => (b.textContent ?? "").trim() === "Reset",
+    );
+    expect(reset, "the confirm's Reset button").toBeTruthy();
+    act(() => (reset as HTMLButtonElement).click());
+    await settle();
+
+    const sent = (api.calls.configUpdate ?? []).map((c) => c[0] as Record<string, unknown>);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toHaveProperty("cacheTtl", null);
+    expect(useStore.getState().cacheTtl).toBeNull();
+  });
+
   it("Escape with no confirm open closes Settings (onClose called exactly once)", async () => {
     const closeCalls: number[] = [];
     stubApi();

@@ -18,3 +18,9 @@ export function migrateCacheTtlDefault(
 export function migrateHandoffModeDefault(
   raw: Record<string, unknown> | null | undefined,
 ): Record<string, unknown>;
+
+// One-time: a stored `cacheTtl: "5m"` is not a choice (the box wrote it by itself) → dropped, so "never chosen" can be told
+// apart from a deliberate "5m"; marked by `cacheTtlChoiceMigrated`. A stored "1h" is kept.
+export function migrateCacheTtlChoice(
+  raw: Record<string, unknown> | null | undefined,
+): Record<string, unknown>;

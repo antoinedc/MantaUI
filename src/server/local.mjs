@@ -20,7 +20,7 @@ import { slugifyProjectName, uniqueSessionName } from "../shared/projectName.mjs
 import { detectForge, repoKey } from "../shared/forge.mjs";
 import { runLoginShell } from "./launchers.mjs";
 import { readJsonSync, writeJsonAtomic } from "./jsonStore.mjs";
-import { migrateCacheTtlDefault, migrateHandoffModeDefault } from "../shared/configMigration.mjs";
+import { migrateCacheTtlChoice, migrateCacheTtlDefault, migrateHandoffModeDefault } from "../shared/configMigration.mjs";
 
 // ============================================================
 // Config persistence (real implementation — renderer depends on it)
@@ -55,6 +55,10 @@ const DEFAULT_CONFIG = {
   // choice is never reset by migrateHandoffModeDefault.
   handoffMode: "suggest",
   handoffModeDefaultMigrated: true,
+  // `cacheTtl` is deliberately NOT a default: absent means "never chosen" (conversations 1 hour, background work 5 minutes).
+  // The marker makes a fresh config count as already migrated, so a later deliberate "5m" is never dropped by
+  // migrateCacheTtlChoice.
+  cacheTtlChoiceMigrated: true,
   // BET-246: per-session worktree defaults (settings-only — read via the
   // generic configGet/configUpdate channel like every other AppConfig field).
   worktreePerSession: false,
@@ -104,15 +108,15 @@ async function getConfig() {
     // measurably requests 5m). Pure logic + rationale live in
     // shared/configMigration.mjs; it is idempotent and self-marking, so it is
     // safe to run on every load and a later deliberate "1h" pick sticks.
-    const migrated = migrateHandoffModeDefault(migrateCacheTtlDefault(parsed));
+    const migrated = migrateCacheTtlChoice(migrateHandoffModeDefault(migrateCacheTtlDefault(parsed)));
     _config = { ...DEFAULT_CONFIG, ...migrated };
-    // One-time handoff default switch (auto → suggest): write the marker and the
-    // value together, so the migration can never run twice and undo a later pick.
-    if (parsed.handoffModeDefaultMigrated !== true) {
+    // One-time migrations (handoff default auto → suggest; "5m" cache TTL → never chosen): write the marker and the
+    // value together, so a migration can never run twice and undo a later pick.
+    if (parsed.handoffModeDefaultMigrated !== true || parsed.cacheTtlChoiceMigrated !== true) {
       try {
         await writeJsonAtomic(CONFIG_PATH, JSON.stringify(migrated, null, 2));
       } catch (e) {
-        console.warn("[config] couldn't persist the handoff mode migration:", e?.message ?? e);
+        console.warn("[config] couldn't persist the config migrations:", e?.message ?? e);
       }
     }
   } else {
