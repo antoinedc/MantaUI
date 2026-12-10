@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 //
-// The agent profile (profile v5): header with "Use it when / Not for" above the tabs, a New conversation and a Chat button, tabs Overview ·
+// The agent profile (profile v5): header with "Use it when / Not for" above the tabs, a Chat button (a specialist's, only while it has a conversation) and, for Manta, New conversation, tabs Overview ·
 // Conversations · Skills · Seats · Learned · History · Research · Settings, no side column and no pending-change card, and its loading / error / invalid / lead /
 // Architect states.
 
@@ -166,20 +166,47 @@ describe("AgentProfile", () => {
       expect(q('[data-testid="profile-howto"]')!.textContent).toContain("Nothing written yet. Add it in Settings.");
     });
 
-    it("the only button is Chat — no New conversation, no 'Change via Manta', no 'Mention in a chat'", async () => {
-      await open();
+    const SEO_CONV = { id: "ses_1", slug: "seo", title: "Fix the sitemap", createdAt: 1, updatedAt: NOW - DAY, parts: 1, earlierIds: [], projects: [] };
+    const MANTA_INFO = info({ slug: "manta", name: "Manta", role: "lead", isolation: "none" });
+    const asManta = { agentsProfile: () => Promise.resolve(profile({ info: MANTA_INFO })) };
+
+    it("a specialist's only button is Chat, and only while it already has a conversation — no New conversation, no first chat, no 'Change via Manta', no 'Mention in a chat'", async () => {
+      await open({ agentsConversations: () => Promise.resolve({ conversations: [SEO_CONV] }) });
       const head = q('[data-testid="profile-header"]')!;
       expect([...head.querySelectorAll("button")].map((b) => b.textContent?.trim())).toEqual(["Chat"]);
       expect(h!.container.textContent).not.toMatch(/New conversation|Change via Manta|Mention in a chat/);
     });
 
-    it("Chat opens the agent's current conversation; a refusal says why on the page", async () => {
-      await open({ agentsOpenChat: () => Promise.resolve({ tmuxSession: "manta-agents", windowIndex: 3 }) });
+    it("a specialist with no conversation has no Chat button at all (nothing starts one); older conversations of other agents don't count", async () => {
+      await open({ agentsConversations: () => Promise.resolve({ conversations: [{ ...SEO_CONV, id: "ses_2", slug: "dev" }] }) });
+      expect([...q('[data-testid="profile-header"]')!.querySelectorAll("button")].map((b) => b.textContent?.trim())).toEqual([]);
+      h!.unmount();
+      await open({ agentsConversations: () => Promise.resolve({ conversations: [] }) });
+      expect(btn("Chat")).toBeUndefined();
+      expect(h!.container.textContent).not.toMatch(/New conversation/);
+    });
+
+    it("Manta (the lead) keeps New conversation and Chat, with or without a conversation", async () => {
+      await open({ ...asManta, agentsConversations: () => Promise.resolve({ conversations: [] }) }, "manta");
+      const head = q('[data-testid="profile-header"]')!;
+      expect([...head.querySelectorAll("button")].map((b) => b.textContent?.trim())).toEqual(["New conversation", "Chat"]);
+    });
+
+    it("New conversation (Manta's) starts one with nothing to confirm; a refusal says why on the page", async () => {
+      await open({ ...asManta, agentsClearChat: () => Promise.reject(new Error("OpenCode didn't start a chat for this agent")) }, "manta");
+      await click(btn("New conversation"));
+      expect(api.calls.agentsClearChat).toEqual([[{ slug: "manta" }]]);
+      expect(q('[data-testid="profile-action-error"]')!.textContent).toBe("Couldn't start a new conversation with Manta: OpenCode didn't start a chat for this agent");
+    });
+
+    it("Chat opens the agent's latest conversation; a refusal says why on the page", async () => {
+      const conversations = () => Promise.resolve({ conversations: [SEO_CONV] });
+      await open({ agentsConversations: conversations, agentsOpenChat: () => Promise.resolve({ tmuxSession: "manta-agents", windowIndex: 3 }) });
       await click(btn("Chat"));
       expect(api.calls.agentsOpenChat).toEqual([[{ slug: "seo" }]]);
       expect(onOpenWindow).toHaveBeenCalledWith("manta-agents", 3);
       h!.unmount();
-      await open({ agentsOpenChat: () => Promise.reject(new Error("opencode is not running")) });
+      await open({ agentsConversations: conversations, agentsOpenChat: () => Promise.reject(new Error("opencode is not running")) });
       await click(btn("Chat"));
       expect(q('[data-testid="profile-action-error"]')?.textContent).toContain("opencode is not running");
       expect(q('[data-testid="profile-action-error"]')?.getAttribute("role")).toBe("alert");
@@ -187,7 +214,7 @@ describe("AgentProfile", () => {
 
     it("a window that fails to open is reported too", async () => {
       onOpenWindow.mockRejectedValueOnce(new Error("its chat window did not appear — try again"));
-      await open({ agentsOpenChat: () => Promise.resolve({ tmuxSession: "manta-agents", windowIndex: 3 }) });
+      await open({ agentsConversations: () => Promise.resolve({ conversations: [SEO_CONV] }), agentsOpenChat: () => Promise.resolve({ tmuxSession: "manta-agents", windowIndex: 3 }) });
       await click(btn("Chat"));
       expect(q('[data-testid="profile-action-error"]')?.textContent).toContain("did not appear");
     });

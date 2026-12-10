@@ -1,5 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import {
+  offeredBuiltinCommands,
+  MANTA_BUILTIN_COMMANDS,
   createEntryMotionState,
   updateEntryMotion,
   markReconciledFromOptimistic,
@@ -4808,5 +4810,16 @@ describe("composerResources", () => {
     expect(composerResources({ agentChat: true, scheduleCount: 2, webhookCount: 0 })).toEqual({ schedules: true, secrets: false, webhooks: false });
     expect(composerResources({ agentChat: true, scheduleCount: 0, webhookCount: 1 })).toEqual({ schedules: false, secrets: false, webhooks: true });
     expect(composerResources({ agentChat: true, scheduleCount: 1, webhookCount: 1 })).toEqual({ schedules: true, secrets: false, webhooks: true });
+  });
+});
+
+describe("offeredBuiltinCommands — what the slash list offers", () => {
+  it("everything where a new conversation can be started", () => {
+    expect(offeredBuiltinCommands(true).map((c) => c.name)).toEqual(MANTA_BUILTIN_COMMANDS.map((c) => c.name));
+  });
+  it("no /clear in a specialist's conversation, the others unchanged", () => {
+    const names = offeredBuiltinCommands(false).map((c) => c.name);
+    expect(names).not.toContain("clear");
+    expect(names).toEqual(MANTA_BUILTIN_COMMANDS.map((c) => c.name).filter((n) => n !== "clear"));
   });
 });

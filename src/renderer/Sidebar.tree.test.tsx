@@ -404,6 +404,24 @@ describe("Sidebar — roles and Agent work (consolidated work, phase 1)", () => 
     expect(work()!.tagName).toBe("DETAILS");
   });
 
+  it("work with no chat above it (a workspace with no led chat) is ONE 'Agent work · N' line, never one line per item", async () => {
+    const windows = [win(0, "chat", "ses_c"), win(1, "slug-1", "ses_j1"), win(2, "slug-2", "ses_j2"), win(3, "slug-3", "ses_j3")];
+    const live = (i: number) => role(node({ key: `ses_j${i}`, sessionId: `ses_j${i}`, windowIndex: i, title: `slug-${i}`, job: { id: `j${i}`, status: "running", origin: "delegate" } }), "job", { live: true });
+    reset({
+      projects: [{ tmuxSession: "proj", defaultCwd: "~", attached: false, windows, tree: [role(node({ key: "ses_c", sessionId: "ses_c", windowIndex: 0, title: "chat" }), "chat"), live(1), live(2), live(3)] }],
+      jobs: Object.fromEntries([1, 2, 3].map((i) => [`ses_j${i}`, job({ id: `j${i}`, title: `Task ${i}` }) as never])),
+    });
+    await mountSidebar();
+    expect(h!.container.querySelectorAll('[data-testid="agent-work"]')).toHaveLength(1);
+    expect(work()!.querySelector("summary")!.textContent).toContain("Agent work · 3");
+    await act(async () => {
+      work()!.open = true;
+      work()!.dispatchEvent(new Event("toggle"));
+    });
+    await h!.flush();
+    expect(items().map((i) => i.textContent)).toEqual([expect.stringContaining("Task 1"), expect.stringContaining("Task 2"), expect.stringContaining("Task 3")]);
+  });
+
   it("no live work → no Agent work line", async () => {
     world();
     const s = useStore.getState().projects[0];
