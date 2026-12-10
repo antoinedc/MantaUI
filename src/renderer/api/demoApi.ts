@@ -58,6 +58,7 @@ import {
   explorerTranscript,
 } from "./demoExplorer.js";
 import { demoBackgroundJobs } from "./demoBackground.js";
+import { createDemoTopicsApi, pickTopicsVariant, topicsProjects, topicsSessionList, topicsStatus, topicsTranscript } from "./demoTopics.js";
 import { demoAgentsApi } from "./demoAgents.js";
 import { createDemoResearchApi } from "./demoResearch.js";
 import {
@@ -100,6 +101,10 @@ const IS_AGENTS = DEMO_STATE === "agents";
 
 // Settings → Research sources (docs/screens/research): its own in-memory box, `&variant=` picks the page's state.
 const IS_RESEARCH = DEMO_STATE === "research";
+
+// The project chat with topics (docs/screens/consolidated-work): the Envie workspace and an in-memory topics box, `&variant=` picks the moment.
+const IS_TOPICS = DEMO_STATE === "topics";
+const TOPICS_VARIANT = pickTopicsVariant(typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("variant"));
 
 // "reconnecting" — the real transport (httpApi) reports the events-WebSocket
 // connection state into the store via `setConnectionState`; demo mode has no
@@ -381,7 +386,7 @@ const syncSnapshot = (): Promise<{
     gen: "demo",
     seq: 1,
     changed: {
-      projects: DEMO_STATE === "empty" ? [] : IS_ROUTINES ? routinesProjects : IS_EXPLORER ? explorerProjects : demoState.projects,
+      projects: DEMO_STATE === "empty" ? [] : IS_ROUTINES ? routinesProjects : IS_EXPLORER ? explorerProjects : IS_TOPICS ? topicsProjects : demoState.projects,
       config: demoState.config,
       stale: false,
     },
@@ -394,7 +399,7 @@ const syncSnapshot = (): Promise<{
 const onStatusEvent = (
   cb: (batch: unknown[]) => void,
 ): (() => void) => {
-  const batch = Object.entries(IS_ROUTINES ? routinesStatus : IS_EXPLORER ? explorerStatus : demoState.status).flatMap(([session, byWindow]) =>
+  const batch = Object.entries(IS_ROUTINES ? routinesStatus : IS_EXPLORER ? explorerStatus : IS_TOPICS ? topicsStatus : demoState.status).flatMap(([session, byWindow]) =>
     Object.entries(byWindow).map(([windowIndex, s]) => ({
       session,
       windowIndex: Number(windowIndex),
@@ -459,7 +464,9 @@ const routinesTranscript = (sessionId: string): OpencodeMessage[] => {
 };
 
 const opencodeMessages = (sessionId: string, opts?: { limit?: number; view?: boolean }) =>
-  IS_ROUTINES
+  IS_TOPICS
+    ? Promise.resolve(((list) => (opts?.view ? viewed(list) : list))(sessionId === "ses_envie_chat" ? topicsTranscript(TOPICS_VARIANT) : []))
+    : IS_ROUTINES
     ? Promise.resolve(((list) => (opts?.view ? viewed(list) : list))(routinesTranscript(sessionId)))
     : IS_EXPLORER
     ? Promise.resolve(((list) => (opts?.view ? viewed(list) : list))(explorerTranscript(sessionId)))
@@ -480,7 +487,7 @@ const opencodeMessages = (sessionId: string, opts?: { limit?: number; view?: boo
 // grow one phase at a time. Served marks the phase as applied so the harness
 // knows not to screenshot while the splice debounce is still pending.
 const opencodeMessage = (sessionId: string, messageId: string, opts?: { view?: boolean }) => {
-  const list = IS_ROUTINES ? routinesTranscript(sessionId) : IS_EXPLORER ? explorerTranscript(sessionId) : isStream ? revealedTranscript(streamStep) : demoState.messages;
+  const list = IS_TOPICS ? (sessionId === "ses_envie_chat" ? topicsTranscript(TOPICS_VARIANT) : []) : IS_ROUTINES ? routinesTranscript(sessionId) : IS_EXPLORER ? explorerTranscript(sessionId) : isStream ? revealedTranscript(streamStep) : demoState.messages;
   const hit = list.find((m) => m.info.id === messageId) ?? null;
   if (isStream && hit && !hit.info.time?.completed) {
     streamServed = true;
@@ -503,7 +510,7 @@ const opencodeVcsBranch = (_directory?: string): Promise<string | null> =>
 // carries `time.updated` for each session; the renderer stamps that onto
 // the sidebar's age label so even idle windows show a sensible elapsed.
 const opencodeListSessions = (_directory?: string): Promise<typeof demoState.sessions> =>
-  Promise.resolve(IS_ROUTINES ? routinesSessionList : IS_EXPLORER ? explorerSessionList : demoState.sessions);
+  Promise.resolve(IS_ROUTINES ? routinesSessionList : IS_EXPLORER ? explorerSessionList : IS_TOPICS ? topicsSessionList : demoState.sessions);
 
 const opencodeModels = (): Promise<typeof demoState.models> =>
   Promise.resolve(IS_ROUTINES ? [...demoState.models, ...routinesExtraModels] : demoState.models);
@@ -748,6 +755,7 @@ export const explicitMethods = {
   ...(IS_ROUTINES ? { scheduleList: routinesStore.scheduleList } : {}),
   ...(IS_BACKGROUND ? { delegateList: () => Promise.resolve(demoBackgroundJobs) } : {}),
   ...(IS_AGENTS ? demoAgentsApi : {}),
+  ...(IS_TOPICS ? createDemoTopicsApi(TOPICS_VARIANT) : {}),
   ...(IS_RESEARCH ? createDemoResearchApi(typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("variant")) : {}),
 } as const;
 

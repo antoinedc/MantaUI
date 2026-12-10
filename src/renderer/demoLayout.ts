@@ -61,6 +61,8 @@
 // "agents"        — the agent pages (docs/screens/agents): the default shell plus the
 //                  agents on the box, what needs the user, the fleet grid and one
 //                  agent's profile and history, all answered by demoAgents.ts.
+// "topics"        — the Envie project chat with topics (docs/screens/consolidated-work/mockup-r4.html), answered by demoTopics.ts.
+//                  `&variant=` picks the moment: new, two, back (default), focus, move, panel, outcome, unsupported.
 // "research"      — Settings → Research sources (docs/screens/research/sources.html): Settings opens on the page, answered by
 //                  demoResearch.ts. `&variant=` picks the mockup's state: migrated (default), renamed, fresh, loading, error,
 //                  unsupported, missing, weboff, limit, savefail.
@@ -81,6 +83,7 @@ export const DEMO_STATES = [
   "background",
   "agents",
   "research",
+  "topics",
 ] as const;
 export type DemoState = (typeof DEMO_STATES)[number];
 

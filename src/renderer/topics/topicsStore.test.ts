@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { act } from "react";
 import { installMockApi, resetStore, type MockEventBus } from "../testHarness";
 import { getTopicsEntry, lookupTopic, readTopics, resetTopicsStore, setTopicFocus, watchTopics } from "./topicsStore";
