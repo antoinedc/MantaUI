@@ -158,7 +158,7 @@ export function renderTable({ rows, noise }) {
   ];
   for (const kind of kinds) {
     const b = rows.find((r) => r.kind === kind && r.variant === "baseline");
-    const v = rows.find((r) => r.kind === kind && r.variant === "revised");
+    const v = rows.find((r) => r.kind === kind && r.variant !== "baseline");
     if (!b || !v) continue;
     const dUsd = v.usd - b.usd;
     const dScore = v.score - b.score;

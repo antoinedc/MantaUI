@@ -76,6 +76,7 @@ export function parseJudge(text) {
 export function scoreRun(kind, objective, judge) {
   if (kind === "routing") return { score: objective.accuracy, passed: objective.accuracy >= 0.8 };
   if (kind === "coding") return { score: (objective.testsPass ? 0.7 : 0) + 0.3 * (judge.score / 10), passed: objective.testsPass === true };
+  if (kind === "recall") return { score: (objective.checksPass ? 0.7 : 0) + 0.3 * (judge.score / 10), passed: objective.checksPass === true };
   if (kind === "research") return { score: judge.score / 10, passed: judge.score >= 7 };
   throw new Error(`unknown task kind "${kind}"`);
 }

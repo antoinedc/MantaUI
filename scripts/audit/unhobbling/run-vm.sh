@@ -28,9 +28,13 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 echo "VM: $slug; eval commit: $(git -C "$root" rev-parse --short HEAD)"
 git -C "$root" archive HEAD | gzip > "$scratch/tree.tgz"
+# the root AGENTS.md the split replaces (the `baseline` of --variants baseline,agents-split), as it was in the commit the split map names
+base_ref=$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).sourceRef)' "$root/scripts/audit/unhobbling/agents-split.map.json")
+git -C "$root" show "$base_ref:AGENTS.md" > "$scratch/AGENTS.baseline.md"
 freestyle vm create --snapshot-id freestyle/ubuntu-lg --slug "$slug" --no-ssh --idle-timeout-seconds 900 \
   --metadata purpose=dev-build --metadata project=manta >/dev/null
 freestyle vm scp "$scratch/tree.tgz" "$slug:/root/tree.tgz" >/dev/null
+freestyle vm scp "$scratch/AGENTS.baseline.md" "$slug:/root/AGENTS.baseline.md" >/dev/null
 cat > "$scratch/setup.sh" <<'SETUP'
 set -euo pipefail
 mkdir -p /work/out
@@ -42,6 +46,8 @@ git init -q
 git config --system --add safe.directory '*'
 mapfile -t fixes < <(node -e 'for(const row of require("fs").readFileSync("scripts/audit/unhobbling/tasks.jsonl","utf8").trim().split("\n")){const {sha}=JSON.parse(row); if(sha) console.log(sha)}')
 git fetch -q --depth=2 https://github.com/antoinedc/MantaUI.git "${fixes[@]}"
+# the whole tree is the harness commit: recall tasks start from it (HEAD), and `git worktree add` of a fix's parent still works
+git add -A
 git -c user.email=eval@example.invalid -c user.name=Eval commit -q --allow-empty -m harness
 ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --no-audit --no-fund > /work/out/npm.log 2>&1
 node scripts/release/stage-opencode.mjs --arch x64 --dest /opt/eval
@@ -64,7 +70,7 @@ cat > "$scratch/run.sh" <<RUN
 set -euo pipefail
 cd /work
 chmod 600 /root/eval-keys/*
-export EVAL_KEY_DIR=/root/eval-keys EVAL_OPENCODE_BIN=/opt/eval/serve EVAL_PREPARE_DIR=/opt/eval/prepare
+export EVAL_BASELINE_AGENTS=/root/AGENTS.baseline.md EVAL_KEY_DIR=/root/eval-keys EVAL_OPENCODE_BIN=/opt/eval/serve EVAL_PREPARE_DIR=/opt/eval/prepare
 node scripts/audit/unhobbling/eval.mjs --run $extra --preflight --model anthropic/claude-sonnet-5-5 --repeats 3 --max-usd 40 --out out/tasks.json 2>&1 | tee out/run.log
 RUN
 freestyle vm scp "$scratch/run.sh" "$slug:/root/run.sh" >/dev/null

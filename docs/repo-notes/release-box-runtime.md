@@ -1,0 +1,133 @@
+# Claude Code version claim, OOM heap snapshot, deploy verification
+
+Read this on demand: ANTHROPIC_CLI_VERSION, heap snapshots, verifying a deploy. Moved out of the root AGENTS.md with the text unchanged.
+
+<!-- from "## Release & CD pipeline — TAG-DRIVEN, one manual step" -->
+
+### The box tells Anthropic which Claude Code version it is (BET-1503)
+
+opencode reaches Anthropic through the Claude auth plugin — on V2 the
+`manta-claude-max` plugin (it replaced `opencode-claude-auth`; the mechanism is
+the same) — which authenticates **as Claude Code** and therefore sends a Claude
+Code version in its user-agent and billing headers. The plugin's built-in
+default lags badly (the V1 plugin's hardcoded claim was `2.1.185`, and even the
+newest published release claimed `2.1.217`), hence the env override below.
+
+**Anthropic gates new models on a minimum client version and refuses anything
+below it.** So a stale claim makes a model the user is entitled to simply
+unusable, with an error that misdirects: *"Claude Code 2.1.185 does not support
+this model; version 2.1.251 or newer is required. Run 'claude update'"* — which
+sends the user to update a CLI that is already current and has nothing to do
+with it. That is the whole reason this exists; the box's real `claude` binary
+was 2.1.257 at the time.
+
+`manta-claude-max` honours `ANTHROPIC_CLI_VERSION` from its environment
+(`lib/config.ts`), so the box sets it on the opencode service. Four things about how:
+
+- **The value is DERIVED, never pinned.** `resolve_anthropic_cli_version` in
+  `scripts/lib/release.sh` reads the box's own `claude --version` and uses it
+  when it meets `manta_claude_cli_version_floor`, else the floor. Since
+  self-update already keeps that CLI current (unpinned, upgraded every run),
+  the claim tracks it on its own. **Do not replace this with a constant** —
+  Anthropic raises the floor with every model launch, and a constant means a
+  release each time plus a window where every box is broken again. The floor is
+  only the fallback for a box with no CLI (install.sh no longer installs one —
+  the app does, lazily, on first Claude sign-in) or one older than the gate.
+- **Three supervisors must agree.** The systemd unit, the LaunchAgent plist and
+  install.sh's `nohup` fallback all set it, exactly like
+  `OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS` — otherwise behaviour would
+  depend on which one happened to start opencode. A test pins the templates and
+  install.sh's substitutions together, so a template that loses its placeholder
+  goes red instead of rendering a literal `@@ANTHROPIC_CLI_VERSION@@`.
+- **Existing boxes are patched IN PLACE, because self-update never re-renders
+  units.** `ensure_opencode_cli_version` edits the installed unit (or plist)
+  and reloads before the restart — same shape and same reasoning as
+  `ensure_server_kill_policy`. It is monotonic: a stale claim is replaced, a
+  higher one is never walked back. On macOS it uses PlistBuddy and must
+  bootout+bootstrap, since `launchctl kickstart -k` restarts the job from
+  launchd's STALE in-memory definition and would silently change nothing.
+- **self-update re-sources the lib after a payload swap.** The script sources
+  `release.sh` at the top — i.e. the copy from BEFORE the swap — so without the
+  re-source a helper shipped by the very release being installed would not be
+  defined, and the fix would land one update late. install.sh already had the
+  same re-source for the same reason.
+- **The resolver ships in install.sh's inline `curl | bash` fallback**, via
+  `HELPER_NAMES` in `scripts/sync-release-fallback.mjs`. Piped mode has no
+  local lib to source, so a resolver missing there would render an EMPTY value
+  on the primary install path. The patcher functions are deliberately absent
+  from that list: only self-update calls them, and it always sources the lib.
+
+- **The claim is also LIVE — the service env only moves on an opencode restart,
+  and a CLI-only update restarts nothing (issue #1684).** `claude update` via
+  the About row, self-update's CLI step (restart plan `none`), a manual update
+  or Claude's own auto-update all changed the CLI while the running opencode
+  kept claiming the old number, so new models failed with "Claude Code 2.1.207
+  does not support this model" next to a current About row. So manta-server
+  keeps `~/.manta/claude-cli-version` (the real `claude --version`) current —
+  `src/server/claudeCliVersion.mjs`: at boot, hourly, on every CLI-detector
+  probe, after `upgradeCli("claude")`; atomic, only on change — self-update
+  refreshes it right after its CLI step (`write_claude_cli_version_file`), and
+  the plugin's `cliVersion()` claims the HIGHEST of env, that file and
+  `CC_VERSION_FALLBACK`, re-read per request (mtime-cached, never throws). No
+  opencode restart per CLI update — **do not "fix" a stale claim by restarting
+  opencode, it kills every in-flight turn.** The plugin floor
+  (`CC_VERSION_FALLBACK`) and `manta_claude_cli_version_floor` are kept equal
+  (2.1.293, the Haiku 5.5 gate); raise both together. A stale env claim is now
+  lifted to that floor rather than honoured.
+
+If a model starts failing this way again, check what the box actually claims
+(`systemctl --user show opencode-serve -p Environment`) before touching
+anything else — and note the number in the error is the plugin's claim, never
+the CLI's real version.
+
+### Out-of-memory heap snapshot (2026-11-30) — automatic, every box, only when the disk has room
+
+manta-server crashed twice on 2026-11-30 with "JavaScript heap out of memory" and left only a stack trace. V8 can write ONE heap
+snapshot just before it dies of that. No setting, no manual step; `--max-old-space-size` is deliberately NOT touched.
+
+- **The server arms it itself, per start** (`handleHeapSnapshotsAtBoot` in `src/server/heapSnapshots.mjs`, called from `index.mjs`): after the
+  retention sweep it reads the free space of the snapshot directory's filesystem (`fs.statfs`, `bavail × bsize`) and calls
+  `v8.setHeapSnapshotNearHeapLimit(1)` only if free ≥ heap limit × 1.5 + 1 GiB (a snapshot is about heap-sized, ~4.3 GB here, and a snapshot onto a
+  nearly full disk makes a crash worse). Otherwise it stays off and ONE `[heap-snapshots] out-of-memory snapshot DISABLED: free X … needs Y` line
+  says so. Decided once per start, not re-checked. A statfs failure counts as "no room". A static `--heapsnapshot-near-heap-limit` flag cannot
+  make that decision, which is why it is NOT used. Proven on node 22 and the box runtime (24): the runtime call writes into `--diagnostic-dir`.
+- **`--diagnostic-dir` is required** (argv or NODE_OPTIONS): without it V8 writes the snapshot into the working directory, so a process started
+  without one never arms it (and says so in one line).
+- **Three supervisors agree** (same rule as `ANTHROPIC_CLI_VERSION`): `scripts/systemd/manta-server.service` and
+  `scripts/launchd/com.mantaui.server.plist` carry `--diagnostic-dir=@@HEAP_SNAPSHOT_DIR@@`, install.sh substitutes it in the systemd render AND in
+  `install_launchd_agent` (`$(heap_snapshot_dir)`), and its nohup fallback passes the same flag. `heap_snapshot_dir` lives in
+  `scripts/lib/release.sh` and ships in install.sh's piped fallback (`HELPER_NAMES`); a drift-guard test in `release.test.mjs` pins all of it
+  (including that no static snapshot flag appears anywhere).
+- **Existing boxes converge through the update**, no extra restart: `restart_server` in self-update.sh calls `ensure_server_heap_snapshots`
+  (release.sh) right before the restart it already does. systemd: the `ExecStart` is patched in place (`--diagnostic-dir` inserted before the
+  script path; an operator's own `--diagnostic-dir` left alone), then `daemon-reload`. macOS: PlistBuddy inserts the `ProgramArguments` entry, then
+  bootout+bootstrap (never kickstart: it would restart the STALE definition); that reload already restarts the agent, so it sets
+  `MANTA_SERVER_RESTARTED_BY_PATCH=1` and `restart_server` skips its kickstart. Idempotent, never fatal; self-update re-sources the lib after a
+  payload swap, and the call is guarded on the function existing.
+- **The snapshot is the process's memory — it may contain secrets, box tokens and conversation text.** Directory `~/.manta/heap-snapshots`
+  (0700, tightened if looser), files are never read, uploaded or sent anywhere by Manta; it is for a person on the box. Do not add a
+  diagnostics-upload path for it.
+- **Retention** (runs at every start, before the room check): keeps the newest 1 snapshot, deletes any older than 14 days, touches only regular
+  `*.heapsnapshot` files (never follows symlinks), and logs ONE `[heap-snapshots] a heap snapshot from a previous crash is on this box: <path>
+  (<size>, written <time>)` line so it gets noticed.
+- Tests: `src/server/heapSnapshots.test.mjs` (child node with a tiny `--max-old-space-size` runs the real boot and then out of memory: a
+  `.heapsnapshot` appears in `--diagnostic-dir`; with no room, or without the boot call, none; the room rule with injected statfs and heap limit,
+  sweep and boot cases), and the heap cases in `scripts/lib/release.test.mjs`.
+
+### Verifying a deploy actually landed
+
+Never trust "the workflow was green" alone for the FIRST run of a new pipeline —
+check the live artifact:
+```
+curl -s -o /dev/null -w "%{http_code}\n" https://mantaui.com/llms-install.md   # web
+curl -s -o /dev/null -w "%{http_code}\n" https://mantaui.com/downloads/Manta-latest.dmg  # desktop
+# server — there is NO `manta-latest-<arch>.tar.gz`; those URLs 404. The only
+# stable name is the manifest, which names the VERSIONED tarball per arch:
+curl -s https://mantaui.com/releases/manta-latest.txt   # version= + file_/sha256_ per arch
+curl -s -o /dev/null -w "%{http_code}\n" https://mantaui.com/releases/manta-<version>-linux-x64.tar.gz
+curl -fsS https://gateway.mantaui.com/healthz    # gateway → {"ok":true}
+node /tmp/opencode/asc.mjs   # (on the box) — ASC build state for iOS (VALID = really uploaded)
+```
+For byte-parity, `sha256sum` the live file vs the repo copy (the web workflow
+already does this and fails red on drift).
+

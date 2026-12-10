@@ -121,15 +121,50 @@ export function createRoutingRunner({ oc, model, cases, priceOf, now = Date.now 
   };
 }
 
-/** One coding task: a worktree at the commit BEFORE a real fix, the task text, a session, then the real fix's own tests as the check. */
-export function createCodingRunner({ oc, model, sh, git, tmpRoot, root, readFileAtSha, writeFile, timeoutMs = 25 * 60_000, now = Date.now }) {
+/** The files a unified diff touches and the lines each ADDED (never context or removed lines). */
+export function diffFacts(diff) {
+  const files = [];
+  for (const line of String(diff ?? "").split("\n")) {
+    const head = /^diff --git a\/(.+?) b\/(.+)$/.exec(line);
+    if (head) files.push({ file: head[2], added: [] });
+    else if (line.startsWith("+") && !line.startsWith("+++") && files.length) files.at(-1).added.push(line.slice(1));
+  }
+  return files;
+}
+
+/**
+ * Objective checks of a recall task on the agent's diff. `{name, in?, match?, absent?}`: `in` is a regex on the file path (default: every file),
+ * `match` needs at least one added line in those files to match, `absent` forbids any. The checks are never shown to the agent.
+ */
+export function evaluateChecks(diff, checks = []) {
+  const facts = diffFacts(diff);
+  const results = checks.map((c) => {
+    const lines = facts.filter((f) => !c.in || new RegExp(c.in).test(f.file)).flatMap((f) => f.added);
+    const ok = c.match !== undefined ? lines.some((l) => new RegExp(c.match).test(l)) : !lines.some((l) => new RegExp(c.absent).test(l));
+    return { name: c.name, ok };
+  });
+  return { pass: results.every((r) => r.ok), results };
+}
+
+/**
+ * One coding task: a worktree at the commit BEFORE a real fix, the task text, a session, then the real fix's own tests as the check.
+ * A RECALL task (no `sha`) starts from the current tree (HEAD) and is checked by its `checks` on the diff instead of by tests.
+ * `applyDocs(dir, variant)` lays the variant's AGENTS.md files over the worktree; they are committed before the agent runs, so
+ * they never show up in its diff.
+ */
+export function createCodingRunner({ oc, model, sh, git, tmpRoot, root, readFileAtSha, writeFile, applyDocs, timeoutMs = 25 * 60_000, now = Date.now }) {
   return async function run(task, variant) {
     const label = `${task.id}-${randomUUID()}`;
     const dir = `${tmpRoot}/${label}`;
-    await git(["worktree", "add", "--detach", dir, `${task.sha}^`]);
+    await git(["worktree", "add", "--detach", dir, task.sha ? `${task.sha}^` : "HEAD"]);
     let usd = 0;
     try {
       await sh("ln", ["-s", `${root}/node_modules`, `${dir}/node_modules`]);
+      if (applyDocs) {
+        await applyDocs(dir, variant);
+        await git(["-C", dir, "add", "-A"]);
+        await git(["-C", dir, "-c", "user.email=eval@example.invalid", "-c", "user.name=Eval", "commit", "-q", "--allow-empty", "-m", "eval: variant docs"]);
+      }
       const branch = `eval/${label}`;
       const text =
         standing(variant) +
@@ -141,6 +176,11 @@ export function createCodingRunner({ oc, model, sh, git, tmpRoot, root, readFile
       if (!usage.complete) return { artifact: "", usage, objective: {} };
       await git(["-C", dir, "add", "-A"]); // new files count as part of the change (node_modules is ignored)
       const diff = (await git(["-C", dir, "diff", "--cached", "HEAD"])).stdout;
+      if (!task.sha) {
+        const { pass, results } = evaluateChecks(diff, task.checks);
+        const tail = results.map((r) => `${r.name} ${r.ok ? "ok" : "FAILED"}`).join("; ");
+        return { artifact: `FINAL MESSAGE:\n${lastText(messages)}\n\nDIFF:\n${diff}\n\nCHECK: ${tail}`, usage, objective: { checksPass: pass } };
+      }
       // the real fix's tests are laid over the agent's work only now: it never saw them
       for (const f of task.hiddenTests) await writeFile(`${dir}/${f}`, await readFileAtSha(task.sha, f));
       let testsPass = false;
@@ -175,7 +215,7 @@ export function createResearchRunner({ oc, model, emptyDir, timeoutMs = 15 * 60_
 export function createJudge({ oc, model }) {
   return async function judge(item, task) {
     const what =
-      task.kind === "coding"
+      task.kind === "coding" || task.kind === "recall"
         ? `A software engineer was given this task on a real repository:\n${task.prompt}\n\nFor reference, the change that really shipped was described as: ${task.reference}\n\nScore the engineer's work from 0 to 10 on whether the change is correct, minimal and focused on the task (no unrelated edits, no dead code), and whether the final message is accurate about what was done and checked. Do not reward length.`
         : `A researcher was asked:\n${task.prompt}\n\nAnswer key (what a correct, sourced answer contains):\n${task.key.map((k) => `- ${k}`).join("\n")}\n\nScore the answer from 0 to 10: each key point it gets right is worth its share; a claim that contradicts the key or is unsupported costs points; do not reward length.`;
     const instruction = `${what}\n\nThe work to score (identifier ${item.id}):\n<<<WORK\n${item.artifact}\nWORK>>>\n\nReply with ONLY a JSON object: {"score": <0-10>, "reason": "<one sentence>"}`;
