@@ -1,0 +1,52 @@
+{
+  "mode": "delete",
+  "requests": 2,
+  "mainRequests": [
+    {
+      "toolCount": 13,
+      "keepMe": true,
+      "dropMe": false,
+      "names": [
+        "edit",
+        "glob",
+        "grep",
+        "keep_me",
+        "question",
+        "read",
+        "shell",
+        "skill",
+        "subagent",
+        "webfetch",
+        "websearch",
+        "write",
+        "execute"
+      ]
+    }
+  ],
+  "probe": [
+    {
+      "t": 1796851198194,
+      "what": "context",
+      "sessionID": "ses_da352a48affeKy4o9Q3zdFhMaa",
+      "agent": "build",
+      "toolsType": "object",
+      "toolsLen": null,
+      "toolKeys": [
+        "drop_me",
+        "edit",
+        "glob",
+        "grep",
+        "keep_me",
+        "question",
+        "read",
+        "shell",
+        "skill",
+        "subagent"
+      ],
+      "valueKeysOfOne": [
+        "description",
+        "input"
+      ]
+    }
+  ]
+}

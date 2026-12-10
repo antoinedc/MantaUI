@@ -45,7 +45,7 @@ page + profile line (slice 3) are separate.
   `scripts/opencode-v2/web-guard.e2e.mjs` (a harness-only companion plugin gives `websearch` a provider that talks to a LOCAL recording server;
   a scripted model calls both tools with a secret in the query / only in the URL path, in a lead chat, an agent task, an agent conversation and a
   plain session; the recording server sees nothing; clean calls get through; web off and manta-server down refuse). **Re-run it on every
-  OpenCode pin bump** — it is what makes the hook, and not the routed fallback of §6.3a, the shipped path. Not guarded: `curl` in a shell, MCP
+  OpenCode pin bump** — it is what makes the hook, and not the routed fallback of §6.3a, the shipped path. Also re-run `scripts/opencode-v2/tool-scope.e2e.mjs` on a pin bump (tool scoping; see `agents-handoff-and-tasks`). Not guarded: `curl` in a shell, MCP
   servers (said in the rule).
 - **Who may research (`agents.bindResearcher`)**: (1) the child of that agent's RUNNING job (today), (2) Manta leading a chat (`classify` = `led`,
   any agent of that chat, project = the chat folder's), (3) an agent's OWN conversation (`ownChat`, only as that agent; the Architect has none).
