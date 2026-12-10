@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import {
+  uncertainChatSendCopy,
   offeredBuiltinCommands,
   MANTA_BUILTIN_COMMANDS,
   createEntryMotionState,
@@ -4821,5 +4822,13 @@ describe("offeredBuiltinCommands — what the slash list offers", () => {
     const names = offeredBuiltinCommands(false).map((c) => c.name);
     expect(names).not.toContain("clear");
     expect(names).toEqual(MANTA_BUILTIN_COMMANDS.map((c) => c.name).filter((n) => n !== "clear"));
+  });
+});
+
+describe("uncertainChatSendCopy", () => {
+  it("does not claim a prompt was unsent when the connection lost its acknowledgement", () => {
+    expect(uncertainChatSendCopy(new TypeError("Failed to fetch"))).toBe("Couldn't confirm this was sent — check pending messages");
+    expect(uncertainChatSendCopy(new DOMException("deadline", "TimeoutError"))).toBe("Couldn't confirm this was sent — check pending messages");
+    expect(uncertainChatSendCopy(new Error("Permission denied"))).toBeNull();
   });
 });

@@ -140,4 +140,4 @@ export function auditRequestRead(rows, { limit = 20, now = AUDIT_NOW } = {}) {
   return { v: 1, asOf: now, projectionRevision: 1, tracking: { state: "current", message: null }, requests: rows.slice(0, limit), nextCursor: rows.length > limit ? "cursor-page-2" : null };
 }
 
-export const AUDIT_CAPABILITIES = { v: 1, supported: true, enabled: true, features: { answers: true, delivery: false, work: true }, viewer: { supported: true, reason: null } };
+export const AUDIT_CAPABILITIES = { v: 1, supported: true, enabled: true, features: { answers: true, delivery: false, work: true } };

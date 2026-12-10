@@ -49,7 +49,4 @@ export type Detail = RequestRow & {
 };
 export type DetailRead = ReadMeta & { tracking: Tracking; request: Detail };
 export type Page<T> = ReadMeta & { items: T[]; nextCursor: string | null };
-export type Capabilities = { v: 1; supported: boolean; enabled: boolean; features: { answers: boolean; delivery?: boolean; work?: boolean }; viewer?: { supported: boolean; reason: string | null }; reason?: string };
-export type Viewer = { viewId: string; url: string; expiresAt: number };
-export type Resolved = { v: 1; ok: true; artifact: Pick<Artifact, "id" | "kind" | "label" | "mime" | "size" | "sha256" | "expiresAt">; contentPath: string; checkedAt: number; viewer: Viewer | null };
-export type RequestDownloadInput = { contentPath: string; projectSlug: string; requestId: string; receiptId: string; requestRevision: number; historical: boolean; filename: string; sha256: string; size: number };
+export type Capabilities = { v: 1; supported: boolean; enabled: boolean; features: { answers: boolean; delivery?: boolean; work?: boolean }; reason?: string };
