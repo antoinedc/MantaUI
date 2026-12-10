@@ -1526,8 +1526,8 @@ test("buildLeadBrief: the charter states what the user asked and does not decide
   assert.ok(a.includes("The charter states what the user asked and leaves the design (scope, overlap, extend vs create) to the Architect, who asks the user if needed."));
   assert.ok(!a.includes("whose job looks close"), "which agents look close is itself a design judgement");
   const tpl = readFileSync(join(REAL_TEMPLATES, "manta", "agent.md"), "utf-8");
-  assert.match(tpl, /charter states what the user asked/);
-  assert.match(tpl, /doesn't decide the design \(scope, overlap, extend vs create\)/);
+  // the template body no longer carries the charter wording; it points to the handoff text above, which does (F-04)
+  assert.match(tpl, /consult @architect in the same turn \(details under "How to hand off work"\)/);
   assert.ok(!tpl.includes("whose job looks close"));
 });
 
@@ -1609,7 +1609,7 @@ test("buildLeadBrief: a result carrying a question block is put to the user in o
   assert.match(line, /same task/);
   assert.equal(a.split(DECISION_MARKER).length - 1, 1, "stated once");
   assert.equal(a, buildLeadBrief({ body: "B", roster: [] }), "byte-stable");
-  assert.match(readFileSync(join(REAL_TEMPLATES, "manta", "agent.md"), "utf-8"), /question block from the teammate.*never answer it for them/);
+  assert.match(readFileSync(join(REAL_TEMPLATES, "manta", "agent.md"), "utf-8"), /question block, put it to the user as asked.*never answer it for them/);
 });
 
 test("checkDraft: field rules — lengths, one line, colour, isolation, unknown and role keys, model approval", () => {
