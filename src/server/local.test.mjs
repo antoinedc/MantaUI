@@ -6,7 +6,7 @@ import { existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { fsListDirs, parseWorktrees, shouldSkipDir, dedupeRepoHits, sortRepoHits, parseGhAuthStatus, parseCloneProgress, gitPush, gitClone, scanRepos, createScratchProject, configGet, configUpdate } from "./local.mjs";
+import { fsListDirs, parseWorktrees, shouldSkipDir, dedupeRepoHits, sortRepoHits, parseGhAuthStatus, parseCloneProgress, gitPush, gitClone, scanRepos, createScratchProject, configGet, configUpdate, gitAddWorktree, gitRemoveWorktree, gitListWorktrees } from "./local.mjs";
 
 test("parseWorktrees parses `git worktree list --porcelain`", () => {
   const out = parseWorktrees(
@@ -505,4 +505,71 @@ test("configUpdate({remove}) drops the named stored keys, and a patch in the sam
   await configUpdate({ retiredCapA: 5 }, { remove: ["retiredCapA"] });
   assert.equal((await configGet()).retiredCapA, 5, "removal happens before the patch");
   await configUpdate({}, { remove: ["retiredCapA", "keepMe"] });
+});
+
+// ---- worktree git runs through gitRun, not tmux's 10 s helper --------------------------------------------------------------
+// A launch was refused with "git timed out after 10s" when `git worktree add` of a large project took longer than tmux's helper
+// allows. A fake git that needs 15 s for the checkout stands for that project.
+
+function fakeGit({ addNeedsMs = 0 } = {}) {
+  const calls = [];
+  const git = async (args, opts = {}) => {
+    const timeoutMs = opts.timeoutMs ?? 60_000;
+    calls.push({ args, timeoutMs });
+    const sub = args.find((a, i) => i > 0 && !a.startsWith("-") && args[i - 1] !== "-C");
+    if (args.includes("rev-parse")) return { stdout: "/repos/big\n", stderr: "" };
+    if (args.includes("for-each-ref")) return { stdout: "main\n", stderr: "" };
+    if (args.includes("worktree") && args.includes("add")) {
+      if (timeoutMs < addNeedsMs) throw new Error(`git worktree timed out after ${Math.round(timeoutMs / 1000)}s`);
+      return { stdout: "", stderr: "" };
+    }
+    throw new Error(`unexpected git call ${sub}`);
+  };
+  return { git, calls };
+}
+
+test("gitAddWorktree: a checkout that takes 15 s is given room (120 s), the cheap reads keep the default", async () => {
+  const { git, calls } = fakeGit({ addNeedsMs: 15_000 });
+  const out = await gitAddWorktree({ cwd: "/repos/big", name: "job-1" }, { git });
+  assert.equal(out.branch, "job-1");
+  const add = calls.find((c) => c.args.includes("add"));
+  assert.equal(add.timeoutMs, 120_000);
+  assert.ok(calls.filter((c) => !c.args.includes("add")).every((c) => c.timeoutMs === 60_000));
+});
+
+test("gitAddWorktree: a git that runs out of time rejects with a message naming git and the subcommand", async () => {
+  const { git } = fakeGit({ addNeedsMs: 500_000 });
+  await assert.rejects(gitAddWorktree({ cwd: "/repos/big", name: "job-2" }, { git }), /git worktree timed out after 120s/);
+});
+
+test("gitRemoveWorktree: a dirty worktree is still refused as { removed:false, reason:'dirty' } with the message gitRun gives", async () => {
+  const git = async (args) => {
+    if (args.includes("remove")) {
+      throw new Error("git exited 128: fatal: '/wt' contains modified or untracked files, use --force to delete it");
+    }
+    return { stdout: "main\n", stderr: "" };
+  };
+  assert.deepEqual(await gitRemoveWorktree({ path: "/wt", force: false }, { git }), { removed: false, reason: "dirty" });
+});
+
+test("worktree add / list / remove work against a real repository through gitRun (dirty refusal included)", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "manta-wt-"));
+  try {
+    const repo = join(dir, "repo");
+    await mkdir(repo);
+    const sh = (...args) => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { stdio: "pipe" });
+    sh("init", "-b", "main");
+    await writeFile(join(repo, "a.txt"), "a");
+    sh("add", ".");
+    sh("commit", "-m", "init");
+    const { path, branch } = await gitAddWorktree({ cwd: repo, name: "task" });
+    assert.equal(branch, "task");
+    assert.ok((await gitListWorktrees(repo)).some((w) => w.path === path));
+    await writeFile(join(path, "dirty.txt"), "x");
+    assert.deepEqual(await gitRemoveWorktree({ path, force: false }), { removed: false, reason: "dirty" });
+    assert.deepEqual(await gitRemoveWorktree({ path, force: true }), { removed: true });
+    assert.equal(existsSync(path), false);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

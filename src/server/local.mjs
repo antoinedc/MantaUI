@@ -9,6 +9,7 @@
 
 import { proposedRoot } from "./sessionNaming.mjs";
 import { run } from "./tmux.mjs";
+import { gitRun } from "./gitExec.mjs";
 import { spawn as nodeSpawn } from "node:child_process";
 import { readdir, readFile, stat, realpath, mkdir } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -261,7 +262,7 @@ export function parseWorktrees(porcelain) {
 // preload: ipcRenderer.invoke(IPC.gitListWorktrees, cwd) → args[0] = cwd
 export async function gitListWorktrees(cwd) {
   if (!cwd || !cwd.trim()) return [];
-  const { stdout } = await run("git", ["-C", cwd, "worktree", "list", "--porcelain"])
+  const { stdout } = await gitRun(["-C", cwd, "worktree", "list", "--porcelain"])
     .catch(() => ({ stdout: "" }));
   return parseWorktrees(stdout);
 }
@@ -274,17 +275,22 @@ export async function gitListWorktrees(cwd) {
 // propagate (fail-closed) so the renderer's createSession can surface them
 // without falling back to the shared dir. Pure naming + collision logic
 // lives in src/shared/worktree.mjs — keep all string-shape work there.
-export async function gitAddWorktree({ cwd, name }) {
+// Git runs through `gitRun` (60 s default), NOT tmux's 10 s helper: checking out a large tree on a loaded box takes longer than
+// 10 s, and the launch was refused with "git timed out after 10s". `worktree add` gets WORKTREE_ADD_TIMEOUT_MS. `git` is an
+// injection seam for tests.
+export const WORKTREE_ADD_TIMEOUT_MS = 120_000;
+
+export async function gitAddWorktree({ cwd, name }, { git = gitRun } = {}) {
   if (!cwd || !cwd.trim()) throw new Error("cwd is required");
   if (!name || !name.trim()) throw new Error("name is required");
-  const { stdout: repoRootRaw } = await run("git", [
+  const { stdout: repoRootRaw } = await git([
     "-C", cwd, "rev-parse", "--show-toplevel",
   ]);
   const repoRoot = (repoRootRaw ?? "").trim();
   if (!repoRoot) throw new Error("not a git repository");
   // Pre-resolve the full branch set so deriveWorktree's collision check
   // matches reality in a single pass (avoids a per-candidate git fork).
-  const { stdout: branchesRaw } = await run("git", [
+  const { stdout: branchesRaw } = await git([
     "-C", repoRoot, "for-each-ref", "--format=%(refname:short)", "refs/heads",
   ]);
   const branchSet = new Set(
@@ -297,7 +303,7 @@ export async function gitAddWorktree({ cwd, name }) {
     branchExists: (b) => branchSet.has(b),
   });
   try {
-    await run("git", ["-C", repoRoot, "worktree", "add", "-b", branch, path]);
+    await git(["-C", repoRoot, "worktree", "add", "-b", branch, path], { timeoutMs: WORKTREE_ADD_TIMEOUT_MS });
   } catch (err) {
     // Re-throw with the git stderr in the message so the renderer can show
     // it without having to inspect the raw error object.
@@ -314,7 +320,7 @@ export async function gitAddWorktree({ cwd, name }) {
 // retrying with --force. Any OTHER error rethrows so the renderer can show
 // it verbatim. The renderer MUST NOT string-match git output — all of it
 // lives in isWorktreeDirtyError (src/shared/worktree.mjs).
-export async function gitRemoveWorktree({ path: wtPath, force }) {
+export async function gitRemoveWorktree({ path: wtPath, force }, { git = gitRun } = {}) {
   if (!wtPath || !wtPath.trim()) throw new Error("path is required");
   // Resolve branch BEFORE removal: after `worktree remove` the worktree
   // directory is gone and `git -C <wt>` would fail. Best-effort branch
@@ -324,11 +330,11 @@ export async function gitRemoveWorktree({ path: wtPath, force }) {
   let branch = "";
   let parentRepo = "";
   try {
-    const { stdout } = await run("git", [
+    const { stdout } = await git([
       "-C", wtPath, "rev-parse", "--abbrev-ref", "HEAD",
     ]);
     branch = (stdout ?? "").trim();
-    const { stdout: commonDir } = await run("git", [
+    const { stdout: commonDir } = await git([
       "-C", wtPath, "rev-parse", "--path-format=absolute", "--git-common-dir",
     ]);
     // git-common-dir is the shared .git dir; the repo root for branch
@@ -340,12 +346,12 @@ export async function gitRemoveWorktree({ path: wtPath, force }) {
   let removeErr = null;
   try {
     const args = ["worktree", "remove", ...(force ? ["--force"] : []), wtPath];
-    await run("git", ["-C", wtPath, ...args]);
+    await git(["-C", wtPath, ...args]);
   } catch (err) {
     removeErr = err;
   }
   if (removeErr) {
-    // run()'s rejection message already embeds the stderr ("<cmd> exited N: <stderr>"),
+    // gitRun's rejection message already embeds the stderr ("git exited N: <stderr>"),
     // so feed err.message straight into the classifier — no separate stderr field.
     const msg = removeErr instanceof Error ? removeErr.message : String(removeErr);
     if (!force && isWorktreeDirtyError(msg)) {
@@ -355,7 +361,7 @@ export async function gitRemoveWorktree({ path: wtPath, force }) {
   }
   if (branch && parentRepo) {
     try {
-      await run("git", [
+      await git([
         "-C", parentRepo, "branch", force ? "-D" : "-d", branch,
       ]);
     } catch {
@@ -405,7 +411,7 @@ export async function createScratchProject({ root, name }) {
   await mkdir(path, { recursive: true });
   // NON-FATAL: a box without git still gets a usable directory.
   try {
-    await run("git", ["-C", path, "init"]);
+    await gitRun(["-C", path, "init"]);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.warn(`createScratchProject: git init failed (non-fatal): ${msg}`);
@@ -572,7 +578,7 @@ function escapeRegex(s) {
 // (no remote, not a repo, git missing). Never throws.
 export async function gitRemoteOrigin(cwd) {
   try {
-    const { stdout } = await run("git", ["-C", cwd, "remote", "get-url", "origin"]);
+    const { stdout } = await gitRun(["-C", cwd, "remote", "get-url", "origin"]);
     const url = (stdout ?? "").trim();
     return url || null;
   } catch {

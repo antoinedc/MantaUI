@@ -165,7 +165,44 @@ async function ocFetch(url, init) {
   return (ocTransport ?? pooledOcRequest)(url, await withAuth(init));
 }
 
-function pooledOcRequest(url, init) {
+// ---- reused-connection reset retry (GET / HEAD only) ----
+function isReusedSocketReset(err, req, responded, method, signal) {
+  return (
+    req.reusedSocket === true &&
+    !responded &&
+    !signal?.aborted &&
+    (method === "GET" || method === "HEAD") &&
+    (err?.code === "ECONNRESET" || /socket hang up/i.test(String(err?.message ?? "")))
+  );
+}
+
+const reuseResets = { retried: 0, failed: 0 };
+let reuseResetTimer = null;
+
+/** Test-only: the counters behind the `[oc] reused connection reset` line. */
+export function _reuseResetStats() {
+  return { ...reuseResets };
+}
+
+// Counts are kept in memory and reported as ONE line a minute while there is something to report (no per-request log). The timer
+// is unref'd and stops itself after a quiet minute.
+function noteReuseReset(kind) {
+  reuseResets[kind] += 1;
+  if (reuseResetTimer) return;
+  reuseResetTimer = setInterval(() => {
+    if (reuseResets.retried === 0 && reuseResets.failed === 0) {
+      clearInterval(reuseResetTimer);
+      reuseResetTimer = null;
+      return;
+    }
+    console.log(`[oc] reused connection reset: retried ${reuseResets.retried}, failed ${reuseResets.failed} (last minute)`);
+    reuseResets.retried = 0;
+    reuseResets.failed = 0;
+  }, 60_000);
+  reuseResetTimer.unref?.();
+}
+
+function pooledOcRequest(url, init, retried = false) {
   return new Promise((resolve, reject) => {
     const method = (init?.method ?? "GET").toString();
     /** @type {Record<string, string>} */
@@ -173,7 +210,9 @@ function pooledOcRequest(url, init) {
     if (init?.headers) {
       for (const [k, v] of Object.entries(init.headers)) headers[k] = String(v);
     }
+    let responded = false;
     const req = http.request(url, { method, headers, agent: ocAgent, signal: init?.signal }, (msg) => {
+      responded = true;
       const body = new ReadableStream({
         start(controller) {
           msg.on("data", (chunk) => controller.enqueue(new Uint8Array(chunk)));
@@ -207,7 +246,21 @@ function pooledOcRequest(url, init) {
         }),
       );
     });
-    req.on("error", reject);
+    req.on("error", (err) => {
+      // opencode closes an idle keep-alive connection ~5 s after its last response; when this process's event loop lags, a
+      // pooled socket whose close has not been processed yet is handed out and the request is reset (the race Node documents
+      // for `request.reusedSocket`). Nothing reached opencode's handler, so an idempotent request is safe to send once more —
+      // on a different socket. A reset on a FRESH connection means opencode is down or dropping work: that still fails.
+      if (!retried && isReusedSocketReset(err, req, responded, method, init?.signal)) {
+        noteReuseReset("retried");
+        pooledOcRequest(url, init, true).then(resolve, (second) => {
+          noteReuseReset("failed");
+          reject(second);
+        });
+        return;
+      }
+      reject(err);
+    });
     const bodyInit = init?.body;
     if (bodyInit != null && method !== "GET" && method !== "HEAD") {
       req.write(bodyInit);
