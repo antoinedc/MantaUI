@@ -3,7 +3,7 @@
 // agentsTopics.test.mjs). Pure: no opencode, no tmux, no store.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createTopicsLeadRoutes, pickEarlierPlainMessages, renderTurnContext, titleProblem, TOPICS_ONLY, TOPICS_UNAVAILABLE, TURN_CONTEXT_MAX_BYTES } from "./leadRoutes.mjs";
+import { createTopicsLeadRoutes, pickEarlierPlainMessages, renderTurnContext, titleProblem, TOPICS_ONLY, TOPICS_UNAVAILABLE, TURN_CONTEXT_END, TURN_CONTEXT_MAX_BYTES } from "./leadRoutes.mjs";
 
 const SES = "ses_chat";
 const TURN = "msg_u5";
@@ -181,11 +181,11 @@ test("turn context: a message with no topic lists the founder's two latest earli
   assert.ok(!(await placed.routes.turnContext(SES)).text.includes("earlier messages"));
   // the messages can't be read: the line is still given, without them
   const unreadable = createTopicsLeadRoutes({ engine: () => fixture().engine, bind: async () => ({}), listMessages: async (_s, o) => { if (o?.limit === 30) return chat().messages; throw new Error("opencode down"); }, isUserAuthored: () => true, log: { warn: () => {} } });
-  assert.equal((await unreadable.turnContext(SES)).text, "This message has no topic yet.");
+  assert.equal((await unreadable.turnContext(SES)).text, `This message has no topic yet.\n${TURN_CONTEXT_END}`);
 });
 
 test("turn context text: a message with no topic says so; a topic whose history is in an old conversation carries its outcome and the last 3 exchanges; always ≤ 2 KB", () => {
-  assert.match(renderTurnContext({ ok: true, current: null, active: [] }), /^This message has no topic yet\.$/);
+  assert.equal(renderTurnContext({ ok: true, current: null, active: [] }), `This message has no topic yet.\n${TURN_CONTEXT_END}`);
   const resumed = renderTurnContext({
     ok: true,
     current: { id: "t_3", title: "Read menus", status: "done", openWork: [], waiting: "Pick the mockup", source: { sessionId: "ses_old", title: "Menu reader chat" }, resume: { outcome: "Shipped the reader.", exchanges: ["one", "two", "three", "four"] } },
@@ -197,6 +197,11 @@ test("turn context text: a message with no topic says so; a topic whose history 
   assert.ok(!resumed.includes("- one") && resumed.includes("- two") && resumed.includes("- four"), "the last three exchanges");
   const many = renderTurnContext({ ok: true, current: { id: "t_1", title: "T".repeat(300), status: "open", openWork: Array(30).fill("w".repeat(500)), waiting: "q".repeat(5000), source: { sessionId: "s", title: "x".repeat(900) }, resume: { whereItStood: "y".repeat(9000), exchanges: Array(9).fill("z".repeat(900)) } }, active: Array.from({ length: 200 }, (_, i) => ({ id: `t_${i}`, title: `Topic number ${i}`, status: "open" })) });
   assert.ok(Buffer.byteLength(many) <= TURN_CONTEXT_MAX_BYTES, `${Buffer.byteLength(many)} bytes`);
-  assert.match(many, /… and \d+ more$/m, "a list that doesn't fit says how many were left out");
+  assert.match(many, /… and \d+ more\n/, "a list that doesn't fit says how many were left out");
   assert.ok(Buffer.byteLength(renderTurnContext({ text: "é".repeat(5000) })) <= TURN_CONTEXT_MAX_BYTES, "a ready-made text is capped too, in bytes");
+  // the note always ends on its closing sentence, never on a list item (the system text can sit right before the founder's message)
+  for (const note of [renderTurnContext({ ok: true, current: null, active: [{ id: "t_1", title: "Pricing", status: "open" }] }), many, resumed, renderTurnContext({ text: "x".repeat(5000) })]) {
+    assert.ok(note.endsWith(`\n${TURN_CONTEXT_END}`), note.slice(-120));
+  }
+  assert.equal(renderTurnContext({ text: "" }), "", "nothing to say, nothing added");
 });

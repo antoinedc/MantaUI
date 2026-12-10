@@ -25,6 +25,12 @@ export const EARLIER_MAX = 8;
 export const TURN_CONTEXT_MAX_BYTES = 2048;
 /** How many earlier plain-chat messages the topic line shows (a promotion moves two). */
 export const EARLIER_SHOWN = 2;
+/**
+ * The last line of the topic note. The note rides in the system prompt, and on some paths (a Claude login) the system text is put into the same turn
+ * as the founder's message, right before it: a note that ends in a list reads as if the message were another item of it (measured: Manta took the
+ * message for "text stuck on the end" of a topic's status). A closing sentence ends the note unmistakably.
+ */
+export const TURN_CONTEXT_END = "That is the end of the topic note; the founder's message follows.";
 /** How many of the chat's newest messages are read to find the message being answered and the earlier ones of a promotion. */
 const MESSAGES_READ = 200;
 
@@ -99,7 +105,13 @@ function clipBytes(text, max) {
  * Pieces are added in order of importance and the rest dropped, never cut mid-sentence except the last kept line.
  */
 export function renderTurnContext(answer) {
-  if (typeof answer?.text === "string") return clipBytes(answer.text.trim(), TURN_CONTEXT_MAX_BYTES);
+  const room = TURN_CONTEXT_MAX_BYTES - byteLength(`\n${TURN_CONTEXT_END}`);
+  const body = renderBody(answer, room);
+  return body ? `${body}\n${TURN_CONTEXT_END}` : "";
+}
+
+function renderBody(answer, max) {
+  if (typeof answer?.text === "string") return clipBytes(answer.text.trim(), max);
   const cur = answer?.current ?? null;
   const lines = [];
   if (!cur) {
@@ -133,11 +145,11 @@ export function renderTurnContext(answer) {
     let used = out;
     let kept = 0;
     const withHead = `${out}\n${tail[0]}`;
-    if (byteLength(withHead) <= TURN_CONTEXT_MAX_BYTES) {
+    if (byteLength(withHead) <= max) {
       used = withHead;
       for (const r of rows) {
         const reserve = kept + 1 < rows.length ? byteLength(`\n- … and ${rows.length} more`) : 0;
-        if (byteLength(`${used}\n${r}`) + reserve > TURN_CONTEXT_MAX_BYTES) break;
+        if (byteLength(`${used}\n${r}`) + reserve > max) break;
         used = `${used}\n${r}`;
         kept++;
       }
@@ -145,7 +157,7 @@ export function renderTurnContext(answer) {
     }
     out = used;
   }
-  return clipBytes(out, TURN_CONTEXT_MAX_BYTES);
+  return clipBytes(out, max);
 }
 
 /**
