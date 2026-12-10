@@ -19,7 +19,7 @@ import {
   type ReactNode,
 } from "react";
 import { formatTokenCount } from "../shared/formatTokens.mjs";
-import { GitBranch, MoreHorizontal, GitFork, Minimize2, Eraser, Trash2, Terminal, Bot, MessageSquare, Clock, PanelRight, FolderTree, Loader2, History, ArrowRightLeft } from "lucide-react";
+import { GitBranch, MoreHorizontal, GitFork, Minimize2, Eraser, Trash2, Terminal, Bot, MessageSquare, Clock, PanelRight, FolderTree, Loader2, History, ArrowRightLeft, Plus } from "lucide-react";
 import {
   ctxStageColor,
   cssVar,
@@ -235,10 +235,11 @@ export function SessionHeader({
   // (a run has no window to clear or delete).
   routineChrome?: { crumb: ReactNode; tag: ReactNode; lead: ReactNode };
   // An AGENT's conversation: the crumb reads "<Name> / <conversation>"; there is no branch chip, forge item, Explorer toggle or
-  // hand-off (it runs from the agent's home folder, and a conversation is summarized in place); a Profile button goes to the agent and
-  // nothing here starts another conversation (consolidated work, phase 1); the session menu holds only
-  // "Summarize earlier messages now" and the ordinary "Delete session" (with its confirmation).
-  agentConversation?: { name: string; onOpenProfile: () => void; earlierParts: number | null; partsProblem?: string | null; onRetryParts?: () => void };
+  // hand-off (it runs from the agent's home folder, and a conversation is summarized in place); a Profile button goes to the agent and,
+  // for the LEAD only (`onNew` given), a New conversation button starts another (nothing to confirm: this one stays listed; a specialist has
+  // none, consolidated work phase 1); the session menu holds only "Summarize earlier messages now" and the ordinary "Delete session"
+  // (with its confirmation).
+  agentConversation?: { name: string; onOpenProfile: () => void; onNew?: () => void; earlierParts: number | null; partsProblem?: string | null; onRetryParts?: () => void };
 }) {
   const { pct, hasLimit, segments, freshInput, cacheRead, cacheWrite, totalInput } =
     ctxBreakdown;
@@ -384,7 +385,8 @@ export function SessionHeader({
           cacheWrite={cacheWrite}
           modelName={modelName}
           staleCache={staleCache}
-          onRequestClear={routineChrome || agentConversation ? undefined : () => setConfirm("clear")}
+          onRequestClear={routineChrome ? undefined : agentConversation ? agentConversation.onNew : () => setConfirm("clear")}
+          clearLabel={agentConversation ? "New conversation" : undefined}
           onHandOff={readOnly || !handoff || agentConversation ? undefined : handoff.onHandOff}
         />
       ),
@@ -541,6 +543,12 @@ export function SessionHeader({
         {routineChrome?.lead}
         {agentConversation && (
           <>
+            {agentConversation.onNew && (
+              <Button tone="ghost" onClick={agentConversation.onNew} title={`Starts a fresh conversation with ${agentConversation.name}; this one stays listed`}>
+                <Plus size={14} aria-hidden="true" />
+                New conversation
+              </Button>
+            )}
             <Button tone="ghost" onClick={agentConversation.onOpenProfile} title={`Open ${agentConversation.name}'s profile`}>
               Profile
             </Button>
@@ -712,6 +720,7 @@ function ContextPill({
   modelName,
   staleCache,
   onRequestClear,
+  clearLabel,
   onHandOff,
 }: {
   sessionId: string | null;
@@ -728,6 +737,8 @@ function ContextPill({
   modelName: string | null;
   staleCache: StaleCacheResult;
   onRequestClear?: () => void;
+  /** The stale-cache action's label (the lead's conversation says "New conversation"). */
+  clearLabel?: string;
   onHandOff?: () => Promise<void>;
 }) {
   const [open, setOpen] = useState(false);
@@ -947,7 +958,7 @@ function ContextPill({
                     onRequestClear();
                   }}
                 >
-                  Clear session
+                  {clearLabel ?? "Clear session"}
                 </Button>
               </div>
             </div>

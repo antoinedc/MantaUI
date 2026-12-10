@@ -1,12 +1,15 @@
 // ===== An agent's conversations — pure view logic (docs/screens/agents/conversations-combined-v2-decisions.md) =====
 //
-// What the profile's Conversations tab (and the agent-conversation window) decide that has no DOM in it: the label of a conversation's
-// project, its title, and whose conversation a window is. The box does the listing and the grouping (`agents:conversations`); nothing
-// here is stored.
+// What the lead's sidebar rows, the profile's Conversations tab (and the agent-conversation window) decide that has no DOM in it: the label
+// of a conversation's project, its title, which three show under the lead, its roll-up dot, and whose conversation a window is. The box does
+// the listing and the grouping (`agents:conversations`); nothing here is stored.
 
 import type { AgentConversation } from "../shared/types";
 import { dotFor } from "./rowStatus";
 import type { WindowStatusUI } from "./store";
+
+/** How many of the lead's conversations its sidebar row lists (the newest); "All N conversations" expands the rest inline. */
+export const SIDEBAR_CONVERSATIONS = 3;
 
 // ---- the project label (derived from the tasks a conversation started; never set by hand) ----
 
@@ -50,6 +53,17 @@ export function conversationTitle(c: Pick<AgentConversation, "title" | "createdA
 /** One agent's conversations, in the order the box gave them (newest first). */
 export const conversationsOf = (all: ReadonlyArray<AgentConversation> | null | undefined, slug: string): AgentConversation[] => (all ?? []).filter((c) => c.slug === slug);
 
+/** The conversations the lead's sidebar row lists (the three newest, or all when expanded), and how many more than three it has. */
+export function sidebarConversations(list: ReadonlyArray<AgentConversation>, expanded = false): { shown: AgentConversation[]; more: number } {
+  return { shown: expanded ? [...list] : list.slice(0, SIDEBAR_CONVERSATIONS), more: Math.max(0, list.length - SIDEBAR_CONVERSATIONS) };
+}
+
+/** The conversation a session belongs to: the entry whose live end or earlier part it is (so an earlier part's window still highlights its row). */
+export function conversationOfSession(all: ReadonlyArray<AgentConversation> | null | undefined, sessionId: string | null | undefined): AgentConversation | null {
+  if (!sessionId) return null;
+  return (all ?? []).find((c) => c.id === sessionId || c.earlierIds.includes(sessionId)) ?? null;
+}
+
 // ---- state: what a conversation's dot says ----
 
 export type ConversationState = "asking" | "working" | "done" | "idle";
@@ -58,6 +72,13 @@ export type ConversationState = "asking" | "working" | "done" | "idle";
 export function conversationState(status: WindowStatusUI | undefined): ConversationState {
   const v = dotFor(status).variant;
   return v === "att" ? "asking" : v === "run" ? "working" : v === "ok" ? "done" : "idle";
+}
+
+const URGENCY: Record<ConversationState, number> = { asking: 3, working: 2, done: 1, idle: 0 };
+
+/** An agent's one dot: the most urgent of its conversations' (asking, then working, then done). */
+export function rollUp(states: ReadonlyArray<ConversationState>): ConversationState {
+  return states.reduce<ConversationState>((best, s) => (URGENCY[s] > URGENCY[best] ? s : best), "idle");
 }
 
 // ---- which agent a window is the conversation of ----

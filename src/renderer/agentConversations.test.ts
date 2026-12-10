@@ -1,15 +1,18 @@
-// Pure logic of the agents' conversations (docs/screens/agents/conversations-combined-v2-decisions.md): the derived project label, titles
-// and whose conversation a window is.
+// Pure logic of the agents' conversations (docs/screens/agents/conversations-combined-v2-decisions.md): the derived project label, titles,
+// which three show under the lead, the roll-up dot and whose conversation a window is.
 
 import { describe, expect, it } from "vitest";
 import type { AgentConversation } from "../shared/types";
 import {
   agentOfHome,
+  conversationOfSession,
   conversationProject,
   conversationState,
   conversationTitle,
   conversationsOf,
   projectColumn,
+  rollUp,
+  sidebarConversations,
 } from "./agentConversations";
 import type { WindowStatusUI } from "./store";
 
@@ -56,6 +59,25 @@ describe("lists", () => {
     expect(conversationsOf([c("a", "dev"), c("b", "manta"), c("c", "dev")], "dev").map((x) => x.id)).toEqual(["a", "c"]);
     expect(conversationsOf(null, "dev")).toEqual([]);
   });
+  it("the sidebar shows the three newest; the rest are counted for 'All N conversations'", () => {
+    const five = ["1", "2", "3", "4", "5"].map((i) => c(i));
+    expect(sidebarConversations(five)).toEqual({ shown: five.slice(0, 3), more: 2 });
+    expect(sidebarConversations(five.slice(0, 3)).more).toBe(0);
+    expect(sidebarConversations([]).shown).toEqual([]);
+  });
+
+  it("expanded, the sidebar shows every conversation in order, and still reports how many the collapsed list hides", () => {
+    const five = ["1", "2", "3", "4", "5"].map((i) => c(i));
+    expect(sidebarConversations(five, true)).toEqual({ shown: five, more: 2 });
+    expect(sidebarConversations(five.slice(0, 3), true)).toEqual({ shown: five.slice(0, 3), more: 0 });
+  });
+  it("a session belongs to the conversation it is the live end OR an earlier part of (a handed-off conversation is one entry)", () => {
+    const list = [c("new", "manta", { earlierIds: ["old1", "old2"], parts: 3 }), c("other")];
+    expect(conversationOfSession(list, "new")?.id).toBe("new");
+    expect(conversationOfSession(list, "old2")?.id).toBe("new");
+    expect(conversationOfSession(list, "zzz")).toBeNull();
+    expect(conversationOfSession(list, null)).toBeNull();
+  });
 });
 
 describe("states and the roll-up dot", () => {
@@ -66,6 +88,13 @@ describe("states and the roll-up dot", () => {
     expect(conversationState(status({ attention: true, attentionKind: "idle" }))).toBe("done");
     expect(conversationState(status({}))).toBe("idle");
     expect(conversationState(undefined)).toBe("idle");
+  });
+  it("an agent's one dot is the most urgent of its conversations: asking, then working, then done, else idle", () => {
+    expect(rollUp(["idle", "done", "working", "asking"])).toBe("asking");
+    expect(rollUp(["idle", "done", "working"])).toBe("working");
+    expect(rollUp(["idle", "done"])).toBe("done");
+    expect(rollUp(["idle", "idle"])).toBe("idle");
+    expect(rollUp([])).toBe("idle");
   });
 });
 

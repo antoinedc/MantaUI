@@ -8,9 +8,12 @@ import type { WindowStatusUI } from "./store";
 
 /** A root row and the rows indented beneath it. `root` is null when the root window is pinned (it renders in the
  *  Pinned section) but its descendants still need a place in the workspace group, or when the root is work started by
- *  someone else that has no row of its own. `agentWork` is the live work (jobs, subagents, routine runs, agents'
+ *  someone else that has no row of its own (`LOOSE_WORK_KEY`: all such work of a workspace is one group). `agentWork` is the live work (jobs, subagents, routine runs, agents'
  *  conversations) that started from this chat: it is drawn as one folded "Agent work · N" line, never as rows. */
 export type RailGroup = { key: string; root: SessionTreeNode | null; kids: SessionTreeNode[]; agentWork: SessionTreeNode[] };
+
+/** The key of a workspace's one combined "Agent work" group: live work with no chat above it. */
+export const LOOSE_WORK_KEY = "agent-work";
 
 /** What the rail needs to know about the moment: the window open in the main pane (it keeps its row whatever its role)
  *  and the clock (an empty chat older than an hour leaves). */
@@ -59,7 +62,7 @@ export function projectTreeRoots(p: Project): SessionTreeNode[] | null {
  * beneath one. Everything else — a job, a subagent, a routine run, an agent's conversation — is not a row: while it is
  * live it is counted in its chat's `agentWork`. The window open in the main pane keeps its row, nested where it sat,
  * whatever its role; a chat with no message at all, older than an hour and not open, has no row. A node with no `role`
- * (an older box) is a chat. Live work whose root is not a chat still shows, as a root-less group.
+ * (an older box) is a chat. Live work whose root is not a chat still shows, all of it as ONE root-less group per workspace.
  */
 export function buildRailGroups(p: Project, isPinned: (windowIndex: number) => boolean, ctx: RailContext = {}): RailGroup[] {
   const roots = projectTreeRoots(p);
@@ -105,14 +108,27 @@ export function buildRailGroups(p: Project, isPinned: (windowIndex: number) => b
   const drawn = (n: SessionTreeNode) => (isRootRole(n.role) ? !isHiddenEmptyChat(n, now, isOpen(n)) : isOpen(n));
 
   const groups: RailGroup[] = [];
+  let loose: RailGroup | null = null;
   for (const r of all) {
     const pinnedRoot = r.kind === "window" && r.windowIndex != null && isPinned(r.windowIndex);
     const desc = flattenDescendants(r);
     const rootDrawn = drawn(r);
     const kids = desc.filter(drawn);
     const agentWork = desc.filter((n) => !isRootRole(n.role) && n.live === true);
-    // Live work started by something that has no row (a non-chat root nobody holds): it still shows, in a group of its own.
-    if (!isRootRole(r.role) && !rootDrawn && r.live === true) agentWork.unshift(r);
+    // Live work started by something that has no row (a non-chat root nobody holds — the box places the tracker's work under the project's
+    // led chat, so what is left has no chat to sit under): it still shows, but all of a workspace's such work is ONE "Agent work" line, never
+    // one line per item.
+    if (!isRootRole(r.role) && !rootDrawn && r.live === true) {
+      agentWork.unshift(r);
+      if (kids.length === 0) {
+        if (!loose) {
+          loose = { key: LOOSE_WORK_KEY, root: null, kids: [], agentWork: [] };
+          groups.push(loose);
+        }
+        loose.agentWork.push(...agentWork);
+        continue;
+      }
+    }
     groups.push({ key: r.key, root: pinnedRoot || !rootDrawn ? null : r, kids, agentWork });
   }
   return groups.filter((g) => g.root !== null || g.kids.length > 0 || g.agentWork.length > 0);

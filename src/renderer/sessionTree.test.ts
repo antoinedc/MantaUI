@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { buildRailGroups, flattenDescendants, projectTreeRoots, virtualRowStatus, windowRowStatus, windowsInRailOrder } from "./sessionTree";
+import { LOOSE_WORK_KEY, buildRailGroups, flattenDescendants, projectTreeRoots, virtualRowStatus, windowRowStatus, windowsInRailOrder } from "./sessionTree";
 import { flatSessions } from "./store";
 import type { Project, SessionTreeNode, TmuxWindow } from "../shared/types";
 
@@ -230,6 +230,26 @@ describe("buildRailGroups — roles (consolidated work, phase 1)", () => {
     const g = buildRailGroups(p, none, { now: NOW });
     expect(g.map((x) => x.root?.windowIndex ?? null)).toEqual([0, null]);
     expect(g[1].agentWork.map((n) => n.windowIndex)).toEqual([1, 2]);
+  });
+
+  it("all of a workspace's root-less live work is ONE Agent work line, never one per item; ended ones are not counted", () => {
+    const p = project(wins(6), [
+      role(wn(0), "chat"),
+      role(wn(1), "job", { live: true }),
+      role(wn(2, [role(wn(3), "subagent", { live: true })]), "job", { live: true }),
+      role(wn(4), "job", { live: false }),
+      role(wn(5), "routineRun", { live: true }),
+    ]);
+    const g = buildRailGroups(p, none, { now: NOW });
+    expect(g.map((x) => [x.key, x.root?.windowIndex ?? null])).toEqual([["w0", 0], [LOOSE_WORK_KEY, null]]);
+    expect(g[1].agentWork.map((n) => n.windowIndex)).toEqual([1, 2, 3, 5]);
+    expect(g[1].kids).toEqual([]);
+  });
+
+  it("work the box nested under the project's chat stays that chat's line, and a workspace with such a chat and loose work has both", () => {
+    const p = project(wins(4), [role(wn(0, [role(wn(1), "job", { live: true })]), "chat"), role(wn(2), "job", { live: true }), role(wn(3), "job", { live: true })]);
+    const g = buildRailGroups(p, none, { now: NOW });
+    expect(g.map((x) => [x.root?.windowIndex ?? null, x.agentWork.map((n) => n.windowIndex)])).toEqual([[0, [1]], [null, [2, 3]]]);
   });
 
   it("empty chat: a brand-new one shows; one older than an hour that is not open does not; the open one always does", () => {

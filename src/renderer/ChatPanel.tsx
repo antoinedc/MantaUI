@@ -51,8 +51,8 @@ import {
   type ContextBreakdown,
   type PendingScrollWin,
   scrollElementToTail,
-  MANTA_BUILTIN_COMMANDS,
   MANTA_BUILTIN_NAMES,
+  offeredBuiltinCommands,
   progressAttentionKind,
   titleCase,
   providersFromExcludedKeys,
@@ -164,10 +164,10 @@ import type { PendingVoiceNote } from "./VoiceNote";
 // MANTA_BUILTIN_NAMES), shared with useTypeahead so execution and completion
 // never diverge.
 
-function buildHelpText(): string {
+function buildHelpText(canStartNew: boolean): string {
   const lines = [
     "Slash commands (manta-local):",
-    ...MANTA_BUILTIN_COMMANDS.map((c) => `  /${c.name.padEnd(8)} — ${c.description}`),
+    ...offeredBuiltinCommands(canStartNew).map((c) => `  /${c.name.padEnd(8)} — ${c.description}`),
     "",
     "Shortcuts:",
     "  ⏎               send",
@@ -282,6 +282,9 @@ export function ChatPanel({
   const agentChat = useAgentConversation(sessionId, tmuxSession, cwd);
   const { agents: agentList } = usePackageAgents();
   const agentModelId = agentChat ? agentList?.find((a) => a.slug === agentChat.slug)?.model : null;
+  // Only the lead (Manta) can start a new conversation of its own; a specialist's existing ones stay readable and nothing here starts another
+  // (the box refuses it too).
+  const canStartNew = !agentChat || agentList?.find((a) => a.slug === agentChat.slug)?.role === "lead";
   const agentDefaultModel = useMemo(() => agentModelSelection(agentModelId), [agentModelId]);
   const hasExplorer = tmuxSession != null && windowIndex != null && !readOnlyView && !routineRun && !agentChat && !!cwd;
   const explorerOwner = useMemo<ExplorerOwner | null>(
@@ -579,6 +582,7 @@ export function ChatPanel({
       ? `${titleCase(routingPreset)}${routingEco >= 1 ? " · eco" : ""}`
       : undefined,
     configDefaultModel: agentDefaultModel ?? configDefaultModel,
+    canStartNew,
   });
   // Destructure the pieces ChatPanel's own send path + wiring read. The
   // composer-input state now lives in the controller; these aliases keep the
@@ -1953,7 +1957,7 @@ export function ChatPanel({
         } else if (cmdName === "compact") {
           await compactSessionRef.current();
         } else if (cmdName === "help") {
-          setSystemNotice(buildHelpText());
+          setSystemNotice(buildHelpText(canStartNew));
         } else if (cmdName === "handoff") {
           // Always lands a ready card, whatever the mode (spec §4.1); the hook
           // reports a failure through the send-error card.
@@ -2161,7 +2165,7 @@ export function ChatPanel({
     // (clear/fork/compact) are read via their ref mirror below (declared after
     // submit in this file — the established commandsRef pattern) so submit
     // always sees their current value without them re-rotating this callback.
-  }, [input, running, sessionId, cwd, modelOverride, attachments, agentMentions, tmuxSession, windowIndex, plan, autoActive, models, applyRouted, sendWhileBusy, sendBackgroundCommand, unsupportedAttachmentsMessage]);
+  }, [input, running, sessionId, cwd, modelOverride, attachments, agentMentions, tmuxSession, windowIndex, plan, autoActive, models, applyRouted, sendWhileBusy, sendBackgroundCommand, unsupportedAttachmentsMessage, canStartNew]);
 
   // Always-current ref to submit — lets the queued-message effect call the
   // latest version without adding submit to the effect's dependency array
@@ -2377,7 +2381,7 @@ export function ChatPanel({
     async (seedText?: string) => {
       if (!tmuxSession) return;
       if (agentChat) {
-        setSendError(`A conversation with ${agentChat.name} can't be forked. Use New conversation to start another.`);
+        setSendError(canStartNew ? `A conversation with ${agentChat.name} can't be forked. Use New conversation to start another.` : `A conversation with ${agentChat.name} can't be forked.`);
         return;
       }
       setSendError(null);
@@ -2408,7 +2412,7 @@ export function ChatPanel({
         setSendError(String((e as Error)?.message ?? e));
       }
     },
-    [agentChat, sessionId, tmuxSession, windowIndex, cwd, refresh, activateWindow],
+    [agentChat, canStartNew, sessionId, tmuxSession, windowIndex, cwd, refresh, activateWindow],
   );
 
   const compactSession = useCallback(async () => {
@@ -2427,8 +2431,13 @@ export function ChatPanel({
   // opencodeClearSession swaps in a new session id; the model override is
   // carried forward so the user doesn't re-pick after every clear.
   const clearSession = useCallback(async () => {
+    if (agentChat && !canStartNew) {
+      // A specialist's conversation: nothing starts another (the box refuses it too). A typed /clear says so instead of doing nothing.
+      setSendError(`${agentChat.name} has no new conversations: ask Manta in a project chat`);
+      return;
+    }
     if (agentChat) {
-      // An agent's conversation: "New conversation" — a new session for the AGENT (its own key, its home) through its own channel; the
+      // The lead's conversation: "New conversation" — a new session for the AGENT (its own key, its home) through its own channel; the
       // generic clear makes a session with no agent. This window carries the new one; the old stays listed and nothing is refused.
       // What the agent learned and each project's notes are untouched.
       setSendError(null);
@@ -2468,7 +2477,7 @@ export function ChatPanel({
     } catch (e) {
       setSendError(String((e as Error)?.message ?? e));
     }
-  }, [agentChat, sessionId, tmuxSession, windowIndex, cwd, planOn, refresh, sessionChoice]);
+  }, [agentChat, canStartNew, sessionId, tmuxSession, windowIndex, cwd, planOn, refresh, sessionChoice]);
 
   // Current-value ref mirrors for `submit` — declared AFTER submit in this file
   // (the established commandsRef pattern), so submit reads these instead of
@@ -3677,7 +3686,7 @@ export function ChatPanel({
         breadcrumb={projectName ? { project: projectName, window: winName } : null}
         agentConversation={
           agentChat
-            ? { name: agentChat.name, onOpenProfile: () => window.dispatchEvent(new CustomEvent("manta-open-agent-profile", { detail: { slug: agentChat.slug } })), earlierParts, partsProblem, onRetryParts: () => void agentConversations.reload() }
+            ? { name: agentChat.name, onOpenProfile: () => window.dispatchEvent(new CustomEvent("manta-open-agent-profile", { detail: { slug: agentChat.slug } })), ...(canStartNew ? { onNew: () => void clearSession() } : {}), earlierParts, partsProblem, onRetryParts: () => void agentConversations.reload() }
             : undefined
         }
         mode={mode}

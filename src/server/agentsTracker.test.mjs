@@ -428,6 +428,25 @@ test("Manta is asked in a chat of the SAME project that it leads; with none open
   assert.equal(f.world.prompts.length, 1, "nothing was posted into the other project's chat");
 }));
 
+test("ledChatsByProject: the same chat the tracker posts a project's question into (newest led chat whose folder belongs to the project), for several projects in one pass; a project with none is left out", () => run(async (f) => {
+  const other = join(f.base, "projects", "atlas");
+  const at = (sid, dir, updated) => { f.world.sessions[sid] = { id: sid, directory: dir, time: { created: 1, updated } }; };
+  at("ses_ronda_old", f.folders[RONDA], 5_000);
+  at("ses_ronda_new", f.folders[RONDA], 8_000);
+  at("ses_atlas", other, 9_000);
+  f.world.tmuxProjects.push({ tmuxSession: "ws", defaultCwd: f.folders[RONDA], windows: [
+    { index: 1, opencodeSessionId: "ses_ronda_old", paneCurrentPath: f.folders[RONDA] },
+    { index: 2, opencodeSessionId: "ses_ronda_new", paneCurrentPath: f.folders[RONDA] },
+    { index: 3, opencodeSessionId: "ses_atlas", paneCurrentPath: other },
+  ] });
+  const found = await f.engine.ledChatsByProject([RONDA, "no-chat-here-0123456789"]);
+  assert.deepEqual(found, { [RONDA]: "ses_ronda_new" }, "ronda's most recently active chat; atlas was not asked about");
+  assert.deepEqual(await f.engine.ledChatsByProject([]), {});
+  // the very chat a question to Manta is posted into
+  assert.deepEqual(await f.host.postToManta({ project: RONDA, messageId: "msg_q1", text: "x" }), { ok: true });
+  assert.equal(f.world.prompts.at(-1).sessionId, found[RONDA]);
+}));
+
 test("a continued handoff that names an item links it, like a new one; a tracker that is down never stops either", async () => {
   const links = [];
   await run(async (f) => {

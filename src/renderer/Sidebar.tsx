@@ -42,6 +42,10 @@ import { Pill } from "./Pill";
 import { AgentsSection } from "./AgentsSection";
 import type { AgentsView } from "./agents/agentsView";
 import { dotFor } from "./rowStatus";
+import { newConversation, openConversation } from "./agents/conversationActions";
+import { useAgentConversations } from "./agents/useAgentConversations";
+import { useConversationStatus } from "./agents/useConversationStatus";
+import { conversationOfSession } from "./agentConversations";
 import { AgentWorkLine, type AgentWorkItem } from "./AgentWork";
 import { AGENTS_TMUX_SESSION } from "./agentDispatch";
 import { shouldShowStoppedMarker, unarmedStoppedCount } from "./usageResume";
@@ -177,6 +181,28 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
 
   const showNotice = (msg: string) => {
     pushAppToast({ tone: "info", message: msg });
+  };
+
+  // The lead's conversations (Manta's chats outside any project, listed under its row in the Agents section; the rail hides the agents'
+  // workspace). The read refreshes when the agents' windows change (a conversation opened, started, handed off or deleted) as well as on the
+  // box's hints and a slow poll; a press reports both outcomes (a window opens, or a toast says why not).
+  const agentWindows = projects.find((p) => p.tmuxSession === AGENTS_TMUX_SESSION)?.windows;
+  const conversationsRead = useAgentConversations();
+  const conversationStatus = useConversationStatus();
+  const [busyAgent, setBusyAgent] = useState<string | null>(null);
+  const activeAgentWindow = activeProjectName === AGENTS_TMUX_SESSION ? agentWindows?.find((w) => w.index === activeWindowByProject[AGENTS_TMUX_SESSION]) : undefined;
+  const selectedConversationId = conversationOfSession(conversationsRead.data, activeAgentWindow?.opencodeSessionId)?.id ?? null;
+  const runConversationAction = async (slug: string, what: string, fn: () => Promise<unknown>) => {
+    if (busyAgent) return;
+    setBusyAgent(slug);
+    try {
+      await fn();
+      void conversationsRead.reload();
+    } catch (e) {
+      showError(new Error(`Couldn't ${what}: ${e instanceof Error ? e.message : String(e)}`));
+    } finally {
+      setBusyAgent(null);
+    }
   };
 
   const [collapsed, setCollapsed] = useState<Set<string>>(loadCollapsed);
@@ -861,7 +887,25 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
             )}
           </button>
         </div>
-        <AgentsSection view={agentsView} needs={needsBadge} fleetCount={fleetCount} onOpenView={onOpenAgents} />
+        <AgentsSection
+          view={agentsView}
+          needs={needsBadge}
+          fleetCount={fleetCount}
+          onOpenView={onOpenAgents}
+          // an older box can't list conversations: Manta's row opens its profile, as every agent row does
+          conversations={
+            conversationsRead.unsupported
+              ? undefined
+              : {
+                  list: conversationsRead.data,
+                  statusOf: conversationStatus,
+                  selectedId: selectedConversationId,
+                  busySlug: busyAgent,
+                  onOpen: (slug, sessionId) => void runConversationAction(slug, "open that conversation", () => openConversation(slug, sessionId)),
+                  onNew: (slug) => void runConversationAction(slug, "start a new conversation", () => newConversation(slug)),
+                }
+          }
+        />
         <RailCreateRow label="New workspace" shortcut={`${MOD_KEY}N`} onClick={onNewProject} />
         {/* New-session drafts whose mode is "new-project" live directly beneath
             the New workspace row that created them — they belong to no project.
