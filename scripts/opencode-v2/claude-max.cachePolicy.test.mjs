@@ -28,20 +28,11 @@ after(async () => {
 });
 
 const eph = (ttl) => (ttl === undefined ? { type: "ephemeral" } : { type: "ephemeral", ttl });
-/** The block-level cache_control values of a parsed body, in document order. */
+/** The block-level cache_control values of a parsed body (tools, system, message blocks, tool_result contents). */
 const breakpoints = (p) => {
-  const out = [];
-  const walk = (x) => {
-    if (Array.isArray(x)) return x.forEach(walk);
-    if (x && typeof x === "object") {
-      if (x.cache_control) out.push(x.cache_control);
-      // (a tool_use's input is user data, never request shape)
-      for (const [k, v] of Object.entries(x)) if (k !== "cache_control" && !(x.type === "tool_use" && k === "input")) walk(v);
-    }
-  };
-  const { cache_control: _top, ...rest } = p;
-  walk(rest);
-  return out;
+  const messageBlocks = (p.messages ?? []).flatMap((m) => (Array.isArray(m.content) ? m.content : []));
+  const nested = messageBlocks.filter((b) => b.type === "tool_result").flatMap((b) => b.content ?? []);
+  return [...(p.tools ?? []), ...(p.system ?? []), ...messageBlocks, ...nested].map((b) => b.cache_control).filter(Boolean);
 };
 /** What OpenCode builds for a tool-bearing turn on V2: four block-level breakpoints, no ttl, no top-level cache_control. */
 const opencodeBody = () => ({
