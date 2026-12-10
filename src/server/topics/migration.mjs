@@ -118,6 +118,7 @@ export function createTopicPlanner(d) {
     const present = [...ids].filter((id) => sessions[id]);
     const out = { runId, now: t, projectCache: new Map(), homes, windows, jobs, jobByChild, jobChildren, routineSessions, routineRuns: runs, requests, sessions, present, totals: facts.totals, scheduled: scheduledTexts(sched) };
     out.units = await discover(out);
+    out.unitKindOf = new Map(out.units.flatMap((u) => u.sessions.map((x) => [x, u.kind])));
     return out;
   }
 
@@ -334,6 +335,10 @@ export function createTopicPlanner(d) {
     }
     const base = { ...stub(u, at ? "attached" : "unattached", null), parent, jobId: job?.id ?? null, jobProject: jobProjectOf(job) };
     if (at) return saved({ ...base, topicId: at.topicId, topicProject: at.project, via });
+    // work started from a routine run belongs to its routine; work started by a Manta-internal conversation (the tracker's own) has no message of a person behind it
+    const starterKind = parent ? c.unitKindOf.get(parent) : null;
+    if (starterKind === "routineRun") return saved(stub(u, "staysWithRoutine", "work of a routine run: it stays with its routine"));
+    if (starterKind === "internal") return saved({ ...base, reason: "started by one of Manta's own conversations (the tracker's), with no message of a person behind it" });
     const why = index.unattached.get(sid) ?? (parent ? (index.unitOfSession.get(parent) ? `its starter's conversation was not sorted (${index.unitOfSession.get(parent)})` : "its starter is not a conversation that gets sorted") : "no record of what started it");
     return saved({ ...base, reason: why });
   }

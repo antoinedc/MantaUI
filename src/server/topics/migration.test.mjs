@@ -77,6 +77,26 @@ test("every kind of conversation gets exactly one disposition, and a handoff cha
   }
 });
 
+test("work started from a routine run stays with its routine; work started by one of Manta's own conversations says so", async () => {
+  const w = await makeWorld({
+    projects: PROJECTS,
+    sessions: [sess("ses_routine", ENVIE, { title: "Daily pulse" }), sess("ses_sub", ENVIE, { parentId: "ses_routine" }), sess("ses_tracker", ENVIE, { title: "Tracker", agent: "title" }), sess("ses_tjob", ENVIE)],
+    messages: [user("ses_routine", "r1", T(1), "routine prompt"), user("ses_sub", "s1", T(1), "sub"), user("ses_tracker", "t1", T(1), "tracker"), user("ses_tjob", "j1", T(1), "job")],
+    routineRuns: [{ id: "run1", sessionID: "ses_routine", queuedAt: T(1), startedAt: T(1) }],
+    jobs: [{ id: "tj", childSessionID: "ses_tjob", parentSessionID: "ses_tracker", status: "done", createdAt: T(1), finishedAt: T(1) + 5, project: { slug: "envie" } }],
+  });
+  try {
+    const id = (await w.run()).run.runId;
+    assert.equal(w.unit(id, "ses_sub").disposition, "staysWithRoutine");
+    assert.match(w.unit(id, "ses_sub").reason, /routine/);
+    const j = w.unit(id, "ses_tjob");
+    assert.equal(j.disposition, "unattached");
+    assert.match(j.reason, /tracker/);
+  } finally {
+    w.done();
+  }
+});
+
 test("a job is attached to the topic of the message that launched it: the request record first, else its starter and start time", async () => {
   const w = await makeWorld({
     projects: PROJECTS,
