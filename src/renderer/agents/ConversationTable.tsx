@@ -1,13 +1,12 @@
-// The aligned list of conversations (docs/screens/agents/conversations-combined-v2.html `.ctable`): the profile's Conversations tab and
-// the Conversations page draw the same rows. Columns: [agent ·] conversation (title and its last line) · workspace · [status ·] updated.
+// The aligned list of one agent's conversations (docs/screens/agents/conversations-combined-v2.html `.ctable`), drawn by the profile's
+// Conversations tab. Columns: status dot · conversation (title and its last line) · workspace · updated.
 // The workspace is its OWN column and shows the project's display name (never a folder), "No project" when no task started here.
 // A real table (`table-layout: fixed`, one-line cells that truncate with an ellipsis; the full text is the cell's title) — the
 // `responsive-table` and `single-line-overflow` guides. Opening is the title button (keyboard and screen readers); a click anywhere
 // on the row does the same.
 
 import type { AgentConversation } from "../../shared/types";
-import { AgentBadge } from "../AgentBadge";
-import { conversationState, conversationTitle, projectColumn, STATE_WORD } from "../agentConversations";
+import { conversationState, conversationTitle, projectColumn } from "../agentConversations";
 import { formatAge } from "../chatUtils";
 import { dotFor } from "../rowStatus";
 import { SessionDot } from "../SessionRow";
@@ -30,67 +29,40 @@ const stateDot = (status: WindowStatusUI | undefined) => {
 
 export function ConversationTable({
   rows,
-  agents,
-  withAgent,
+  agent,
   statusOf,
   now,
   onOpen,
   caption,
 }: {
   rows: ReadonlyArray<AgentConversation>;
-  agents: ReadonlyArray<ConversationAgent>;
-  /** The page lists every agent's conversations (an Agent column + a Status word); the profile tab lists one agent's (a dot column). */
-  withAgent: boolean;
+  agent: ConversationAgent;
   statusOf: (conversationId: string) => WindowStatusUI | undefined;
   now: number;
   onOpen: (c: AgentConversation) => void;
   /** The table's accessible name. */
   caption: string;
 }) {
-  const agentOf = (slug: string): ConversationAgent => agents.find((a) => a.slug === slug) ?? { slug, name: slug, color: null };
   return (
     <table className="w-full table-fixed border-collapse text-label" data-testid="conversation-table">
       <caption className="sr-only">{caption}</caption>
       <colgroup>
-        {withAgent ? (
-          <>
-            <col style={{ width: 170 }} />
-            <col />
-            <col style={{ width: 170 }} />
-            <col style={{ width: 130 }} />
-            <col style={{ width: 72 }} />
-          </>
-        ) : (
-          <>
-            <col style={{ width: 28 }} />
-            <col />
-            <col style={{ width: 170 }} />
-            <col style={{ width: 72 }} />
-          </>
-        )}
+        <col style={{ width: 28 }} />
+        <col />
+        <col style={{ width: 170 }} />
+        <col style={{ width: 72 }} />
       </colgroup>
       <thead>
         <tr>
-          {withAgent ? (
-            <th scope="col" className={TH}>
-              Agent
-            </th>
-          ) : (
-            <th scope="col" className={TH}>
-              <span className="sr-only">Status</span>
-            </th>
-          )}
+          <th scope="col" className={TH}>
+            <span className="sr-only">Status</span>
+          </th>
           <th scope="col" className={TH}>
             Conversation
           </th>
           <th scope="col" className={TH}>
             Workspace
           </th>
-          {withAgent && (
-            <th scope="col" className={TH}>
-              Status
-            </th>
-          )}
           <th scope="col" className={`${TH} text-right`}>
             Updated
           </th>
@@ -98,10 +70,9 @@ export function ConversationTable({
       </thead>
       <tbody>
         {rows.map((c) => {
-          const a = agentOf(c.slug);
           const status = statusOf(c.id);
           const state = conversationState(status);
-          const title = conversationTitle(c, a.name);
+          const title = conversationTitle(c, agent.name);
           const ws = projectColumn(c.projects);
           return (
             <tr
@@ -112,16 +83,7 @@ export function ConversationTable({
               onClick={() => onOpen(c)}
               className="cursor-pointer hover:bg-fill-hover"
             >
-              {withAgent ? (
-                <td className={TD}>
-                  <span className="flex items-center gap-2 font-medium text-text-muted">
-                    <AgentBadge size="sm" agent={a} />
-                    <span className="truncate">{a.name}</span>
-                  </span>
-                </td>
-              ) : (
-                <td className={TD}>{stateDot(status)}</td>
-              )}
+              <td className={TD}>{stateDot(status)}</td>
               <td className={`${TD} overflow-hidden`}>
                 <button
                   type="button"
@@ -148,14 +110,6 @@ export function ConversationTable({
               <td className={`${TD} truncate ${ws.muted ? "text-text-quiet" : "text-text-muted"}`} title={ws.title}>
                 {ws.text}
               </td>
-              {withAgent && (
-                <td className={TD}>
-                  <span className="flex items-center gap-2 text-text-muted">
-                    {stateDot(status)}
-                    {STATE_WORD[state]}
-                  </span>
-                </td>
-              )}
               <td className={`${TD} text-right font-mono text-meta tabular-nums text-text-faint`}>{c.updatedAt != null ? formatAge(now - c.updatedAt) : ""}</td>
             </tr>
           );

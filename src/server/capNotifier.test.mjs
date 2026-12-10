@@ -90,3 +90,11 @@ test("notifyCapSession would have produced /session/undefined before the fix", a
   // bug-shape the bridge exists to prevent.
   assert.match(captured.url, /\/session\/undefined\/prompt$/);
 });
+
+test("notifyCapSession labels the delivery: origin plugin, source reference = the capability job id", async () => {
+  const delivered = [];
+  await notifyCapSession({ sessionID: "ses_abc", text: "done", jobId: "cap_7" }, { deliver: async (a) => { delivered.push(a); } });
+  assert.deepEqual(delivered, [{ sessionId: "ses_abc", text: "done", origin: "plugin", sourceRef: "cap_7" }]);
+  await notifyCapSession({ sessionID: "ses_abc", text: "done" }, { deliver: async (a) => { delivered.push(a); } });
+  assert.deepEqual(delivered[1], { sessionId: "ses_abc", text: "done", origin: "plugin" }, "no reference when the caller has no job id");
+});

@@ -137,6 +137,8 @@ export type ComposerControllerConfig = {
   // from. Supplied by the host (it reads the store) so the hook does not add a
   // second store subscription for it.
   configDefaultModel: ModelSelection | null;
+  // False in a specialist agent's conversation: no /clear in the slash list (the box gives a specialist no new conversation).
+  canStartNew?: boolean;
 };
 
 // Everything the controller owns and the host's own send path reads. Returned
@@ -281,6 +283,7 @@ export function useComposerController(config: ComposerControllerConfig): Compose
     presetLabel,
     configDefaultModel,
     refreshing,
+    canStartNew = true,
   } = config;
 
   // ---- Trust toggle (a single global config value) ----
@@ -497,6 +500,7 @@ export function useComposerController(config: ComposerControllerConfig): Compose
     currentModelName,
     agentMentions,
     setAgentMentions,
+    canStartNew,
   });
 
   // ===== Voice (press-and-hold dictation / recorder-composer) =====

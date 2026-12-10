@@ -1,5 +1,5 @@
 import type { Capabilities, RequestRead, RequestRow } from "./contracts";
-export const cap: Capabilities = { v: 1, supported: true, enabled: true, features: { answers: true, work: true }, viewer: { supported: true, reason: null } };
+export const cap: Capabilities = { v: 1, supported: true, enabled: true, features: { answers: true, work: true } };
 export const mockup: RequestRow = {
   request: { projectSlug: "fixture", requestId: "req_mockup" }, recordRevision: 1, requestRevision: 1, title: "Table mockup",
   source: { sessionId: "ses_chat", span: { userMessageId: "msg_ask", start: 0, end: 4, quote: "Make" }, createdAt: 1800000000000 },

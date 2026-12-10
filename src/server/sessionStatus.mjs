@@ -27,6 +27,9 @@
 import { completionOwnerOf, ownerByDirectory as delegateOwnerByDirectory } from "./delegate.mjs";
 import { isMarkedInternal } from "./internalSessionMarker.mjs";
 import { displayTitle } from "./jobTitle.mjs";
+import { isAgentHomeDir, sessionRole } from "../shared/sessionRail.mjs";
+
+export { sessionRole };
 
 /** A windowless session that just ended its turn stays a row this long (spec §2). */
 export const LINGER_MS = 30_000;
@@ -208,7 +211,12 @@ const nestingSignature = (projects) =>
     .join("|");
 
 /** What a client renders: the old nesting AND the tree (structure, titles, job status). A change re-reads the list. */
-const treeSignature = (projects) => `${nestingSignature(projects)}§${JSON.stringify((projects ?? []).map((p) => p.tree ?? null))}`;
+// `live` on a chat or terminal row flips with every turn and is read by nobody (the client counts live work BENEATH a chat), so it
+// is left out: a turn starting must not re-send the whole session list.
+function treeReplacer(key, value) {
+  return key === "live" && (this.role === "chat" || this.role === "terminal") ? undefined : value;
+}
+const treeSignature = (projects) => `${nestingSignature(projects)}§${JSON.stringify((projects ?? []).map((p) => p.tree ?? null), treeReplacer)}`;
 
 const jobsSignature = (list) =>
   (list ?? [])
@@ -260,6 +268,13 @@ const CYCLE = Symbol("cycle");
 const isTerminalStatus = (j) => j?.status === "done" || j?.status === "failed" || j?.status === "stopped";
 /** A job whose child still has a place in the tree: running/paused, or finished with its result not yet delivered. */
 const isLiveJob = (j) => !isTerminalStatus(j) || j?.completionDelivery === "pending" || j?.launchState === "uncertain";
+
+const ROLE_FACTS_TTL_MS = 60_000; // how long the routine-run / agent-home lists are trusted before a background re-read
+const EMPTY_RECHECK_MS = 60_000; // an "empty" answer is re-read after this (a first message may have arrived); "not empty" is final
+const EMPTY_FAIL_BACKOFF_MS = 30_000;
+const EMPTY_BATCH = 100;
+const LED_CHAT_TTL_MS = 60_000; // a project's led chat is re-read at most this often
+
 const boundMap = (m, cap) => {
   while (m.size > cap) m.delete(m.keys().next().value);
 };
@@ -292,6 +307,15 @@ const boundMap = (m, cap) => {
  * @param {(a: {project: string, windowIndex: number, sessionId: string}) => Promise<{closed: boolean}>} [d.closeViewWindow]
  *   closes one viewer window (`@manta-owner=view`) whose session has been finished for LINGER_MS; it re-checks the window and
  *   the session under the session's resource lock. Absent → viewer windows are never closed by the box.
+ * @param {() => Promise<Iterable<string>>} [d.loadRoutineRunSessions]  the session ids routine runs name (a session's role)
+ * @param {() => Promise<{roots: string[], leads: string[]}|null>} [d.loadAgentHomes]  the folders that hold agents' homes (`<root>/<slug>/home`:
+ *   the agents folder and the retired ones) and the lead's slug(s): a session in a non-lead home is an agent conversation, never a chat row.
+ *   `null` = not ready yet (asked again on the next pass)
+ * @param {(projects: string[]) => Promise<Record<string, string>|null>} [d.loadLedChats]  for these registry projects (slugs), the chat Manta
+ *   leads that the tracker posts its questions into (its most recently active one): `{ [slug]: sessionId }`, a project with none left out. Work
+ *   started by a hidden session (the tracker's) hangs under that chat. Read in the background, never per pass; `null` = not ready yet
+ * @param {(ids: string[]) => Promise<Record<string, {empty: boolean, createdAt: number|null}>>} [d.sessionEmptiness]  which of these
+ *   sessions hold no message at all, read in the db worker (never on the main thread)
  * @param {() => number} [d.now]
  */
 export function createSessionStatus(d) {
@@ -330,6 +354,17 @@ export function createSessionStatus(d) {
   let background = Promise.resolve();
   let jobs = [];
   let stopped = new Set();
+  // ---- the facts a session's role is decided from, besides the job records (loaded in the background) ----
+  let routineSessions = new Set();
+  let agentHomes = { roots: [], leads: [] };
+  let roleFactsAt = -Infinity;
+  let roleFactsLoading = false;
+  const ledChats = new Map(); // registry project slug -> the led chat's session id (the tracker's posting rule), or null for none
+  const ledAt = new Map(); // slug -> when it was last read
+  let ledLoading = false;
+  const emptyInfo = new Map(); // sid -> { empty, createdAt, at }
+  let emptyLoading = false;
+  let emptyFailedAt = -Infinity;
   const lastEmitted = new Map(); // sid -> JSON of the last payload sent
   let tickScheduled = false;
   let attempt = 0;
@@ -489,7 +524,9 @@ export function createSessionStatus(d) {
     const liveChildren = new Set();
     const recordChildren = new Set(); // every non-superseded record's child: a delegate record proves a background (not inline) child
     const jobByChild = new Map(); // child -> the record shown on its row (last non-superseded one, as annotateJobs does)
+    const allChildren = new Set(); // every record's child, superseded ones included (a session's role)
     for (const j of jobs) {
+      if (j?.childSessionID) allChildren.add(j.childSessionID);
       if (!j?.childSessionID || j.supersededBy) continue;
       annotated.add(j.childSessionID);
       recordChildren.add(j.childSessionID);
@@ -497,7 +534,7 @@ export function createSessionStatus(d) {
       if (isLiveJob(j)) liveChildren.add(j.childSessionID);
       if (completionOwnerOf(j) !== "opencode" && j.parentSessionID && j.parentSessionID !== j.childSessionID) ruleOne.set(j.childSessionID, j.parentSessionID);
     }
-    return { annotated, ruleOne, liveChildren, recordChildren, jobByChild };
+    return { annotated, ruleOne, liveChildren, recordChildren, jobByChild, allChildren };
   }
 
   /** The explicit link entry of a session, defended against a throwing store. */
@@ -852,6 +889,14 @@ export function createSessionStatus(d) {
     let placed = new Map();
     const unknown = new Set();
     const parentKeys = new Map();
+    const needLed = new Set(); // registry projects with work a hidden session started: their led chat is read in the background
+    const orphanNested = new Set(); // sessions nested under a led chat for that reason (they need no workspace of their own to nest)
+    /** The registry project a job's record names (`{slug, name}` or the slug itself), or null. */
+    const projectSlugOf = (N) => {
+      const pr = recordFor(N)?.project;
+      const slug = typeof pr === "string" ? pr : pr?.slug;
+      return typeof slug === "string" && slug ? slug : null;
+    };
     const authProjects = (N) => {
       const s = new Set();
       for (const w of N.windows) if (projectByName.has(w.project)) s.add(w.project);
@@ -900,6 +945,20 @@ export function createSessionStatus(d) {
             }
           }
         }
+        // Work a hidden session started (the tracker's own conversation) has no chat of its own above it: it hangs under the chat Manta leads in
+        // its project, the one the tracker posts into. With no such chat row it stays a root and the client folds it into one "Agent work" line.
+        if (!parent && walk.end !== "cycle" && d.loadLedChats && walk.path.length > 0) {
+          const slug = projectSlugOf(N);
+          if (slug && gateOf(walk.path[0], graph, need) === "excluded") {
+            needLed.add(slug);
+            const led = ledChats.get(slug);
+            const ln = led ? graph.canon(led) : null;
+            if (ln && ln !== sid && shown.has(ln) && !dropped.has(ln) && !graph.walkUp(ln).path.includes(sid)) {
+              parent = ln;
+              orphanNested.add(sid);
+            }
+          }
+        }
         let certain = true;
         if (!parent && walk.end === "unknown") {
           certain = false;
@@ -940,7 +999,7 @@ export function createSessionStatus(d) {
           const r = resolve(P);
           if (r) {
             const a = authProjects(N);
-            if (a.size === 0 || a.has(r.project)) res = { root: r.root, project: r.project, parent: P };
+            if (a.size === 0 || a.has(r.project) || orphanNested.has(sid)) res = { root: r.root, project: r.project, parent: P };
           }
         }
         if (!res) {
@@ -1019,7 +1078,153 @@ export function createSessionStatus(d) {
       list.sort((a, b) => a.group - b.group || a.order - b.order);
       trees.set(p.tmuxSession, list.map((x) => x.node));
     }
-    return { trees, statusNodes, placeIdx, need, parentKeys, unknown };
+    return { trees, statusNodes, placeIdx, need, parentKeys, unknown, needLed };
+  }
+
+  // ---- session roles (consolidated work, phase 1) ----------------------------------------------------------------
+  //
+  // Every row the box sends carries `role` (what the session is, `sessionRole`), `live` (work is running / paused /
+  // waiting on an answer / a job's result not yet delivered) and, for a chat root with no message at all, `empty` + `createdAt`.
+  // The sidebar decides what to draw from these; nothing client-side guesses. Nothing here does I/O: the facts that are not
+  // already held (routine runs, agent homes, which sessions are empty) are read in the background and the tree recomputed.
+
+  /** Decorate every row of every tree, in place (the rows are built fresh on every pass). Returns the chat roots whose emptiness is unknown or stale. */
+  function decorateTrees(trees, graph) {
+    const t = now();
+    const asks = pendingAskIds();
+    const needEmpty = new Set();
+    const visit = (n, isRoot) => {
+      const sid = n.sessionId;
+      const members = sid ? graph.chainInfo(sid).members : [];
+      let parentID = null;
+      let routineRun = false;
+      let directory = null;
+      for (const m of members) {
+        parentID ??= parentOf.get(m) ?? null;
+        const inf = info.get(m);
+        if (routineSessions.has(m) || inf?.routineId) routineRun = true;
+        directory ??= inf?.directory ?? null;
+      }
+      n.role = sessionRole({
+        sessionId: sid,
+        jobRecord: members.some((m) => graph.rec.allChildren.has(m)),
+        parentID,
+        routineRun,
+        agentHome: isAgentHomeDir(directory, agentHomes),
+      });
+      n.live =
+        members.some((m) => running.has(m) || asks.has(m)) ||
+        members.some((m) => {
+          const j = graph.rec.jobByChild.get(m);
+          return j ? isLiveJob(j) : false;
+        });
+      if (isRoot && n.role === "chat" && sid && d.sessionEmptiness) {
+        const e = emptyInfo.get(sid);
+        if (e) {
+          if (e.createdAt != null) n.createdAt = e.createdAt;
+          if (e.empty) n.empty = true;
+        }
+        if (!e || ((e.empty || e.absent) && t - e.at >= EMPTY_RECHECK_MS)) needEmpty.add(sid);
+      }
+      for (const c of n.children) visit(c, false);
+    };
+    for (const roots of trees.values()) for (const r of roots) visit(r, true);
+    return needEmpty;
+  }
+
+  /** Re-read the routine-run sessions and agent homes in the background when they are older than a minute. */
+  function touchRoleFacts() {
+    if (roleFactsLoading || (!d.loadRoutineRunSessions && !d.loadAgentHomes) || now() - roleFactsAt < ROLE_FACTS_TTL_MS) return;
+    roleFactsLoading = true;
+    roleFactsAt = now(); // a failed read is not retried in a loop: the last facts stand until the next minute
+    void queueBackground(async () => {
+      let changed = false;
+      try {
+        const [runs, homes] = await Promise.all([
+          d.loadRoutineRunSessions ? d.loadRoutineRunSessions() : null,
+          d.loadAgentHomes ? d.loadAgentHomes() : null,
+        ]);
+        if (runs) {
+          const next = new Set(runs);
+          if (next.size !== routineSessions.size || [...next].some((x) => !routineSessions.has(x))) changed = true;
+          routineSessions = next;
+        }
+        if (homes && Array.isArray(homes.roots)) {
+          if (JSON.stringify(homes) !== JSON.stringify(agentHomes)) changed = true;
+          agentHomes = { roots: homes.roots, leads: Array.isArray(homes.leads) ? homes.leads : [] };
+        } else if (d.loadAgentHomes) {
+          roleFactsAt = -Infinity; // the agents engine is not up yet: ask again on the next pass
+        }
+      } catch (e) {
+        // Without these facts a routine run or an agent conversation reads as a chat: more rows, never fewer.
+        console.warn("[sessions] could not read the routine runs / agent homes for the session roles:", e?.message ?? e);
+      } finally {
+        roleFactsLoading = false;
+      }
+      if (changed) recompute();
+    });
+  }
+
+  /** The led chat of each registry project that has work a hidden session started: read in the background, at most once a minute per project. */
+  function loadLedChatsFor(slugs) {
+    if (!d.loadLedChats || ledLoading || !slugs || slugs.size === 0) return;
+    const t = now();
+    const due = [...slugs].filter((slug) => t - (ledAt.get(slug) ?? -Infinity) >= LED_CHAT_TTL_MS);
+    if (due.length === 0) return;
+    ledLoading = true;
+    for (const slug of due) ledAt.set(slug, t); // a failed read is not retried in a loop: the last answer stands until the next minute
+    void queueBackground(async () => {
+      let changed = false;
+      try {
+        const found = await d.loadLedChats(due);
+        if (found && typeof found === "object") {
+          for (const slug of due) {
+            const sid = typeof found[slug] === "string" && found[slug] ? found[slug] : null;
+            if ((ledChats.get(slug) ?? null) !== sid) changed = true;
+            ledChats.set(slug, sid);
+          }
+          boundMap(ledChats, MAX_TREE_STATE);
+          boundMap(ledAt, MAX_TREE_STATE);
+        } else {
+          for (const slug of due) ledAt.delete(slug); // the agents engine is not up yet: ask again on the next pass
+        }
+      } catch (e) {
+        // Without it that work stays a root and the client folds it into one "Agent work" line: still shown, never lost.
+        console.warn("[sessions] could not read the chats Manta leads for the work its tracker started:", e?.message ?? e);
+      } finally {
+        ledLoading = false;
+      }
+      if (changed) recompute();
+    });
+  }
+
+  /** Which chat roots hold no message at all: one db-worker read per pass, throttled after a failure. */
+  function loadEmptiness(ids) {
+    if (!d.sessionEmptiness || emptyLoading || !ids || ids.size === 0 || now() - emptyFailedAt < EMPTY_FAIL_BACKOFF_MS) return;
+    emptyLoading = true;
+    const batch = [...ids].slice(0, EMPTY_BATCH);
+    void queueBackground(async () => {
+      let changed = false;
+      try {
+        const res = (await d.sessionEmptiness(batch)) ?? {};
+        for (const sid of batch) {
+          const v = res[sid];
+          // A session the store does not know yet is not empty (it keeps its row) and is asked about again in a minute.
+          const next = v ? { empty: v.empty === true, createdAt: Number.isFinite(v.createdAt) ? v.createdAt : null, at: now() } : { empty: false, createdAt: null, absent: true, at: now() };
+          const was = emptyInfo.get(sid);
+          if (!was || was.empty !== next.empty || was.createdAt !== next.createdAt) changed = true;
+          emptyInfo.set(sid, next);
+        }
+        boundMap(emptyInfo, MAX_TREE_STATE);
+      } catch (e) {
+        // Unknown never reads as empty: the chat keeps its row.
+        emptyFailedAt = now();
+        console.warn("[sessions] could not read which conversations are empty:", e?.message ?? e);
+      } finally {
+        emptyLoading = false;
+      }
+      if (changed) recompute();
+    });
   }
 
   /** The session list with each job window's `parentWindowIndex` taken from the graph (today's output until hydrated), and `tree`. */
@@ -1029,7 +1234,8 @@ export function createSessionStatus(d) {
     const attach = (list, layout) => list.map((p) => ({ ...p, tree: layout.trees.get(p.tmuxSession) ?? [] }));
     if (!hydratedOnce) {
       const layout = coldLayout(base, graph);
-      return { out: attach(base, layout), placement: placement, unknown: new Set(), graph: null, statusGraph: graph, layout };
+      const emptyNeed = decorateTrees(layout.trees, graph);
+      return { out: attach(base, layout), placement: placement, unknown: new Set(), graph: null, statusGraph: graph, layout, emptyNeed, ledNeed: null };
     }
     const nextPlacement = new Map();
     const unknown = new Set();
@@ -1055,7 +1261,8 @@ export function createSessionStatus(d) {
     }));
     const layout = layoutTree(projects, graph);
     for (const sid of layout.unknown) unknown.add(sid);
-    return { out: attach(annotated, layout), placement: nextPlacement, unknown, graph, statusGraph: graph, layout };
+    const emptyNeed = decorateTrees(layout.trees, graph);
+    return { out: attach(annotated, layout), placement: nextPlacement, unknown, graph, statusGraph: graph, layout, emptyNeed, ledNeed: layout.needLed };
   }
 
   /** Re-derive the projection and, only when it differs from the list last served, refresh the session list. */
@@ -1072,6 +1279,9 @@ export function createSessionStatus(d) {
           resolveUnknown(res.unknown);
           evaluateViewWindows(lastProjects, res.graph);
         }
+        touchRoleFacts();
+        loadEmptiness(res.emptyNeed);
+        loadLedChatsFor(res.ledNeed);
         return d.onJobsChanged && treeSignature(res.out) !== nestingSig ? d.onJobsChanged() : undefined;
       })
       .catch(() => {
@@ -1194,6 +1404,10 @@ export function createSessionStatus(d) {
     const was = running.has(sid);
     if (on) running.add(sid);
     else running.delete(sid);
+    if (on) {
+      const e = emptyInfo.get(sid);
+      if (e?.empty) emptyInfo.set(sid, { ...e, empty: false }); // a turn is running: a message exists now
+    }
     if (was && !on) startLinger(sid);
   }
 
@@ -1328,6 +1542,7 @@ export function createSessionStatus(d) {
       title: typeof s.title === "string" ? s.title : "",
       directory: typeof s.directory === "string" && s.directory ? s.directory : null,
       internal: isMarkedInternal(s),
+      routineId: typeof s.metadata?.manta?.routineId === "string" && s.metadata.manta.routineId ? s.metadata.manta.routineId : null,
     });
     boundMap(info, MAX_TREE_STATE);
     return { status: "ok", parentID: typeof s.parentID === "string" && s.parentID ? s.parentID : null };
@@ -1634,6 +1849,9 @@ export function createSessionStatus(d) {
         triggerGates(res.layout.need);
         evaluateViewWindows(projects, res.graph);
       }
+      touchRoleFacts();
+      loadEmptiness(res.emptyNeed);
+      loadLedChatsFor(res.ledNeed);
       return res.out;
     },
     /**

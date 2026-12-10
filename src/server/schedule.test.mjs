@@ -301,6 +301,8 @@ test("tick fires a job with no kind as prompt (regression for legacy store jobs)
     sessionId: "ses_abc",
     text: "check the deploy",
     coalesceKey: "sched:legacy1",
+    origin: "schedule",
+    sourceRef: "legacy1",
   });
   assert.equal(h.notifySent.length, 0);
 });
@@ -367,6 +369,8 @@ test("tick fires a due recurring job and stamps lastFiredMinute", async () => {
     sessionId: "ses_abc",
     text: "check the deploy",
     coalesceKey: "sched:job1",
+    origin: "schedule",
+    sourceRef: "job1",
   });
   assert.equal(h.jobs.length, 1, "recurring job survives");
   assert.equal(h.jobs[0].lastFiredMinute, "2026-06-20T15:05");
@@ -511,6 +515,8 @@ test("tick fires a job whose directory exists (regression)", async () => {
     sessionId: "ses_abc",
     text: "check the deploy",
     coalesceKey: "sched:job1",
+    origin: "schedule",
+    sourceRef: "job1",
   });
 });
 
@@ -566,6 +572,8 @@ test("tick processes a mix of live and dead-cwd jobs correctly", async () => {
     sessionId: "ses_abc",
     text: "check the deploy",
     coalesceKey: "sched:live1",
+    origin: "schedule",
+    sourceRef: "live1",
   });
   // Both jobs survive: live with stamped minute, dead auto-disabled.
   assert.equal(h.jobs.length, 2);
@@ -848,4 +856,21 @@ test("listJobs takes a replacement chain: a successor session lists its predeces
   assert.deepEqual((await listJobs("ses_new", { load })).map((j) => j.id), ["b"]);
   assert.equal((await listJobs(undefined, { load })).length, 3);
   assert.equal((await listJobs([], { load })).length, 3);
+});
+
+test("a fired follow-up records who sent it: origin schedule, source reference = the job id", async () => {
+  const now = localDate(2026, 6, 20, 15, 5);
+  const h = harness([baseJob], now);
+  await createScheduler(h.deps).tick();
+  assert.equal(h.sent[0].origin, "schedule");
+  assert.equal(h.sent[0].sourceRef, "job1");
+});
+
+test("a routine moved into a chat fires as origin routine with the routine id as source reference", async () => {
+  const now = localDate(2026, 6, 20, 15, 5);
+  const h = harness([{ ...baseJob, routineId: "rt_42", preamble: "memory" }], now);
+  await createScheduler(h.deps).tick();
+  assert.equal(h.sent[0].origin, "routine");
+  assert.equal(h.sent[0].sourceRef, "rt_42");
+  assert.equal(h.sent[0].coalesceKey, "sched:job1", "pacing is unchanged");
 });

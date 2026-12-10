@@ -52,6 +52,25 @@ function treeProject(windows: TmuxWindow[] = WINDOWS, tree?: SessionTreeNode[]):
   };
 }
 
+// Helpers shared by every describe below.
+const mountSidebarRoot = (): Harness =>
+  mount(
+    <Sidebar
+      onOpenSettings={() => {}}
+      onNewProject={() => {}}
+      onNewSessionInProject={() => {}}
+      onOpenResumeModal={() => {}}
+      onOpenRoutines={() => {}}
+      routinesBadge={{ needsYou: 0, unread: 0 }}
+      agentsView={null}
+      needsBadge={{ decisions: 0, questionDot: false }}
+      fleetCount={0}
+      onOpenAgents={() => {}}
+    />,
+  );
+const treeItemRows = (h: Harness) => Array.from(h.container.querySelectorAll<HTMLElement>('[role="treeitem"]'));
+const status = (over: object = {}) => ({ running: false, busy: false, startedAt: null, attention: null, subagents: 0, stopped: false, ...over });
+
 describe("Sidebar — session tree rows", () => {
   let h: Harness | null = null;
   afterEach(() => {
@@ -60,24 +79,11 @@ describe("Sidebar — session tree rows", () => {
   });
 
   const mountSidebar = async (): Promise<Harness> => {
-    h = mount(
-      <Sidebar
-        onOpenSettings={() => {}}
-        onNewProject={() => {}}
-        onNewSessionInProject={() => {}}
-        onOpenResumeModal={() => {}}
-        onOpenRoutines={() => {}}
-        routinesBadge={{ needsYou: 0, unread: 0 }}
-        agentsView={null}
-        needsBadge={{ decisions: 0, questionDot: false }}
-        fleetCount={0}
-        onOpenAgents={() => {}}
-      />,
-    );
+    h = mountSidebarRoot();
     await h.flush();
     return h;
   };
-  const rows = () => Array.from(h!.container.querySelectorAll<HTMLElement>('[role="treeitem"]'));
+  const rows = () => treeItemRows(h!);
   const rowNamed = (name: string) => {
     const r = rows().find((el) => el.textContent?.includes(name));
     expect(r, `a row named ${name}`).toBeTruthy();
@@ -87,7 +93,6 @@ describe("Sidebar — session tree rows", () => {
   // Nothing selected, no leftovers from the previous test.
   const reset = (over: Parameters<typeof resetStore>[0]) =>
     resetStore({ activeProjectName: null, activeWindowByProject: {}, activeDraftId: null, appToasts: [], windowStatusBySession: {}, ...over });
-  const status = (over: object = {}) => ({ running: false, busy: false, startedAt: null, attention: null, subagents: 0, stopped: false, ...over });
 
   beforeEach(() => {
     localStorage.clear();
@@ -321,5 +326,215 @@ describe("Sidebar — session tree rows", () => {
     expect(rowNamed("parent").getAttribute("aria-level")).toBeNull();
     expect(rowNamed("term").getAttribute("aria-level")).toBeNull();
     expect(h!.container.querySelectorAll('[aria-label="started outside Manta"]').length).toBe(0);
+  });
+});
+
+describe("Sidebar — roles and Agent work (consolidated work, phase 1)", () => {
+  let h: Harness | null = null;
+  afterEach(() => {
+    h?.unmount();
+    h = null;
+  });
+  const NOW = Date.now();
+  const role = (n: SessionTreeNode, r: NonNullable<SessionTreeNode["role"]>, over: Partial<SessionTreeNode> = {}): SessionTreeNode => ({ ...n, role: r, live: false, ...over });
+  const mountSidebar = async (): Promise<Harness> => {
+    h = mountSidebarRoot();
+    await h.flush();
+    return h;
+  };
+  const rows = () => treeItemRows(h!);
+  const names = () => rows().map((r) => r.textContent ?? "");
+  const work = () => h!.container.querySelector<HTMLDetailsElement>('[data-testid="agent-work"]');
+  const items = () => Array.from(h!.container.querySelectorAll<HTMLElement>('[data-testid="agent-work-item"]'));
+  const reset = (over: Parameters<typeof resetStore>[0]) =>
+    resetStore({ activeProjectName: null, activeWindowByProject: {}, activeDraftId: null, appToasts: [], windowStatusBySession: {}, pinnedWindows: [], jobs: {}, ...over });
+  const job = (over: Record<string, unknown> = {}) => ({ id: "j1", name: "fix-the-thing", title: "Fix the thing", agentName: "Dev", status: "running", activity: null, startedAt: NOW - 125_000, createdAt: NOW - 125_000, modelUsed: "openai/gpt-6-sol", model: null, ...over });
+
+  // a chat (w0), its running job (w1, windowed), a running subagent with no window, an ended job (w2), a routine run (w3), an agent conversation (w4)
+  const world = (over: { open?: number | null; extraJob?: Record<string, unknown> } = {}) => {
+    const windows = [win(0, "chat", "ses_c"), win(1, "job-window-slug", "ses_j"), win(2, "ended-job", "ses_e"), win(3, "routine-run", "ses_r"), win(4, "agent-conv", "ses_a"), win(5, "term", null)];
+    const tree = [
+      role(
+        node({ key: "ses_c", sessionId: "ses_c", windowIndex: 0, title: "chat", children: [
+          role(node({ key: "ses_j", sessionId: "ses_j", windowIndex: 1, title: "job-window-slug", job: { id: "j1", status: "running", origin: "delegate" } }), "job", { live: true }),
+          role(node({ key: "ses_sub", sessionId: "ses_sub", kind: "virtual", title: "Explore the code" }), "subagent", { live: true }),
+          role(node({ key: "ses_e", sessionId: "ses_e", windowIndex: 2, title: "ended-job", job: { id: "j2", status: "done", origin: "delegate" } }), "job", { live: false }),
+        ] }),
+        "chat",
+      ),
+      role(node({ key: "ses_r", sessionId: "ses_r", windowIndex: 3, title: "routine-run" }), "routineRun"),
+      role(node({ key: "ses_a", sessionId: "ses_a", windowIndex: 4, title: "agent-conv" }), "agentConversation"),
+      role(node({ key: "window:proj:5", windowIndex: 5, title: "term" }), "terminal"),
+    ];
+    reset({
+      projects: [{ tmuxSession: "proj", defaultCwd: "~", attached: false, windows, tree }],
+      jobs: { ses_j: job(over.extraJob) as never },
+      ...(over.open != null ? { activeProjectName: "proj", activeWindowByProject: { proj: over.open } } : {}),
+    });
+  };
+
+  beforeEach(() => {
+    localStorage.clear();
+    installMockApi();
+  });
+
+  it("only chats and terminals are rows: jobs, subagents, routine runs and agents' conversations have none", async () => {
+    world();
+    await mountSidebar();
+    const t = names();
+    expect(t.some((x) => x.includes("chat"))).toBe(true);
+    expect(t.some((x) => x.includes("term"))).toBe(true);
+    for (const gone of ["job-window-slug", "Explore the code", "ended-job", "routine-run", "agent-conv"]) expect(t.some((x) => x.includes(gone)), gone).toBe(false);
+  });
+
+  it("a chat with live work shows one folded 'Agent work · 2' line, closed by default; ended work is not counted", async () => {
+    world();
+    await mountSidebar();
+    expect(work()!.querySelector("summary")!.textContent).toContain("Agent work · 2");
+    expect(work()!.open).toBe(false);
+    expect(work()!.tagName).toBe("DETAILS");
+  });
+
+  it("work with no chat above it (a workspace with no led chat) is ONE 'Agent work · N' line, never one line per item", async () => {
+    const windows = [win(0, "chat", "ses_c"), win(1, "slug-1", "ses_j1"), win(2, "slug-2", "ses_j2"), win(3, "slug-3", "ses_j3")];
+    const live = (i: number) => role(node({ key: `ses_j${i}`, sessionId: `ses_j${i}`, windowIndex: i, title: `slug-${i}`, job: { id: `j${i}`, status: "running", origin: "delegate" } }), "job", { live: true });
+    reset({
+      projects: [{ tmuxSession: "proj", defaultCwd: "~", attached: false, windows, tree: [role(node({ key: "ses_c", sessionId: "ses_c", windowIndex: 0, title: "chat" }), "chat"), live(1), live(2), live(3)] }],
+      jobs: Object.fromEntries([1, 2, 3].map((i) => [`ses_j${i}`, job({ id: `j${i}`, title: `Task ${i}` }) as never])),
+    });
+    await mountSidebar();
+    expect(h!.container.querySelectorAll('[data-testid="agent-work"]')).toHaveLength(1);
+    expect(work()!.querySelector("summary")!.textContent).toContain("Agent work · 3");
+    await act(async () => {
+      work()!.open = true;
+      work()!.dispatchEvent(new Event("toggle"));
+    });
+    await h!.flush();
+    expect(items().map((i) => i.textContent)).toEqual([expect.stringContaining("Task 1"), expect.stringContaining("Task 2"), expect.stringContaining("Task 3")]);
+  });
+
+  it("no live work → no Agent work line", async () => {
+    world();
+    const s = useStore.getState().projects[0];
+    useStore.setState({ projects: [{ ...s, tree: [role(node({ key: "ses_c", sessionId: "ses_c", windowIndex: 0, title: "chat", children: [role(node({ key: "ses_e", sessionId: "ses_e", windowIndex: 2 }), "job")] }), "chat")] }] });
+    await mountSidebar();
+    expect(work()).toBeNull();
+  });
+
+  it("opened, each item shows its plain title (never the slug), the agent, how long it has run and the model", async () => {
+    world();
+    await mountSidebar();
+    await act(async () => {
+      work()!.open = true;
+      work()!.dispatchEvent(new Event("toggle"));
+    });
+    await h!.flush();
+    const [first, second] = items();
+    expect(first.textContent).toContain("Fix the thing");
+    expect(first.textContent).not.toContain("fix-the-thing");
+    expect(first.textContent).not.toContain("job-window-slug");
+    expect(first.querySelector('[data-testid="agent-work-meta"]')!.textContent).toBe("Dev · 2m · gpt-6-sol");
+    expect(second.textContent).toContain("Explore the code");
+    expect(work()!.open).toBe(true);
+  });
+
+  it("the open state of a row's Agent work is kept while the app runs (it survives a re-render)", async () => {
+    world();
+    await mountSidebar();
+    await act(async () => {
+      work()!.open = true;
+      work()!.dispatchEvent(new Event("toggle"));
+    });
+    await h!.flush();
+    act(() => useStore.setState({ windowStatusBySession: { ses_j: status() as never } }));
+    await h!.flush();
+    expect(work()!.open).toBe(true);
+  });
+
+  it("Open on a windowless item makes it a window through the box's materialize and selects it; its row stays while it is open", async () => {
+    const calls: unknown[] = [];
+    installMockApi({ sessionsMaterialize: (a: unknown) => (calls.push(a), Promise.resolve({ ok: true, project: "proj", windowIndex: 6, sessionId: "ses_sub" })) });
+    world();
+    const s = useStore.getState().projects[0];
+    const withSubWindow = { ...s, windows: [...s.windows, win(6, "sub-window", "ses_sub")] };
+    useStore.setState({ projects: [withSubWindow] });
+    await mountSidebar();
+    await act(async () => {
+      work()!.open = true;
+      work()!.dispatchEvent(new Event("toggle"));
+    });
+    const openBtn = items()[1].querySelector("button")!;
+    await act(async () => openBtn.click());
+    await h!.flush();
+    expect(calls).toEqual([{ sessionId: "ses_sub" }]);
+    expect(useStore.getState().activeWindowByProject["proj"]).toBe(6);
+    expect(useStore.getState().appToasts).toEqual([]);
+  });
+
+  it("Open on a windowed item selects its window", async () => {
+    world();
+    await mountSidebar();
+    await act(async () => {
+      work()!.open = true;
+      work()!.dispatchEvent(new Event("toggle"));
+    });
+    await act(async () => items()[0].querySelector("button")!.click());
+    await h!.flush();
+    expect(useStore.getState().activeProjectName).toBe("proj");
+    expect(useStore.getState().activeWindowByProject["proj"]).toBe(1);
+  });
+
+  it("Open that fails says why (a toast) and leaves the button usable again", async () => {
+    installMockApi({ sessionsMaterialize: () => Promise.resolve({ ok: false, reason: "handoff", message: "A handoff of this conversation is in progress — try again in a moment." }) });
+    world();
+    await mountSidebar();
+    await act(async () => {
+      work()!.open = true;
+      work()!.dispatchEvent(new Event("toggle"));
+    });
+    const btn = items()[1].querySelector("button")!;
+    await act(async () => btn.click());
+    await h!.flush();
+    expect(useStore.getState().appToasts.map((t) => t.message)).toEqual(["A handoff of this conversation is in progress — try again in a moment."]);
+    expect(btn.disabled).toBe(false);
+  });
+
+  it("the job open in the main pane keeps its row nested under its chat; once the founder moves away it leaves", async () => {
+    world({ open: 2 }); // the ended job
+    await mountSidebar();
+    expect(names().some((x) => x.includes("ended-job"))).toBe(true);
+    act(() => useStore.setState({ activeWindowByProject: { proj: 0 } }));
+    await h!.flush();
+    expect(names().some((x) => x.includes("ended-job"))).toBe(false);
+  });
+
+  it("a routine run opened from the Routines page has a row while open and none afterwards", async () => {
+    world({ open: 3 });
+    await mountSidebar();
+    expect(names().some((x) => x.includes("routine-run"))).toBe(true);
+    act(() => useStore.setState({ activeWindowByProject: { proj: 0 } }));
+    await h!.flush();
+    expect(names().some((x) => x.includes("routine-run"))).toBe(false);
+  });
+
+  it("an empty chat: a new one shows, one older than an hour that is not open does not", async () => {
+    const windows = [win(0, "fresh-empty", "ses_f"), win(1, "old-empty", "ses_o"), win(2, "real", "ses_r")];
+    const tree = [
+      role(node({ key: "ses_f", sessionId: "ses_f", windowIndex: 0, title: "fresh-empty" }), "chat", { empty: true, createdAt: Date.now() - 5 * 60_000 }),
+      role(node({ key: "ses_o", sessionId: "ses_o", windowIndex: 1, title: "old-empty" }), "chat", { empty: true, createdAt: Date.now() - 3 * 3_600_000 }),
+      role(node({ key: "ses_r", sessionId: "ses_r", windowIndex: 2, title: "real" }), "chat"),
+    ];
+    reset({ projects: [{ tmuxSession: "proj", defaultCwd: "~", attached: false, windows, tree }] });
+    await mountSidebar();
+    expect(names().some((x) => x.includes("fresh-empty"))).toBe(true);
+    expect(names().some((x) => x.includes("old-empty"))).toBe(false);
+    expect(names().some((x) => x.includes("real"))).toBe(true);
+  });
+
+  it("an older box (no roles on the tree) draws every row as before and has no Agent work line", async () => {
+    reset({ projects: [{ tmuxSession: "proj", defaultCwd: "~", attached: false, windows: WINDOWS, tree: [winNode(WINDOWS[0], [winNode(WINDOWS[1])]), winNode(WINDOWS[2])] }] });
+    await mountSidebar();
+    expect(names().some((x) => x.includes("jobwin"))).toBe(true);
+    expect(work()).toBeNull();
   });
 });

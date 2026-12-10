@@ -1,6 +1,6 @@
 // An agent's conversations, server side (docs/superpowers/specs/2026-11-28-agent-profile-redesign.md §2.2–2.4 and
-// docs/screens/agents/conversations-combined-v2-decisions.md): New conversation starts a NEW session (with the agent's own key, in its
-// home) and points the stored chat record at it, refusing nothing; `conversations` lists every session in an agent's home (a handoff
+// docs/screens/agents/conversations-combined-v2-decisions.md): New conversation (the lead's only: a specialist gets none, consolidated work
+// phase 1) starts a NEW session in the lead's home and points the stored chat record at it, refusing nothing; `conversations` lists every session in an agent's home (a handoff
 // chain as one entry, each with the projects of the tasks it started); `openChat` opens any one of them; `chats` says which session is
 // the recorded one; the profile carries the instructions and the refresh day. Fakes for opencode and tmux.
 import { test } from "node:test";
@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createAgentsEngine, refreshDay, ARCHITECT_CHAT_REFUSAL } from "./agents.mjs";
 import { fakeConfigWriter } from "./fixtures/agentConfigFake.mjs";
+import { assertOpenChatRefusedCreatingNothing } from "./fixtures/agentOpenChatAssertions.mjs";
 
 const REAL_TEMPLATES = fileURLToPath(new URL("./agentTemplates", import.meta.url));
 const AGENT = (name, extra = "") => `---\nname: ${name}\ndescription: Does ${name} things.\nisolation: worktree\n${extra}---\nYou are ${name}.\n\n## How you work\n\nCarefully.\n`;
@@ -101,21 +102,21 @@ const conv = (f, slug, id, title, created, updated, extra = {}) => {
   return rec;
 };
 
-test("clearChat (New conversation): a new untitled session with the agent's own key in its home, the chat record points at it, the window that carried the conversation is restamped, the old session is kept", async () => {
+test("clearChat (New conversation, the lead's): a new untitled session in its home, on the default agent, the chat record points at it, the window that carried the conversation is restamped, the old session is kept", async () => {
   const f = await fixture();
   try {
     await f.engine.init();
-    await writeFile(chatFile(f, "dev"), JSON.stringify({ sessionId: "ses_old" }));
+    await writeFile(chatFile(f, "manta"), JSON.stringify({ sessionId: "ses_old" }));
     f.world.projects = [{ tmuxSession: "manta-agents", windows: [{ index: 4, opencodeSessionId: "ses_old" }, { index: 5, opencodeSessionId: "ses_other" }] }];
-    const out = await f.engine.clearChat({ slug: "dev" });
+    const out = await f.engine.clearChat({ slug: "manta" });
     assert.deepEqual(out, { sessionId: "ses_new1", windowIndex: 4 });
-    assert.deepEqual(f.calls.createSession, [{ directory: homeOf(f, "dev"), agent: "agent-dev" }], "no title: OpenCode names it after the first turn");
-    assert.deepEqual(JSON.parse(await readFile(chatFile(f, "dev"), "utf-8")), { sessionId: "ses_new1" });
+    assert.deepEqual(f.calls.createSession, [{ directory: homeOf(f, "manta") }], "no title: OpenCode names it after the first turn");
+    assert.deepEqual(JSON.parse(await readFile(chatFile(f, "manta"), "utf-8")), { sessionId: "ses_new1" });
     assert.deepEqual(f.calls.restamp, [["manta-agents", 4, "ses_new1"]], "only the agent's own window");
     assert.equal(f.calls.refresh, 1);
     // a following openChat reuses the new conversation (a window that carries it), it doesn't start another
     f.world.projects = [{ tmuxSession: "manta-agents", windows: [{ index: 4, opencodeSessionId: "ses_new1" }] }];
-    assert.deepEqual(await f.engine.openChat({ slug: "dev" }), { tmuxSession: "manta-agents", windowIndex: 4 });
+    assert.deepEqual(await f.engine.openChat({ slug: "manta" }), { tmuxSession: "manta-agents", windowIndex: 4 });
     assert.equal(f.calls.createSession.length, 1);
   } finally {
     await f.cleanup();
@@ -126,9 +127,9 @@ test("clearChat: from the conversation the user is in (fromSessionId) it restamp
   const f = await fixture();
   try {
     await f.engine.init();
-    await writeFile(chatFile(f, "dev"), JSON.stringify({ sessionId: "ses_recorded" }));
+    await writeFile(chatFile(f, "manta"), JSON.stringify({ sessionId: "ses_recorded" }));
     f.world.projects = [{ tmuxSession: "manta-agents", windows: [{ index: 4, opencodeSessionId: "ses_recorded" }, { index: 6, opencodeSessionId: "ses_in" }] }];
-    const out = await f.engine.clearChat({ slug: "dev", fromSessionId: "ses_in" });
+    const out = await f.engine.clearChat({ slug: "manta", fromSessionId: "ses_in" });
     assert.deepEqual(out, { sessionId: "ses_new1", windowIndex: 6 });
     assert.deepEqual(f.calls.restamp, [["manta-agents", 6, "ses_new1"]]);
   } finally {
@@ -136,18 +137,18 @@ test("clearChat: from the conversation the user is in (fromSessionId) it restamp
   }
 });
 
-test("clearChat: with no window carrying the conversation a window is opened for the new one; the lead's conversation has no agent key; the Architect has none", async () => {
+test("clearChat: with no window carrying the conversation a window is opened for the new one; the lead's conversation has no agent key; the Architect and every specialist get none", async () => {
   const f = await fixture();
   try {
     await f.engine.init();
-    const out = await f.engine.clearChat({ slug: "dev" });
+    const out = await f.engine.clearChat({ slug: "manta" });
     assert.deepEqual(out, { sessionId: "ses_new1", windowIndex: 0 }, "no agents tmux session yet: one is made with the window");
     assert.equal(f.calls.newSession.length, 1);
     assert.equal(f.calls.newSession[0].existingSessionId, "ses_new1");
     assert.deepEqual(f.calls.restamp, []);
-    assert.deepEqual(JSON.parse(await readFile(chatFile(f, "dev"), "utf-8")), { sessionId: "ses_new1" });
+    assert.deepEqual(JSON.parse(await readFile(chatFile(f, "manta"), "utf-8")), { sessionId: "ses_new1" });
     f.world.projects = [{ tmuxSession: "manta-agents", windows: [] }];
-    assert.equal((await f.engine.clearChat({ slug: "dev" })).windowIndex, 3, "a window added to the agents' session");
+    assert.equal((await f.engine.clearChat({ slug: "manta" })).windowIndex, 3, "a window added to the agents' session");
     await assert.rejects(f.engine.clearChat({ slug: "architect" }), new RegExp(ARCHITECT_CHAT_REFUSAL));
     await assert.rejects(f.engine.clearChat({ slug: "ghost" }), /No agent named @ghost/);
     await f.engine.clearChat({ slug: "manta" });
@@ -157,14 +158,31 @@ test("clearChat: with no window carrying the conversation a window is opened for
   }
 });
 
-test("clearChat refuses nothing: tasks still running from the conversation do not stop a new one, and they still report to the old conversation", async () => {
+test("clearChat refuses a specialist with a plain sentence: nothing is created, restamped or recorded (every client obeys, not only this desktop)", async () => {
   const f = await fixture();
   try {
     await f.engine.init();
     await writeFile(chatFile(f, "dev"), JSON.stringify({ sessionId: "ses_old" }));
-    conv(f, "dev", "ses_old", "Fix the flaky upload test", 1, 2);
+    f.world.projects = [{ tmuxSession: "manta-agents", windows: [{ index: 4, opencodeSessionId: "ses_old" }] }];
+    await assert.rejects(f.engine.clearChat({ slug: "dev" }), /Dev has no new conversations: ask Manta in a project chat/);
+    await assert.rejects(f.engine.clearChat({ slug: "dev", fromSessionId: "ses_old" }), /Dev has no new conversations/);
+    assert.deepEqual(f.calls.createSession, []);
+    assert.deepEqual(f.calls.restamp, []);
+    assert.deepEqual(f.calls.newWindow.concat(f.calls.newSession), []);
+    assert.deepEqual(JSON.parse(await readFile(chatFile(f, "dev"), "utf-8")), { sessionId: "ses_old" }, "the record is untouched");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("clearChat refuses nothing: tasks still running from the conversation do not stop a new one, and they still report to the old conversation", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    await writeFile(chatFile(f, "manta"), JSON.stringify({ sessionId: "ses_old" }));
+    conv(f, "manta", "ses_old", "Fix the flaky upload test", 1, 2);
     f.world.jobs = [{ id: "j1", status: "running", startedFrom: "agent-chat", parentSessionID: "ses_old", project: { slug: "ronda", name: "Ronda" }, createdAt: 5 }];
-    const out = await f.engine.clearChat({ slug: "dev" });
+    const out = await f.engine.clearChat({ slug: "manta" });
     assert.equal(out.sessionId, "ses_new1");
     const list = (await f.engine.conversations()).conversations;
     assert.deepEqual(list.map((c) => c.id), ["ses_old"], "the old conversation is still listed (the new one is not listed until OpenCode has it)");
@@ -236,19 +254,19 @@ test("conversationReplaced: only the RECORDED conversation's handoff moves the r
   const f = await fixture();
   try {
     await f.engine.init();
-    await writeFile(chatFile(f, "dev"), JSON.stringify({ sessionId: "conv_a" }));
-    conv(f, "dev", "conv_a", "Older conversation A", 1, 2);
+    await writeFile(chatFile(f, "manta"), JSON.stringify({ sessionId: "conv_a" }));
+    conv(f, "manta", "conv_a", "Older conversation A", 1, 2);
     // the user starts conversation B: the record now names it
-    const { sessionId: b } = await f.engine.clearChat({ slug: "dev" });
-    assert.deepEqual(JSON.parse(await readFile(chatFile(f, "dev"), "utf-8")), { sessionId: b });
+    const { sessionId: b } = await f.engine.clearChat({ slug: "manta" });
+    assert.deepEqual(JSON.parse(await readFile(chatFile(f, "manta"), "utf-8")), { sessionId: b });
     // A fills up and hands off to its successor, which runs in the same home
-    conv(f, "dev", "conv_a2", "Older conversation A", 3, 4);
+    conv(f, "manta", "conv_a2", "Older conversation A", 3, 4);
     assert.equal(await f.engine.conversationReplaced("conv_a", "conv_a2"), false, "not the recorded conversation: nothing to move");
-    assert.deepEqual(JSON.parse(await readFile(chatFile(f, "dev"), "utf-8")), { sessionId: b }, "B is not overwritten");
+    assert.deepEqual(JSON.parse(await readFile(chatFile(f, "manta"), "utf-8")), { sessionId: b }, "B is not overwritten");
     // the recorded conversation's own handoff still moves it
-    conv(f, "dev", "conv_b2", "B continued", 5, 6);
+    conv(f, "manta", "conv_b2", "B continued", 5, 6);
     assert.equal(await f.engine.conversationReplaced(b, "conv_b2"), true);
-    assert.deepEqual(JSON.parse(await readFile(chatFile(f, "dev"), "utf-8")), { sessionId: "conv_b2" });
+    assert.deepEqual(JSON.parse(await readFile(chatFile(f, "manta"), "utf-8")), { sessionId: "conv_b2" });
   } finally {
     await f.cleanup();
   }
@@ -276,7 +294,7 @@ test("conversationDeleted: when the RECORDED conversation is deleted the record 
   }
 });
 
-test("conversationDeleted: with no conversation left the record is removed — the agent then has none, and opening it starts a new one", async () => {
+test("conversationDeleted: with no conversation left the record is removed — the agent then has none; the lead's row opens a new one, a specialist has nothing to open", async () => {
   const f = await fixture();
   try {
     await f.engine.init();
@@ -288,11 +306,15 @@ test("conversationDeleted: with no conversation left the record is removed — t
     await assert.rejects(readFile(chatFile(f, "dev"), "utf-8"), { code: "ENOENT" });
     assert.deepEqual(await f.engine.chats(), {});
     assert.deepEqual((await f.engine.conversations()).conversations, [], "it left the list too");
-    // the row then does what it does for an agent with no conversation: opens a new one
-    const opened = await f.engine.openChat({ slug: "dev" });
+    // a specialist with no conversation has nothing to open, and none is made
+    await assert.rejects(f.engine.openChat({ slug: "dev" }), /Dev has no conversation to open; ask Manta in a project chat/);
+    assert.equal(f.calls.createSession.length, 0);
+    await assert.rejects(readFile(chatFile(f, "dev"), "utf-8"), { code: "ENOENT" });
+    // the lead's row still opens a new one
+    const opened = await f.engine.openChat({ slug: "manta" });
     assert.equal(f.calls.createSession.length, 1);
     assert.equal(opened.tmuxSession, "manta-agents");
-    assert.deepEqual(JSON.parse(await readFile(chatFile(f, "dev"), "utf-8")), { sessionId: "ses_new1" });
+    assert.deepEqual(JSON.parse(await readFile(chatFile(f, "manta"), "utf-8")), { sessionId: "ses_new1" });
   } finally {
     await f.cleanup();
   }
@@ -463,6 +485,25 @@ test("deleteConversation refuses what it must: another agent's session, the Arch
   }
 });
 
+test("openChat for a specialist with no recorded conversation opens its newest existing one; with none it refuses and creates nothing", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    await assertOpenChatRefusedCreatingNothing(f);
+    conv(f, "dev", "d_old", "Older", 1, 2);
+    conv(f, "dev", "d_new", "Newer", 3, 9);
+    // the record names a conversation that is gone: the newest remaining one is opened (and recorded), never a new one
+    await writeFile(chatFile(f, "dev"), JSON.stringify({ sessionId: "ses_gone" }));
+    const out = await f.engine.openChat({ slug: "dev" });
+    assert.deepEqual(out, { tmuxSession: "manta-agents", windowIndex: 0 });
+    assert.equal(f.calls.newSession[0].existingSessionId, "d_new");
+    assert.equal(f.calls.createSession.length, 0);
+    assert.deepEqual(JSON.parse(await readFile(chatFile(f, "dev"), "utf-8")), { sessionId: "d_new" });
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("openChat with a sessionId opens THAT conversation (its window, or a new one) and records it; another agent's or unknown session is refused; an earlier part opens the live end", async () => {
   const f = await fixture();
   try {
@@ -512,17 +553,17 @@ test("conversationReplaced: after a handoff the agent's chat record follows the 
   }
 });
 
-test("clearChat leaves what the agent learned and the project notes alone", async () => {
+test("clearChat leaves what the lead learned and the project notes alone", async () => {
   const f = await fixture();
   try {
     await f.engine.init();
-    await mkdir(join(f.root, ".learned", "dev"), { recursive: true });
-    await writeFile(join(f.root, ".learned", "dev", "_all.md"), "## lr_aaaaaaaa\n\"keep me\"\n");
-    await mkdir(join(f.root, "dev", "seats"), { recursive: true });
-    await writeFile(join(f.root, "dev", "seats", "site.md"), "A seat brief.\n");
-    await f.engine.clearChat({ slug: "dev" });
-    assert.equal(await readFile(join(f.root, ".learned", "dev", "_all.md"), "utf-8"), "## lr_aaaaaaaa\n\"keep me\"\n");
-    assert.equal(await readFile(join(f.root, "dev", "seats", "site.md"), "utf-8"), "A seat brief.\n");
+    await mkdir(join(f.root, ".learned", "manta"), { recursive: true });
+    await writeFile(join(f.root, ".learned", "manta", "_all.md"), "## lr_aaaaaaaa\n\"keep me\"\n");
+    await mkdir(join(f.root, "manta", "seats"), { recursive: true });
+    await writeFile(join(f.root, "manta", "seats", "site.md"), "A seat brief.\n");
+    await f.engine.clearChat({ slug: "manta" });
+    assert.equal(await readFile(join(f.root, ".learned", "manta", "_all.md"), "utf-8"), "## lr_aaaaaaaa\n\"keep me\"\n");
+    assert.equal(await readFile(join(f.root, "manta", "seats", "site.md"), "utf-8"), "A seat brief.\n");
   } finally {
     await f.cleanup();
   }

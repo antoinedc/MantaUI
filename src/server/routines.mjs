@@ -1126,6 +1126,14 @@ export function createRoutinesEngine(deps) {
     };
   }
 
+  /** Every session a routine run names (any status; the live ones from memory too). Read-only; throws when the store can't be read. */
+  async function runSessionIds() {
+    if (!indexReady) await ensureIndex();
+    const out = new Set(index.keys());
+    for (const run of (await readStore()).runs) if (run.sessionID) out.add(run.sessionID);
+    return [...out];
+  }
+
   // ---- CRUD ------------------------------------------------------------------
   /** A routine's agent: null (none) or the slug of a valid specialist; anything else is a sentence. */
   async function checkAgent(value) {
@@ -2348,6 +2356,7 @@ export function createRoutinesEngine(deps) {
     scheduledWork,
     liveRunStarts,
     runFacts,
+    runSessionIds,
     create,
     createInternal,
     update,

@@ -175,6 +175,11 @@ export function AgentProfile({
     }
   };
 
+  // Only Manta (the lead) can start a conversation here. A specialist's Chat opens the latest one it already has, so it shows only when it
+  // has one (the box refuses to make a first one, and its existing conversations stay readable on the Conversations tab).
+  const isLead = info.role === "lead";
+  const hasConversation = conversationsOf(conversations.data, slug).length > 0;
+
   const startNew = async () => {
     if (startingNew) return;
     setStartingNew(true);
@@ -210,13 +215,17 @@ export function AgentProfile({
               <span className="max-w-[12.5rem] pt-1 text-right text-meta leading-snug text-text-faint">Works through Manta: ask in any chat.</span>
             ) : (
               <>
-                <Button tone="default" loading={startingNew} onClick={() => void startNew()} title={`Starts a fresh conversation with ${info.name || slug}; the others stay listed`}>
-                  New conversation
-                </Button>
-                <Button tone="primary" loading={openingChat} onClick={() => void openChat()} title={`Opens your conversation with ${info.name || slug}`}>
-                  <MessageSquare size={14} aria-hidden="true" />
-                  Chat
-                </Button>
+                {isLead && (
+                  <Button tone="default" loading={startingNew} onClick={() => void startNew()} title={`Starts a fresh conversation with ${info.name || slug}; the others stay listed`}>
+                    New conversation
+                  </Button>
+                )}
+                {(isLead || hasConversation) && (
+                  <Button tone="primary" loading={openingChat} onClick={() => void openChat()} title={isLead ? `Opens your conversation with ${info.name || slug}` : `Opens your latest conversation with ${info.name || slug}`}>
+                    <MessageSquare size={14} aria-hidden="true" />
+                    Chat
+                  </Button>
+                )}
               </>
             )}
           </div>

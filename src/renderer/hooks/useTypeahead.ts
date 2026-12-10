@@ -26,7 +26,7 @@ import {
   detectTypeaheadTrigger,
   filterCommands,
   dedupeAgainstBuiltins,
-  MANTA_BUILTIN_COMMANDS,
+  offeredBuiltinCommands,
   MANTA_BUILTIN_NAMES,
 } from "../chatUtils";
 import { useAgentCatalog, refreshAgentCatalog } from "../agentCatalog";
@@ -77,6 +77,8 @@ export function useTypeahead(params: {
   currentModelName: string;
   agentMentions: AgentMention[];
   setAgentMentions: React.Dispatch<React.SetStateAction<AgentMention[]>>;
+  /** False in a specialist agent's conversation: /clear is not offered. */
+  canStartNew?: boolean;
 }): Typeahead {
   const {
     input,
@@ -86,6 +88,7 @@ export function useTypeahead(params: {
     currentModelSupportsAttachments,
     currentModelName,
     setAgentMentions,
+    canStartNew = true,
   } = params;
   // agentMentions consumed via setAgentMentions in applyTypeahead (agent mode)
 
@@ -211,7 +214,7 @@ export function useTypeahead(params: {
     if (!typeahead) return [];
     const q = typeahead.query.toLowerCase();
     if (typeahead.mode === "command") {
-      const builtins = filterCommands([...MANTA_BUILTIN_COMMANDS], q).map((c) => ({
+      const builtins = filterCommands(offeredBuiltinCommands(canStartNew), q).map((c) => ({
         kind: "command" as const,
         key: c.name,
         primary: `/${c.name}`,
@@ -299,6 +302,7 @@ export function useTypeahead(params: {
     references,
     currentModelSupportsAttachments,
     currentModelName,
+    canStartNew,
   ]);
 
   // Apply a typeahead selection: rewrite the [anchorStart, anchorEnd) slice

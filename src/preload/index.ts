@@ -39,14 +39,6 @@ ipcRenderer.on(IPC.pairLinkReceived, (_event, url: string) => {
 });
 
 const api = {
-  downloadRequestFile: (input: unknown): Promise<string> => ipcRenderer.invoke("requests:download", input),
-  requestViewerGuard: true,
-  onRequestViewerEscape: (cb: () => void): (() => void) => {
-    const listener = () => cb();
-    ipcRenderer.on("requests:viewer-escape", listener);
-    ipcRenderer.send("requests:viewer-active", true);
-    return () => { ipcRenderer.removeListener("requests:viewer-escape", listener); ipcRenderer.send("requests:viewer-active", false); };
-  },
   // Read ONLY by main.tsx's boot sequence (`chooseDesktopTransport`), before
   // httpApi is installed as `window.api` — used to seed httpApi's
   // localStorage credentials from the desktop's local config.json (pairing

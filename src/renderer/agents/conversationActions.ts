@@ -1,5 +1,5 @@
-// What the conversation rows do when pressed: open one in its window, or start a new one. Both throw why not (the caller reports it);
-// neither is fire-and-forget.
+// What the conversation rows do when pressed: open one in its window, or (the lead's row only) start a new one. Both throw why not (the
+// caller reports it); neither is fire-and-forget.
 
 import { AGENTS_TMUX_SESSION } from "../agentDispatch";
 import { openChatWindow } from "./useOpenTask";
@@ -10,7 +10,7 @@ export async function openConversation(slug: string, sessionId: string | null): 
   await openChatWindow(r.tmuxSession, r.windowIndex);
 }
 
-/** A new conversation with the agent: nothing is confirmed or refused, the old one stays listed. `fromSessionId`: the one being left (its window carries the new one). */
+/** A new conversation with the LEAD (the box refuses any other agent): nothing is confirmed or refused, the old one stays listed. `fromSessionId`: the one being left (its window carries the new one). */
 export async function newConversation(slug: string, fromSessionId?: string | null): Promise<{ sessionId: string }> {
   const r = await window.api.agentsClearChat({ slug, ...(fromSessionId ? { fromSessionId } : {}) });
   await openChatWindow(AGENTS_TMUX_SESSION, r.windowIndex);

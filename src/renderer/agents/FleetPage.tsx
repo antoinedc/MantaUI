@@ -27,9 +27,6 @@ import { buildProjectsOverview, decisionsCard, fallbackAgentName, fleetHeaderCou
 import { useAfter, type AgentsRead } from "./useAgentsRead";
 import { useOpenTask } from "./useOpenTask";
 import { AgentBadge } from "../AgentBadge";
-import { currentFleetRequests, useFleetRequests } from "../requests/fleetRequests";
-import { canOpenArtifact } from "../requests/ResultActions";
-import { selectProjectOutcomes, usableSummary } from "./fleetOutcomes";
 
 const SKELETON_DELAY_MS = 150;
 
@@ -104,8 +101,6 @@ export function FleetPage({
     setByState(next);
     saveFleetBy(next);
   };
-  // the request read only feeds Projects' outcome sentences: the Agents view makes none
-  const requests = useFleetRequests(by === "projects");
   const [detailId, setDetailId] = useState<string | null>(null);
   const [stopTarget, setStopTarget] = useState<FleetTask | null>(null);
   const [actionBusy, setActionBusy] = useState<string | null>(null);
@@ -212,12 +207,9 @@ export function FleetPage({
   // Projects, on a box that sends `projects`: the director's overview (FleetProjects.tsx). An older box, and the Agents view, keep today's rows.
   const overview = data && by === "projects" ? buildProjectsOverview({ tasks: data, needs: needs.data, agentName }) : null;
   const top = overview ? null : needsTop(needs.data, agentName);
-  // Projects: the decisions card (from Needs you alone) and at most one request outcome per project with a block. Neither grows with the number of requests.
+  // Projects: the decisions card (from Needs you alone).
   const projectNameOf = (slug: string | null) => (slug ? data?.projects?.find((p) => p.slug === slug)?.name ?? null : null);
   const decisions = overview ? decisionsCard(needs.data, agentName, projectNameOf, now) : null;
-  const outcomes = overview
-    ? selectProjectOutcomes({ rows: currentFleetRequests(requests), now, summaries: new Map(overview.sections.map((s) => [s.slug, usableSummary(s.summary)])), canLink: canOpenArtifact })
-    : new Map();
   const groups = data && !overview ? groupTasks(data.running, by, agentName) : [];
   const counts = data ? (overview ? overview.header : fleetHeaderCounts(data.running)) : "";
 
@@ -307,7 +299,7 @@ export function FleetPage({
                 )}
 
                 {overview ? (
-                  <ProjectsView overview={overview} now={now} offline={offline} infoOf={infoOf} canOpen={canOpen} busyId={busyId} onDetails={setDetailId} onOpen={(row) => void openRow(row)} onOpenNeeds={onOpenNeeds} decisions={decisions} outcomes={outcomes} onRefreshSummary={canRefreshSummary ? refreshSummary : undefined} budget={data.budget} full={data.full} cap={data.cap} workItemsUnreadable={data.workItemsUnreadable === true} />
+                  <ProjectsView overview={overview} now={now} offline={offline} infoOf={infoOf} canOpen={canOpen} busyId={busyId} onDetails={setDetailId} onOpen={(row) => void openRow(row)} onOpenNeeds={onOpenNeeds} decisions={decisions} onRefreshSummary={canRefreshSummary ? refreshSummary : undefined} budget={data.budget} />
                 ) : (
                   <>
                   {data.running.length > 0 ? (

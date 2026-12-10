@@ -34,9 +34,6 @@ export type { InstallerEvent, InstallerState, InstallerStageSnapshotRow, Preflig
  * HTTP — those are NOT OS-integration and must not live here.
  */
 export interface MantaPreload {
-  downloadRequestFile?(input: import("./requests/contracts").RequestDownloadInput): Promise<string>;
-  requestViewerGuard?: boolean;
-  onRequestViewerEscape?(cb: () => void): () => void;
   onScreenshotDetected(
     cb: (ev: { source: "clipboard" | "file" | "unavailable"; path?: string; reason?: string }) => void,
   ): () => void;

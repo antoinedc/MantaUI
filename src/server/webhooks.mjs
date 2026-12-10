@@ -590,7 +590,7 @@ export async function deliverWebhook(
   // engine path (`enqueue` → delivery.deliver): 200 delivered now · 202
   // queued (busy) · 429 overflow.
   if (typeof enqueue === "function") {
-    const result = await enqueue(hook.sessionID, text);
+    const result = await enqueue(hook.sessionID, text, { origin: "webhook", sourceRef: hook.id });
     // The shared engine may reject a deferred delivery when the session's
     // pending queue is at its cap (BET-772). The
     // /hook/<token> route is the one EXTERNALLY-reachable unauthenticated
@@ -613,7 +613,7 @@ export async function deliverWebhook(
   // delivery was accepted; a wedged opencode shouldn't trigger a sender-side
   // retry storm.
   try {
-    await sendPrompt({ sessionId: hook.sessionID, text });
+    await sendPrompt({ sessionId: hook.sessionID, text, origin: "webhook", sourceRef: hook.id });
   } catch (e) {
     console.warn(`[webhook] sendPrompt for ${hook.id} failed:`, e?.message ?? e);
     // Still report success to the sender — the delivery was accepted; a wedged
@@ -661,13 +661,13 @@ export function createWebhookEngine({ sendPrompt, delivery, publish, storePath, 
         now,
         take,
         isBusy: (sid) => delivery.isBusy(sid),
-        enqueue: (sid, text) => {
+        enqueue: (sid, text, source) => {
           // Route the deferred webhook through the shared engine so the
           // queued prompt drains in FIFO order alongside any other sender's
           // deferred prompt for the same session. Return the result so the
           // webhook route can surface a queue-overflow rejection (BET-772)
           // instead of reporting 202-"queued" for a dropped prompt.
-          return delivery.deliver({ sessionId: sid, text });
+          return delivery.deliver({ sessionId: sid, text, ...source });
         },
       },
     );

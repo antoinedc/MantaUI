@@ -394,6 +394,9 @@ export type Project = {
   tree?: SessionTreeNode[];
 };
 
+/** What a session row is (consolidated work, phase 1). */
+export type SessionRole = "chat" | "terminal" | "job" | "subagent" | "routineRun" | "agentConversation";
+
 /** One row of the session tree (spec §3 / §10). */
 export type SessionTreeNode = {
   /** Stable row identity: the conversation key (a handoff chain's OLDEST member id), or
@@ -410,6 +413,15 @@ export type SessionTreeNode = {
   job: { id: string; status: string; origin: string } | null;
   /** A root with no window and no known parent: work driven from outside Manta (an API script). */
   outside: boolean;
+  /** What the session is, decided on the box (`sessionRole`): only `chat` and `terminal` rows are roots in the sidebar. Absent on
+   *  an older box (every row then draws as before). */
+  role?: SessionRole;
+  /** Work is running, paused, waiting on an answer, or a job's result is still being delivered. Absent on an older box. */
+  live?: boolean;
+  /** True on a chat root that holds no message at all (sent only when true). */
+  empty?: true;
+  /** When the conversation was created (epoch ms); sent with `empty`, so the client can keep a brand-new empty chat. */
+  createdAt?: number;
   /** Descendants, each node's children already in display order. Clients flatten them depth-first (pre-order)
    *  under the root, one indentation band, as the sidebar does today. */
   children: SessionTreeNode[];

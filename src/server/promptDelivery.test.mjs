@@ -637,3 +637,57 @@ test("30. a send answered {held:true} (parked behind a transition fence) is not 
   assert.deepEqual(calls, ["one", "two"], "not stuck behind a turn that never starts");
   assert.equal(engine.isBusy("s1"), false);
 });
+
+// ---------------------------------------------------------------------------
+// Who sent it (promptOrigins): origin + sourceRef ride every delivery
+// ---------------------------------------------------------------------------
+
+test("31. origin and sourceRef reach sendPrompt on an idle delivery; without them the call stays byte-identical", async () => {
+  const { engine, calls } = makeEngine();
+  await engine.deliver({ sessionId: "s1", text: "tick", origin: "schedule", sourceRef: "job_1" });
+  await engine.deliver({ sessionId: "s2", text: "plain" });
+  assert.deepEqual(calls[0], { sessionId: "s1", text: "tick", origin: "schedule", sourceRef: "job_1" });
+  assert.deepEqual(calls[1], { sessionId: "s2", text: "plain" });
+});
+
+test("32. a deferred delivery keeps its origin and sourceRef through the busy drain, one per sender", async () => {
+  const { engine, calls } = makeEngine();
+  engine.observeEvent(status("s1", "busy"));
+  await engine.deliver({ sessionId: "s1", text: "from a hook", origin: "webhook", sourceRef: "hook_1" });
+  await engine.deliver({ sessionId: "s1", text: "from a peer", origin: "peer", sourceRef: "ses_x" });
+  boundary(engine, "s1");
+  await tick();
+  engine.observeEvent(status("s1", "busy"));
+  boundary(engine, "s1");
+  await tick();
+  assert.deepEqual(calls, [
+    { sessionId: "s1", text: "from a hook", origin: "webhook", sourceRef: "hook_1" },
+    { sessionId: "s1", text: "from a peer", origin: "peer", sourceRef: "ses_x" },
+  ]);
+});
+
+test("33. coalescing: the newest firing's origin and sourceRef replace the waiting item's, queue position kept", async () => {
+  const { engine, calls } = makeEngine();
+  engine.observeEvent(status("s1", "busy"));
+  await engine.deliver({ sessionId: "s1", text: "a", coalesceKey: "sched:j1", origin: "schedule", sourceRef: "j1" });
+  await engine.deliver({ sessionId: "s1", text: "b", origin: "webhook", sourceRef: "hook_1" });
+  await engine.deliver({ sessionId: "s1", text: "a2", coalesceKey: "sched:j1", origin: "schedule", sourceRef: "j1" });
+  boundary(engine, "s1");
+  await tick();
+  assert.deepEqual(calls[0], { sessionId: "s1", text: "a2", origin: "schedule", sourceRef: "j1" });
+  engine.observeEvent(status("s1", "busy"));
+  boundary(engine, "s1");
+  await tick();
+  assert.deepEqual(calls[1], { sessionId: "s1", text: "b", origin: "webhook", sourceRef: "hook_1" });
+});
+
+test("34. an item re-keyed to the live session after a handoff keeps its origin and sourceRef", async () => {
+  let live = "s1";
+  const { engine, calls } = makeEngine({ resolveTarget: (sid) => ({ target: sid === "s1" ? live : sid }) });
+  engine.observeEvent(status("s1", "busy"));
+  await engine.deliver({ sessionId: "s1", text: "waiting", origin: "plugin", sourceRef: "cap_1" });
+  live = "s2";
+  boundary(engine, "s1");
+  await tick();
+  assert.deepEqual(calls, [{ sessionId: "s2", text: "waiting", origin: "plugin", sourceRef: "cap_1" }]);
+});

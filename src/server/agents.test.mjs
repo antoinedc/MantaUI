@@ -1,6 +1,7 @@
 // Agents, Phase 1 (src/server/agents.mjs): file format, slugs, compile, config sync, create, dispatch, open-chat.
 // A real temp folder stands in for ~/.manta/agents; opencode config, opencode, tmux and delegate are fakes.
 import { MODES } from "../shared/autonomyShared.mjs";
+import { assertOpenChatRefusedCreatingNothing } from "./fixtures/agentOpenChatAssertions.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, stat, rename, copyFile, symlink } from "node:fs/promises";
@@ -209,6 +210,7 @@ async function fixture(extra = {}) {
         return { id: `ses_chat${calls.createSession.length}` };
       },
       sessionExists: async (id) => world.sessions.has(id),
+      listSessions: async () => [],
     },
     delegate: {
       startJob: async (i) => {
@@ -487,24 +489,31 @@ test("dispatch: refusals are sentences — unknown / invalid agent, read-only jo
   }
 });
 
-test("openChat: creates the session and tmux session first time, stores the id, reuses the open window afterwards", async () => {
+/** The lead's template beside Dev's, so the fixture's box has Manta (call before `init`). */
+async function withLead(f) {
+  await mkdir(join(f.base, "templates", "manta"), { recursive: true });
+  await copyFile(join(REAL_TEMPLATES, "manta", "agent.md"), join(f.base, "templates", "manta", "agent.md"));
+}
+
+test("openChat (the lead's): creates the session and tmux session first time, stores the id, reuses the open window afterwards", async () => {
   const f = await fixture();
   try {
+    await withLead(f);
     await f.engine.init();
-    const first = await f.engine.openChat({ slug: "dev" });
+    const first = await f.engine.openChat({ slug: "manta" });
     assert.deepEqual(first, { tmuxSession: "manta-agents", windowIndex: 0 });
-    assert.deepEqual(f.calls.createSession, [{ directory: join(f.root, "dev", "home"), agent: "agent-dev" }]);
+    assert.deepEqual(f.calls.createSession, [{ directory: join(f.root, "manta", "home") }]);
     assert.equal(f.calls.newSession.length, 1);
     assert.equal(f.calls.newWindow.length, 0, "newWindow cannot create the tmux session");
     assert.equal(f.calls.newSession[0].name, "manta-agents");
     assert.equal(f.calls.newSession[0].existingSessionId, "ses_chat1");
     assert.equal(f.calls.newSession[0].chatMode, true);
-    assert.equal(f.calls.newSession[0].cwd, join(f.root, "dev", "home"));
+    assert.equal(f.calls.newSession[0].cwd, join(f.root, "manta", "home"));
     assert.equal(f.calls.refresh, 1);
-    assert.deepEqual(JSON.parse(await readFile(join(f.root, "dev", ".chat.json"), "utf-8")), { sessionId: "ses_chat1" });
+    assert.deepEqual(JSON.parse(await readFile(join(f.root, "manta", ".chat.json"), "utf-8")), { sessionId: "ses_chat1" });
 
     f.world.projects = [{ tmuxSession: "manta-agents", windows: [{ index: 4, opencodeSessionId: "ses_chat1" }] }];
-    assert.deepEqual(await f.engine.openChat({ slug: "dev" }), { tmuxSession: "manta-agents", windowIndex: 4 });
+    assert.deepEqual(await f.engine.openChat({ slug: "manta" }), { tmuxSession: "manta-agents", windowIndex: 4 });
     assert.equal(f.calls.createSession.length, 1, "reused, nothing new made");
     assert.equal(f.calls.newWindow.length + f.calls.newSession.length, 1);
   } finally {
@@ -512,34 +521,50 @@ test("openChat: creates the session and tmux session first time, stores the id, 
   }
 });
 
-test("openChat: with the tmux session present a new window is added; a closed window reopens the surviving conversation", async () => {
+test("openChat (the lead's): with the tmux session present a new window is added; a closed window reopens the surviving conversation", async () => {
   const f = await fixture();
   try {
+    await withLead(f);
     await f.engine.init();
-    await writeFile(join(f.root, "dev", ".chat.json"), JSON.stringify({ sessionId: "ses_old" }));
+    await writeFile(join(f.root, "manta", ".chat.json"), JSON.stringify({ sessionId: "ses_old" }));
     f.world.projects = [{ tmuxSession: "manta-agents", windows: [{ index: 0, opencodeSessionId: "ses_other" }] }];
     f.world.sessions.add("ses_old");
-    assert.deepEqual(await f.engine.openChat({ slug: "dev" }), { tmuxSession: "manta-agents", windowIndex: 3 });
+    assert.deepEqual(await f.engine.openChat({ slug: "manta" }), { tmuxSession: "manta-agents", windowIndex: 3 });
     assert.equal(f.calls.createSession.length, 0, "the old conversation still exists");
     assert.equal(f.calls.newWindow[0].existingSessionId, "ses_old");
     assert.equal(f.calls.newWindow[0].sessionName, "manta-agents");
 
     f.world.sessions.delete("ses_old");
-    await f.engine.openChat({ slug: "dev" });
+    await f.engine.openChat({ slug: "manta" });
     assert.equal(f.calls.createSession.length, 1, "a deleted conversation is replaced");
-    assert.deepEqual(JSON.parse(await readFile(join(f.root, "dev", ".chat.json"), "utf-8")), { sessionId: "ses_chat1" });
+    assert.deepEqual(JSON.parse(await readFile(join(f.root, "manta", ".chat.json"), "utf-8")), { sessionId: "ses_chat1" });
     await assert.rejects(f.engine.openChat({ slug: "ghost" }), /No agent named @ghost/);
   } finally {
     await f.cleanup();
   }
 });
 
-test("openChat: two concurrent calls open one window", async () => {
+test("openChat: a specialist with no conversation is refused — nothing is created; one that has its window open is just selected", async () => {
   const f = await fixture();
   try {
     await f.engine.init();
+    await assertOpenChatRefusedCreatingNothing(f);
+    await assert.rejects(readFile(join(f.root, "dev", ".chat.json"), "utf-8"), { code: "ENOENT" });
+    await writeFile(join(f.root, "dev", ".chat.json"), JSON.stringify({ sessionId: "ses_dev" }));
+    f.world.projects = [{ tmuxSession: "manta-agents", windows: [{ index: 4, opencodeSessionId: "ses_dev" }] }];
+    assert.deepEqual(await f.engine.openChat({ slug: "dev" }), { tmuxSession: "manta-agents", windowIndex: 4 });
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("openChat (the lead's): two concurrent calls open one window", async () => {
+  const f = await fixture();
+  try {
+    await withLead(f);
+    await f.engine.init();
     f.world.autoRegister = true; // tmux lists the window the first call made
-    const [a, b] = await Promise.all([f.engine.openChat({ slug: "dev" }), f.engine.openChat({ slug: "dev" })]);
+    const [a, b] = await Promise.all([f.engine.openChat({ slug: "manta" }), f.engine.openChat({ slug: "manta" })]);
     assert.deepEqual(a, b);
     assert.equal(f.calls.newSession.length + f.calls.newWindow.length, 1);
     assert.equal(f.calls.createSession.length, 1);
@@ -638,6 +663,7 @@ async function leadFixture({ installLead = true, extra = {}, delegateOver = {} }
         return { id: `ses_chat${f.calls.createSession.length}` };
       },
       sessionExists: async () => false,
+      listSessions: async () => [],
     },
     delegate: {
       startJob: async (i) => {
@@ -773,7 +799,7 @@ test("upgrade collision: a pre-existing manta folder without role: lead stays a 
   }
 });
 
-test("dispatch refuses the lead; openChat for the lead creates a session with NO agent", async () => {
+test("dispatch refuses the lead; openChat for the lead creates a session with NO agent, for a specialist it creates none", async () => {
   const f = await leadFixture();
   try {
     await assert.rejects(f.engine.dispatch({ sessionId: "ses_p", directory: "/repo", slug: "manta", text: "@manta hi" }), /Manta already leads this chat/);
@@ -781,8 +807,8 @@ test("dispatch refuses the lead; openChat for the lead creates a session with NO
     await f.engine.openChat({ slug: "manta" });
     assert.deepEqual(f.calls.createSession, [{ directory: join(f.root, "manta", "home") }]);
     assert.ok(!("agent" in f.calls.createSession[0]));
-    await f.engine.openChat({ slug: "dev" });
-    assert.equal(f.calls.createSession[1].agent, "agent-dev", "a specialist's chat still runs its own agent");
+    await assert.rejects(f.engine.openChat({ slug: "dev" }), /Dev has no conversation to open/, "a specialist gets no first conversation");
+    assert.equal(f.calls.createSession.length, 1);
   } finally {
     await f.cleanup();
   }

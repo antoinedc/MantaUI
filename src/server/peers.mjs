@@ -218,6 +218,44 @@ async function captureTuiActivity(session, windowIndex) {
   }
 }
 
+// The peer window a caller's `target` names (window name, index or session id),
+// or the refusal to hand back when none matches.
+function findPeerWindow(peerWins, target) {
+  const t = String(target).toLowerCase();
+  const w = peerWins.find(
+    (w) =>
+      w.name?.toLowerCase() === t ||
+      String(w.index) === t ||
+      w.opencodeSessionId === target,
+  );
+  if (w) return { w };
+  return {
+    refusal: {
+      ok: false,
+      error: `No peer matching "${target}". Peers: ${peerWins.map((w) => w.name).join(", ") || "(none)"}`,
+    },
+  };
+}
+
+// Git state + the identity fields every peer view starts from.
+async function readPeerHeader(w) {
+  const dir = w.paneCurrentPath;
+  const [git, branch] = await Promise.all([
+    gitStatus(dir),
+    oc.getVcsBranch(dir).catch(() => null),
+  ]);
+  return {
+    git,
+    header: {
+      name: w.name,
+      windowIndex: w.index,
+      cwd: dir,
+      branch: branch || null,
+      type: w.opencodeSessionId ? "chat" : "tui",
+    },
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Public API — list + inspect
 // ---------------------------------------------------------------------------
@@ -238,19 +276,8 @@ export async function listPeers({ sessionID, directory }, deps = {}) {
 
   const peers = await Promise.all(
     peerWins.map(async (w) => {
-      const dir = w.paneCurrentPath;
-      const [git, branch] = await Promise.all([
-        gitStatus(dir),
-        oc.getVcsBranch(dir).catch(() => null),
-      ]);
-      const base = {
-        name: w.name,
-        windowIndex: w.index,
-        cwd: dir,
-        branch: branch || null,
-        type: w.opencodeSessionId ? "chat" : "tui",
-        gitChanges: git?.count ?? 0,
-      };
+      const { git, header } = await readPeerHeader(w);
+      const base = { ...header, gitChanges: git?.count ?? 0 };
       if (w.opencodeSessionId) {
         const [msgs, perms, qs] = await Promise.all([
           oc.listMessages(w.opencodeSessionId).catch(() => []),
@@ -293,33 +320,11 @@ export async function inspectPeer({ sessionID, directory, target }, deps = {}) {
   if (!target) {
     return { ok: false, error: "target is required (window name, index, or session id)" };
   }
-  const t = String(target).toLowerCase();
-  const w = peerWins.find(
-    (w) =>
-      w.name?.toLowerCase() === t ||
-      String(w.index) === t ||
-      w.opencodeSessionId === target,
-  );
-  if (!w) {
-    return {
-      ok: false,
-      error: `No peer matching "${target}". Peers: ${peerWins.map((w) => w.name).join(", ") || "(none)"}`,
-    };
-  }
+  const { w, refusal } = findPeerWindow(peerWins, target);
+  if (!w) return refusal;
 
-  const dir = w.paneCurrentPath;
-  const [git, branch] = await Promise.all([
-    gitStatus(dir),
-    oc.getVcsBranch(dir).catch(() => null),
-  ]);
-  const base = {
-    name: w.name,
-    windowIndex: w.index,
-    cwd: dir,
-    branch: branch || null,
-    type: w.opencodeSessionId ? "chat" : "tui",
-    git: git || { count: 0, files: [] },
-  };
+  const { git, header } = await readPeerHeader(w);
+  const base = { ...header, git: git || { count: 0, files: [] } };
 
   if (w.opencodeSessionId) {
     const [msgs, perms, qs, active] = await Promise.all([
@@ -384,19 +389,8 @@ export async function sendPeerMessage({ sessionID, directory, target, message },
     return { ok: false, error: "Could not locate your session in any tmux workspace." };
   }
   const peerWins = selectPeers(loc.project, loc.self);
-  const t = String(target).toLowerCase();
-  const w = peerWins.find(
-    (w) =>
-      w.name?.toLowerCase() === t ||
-      String(w.index) === t ||
-      w.opencodeSessionId === target,
-  );
-  if (!w) {
-    return {
-      ok: false,
-      error: `No peer matching "${target}". Peers: ${peerWins.map((w) => w.name).join(", ") || "(none)"}`,
-    };
-  }
+  const { w, refusal } = findPeerWindow(peerWins, target);
+  if (!w) return refusal;
   if (!w.opencodeSessionId) {
     return {
       ok: false,
@@ -408,7 +402,9 @@ export async function sendPeerMessage({ sessionID, directory, target, message },
     fromWorkspace: loc.project.tmuxSession,
     text: String(message),
   });
-  await sendPrompt({ sessionId: w.opencodeSessionId, text });
+  // Recorded as a peer's message (promptOrigins), with the sender's session as its source reference.
+  const senderSession = sessionID || loc.self?.opencodeSessionId;
+  await sendPrompt({ sessionId: w.opencodeSessionId, text, origin: "peer", ...(senderSession ? { sourceRef: senderSession } : {}) });
   return {
     ok: true,
     workspace: loc.project.tmuxSession,

@@ -168,6 +168,7 @@ test("lifecycle: create → start → appendLog×N → done, with timestamps and
   assert.equal(h.notified.length, 1);
   assert.equal(h.notified[0].sessionID, "ses_abc");
   assert.match(h.notified[0].text, /ios\.build job .+ finished with status "done"\./);
+  assert.equal(h.notified[0].jobId, id, "the completion notice carries the job id, which the bridge records as the sender's reference");
 });
 
 // ----------------------------------------------------------------------------

@@ -927,7 +927,7 @@ export function createTrackerEngine({
   async function askManta(d, claim, i, lab) {
     const text = `Item #${i.number} "${oneLine(i.title, 120)}" now has the label "${lab.name}", which only you handle. Do what the user's settings allow for it (merge finished work only as they allow), then close the label with tracker_label (item "${i.id}", a note saying what you did).`;
     let out;
-    try { out = await postToManta({ project: i.project_slug, messageId: d.message_id, text }); } catch (e) {
+    try { out = await postToManta({ project: i.project_slug, messageId: d.message_id, text, itemId: i.id }); } catch (e) {
       return release(d, claim.jobId, `couldn't ask Manta: ${e?.message ?? e}`); // release() logs it, once per reason
     }
     const actor = { kind: "system", id: "dispatcher" };

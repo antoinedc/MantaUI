@@ -1,15 +1,14 @@
-// The sidebar's Agents section (agent screens spec §1.1 and docs/screens/agents/conversations-combined-v2.html): the Needs you, Fleet
-// and Conversations rows, one row per agent on the box, and a New agent button.
+// The sidebar's Agents section (agent screens spec §1.1): the Needs you and Fleet rows, a New agent button and one row per agent
+// on the box.
 //
-//  - Needs you, Fleet and Conversations open their own pages. Needs you carries ONE red number — the decisions waiting on the user —
-//    or, when only optional questions are open, a small blue dot; Fleet carries the number of tasks in progress (a plain number, not
-//    an alert); the Conversations row carries no number (Fleet and Needs you already count).
-//  - An agent with conversations (everyone but the Architect) is a disclosure: its row opens its NEWEST conversation, the chevron
-//    lists the three newest (newest first, each with the project of the tasks it started as a muted label), then "All N conversations"
-//    (lists every one inline; the row then reads "Show less") and "New conversation". Closed, the row carries ONE roll-up dot — the most urgent of its
-//    conversations'. The conversations are the agents' windows in the hidden "manta-agents" tmux session, listed here because the
-//    rail hides that session.
-//  - An agent without conversation data (the Architect, an invalid agent, a box that can't list them) opens its PROFILE.
+//  - Needs you and Fleet open their own pages. Needs you carries ONE red number — the decisions waiting on the user — or, when only
+//    optional questions are open, a small blue dot; Fleet carries the number of tasks in progress (a plain number, not an alert).
+//  - Manta (the lead) is a disclosure: its row opens its NEWEST conversation, the chevron lists the three newest (newest first, each with
+//    the project of the tasks it started as a muted label), then "All N conversations" (lists every one inline; the row then reads
+//    "Show less") and "New conversation". Closed, the row carries ONE roll-up dot — the most urgent of its conversations'. Manta's chats
+//    outside any project live only here: the rail hides the agents' "manta-agents" tmux session.
+//  - Every OTHER agent row opens that agent's PROFILE; its existing conversations are read from the profile's Conversations tab. A
+//    specialist has no conversation list, "Conversations" row or "New conversation" here (consolidated work, phase 1).
 //  - New agent opens a new-chat draft with Manta, "Create an agent that " typed, in the active project. Nothing is created
 //    until the user sends it; the old name-and-description dialog is gone.
 //
@@ -17,7 +16,7 @@
 // what is wrong) and carries its error as the tooltip.
 
 import { useEffect, useId, useState } from "react";
-import { ChevronRight, Inbox, LayoutGrid, MessageSquare, Plus } from "lucide-react";
+import { ChevronRight, Inbox, LayoutGrid, Plus } from "lucide-react";
 import type { AgentConversation, AgentInfo } from "../shared/types";
 import { Button } from "./Button";
 import { agentInitial, leadAgent } from "./agentDispatch";
@@ -277,7 +276,7 @@ function NavRow({
   count,
   onClick,
 }: {
-  name: "needs" | "fleet" | "conversations";
+  name: "needs" | "fleet";
   label: string;
   icon: React.ReactNode;
   selected: boolean;
@@ -334,7 +333,7 @@ export function AgentsSection({
   /** Tasks in progress, box-wide (the Fleet row's number). */
   fleetCount: number;
   onOpenView: (v: AgentsView) => void;
-  /** The agents' conversations (see SidebarConversations); absent → every agent row opens its profile, as before. */
+  /** The lead's conversations (see SidebarConversations); absent (an older box that can't list them) → the lead's row opens its profile. */
   conversations?: SidebarConversations;
 }) {
   const { agents } = usePackageAgents();
@@ -359,7 +358,6 @@ export function AgentsSection({
   const ordered = lead ? [lead, ...agents.filter((a) => a !== lead)] : agents;
   const onNeeds = view?.page === "needs";
   const onFleet = view?.page === "fleet";
-  const onConversations = view?.page === "conversations";
 
   return (
     <div className="px-1 pb-2" data-testid="agents-section">
@@ -374,7 +372,6 @@ export function AgentsSection({
           onClick={() => onOpenView({ page: "needs" })}
         />
         <NavRow name="fleet" label="Fleet" icon={<LayoutGrid size={14} />} selected={onFleet} count={fleetCount} onClick={() => onOpenView({ page: "fleet" })} />
-        {conversations && <NavRow name="conversations" label="Conversations" icon={<MessageSquare size={14} />} selected={onConversations} onClick={() => onOpenView({ page: "conversations" })} />}
       </div>
       <div className="flex items-center justify-between px-1 pb-1 pt-3">
         <h3 className="m-0 text-micro font-semibold uppercase tracking-wider text-text-quiet">Agents</h3>
@@ -388,7 +385,7 @@ export function AgentsSection({
       </div>
       <div className="space-y-px">
         {ordered.map((a) =>
-          conversations && !a.error && a.role !== "architect" ? (
+          conversations && a === lead ? (
             <AgentWithConversations
               key={a.slug}
               agent={a}

@@ -1547,6 +1547,7 @@ test("a label only Manta handles: when its settings let it act, it is asked once
     await w.engine.dispatchDue();
     assert.equal(posts.length, 1, `${mode}: asked once`);
     assert.match(posts[0].text, /which only you handle/);
+    assert.equal(posts[0].itemId, id, "the question names its item, which becomes the message's source reference");
     assert.equal(posts[0].messageId, w.engine.dispatchRows(id)[0].message_id, "under the id the row minted: a retry is the same message");
     assert.equal(w.launches.length, 0, "the tracker started no task and merged nothing");
     // the turn that answers the question may close that label, and nothing else

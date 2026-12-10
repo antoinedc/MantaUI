@@ -102,8 +102,16 @@ export function createPromptDelivery({
 
   // Build the sendPrompt argument, including `model` only when one was given —
   // an omitted model must leave the call byte-identical to the pre-model engine.
-  function withModel(sessionId, text, model) {
-    return model ? { sessionId, text, model } : { sessionId, text };
+  // `origin` / `sourceRef` (who sent it, and which of that sender's things) ride the
+  // same way: only when given, so an unlabelled delivery is unchanged.
+  function withModel(sessionId, text, model, origin, sourceRef) {
+    return {
+      sessionId,
+      text,
+      ...(model ? { model } : {}),
+      ...(origin ? { origin } : {}),
+      ...(sourceRef ? { sourceRef } : {}),
+    };
   }
 
   // Upper bound on deferred prompts per session (BET-772). Chosen well above
@@ -142,7 +150,7 @@ export function createPromptDelivery({
         return;
       }
       const item = queue.shift();
-      const { text, model } = item;
+      const { text, model, origin, sourceRef } = item;
       if (queue.length === 0) pending.delete(sessionId);
       busy.add(sessionId);
       lastEventAt.set(sessionId, now());
@@ -150,7 +158,7 @@ export function createPromptDelivery({
       awaitingStart.set(sessionId, mark);
       let sent;
       try {
-        sent = await sendPrompt(withModel(sessionId, text, model));
+        sent = await sendPrompt(withModel(sessionId, text, model, origin, sourceRef));
       } catch (e) {
         // Warn and move on: one wedged delivery must not strand the rest of
         // the queued prompts behind it.
@@ -294,7 +302,7 @@ export function createPromptDelivery({
     return busy.has(sessionId);
   }
 
-  async function deliver({ sessionId: requestedId, text, model, coalesceKey }) {
+  async function deliver({ sessionId: requestedId, text, model, coalesceKey, origin, sourceRef }) {
     // Auto-handoff §6.1: the resolver runs FIRST (before the
     // busy check), so everything below is keyed by the live session id.
     const sessionId = resolveTarget ? resolveTarget(requestedId).target : requestedId;
@@ -313,6 +321,8 @@ export function createPromptDelivery({
     if (same) {
       same.text = text;
       same.model = model;
+      same.origin = origin;
+      same.sourceRef = sourceRef;
       void drain(sessionId);
       return { delivered: false, queued: true, coalesced: true, ...redirected };
     }
@@ -337,7 +347,7 @@ export function createPromptDelivery({
       );
       return { delivered: false, queued: false, rejected: true, ...redirected };
     }
-    const item = { text, model, ...(coalesceKey ? { coalesceKey } : {}) };
+    const item = { text, model, ...(origin ? { origin } : {}), ...(sourceRef ? { sourceRef } : {}), ...(coalesceKey ? { coalesceKey } : {}) };
     q.push(item);
     pending.set(sessionId, q);
     // drain never rejects (sendPrompt failures are caught inside it).

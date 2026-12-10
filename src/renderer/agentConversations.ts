@@ -1,21 +1,21 @@
 // ===== An agent's conversations — pure view logic (docs/screens/agents/conversations-combined-v2-decisions.md) =====
 //
-// What the sidebar rows, the profile's Conversations tab and the Conversations page decide that has no DOM in it: the label of a
-// conversation's project, its title, which three show under an agent, the roll-up dot of an agent, which conversations are "ongoing".
-// The box does the listing and the grouping (`agents:conversations`); nothing here is stored.
+// What the lead's sidebar rows, the profile's Conversations tab (and the agent-conversation window) decide that has no DOM in it: the label
+// of a conversation's project, its title, which three show under the lead, its roll-up dot, and whose conversation a window is. The box does
+// the listing and the grouping (`agents:conversations`); nothing here is stored.
 
 import type { AgentConversation } from "../shared/types";
 import { dotFor } from "./rowStatus";
 import type { WindowStatusUI } from "./store";
 
-/** How many of an agent's conversations its sidebar rows list (the newest); "All N conversations" expands the rest inline. */
+/** How many of the lead's conversations its sidebar row lists (the newest); "All N conversations" expands the rest inline. */
 export const SIDEBAR_CONVERSATIONS = 3;
 
 // ---- the project label (derived from the tasks a conversation started; never set by hand) ----
 
 /**
  * The muted label next to a conversation and its tooltip. One project → its name; several → the newest task's project and "+N"
- * (the tooltip names them all); a conversation that only talked has no label ("" — the page and the profile say "No project");
+ * (the tooltip names them all); a conversation that only talked has no label ("" — the tab says "No project");
  * `null` (the box couldn't read its tasks) says nothing but explains itself in the tooltip.
  */
 export function conversationProject(projects: ReadonlyArray<{ name: string }> | null | undefined): { label: string; title: string } {
@@ -25,7 +25,7 @@ export function conversationProject(projects: ReadonlyArray<{ name: string }> | 
   return { label, title: `Tasks started here ran in ${projects.map((p) => p.name).join(", ")}` };
 }
 
-/** The Workspace column of the page and the profile: the label, or "No project" (or "—" when the box couldn't tell). */
+/** The Workspace column of the profile's Conversations tab: the label, or "No project" (or "—" when the box couldn't tell). */
 export function projectColumn(projects: ReadonlyArray<{ name: string }> | null | undefined): { text: string; muted: boolean; title: string } {
   const { label, title } = conversationProject(projects);
   if (label) return { text: label, muted: false, title };
@@ -53,7 +53,7 @@ export function conversationTitle(c: Pick<AgentConversation, "title" | "createdA
 /** One agent's conversations, in the order the box gave them (newest first). */
 export const conversationsOf = (all: ReadonlyArray<AgentConversation> | null | undefined, slug: string): AgentConversation[] => (all ?? []).filter((c) => c.slug === slug);
 
-/** The conversations an agent's sidebar rows list (the three newest, or all when expanded), and how many more than three it has. */
+/** The conversations the lead's sidebar row lists (the three newest, or all when expanded), and how many more than three it has. */
 export function sidebarConversations(list: ReadonlyArray<AgentConversation>, expanded = false): { shown: AgentConversation[]; more: number } {
   return { shown: expanded ? [...list] : list.slice(0, SIDEBAR_CONVERSATIONS), more: Math.max(0, list.length - SIDEBAR_CONVERSATIONS) };
 }
@@ -64,7 +64,7 @@ export function conversationOfSession(all: ReadonlyArray<AgentConversation> | nu
   return (all ?? []).find((c) => c.id === sessionId || c.earlierIds.includes(sessionId)) ?? null;
 }
 
-// ---- state: the three dots that mean "ongoing" ----
+// ---- state: what a conversation's dot says ----
 
 export type ConversationState = "asking" | "working" | "done" | "idle";
 
@@ -74,42 +74,11 @@ export function conversationState(status: WindowStatusUI | undefined): Conversat
   return v === "att" ? "asking" : v === "run" ? "working" : v === "ok" ? "done" : "idle";
 }
 
-export const STATE_WORD: Record<ConversationState, string> = { asking: "Asking you", working: "Working", done: "Done", idle: "Idle" };
-
 const URGENCY: Record<ConversationState, number> = { asking: 3, working: 2, done: 1, idle: 0 };
-
-/** Ongoing = working, asking you, or done and not yet opened. */
-export const isOngoing = (s: ConversationState): boolean => s !== "idle";
 
 /** An agent's one dot: the most urgent of its conversations' (asking, then working, then done). */
 export function rollUp(states: ReadonlyArray<ConversationState>): ConversationState {
   return states.reduce<ConversationState>((best, s) => (URGENCY[s] > URGENCY[best] ? s : best), "idle");
-}
-
-export type PageScope = "ongoing" | "all";
-
-/**
- * The Conversations page's rows: the scope (ongoing or all), the agent filter, the most urgent first and, within a state, as the box
- * ordered them (newest first). `stateOf` reads a conversation's live state.
- */
-export function pageRows(
-  all: ReadonlyArray<AgentConversation>,
-  stateOf: (c: AgentConversation) => ConversationState,
-  scope: PageScope,
-  agent: string | null,
-): Array<{ conversation: AgentConversation; state: ConversationState }> {
-  return all
-    .map((conversation, i) => ({ conversation, state: stateOf(conversation), i }))
-    .filter((r) => (scope === "all" || isOngoing(r.state)) && (!agent || r.conversation.slug === agent))
-    .sort((a, b) => URGENCY[b.state] - URGENCY[a.state] || a.i - b.i)
-    .map(({ conversation, state }) => ({ conversation, state }));
-}
-
-/** How many conversations each agent has in a set (the page's filter chips). */
-export function countByAgent(rows: ReadonlyArray<{ conversation: Pick<AgentConversation, "slug"> }>): Record<string, number> {
-  const out: Record<string, number> = {};
-  for (const r of rows) out[r.conversation.slug] = (out[r.conversation.slug] ?? 0) + 1;
-  return out;
 }
 
 // ---- which agent a window is the conversation of ----

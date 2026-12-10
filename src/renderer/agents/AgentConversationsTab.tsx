@@ -1,6 +1,5 @@
-// The profile's Conversations tab: every conversation with this agent, newest first, in the same aligned table as the Conversations
-// page (a dot column instead of an agent column). The sidebar lists the three newest (and all of them on "All N conversations");
-// every one is here too, without anyone having to archive anything.
+// The profile's Conversations tab: every existing conversation with this agent, newest first, in an aligned table (a dot column).
+// This is where they are read now: the sidebar no longer lists them and there is no way to start another from here.
 
 import { useState } from "react";
 import { nowMs, useAgeTick } from "../clock";
@@ -50,16 +49,16 @@ export function AgentConversationsTab({ agent }: { agent: ConversationAgent }) {
 
   return (
     <div className="flex flex-col gap-3" data-testid="agent-conversations-tab">
-      <p className="m-0 text-meta text-text-faint">Newest first; the sidebar shows the three newest. Workspace = where the tasks started from that conversation ran.</p>
+      <p className="m-0 text-meta text-text-faint">Newest first. Workspace = where the tasks started from that conversation ran.</p>
       {error && (
         <div role="alert" className="break-words text-meta text-danger" data-testid="agent-conversations-error">
           {error}
         </div>
       )}
       {list.length === 0 ? (
-        <p className="m-0 py-4 text-center text-body text-text-faint">No conversations yet. Start one with “New conversation”.</p>
+        <p className="m-0 py-4 text-center text-body text-text-faint">No conversations.</p>
       ) : (
-        <ConversationTable rows={list} agents={[agent]} withAgent={false} statusOf={statusOf} now={nowMs()} caption={`Conversations with ${agent.name}`} onOpen={(c) => void open(c.id)} />
+        <ConversationTable rows={list} agent={agent} statusOf={statusOf} now={nowMs()} caption={`Conversations with ${agent.name}`} onOpen={(c) => void open(c.id)} />
       )}
     </div>
   );

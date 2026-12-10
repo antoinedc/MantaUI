@@ -627,6 +627,14 @@ export const MANTA_BUILTIN_COMMANDS: BuiltinCommand[] = [
 export const MANTA_BUILTIN_NAMES = new Set(MANTA_BUILTIN_COMMANDS.map((c) => c.name));
 
 /**
+ * The built-ins a conversation OFFERS (the slash list and /help). A specialist agent's conversation has no /clear: the box gives a specialist no
+ * new conversation, so offering it would offer something that can only refuse. (Typing it anyway is refused in the panel, with the reason.)
+ */
+export function offeredBuiltinCommands(canStartNew: boolean): BuiltinCommand[] {
+  return canStartNew ? [...MANTA_BUILTIN_COMMANDS] : MANTA_BUILTIN_COMMANDS.filter((c) => c.name !== "clear");
+}
+
+/**
  * The four todo states the ActiveTodos card renders, normalized.
  *
  * `status` arrives as a free-form string on both paths (the `todo.updated`

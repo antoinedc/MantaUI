@@ -565,6 +565,21 @@ test("deliverWebhook routes an IDLE send through the shared delivery engine too 
   assert.match(enqueued.text, /Inbound webhook/);
 });
 
+test("deliverWebhook labels every delivery: origin webhook, source reference = the hook id (engine path and raw fallback)", async () => {
+  let viaEngine = null;
+  await deliverToBusySession({
+    enqueue: async (sid, text, source) => {
+      viaEngine = source;
+      return { delivered: true, queued: false };
+    },
+  });
+  assert.deepEqual(viaEngine, { origin: "webhook", sourceRef: "h1" });
+  let viaRaw = null;
+  await deliverToBusySession({ sendPrompt: async (args) => { viaRaw = args; } });
+  assert.equal(viaRaw.origin, "webhook");
+  assert.equal(viaRaw.sourceRef, "h1");
+});
+
 test("deliverWebhook defers (202) on a busy session instead of draining", async () => {
   let queued = null;
   const { res, sent } = await deliverToBusySession({

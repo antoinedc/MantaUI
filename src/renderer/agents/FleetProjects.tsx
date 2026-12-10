@@ -1,29 +1,28 @@
 // ===== Fleet → Projects overview (docs/superpowers/specs/2026-11-29-fleet-projects-overview.md, mockup projects-overview.html "First version") =====
 //
 // The decisions card first (docs/superpowers/specs/2026-12-05-fleet-layout-and-chat-cleanup.md §3.1), then each project ONCE as a block of two
-// columns (one when the page column is narrow): LEFT the summary — one status (words, from facts), what the box wrote (a TITLE, a SHORT
-// SUMMARY, at most one plain outcome sentence from a request, and behind a native "More details" disclosure 3–5 bullets; or, for a summary with
-// no title, its one line of text; or a factual line with a state note) — RIGHT the decision card, the open-question line, and "Working now",
-// the only place a running task appears: each agent's NAME once, then one line per task (its phrase, how long it has run, Open session).
-// Idle projects are one line under "Quiet". No block's size depends on how many requests exist. The page is only about what is current: no
-// ended or paused rows are listed here (round 3), so there is no Ended today and no Resume.
+// columns (one when the page column is narrow): LEFT the summary — one status (words, from facts), what the box wrote (a TITLE and a SHORT
+// SUMMARY; or, for a summary with no title, its one line of text; or a factual line with a state note) — RIGHT the decision card, the
+// open-question line, and "Working now", the only place a running task appears: each agent's NAME once, then one line per task (its phrase,
+// how long it has run, Open session). Idle projects are one line under "Quiet". The page is only about what is current: no ended or paused
+// rows are listed here (round 3), so there is no Ended today and no Resume. (Consolidated work, phase 1: the second paragraph that folded a
+// request's outcome, the "Work items" blocks and "More details" are gone.)
 //
 // The decisions (status, order, lines, counts) are the shared pure builder's (`buildProjectsOverview`); this file only draws them.
 // Every class is written out in full: Tailwind only generates what it can read. Layout comes from the list's own width (container
 // queries on the page column), never from the window.
 
 import { useEffect, useRef, useState } from "react";
-import { AlertCircle, ChevronRight, ExternalLink, RefreshCw } from "lucide-react";
-import type { AgentInfo, FleetBudgetPause, FleetProjectWork, FleetTask, ProjectSummaryRefreshResult } from "../../shared/types";
+import { AlertCircle, ExternalLink, RefreshCw } from "lucide-react";
+import type { AgentInfo, FleetBudgetPause, FleetTask, ProjectSummaryRefreshResult } from "../../shared/types";
 import { AgentBadge } from "../AgentBadge";
 import { IconButton } from "../IconButton";
 import { SessionDot } from "../SessionRow";
 import { relativeAgo } from "../jobProgress";
 import { fallbackAgentName, projectFactualLine, runningFor, UNREACHABLE_TITLE, updatedLabel, type DecisionsCard as DecisionsCardView, type ProjectsOverviewView } from "./fleetView";
-import { FleetOutcome } from "./FleetOutcome";
-import { usableSummary, type Outcome } from "./fleetOutcomes";
+import { usableSummary } from "./fleetSummary";
 import { ChangeBudgetLink } from "../BackgroundStatusLine";
-import { budgetLine, idleBecausePaused, noOpenWorkItems, workItemParts, workItemRows, workPartsText, type WorkContext } from "./trackerView";
+import { budgetLine, idleBecausePaused, type WorkContext } from "./trackerView";
 
 type Section = ProjectsOverviewView["sections"][number];
 type WorkingAgent = Section["working"][number];
@@ -41,8 +40,6 @@ export type ProjectsViewProps = {
   onOpenNeeds: () => void;
   /** The decisions card (null: none waits). Built by the page from the Needs you read alone. */
   decisions: DecisionsCardView | null;
-  /** At most one request outcome per project with a block (selectProjectOutcomes); a project not in the map shows none. */
-  outcomes: ReadonlyMap<string, Outcome>;
   /**
    * Rewrite one project's summary now (the refresh icon). Resolves when the box has settled it; never throws. Absent: the box (or this client)
    * can't do it, so no icon is drawn.
@@ -50,11 +47,6 @@ export type ProjectsViewProps = {
   onRefreshSummary?: (slug: string) => Promise<ProjectSummaryRefreshResult>;
   /** The background budget's pause, said once at the top (null / absent: nothing is paused, or this box doesn't say). */
   budget?: FleetBudgetPause | null;
-  /** The box's running-task cap, and whether every slot is taken (the waiting work items then wait for a free one). */
-  full?: boolean;
-  cap?: number;
-  /** The work items couldn't be read just now: their counts are left out and one line says so. */
-  workItemsUnreadable?: boolean;
 };
 
 /** One project's status: always words, never colour alone. A decision is the solid red label; "In progress" only while a task runs; open work with nothing running is "Waiting to start". */
@@ -88,91 +80,6 @@ function BudgetLine({ budget, now }: { budget: FleetBudgetPause; now: number }) 
       </span>
       <ChangeBudgetLink />
     </div>
-  );
-}
-
-/**
- * "Work items" of a project: ONE line of what is true now (zero parts left out), which opens (a native <details>) to one sentence per state:
- * why it waits, until when, who acts. A project that has had work items and has none open says so. The words are trackerView's.
- */
-function WorkItems({ slug, work, ctx, nothingRunning }: { slug: string; work: FleetProjectWork | undefined; ctx: WorkContext; nothingRunning: boolean }) {
-  const id = `fleet-work-${slug}`;
-  if (noOpenWorkItems(work)) {
-    return (
-      <div data-testid="fleet-work-items" className="mt-4">
-        <h3 id={id} className="m-0 mb-1 text-meta font-medium text-text-muted">
-          Work items
-        </h3>
-        <p data-testid="fleet-work-none" className="m-0 flex items-center gap-2 text-label text-text-muted">
-          <SessionDot status="ok" />
-          No open work items.
-        </p>
-      </div>
-    );
-  }
-  const parts = workItemParts(work, { nothingRunning });
-  if (parts.length === 0) return null;
-  return (
-    <div data-testid="fleet-work-items" className="mt-4">
-      <h3 id={id} className="m-0 mb-1 text-meta font-medium text-text-muted">
-        Work items
-      </h3>
-      <details data-testid="fleet-work-details" className="group">
-        <summary
-          aria-describedby={id}
-          className="-mx-[6px] flex min-h-7 cursor-pointer list-none flex-wrap items-center gap-x-3 gap-y-1 rounded-sm px-[6px] py-[2px] text-label leading-[1.4] text-text hover:bg-fill-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden"
-        >
-          <span className="sr-only">{workPartsText(parts)}. Show what each means.</span>
-          <span aria-hidden="true" data-testid="fleet-work-line" className="contents">
-            {parts.map((p) => (
-              <span key={`${p.dot}:${p.word}`} className="inline-flex items-center gap-[6px] whitespace-nowrap">
-                <SessionDot status={p.dot} />
-                {p.n != null && (
-                  <>
-                    <b className="font-semibold tabular-nums text-text">{p.n}</b>{" "}
-                  </>
-                )}
-                {p.word}
-              </span>
-            ))}
-          </span>
-          <ChevronRight size={10} aria-hidden="true" className="-ml-1 shrink-0 text-text-muted transition-transform group-open:rotate-90 motion-reduce:transition-none" />
-        </summary>
-        <div role="list" className="mt-[6px] rounded-md bg-fill px-[14px] py-1">
-          {workItemRows(work, ctx).map((r) => (
-            <div key={r.title} role="listitem" data-testid="fleet-work-row" className="grid grid-cols-[12px_minmax(0,1fr)] items-start gap-x-[10px] gap-y-[2px] py-[9px] text-label leading-[1.45] [&+&]:border-t [&+&]:border-border-subtle">
-              <span className="mt-[6px] flex">
-                <SessionDot status={r.dot} />
-              </span>
-              <span className="whitespace-nowrap font-semibold text-text">
-                {r.title} · <span className="tabular-nums">{r.n}</span>
-              </span>
-              <span className="col-start-2 text-text-muted [text-wrap:pretty]">
-                {r.text}
-                {r.ids && <span className="mt-[2px] block text-meta tabular-nums text-text-faint">{r.ids}</span>}
-              </span>
-            </div>
-          ))}
-        </div>
-      </details>
-    </div>
-  );
-}
-
-/** A Quiet row's second line: "Work items: 3 to do · 2 waiting" (nothing at all with none). */
-function QuietWork({ work }: { work: FleetProjectWork | undefined }) {
-  const parts = workItemParts(work, { nothingRunning: false });
-  if (parts.length === 0) return null;
-  return (
-    <p data-testid="fleet-quiet-work" className="m-0 mt-[2px] text-meta leading-[1.45] text-text-muted">
-      Work items:{" "}
-      {parts.map((p, i) => (
-        <span key={`${p.dot}:${p.word}`}>
-          {i > 0 && " · "}
-          <span className="font-medium tabular-nums text-text">{p.n}</span> {p.word}
-        </span>
-      ))}
-    </p>
   );
 }
 
@@ -308,19 +215,16 @@ function summaryUpdated(section: Section, now: number): string | null {
 
 /**
  * The text Manta wrote for a project. A stored entry with a title (spec §13): the title (a styled paragraph — the project's name stays the
- * section's heading), the short summary, then More details (a native <details>, collapsed unless the user opened it; left out with no
- * bullets). A stored entry with no title (an older box, or written by version 1): its `text`, as v1 drew it. Nothing stored: the factual
- * line with the state note. "Updated …" is not here: it sits at the right end of the project's heading row (round 9).
+ * section's heading) and the short summary. A stored entry with no title (an older box, or written by version 1): its `text`, as v1 drew it.
+ * Nothing stored: the factual line with the state note. "Updated …" is not here: it sits at the right end of the project's heading row (round 9).
  */
-function SummaryBlock({ section, now, outcome, moreOpen, onMoreToggle }: { section: Section; now: number; outcome: Outcome | null; moreOpen: boolean; onMoreToggle: (open: boolean) => void }) {
+function SummaryBlock({ section, now }: { section: Section; now: number }) {
   const summary = usableSummary(section.summary);
-  const second = outcome ? <FleetOutcome outcome={outcome} now={now} /> : null;
   const agents = new Set(section.running.map((t) => t.agentSlug)).size;
   const fallback = projectFactualLine({ agents, waiting: section.status === "waiting", doneToday: section.finishedToday });
   const stored = summaryUpdated(section, now) != null;
   if (summary?.title && stored) {
     const short = summary.short ?? summary.text ?? "";
-    const bullets = (summary.details ?? []).filter((b) => b.trim() !== "");
     return (
       <div data-testid="fleet-summary">
         <p data-testid="fleet-title" className="m-0 mt-3 max-w-[60ch] text-prose font-medium leading-[1.4] text-text [overflow-wrap:anywhere] [text-wrap:balance]">
@@ -331,24 +235,6 @@ function SummaryBlock({ section, now, outcome, moreOpen, onMoreToggle }: { secti
             {short}
           </p>
         )}
-        {second}
-        {bullets.length > 0 && (
-          <details data-testid="fleet-more" open={moreOpen} onToggle={(e) => onMoreToggle(e.currentTarget.open)} className="group mt-1">
-            <summary className="inline-flex min-h-6 cursor-pointer list-none items-center gap-1 rounded-xs text-meta font-medium text-accent-tx hover:underline hover:underline-offset-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
-              <ChevronRight size={10} aria-hidden="true" className="shrink-0 transition-transform group-open:rotate-90 motion-reduce:transition-none" />
-              More details
-            </summary>
-            <div className="mb-px mt-[6px] max-w-[72ch] rounded-md bg-fill px-4 py-3">
-              <ul className="m-0 list-disc pl-[18px] marker:text-text-faint">
-                {bullets.map((b, i) => (
-                  <li key={i} className="py-px text-body leading-[1.5] text-text">
-                    {b}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          </details>
-        )}
       </div>
     );
   }
@@ -356,7 +242,6 @@ function SummaryBlock({ section, now, outcome, moreOpen, onMoreToggle }: { secti
     return (
       <div data-testid="fleet-summary">
         <p className="m-0 mt-3 max-w-[72ch] text-prose leading-[1.55] text-text [text-wrap:pretty]">{summary.text}</p>
-        {second}
       </div>
     );
   }
@@ -367,7 +252,6 @@ function SummaryBlock({ section, now, outcome, moreOpen, onMoreToggle }: { secti
         {fallback}
         {note && <span className="mt-1 block text-meta text-text-muted">{note}</span>}
       </p>
-      {second}
     </div>
   );
 }
@@ -405,16 +289,6 @@ const heading = "m-0 break-words text-title font-semibold tracking-[-0.015em] te
 
 export function ProjectsView(props: ProjectsViewProps) {
   const { overview, now, onOpenNeeds } = props;
-  // which projects have More details open: kept while the page is open (re-reads don't reset it), never saved
-  const [openMore, setOpenMore] = useState<ReadonlySet<string>>(() => new Set());
-  const setMore = (slug: string, open: boolean) =>
-    setOpenMore((prev) => {
-      if (prev.has(slug) === open) return prev;
-      const next = new Set(prev);
-      if (open) next.add(slug);
-      else next.delete(slug);
-      return next;
-    });
   // the refresh icon: which projects are being rewritten because of a press here, and the reason of the last refusal (until the next press)
   const { onRefreshSummary } = props;
   const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set());
@@ -453,7 +327,7 @@ export function ProjectsView(props: ProjectsViewProps) {
     const section = [...document.querySelectorAll<HTMLElement>('[data-testid="fleet-project"]')].find((el) => el.dataset.project === slug);
     section?.querySelector<HTMLElement>('button[aria-label="Refresh summary"]:not(:disabled)')?.focus();
   }, [pending]);
-  const workCtx: WorkContext = { budget: props.budget ?? null, full: props.full === true, cap: props.cap ?? 0, now };
+  const workCtx: WorkContext = { budget: props.budget ?? null, now };
   // the reason a project has nobody working comes first: the box-wide pause of background work, else the decision it waits on
   const idleEmptyText = (s: Section) => {
     const why = idleBecausePaused(s.project?.items?.work, workCtx);
@@ -464,14 +338,6 @@ export function ProjectsView(props: ProjectsViewProps) {
   return (
     <>
       {props.budget && <BudgetLine budget={props.budget} now={now} />}
-      {props.workItemsUnreadable && (
-        <div role="status" data-testid="fleet-work-unreadable" className="mb-5 flex items-baseline gap-x-3 rounded-md bg-fill px-[14px] py-[10px] text-label leading-[1.45] text-text">
-          <span className="flex self-center">
-            <SessionDot status="default" />
-          </span>
-          <span>Couldn’t read work items just now, so their counts are left out until the next refresh.</span>
-        </div>
-      )}
       {props.decisions && <DecisionsCard card={props.decisions} onOpenNeeds={onOpenNeeds} />}
 
       {overview.empty ? (
@@ -509,8 +375,7 @@ export function ProjectsView(props: ProjectsViewProps) {
                 )}
                 <div data-testid="fleet-body" className="grid grid-cols-1 gap-x-12 gap-y-3 [@container(min-width:720px)]:grid-cols-2">
                   <div className="min-w-0">
-                    <SummaryBlock section={s} now={now} outcome={props.outcomes.get(s.slug) ?? null} moreOpen={openMore.has(s.slug)} onMoreToggle={(open) => setMore(s.slug, open)} />
-                    <WorkItems slug={s.slug} work={s.project?.items?.work} ctx={workCtx} nothingRunning={!props.budget} />
+                    <SummaryBlock section={s} now={now} />
                   </div>
                   <div data-testid="fleet-side" className="min-w-0 [container-type:inline-size]">
                     {s.decision && <DecisionCard decision={s.decision} now={now} onOpenNeeds={onOpenNeeds} />}
@@ -564,7 +429,6 @@ export function ProjectsView(props: ProjectsViewProps) {
                 <span className="break-words text-body font-semibold text-text">{r.name}</span>
                 <span className="min-w-0">
                   <span className="text-label leading-[1.45] text-text-muted">{r.text}</span>
-                  <QuietWork work={r.items?.work} />
                 </span>
                 {r.at != null && <span className="whitespace-nowrap text-meta text-text-muted">{relativeAgo(now - r.at)}</span>}
               </li>
