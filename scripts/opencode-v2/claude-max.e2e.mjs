@@ -34,6 +34,7 @@ const OPUS = "claude-opus-5-5";
 const TOKEN = "ab12".repeat(8); // fake manta-server bearer (not a secret)
 const CLI_VERSION = "2.1.293"; // = CC_VERSION_FALLBACK, the lowest claim the plugin ever makes
 const STALE_VERSION = "2.1.100";
+const HAIKU_PRICE = { input: 1, cacheRead: 0.1, cacheWrite: 1.25, source: "catalog" }; // $/Mtok, only the shape matters here
 const SPEND_CAP_USD = 1.5;
 const BUSY_UTILIZATION = 90; // % of the 5 h window above which an account is not used
 
@@ -155,6 +156,8 @@ try {
           : { status: 200, body: { seatId: null, live: true } };
       }
       if (r.pathname === "/api/optimizer/policy") return { status: 200, body: policy.value };
+      // The sticky-trims planner (#1597) only grows its trim set for a PRICED model.
+      if (r.pathname === "/api/optimizer/prices") return { status: 200, body: { fetchedAt: Date.now(), models: { [`anthropic/${HAIKU}`]: HAIKU_PRICE } } };
       return undefined;
     },
   });
@@ -255,7 +258,7 @@ try {
   check("request claims Claude Code (UA + x-app + ?beta=true)", rq?.headers["user-agent"] === `claude-cli/${CLI_VERSION} (external, sdk-cli)` && rq.headers["x-app"] === "cli" && rq.url.endsWith("/v1/messages?beta=true"), j(rq?.headers));
   check(
     "body: billing header is system[0] and Claude Code identity is its own system entry",
-    /^x-anthropic-billing-header: cc_version=2\.1\.280\.[0-9a-f]{3};/.test(rq?.body?.system?.[0]?.text ?? "") &&
+    new RegExp(`^x-anthropic-billing-header: cc_version=${CLI_VERSION.replaceAll(".", "\\.")}\\.[0-9a-f]{3};`).test(rq?.body?.system?.[0]?.text ?? "") &&
       rq.body.system[1]?.text === "You are Claude Code, Anthropic's official CLI for Claude.",
     j(rq?.body?.system?.map((s) => (s.text ?? "").slice(0, 60))),
   );
@@ -322,10 +325,10 @@ try {
   check("a tool_result in the outgoing request body is the masked placeholder", !!masked, j(toolResults.map((b) => JSON.stringify(b.content).slice(0, 80))));
   check("the placeholder names the tool and its arguments", String(masked?.content ?? "").includes('re-run `shell` with {"command":"seq 1 60"}'), j(masked));
   const cfs = fake.requests.filter((r) => r.pathname === "/api/optimizer/counterfactual");
-  const applied = cfs.find((r) => r.body?.applied === true);
+  const applied = cfs.find((r) => r.body?.applied?.trimmedTokens > 0);
   check(
-    "a counterfactual report reached manta-server (act mode, applied, model attributed, bearer)",
-    !!applied && applied.body.sessionID === sOpt && applied.body.mode === "act" && applied.body.providerID === "anthropic" && applied.body.modelID === HAIKU && applied.body.maskedTokens > 0 && applied.authorization === `Bearer ${TOKEN}`,
+    "a counterfactual report reached manta-server (v3: trims applied, model attributed, bearer)",
+    !!applied && applied.body.v === 3 && applied.body.sessionID === sOpt && applied.body.providerID === "anthropic" && applied.body.modelID === HAIKU && applied.body.applied.trimmedTokens > 0 && applied.authorization === `Bearer ${TOKEN}`,
     j(cfs.map((r) => r.body)),
   );
   await cost(sb, sOpt);
