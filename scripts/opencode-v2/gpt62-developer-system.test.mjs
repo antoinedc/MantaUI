@@ -331,18 +331,7 @@ describe("the request hook", () => {
     test("the Codex body is decoded only when something needs the text; the model then comes from the body, else from the event", { skip: !HAS_ZSTD }, async () => {
       const modelsSeen = [];
       const spy = (answer) => ({ ...resolver(answer), seatFor: async (_provider, ids) => (modelsSeen.push(ids.model), { ok: true, result: answer }) });
-      const go = async (env, extra) => {
-        const ex = exchange.createExchange({
-          resolver: spy(seatAnswer()),
-          credentials: creds.createCredentialReader({ rootDir: () => join(stateRoot, ".manta-secrets", "accounts"), liveFile: () => liveFile }),
-          parentOf: async () => null,
-          send: async () => new Response("{}"),
-          sleep: async () => {},
-          env: { ANTHROPIC_CLI_VERSION: "2.1.300", ...env },
-          ...extra,
-        });
-        await run(ex, codexRequest(CODEX_BODY), { model: { id: "event-model-id" } });
-      };
+      const go = (env, extra) => run(make(null, env, { resolver: spy(seatAnswer()), ...extra }), codexRequest(CODEX_BODY), { model: { id: "event-model-id" } });
       await go({}, {}); // list empty, no fingerprint dep: not decoded
       await go({}, { fingerprint() {} }); // fingerprint wired: decoded
       await go(ON, {}); // list on: decoded
