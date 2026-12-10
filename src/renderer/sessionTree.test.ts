@@ -297,3 +297,59 @@ describe("windowsInRailOrder / flatSessions with the open window (⌘1..9 and �
     expect(flatSessions([a, b], { project: "pb", windowIndex: 1, now: NOW }).map((f) => `${f.project.tmuxSession}/${f.window.index}`)).toEqual(["pa/0", "pb/0"]);
   });
 });
+
+describe("buildRailGroups — topics (consolidated work, phase 3)", () => {
+  const none = () => false;
+  const NOW = 10 * 3_600_000;
+  const role = (n: SessionTreeNode, r: NonNullable<SessionTreeNode["role"]>, extra: Partial<SessionTreeNode> = {}): SessionTreeNode => ({ ...n, role: r, live: false, ...extra });
+  const wins = (n: number) => Array.from({ length: n }, (_, i) => win(i, `w${i}`, `s${i}`));
+
+  it("live work under a topicSource root joins the project chat's Agent work, not the loose group", () => {
+    const tree = [
+      role(wn(0), "chat", { projectChat: true }),
+      role(wn(1, [role(wn(2), "job", { live: true }), role(vn("sub"), "subagent", { live: true })]), "topicSource"),
+      role(wn(3), "topicSource", { live: true }),
+    ];
+    const g = buildRailGroups(project(wins(4), tree), none, { now: NOW });
+    expect(g.map((x) => x.root?.windowIndex ?? null)).toEqual([0]);
+    expect(g[0].agentWork.map((n) => n.key)).toEqual(["w2", "sub", "w3"]);
+    expect(g.some((x) => x.key === LOOSE_WORK_KEY)).toBe(false);
+  });
+
+  it("the project chat's own live work stays in the line, and a node is never counted twice", () => {
+    const tree = [
+      role(wn(0, [role(wn(1), "job", { live: true })]), "chat", { projectChat: true }),
+      role(wn(2, [role(wn(3), "job", { live: true })]), "topicSource"),
+    ];
+    const [g] = buildRailGroups(project(wins(4), tree), none, { now: NOW });
+    expect(g.agentWork.map((n) => n.windowIndex)).toEqual([1, 3]);
+  });
+
+  it("ended work under a topicSource root is not counted", () => {
+    const tree = [role(wn(0), "chat", { projectChat: true }), role(wn(1, [role(wn(2), "job", { live: false })]), "topicSource")];
+    const g = buildRailGroups(project(wins(3), tree), none, { now: NOW });
+    expect(g.map((x) => x.agentWork.length)).toEqual([0]);
+  });
+
+  it("the topicSource the founder has open keeps its row (and its work is still in the project chat's line)", () => {
+    const tree = [role(wn(0), "chat", { projectChat: true }), role(wn(1, [role(wn(2), "job", { live: true })]), "topicSource")];
+    const g = buildRailGroups(project(wins(3), tree), none, { now: NOW, openWindowIndex: 1 });
+    expect(g.map((x) => x.root?.windowIndex)).toEqual([0, 1]);
+    expect(g[0].agentWork.map((n) => n.windowIndex)).toEqual([2]);
+  });
+
+  it("a workspace with no project chat (or a box without the fields) is phase 1 exactly: the work shows as the one loose line", () => {
+    const tree = [role(wn(0), "chat"), role(wn(1, [role(wn(2), "job", { live: true })]), "topicSource", { live: true })];
+    const g = buildRailGroups(project(wins(3), tree), none, { now: NOW });
+    expect(g.map((x) => [x.root?.windowIndex ?? null, x.agentWork.map((n) => n.windowIndex)])).toEqual([[0, []], [null, [1, 2]]]);
+    // and a topicSource carries no row of its own
+    expect(g.some((x) => x.root?.windowIndex === 1)).toBe(false);
+  });
+
+  it("a pinned project chat keeps the joined work in its group", () => {
+    const tree = [role(wn(0), "chat", { projectChat: true }), role(wn(1), "topicSource", { live: true })];
+    const [g] = buildRailGroups(project(wins(2), tree), (i) => i === 0, { now: NOW });
+    expect(g.root).toBeNull();
+    expect(g.agentWork.map((n) => n.windowIndex)).toEqual([1]);
+  });
+});

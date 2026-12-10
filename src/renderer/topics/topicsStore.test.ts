@@ -84,19 +84,17 @@ describe("topicsStore: reads, hints, resync, stale answers, fallback", () => {
   });
 
   it("an answer requested before the latest resync is dropped (a late reply from a dead connection)", async () => {
-    let release: ((v: unknown) => void) | null = null;
-    let n = 0;
-    boot({
-      topicsThread: () => {
-        n++;
-        if (n === 1) return new Promise((r) => (release = r)); // the slow, old one
-        return Promise.resolve(thread([topic("NEW")], { revision: 9 }));
-      },
-    });
+    const pending: Array<(v: unknown) => void> = [];
+    boot({ topicsThread: () => new Promise((r) => pending.push(r)) });
     const stop = watchTopics("ses_chat");
     await flush();
-    act(() => bus.emitStream({ sub: "resync", sessionId: "", payload: {} })); // read still in flight: remembered
-    await act(async () => release!(thread([topic("OLD")], { revision: 1 })));
+    act(() => bus.emitStream({ sub: "resync", sessionId: "", payload: {} })); // the first read is still in flight: the resync is remembered
+    await act(async () => pending[0](thread([topic("OLD")], { revision: 1 })));
+    await flush();
+    // the old reply landed after the resync: it is NOT applied, while the re-read it caused is still out
+    expect(getTopicsEntry("ses_chat").thread).toBeNull();
+    expect(pending).toHaveLength(2);
+    await act(async () => pending[1](thread([topic("NEW")], { revision: 2 })));
     await flush();
     const e = getTopicsEntry("ses_chat");
     expect(e.thread?.supported && e.thread.topics.map((t) => t.id)).toEqual(["NEW"]);
