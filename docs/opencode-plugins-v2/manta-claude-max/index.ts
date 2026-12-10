@@ -25,6 +25,7 @@ import { SYSTEM_IDENTITY } from "./lib/body.ts";
 import { cliVersion } from "./lib/config.ts";
 import { createCredentialReader, liveClaudeCredentialsFile, seatsRootDir } from "./lib/creds.ts";
 import { createExchange, createParentLookup } from "./lib/exchange.ts";
+import { createFingerprinter } from "./lib/fingerprint.ts";
 import { createSeatResolver, serverBase } from "./lib/seats.ts";
 
 const IDENTITY_HOOK_KINDS = ["context", "compaction", "generate", "title"] as const;
@@ -58,6 +59,7 @@ export default Plugin.define({
       parentOf: createParentLookup((sessionID) => ctx.session.get({ sessionID })),
       send: (request) => fetch(request),
       log,
+      fingerprint: createFingerprinter({ log }).record, // one content-free line per request (lib/fingerprint.ts)
     });
 
     for (const providerID of ["anthropic", "openai"]) {

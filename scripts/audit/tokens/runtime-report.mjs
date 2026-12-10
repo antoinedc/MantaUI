@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 // Runtime token report over the output of runtime-scan.mjs (docs/specs/token-optimisation.md, "Runtime flows").
-//   node scripts/audit/tokens/runtime-report.mjs scan.json
+//   node scripts/audit/tokens/runtime-report.mjs scan.json [--fingerprints <request-fingerprints.jsonl>]
 // Prints: spend by session kind, cache losses by idle gap and by cause, the 1-hour-TTL simulation, where mid-session
 // losses break (system boundary or whole prefix), job-start reuse, OpenAI uncached input per model, job results and
-// tool outputs with their carry cost (written once, then read by every later request until a compaction).
+// tool outputs with their carry cost (written once, then read by every later request until a compaction), and the cache losses
+// counted per FIRST DIFFERING SECTION of the request (7., from the plugin's fingerprint log, default ~/.manta/request-fingerprints.jsonl).
 // Prices: Anthropic list prices per MTok [input, cache read, 5-minute write, output], checked 2026-12-10 against the
 // store's own per-request cost (least squares, exact). A 1-hour write is 2x input (1.6x the 5-minute write).
 import { readFileSync } from "node:fs";
+import { attribute, defaultFingerprintPaths, loadFingerprints, sectionOf } from "./fingerprint-join.mjs";
 
 const d = JSON.parse(readFileSync(process.argv[2] || "scan.json", "utf8"));
 const DAYS = (d.now - d.start) / 86400e3;
@@ -111,3 +113,28 @@ for (const x of d.synth) add(`job result (${x.src || "other"}) -> ${kindOf(x.s)}
 for (const t of d.tools) add(`tool ${t.name}`, t.out, carry(t.s, t.seq, t.out));
 console.log("\n6. Injected text and its Anthropic carry cost (tokens = chars/4; attachments excluded)");
 for (const [k, v] of Object.entries(agg).sort((a, b) => b[1].usd - a[1].usd).slice(0, 18)) console.log(`   ${k.padEnd(40)} ${String(v.n).padStart(6)} ${M(v.tok).padStart(6)} tok  $${perDay(v.usd)}/day`);
+
+// 7. cache losses by the first section of the request that differed from the session's previous request (the plugin's fingerprint log)
+{
+  const at = process.argv.indexOf("--fingerprints");
+  const paths = at > 0 && process.argv[at + 1] ? [process.argv[at + 1]] : defaultFingerprintPaths();
+  const lines = loadFingerprints(paths);
+  console.log("\n7. Cache losses by first differing section (gap | kind | section): count, rewritten tokens, extra $/day");
+  if (lines.length === 0) {
+    console.log(`   no fingerprint log found at ${paths.join(" or ")}: the manta-claude-max plugin writes one line per request there (docs/specs/token-optimisation.md, Brief R3)`);
+  } else {
+    const joined = attribute(losses, lines);
+    const matched = joined.filter((x) => x.line).length;
+    console.log(`   ${matched} of ${losses.length} losses matched a fingerprint line (${lines.length} lines, ${new Date(Math.min(...lines.map((l) => l.t))).toISOString().slice(0, 16)} to ${new Date(Math.max(...lines.map((l) => l.t))).toISOString().slice(0, 16)}); losses before the log began count as "no fingerprint"`);
+    const bySection = {};
+    for (const { loss: L, line } of joined) {
+      const g = L.gap < 60e3 ? "a <1m" : L.gap < TTL5 ? "b 1-5m" : L.gap < TTL60 ? "c 5-60m" : "d >1h";
+      const extra = Math.min(L.r.wr, L.pPrompt) * (P[L.r.model][2] - P[L.r.model][1]) / 1e6;
+      const k = `${g} | ${kindOf(L.r.s).padEnd(8)} | ${sectionOf(line)}`;
+      bySection[k] ??= { n: 0, wr: 0, usd: 0 };
+      bySection[k].n++; bySection[k].wr += L.r.wr; bySection[k].usd += extra;
+    }
+    for (const [k, v] of Object.entries(bySection).sort((a, b) => b[1].usd - a[1].usd).slice(0, 30)) console.log(`   ${k.padEnd(52)} ${String(v.n).padStart(5)} ${M(v.wr).padStart(6)} $${perDay(v.usd)}`);
+    console.log('   sections: system[i] = a system block (the lead brief, tracker notes, running work, knowledge briefing, agent prompt …), tools, model, seat (another account), billing (the Claude Code version claim), messages (history rewritten: compaction, revert), none (prefix identical: expiry or the provider), start (first request seen since the plugin started)');
+  }
+}

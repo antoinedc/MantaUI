@@ -70,7 +70,7 @@ export default Plugin.define({
           await briefing?.onContext(event).catch(() => {});
         });
         // the briefing owns the compaction hook and the event stream; the lead listens to the same stream
-        briefing = await installBriefing(ctx, {}, { contextHook: false, onEvent: (ev: any) => lead.onEvent(ev) });
+        briefing = await installBriefing(ctx, {}, { contextHook: false, onEvent: (ev: any) => lead.onEvent(ev), onSessionCreated: (data: any) => lead.onSessionCreated(data) });
       }
     } catch {
       /* no briefing / lead brief for this instance */

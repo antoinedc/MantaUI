@@ -151,7 +151,7 @@ describe("briefing delivery", () => {
     assert.equal(count(calls, "GET /api/knowledge/briefing"), 1);
   });
 
-  test("server failure → no briefing now, retried on the next request", async () => {
+  test("server failure → no briefing for this start: a server that comes back mid-reply does not add the block to a later request (token-optimisation R3)", async () => {
     let fail = true;
     const { b, calls } = briefingWith({
       "GET /api/knowledge/briefing": () => (fail ? { status: 500, body: { text: "", token: null } } : { status: 200, body: { text: BRIEF, token: "t" } }),
@@ -164,8 +164,49 @@ describe("briefing delivery", () => {
     const s2 = [IDENTITY];
     await b.onContext(ev(s2));
     await b.flush();
-    assert.equal(s2.length, 2);
+    assert.deepEqual(s2, [IDENTITY], "request 2 looks like request 1");
+    assert.equal(count(calls, "GET /api/knowledge/briefing"), 1, "not asked again");
+    assert.equal(count(calls, "POST /api/knowledge/briefing/ack"), 0);
+  });
+
+  test("a failure ends with the start: after the compaction completed, the next request asks again", async () => {
+    let fail = true;
+    const { b, calls } = briefingWith({
+      "GET /api/knowledge/briefing": () => (fail ? { status: 503, body: {} } : { status: 200, body: { text: BRIEF, token: "t" } }),
+      "POST /api/knowledge/briefing/ack": ok({ ok: true }),
+      "POST /api/knowledge/briefing/reset": ok({ ok: true }),
+    });
+    b.setEventsLive(true);
+    await b.onContext(ev([IDENTITY]));
+    fail = false;
+    await b.onCompactionEnded("ses_a");
+    const system = [IDENTITY];
+    await b.onContext(ev(system));
+    await b.flush();
+    assert.equal(system[1].text, BRIEF);
     assert.equal(count(calls, "GET /api/knowledge/briefing"), 2);
+  });
+
+  test("a failed prefetch (session.created) and a transport error count as missed too", async () => {
+    const f = briefingWith({ "GET /api/knowledge/briefing": () => ({ status: 500, body: {} }) });
+    f.b.onSessionCreated({ sessionID: "ses_a", location: { directory: "/work/proj" } });
+    await f.b.onContext(ev([IDENTITY]));
+    await f.b.onContext(ev([IDENTITY]));
+    assert.equal(count(f.calls, "GET /api/knowledge/briefing"), 1);
+    const t = createBriefing({ fetch: async () => { throw new Error("ECONNREFUSED"); }, base: () => "http://manta.test", headers: () => ({}), directory: () => "/work/proj", waitMs: 80 });
+    const sys = [IDENTITY];
+    await t.onContext(ev(sys));
+    await t.onContext(ev(sys));
+    assert.deepEqual(sys, [IDENTITY]);
+  });
+
+  test("a text with no token cannot be acknowledged: missed for this start, not retried mid-reply", async () => {
+    const { b, calls } = briefingWith({ "GET /api/knowledge/briefing": ok({ text: BRIEF, token: null }) });
+    const system = [IDENTITY];
+    await b.onContext(ev(system));
+    await b.onContext(ev(system));
+    assert.deepEqual(system, [IDENTITY]);
+    assert.equal(count(calls, "GET /api/knowledge/briefing"), 1);
   });
 
   test("an empty answer (excluded session, disabled) appends nothing, acks nothing and is not refetched", async () => {
@@ -280,7 +321,7 @@ describe("briefing delivery", () => {
     assert.equal(calls.length, 601, "the oldest was forgotten (asked again, not leaked)");
   });
 
-  test("a deliberate empty (2xx, text '' — even with no token) is cached: ONE fetch over three requests; a transport/HTTP failure is retried", async () => {
+  test("a deliberate empty (2xx, text '' — even with no token) is cached: ONE fetch over three requests; a transport/HTTP failure is a miss for this start, also one fetch", async () => {
     const { b, calls } = briefingWith({
       "GET /api/knowledge/briefing": ok({ text: "", token: null }),
     });
@@ -294,7 +335,7 @@ describe("briefing delivery", () => {
     const f = briefingWith({ "GET /api/knowledge/briefing": () => ({ status, body: {} }) });
     await f.b.onContext(ev([IDENTITY]));
     await f.b.onContext(ev([IDENTITY]));
-    assert.equal(count(f.calls, "GET /api/knowledge/briefing"), 2, "an HTTP failure is not a verdict");
+    assert.equal(count(f.calls, "GET /api/knowledge/briefing"), 1, "an HTTP failure is a miss for this start: nothing is added to a later request");
     status = 200;
   });
 

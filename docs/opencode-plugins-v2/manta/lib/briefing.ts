@@ -11,6 +11,9 @@
 //                      resets nothing. Without the event stream the fallback is documented in onContext:
 //                      reset on the first request after the compaction hook ran.
 //
+// A start gets its briefing at its first request or not at all: a timeout and a failed fetch both mean "missed for this start" (the next
+// compaction starts afresh), so the block never appears at request N+1 of a reply that request N lacked.
+//
 // Fail-open everywhere: nothing here may delay a request beyond waitMs or break it.
 // Only the `context` and `compaction` hook kinds are registered, so title / generate
 // requests never see it.
@@ -175,14 +178,22 @@ export function createBriefing(deps: BriefingDeps) {
       missed.add(sessionID);
       return null;
     }
-    if (!got) return null; // transport / HTTP failure: try again on the next request
+    if (!got) {
+      // transport / HTTP failure: missed for this start, like a timeout. Asking again on the next request would add the
+      // briefing in the middle of a reply (a changed system prompt breaks the prompt cache); a compaction starts afresh.
+      missed.add(sessionID);
+      return null;
+    }
     if (got.text === "") {
       // A 2xx with no text is the server's deliberate "none" (an excluded session, the feature off, nothing
       // known): remember it for this start rather than asking again on every request.
       empty.add(sessionID);
       return null;
     }
-    if (got.token === null) return null; // text without a token cannot be acknowledged: treat as a failure
+    if (got.token === null) {
+      missed.add(sessionID); // text without a token cannot be acknowledged: a failure, missed for this start
+      return null;
+    }
     const entry: Applied = { text: got.text, token: got.token, ack: "no" };
     remember(applied, sessionID, entry);
     ack(sessionID, entry);
@@ -302,6 +313,8 @@ export interface InstallOptions {
   contextHook?: boolean;
   /** Called for every event of the plugin's event stream, after the briefing's own handling. Never throws into the stream. */
   onEvent?(ev: any): void;
+  /** Called for every `session.created` of this plugin instance's own location (the same filter the briefing's prefetch uses). Never throws into the stream. */
+  onSessionCreated?(data: any): void;
 }
 
 /** Wire the briefing into a plugin context: the two hooks + the session event stream. */
@@ -350,6 +363,11 @@ export async function installBriefing(ctx: any, overrides: Partial<BriefingDeps>
             if (typeof mine === "string" && mine !== "" && typeof d === "string" && d !== "" && d !== mine) continue;
             if (typeof ev?.data?.sessionID === "string" && typeof d === "string" && d !== "") remember(learned, ev.data.sessionID, d);
             briefing.onSessionCreated(ev.data);
+            try {
+              options.onSessionCreated?.(ev.data);
+            } catch {
+              /* a listener must never break the stream */
+            }
           } else if (ev?.type === "session.deleted") {
             briefing.onSessionDeleted(ev?.data?.sessionID);
           } else if (ev?.type === "session.compacted") {
