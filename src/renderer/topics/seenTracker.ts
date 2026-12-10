@@ -15,6 +15,8 @@ let pendingOutcomes = new Set<string>();
 let timer: ReturnType<typeof setTimeout> | null = null;
 
 async function send(t: Target, at: number, outcomeTopicIds: string[]): Promise<void> {
+  // nothing was shown and no outcome was seen: there is nothing to tell the box
+  if (!(at > 0) && outcomeTopicIds.length === 0) return;
   try {
     const call = (window.api as Partial<typeof window.api> | undefined)?.topicsSeen;
     if (!call) return;

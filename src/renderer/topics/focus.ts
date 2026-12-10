@@ -5,6 +5,10 @@ import type { OpencodeMessage } from "../../shared/types";
 import type { TopicSummary } from "../../shared/topicsWire";
 import type { SupportedMembership, SupportedThread } from "./model";
 
+/** A message the box posted (a background result, a topic outcome): never an answer to the user message before it. */
+export const isBoxPostedMessage = (m: OpencodeMessage): boolean =>
+  m.info.background === true || m.parts.some((p) => p.type === "background-result" || p.type === "topic-outcome" || p.type === "live-card" || p.type === "topic-note");
+
 export const isTopicOutcomeMessage = (m: OpencodeMessage, topicId?: string): boolean =>
   m.parts.some((p) => p.type === "topic-outcome" && (topicId === undefined || p.topicId === topicId));
 
@@ -18,6 +22,8 @@ export function focusedMessageIds(
   messages: ReadonlyArray<OpencodeMessage>,
   membership: SupportedMembership,
   topic: TopicSummary | null,
+  /** User messages sent from this panel with the topic selected, before the box's list shows them (the optimistic row). */
+  sentHere: ReadonlySet<string> = new Set(),
 ): Set<string> {
   const out = new Set<string>();
   if (membership.sessionTopic === topicId) {
@@ -25,11 +31,22 @@ export function focusedMessageIds(
     return out;
   }
   const results = new Set((topic?.work ?? []).map((w) => w.resultMessageId).filter((x): x is string => !!x));
-  for (const m of messages) if (m.info.role === "user" && membership.messages[m.info.id] === topicId) out.add(m.info.id);
+  // an assistant reply answers the last user message before it (`parentID` when the box sent it; a lone spliced message may not carry it)
+  let lastUser: string | null = null;
   for (const m of messages) {
-    if (m.info.role === "user") continue;
-    const parent = m.info.parentID;
-    if ((parent && out.has(parent)) || results.has(m.info.id) || isTopicOutcomeMessage(m, topicId)) out.add(m.info.id);
+    const id = m.info.id;
+    if (m.info.role === "user") {
+      lastUser = id;
+      if (membership.messages[id] === topicId || sentHere.has(id)) out.add(id);
+      continue;
+    }
+    if (results.has(id) || isTopicOutcomeMessage(m, topicId)) {
+      out.add(id);
+      continue;
+    }
+    if (isBoxPostedMessage(m)) continue; // a background result, an outcome of ANOTHER topic: not an answer
+    const parent = m.info.parentID ?? lastUser;
+    if (parent && out.has(parent)) out.add(id);
   }
   return out;
 }
@@ -97,3 +114,19 @@ export function cardAnchoredIn(topicId: string, membership: SupportedMembership,
   return false;
 }
 
+
+/**
+ * The transcript's rows while topics are in play: a selected topic shows only its messages; otherwise the messages drawn inside a topic
+ * card are left out. The same array comes back when nothing is filtered (the memo downstream stays still), and without topics
+ * (`focusIds` null, nothing hidden) the list is untouched.
+ */
+export function applyTopicFilter(
+  list: OpencodeMessage[],
+  focusIds: ReadonlySet<string> | null,
+  hiddenIds: ReadonlySet<string> | undefined,
+): OpencodeMessage[] {
+  if (focusIds) return list.filter((m) => focusIds.has(m.info.id));
+  if (!hiddenIds || hiddenIds.size === 0) return list;
+  const out = list.filter((m) => !hiddenIds.has(m.info.id));
+  return out.length === list.length ? list : out;
+}

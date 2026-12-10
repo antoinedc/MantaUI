@@ -144,3 +144,8 @@
 .manta-topics-panel .prow [data-testid="session-dot"] { margin-top: 6px; }
 .manta-topics-panel .prow .t { flex: 1; min-width: 0; font-weight: 500; }
 .manta-topics-panel .prow .s { display: block; font-size: 12px; color: var(--tx3); font-weight: 400; }
+
+/* the divider flashes once when the chat has scrolled to it */
+.manta-since[data-arrived] > span:first-child { animation: manta-since-flash 1.6s var(--ease-out) 1; }
+@keyframes manta-since-flash { 0%, 40% { text-shadow: 0 0 0 transparent; background: var(--accent-bg); } 100% { background: transparent; } }
+@media (prefers-reduced-motion: reduce) { .manta-since[data-arrived] > span:first-child { animation: none; } }
