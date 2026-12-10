@@ -6,7 +6,7 @@
 // from data (the box's setup, the agents' declarations, then the project's own rows). All I/O is injected: the store handle, the launch, the job store, the model call.
 import { randomUUID } from "node:crypto";
 import { RequestError } from "../requests/errors.mjs";
-import { can, WHY_NOT } from "./rights.mjs";
+import { can, canOnOwnItem, WHY_NOT } from "./rights.mjs";
 import { EMPTY_SETUP } from "./setup.mjs";
 import { ASK_REASONS, BATCH_MAX, MODEL_ASK_REASONS, PRIORITIES, buildChasePrompt, buildSortPrompt, parseBatchReply, replyExcerpt } from "./batch.mjs";
 
@@ -142,6 +142,20 @@ export function createTrackerEngine({
     fail("NOT_ALLOWED", routine && sorting ? "A routine run can file and suggest, not sort" : WHY_NOT[action] ?? "Not allowed for this caller", 403);
   }
   const need = (caller, action) => { if (!can(caller.kind, action)) deny(caller, action); };
+  /**
+   * Is this item or hold the caller's own for `action` (one of OWN_ITEM_ACTIONS)? The identity is the verified agent the box bound to the call
+   * (`caller.filerId`, the same value `file` records as the item's filer and `actorOf` records on a hold's event): never a name a model gave. An item is
+   * the caller's when it is the agent that filed it (a routine run's filer id is not an agent: it owns nothing); a hold is when its latest "held"
+   * event was made by a handler (`duty`) with that identity, which can clear that hold only.
+   */
+  function ownsFor(caller, item, action) {
+    if (caller.filerKind !== "agent" || !caller.filerId) return false;
+    if (item.filer_kind === "agent" && item.filer_id === caller.filerId) return true;
+    if (action !== "ask-clear" || !item.held) return false;
+    const heldBy = get("SELECT actor FROM item_event WHERE item_id=? AND kind='held' ORDER BY seq DESC LIMIT 1", item.id);
+    const actor = heldBy ? parse(heldBy.actor) : null;
+    return actor?.kind === "duty" && actor.id === caller.filerId;
+  }
 
   function find(caller, ref, { input = {}, mutate = true } = {}) {
     if (ref == null || ref === "") fail("INVALID", "Name the item: its id (itm_…) or #number");
@@ -700,8 +714,11 @@ export function createTrackerEngine({
     if (input.project !== undefined) wants.push("set-project");
     if (input.ask === null) wants.push("ask-clear"); else if (input.ask !== undefined) wants.push("ask");
     if (!wants.length) fail("INVALID", "Nothing to set: give a priority, owner, state, mergeInto, project or ask");
-    for (const w of wants) need(caller, w);
+    // what the caller's kind may not do at all is refused now; what a filer or a handler may do on its own item or hold is decided once the item is read
+    const ownOnly = wants.filter((w) => !can(caller.kind, w));
+    for (const w of ownOnly) if (!canOnOwnItem(caller.kind, w) || (w === "set-state" && input.state === "open")) deny(caller, w);
     let target = find(caller, input.item, { input });
+    for (const w of ownOnly) if (!ownsFor(caller, target, w)) deny(caller, w);
     if (input.priority != null && !PRIORITY_SET.has(input.priority)) fail("INVALID", `priority is one of ${PRIORITIES.join(", ")}`);
     if (input.state != null && !["open", "done", "dropped"].includes(input.state)) fail("INVALID", "state is open, done or dropped");
     if (input.state === "dropped" && !oneLine(input.reason, 200)) fail("INVALID", "Dropping an item needs a one-line reason");
@@ -756,7 +773,8 @@ export function createTrackerEngine({
         event(target.id, "answered", actor, {});
         // The user's answer to a question ABOUT a label only Manta handles IS the handling of it: that label is closed (the work it waited on is theirs
         // to have decided). An answer to any other question (a scope question, a stall) leaves a Manta-only label and its pending ask alone.
-        const answered = target.held ? parse(target.held) : null;
+        // Only the user's answer is that: an agent clearing its own question or item's hold hasn't decided the work.
+        const answered = target.held && caller.kind === "you" ? parse(target.held) : null;
         const closed = [];
         for (const l of openLabels(target.id)) {
           if (handlerOf(labelRow(l.id), {}) === "manta" && answered?.labelId === l.id && answered.round === l.round && removeLabel(itemRow(target.id), labelRow(l.id), actor, { note: "answered by the user" }).removed) closed.push(labelRow(l.id));

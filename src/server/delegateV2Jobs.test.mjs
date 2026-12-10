@@ -205,8 +205,8 @@ function world({ jobs: seed = [], git = true } = {}) {
   };
 }
 
-// every specialist task's ruleset ends with the three tracker tools any caller may use (file, read, suggest)
-const TRACKER_READ_ALLOWS = ["tracker_file", "tracker_read", "tracker_suggest"].map((permission) => ({ permission, pattern: "*", action: "allow" }));
+// every specialist task's ruleset ends with the four tracker tools any caller may use (file, read, suggest, and set to close what it filed or clear what it asked)
+const TRACKER_SPECIALIST_ALLOWS = ["tracker_file", "tracker_read", "tracker_suggest", "tracker_set"].map((permission) => ({ permission, pattern: "*", action: "allow" }));
 const input = (extra = {}) => ({ prompt: "Fix the bug in the parser", name: "fix the bug", parentSessionID: PARENT, parentDirectory: REPO, ...extra });
 const start = async (w, extra) => {
   const res = await startJob(input(extra), w.deps);
@@ -2458,7 +2458,7 @@ test("autonomy: a specialist's denies are appended ONCE after the base (no quest
   // the rules name THIS child's secrets folder (and nobody else's): the child id was minted before its ruleset
   assert.ok(rules.some((r) => r.action === "allow" && r.pattern.includes(`/.manta-secrets/sessions/${job.childSessionID}/`)));
   assert.equal(w.calls.create[0].id, job.childSessionID);
-  assert.deepEqual(job.permission, [...base, ...rules, ...TRACKER_READ_ALLOWS]);
+  assert.deepEqual(job.permission, [...base, ...rules, ...TRACKER_SPECIALIST_ALLOWS]);
   assert.deepEqual(w.calls.create[0].permission, job.permission, "the child is created with the final ruleset");
   assert.equal(job.permission.filter((r) => r.permission === "question").length, 1);
   assert.equal(job.specialist, true);
@@ -2487,7 +2487,7 @@ test("autonomy: a caller-supplied (approval-resolved) base is kept and the denie
   assert.deepEqual(withResearch.slice(-1), caller.slice(-1));
   assert.equal(withResearch.length, caller.length + 6);
   assert.deepEqual(w.job(id).basePermission, withResearch);
-  assert.deepEqual(w.job(id).permission, [...withResearch, ...jobRules(BAL, { home: HOME, agentDir: `${HOME}/.manta/agents/dev`, sessionID: w.job(id).childSessionID }), ...TRACKER_READ_ALLOWS]);
+  assert.deepEqual(w.job(id).permission, [...withResearch, ...jobRules(BAL, { home: HOME, agentDir: `${HOME}/.manta/agents/dev`, sessionID: w.job(id).childSessionID }), ...TRACKER_SPECIALIST_ALLOWS]);
   const plain = world();
   const pid = await start(plain, { agent: "agent-dev", isolation: "worktree", agentName: "Dev" });
   for (const k of ["specialist", "basePermission", "autonomyKey", "autonomyPolicy"]) assert.equal(k in plain.job(pid), false, k);
@@ -2628,7 +2628,7 @@ test("autonomy resume: a fresh child under the CURRENT settings — the ruleset 
   const res = await resumeJob(id, w.deps);
   assert.equal(res.ok, true, JSON.stringify(res));
   const job = w.job(id);
-  assert.deepEqual(job.permission, [...normalizeJobRuleset([...before.basePermission, ...jobRules(AUT, { home: HOME, agentDir: `${HOME}/.manta/agents/dev`, sessionID: job.childSessionID })], { allowQuestion: true }), ...TRACKER_READ_ALLOWS]);
+  assert.deepEqual(job.permission, [...normalizeJobRuleset([...before.basePermission, ...jobRules(AUT, { home: HOME, agentDir: `${HOME}/.manta/agents/dev`, sessionID: job.childSessionID })], { allowQuestion: true }), ...TRACKER_SPECIALIST_ALLOWS]);
   assert.notDeepEqual(job.permission, before.permission);
   // the resumed attempt is a NEW child: its rules open its own secrets folder, not the previous attempt's
   assert.notEqual(job.childSessionID, before.childSessionID);
@@ -2760,7 +2760,7 @@ test("project actions: a specialist's START takes its denies and its prompt sect
   const pp = projectPatterns(PAGE_A);
   assert.deepEqual(w.state.asked, [REPO]);
   assert.deepEqual(job.projectPatterns, pp);
-  assert.deepEqual(job.permission, [...job.basePermission, ...jobRules(BAL, { home: HOME, agentDir: DIR, projectPatterns: pp, sessionID: job.childSessionID }), ...TRACKER_READ_ALLOWS]);
+  assert.deepEqual(job.permission, [...job.basePermission, ...jobRules(BAL, { home: HOME, agentDir: DIR, projectPatterns: pp, sessionID: job.childSessionID }), ...TRACKER_SPECIALIST_ALLOWS]);
   assert.deepEqual(w.calls.create[0].permission, job.permission);
   const denies = bashDenies(w.calls.create[0].permission);
   for (const p of ["scripts/deploy-web.sh", "./scripts/deploy-web.sh", "bash scripts/deploy-web.sh", "make ship", "make ship *"]) assert.ok(denies.includes(p), p);
@@ -2794,7 +2794,7 @@ test("project actions: a reader that rejects, throws or answers nonsense is no p
     w.deps.projectActions = { forTask };
     const id = await start(w, autonomyInput(w));
     assert.deepEqual(w.job(id).projectPatterns, []);
-    assert.deepEqual(w.job(id).permission, [...w.job(id).basePermission, ...jobRules(BAL, { home: HOME, agentDir: DIR, sessionID: w.job(id).childSessionID }), ...TRACKER_READ_ALLOWS]);
+    assert.deepEqual(w.job(id).permission, [...w.job(id).basePermission, ...jobRules(BAL, { home: HOME, agentDir: DIR, sessionID: w.job(id).childSessionID }), ...TRACKER_SPECIALIST_ALLOWS]);
     assert.doesNotMatch(w.job(id).launch.text, /In this project, these commands also count/);
   }
   const noReader = specialistWorld(BAL);
@@ -2839,7 +2839,7 @@ test("project actions: a RESUME (fresh child) reads the page again — new denie
   const job = w.job(id);
   assert.deepEqual(w.state.asked, [REPO, REPO], "asked for each resume attempt, for the parent's folder");
   assert.deepEqual(job.projectPatterns, projectPatterns(PAGE_B));
-  assert.deepEqual(job.permission, [...normalizeJobRuleset([...before.basePermission, ...jobRules(BAL, { home: HOME, agentDir: DIR, projectPatterns: projectPatterns(PAGE_B), sessionID: job.childSessionID })], { allowQuestion: true }), ...TRACKER_READ_ALLOWS]);
+  assert.deepEqual(job.permission, [...normalizeJobRuleset([...before.basePermission, ...jobRules(BAL, { home: HOME, agentDir: DIR, projectPatterns: projectPatterns(PAGE_B), sessionID: job.childSessionID })], { allowQuestion: true }), ...TRACKER_SPECIALIST_ALLOWS]);
   assert.deepEqual(w.calls.create.at(-1).permission, job.permission);
   assert.ok(bashDenies(job.permission).includes("make release") && !bashDenies(job.permission).includes("make ship"));
   assert.match(w.calls.send.at(-1).text, /`make release` \(Makefile\)/);
@@ -4776,7 +4776,7 @@ test("tracker launch: ids that are not minted ids are refused before anything is
   }
 });
 
-test("tracker launch: a task started for a label may use all six tracker tools; an ordinary specialist task may file, read and suggest; a plain job none", async () => {
+test("tracker launch: a task started for a label may use all six tracker tools; an ordinary specialist task may file, read, suggest and set; a plain job none", async () => {
   const tools = (job) => job.permission.filter((r) => /^tracker_/.test(r.permission) && r.action === "allow").map((r) => r.permission).sort();
   const w = world();
   const dispatcher = await start(w, { premint: MINTED, tracker: TRACKER_REF, permission: [{ permission: "*", pattern: "**", action: "deny" }] });

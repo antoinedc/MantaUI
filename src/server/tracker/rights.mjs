@@ -3,7 +3,8 @@
 //
 //   you     the user, or the lead acting on the user's words in a chat that is led, on a turn answering a person's message
 //   duty    a job the tracker's dispatcher started, with rights for that one item only
-//   filer   any other job, routine run, agent conversation or lead turn: it can file, suggest and read
+//   filer   any other job, routine run, agent conversation or lead turn: it can file, suggest and read; on an item it filed, also close it
+//           and clear its holds (OWN_ITEM_ACTIONS; a duty caller likewise, and it may clear a hold it placed)
 //   sorter  the batch that sorts new items (applied by the box from the model's JSON, not through a tool)
 //   chaser  the batch that chases stalled items (same)
 //   system  the box itself (a link rule, a boot repair)
@@ -20,6 +21,12 @@ const TABLE = {
 };
 
 export const can = (callerKind, action) => TABLE[callerKind]?.includes(action) === true;
+
+// What a filer or a handler may do on top of its table, on an item it filed (close it: done / dropped; clear a hold) or a hold it placed
+// (clear that hold). Whether the item or the hold IS the caller's is the engine's check, from the verified agent identity the filer record
+// and the hold's event store; this only says which actions that check can open.
+export const OWN_ITEM_ACTIONS = Object.freeze(["set-state", "drop", "ask-clear"]);
+export const canOnOwnItem = (callerKind, action) => (callerKind === "filer" || callerKind === "duty") && OWN_ITEM_ACTIONS.includes(action);
 
 /** The refusal sentence of an action the caller's kind may never take (it says what to do instead). */
 export const WHY_NOT = Object.freeze({

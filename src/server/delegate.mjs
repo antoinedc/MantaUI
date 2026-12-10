@@ -716,10 +716,11 @@ function trackerRefOf(input) {
   return keys.every((k) => typeof t[k] === "string" && t[k]) && Number.isInteger(t.round) ? { itemId: t.itemId, labelId: t.labelId, label: t.label, round: t.round, dispatchId: t.dispatchId, project: t.project } : null;
 }
 export const TRACKER_TOOLS = Object.freeze(["tracker_file", "tracker_read", "tracker_suggest", "tracker_comment", "tracker_label", "tracker_set"]);
-/** The tracker tools a task's ruleset lets through: every specialist's task may file, read and suggest; a task the dispatcher started for a label may use all six (the box decides what each caller may do). */
+/** The tracker tools a task's ruleset lets through: every specialist's task may file, read, suggest and set (to close what it filed and clear what it asked: the box refuses the rest); a task the dispatcher started for a label may use all six (the box decides what each caller may do). */
+const SPECIALIST_TRACKER_TOOLS = Object.freeze(["tracker_file", "tracker_read", "tracker_suggest", "tracker_set"]);
 const trackerAllows = (job, { specialist = false, architect = false } = {}) =>
   trackerRefOf(job) || (specialist && !architect)
-    ? (trackerRefOf(job) ? TRACKER_TOOLS : TRACKER_TOOLS.slice(0, 3)).map((permission) => ({ permission, pattern: "*", action: "allow" }))
+    ? (trackerRefOf(job) ? TRACKER_TOOLS : SPECIALIST_TRACKER_TOOLS).map((permission) => ({ permission, pattern: "*", action: "allow" }))
     : [];
 
 const wireResult = (res) => (res && typeof res === "object" && res.job && typeof res.job === "object" ? { ...res, job: toWireRecord(res.job) } : res);
