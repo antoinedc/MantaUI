@@ -28,6 +28,7 @@ import { createHash } from "node:crypto";
 import { LONG_CONTEXT_BETAS, isLongContextError } from "./config.ts";
 import { claudeHeaders, normalizeCacheControlBody, transformBody, withBetaParam } from "./body.ts";
 import { codexHeaders } from "./codex.ts";
+import type { FingerprintInput } from "./fingerprint.ts";
 import { expiresSoon, type CredentialReader, type Provider, type SeatCredentials } from "./creds.ts";
 import { LATE_RESOLVE_BUDGET_MS, RESOLVE_TIMEOUT_MS, type LimitReason, type RequestIds, type Resolved, type SeatResolver } from "./seats.ts";
 import { unprefixResponse } from "./sse.ts";
@@ -135,6 +136,8 @@ export interface ExchangeDeps {
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   env?: Record<string, string | undefined>;
   log?: (tag: string, fields: Record<string, unknown>) => void;
+  /** Called once per request that has a session, with what OpenCode built and what is sent (lib/fingerprint.ts). Diagnostics only. */
+  fingerprint?: (request: FingerprintInput) => void;
 }
 
 /** Abort-aware sleep. */
@@ -391,6 +394,12 @@ export function createExchange(deps: ExchangeDeps) {
         log("pick_error", { msg: String((e as any)?.message ?? e) });
         const seats = provider === "claude" && credentials.hasSeats(provider);
         decision = { identity: null, seatsExist: seats, ...(seats ? { closed: "seat-service-unavailable" as const } : {}) };
+      }
+      try {
+        const via = decision.identity;
+        deps.fingerprint?.({ sessionID: event.sessionID, kind: event.kind ?? null, provider, model, seat: !via ? "none" : via.kind === "seat" ? (via.seatId ?? "seat") : "live", incoming: text, outgoing: body });
+      } catch (e) {
+        log("fingerprint_error", { msg: String((e as any)?.message ?? e) }); // diagnostics must never touch the request
       }
       const base: Base = {
         provider,

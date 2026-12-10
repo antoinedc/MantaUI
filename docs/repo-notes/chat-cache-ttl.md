@@ -76,3 +76,23 @@ cachedTokens >= min`) to re-evaluate the predicate over time without
 remounting; same pattern as the RunningIndicator's 1s elapsed-time tick
 but coarser since staleness is a 5-min / 1-hr scale.
 
+## A system block never changes within a reply; the request fingerprint log (token spec, Brief R3)
+
+Anthropic's prompt cache reads tools, then the system prompt, then the messages: a system block that appears, disappears or changes between
+two requests of ONE reply rewrites the whole conversation (measured: 255 mid-reply losses a week broke exactly at the end of the system prompt).
+So every block Manta adds in the `manta` plugin is DECIDED ONCE PER REPLY (a reply = the count of user messages with text) at its first model
+request and carried unchanged by the rest of the reply, whatever its fetches would have said afterwards:
+
+- `manta/lib/lead.ts` (lead brief, tracker notes, running work, the one-reply autonomy fallback): one decision per (session, reply); a failed ask
+  reuses the session's last text byte-identical, else adds nothing for the whole reply (no retry in the middle of it); the next reply asks again.
+  The `cache: false` rule and the brief's per-session cache are unchanged. `session.created` prefetches the brief so the first request has it; only a non-empty prefetched brief is kept (an empty one is asked again at the first request). A failed ask with no earlier brief to reuse is retried once (≤ 500 ms) within the first request of the reply, then held.
+- `manta/lib/briefing.ts` (knowledge briefing): a failed fetch is retried once (≤ 500 ms) within the first request, then means "missed for this start" like a timeout; a compaction starts afresh.
+- When the turns can't be counted (an event with no messages) each request decides for itself, as before.
+
+**`manta-claude-max/lib/fingerprint.ts`** appends one content-free JSON line per Anthropic / OpenAI request (called once from `exchange.ts` `onRequest`; `record` only queues, the hashing and the write run from `setImmediate`, in order, after the hook returned)
+to `~/.manta/request-fingerprints.jsonl` (0600, rotated at ~20 MB to `.jsonl.1`, ONE old file): time, session, provider, model, seat id / `live` / `none`,
+hashes of the tools and of each system block (as OpenCode built them, cache_control ignored), the message count, the cache ttls sent, and `diff` = the first
+section that differs from the session's previous request of the same kind (`model`, `seat`, `tools`, `system[i]`, `billing`, `messages` + `at`, `none`,
+`start`). No text, no secret. `scripts/audit/tokens/runtime-report.mjs` section 7 joins it to the store's cache losses (`fingerprint-join.mjs`, session + time)
+and counts losses per section: run `runtime-scan.mjs` then `runtime-report.mjs scan.json` on the box. Tests: `scripts/opencode-v2/request-fingerprint.test.mjs`,
+`lead-plugin.test.mjs` ("R3"), `knowledge-plugin.test.mjs`, `scripts/audit/tokens/fingerprint-join.test.mjs`.

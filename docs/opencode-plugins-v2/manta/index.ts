@@ -82,6 +82,7 @@ export default Plugin.define({
             lead.onEvent(ev);
             toolScope.onEvent(ev);
           },
+          onSessionCreated: (data: any) => lead.onSessionCreated(data),
         });
       }
     } catch {

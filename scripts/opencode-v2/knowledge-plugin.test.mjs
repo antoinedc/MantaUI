@@ -6,33 +6,17 @@
 
 import { after, afterEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { transpileTree } from "./ts-loader.mjs";
-
-const HERE = dirname(fileURLToPath(import.meta.url));
-const MANTA_DIR = join(HERE, "..", "..", "docs", "opencode-plugins-v2", "manta");
-const stub = (code) =>
-  code.replace(/from\s+["']@opencode\/plugin["']/, `from "${pathToFileURL(join(HERE, "v2-plugin-stub.mjs")).href}"`);
+import { IDENTITY, loadManta, pluginCtx, restoreFetchAfterEach, sleep } from "./manta-plugin-kit.mjs";
 
 const TOKEN = "ef56".repeat(8);
-process.env.MANTA_SERVER_URL = "http://manta.test";
-process.env.MANTA_BOX_TOKEN = TOKEN;
-
-const tree = await transpileTree(MANTA_DIR, { rewrite: stub });
+const { tree, imp } = await loadManta(TOKEN);
 after(() => tree.cleanup());
-const imp = (rel) => import(pathToFileURL(join(tree.dir, rel)).href);
 const { createBriefing, installBriefing } = await imp("lib/briefing.mjs");
 const { allTools } = await imp("tools/index.mjs");
 const pluginDef = (await imp("index.mjs")).default;
 
-const realFetch = globalThis.fetch;
-afterEach(() => {
-  globalThis.fetch = realFetch;
-});
+restoreFetchAfterEach(afterEach);
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const IDENTITY = { type: "text", text: "You are Claude Code, Anthropic's official CLI for Claude." };
 const BRIEF = "Standing rules from the user for this project:\n- use pnpm\n\nReference notes from earlier sessions.";
 
 /** A fake manta-server for the briefing routes; `routes` maps "METHOD /path" → handler(req) → {status, body} | Promise. */
@@ -151,7 +135,7 @@ describe("briefing delivery", () => {
     assert.equal(count(calls, "GET /api/knowledge/briefing"), 1);
   });
 
-  test("server failure → no briefing now, retried on the next request", async () => {
+  test("server failure → no briefing for this start: a server that comes back mid-reply does not add the block to a later request (token-optimisation R3)", async () => {
     let fail = true;
     const { b, calls } = briefingWith({
       "GET /api/knowledge/briefing": () => (fail ? { status: 500, body: { text: "", token: null } } : { status: 200, body: { text: BRIEF, token: "t" } }),
@@ -164,8 +148,81 @@ describe("briefing delivery", () => {
     const s2 = [IDENTITY];
     await b.onContext(ev(s2));
     await b.flush();
-    assert.equal(s2.length, 2);
-    assert.equal(count(calls, "GET /api/knowledge/briefing"), 2);
+    assert.deepEqual(s2, [IDENTITY], "request 2 looks like request 1");
+    assert.equal(count(calls, "GET /api/knowledge/briefing"), 2, "the first request tried twice (one retry); the rest of the reply does not ask again");
+    assert.equal(count(calls, "POST /api/knowledge/briefing/ack"), 0);
+  });
+
+  test("N3: a failed first fetch is retried once within the same request; a retry that works delivers the briefing, one that fails leaves the start without it", async () => {
+    let n = 0;
+    const ok1 = briefingWith({
+      "GET /api/knowledge/briefing": () => (++n === 1 ? { status: 503, body: {} } : { status: 200, body: { text: BRIEF, token: "t" } }),
+      "POST /api/knowledge/briefing/ack": ok({ ok: true }),
+    });
+    const sys = [IDENTITY];
+    await ok1.b.onContext(ev(sys));
+    await ok1.b.flush();
+    assert.equal(sys[1]?.text, BRIEF, "the retry's answer is used in this very request");
+    assert.equal(count(ok1.calls, "GET /api/knowledge/briefing"), 2);
+
+    const down = briefingWith({ "GET /api/knowledge/briefing": () => ({ status: 503, body: {} }) });
+    for (let i = 0; i < 3; i++) await down.b.onContext(ev([IDENTITY]));
+    assert.equal(count(down.calls, "GET /api/knowledge/briefing"), 2, "one retry, then held for the start");
+  });
+
+  test("N3: a SLOW first fetch (waited out) is not retried, and the retry never waits longer than its own short budget", async () => {
+    const slow = briefingWith({ "GET /api/knowledge/briefing": () => new Promise((r) => setTimeout(() => r({ status: 200, body: { text: BRIEF, token: "t" } }), 300)) });
+    await slow.b.onContext(ev([IDENTITY]));
+    assert.equal(count(slow.calls, "GET /api/knowledge/briefing"), 1, "a timeout is not a failure to retry");
+
+    // fails at once, then the retry hangs: the request is released after waitMs of the retry budget (min(waitMs, 500)), not the fetch's own 5 s
+    let n = 0;
+    const hang = briefingWith({ "GET /api/knowledge/briefing": () => (++n === 1 ? { status: 503, body: {} } : new Promise((r) => setTimeout(() => r({ status: 200, body: { text: BRIEF, token: "t" } }), 300))) }, { waitMs: 60 });
+    const started = Date.now();
+    const sys = [IDENTITY];
+    await hang.b.onContext(ev(sys));
+    assert.ok(Date.now() - started < 400, `waited ${Date.now() - started} ms`);
+    assert.deepEqual(sys, [IDENTITY]);
+  });
+
+  test("a failure ends with the start: after the compaction completed, the next request asks again", async () => {
+    let fail = true;
+    const { b, calls } = briefingWith({
+      "GET /api/knowledge/briefing": () => (fail ? { status: 503, body: {} } : { status: 200, body: { text: BRIEF, token: "t" } }),
+      "POST /api/knowledge/briefing/ack": ok({ ok: true }),
+      "POST /api/knowledge/briefing/reset": ok({ ok: true }),
+    });
+    b.setEventsLive(true);
+    await b.onContext(ev([IDENTITY]));
+    fail = false;
+    await b.onCompactionEnded("ses_a");
+    const system = [IDENTITY];
+    await b.onContext(ev(system));
+    await b.flush();
+    assert.equal(system[1].text, BRIEF);
+    assert.equal(count(calls, "GET /api/knowledge/briefing"), 3, "two tries for the failed start (one retry), one for the new start");
+  });
+
+  test("a failed prefetch (session.created) and a transport error count as missed too", async () => {
+    const f = briefingWith({ "GET /api/knowledge/briefing": () => ({ status: 500, body: {} }) });
+    f.b.onSessionCreated({ sessionID: "ses_a", location: { directory: "/work/proj" } });
+    await f.b.onContext(ev([IDENTITY]));
+    await f.b.onContext(ev([IDENTITY]));
+    assert.equal(count(f.calls, "GET /api/knowledge/briefing"), 2, "the failed prefetch, then ONE retry at the first request; nothing more");
+    const t = createBriefing({ fetch: async () => { throw new Error("ECONNREFUSED"); }, base: () => "http://manta.test", headers: () => ({}), directory: () => "/work/proj", waitMs: 80 });
+    const sys = [IDENTITY];
+    await t.onContext(ev(sys));
+    await t.onContext(ev(sys));
+    assert.deepEqual(sys, [IDENTITY]);
+  });
+
+  test("a text with no token cannot be acknowledged: missed for this start, not retried mid-reply", async () => {
+    const { b, calls } = briefingWith({ "GET /api/knowledge/briefing": ok({ text: BRIEF, token: null }) });
+    const system = [IDENTITY];
+    await b.onContext(ev(system));
+    await b.onContext(ev(system));
+    assert.deepEqual(system, [IDENTITY]);
+    assert.equal(count(calls, "GET /api/knowledge/briefing"), 1);
   });
 
   test("an empty answer (excluded session, disabled) appends nothing, acks nothing and is not refetched", async () => {
@@ -280,7 +337,7 @@ describe("briefing delivery", () => {
     assert.equal(calls.length, 601, "the oldest was forgotten (asked again, not leaked)");
   });
 
-  test("a deliberate empty (2xx, text '' — even with no token) is cached: ONE fetch over three requests; a transport/HTTP failure is retried", async () => {
+  test("a deliberate empty (2xx, text '' — even with no token) is cached: ONE fetch over three requests; a transport/HTTP failure is a miss for this start, also one fetch", async () => {
     const { b, calls } = briefingWith({
       "GET /api/knowledge/briefing": ok({ text: "", token: null }),
     });
@@ -294,7 +351,7 @@ describe("briefing delivery", () => {
     const f = briefingWith({ "GET /api/knowledge/briefing": () => ({ status, body: {} }) });
     await f.b.onContext(ev([IDENTITY]));
     await f.b.onContext(ev([IDENTITY]));
-    assert.equal(count(f.calls, "GET /api/knowledge/briefing"), 2, "an HTTP failure is not a verdict");
+    assert.equal(count(f.calls, "GET /api/knowledge/briefing"), 2, "an HTTP failure is tried twice at the first request, then a miss for this start: nothing is added to a later request");
     status = 200;
   });
 
@@ -357,21 +414,6 @@ describe("briefing delivery", () => {
 });
 
 describe("installBriefing / plugin entry wiring", () => {
-  function pluginCtx(events = []) {
-    const hooks = {};
-    return {
-      hooks,
-      location: { directory: "/work/proj" },
-      tool: { transform: async (cb) => cb({ add() {}, update() {} }) },
-      session: { hook: async (kind, fn, opts) => void (hooks[kind] = { fn, opts }) },
-      event: {
-        subscribe: () =>
-          (async function* () {
-            for (const e of events) yield e;
-          })(),
-      },
-    };
-  }
 
   test("registers ONLY the context and compaction hooks (never title / generate), for every provider", async () => {
     const ctx = pluginCtx();
