@@ -11,10 +11,8 @@ import { cp, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createAgentsEngine } from "../../src/server/agents.mjs";
+import { createLeadAgentsEngine } from "../../src/server/fixtures/leadAgentsEngine.mjs";
 import { createTopicsLeadRoutes } from "../../src/server/topics/leadRoutes.mjs";
-import { MODES } from "../../src/shared/autonomyShared.mjs";
-import { fakeConfigWriter } from "../../src/server/fixtures/agentConfigFake.mjs";
 
 const TEMPLATES = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "server", "agentTemplates");
 export const DEFAULT_ACTIVE = [{ id: "t_menu", title: "Read menus", status: "inProgress" }];
@@ -69,25 +67,7 @@ export async function createLeadHarness({ oc, token }) {
   await mkdir(join(home, ".manta", "agents"), { recursive: true });
   await mkdir(templatesDir, { recursive: true });
   for (const t of ["manta", "dev", "architect"]) await cp(join(TEMPLATES, t), join(templatesDir, t), { recursive: true });
-  const agents = createAgentsEngine({
-    root: join(home, ".manta", "agents"),
-    home,
-    templatesDir,
-    editConfig: fakeConfigWriter({ cfg: { agent: {} }, edits: [], reloads: 0 }),
-    reload: async () => ({ ok: true, reloaded: true }),
-    log: { warn: () => {} },
-    retryDelayMs: 50,
-    oc,
-    jobSessionState: async () => "none",
-    delegate: { startJob: async () => ({ ok: false }), startJobWithApproval: async () => ({ ok: false }), loadRecords: async () => [], loadRecordsStrict: async () => [], settleSeat: async () => ({ ok: true }) },
-    tmux: { listProjects: async () => [], newWindow: async () => ({ windowIndex: 3 }), newSession: async () => ({ windowIndex: 0 }), restampSessionId: async () => {} },
-    registry: { identify: async () => null, list: async () => [], get: async () => null, lookup: async () => null },
-    configGet: async () => ({ chatAutoAllow: true }),
-    autonomyPolicy: async () => MODES.balanced,
-    listApprovedModels: async () => [],
-    syncState: { refreshNow: async () => {} },
-    topicsLead: { projectChatOf: (sid) => engine.projectChatOf(sid) },
-  });
+  const agents = createLeadAgentsEngine({ root: join(home, ".manta", "agents"), home, templatesDir, oc, retryDelayMs: 50, topicsLead: { projectChatOf: (sid) => engine.projectChatOf(sid) } });
   await agents.init();
 
   const routes = createTopicsLeadRoutes({

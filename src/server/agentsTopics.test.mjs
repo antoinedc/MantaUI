@@ -10,9 +10,8 @@ import { mkdtemp, mkdir, writeFile, rm, cp, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createAgentsEngine, TOPIC_RULES } from "./agents.mjs";
-import { MODES } from "../shared/autonomyShared.mjs";
-import { fakeConfigWriter } from "./fixtures/agentConfigFake.mjs";
+import { TOPIC_RULES } from "./agents.mjs";
+import { createLeadAgentsEngine } from "./fixtures/leadAgentsEngine.mjs";
 
 const REAL_TEMPLATES = fileURLToPath(new URL("./agentTemplates", import.meta.url));
 const AGENT = (name) => `---\nname: ${name}\ndescription: Does ${name} things.\nisolation: worktree\n---\nYou are ${name}.\n`;
@@ -48,14 +47,10 @@ async function fixture({ topicsLead = "project" } = {}) {
       return sid === CHAT ? { slug: "envie-1", liveSessionId: CHAT } : null;
     },
   };
-  const engine = createAgentsEngine({
+  const engine = createLeadAgentsEngine({
     root,
     home,
     templatesDir,
-    editConfig: fakeConfigWriter({ cfg: { agent: {} }, edits: [], reloads: 0 }),
-    reload: async () => ({ ok: true, reloaded: true }),
-    log: { warn: () => {} },
-    retryDelayMs: 0,
     oc: {
       listMessages: async (sid) => world.messages[sid] ?? [],
       readSession: async (sid) => (world.sessions[sid] ? { state: "found", session: world.sessions[sid] } : { state: "missing" }),
@@ -63,14 +58,7 @@ async function fixture({ topicsLead = "project" } = {}) {
       listQuestions: async () => [],
     },
     jobSessionState: async (sid, opts) => (world.liveJobs.has(sid) ? "live" : opts?.memoryOnly ? null : "none"),
-    delegate: { startJob: async () => ({ ok: false }), startJobWithApproval: async () => ({ ok: false }), loadRecords: async () => [], loadRecordsStrict: async () => [], settleSeat: async () => ({ ok: true }) },
-    tmux: { listProjects: async () => [], newWindow: async () => ({ windowIndex: 3 }), newSession: async () => ({ windowIndex: 0 }), restampSessionId: async () => {} },
-    registry: { identify: async () => null, list: async () => [], get: async () => null, lookup: async () => null },
-    configGet: async () => ({ chatAutoAllow: true }),
-    autonomyPolicy: async () => MODES.balanced,
-    listApprovedModels: async () => [],
-    syncState: { refreshNow: async () => {} },
-    ...(topicsLeadDep ? { topicsLead: topicsLeadDep } : {}),
+    topicsLead: topicsLeadDep ?? undefined,
   });
   await engine.init();
   return { engine, world, cleanup: () => rm(base, { recursive: true, force: true }) };
