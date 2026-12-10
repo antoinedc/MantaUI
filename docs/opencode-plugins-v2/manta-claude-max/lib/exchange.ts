@@ -371,6 +371,7 @@ export function createExchange(deps: ExchangeDeps) {
         } catch (e) {
           log("cache_ttl_error", { msg: String((e as any)?.message ?? e) });
         }
+        if (cacheTtl) log("cache_ttl", { sessionID: event.sessionID, ttl: cacheTtl }); // MANTA_CLAUDE_MAX_DEBUG=1 only
       }
 
       let model = typeof event.model?.id === "string" ? event.model.id : "";
