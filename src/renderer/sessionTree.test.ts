@@ -160,3 +160,120 @@ describe("windowRowStatus", () => {
     expect(windowRowStatus(undefined, rollup)).toBeUndefined();
   });
 });
+
+describe("buildRailGroups — roles (consolidated work, phase 1)", () => {
+  const none = () => false;
+  const NOW = 10 * 3_600_000;
+  const role = (n: SessionTreeNode, r: NonNullable<SessionTreeNode["role"]>, extra: Partial<SessionTreeNode> = {}): SessionTreeNode => ({ ...n, role: r, live: false, ...extra });
+  const wins = (n: number) => Array.from({ length: n }, (_, i) => win(i, `w${i}`, `s${i}`));
+
+  it("only a chat or terminal is a root; jobs, subagents, routine runs and agents' conversations are never rows", () => {
+    const tree = [
+      role(wn(0), "chat"),
+      role(wn(1), "job"),
+      role(wn(2), "subagent"),
+      role(wn(3), "routineRun"),
+      role(wn(4), "agentConversation"),
+      role(node({ key: "t", windowIndex: 5 }), "terminal"),
+    ];
+    const g = buildRailGroups(project(wins(6), tree), none, { now: NOW });
+    expect(g.map((x) => x.root?.windowIndex)).toEqual([0, 5]);
+  });
+
+  it("a node of an older box carries no role and is drawn as before", () => {
+    const g = buildRailGroups(project(wins(2), [wn(0, [wn(1)])]), none, { now: NOW });
+    expect(g.map((x) => x.root?.windowIndex)).toEqual([0]);
+    expect(g[0].kids.map((k) => k.windowIndex)).toEqual([1]);
+    expect(g[0].agentWork).toEqual([]);
+  });
+
+  it("a chat's live jobs and subagents are counted as its Agent work, not drawn as rows; ended ones are not listed", () => {
+    const tree = [
+      role(wn(0, [role(wn(1), "job", { live: true }), role(vn("sub", [role(vn("grand"), "subagent", { live: true })]), "subagent", { live: true }), role(wn(2), "job", { live: false })]), "chat"),
+    ];
+    const [g] = buildRailGroups(project(wins(3), tree), none, { now: NOW });
+    expect(g.root?.windowIndex).toBe(0);
+    expect(g.kids).toEqual([]);
+    expect(g.agentWork.map((n) => n.key)).toEqual(["w1", "sub", "grand"]);
+  });
+
+  it("no live work → no Agent work", () => {
+    const tree = [role(wn(0, [role(wn(1), "job"), role(wn(2), "routineRun")]), "chat")];
+    const [g] = buildRailGroups(project(wins(3), tree), none, { now: NOW });
+    expect(g.agentWork).toEqual([]);
+  });
+
+  it("the window open in the main pane keeps its row nested where it sat, whatever its role; it leaves once the founder moves away", () => {
+    const tree = [role(wn(0, [role(wn(1), "job", { live: false }), role(wn(2), "job", { live: false })]), "chat")];
+    const p = project(wins(3), tree);
+    const open = buildRailGroups(p, none, { openWindowIndex: 1, now: NOW });
+    expect(open[0].kids.map((k) => k.windowIndex)).toEqual([1]);
+    const away = buildRailGroups(p, none, { openWindowIndex: 0, now: NOW });
+    expect(away[0].kids).toEqual([]);
+  });
+
+  it("an open running job is both its row and part of the Agent work count", () => {
+    const tree = [role(wn(0, [role(wn(1), "job", { live: true })]), "chat")];
+    const [g] = buildRailGroups(project(wins(2), tree), none, { openWindowIndex: 1, now: NOW });
+    expect(g.kids.map((k) => k.windowIndex)).toEqual([1]);
+    expect(g.agentWork.map((n) => n.windowIndex)).toEqual([1]);
+  });
+
+  it("an open non-chat root (a routine run opened from the Routines page) is a row while open, and has none afterwards", () => {
+    const p = project(wins(2), [role(wn(0), "chat"), role(wn(1), "routineRun")]);
+    expect(buildRailGroups(p, none, { openWindowIndex: 1, now: NOW }).map((x) => x.root?.windowIndex)).toEqual([0, 1]);
+    expect(buildRailGroups(p, none, { openWindowIndex: 0, now: NOW }).map((x) => x.root?.windowIndex)).toEqual([0]);
+  });
+
+  it("live work whose root is not a chat is never lost: it shows as Agent work in a group with no root row", () => {
+    const p = project(wins(3), [role(wn(0), "chat"), role(wn(1, [role(wn(2), "subagent", { live: true })]), "job", { live: true })]);
+    const g = buildRailGroups(p, none, { now: NOW });
+    expect(g.map((x) => x.root?.windowIndex ?? null)).toEqual([0, null]);
+    expect(g[1].agentWork.map((n) => n.windowIndex)).toEqual([1, 2]);
+  });
+
+  it("empty chat: a brand-new one shows; one older than an hour that is not open does not; the open one always does", () => {
+    const fresh = role(wn(0), "chat", { empty: true, createdAt: NOW - 59 * 60_000 });
+    const stale = role(wn(1), "chat", { empty: true, createdAt: NOW - 61 * 60_000 });
+    const staleOpen = role(wn(2), "chat", { empty: true, createdAt: NOW - 5 * 3_600_000 });
+    const unknownAge = role(wn(3), "chat", { empty: true });
+    const full = role(wn(4), "chat", { createdAt: NOW - 9 * 3_600_000 });
+    const p = project(wins(5), [fresh, stale, staleOpen, unknownAge, full]);
+    expect(buildRailGroups(p, none, { now: NOW, openWindowIndex: 2 }).map((x) => x.root?.windowIndex)).toEqual([0, 2, 3, 4]);
+    expect(buildRailGroups(p, none, { now: NOW }).map((x) => x.root?.windowIndex)).toEqual([0, 3, 4]);
+  });
+
+  it("an old empty chat with live work beneath it keeps the work visible (a root-less group)", () => {
+    const stale = role(wn(0, [role(wn(1), "job", { live: true })]), "chat", { empty: true, createdAt: 0 });
+    const [g] = buildRailGroups(project(wins(2), [stale]), none, { now: NOW });
+    expect(g.root).toBeNull();
+    expect(g.agentWork.map((n) => n.windowIndex)).toEqual([1]);
+  });
+
+  it("a pinned chat keeps its Agent work in the group", () => {
+    const p = project(wins(2), [role(wn(0, [role(wn(1), "job", { live: true })]), "chat")]);
+    const [g] = buildRailGroups(p, (i) => i === 0, { now: NOW });
+    expect(g.root).toBeNull();
+    expect(g.agentWork).toHaveLength(1);
+  });
+});
+
+describe("windowsInRailOrder / flatSessions with the open window (⌘1..9 and ⌥⌘↑/↓ match what is drawn)", () => {
+  const NOW = 10 * 3_600_000;
+  const role = (n: SessionTreeNode, r: NonNullable<SessionTreeNode["role"]>): SessionTreeNode => ({ ...n, role: r, live: false });
+  const wins = (n: number) => Array.from({ length: n }, (_, i) => win(i, `w${i}`, `s${i}`));
+
+  it("lists drawn rows only, in drawn order; the open job stays, nested after its chat", () => {
+    const tree = [role(wn(0, [role(wn(1), "job"), role(wn(2), "job")]), "chat"), role(wn(3), "routineRun"), role(wn(4), "chat")];
+    const p = project(wins(5), tree);
+    expect(flatSessions([p]).map((f) => f.window.index)).toEqual([0, 1, 2, 3, 4]); // unfiltered without ctx (the palette)
+    expect(flatSessions([p], { project: null, windowIndex: undefined, now: NOW }).map((f) => f.window.index)).toEqual([0, 4]);
+    expect(flatSessions([p], { project: "proj", windowIndex: 2, now: NOW }).map((f) => f.window.index)).toEqual([0, 2, 4]);
+  });
+
+  it("another project's open window does not keep a row here", () => {
+    const a = project(wins(2), [role(wn(0, [role(wn(1), "job")]), "chat")], "pa");
+    const b = project(wins(1), [role(wn(0), "chat")], "pb");
+    expect(flatSessions([a, b], { project: "pb", windowIndex: 1, now: NOW }).map((f) => `${f.project.tmuxSession}/${f.window.index}`)).toEqual(["pa/0", "pb/0"]);
+  });
+});

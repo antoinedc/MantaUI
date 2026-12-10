@@ -28,6 +28,9 @@ import { completionOwnerOf, ownerByDirectory as delegateOwnerByDirectory } from 
 import { isMarkedInternal } from "./internalSessionMarker.mjs";
 import { displayTitle } from "./jobTitle.mjs";
 import { agentOfDirectory } from "./agentConversations.mjs";
+import { sessionRole } from "../shared/sessionRail.mjs";
+
+export { sessionRole };
 
 /** A windowless session that just ended its turn stays a row this long (spec §2). */
 export const LINGER_MS = 30_000;
@@ -266,25 +269,6 @@ const CYCLE = Symbol("cycle");
 const isTerminalStatus = (j) => j?.status === "done" || j?.status === "failed" || j?.status === "stopped";
 /** A job whose child still has a place in the tree: running/paused, or finished with its result not yet delivered. */
 const isLiveJob = (j) => !isTerminalStatus(j) || j?.completionDelivery === "pending" || j?.launchState === "uncertain";
-
-/**
- * What a session row IS, decided once on the box (consolidated work, phase 1): the sidebar draws roots for `chat` and `terminal`
- * only; every other role is work somebody else started. A pure function of facts the box already holds:
- * - `jobRecord`: a delegate record (any status, superseded included) names the session as its child;
- * - `parentID`: opencode says the session has a parent (a subagent, or a job whose record was pruned);
- * - `routineRun`: a routine run names the session, or its metadata carries `manta.routineId`;
- * - `agentHome`: its folder is a specialist agent's home (or a retired agent's home folder).
- * @param {{ sessionId?: string|null, jobRecord?: boolean, parentID?: string|null, routineRun?: boolean, agentHome?: boolean }} f
- * @returns {"job"|"subagent"|"routineRun"|"agentConversation"|"terminal"|"chat"}
- */
-export function sessionRole(f) {
-  if (!f?.sessionId) return "terminal";
-  if (f.jobRecord) return "job";
-  if (f.parentID) return "subagent";
-  if (f.routineRun) return "routineRun";
-  if (f.agentHome) return "agentConversation";
-  return "chat";
-}
 
 const ROLE_FACTS_TTL_MS = 60_000; // how long the routine-run / agent-home lists are trusted before a background re-read
 const EMPTY_RECHECK_MS = 60_000; // an "empty" answer is re-read after this (a first message may have arrived); "not empty" is final

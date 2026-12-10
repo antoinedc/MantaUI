@@ -1,22 +1,15 @@
-// Pure logic of the agents' conversations (docs/screens/agents/conversations-combined-v2-decisions.md): the derived project label, titles,
-// which three show under an agent, the roll-up dot, the Ongoing / All views, and whose conversation a window is.
+// Pure logic of the agents' conversations (docs/screens/agents/conversations-combined-v2-decisions.md): the derived project label, titles
+// and whose conversation a window is.
 
 import { describe, expect, it } from "vitest";
 import type { AgentConversation } from "../shared/types";
 import {
   agentOfHome,
-  conversationOfSession,
   conversationProject,
   conversationState,
   conversationTitle,
   conversationsOf,
-  countByAgent,
-  isOngoing,
-  pageRows,
   projectColumn,
-  rollUp,
-  sidebarConversations,
-  type ConversationState,
 } from "./agentConversations";
 import type { WindowStatusUI } from "./store";
 
@@ -63,25 +56,6 @@ describe("lists", () => {
     expect(conversationsOf([c("a", "dev"), c("b", "manta"), c("c", "dev")], "dev").map((x) => x.id)).toEqual(["a", "c"]);
     expect(conversationsOf(null, "dev")).toEqual([]);
   });
-  it("the sidebar shows the three newest; the rest are counted for 'All N conversations'", () => {
-    const five = ["1", "2", "3", "4", "5"].map((i) => c(i));
-    expect(sidebarConversations(five)).toEqual({ shown: five.slice(0, 3), more: 2 });
-    expect(sidebarConversations(five.slice(0, 3)).more).toBe(0);
-    expect(sidebarConversations([]).shown).toEqual([]);
-  });
-
-  it("expanded, the sidebar shows every conversation in order, and still reports how many the collapsed list hides", () => {
-    const five = ["1", "2", "3", "4", "5"].map((i) => c(i));
-    expect(sidebarConversations(five, true)).toEqual({ shown: five, more: 2 });
-    expect(sidebarConversations(five.slice(0, 3), true)).toEqual({ shown: five.slice(0, 3), more: 0 });
-  });
-  it("a session belongs to the conversation it is the live end OR an earlier part of (a handed-off conversation is one entry)", () => {
-    const list = [c("new", "manta", { earlierIds: ["old1", "old2"], parts: 3 }), c("other")];
-    expect(conversationOfSession(list, "new")?.id).toBe("new");
-    expect(conversationOfSession(list, "old2")?.id).toBe("new");
-    expect(conversationOfSession(list, "zzz")).toBeNull();
-    expect(conversationOfSession(list, null)).toBeNull();
-  });
 });
 
 describe("states and the roll-up dot", () => {
@@ -92,39 +66,6 @@ describe("states and the roll-up dot", () => {
     expect(conversationState(status({ attention: true, attentionKind: "idle" }))).toBe("done");
     expect(conversationState(status({}))).toBe("idle");
     expect(conversationState(undefined)).toBe("idle");
-  });
-  it("an agent's one dot is the most urgent of its conversations: asking, then working, then done, else idle", () => {
-    expect(rollUp(["idle", "done", "working", "asking"])).toBe("asking");
-    expect(rollUp(["idle", "done", "working"])).toBe("working");
-    expect(rollUp(["idle", "done"])).toBe("done");
-    expect(rollUp(["idle", "idle"])).toBe("idle");
-    expect(rollUp([])).toBe("idle");
-  });
-  it("ongoing = anything but idle", () => {
-    expect((["asking", "working", "done", "idle"] as ConversationState[]).map(isOngoing)).toEqual([true, true, true, false]);
-  });
-});
-
-describe("the Conversations page rows", () => {
-  const all = [c("1", "dev"), c("2", "manta"), c("3", "dev"), c("4", "seo"), c("5", "manta")];
-  const states: Record<string, ConversationState> = { "1": "idle", "2": "working", "3": "asking", "4": "done", "5": "idle" };
-  const stateOf = (x: { id: string }) => states[x.id];
-  it("Ongoing (the default view) keeps working, asking and done-unopened ones, the most urgent first", () => {
-    expect(pageRows(all, stateOf, "ongoing", null).map((r) => r.conversation.id)).toEqual(["3", "2", "4"]);
-  });
-  it("All keeps everything: the most urgent first, then the box's order (newest first)", () => {
-    expect(pageRows(all, stateOf, "all", null).map((r) => r.conversation.id)).toEqual(["3", "2", "4", "1", "5"]);
-  });
-  it("an agent filter narrows either view", () => {
-    expect(pageRows(all, stateOf, "all", "manta").map((r) => r.conversation.id)).toEqual(["2", "5"]);
-    expect(pageRows(all, stateOf, "ongoing", "manta").map((r) => r.conversation.id)).toEqual(["2"]);
-    expect(pageRows(all, stateOf, "ongoing", "seo").map((r) => r.state)).toEqual(["done"]);
-  });
-  it("nothing ongoing is an empty list (the page says so and offers All)", () => {
-    expect(pageRows(all, () => "idle", "ongoing", null)).toEqual([]);
-  });
-  it("counts per agent for the filter chips", () => {
-    expect(countByAgent(pageRows(all, stateOf, "all", null))).toEqual({ dev: 2, manta: 2, seo: 1 });
   });
 });
 

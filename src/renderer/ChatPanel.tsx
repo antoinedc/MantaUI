@@ -3677,7 +3677,7 @@ export function ChatPanel({
         breadcrumb={projectName ? { project: projectName, window: winName } : null}
         agentConversation={
           agentChat
-            ? { name: agentChat.name, onOpenProfile: () => window.dispatchEvent(new CustomEvent("manta-open-agent-profile", { detail: { slug: agentChat.slug } })), onNew: () => void clearSession(), earlierParts, partsProblem, onRetryParts: () => void agentConversations.reload() }
+            ? { name: agentChat.name, onOpenProfile: () => window.dispatchEvent(new CustomEvent("manta-open-agent-profile", { detail: { slug: agentChat.slug } })), earlierParts, partsProblem, onRetryParts: () => void agentConversations.reload() }
             : undefined
         }
         mode={mode}

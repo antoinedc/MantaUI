@@ -1470,7 +1470,7 @@ function Shell() {
       // Option+Cmd+Up/Down = step through (project, window) tuples in sidebar
       // order, wrapping around at both ends.
       if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
-        const flat = flatSessions(projects);
+        const flat = flatSessions(projects, { project: activeProjectName, windowIndex: activeProjectName ? activeWindowByProject[activeProjectName] : undefined });
         if (flat.length === 0) return;
         const curIdx = activeProjectName
           ? flat.findIndex(
@@ -1541,7 +1541,7 @@ function Shell() {
       // Cmd+1..9 = jump to nth (project, window) tuple in sidebar order
       if (/^[1-9]$/.test(e.key) && !e.altKey) {
         const idx = parseInt(e.key, 10) - 1;
-        const flat = flatSessions(projects);
+        const flat = flatSessions(projects, { project: activeProjectName, windowIndex: activeProjectName ? activeWindowByProject[activeProjectName] : undefined });
         const target = flat[idx];
         if (target) {
           jumpToWindow(target.project.tmuxSession, target.window.index);

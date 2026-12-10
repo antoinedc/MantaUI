@@ -166,18 +166,11 @@ describe("AgentProfile", () => {
       expect(q('[data-testid="profile-howto"]')!.textContent).toContain("Nothing written yet. Add it in Settings.");
     });
 
-    it("the buttons are New conversation and Chat — no 'Change via Manta', no 'Mention in a chat'", async () => {
+    it("the only button is Chat — no New conversation, no 'Change via Manta', no 'Mention in a chat'", async () => {
       await open();
       const head = q('[data-testid="profile-header"]')!;
-      expect([...head.querySelectorAll("button")].map((b) => b.textContent?.trim())).toEqual(["New conversation", "Chat"]);
-      expect(h!.container.textContent).not.toMatch(/Change via Manta|Mention in a chat/);
-    });
-
-    it("New conversation starts one with this agent (nothing to confirm); a refusal says why on the page", async () => {
-      await open({ agentsClearChat: () => Promise.reject(new Error("OpenCode didn't start a chat for this agent")) });
-      await click(btn("New conversation"));
-      expect(api.calls.agentsClearChat).toEqual([[{ slug: "seo" }]]);
-      expect(q('[data-testid="profile-action-error"]')!.textContent).toBe("Couldn't start a new conversation with SEO: OpenCode didn't start a chat for this agent");
+      expect([...head.querySelectorAll("button")].map((b) => b.textContent?.trim())).toEqual(["Chat"]);
+      expect(h!.container.textContent).not.toMatch(/New conversation|Change via Manta|Mention in a chat/);
     });
 
     it("Chat opens the agent's current conversation; a refusal says why on the page", async () => {

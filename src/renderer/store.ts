@@ -1796,12 +1796,19 @@ export const useStore = create<State>((set, get) => ({
 
 // Convenience hook: flat list of all (project, window) tuples for Cmd+1..9. Window rows only, in the order the
 // sidebar shows them (the box's session tree when it sent one); window-less (virtual) rows have no tuple.
-export function flatSessions(projects: Project[]): Array<{
+export function flatSessions(
+  projects: Project[],
+  open?: { project: string | null; windowIndex: number | undefined; now?: number },
+): Array<{
   project: Project;
   window: TmuxWindow;
 }> {
   const out: Array<{ project: Project; window: TmuxWindow }> = [];
-  for (const p of projects) for (const w of windowsInRailOrder(p)) out.push({ project: p, window: w });
+  for (const p of projects) {
+    // With `open` (the keyboard paths) only the rows the sidebar draws are listed, the open one included; without it, every window.
+    const ctx = open ? { openWindowIndex: open.project === p.tmuxSession ? open.windowIndex : null, now: open.now ?? Date.now() } : undefined;
+    for (const w of windowsInRailOrder(p, ctx)) out.push({ project: p, window: w });
+  }
   return out;
 }
 

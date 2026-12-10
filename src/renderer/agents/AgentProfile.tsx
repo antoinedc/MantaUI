@@ -31,7 +31,6 @@ import { AgentsHeader, Crumbs } from "./AgentsParts";
 import { appliedHistory, errText, factsLine, nextTab, profileTabs, type ProfileTab } from "./agentsView";
 import { useAgentConversations } from "./useAgentConversations";
 import { useAgentsRead, type AgentsRead } from "./useAgentsRead";
-import { newConversation } from "./conversationActions";
 import { openChatWindow } from "./useOpenTask";
 import { trackerLineText } from "./trackerView";
 
@@ -100,7 +99,6 @@ export function AgentProfile({
   // the tab's count only (no last lines: the tab reads those itself when it is shown)
   const conversations = useAgentConversations();
   const [tab, setTab] = useState<ProfileTab>("overview");
-  const [startingNew, setStartingNew] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [openingChat, setOpeningChat] = useState(false);
   const base = useId();
@@ -175,19 +173,6 @@ export function AgentProfile({
     }
   };
 
-  const startNew = async () => {
-    if (startingNew) return;
-    setStartingNew(true);
-    setActionError(null);
-    try {
-      await newConversation(slug);
-    } catch (e) {
-      setActionError(`Couldn't start a new conversation with ${info.name || slug}: ${errText(e)}`);
-    } finally {
-      setStartingNew(false);
-    }
-  };
-
   const header = (
     <div className="flex flex-col gap-6">
       <div className="flex items-start gap-4" data-testid="profile-header">
@@ -210,9 +195,6 @@ export function AgentProfile({
               <span className="max-w-[12.5rem] pt-1 text-right text-meta leading-snug text-text-faint">Works through Manta: ask in any chat.</span>
             ) : (
               <>
-                <Button tone="default" loading={startingNew} onClick={() => void startNew()} title={`Starts a fresh conversation with ${info.name || slug}; the others stay listed`}>
-                  New conversation
-                </Button>
                 <Button tone="primary" loading={openingChat} onClick={() => void openChat()} title={`Opens your conversation with ${info.name || slug}`}>
                   <MessageSquare size={14} aria-hidden="true" />
                   Chat
