@@ -1684,3 +1684,23 @@ test("sessionEmptiness: answered by a db worker thread from a (fixture) V2 store
     fx.close();
   }
 });
+
+test("tree: a chat's own turn starting or ending does not re-send the session list (its live flag is not in the signature); work beneath it going live does", async () => {
+  const projects = [pj("p", [w(0, "chat"), w(1, "job")])];
+  const h = treeHarness({
+    projects,
+    sessions: { chat: { directory: "/work/p" }, job: { parentID: "chat", directory: "/work/p" } },
+    jobRecords: [delegateRec("j1", "job", "chat", { status: "done" })],
+  });
+  await h.boot();
+  const base = h.calls.changed;
+  h.st.observe({ kind: "stream", sub: "running", sessionId: "chat", payload: { running: true } });
+  await h.settle();
+  assert.equal(h.tree("p")[0].live, true, "the chat's own turn is live on its row");
+  h.st.observe({ kind: "stream", sub: "turnComplete", sessionId: "chat", payload: { running: false } });
+  await h.settle();
+  assert.equal(h.calls.changed, base, "no refresh for a chat's own turn");
+  h.st.observe({ kind: "stream", sub: "running", sessionId: "job", payload: { running: true } });
+  await h.settle();
+  assert.ok(h.calls.changed > base, "the job beneath it running is a change the sidebar draws");
+});
