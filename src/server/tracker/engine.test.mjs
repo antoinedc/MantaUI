@@ -63,7 +63,7 @@ function world(t, extra = {}) {
 
 const you = { kind: "you", id: "user", project: P };
 const filer = (id, extra = {}) => ({ kind: "filer", project: P, filerKind: "agent", filerId: id, capKey: id, jobId: `job-of-${id}`, ...extra });
-const routine = (runId) => ({ kind: "filer", project: P, filerKind: "routine", filerId: "routine-1", capKey: runId, runId });
+const routine = (runId, routineId = "routine-1") => ({ kind: "filer", project: P, filerKind: "routine", filerId: routineId, capKey: runId, runId });
 const dutyOf = (itemId, labelId) => ({ kind: "duty", project: P, itemId, labelId, id: "h1", jobId: "j", filerKind: "agent", filerId: "h1", capKey: "h1-root" });
 const idOf = async (w, title = "Something is wrong", caller = you) => (await w.engine.file(caller, { title, why: "because" })).item.id;
 const labelId = (w, name) => w.store.trackerHandle().get("SELECT id FROM label WHERE project_slug=? AND name=?", P, name).id;
@@ -156,11 +156,139 @@ test("permissions: each caller kind can do exactly what the table says", async (
   await rejects(w.engine.comment({ ...d, itemId: other }, { item: id, text: "not mine" }), "NOT_ALLOWED", /another item/);
   await rejects(w.engine.label(d, { item: id, add: ["L2"], note: "n" }), "NOT_ALLOWED");
   await rejects(w.engine.set(d, { item: id, priority: "low" }), "NOT_ALLOWED");
-  // only the user answers or clears a question
+  // a question is cleared by the user, the agent that asked it or the agent that filed the item: not by another handler
   await w.engine.set(d, { item: id, ask: { reason: "scope", text: "which one?" } });
-  await rejects(w.engine.set(d, { item: id, ask: null }), "NOT_ALLOWED");
+  await rejects(w.engine.set({ ...d, id: "h9", filerId: "h9" }, { item: id, ask: null }), "NOT_ALLOWED");
   await w.engine.set(you, { item: id, ask: null });
   assert.equal(w.engine.item(id).held, null);
+});
+
+const actorOfLast = (w, id, kind) => JSON.parse(events(w, id, kind).at(-1).actor);
+const askOf = (reason = "scope", text = "which one?") => ({ reason, text });
+
+test("a session closes the items it filed: done, or dropped with a reason; the event names the agent; nothing else of the item is its to change", async (t) => {
+  const w = world(t);
+  const author = filer("author");
+  const done = await idOf(w, "Shipped thing", author);
+  const dropped = await idOf(w, "Superseded thing", author);
+  assert.equal((await w.engine.set(author, { item: done, state: "done" })).item.state, "done");
+  assert.deepEqual(actorOfLast(w, done, "state-set"), { kind: "filer", id: "author", jobId: "job-of-author", capKey: "author" });
+  assert.equal(events(w, done, "state-set").at(-1).data, JSON.stringify({ state: "done" }));
+  await rejects(w.engine.set(author, { item: dropped, state: "dropped" }), "INVALID", /reason/);
+  const r = await w.engine.set(author, { item: dropped, state: "dropped", reason: "replaced by the new plan" });
+  assert.deepEqual({ state: r.item.state, reason: r.item.dropReason }, { state: "dropped", reason: "replaced by the new plan" });
+  assert.equal(actorOfLast(w, dropped, "state-set").id, "author");
+  // the rest of the item stays the sorter's and the user's, with today's refusals
+  const mine = await idOf(w, "Still open", author);
+  await rejects(w.engine.set(author, { item: mine, priority: "high" }), "NOT_ALLOWED", /^Priority, owner and state are set by the sorter or the user\. Suggest a priority with tracker_suggest$/);
+  await rejects(w.engine.set(author, { item: mine, owner: "me" }), "NOT_ALLOWED");
+  await rejects(w.engine.set(author, { item: mine, mergeInto: done }), "NOT_ALLOWED", /^Only the sorter or the user can merge items$/);
+  await rejects(w.engine.set(author, { item: mine, state: "open" }), "NOT_ALLOWED", /^Priority, owner and state/);
+  await rejects(w.engine.set(author, { item: mine, ask: askOf() }), "NOT_ALLOWED", /^This caller can't ask the user$/);
+  await rejects(w.engine.set(author, { item: mine, state: "done", priority: "high" }), "NOT_ALLOWED");
+  assert.equal(w.engine.item(mine).state, "open", "a refused call changed nothing");
+});
+
+test("a session can't close or clear an item it didn't file: another agent's item, a different agent, a routine run, an unplaced item", async (t) => {
+  const w = world(t);
+  const item = await idOf(w, "Author's item", filer("author"));
+  await w.engine.set(you, { item, ask: askOf() });
+  const userItem = await idOf(w, "The user's item", you);
+  const refusal = /^Priority, owner and state are set by the sorter or the user\. Suggest it with tracker_suggest$/;
+  // the same agent id on another agent's item, another agent id on this one
+  await rejects(w.engine.set(filer("author"), { item: userItem, state: "done" }), "NOT_ALLOWED", refusal);
+  await rejects(w.engine.set(filer("author"), { item: userItem, state: "dropped", reason: "r" }), "NOT_ALLOWED", /^Only the sorter or the user can drop an item$/);
+  await rejects(w.engine.set(filer("author"), { item: userItem, ask: null }), "NOT_ALLOWED", /^Only the user can answer or clear a question the tracker holds$/);
+  await rejects(w.engine.set(filer("someone-else"), { item, state: "done" }), "NOT_ALLOWED", refusal);
+  await rejects(w.engine.set(filer("someone-else"), { item, ask: null }), "NOT_ALLOWED", /^Only the user can answer/);
+  // an item filed by a routine isn't claimed by a run of another routine (or by an agent that happens to share its id)
+  const filedByRoutine = (await w.engine.file(routine("run-1"), { title: "From a routine", why: "w" })).item.id;
+  await w.engine.set(you, { item: filedByRoutine, ask: askOf() });
+  await rejects(w.engine.set(routine("run-2", "routine-2"), { item: filedByRoutine, state: "done" }), "NOT_ALLOWED");
+  await rejects(w.engine.set(routine("run-2", "routine-2"), { item: filedByRoutine, ask: null }), "NOT_ALLOWED", /^Only the user can answer/);
+  await rejects(w.engine.set(filer("routine-1"), { item: filedByRoutine, state: "done" }), "NOT_ALLOWED");
+  await rejects(w.engine.set(routine("run-3", "author"), { item, state: "done" }), "NOT_ALLOWED");
+  assert.deepEqual([w.engine.item(filedByRoutine).state, w.engine.item(filedByRoutine).held?.text], ["open", "which one?"]);
+  // another project's caller finds nothing
+  await rejects(w.engine.set({ ...filer("author"), project: "elsewhere" }, { item, state: "done" }), "NOT_FOUND");
+  assert.deepEqual([w.engine.item(item).state, w.engine.item(userItem).state, w.engine.item(item).held?.text], ["open", "open", "which one?"]);
+});
+
+test("a session clears the question held on an item it filed, whoever placed it; the answered event names the agent", async (t) => {
+  const w = world(t);
+  const item = await idOf(w, "Author's item", filer("author"));
+  await w.engine.set(you, { item, ask: askOf("user-visible", "ship it?") });
+  assert.equal((await w.engine.set(filer("author"), { item, ask: null })).item.held, null);
+  assert.deepEqual(actorOfLast(w, item, "answered"), { kind: "filer", id: "author", jobId: "job-of-author", capKey: "author" });
+});
+
+test("a handler clears the question it asked, on an item it didn't file; another handler of that item can't", async (t) => {
+  const w = world(t);
+  const item = await idOf(w, "The user's item", you);
+  await w.engine.label(you, { item, add: ["L1"], note: "start" });
+  const asker = dutyOf(item, labelId(w, "L1"));
+  await w.engine.set(asker, { item, ask: askOf() });
+  await rejects(w.engine.set({ ...asker, id: "h9", filerId: "h9" }, { item, ask: null }), "NOT_ALLOWED", /^Only the user can answer/);
+  assert.equal(w.engine.item(item).held.text, "which one?");
+  assert.equal((await w.engine.set(asker, { item, ask: null })).item.held, null);
+  assert.deepEqual(actorOfLast(w, item, "answered"), { kind: "duty", id: "h1", jobId: "j", capKey: "h1-root" });
+  // it can't clear a question someone else placed afterwards, and has no say over the item's state
+  await w.engine.set(you, { item, ask: askOf("priority", "how urgent?") });
+  await rejects(w.engine.set(asker, { item, ask: null }), "NOT_ALLOWED");
+  await rejects(w.engine.set(asker, { item, state: "done" }), "NOT_ALLOWED");
+});
+
+test("a routine run closes the items its own routine filed (a later run too) and clears their questions; the event names the routine", async (t) => {
+  const w = world(t);
+  const first = await idOf(w, "Found by the routine", routine("run-1"));
+  const second = await idOf(w, "Also found", routine("run-1"));
+  await w.engine.set(you, { item: first, ask: askOf("user-visible", "ship it?") });
+  assert.equal((await w.engine.set(routine("run-2"), { item: first, ask: null })).item.held, null);
+  assert.deepEqual(actorOfLast(w, first, "answered"), { kind: "filer", id: "routine-1", capKey: "run-2" });
+  assert.equal((await w.engine.set(routine("run-2"), { item: first, state: "done" })).item.state, "done");
+  const r = await w.engine.set(routine("run-2"), { item: second, state: "dropped", reason: "fixed since" });
+  assert.deepEqual([r.item.state, r.item.dropReason], ["dropped", "fixed since"]);
+  // the rest of the item stays the sorter's and the user's
+  const third = await idOf(w, "Third", routine("run-1"));
+  await rejects(w.engine.set(routine("run-2"), { item: third, priority: "high" }), "NOT_ALLOWED");
+});
+
+test("an item Manta filed or a hold Manta placed is closed and cleared by the lead's own identity, not by a team agent a person mentioned in the same chat", async (t) => {
+  const w = world(t);
+  const lead = filer("manta");
+  const mentioned = filer("dev"); // what the box binds for a non-lead assistant: the verified agent, never "manta"
+  const item = await idOf(w, "Manta's item", lead);
+  const held = await idOf(w, "Manta's held item", lead);
+  await w.engine.label(you, { item: held, add: ["L1"], note: "start" });
+  await w.engine.set(dutyOf(held, labelId(w, "L1")), { item: held, ask: askOf() }); // a hold placed by another handler
+  await rejects(w.engine.set(mentioned, { item, state: "done" }), "NOT_ALLOWED");
+  await rejects(w.engine.set(mentioned, { item: held, ask: null }), "NOT_ALLOWED", /^Only the user can answer/);
+  assert.deepEqual([w.engine.item(item).state, w.engine.item(held).held?.text], ["open", "which one?"]);
+  assert.equal((await w.engine.set(lead, { item: held, ask: null })).item.held, null);
+  assert.equal((await w.engine.set(lead, { item, state: "done" })).item.state, "done");
+});
+
+test("a hold the box placed itself on an item an agent filed can be cleared by that agent; closing the item clears it too", async (t) => {
+  const w = world(t);
+  const author = filer("author");
+  const item = await idOf(w, "Author's item", author);
+  for (let round = 1; round <= 2; round++) { await w.engine.label(you, { item, add: ["L1"], note: "n" }); await w.engine.label(you, { item, remove: ["L1"], note: "n" }); }
+  await w.engine.label(you, { item, add: ["L1"], note: "n" }); // the third round of the same label
+  assert.equal(w.engine.item(item).held?.reason, "label-repeat");
+  await rejects(w.engine.set(filer("someone-else"), { item, ask: null }), "NOT_ALLOWED");
+  assert.equal((await w.engine.set(author, { item, ask: null })).item.held, null);
+  await w.engine.set(you, { item, ask: askOf() });
+  assert.equal((await w.engine.set(author, { item, state: "done" })).item.held, null, "closing the item clears the question");
+});
+
+test("an agent clearing a question doesn't close a label only Manta handles: that is the user's answer alone", async (t) => {
+  const w = world(t, { mantaDecision: async () => "ask" });
+  const item = await idOf(w, "Author's item", filer("author"));
+  await w.engine.label(you, { item, add: ["L5"], note: "ready" });
+  assert.equal(w.engine.item(item).held.reason, "user-visible");
+  await w.engine.set(filer("author"), { item, ask: null });
+  assert.equal(w.engine.item(item).held, null);
+  assert.deepEqual(w.engine.item(item).labels.map((l) => l.name), ["L5"], "the label stays open");
 });
 
 test("re-filing the same thing updates the existing item: one item, a seen-again count, no new deadline, no cap used", async (t) => {

@@ -8758,7 +8758,13 @@ export function createAgentsEngine({
       log.warn?.(`[agents] couldn't read the origin of a message: ${e?.message ?? e}`);
     }
     const leadPrincipal = LEAD_PRINCIPALS.has(verified.callerAgent);
-    return { caller: human && leadPrincipal ? { kind: "you", project, id: "user", sourceMessageId: verified.turnId, principal: verified.callerAgent } : { kind: "filer", project, filerKind: "agent", filerId: "manta" } };
+    if (human && leadPrincipal) return { caller: { kind: "you", project, id: "user", sourceMessageId: verified.turnId, principal: verified.callerAgent } };
+    // Only the lead's own assistant files as Manta (it may close what Manta filed and clear what Manta held). Any other assistant in the chat is
+    // the agent the box verified for the call: a team agent files as that agent; one the box can't name as a team agent (OpenCode's own,
+    // no name) files with no identity of its own and so owns nothing.
+    if (leadPrincipal) return { caller: { kind: "filer", project, filerKind: "agent", filerId: "manta" } };
+    const teamAgent = verified.callerAgent.startsWith(AGENT_PACKAGE_PREFIX) ? verified.callerAgent.slice(AGENT_PACKAGE_PREFIX.length) : "";
+    return { caller: { kind: "filer", project, filerKind: "agent", ...(teamAgent ? { filerId: teamAgent } : {}) } };
   }
 
   /** Does this agent hold a seat in the project: it exists, isn't Manta or the Architect, and the project has a seat file for it (its membership). */

@@ -14,7 +14,7 @@ const send = (op: string, args: Record<string, unknown>, context: ToolContext) =
 export const tools: ToolDef[] = [
   {
     name: "tracker_file",
-    description: "File a piece of work you found but are not doing yourself, so it is not lost: a bug, a gap, a follow-up, a check for later. One item per distinct thing. Give a short title and why it matters. The tracker sorts it; you do not choose its priority or labels, you may only suggest them. Filing the same thing again updates the existing item instead of making a second one. A task can file at most 3 items (the rest goes in your report); a routine run has no limit of its own. A dated follow-up (notBefore) stays hidden until that date: use it instead of a routine for a one-off check.",
+    description: "File a piece of work you found but are not doing yourself, so it is not lost: a bug, a gap, a follow-up, a check for later. One item per distinct thing. Give a short title and why it matters. The tracker sorts it; you do not choose its priority or labels, you may only suggest them. Filing the same thing again updates the existing item instead of making a second one. A task can file at most 3 items (the rest goes in your report); a routine run has no limit of its own. A dated follow-up (notBefore) stays hidden until that date: use it instead of a routine for a one-off check. You can close items you filed and clear questions you asked (tracker_set); when the work is done, superseded or answered, close or clear them yourself: nothing else will.",
     input: input({
       title: str("What it is, in at most 120 characters."),
       why: str("Why it matters and for whom, in at most 500 characters."),
@@ -41,7 +41,7 @@ export const tools: ToolDef[] = [
   },
   {
     name: "tracker_suggest",
-    description: "Suggest labels or a priority for an item, or add a note for whoever sorts it. This only suggests: it changes nothing by itself and wakes the sorter.",
+    description: "Suggest labels or a priority for an item, or add a note for whoever sorts it. This only suggests: it changes nothing by itself and wakes the sorter. Suggesting is not closing: you can close items you filed and clear questions you asked with tracker_set; when the work is done, superseded or answered, do it yourself, nothing else will.",
     input: input({
       item: str("The item's id (itm_…) or #number."),
       labels: arr(str(), "Labels you think apply."),
@@ -61,7 +61,7 @@ export const tools: ToolDef[] = [
   },
   {
     name: "tracker_label",
-    description: "Change an item's labels. A label means the item is waiting on something and starts the handler named for it. If you were started to handle a label, call this when you are done: give the item, a note saying what you did and found (the next person reads it), and next: the label that comes next, chosen from the allowed ones listed in your brief (or leave next out when nothing follows). Your own label is closed for you. Other callers may add and remove labels only where the project's rules allow it.",
+    description: "Change an item's labels. A label means the item is waiting on something and starts the handler named for it. If you were started to handle a label, call this when you are done: give the item, a note saying what you did and found (the next person reads it), and next: the label that comes next, chosen from the allowed ones listed in your brief (or leave next out when nothing follows). Your own label is closed for you. Other callers may add and remove labels only where the project's rules allow it. Closing a label is not closing the item: you can close items you filed and clear questions you asked with tracker_set; when the work is done, superseded or answered, do it yourself, nothing else will.",
     input: input({
       item: str("The item's id (itm_…) or #number."),
       note: str("What you did and found, or why the labels change."),
@@ -73,16 +73,16 @@ export const tools: ToolDef[] = [
   },
   {
     name: "tracker_set",
-    description: "Set an item's priority, owner or state, merge it into an older item, place it in a project, or hold it with a question for the user. Only the sorter and the user (through Manta) may do this; others suggest instead.",
+    description: "Close items you filed and clear questions you asked. On an item you filed: state \"done\" when the work is done, state \"dropped\" (with a one-line reason) when it is superseded, or ask null to clear a question held on it. On an item you did not file: ask null clears only a question you asked yourself. When the work is done, superseded or answered, close or clear it yourself: nothing else will, and the user keeps seeing it until you do. Everything else (priority, owner, merging, placing an item in a project, reopening) is for the sorter and the user through Manta; suggest it with tracker_suggest instead. Holding an item with a question for the user (ask) is for them and for a task started for a label.",
     input: input({
       item: str("The item's id (itm_…) or #number."),
       priority: oneOf(PRIORITIES, "The priority."),
       owner: { type: ["string", "null"], description: "The owner's name, or null for none." },
-      state: oneOf(["open", "done", "dropped"], "The state."),
+      state: oneOf(["open", "done", "dropped"], "The state. You can set done or dropped on an item you filed; open is not yours to set."),
       reason: str("Required when dropping: one line."),
       mergeInto: str("The older item this is the same work as (id or #number)."),
       project: str("The project to place an unplaced item in."),
-      ask: { type: ["object", "null"], additionalProperties: false, required: ["reason", "text"], properties: { reason: { type: "string", enum: ["scope", "priority", "user-visible"] }, text: { type: "string", description: "A short question for the user." } }, description: "Hold the item with a question for the user; null clears it (the user's answer)." },
+      ask: { type: ["object", "null"], additionalProperties: false, required: ["reason", "text"], properties: { reason: { type: "string", enum: ["scope", "priority", "user-visible"] }, text: { type: "string", description: "A short question for the user." } }, description: "Hold the item with a question for the user; null clears it: the user's answer, or yours for a question you asked or on an item you filed." },
     }, ["priority", "owner", "state", "reason", "mergeInto", "project", "ask"]),
     execute: (args, context) => send("set", args, context),
   },
