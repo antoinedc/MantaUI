@@ -37,10 +37,10 @@ const out = flag("--out");
 const seat = flag("--seat"); // a Claude seat (seat-<id>) whose access token the sandbox may use; default: the box's own login file
 if (seat && !/^seat-[a-zA-Z0-9-]+$/.test(seat)) throw new Error("--seat must name a seat-<id> (not a path)");
 
-const casesOnly = flag("--only-case");
+const onlyCase = flag("--only-case"); // "<setId>:<index>" (0-based): run one case, for looking into a miss
 const sets = SETS.filter((s) => wanted === "both" || s.id === wanted);
 if (sets.length === 0) throw new Error(`--sets is envie, independent or both (got ${wanted})`);
-const turns = sets.reduce((n, s) => n + s.cases.reduce((m, c) => m + c.messages.length, 0), 0);
+const turns = sets.reduce((n, s) => n + s.cases.reduce((m, c, i) => m + (!process.argv.includes("--only-case") || flag("--only-case") === `${s.id}:${i}` ? c.messages.length : 0), 0), 0);
 if (turns > maxTurns) throw new Error(`this run sends ${turns} prompts; --max-turns is ${maxTurns}`);
 
 const load = async (slug) => {
@@ -51,23 +51,28 @@ const load = async (slug) => {
 const lead = await load("manta");
 const roster = await Promise.all(["dev", "architect"].map(async (slug) => ({ slug, ...(await load(slug)).meta })));
 
-/** The project's active topics, as the box would list them (a decoy beside the one a case may point at). */
-const ACTIVE = {
-  envie: [
-    { id: "t_menu", title: "Read menus into the app", status: "inProgress" },
-    { id: "t_privacy", title: "Update the privacy policy", status: "open" },
-  ],
-  independent: [
-    { id: "t_dbl", title: "Double follow-up emails", status: "inProgress" },
-    { id: "t_stripe", title: "Fix the Stripe webhook", status: "open" },
-  ],
+/**
+ * The project's other active topics, as the box would list them: unrelated to every case. A case that points at an existing topic adds that one
+ * (its `existingTopic`) to its own chat; no other case sees it, so a fresh report is never mistaken for work already under way.
+ */
+const DECOYS = {
+  envie: [{ id: "t_privacy", title: "Update the privacy policy", status: "open" }],
+  independent: [{ id: "t_stripe", title: "Fix the Stripe webhook", status: "open" }],
 };
-const promptFor = (set) => `${buildLeadBrief({ body: lead.body, roster, topicRules: TOPIC_RULES }).trim()}\n\n${renderTurnContext({ ok: true, current: null, active: ACTIVE[set.id] })}\n`;
+const activeFor = (set, c) => [...(c.existingTopic ? [c.existingTopic] : []), ...DECOYS[set.id]];
+
+// What a real project chat also carries: the project briefing (the knowledge layer adds it). Plain facts about the product, nothing about topics.
+const PROJECT = {
+  envie: "Project briefing (from the project's notes): Envie is a restaurant-discovery product with an iOS app and a web app; its screens include quotes (a restaurant's price quote card, which shows the restaurant's name and address) and a menu reader. Facts from the notes: the iOS app uses Apple's MapKit for maps; the web app uses Leaflet with OpenStreetMap tiles. The founder runs it and talks to you in this chat; the code lives in this project's folder and Dev works on it.",
+  independent: "Project briefing (from the project's notes): this is a rental-leads product: it collects leads from listing sites and sends follow-up emails to them. Facts from the notes: last week 41 leads came in from Zillow and 23 from Apartments.com; the Pro plan is not priced yet. The founder runs it and talks to you in this chat; the code lives in this project's folder and Dev works on it.",
+};
+const promptFor = (set, c) => `${buildLeadBrief({ body: lead.body, roster, topicRules: TOPIC_RULES }).trim()}\n\n${PROJECT[set.id]}\n\n${renderTurnContext({ ok: true, current: null, active: activeFor(set, c) })}\n`;
 
 if (process.argv.includes("--print-prompt")) {
-  const set = SETS.find((s) => s.id === flag("--print-prompt"));
-  if (!set) throw new Error("--print-prompt takes envie or independent");
-  console.log(promptFor(set));
+  const [setId, index = "0"] = String(flag("--print-prompt")).split(":");
+  const set = SETS.find((s) => s.id === setId);
+  if (!set) throw new Error("--print-prompt takes envie or independent, optionally :<case index>");
+  console.log(promptFor(set, set.cases[Number(index)]));
   process.exit(0);
 }
 if (!out) throw new Error("--out is required (the output is the evidence)");
@@ -107,7 +112,7 @@ try {
   const recording = join(scratch, "calls.jsonl");
   await writeFile(recording, "");
   const agentBlocks = {};
-  for (const set of sets) agentBlocks[`lead-${set.id}`] = { mode: "primary", prompt: promptFor(set), permission };
+  for (const set of sets) for (const [i, c] of set.cases.entries()) agentBlocks[`lead-${set.id}-${i}`] = { mode: "primary", prompt: promptFor(set, c), permission };
   sb = await startSandbox({
     binary: await ensureBinary(),
     plugins: [{ src: join(root, "docs/opencode-plugins-v2/manta-claude-max"), name: "manta-claude-max" }, { src: plugin, name: "recording-topics" }],
@@ -124,7 +129,8 @@ try {
   };
   const recorded = async () => (await readFile(recording, "utf8")).trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
 
-  const sha = execFileSync("git", ["-C", root, "rev-parse", "--short", "HEAD"]).toString().trim();
+  const dirty = execFileSync("git", ["-C", root, "status", "--porcelain", "--", "src", "docs/opencode-plugins-v2", "scripts/topics"]).toString().trim() !== "";
+  const sha = `${execFileSync("git", ["-C", root, "rev-parse", "--short", "HEAD"]).toString().trim()}${dirty ? "+uncommitted changes" : ""}`;
   say(`Lead-rules eval — topic rules of the lead brief (${TOPIC_RULES.length} characters)`);
   say(`model ${modelName} · code ${sha} · ${new Date().toISOString().slice(0, 10)} · ${turns} prompts (limit ${maxTurns}) · sandboxed opencode, recording-only fake box`);
 
@@ -135,7 +141,8 @@ try {
     say(`## ${set.name}`);
     const rows = [];
     for (const [index, c] of set.cases.entries()) {
-      const session = await api("POST", "/api/session", { location: { directory: sb.projectDir }, title: "Synthetic topic-rules replay", agent: `lead-${set.id}`, model: { providerID: "anthropic", id: modelName }, permission: rules });
+      if (onlyCase && onlyCase !== `${set.id}:${index}`) continue;
+      const session = await api("POST", "/api/session", { location: { directory: sb.projectDir }, title: "Synthetic topic-rules replay", agent: `lead-${set.id}-${index}`, model: { providerID: "anthropic", id: modelName }, permission: rules });
       const sid = session.data.id;
       const replies = [];
       const texts = [];
@@ -146,7 +153,8 @@ try {
           await api("POST", `/api/session/${sid}/prompt`, { text: message });
           prompts++;
           await api("POST", `/api/experimental/session/${sid}/wait`);
-          const messages = (await api("GET", `/api/session/${sid}/message?limit=200`)).data;
+          // the API lists newest first: put them in the order they happened
+          const messages = [...(await api("GET", `/api/session/${sid}/message?limit=200`)).data].sort((a, b) => (a.time?.created ?? 0) - (b.time?.created ?? 0));
           if (process.env.EVAL_DUMP) await writeFile(process.env.EVAL_DUMP, JSON.stringify(messages, null, 1));
           const ended = [...messages].reverse().find((m) => m.type === "idle");
           if (ended?.outcome !== "succeeded") throw new Error("the model turn did not finish successfully; not a measurement");
@@ -160,8 +168,7 @@ try {
       rows.push({ kind: c.kind, ok: verdict.ok, c, replies, texts, why: verdict.why, via: verdict.via });
       say(`${verdict.ok ? "  ok  " : " MISS "} ${c.kind === "work" ? "work     " : "judgement"} ${c.messages.map((m) => `"${m}"`).join(" → ")}`);
       say(`          ${verdict.why}${verdict.via ? ` [via ${verdict.via}]` : ""}`);
-      if (!verdict.ok) for (const [i, t] of texts.entries()) say(`          Manta's reply ${texts.length > 1 ? `to message ${i + 1} ` : ""}(tools: ${replies[i]?.names.join(", ") || "none"}): ${String(t).replace(/\s+/g, " ").slice(0, 400)}`);
-      void index;
+      if (!verdict.ok) for (const [i, t] of texts.entries()) say(`          Manta's reply ${texts.length > 1 ? `to message ${i + 1} ` : ""}(tools: ${replies[i]?.calls.join(", ") || "none"}): ${String(t).replace(/\s+/g, " ").slice(0, 400)}`);
     }
     const verdict = judgeSet(rows);
     allPass = allPass && verdict.pass;

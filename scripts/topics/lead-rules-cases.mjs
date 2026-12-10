@@ -18,6 +18,7 @@ export function classifyReply(calls) {
     suggested: calls.filter((c) => c.tool === "topic_suggest").map((c) => c.input?.topicId),
     earlierMessages: start?.input?.earlierMessages ?? null,
     names,
+    calls: calls.map((c) => `${c.tool}(${Object.values(c.input ?? {}).map((v) => (typeof v === "string" ? v.slice(0, 40) : String(v))).join(", ")})`),
   };
 }
 
