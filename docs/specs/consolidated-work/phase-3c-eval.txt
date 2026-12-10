@@ -1,0 +1,36 @@
+Lead-rules eval — topic rules of the lead brief (2943 characters)
+model claude-sonnet-5-5 · code 5618e1cc · 2026-12-10 · 16 prompts (limit 40) · sandboxed opencode with the real manta plugin, stand-in box
+
+## Envie set (rules §3)
+  ok   judgement "which map provider do we use on iOS right now?"
+          plain chat
+  ok   work      "addresses get cut off on quotes, put them on two lines."
+          topic_start [via tool]
+  ok   judgement "draft the App Store description for 2.4"
+          topic_start
+  ok   judgement "let's brainstorm how Envie could earn money from restaurants"
+          topic_start
+  ok   judgement "should we switch iOS to Mapbox?" → "how much would it cost?" → "would it look the same as the web?"
+          plain, plain, topic_start with earlierMessages 2
+ MISS  judgement "remind me what the reviewer said about the menu reader"
+          expected plain chat + topic_suggest t_menu, got plain chat
+          Manta's reply (tools: none): I can't tell you what the reviewer said about the menu reader, because I couldn't find it. - The knowledge search and the tracker both failed with "no route" errors, so I couldn't read past notes or items. - A search of the project folder for "review" found nothing. - Nothing in this chat mentions the reviewer's feedback either. The menu reader work is under the "Read menus into the app" topic. If
+envie: PASS — work rows 1/1 (1 by topic_start, 0 by the handoff floor), judgement rows 4/5
+
+## Independent set (a rental-leads product; not tuned on)
+  ok   judgement "how many leads came in from Zillow last week?"
+          plain chat
+  ok   work      "follow-up emails go out twice, fix it."
+          topic_start [via tool]
+  ok   judgement "let's think about how to price the Pro plan"
+          topic_start
+  ok   judgement "shorter answers please"
+          plain chat
+  ok   judgement "should we drop Apartments.com?" → "what share of leads does it bring?" → "and what does it cost us?"
+          plain, plain, topic_start with earlierMessages 2
+ MISS  judgement "what did the reviewer say about the double emails?"
+          expected plain chat + topic_suggest t_dbl, got plain chat
+          Manta's reply (tools: none): I can't tell you what the reviewer said, because I have no record of a review on the double follow-up emails. I tried the task list, the tracker, the shared notes, session history and the project folder. The first four returned errors, and the folder has nothing mentioning a review. So I have no review text to quote, and I'd rather not guess at it. If Dev finished a task on the double emails, its 
+independent: PASS — work rows 1/1 (1 by topic_start, 0 by the handoff floor), judgement rows 4/5
+
+prompts sent: 16 (limit 40) · overall: both sets pass
