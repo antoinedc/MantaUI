@@ -114,7 +114,8 @@ test("the follow-up send treats OpenCode's 'already there' as delivered and any 
     extra: { postPrompt: async (i) => { posted.push(i); if (i.messageID === "msg_dup") throw Object.assign(new Error("exists"), { status: 409 }); if (i.messageID === "msg_bad") throw Object.assign(new Error("down"), { status: 500 }); } },
   });
   try {
-    await g.host.nudge({ sessionId: "ses_a", messageId: "msg_dup", text: "t" });
+    await g.host.nudge({ sessionId: "ses_a", messageId: "msg_dup", text: "t", itemId: "itm_9" });
+    assert.deepEqual([posted[0].origin, posted[0].sourceRef], ["tracker", "itm_9"], "the follow-up is the tracker's message too");
     await assert.rejects(g.host.nudge({ sessionId: "ses_a", messageId: "msg_bad", text: "t" }), /down/);
     assert.deepEqual(posted.map((p) => [p.sessionId, p.messageID, p.delivery]), [["ses_a", "msg_dup", "queue"], ["ses_a", "msg_bad", "queue"]]);
     assert.equal(await g.host.nudgeState({ sessionId: "ses_a", messageId: "msg_here" }), "found");
@@ -418,9 +419,10 @@ test("Manta is asked in a chat of the SAME project that it leads; with none open
     { index: 1, opencodeSessionId: "ses_same", paneCurrentPath: f.folders[RONDA] },
     { index: 2, opencodeSessionId: "ses_other", paneCurrentPath: other }, // newer, but another project's chat in the same workspace
   ] });
-  const ok = await f.host.postToManta({ project: RONDA, messageId: "msg_q1", text: "Please act on #1" });
+  const ok = await f.host.postToManta({ project: RONDA, messageId: "msg_q1", text: "Please act on #1", itemId: "itm_1" });
   assert.deepEqual(ok, { ok: true });
   assert.deepEqual(f.world.prompts.map((p) => [p.sessionId, p.messageID, p.text, p.delivery]), [["ses_same", "msg_q1", "Please act on #1", "queue"]]);
+  assert.deepEqual([f.world.prompts[0].origin, f.world.prompts[0].sourceRef], ["tracker", "itm_1"], "recorded as the tracker's own message, with the item as its reference");
   f.world.tmuxProjects[0].windows = [{ index: 2, opencodeSessionId: "ses_other", paneCurrentPath: other }];
   assert.deepEqual(await f.host.postToManta({ project: RONDA, messageId: "msg_q2", text: "again" }), { ok: false, code: "NO_CHAT" });
   assert.equal(f.world.prompts.length, 1, "nothing was posted into the other project's chat");

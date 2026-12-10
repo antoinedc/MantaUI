@@ -24,7 +24,8 @@ try {
   defaultSqlite = null;
 }
 
-export const PROMPT_ORIGINS = Object.freeze(["user", "schedule", "webhook", "peer", "job", "routine", "plugin", "unknown"]);
+export const PROMPT_ORIGINS = Object.freeze(["user", "schedule", "webhook", "peer", "job", "routine", "plugin", "tracker", "unknown"]);
+const SOURCE_REF_MAX = 200;
 export const PROMPT_ORIGIN_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
 const PRUNE_EVERY_MS = 24 * 60 * 60 * 1000;
 const BUSY_TIMEOUT_MS = 5000;
@@ -39,6 +40,11 @@ export function normalizeOrigin(origin) {
   return typeof origin === "string" && PROMPT_ORIGINS.includes(origin) ? origin : "unknown";
 }
 
+/** The id of whatever sent a background prompt (a schedule job, a hook, a cap job, a session, a routine, an item): a short string or null. */
+export function normalizeSourceRef(ref) {
+  return typeof ref === "string" && ref !== "" ? ref.slice(0, SOURCE_REF_MAX) : null;
+}
+
 /**
  * @param {object} [deps]
  * @param {string} [deps.path]  sqlite file (default `statePath("knowledge","state.sqlite")`).
@@ -47,7 +53,7 @@ export function normalizeOrigin(origin) {
  * @param {(...a: any[]) => void} [deps.warn]
  * @returns {{
  *   available: boolean,
- *   record: (o: { messageID: string, sessionID: string, origin?: string }) => boolean,
+ *   record: (o: { messageID: string, sessionID: string, origin?: string, sourceRef?: string }) => boolean,
  *   get: (messageID: string) => string | null,
  *   isUserAuthored: (messageID: string) => boolean,
  *   userSessions: () => { sessions: Set<string>, since: number | null },
@@ -61,6 +67,7 @@ export function createPromptOrigins(deps = {}) {
 
   let db = null;
   let failed = false; // an open failure is not retried in a loop; the store stays inert
+  let hasSourceRef = false;
   let lastPruneAt = 0;
   const stmts = {};
 
@@ -78,8 +85,19 @@ export function createPromptOrigins(deps = {}) {
         origin TEXT NOT NULL,
         at INTEGER NOT NULL)`);
       d.exec("CREATE INDEX IF NOT EXISTS prompt_origin_at ON prompt_origin (at)");
-      stmts.insert = d.prepare("INSERT OR IGNORE INTO prompt_origin (message_id, session_id, origin, at) VALUES (?, ?, ?, ?)");
-      stmts.get = d.prepare("SELECT origin, session_id FROM prompt_origin WHERE message_id = ?");
+      // `source_ref` (consolidated work, phase 1): which schedule job / hook / cap job / session / routine / item sent a background prompt.
+      // Added to a file that already holds rows, guarded by a column check so a second start adds nothing; existing rows keep NULL.
+      try {
+        if (!d.prepare("PRAGMA table_info(prompt_origin)").all().some((c) => c.name === "source_ref")) d.exec("ALTER TABLE prompt_origin ADD COLUMN source_ref TEXT");
+        hasSourceRef = true;
+      } catch (e) {
+        // The origin record itself (what a person typed) must keep working without the column.
+        warn("[promptOrigins] could not add source_ref; origins are recorded without it:", e?.message ?? e);
+      }
+      stmts.insert = hasSourceRef
+        ? d.prepare("INSERT OR IGNORE INTO prompt_origin (message_id, session_id, origin, at, source_ref) VALUES (?, ?, ?, ?, ?)")
+        : d.prepare("INSERT OR IGNORE INTO prompt_origin (message_id, session_id, origin, at) VALUES (?, ?, ?, ?)");
+      stmts.get = d.prepare(hasSourceRef ? "SELECT origin, session_id, source_ref FROM prompt_origin WHERE message_id = ?" : "SELECT origin, session_id FROM prompt_origin WHERE message_id = ?");
       stmts.prune = d.prepare("DELETE FROM prompt_origin WHERE at < ?");
       stmts.userSessions = d.prepare("SELECT DISTINCT session_id FROM prompt_origin WHERE origin = 'user'");
       stmts.firstAt = d.prepare("SELECT MIN(at) AS first FROM prompt_origin");
@@ -115,13 +133,15 @@ export function createPromptOrigins(deps = {}) {
      * The caller (opencode.mjs postPrompt) records only AFTER opencode accepted
      * the message and never for an id that already existed in that session.
      */
-    record({ messageID, sessionID, origin } = {}) {
+    record({ messageID, sessionID, origin, sourceRef } = {}) {
       if (typeof messageID !== "string" || !messageID || typeof sessionID !== "string" || !sessionID) return false;
       const d = open();
       if (!d) return false;
       try {
         const t = now();
-        const r = stmts.insert.run(messageID, sessionID, normalizeOrigin(origin), t);
+        const r = hasSourceRef
+          ? stmts.insert.run(messageID, sessionID, normalizeOrigin(origin), t, normalizeSourceRef(sourceRef))
+          : stmts.insert.run(messageID, sessionID, normalizeOrigin(origin), t);
         if (t - lastPruneAt > PRUNE_EVERY_MS) prune();
         return Number(r?.changes ?? 0) > 0;
       } catch (e) {
@@ -143,14 +163,14 @@ export function createPromptOrigins(deps = {}) {
       }
     },
 
-    /** The recorded `{origin, sessionID}`, or null when there is no record. */
+    /** The recorded `{origin, sessionID, sourceRef}`, or null when there is no record (`sourceRef` is null for a row written without one). */
     getRecord(messageID) {
       if (typeof messageID !== "string" || !messageID) return null;
       const d = open();
       if (!d) return null;
       try {
         const r = stmts.get.get(messageID);
-        return r ? { origin: r.origin, sessionID: r.session_id } : null;
+        return r ? { origin: r.origin, sessionID: r.session_id, sourceRef: r.source_ref ?? null } : null;
       } catch (e) {
         warn("[promptOrigins] getRecord failed:", e?.message ?? e);
         return null;

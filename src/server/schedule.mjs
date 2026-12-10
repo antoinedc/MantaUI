@@ -458,6 +458,9 @@ export function createScheduler({
               // Recurring firings of one job coalesce while the session is busy
               // (promptDelivery) instead of stacking into a burst.
               coalesceKey: `sched:${job.id}`,
+              // Who sent it (promptOrigins): a routine moved into this chat says so, any other follow-up is a schedule.
+              origin: job.routineId ? "routine" : "schedule",
+              sourceRef: job.routineId ? job.routineId : job.id,
             });
             // A rejected delivery never reached the session, so the preamble stays for the
             // next firing; a queued/coalesced one counts as delivered (promptDelivery owns it).

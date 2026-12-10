@@ -408,7 +408,9 @@ export async function sendPeerMessage({ sessionID, directory, target, message },
     fromWorkspace: loc.project.tmuxSession,
     text: String(message),
   });
-  await sendPrompt({ sessionId: w.opencodeSessionId, text });
+  // Recorded as a peer's message (promptOrigins), with the sender's session as its source reference.
+  const senderSession = sessionID || loc.self?.opencodeSessionId;
+  await sendPrompt({ sessionId: w.opencodeSessionId, text, origin: "peer", ...(senderSession ? { sourceRef: senderSession } : {}) });
   return {
     ok: true,
     workspace: loc.project.tmuxSession,

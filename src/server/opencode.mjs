@@ -797,10 +797,11 @@ export function setPromptOrigins(store) {
  * either). It is a server-set input: only callers inside manta-server pass it.
  * @param {string} sessionId
  * @param {{ text: string, id?: string, files?: any[], agents?: any[], skills?: any[], delivery?: "steer"|"queue" }} body
- * @param {{ signal?: AbortSignal, origin?: string, idCheck?: Promise<{ state: "found" | "missing" | "unknown" }> }} [opts]
+ * `sourceRef` is the id of the sender of a background prompt (a schedule job, hook, cap job, session, routine, tracker item), recorded beside the origin.
+ * @param {{ signal?: AbortSignal, origin?: string, sourceRef?: string, idCheck?: Promise<{ state: "found" | "missing" | "unknown" }> }} [opts]
  * @returns {Promise<import("./opencodeClient.mjs").HttpFailure|null>} null once accepted; the refusal (a non-2xx) otherwise
  */
-async function postPrompt(sessionId, body, { signal, origin = "unknown", idCheck } = {}) {
+async function postPrompt(sessionId, body, { signal, origin = "unknown", sourceRef, idCheck } = {}) {
   const callerChoseId = typeof body.id === "string" && body.id !== "";
   const id = callerChoseId ? body.id : mintPromptId();
   // Only a `user` origin is evidence, so only it needs the check: can that id already exist? A minted id cannot; a
@@ -828,7 +829,7 @@ async function postPrompt(sessionId, body, { signal, origin = "unknown", idCheck
   if (refused && refused.status >= 400 && refused.status < 500) commandCorrelator.unregisterPromptId(sessionId, id);
   if (!refused && mayRecord) {
     try {
-      promptOrigins?.record({ messageID: id, sessionID: sessionId, origin });
+      promptOrigins?.record({ messageID: id, sessionID: sessionId, origin, sourceRef });
     } catch (e) {
       // Recording is evidence bookkeeping: a failure must never fail the user's (already accepted) message.
       console.warn("[opencode] could not record the prompt origin:", e?.message ?? e);
@@ -904,9 +905,9 @@ function fileInputs(attachments) {
  * `origin` (default "unknown", see promptOrigins.mjs) is who authored the
  * message; only the `opencode:prompt` RPC handler passes "user".
  *
- * @param {{ sessionId: string, text: string, model?: { providerID: string, modelID: string, variant?: string }, agent?: string, attachments?: Array<{ remotePath: string, mime: string, filename?: string }>, mentions?: Array<{ name: string, source: { value: string, start: number, end: number } }>, skills?: Array<{ id: string, value: string, start: number, end: number }>, messageID?: string, delivery?: "steer"|"queue", origin?: string, signal?: AbortSignal }} opts
+ * @param {{ sessionId: string, text: string, model?: { providerID: string, modelID: string, variant?: string }, agent?: string, attachments?: Array<{ remotePath: string, mime: string, filename?: string }>, mentions?: Array<{ name: string, source: { value: string, start: number, end: number } }>, skills?: Array<{ id: string, value: string, start: number, end: number }>, messageID?: string, delivery?: "steer"|"queue", origin?: string, sourceRef?: string, signal?: AbortSignal }} opts
  */
-export async function sendPrompt({ sessionId, text, model, agent, attachments, mentions, skills, messageID, delivery, origin, signal }) {
+export async function sendPrompt({ sessionId, text, model, agent, attachments, mentions, skills, messageID, delivery, origin, sourceRef, signal }) {
   // The user-origin id check (see postPrompt) runs alongside the session-controls sync, not after it.
   const idCheck = promptOrigins && messageID && origin === "user" ? readMessageStrict(sessionId, messageID, { signal }) : undefined;
   if (!delivery) await syncSessionControls(sessionId, { model, agent, signal });
@@ -925,7 +926,7 @@ export async function sendPrompt({ sessionId, text, model, agent, attachments, m
   if (messageID) body.id = messageID;
   if (delivery) body.delivery = delivery;
 
-  const refused = await postPrompt(sessionId, body, { signal, origin, idCheck });
+  const refused = await postPrompt(sessionId, body, { signal, origin, sourceRef, idCheck });
   if (refused) {
     const err = /** @type {Error & { status?: number, retryAfterMs?: number }} */ (new Error(`opencode sendPrompt ${refused.status}: ${refused.text}`));
     // Mirror the usage-meter HTTP error shape (usageAdapters/httpError.mjs):

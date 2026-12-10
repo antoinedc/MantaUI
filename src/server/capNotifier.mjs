@@ -21,8 +21,8 @@ import * as oc from "./opencode.mjs";
 // tests (which assert the field translation by capturing the HTTP request)
 // and as a fallback when no shared engine is wired. Production wires the
 // shared engine's `deliver` via the { deliver } dep.
-function defaultDeliver({ sessionId, text }) {
-  return oc.sendPrompt({ sessionId, text });
+function defaultDeliver(args) {
+  return oc.sendPrompt(args);
 }
 
 /**
@@ -31,10 +31,12 @@ function defaultDeliver({ sessionId, text }) {
  * (delivery engine / opencode). Errors are propagated (caller is expected
  * to swallow + log).
  *
- * @param {{sessionID: string, text: string}} args
- * @param {{deliver?: (args:{sessionId:string, text:string})=>Promise<unknown>}} [deps]
+ * The delivery records who sent it: origin `plugin`, source reference = the capability job's id (`jobId`, when the caller has one).
+ *
+ * @param {{sessionID: string, text: string, jobId?: string}} args
+ * @param {{deliver?: (args:{sessionId:string, text:string, origin:string, sourceRef?:string})=>Promise<unknown>}} [deps]
  * @returns {Promise<unknown>}
  */
-export function notifyCapSession({ sessionID, text }, { deliver = defaultDeliver } = {}) {
-  return deliver({ sessionId: sessionID, text });
+export function notifyCapSession({ sessionID, text, jobId }, { deliver = defaultDeliver } = {}) {
+  return deliver({ sessionId: sessionID, text, origin: "plugin", ...(jobId ? { sourceRef: jobId } : {}) });
 }

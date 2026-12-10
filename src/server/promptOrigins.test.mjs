@@ -38,7 +38,7 @@ test("the default store file lives under the sandboxed Manta state home", () => 
 });
 
 test("origins are a closed set; anything else normalizes to unknown, never user", () => {
-  assert.deepEqual([...PROMPT_ORIGINS], ["user", "schedule", "webhook", "peer", "job", "routine", "plugin", "unknown"]);
+  assert.deepEqual([...PROMPT_ORIGINS], ["user", "schedule", "webhook", "peer", "job", "routine", "plugin", "tracker", "unknown"]);
   for (const o of PROMPT_ORIGINS) assert.equal(normalizeOrigin(o), o);
   for (const bad of [undefined, null, "", "USER", "human", "user ", 7, {}]) assert.equal(normalizeOrigin(bad), "unknown");
 });
@@ -145,7 +145,7 @@ test("getRecord returns the origin AND the session it was recorded for", async (
   if (!hasSqlite) return t.skip("node:sqlite unavailable");
   await withStore((store) => {
     store.record({ messageID: "msg_1", sessionID: "ses_a", origin: "user" });
-    assert.deepEqual(store.getRecord("msg_1"), { origin: "user", sessionID: "ses_a" });
+    assert.deepEqual(store.getRecord("msg_1"), { origin: "user", sessionID: "ses_a", sourceRef: null });
     assert.equal(store.getRecord("msg_none"), null);
   });
 });
@@ -178,4 +178,57 @@ test("userSessions on a store with no rows is empty, with no start", async (t) =
     assert.equal(r.sessions.size, 0);
     assert.equal(r.since, null);
   });
+});
+
+test("source_ref: every background sender's origin and its source reference are recorded; only a user origin is user-authored", async (t) => {
+  if (!hasSqlite) return t.skip("node:sqlite unavailable on this runtime");
+  await withStore((s) => {
+    const senders = [
+      ["schedule", "job_1"],
+      ["webhook", "hook_1"],
+      ["plugin", "cap_1"],
+      ["peer", "ses_sender"],
+      ["routine", "rt_1"],
+      ["tracker", "item_1"],
+    ];
+    senders.forEach(([origin, sourceRef], i) => assert.equal(s.record({ messageID: `msg_${i}`, sessionID: "ses_a", origin, sourceRef }), true));
+    senders.forEach(([origin, sourceRef], i) => {
+      assert.deepEqual(s.getRecord(`msg_${i}`), { origin, sessionID: "ses_a", sourceRef });
+      assert.equal(s.isUserAuthored(`msg_${i}`), false, `${origin} is never evidence of a person`);
+    });
+    assert.equal(s.record({ messageID: "msg_user", sessionID: "ses_a", origin: "user" }), true);
+    assert.deepEqual(s.getRecord("msg_user"), { origin: "user", sessionID: "ses_a", sourceRef: null }, "no reference when none was given");
+    assert.equal(s.isUserAuthored("msg_user"), true);
+    s.record({ messageID: "msg_long", sessionID: "ses_a", origin: "schedule", sourceRef: "x".repeat(500) });
+    assert.equal(s.getRecord("msg_long").sourceRef.length, 200, "a reference is bounded");
+    s.record({ messageID: "msg_bad", sessionID: "ses_a", origin: "schedule", sourceRef: 42 });
+    assert.equal(s.getRecord("msg_bad").sourceRef, null, "a non-string reference is dropped");
+  });
+});
+
+test("source_ref: the column is added to an existing file once, existing rows keep their origin and read a null reference", async (t) => {
+  if (!hasSqlite) return t.skip("node:sqlite unavailable on this runtime");
+  const dir = mkdtempSync(join(tmpdir(), "manta-origins-old-"));
+  const path = join(dir, "state.sqlite");
+  try {
+    // a file written by the release before this column existed
+    const old = new sqlite.DatabaseSync(path);
+    old.exec("CREATE TABLE prompt_origin (message_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, origin TEXT NOT NULL, at INTEGER NOT NULL)");
+    old.prepare("INSERT INTO prompt_origin VALUES ('msg_old','ses_a','user',?)").run(1_700_000_000_000 - 1000);
+    old.close();
+    for (let start = 0; start < 3; start++) {
+      const s = createPromptOrigins({ path, now: () => 1_700_000_000_000, warn: (...a) => assert.fail(`unexpected warning: ${a.join(" ")}`) });
+      assert.deepEqual(s.getRecord("msg_old"), { origin: "user", sessionID: "ses_a", sourceRef: null });
+      assert.equal(s.record({ messageID: `msg_new${start}`, sessionID: "ses_a", origin: "webhook", sourceRef: "hook_9" }), true);
+      s.close();
+    }
+    const check = new sqlite.DatabaseSync(path);
+    const cols = check.prepare("PRAGMA table_info(prompt_origin)").all().map((c) => c.name);
+    assert.equal(cols.filter((c) => c === "source_ref").length, 1, "added exactly once across three starts");
+    assert.equal(check.prepare("SELECT count(*) AS n FROM prompt_origin").get().n, 4);
+    assert.equal(check.prepare("SELECT source_ref FROM prompt_origin WHERE message_id = 'msg_new2'").get().source_ref, "hook_9");
+    check.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

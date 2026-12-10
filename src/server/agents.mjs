@@ -8922,12 +8922,12 @@ export function createAgentsEngine({
   }
 
   /** The tracker's question to Manta, posted into the project's led chat under the id the row minted (so a retry is the same message). */
-  async function trackerPostToManta({ project, messageId, text }) {
+  async function trackerPostToManta({ project, messageId, text, itemId }) {
     await trackerFolder(project); // the project must be one with a usable folder
     const sid = await trackerLedChat(project);
     if (!sid) return { ok: false, code: "NO_CHAT" };
     if (typeof postPrompt !== "function") throw new Error("posting into a chat is not wired");
-    await postPrompt({ sessionId: sid, text, messageID: messageId, delivery: "queue" });
+    await postPrompt({ sessionId: sid, text, messageID: messageId, delivery: "queue", origin: "tracker", ...(itemId ? { sourceRef: itemId } : {}) });
     return { ok: true };
   }
   /** First use of a project: the setup's default handlers get a seat there through the ordinary seat-add, except one the user removed (kept under seats/.removed). */
@@ -9049,10 +9049,10 @@ export function createAgentsEngine({
    * The one follow-up turn to a handler's session, under the id the tracker minted (queued: it never cuts into a turn that is running).
    * Sending the same id again is the same message: OpenCode admits an id once, and its "already there" answer (409) is a delivery.
    */
-  async function trackerNudge({ sessionId, messageId, text }) {
+  async function trackerNudge({ sessionId, messageId, text, itemId }) {
     if (typeof postPrompt !== "function") throw new Error("posting into a session is not wired");
     try {
-      await postPrompt({ sessionId, text, messageID: messageId, delivery: "queue" });
+      await postPrompt({ sessionId, text, messageID: messageId, delivery: "queue", origin: "tracker", ...(itemId ? { sourceRef: itemId } : {}) });
     } catch (e) {
       if (e?.status !== 409) throw e;
     }

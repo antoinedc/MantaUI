@@ -266,6 +266,7 @@ async function markTerminal(
       await notifySession({
         sessionID: job.sessionID,
         text: completionText(job),
+        jobId: job.id,
       });
     } catch (e) {
       console.warn(`[cap] notifySession failed for ${job.id}:`, e?.message ?? e);
