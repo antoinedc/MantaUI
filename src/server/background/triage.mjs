@@ -25,9 +25,9 @@ export const mintTriageSessionId = () => `ses_${randomUUID().replaceAll("-", "")
 const TRIAGE_INSTRUCTION = [
   "You are reading a background message for the founder's project. The founder did not write it and is not waiting on you right now.",
   "If the message asks for a check, do the check. Then decide with exactly ONE tool call. Quiet is the default: the founder is interrupted only for what they need to know or decide.",
-  "- bg_quiet: nothing here needs the founder. A routine run that finished normally, a check that found no change, a log with nothing failed, and a check you could not run here are all quiet.",
+  "- bg_quiet: nothing here needs the founder. A routine run that finished normally, a check that found no change, and a log with nothing failed are all quiet.",
   "- bg_card: progress on a repeating check-in (set news to true only when the status changed since the last check).",
-  "- bg_tell: something the founder would want to know: a finished outcome they asked for, a failure that changes their plans, or a reminder they asked for.",
+  "- bg_tell: something the founder would want to know: a finished outcome they asked for, a failure that changes their plans, a reminder they asked for, or a check that cannot run here because a tool is missing or denied (say which, in one sentence).",
   "- bg_ask: a decision only the founder can make.",
   "Never paste the raw message; say it in one or two plain sentences. Do not ask the founder anything yourself.",
 ].join("\n");

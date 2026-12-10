@@ -15,7 +15,7 @@ export const tools: ToolDef[] = [
     name: "bg_quiet",
     description:
       ONLY +
-      "nothing in this message needs the founder: a routine run that finished normally, a check that found no change, a log with nothing failed, a check you could not run here. This is the default. Call it exactly once as your decision. " +
+      "nothing in this message needs the founder: a routine run that finished normally, a check that found no change, a log with nothing failed. This is the default. Call it exactly once as your decision. " +
       "`summary` is one plain sentence (at most 200 characters) kept on the box for later questions; the founder never sees it.",
     input: input({ summary: str("One plain sentence, at most 200 characters: what you found.") }),
     async execute(args, context) {
@@ -55,7 +55,7 @@ export const tools: ToolDef[] = [
     name: "bg_tell",
     description:
       ONLY +
-      "the founder would want to know something: a finished outcome they asked for, a failure that changes their plans, or a reminder they asked for. Not for a routine success or for a check you could not run. " +
+      "the founder would want to know something: a finished outcome they asked for, a failure that changes their plans, a reminder they asked for, or a check that cannot run here because a tool is missing or denied (say which). Not for a routine success. " +
       "Call it exactly once as your decision. `text` is one or two plain sentences (at most 400 characters); never paste the raw message or payload.",
     input: input({ text: str("One or two plain sentences, at most 400 characters.") }),
     async execute(args, context) {
