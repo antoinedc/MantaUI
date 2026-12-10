@@ -371,6 +371,31 @@ test("cache staleness, never chosen: a conversation predicts 1h (re-emitted once
   assert.deepEqual(ttls(failing), [FIVE]);
 });
 
+test("cache staleness: many sessions asking at once never put more than 4 session reads in flight, and every one is answered in the end", async () => {
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  let inFlight = 0;
+  let peak = 0;
+  const answered = [];
+  const isConversation = async (sid) => {
+    inFlight++;
+    peak = Math.max(peak, inFlight);
+    await flush();
+    inFlight--;
+    answered.push(sid);
+    return true;
+  };
+  const frames = [];
+  const interp = createStreamInterpreter({ publish: (e) => frames.push(e), now: () => 500_000, readCacheTtl: async () => null, isConversation });
+  await flush();
+  const sids = Array.from({ length: 12 }, (_, i) => `ses_many_${i}`);
+  for (const sid of sids) interp.interpret(ev("session.step.ended", { sessionID: sid, ...STEP }));
+  for (let i = 0; i < 20; i++) await flush();
+  assert.equal(peak, 4);
+  assert.equal(answered.length, 12);
+  const last = new Map(subs(frames, "cache").map((e) => [e.sessionId, e.payload.ttlMs]));
+  assert.ok(sids.every((sid) => last.get(sid) === 3_600_000), "each session ends on the 1h prediction");
+});
+
 // ---- tools ----
 
 const called = (id, name, input, extra = {}) => [

@@ -71,6 +71,8 @@ import { randomUUID } from "node:crypto";
 
 // How many sessions' conversation-or-not answers are remembered (oldest dropped; an answer is cheap to ask again).
 const MAX_CONVERSATION_KINDS = 2000;
+// At most this many session reads for that question are in flight at once.
+const MAX_KIND_LOOKUPS = 4;
 
 // At most one `messageChanged` frame per (session, message) per this window,
 // with the trailing edge guaranteed (a change that lands inside the window is
@@ -274,6 +276,18 @@ export function createStreamInterpreter({
     if (conversationKind.has(sid)) return conversationKind.get(sid);
     if (!conversationAsked.has(sid)) {
       conversationAsked.add(sid);
+      kindQueue.push(sid);
+      pumpKindQueue();
+    }
+    return null;
+  }
+  // A connect snapshot can name hundreds of sessions at once: each is one read of opencode, so only a few run at a time.
+  const kindQueue = [];
+  let kindInFlight = 0;
+  function pumpKindQueue() {
+    while (kindInFlight < MAX_KIND_LOOKUPS && kindQueue.length > 0) {
+      const sid = kindQueue.shift();
+      kindInFlight++;
       void (async () => {
         let kind = null;
         try {
@@ -288,9 +302,10 @@ export function createStreamInterpreter({
           if (st) emitCache(sid, st); // deduped: only a changed TTL reaches a client
         }
         conversationAsked.delete(sid);
+        kindInFlight--;
+        pumpKindQueue();
       })();
     }
-    return null;
   }
   void (async () => {
     try {
