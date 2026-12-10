@@ -78,7 +78,7 @@ const itemsOf = (work: FleetProjectWork) => ({ open: work.toDo, active: work.run
 const RESUMES = formatResumes(NOW + 2 * HOUR, NOW);
 const PAUSE: FleetBudgetPause = { paused: { reason: "level-cap", windowKey: "five", value: 10, resumesAt: NOW + 2 * HOUR }, plan: { adapter: "claude", fallback: false, paused: null, windows: [{ key: "five", kind: "session", label: "5-hour", pct: 40, bgPct: 10, cap: 10, projectedPct: null, resetsAt: null, windowStart: null, spanMs: 5 * HOUR }] }, dailyCapUsd: 5 };
 
-describe("ProjectsView: the work items line and the decision card's words", () => {
+describe("ProjectsView: status, the pause line and the decision card's words", () => {
   let h: Harness | null = null;
   afterEach(() => {
     h?.unmount();
@@ -87,65 +87,21 @@ describe("ProjectsView: the work items line and the decision card's words", () =
   function render(t: FleetTasks, n: NeedsYou, extra: Partial<Parameters<typeof ProjectsView>[0]> = {}) {
     const overview = buildProjectsOverview({ tasks: t, needs: n, agentName: name })!;
     h = mount(
-      <ProjectsView overview={overview} now={NOW} offline={false} infoOf={() => info} canOpen={() => false} busyId={null} onDetails={() => {}} onOpen={() => {}} onOpenNeeds={vi.fn()} decisions={null} outcomes={new Map()} {...extra} />,
+      <ProjectsView overview={overview} now={NOW} offline={false} infoOf={() => info} canOpen={() => false} busyId={null} onDetails={() => {}} onOpen={() => {}} onOpenNeeds={vi.fn()} decisions={null} {...extra} />,
     );
     return h;
   }
   const $ = (id: string) => h!.container.querySelector<HTMLElement>(`[data-testid="${id}"]`);
-  const lines = () => [...h!.container.querySelectorAll<HTMLElement>('[data-testid="fleet-work-line"]')];
   const status = () => $("fleet-project-status")!.textContent;
 
-  it("one line under the summary, before the decision card and Working now; the section is called 'Work items'", () => {
-    render(tasks({ projects: [project({ items: itemsOf(W({ running: 2, waiting: 1, toDo: 4 })) })], running: [task()] }), needs());
-    const block = $("fleet-work-items")!;
-    expect(block.querySelector("h3")!.textContent).toBe("Work items");
-    expect(block.textContent).not.toContain("tracker");
-    const line = $("fleet-work-line")!;
-    expect(line.textContent).toBe("2 running1 waiting4 to do");
-    expect(line.querySelectorAll("b.tabular-nums").length).toBe(3);
-    expect(line.closest("summary")).not.toBeNull();
-    const body = h!.container.querySelector('[data-testid="fleet-project"]')!;
-    expect(body.querySelector('[data-testid="fleet-summary"]')!.compareDocumentPosition(block) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(block.compareDocumentPosition(body.querySelector('[data-testid="fleet-working"]')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  });
-
-  it("zero counts are left out, and nothing is drawn for a project with no read of its work items", () => {
-    render(tasks({ projects: [project({ items: itemsOf(W({ waiting: 1 })) }), project({ slug: "capo", name: "Capo", items: itemsOf(W({ noNext: 3, noNextItems: [1, 2, 3] })) }), project({ slug: "atlas", name: "Atlas" })], running: [task({ project: "ronda" }), task({ jobId: "j2", rootJobId: "j2", project: "capo", projectName: "Capo" }), task({ jobId: "j4", rootJobId: "j4", project: "atlas", projectName: "Atlas" })] }), needs());
-    // sections are in the page's own order (by name): Atlas, Capo, Ronda
-    expect(h!.container.querySelectorAll('[data-testid="fleet-project"]').length).toBe(3);
-    expect(lines().map((l) => l.textContent)).toEqual(["Nothing running3 no next step", "Nothing running1 waiting"]);
-  });
-
-  it("says 'Nothing running' when work items are open and nothing runs, but not while background work is paused", () => {
-    const t = tasks({ projects: [project({ items: itemsOf(W({ waiting: 2, waitingBackground: 2, toDo: 1 })) })] });
-    render(t, needs());
-    expect(lines()[0].textContent).toBe("Nothing running2 waiting1 to do");
-    h!.unmount();
-    render(t, needs(), { budget: PAUSE });
-    expect(lines()[0].textContent).toBe("2 waiting1 to do");
-    expect(h!.container.textContent).not.toContain("Nothing running");
-  });
-
-  it("the line opens (a native details, closed at first) to one sentence per state, with the paused reason and the item numbers of 'no next step'", () => {
-    render(tasks({ projects: [project({ items: itemsOf(W({ waiting: 2, waitingBackground: 2, waitingMarks: [{ label: "needs spec", count: 1 }], noNext: 7, noNextSorting: 7, noNextItems: [4, 9, 12, 15], toDo: 1 })) })] }), needs(), { budget: PAUSE });
-    const details = $("fleet-work-details") as HTMLDetailsElement;
-    expect(details.tagName).toBe("DETAILS");
-    expect(details.open).toBe(false);
-    const rows = [...details.querySelectorAll('[data-testid="fleet-work-row"]')].map((r) => r.textContent);
-    expect(rows).toEqual([
-      `Waiting to start · 2Paused with all background work; it resumes ${RESUMES}. Includes 1 marked “needs spec”.`,
-      "No next step · 7Their last step ended without a next one. Manta picks one for each; nothing is needed from you.#4, #9, #12, #15 and 3 more",
-      "To do · 1Not sorted yet; sorting waits too.",
-    ]);
-  });
-
-  it("a project with work items that are all closed says 'No open work items'; one that never had any says nothing", () => {
-    render(tasks({ projects: [project({ items: itemsOf(W()) }), project({ slug: "atlas", name: "Atlas" })], running: [task(), task({ jobId: "j4", rootJobId: "j4", project: "atlas", projectName: "Atlas" })] }), needs());
-    const none = h!.container.querySelectorAll('[data-testid="fleet-work-none"]');
-    expect(none.length).toBe(1);
-    expect(none[0].textContent).toBe("No open work items.");
-    expect(none[0].closest('[data-testid="fleet-project"]')!.getAttribute("data-project")).toBe("ronda");
-    expect(lines().length).toBe(0);
+  it("work items are not drawn anywhere (consolidated work, phase 1): no block, no counts line, no Quiet-row line, no 'couldn't read' note — however many items the box reports", () => {
+    render(tasks({ projects: [project({ items: itemsOf(W({ running: 2, waiting: 1, toDo: 4, you: 1 })) }), project({ slug: "capo", name: "Capo", activeWithin7d: false, items: itemsOf(W({ toDo: 3 })) })], running: [task()] }), needs());
+    for (const id of ["fleet-work-items", "fleet-work-line", "fleet-work-details", "fleet-work-none", "fleet-quiet-work", "fleet-work-unreadable", "fleet-more", "fleet-outcome"]) expect($(id), id).toBeNull();
+    expect(h!.container.textContent).not.toMatch(/Work items|More details/);
+    // what stays: the status, Working now, and the Quiet row's own line
+    expect($("fleet-project-status")).not.toBeNull();
+    expect($("fleet-working")).not.toBeNull();
+    expect(h!.container.querySelectorAll('[data-testid="fleet-quiet-row"]').length).toBe(1);
   });
 
   it("the status is 'In progress' (the blue pulsing dot) only while a task runs, else 'Waiting to start' (the hollow ring)", () => {
@@ -178,22 +134,6 @@ describe("ProjectsView: the work items line and the decision card's words", () =
     h!.unmount();
     render(tasks({ projects: [project({ items: itemsOf(W({ toDo: 1 })) })], running: [task()] }), needs());
     expect($("fleet-budget-line")).toBeNull();
-  });
-
-  it("work items that couldn't be read: one line says the counts are left out, and no row shows a zero", () => {
-    render(tasks({ projects: [project()], running: [task()] }), needs(), { workItemsUnreadable: true });
-    expect($("fleet-work-unreadable")!.textContent).toBe("Couldn’t read work items just now, so their counts are left out until the next refresh.");
-    expect($("fleet-work-items")).toBeNull();
-    h!.unmount();
-    render(tasks({ projects: [project()], running: [task()] }), needs());
-    expect($("fleet-work-unreadable")).toBeNull();
-  });
-
-  it("a Quiet row carries 'Work items: 3 to do' as a second line, and no 'Nothing running'", () => {
-    render(tasks({ projects: [project({ slug: "capo", name: "Capo", activeWithin7d: false, items: itemsOf(W({ toDo: 3 })) }), project({ slug: "atlas", name: "Atlas", activeWithin7d: false, items: { open: 3, active: 0, dueFollowUps: 0, work: W({ toDo: 1, waiting: 2 }) } })] }), needs());
-    const rows = [...h!.container.querySelectorAll('[data-testid="fleet-quiet-row"]')];
-    expect(rows.map((r) => r.querySelector('[data-testid="fleet-quiet-work"]')!.textContent)).toEqual(["Work items: 2 waiting · 1 to do", "Work items: 3 to do"]);
-    expect(rows[1].textContent).toContain("Nothing is running.");
   });
 
   it("an item waiting on the user: the project says 'Waiting on you', the card says 'Manta is waiting for your OK', 'Nobody is working…' keeps its words", () => {

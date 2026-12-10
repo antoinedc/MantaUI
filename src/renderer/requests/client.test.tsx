@@ -3,14 +3,15 @@ import { act } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mount, installMockApi, type Harness } from "../testHarness";
 import { useStore } from "../store";
-import { FleetOutcome } from "../agents/FleetOutcome";
-import { useFleetRequests } from "./fleetRequests";
+import { PrivateViewer } from "./ResultActions";
+import { useRequestRead } from "./client";
+import type { RequestRead } from "./contracts";
 import { cap, report, mockup } from "./fixtures.test-support";
 let h: Harness | null = null;
 const json = (result: unknown) => new Response(JSON.stringify({ result }));
-/** The read layer as Fleet consumes it: titles, and whether the last refresh failed. */
+/** The read layer: the newest requests of the box in one page, their titles, and whether the last refresh failed. */
 function View() {
-  const read = useFleetRequests();
+  const read = useRequestRead<RequestRead>("requests:list", { projectSlug: null, limit: 50 });
   return <div><span data-testid="stale">{read.stale ? "stale" : ""}</span>{read.data?.requests.map((r) => <p key={r.request.requestId}>{r.title}</p>)}</div>;
 }
 beforeEach(() => {
@@ -57,9 +58,7 @@ it("refuses a foreign viewer URL without putting a token or untrusted bytes in a
     if (String(url).includes("capabilities")) return json(cap);
     return json({ v: 1, ok: true, artifact: mockup.currentAnswer!.artifacts[0], contentPath: "/unused", viewer: { url: "https://foreign.example/api/requests/view/" + "x".repeat(43), viewId: "v1", expiresAt: 100 }, checkedAt: 10 });
   });
-  const outcome = { text: "The drawer is reviewed.", at: Date.now() - 60_000, kind: "text" as const, link: { row: mockup, answer: mockup.currentAnswer!, artifact: mockup.currentAnswer!.artifacts[0] } };
-  h = mount(<FleetOutcome outcome={outcome} now={Date.now()} />);
-  await act(async () => { [...document.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent === "Open mockup")!.click(); }); await h.flush();
+  h = mount(<PrivateViewer row={mockup} answer={mockup.currentAnswer!} artifact={mockup.currentAnswer!.artifacts[0]} onClose={() => {}} />); await h.flush(); await h.flush();
   expect(document.querySelector("iframe")).toBeNull();
   expect(h.docText()).toContain("secure same-box viewer");
   expect(h.docText()).not.toContain("foreign.example");

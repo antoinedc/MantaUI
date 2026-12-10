@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 //
 // The approved Fleet layout on the synthetic audit box (docs/superpowers/specs/2026-12-05-fleet-layout-and-chat-cleanup.md §3, §4, §7, §8):
-// decisions first, each project once, at most one outcome sentence per project, nothing that scales with the number of requests.
+// decisions first, each project once, nothing that scales with the number of requests. (Consolidated work, phase 1: the outcome sentence a
+// request used to add under a project's summary, the "Work items" blocks and "More details" are gone, and the page reads no requests.)
 // The fixture is invented (fleetAudit.fixture.mjs); nothing here reads a live box.
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -103,26 +104,19 @@ describe("Fleet layout on the audit box", () => {
     expect(onOpenNeeds).toHaveBeenCalledTimes(2);
   });
 
-  it("A3: at most one outcome sentence per project, as a plain second paragraph before More details, with the time of the evidence", async () => {
-    await open(auditRequests({ requests: 50 }));
+  it("A3: a project block is its title, first paragraph and Working now — no second (request outcome) paragraph, no Work items, no More details — and the page asks the box for no requests", async () => {
+    const fetcher = await open(auditRequests({ requests: 50 }));
     const alder = section("alder");
-    const outcome = alder.querySelector('[data-testid="fleet-outcome"]')!;
-    expect(outcome.tagName).toBe("P");
-    expect(outcome.textContent).toContain("The booking review drawer was reviewed for the test target.");
-    expect(outcome.textContent).toContain("(reported 3 minutes ago)");
-    const short = alder.querySelector('[data-testid="fleet-short"]')!;
-    const more = alder.querySelector('[data-testid="fleet-more"]')!;
-    expect(follows(short, outcome)).toBe(true);
-    expect(follows(outcome, more)).toBe(true);
-    expect(section("birch").querySelectorAll('[data-testid="fleet-outcome"]')).toHaveLength(1);
-    expect(section("birch").querySelector('[data-testid="fleet-outcome"]')!.textContent).toContain("The annual plan now shows its monthly price.");
-    // cedar's only usable sentences repeat its own summary: nothing is added
-    expect(section("cedar").querySelector('[data-testid="fleet-outcome"]')).toBeNull();
-    // the Box scope has 12 of the 20 newest requests and no block: it contributes nothing anywhere
+    expect(alder.querySelector('[data-testid="fleet-title"]')).not.toBeNull();
+    expect(alder.querySelector('[data-testid="fleet-short"]')).not.toBeNull();
+    expect(alder.querySelector('[data-testid="fleet-working"]')).not.toBeNull();
+    for (const id of ["fleet-outcome", "fleet-more", "fleet-work-items", "fleet-work-line", "fleet-quiet-work", "fleet-work-unreadable"]) expect(qa(`[data-testid="${id}"]`), id).toHaveLength(0);
+    expect(column().textContent).not.toMatch(/More details|Work items|reported \d+ minutes? ago/);
+    // the summary column is the title and the short summary, nothing between them and Working now
+    expect([...alder.querySelector('[data-testid="fleet-summary"]')!.children].map((c) => c.getAttribute("data-testid"))).toEqual(["fleet-title", "fleet-short"]);
+    // the Box scope's requests never appeared anywhere
     expect(column().textContent).not.toMatch(/grocery|packing|flight|birthday|tax summary/i);
-    expect(qa('[data-testid="fleet-outcome"]')).toHaveLength(2);
-    // no request machinery in the outcome: no tinted panel, no badge, no heading inside it
-    expect(outcome.querySelector("h1,h2,h3,h4,[class*='bg-']")).toBeNull();
+    expect(fetcher.mock.calls.filter(([u]) => String(u).includes("requests"))).toEqual([]);
   });
 
   it("A7: 500 historical asks make exactly the page that 50 make", async () => {
@@ -137,8 +131,8 @@ describe("Fleet layout on the audit box", () => {
     expect(q('[data-testid="fleet-decisions"]')).toBeTruthy();
   });
 
-  it("A7: a pending decision stays first and works when the request read fails or the box has no requests at all", async () => {
-    await open(auditRequests({ requests: 500 }), { fail: true });
+  it("A7: a pending decision stays first and works whatever requests the box holds, or none at all", async () => {
+    await open(auditRequests({ requests: 500 }));
     expect(q('[data-testid="fleet-decisions"]')!.textContent).toContain("2 decisions are waiting for you");
     expect(qa('[data-testid="fleet-outcome"]')).toHaveLength(0);
     expect(qa('[data-testid="fleet-project"]')).toHaveLength(3);
@@ -148,41 +142,6 @@ describe("Fleet layout on the audit box", () => {
     await open([]);
     expect(q('[data-testid="fleet-decisions"]')).toBeTruthy();
     expect(qa('[data-testid="fleet-outcome"]')).toHaveLength(0);
-  });
-
-  it("A3/A7: no outcome while the request read is loading, and none once a read that had succeeded fails to refresh; the decision never waits on it", async () => {
-    // loading: the request list never answers
-    installMockApi({ agentsList: () => Promise.resolve(AGENTS) });
-    vi.spyOn(globalThis, "fetch").mockImplementation((url) => (String(url).includes("capabilities") ? Promise.resolve(json(AUDIT_CAPABILITIES)) : new Promise<Response>(() => {})));
-    h = mount(<FleetPage tasks={read(auditTasks(NOW))} needs={read(auditNeeds(NOW))} onOpenNeeds={onOpenNeeds} />);
-    for (let i = 0; i < 4; i++) await h.flush();
-    expect(qa('[data-testid="fleet-outcome"]')).toHaveLength(0);
-    expect(q('[data-testid="fleet-decisions"]')!.textContent).toContain("2 decisions are waiting for you");
-    h.unmount();
-    vi.restoreAllMocks();
-    vi.spyOn(Date, "now").mockReturnValue(NOW);
-    localStorage.setItem("manta_token", crypto.randomUUID());
-
-    // a successful read, then a refresh that fails: the earlier answers are kept by the client but are not shown
-    const fetcher = await open(auditRequests({ requests: 50 }));
-    expect(qa('[data-testid="fleet-outcome"]')).toHaveLength(2);
-    fetcher.mockImplementation(async () => new Response(JSON.stringify({ v: 1, ok: false, code: "unavailable" }), { status: 503 }));
-    await act(async () => { window.dispatchEvent(new Event("focus")); });
-    for (let i = 0; i < 4; i++) await h!.flush();
-    expect(qa('[data-testid="fleet-outcome"]')).toHaveLength(0);
-    expect(qa('[data-testid="fleet-project"]')).toHaveLength(3);
-    expect(q('[data-testid="fleet-decisions"]')!.textContent).toContain("2 decisions are waiting for you");
-    await act(async () => { q('[data-testid="fleet-decisions"] button')!.click(); });
-    expect(onOpenNeeds).toHaveBeenCalledTimes(1);
-    // the next read that works brings the sentences back
-    fetcher.mockImplementation(async (url, init) => {
-      const u = String(url);
-      if (u.includes("capabilities")) return json(AUDIT_CAPABILITIES);
-      return json(auditRequestRead(auditRequests({ requests: 50 }), { limit: JSON.parse(String(init?.body)).args[0].limit ?? 20, now: NOW }));
-    });
-    await act(async () => { window.dispatchEvent(new Event("focus")); });
-    for (let i = 0; i < 4; i++) await h!.flush();
-    expect(qa('[data-testid="fleet-outcome"]')).toHaveLength(2);
   });
 
   it("the Agents view and a switched-away Projects view read no requests at all", async () => {
@@ -195,7 +154,7 @@ describe("Fleet layout on the audit box", () => {
     expect(qa('[data-testid="fleet-outcome"]')).toHaveLength(0);
   });
 
-  it("no decision, no card; a project with only an old request outcome shows none", async () => {
+  it("no decision, no card", async () => {
     const noDecisions = { ...auditNeeds(NOW), reviews: [], count: 0 } as NeedsYou;
     await open(auditRequests({ requests: 50 }).map((r) => ({ ...r, currentAnswer: r.currentAnswer && { ...r.currentAnswer, sources: r.currentAnswer.sources.map((s) => ({ ...s, sourceCompletedAt: NOW - 9 * 86_400_000 })), observedAt: NOW - 9 * 86_400_000 } })), { needs: noDecisions });
     expect(q('[data-testid="fleet-decisions"]')).toBeNull();
@@ -220,61 +179,6 @@ describe("Fleet layout on the audit box", () => {
     expect(section("alder").querySelector('[data-testid="fleet-summary-by"]')!.textContent).toBe("Updated 4 minutes ago");
     expect(section("alder").querySelector('[data-testid="fleet-summary-by"]')!.getAttribute("title")).toBeNull();
     expect(column().textContent).not.toMatch(/written by manta|summary by manta/i);
-  });
-
-  describe("the outcome link", () => {
-    const csvRows = () => {
-      const rows = auditRequests({ requests: 50 });
-      rows[2] = { ...rows[2], currentAnswer: { ...rows[2].currentAnswer!, artifacts: [{ ...rows[2].currentAnswer!.artifacts[0], id: "rcp_csv", kind: "file", label: "drawer-rows.csv", mime: "text/csv" }] } };
-      return rows;
-    };
-    const press = async (label: string) => {
-      const b = [...h!.container.querySelectorAll<HTMLButtonElement>("button")].find((x) => x.textContent === label);
-      expect(b, label).toBeTruthy();
-      await act(async () => { b!.click(); });
-      await h!.flush();
-    };
-
-    it("Open mockup is drawn only where the private viewer can work; the sentence stands without it", async () => {
-      await open(auditRequests({ requests: 50 }));
-      expect(qa("button").some((b) => b.textContent === "Open mockup")).toBe(false); // no desktop viewer guard here
-      expect(section("alder").querySelector('[data-testid="fleet-outcome"]')!.textContent).toContain("was reviewed for the test target");
-      h!.unmount();
-      localStorage.setItem("manta_token", crypto.randomUUID());
-      window.__mantaPreload = { requestViewerGuard: () => {} } as never;
-      await open(auditRequests({ requests: 50 }));
-      expect(qa("button").filter((b) => b.textContent === "Open mockup")).toHaveLength(1);
-    });
-
-    it("Download saves through the desktop bridge, names the folder, and says why when it fails; a press never ends silently", async () => {
-      const bridge = vi.fn(async () => "/Users/test/Downloads/drawer-rows.csv");
-      window.__mantaPreload = { downloadRequestFile: bridge } as never;
-      const rows = csvRows();
-      const fetcher = pretendBox(rows);
-      installMockApi({ agentsList: () => Promise.resolve(AGENTS) });
-      fetcher.mockImplementation(async (url, init) => {
-        const u = String(url);
-        if (u.includes("capabilities")) return json(AUDIT_CAPABILITIES);
-        if (u.includes("requests%3Alist")) return json(auditRequestRead(rows, { limit: JSON.parse(String(init?.body)).args[0].limit ?? 20, now: NOW }));
-        if (u.includes("/artifacts/rcp_csv/resolve")) return new Response(JSON.stringify({ v: 1, ok: true, artifact: rows[2].currentAnswer!.artifacts[0], contentPath: "/api/requests/x/artifacts/rcp_csv/content", checkedAt: NOW, viewer: null }));
-        throw new Error(`unexpected call ${u}`);
-      });
-      h = mount(<FleetPage tasks={read(auditTasks(NOW))} needs={read(auditNeeds(NOW))} onOpenNeeds={onOpenNeeds} />);
-      for (let i = 0; i < 4; i++) await h.flush();
-      await press("Download drawer-rows.csv");
-      expect(bridge).toHaveBeenCalledWith(expect.objectContaining({ requestId: rows[2].request.requestId, receiptId: "rcp_csv", requestRevision: 1, historical: false }));
-      expect(q('[data-testid="fleet-outcome-saved"]')!.textContent).toContain("Saved drawer-rows.csv to /Users/test/Downloads");
-      // a refusal from the bridge is reported at the sentence
-      bridge.mockRejectedValueOnce(new Error("disk full"));
-      await press("Download drawer-rows.csv").catch(() => {});
-      expect(q('[data-testid="fleet-outcome-error"]')!.textContent).toContain("Couldn't save the file.");
-    });
-
-    it("a file that can't be saved on this device (no desktop bridge) draws no link at all", async () => {
-      await open(csvRows());
-      expect(qa("button").some((b) => /Download/.test(b.textContent ?? ""))).toBe(false);
-      expect(section("alder").querySelector('[data-testid="fleet-outcome"]')).toBeTruthy();
-    });
   });
 
   it("jobs a request is linked to are no longer hidden from Working now (the request cards that showed them are gone)", async () => {
