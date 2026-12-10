@@ -8,33 +8,17 @@
 
 import { after, afterEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { transpileTree } from "./ts-loader.mjs";
-
-const HERE = dirname(fileURLToPath(import.meta.url));
-const MANTA_DIR = join(HERE, "..", "..", "docs", "opencode-plugins-v2", "manta");
-const stub = (code) =>
-  code.replace(/from\s+["']@opencode\/plugin["']/, `from "${pathToFileURL(join(HERE, "v2-plugin-stub.mjs")).href}"`);
+import { IDENTITY, loadManta, pluginCtx, restoreFetchAfterEach, sleep } from "./manta-plugin-kit.mjs";
 
 const TOKEN = "9a8b".repeat(8);
-process.env.MANTA_SERVER_URL = "http://manta.test";
-process.env.MANTA_BOX_TOKEN = TOKEN;
-
-const tree = await transpileTree(MANTA_DIR, { rewrite: stub });
+const { tree, imp } = await loadManta(TOKEN);
 after(() => tree.cleanup());
-const imp = (rel) => import(pathToFileURL(join(tree.dir, rel)).href);
 const { createLead, AUTONOMY_FALLBACK } = await imp("lib/lead.mjs");
 const { resolveToolContext } = await imp("lib/context.mjs");
 const { allTools } = await imp("tools/index.mjs");
 const pluginDef = (await imp("index.mjs")).default;
 
-const realFetch = globalThis.fetch;
-afterEach(() => {
-  globalThis.fetch = realFetch;
-});
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const IDENTITY = { type: "text", text: "You are Claude Code, Anthropic's official CLI for Claude." };
+restoreFetchAfterEach(afterEach);
 const LEAD = "You are Manta, the lead of this chat.\n\n## Your team\n...";
 const KNOWLEDGE = "Standing rules from the user for this project:\n- use pnpm";
 
@@ -597,16 +581,6 @@ describe("lead brief: fetch, cache, fail open", () => {
 });
 
 describe("plugin entry: one composed context hook", () => {
-  function pluginCtx(events = []) {
-    const hooks = {};
-    return {
-      hooks,
-      location: { directory: "/work/proj" },
-      tool: { transform: async (cb) => cb({ add() {}, update() {} }) },
-      session: { hook: async (kind, fn, opts) => void (hooks[kind] = { fn, opts }) },
-      event: { subscribe: () => (async function* () { for (const e of events) yield e; })() },
-    };
-  }
   const routes = (over = {}) => ({
     "GET /api/agents/lead-brief": () => ({ body: { text: LEAD } }),
     "GET /api/knowledge/briefing": () => ({ body: { text: KNOWLEDGE, token: "tok1" } }),

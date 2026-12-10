@@ -6,33 +6,17 @@
 
 import { after, afterEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { transpileTree } from "./ts-loader.mjs";
-
-const HERE = dirname(fileURLToPath(import.meta.url));
-const MANTA_DIR = join(HERE, "..", "..", "docs", "opencode-plugins-v2", "manta");
-const stub = (code) =>
-  code.replace(/from\s+["']@opencode\/plugin["']/, `from "${pathToFileURL(join(HERE, "v2-plugin-stub.mjs")).href}"`);
+import { IDENTITY, loadManta, pluginCtx, restoreFetchAfterEach, sleep } from "./manta-plugin-kit.mjs";
 
 const TOKEN = "ef56".repeat(8);
-process.env.MANTA_SERVER_URL = "http://manta.test";
-process.env.MANTA_BOX_TOKEN = TOKEN;
-
-const tree = await transpileTree(MANTA_DIR, { rewrite: stub });
+const { tree, imp } = await loadManta(TOKEN);
 after(() => tree.cleanup());
-const imp = (rel) => import(pathToFileURL(join(tree.dir, rel)).href);
 const { createBriefing, installBriefing } = await imp("lib/briefing.mjs");
 const { allTools } = await imp("tools/index.mjs");
 const pluginDef = (await imp("index.mjs")).default;
 
-const realFetch = globalThis.fetch;
-afterEach(() => {
-  globalThis.fetch = realFetch;
-});
+restoreFetchAfterEach(afterEach);
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const IDENTITY = { type: "text", text: "You are Claude Code, Anthropic's official CLI for Claude." };
 const BRIEF = "Standing rules from the user for this project:\n- use pnpm\n\nReference notes from earlier sessions.";
 
 /** A fake manta-server for the briefing routes; `routes` maps "METHOD /path" → handler(req) → {status, body} | Promise. */
@@ -398,21 +382,6 @@ describe("briefing delivery", () => {
 });
 
 describe("installBriefing / plugin entry wiring", () => {
-  function pluginCtx(events = []) {
-    const hooks = {};
-    return {
-      hooks,
-      location: { directory: "/work/proj" },
-      tool: { transform: async (cb) => cb({ add() {}, update() {} }) },
-      session: { hook: async (kind, fn, opts) => void (hooks[kind] = { fn, opts }) },
-      event: {
-        subscribe: () =>
-          (async function* () {
-            for (const e of events) yield e;
-          })(),
-      },
-    };
-  }
 
   test("registers ONLY the context and compaction hooks (never title / generate), for every provider", async () => {
     const ctx = pluginCtx();
