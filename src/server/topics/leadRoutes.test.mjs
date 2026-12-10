@@ -98,7 +98,7 @@ test("promotion skips messages already in a topic and messages no person typed; 
   assert.deepEqual(f.calls.lead[0][1].messageIds, ["msg_u1", "msg_u2"]);
   assert.equal(r.moved, 2);
   const none = await pickEarlierPlainMessages({ messages: chat().messages, turnMessageId: "msg_u1", n: 3, topicOf: () => null, isUserAuthored: () => true });
-  assert.deepEqual(none, { ids: [], found: true }, "nothing is earlier than the first message");
+  assert.deepEqual(none, { ids: [], texts: [], found: true }, "nothing is earlier than the first message");
 });
 
 test("fewer plain-chat messages than asked: it moves what exists and says how many", async () => {
@@ -116,7 +116,7 @@ test("fewer plain-chat messages than asked: it moves what exists and says how ma
 
 test("a message being answered that is not in the part read moves nothing and says it could not be read", async () => {
   const picked = await pickEarlierPlainMessages({ messages: [user("msg_x")], turnMessageId: "msg_gone", n: 2, topicOf: () => null, isUserAuthored: () => true });
-  assert.deepEqual(picked, { ids: [], found: false });
+  assert.deepEqual(picked, { ids: [], texts: [], found: false });
 });
 
 test("the engine's refusals are relayed verbatim", async () => {
@@ -169,6 +169,19 @@ test("turn context: nothing outside a project chat, one block for the message be
   assert.match(r.text, /- t_8 · Pricing · open/);
   const broken = fixture({ context: { ok: false, error: "no store" } });
   assert.deepEqual(await broken.routes.turnContext(SES), { status: "unknown" });
+});
+
+test("turn context: a message with no topic lists the founder's two latest earlier messages that are in no topic (placed and background ones left out), oldest first", async () => {
+  const f = fixture({ placed: { msg_u4: "t_old" }, humanOnly: ["msg_u1", "msg_u2", "msg_u4", TURN] });
+  const r = await f.routes.turnContext(SES);
+  assert.match(r.text, /^This message has no topic yet\.\nThe founder's latest earlier messages that are in no topic \(oldest first\):\n- text of msg_u1\n- text of msg_u2/);
+  assert.ok(!r.text.includes("text of msg_u3") && !r.text.includes("text of msg_u4"), "msg_u3 was typed by nobody, msg_u4 is in a topic");
+  // a message that has a topic shows no such list; neither does a box that hands over a ready-made text
+  const placed = fixture({ context: { ok: true, current: { id: "t_1", title: "Read menus", status: "open" }, active: [] } });
+  assert.ok(!(await placed.routes.turnContext(SES)).text.includes("earlier messages"));
+  // the messages can't be read: the line is still given, without them
+  const unreadable = createTopicsLeadRoutes({ engine: () => fixture().engine, bind: async () => ({}), listMessages: async (_s, o) => { if (o?.limit === 30) return chat().messages; throw new Error("opencode down"); }, isUserAuthored: () => true, log: { warn: () => {} } });
+  assert.equal((await unreadable.turnContext(SES)).text, "This message has no topic yet.");
 });
 
 test("turn context text: a message with no topic says so; a topic whose history is in an old conversation carries its outcome and the last 3 exchanges; always ≤ 2 KB", () => {

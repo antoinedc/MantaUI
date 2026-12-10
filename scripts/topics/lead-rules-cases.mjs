@@ -74,7 +74,7 @@ export const SETS = [
 ];
 
 /** How many model prompts one run of every set sends (a message is one prompt). */
-export const TURNS_PER_RUN = SETS.reduce((n, s) => n + s.cases.reduce((m, c) => m + c.messages.length, 0), 0);
+
 
 /** Judge one case from the classified replies of its messages. */
 export function judgeCase(c, replies) {
