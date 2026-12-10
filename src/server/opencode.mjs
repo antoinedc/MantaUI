@@ -829,7 +829,7 @@ async function postPrompt(sessionId, body, { signal, origin = "unknown", sourceR
   if (refused && refused.status >= 400 && refused.status < 500) commandCorrelator.unregisterPromptId(sessionId, id);
   if (!refused && mayRecord) {
     try {
-      promptOrigins?.record({ messageID: id, sessionID: sessionId, origin, sourceRef });
+      promptOrigins?.record({ messageID: id, sessionID: sessionId, origin, ...(sourceRef ? { sourceRef } : {}) });
     } catch (e) {
       // Recording is evidence bookkeeping: a failure must never fail the user's (already accepted) message.
       console.warn("[opencode] could not record the prompt origin:", e?.message ?? e);
