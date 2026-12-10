@@ -76,6 +76,35 @@ export function useTopicById(topicId: string): { topic: TopicSummary; sessionId:
   return findTopic(topicId);
 }
 
+export type TopicLookup = { state: "found"; topic: TopicSummary; sessionId: string } | { state: "loading" } | { state: "missing" };
+
+/**
+ * Where a topic stands for a card that knows only its id (an outcome part). Found in a thread or a loaded Older list; "loading" while
+ * a thread is still unread or an Older list that may hold it is not loaded yet; otherwise missing.
+ */
+export function lookupTopic(topicId: string): TopicLookup {
+  const hit = findTopic(topicId);
+  if (hit) return { state: "found", ...hit };
+  if (entries.size === 0) return { state: "loading" };
+  for (const e of entries.values()) {
+    if (e.thread === null) return { state: "loading" };
+    if (e.thread.supported && e.thread.olderCount > 0 && (e.older === null || e.olderState === "loading") && e.olderState !== "error") return { state: "loading" };
+  }
+  return { state: "missing" };
+}
+
+export function useTopicLookup(topicId: string): TopicLookup {
+  useSyncExternalStore(subscribe, () => version);
+  return lookupTopic(topicId);
+}
+
+/** Load the Older list of every thread that has one and has not loaded it (a card whose topic went older asks for it). */
+export function ensureTopicLoaded(): void {
+  for (const [sessionId, e] of entries) {
+    if (e.thread?.supported && e.thread.olderCount > 0 && e.older === null && e.olderState === "idle") void loadOlder(sessionId);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Reading
 // ---------------------------------------------------------------------------

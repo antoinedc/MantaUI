@@ -1,0 +1,146 @@
+/* Topics in the project chat (consolidated work, phase 3). Looks follow docs/screens/consolidated-work/mockup-r4.html (the mockup wins);
+   the app's own tokens are the mockup's. Chip widening is `single-line-overflow` method 2 (expand the element): the full title is
+   always in the DOM, so it is also the accessible name; the motion is off under reduced motion. */
+
+/* ---- chips above the composer ---- */
+.manta-topic-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+  min-height: 28px;
+  flex-wrap: nowrap;
+  /* room for the chip's own focus ring */
+  overflow: clip;
+  overflow-clip-margin: 4px;
+}
+.manta-topic-chip {
+  interpolate-size: allow-keywords;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 28px;
+  max-width: 260px;
+  min-width: 96px;
+  padding: 0 11px 0 10px;
+  border-radius: var(--r-full);
+  border: 1px solid var(--border);
+  background: var(--card);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--tx2);
+  flex: 0 1 auto;
+  box-shadow: var(--shadow-sm);
+  cursor: pointer;
+}
+.manta-topic-chip > .l { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.manta-topic-chip:hover { border-color: var(--border-strong); color: var(--tx1); }
+.manta-topic-chip:is(:hover, :focus-visible) { max-width: max-content; flex-shrink: 0; z-index: 1; }
+.manta-topic-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* the chips that are not hovered shrink to make room for the one that widens */
+.manta-topic-chips:has(.manta-topic-chip:not(.ovf):is(:hover, :focus-visible)) .manta-topic-chip:not(.ovf):not(:hover):not(:focus-visible) { min-width: 44px; }
+.manta-topic-chip[data-status="waiting"] {
+  border-color: color-mix(in srgb, var(--danger) 45%, transparent);
+  background: var(--danger-bg);
+  color: var(--tx1);
+  flex-shrink: 0;
+  max-width: 220px;
+}
+.manta-topic-chip[data-status="waiting"] > .q { font-weight: 700; color: var(--danger); margin-right: 2px; }
+.manta-topic-chip[aria-pressed="true"] {
+  background: var(--accent-solid);
+  border-color: transparent;
+  color: var(--on-accent);
+  max-width: 300px;
+  padding-right: 4px;
+  flex: 0 0 auto;
+}
+.manta-topic-chip[aria-pressed="true"]:is(:hover, :focus-visible) { max-width: max-content; }
+.manta-topic-chip[aria-pressed="true"] > .pre { opacity: 0.8; font-weight: 400; white-space: nowrap; }
+.manta-topic-chip > .x { width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; flex: none; }
+.manta-topic-chip:hover > .x { background: rgb(255 255 255 / 0.18); }
+.manta-topic-chip.ovf { color: var(--tx3); padding: 0 10px; flex: none; min-width: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .manta-topic-chip { transition: max-width 0.25s var(--ease-out); }
+}
+
+/* ---- topic dot: the sidebar's own SessionDot (blue ringed + pulse for in progress, red for waiting, plain for open). On the
+   selected (solid accent) chip it is drawn in the chip's ink, still. ---- */
+.manta-topic-chip[aria-pressed="true"] [data-testid="session-dot"] { background: var(--on-accent) !important; --tw-ring-color: transparent !important; box-shadow: none !important; animation: none !important; }
+
+/* ---- the focus line at the top of a filtered chat ---- */
+.manta-focus-line { display: flex; align-items: center; gap: var(--sp-2); font-size: 12.5px; color: var(--tx3); padding-bottom: var(--sp-2); border-bottom: 1px solid var(--border-subtle); }
+.manta-focus-line > b { color: var(--tx1); font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.manta-linkbtn { border: 0; background: none; padding: 0; font-size: 12.5px; font-weight: 500; color: var(--accent-tx); min-height: 24px; cursor: pointer; }
+.manta-linkbtn:hover { text-decoration: underline; text-underline-offset: 2px; }
+.manta-linkbtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--r-xs); }
+
+/* ---- "Since you were here" divider ---- */
+.manta-since { display: flex; align-items: center; gap: var(--sp-3); font-size: 12px; font-weight: 600; color: var(--accent-tx); scroll-margin-block-start: var(--sp-6); }
+.manta-since > .line { flex: 1; height: 1px; background: var(--accent); opacity: 0.45; }
+
+/* ---- the ⋯ of a user message and its Move to topic… menu (a popover anchored to the button) ---- */
+.manta-topic-more { opacity: 0; }
+.manta-topic-row:hover > .manta-topic-more,
+.manta-topic-row:focus-within > .manta-topic-more,
+.manta-topic-more[aria-expanded="true"],
+.manta-topic-more:focus-visible { opacity: 1; }
+.manta-topic-menu {
+  margin: 0;
+  inset: auto;
+  position-area: block-end span-inline-start;
+  position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  min-width: 260px;
+  max-width: min(360px, 92vw);
+  background: var(--card);
+  color: var(--tx1);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.16);
+  padding: 4px;
+}
+.manta-topic-menu > .mh { padding: 6px 8px 4px; font-size: 11.5px; font-weight: 600; color: var(--tx4); }
+.manta-topic-menu button { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: none; padding: 6px 8px; border-radius: var(--r-xs); font-size: 13px; text-align: left; min-height: 28px; color: inherit; cursor: pointer; }
+.manta-topic-menu button > span.t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.manta-topic-menu button:hover, .manta-topic-menu button:focus-visible { background: var(--fill-hover); }
+.manta-topic-menu button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.manta-topic-menu button[aria-disabled="true"] { color: var(--tx4); cursor: default; }
+@media (prefers-reduced-motion: no-preference) {
+  .manta-topic-menu { opacity: 0; translate: 0 -0.25rem; transition: opacity, translate, display, overlay; transition-duration: 0.15s; transition-behavior: allow-discrete; }
+  .manta-topic-menu:popover-open { opacity: 1; translate: 0 0; transition-duration: 0.1s; @starting-style { opacity: 0; translate: 0 -0.25rem; } }
+}
+
+/* ---- topic card, outcome card, notes under a reply ---- */
+.manta-topic-card { border: 1px solid var(--border-subtle); background: var(--card); border-radius: var(--r-md); padding: 10px 12px; }
+.manta-topic-card .ctop { display: flex; align-items: center; gap: var(--sp-2); }
+.manta-topic-card .ctitle { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.manta-topic-card .cline { display: flex; align-items: center; gap: var(--sp-2); margin: 5px 0 0 15px; font-size: 13px; line-height: 1.45; color: var(--tx2); }
+.manta-topic-card .cline .who { font-weight: 600; color: var(--tx1); }
+.manta-topic-note { font-size: 12.5px; color: var(--tx3); display: flex; flex-wrap: wrap; align-items: center; gap: 4px var(--sp-3); }
+.manta-topic-note b { color: var(--tx2); font-weight: 600; }
+.manta-minibtn { height: 24px; padding: 0 8px; border-radius: var(--r-sm); border: 1px solid var(--border); background: var(--card); font-size: 12px; font-weight: 500; cursor: pointer; color: var(--tx1); }
+.manta-minibtn:hover { background: var(--fill-hover); }
+.manta-minibtn:disabled { opacity: 0.6; cursor: default; }
+.manta-minibtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.manta-topic-work > summary { list-style: none; display: inline-flex; align-items: center; gap: 4px; cursor: pointer; font-size: 12.5px; color: var(--tx3); min-height: 24px; }
+.manta-topic-work > summary::-webkit-details-marker { display: none; }
+.manta-topic-work > summary:hover { color: var(--tx1); }
+.manta-topic-work > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--r-xs); }
+.manta-topic-work > summary svg { transition: transform var(--motion-fast) var(--ease-out); }
+.manta-topic-work[open] > summary svg { transform: rotate(90deg); }
+@media (prefers-reduced-motion: reduce) { .manta-topic-work > summary svg { transition: none; } }
+.manta-topic-links { display: flex; flex-wrap: wrap; align-items: center; gap: 6px var(--sp-3); }
+.manta-topic-link { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 8px; border-radius: var(--r-full); background: var(--fill-active); font-size: 12px; color: var(--tx2); border: 0; white-space: nowrap; cursor: pointer; }
+.manta-topic-link:hover { background: var(--accent-bg); color: var(--accent-tx); }
+.manta-topic-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* ---- All topics panel ---- */
+.manta-topics-panel .pg { margin-top: var(--sp-4); font-size: 12px; font-weight: 600; color: var(--tx3); display: flex; gap: 6px; }
+.manta-topics-panel .pg .n { font-weight: 500; color: var(--tx4); }
+.manta-topics-panel .prow { width: 100%; display: flex; align-items: flex-start; gap: var(--sp-2); padding: 8px 6px; border: 0; background: none; border-radius: var(--r-sm); text-align: left; font-size: 13.5px; line-height: 1.4; color: inherit; cursor: pointer; }
+.manta-topics-panel .prow:hover { background: var(--fill-hover); }
+.manta-topics-panel .prow:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.manta-topics-panel .prow[aria-current="true"] { background: var(--accent-bg); }
+.manta-topics-panel .prow [data-testid="session-dot"] { margin-top: 6px; }
+.manta-topics-panel .prow .t { flex: 1; min-width: 0; font-weight: 500; }
+.manta-topics-panel .prow .s { display: block; font-size: 12px; color: var(--tx3); font-weight: 400; }
