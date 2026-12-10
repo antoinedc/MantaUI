@@ -1709,13 +1709,17 @@ test("tree: a chat's own turn starting or ending does not re-send the session li
 
 const hiddenTracker = { directory: "/work/ronda", metadata: { manta: { internal: true } } };
 const trackerJob = (id, child, extra = {}) => delegateRec(id, child, "tracker", { project: { slug: "ronda", name: "Ronda" }, tmuxSession: "p", ...extra });
+// A chat plus two jobs the hidden tracker started in the same project (the `sessions` and `jobRecords` of a `treeHarness`).
+const twoTrackerJobs = () => ({
+  sessions: { chat: { directory: "/work/ronda" }, tracker: hiddenTracker, J1: { parentID: "tracker", directory: "/work/ronda" }, J2: { parentID: "tracker", directory: "/work/ronda" } },
+  jobRecords: [trackerJob("j1", "J1"), trackerJob("j2", "J2")],
+});
 
 test("tree: work the hidden tracker started hangs under the chat Manta leads in its project (the one the tracker posts into); the box decides, not the client", async () => {
   const asked = [];
   const h = treeHarness({
     projects: [pj("p", [w(1, "chat")])],
-    sessions: { chat: { directory: "/work/ronda" }, tracker: hiddenTracker, J1: { parentID: "tracker", directory: "/work/ronda" }, J2: { parentID: "tracker", directory: "/work/ronda" } },
-    jobRecords: [trackerJob("j1", "J1"), trackerJob("j2", "J2")],
+    ...twoTrackerJobs(),
     deps: { loadLedChats: async (slugs) => (asked.push([...slugs]), { ronda: "chat" }) },
   });
   await h.boot();
@@ -1730,8 +1734,7 @@ test("tree: with no led chat for the project, the tracker's work stays root-less
   let led = {};
   const h = treeHarness({
     projects: [pj("p", [w(1, "chat")])],
-    sessions: { chat: { directory: "/work/ronda" }, tracker: hiddenTracker, J1: { parentID: "tracker", directory: "/work/ronda" }, J2: { parentID: "tracker", directory: "/work/ronda" } },
-    jobRecords: [trackerJob("j1", "J1"), trackerJob("j2", "J2")],
+    ...twoTrackerJobs(),
     deps: { loadLedChats: async () => led },
   });
   await h.boot();

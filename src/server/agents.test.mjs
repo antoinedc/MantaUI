@@ -1,6 +1,7 @@
 // Agents, Phase 1 (src/server/agents.mjs): file format, slugs, compile, config sync, create, dispatch, open-chat.
 // A real temp folder stands in for ~/.manta/agents; opencode config, opencode, tmux and delegate are fakes.
 import { MODES } from "../shared/autonomyShared.mjs";
+import { assertOpenChatRefusedCreatingNothing } from "./fixtures/agentOpenChatAssertions.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, stat, rename, copyFile, symlink } from "node:fs/promises";
@@ -547,8 +548,7 @@ test("openChat: a specialist with no conversation is refused — nothing is crea
   const f = await fixture();
   try {
     await f.engine.init();
-    await assert.rejects(f.engine.openChat({ slug: "dev" }), /Dev has no conversation to open; ask Manta in a project chat/);
-    assert.equal(f.calls.createSession.length + f.calls.newSession.length + f.calls.newWindow.length, 0);
+    await assertOpenChatRefusedCreatingNothing(f);
     await assert.rejects(readFile(join(f.root, "dev", ".chat.json"), "utf-8"), { code: "ENOENT" });
     await writeFile(join(f.root, "dev", ".chat.json"), JSON.stringify({ sessionId: "ses_dev" }));
     f.world.projects = [{ tmuxSession: "manta-agents", windows: [{ index: 4, opencodeSessionId: "ses_dev" }] }];

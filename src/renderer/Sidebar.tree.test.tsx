@@ -52,6 +52,25 @@ function treeProject(windows: TmuxWindow[] = WINDOWS, tree?: SessionTreeNode[]):
   };
 }
 
+// Helpers shared by every describe below.
+const mountSidebarRoot = (): Harness =>
+  mount(
+    <Sidebar
+      onOpenSettings={() => {}}
+      onNewProject={() => {}}
+      onNewSessionInProject={() => {}}
+      onOpenResumeModal={() => {}}
+      onOpenRoutines={() => {}}
+      routinesBadge={{ needsYou: 0, unread: 0 }}
+      agentsView={null}
+      needsBadge={{ decisions: 0, questionDot: false }}
+      fleetCount={0}
+      onOpenAgents={() => {}}
+    />,
+  );
+const treeItemRows = (h: Harness) => Array.from(h.container.querySelectorAll<HTMLElement>('[role="treeitem"]'));
+const status = (over: object = {}) => ({ running: false, busy: false, startedAt: null, attention: null, subagents: 0, stopped: false, ...over });
+
 describe("Sidebar — session tree rows", () => {
   let h: Harness | null = null;
   afterEach(() => {
@@ -60,24 +79,11 @@ describe("Sidebar — session tree rows", () => {
   });
 
   const mountSidebar = async (): Promise<Harness> => {
-    h = mount(
-      <Sidebar
-        onOpenSettings={() => {}}
-        onNewProject={() => {}}
-        onNewSessionInProject={() => {}}
-        onOpenResumeModal={() => {}}
-        onOpenRoutines={() => {}}
-        routinesBadge={{ needsYou: 0, unread: 0 }}
-        agentsView={null}
-        needsBadge={{ decisions: 0, questionDot: false }}
-        fleetCount={0}
-        onOpenAgents={() => {}}
-      />,
-    );
+    h = mountSidebarRoot();
     await h.flush();
     return h;
   };
-  const rows = () => Array.from(h!.container.querySelectorAll<HTMLElement>('[role="treeitem"]'));
+  const rows = () => treeItemRows(h!);
   const rowNamed = (name: string) => {
     const r = rows().find((el) => el.textContent?.includes(name));
     expect(r, `a row named ${name}`).toBeTruthy();
@@ -87,7 +93,6 @@ describe("Sidebar — session tree rows", () => {
   // Nothing selected, no leftovers from the previous test.
   const reset = (over: Parameters<typeof resetStore>[0]) =>
     resetStore({ activeProjectName: null, activeWindowByProject: {}, activeDraftId: null, appToasts: [], windowStatusBySession: {}, ...over });
-  const status = (over: object = {}) => ({ running: false, busy: false, startedAt: null, attention: null, subagents: 0, stopped: false, ...over });
 
   beforeEach(() => {
     localStorage.clear();
@@ -331,27 +336,13 @@ describe("Sidebar — roles and Agent work (consolidated work, phase 1)", () => 
     h = null;
   });
   const NOW = Date.now();
-  const status = (over: object = {}) => ({ running: false, busy: false, startedAt: null, attention: null, subagents: 0, stopped: false, ...over });
   const role = (n: SessionTreeNode, r: NonNullable<SessionTreeNode["role"]>, over: Partial<SessionTreeNode> = {}): SessionTreeNode => ({ ...n, role: r, live: false, ...over });
   const mountSidebar = async (): Promise<Harness> => {
-    h = mount(
-      <Sidebar
-        onOpenSettings={() => {}}
-        onNewProject={() => {}}
-        onNewSessionInProject={() => {}}
-        onOpenResumeModal={() => {}}
-        onOpenRoutines={() => {}}
-        routinesBadge={{ needsYou: 0, unread: 0 }}
-        agentsView={null}
-        needsBadge={{ decisions: 0, questionDot: false }}
-        fleetCount={0}
-        onOpenAgents={() => {}}
-      />,
-    );
+    h = mountSidebarRoot();
     await h.flush();
     return h;
   };
-  const rows = () => Array.from(h!.container.querySelectorAll<HTMLElement>('[role="treeitem"]'));
+  const rows = () => treeItemRows(h!);
   const names = () => rows().map((r) => r.textContent ?? "");
   const work = () => h!.container.querySelector<HTMLDetailsElement>('[data-testid="agent-work"]');
   const items = () => Array.from(h!.container.querySelectorAll<HTMLElement>('[data-testid="agent-work-item"]'));

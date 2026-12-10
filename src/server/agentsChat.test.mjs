@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createAgentsEngine, refreshDay, ARCHITECT_CHAT_REFUSAL } from "./agents.mjs";
 import { fakeConfigWriter } from "./fixtures/agentConfigFake.mjs";
+import { assertOpenChatRefusedCreatingNothing } from "./fixtures/agentOpenChatAssertions.mjs";
 
 const REAL_TEMPLATES = fileURLToPath(new URL("./agentTemplates", import.meta.url));
 const AGENT = (name, extra = "") => `---\nname: ${name}\ndescription: Does ${name} things.\nisolation: worktree\n${extra}---\nYou are ${name}.\n\n## How you work\n\nCarefully.\n`;
@@ -488,8 +489,7 @@ test("openChat for a specialist with no recorded conversation opens its newest e
   const f = await fixture();
   try {
     await f.engine.init();
-    await assert.rejects(f.engine.openChat({ slug: "dev" }), /Dev has no conversation to open; ask Manta in a project chat/);
-    assert.equal(f.calls.createSession.length + f.calls.newSession.length + f.calls.newWindow.length, 0);
+    await assertOpenChatRefusedCreatingNothing(f);
     conv(f, "dev", "d_old", "Older", 1, 2);
     conv(f, "dev", "d_new", "Newer", 3, 9);
     // the record names a conversation that is gone: the newest remaining one is opened (and recorded), never a new one
