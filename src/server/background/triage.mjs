@@ -15,6 +15,7 @@ export const MAX_PER_PROJECT = 1;
 export const MAX_BOX = 2;
 export const MAX_ATTEMPTS = 2;
 export const TRIAGE_TIMEOUT_MS = 10 * 60 * 1000;
+export const DECIDED_GRACE_MS = 20_000;
 export const KEEP_FALLBACK_SESSION_MS = 24 * 60 * 60 * 1000;
 export const BRIEF_MAX_BYTES = 2048;
 const POLL_MS = 15_000;
@@ -126,7 +127,8 @@ export function createTriageRunner({
     entry.waiter = null;
     if (entry.timer) clearTimer(entry.timer);
     if (entry.poll) clearTimer(entry.poll);
-    entry.timer = entry.poll = null;
+    if (entry.grace) clearTimer(entry.grace);
+    entry.timer = entry.poll = entry.grace = null;
     w(outcome);
   }
   function startWait(entry) {
@@ -168,10 +170,15 @@ export function createTriageRunner({
     if (entry) endWait(entry, type.slice("session.execution.".length));
   }
 
-  /** A decision tool recorded this item: the run need not wait for the model's closing words. */
+  /**
+   * A decision tool recorded this item. The model's closing words after the tool result cost almost nothing and are what writes the run's
+   * token usage onto its last message, so the run gets a short grace to end by itself, then is stopped.
+   */
   function notifyDecided(queueId) {
     const entry = active.get(queueId);
-    if (entry) endWait(entry, "decided");
+    if (!entry || !entry.waiter || entry.grace) return;
+    entry.grace = setTimer(() => endWait(entry, "decided"), DECIDED_GRACE_MS);
+    entry.grace?.unref?.();
   }
   /** A decision tool's effect failed (couldn't post): if nothing else decides, the run falls back instead of reading as "quiet". */
   function noteEffectError(queueId, message) {
@@ -319,6 +326,7 @@ export function createTriageRunner({
       if (entry) {
         if (entry.timer) clearTimer(entry.timer);
         if (entry.poll) clearTimer(entry.poll);
+        if (entry.grace) clearTimer(entry.grace);
       }
       if (sessionId) bySession.delete(sessionId);
     }
@@ -338,7 +346,7 @@ export function createTriageRunner({
         const row = store.listQueue(["queued"]).find((r) => (perProject.get(r.projectSlug) ?? 0) < maxPerProject);
         if (!row) return;
         store.updateQueue(row.id, { state: "running", attempts: row.attempts + 1 });
-        const entry = { projectSlug: row.projectSlug, sessionId: null, waiter: null, timer: null, poll: null, effectError: null };
+        const entry = { projectSlug: row.projectSlug, sessionId: null, waiter: null, timer: null, poll: null, grace: null, effectError: null };
         active.set(row.id, entry);
         const p = run({ ...row, attempts: row.attempts + 1 })
           .catch((e) => warn(`[background] ${row.id}: ${e?.message ?? e}`))

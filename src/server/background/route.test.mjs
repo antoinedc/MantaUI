@@ -116,6 +116,7 @@ test("HTTP shape: 200 with the tool's text on success, 400 with a plain sentence
     assert.equal((await r.call("POST", "/api/background/frobnicate", {})).status, 404);
     assert.equal((await r.call("GET", "/api/background/quiet")).status, 405);
     assert.equal((await r.call("POST", "/api/background/quiet", null, { bad: true })).status, 400);
+    h.clock.advance(21_000); // the run, decided, gets its short grace to end by itself, then is stopped
     await settle(h);
   } finally {
     h.cleanup();

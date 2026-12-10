@@ -116,7 +116,7 @@ test("a decision made on the re-prompt is the outcome", async () => {
   const h = harness({
     script: async ({ sessionId, n, engine, end }) => {
       if (n === 2) await engine.decide("tell", sessionId, { text: "Rent went up." });
-      else end(sessionId);
+      end(sessionId);
     },
   });
   try {
@@ -402,6 +402,27 @@ test("only the three ends of a turn end the wait: a `started` event (seen on eve
     await route(h);
     assert.equal(h.calls.fallback.length, 0, "a started event is not the end of the turn");
     assert.equal(h.store.readItemsForBox()[0].action, "quiet");
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("a decided run that never closes its turn is stopped after a 20 s grace, and its usage is still booked", async () => {
+  const h = harness({
+    script: async ({ sessionId, engine }) => {
+      await engine.decide("quiet", sessionId, { summary: "ok" }); // no end(): the model is still "talking"
+    },
+  });
+  try {
+    await h.engine.route(delivery());
+    for (let i = 0; i < 15; i++) await new Promise((r) => setImmediate(r));
+    assert.equal(h.store.countItems(), 1, "the decision is recorded at once");
+    assert.equal(h.calls.deleteSession.length, 0, "but the run is given a moment to finish by itself (its usage lands on its last message)");
+    h.clock.advance(20_001);
+    await settle(h);
+    assert.equal(h.calls.deleteSession.length, 1);
+    assert.equal(h.store.readItemsForBox()[0].tokens_in, 1000);
+    assert.equal(h.calls.fallback.length, 0);
   } finally {
     h.cleanup();
   }
