@@ -15,8 +15,8 @@ How this run compares with the review's re-run at 17:23Z (132 → 56 over every 
   its starter is the hidden tracker session, and it hangs under envie's most recently active chat ("Envie lead dispatch – runner review"), the line above.
 - Leasebot 12 → 4 (13 → 4): one job window less. ronda 7 → 1 (5 → 1): two more job windows (b1–b4 style tasks), under "Agent work · 4" on its chat. The three
   tracker-started ronda jobs of 17:23 have ended; no live ronda job has a hidden starter now, so none of them is placed by the new rule in this run.
-- manta-agents: 40 windows (24 Manta chats, 7 specialist conversations, 7 jobs, 1 routine run, 1 subagent) — the 24 chats and the other roles are the 23 + 17 of the
-  review (one more chat window). It is no longer counted among the rail rows. The 7 specialist conversations are the profile-only ones (dev, seo,
+- manta-agents: 40 windows, the same as the review's 40 (24 Manta chats = its 23 kept + the 1 empty chat, which this line does not hide; 7 specialist conversations,
+  7 jobs, 1 routine run, 1 subagent). It is no longer counted among the rail rows. The 7 specialist conversations are the profile-only ones (dev, seo,
   product-designer, outbound, delivery-lead, tech-lead, data-analyst); the lead's 38 top-level sessions are the list under the Manta row.
 - The one live job of manta-agents (this task) started from a Manta chat outside any project: no row in the sidebar draws it (the agents' workspace is hidden,
   as before this phase); Fleet lists it.
