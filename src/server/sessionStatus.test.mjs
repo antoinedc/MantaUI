@@ -1779,3 +1779,16 @@ test("tree: the led chat is read in the background once a minute at most, and a 
   assert.equal(show(h.tree("p")), "w1 v:J1");
   assert.ok(warns.some((m) => m.includes("tracker started")));
 });
+
+test("tree: the tracker's work hangs under the project's led chat even when its own record names another workspace; it is placed in the chat's workspace", async () => {
+  const h = treeHarness({
+    projects: [pj("p", [w(1, "chat")]), pj("q", [w(1, "other")])],
+    sessions: { chat: { directory: "/work/ronda" }, other: { directory: "/work/atlas" }, tracker: hiddenTracker, J1: { parentID: "tracker", directory: "/work/ronda" } },
+    jobRecords: [trackerJob("j1", "J1", { tmuxSession: "q" })],
+    deps: { loadLedChats: async () => ({ ronda: "chat" }) },
+  });
+  await h.boot();
+  assert.equal(show(h.tree("p")), "w1[v:J1]");
+  assert.equal(show(h.tree("q")), "w1");
+  assert.equal(h.st.placementOf("J1").project, "p");
+});
