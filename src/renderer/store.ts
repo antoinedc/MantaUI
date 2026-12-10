@@ -401,11 +401,10 @@ type State = {
   optInModels: string[];
   // User-added skill registry URLs (written to remote opencode.jsonc on save).
   skillRegistryUrls: string[];
-  // Anthropic prompt cache TTL — drives the "/clear to save Nk tokens"
-  // pill in ChatPanel's footer. Display-only (manta doesn't set the actual
-  // cache_control.ttl on requests — opencode does); must match opencode's
-  // setting. Defaults to "1h".
-  cacheTtl: "5m" | "1h";
+  // Anthropic prompt cache TTL the user chose; null = never chosen (conversations 1 hour, background work 5 minutes —
+  // src/shared/cacheTtlPolicy.mjs). The real TTL is set on the request by the box; the stale-cache pill is
+  // predicted there per session. Used here for the Settings control and the sidebar's age tint.
+  cacheTtl: "5m" | "1h" | null;
   // Voice / Groq STT. `groqApiKey` is the gating signal — empty string
   // means voice features are unavailable and the mic button stays hidden.
   // The transcription model defaults to "" so the main/server picks the
@@ -873,7 +872,7 @@ export const useStore = create<State>((set, get) => ({
   deactivatedMainModels: [],
   optInModels: [],
   skillRegistryUrls: [],
-  cacheTtl: "5m",
+  cacheTtl: null,
   groqApiKey: "",
   voiceTranscriptionModel: "",
   modelRouting: undefined,
@@ -1162,9 +1161,8 @@ export const useStore = create<State>((set, get) => ({
       deactivatedMainModels: c.deactivatedMainModels ?? [],
       optInModels: Array.isArray(c.optInModels) ? c.optInModels : [],
       skillRegistryUrls: c.skillRegistryUrls ?? [],
-      // Absent/unknown → "5m": opencode always requests Anthropic's default
-      // 5-minute TTL (see AppConfig.cacheTtl), so 5m is the honest fallback.
-      cacheTtl: c.cacheTtl === "1h" ? "1h" : "5m",
+      // Only a stored "5m" / "1h" is a choice; absent/unknown → null = never chosen (see AppConfig.cacheTtl).
+      cacheTtl: c.cacheTtl === "1h" || c.cacheTtl === "5m" ? c.cacheTtl : null,
       groqApiKey: c.groqApiKey ?? "",
       voiceTranscriptionModel: c.voiceTranscriptionModel ?? "",
       modelRouting: c.modelRouting ? { ...c.modelRouting } : undefined,

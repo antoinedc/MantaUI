@@ -205,33 +205,23 @@ export type AppConfig = {
   // every deprecated model stays disabled. Do NOT conflate with the
   // deactivated sets — those hide/remove; this ENABLES a deprecated default.
   optInModels?: string[];
-  // Anthropic prompt cache TTL. Used ONLY to predict when a chat session has
-  // gone stale (cache expired → the next user turn re-bills the entire cached
-  // prefix as cache_creation_input_tokens at full rate + surcharge). manta
-  // does NOT set `cache_control.ttl` on any request.
-  //
-  // DEFAULT IS "5m" BECAUSE THAT IS WHAT OPENCODE ACTUALLY SENDS, MEASURED —
-  // not a preference. opencode's applyCaching() stamps its cache breakpoints
-  // `{type:"ephemeral"}` with NO ttl field, so Anthropic applies its default
-  // 5-minute TTL. Verified on the wire against /v1/messages (1.18.22): the
-  // response's `usage.cache_creation` put every created token in
-  // `ephemeral_5m_input_tokens`, with `ephemeral_1h_input_tokens` at 0.
-  // The previous "1h" default was a guess, and it silently under-warned for
-  // every idle gap between 5 and 60 minutes: the pill read "warm" while the
-  // user was in fact paying a full cache re-write on their next message.
-  //
-  // "1h" remains selectable for a box whose requests are rewritten in front
-  // of opencode (a proxy or a future opencode that exposes a TTL knob) — it
-  // makes the prediction match that setup. On a stock box it is wrong; see
-  // AGENTS.md "Stale prompt-cache" for the upstream gap and the one config
-  // path that does change the wire TTL (and why it is not wired to this).
-  cacheTtl?: "5m" | "1h";
+  // Anthropic prompt cache TTL the USER CHOSE (Settings → Models). ABSENT = never chosen: then a conversation (no parent
+  // session, not Manta-internal) gets "1h" and everything else (jobs, subagents, routine runs, one-shots) "5m"; a stored
+  // value applies to every session. The request itself is shaped by the manta-claude-max plugin (opencode stamps its cache
+  // breakpoints with no ttl, so left alone Anthropic applies 5 minutes — measured on the wire); the context pill's
+  // stale-cache prediction follows the same rule per session (src/shared/cacheTtlPolicy.mjs). "1h" is also written into
+  // opencode's own config (providers.mjs syncCacheTtl). `null` (Settings' reset) = never chosen again.
+  // A stored "5m" from before `cacheTtlChoiceMigrated` was dropped once: the box used to write it by itself.
+  cacheTtl?: "5m" | "1h" | null;
   // Internal marker (NOT a Settings entry): set once the box has rewritten a
   // persisted `cacheTtl: "1h"` — the old, never-true default — to "5m". Its
   // whole job is to make that correction one-time, so a user who deliberately
   // re-selects "1h" afterwards keeps it. See migrateCacheTtlDefault in
   // shared/configMigration.mjs.
   cacheTtlDefaultMigrated?: boolean;
+  // Internal marker: set once a stored `cacheTtl: "5m"` (never a provable choice) was dropped, so "never chosen" can be told
+  // apart from a deliberate "5m". See migrateCacheTtlChoice in shared/configMigration.mjs.
+  cacheTtlChoiceMigrated?: boolean;
   // ----- Voice / speech-to-text (Groq) -----
   // API key for api.groq.com. Stored plaintext in config.json, same as other
   // manta credentials (ssh identity path, opencode auth). Settings UI shows

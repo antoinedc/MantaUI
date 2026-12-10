@@ -86,7 +86,8 @@ them. There is no `PATCH /global/config` writer, no `removeConfigKeys`, no
 The default skill registry
 (`https://antoinedc.github.io/manta-skills`) ships in the opencode binary once
 the upstream PR (anomalyco/opencode#28068) lands; these are user-added extras.
-`cacheTtl: "5m" | "1h"` — Anthropic prompt cache TTL (default `"5m"`).
+`cacheTtl: "5m" | "1h"` — Anthropic prompt cache TTL the user chose (absent = never chosen: 1 hour for conversations, 5 minutes
+for background work — see `chat-cache-ttl.md`).
 Drives the stale-cache threshold on the SessionHeader context
 pill (a stale cache tints that pill warn and shows a Clear-session block in
 its popover — there is no separate cache pill; see the "Stale prompt-cache"

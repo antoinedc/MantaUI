@@ -46,6 +46,7 @@ import { gitRun } from "./gitExec.mjs";
 import * as oc from "./opencode.mjs";
 import * as pty from "./pty.mjs";
 import * as local from "./local.mjs";
+import { conversationKindOf, explicitCacheTtl } from "../shared/cacheTtlPolicy.mjs";
 import { createPeekHandler, createDownloadHandler } from "./peek.mjs";
 import { createFilePath } from "./filePath.mjs";
 import { createProjectsHandler } from "./projectsRoute.mjs";
@@ -394,10 +395,11 @@ const streamInterp = createStreamInterpreter({
     return { cls: runBoundaryOf(m), user: m.info?.role === "user" };
   },
   rebuildFromCanonical: (sid) => oc.listMessagesForRebuild(sid),
-  // The device stream predicts cache staleness against the SAME TTL opencode
-  // actually sends (providers.readCacheTtl) that the desktop pill reads, so
-  // the device cache pill matches on a 1h box instead of always assuming 5m.
-  readCacheTtl: () => readProvidersCacheTtl(),
+  // The cache pill predicts staleness against the TTL the session's requests really carry: the user's explicit choice
+  // everywhere, else 1 hour for a conversation and 5 minutes for background work (src/shared/cacheTtlPolicy.mjs, applied
+  // to the request by the manta-claude-max plugin).
+  readCacheTtl: async () => explicitCacheTtl(await local.configGet()),
+  isConversation: (sid) => conversationKindOf((id) => oc.readSession(id), sid),
   // V2 pushes no per-chunk shell event: a running shell is tailed by cursor.
   fetchShellOutput: (a) => oc.readShellOutput(a),
   // K3: the pending-user-message list is hydrated from V2's inbox.
@@ -2021,7 +2023,9 @@ const optimizerSummary = createOptimizerSummary({
   counterfactualStore: optimizerCounterfactual,
   usageSnapshots: listSnapshots,
   usageHistory: getUsageHistory,
-  readCacheTtl: () => readProvidersCacheTtl(),
+  // What opencode is CONFIGURED to send, for the measured-vs-configured TTL check. With no explicit choice the TTL differs per
+  // session (1 hour for conversations, 5 minutes for the rest), so there is no single configured value to compare against.
+  readCacheTtl: async () => (explicitCacheTtl(await local.configGet()) ? readProvidersCacheTtl() : null),
   activityStore: optimizerActivity,
   // BET-1347: per-window pacing pressure (deficit / tokens-per-pct) for the
   // chips under each gauge.

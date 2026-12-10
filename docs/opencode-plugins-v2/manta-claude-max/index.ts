@@ -24,6 +24,7 @@ import { join } from "node:path";
 import { SYSTEM_IDENTITY } from "./lib/body.ts";
 import { cliVersion } from "./lib/config.ts";
 import { createCredentialReader, liveClaudeCredentialsFile, seatsRootDir } from "./lib/creds.ts";
+import { createCacheTtlPolicy, createSessionFactsLookup } from "./lib/cachePolicy.ts";
 import { createExchange, createParentLookup } from "./lib/exchange.ts";
 import { createSeatResolver, serverBase } from "./lib/seats.ts";
 
@@ -56,6 +57,8 @@ export default Plugin.define({
       resolver: createSeatResolver({ fetch: (...args) => fetch(...args), base: () => serverBase() }),
       credentials: createCredentialReader(),
       parentOf: createParentLookup((sessionID) => ctx.session.get({ sessionID })),
+      // 1-hour cache for conversations, OpenCode's own 5 minutes for background work (lib/cachePolicy.ts)
+      cacheTtlFor: createCacheTtlPolicy({ facts: createSessionFactsLookup((sessionID) => ctx.session.get({ sessionID })) }),
       send: (request) => fetch(request),
       log,
     });

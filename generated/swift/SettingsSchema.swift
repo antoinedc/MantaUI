@@ -207,7 +207,7 @@ enum SettingsSchema {
             id: "cacheTtl",
             section: "models",
             label: "Prompt cache TTL",
-            help: "How long Anthropic keeps a session's prompt cache warm. 1 hour costs more per cache write but avoids re-paying for the whole conversation after a long break.",
+            help: "How long Anthropic keeps a session's prompt cache warm. Until you pick one here, conversations keep it for 1 hour and background work (tasks, subagents, routines) for 5 minutes. A pick applies to every session. 1 hour costs more per cache write but avoids re-paying for the whole conversation after a long break.",
             control: SettingControl.segmented,
             configKey: "cacheTtl",
             defaultString: "5m",

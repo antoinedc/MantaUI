@@ -313,6 +313,64 @@ test("cache staleness predicts against the configured TTL, falling back to 5m", 
   assert.equal(subs(five, "cache")[0].payload.ttlMs, 5 * 60_000);
 });
 
+test("cache staleness, never chosen: a conversation predicts 1h (re-emitted once known), a child / non-conversation 5m, an explicit choice wins", async () => {
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  const ttls = (events) => subs(events, "cache").map((e) => e.payload.ttlMs);
+  const HOUR = 3_600_000;
+  const FIVE = 5 * 60_000;
+  const asked = [];
+  const isConversation = async (sid) => (asked.push(sid), sid === SID);
+
+  // a root, non-internal session: 5m until known, then 1h (the frame is re-emitted with the new TTL)
+  const chat = [];
+  const a = createStreamInterpreter({ publish: (e) => chat.push(e), now: () => 500_000, readCacheTtl: async () => null, isConversation });
+  await flush();
+  a.interpret(ev("session.step.ended", STEP));
+  await flush();
+  assert.deepEqual(ttls(chat), [FIVE, HOUR]);
+  assert.deepEqual(asked, [SID], "asked once for the session");
+  a.interpret(ev("session.step.ended", { ...STEP, assistantMessageID: "msg_a2" }));
+  await flush();
+  assert.deepEqual(asked, [SID], "an answer is fixed for the session's life: never asked again");
+
+  // a session the interpreter saw created under a parent is a child: 5m, no lookup
+  const kid = [];
+  asked.length = 0;
+  const b = createStreamInterpreter({ publish: (e) => kid.push(e), now: () => 500_000, readCacheTtl: async () => null, isConversation });
+  await flush();
+  b.interpret(ev("session.created", { sessionID: "ses_kid", parentID: SID }));
+  b.interpret(ev("session.step.ended", { sessionID: "ses_kid", ...STEP }));
+  await flush();
+  assert.deepEqual(subs(kid, "cache").map((e) => e.payload.ttlMs), [FIVE]);
+  assert.deepEqual(asked, []);
+
+  // a session that is not a conversation (e.g. internal-marked) stays 5m
+  const other = [];
+  const c = createStreamInterpreter({ publish: (e) => other.push(e), now: () => 500_000, readCacheTtl: async () => null, isConversation: async () => false });
+  await flush();
+  c.interpret(ev("session.step.ended", STEP));
+  await flush();
+  assert.deepEqual(ttls(other), [FIVE]);
+
+  // an explicit choice applies to everything, and is not even looked up
+  asked.length = 0;
+  const explicit = [];
+  const d = createStreamInterpreter({ publish: (e) => explicit.push(e), now: () => 500_000, readCacheTtl: async () => "5m", isConversation });
+  await flush();
+  d.interpret(ev("session.step.ended", STEP));
+  await flush();
+  assert.deepEqual(ttls(explicit), [FIVE]);
+  assert.deepEqual(asked, []);
+
+  // a lookup that fails leaves the session at 5m (never a guess of 1h)
+  const failing = [];
+  const f = createStreamInterpreter({ publish: (e) => failing.push(e), now: () => 500_000, readCacheTtl: async () => null, isConversation: async () => { throw new Error("opencode down"); } });
+  await flush();
+  f.interpret(ev("session.step.ended", STEP));
+  await flush();
+  assert.deepEqual(ttls(failing), [FIVE]);
+});
+
 // ---- tools ----
 
 const called = (id, name, input, extra = {}) => [

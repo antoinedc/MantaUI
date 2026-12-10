@@ -26,6 +26,7 @@
 
 import { createHash } from "node:crypto";
 import { LONG_CONTEXT_BETAS, isLongContextError } from "./config.ts";
+import type { CacheTtl } from "./cachePolicy.ts";
 import { claudeHeaders, normalizeCacheControlBody, transformBody, withBetaParam } from "./body.ts";
 import { codexHeaders } from "./codex.ts";
 import { expiresSoon, type CredentialReader, type Provider, type SeatCredentials } from "./creds.ts";
@@ -129,6 +130,11 @@ export interface ExchangeDeps {
   credentials: CredentialReader;
   /** The parent session id of `sessionID`, or null. Never throws. */
   parentOf(sessionID: string): Promise<string | null>;
+  /**
+   * The cache lifetime to impose on `sessionID`'s Anthropic requests (every breakpoint gets it), or null = leave the request
+   * as OpenCode built it (see cachePolicy.ts). Never throws. Absent = never imposes anything.
+   */
+  cacheTtlFor?(sessionID: string): Promise<CacheTtl | null>;
   /** Sends a REPLAYED request (the real fetch in production). */
   send(request: Request): Promise<Response>;
   now?: () => number;
@@ -313,13 +319,13 @@ export function createExchange(deps: ExchangeDeps) {
    * seat turned up, else substitute a synthetic error. The body keeps the
    * cache_control fix.
    */
-  function refuse(event: any, req: Request, text: string | null, base: Base, kind: FailClosed): void {
+  function refuse(event: any, req: Request, text: string | null, base: Base, kind: FailClosed, ttl: CacheTtl | null = null): void {
     const headers = new Headers(req.headers);
     headers.delete("authorization");
     headers.delete("x-api-key");
     let body = text;
     if (base.provider === "claude" && text !== null) {
-      const n = normalizeCacheControlBody(text);
+      const n = normalizeCacheControlBody(text, ttl);
       if (n.changed) {
         body = n.body;
         headers.delete("content-length"); // the body length changed
@@ -345,9 +351,9 @@ export function createExchange(deps: ExchangeDeps) {
       // a request with no session, or one we sign for no identity (API-key auth,
       // where the plugin deliberately leaves headers and the rest of the body alone),
       // is still sent with the cache normalisation applied.
-      const cacheOnly = () => {
+      const cacheOnly = (ttl: CacheTtl | null = null) => {
         if (provider !== "claude" || text === null) return;
-        const n = normalizeCacheControlBody(text);
+        const n = normalizeCacheControlBody(text, ttl);
         if (!n.changed) return;
         const headers = new Headers(req.headers);
         headers.delete("content-length"); // the body length changed
@@ -357,12 +363,22 @@ export function createExchange(deps: ExchangeDeps) {
 
       if (typeof event.sessionID !== "string" || !event.sessionID) return cacheOnly();
 
+      // The session's cache lifetime (null = leave OpenCode's own). Anthropic only; a failed lookup changes nothing.
+      let cacheTtl: CacheTtl | null = null;
+      if (provider === "claude" && deps.cacheTtlFor) {
+        try {
+          cacheTtl = await deps.cacheTtlFor(event.sessionID);
+        } catch (e) {
+          log("cache_ttl_error", { msg: String((e as any)?.message ?? e) });
+        }
+      }
+
       let model = typeof event.model?.id === "string" ? event.model.id : "";
       let body = text;
       let nameMap = new Map<string, string>();
       let url = req.url;
       if (provider === "claude" && text !== null) {
-        const tb = transformBody(text, env);
+        const tb = transformBody(text, env, cacheTtl);
         if (tb.rewritten) {
           body = tb.body;
           nameMap = tb.nameMap;
@@ -408,8 +424,8 @@ export function createExchange(deps: ExchangeDeps) {
       const identity = decision.identity;
       if (!identity) {
         // The box has seats but none can sign this request: never let OpenCode's own key go out.
-        if (decision.closed && provider === "claude") return refuse(event, req, text, base, decision.closed);
-        return cacheOnly(); // fail open: send what OpenCode built (cache fix aside)
+        if (decision.closed && provider === "claude") return refuse(event, req, text, base, decision.closed, cacheTtl);
+        return cacheOnly(cacheTtl); // fail open: send what OpenCode built (cache fix and lifetime aside)
       }
       if (provider === "codex" && !identity.creds) return; // live Codex login: untouched
 
