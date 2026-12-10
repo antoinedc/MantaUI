@@ -190,10 +190,15 @@ test("\"You\" needs the verified human turn AND the lead's own assistant: anothe
   for (const agent of ["build", "plan", "manta-plan"]) {
     assert.equal((await f.host.caller("set", call(f, "set", "ses_lead", { item: "#1", priority: "low" }, { agent }))).caller.kind, "you", agent);
   }
-  for (const agent of ["agent-dev", "agent-scout", "general", "explore", "title", "", "someone-else"]) {
+  // not the lead: never Manta's identity (which may close what Manta filed and clear what Manta held); a team agent is itself, any other assistant has none
+  for (const [agent, id] of [["agent-dev", "dev"], ["agent-scout", "scout"], ["general", undefined], ["explore", undefined], ["title", undefined], ["", undefined], ["someone-else", undefined]]) {
     const { caller } = await f.host.caller("set", call(f, "set", "ses_lead", { item: "#1", priority: "low" }, { agent }));
-    assert.deepEqual([caller.kind, caller.filerId], ["filer", "manta"], `"${agent}" is not the lead`);
+    assert.deepEqual([caller.kind, caller.filerKind, caller.filerId], ["filer", "agent", id], `"${agent}" is not the lead`);
   }
+  // the lead's own assistant on a turn nobody typed (a scheduled prompt) is still Manta
+  f.world.human = false;
+  assert.equal((await f.host.caller("set", call(f, "set", "ses_lead", { item: "#1", priority: "low" }, { agent: "build" }))).caller.filerId, "manta");
+  f.world.human = true;
   // automation: a turn nobody typed (human origin false) is a filer even from the lead's own assistant
   f.world.human = false;
   assert.equal((await f.host.caller("set", call(f, "set", "ses_lead", { item: "#1", priority: "low" }, { agent: "build" }))).caller.kind, "filer");

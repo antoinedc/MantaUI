@@ -145,13 +145,14 @@ export function createTrackerEngine({
   /**
    * Is this item or hold the caller's own for `action` (one of OWN_ITEM_ACTIONS)? The identity is the verified agent the box bound to the call
    * (`caller.filerId`, the same value `file` records as the item's filer and `actorOf` records on a hold's event): never a name a model gave. An item is
-   * the caller's when it is the agent that filed it (a routine run's filer id is not an agent: it owns nothing); a hold is when its latest "held"
-   * event was made by a handler (`duty`) with that identity, which can clear that hold only.
+   * the caller's when it is the agent, or the routine (the run's own routine id, from the run's session), that filed it; a different kind with the
+   * same id is not (an agent and a routine never share an item); a hold is when its latest "held" event was made by a handler (`duty`) with that
+   * identity, which can clear that hold only.
    */
   function ownsFor(caller, item, action) {
-    if (caller.filerKind !== "agent" || !caller.filerId) return false;
-    if (item.filer_kind === "agent" && item.filer_id === caller.filerId) return true;
-    if (action !== "ask-clear" || !item.held) return false;
+    if (!caller.filerId || (caller.filerKind !== "agent" && caller.filerKind !== "routine")) return false;
+    if (item.filer_kind === caller.filerKind && item.filer_id === caller.filerId) return true;
+    if (caller.filerKind !== "agent" || action !== "ask-clear" || !item.held) return false;
     const heldBy = get("SELECT actor FROM item_event WHERE item_id=? AND kind='held' ORDER BY seq DESC LIMIT 1", item.id);
     const actor = heldBy ? parse(heldBy.actor) : null;
     return actor?.kind === "duty" && actor.id === caller.filerId;
