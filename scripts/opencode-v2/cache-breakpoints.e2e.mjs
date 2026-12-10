@@ -11,6 +11,12 @@
 //   A. WITHOUT manta-claude-max  → reproduces the 400 (proves the bug is real)
 //   B. WITH    manta-claude-max  → the turn succeeds; the outgoing body has <= 4
 //                                  breakpoints, all ttl 1h, no top-level cache_control
+//   C. NO cacheControl in the config (the user never chose a TTL), WITH manta-claude-max, three sessions:
+//        a root conversation          → every breakpoint ttl 1h, <= 4, no top-level cache_control, turn succeeds
+//        its child session            → untouched (no ttl on any breakpoint: OpenCode's own 5 minutes)
+//        an internal-marked root      → untouched (routine runs / one-shots carry metadata.manta.internal)
+//      (Brief R1, docs/specs/token-optimisation.md; the plugin reads the choice from the sandbox's own
+//      $HOME/.manta/config.json, which does not exist here = never chosen.)
 // The capture plugin loads LAST, so it records the FINAL body each plugin produced.
 //
 // SAFETY: sandbox only (sandbox.mjs: own HOME/XDG, free port, minimal env); the plugin's
@@ -67,9 +73,8 @@ guard.add(scratch);
 let fake;
 let sb;
 
-async function runPhase(label, { binary, plugins }) {
+async function runPhase(label, { binary, plugins, extraSessions = [], config = { provider: { anthropic: { models: { [MODEL]: { options: { cacheControl: { type: "ephemeral", ttl: "1h" } } } } } } } }) {
   const capture = join(scratch, `${label}.capture.jsonl`);
-  const config = { provider: { anthropic: { models: { [MODEL]: { options: { cacheControl: { type: "ephemeral", ttl: "1h" } } } } } } };
   sb = await startSandbox({
     binary,
     plugins,
@@ -81,6 +86,8 @@ async function runPhase(label, { binary, plugins }) {
       MANTA_ACCOUNTS_SERVER: fake.url,
       MANTA_BOX_TOKEN: TOKEN,
       MANTA_CLAUDE_MAX_DEBUG: "1",
+      // The plugin reads the user's TTL choice from <state home>/.manta/config.json: an empty one = never chosen, never the live box's.
+      MANTA_STATE_HOME: join(scratch, `${label}-state`),
     },
     onRoot: (r) => guard.add(r),
   });
@@ -117,8 +124,25 @@ async function runPhase(label, { binary, plugins }) {
     ]);
     const msgs = (await api("GET", `/api/session/${sid}/message?limit=60`)).data;
     const session = (await api("GET", `/api/session/${sid}`)).data;
+    // Further sessions in the same sandbox (phase C): a child of the main one, an internal-marked root. `create` is merged
+    // into the session-create body (`parentID` is filled in with the main session's id for the child).
+    const extra = {};
+    let extraCost = 0;
+    for (const { name, create } of extraSessions) {
+      const body = { location: { directory: sb.projectDir }, model: { providerID: "anthropic", id: MODEL }, ...create };
+      if (body.parentID === "main") body.parentID = sid;
+      const xid = (await api("POST", "/api/session", body)).data.id;
+      await api("POST", `/api/session/${xid}/prompt`, { text: "Reply with the single word OK." });
+      await Promise.race([
+        api("POST", `/api/experimental/session/${xid}/wait`),
+        new Promise((_, rej) => setTimeout(() => rej(new Error(`${name} turn timed out after 120s`)), 120_000)),
+      ]);
+      const xmsgs = (await api("GET", `/api/session/${xid}/message?limit=60`)).data;
+      extra[name] = { sid: xid, msgs: xmsgs };
+      extraCost += (await api("GET", `/api/session/${xid}`)).data.cost ?? 0;
+    }
     const records = readFileSync(capture, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
-    return { msgs, records, cost: session.cost ?? 0, sid };
+    return { msgs, records, cost: (session.cost ?? 0) + extraCost, sid, extra };
   } finally {
     await sb.stop();
     sb = undefined;
@@ -163,6 +187,30 @@ try {
   check("<= 4 block breakpoints per request, at least one on the tool-bearing ones", bReqs.every((r) => breakpoints(r.body).length <= 4) && bReqs.some((r) => breakpoints(r.body).length >= 1), JSON.stringify(bReqs.map((r) => breakpoints(r.body).length)));
   check("every breakpoint is ephemeral ttl 1h", bReqs.every((r) => breakpoints(r.body).every((c) => c.type === "ephemeral" && c.ttl === "1h")), JSON.stringify(bReqs.map((r) => breakpoints(r.body))));
   console.log(`      breakpoints per request: ${JSON.stringify(bReqs.map((r) => breakpoints(r.body).length))}`);
+
+  // ---------------- C: the user never chose a TTL -> 1h for a conversation only (Brief R1)
+  console.log("\n[C] no cacheControl configured (never chosen), WITH manta-claude-max: conversation 1h, child / internal untouched");
+  const c = await runPhase("policy", {
+    binary,
+    plugins: [{ src: CLAUDE_MAX, name: "manta-claude-max" }, { src: CAPTURE, name: "zz-harness-capture.ts" }],
+    config: {},
+    extraSessions: [
+      { name: "child", create: { parentID: "main" } },
+      { name: "internal", create: { metadata: { manta: { internal: true } } } },
+    ],
+  });
+  spend += c.cost;
+  const reqsOf = (sid) => c.records.filter((r) => r.t === "request" && r.sessionID === sid);
+  const resOf = (sid) => c.records.filter((r) => r.t === "response" && r.sessionID === sid);
+  const conv = reqsOf(c.sid);
+  check("conversation: turn succeeded, every response 200", c.msgs.find((m) => m.type === "idle")?.outcome === "succeeded" && resOf(c.sid).length >= 2 && resOf(c.sid).every((r) => r.status === 200), JSON.stringify(resOf(c.sid).map((r) => r.status)));
+  check("conversation: no top-level cache_control, <= 4 breakpoints, at least one", conv.length > 0 && conv.every((r) => !r.body?.cache_control && breakpoints(r.body).length >= 1 && breakpoints(r.body).length <= 4), JSON.stringify(conv.map((r) => [!!r.body?.cache_control, breakpoints(r.body).length])));
+  check("conversation: every breakpoint is ephemeral ttl 1h", conv.every((r) => breakpoints(r.body).every((x) => x.type === "ephemeral" && x.ttl === "1h")), JSON.stringify(conv.map((r) => breakpoints(r.body))));
+  for (const name of ["child", "internal"]) {
+    const reqs = reqsOf(c.extra[name].sid);
+    check(`${name}: requests went out and every response was 200`, reqs.length > 0 && resOf(c.extra[name].sid).every((r) => r.status === 200), JSON.stringify(resOf(c.extra[name].sid).map((r) => r.status)));
+    check(`${name}: untouched — no ttl on any breakpoint (OpenCode's own 5 minutes)`, reqs.every((r) => breakpoints(r.body).every((x) => x.ttl === undefined)), JSON.stringify(reqs.map((r) => breakpoints(r.body))));
+  }
 } catch (e) {
   check("harness ran to completion", false, e?.stack ?? e);
 } finally {

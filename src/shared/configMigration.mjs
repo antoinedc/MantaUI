@@ -1,9 +1,10 @@
 // configMigration.mjs — pure, electron-free config migrations, unit-testable
 // with vitest and reusable from any context (desktop main, box server).
-// Holds three unrelated one-time migrations:
+// Holds four unrelated one-time migrations:
 //   1. migrateLegacyCapConfig  — v1 capability-executor → v2 plugins
 //   2. migrateCacheTtlDefault  — the wrong "1h" prompt-cache default → "5m"
 //   3. migrateHandoffModeDefault — the box handoff-mode default "auto" → "suggest"
+//   4. migrateCacheTtlChoice   — a stored "5m" cache TTL was never a choice → "never chosen" (absent)
 //
 // Extracted from src/main/config.ts (BET-190) so the migration is its own
 // source of truth and the runtime config reader stays a thin file-loader.
@@ -95,6 +96,35 @@ export function migrateCacheTtlDefault(raw) {
   // Only the stale default is rewritten. An absent key already resolves to
   // the new "5m" default, and an explicit "5m" is already correct.
   if (out.cacheTtl === "1h") out.cacheTtl = "5m";
+  return out;
+}
+
+// ===== cacheTtl: "never chosen" must be told apart from "chose 5 minutes" =====
+//
+// The cache lifetime now depends on who is asking when the user never chose one: a conversation gets 1 hour, background work
+// 5 minutes (src/shared/cacheTtlPolicy.mjs). An ABSENT `cacheTtl` means "never chosen"; a stored "5m" or "1h" is a choice and
+// applies everywhere. That only works if a stored value really is a choice, and a stored "5m" was NOT, on any box that has run a
+// desktop: `config:get` used to copy opencode's live value into the mirror whenever the mirror was absent, so merely connecting
+// wrote `cacheTtl: "5m"` (opencode's unset state also reads "5m"); and the one-time default correction above rewrote an old "1h"
+// default to "5m". Nothing stored tells those writes from a click on "5 minutes".
+//
+// So, ONCE (marked by `cacheTtlChoiceMigrated`): a stored "5m" is read as never chosen and dropped. A stored "1h" is kept: it is
+// only ever written by a pick (or adopted from an opencode config that carried it), and it is what opencode is already applying.
+// The writer no longer fabricates a value (rpc.mjs `config:get`), and a fresh config carries the marker from the start
+// (DEFAULT_CONFIG in src/server/local.mjs), so a deliberate "5m" picked afterwards is never reset.
+//
+// Does NOT mutate the input; returns a NEW object for the caller to persist.
+
+/**
+ * @param {Record<string, any>|null|undefined} raw
+ * @returns {Record<string, any>}
+ */
+export function migrateCacheTtlChoice(raw) {
+  if (raw == null || typeof raw !== "object") return {};
+  const out = { ...raw };
+  if (out.cacheTtlChoiceMigrated === true) return out;
+  out.cacheTtlChoiceMigrated = true;
+  if (out.cacheTtl === "5m") delete out.cacheTtl;
   return out;
 }
 

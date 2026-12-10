@@ -17,6 +17,7 @@ import { homedir } from "node:os";
 import { existsSync } from "node:fs";
 import { transcribeAudio } from "../shared/groq.mjs";
 import { expandTilde } from "../shared/paths.mjs";
+import { conversationKindOf, effectiveCacheTtl, explicitCacheTtl } from "../shared/cacheTtlPolicy.mjs";
 import {
   selectLatestTokenUsage,
   selectLastAssistantCompletion,
@@ -667,6 +668,9 @@ export function buildHandlers({
   // alert engine are injectable so tests never touch a live opencode.jsonc.
   setModelCostDetailed = providers.setModelCostDetailed,
   syncSubagentsDetailed = providers.syncSubagentsDetailed,
+  // The prompt-cache TTL reader / writer behind `config:get` / `config:update` (injectable for the same reason).
+  readCacheTtl = providers.readCacheTtl,
+  syncCacheTtl = providers.syncCacheTtl,
   // WS11 D4: the custom endpoints behind `opencode:get-providers` (injectable for tests).
   getProviderEndpoints = providers.getProviderEndpoints,
   // `opencode:set-providers` writer (injectable so a test never edits a live opencode.jsonc).
@@ -1052,10 +1056,12 @@ export function buildHandlers({
     "config:get": async () => {
       const cfg = await local.configGet();
       try {
-        const live = await providers.readCacheTtl();
-        if (live && live !== cfg.cacheTtl) {
+        const live = await readCacheTtl();
+        // opencode's unset state reads "5m" too, so a never-chosen mirror (absent) agrees with it: writing "5m" here would
+        // turn "never chosen" into a choice and switch the per-kind default off (src/shared/cacheTtlPolicy.mjs).
+        if (live && live !== (explicitCacheTtl(cfg) ?? "5m")) {
           if (cfg.cacheTtl === "1h") {
-            const applied = await providers.syncCacheTtl({ ttl: "1h" });
+            const applied = await syncCacheTtl({ ttl: "1h" });
             if (applied.ok) {
               console.log("[config] applied stored cacheTtl=1h to opencode");
               return { ...cfg };
@@ -1137,15 +1143,16 @@ export function buildHandlers({
         const applied = await providers.setSkillRegistryUrls(patch.skillRegistryUrls);
         if (!applied.ok) throw new Error(applied.error);
       }
-      if (patch?.cacheTtl === "5m" || patch?.cacheTtl === "1h") {
-        const applied = await providers.syncCacheTtl({ ttl: patch.cacheTtl });
+      // `cacheTtl: null` = back to "never chosen" (Settings' reset): opencode's key is removed like for "5m".
+      if (patch?.cacheTtl === "5m" || patch?.cacheTtl === "1h" || patch?.cacheTtl === null) {
+        const applied = await syncCacheTtl({ ttl: patch.cacheTtl ?? "5m" });
         if (!applied.ok) throw new Error(applied.error);
       }
       // The retired settings are also dropped from the stored config here: the next write of any kind cleans them.
       const next = await local.configUpdate(patch, { remove: RETIRED_CONFIG_KEYS });
       // WS11 D2: a changed cache TTL / default model re-measures live sessions
       // without a restart.
-      if (patch?.cacheTtl === "5m" || patch?.cacheTtl === "1h") streamInterp?.setCacheTtlLabel(patch.cacheTtl);
+      if (patch?.cacheTtl === "5m" || patch?.cacheTtl === "1h" || patch?.cacheTtl === null) streamInterp?.setCacheTtlLabel(patch.cacheTtl);
       if (patch && "defaultModel" in patch && contextModels?.setDefaultModel(next?.defaultModel)) {
         streamInterp?.reemitAllContext();
       }
@@ -1673,16 +1680,19 @@ export function buildHandlers({
       const lastCompleted = selectLastAssistantCompletion(messages);
       if (lastCompleted == null) return null;
       const found = selectLatestTokenUsage(messages);
-      let label = null;
+      // The TTL this session's requests ask for: the user's choice, else 1 hour for a conversation and 5 minutes for
+      // background work (src/shared/cacheTtlPolicy.mjs). Not known (the setting or the session can't be read) → 5m.
+      let chosen = null;
       try {
-        label = await providers.readCacheTtl();
+        chosen = explicitCacheTtl(await local.configGet());
       } catch {
-        /* non-fatal: the 5m default */
+        /* non-fatal: read as never chosen */
       }
+      const conversation = chosen ? null : await conversationKindOf((id) => oc.readSession(id), sessionId);
       return computeStaleCache({
         lastCompleted,
         now: Date.now(),
-        ttlMs: selectCacheTtlMs(label ?? "5m"),
+        ttlMs: selectCacheTtlMs(effectiveCacheTtl({ chosen, conversation })),
         cachedTokens: (found?.tokens?.cache?.read ?? 0) + (found?.tokens?.cache?.write ?? 0),
         running: streamInterp?.getState(sessionId)?.running === true,
       });
