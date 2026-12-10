@@ -581,3 +581,35 @@ test("a topic store the planner can't use switches sorting off with one log line
     w.done();
   }
 });
+
+test("a message that launched work is not plain chat: it becomes a topic of its own, titled by the work, and the work attaches to it", async () => {
+  const w = await makeWorld({
+    projects: PROJECTS,
+    sessions: [sess("ses_a", ENVIE, { title: "Envie lead" }), sess("ses_j1", ENVIE, { createdAt: T(9.5) }), sess("ses_j2", ENVIE, { createdAt: T(9.4) })],
+    messages: [
+      user("ses_a", "m0", T(10), "please run the weekly cleanup of the old assets"),
+      user("ses_a", "m1", T(9), "Fix the login redirect"),
+      user("ses_a", "m1b", T(8.9), "it also fails on mobile"),
+      user("ses_a", "m2", T(8), "Add the pricing table"),
+      user("ses_a", "m3", T(7), "ship the login fix"),
+    ],
+    requests: [request("r1", "ses_a", "m1", { title: "Fix login redirect", createdAt: T(9) }), request("r2", "ses_a", "m2", { title: "Add pricing table", createdAt: T(8) })],
+    jobs: [
+      { id: "j1", title: "Weekly asset cleanup", childSessionID: "ses_j1", parentSessionID: "ses_a", status: "done", createdAt: T(9.5), finishedAt: T(9.4) },
+      { id: "j2", title: "Weekly asset cleanup, second pass", childSessionID: "ses_j2", parentSessionID: "ses_a", status: "done", createdAt: T(9.4), finishedAt: T(9.3) },
+    ],
+  });
+  try {
+    const id = (await w.run()).run.runId;
+    const p = w.unit(id, "ses_a");
+    const launch = p.topics.find((t) => t.kind === "launch");
+    assert.equal(launch.title, "Weekly asset cleanup", "no request names it: the work's title does");
+    assert.deepEqual(launch.work.map((x) => x.sessionId).sort(), ["ses_j1", "ses_j2"], "both runs of one message sit under its one topic");
+    assert.deepEqual(launch.members.map((m) => m.messageId), ["m0"]);
+    assert.deepEqual(p.unattached, []);
+    assert.equal(p.plainChat.includes("m0"), false);
+    assert.equal(w.unit(id, "ses_j1").topicId, launch.id);
+  } finally {
+    w.done();
+  }
+});

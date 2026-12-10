@@ -75,7 +75,7 @@ function attachChild(child, ctx) {
   }
   if (!before) return { topic: null, reason: "no message of a person before it started" };
   const t = ctx.topicOfMessage.get(before.id);
-  return t ? { topic: t, via: "parent+time", messageId: before.id } : { topic: null, reason: "launched from a message that is plain chat" };
+  return t ? { topic: t, via: "parent+time", messageId: before.id } : { topic: null, reason: "launched from a message that is plain chat", messageId: before.id };
 }
 
 const OUTCOME_OF = { failed: "failed", stopped: "stopped" };
@@ -199,8 +199,28 @@ export function assembleChatPlan({ unit, prep, model, fallback, perGroupProject 
   const wholeTopic = planTopics.find((t) => t.kind === "whole");
   if (wholeTopic) for (const h of people) topicObjOfMessage.set(h.id, wholeTopic);
   const ctx = { requests: [...rById.values()], people, topicOfMessage: topicObjOfMessage };
-  for (const c of children) {
-    const r = attachChild(c, ctx);
+  const placed = children.map((c) => ({ c, r: attachChild(c, ctx) }));
+  // A message that launched work is not plain chat: the work is what makes it worth keeping (the same floor the live box applies when it hands a task over).
+  // Each such message becomes a topic of its own, titled by its request, else by the work it launched, else by its own first sentence.
+  const launchers = new Map();
+  for (const { c, r } of placed) if (!r.topic && r.messageId && byId.has(r.messageId)) launchers.set(r.messageId, [...(launchers.get(r.messageId) ?? []), c]);
+  for (const [messageId, works] of launchers) {
+    const m = byId.get(messageId);
+    const t = chooseTitle([...requestsOf(new Set([messageId])).map((q) => ({ text: q.title, source: "request" })), ...works.map((w) => ({ text: w.title, source: "migration" }))], m.text);
+    const id = topicIdOf(unit.project, unit.root, messageId);
+    const obj = {
+      id, title: t.title, titleSource: t.source, project: unit.project, kind: "launch", firstMessageId: messageId, startedAt: m.at, lastMessageAt: m.at, humanMessages: 1, backgroundMessages: 0,
+      requestIds: requestsOf(new Set([messageId])).map((q) => q.id), members: [{ sessionId: m.sessionId, messageId, at: m.at }], whereItStood: clip(firstParagraph(m.answer), WHERE_MAX), conclusion: null,
+      lastAnswer: clip(m.answer, 240), work: [], status: "open", doneKind: null, doneAt: null, outcomeSeenAt: null,
+    };
+    planTopics.push(obj);
+    byTopic.set(id, obj);
+    topicOfMessage.set(messageId, id);
+    topicObjOfMessage.set(messageId, obj);
+  }
+  planTopics.sort((a, b) => a.startedAt - b.startedAt || (a.firstMessageId < b.firstMessageId ? -1 : 1));
+  for (const { c, r: first } of placed) {
+    const r = first.topic ? first : attachChild(c, ctx);
     if (r.topic) r.topic.work.push({ sessionId: c.sessionId, jobId: c.jobId ?? null, kind: c.kind, status: c.status, endedAt: c.endedAt ?? null, blocked: c.blocked === true, via: r.via, messageId: r.messageId });
     else unattached.push({ sessionId: c.sessionId, jobId: c.jobId ?? null, reason: r.reason });
   }
