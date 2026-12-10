@@ -1,0 +1,184 @@
+# delegate tool and the background-job engine
+
+Read this on demand: delegate.mjs, background jobs, job cap, worktrees, Fleet task rows. Moved out of the root AGENTS.md with the text unchanged.
+
+## Background delegation — MantaUI-native AI tool (`src/server/delegate.mjs`)
+
+The sixth **MantaUI-native opencode tool**: the remote AI can kick off a
+long-running task in a BACKGROUND opencode session (its own git worktree +
+chat-mode tmux window) so the main conversation is NOT blocked, and the
+result is delivered back as a separate later message when the job finishes.
+Same "MantaUI tools" pattern as schedule/serve-page/peers/notify/secrets
+(`docs/manta-tools-scheduler.md`). Key facts:
+
+**TERMINOLOGY — "subagent" means three different things, and conflating them
+sends you to the wrong half of the codebase.** All three are colloquially "a
+subagent"; only the third one is this section.
+
+| Term | Started by | Surface | Owns |
+|---|---|---|---|
+| **inline subagent** | the `task` tool (foreground) | the TRANSCRIPT — collapsed card, expand for the child's turns (see "Subagent rendering") | nothing: no tmux window, no worktree, no branch, and **no sidebar row, ever** |
+| **backgrounded subagent** | the `task` tool with `background: true` | a nested SIDEBAR ROW under the session that started it | its own opencode session + tmux window, but **no worktree** |
+| **background job**, a.k.a. **delegated subagent** | the `delegate` tool | a nested SIDEBAR ROW under the session that started it | its own opencode session, tmux window, git worktree + branch |
+
+All three coexist deliberately (the model picks per task) and nothing about
+one implies the other. So "delegated subagents don't show in the rail" is a
+bug report about THIS section, while "inline subagents don't show in the
+rail" is very likely someone looking at `task` children run in the
+foreground, which are working as designed — they never get a row. A
+backgrounded subagent and a background job DO both get a rail row now; the
+difference between those two is the worktree. When writing user-facing copy
+prefer **"background job"** for the `delegate` kind — the rail row, branch
+and worktree all belong to it.
+
+- **OpenCode tool** — the installed V2 plugin and standalone V1 registrar
+  share the implementation (`docs/opencode-tools/INSTALL.md`). Five tools:
+  `delegate`, `delegate_list`, `delegate_send`, `delegate_stop`, `delegate_extend`.
+  Guidance comes from `docs/opencode-tools/GUIDANCE.md`.
+- **Thin registrar** — `fetch`es manta-server (no SSH hop). `delegate` POSTs
+  `/api/delegate {prompt, model?, sessionID, directory}` → `{ok, id, job}`;
+  `delegate_list` GETs `/api/delegate?sessionID=`; `delegate_stop` POSTs
+  `/api/delegate/:id/stop`; `delegate_send` POSTs
+  `/api/delegate/:id/send {prompt, sessionID}` and returns the server's error
+  text (not a throw) on a refusal. `execute` returns promptly; the engine owns
+  the lifecycle.
+- **One run = one record; `delegate_send` starts another round.** A record is
+  never brought back from a terminal state. `delegate_send` (only for the
+  caller's own finished, Manta-owned job) appends a NEW record on the same
+  child session, worktree and branch (`attempt` + 1, `continues` → the old id)
+  and marks the old one `supersededBy`; superseded records are hidden from
+  `delegate_list`, the background cards and the sidebar, so a late settle of an
+  old run can never touch the new one. Per-session resource lock guards every
+  window/worktree side effect for a session.
+- **Active-session reconciler.** The 15s reconciler adopts only background
+  `task` children, as window-less `origin:"subagent"` records. API-driven
+  sessions are rows derived by `sessionStatus`, not new observed records.
+  Existing observed records still settle (including lost runs and inherited
+  worktrees); `completionOwner:"opencode"` means no Manta result, cap, timeout
+  or Pause. Adoption reuses an existing stamped window but never creates one
+  or changes its owner. Opening a virtual row materialises a `user` holder;
+  automatic cleanup closes only `job` holders and re-bases retained user
+  holders after worktree removal. Explicit job deletion keeps its semantics.
+- **Three-way mode selection is the model's choice.** `delegate`'s
+  description steers it: use the built-in `task` tool in the foreground when
+  you need the answer before you can continue, or with `background: true`
+  for long independent work that will not edit files; use `delegate` when
+  the work WILL edit files, since it is the only one that gets its own git
+  worktree and branch (see the TERMINOLOGY table above). Every job costs a
+  full extra model session, so the description forbids speculative fan-out
+  and nested jobs.
+- **The "you do NOT have the result yet" return string is load-bearing.**
+  `delegate` returns immediately with the job's name + id and an explicit
+  reminder that the result is NOT available yet and will arrive as a later
+  message — the model must not report or guess the job's findings before
+  then (this is the exact bug Claude Code had to fix). Do not soften it.
+- **Server-owned engine** (`src/server/delegate.mjs`, dependency-injected
+  pure logic + injected I/O, mirrors `capabilities.mjs`). **Every job is
+  `engine:"v2"`** (opencode-v2-next, Stages C1–C2); the old idle/busy-pairing completion path (`sawBusy`,
+  the legacy `finishJob`, legacy pause/resume/stop branches) is gone. `startJob`
+  creates a worktree (an `isolationRequired` failure refuses and never falls
+  back to the repository), registers the record FIRST with a client-minted child
+  session id and result id, then creates a real V2 child under the parent with
+  the preflight ruleset, moves it into its worktree when it was created
+  elsewhere (`POST /api/session/{id}/move`; the child's own reported directory
+  decides; the launch waits for the move's own short execution to end, which
+  must never read as the job finishing), gives it a window (in `targetProject`
+  when the caller names one), and sends its opening prompt. It completes from the child's RAW execution outcome
+  (`settleV2Job`, the same evaluator Stage B's background command runs use —
+  never the lifecycle adapter, which reads an interrupt as success) and reports
+  exactly ONE result to the parent, whatever route it takes to a terminal state
+  (done / failed / stopped / timed out): a V2 `synthetic` (`delivery:"queue"`,
+  persisted `completionMessageId`, retried until delivered) to the parent. A pause
+  interrupts at the next tool boundary and the
+  `interrupted` outcome parks the job (a pause, like a resume, emits nothing);
+  resume makes a fresh child (`attempt++`, same job id, result id and worktree).
+  An uncertain launch is never rolled back AT ONCE, but it is never left unconfirmed either (below, "Launch visibility"). `observeEvent` (the lifecycle
+  stream) only adopts background `task` subagents and finds a pausing job's tool
+  boundary. **Pre-C2 records** (no `engine`) can only be leftovers of an
+  upgrade and are settled once by `reconcileJobsOnBoot` (also run first by every
+  sweep, so the boot call and the sweeper's first tick can overlap): a `running`
+  one becomes `failed: "interrupted by upgrade"`, its child interrupted, and it
+  ends through the normal terminal transition — one result to its parent,
+  worktree cleanup; a `paused` one is upgraded in place to a V2 paused record
+  (minted result id, `executionDirectory`, `launch.model` from its recorded
+  model) and can be resumed on the V2 path; finished ones are inert history.
+- **Cap of ten concurrent `running` jobs** box-wide (`MAX_RUNNING_JOBS`, `delegate.mjs`);
+  an eleventh is refused with a clear error (do not retry). No `queued` state —
+  a job either starts immediately or is refused. There is no fixed 30-minute
+  timeout any more (spec `docs/superpowers/specs/2026-11-14-background-job-liveness-and-progress.md`):
+  a Manta-owned job runs while it works. The 60 s sweep ends it `failed` when it
+  passes its per-segment `ceilingMs` (default 4 h, `delegate.maxDurationMinutes`
+  10–720; `delegate_extend` adds 15–480 min, 12 h
+  at most; `endReason:"time-limit"`) or has made no progress for 15 minutes
+  (`endReason:"stalled"`). Progress is the stream interpreter's activity tap
+  (`streamInterp.onActivity` → `jobLiveness.mjs`, in memory): any text / reasoning
+  / tool record of the job's sessions or its subagents, with a running shell
+  alive until its own timeout + 5 min (or 60 min of silence when it has none).
+  After a restart a job is never judged until the sweep has rebuilt its live
+  picture from opencode (fail open). The end re-checks the LIVE record under
+  `jobsLock` (`finishV2Job`'s `onlyIf`), so an extension can't be overtaken.
+  Terminal jobs retained 7 days or 50 records, whichever bites first; the
+  window + worktree are NEVER removed by the sweeper — only by an explicit delete.
+  **The store is kept SMALL, and read once per change (2026-12-03: a 10.6 MB pretty-printed file, 271 superseded copies, parsed on the main thread
+  until the server answered in seconds).** Retention (`applyRetention`): a superseded record counts toward no cap, only ONE survives per session
+  (the one a rollback hands back) and only while its successor is in the store — a leftover whose successor was pruned goes in the same pass. A
+  finished record whose launch is confirmed is slimmed (`slimJobRecord`): the child's creation `permission` and `launch.text` (read only while a
+  launch is unconfirmed) go at once; once its successor's launch is confirmed it also drops `basePermission` / `projectPatterns` /
+  `autonomyPolicy` / `activity`. **Kept on purpose:** `prompt` and `result` (the round's own text), `launch.messageId` / `continuation` / `model`,
+  and `basePermission` / `projectPatterns` / `autonomyPolicy` on a record nothing supersedes yet — a continuation inherits them and a paused
+  continuation's resume recomputes its rules from them. The file is compact JSON. `compactJobsStore` (`engine.compactStore()`) applies the same
+  rules and removes stale `delegate-jobs.json.tmp-*` files (`removeStaleTempFiles`, jsonStore.mjs) at every boot — idempotent, never throws, a
+  store it can't read or write is left as it was; the 60 s sweep keeps it there. **The first rewrite is preceded by a one-time copy of the original**
+  (`createStoreBackup`, jsonStore.mjs: `delegate-jobs.json.pre-compact-<date>` beside the store, never overwritten by a later start, not made when the
+  disk has less than the file's size + 64 MiB free): no copy → nothing is rewritten, by the boot pass or by the sweep, until one can be made (logged once). Reads: anything that only LOOKS uses the shared frozen snapshot
+  (`loadJobsShared`; `loadRecordsStrict` / `jobSessionState` via `loadJobsStrictShared`, which still throws for an unreadable store); a writer keeps
+  its own fresh `loadJobs` / `admitLoader`. `observeEvent` decides from the event and the live index (`liveness.jobIdOf`) before any read: only
+  a finished tool of a running job's own session can be a pause boundary.
+- **Jobs can't wait on a person.** Every Manta-owned `delegate` child is
+  created with a trailing `question` deny (`normalizeJobRuleset`), and the pump
+  rejects any question / permission raised in such a session or below it
+  (`ownsSession`, before trust mode; failures queue for the sweep). A job that
+  needs a decision reports `progress_report` state `blocked` and ends its turn:
+  the result says "needs a decision" (`endedBlocked`).
+- **Progress on the record.** `job.jobProgress` (label, checklist from the
+  job's `todo_write`, reported steps, plan revision + bar, milestones, files,
+  usage) is persisted under `jobsLock`; `listJobs` / `delegate.updated` carry
+  the computed wire `view` (`jobViews.mjs`, `jobProgressView.mjs`; `rev.n`
+  bumps on semantic change, publishes coalesced to 5 s per job). The evidence
+  log `~/.manta/delegate-liveness.jsonl` records every Manta-owned terminal
+  segment for the follow-up routine.
+- **Lost runs.** V2 records no outcome for a turn killed by an opencode restart/crash and never resumes it — the child just leaves the active set, so a job (opencode-owned ones have no timeout) would stay `running` forever. `settleV2Job` (driven by the 60 s sweep and the reconnect reconcile) judges a run lost only when the child was seen not-active with no fresh outcome on ≥ 2 checks spanning `LOST_RUN_GRACE_MS` (90 s), `time.updated` unchanged, no active descendant and no pending permission/question; it then ends through `finishV2Job` (stopRequested → stopped, Manta-owned pauseRequested → paused, else `failed` "the run was cut off — opencode stopped before it finished"). The absence record is in memory (a restart only restarts the grace); a failed read leaves it unchanged; unconfirmed launches and handoff-pending jobs are never judged. Tests: `delegateLostRuns.test.mjs`.
+- **No `peers`-style status/inspect tool here** — background jobs are
+  ordinary sibling sessions, so `peers_inspect` already covers "what is that
+  job doing", and the tool description says so. `delegate_list` is for
+  answering a user's "what's running?" question, not for waiting (do NOT
+  poll).
+- Jobs appear in the session graph's sidebar tree, with or without a window.
+- Nesting is the session graph (`sessionStatus.mjs`) and nothing else: Manta-owned job records, opencode's own `parentID`, and explicit `session_link`s. Nothing is inferred — an API-driven session with none of them is a root, and `session_unlink` records a suppression that makes it a root even if a link existed. `parentSessionID` on a record keeps its job listing/result routing meaning only. Records written before stage (c) may still carry a `displayParentID`; it is ignored and stripped from every wire read.
+- **A task has a plain-language TITLE; `name` is only a slug.** `job.name` names the branch and the tmux window (it is slugified, e.g.
+  `you-are-implementing-pr`) and must never be shown. Every row/card that shows a task (Fleet rows + Ended today + Details, Needs you, the
+  recap, the chat's task cards and result card, the task panel, the sidebar row of a window-less job) reads `displayTitle(job)`
+  (`src/server/jobTitle.mjs`): `job.title` → a routine task's routine name (`Refresh @x`, `Team check-up`) → a task subagent's / command's
+  own name → the first sentence of `request` → a non-slug `name` → the first sentence of the prompt (up to the project brief) → "Untitled
+  task". `delegate:list` rows carry it as `title`. At start `startJobV2` stores `title` + `titleSource`: a caller's own (a handoff's title,
+  a refresh / check-up) is `given`; else the first sentence of the request is stored at once (`fallback`) and one `generateText` call
+  (the `generateTitle` dependency: Summary model, else the asking conversation's own — same writer as auto-rename) replaces it in the
+  background (`generated`), never delaying the launch; a failure or a slug answer keeps the fallback. Do not show `name` anywhere new.
+- **Fleet rows are working SESSIONS, not jobs** (spec `docs/superpowers/specs/2026-11-28-fleet-redesign.md` §5b). `agents:tasks` shapes
+  (`shapeFleetTasks`, `agentsFleetTasks.mjs`) one row per busy top-level session of the sidebar's session tree (`syncState.snapshot().projects[].tree`
+  + `sessionStatus.windowStatusMap()`); a plain subagent beneath a session is never a row, it is in that row's `subs` (title + status, shown in
+  Details), but every running or paused AGENT task (specialist job: a handoff from Manta, an agent-chat task, a routine run) is its OWN `task` row, the
+  agent's, with its own title and line (amended 2026-11-29: folding them into the starting chat made the page read "Manta" for work Dev and the Architect
+  were doing); the starting chat is a row only while its own turn runs (`running`), a `busy` caused only by lifted agent tasks doesn't count. A row's title is the session's own title; its one-liner (`sessionLine.mjs`) is the job card's line for any session: the fresh `progress_report`
+  label, else the in-progress to-do, else the last short assistant line. A job whose session isn't placed in a tree is its own `task` row; with no tree the
+  rows are jobs (older boxes). Ended today groups ended jobs per top-level session. `fleetHints.mjs` turns session status frames and progress reports into
+  the throttled `agentFleet` hint. Rows carry `key`/`kind`/`window` so Open session selects a chat's window; Stop and Resume belong to `task` rows only.
+- Tests: `src/server/delegate.test.mjs` (model routing at spawn, nesting/cap
+  refusal, finishV2Job result assembly, buildJobPrompt/buildCompletionText,
+  sweep retention, stop/delete, approvals), `delegateV2Jobs.test.mjs` (the
+  launch, undo, raw-outcome completion, pause/resume, exactly-one-result for
+  the parent, boot reconcile of pre-C2 records),
+  `delegateV2.test.mjs` (wrapped command runs, adoption), and the live-binary
+  `scripts/opencode-v2/c1-smoke.mjs` — pure/IO-injected logic only, no live
+  HTTP/tmux outside the smoke's sandbox.
+

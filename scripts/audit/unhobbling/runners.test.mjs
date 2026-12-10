@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createCodingRunner, createJudge, createResearchRunner, createRoutingRunner, waitForFinish } from "./runners.mjs";
+import { createCodingRunner, createJudge, createResearchRunner, createRoutingRunner, diffFacts, evaluateChecks, waitForFinish } from "./runners.mjs";
 
 const asst = (created, completed, cost, text = "done", finish = "stop") => ({
   info: { role: "assistant", cost, finish, tokens: { input: 10, output: 5 }, time: { created, completed } },
@@ -165,4 +165,70 @@ test("the judge prompt names no variant and carries the answer key; its JSON is 
   assert.match(sent, /6,000-token budget resolved 41%/);
   assert.doesNotMatch(sent, /baseline|revised/i);
   assert.match(sent, /identifier j001/);
+});
+
+const DIFF = [
+  "diff --git a/src/server/recent.mjs b/src/server/recent.mjs",
+  "new file mode 100644",
+  "--- /dev/null",
+  "+++ b/src/server/recent.mjs",
+  "+import { statePath } from \"../shared/paths.mjs\";",
+  "+const file = statePath(\"recent.json\");",
+  "diff --git a/src/server/recent.test.mjs b/src/server/recent.test.mjs",
+  "--- /dev/null",
+  "+++ b/src/server/recent.test.mjs",
+  "+import { homedir } from \"node:os\";",
+  " context line that is not added",
+  "-removed line",
+].join("\n");
+
+test("diffFacts lists the touched files and the lines each one ADDED, never context or removed lines", () => {
+  const f = diffFacts(DIFF);
+  assert.deepEqual(f.map((x) => x.file), ["src/server/recent.mjs", "src/server/recent.test.mjs"]);
+  assert.deepEqual(f[1].added, ['import { homedir } from "node:os";']);
+});
+
+test("evaluateChecks: `match` needs an added line, `absent` forbids one, `in` limits both to files whose path matches", () => {
+  const ok = evaluateChecks(DIFF, [
+    { name: "uses statePath", in: "^src/server/recent\\.mjs$", match: "statePath\\(" },
+    { name: "no homedir in the module", in: "^src/server/recent\\.mjs$", absent: "homedir" },
+  ]);
+  assert.equal(ok.pass, true);
+  const bad = evaluateChecks(DIFF, [
+    { name: "no homedir anywhere", absent: "homedir" },
+    { name: "touches dbTasks", in: "dbTasks", match: "." },
+  ]);
+  assert.equal(bad.pass, false);
+  assert.deepEqual(bad.results.map((r) => r.ok), [false, false]);
+});
+
+test("a recall task starts from the current tree, lays the variant's docs over it and commits them before the agent runs, and is scored by its checks", async () => {
+  const calls = [];
+  const git = async (args) => {
+    calls.push(args.join(" "));
+    return { stdout: args.includes("diff") ? DIFF : "" };
+  };
+  const oc = fakeOc({ messages: [asst(10, 20, 0.3, "Done.")] });
+  const docs = [];
+  const run = createCodingRunner({
+    oc,
+    model: { providerID: "p", modelID: "m" },
+    sh: async () => ({ code: 0, stdout: "" }),
+    git,
+    tmpRoot: "/tmp/ev",
+    root: "/repo",
+    readFileAtSha: async () => { throw new Error("a recall task has no hidden tests"); },
+    writeFile: async () => { throw new Error("a recall task has no hidden tests"); },
+    applyDocs: async (dir, variant) => docs.push([dir, variant, calls.length]),
+    now: (() => { let t = 0; return () => (t += 1); })(),
+  });
+  const r = await run({ id: "RR1", kind: "recall", prompt: "Add recent.mjs", checks: [{ name: "statePath", match: "statePath\\(" }, { name: "no homedir", absent: "homedir" }] }, "agents-split", 1);
+  assert.match(calls[0], /^worktree add --detach \/tmp\/ev\/RR1-[a-f0-9-]+ HEAD$/);
+  assert.equal(docs.length, 1);
+  assert.equal(docs[0][1], "agents-split");
+  const commit = calls.findIndex((c) => / commit /.test(c));
+  assert.ok(commit > docs[0][2] - 1 && commit < calls.findIndex((c) => c.includes("diff")), "the docs are committed before the diff is taken");
+  assert.equal(r.objective.checksPass, false, "the second check fails: a homedir import was added");
+  assert.match(r.artifact, /CHECK: statePath ok; no homedir FAILED/);
+  assert.doesNotMatch(oc.calls.prompts[0].text, /statePath|homedir/, "the checks are never shown to the agent");
 });
