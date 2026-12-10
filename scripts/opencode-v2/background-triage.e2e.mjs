@@ -119,7 +119,7 @@ try {
     if (msgs.some((m) => m.info.role === "assistant" && m.parts?.some((p) => p.type === "text"))) break;
     await sleep(500);
   }
-  const chatMessages = async (sid = chat.id) => (await oc.listMessages(sid)).map((m) => ({ role: m.info.role, origin: m.info.origin, types: (m.parts ?? []).map((p) => p.type), text: (m.parts ?? []).map((p) => p.text ?? "").join("") }));
+  const chatMessages = async (sid = chat.id) => (await rpc("opencode:messages", sid)).map((m) => ({ role: m.info.role, origin: m.info.origin, types: (m.parts ?? []).map((p) => p.type), text: (m.parts ?? []).map((p) => p.text ?? "").join("") }));
   const before = (await chatMessages()).length;
   const safeItems = () => { try { return itemsOnBox(); } catch (e) { return String(e.message); } };
   const triageSessions = async () => (await oc.listSessions(repo)).filter((s) => s.title === "Background check-in");
