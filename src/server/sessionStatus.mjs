@@ -27,8 +27,7 @@
 import { completionOwnerOf, ownerByDirectory as delegateOwnerByDirectory } from "./delegate.mjs";
 import { isMarkedInternal } from "./internalSessionMarker.mjs";
 import { displayTitle } from "./jobTitle.mjs";
-import { agentOfDirectory } from "./agentConversations.mjs";
-import { sessionRole } from "../shared/sessionRail.mjs";
+import { isAgentHomeDir, sessionRole } from "../shared/sessionRail.mjs";
 
 export { sessionRole };
 
@@ -308,8 +307,9 @@ const boundMap = (m, cap) => {
  *   closes one viewer window (`@manta-owner=view`) whose session has been finished for LINGER_MS; it re-checks the window and
  *   the session under the session's resource lock. Absent → viewer windows are never closed by the box.
  * @param {() => Promise<Iterable<string>>} [d.loadRoutineRunSessions]  the session ids routine runs name (a session's role)
- * @param {() => Promise<Array<{slug: string, homes: string[]}>>} [d.loadAgentHomes]  every specialist agent's home folder spellings, and
- *   the retired agents' (a session in one is an agent conversation, never a chat row)
+ * @param {() => Promise<{roots: string[], leads: string[]}|null>} [d.loadAgentHomes]  the folders that hold agents' homes (`<root>/<slug>/home`:
+ *   the agents folder and the retired ones) and the lead's slug(s): a session in a non-lead home is an agent conversation, never a chat row.
+ *   `null` = not ready yet (asked again on the next pass)
  * @param {(ids: string[]) => Promise<Record<string, {empty: boolean, createdAt: number|null}>>} [d.sessionEmptiness]  which of these
  *   sessions hold no message at all, read in the db worker (never on the main thread)
  * @param {() => number} [d.now]
@@ -352,7 +352,7 @@ export function createSessionStatus(d) {
   let stopped = new Set();
   // ---- the facts a session's role is decided from, besides the job records (loaded in the background) ----
   let routineSessions = new Set();
-  let agentHomes = [];
+  let agentHomes = { roots: [], leads: [] };
   let roleFactsAt = -Infinity;
   let roleFactsLoading = false;
   const emptyInfo = new Map(); // sid -> { empty, createdAt, at }
@@ -1081,7 +1081,7 @@ export function createSessionStatus(d) {
         jobRecord: members.some((m) => graph.rec.allChildren.has(m)),
         parentID,
         routineRun,
-        agentHome: agentOfDirectory(directory, agentHomes) !== null,
+        agentHome: isAgentHomeDir(directory, agentHomes),
       });
       n.live =
         members.some((m) => running.has(m) || asks.has(m)) ||
@@ -1120,9 +1120,9 @@ export function createSessionStatus(d) {
           if (next.size !== routineSessions.size || [...next].some((x) => !routineSessions.has(x))) changed = true;
           routineSessions = next;
         }
-        if (Array.isArray(homes)) {
+        if (homes && Array.isArray(homes.roots)) {
           if (JSON.stringify(homes) !== JSON.stringify(agentHomes)) changed = true;
-          agentHomes = homes;
+          agentHomes = { roots: homes.roots, leads: Array.isArray(homes.leads) ? homes.leads : [] };
         } else if (d.loadAgentHomes) {
           roleFactsAt = -Infinity; // the agents engine is not up yet: ask again on the next pass
         }

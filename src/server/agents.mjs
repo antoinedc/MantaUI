@@ -8430,32 +8430,27 @@ export function createAgentsEngine({
   }
 
   /**
-   * Every folder an agent conversation can run in, for the sidebar's session roles: the home of each valid agent that is not the
-   * lead, and the home of each agent in a retired agents folder (`agents-removed-*` beside the agents folder). A session in one of
-   * them is an agent's conversation, never a chat row.
-   * @returns {Promise<Array<{ slug: string, homes: string[] }>>}
+   * Where agent conversations run, for the sidebar's session roles: the folders that hold the agents' homes (`<root>/<slug>/home`) — the
+   * agents folder (as the box spells it and as the disk resolves it) and each retired `agents-removed-*` folder beside it — and the slugs
+   * of the lead(s), whose own home is where Manta's conversations run and so is NOT an agent's.
+   * @returns {Promise<{ roots: string[], leads: string[] }>}
    */
-  async function agentHomes() {
-    const entries = (await scan()).entries.filter((e) => !e.info.error && e.info.role !== "lead");
-    const live = await Promise.all(entries.map(async (e) => ({ slug: e.slug, homes: await homeSpellings(e) })));
-    const parent = dirname(resolvePath(root));
-    let retiredDirs = [];
+  async function agentHomeRoots() {
+    const entries = (await scan()).entries.filter((e) => !e.info.error);
+    const leads = entries.filter((e) => e.info.role === "lead").map((e) => e.slug);
+    const base = resolvePath(root);
+    const roots = new Set([base]);
     try {
-      retiredDirs = (await fs.readdir(parent, { withFileTypes: true })).filter((e) => e.isDirectory() && e.name.startsWith("agents-removed-")).map((e) => e.name).sort();
+      roots.add(await fs.realpath(base));
+    } catch {
+      /* the agents folder is not there: only its plain spelling */
+    }
+    try {
+      for (const e of await fs.readdir(dirname(base), { withFileTypes: true })) if (e.isDirectory() && e.name.startsWith("agents-removed-")) roots.add(join(dirname(base), e.name));
     } catch {
       /* no retired folders */
     }
-    const retired = [];
-    for (const name of retiredDirs) {
-      let slugs = [];
-      try {
-        slugs = (await fs.readdir(join(parent, name), { withFileTypes: true })).filter((e) => e.isDirectory() && !e.name.startsWith(".")).map((e) => e.name).sort();
-      } catch {
-        continue;
-      }
-      for (const slug of slugs) retired.push({ slug: `${name}/${slug}`, homes: [join(parent, name, slug, "home")] });
-    }
-    return [...live, ...retired];
+    return { roots: [...roots], leads };
   }
 
   /** The agents that have conversations (valid, not the Architect), with every spelling of their home folder. */
@@ -9167,7 +9162,7 @@ export function createAgentsEngine({
     refresh,
     factSheet,
     homeOwnerOf,
-    agentHomes,
+    agentHomeRoots,
     checkup,
     checkupHighlights,
   };

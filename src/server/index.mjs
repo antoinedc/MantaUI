@@ -1542,7 +1542,7 @@ const sessionStatus = createSessionStatus({
   isInternalSession: (sid) => isInternalSession(sid),
   // A row's role (consolidated work, phase 1): routine runs, agent homes and empty conversations are read in the background.
   loadRoutineRunSessions: () => routinesEngine.runSessionIds(),
-  loadAgentHomes: async () => (agentsEngineRef.current ? agentsEngineRef.current.agentHomes() : null), // null = not built yet: asked again on the next pass
+  loadAgentHomes: async () => (agentsEngineRef.current ? agentsEngineRef.current.agentHomeRoots() : null), // null = not built yet: asked again on the next pass
   sessionEmptiness: async (ids) => (await knowledgeRunDbTask("sessionEmptiness", { ids }, { timeoutMs: 8_000 })).results,
 });
 sessionStatusRef.current = sessionStatus;

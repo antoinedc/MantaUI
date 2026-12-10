@@ -1537,7 +1537,7 @@ const byKey = (tree) => Object.fromEntries(flatNodes(tree).map((n) => [n.key, n]
 
 test("tree: every node carries its role and live; a superseded job record, a record-less child, a routine run found by metadata, an agent home (live and retired) and Manta's home are told apart", async () => {
   const projects = [pj("p", [
-    w(0, "chat"), w(1, "supersededJob"), w(2, "orphanChild"), w(3, "routineByMeta"), w(4, "routineByRun"), w(5, "agentConv"), w(6, "retiredConv"), w(7, "mantaHome"), w(8, null),
+    w(0, "chat"), w(1, "supersededJob"), w(2, "orphanChild"), w(3, "routineByMeta"), w(4, "routineByRun"), w(5, "agentConv"), w(6, "retiredConv"), w(7, "mantaHome"), w(8, null), w(9, "deletedAgent"),
   ])];
   const h = treeHarness({
     projects,
@@ -1550,12 +1550,14 @@ test("tree: every node carries its role and live; a superseded job record, a rec
       agentConv: { directory: "/home/u/.manta/agents/dev/home" },
       retiredConv: { directory: "/home/u/.manta/agents-removed-20261128/seo/home" },
       mantaHome: { directory: "/home/u/.manta/agents/manta/home" },
+      // an agent that no longer exists: its conversation still runs in its old home and is still the agent's
+      deletedAgent: { directory: "/home/u/.manta/agents/seo/home" },
     },
     jobRecords: [{ ...delegateRec("old", "supersededJob", "chat", { status: "done" }), supersededBy: "new" }],
     deps: {
       loadRoutineRunSessions: async () => ["routineByRun"],
-      // the lead's home is not in the list: Manta's own conversations are chats
-      loadAgentHomes: async () => [{ slug: "dev", homes: ["/home/u/.manta/agents/dev/home"] }, { slug: "agents-removed-20261128/seo", homes: ["/home/u/.manta/agents-removed-20261128/seo/home"] }],
+      // the lead's home is not an agent's: Manta's own conversations are chats
+      loadAgentHomes: async () => ({ roots: ["/home/u/.manta/agents", "/home/u/.manta/agents-removed-20261128"], leads: ["manta"] }),
     },
   });
   await h.boot();
@@ -1569,6 +1571,7 @@ test("tree: every node carries its role and live; a superseded job record, a rec
   assert.equal(role("agentConv"), "agentConversation");
   assert.equal(role("retiredConv"), "agentConversation");
   assert.equal(role("mantaHome"), "chat");
+  assert.equal(role("deletedAgent"), "agentConversation");
   assert.equal(role("window:p:8"), "terminal");
   assert.ok(nodes.every((n) => typeof n.live === "boolean"), "live is on every node");
 });
@@ -1594,7 +1597,7 @@ test("tree: live = running, waiting on an answer, a live or paused job, or a res
 test("tree: the roles' background facts are read once, then reused; a failed read leaves the rows as chats and says so", async () => {
   const projects = [pj("p", [w(0, "a")])];
   let reads = 0;
-  const h = treeHarness({ projects, sessions: { a: { directory: "/x" } }, deps: { loadRoutineRunSessions: async () => { reads++; throw new Error("store unreadable"); }, loadAgentHomes: async () => [] } });
+  const h = treeHarness({ projects, sessions: { a: { directory: "/x" } }, deps: { loadRoutineRunSessions: async () => { reads++; throw new Error("store unreadable"); }, loadAgentHomes: async () => ({ roots: [], leads: [] }) } });
   const warns = [];
   const warn = console.warn;
   console.warn = (...a) => warns.push(a.join(" "));

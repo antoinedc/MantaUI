@@ -24,6 +24,26 @@ export function sessionRole(f) {
   return "chat";
 }
 
+/**
+ * Is `directory` an agent's home folder: `<root>/<slug>/home` under one of the agents' folders (the live one, and every retired
+ * `agents-removed-*` one), with a slug that is not the lead's? Decided by the PATH, not by whether the agent still exists: a conversation
+ * of an agent that was since retired or deleted still runs in its old home and is still that agent's. A project folder, a subfolder of a
+ * home, and the lead's own home (Manta's conversations are chats) are not.
+ * @param {string|null|undefined} directory
+ * @param {{ roots?: ReadonlyArray<string>, leads?: ReadonlyArray<string> }|null|undefined} where
+ */
+export function isAgentHomeDir(directory, where) {
+  if (typeof directory !== "string" || !directory) return false;
+  const dir = directory.replace(/\/+$/, "");
+  for (const root of where?.roots ?? []) {
+    const base = String(root).replace(/\/+$/, "");
+    if (!base || !dir.startsWith(`${base}/`)) continue;
+    const parts = dir.slice(base.length + 1).split("/");
+    if (parts.length === 2 && parts[1] === "home" && parts[0] !== "" && !(where?.leads ?? []).includes(parts[0])) return true;
+  }
+  return false;
+}
+
 /** Rows of these roles can be roots in the sidebar. A node with no role (an older box) is drawn as before. */
 export function isRootRole(role) {
   return role === undefined || role === null || role === "chat" || role === "terminal";

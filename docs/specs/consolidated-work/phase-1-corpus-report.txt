@@ -1,0 +1,43 @@
+Corpus gate, phase 1 — output of `node scripts/sidebar-roles-report.mjs` on the dev box, read-only (tmux list, copies of the job and routine
+stores, the OpenCode database opened read-only). Role rules are src/shared/sessionRail.mjs, the same ones the box and the desktop use.
+
+How this compares with the 2026-12-10 measurement in the brief (the box moved since; nothing was tuned to get these numbers):
+- Total: about 128 → 56 in the brief; 134 → 56 here (six more windows exist now, all of them work that leaves the sidebar).
+- envie 26 → 2 in the brief; 29 → 2 here ("Envie — recovered chat" and "Envie lead dispatch…"). It has 5 running jobs now instead of 3, shown under
+  "Agent work · 5" on the lead dispatch chat. One more running job (a tracker-started one) hangs under the hidden internal "Tracker" session, which has
+  no row: it is listed below as "no chat to sit under" and the desktop draws it as an "Agent work" line of its own at the project level.
+- Leasebot 13 → 5, or 4 if "Routine · Tenanture cold email" carries routine metadata: it does, so 4 (6 routine runs, 3 jobs gone; its running job
+  is under Agent work).
+- manta-agents 39 → 22 in the brief; 40 → 23 here: the same 7 agent conversations, 7 jobs (the running one, this task's own window, is under Agent work),
+  1 orphan child, 1 routine run and 1 empty chat leave, and there is one more window than on the 10th.
+- The seventh agent conversation (SEO) runs in ~/.manta/agents/seo/home, a folder that no longer exists (the agent was retired). It is an agent
+  conversation by its path, not by the agent still existing (isAgentHomeDir): matching only the homes of agents that exist today finds six.
+- "Live" here is the job records only (a file read cannot see which subagents are running); the box decides it live.
+
+Sidebar rows before → after, per workspace (read-only report, 2026-12-10T17:00:51.338Z)
+
+workspace               before  after  left the sidebar
+----------------------  ------  -----  ----------------
+manta-agents                40     23  7 agentConversation, 7 job, 1 routineRun, 1 empty chat, 1 subagent
+                                       Agent work · 1 under "Understood. I'll title this session and": consolidated-work-phase-1-clean
+envie                       29      2  26 job, 1 subagent
+                                       Agent work · 5 under "Envie lead dispatch – runner review,": dish-names-round-4-prompt-names; reel-moments-founder-tweaks-crea; reel-audio-backend-fetch-via-fra; owner-review-share-sheet-b-ios; sign-off-63-stranded-maps-search
+                                       live, no chat to sit under (1): needs-spec-map-dish-facet-never
+Leasebot                    13      4  6 routineRun, 3 job
+                                       Agent work · 1 under "Stripe bank account connection for rent": pr1-fix-round-migration-log-reda
+manta                       10      4  6 job
+cantina                      9      2  6 job, 1 subagent
+Capo                         6      4  2 subagent
+ronda                        5      1  2 routineRun, 2 job
+                                       Agent work · 1 under "Ronda pricing model strategy": ronda-competitor-pricing-pricing
+                                       live, no chat to sit under (1): needs-tech-check-make-sandbox-us
+vcto                         5      3  2 subagent
+chevigne                     3      3  
+crypto-otc                   3      2  1 subagent
+plugin-builder               3      2  1 routineRun
+azcat                        2      2  
+bannerman-web-plugins        2      0  1 empty chat, 1 routineRun
+misc                         2      2  
+projects_ethernal-main       2      2  
+
+total: 134 rows → 56 rows over 15 workspaces
