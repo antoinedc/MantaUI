@@ -210,7 +210,7 @@ export type AppConfig = {
   // value applies to every session. The request itself is shaped by the manta-claude-max plugin (opencode stamps its cache
   // breakpoints with no ttl, so left alone Anthropic applies 5 minutes — measured on the wire); the context pill's
   // stale-cache prediction follows the same rule per session (src/shared/cacheTtlPolicy.mjs). "1h" is also written into
-  // opencode's own config (providers.mjs syncCacheTtl). `null` (Settings' reset) = never chosen again.
+  // opencode's own config (providers.mjs syncCacheTtl). `null` = never chosen: Settings' "Reset all settings" sends `cacheTtl: null` (the entry's `resetValue`), so a reset restores the per-session default.
   // A stored "5m" from before `cacheTtlChoiceMigrated` was dropped once: the box used to write it by itself.
   cacheTtl?: "5m" | "1h" | null;
   // Internal marker (NOT a Settings entry): set once the box has rewritten a

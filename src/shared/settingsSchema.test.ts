@@ -293,15 +293,30 @@ describe("sectionIsModified", () => {
   });
 });
 
+describe("isModified for the prompt cache TTL", () => {
+  const cacheTtl = ALL.find((e) => e.id === "cacheTtl") as SettingEntry;
+  it("counts null and absent (never chosen) as unmodified", () => {
+    expect(isModified(cacheTtl, null)).toBe(false);
+    expect(isModified(cacheTtl, undefined)).toBe(false);
+  });
+  it("counts a chosen 1 hour as modified", () => {
+    expect(isModified(cacheTtl, "1h")).toBe(true);
+  });
+});
+
 describe("resetAllPayload", () => {
   it("returns every configKey set to its default", () => {
     const payload = resetAllPayload(ALL);
-    expect(payload.cacheTtl).toBe("5m");
     expect(payload.theme).toBe("system");
     expect(payload.groqApiKey).toBe("");
     expect(payload.autoRenameSessions).toBe(false);
     expect(payload.allowAgentPush).toBe(false);
     expect(payload.opencodePort).toBe(14096);
+  });
+
+  it("sends null for the prompt cache TTL, so a reset returns it to never chosen", () => {
+    const payload = resetAllPayload(ALL);
+    expect(payload).toHaveProperty("cacheTtl", null);
   });
 
   it("omits null-configKey entries", () => {

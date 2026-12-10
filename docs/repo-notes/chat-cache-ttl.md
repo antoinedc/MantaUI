@@ -30,8 +30,8 @@ unset state reads "5m", so on every box that had run a desktop the mirror held a
 `migrateCacheTtlChoice` (`src/shared/configMigration.mjs`, once, marker `cacheTtlChoiceMigrated`, run by `local.mjs` getConfig) therefore DROPS a stored "5m"
 and keeps a stored "1h"; `config:get` no longer writes "5m" for an absent mirror; a fresh config carries the marker. A deliberate "5m" picked after the migration
 sticks. Cost: an explicit "5m" chosen before the migration is read as never chosen. The Settings control shows neither option selected while nothing is chosen
-(store `cacheTtl: null`); the sidebar's age tint reads that as 1 hour. `config:update {cacheTtl: null}` returns to never chosen (opencode's key removed).
-Not changed: the iOS client (it still shows the default "5m" option and tints ages at 5 minutes) and the usage-resume view (reads the stored value, 5 minutes when absent).
+(store `cacheTtl: null`); the sidebar's age tint reads that as 1 hour. `config:update {cacheTtl: null}` returns to never chosen (opencode's key removed), and desktop Settings → "Reset all settings" sends exactly that (the entry's `resetValue: null` in `settingsSchema.ts`; the Modified dot treats null/absent as unmodified).
+Not changed: the iOS client (its generated schema carries no `resetValue`, so its Reset all still writes the default "5m", an explicit choice; it shows the "5m" option and tints ages at 5 minutes) and the usage-resume view (reads the stored value, 5 minutes when absent).
 
 <!-- from "## Chat-mode windows" -->
 

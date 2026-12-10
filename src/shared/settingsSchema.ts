@@ -86,6 +86,9 @@ export type SettingEntry = {
   platform: SettingPlatform;
   /** Default value (the "unmodified" baseline for the Modified dot + Reset). */
   default: unknown;
+  /** What "Reset all" writes for this entry, when that is not `default`. A `null` means "never chosen": the box then applies its own
+   *  per-session default. Null or absent counts as unmodified. Not carried into the generated Swift schema (iOS still resets to `default`). */
+  resetValue?: unknown;
   /** For `segmented`: the ordered option list. */
   options?: { value: string; label: string }[];
   /** For `password`/credentials: commit on blur, not per keystroke. */
@@ -276,6 +279,7 @@ export const SETTINGS: SettingEntry[] = [
     configKey: "cacheTtl",
     platform: "both",
     default: "5m",
+    resetValue: null,
     group: "Requests",
     options: [
       { value: "5m", label: "5 minutes" },
@@ -597,6 +601,7 @@ export function searchSettings(
 
 /** True when the entry's current value differs from its default. */
 export function isModified(entry: SettingEntry, value: unknown): boolean {
+  if (entry.resetValue !== undefined && (value ?? null) === entry.resetValue) return false;
   return value !== entry.default;
 }
 
@@ -613,7 +618,7 @@ export function sectionIsModified(
 }
 
 /** Build the "reset all" payload: every schema entry with a configKey set
- *  back to its default. Entries with configKey null (Mac-local / localStorage)
+ *  back to its default (or its own `resetValue`). Entries with configKey null (Mac-local / localStorage)
  *  are handled by the surface, not here. */
 export function resetAllPayload(
   entries: SettingEntry[],
@@ -621,7 +626,7 @@ export function resetAllPayload(
   const out: Record<string, unknown> = {};
   for (const e of entries) {
     if (e.configKey == null) continue;
-    out[e.configKey] = e.default;
+    out[e.configKey] = e.resetValue !== undefined ? e.resetValue : e.default;
   }
   return out;
 }
