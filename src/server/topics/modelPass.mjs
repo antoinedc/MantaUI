@@ -1,6 +1,6 @@
 // modelPass.mjs — the bounded model pass of the sorting plan (consolidated work, spec §7.6 and the stage-2 brief §D). It reads one conversation's
 // human messages and the candidate groups the records gave, and answers which messages belong together. Everything it may spend is capped HERE, in
-// code (a change to the prompt below is a change to what a plan says: bump PLANNER_VERSION in unitPlan.mjs with it): the caps are exported constants, enforced before a call is made, and a unit that would not fit takes the deterministic result instead.
+// code (a long title or sentence is cut to its limit rather than refused: a model counts characters badly; the shape and the number of topics are what is validated) (a change to the prompt below is a change to what a plan says: bump PLANNER_VERSION in unitPlan.mjs with it): the caps are exported constants, enforced before a call is made, and a unit that would not fit takes the deterministic result instead.
 //
 // The writer is the Summary model through the hidden-session one-shot (`generateTextStrict`); the box's background-work setting is asked first
 // (batch work). The writer has no output-length setting, so the 2,000-token output limit is checked on the answer: a longer one is refused and
@@ -44,10 +44,10 @@ const validateAnswer = ajv.compile({
         additionalProperties: false,
         required: ["title", "messageIds"],
         properties: {
-          title: { type: "string", minLength: 1, maxLength: TITLE_MAX },
+          title: { type: "string", minLength: 1 },
           messageIds: { type: "array", minItems: 1, maxItems: MODEL_CAPS.messagesPerCall, items: { type: "string", maxLength: 12 } },
-          whereItStood: { type: "string", maxLength: FIELD_MAX },
-          conclusionOrNull: { type: ["string", "null"], maxLength: FIELD_MAX },
+          whereItStood: { type: "string" },
+          conclusionOrNull: { type: ["string", "null"] },
         },
       },
     },
@@ -112,7 +112,7 @@ export function resolveAnswer(answer, window) {
         messageIds.push(id);
       }
     }
-    if (messageIds.length) topics.push({ title: clipTitle(t.title, TITLE_MAX), messageIds, whereItStood: t.whereItStood ?? "", conclusion: t.conclusionOrNull ?? null });
+    if (messageIds.length) topics.push({ title: clipTitle(t.title, TITLE_MAX), messageIds, whereItStood: clipTitle(t.whereItStood ?? "", FIELD_MAX), conclusion: t.conclusionOrNull ? clipTitle(t.conclusionOrNull, FIELD_MAX) : null });
   }
   const plainChat = [];
   for (const n of answer.plainChat) {

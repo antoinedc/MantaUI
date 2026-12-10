@@ -46,11 +46,13 @@ test("an answer is validated: fenced JSON passes; extra keys, too many topics, a
   assert.equal(parseAnswer("Sure! Here you go"), null);
   assert.ok(parseAnswer(`Here is the sorting: ${ok([topic("A", ["m1"])])} Hope that helps.`), "a sentence around the JSON is tolerated");
   const why = {};
-  assert.equal(parseAnswer(ok([topic("x".repeat(81), ["m1"])]), why), null);
-  assert.match(why.reason, /maxLength|must NOT have more than 80/);
+  assert.equal(parseAnswer(ok(Array.from({ length: 13 }, (_, i) => topic(`T${i}`, ["m1"]))), why), null);
+  assert.match(why.reason, /topics must NOT have more than 12 items/);
+  const cut = resolveAnswer(parseAnswer(ok([{ title: "word ".repeat(40), messageIds: ["m1"], whereItStood: "y".repeat(900), conclusionOrNull: "z".repeat(900) }])), msgs(1));
+  assert.ok(cut.topics[0].title.length <= 80 && cut.topics[0].whereItStood.length <= 400 && cut.topics[0].conclusion.length <= 400, "every field ends within its limit");
   assert.equal(parseAnswer(JSON.stringify({ topics: [], plainChat: [], extra: 1 })), null);
   assert.equal(parseAnswer(ok(Array.from({ length: 13 }, (_, i) => topic(`T${i}`, ["m1"])))), null, "at most 12 topics");
-  assert.equal(parseAnswer(ok([topic("x".repeat(81), ["m1"])])), null, "title at most 80");
+  assert.ok(parseAnswer(ok([topic("x".repeat(81), ["m1"])])), "a long title is accepted here and cut to 80 when the answer is resolved");
   assert.equal(parseAnswer(ok([{ title: "A", messageIds: [] }])), null, "a topic needs a message");
 });
 
