@@ -2675,7 +2675,6 @@ const readProjectBriefing = async (slug) => {
 // lead brief carries no topic rules and the four topic tools say so.
 const topicsLeadRef = { current: null };
 const agentsEngine = createAgentsEngine({
-  topicsLead: { projectChatOf: async (sid) => (topicsLeadRef.current ? topicsLeadRef.current.projectChatOf(sid) : null) }, // topics lead (phase 3c)
   handoffClusters,
   isUserAuthored: createKnowledgeIsUserAuthored(promptOrigins), // the tracker's "you" caller: this turn answers a message a person typed
   backgroundGate: backgroundBudget, // agent-only work the tracker starts waits when the background budget says no
@@ -2687,6 +2686,7 @@ const agentsEngine = createAgentsEngine({
   trackerStillWanted: (spec) => trackerEngine.stillWanted(spec), // after an approval: is the tracker launch still wanted
   trackerMantaTurn: (messageId) => trackerEngine.mantaTurn(messageId), // a lead's turn that answers the tracker's own question to Manta
   checkupSummaries,
+  topicsLead: { projectChatOf: async (sid) => (topicsLeadRef.current ? topicsLeadRef.current.projectChatOf(sid) : null) }, // topics lead (phase 3c)
   projectOverview: readProjectBriefing,
   requestDelivery: requestDeliveryBridge,
   successorOf: (sid) => handoffEngine.successorOf(sid), // a conversation continued after a handoff is one entry in its agent's list
