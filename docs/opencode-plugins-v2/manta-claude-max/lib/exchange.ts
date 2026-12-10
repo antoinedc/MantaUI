@@ -27,7 +27,15 @@
 import { createHash } from "node:crypto";
 import { LONG_CONTEXT_BETAS, isLongContextError } from "./config.ts";
 import { claudeHeaders, normalizeCacheControlBody, transformBody, withBetaParam } from "./body.ts";
-import { codexHeaders } from "./codex.ts";
+import {
+  CODEX_INSTRUCTIONS_STUB,
+  codexHeaders,
+  decodeBody,
+  encodeBody,
+  rewriteResponsesBody,
+  systemAsDeveloperApplies,
+  systemAsDeveloperRules,
+} from "./codex.ts";
 import { expiresSoon, type CredentialReader, type Provider, type SeatCredentials } from "./creds.ts";
 import { LATE_RESOLVE_BUDGET_MS, RESOLVE_TIMEOUT_MS, type LimitReason, type RequestIds, type Resolved, type SeatResolver } from "./seats.ts";
 import { unprefixResponse } from "./sse.ts";
@@ -79,6 +87,16 @@ export function matchTarget(rawUrl: string, method: string): Provider | null {
   return null;
 }
 
+/** The OpenAI API (API-key) Responses endpoint: not a seat target, only the R2 body rewrite applies. */
+export function isOpenAIResponses(rawUrl: string, method: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    return u.protocol === "https:" && u.hostname === "api.openai.com" && u.pathname === "/v1/responses" && method.toUpperCase() === "POST";
+  } catch {
+    return false;
+  }
+}
+
 interface Identity {
   kind: "seat" | "live";
   seatId: string | null;
@@ -96,8 +114,8 @@ interface Base {
   method: string;
   /** Headers as OpenCode built them (before the identity was applied). */
   incoming: Headers;
-  /** The final body text (already rewritten), or null. */
-  body: string | null;
+  /** The final body (already rewritten), or null. Bytes for Codex: OpenCode sends that body zstd-compressed. */
+  body: string | Uint8Array | null;
   signal: AbortSignal;
   model: string;
   nameMap: Map<string, string>;
@@ -300,7 +318,7 @@ export function createExchange(deps: ExchangeDeps) {
     return new Request(s.url, {
       method: s.method,
       headers: headersFor(s, identity),
-      body: s.body ?? undefined,
+      body: (s.body ?? undefined) as BodyInit | undefined, // bytes for Codex: a Uint8Array is a valid body at runtime
       signal: s.signal,
     });
   }
@@ -335,11 +353,17 @@ export function createExchange(deps: ExchangeDeps) {
     try {
       const req: Request = event.request;
       const provider = matchTarget(req.url, req.method);
-      if (!provider) return;
+      if (!provider) return await systemAsDeveloperForApiKey(event, req);
 
       // R2: a Request body is a one-shot stream. Read it ONCE, from a clone.
       let text: string | null = null;
-      if (req.method !== "GET" && req.method !== "HEAD" && req.body) text = await req.clone().text();
+      // Codex: the body OpenCode built, exactly as it will go out (zstd-compressed), so a replay can never alter it.
+      let wire: Uint8Array | null = null;
+      const hasBody = req.method !== "GET" && req.method !== "HEAD" && !!req.body;
+      if (hasBody && provider === "codex") {
+        wire = new Uint8Array(await req.clone().arrayBuffer());
+        text = await decodeBody(wire, req.headers.get("content-encoding"));
+      } else if (hasBody) text = await req.clone().text();
 
       // Every Anthropic request gets the cache_control fix, whatever happens next:
       // a request with no session, or one we sign for no identity (API-key auth,
@@ -358,9 +382,10 @@ export function createExchange(deps: ExchangeDeps) {
       if (typeof event.sessionID !== "string" || !event.sessionID) return cacheOnly();
 
       let model = typeof event.model?.id === "string" ? event.model.id : "";
-      let body = text;
+      let body: string | Uint8Array | null = provider === "codex" ? wire : text;
       let nameMap = new Map<string, string>();
       let url = req.url;
+      const incoming = new Headers(req.headers);
       if (provider === "claude" && text !== null) {
         const tb = transformBody(text, env);
         if (tb.rewritten) {
@@ -374,6 +399,16 @@ export function createExchange(deps: ExchangeDeps) {
           if (typeof m === "string" && m) model = m;
         } catch {
           /* model unknown — resolve still works without it */
+        }
+      }
+      let developerSystem = false;
+      if (provider === "codex" && text !== null && systemAsDeveloperApplies(model, systemAsDeveloperRules(env))) {
+        const rw = rewriteResponsesBody(text, CODEX_INSTRUCTIONS_STUB);
+        const bytes = rw.changed ? await encodeBody(rw.body, req.headers.get("content-encoding")) : null;
+        if (bytes) {
+          body = bytes;
+          incoming.delete("content-length"); // the body length changed
+          developerSystem = true;
         }
       }
       if (provider === "claude") url = withBetaParam(url);
@@ -397,7 +432,7 @@ export function createExchange(deps: ExchangeDeps) {
         ids,
         url,
         method: req.method,
-        incoming: new Headers(req.headers),
+        incoming,
         body,
         signal: req.signal,
         model,
@@ -411,7 +446,14 @@ export function createExchange(deps: ExchangeDeps) {
         if (decision.closed && provider === "claude") return refuse(event, req, text, base, decision.closed);
         return cacheOnly(); // fail open: send what OpenCode built (cache fix aside)
       }
-      if (provider === "codex" && !identity.creds) return; // live Codex login: untouched
+      if (provider === "codex" && !identity.creds) {
+        // live Codex login: untouched, unless the system prompt was moved (the identity stays OpenCode's own)
+        if (developerSystem) {
+          event.request = build({ ...base, identity } as Sent, identity);
+          log("system_as_developer", { provider, sessionID: event.sessionID, model, via: "live" });
+        }
+        return;
+      }
 
       const s: Sent = { ...base, identity };
       const next = build(s, identity);
@@ -426,11 +468,42 @@ export function createExchange(deps: ExchangeDeps) {
         tokenSha12: identity.creds ? sha12(identity.creds.accessToken) : null,
         model,
         rewritten: provider === "claude" && body !== text,
+        systemAsDeveloper: developerSystem,
       });
     } catch (e) {
       log("http_request_error", { msg: String((e as any)?.message ?? e) });
       stripStoredCredentials(event);
     }
+  }
+
+  /**
+   * R2 for the OpenAI API (an API key, api.openai.com): no seat, no identity — the system prompt moves
+   * into a leading developer message and `instructions` is dropped (the field is optional there). With
+   * an empty allow-list (the default) the request is not even read.
+   */
+  async function systemAsDeveloperForApiKey(event: any, req: Request): Promise<void> {
+    const rules = systemAsDeveloperRules(env);
+    if (!rules.length || !isOpenAIResponses(req.url, req.method) || !req.body) return;
+    if (typeof event.sessionID !== "string" || !event.sessionID) return;
+    const text = await decodeBody(new Uint8Array(await req.clone().arrayBuffer()), req.headers.get("content-encoding"));
+    if (text === null) return;
+    let model = typeof event.model?.id === "string" ? event.model.id : "";
+    try {
+      const m = JSON.parse(text)?.model;
+      if (typeof m === "string" && m) model = m;
+    } catch {
+      return; // not JSON: nothing to move
+    }
+    if (!systemAsDeveloperApplies(model, rules)) return;
+    const rw = rewriteResponsesBody(text, null);
+    if (!rw.changed) return;
+    const encoding = req.headers.get("content-encoding");
+    const bytes = await encodeBody(rw.body, encoding);
+    if (!bytes) return;
+    const headers = new Headers(req.headers);
+    headers.delete("content-length"); // the body length changed
+    event.request = new Request(req.url, { method: req.method, headers, body: bytes as BodyInit, signal: req.signal });
+    log("system_as_developer", { provider: "openai-api", sessionID: event.sessionID, model });
   }
 
   /**

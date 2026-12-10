@@ -3870,6 +3870,25 @@ If a model starts failing this way again, check what the box actually claims
 anything else — and note the number in the error is the plugin's claim, never
 the CLI's real version.
 
+### GPT-6.2+ system prompt as a developer message (Brief R2) — built, OFF until a live check
+
+OpenAI bills top-level `instructions` at the uncached rate on every request from GPT-6.2 on (prompt-caching guide), and OpenCode 2.0.30 puts
+the WHOLE system prompt there (recorded in `scripts/opencode-v2/fixtures/gpt62-bodies.json`). `manta-claude-max` can move that text, verbatim,
+into a leading `developer` message of `input` (`rewriteResponsesBody` in `lib/codex.ts`, called from `lib/exchange.ts`): ChatGPT Codex
+requests (`chatgpt.com/backend-api/codex/`, any identity: seat or live login) keep a short `instructions` (`CODEX_INSTRUCTIONS_STUB`); API-key
+requests to `api.openai.com/v1/responses` lose the field. Other hosts (a proxy `baseURL`), other models and Anthropic requests are never touched.
+
+- **Only models at or above a minimum version, and the list is EMPTY by default** (`DEFAULT_SYSTEM_AS_DEVELOPER`): with it empty the plugin does
+  not even read the body. Rules look like `gpt-6.2` (that version and every later `gpt-N.M`); an id it can't parse is untouched.
+  `MANTA_OPENAI_SYSTEM_AS_DEVELOPER=gpt-6.2` in opencode's environment switches it on for a test box. **Flip the default to `["gpt-6.2"]` only after
+  `scripts/opencode-v2/live-codex-instructions.probe.mjs` shows the Codex endpoint answering 200 to the `stub` body** (it needs a person's go-ahead:
+  it signs three small requests with the box's own ChatGPT login) and `CODEX_INSTRUCTIONS_STUB` is the smallest value it accepts.
+- **Codex bodies are zstd-compressed by OpenCode** (`content-encoding: zstd`, OpenCode 2.0.30 sets it for the ChatGPT login); the plugin decodes and
+  re-encodes with `node:zlib` (present in the Bun runtime, proven by `gpt62-body.e2e.mjs`) and sends the original bytes untouched when it does
+  not rewrite. Before this the seat path re-sent that body as TEXT, which corrupts a compressed body (shown by a unit test with the old behaviour; not observed on a live seat).
+- Proof: `scripts/opencode-v2/gpt62-developer-system.test.mjs` (unit, recorded bodies) and `node scripts/opencode-v2/gpt62-body.e2e.mjs --plugin
+  [--enable gpt-6.2] --codex-model gpt-6.2-sol` (real pinned binary, local recording server; re-record the fixture with `--fixture`). Re-run the e2e on every OpenCode pin bump.
+
 ### Out-of-memory heap snapshot (2026-11-30) — automatic, every box, only when the disk has room
 
 manta-server crashed twice on 2026-11-30 with "JavaScript heap out of memory" and left only a stack trace. V8 can write ONE heap

@@ -1,0 +1,277 @@
+// Brief R2 (docs/specs/token-optimisation.md F3): on GPT-6.2 and later the system prompt is billed uncached
+// every request when it sits in top-level `instructions`; the manta-claude-max plugin moves it, verbatim, into
+// a leading developer message of `input`. Pure logic + the request hook with injected I/O: no OpenCode, no
+// network, no credentials. The bodies are what the pinned OpenCode 2.0.30 really sent
+// (fixtures/gpt62-bodies.json, recorded by gpt62-body.e2e.mjs; the Codex one was zstd-compressed on the wire).
+
+import { after, describe, test } from "node:test";
+import assert from "node:assert/strict";
+import zlib from "node:zlib";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { transpileTree } from "./ts-loader.mjs";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const PLUGIN = join(HERE, "..", "..", "docs", "opencode-plugins-v2", "manta-claude-max");
+const tree = await transpileTree(PLUGIN, {
+  rewrite: (code) => code.replace(/from\s+["']@opencode\/plugin["']/, `from "${pathToFileURL(join(HERE, "v2-plugin-stub.mjs")).href}"`),
+});
+const load = (n) => import(pathToFileURL(join(tree.dir, "lib", `${n}.mjs`)).href);
+const codex = await load("codex");
+const exchange = await load("exchange");
+const creds = await load("creds");
+const scratch = mkdtempSync(join(tmpdir(), "manta-r2-test-"));
+after(async () => {
+  rmSync(scratch, { recursive: true, force: true });
+  await tree.cleanup();
+});
+
+const fixtures = JSON.parse(readFileSync(join(HERE, "fixtures", "gpt62-bodies.json"), "utf8"));
+const CODEX_BODY = fixtures.codex[0].body;
+const API_BODY = fixtures["apikey-default-url"][0].body;
+const CODEX_URL = "https://chatgpt.com/backend-api/codex/responses";
+const API_URL = "https://api.openai.com/v1/responses";
+const HAS_ZSTD = typeof zlib.zstdCompressSync === "function";
+const clone = (o) => JSON.parse(JSON.stringify(o));
+const developerText = (b) => b.input[0].content[0].text;
+
+describe("fixtures are what OpenCode sends", () => {
+  test("the whole system prompt is top-level `instructions`; input starts with the user", () => {
+    for (const b of [CODEX_BODY, API_BODY]) {
+      assert.equal(b.model, "gpt-6.2-sol");
+      assert.ok(b.instructions.length > 5_000);
+      assert.equal(b.input[0].role, "user");
+      assert.ok(b.tools.length > 0);
+    }
+    assert.equal(fixtures.codex[0].contentEncoding, "zstd");
+    assert.equal(fixtures["apikey-default-url"][0].url, API_URL);
+  });
+});
+
+describe("rewriteResponsesBody", () => {
+  test("moves the system text, verbatim, into a leading developer message; the stub stays in `instructions`", () => {
+    const r = codex.rewriteResponsesBody(JSON.stringify(CODEX_BODY), codex.CODEX_INSTRUCTIONS_STUB);
+    assert.equal(r.changed, true);
+    const out = JSON.parse(r.body);
+    assert.deepEqual(out.input[0], { type: "message", role: "developer", content: [{ type: "input_text", text: CODEX_BODY.instructions }] });
+    assert.deepEqual(out.input.slice(1), CODEX_BODY.input);
+    assert.equal(out.instructions, codex.CODEX_INSTRUCTIONS_STUB);
+    // nothing else changed, key order included
+    assert.deepEqual(Object.keys(out), Object.keys(CODEX_BODY));
+    const { input: _i, instructions: _s, ...rest } = out;
+    const { input: _i0, instructions: _s0, ...rest0 } = CODEX_BODY;
+    assert.deepEqual(rest, rest0);
+    assert.deepEqual(out.tools, CODEX_BODY.tools);
+  });
+
+  test("with `leave: null` the field is removed (the OpenAI API does not require it)", () => {
+    const out = JSON.parse(codex.rewriteResponsesBody(JSON.stringify(API_BODY), null).body);
+    assert.equal("instructions" in out, false);
+    assert.equal(developerText(out), API_BODY.instructions);
+  });
+
+  test("idempotent: a rewritten body is left alone", () => {
+    for (const leave of [codex.CODEX_INSTRUCTIONS_STUB, null]) {
+      const once = codex.rewriteResponsesBody(JSON.stringify(CODEX_BODY), leave);
+      const twice = codex.rewriteResponsesBody(once.body, leave);
+      assert.equal(twice.changed, false);
+      assert.equal(twice.body, once.body);
+    }
+  });
+
+  test("a body that already starts with a developer message keeps it, after the system text", () => {
+    const own = { type: "message", role: "developer", content: [{ type: "input_text", text: "already here" }] };
+    const b = { ...clone(CODEX_BODY), input: [own, ...clone(CODEX_BODY.input)] };
+    const out = JSON.parse(codex.rewriteResponsesBody(JSON.stringify(b), codex.CODEX_INSTRUCTIONS_STUB).body);
+    assert.equal(developerText(out), CODEX_BODY.instructions);
+    assert.deepEqual(out.input[1], own);
+    assert.equal(out.input.length, b.input.length + 1);
+  });
+
+  test("byte-identical across the requests of a session: the first input item does not change as the conversation grows", () => {
+    const later = clone(CODEX_BODY);
+    later.input.push({ type: "message", role: "assistant", content: [{ type: "output_text", text: "ok" }] }, { type: "message", role: "user", content: [{ type: "input_text", text: "again" }] });
+    const a = JSON.parse(codex.rewriteResponsesBody(JSON.stringify(CODEX_BODY), codex.CODEX_INSTRUCTIONS_STUB).body);
+    const b = JSON.parse(codex.rewriteResponsesBody(JSON.stringify(later), codex.CODEX_INSTRUCTIONS_STUB).body);
+    assert.equal(JSON.stringify(a.input[0]), JSON.stringify(b.input[0]));
+    assert.equal(a.instructions, b.instructions);
+  });
+
+  test("nothing to move → untouched: no instructions, empty, not JSON, no input array", () => {
+    for (const text of [JSON.stringify({ model: "gpt-6.2-sol", input: [] }), JSON.stringify({ model: "x", input: [], instructions: "  " }), "not json", JSON.stringify({ instructions: "x" }), JSON.stringify([1])]) {
+      const r = codex.rewriteResponsesBody(text, null);
+      assert.equal(r.changed, false);
+      assert.equal(r.body, text);
+    }
+  });
+});
+
+describe("the allow-list", () => {
+  test("is EMPTY by default", () => {
+    assert.deepEqual(codex.DEFAULT_SYSTEM_AS_DEVELOPER, []);
+    assert.deepEqual(codex.systemAsDeveloperRules({}), []);
+    assert.equal(codex.systemAsDeveloperApplies("gpt-6.2-sol", codex.systemAsDeveloperRules({})), false);
+  });
+
+  test("`gpt-6.2` means 6.2 and later; older, unknown and other families never match", () => {
+    const rules = codex.systemAsDeveloperRules({ [codex.SYSTEM_AS_DEVELOPER_ENV]: "gpt-6.2" });
+    const yes = ["gpt-6.2", "gpt-6.2-sol", "gpt-6.2-astra-fast", "gpt-6.3-sol", "gpt-6.10-sol", "gpt-7", "gpt-7.0-sol"];
+    const no = ["gpt-6.1-sol", "gpt-6-sol", "gpt-6", "gpt-5.5", "gpt-4o", "gpt-6.20x", "claude-opus-5-5", "o3", "", "gpt-", "chatgpt-6.2"];
+    for (const m of yes) assert.equal(codex.systemAsDeveloperApplies(m, rules), true, m);
+    for (const m of no) assert.equal(codex.systemAsDeveloperApplies(m, rules), false, m);
+  });
+
+  test("the env value: `gpt-6.2*` and `gpt-6.2+` read as a minimum version, `off` / empty / garbage match nothing", () => {
+    const rules = (v) => codex.systemAsDeveloperRules({ [codex.SYSTEM_AS_DEVELOPER_ENV]: v });
+    assert.deepEqual(rules("gpt-6.2*"), ["gpt-6.2"]);
+    assert.deepEqual(rules("GPT-6.2+, off"), ["gpt-6.2"]);
+    assert.deepEqual(rules(""), []);
+    for (const v of ["off", "banana", "6.2"]) assert.equal(codex.systemAsDeveloperApplies("gpt-6.2-sol", rules(v)), false, v);
+  });
+});
+
+describe("the request hook", () => {
+  const stateRoot = join(scratch, "state");
+  const liveFile = join(scratch, "live.json");
+  writeFileSync(liveFile, JSON.stringify({ claudeAiOauth: { accessToken: "LIVE-TOKEN", expiresAt: Date.now() + 3_600_000 } }));
+  const resolver = (answer) => ({
+    seatFor: async () => ({ ok: true, result: answer }),
+    refresh: async () => null,
+    limit: async () => null,
+    forget() {},
+    remember() {},
+  });
+  const make = (answer, env) =>
+    exchange.createExchange({
+      resolver: resolver(answer ?? { seatId: null, live: true }),
+      credentials: creds.createCredentialReader({ rootDir: () => join(stateRoot, ".manta-secrets", "accounts"), liveFile: () => liveFile }),
+      parentOf: async () => null,
+      send: async () => new Response("{}"),
+      sleep: async () => {},
+      env: { ANTHROPIC_CLI_VERSION: "2.1.300", ...env },
+    });
+  const ON = { [codex.SYSTEM_AS_DEVELOPER_ENV]: "gpt-6.2" };
+  const zstd = (text) => new Uint8Array(zlib.zstdCompressSync(Buffer.from(text)));
+  const unzstd = (bytes) => Buffer.from(zlib.zstdDecompressSync(bytes)).toString("utf8");
+  const codexRequest = (body, { encoding = "zstd", headers = {} } = {}) => {
+    const text = JSON.stringify(body);
+    const bytes = encoding === "zstd" ? zstd(text) : new TextEncoder().encode(text);
+    return new Request(CODEX_URL, {
+      method: "POST",
+      headers: { authorization: "Bearer opencode-own", "content-type": "application/json", ...(encoding === "zstd" ? { "content-encoding": "zstd" } : {}), "content-length": String(bytes.length), ...headers },
+      body: bytes,
+    });
+  };
+  const bodyOf = async (req, encoding = "zstd") => {
+    const bytes = new Uint8Array(await req.clone().arrayBuffer());
+    return JSON.parse(encoding === "zstd" ? unzstd(bytes) : new TextDecoder().decode(bytes));
+  };
+  const apiRequest = (body, url = API_URL) =>
+    new Request(url, { method: "POST", headers: { authorization: "Bearer sk-fake", "content-type": "application/json", "content-length": "1" }, body: JSON.stringify(body) });
+  const run = async (ex, request, extra = {}) => {
+    const event = { request, sessionID: "s1", kind: "primary", model: { id: "gpt-6.2-sol" }, ...extra };
+    await ex.onRequest(event);
+    return event;
+  };
+
+  test("API key: GPT-6.2 → system text in a leading developer message, `instructions` gone, everything else as it was", async () => {
+    const e = await run(make(null, ON), apiRequest(API_BODY));
+    const out = JSON.parse(await e.request.text());
+    assert.equal(developerText(out), API_BODY.instructions);
+    assert.equal("instructions" in out, false);
+    assert.deepEqual(out.input.slice(1), API_BODY.input);
+    assert.deepEqual(out.tools, API_BODY.tools);
+    assert.equal(e.request.url, API_URL);
+    assert.equal(e.request.headers.get("authorization"), "Bearer sk-fake");
+    assert.equal(e.request.headers.get("content-length"), null, "the length changed");
+  });
+
+  test("API key: GPT-6.1, another host, another path, no session and the default (empty) allow-list are untouched", async () => {
+    const ok = make(null, ON);
+    const cases = [
+      [ok, apiRequest({ ...clone(API_BODY), model: "gpt-6.1-sol" }), { model: { id: "gpt-6.1-sol" } }],
+      [ok, apiRequest(API_BODY, "https://openai-proxy.example/v1/responses"), {}],
+      [ok, apiRequest(API_BODY, "https://api.openai.com/v1/chat/completions"), {}],
+      [ok, apiRequest(API_BODY), { sessionID: undefined }],
+      [make(null, {}), apiRequest(API_BODY), {}],
+    ];
+    for (const [ex, request, extra] of cases) {
+      const e = await run(ex, request, extra);
+      assert.equal(e.request, request, "the very same Request object");
+    }
+  });
+
+  test("Codex, live login, GPT-6.2: the body is rewritten and stays zstd; the identity stays OpenCode's own", { skip: !HAS_ZSTD }, async () => {
+    const e = await run(make(null, ON), codexRequest(CODEX_BODY));
+    const out = await bodyOf(e.request);
+    assert.equal(developerText(out), CODEX_BODY.instructions);
+    assert.equal(out.instructions, codex.CODEX_INSTRUCTIONS_STUB);
+    assert.deepEqual(out.input.slice(1), CODEX_BODY.input);
+    assert.deepEqual(out.tools, CODEX_BODY.tools);
+    assert.equal(e.request.headers.get("content-encoding"), "zstd");
+    assert.equal(e.request.headers.get("content-length"), null);
+    assert.equal(e.request.headers.get("authorization"), "Bearer opencode-own");
+    assert.equal(e.request.url, CODEX_URL);
+  });
+
+  test("Codex, an uncompressed body is rewritten uncompressed", async () => {
+    const e = await run(make(null, ON), codexRequest(CODEX_BODY, { encoding: "identity" }));
+    const out = await bodyOf(e.request, "identity");
+    assert.equal(developerText(out), CODEX_BODY.instructions);
+    assert.equal(e.request.headers.get("content-encoding"), null);
+  });
+
+  test("Codex, GPT-6.1 or the default allow-list: the request is not touched at all", { skip: !HAS_ZSTD }, async () => {
+    for (const [ex, body, model] of [
+      [make(null, ON), { ...clone(CODEX_BODY), model: "gpt-6.1-sol" }, "gpt-6.1-sol"],
+      [make(null, {}), CODEX_BODY, "gpt-6.2-sol"],
+    ]) {
+      const request = codexRequest(body);
+      const e = await run(ex, request, { model: { id: model } });
+      assert.equal(e.request, request);
+    }
+  });
+
+  test("Codex, a body that cannot be read (unknown encoding) is left alone", async () => {
+    const request = new Request(CODEX_URL, { method: "POST", headers: { "content-encoding": "br" }, body: new Uint8Array([1, 2, 3]) });
+    const e = await run(make(null, ON), request);
+    assert.equal(e.request, request);
+  });
+
+  test("Codex, a seat: signed as before, and the compressed body reaches the wire byte for byte (rewritten or not)", { skip: !HAS_ZSTD }, async () => {
+    const file = join(stateRoot, ".manta-secrets", "accounts", "codex", "seat-c", "auth.json");
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify({ openai: { type: "oauth", access: "CODEX-TOKEN", accountId: "acct-9", expires: Date.now() + 9e6 } }));
+    const answer = { seatId: "seat-c", live: false, credentialFile: file };
+
+    // not on the allow-list: the original bytes, unchanged (a text round trip would corrupt them)
+    const plain = codexRequest(CODEX_BODY);
+    const original = new Uint8Array(await plain.clone().arrayBuffer());
+    const e1 = await run(make(answer, {}), plain);
+    assert.equal(e1.request.headers.get("authorization"), "Bearer CODEX-TOKEN");
+    assert.deepEqual(new Uint8Array(await e1.request.arrayBuffer()), original);
+
+    // on the allow-list: rewritten AND signed
+    const e2 = await run(make(answer, ON), codexRequest(CODEX_BODY));
+    assert.equal(e2.request.headers.get("authorization"), "Bearer CODEX-TOKEN");
+    assert.equal(e2.request.headers.get("ChatGPT-Account-Id"), "acct-9");
+    assert.equal(developerText(await bodyOf(e2.request)), CODEX_BODY.instructions);
+  });
+
+  test("two requests of one session carry the same first input item, byte for byte", { skip: !HAS_ZSTD }, async () => {
+    const ex = make(null, ON);
+    const later = clone(CODEX_BODY);
+    later.input.push({ type: "message", role: "assistant", content: [{ type: "output_text", text: "ok" }] });
+    const [a, b] = [await run(ex, codexRequest(CODEX_BODY)), await run(ex, codexRequest(later))];
+    assert.equal(JSON.stringify((await bodyOf(a.request)).input[0]), JSON.stringify((await bodyOf(b.request)).input[0]));
+  });
+
+  test("Anthropic requests are never touched by the allow-list", async () => {
+    const body = JSON.stringify({ model: "claude-haiku-5-5", instructions: "x", input: [], system: [{ type: "text", text: "sys" }], messages: [] });
+    const withEnv = await run(make(null, ON), new Request("https://api.anthropic.com/v1/messages", { method: "POST", body }), { model: { id: "claude-haiku-5-5" } });
+    const without = await run(make(null, {}), new Request("https://api.anthropic.com/v1/messages", { method: "POST", body }), { model: { id: "claude-haiku-5-5" } });
+    assert.equal(await withEnv.request.text(), await without.request.text());
+  });
+});
