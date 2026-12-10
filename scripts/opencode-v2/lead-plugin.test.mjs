@@ -244,7 +244,7 @@ describe("R3: the blocks are decided once per reply", () => {
     up = true; // the box is back in the middle of the reply
     assert.deepEqual(await run(lead, evr("ses_r", 1, 1)), [IDENTITY.text], "request 2 must look like request 1");
     assert.deepEqual(await run(lead, evr("ses_r", 1, 2)), [IDENTITY.text]);
-    assert.equal(asks(srv, "/api/agents/lead-brief"), 1, "one ask for the reply");
+    assert.equal(asks(srv, "/api/agents/lead-brief"), 2, "the first request asked twice (one retry); the rest of the reply did not ask");
     assert.deepEqual(await run(lead, evr("ses_r", 2)), [IDENTITY.text, LEAD, NOTE, WORK], "the next reply asks again");
   });
 
@@ -388,6 +388,47 @@ describe("R3: the blocks are decided once per reply", () => {
     lead.onSessionCreated({ sessionID: 7 });
   });
 
+  test("N2: a prefetch that answers with an empty brief is not kept: the first request asks again, so the chat isn't treated as never led", async () => {
+    let body = { text: "" };
+    const { srv, lead } = leadWith(all({ "GET /api/agents/lead-brief": () => ({ body }) }));
+    lead.onSessionCreated({ sessionID: "ses_e" });
+    await sleep(20);
+    body = { text: LEAD }; // the chat turned out to be led by the time the first request arrives
+    assert.deepEqual(await run(lead, evr("ses_e", 1)), [IDENTITY.text, LEAD]);
+    assert.equal(asks(srv, "/api/agents/lead-brief"), 2, "one ask at creation, one at the first request");
+  });
+
+  test("N3: a failed brief ask with nothing to reuse is retried once inside the first request, then held for the reply", async () => {
+    let n = 0;
+    const { srv, lead } = leadWith(all({ "GET /api/agents/lead-brief": () => (++n === 1 ? { status: 503, body: {} } : { body: { text: LEAD } }) }));
+    assert.deepEqual(await run(lead, evr("ses_t", 1)), [IDENTITY.text, LEAD], "the retry's answer is used in this very request");
+    assert.equal(asks(srv, "/api/agents/lead-brief"), 2);
+    assert.deepEqual(await run(lead, evr("ses_t", 1, 1)), [IDENTITY.text, LEAD]);
+    assert.equal(asks(srv, "/api/agents/lead-brief"), 2, "no further ask in the reply");
+
+    // both attempts fail: nothing for the whole reply, exactly two asks; a retry is bounded by the (shorter) retry timeout
+    const down = leadWith(all({ "GET /api/agents/lead-brief": () => ({ status: 503, body: {} }) }));
+    assert.deepEqual(await run(down.lead, evr("ses_d", 1)), [IDENTITY.text]);
+    assert.deepEqual(await run(down.lead, evr("ses_d", 1, 2)), [IDENTITY.text]);
+    assert.equal(asks(down.srv, "/api/agents/lead-brief"), 2);
+
+    const t0 = Date.now();
+    const hang = leadWith(all({ "GET /api/agents/lead-brief": () => sleep(250).then(() => ({ body: { text: LEAD } })) }), { timeoutMs: 40 });
+    assert.deepEqual(await run(hang.lead, evr("ses_h", 1)), [IDENTITY.text]);
+    assert.equal(asks(hang.srv, "/api/agents/lead-brief"), 2);
+    assert.ok(Date.now() - t0 < 400, "worst case: the first ask's timeout plus one short attempt");
+  });
+
+  test("N3: a failed ask that has an earlier brief to reuse is not retried", async () => {
+    let up = true;
+    const { srv, lead } = leadWith(all({ "GET /api/agents/lead-brief": () => (up ? { body: { text: LEAD } } : { status: 503, body: {} }) }));
+    await run(lead, evr("ses_u", 1));
+    lead.onEvent({ type: "session.compacted", data: { sessionID: "ses_u" } });
+    up = false;
+    assert.deepEqual(await run(lead, evr("ses_u", 2)), [IDENTITY.text, LEAD]);
+    assert.equal(asks(srv, "/api/agents/lead-brief"), 2, "one failed ask, no retry: the last text is reused");
+  });
+
   test("a prefetch that finds the chat not led (or can't tell) is never kept as the answer", async () => {
     let body = { text: "", cache: false };
     const { srv, lead } = leadWith(all({ "GET /api/agents/lead-brief": () => ({ body }) }));
@@ -485,14 +526,14 @@ describe("lead brief: fetch, cache, fail open", () => {
 
   test("a 503 caches nothing: the next reply asks again and gets the brief", async () => {
     let n = 0;
-    const { srv, lead } = leadWith({ "GET /api/agents/lead-brief": () => (++n === 1 ? { status: 503, body: { error: "couldn't classify" } } : { body: { text: LEAD } }) });
+    const { srv, lead } = leadWith({ "GET /api/agents/lead-brief": () => (++n <= 2 ? { status: 503, body: { error: "couldn't classify" } } : { body: { text: LEAD } }) });
     const a = reply("ses_a", 1);
     await lead.onContext(a);
     assert.deepEqual(a.system, [IDENTITY]);
     const b = reply("ses_a", 2);
     await lead.onContext(b);
     assert.equal(texts(b.system).at(-1), LEAD);
-    assert.equal(srv.calls.length, 2);
+    assert.equal(srv.calls.length, 3, "two tries at the first reply (one retry), one at the next");
   });
 
   test("a transport error, a bad body, a 500 or a timeout: nothing appended for the reply, nothing cached, never thrown", async () => {
@@ -508,10 +549,11 @@ describe("lead brief: fetch, cache, fail open", () => {
       const e = reply("ses_a", 1);
       await lead.onContext(e);
       assert.deepEqual(e.system, [IDENTITY]);
+      assert.equal(srv.calls.length, 2, "one retry within the first request");
       await lead.onContext(reply("ses_a", 1)); // the same reply: not asked again, still nothing
-      assert.equal(srv.calls.length, 1);
+      assert.equal(srv.calls.length, 2);
       await lead.onContext(reply("ses_a", 2));
-      assert.equal(srv.calls.length, 2, "asked again at the next reply: nothing was cached");
+      assert.equal(srv.calls.length, 4, "asked again at the next reply (with its one retry): nothing was cached");
     }
     const { lead } = leadWith({});
     await lead.onContext({ sessionID: 42, system: "nope" }); // garbage events are ignored

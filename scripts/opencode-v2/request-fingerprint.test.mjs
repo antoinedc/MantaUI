@@ -48,6 +48,7 @@ const make = (over = {}) => {
   const logs = [];
   const f = fp.createFingerprinter({ dir: () => dir, now: () => (t += 10), log: (tag, fields) => logs.push([tag, fields]), ...over });
   const lines = () => {
+    f.flushSync(); // the lines are written after the request has been handed off: work the queue off before reading
     const file = join(dir, fp.FINGERPRINT_FILE);
     return existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
   };
@@ -77,6 +78,7 @@ describe("one line per request, no content", () => {
     const { f, dir, lines } = make();
     f.record(input());
     f.record(input({ incoming: body({ messages: [user(`hello ${PRIVATE_TEXT}`), asst("hi"), user("go on"), asst("more")] }) }));
+    f.flushSync();
     const raw = readFileSync(join(dir, fp.FINGERPRINT_FILE), "utf8");
     for (const leak of [SECRET, "SUPERSECRET", PRIVATE_TEXT, "acquisition", "agent prompt", "lead brief", "runs commands", "Claude Code", "go on"]) {
       assert.equal(raw.includes(leak), false, `leaked: ${leak}`);
@@ -174,11 +176,57 @@ describe("the first section that differs from the session's previous request", (
   });
 });
 
+describe("off the request's path (N1)", () => {
+  const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+  test("record returns before anything is parsed, hashed or written; the line follows once the caller has yielded", async () => {
+    const { f, dir } = make();
+    const file = join(dir, fp.FINGERPRINT_FILE);
+    f.record(input());
+    assert.equal(existsSync(file), false, "nothing is written while the request is still being built");
+    await tick();
+    await tick();
+    assert.equal(existsSync(file), true);
+    assert.equal(readFileSync(file, "utf8").split("\n").filter(Boolean).length, 1);
+  });
+
+  test("a request is not delayed by hashing: record itself does no work on a large body", () => {
+    const calls = [];
+    const { f } = make({ schedule: (fn) => calls.push(fn) });
+    const big = body({ messages: Array.from({ length: 4000 }, (_, i) => user(`m${i} ${"x".repeat(900)}`)) });
+    const started = process.hrtime.bigint();
+    f.record(input({ incoming: big, outgoing: big }));
+    const ms = Number(process.hrtime.bigint() - started) / 1e6;
+    assert.equal(calls.length, 1, "the work is handed to the scheduler, not done in the call");
+    assert.ok(ms < 5, `record took ${ms} ms`);
+  });
+
+  test("the comparison with the session's previous request stays in the order the requests were issued", async () => {
+    const { f, lines } = make();
+    const grown = (n) => body({ messages: [user("a"), ...Array.from({ length: n }, (_, i) => asst(`r${i}`))] });
+    f.record(input({ incoming: grown(1) }));
+    f.record(input({ incoming: grown(2) }));
+    f.record(input({ incoming: body({ tools: [] }) })); // a changed tool list, issued third
+    f.record(input({ sessionID: "ses_other" }));
+    for (let i = 0; i < 6; i++) await tick();
+    const out = lines();
+    assert.deepEqual(out.map((l) => [l.sid, l.diff]), [["ses_1", "start"], ["ses_1", "none"], ["ses_1", "tools"], ["ses_other", "start"]]);
+    assert.deepEqual(out.map((l) => l.t), [1010, 1020, 1030, 1040], "the time is the one of the request, not of the write");
+  });
+
+  test("an unbounded burst does not pile up request bodies: past the cap the oldest are worked off inline, in order", () => {
+    const { f, lines } = make({ schedule: () => {} });
+    for (let i = 0; i < 100; i++) f.record(input({ incoming: body({ messages: [user(`m${i}`)] }) }));
+    assert.ok(lines().length === 100, "every request still leaves its line");
+  });
+});
+
 describe("the bounded file", () => {
   test("it lives under the state dir with a mode that only the user can read, and is rotated at the limit keeping ONE old file", () => {
     const dir = freshDir();
     const f = fp.createFingerprinter({ dir: () => dir, maxBytes: 600, now: () => 1 });
     for (let i = 0; i < 40; i++) f.record(input({ sessionID: `s${i}` }));
+    f.flushSync();
     const names = readdirSync(dir).sort();
     assert.deepEqual(names, [fp.FINGERPRINT_FILE, `${fp.FINGERPRINT_FILE}.1`]);
     assert.ok(statSync(join(dir, fp.FINGERPRINT_FILE)).size <= 600 + 400, "the live file stays near the limit");
@@ -194,6 +242,7 @@ describe("the bounded file", () => {
     writeFileSync(join(dir, fp.FINGERPRINT_FILE), "x".repeat(2000) + "\n");
     const f = fp.createFingerprinter({ dir: () => dir, maxBytes: 1000, now: () => 1 });
     f.record(input());
+    f.flushSync();
     assert.equal(readFileSync(join(dir, `${fp.FINGERPRINT_FILE}.1`), "utf8").length, 2001);
     assert.equal(readFileSync(join(dir, fp.FINGERPRINT_FILE), "utf8").split("\n").filter(Boolean).length, 1);
   });
@@ -210,6 +259,7 @@ describe("the bounded file", () => {
     const f = fp.createFingerprinter({ dir: () => join(notADir, "inside"), log: (tag, fields) => logs.push([tag, fields]) });
     f.record(input());
     f.record(input());
+    f.flushSync();
     assert.equal(logs.length, 1);
     assert.equal(logs[0][0], "fingerprint_error");
     assert.equal(JSON.stringify(logs[0][1]).includes(SECRET), false);

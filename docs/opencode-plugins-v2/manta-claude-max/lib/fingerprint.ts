@@ -11,6 +11,11 @@
 // OpenCode built it (`incoming`: that is where the blocks Manta adds are still separate system blocks; the claude plugin later moves
 // them into the first user message), minus every cache_control (a breakpoint moving with the end of the history is not a change).
 //
+// OFF THE REQUEST'S PATH: `record` only captures what it is handed (the two body strings are immutable, the time is read) and queues it;
+// parsing, hashing and the file append run from `setImmediate`, after the hook has returned (hashing a 4 MB body cost ~64 ms inline on the
+// one thread every session shares). The queue is FIFO and drained one request per turn, so the comparison with the session's previous
+// request is made in the order the requests were issued. `flushSync` drains it at once (tests, shutdown).
+//
 // File: <state home>/.manta/request-fingerprints.jsonl (0600), rotated at ~20 MB to .jsonl.1 (ONE old file, replaced by the next
 // rotation). Never throws: a failure is reported once per distinct message through `log` and the request goes on untouched.
 
@@ -114,7 +119,12 @@ export interface FingerprinterOptions {
   /** How many sessions' previous requests are remembered (least recently used are forgotten). */
   maxSessions?: number;
   log?: (tag: string, fields: Record<string, unknown>) => void;
+  /** Runs the drain after the caller has returned (default: setImmediate). A test seam. */
+  schedule?: (fn: () => void) => void;
 }
+
+/** More queued requests than this (each holds its body strings) are worked off inline instead of growing the queue. */
+const MAX_PENDING = 64;
 
 export function createFingerprinter(opts: FingerprinterOptions = {}) {
   const dir = opts.dir ?? (() => fingerprintDir());
@@ -122,6 +132,9 @@ export function createFingerprinter(opts: FingerprinterOptions = {}) {
   const maxBytes = opts.maxBytes ?? FINGERPRINT_MAX_BYTES;
   const maxSessions = opts.maxSessions ?? MAX_SESSIONS;
   const log = opts.log ?? (() => {});
+  const schedule = opts.schedule ?? ((fn: () => void) => void setImmediate(fn));
+  const pending: { r: FingerprintInput; t: number }[] = [];
+  let scheduled = false;
   const previous = new Map<string, Snapshot>();
   let size: number | null = null; // null = not read yet
   let writes = 0;
@@ -151,8 +164,8 @@ export function createFingerprinter(opts: FingerprinterOptions = {}) {
     size += Buffer.byteLength(line);
   }
 
-  /** Append one line for this request. Never throws. */
-  function record(r: FingerprintInput): void {
+  /** Compare one captured request with the session's previous one and append its line. Never throws. */
+  function processOne(r: FingerprintInput, t: number): void {
     try {
       const a = analyse(r.incoming, r.outgoing);
       const cur: Snapshot = { model: r.model, seat: r.seat, ...a };
@@ -163,7 +176,7 @@ export function createFingerprinter(opts: FingerprinterOptions = {}) {
       if (previous.size > maxSessions) previous.delete(previous.keys().next().value as string);
       const { diff, at } = firstDifference(prev, cur);
       const line = {
-        t: now(),
+        t,
         sid: r.sessionID,
         prov: r.provider === "claude" ? "anthropic" : "openai",
         model: r.model,
@@ -190,5 +203,44 @@ export function createFingerprinter(opts: FingerprinterOptions = {}) {
     }
   }
 
-  return { record };
+  function drainOne(): void {
+    scheduled = false;
+    const job = pending.shift();
+    if (job) processOne(job.r, job.t);
+    if (pending.length && !scheduled) {
+      scheduled = true;
+      schedule(drainOne);
+    }
+  }
+
+  /** Queue one line for this request: nothing is parsed, hashed or written until the caller has returned. Never throws. */
+  function record(r: FingerprintInput): void {
+    try {
+      pending.push({ r, t: now() });
+      while (pending.length > MAX_PENDING) {
+        const old = pending.shift()!;
+        processOne(old.r, old.t);
+      }
+      if (!scheduled) {
+        scheduled = true;
+        schedule(drainOne);
+      }
+    } catch (e) {
+      try {
+        log("fingerprint_error", { msg: String((e as any)?.message ?? e) });
+      } catch {
+        /* logging must never throw */
+      }
+    }
+  }
+
+  /** Work off everything queued now, in order. */
+  function flushSync(): void {
+    while (pending.length) {
+      const job = pending.shift()!;
+      processOne(job.r, job.t);
+    }
+  }
+
+  return { record, flushSync };
 }

@@ -14,13 +14,15 @@
 //   the brief      cached text for the session? use it (byte-stable for the prompt cache).
 //                  else GET /api/agents/lead-brief?sessionID= (timeout 1.5 s), cache the answer — an empty text too.
 //                  a failed ask (503 "couldn't classify", a transport error, a bad body) → the session's LAST brief, byte-identical,
-//                  else nothing, for the whole reply; nothing is cached, the next reply asks again.
+//                  else ONE more short ask (≤ 500 ms) within this same first request, else nothing, for the whole reply (the retry
+//                  is the only one: no ask in the middle of a reply); nothing is cached, the next reply asks again.
 //                  an empty answer flagged `cache: false` (not led NOW, but a routine run's chat can become led once the run is over and
 //                  the person writes in it) → nothing for this reply, nothing cached: the next reply asks again. A plain "" is cached.
 //                  a 503 that says the user's autonomy settings couldn't be read (`autonomy: "unreadable"`) → a fixed fallback block
 //                  for the whole reply: Manta must not act on rules it couldn't load (Agents Phase 3 §3). Nothing is cached.
 //                  A settings change reaches a chat on a new chat or after a compaction (the cache is per session).
-//   session.created  → the brief is fetched at once, so the first request already has it (the answer is kept like any other).
+//   session.created  → the brief is fetched at once, so the first request already has it. Only a NON-EMPTY answer is kept: an empty one
+//                  (which the box also gives for "no lead found") is not remembered, so the chat isn't treated as never led.
 //   session.compacted / session.deleted → forget, so the next request refetches (a roster change shows up then). The last
 //                  text is kept through a compaction (it is what a failed ask falls back to) and dropped by a deletion.
 //
@@ -35,6 +37,8 @@ import { append, remember } from "./briefing.ts";
 import { authHeaders, serverUrl } from "./server.ts";
 
 export const LEAD_TIMEOUT_MS = 1500;
+/** The one retry of a failed brief ask (only when the session has no earlier brief to reuse): a short attempt, never longer than the first. */
+export const LEAD_RETRY_TIMEOUT_MS = 500;
 
 /** How many messages the user wrote (a message with a text part; a tool result carries none); null when the event has no messages to count. */
 function userTurns(messages: unknown): number | null {
@@ -79,12 +83,12 @@ export function createLead(deps: LeadDeps) {
   const lastWork = new Map<string, string>();
   let forgets = 0; // bumped by every forget: an answer fetched across one is not cached (it may be stale)
 
-  async function fetchText(sessionID: string): Promise<string | typeof FALLBACK | typeof UNCACHED | null> {
+  async function fetchText(sessionID: string, timeout: number = timeoutMs): Promise<string | typeof FALLBACK | typeof UNCACHED | null> {
     try {
       const res = await deps.fetch(`${deps.base()}/api/agents/lead-brief?${new URLSearchParams({ sessionID })}`, {
         method: "GET",
         headers: deps.headers(),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: AbortSignal.timeout(timeout),
       });
       if (!res.ok) {
         // 503 = the box couldn't classify the chat right now. One that names the autonomy settings
@@ -150,7 +154,9 @@ export function createLead(deps: LeadDeps) {
     if (brief !== undefined) {
       remember(cache, sessionID, brief, MAX_TRACKED); // most recently used
     } else {
-      const got = await askBrief(sessionID);
+      let got = await askBrief(sessionID);
+      // nothing to reuse and the ask failed: one more short attempt now, so a blip at the start of a chat doesn't cost the whole reply
+      if (got === null && !lastBrief.has(sessionID)) got = await fetchText(sessionID, Math.min(timeoutMs, LEAD_RETRY_TIMEOUT_MS));
       // a compaction / deletion that landed while we were asking may have made this answer stale: use it, don't keep it
       const fresh = forgets === before;
       if (got === FALLBACK) return { blocks: [AUTONOMY_FALLBACK], keep: fresh };
@@ -232,8 +238,8 @@ export function createLead(deps: LeadDeps) {
         if (typeof sessionID !== "string" || !sessionID || cache.has(sessionID) || inflight.has(sessionID)) return;
         const before = forgets;
         void askBrief(sessionID).then((got) => {
-          // only a real answer is kept; a failed / "not led yet" / fallback one leaves the first request to ask for itself
-          if (typeof got !== "string" || forgets !== before || cache.has(sessionID)) return;
+          // only a non-empty answer is kept; a failed / empty / "not led yet" / fallback one leaves the first request to ask for itself
+          if (typeof got !== "string" || got === "" || forgets !== before || cache.has(sessionID)) return;
           remember(cache, sessionID, got, MAX_TRACKED);
           remember(lastBrief, sessionID, got, MAX_TRACKED);
         });

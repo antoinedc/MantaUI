@@ -12,15 +12,18 @@
 //                      reset on the first request after the compaction hook ran.
 //
 // A start gets its briefing at its first request or not at all: a timeout and a failed fetch both mean "missed for this start" (the next
-// compaction starts afresh), so the block never appears at request N+1 of a reply that request N lacked.
+// compaction starts afresh), so the block never appears at request N+1 of a reply that request N lacked. A FAILED fetch (not a timeout)
+// is tried once more, within that same first request, for at most RETRY_WAIT_MS.
 //
-// Fail-open everywhere: nothing here may delay a request beyond waitMs or break it.
+// Fail-open everywhere: nothing here may delay a request beyond waitMs (+ the one short retry of a failed fetch) or break it.
 // Only the `context` and `compaction` hook kinds are registered, so title / generate
 // requests never see it.
 
 import { authHeaders, serverUrl } from "./server.ts";
 
 export const BRIEFING_WAIT_MS = 1000;
+/** The one retry of a failed first fetch: a short attempt, never longer than the first wait. */
+export const BRIEFING_RETRY_WAIT_MS = 500;
 const REQUEST_TIMEOUT_MS = 5000;
 const RESET_TIMEOUT_MS = 2000;
 const MAX_TRACKED = 500;
@@ -173,7 +176,14 @@ export function createBriefing(deps: BriefingDeps) {
   }
 
   async function run(sessionID: string, assistants: number): Promise<Applied | null> {
-    const got = await raceTimeout(fetchFor(sessionID, assistants), waitMs);
+    let got = await raceTimeout(fetchFor(sessionID, assistants), waitMs);
+    if (got === null) {
+      // the fetch FAILED (not slow): one more short attempt in this same request, then missed for this start
+      got = await raceTimeout(
+        Promise.resolve(deps.directory(sessionID)).then((d) => fetchBriefing(sessionID, d, assistants)),
+        Math.min(waitMs, BRIEFING_RETRY_WAIT_MS),
+      );
+    }
     if (got === TIMEOUT) {
       missed.add(sessionID);
       return null;

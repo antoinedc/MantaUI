@@ -149,8 +149,40 @@ describe("briefing delivery", () => {
     await b.onContext(ev(s2));
     await b.flush();
     assert.deepEqual(s2, [IDENTITY], "request 2 looks like request 1");
-    assert.equal(count(calls, "GET /api/knowledge/briefing"), 1, "not asked again");
+    assert.equal(count(calls, "GET /api/knowledge/briefing"), 2, "the first request tried twice (one retry); the rest of the reply does not ask again");
     assert.equal(count(calls, "POST /api/knowledge/briefing/ack"), 0);
+  });
+
+  test("N3: a failed first fetch is retried once within the same request; a retry that works delivers the briefing, one that fails leaves the start without it", async () => {
+    let n = 0;
+    const ok1 = briefingWith({
+      "GET /api/knowledge/briefing": () => (++n === 1 ? { status: 503, body: {} } : { status: 200, body: { text: BRIEF, token: "t" } }),
+      "POST /api/knowledge/briefing/ack": ok({ ok: true }),
+    });
+    const sys = [IDENTITY];
+    await ok1.b.onContext(ev(sys));
+    await ok1.b.flush();
+    assert.equal(sys[1]?.text, BRIEF, "the retry's answer is used in this very request");
+    assert.equal(count(ok1.calls, "GET /api/knowledge/briefing"), 2);
+
+    const down = briefingWith({ "GET /api/knowledge/briefing": () => ({ status: 503, body: {} }) });
+    for (let i = 0; i < 3; i++) await down.b.onContext(ev([IDENTITY]));
+    assert.equal(count(down.calls, "GET /api/knowledge/briefing"), 2, "one retry, then held for the start");
+  });
+
+  test("N3: a SLOW first fetch (waited out) is not retried, and the retry never waits longer than its own short budget", async () => {
+    const slow = briefingWith({ "GET /api/knowledge/briefing": () => new Promise((r) => setTimeout(() => r({ status: 200, body: { text: BRIEF, token: "t" } }), 300)) });
+    await slow.b.onContext(ev([IDENTITY]));
+    assert.equal(count(slow.calls, "GET /api/knowledge/briefing"), 1, "a timeout is not a failure to retry");
+
+    // fails at once, then the retry hangs: the request is released after waitMs of the retry budget (min(waitMs, 500)), not the fetch's own 5 s
+    let n = 0;
+    const hang = briefingWith({ "GET /api/knowledge/briefing": () => (++n === 1 ? { status: 503, body: {} } : new Promise((r) => setTimeout(() => r({ status: 200, body: { text: BRIEF, token: "t" } }), 300))) }, { waitMs: 60 });
+    const started = Date.now();
+    const sys = [IDENTITY];
+    await hang.b.onContext(ev(sys));
+    assert.ok(Date.now() - started < 400, `waited ${Date.now() - started} ms`);
+    assert.deepEqual(sys, [IDENTITY]);
   });
 
   test("a failure ends with the start: after the compaction completed, the next request asks again", async () => {
@@ -168,7 +200,7 @@ describe("briefing delivery", () => {
     await b.onContext(ev(system));
     await b.flush();
     assert.equal(system[1].text, BRIEF);
-    assert.equal(count(calls, "GET /api/knowledge/briefing"), 2);
+    assert.equal(count(calls, "GET /api/knowledge/briefing"), 3, "two tries for the failed start (one retry), one for the new start");
   });
 
   test("a failed prefetch (session.created) and a transport error count as missed too", async () => {
@@ -176,7 +208,7 @@ describe("briefing delivery", () => {
     f.b.onSessionCreated({ sessionID: "ses_a", location: { directory: "/work/proj" } });
     await f.b.onContext(ev([IDENTITY]));
     await f.b.onContext(ev([IDENTITY]));
-    assert.equal(count(f.calls, "GET /api/knowledge/briefing"), 1);
+    assert.equal(count(f.calls, "GET /api/knowledge/briefing"), 2, "the failed prefetch, then ONE retry at the first request; nothing more");
     const t = createBriefing({ fetch: async () => { throw new Error("ECONNREFUSED"); }, base: () => "http://manta.test", headers: () => ({}), directory: () => "/work/proj", waitMs: 80 });
     const sys = [IDENTITY];
     await t.onContext(ev(sys));
@@ -319,7 +351,7 @@ describe("briefing delivery", () => {
     const f = briefingWith({ "GET /api/knowledge/briefing": () => ({ status, body: {} }) });
     await f.b.onContext(ev([IDENTITY]));
     await f.b.onContext(ev([IDENTITY]));
-    assert.equal(count(f.calls, "GET /api/knowledge/briefing"), 1, "an HTTP failure is a miss for this start: nothing is added to a later request");
+    assert.equal(count(f.calls, "GET /api/knowledge/briefing"), 2, "an HTTP failure is tried twice at the first request, then a miss for this start: nothing is added to a later request");
     status = 200;
   });
 
