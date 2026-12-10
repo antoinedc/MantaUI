@@ -8,7 +8,7 @@ import { ErrorBoundary } from "../ErrorBoundary";
 import { TopicCard } from "./TopicCard";
 import { moveToTopic } from "./actions";
 import { useTopicById } from "./topicsStore";
-import type { TopicExtra } from "./model";
+import type { TopicExtra } from "./focus";
 import "./topics.css";
 
 const earlier = (n: number) => `with the ${n} earlier ${n === 1 ? "message" : "messages"} about it`;

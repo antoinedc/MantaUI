@@ -88,8 +88,6 @@
 .manta-topic-menu {
   margin: 0;
   inset: auto;
-  position-area: block-end span-inline-start;
-  position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
   min-width: 260px;
   max-width: min(360px, 92vw);
   background: var(--card);
@@ -98,6 +96,14 @@
   border-radius: var(--r-md);
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.16);
   padding: 4px;
+}
+/* CSS anchor positioning where the browser has it (the implicit anchor is the ⋯ the menu belongs to); an older Chromium (the desktop
+   ships 126, which predates `position-area`) is placed by MoveMenu from the ⋯'s rectangle instead. */
+@supports (position-area: block-end) {
+  .manta-topic-menu {
+    position-area: block-end span-inline-start;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  }
 }
 .manta-topic-menu > .mh { padding: 6px 8px 4px; font-size: 11.5px; font-weight: 600; color: var(--tx4); }
 .manta-topic-menu button { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: none; padding: 6px 8px; border-radius: var(--r-xs); font-size: 13px; text-align: left; min-height: 28px; color: inherit; cursor: pointer; }

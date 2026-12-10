@@ -107,12 +107,25 @@ export function buildRailGroups(p: Project, isPinned: (windowIndex: number) => b
   /** A chat / terminal row is drawn unless it is an old empty chat; any other row is drawn only while it is open. */
   const drawn = (n: SessionTreeNode) => (isRootRole(n.role) ? !isHiddenEmptyChat(n, now, isOpen(n)) : isOpen(n));
 
+  // Topics (consolidated work, phase 3): in a workspace whose chat is the project chat (`projectChat`), the live work found under the
+  // `topicSource` roots (the old conversations the migration turned into topics) joins that chat's "Agent work · N" line, not the loose
+  // group. A box without the fields, or a workspace without a project chat, is phase 1 exactly.
+  const projectChatRootKey = roots.find((r) => r.projectChat === true || flattenDescendants(r).some((d) => d.projectChat === true))?.key ?? null;
+  const topicSourceWork: SessionTreeNode[] = [];
+
   const groups: RailGroup[] = [];
   let loose: RailGroup | null = null;
   for (const r of all) {
     const pinnedRoot = r.kind === "window" && r.windowIndex != null && isPinned(r.windowIndex);
     const desc = flattenDescendants(r);
     const rootDrawn = drawn(r);
+    if (r.role === "topicSource" && projectChatRootKey !== null && r.key !== projectChatRootKey) {
+      topicSourceWork.push(...(r.live === true ? [r] : []), ...desc.filter((n) => !isRootRole(n.role) && n.live === true));
+      if (!rootDrawn) continue;
+      // the one the founder has open keeps its row; its work is counted in the project chat's line above
+      groups.push({ key: r.key, root: pinnedRoot ? null : r, kids: desc.filter(drawn), agentWork: [] });
+      continue;
+    }
     const kids = desc.filter(drawn);
     const agentWork = desc.filter((n) => !isRootRole(n.role) && n.live === true);
     // Live work started by something that has no row (a non-chat root nobody holds — the box places the tracker's work under the project's
@@ -130,6 +143,20 @@ export function buildRailGroups(p: Project, isPinned: (windowIndex: number) => b
       }
     }
     groups.push({ key: r.key, root: pinnedRoot || !rootDrawn ? null : r, kids, agentWork });
+  }
+  if (topicSourceWork.length > 0) {
+    const home = groups.find((g) => g.key === projectChatRootKey);
+    if (home) {
+      const have = new Set(home.agentWork.map((n) => n.key));
+      home.agentWork = [...home.agentWork, ...topicSourceWork.filter((n) => !have.has(n.key))];
+    } else {
+      // the project chat has no group of its own (nothing to show for it): the work still shows, as the one loose line
+      if (!loose) {
+        loose = { key: LOOSE_WORK_KEY, root: null, kids: [], agentWork: [] };
+        groups.push(loose);
+      }
+      loose.agentWork.push(...topicSourceWork);
+    }
   }
   return groups.filter((g) => g.root !== null || g.kids.length > 0 || g.agentWork.length > 0);
 }
