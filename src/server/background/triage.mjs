@@ -159,7 +159,8 @@ export function createTriageRunner({
   /** The pump feeds every raw opencode event here. */
   function observeRaw(raw) {
     const type = raw?.type;
-    if (typeof type !== "string" || !type.startsWith("session.execution.")) return;
+    // only the three ends of a turn: `session.execution.started` (and any future progress event) must not end the wait
+    if (type !== "session.execution.succeeded" && type !== "session.execution.failed" && type !== "session.execution.interrupted") return;
     const sid = raw.data?.sessionID;
     const queueId = typeof sid === "string" ? bySession.get(sid) : null;
     if (!queueId) return;

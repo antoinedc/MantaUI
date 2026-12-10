@@ -388,3 +388,21 @@ test("a safety poll ends a wait whose event never came", async () => {
     h.cleanup();
   }
 });
+
+test("only the three ends of a turn end the wait: a `started` event (seen on every real turn) does not", async () => {
+  const h = harness({
+    script: async ({ sessionId, engine, end }) => {
+      engine.observeRaw({ type: "session.execution.started", data: { sessionID: sessionId } });
+      await new Promise((r) => setImmediate(r));
+      await engine.decide("quiet", sessionId, { summary: "still reading" });
+      end(sessionId);
+    },
+  });
+  try {
+    await route(h);
+    assert.equal(h.calls.fallback.length, 0, "a started event is not the end of the turn");
+    assert.equal(h.store.readItemsForBox()[0].action, "quiet");
+  } finally {
+    h.cleanup();
+  }
+});

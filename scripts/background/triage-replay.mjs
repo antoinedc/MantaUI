@@ -201,9 +201,20 @@ engine = createBackgroundEngine({
 });
 void engine.start();
 
+// the --turns limit may stop the run early: alternate scheduled and other sources so both are represented
+const order = (() => {
+  const a = corpus.filter((c) => c.origin === "schedule");
+  const b = corpus.filter((c) => c.origin !== "schedule");
+  const out = [];
+  while (a.length || b.length) {
+    if (a.length) out.push(a.shift());
+    if (b.length) out.push(b.shift());
+  }
+  return out;
+})();
 const rows = [];
 let n = 0;
-for (const c of corpus) {
+for (const c of order) {
   if (turns >= MAX_TURNS) {
     say(`(stopped at ${turns} model turns, the --turns limit; ${corpus.length - n} messages not run)`);
     break;
