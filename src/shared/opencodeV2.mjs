@@ -449,6 +449,45 @@ function mapBackgroundResult(m, { sessionID }) {
 }
 
 /**
+ * A box-authored note posted as a synthetic (metadata.source "manta"): a live-card anchor or a short note from Manta (consolidated work,
+ * phase 4a). It is NOT a prompt: no turn, no tokens. Shown as an assistant message with `completed` stamped, like a background result, so
+ * every turn reader reads it as finished. The part carries ids (and a note's text); the card is drawn from `background:live-cards`.
+ * Any other `manta` kind (or one with a missing id) is dropped here.
+ */
+function mapBackgroundPart(m, { sessionID }) {
+  const manta = m.metadata?.manta && typeof m.metadata.manta === "object" ? m.metadata.manta : {};
+  const info = {
+    id: m.id,
+    sessionID,
+    role: "assistant",
+    time: { created: m.time?.created, completed: m.time?.created },
+    background: true,
+  };
+  if (manta.kind === "live-card" && typeof manta.cardId === "string" && manta.cardId) {
+    return { info, parts: [{ id: `${m.id}:card`, messageID: m.id, sessionID, type: "live-card", cardId: manta.cardId }] };
+  }
+  if (manta.kind === "topic-note") {
+    const text = typeof m.text === "string" ? m.text : "";
+    if (!text) return null;
+    return {
+      info,
+      parts: [
+        {
+          id: `${m.id}:note`,
+          messageID: m.id,
+          sessionID,
+          type: "topic-note",
+          topicId: typeof manta.topicId === "string" && manta.topicId ? manta.topicId : null,
+          text,
+          source: typeof manta.source === "string" ? manta.source : "",
+        },
+      ],
+    };
+  }
+  return null;
+}
+
+/**
  * V2 timeline records (CHRONOLOGICAL) → the `{info, parts}[]` shape every
  * client reads (src/shared/types.ts OpencodeMessage). Records that are not
  * conversation (idle, agent/model/location switches, system, skill, shell,
@@ -469,6 +508,9 @@ export function mapTimeline(items, { sessionID, directory } = {}) {
       out.push(mapAssistant(m, { sessionID, parentID: lastUser, directory }));
     } else if (m.type === "synthetic" && m.metadata?.source === "subagent") {
       const mapped = mapBackgroundResult(m, { sessionID });
+      if (mapped) out.push(mapped);
+    } else if (m.type === "synthetic" && m.metadata?.source === "manta") {
+      const mapped = mapBackgroundPart(m, { sessionID });
       if (mapped) out.push(mapped);
     } else if (m.type === "compaction" && m.status === "completed") {
       out.push({

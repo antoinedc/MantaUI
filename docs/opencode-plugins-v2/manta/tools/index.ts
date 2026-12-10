@@ -3,6 +3,7 @@
 
 import type { ToolDef } from "../lib/types.ts";
 import { tools as agents } from "./agents.ts";
+import { tools as background } from "./background.ts";
 import { tools as boxRead } from "./box-read.ts";
 import { tools as delegate } from "./delegate.ts";
 import { tools as forgeRules } from "./forge-rules.ts";
@@ -31,6 +32,7 @@ import { tools as widget } from "./widget.ts";
 
 export const allTools: ToolDef[] = [
   ...agents,
+  ...background,
   ...boxRead,
   ...delegate,
   ...forgeRules,
