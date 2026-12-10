@@ -1,0 +1,174 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createModelPass, estimateTokens, MODEL_CAPS, parseAnswer, resolveAnswer, splitWindows, TOPIC_WORK_TYPE } from "./modelPass.mjs";
+
+const msgs = (n, from = 1) => Array.from({ length: n }, (_, i) => ({ id: `msg_${from + i}`, text: `message ${from + i}`, answer: "ok" }));
+const WRITER = { providerID: "p", modelID: "cheap" };
+
+function rig({ replies, caps, budget, writer = WRITER, day = 0 } = {}) {
+  const calls = [];
+  const added = [];
+  const booked = [];
+  let inFlight = 0;
+  let maxInFlight = 0;
+  let usedToday = day;
+  const queue = [...(replies ?? [])];
+  const pass = createModelPass({
+    resolveWriter: async () => writer,
+    generate: async (a) => {
+      calls.push(a);
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((r) => setTimeout(r, 5));
+      inFlight--;
+      const next = queue.length ? queue.shift() : (a2) => a2;
+      const reply = typeof next === "function" ? next(a) : next;
+      if (reply instanceof Error) throw reply;
+      return reply;
+    },
+    budget: budget === undefined ? { check: async () => ({ ok: true }), record: async (x) => void booked.push(x) } : budget,
+    ledger: { usage: () => ({ calls: usedToday }), add: (d, u) => { usedToday += u.calls; added.push([d, u]); } },
+    caps: { ...MODEL_CAPS, ...caps },
+    now: () => Date.UTC(2026, 11, 10, 12),
+  });
+  return { pass, calls, added, booked, maxInFlight: () => maxInFlight };
+}
+const ok = (topics, plainChat = []) => JSON.stringify({ topics, plainChat });
+const topic = (title, ids) => ({ title, messageIds: ids, whereItStood: "stood", conclusionOrNull: null });
+
+test("the caps are exactly the ones the brief fixes", () => {
+  assert.deepEqual({ ...MODEL_CAPS }, { messagesPerCall: 60, windowsPerUnit: 6, outputTokensPerCall: 2000, callsPerRun: 80, inputTokensPerRun: 500_000, outputTokensPerRun: 100_000, callsPerDay: 100, concurrency: 2, timeoutMs: 90_000, invalidRetries: 1 });
+});
+
+test("an answer is validated: fenced JSON passes; extra keys, too many topics, a bad shape or prose do not", () => {
+  assert.ok(parseAnswer(ok([topic("A", ["m1"])])));
+  assert.ok(parseAnswer(`\`\`\`json\n${ok([topic("A", ["m1"])])}\n\`\`\``));
+  assert.equal(parseAnswer("Sure! Here you go"), null);
+  assert.equal(parseAnswer(JSON.stringify({ topics: [], plainChat: [], extra: 1 })), null);
+  assert.equal(parseAnswer(ok(Array.from({ length: 13 }, (_, i) => topic(`T${i}`, ["m1"])))), null, "at most 12 topics");
+  assert.equal(parseAnswer(ok([topic("x".repeat(81), ["m1"])])), null, "title at most 80");
+  assert.equal(parseAnswer(ok([{ title: "A", messageIds: [] }])), null, "a topic needs a message");
+});
+
+test("ids the input never had are dropped; a message named twice stays in the first topic; an unmentioned message is plain chat", () => {
+  const window = msgs(4);
+  const r = resolveAnswer(JSON.parse(ok([topic("A", ["m1", "m2", "m9"]), topic("B", ["m2", "m3"])], ["m3", "m1"])), window);
+  assert.deepEqual(r.topics.map((t) => [t.title, t.messageIds]), [["A", ["msg_1", "msg_2"]], ["B", ["msg_3"]]]);
+  assert.deepEqual(r.plainChat, ["msg_4"]);
+});
+
+test("a unit is cut into windows of 60 messages; beyond 6 windows the oldest messages are left for the 'earlier' topic", () => {
+  assert.equal(splitWindows(msgs(60)).windows.length, 1);
+  assert.equal(splitWindows(msgs(61)).windows.length, 2);
+  const big = splitWindows(msgs(400));
+  assert.equal(big.windows.length, 6);
+  assert.ok(big.windows.every((w) => w.length === 60));
+  assert.equal(big.earlier.length, 40);
+  assert.equal(big.earlier[0].id, "msg_1");
+  assert.equal(big.windows[0][0].id, "msg_41", "the newest 360 go to the model");
+});
+
+test("with no writer nothing is called, and the reason is given", async () => {
+  const r = rig({ writer: null });
+  const out = await r.pass.runUnit({ title: "t", messages: msgs(5), groups: [] });
+  assert.deepEqual([out.ok, out.reason, r.calls.length], [false, "no writer", 0]);
+});
+
+test("the background-work setting is asked first: a refusal means zero calls", async () => {
+  const asked = [];
+  const r = rig({ budget: { check: async (a) => (asked.push(a), { ok: false, reason: "off" }), record: async () => {} } });
+  const out = await r.pass.runUnit({ title: "t", messages: msgs(5), groups: [] });
+  assert.deepEqual([out.ok, out.reason, r.calls.length], [false, "background budget", 0]);
+  assert.deepEqual(asked, [{ workType: TOPIC_WORK_TYPE, model: WRITER }]);
+});
+
+test("a good answer is returned, every call is booked on the budget and on the day ledger", async () => {
+  const r = rig({ replies: [ok([topic("Login bug", ["m1", "m2"]), topic("Pricing", ["m3"])], ["m4"])] });
+  const out = await r.pass.runUnit({ title: "Envie", messages: msgs(4), groups: [{ requests: ["Fix login"], jobs: ["job one"], branches: ["fix-login"], messageIds: ["msg_1"] }], backgroundCount: 7 });
+  assert.equal(out.ok, true);
+  assert.deepEqual(out.topics.map((t) => [t.title, t.messageIds]), [["Login bug", ["msg_1", "msg_2"]], ["Pricing", ["msg_3"]]]);
+  assert.deepEqual(out.plainChat, ["msg_4"]);
+  assert.equal(out.usage.calls, 1);
+  assert.equal(r.booked.length, 1);
+  assert.equal(r.booked[0].workType, TOPIC_WORK_TYPE);
+  assert.equal(r.booked[0].inLedger, false);
+  assert.equal(r.added[0][0], "2026-12-10");
+  const prompt = r.calls[0].instruction;
+  assert.match(prompt, /Conversation title: Envie/);
+  assert.match(prompt, /requests: Fix login; jobs: job one; branches: fix-login; messages: m1/);
+  assert.match(prompt, /7 other message\(s\)/);
+  assert.deepEqual(r.calls[0].model, WRITER);
+});
+
+test("an invalid answer is asked for once more; a second invalid answer fails the unit and no partial result is returned", async () => {
+  const again = rig({ replies: ["not json", ok([topic("A", ["m1"])])] });
+  const o1 = await again.pass.runUnit({ title: "t", messages: msgs(3), groups: [] });
+  assert.equal(o1.ok, true);
+  assert.equal(again.calls.length, 2);
+  const bad = rig({ replies: ["nope", "still nope"] });
+  const o2 = await bad.pass.runUnit({ title: "t", messages: msgs(3), groups: [] });
+  assert.deepEqual([o2.ok, o2.reason, bad.calls.length], [false, "model failed: invalid answer", 2]);
+  const thrown = rig({ replies: [new Error("seat refused"), new Error("seat refused")] });
+  const o3 = await thrown.pass.runUnit({ title: "t", messages: msgs(3), groups: [] });
+  assert.match(o3.reason, /model failed: seat refused/);
+});
+
+test("an answer longer than 2,000 estimated tokens is refused", async () => {
+  const long = ok([{ title: "A", messageIds: ["m1"], whereItStood: "x".repeat(400) }], []) + " ".repeat(MODEL_CAPS.outputTokensPerCall * 4 + 10);
+  assert.ok(estimateTokens(long) > MODEL_CAPS.outputTokensPerCall);
+  const r = rig({ replies: [long, long] });
+  const out = await r.pass.runUnit({ title: "t", messages: msgs(3), groups: [] });
+  assert.equal(out.ok, false);
+  assert.match(out.reason, /output limit/);
+});
+
+test("a long unit is read in windows of 60, two at a time at most, and the same title in two windows is one topic", async () => {
+  const r = rig({ replies: [ok([topic("Same", ["m1"])]), ok([topic("same", ["m1"]), topic("Other", ["m2"])]), ok([topic("Same", ["m1"])])] });
+  const out = await r.pass.runUnit({ title: "t", messages: msgs(150), groups: [] });
+  assert.equal(out.ok, true);
+  assert.equal(out.windows, 3);
+  assert.equal(r.calls.length, 3);
+  assert.ok(r.maxInFlight() <= 2);
+  assert.deepEqual(out.topics.map((t) => [t.title, t.messageIds.length]).sort(), [["Other", 1], ["Same", 3]]);
+});
+
+test("a unit beyond 6 windows sends the newest 360 messages and hands the older ones back as 'earlier'", async () => {
+  const r = rig({ replies: Array.from({ length: 6 }, () => ok([topic("T", ["m1"])])) });
+  const out = await r.pass.runUnit({ title: "t", messages: msgs(400), groups: [] });
+  assert.equal(r.calls.length, 6);
+  assert.equal(out.earlier.length, 40);
+});
+
+test("a cap that would not hold the whole unit refuses it before any call: calls per run, calls per day, input tokens per run, output tokens per run", async () => {
+  const perRun = rig({ caps: { callsPerRun: 2 } });
+  assert.equal((await perRun.pass.runUnit({ title: "t", messages: msgs(150), groups: [] })).reason, "cost cap: calls per run");
+  assert.equal(perRun.calls.length, 0, "nothing was called for a unit that would be cut off");
+
+  const perDay = rig({ day: 99 });
+  assert.equal((await perDay.pass.runUnit({ title: "t", messages: msgs(70), groups: [] })).reason, "cost cap: calls per day");
+  assert.equal(perDay.calls.length, 0);
+
+  const input = rig({ caps: { inputTokensPerRun: 50 } });
+  assert.equal((await input.pass.runUnit({ title: "t", messages: msgs(10), groups: [] })).reason, "cost cap: input tokens per run");
+
+  const output = rig({ caps: { outputTokensPerRun: 10 }, replies: ["x".repeat(400)] });
+  const first = await output.pass.runUnit({ title: "t", messages: msgs(2), groups: [] });
+  assert.equal(first.ok, false, "the first answer used the output budget up (and was invalid)");
+  const second = await output.pass.runUnit({ title: "t", messages: msgs(2), groups: [] });
+  assert.equal(second.reason, "cost cap: output tokens per run");
+});
+
+test("the calls of one run are counted across units", async () => {
+  const r = rig({ caps: { callsPerRun: 3 }, replies: [ok([topic("A", ["m1"])]), ok([topic("A", ["m1"])]), ok([topic("A", ["m1"])])] });
+  assert.equal((await r.pass.runUnit({ title: "t", messages: msgs(70), groups: [] })).ok, true);
+  assert.equal((await r.pass.runUnit({ title: "t", messages: msgs(10), groups: [] })).ok, true);
+  assert.equal((await r.pass.runUnit({ title: "t", messages: msgs(10), groups: [] })).reason, "cost cap: calls per run");
+  assert.equal(r.pass.usage().calls, 3);
+});
+
+test("a stop request ends the unit without a partial answer", async () => {
+  const ctl = new AbortController();
+  const r = rig({ replies: [() => (ctl.abort(), ok([topic("A", ["m1"])]))] });
+  const out = await r.pass.runUnit({ title: "t", messages: msgs(3), groups: [], signal: ctl.signal });
+  assert.deepEqual([out.ok, out.reason], [false, "stopped"]);
+});

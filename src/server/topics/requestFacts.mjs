@@ -1,0 +1,90 @@
+// requestFacts.mjs — what the sorting plan reads from the request store: the requests of the last 90 days with the facts that group them
+// (code versions, evidence references, attempt inputs, the sessions their work ran in). READ-ONLY: the file is opened read-only with
+// `query_only`, never through the request store itself, so nothing here can write to it, bump its revision or wake its watchers.
+import { DatabaseSync } from "node:sqlite";
+import { existsSync } from "node:fs";
+import { statePath } from "../../shared/paths.mjs";
+
+export const REQUEST_WINDOW_MS = 90 * 24 * 3600_000;
+
+/** The request store's default file. */
+export const requestStorePath = () => statePath("requests", "state.sqlite");
+
+const parseJson = (s, fallback) => {
+  try {
+    return s ? JSON.parse(s) : fallback;
+  } catch {
+    return fallback;
+  }
+};
+
+/**
+ * @param {{ path?: string, now?: number, windowMs?: number }} [o]
+ * @returns {{ requests: import("./grouping.mjs").RequestFacts[], schemaVersion: number|null }}  `requests` is empty when the file does not exist (tracking never ran)
+ */
+export function readRequestFacts({ path = requestStorePath(), now = Date.now(), windowMs = REQUEST_WINDOW_MS } = {}) {
+  if (!existsSync(path)) return { requests: [], schemaVersion: null };
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    db.exec("PRAGMA query_only = 1");
+    const schemaVersion = Number(db.prepare("PRAGMA user_version").get().user_version);
+    const since = now - windowMs;
+    const rows = db
+      .prepare(
+        `SELECT r.id, r.title, r.source_span, r.source_session, r.created_at, r.revision, r.project_slug, l.project AS label_project
+         FROM request r LEFT JOIN request_label l ON l.request_id = r.id WHERE r.created_at >= ? ORDER BY r.created_at, r.id`,
+      )
+      .all(since);
+    const byId = new Map();
+    for (const r of rows) {
+      const span = parseJson(r.source_span, {});
+      const slug = typeof r.label_project === "string" && r.label_project ? r.label_project : r.project_slug;
+      byId.set(r.id, {
+        id: r.id,
+        revision: Number(r.revision),
+        title: String(r.title ?? ""),
+        sourceSession: r.source_session,
+        sourceMessageId: typeof span.userMessageId === "string" ? span.userMessageId : "",
+        createdAt: Number(r.created_at),
+        project: typeof slug === "string" ? slug : null,
+        commits: [],
+        evidence: [],
+        refs: [],
+        inputs: [],
+        childSessions: [],
+      });
+    }
+    const evidenceOwner = new Map();
+    for (const e of db.prepare("SELECT id, request_id, json_extract(data, '$.payload.commitSha') AS sha FROM evidence").all()) {
+      const r = byId.get(e.request_id);
+      if (!r) continue;
+      evidenceOwner.set(e.id, r);
+      r.evidence.push(e.id);
+      if (typeof e.sha === "string" && e.sha && !r.commits.includes(e.sha)) r.commits.push(e.sha);
+    }
+    for (const ref of db.prepare("SELECT evidence_id, referenced_id FROM evidence_ref").all()) {
+      const r = evidenceOwner.get(ref.evidence_id);
+      if (r && !r.refs.includes(ref.referenced_id)) r.refs.push(ref.referenced_id);
+    }
+    for (const a of db.prepare("SELECT request_id, inputs, session_id FROM attempt").all()) {
+      const r = byId.get(a.request_id);
+      if (!r) continue;
+      for (const id of parseJson(a.inputs, [])) if (typeof id === "string" && !r.inputs.includes(id)) r.inputs.push(id);
+      if (a.session_id && !r.childSessions.includes(a.session_id)) r.childSessions.push(a.session_id);
+    }
+    for (const o of db.prepare("SELECT request_id, child_session_id FROM operation WHERE request_id IS NOT NULL AND child_session_id IS NOT NULL").all()) {
+      const r = byId.get(o.request_id);
+      if (r && !r.childSessions.includes(o.child_session_id)) r.childSessions.push(o.child_session_id);
+    }
+    for (const r of byId.values()) {
+      r.commits.sort();
+      r.evidence.sort();
+      r.refs.sort();
+      r.inputs.sort();
+      r.childSessions.sort();
+    }
+    return { requests: [...byId.values()], schemaVersion };
+  } finally {
+    db.close();
+  }
+}

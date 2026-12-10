@@ -1,0 +1,485 @@
+// migration.mjs — the planner that sorts every conversation a person can see into topics, in PLAN mode (consolidated work, spec §7 and the
+// phase-2 brief). It reads facts, makes a plan per unit (one conversation lineage), saves the plans and a report in the topic store, and APPLIES
+// NOTHING: no message is posted, no session, window or record of anyone else's is touched. `applyRun` / `undoRun` exist on the store and are
+// called by tests and the corpus script, not from here.
+//
+// Every I/O is injected (see `createTopicPlanner`); the planner holds no module state.
+import { randomUUID } from "node:crypto";
+import { sessionRole } from "../../shared/sessionRail.mjs";
+import { createBackgroundClassifier, scheduledTexts } from "./background.mjs";
+import { createModelPass, estimateTokens } from "./modelPass.mjs";
+import { buildReport, reportMarkdown } from "./report.mjs";
+import { TopicStoreError } from "./store.mjs";
+import { clipTitle, isPlaceholderTitle } from "./titles.mjs";
+import { assembleChatPlan, contentHashOf, PLANNER_VERSION, prepareChatUnit, sha, unitKeyOf } from "./unitPlan.mjs";
+
+export { PLANNER_VERSION };
+/** Work records and requests older than this are not units (spec §7.2). */
+export const SCOPE_WINDOW_MS = 90 * 24 * 3600_000;
+/** A new full run at most this often, unless the planner version changed. */
+export const REPLAN_EVERY_MS = 24 * 3600_000;
+/** After boot the first plan waits this long (not during startup). */
+export const FIRST_PLAN_DELAY_MS = 2 * 60_000;
+/** One tick of the 60 s sweep works at most this long before it hands over to the next. */
+export const TICK_BUDGET_MS = 40_000;
+/** Reading one unit's messages gives up after this (a unit is then `failed`, retried by the next run, never planned from a part). */
+export const READ_BUDGET_MS = 10_000;
+const TERMINAL = new Set(["done", "failed", "stopped"]);
+const isPseudoProject = (slug) => typeof slug !== "string" || slug === "" || slug.startsWith("box-");
+const jobProjectOf = (j) => (typeof j?.project === "string" ? j.project : j?.project?.slug) || null;
+const countBy = (xs) => xs.reduce((o, x) => ((o[x] = (o[x] ?? 0) + 1), o), {});
+
+/**
+ * @param {object} d  every dependency is injected; none is optional unless marked.
+ * @param {ReturnType<import("./store.mjs").createTopicStore>} d.store
+ * @param {() => number} [d.now]
+ * @param {() => Promise<{ workspace: string, sessionId: string|null, name: string }[]>} d.windows   tmux windows (a window with no session id is a terminal)
+ * @param {() => Promise<object[]>} d.jobs               every delegate record
+ * @param {() => Promise<object[]>} d.routineRuns        every routine run record
+ * @param {() => Promise<object[]>} d.scheduleJobs       the scheduled prompts (`prompt`, optional `preamble`)
+ * @param {() => Promise<{ requests: object[] }>|{ requests: object[] }} d.requestFacts  read-only (requestFacts.mjs)
+ * @param {(a: { ids: string[], scanHomes: boolean }) => Promise<{ sessions: Record<string, object>, homeIds: string[], totals: { sessions: number, topLevel: number } }>} d.sessionFacts  db worker
+ * @param {(ids: string[]) => Promise<{ sessions: Record<string, object[]>, complete: boolean }>} d.messages  db worker, bounded; throws on a timeout
+ * @param {(sid: string) => string[]} d.chainOf  every session of a handoff chain (any order)
+ * @param {(sid: string) => string|null} d.successorOf
+ * @param {(messageId: string) => { origin?: string, sourceRef?: string|null } | null} d.originOf
+ * @param {(directory: string) => Promise<string|null>} d.projectOf  READ-ONLY registry lookup: the project's slug, or null
+ * @param {{ isAgentHome: (dir: string) => boolean, isLeadHome: (dir: string) => boolean }} d.homes
+ * @param {() => { running: Set<string>, asks: Map<string, number> }} d.live
+ * @param {{ resolveWriter: Function, generate: Function, budget?: object|null }} [d.model]  absent → every unit takes the deterministic result
+ * @param {{ get: (key: string) => Promise<object|null>|object|null, put: (key: string, value: object) => Promise<void>|void }} [d.answerCache]
+ * @param {(markdown: string) => Promise<void>|void} [d.writeReport]
+ * @param {(...a: any[]) => void} [d.log]
+ */
+export function createTopicPlanner(d) {
+  const now = d.now ?? Date.now;
+  const log = d.log ?? console.warn;
+  const tickBudgetMs = d.tickBudgetMs ?? TICK_BUDGET_MS;
+  const delayMs = d.delayMs ?? FIRST_PLAN_DELAY_MS;
+  let timer = null;
+  let bootDueAt = null;
+  let inFlight = null;
+  let disabled = false;
+  let ctx = null; // the facts of the run in progress (re-read after a restart)
+  const warned = new Set();
+  const warnOnce = (key, ...a) => {
+    if (warned.has(key)) return;
+    warned.add(key);
+    log(...a);
+  };
+  let abort = new AbortController();
+
+  // ---------- facts ----------
+
+  async function gather(runId) {
+    const t = now();
+    const since = t - SCOPE_WINDOW_MS;
+    const [windows, allJobs, runs, sched, req] = await Promise.all([d.windows(), d.jobs(), d.routineRuns(), d.scheduleJobs(), d.requestFacts()]);
+    const requests = req.requests;
+    const jobs = allJobs.filter((j) => j && typeof j === "object");
+    const jobByChild = new Map();
+    const jobChildren = new Set();
+    for (const j of jobs) {
+      if (!j.childSessionID) continue;
+      jobChildren.add(j.childSessionID);
+      if (!j.supersededBy) jobByChild.set(j.childSessionID, j);
+    }
+    const recentRuns = runs.filter((r) => r?.sessionID && Math.max(r.queuedAt ?? 0, r.startedAt ?? 0) >= since);
+    const routineSessions = new Set(runs.map((r) => r?.sessionID).filter(Boolean));
+    const ids = new Set();
+    for (const w of windows) if (w.sessionId) ids.add(w.sessionId);
+    for (const j of jobs) if (Math.max(j.createdAt ?? 0, j.startedAt ?? 0) >= since) [j.childSessionID, j.parentSessionID].filter(Boolean).forEach((x) => ids.add(x));
+    for (const r of recentRuns) ids.add(r.sessionID);
+    for (const r of requests) [r.sourceSession, ...r.childSessions].filter(Boolean).forEach((x) => ids.add(x));
+    for (const id of [...ids]) for (const m of d.chainOf(id)) ids.add(m);
+    const facts = await d.sessionFacts({ ids: [...ids], scanHomes: true });
+    for (const id of facts.homeIds) for (const m of d.chainOf(id)) ids.add(m);
+    const missing = [...ids].filter((id) => !facts.sessions[id]);
+    if (missing.length) Object.assign(facts.sessions, (await d.sessionFacts({ ids: missing, scanHomes: false })).sessions);
+    const sessions = facts.sessions;
+    const present = [...ids].filter((id) => sessions[id]);
+    const out = { runId, now: t, windows, jobs, jobByChild, jobChildren, routineSessions, routineRuns: runs, requests, sessions, present, totals: facts.totals, scheduled: scheduledTexts(sched) };
+    out.units = await discover(out);
+    return out;
+  }
+
+  /** The session lineage a session belongs to, oldest first, only sessions that exist. */
+  function orderedChain(sid, sessions) {
+    const members = [...new Set([sid, ...d.chainOf(sid)])].filter((m) => sessions[m]);
+    if (members.length <= 1) return members.length ? members : [sid];
+    const succ = new Map(members.map((m) => [m, d.successorOf(m)]));
+    const hasPred = new Set([...succ.values()].filter((v) => v && members.includes(v)));
+    const roots = members.filter((m) => !hasPred.has(m)).sort();
+    const out = [];
+    for (let at = roots[0]; at && members.includes(at) && !out.includes(at); at = succ.get(at)) out.push(at);
+    for (const m of members.sort((a, b) => (sessions[a].createdAt ?? 0) - (sessions[b].createdAt ?? 0))) if (!out.includes(m)) out.push(m);
+    return out;
+  }
+
+  async function discover(c) {
+    const seen = new Set();
+    const units = [];
+    const windowed = new Set(c.windows.map((w) => w.sessionId).filter(Boolean));
+    for (const sid of c.present) {
+      if (seen.has(sid)) continue;
+      const sessions = orderedChain(sid, c.sessions);
+      sessions.forEach((s) => seen.add(s));
+      const root = sessions[0];
+      const liveEnd = sessions[sessions.length - 1];
+      const rf = c.sessions[root];
+      const role = sessionRole({
+        sessionId: root,
+        jobRecord: sessions.some((s) => c.jobChildren.has(s)),
+        parentID: rf.parentID,
+        routineRun: sessions.some((s) => c.routineSessions.has(s)) || !!rf.routineId,
+        agentHome: d.homes.isAgentHome(rf.directory),
+      });
+      const titles = [rf.title, ...sessions.map((s) => c.sessions[s].title)];
+      const title = titles.find((t) => !isPlaceholderTitle(t)) ?? titles.find((t) => t) ?? "";
+      const base = { root, sessions, liveEnd, role, title, directory: c.sessions[liveEnd].directory || rf.directory, windowed: sessions.some((s) => windowed.has(s)), createdAt: rf.createdAt ?? null };
+      const allEmpty = sessions.every((s) => c.sessions[s].empty);
+      if (role !== "chat") units.push({ ...base, kind: role, project: null, stage: 1, key: unitKeyOf(null, root) });
+      else if (rf.internal) units.push({ ...base, kind: "internal", project: null, stage: 1, key: unitKeyOf(null, root) });
+      else if (allEmpty) units.push({ ...base, kind: "empty", project: null, stage: 1, key: unitKeyOf(null, root) });
+      else units.push(await classifyChat({ ...base, kind: "chat", stage: 0 }, c));
+    }
+    units.sort((a, b) => a.stage - b.stage || (a.root < b.root ? -1 : 1));
+    return units;
+  }
+
+  /** The project of a conversation and what that makes of it: placed, split across projects, or left alone. */
+  async function classifyChat(u, c) {
+    if (d.homes.isLeadHome(u.directory)) {
+      const chain = new Set(u.sessions);
+      const projects = new Set();
+      for (const j of c.jobs) if (chain.has(j.parentSessionID) && !isPseudoProject(jobProjectOf(j))) projects.add(jobProjectOf(j));
+      for (const r of c.requests) if (chain.has(r.sourceSession) && !isPseudoProject(r.project)) projects.add(r.project);
+      const list = [...projects].sort();
+      if (list.length === 0) return { ...u, project: null, projects: [], fromHome: true, key: unitKeyOf(null, u.root), leftReason: "a conversation of Manta's own with no project work" };
+      return { ...u, project: list.length === 1 ? list[0] : null, projects: list, multi: list.length > 1, fromHome: true, key: unitKeyOf(list.length === 1 ? list[0] : null, u.root) };
+    }
+    let slug = null;
+    try {
+      slug = u.directory ? await d.projectOf(u.directory) : null;
+    } catch (e) {
+      warnOnce(`project:${u.directory}`, "[topics] a folder's project couldn't be read:", e?.message ?? e);
+    }
+    if (!slug) return { ...u, project: null, projects: [], key: unitKeyOf(null, u.root), leftReason: "its folder is not in a project" };
+    return { ...u, project: slug, projects: [slug], key: unitKeyOf(slug, u.root) };
+  }
+
+  // ---------- one unit ----------
+
+  const liveFacts = () => d.live?.() ?? { running: new Set(), asks: new Map() };
+
+  function childrenOf(u, c) {
+    const chain = new Set(u.sessions);
+    const out = new Map();
+    const add = (sessionId, info) => !out.has(sessionId) && out.set(sessionId, { sessionId, ...info });
+    for (const j of c.jobs) {
+      if (!j.childSessionID || j.supersededBy || !chain.has(j.parentSessionID)) continue;
+      add(j.childSessionID, jobChild(j));
+    }
+    for (const [sid, s] of Object.entries(c.sessions)) if (s.parentID && chain.has(s.parentID) && !c.jobChildren.has(sid)) add(sid, subagentChild(sid, s));
+    for (const r of c.requests) {
+      if (!chain.has(r.sourceSession)) continue;
+      for (const sid of r.childSessions) {
+        const j = c.jobByChild.get(sid);
+        if (j) add(sid, jobChild(j));
+        else if (c.sessions[sid]) add(sid, subagentChild(sid, c.sessions[sid]));
+      }
+    }
+    return [...out.values()].sort((a, b) => (a.launchedAt ?? 0) - (b.launchedAt ?? 0) || (a.sessionId < b.sessionId ? -1 : 1));
+  }
+  const jobChild = (j) => ({ jobId: j.id, kind: "job", launchedAt: j.createdAt ?? j.startedAt ?? null, status: j.status ?? "unknown", endedAt: j.finishedAt ?? null, blocked: j.endedBlocked === true, title: j.title ?? j.name ?? "" });
+  const subagentChild = (sid, s) => {
+    const running = liveFacts().running.has(sid);
+    return { jobId: null, kind: "subagent", launchedAt: s.createdAt ?? null, status: running ? "running" : "done", endedAt: running ? null : s.updatedAt ?? null, blocked: false, title: s.title ?? "" };
+  };
+
+  /** Read, classify and plan one conversation. Returns `{ state, plan, inputHash, error }` for the store. */
+  async function planChat(u, c, run) {
+    const isLeadMulti = u.multi === true;
+    if (u.leftReason) return saved({ ...stub(u, "leftAsIs", u.leftReason) });
+    let read;
+    try {
+      read = await d.messages(u.sessions);
+    } catch (e) {
+      return { state: "failed", plan: null, inputHash: null, error: e?.code === "timeout" || e?.code === "busy" ? "read budget" : `read failed: ${String(e?.message ?? e).slice(0, 160)}` };
+    }
+    if (!read?.complete) return { state: "failed", plan: null, inputHash: null, error: "read budget" };
+    const messages = u.sessions.flatMap((sid) => (read.sessions[sid] ?? []).map((m) => ({ ...m, sessionId: sid })));
+    messages.sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1));
+    const classify = createBackgroundClassifier({ originOf: d.originOf, scheduled: c.scheduled });
+    const why = classify(messages);
+    const humans = messages.map((m) => ({ ...m, bg: why.get(m.id) ?? null, origin: d.originOf(m.id)?.origin }));
+    const chain = new Set(u.sessions);
+    const requests = c.requests.filter((r) => chain.has(r.sourceSession));
+    const prep = prepareChatUnit({ humans, requests, jobsByChild: c.jobByChild });
+    if (prep.people.length === 0) return saved({ ...stub(u, "nothing", humans.length ? "no message typed by a person" : "no message at all"), background: { count: prep.background.length } });
+
+    const children = childrenOf(u, c);
+    const live = liveFacts();
+    const unit = { key: u.key, root: u.root, sessions: u.sessions, liveEnd: u.liveEnd, title: u.title, project: u.project, fromHome: u.fromHome === true };
+    const perGroupProject = isLeadMulti ? groupProjects(prep, c) : null;
+    const contentHash = contentHashOf(unit, prep);
+    const quietBucket = prep.people.length ? Math.floor((c.now - prep.people.at(-1).at) / 3_600_000 / 24) : 0;
+    const inputHash = sha(contentHash, children.map((x) => [x.sessionId, x.status, x.endedAt]), [...live.asks].filter(([s]) => chain.has(s) || children.some((x) => x.sessionId === s)), [...live.running].filter((s) => chain.has(s) || children.some((x) => x.sessionId === s)), perGroupProject, Math.min(quietBucket, 3));
+    const prev = d.store.previousUnit(u.key, { exceptRunId: run.runId });
+    if (prev && prev.version === PLANNER_VERSION && prev.inputHash === inputHash && prev.plan && !prev.plan.model?.transient) {
+      return { state: "planned", plan: { ...prev.plan, model: { ...prev.plan.model, fresh: { calls: 0, inTokens: 0, outTokens: 0 } } }, inputHash };
+    }
+
+    // the model's answer, from the cache or (within the caps) from a call
+    let model = null;
+    let fallback = null;
+    let transient = false;
+    let fresh = { calls: 0, inTokens: 0, outTokens: 0 };
+    if (prep.needModel && !isLeadMulti) {
+      const cached = (await d.answerCache?.get(contentHash)) ?? (prev?.plan?.contentHash === contentHash ? prev.plan.modelResult : null);
+      if (cached) model = cached;
+      else if (!d.model) {
+        fallback = "no writer";
+        transient = true;
+      } else {
+        const r = await run.pass.runUnit({
+          title: u.title,
+          messages: prep.people.map((h) => ({ id: h.id, text: h.text, answer: h.answer, origin: h.origin })),
+          groups: prep.groupHints,
+          backgroundCount: prep.background.length,
+          signal: abort.signal,
+        });
+        fresh = r.usage;
+        if (r.ok) {
+          model = { ok: true, topics: r.topics, plainChat: r.plainChat, earlier: r.earlier, windows: r.windows };
+          await d.answerCache?.put(contentHash, model);
+        } else {
+          if (r.reason === "stopped") return { state: "stopped" };
+          fallback = r.reason;
+          transient = true; // a cap, the setting, a failed call: the next run tries again
+        }
+      }
+    }
+    const plan = assembleChatPlan({ unit, prep, model, fallback, perGroupProject, children, live, now: c.now });
+    plan.model = { ...plan.model, transient, fresh, calls: model ? (model.callsMade ?? fresh.calls) : 0 };
+    const out = {
+      ...stub(u, "sorted", plan.topics.length ? null : "every message is plain chat"),
+      ...plan,
+      model: plan.model,
+      contentHash,
+      modelResult: model?.ok ? model : undefined,
+      lastHumanAt: prep.people.at(-1).at,
+      projects: u.projects,
+    };
+    return saved(out, inputHash);
+  }
+
+  /** The project of each group of a conversation whose work spans projects: the one most of its requests carry, else most of its jobs. */
+  function groupProjects(prep, c) {
+    return prep.groups.map((g) => {
+      const votes = {};
+      for (const id of g.requestIds) {
+        const r = prep.rById.get(id);
+        if (!isPseudoProject(r?.project)) votes[r.project] = (votes[r.project] ?? 0) + 1;
+        for (const sid of r?.childSessions ?? []) {
+          const p = jobProjectOf(c.jobByChild.get(sid));
+          if (!isPseudoProject(p)) votes[p] = (votes[p] ?? 0) + 1;
+        }
+      }
+      const best = Object.entries(votes).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))[0];
+      return best ? best[0] : null;
+    });
+  }
+
+  const stub = (u, disposition, reason) => ({ v: 1, kind: u.kind, disposition, reason: reason ?? null, unitKey: u.key, root: u.root, sessions: u.sessions, liveEnd: u.liveEnd, title: clipTitle(u.title, 120), project: u.project ?? null, projects: u.projects ?? [], directory: u.directory, fromHome: u.fromHome === true });
+  const saved = (plan, inputHash = null) => ({ state: "planned", plan, inputHash: inputHash ?? sha(plan) });
+
+  /** The units that need no message reading: jobs and subagents (attached from the chat plans), routine runs, agents' conversations, internal and empty ones. */
+  function planOther(u, c, index) {
+    if (u.kind === "routineRun") return saved(stub(u, "staysWithRoutine", "a routine run: it stays with its routine"));
+    if (u.kind === "agentConversation") return saved(stub(u, "leftAsIs", "a specialist agent's conversation, readable from the agent's profile"));
+    if (u.kind === "internal") return saved(stub(u, "nothing", "an internal session"));
+    if (u.kind === "empty") return saved(stub(u, "nothing", "an empty conversation"));
+    const sid = u.liveEnd;
+    const job = u.sessions.map((s) => c.jobByChild.get(s)).find(Boolean);
+    const parent = job?.parentSessionID ?? c.sessions[u.root]?.parentID ?? null;
+    let at = index.attached.get(sid) ?? u.sessions.map((s) => index.attached.get(s)).find(Boolean) ?? null;
+    let via = at?.via;
+    if (!at && parent && index.attached.has(parent)) {
+      at = index.attached.get(parent);
+      via = "parent task";
+    }
+    const base = { ...stub(u, at ? "attached" : "unattached", null), parent, jobId: job?.id ?? null, jobProject: jobProjectOf(job) };
+    if (at) return saved({ ...base, topicId: at.topicId, topicProject: at.project, via });
+    const why = index.unattached.get(sid) ?? (parent ? (index.unitOfSession.get(parent) ? `its starter's conversation was not sorted (${index.unitOfSession.get(parent)})` : "its starter is not a conversation that gets sorted") : "no record of what started it");
+    return saved({ ...base, reason: why });
+  }
+
+  /** Where each piece of agent work sits, from the chat plans of this run. */
+  function attachIndex(runId) {
+    const attached = new Map();
+    const unattached = new Map();
+    const unitOfSession = new Map();
+    for (const u of d.store.unitsOfRun(runId, { state: "planned" })) {
+      const p = u.plan;
+      if (!p?.sessions) continue;
+      if (p.kind === "chat" || p.kind === undefined) for (const s of p.sessions) unitOfSession.set(s, p.disposition === "sorted" ? "sorted" : `${p.disposition}: ${p.reason ?? ""}`.trim());
+      for (const t of p.topics ?? []) for (const w of t.work ?? []) attached.set(w.sessionId, { topicId: t.id, project: t.project, via: w.via, messageId: w.messageId });
+      for (const x of p.unattached ?? []) unattached.set(x.sessionId, x.reason);
+    }
+    return { attached, unattached, unitOfSession };
+  }
+
+  // ---------- project chats ----------
+
+  /** Per project, the conversation with the most recent message typed by a person becomes the project chat; the runner-up is recorded. */
+  function chooseThreads(runId) {
+    const byProject = new Map();
+    for (const u of d.store.unitsOfRun(runId, { state: "planned" })) {
+      const p = u.plan;
+      if (p?.kind !== "chat" || p.disposition !== "sorted" || p.fromHome || !p.project || !Number.isFinite(p.lastHumanAt)) continue;
+      byProject.set(p.project, [...(byProject.get(p.project) ?? []), p]);
+    }
+    const threads = [];
+    for (const [project, list] of [...byProject].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
+      list.sort((a, b) => b.lastHumanAt - a.lastHumanAt || (a.root < b.root ? -1 : 1));
+      const pick = (p) => (p ? { unitKey: p.unitKey, root: p.root, liveEnd: p.liveEnd, title: p.title, lastHumanAt: p.lastHumanAt, humanMessages: p.humanMessages } : null);
+      threads.push({ v: 1, kind: "thread", project, key: list[0].root, liveSessionId: list[0].liveEnd, chosen: pick(list[0]), runnerUp: pick(list[1]), candidates: list.length });
+    }
+    return threads;
+  }
+
+  // ---------- a run ----------
+
+  function newPass(runId) {
+    if (!d.model) return null;
+    const used = d.store.unitsOfRun(runId).reduce((a, u) => {
+      const f = u.plan?.model?.fresh;
+      return f ? { calls: a.calls + f.calls, inTokens: a.inTokens + f.inTokens, outTokens: a.outTokens + f.outTokens } : a;
+    }, { calls: 0, inTokens: 0, outTokens: 0 });
+    return createModelPass({
+      resolveWriter: d.model.resolveWriter,
+      generate: d.model.generate,
+      budget: d.model.budget ?? null,
+      ledger: { usage: (day) => d.store.modelUsage(day), add: (day, u) => d.store.addModelUsage(day, u) },
+      caps: d.model.caps,
+      now,
+      initial: used,
+      log,
+    });
+  }
+
+  async function continueRun(runRow, budgetMs) {
+    const t0 = Date.now();
+    if (!ctx || ctx.runId !== runRow.runId) ctx = await gather(runRow.runId);
+    const c = ctx;
+    const run = { runId: runRow.runId, pass: newPass(runRow.runId) };
+    const have = new Set(d.store.unitsOfRun(runRow.runId).map((u) => u.unitKey));
+    let index = null;
+    for (const u of c.units) {
+      if (have.has(u.key)) continue;
+      if (Date.now() - t0 > budgetMs) return { finished: false };
+      if (abort.signal.aborted) return { finished: false };
+      let r;
+      try {
+        if (u.stage === 0) r = await planChat(u, c, run);
+        else r = planOther(u, c, (index ??= attachIndex(runRow.runId)));
+      } catch (e) {
+        r = { state: "failed", plan: null, inputHash: null, error: String(e?.message ?? e).slice(0, 200) };
+        log("[topics] a conversation couldn't be planned:", u.root, e?.message ?? e);
+      }
+      if (r.state === "stopped") return { finished: false };
+      d.store.savePlanUnit({ runId: runRow.runId, unitKey: u.key, state: r.state, plan: r.plan, inputHash: r.inputHash, error: r.error ?? null });
+    }
+    // every unit has a row: choose the project chats, then close the run with its report
+    for (const t of chooseThreads(runRow.runId)) d.store.savePlanUnit({ runId: runRow.runId, unitKey: `thread:${t.project}`, state: "planned", plan: t, inputHash: sha(t) });
+    const finishedAt = now();
+    const report = buildReport({ run: runRow, units: d.store.unitsOfRun(runRow.runId), context: c, finishedAt, caps: d.model?.caps });
+    d.store.finishRun(runRow.runId, report, finishedAt);
+    d.store.pruneRuns();
+    try {
+      await d.writeReport?.(reportMarkdown(report));
+    } catch (e) {
+      log("[topics] the sorting report couldn't be written:", e?.message ?? e);
+    }
+    ctx = null;
+    return { finished: true, report };
+  }
+
+  const isDue = () => {
+    const last = d.store.latestRun();
+    return !last || last.version !== PLANNER_VERSION || now() - last.startedAt >= REPLAN_EVERY_MS;
+  };
+
+  async function tickInner(budgetMs) {
+    try {
+      d.store.ensure();
+    } catch (e) {
+      if (e instanceof TopicStoreError) {
+        disabled = true;
+        warnOnce("store", `[topics] the topic store can't be used (${e.code}); sorting is off until the box restarts:`, e.message);
+        return { skipped: "store" };
+      }
+      throw e;
+    }
+    let runRow = d.store.unfinishedRun();
+    if (runRow && runRow.version !== PLANNER_VERSION) {
+      d.store.finishRun(runRow.runId, { superseded: true }); // an older planner's unfinished run is closed, not continued
+      runRow = null;
+    }
+    if (!runRow) {
+      if (!isDue()) return { skipped: "not due" };
+      runRow = { runId: `run_${randomUUID().slice(0, 12)}`, version: PLANNER_VERSION, startedAt: now() };
+      d.store.startRun(runRow);
+      ctx = null;
+    }
+    return continueRun(runRow, budgetMs);
+  }
+
+  /** One slice of work: start a run when one is due, or carry the unfinished one on. Never throws; never overlaps itself. */
+  function tick({ budgetMs = tickBudgetMs, force = false } = {}) {
+    if (disabled) return Promise.resolve({ skipped: "disabled" });
+    if (inFlight) return inFlight.then(() => ({ skipped: "running" }));
+    if (!force && bootDueAt !== null && now() < bootDueAt) return Promise.resolve({ skipped: "boot delay" });
+    inFlight = (async () => {
+      try {
+        return await tickInner(budgetMs);
+      } catch (e) {
+        warnOnce(`tick:${e?.message}`, "[topics] sorting couldn't continue:", e?.message ?? e);
+        return { error: String(e?.message ?? e) };
+      } finally {
+        inFlight = null;
+      }
+    })();
+    return inFlight;
+  }
+
+  return {
+    /** Arm the first plan `delayMs` after now (not during startup). */
+    start() {
+      bootDueAt = now() + delayMs;
+      abort = new AbortController();
+      timer = setTimeout(() => void tick(), delayMs);
+      timer.unref?.();
+    },
+    /** For the 60 s sweep: carries on an unfinished run, or starts one that is due, once the boot delay has passed. */
+    sweep: () => tick(),
+    tick,
+    /** Plan one full run to the end now (the corpus script, tests). Resumes an unfinished run first. */
+    async runToCompletion() {
+      for (;;) {
+        const r = await tick({ budgetMs: Infinity, force: true });
+        if (r.finished || r.skipped || r.error) return r;
+      }
+    },
+    /** Stop: in-flight model calls are aborted and the unit stays unplanned, so the next start resumes it. */
+    stop() {
+      if (timer) clearTimeout(timer);
+      timer = null;
+      abort.abort();
+    },
+    isDisabled: () => disabled,
+    /** Test seam: the estimate the report and the caps share. */
+    estimateTokens,
+  };
+}
