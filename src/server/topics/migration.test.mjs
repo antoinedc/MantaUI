@@ -496,6 +496,18 @@ test("a unit whose messages can't be read in time is failed and never planned fr
   }
 });
 
+test("a read that runs out of time once is tried again at once; only a second miss fails the unit", async () => {
+  const w = await makeWorld({ projects: PROJECTS, sessions: [sess("ses_a", ENVIE)], messages: [user("ses_a", "m1", T(2), "hello a")], readFlaky: ["ses_a"] });
+  try {
+    const report = await w.run();
+    assert.equal(w.unit(report.run.runId, "ses_a").disposition, "sorted");
+    assert.equal(w.calls.messages.length, 2, "two reads of the same conversation");
+    assert.equal(report.plan.failures.length, 0);
+  } finally {
+    w.done();
+  }
+});
+
 test("apply then undo by run id: the founder's move stays, with its topic; everything else of the run goes; the run reads undone", async () => {
   const w = await makeWorld({
     projects: PROJECTS,

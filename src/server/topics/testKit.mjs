@@ -49,7 +49,7 @@ export async function makeWorld(spec) {
     return out;
   };
   const calls = { writer: 0, messages: [], projectOf: [], reports: [] };
-  const state = { readFails: new Set(spec.readFails ?? []), jobs: spec.jobs ?? [], requests: spec.requests ?? [], writer: spec.writer ?? null, budget: spec.budget ?? null, live: spec.live ?? {} };
+  const state = { readFails: new Set(spec.readFails ?? []), readFlaky: new Set(spec.readFlaky ?? []), jobs: spec.jobs ?? [], requests: spec.requests ?? [], writer: spec.writer ?? null, budget: spec.budget ?? null, live: spec.live ?? {} };
   const deps = {
     store,
     now: () => clock.now,
@@ -63,6 +63,10 @@ export async function makeWorld(spec) {
     messages: async (ids) => {
       calls.messages.push(ids);
       if (ids.some((i) => state.readFails.has(i))) return { sessions: {}, complete: false };
+      if (ids.some((i) => state.readFlaky?.has(i))) {
+        ids.forEach((i) => state.readFlaky.delete(i));
+        return { sessions: {}, complete: false };
+      }
       return TASKS.topicUnitMessages(db, { sessionIds: ids, budgetMs: spec.readBudgetMs ?? 10_000 });
     },
     chainOf,

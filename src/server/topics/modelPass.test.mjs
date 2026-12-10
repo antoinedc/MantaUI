@@ -44,6 +44,10 @@ test("an answer is validated: fenced JSON passes; extra keys, too many topics, a
   assert.ok(parseAnswer(ok([topic("A", ["m1"])])));
   assert.ok(parseAnswer(`\`\`\`json\n${ok([topic("A", ["m1"])])}\n\`\`\``));
   assert.equal(parseAnswer("Sure! Here you go"), null);
+  assert.ok(parseAnswer(`Here is the sorting: ${ok([topic("A", ["m1"])])} Hope that helps.`), "a sentence around the JSON is tolerated");
+  const why = {};
+  assert.equal(parseAnswer(ok([topic("x".repeat(81), ["m1"])]), why), null);
+  assert.match(why.reason, /maxLength|must NOT have more than 80/);
   assert.equal(parseAnswer(JSON.stringify({ topics: [], plainChat: [], extra: 1 })), null);
   assert.equal(parseAnswer(ok(Array.from({ length: 13 }, (_, i) => topic(`T${i}`, ["m1"])))), null, "at most 12 topics");
   assert.equal(parseAnswer(ok([topic("x".repeat(81), ["m1"])])), null, "title at most 80");
@@ -107,7 +111,8 @@ test("an invalid answer is asked for once more; a second invalid answer fails th
   assert.equal(again.calls.length, 2);
   const bad = rig({ replies: ["nope", "still nope"] });
   const o2 = await bad.pass.runUnit({ title: "t", messages: msgs(3), groups: [] });
-  assert.deepEqual([o2.ok, o2.reason, bad.calls.length], [false, "model failed: invalid answer", 2]);
+  assert.deepEqual([o2.ok, bad.calls.length], [false, 2]);
+  assert.match(o2.reason, /^model failed: invalid answer \(not JSON/);
   const thrown = rig({ replies: [new Error("seat refused"), new Error("seat refused")] });
   const o3 = await thrown.pass.runUnit({ title: "t", messages: msgs(3), groups: [] });
   assert.match(o3.reason, /model failed: seat refused/);

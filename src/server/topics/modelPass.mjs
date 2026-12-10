@@ -72,18 +72,30 @@ export function buildPrompt({ title, window, groups, backgroundCount }) {
   ].filter(Boolean).join("\n");
 }
 
-/** Parse the writer's reply: JSON, possibly fenced. Returns the validated object or null. */
-export function parseAnswer(raw) {
+/**
+ * Parse the writer's reply: JSON, possibly fenced or with a sentence around it. Returns the validated object, or null when it is not one;
+ * `why` (an object the caller passes) receives the reason, so a failed unit can say what was wrong with the answer.
+ */
+export function parseAnswer(raw, why = {}) {
   let t = String(raw ?? "").trim();
   const fence = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(t);
   if (fence) t = fence[1];
+  else if (!t.startsWith("{")) {
+    const at = t.indexOf("{");
+    const end = t.lastIndexOf("}");
+    if (at >= 0 && end > at) t = t.slice(at, end + 1);
+  }
   let obj;
   try {
     obj = JSON.parse(t);
-  } catch {
+  } catch (e) {
+    why.reason = `not JSON (${String(e?.message ?? e).slice(0, 60)})`;
     return null;
   }
-  return validateAnswer(obj) ? obj : null;
+  if (validateAnswer(obj)) return obj;
+  const err = validateAnswer.errors?.[0];
+  why.reason = `${err?.instancePath || "answer"} ${err?.message ?? "invalid"}`.slice(0, 120);
+  return null;
 }
 
 /** An answer's ids mapped back to real message ids; unknown ids dropped; a message in two topics stays in the first. */
@@ -170,9 +182,10 @@ export function createModelPass({ resolveWriter, generate, budget = null, ledger
         reason = "model failed: answer over the output limit";
         continue;
       }
-      const answer = parseAnswer(text);
+      const why = {};
+      const answer = parseAnswer(text, why);
       if (answer) return { ok: true, ...resolveAnswer(answer, window) };
-      reason = "model failed: invalid answer";
+      reason = `model failed: invalid answer (${why.reason})`;
     }
     return { ok: false, reason };
   }

@@ -217,13 +217,20 @@ export function createTopicPlanner(d) {
   async function planChat(u, c, run) {
     const isLeadMulti = u.multi === true;
     if (u.leftReason) return saved({ ...stub(u, "leftAsIs", u.leftReason) });
-    let read;
-    try {
-      read = await d.messages(u.sessions);
-    } catch (e) {
-      return { state: "failed", plan: null, inputHash: null, error: e?.code === "timeout" || e?.code === "busy" ? "read budget" : `read failed: ${String(e?.message ?? e).slice(0, 160)}` };
+    // One read, and one more if the first ran out of time: the first pass leaves what it read in the disk cache, so the second is usually quick.
+    // A conversation that still can't be read in time is failed (no partial plan) and tried again by the next run.
+    let read = null;
+    let readError = "read budget";
+    for (let attempt = 0; attempt < 2 && !read?.complete; attempt++) {
+      try {
+        read = await d.messages(u.sessions);
+      } catch (e) {
+        read = null;
+        readError = e?.code === "timeout" || e?.code === "busy" ? "read budget" : `read failed: ${String(e?.message ?? e).slice(0, 160)}`;
+        if (readError !== "read budget") break;
+      }
     }
-    if (!read?.complete) return { state: "failed", plan: null, inputHash: null, error: "read budget" };
+    if (!read?.complete) return { state: "failed", plan: null, inputHash: null, error: readError };
     const messages = u.sessions.flatMap((sid) => (read.sessions[sid] ?? []).map((m) => ({ ...m, sessionId: sid })));
     messages.sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1));
     const classify = createBackgroundClassifier({ originOf: d.originOf, scheduled: c.scheduled });

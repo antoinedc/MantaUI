@@ -15,6 +15,8 @@
 //   --cache <dir>     keep and reuse the model's answers there, one file per conversation content: a second run with the same cache makes no call
 //   --apply-undo      after planning, apply the run to the scratch store, print the row counts, undo it, print them again
 //   --project <slug>  print only that project's section (plus the totals)
+//   --read-ms <n>     the time one conversation's messages may take to read (default 10000, the box's own budget). The box is shared and often
+//                     loaded: a larger value only changes whether a slow read is waited for, never what is read
 //   --keep            leave the scratch folder in place (its path is printed)
 import { DatabaseSync } from "node:sqlite";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -98,13 +100,14 @@ export function fileAnswerCache(dir, stateDir) {
 }
 
 function parseArgs(argv) {
-  const a = { model: null, noModel: false, cache: null, applyUndo: false, project: null, keep: false, state: join(homedir(), ".manta"), db: null };
+  const a = { readMs: 10_000, model: null, noModel: false, cache: null, applyUndo: false, project: null, keep: false, state: join(homedir(), ".manta"), db: null };
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
     if (k === "--no-model") a.noModel = true;
     else if (k === "--apply-undo") a.applyUndo = true;
     else if (k === "--keep") a.keep = true;
     else if (["--model", "--cache", "--project", "--state", "--db"].includes(k)) a[k.slice(2)] = argv[++i];
+    else if (k === "--read-ms") a.readMs = Number(argv[++i]);
     else throw new Error(`unknown argument ${k}`);
   }
   if (a.model && a.noModel) throw new Error("--model and --no-model together make no sense");
@@ -175,7 +178,7 @@ async function main() {
       scheduleJobs: async () => schedule,
       requestFacts: async () => (requestsCopy ? readRequestFacts({ path: requestsCopy }) : { requests: [] }),
       sessionFacts: async (a) => TASKS.topicSessionFacts(db, a),
-      messages: async (ids) => TASKS.topicUnitMessages(db, { sessionIds: ids, maxChars: 600, answerChars: 240, answersFor: 400, budgetMs: 10_000 }),
+      messages: async (ids) => TASKS.topicUnitMessages(db, { sessionIds: ids, maxChars: 600, answerChars: 240, answersFor: 400, budgetMs: args.readMs }),
       chainOf,
       successorOf,
       originOf: (id) => origins.getRecord(id),
