@@ -121,6 +121,7 @@ try {
   }
   const chatMessages = async (sid = chat.id) => (await oc.listMessages(sid)).map((m) => ({ role: m.info.role, origin: m.info.origin, types: (m.parts ?? []).map((p) => p.type), text: (m.parts ?? []).map((p) => p.text ?? "").join("") }));
   const before = (await chatMessages()).length;
+  const safeItems = () => { try { return itemsOnBox(); } catch (e) { return String(e.message); } };
   const triageSessions = async () => (await oc.listSessions(repo)).filter((s) => s.title === "Background check-in");
   const itemsOnBox = () => {
     // box side only: the store's file, read directly by the harness
@@ -131,14 +132,16 @@ try {
 
   // 1. a repeating schedule, firing into the project chat
   const sched = await post("/api/schedule", { cron: "* * * * *", prompt: "Check Apartments.com for new listings", recurring: true, sessionID: chat.id, directory: repo });
-  check("a repeating follow-up is created", sched.status === 200 && sched.body.job?.id, JSON.stringify(sched));
+  const jobId = sched.body.id ?? sched.body.job?.id;
+  check("a repeating follow-up is created", sched.status === 200 && jobId, JSON.stringify(sched));
   let cards;
   for (let i = 0; i < 150; i++) {
     cards = await rpc("background:live-cards", { sessionId: chat.id });
     if (cards?.supported && cards.cards.length > 0) break;
     await sleep(1000);
   }
-  check("the firing produced a live card (read by a hidden session, decided with bg_card)", cards?.supported && cards.cards.length === 1 && cards.cards[0].watched === "Apartments.com", JSON.stringify(cards) + "\n" + serverLog.slice(-1500));
+  const why = () => `${JSON.stringify(cards)}\nitems: ${JSON.stringify(safeItems())}\n${serverLog.split("\n").filter((l) => /\[background\]|\[routing|\[promptDelivery\]/.test(l)).slice(-12).join("\n")}`;
+  check("the firing produced a live card (read by a hidden session, decided with bg_card)", cards?.supported && cards.cards.length === 1 && cards.cards[0].watched === "Apartments.com", why());
   const afterCard = await chatMessages();
   const anchors = afterCard.filter((m) => m.types.includes("live-card"));
   check("the chat holds exactly ONE live-card anchor part", anchors.length === 1, JSON.stringify(afterCard));
@@ -156,7 +159,7 @@ try {
   const n2 = (await chatMessages()).filter((m) => m.types.includes("live-card")).length;
   check("a second firing with no news posts nothing new", n1 === 1 && n2 === 1, `${n1} → ${n2}`);
   // stop the schedule so it doesn't fire while the next steps run
-  await fetch(`${base}/api/schedule?id=${sched.body.job.id}`, { method: "DELETE" }).catch(() => {});
+  await fetch(`${base}/api/schedule?id=${jobId}`, { method: "DELETE" }).catch(() => {});
 
   // 2. a webhook delivery → bg_quiet → nothing in the chat
   const hook = await post("/api/webhook", { label: "Build status", instructions: "", sessionID: chat.id, directory: repo, unsigned: true });
