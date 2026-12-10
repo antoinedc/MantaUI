@@ -3,8 +3,12 @@
 // a sender's own prefix (a peer session, an inbound webhook), text equal to a scheduled prompt or a routine's moved-in notes, and — for follow-ups
 // since deleted — the same long text sent again and again in one conversation. Pure.
 
-/** Text a peer session or an inbound webhook wraps its delivery in (`peers.mjs`, `webhooks.mjs`). */
-export const BACKGROUND_PREFIXES = Object.freeze(['[Message from peer agent session "', '[Inbound webhook "']);
+/**
+ * Text that opens a message a program wrote, not a person: a peer session or an inbound webhook (`peers.mjs`, `webhooks.mjs`), a plugin job's
+ * completion (`capNotifier.mjs`), the result of a background job as older versions delivered it, and the summary a handoff posts into the next
+ * conversation (its first heading is fixed: `## Goal`).
+ */
+export const BACKGROUND_PREFIXES = Object.freeze(['[Message from peer agent session "', '[Inbound webhook "', "[MantaUI capability job]", '[background job "', "## Goal"]);
 /** One text of at least this many characters, sent this many times in one conversation, is a recurring follow-up, not a person. */
 export const REPEAT_MIN_CHARS = 80;
 export const REPEAT_MIN_COUNT = 3;

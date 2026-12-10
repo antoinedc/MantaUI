@@ -10,7 +10,8 @@
 // through `assertScratchPath`, which refuses anything outside the scratch folder.
 //
 //   --no-model        deterministic plan only (no writer is consulted)
-//   --model p/m       the writer for the one-time model pass (the cost caps of the planner apply; the founder's background-work setting is NOT consulted)
+//   --model p/m       the writer for the one-time model pass (the cost caps of the planner apply; the founder's background-work setting is NOT consulted).
+//                     `--model summary` takes the box's own Summary model (read from its configuration, nothing written)
 //   --cache <dir>     keep and reuse the model's answers there, one file per conversation content: a second run with the same cache makes no call
 //   --apply-undo      after planning, apply the run to the scratch store, print the row counts, undo it, print them again
 //   --project <slug>  print only that project's section (plus the totals)
@@ -149,7 +150,15 @@ async function main() {
     const markdown = [];
     let model;
     if (args.model) {
-      const [providerID, ...rest] = args.model.split("/");
+      let spec = args.model;
+      if (spec === "summary") {
+        const [{ configGet }, { readStoredSummaryModel }] = await Promise.all([import("../src/server/local.mjs"), import("../src/server/summaryModel.mjs")]);
+        const stored = readStoredSummaryModel(await configGet());
+        if (!stored) throw new Error("this box has no Summary model chosen; pass --model provider/model");
+        spec = `${stored.providerID}/${stored.modelID}`;
+        console.error(`[topic-migration-report] the box's Summary model is ${spec}`);
+      }
+      const [providerID, ...rest] = spec.split("/");
       const modelID = rest.join("/");
       if (!providerID || !modelID) throw new Error("--model wants provider/model");
       const oc = await import("../src/server/opencode.mjs");
@@ -166,7 +175,7 @@ async function main() {
       scheduleJobs: async () => schedule,
       requestFacts: async () => (requestsCopy ? readRequestFacts({ path: requestsCopy }) : { requests: [] }),
       sessionFacts: async (a) => TASKS.topicSessionFacts(db, a),
-      messages: async (ids) => TASKS.topicUnitMessages(db, { sessionIds: ids, maxChars: 600, answerChars: 240, budgetMs: 10_000 }),
+      messages: async (ids) => TASKS.topicUnitMessages(db, { sessionIds: ids, maxChars: 600, answerChars: 240, answersFor: 400, budgetMs: 10_000 }),
       chainOf,
       successorOf,
       originOf: (id) => origins.getRecord(id),

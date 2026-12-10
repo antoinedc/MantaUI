@@ -119,3 +119,15 @@ test("topicUnitMessages stops at its time budget and says the lists are not whol
     fx.close();
   }
 });
+
+test("topicUnitMessages reads an answer excerpt only for the newest `answersFor` messages of a session", async () => {
+  const fx = await fixture();
+  try {
+    const db = new DatabaseSync(fx.dbPath);
+    const r = TASKS.topicUnitMessages(db, { sessionIds: ["ses_chat"], answerChars: 20, answersFor: 2 });
+    assert.deepEqual(r.sessions.ses_chat.map((m) => m.answer), ["", "The answer after a t", ""], "the oldest of three has none; the newest two are read (the last has no answer yet)");
+    db.close();
+  } finally {
+    fx.close();
+  }
+});

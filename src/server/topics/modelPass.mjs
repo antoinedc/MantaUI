@@ -1,6 +1,6 @@
 // modelPass.mjs — the bounded model pass of the sorting plan (consolidated work, spec §7.6 and the stage-2 brief §D). It reads one conversation's
 // human messages and the candidate groups the records gave, and answers which messages belong together. Everything it may spend is capped HERE, in
-// code: the caps are exported constants, enforced before a call is made, and a unit that would not fit takes the deterministic result instead.
+// code (a change to the prompt below is a change to what a plan says: bump PLANNER_VERSION in unitPlan.mjs with it): the caps are exported constants, enforced before a call is made, and a unit that would not fit takes the deterministic result instead.
 //
 // The writer is the Summary model through the hidden-session one-shot (`generateTextStrict`); the box's background-work setting is asked first
 // (batch work). The writer has no output-length setting, so the 2,000-token output limit is checked on the answer: a longer one is refused and
@@ -60,7 +60,8 @@ export function buildPrompt({ title, window, groups, backgroundCount }) {
   const lines = window.map((m, i) => `[m${i + 1}${m.origin ? ` ${m.origin}` : ""}] ${m.text.replace(/\s+/g, " ").trim()}${m.answer ? `\n    answer: ${m.answer.replace(/\s+/g, " ").trim()}` : ""}`);
   const gl = groups.map((g, i) => `G${i + 1}: ${[g.requests?.length ? `requests: ${g.requests.join(" | ")}` : "", g.jobs?.length ? `jobs: ${g.jobs.join(" | ")}` : "", g.branches?.length ? `branches: ${g.branches.join(", ")}` : "", `messages: ${g.messageNumbers.map((n) => `m${n}`).join(",")}`].filter(Boolean).join("; ")}`);
   return [
-    "You sort the messages of one conversation into topics. A topic is one piece of work or one subject; messages that continue it belong to it. A message that starts nothing worth tracking (a greeting, a one-off question) goes in plainChat.",
+    "You sort the messages of one conversation into topics. A topic is one whole piece of work or one subject, from the first ask to its end: it usually spans many messages and hours or days. Prefer few, large topics: roughly one per ten messages, never one per step.",
+    "Follow-ups, fixes, retries, reviews, status questions and \"keep going\" belong to the work they continue; so do the check-ins of one job and the messages about its results. A message that starts nothing worth tracking (a greeting, a one-off question) goes in plainChat.",
     `Conversation title: ${title || "(none)"}`,
     `Messages typed by a person, oldest first (each cut; the first line of the answer follows it):`,
     ...lines,

@@ -75,6 +75,20 @@ export function createTopicPlanner(d) {
 
   // ---------- facts ----------
 
+  /** The project of a folder, asked once per run per folder (the lookup may run git). */
+  async function projectOfFolder(directory, c) {
+    if (!directory) return null;
+    if (c.projectCache.has(directory)) return c.projectCache.get(directory);
+    let slug = null;
+    try {
+      slug = (await d.projectOf(directory)) ?? null;
+    } catch (e) {
+      warnOnce(`project:${directory}`, "[topics] a folder's project couldn't be read:", e?.message ?? e);
+    }
+    c.projectCache.set(directory, slug);
+    return slug;
+  }
+
   async function gather(runId) {
     const t = now();
     const since = t - SCOPE_WINDOW_MS;
@@ -102,7 +116,7 @@ export function createTopicPlanner(d) {
     if (missing.length) Object.assign(facts.sessions, (await d.sessionFacts({ ids: missing, scanHomes: false })).sessions);
     const sessions = facts.sessions;
     const present = [...ids].filter((id) => sessions[id]);
-    const out = { runId, now: t, homes, windows, jobs, jobByChild, jobChildren, routineSessions, routineRuns: runs, requests, sessions, present, totals: facts.totals, scheduled: scheduledTexts(sched) };
+    const out = { runId, now: t, projectCache: new Map(), homes, windows, jobs, jobByChild, jobChildren, routineSessions, routineRuns: runs, requests, sessions, present, totals: facts.totals, scheduled: scheduledTexts(sched) };
     out.units = await discover(out);
     return out;
   }
@@ -142,12 +156,15 @@ export function createTopicPlanner(d) {
       const title = titles.find((t) => !isPlaceholderTitle(t)) ?? titles.find((t) => t) ?? "";
       const base = { root, sessions, liveEnd, role, title, directory: c.sessions[liveEnd].directory || rf.directory, windowed: sessions.some((s) => windowed.has(s)), createdAt: rf.createdAt ?? null };
       const allEmpty = sessions.every((s) => c.sessions[s].empty);
-      if (role !== "chat") units.push({ ...base, kind: role, project: null, stage: 1, key: unitKeyOf(null, root) });
+      if (role === "routineRun") units.push({ ...base, kind: role, project: await projectOfFolder(base.directory, c), stage: 1, key: unitKeyOf(null, root) });
+      else if (role !== "chat") units.push({ ...base, kind: role, project: null, stage: 1, key: unitKeyOf(null, root) });
       else if (rf.internal) units.push({ ...base, kind: "internal", project: null, stage: 1, key: unitKeyOf(null, root) });
       else if (allEmpty) units.push({ ...base, kind: "empty", project: null, stage: 1, key: unitKeyOf(null, root) });
       else units.push(await classifyChat({ ...base, kind: "chat", stage: 0 }, c));
     }
-    units.sort((a, b) => a.stage - b.stage || (a.root < b.root ? -1 : 1));
+    // the conversations changed most recently first: when a cost cap bites, it is the oldest that go without the model
+    const touched = (u) => c.sessions[u.liveEnd]?.updatedAt ?? 0;
+    units.sort((a, b) => a.stage - b.stage || touched(b) - touched(a) || (a.root < b.root ? -1 : 1));
     return units;
   }
 
@@ -162,12 +179,7 @@ export function createTopicPlanner(d) {
       if (list.length === 0) return { ...u, project: null, projects: [], fromHome: true, key: unitKeyOf(null, u.root), leftReason: "a conversation of Manta's own with no project work" };
       return { ...u, project: list.length === 1 ? list[0] : null, projects: list, multi: list.length > 1, fromHome: true, key: unitKeyOf(list.length === 1 ? list[0] : null, u.root) };
     }
-    let slug = null;
-    try {
-      slug = u.directory ? await d.projectOf(u.directory) : null;
-    } catch (e) {
-      warnOnce(`project:${u.directory}`, "[topics] a folder's project couldn't be read:", e?.message ?? e);
-    }
+    const slug = await projectOfFolder(u.directory, c);
     if (!slug) return { ...u, project: null, projects: [], key: unitKeyOf(null, u.root), leftReason: "its folder is not in a project" };
     return { ...u, project: slug, projects: [slug], key: unitKeyOf(slug, u.root) };
   }

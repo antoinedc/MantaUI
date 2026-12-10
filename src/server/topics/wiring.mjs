@@ -59,7 +59,7 @@ export function createTopicsEngine(p) {
     scheduleJobs: () => p.loadScheduleJobs(),
     requestFacts: async () => readRequests(),
     sessionFacts: (a) => p.runDbTask("topicSessionFacts", a, { timeoutMs: 20_000 }),
-    messages: (ids) => p.runDbTask("topicUnitMessages", { sessionIds: ids, maxChars: 600, answerChars: 240, budgetMs: 10_000 }, { timeoutMs: 20_000 }),
+    messages: (ids) => p.runDbTask("topicUnitMessages", { sessionIds: ids, maxChars: 600, answerChars: 240, answersFor: 400, budgetMs: 10_000 }, { timeoutMs: 20_000 }),
     chainOf: (sid) => p.handoff.chainOf(sid),
     successorOf: (sid) => p.handoff.successorOf(sid),
     originOf: (id) => p.promptOrigins.getRecord(id),

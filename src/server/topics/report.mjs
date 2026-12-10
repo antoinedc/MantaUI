@@ -23,7 +23,7 @@ export function buildReport({ run, units, context, finishedAt, caps }) {
 
   const byProject = new Map();
   const project = (slug) => {
-    if (!byProject.has(slug)) byProject.set(slug, { project: slug, chat: null, topics: [], sourceConversations: [], attachedWork: 0, hiddenRows: 0 });
+    if (!byProject.has(slug)) byProject.set(slug, { project: slug, chat: null, topics: [], sourceConversations: [], attachedWork: 0, routineRuns: 0, hiddenRows: 0 });
     return byProject.get(slug);
   };
   for (const t of threads) {
@@ -58,6 +58,12 @@ export function buildReport({ run, units, context, finishedAt, caps }) {
     if (p.disposition !== "attached" || !p.topicProject) continue;
     const b = project(p.topicProject);
     b.attachedWork++;
+    if (p.windowed) b.hiddenRows++;
+  }
+  for (const p of others) {
+    if (p.disposition !== "staysWithRoutine" || !p.project) continue;
+    const b = project(p.project);
+    b.routineRuns++;
     if (p.windowed) b.hiddenRows++;
   }
   const projects = [...byProject.values()]
@@ -138,7 +144,7 @@ export function reportMarkdown(report) {
   for (const proj of p.projects) {
     L.push(`## ${proj.project}`, "");
     L.push(proj.chat ? `Project chat: "${proj.chat.title}" — ${proj.chat.why} (${proj.chat.candidates} candidate(s), last message ${iso(proj.chat.lastHumanAt)}).${proj.chat.runnerUp ? ` Runner-up: "${proj.chat.runnerUp.title}" (${iso(proj.chat.runnerUp.lastHumanAt)}).` : ""}` : "Project chat: none yet (no conversation in the project's own folder; the first send would create it).");
-    L.push(`Topics: ${proj.topicCount}. Agent work attached: ${proj.attachedWork}. Sidebar rows hidden by the attachment: ${proj.hiddenRows}. Source conversations: ${proj.sourceConversations.length}.`, "");
+    L.push(`Topics: ${proj.topicCount}. Agent work attached: ${proj.attachedWork}. Routine runs staying with their routine: ${proj.routineRuns}. Sidebar rows these hide (windowed agent work and routine runs): ${proj.hiddenRows}. Source conversations: ${proj.sourceConversations.length}.`, "");
     for (const tp of proj.topics) L.push(`- ${tp.title} — ${tp.status}${tp.doneKind ? ` (${tp.doneKind})` : ""}; ${tp.humanMessages} message(s) typed by a person, ${tp.backgroundMessages} background, ${tp.attachedWork} agent run(s), ${tp.requests} request(s). ${tp.whereItStood ? `Where it stood: ${tp.whereItStood}` : ""}`.trimEnd());
     L.push("");
   }

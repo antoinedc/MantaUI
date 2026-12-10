@@ -258,13 +258,14 @@ function topicSessionFacts(db, { ids = [], scanHomes = false }) {
 
 /**
  * The human messages of these sessions, oldest first, for the topic planner: id, time, text cut to `maxChars`, and the first line of the answer
- * that followed (the first text among the first 4 assistant rows between this message and the next human one, cut to `answerChars`). Only `user`-type rows
+ * that followed (the first text among the first 4 assistant rows between this message and the next human one, cut to `answerChars`; read for the newest
+ * `answersFor` messages of a session only, older ones carry an empty answer). Only `user`-type rows
  * are read as messages; the answer is one bounded lookup per message on the (session, type, seq) index. Stops at `budgetMs`: `complete:false`
  * means the lists are NOT whole (the caller must not plan from them).
  * @returns {{ sessions: Record<string, { id: string, at: number, text: string, answer: string }[]>, complete: boolean }}
  */
 const ANSWER_ROWS = 4;
-function topicUnitMessages(db, { sessionIds = [], maxChars = 600, answerChars = 240, budgetMs = 10_000 }) {
+function topicUnitMessages(db, { sessionIds = [], maxChars = 600, answerChars = 240, answersFor = 400, budgetMs = 10_000 }) {
   const deadlineAt = Date.now() + intOr(budgetMs, 10_000);
   const users = db.prepare("SELECT id, seq, time_created, substr(json_extract(data, '$.text'), 1, ?) AS text FROM session_message WHERE session_id = ? AND type = 'user' ORDER BY seq");
   // The first text of the turn that answered, looked for in its first few assistant rows only: a long turn's rows can be megabytes of tool output,
@@ -283,7 +284,9 @@ function topicUnitMessages(db, { sessionIds = [], maxChars = 600, answerChars = 
       if (Date.now() >= deadlineAt) return { sessions: out, complete: false };
       const r = rows[i];
       const next = i + 1 < rows.length ? rows[i + 1].seq : Number.MAX_SAFE_INTEGER;
-      const a = answer.get(intOr(answerChars, 240), sid, r.seq, next)?.t;
+      // only the newest `answersFor` messages get an answer excerpt: the planner sends no more than that to the model (older ones are summed up as "earlier"), and a
+      // 3,000-message conversation has megabytes of tool output between its messages
+      const a = i >= rows.length - intOr(answersFor, 400) ? answer.get(intOr(answerChars, 240), sid, r.seq, next)?.t : undefined;
       list.push({ id: String(r.id), at: r.time_created, text: typeof r.text === "string" ? r.text : "", answer: typeof a === "string" ? a : "" });
     }
     out[sid] = list;
