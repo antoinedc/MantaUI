@@ -23,6 +23,8 @@ export const CONCLUSION_MAX = 600;
 export const EARLIER_MIN = 1;
 export const EARLIER_MAX = 8;
 export const TURN_CONTEXT_MAX_BYTES = 2048;
+/** How many earlier plain-chat messages the topic line shows (a promotion moves two). */
+export const EARLIER_SHOWN = 2;
 /** How many of the chat's newest messages are read to find the message being answered and the earlier ones of a promotion. */
 const MESSAGES_READ = 200;
 
@@ -55,13 +57,14 @@ function textOf(message) {
  * (a scheduled prompt, a webhook, a plugin or tracker message, a result, or a message from before origins were recorded is not).
  *
  * @param {{ messages: any[], turnMessageId: string, n: number, topicOf: (id: string) => any, isUserAuthored: (id: string) => any }} a
- * @returns {Promise<{ ids: string[], found: boolean }>} `found`: the message being answered is in the messages read
+ * @returns {Promise<{ ids: string[], texts: string[], found: boolean }>} `texts` = the same messages' text, in the same order; `found`: the message being answered is in the messages read
  */
 export async function pickEarlierPlainMessages({ messages, turnMessageId, n, topicOf, isUserAuthored }) {
   const list = Array.isArray(messages) ? messages : [];
   const at = list.findIndex((m) => m?.info?.id === turnMessageId);
-  if (at < 0) return { ids: [], found: false };
+  if (at < 0) return { ids: [], texts: [], found: false };
   const ids = [];
+  const texts = [];
   for (let i = at - 1; i >= 0 && ids.length < n; i--) {
     const m = list[i];
     const id = m?.info?.id;
@@ -69,8 +72,9 @@ export async function pickEarlierPlainMessages({ messages, turnMessageId, n, top
     if (!(await isUserAuthored(id))) continue;
     if ((await topicOf(id)) != null) continue;
     ids.push(id);
+    texts.push(textOf(m));
   }
-  return { ids: ids.reverse(), found: true };
+  return { ids: ids.reverse(), texts: texts.reverse(), found: true };
 }
 
 const oneLine = (s, max = 160) => {
@@ -100,6 +104,9 @@ export function renderTurnContext(answer) {
   const lines = [];
   if (!cur) {
     lines.push("This message has no topic yet.");
+    // the founder's latest earlier messages that are in no topic: what a promotion (third round on one subject) is judged on
+    const earlier = (Array.isArray(answer?.earlier) ? answer.earlier : []).slice(-EARLIER_SHOWN).map((t) => oneLine(t, 140)).filter(Boolean);
+    if (earlier.length > 0) lines.push(`The founder's latest earlier messages that are in no topic (oldest first):\n${earlier.map((t) => `- ${t}`).join("\n")}`);
   } else {
     const head = [`This message is in the topic "${oneLine(cur.title, TITLE_MAX)}" (id ${cur.id}): ${statusWord(cur.status)}.`];
     if (Array.isArray(cur.openWork) && cur.openWork.length > 0) head.push(`Open work: ${cur.openWork.slice(0, 5).map((w) => oneLine(w, 100)).join("; ")}.`);
@@ -243,7 +250,17 @@ export function createTopicsLeadRoutes({ engine, bind, listMessages, isUserAutho
       log.warn?.(`[topics] turn context unavailable: ${r.error}`);
       return { status: "unknown" };
     }
-    return { status: "ok", text: renderTurnContext(r) };
+    // a message with no topic: show the founder's latest earlier messages that are in no topic, so a third round on one subject can be told
+    let earlier = [];
+    if (!r?.current && typeof r?.text !== "string") {
+      try {
+        const messages = await listMessages(sessionId, { limit: MESSAGES_READ });
+        earlier = (await pickEarlierPlainMessages({ messages, turnMessageId: messageId, n: EARLIER_SHOWN, topicOf: (id) => eng.topicOfMessage(sessionId, id), isUserAuthored })).texts;
+      } catch (e) {
+        log.warn?.(`[topics] couldn't read the earlier messages for the topic line: ${e?.message ?? e}`); // the line is still useful without them
+      }
+    }
+    return { status: "ok", text: renderTurnContext({ ...r, earlier }) };
   }
 
   return {

@@ -23,15 +23,12 @@ import { fileURLToPath } from "node:url";
 import { ensureBinary } from "./fetch-binary.mjs";
 import { startSandbox } from "./sandbox.mjs";
 import { startMockAnthropic } from "./mock-anthropic.mjs";
-import { createAgentsEngine } from "../../src/server/agents.mjs";
-import { createTopicsLeadRoutes, TOPICS_ONLY } from "../../src/server/topics/leadRoutes.mjs";
-import { MODES } from "../../src/shared/autonomyShared.mjs";
-import { fakeConfigWriter } from "../../src/server/fixtures/agentConfigFake.mjs";
+import { TOPICS_ONLY } from "../../src/server/topics/leadRoutes.mjs";
+import { createLeadHarness } from "../topics/lead-harness.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, "..", "..");
 const PLUGIN_DIR = join(ROOT, "docs", "opencode-plugins-v2", "manta");
-const TEMPLATES = join(ROOT, "src", "server", "agentTemplates");
 const TOKEN = "ab34".repeat(8);
 
 const results = [];
@@ -63,94 +60,10 @@ const decideFn = (body) => {
   return { kind: "text", text: "Noted." };
 };
 
-// ---- the stand-in for the topics engine (contract §7 signatures) ----
-const world = { chat: null, plain: null, humanTexts: new Set(), textById: new Map() };
-const topics = { rows: new Map([["t_menu", { id: "t_menu", title: "Read menus", status: "inProgress" }]]), placed: new Map(), starts: [], suggests: [], dones: [], titles: [], workRunning: true };
-const engine = {
-  projectChatOf: async (sid) => (sid === world.chat ? { slug: "envie-1", liveSessionId: world.chat } : null),
-  topicOfMessage: async (sid, id) => topics.placed.get(id) ?? null,
-  lead: {
-    start: async (a) => {
-      topics.starts.push(a);
-      if (topics.placed.has(a.messageId)) return { ok: false, error: `This message is already in "${topics.rows.get(topics.placed.get(a.messageId))?.title}"` };
-      topics.rows.set("t_new", { id: "t_new", title: a.title, status: "open" });
-      for (const id of [a.messageId, ...(a.messageIds ?? [])]) topics.placed.set(id, "t_new");
-      return { ok: true, topicId: "t_new" };
-    },
-    suggest: async (a) => (topics.suggests.push(a), { ok: true }),
-    done: async (a) => {
-      topics.dones.push(a);
-      return topics.workRunning ? { ok: false, error: "Dev's task is still running" } : { ok: true };
-    },
-    title: async (a) => (topics.titles.push(a), { ok: true }),
-    turnContext: async () => ({ ok: true, current: null, active: [{ id: "t_menu", title: "Read menus", status: "inProgress" }] }),
-  },
-};
-
 const oc = await import("../../src/server/opencode.mjs");
-const scratch = await mkdtemp(join(tmpdir(), "topic-tools-e2e-"));
-const base = scratch;
-const home = join(base, "home");
-const templatesDir = join(base, "templates");
-await mkdir(join(home, ".manta", "agents"), { recursive: true });
-await mkdir(templatesDir, { recursive: true });
-for (const t of ["manta", "dev", "architect"]) await cp(join(TEMPLATES, t), join(templatesDir, t), { recursive: true });
-
-const agents = createAgentsEngine({
-  root: join(home, ".manta", "agents"),
-  home,
-  templatesDir,
-  editConfig: fakeConfigWriter({ cfg: { agent: {} }, edits: [], reloads: 0 }),
-  reload: async () => ({ ok: true, reloaded: true }),
-  log: { warn: () => {} },
-  retryDelayMs: 50,
-  oc,
-  jobSessionState: async () => "none",
-  delegate: { startJob: async () => ({ ok: false }), startJobWithApproval: async () => ({ ok: false }), loadRecords: async () => [], loadRecordsStrict: async () => [], settleSeat: async () => ({ ok: true }) },
-  tmux: { listProjects: async () => [], newWindow: async () => ({ windowIndex: 3 }), newSession: async () => ({ windowIndex: 0 }), restampSessionId: async () => {} },
-  registry: { identify: async () => null, list: async () => [], get: async () => null, lookup: async () => null },
-  configGet: async () => ({ chatAutoAllow: true }),
-  autonomyPolicy: async () => MODES.balanced,
-  listApprovedModels: async () => [],
-  syncState: { refreshNow: async () => {} },
-  topicsLead: { projectChatOf: (sid) => engine.projectChatOf(sid) },
-});
-await agents.init();
-
-const routes = createTopicsLeadRoutes({
-  engine: () => engine,
-  bind: (body, tool) => agents.bindTopicCall(body, tool),
-  listMessages: (sid, opts) => oc.listMessages(sid, opts),
-  isUserAuthored: (id) => world.humanTexts.has(world.textById.get(id) ?? ""),
-  log: { warn: () => {} },
-});
-
-const box = createServer(async (req, res) => {
-  const chunks = [];
-  for await (const c of req) chunks.push(c);
-  const raw = Buffer.concat(chunks).toString("utf8");
-  const url = new URL(req.url, "http://fake");
-  const send = (status, body) => (res.writeHead(status, { "content-type": "application/json" }), res.end(JSON.stringify(body)));
-  if (req.headers.authorization !== `Bearer ${TOKEN}`) return send(401, { error: "unauthorized" });
-  try {
-    if (url.pathname === "/api/agents/lead-brief") {
-      const r = await agents.leadBrief(url.searchParams.get("sessionID") || "");
-      return r.status === "ok" ? send(200, { text: r.text }) : send(503, { error: "unknown" });
-    }
-    if (url.pathname === "/api/topics/lead/turn-context") {
-      const r = await routes.turnContext(url.searchParams.get("sessionID") || "");
-      return r.status === "ok" ? send(200, { text: r.text }) : send(503, { error: "unknown" });
-    }
-    const m = /^\/api\/topics\/lead\/(start|suggest|done|title)$/.exec(url.pathname);
-    if (m && req.method === "POST") return send(200, await routes.handle(m[1], JSON.parse(raw)));
-  } catch (e) {
-    return send(500, { error: String(e?.message ?? e) });
-  }
-  send(404, { error: `no route ${url.pathname}` });
-});
-await new Promise((r) => box.listen(0, "127.0.0.1", r));
-const boxUrl = `http://127.0.0.1:${box.address().port}`;
-
+const harness = await createLeadHarness({ oc, token: TOKEN });
+const { world, topics } = harness;
+const boxUrl = harness.url;
 const mock = await startMockAnthropic({ decideFn });
 let sb;
 try {
@@ -171,17 +84,18 @@ try {
   };
   const newSession = async () => (await api("POST", "/api/session", { location: { directory: sb.projectDir }, model: { providerID: "anthropic", id: "claude-haiku-4-5" } })).data.id;
   const say = async (sid, text, { human = true } = {}) => {
-    if (human) world.humanTexts.add(text);
+    if (!human) world.background.add(text);
     await api("POST", `/api/session/${sid}/prompt`, { text });
     await Promise.race([api("POST", `/api/experimental/session/${sid}/wait`), new Promise((_, rej) => setTimeout(() => rej(new Error(`turn timed out: ${text}`)), 60_000))]);
     const messages = await oc.listMessages(sid, { limit: 200 });
-    for (const m of messages) if (m.info.role === "user") world.textById.set(m.info.id, (m.parts ?? []).filter((p) => p.type === "text").map((p) => p.text).join("").trim());
+    harness.noteMessages(messages);
     return messages;
   };
-  const idOf = (messages, text) => messages.find((m) => m.info.role === "user" && world.textById.get(m.info.id) === text)?.info.id;
+  const idOf = harness.idOf;
 
   world.chat = await newSession();
   world.plain = await newSession();
+  world.projectChats.add(world.chat);
 
   // an exchange: three human messages, with a background message between the second and the third
   await say(world.chat, "chat one");
@@ -207,6 +121,9 @@ try {
   check("the system text is byte-identical across the requests of one reply", replyReqs.length === 2 && sysOf(replyReqs[0]) === sysOf(replyReqs[1]), "");
   check("a project chat's system prompt carries the topic rules", sysOf(replyReqs[0]).includes("## Topics in this chat") && sysOf(replyReqs[0]).includes("topic_start"), sysOf(replyReqs[0]).slice(0, 300));
   check("…and the topic line (no topic yet, the active topics)", sysOf(replyReqs[0]).includes("This message has no topic yet.") && sysOf(replyReqs[0]).includes("t_menu"), "");
+
+  const line = sysOf(replyReqs[0]);
+  check("…which lists the founder's two latest earlier messages that are in no topic (not the background one)", line.includes("- chat two") && line.includes("- chat three") && !line.includes("scheduled check-in") && !line.includes("- chat one"), line.slice(-600));
 
   // suggest, title, done (refused, then allowed)
   const aSuggest = await say(world.chat, "E2E suggest");
@@ -253,8 +170,7 @@ try {
 } finally {
   await sb?.stop();
   await mock.close();
-  await new Promise((r) => box.close(() => r()));
-  await rm(scratch, { recursive: true, force: true });
+  await harness.close();
 }
 
 const failed = results.filter((r) => !r.ok);

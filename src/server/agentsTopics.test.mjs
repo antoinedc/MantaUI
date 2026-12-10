@@ -179,7 +179,7 @@ test("the lead brief carries the topic rules in a project chat only, and the sam
 
 test("the topic rules say what rules.md says and nothing the founder removed", () => {
   const t = TOPIC_RULES;
-  for (const must of ["topic_start", "topic_suggest", "topic_done", "topic_title", "earlierMessages: 2", "third round", "When in doubt, start one", "Never ask the founder to confirm first", "question tool", "Never tell the founder a topic's id", "stopped"]) {
+  for (const must of ["topic_start", "topic_suggest", "topic_done", "topic_title", "earlierMessages: 2", "third round", "latest earlier messages that are in no topic", "When in doubt, start one", "Never ask the founder to confirm first", "question tool", "Never tell the founder a topic's id", "stopped"]) {
     assert.ok(t.includes(must), `holds: ${must}`);
   }
   for (const banned of [/keep as chat/i, /make this a topic/i, /handled quietly/i, /personal thread/i, /undo the sorting/i, /mark done/i]) assert.ok(!banned.test(t), `does not hold ${banned}`);
