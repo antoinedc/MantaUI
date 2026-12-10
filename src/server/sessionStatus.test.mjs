@@ -1704,3 +1704,78 @@ test("tree: a chat's own turn starting or ending does not re-send the session li
   await h.settle();
   assert.ok(h.calls.changed > base, "the job beneath it running is a change the sidebar draws");
 });
+
+// ---- work a hidden session started (the tracker's own conversation): under the project's led chat ----------------------------------
+
+const hiddenTracker = { directory: "/work/ronda", metadata: { manta: { internal: true } } };
+const trackerJob = (id, child, extra = {}) => delegateRec(id, child, "tracker", { project: { slug: "ronda", name: "Ronda" }, tmuxSession: "p", ...extra });
+
+test("tree: work the hidden tracker started hangs under the chat Manta leads in its project (the one the tracker posts into); the box decides, not the client", async () => {
+  const asked = [];
+  const h = treeHarness({
+    projects: [pj("p", [w(1, "chat")])],
+    sessions: { chat: { directory: "/work/ronda" }, tracker: hiddenTracker, J1: { parentID: "tracker", directory: "/work/ronda" }, J2: { parentID: "tracker", directory: "/work/ronda" } },
+    jobRecords: [trackerJob("j1", "J1"), trackerJob("j2", "J2")],
+    deps: { loadLedChats: async (slugs) => (asked.push([...slugs]), { ronda: "chat" }) },
+  });
+  await h.boot();
+  assert.equal(show(h.tree("p")), `w1[v:J1,v:J2]`, "both jobs sit under the chat; no root-less rows");
+  const kids = h.tree("p")[0].children;
+  assert.deepEqual(kids.map((n) => [n.role, n.live]), [["job", true], ["job", true]]);
+  assert.deepEqual(asked, [["ronda"]], "asked once, for the project that has such work");
+  assert.equal(h.st.placementOf("J1").project, "p", "and placed in the chat's workspace");
+});
+
+test("tree: with no led chat for the project, the tracker's work stays root-less (the client folds it into one line); it nests as soon as a chat exists", async () => {
+  let led = {};
+  const h = treeHarness({
+    projects: [pj("p", [w(1, "chat")])],
+    sessions: { chat: { directory: "/work/ronda" }, tracker: hiddenTracker, J1: { parentID: "tracker", directory: "/work/ronda" }, J2: { parentID: "tracker", directory: "/work/ronda" } },
+    jobRecords: [trackerJob("j1", "J1"), trackerJob("j2", "J2")],
+    deps: { loadLedChats: async () => led },
+  });
+  await h.boot();
+  assert.equal(show(h.tree("p")), "w1 v:J1 v:J2");
+  assert.deepEqual(h.tree("p").slice(1).map((n) => n.outside), [true, true]);
+  led = { ronda: "chat" };
+  h.clock.t += 61_000;
+  h.annotate();
+  await h.settle();
+  assert.equal(show(h.tree("p")), "w1[v:J1,v:J2]");
+});
+
+test("tree: only work a HIDDEN session started is moved; a job whose starter is a shown chat stays under that chat, and a job with no project on its record stays root-less", async () => {
+  const h = treeHarness({
+    projects: [pj("p", [w(1, "chat"), w(2, "other")])],
+    sessions: { chat: { directory: "/work/ronda" }, other: { directory: "/work/ronda" }, tracker: hiddenTracker, Jown: { parentID: "other", directory: "/work/ronda" }, Jnoproj: { parentID: "tracker", directory: "/work/ronda" } },
+    jobRecords: [trackerJob("j1", "Jown", { parentSessionID: "other" }), delegateRec("j2", "Jnoproj", "tracker", { tmuxSession: "p" })],
+    deps: { loadLedChats: async () => ({ ronda: "chat" }) },
+  });
+  await h.boot();
+  assert.equal(show(h.tree("p")), "w1 w2[v:Jown] v:Jnoproj");
+});
+
+test("tree: the led chat is read in the background once a minute at most, and a failed read leaves the work root-less and says so", async () => {
+  let reads = 0;
+  const h = treeHarness({
+    projects: [pj("p", [w(1, "chat")])],
+    sessions: { chat: { directory: "/work/ronda" }, tracker: hiddenTracker, J1: { parentID: "tracker", directory: "/work/ronda" } },
+    jobRecords: [trackerJob("j1", "J1")],
+    deps: { loadLedChats: async () => { reads++; throw new Error("sessions unreadable"); } },
+  });
+  const warns = [];
+  const warn = console.warn;
+  console.warn = (...a) => warns.push(a.join(" "));
+  try {
+    await h.boot();
+    h.annotate();
+    await h.settle();
+    h.annotate();
+    await h.settle();
+  } finally {
+    console.warn = warn;
+  }
+  assert.equal(reads, 1, "not re-read inside the minute");
+  assert.equal(show(h.tree("p")), "w1 v:J1");
+  assert.ok(warns.some((m) => m.includes("tracker started")));
+});

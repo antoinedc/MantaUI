@@ -273,6 +273,7 @@ const ROLE_FACTS_TTL_MS = 60_000; // how long the routine-run / agent-home lists
 const EMPTY_RECHECK_MS = 60_000; // an "empty" answer is re-read after this (a first message may have arrived); "not empty" is final
 const EMPTY_FAIL_BACKOFF_MS = 30_000;
 const EMPTY_BATCH = 100;
+const LED_CHAT_TTL_MS = 60_000; // a project's led chat is re-read at most this often
 
 const boundMap = (m, cap) => {
   while (m.size > cap) m.delete(m.keys().next().value);
@@ -310,6 +311,9 @@ const boundMap = (m, cap) => {
  * @param {() => Promise<{roots: string[], leads: string[]}|null>} [d.loadAgentHomes]  the folders that hold agents' homes (`<root>/<slug>/home`:
  *   the agents folder and the retired ones) and the lead's slug(s): a session in a non-lead home is an agent conversation, never a chat row.
  *   `null` = not ready yet (asked again on the next pass)
+ * @param {(projects: string[]) => Promise<Record<string, string>|null>} [d.loadLedChats]  for these registry projects (slugs), the chat Manta
+ *   leads that the tracker posts its questions into (its most recently active one): `{ [slug]: sessionId }`, a project with none left out. Work
+ *   started by a hidden session (the tracker's) hangs under that chat. Read in the background, never per pass; `null` = not ready yet
  * @param {(ids: string[]) => Promise<Record<string, {empty: boolean, createdAt: number|null}>>} [d.sessionEmptiness]  which of these
  *   sessions hold no message at all, read in the db worker (never on the main thread)
  * @param {() => number} [d.now]
@@ -355,6 +359,9 @@ export function createSessionStatus(d) {
   let agentHomes = { roots: [], leads: [] };
   let roleFactsAt = -Infinity;
   let roleFactsLoading = false;
+  const ledChats = new Map(); // registry project slug -> the led chat's session id (the tracker's posting rule), or null for none
+  const ledAt = new Map(); // slug -> when it was last read
+  let ledLoading = false;
   const emptyInfo = new Map(); // sid -> { empty, createdAt, at }
   let emptyLoading = false;
   let emptyFailedAt = -Infinity;
@@ -882,6 +889,14 @@ export function createSessionStatus(d) {
     let placed = new Map();
     const unknown = new Set();
     const parentKeys = new Map();
+    const needLed = new Set(); // registry projects with work a hidden session started: their led chat is read in the background
+    const orphanNested = new Set(); // sessions nested under a led chat for that reason (they need no workspace of their own to nest)
+    /** The registry project a job's record names (`{slug, name}` or the slug itself), or null. */
+    const projectSlugOf = (N) => {
+      const pr = recordFor(N)?.project;
+      const slug = typeof pr === "string" ? pr : pr?.slug;
+      return typeof slug === "string" && slug ? slug : null;
+    };
     const authProjects = (N) => {
       const s = new Set();
       for (const w of N.windows) if (projectByName.has(w.project)) s.add(w.project);
@@ -930,6 +945,20 @@ export function createSessionStatus(d) {
             }
           }
         }
+        // Work a hidden session started (the tracker's own conversation) has no chat of its own above it: it hangs under the chat Manta leads in
+        // its project, the one the tracker posts into. With no such chat row it stays a root and the client folds it into one "Agent work" line.
+        if (!parent && walk.end !== "cycle" && d.loadLedChats && walk.path.length > 0) {
+          const slug = projectSlugOf(N);
+          if (slug && gateOf(walk.path[0], graph, need) === "excluded") {
+            needLed.add(slug);
+            const led = ledChats.get(slug);
+            const ln = led ? graph.canon(led) : null;
+            if (ln && ln !== sid && shown.has(ln) && !dropped.has(ln) && !graph.walkUp(ln).path.includes(sid)) {
+              parent = ln;
+              orphanNested.add(sid);
+            }
+          }
+        }
         let certain = true;
         if (!parent && walk.end === "unknown") {
           certain = false;
@@ -970,7 +999,7 @@ export function createSessionStatus(d) {
           const r = resolve(P);
           if (r) {
             const a = authProjects(N);
-            if (a.size === 0 || a.has(r.project)) res = { root: r.root, project: r.project, parent: P };
+            if (a.size === 0 || a.has(r.project) || orphanNested.has(sid)) res = { root: r.root, project: r.project, parent: P };
           }
         }
         if (!res) {
@@ -1049,7 +1078,7 @@ export function createSessionStatus(d) {
       list.sort((a, b) => a.group - b.group || a.order - b.order);
       trees.set(p.tmuxSession, list.map((x) => x.node));
     }
-    return { trees, statusNodes, placeIdx, need, parentKeys, unknown };
+    return { trees, statusNodes, placeIdx, need, parentKeys, unknown, needLed };
   }
 
   // ---- session roles (consolidated work, phase 1) ----------------------------------------------------------------
@@ -1136,6 +1165,39 @@ export function createSessionStatus(d) {
     });
   }
 
+  /** The led chat of each registry project that has work a hidden session started: read in the background, at most once a minute per project. */
+  function loadLedChatsFor(slugs) {
+    if (!d.loadLedChats || ledLoading || !slugs || slugs.size === 0) return;
+    const t = now();
+    const due = [...slugs].filter((slug) => t - (ledAt.get(slug) ?? -Infinity) >= LED_CHAT_TTL_MS);
+    if (due.length === 0) return;
+    ledLoading = true;
+    for (const slug of due) ledAt.set(slug, t); // a failed read is not retried in a loop: the last answer stands until the next minute
+    void queueBackground(async () => {
+      let changed = false;
+      try {
+        const found = await d.loadLedChats(due);
+        if (found && typeof found === "object") {
+          for (const slug of due) {
+            const sid = typeof found[slug] === "string" && found[slug] ? found[slug] : null;
+            if ((ledChats.get(slug) ?? null) !== sid) changed = true;
+            ledChats.set(slug, sid);
+          }
+          boundMap(ledChats, MAX_TREE_STATE);
+          boundMap(ledAt, MAX_TREE_STATE);
+        } else {
+          for (const slug of due) ledAt.delete(slug); // the agents engine is not up yet: ask again on the next pass
+        }
+      } catch (e) {
+        // Without it that work stays a root and the client folds it into one "Agent work" line: still shown, never lost.
+        console.warn("[sessions] could not read the chats Manta leads for the work its tracker started:", e?.message ?? e);
+      } finally {
+        ledLoading = false;
+      }
+      if (changed) recompute();
+    });
+  }
+
   /** Which chat roots hold no message at all: one db-worker read per pass, throttled after a failure. */
   function loadEmptiness(ids) {
     if (!d.sessionEmptiness || emptyLoading || !ids || ids.size === 0 || now() - emptyFailedAt < EMPTY_FAIL_BACKOFF_MS) return;
@@ -1173,7 +1235,7 @@ export function createSessionStatus(d) {
     if (!hydratedOnce) {
       const layout = coldLayout(base, graph);
       const emptyNeed = decorateTrees(layout.trees, graph);
-      return { out: attach(base, layout), placement: placement, unknown: new Set(), graph: null, statusGraph: graph, layout, emptyNeed };
+      return { out: attach(base, layout), placement: placement, unknown: new Set(), graph: null, statusGraph: graph, layout, emptyNeed, ledNeed: null };
     }
     const nextPlacement = new Map();
     const unknown = new Set();
@@ -1200,7 +1262,7 @@ export function createSessionStatus(d) {
     const layout = layoutTree(projects, graph);
     for (const sid of layout.unknown) unknown.add(sid);
     const emptyNeed = decorateTrees(layout.trees, graph);
-    return { out: attach(annotated, layout), placement: nextPlacement, unknown, graph, statusGraph: graph, layout, emptyNeed };
+    return { out: attach(annotated, layout), placement: nextPlacement, unknown, graph, statusGraph: graph, layout, emptyNeed, ledNeed: layout.needLed };
   }
 
   /** Re-derive the projection and, only when it differs from the list last served, refresh the session list. */
@@ -1219,6 +1281,7 @@ export function createSessionStatus(d) {
         }
         touchRoleFacts();
         loadEmptiness(res.emptyNeed);
+        loadLedChatsFor(res.ledNeed);
         return d.onJobsChanged && treeSignature(res.out) !== nestingSig ? d.onJobsChanged() : undefined;
       })
       .catch(() => {
@@ -1788,6 +1851,7 @@ export function createSessionStatus(d) {
       }
       touchRoleFacts();
       loadEmptiness(res.emptyNeed);
+      loadLedChatsFor(res.ledNeed);
       return res.out;
     },
     /**

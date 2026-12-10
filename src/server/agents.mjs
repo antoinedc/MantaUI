@@ -86,6 +86,9 @@ export const LEAD_REFUSAL = "Manta already leads this chat";
 export const NOT_ARCHITECT_ERROR = "Only the built-in Architect can have this role";
 export const ARCHITECT_COLLISION_NOTICE = "Rename this folder to enable the Architect";
 export const ARCHITECT_CHAT_REFUSAL = "The Architect works through tasks; ask Manta";
+/** A specialist gets no new conversation of its own: its existing ones stay readable, new work goes through Manta in a project chat. */
+export const NO_NEW_SPECIALIST_CHAT = (name) => `${name} has no new conversations: ask Manta in a project chat`;
+export const NO_CONVERSATION_TO_OPEN = (name) => `${name} has no conversation to open; ask Manta in a project chat`;
 export const ARCHITECT_ROUTINE_REFUSAL = "The Architect can't run routines yet";
 export { isTeamAgent };
 // The delegate cap's own sentence tells a generic caller to "do this work yourself"; the lead must not.
@@ -8379,7 +8382,7 @@ export function createAgentsEngine({
   }
 
   /**
-   * "New conversation" (it was "Clear conversation"): a NEW session for the agent (same key, same home), the chat record pointing at
+   * "New conversation" (it was "Clear conversation"), for the lead only: a NEW session for the agent (same key, same home), the chat record pointing at
    * it, and a window carrying it — the window that carried the conversation the user was in (`fromSessionId`, else the recorded one)
    * is re-stamped, otherwise one is opened. Nothing is refused and nothing is lost: the old conversation stays in OpenCode and stays
    * listed, and a task it started still reports back to it. Learned preferences, seats and project notes are other stores and are
@@ -8388,6 +8391,8 @@ export function createAgentsEngine({
   function clearChat(input) {
     return chatLock.runExclusive(async () => {
       const { agent, home, chatFile, stored } = await chatTarget(input);
+      // Only the lead (Manta) has conversations of its own to start: a specialist is reached through a project chat (consolidated work, phase 1).
+      if (agent.info.role !== "lead") throw new AgentError(NO_NEW_SPECIALIST_CHAT(agent.meta.name));
       const sessionId = await newChatSession(agent, home, chatFile);
       const space = await agentsSpace();
       const from = typeof input?.fromSessionId === "string" && input.fromSessionId ? input.fromSessionId : stored;
@@ -8650,7 +8655,8 @@ export function createAgentsEngine({
 
   /**
    * Opens a conversation of `{ slug }` in a window: `sessionId` names one (it must be that agent's; an earlier part of a continued
-   * conversation opens its live end), none → the recorded one — or a first one. The opened conversation becomes the recorded one.
+   * conversation opens its live end), none → the recorded one — or, for the lead, a first one (a specialist's newest existing one, never a new
+   * one: nothing to open is a refusal). The opened conversation becomes the recorded one.
    * `{ tmuxSession, windowIndex }`.
    */
   function openChat(input) {
@@ -8670,6 +8676,17 @@ export function createAgentsEngine({
         if (open) return { tmuxSession: AGENTS_TMUX_SESSION, windowIndex: open.index };
         // the window was closed but the conversation may still exist: reopen it rather than start over
         if (typeof oc.sessionExists === "function" && (await oc.sessionExists(stored))) sessionId = stored;
+      }
+      if (!sessionId && agent.info.role !== "lead") {
+        // A specialist never gets a NEW conversation: with no recorded one left, the newest it already has is opened, and with none there is nothing to open.
+        let jobs = [];
+        try {
+          jobs = (await delegate.loadRecordsStrict?.()) ?? [];
+        } catch {
+          jobs = []; // only which conversation is newest matters here, not its projects
+        }
+        sessionId = (await conversationsOfAgent({ entry: agent, slug: agent.slug, homes: await homeSpellings(agent) }, jobs))[0]?.id ?? null;
+        if (!sessionId) throw new AgentError(NO_CONVERSATION_TO_OPEN(agent.meta.name));
       }
       if (!sessionId) sessionId = await newChatSession(agent, home, chatFile);
       else if (sessionId !== stored) await writeChatPointer(chatFile, sessionId);
@@ -8864,6 +8881,18 @@ export function createAgentsEngine({
   async function ledChatsByActivity(project, { limit = Infinity } = {}) {
     const lead = await leadEntry();
     if (!lead) return [];
+    const newest = await chatWindowsByActivity();
+    const out = [];
+    for (const w of newest) {
+      if (project && (await trackerProjectOf(w.rs.session?.directory)) !== project) continue;
+      if ((await classify(w.sessionId, lead, w.rs)).kind !== "led") continue;
+      out.push({ sessionId: w.sessionId, tmuxSession: w.tmuxSession, windowIndex: w.windowIndex });
+      if (out.length >= limit) break;
+    }
+    return out;
+  }
+  /** Every chat window of every workspace with its session read, most recently active first (the order both "led chat" questions are answered in). */
+  async function chatWindowsByActivity() {
     const projects = (await tmux.listProjects()) ?? [];
     const windows = projects.flatMap((p) => (p.windows ?? []).filter((w) => typeof w?.opencodeSessionId === "string" && w.opencodeSessionId).map((w) => ({ tmuxSession: p.tmuxSession, windowIndex: w.index ?? 0, sessionId: w.opencodeSessionId })));
     const read = await Promise.all(windows.map(async (w) => {
@@ -8874,19 +8903,29 @@ export function createAgentsEngine({
         return null;
       }
     }));
-    const newest = read.filter(Boolean).sort((a, b) => b.at - a.at || b.windowIndex - a.windowIndex);
-    const out = [];
-    for (const w of newest) {
-      if (project && (await trackerProjectOf(w.rs.session?.directory)) !== project) continue;
-      if ((await classify(w.sessionId, lead, w.rs)).kind !== "led") continue;
-      out.push({ sessionId: w.sessionId, tmuxSession: w.tmuxSession, windowIndex: w.windowIndex });
-      if (out.length >= limit) break;
-    }
-    return out;
+    return read.filter(Boolean).sort((a, b) => b.at - a.at || b.windowIndex - a.windowIndex);
   }
   /** The chat Manta leads in this project that a question can be asked in: the most recently active one. null when none is open. */
   async function trackerLedChat(project) {
     return (await ledChatsByActivity(project, { limit: 1 }))[0]?.sessionId ?? null;
+  }
+  /**
+   * `trackerLedChat` for several projects in one pass over the chats (the sidebar nests work a hidden session started under it): the same
+   * rule — newest first, the chat's own folder belongs to the project, Manta leads it — so the question and the work end up in one chat.
+   * `{ [slug]: sessionId }`, a project with none left out.
+   */
+  async function ledChatsByProject(slugs) {
+    const wanted = new Set((Array.isArray(slugs) ? slugs : []).filter((x) => typeof x === "string" && x));
+    const out = {};
+    const lead = wanted.size ? await leadEntry() : null;
+    if (!lead) return out;
+    for (const w of await chatWindowsByActivity()) {
+      if (Object.keys(out).length >= wanted.size) break;
+      const project = await trackerProjectOf(w.rs.session?.directory);
+      if (!project || !wanted.has(project) || out[project]) continue;
+      if ((await classify(w.sessionId, lead, w.rs)).kind === "led") out[project] = w.sessionId;
+    }
+    return out;
   }
   /**
    * Needs you's "Open conversation" for a question Manta holds: the most recently active chat Manta leads (in the project, when it is known),
@@ -9163,6 +9202,7 @@ export function createAgentsEngine({
     factSheet,
     homeOwnerOf,
     agentHomeRoots,
+    ledChatsByProject,
     checkup,
     checkupHighlights,
   };
