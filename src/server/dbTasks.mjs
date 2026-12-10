@@ -258,17 +258,22 @@ function topicSessionFacts(db, { ids = [], scanHomes = false }) {
 
 /**
  * The human messages of these sessions, oldest first, for the topic planner: id, time, text cut to `maxChars`, and the first line of the answer
- * that followed (the first text of the assistant turn between this message and the next human one, cut to `answerChars`). Only `user`-type rows
+ * that followed (the first text among the first 4 assistant rows between this message and the next human one, cut to `answerChars`). Only `user`-type rows
  * are read as messages; the answer is one bounded lookup per message on the (session, type, seq) index. Stops at `budgetMs`: `complete:false`
  * means the lists are NOT whole (the caller must not plan from them).
  * @returns {{ sessions: Record<string, { id: string, at: number, text: string, answer: string }[]>, complete: boolean }}
  */
+const ANSWER_ROWS = 4;
 function topicUnitMessages(db, { sessionIds = [], maxChars = 600, answerChars = 240, budgetMs = 10_000 }) {
   const deadlineAt = Date.now() + intOr(budgetMs, 10_000);
   const users = db.prepare("SELECT id, seq, time_created, substr(json_extract(data, '$.text'), 1, ?) AS text FROM session_message WHERE session_id = ? AND type = 'user' ORDER BY seq");
+  // The first text of the turn that answered, looked for in its first few assistant rows only: a long turn's rows can be megabytes of tool output,
+  // and reading them all for one line of excerpt made a 2,800-message conversation take half a minute cold.
   const answer = db.prepare(
-    `SELECT substr(json_extract(j.value, '$.text'), 1, ?) AS t FROM session_message m, json_each(m.data, '$.content') j
-     WHERE m.session_id = ? AND m.type = 'assistant' AND m.seq > ? AND m.seq < ? AND json_extract(j.value, '$.type') = 'text' ORDER BY m.seq, j.key LIMIT 1`,
+    `SELECT substr(json_extract(j.value, '$.text'), 1, ?) AS t FROM
+       (SELECT data FROM session_message WHERE session_id = ? AND type = 'assistant' AND seq > ? AND seq < ? ORDER BY seq LIMIT ${ANSWER_ROWS}) m,
+       json_each(m.data, '$.content') j
+     WHERE json_extract(j.value, '$.type') = 'text' LIMIT 1`,
   );
   const out = {};
   for (const sid of Array.isArray(sessionIds) ? sessionIds : []) {

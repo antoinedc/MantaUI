@@ -67,7 +67,8 @@ test("a plan run writes only the topic store and its report: the request store i
     assert.equal(existsSync(join(b.dir, "topics", "state.sqlite")), true);
     assert.match(readFileSync(join(b.dir, "topics", "migration-report.md"), "utf8"), /^# Sorting report/);
     assert.equal(statSync(join(b.dir, "topics", "migration-report.md")).mode & 0o777, 0o600);
-    assert.deepEqual(readdirSync(b.dir).sort(), ["requests.sqlite", "topics"], "nothing else was created in the box's folder");
+    // (a read-only connection to a write-ahead-log database may create that file's own -shm / -wal companions when no writer has it open: they are not data)
+    assert.deepEqual(readdirSync(b.dir).filter((f) => !/^requests\.sqlite-(shm|wal)$/.test(f)).sort(), ["requests.sqlite", "topics"], "nothing else was created in the box's folder");
     // nothing was applied
     assert.deepEqual(b.engine.store.rowCounts().topic, 0);
     assert.equal(b.engine.store.latestRun().mode, "plan");
