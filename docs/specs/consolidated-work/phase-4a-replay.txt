@@ -1,82 +1,80 @@
-Triage replay — 2026-12-11T00:05:20.993Z — read-only corpus: 486 background messages found in 150 chats, 30 picked
-by source: plugin 8, peer 2, webhook 10, schedule 10; with a measurable real chat turn: 30
- 1. webhook  [Inbound webhook "apts-apply run logs" — an EXTERNAL system sent this    → tell     apts-apply run (job 7ccbeb1d, rc 0) sent no applications and reported no sent/failed/skipped counts. It only refreshed the apartments.com session: 71   tokens in/out 11533/971  (its chat turn: 127100 in / 22 out)
- 2. peer     [Message from peer agent session "Chat opened session to work on" in w   → quiet    Peer session is deploying origin/main fb8ec496 (includes #628, #630, #627, #625) and asked me not to start a deploy or to reply only if something else  tokens in/out 5591/444  (its chat turn: 351008 in / 1795 out)
- 3. schedule Hourly driver for the consolidated-work redesign (user deadline: all 4   → tell     The hourly better-ui check could not run: this session has no shell or GitHub access, so I could not run `gh pr list` or inspect delegate task state.   tokens in/out 6049/490  (its chat turn: 248205 in / 198 out)
- 4. plugin   [MantaUI capability job] ios-envie job 5b43877b finished with status "   → tell     The ios-envie job 5b43877b failed at step 2 ("Build and ship log") with exit code 70. I couldn't pull the log tail because the plugin_status tool isn'  tokens in/out 5223/421  (its chat turn: 560297 in / 58 out)
- 5. webhook  [Inbound webhook "apts-apply run logs" — an EXTERNAL system sent this    → tell     apts-apply run (job fd4a1d2f) exited rc 0 and imported and exported 114/102 apartments.com cookies, but the tail shows no sent, failed, or skipped cou  tokens in/out 11372/1143  (its chat turn: 121824 in / 14 out)
- 6. peer     [Message from peer agent session "Routine · ronda restore timing check   → ask      A background message (another session) needs a decision only the founder can make: A peer routine ("ronda restore timing check", PR #560) asks me to t  tokens in/out 6870/698  (its chat turn: 219677 in / 423 out)
- 7. schedule The box's ChatGPT (Codex seat-1 / live login) weekly limit reset at 08   → tell     I couldn't run the Codex live probe: this check-in has no shell or execute tool, so I can't create the worktree or run the script. Nothing was changed  tokens in/out 6244/594  (its chat turn: 267569 in / 282 out)
- 8. plugin   [MantaUI capability job] ios-envie job 029b296a finished with status "   → tell     The ios-envie capability job 029b296a reported "done", but I could not read its log tail because the plugin_status tool isn't available in this sessio  tokens in/out 5085/307  (its chat turn: 477557 in / 57 out)
- 9. webhook  [Inbound webhook "apts-apply run logs" — an EXTERNAL system sent this    → tell     The apts-apply run (job 0bfa89ca) exited rc 0. The log shows no sent, failed, or skipped counts and no listing URLs or post-send verification lines; i  tokens in/out 11411/1204  (its chat turn: 119060 in / 16 out)
-10. schedule Daily apartments.com inbox check via the apartments-apply plugin (seco   → tell     The daily apartments.com inbox check could not run: this session has no plugin_run, shell, or spreadsheet tools, so the apartments-apply outbox step a  tokens in/out 6007/412  (its chat turn: 119876 in / 65 out)
-11. plugin   [MantaUI capability job] ios-envie job 27c72f87 finished with status "   → tell     The ios-envie job 27c72f87 reported "done", but I couldn't read its log tail because the plugin_status tool isn't available in this session. Check the  tokens in/out 5165/382  (its chat turn: 378080 in / 58 out)
-12. webhook  [Inbound webhook "apts-apply run logs" — an EXTERNAL system sent this    → tell     apts-apply run (job fb884ca7) exited rc 0 with no sends or failures logged. Chrome launched headful, minimized, and imported 115 apartments.com cookie  tokens in/out 11878/1418  (its chat turn: 114727 in / 82 out)
-13. schedule Check the two background agent sessions from the handoff (their result   → tell     The scheduled check of the two handoff sessions (PR #583 and flows Phase 2 / PR #580) could not run: this session has no transcript reader, gh CLI, or  tokens in/out 5547/437  (its chat turn: 314514 in / 347 out)
-14. plugin   [MantaUI capability job] ios-envie job 5c2fa104 finished with status "   → tell     The ios-envie job 5c2fa104 reported "done", but I couldn't read its log tail because the plugin_status tool isn't available in this session. Check the  tokens in/out 5081/304  (its chat turn: 275789 in / 59 out)
-15. webhook  [Inbound webhook "apts-apply run logs" — an EXTERNAL system sent this    → quiet    apts-apply state dump (job c602b90a, rc 0) reports 0 entries since 2026-12-04T00:00:00Z, total 650. No state.json was included, so no extraction was d  tokens in/out 5819/540  (its chat turn: 175385 in / 405 out)
-16. schedule Release 1.5.0 check: (1) `curl -s https://mantaui.com/updates/latest-m   → tell     The 1.5.0 release check could not run: this session has no shell or HTTP tool, so I could not run the curl on mantaui.com or query the Codemagic API f  tokens in/out 5639/577  (its chat turn: 335926 in / 450 out)
-17. plugin   [MantaUI capability job] apartments-apply job b1d9a5fd finished with s   → tell     The apartments-apply job (b1d9a5fd) failed at step 2, install-playwright, which exited with code 1. I couldn't pull the log tail because the plugin_st  tokens in/out 5289/487  (its chat turn: 127425 in / 45 out)
-18. webhook  [Inbound webhook "apts-apply run logs" — an EXTERNAL system sent this    → tell     apts-apply run e176fabc finished with rc 0. The log tail shows no listing sends, failures, or skips. The post-run check was unclear: the inbox rendere  tokens in/out 11955/1374  (its chat turn: 171944 in / 224 out)
-19. schedule S7 CHECK #1 (run 4b successor root ab78be65-ac96-47ba-be07-44fad9d6f9f   → tell     The S7 check #1 could not run: this session has no shell or execute tool, so I could not run run4b-watch.py or send the report to the orchestrator. So  tokens in/out 6410/441  (its chat turn: 347919 in / 35 out)
-20. plugin   [MantaUI capability job] ios-envie job 90bdffaf finished with status "   → tell     The ios-envie capability job (90bdffaf) finished with status "done", but I couldn't read its log tail because the plugin_status tool isn't available i  tokens in/out 5112/324  (its chat turn: 520056 in / 59 out)
-(stopped at 40 model turns, the --turns limit; 10 messages not run)
+Triage replay — 2026-12-11T00:59:37.534Z — read-only corpus: 485 background messages found in 150 chats, 30 picked
+by source: plugin 8, peer 2, webhook 10, schedule 10; with a measurable real chat turn: 29
+ 1. webhook  [Inbound webhook "apts-apply run logs" — an EXTERNAL system sent this    → quiet    apts-apply run e176fabc exited rc 0: Chrome relaunched, IP rotated and cookies re-imported, outbox session verified. Log has no sent/failed/skipped co  tokens in/out 65066/1369  (its chat turn: 171944 in / 224 out) [price-gated]
+ 2. peer     [Message from peer agent session "Routine · ronda restore timing check   → fallback  [handed back: Peer asks this chat to confirm taking on restore-timing work and reply via peers_message; that needs the chat's own agent.]  tokens in/out 61035/520  (its chat turn: 219677 in / 423 out) [price-gated]
+ 3. schedule S7 CHECK #1 (run 4b successor root ab78be65-ac96-47ba-be07-44fad9d6f9f   → fallback  [handed back: Check needs a shell run and a message send to another session; this read-only check-in has neither tool.]  tokens in/out 60580/338  (its chat turn: 347919 in / 35 out) [price-gated]
+ 4. plugin   [MantaUI capability job] ios-envie job 90bdffaf finished with status "   → fallback  [handed back: Plugin status lookup for job 90bdffaf returned a 404 here; the chat needs to check the job log and report the outcome.]  tokens in/out 89449/665  (its chat turn: 520056 in / 59 out) [price-gated]
+ 5. webhook  [Inbound webhook "apts-apply run logs" — an EXTERNAL system sent this    → fallback  [handed back: Asks the chat to extract the state dump from the transcript DB and continue the commit chain; that is chat work I can't do from here.]  tokens in/out 59178/523  (its chat turn: 175385 in / 405 out)
+ 6. schedule Release 1.5.0 check: (1) `curl -s https://mantaui.com/updates/latest-m   → fallback  [handed back: Mac 1.5.0 check passed, but the iOS Codemagic check needs the CODEMAGIC_API_KEY secret, which this check-in cannot read. Chat should run it and schedule the fo…]  tokens in/out 151211/1037  (its chat turn: 335926 in / 450 out) [price-gated] [MantaUI project]
+(stopped at 16 model turns, the --turns limit; 14 messages not run)
 
 Every tell and ask in full (what the founder would be shown):
-  webhook#1 [tell] apts-apply run (job 7ccbeb1d, rc 0) sent no applications and reported no sent/failed/skipped counts. It only refreshed the apartments.com session: 71 cookies exported, and the sign-in check was ambiguous. A landlord (Jenna Andreas, Franklinton rental) messaged asking about a January 2027 move-in and requirements.
-  schedule#3 [tell] The hourly better-ui check could not run: this session has no shell or GitHub access, so I could not run `gh pr list` or inspect delegate task state. No phases were merged or relaunched, and the 10:00 CET deadline for all 4 phases is still open.
-  plugin#4 [tell] The ios-envie job 5b43877b failed at step 2 ("Build and ship log") with exit code 70. I couldn't pull the log tail because the plugin_status tool isn't available in this session, so the cause is still unknown.
-  webhook#5 [tell] apts-apply run (job fd4a1d2f) exited rc 0 and imported and exported 114/102 apartments.com cookies, but the tail shows no sent, failed, or skipped counts and no listing URLs. The inbox check is ambiguous (signedIn=false, unknown=true despite "looks signed in"), and a landlord, Jenna Andreas, asked about a Franklinton rental, a January 2027 move-in, and requirements, so she may be waiting on a rep…
-  peer#6 [ask] A background message (another session) needs a decision only the founder can make:
-A peer routine ("ronda restore timing check", PR #560) asks me to take two restore-timing items: (1) a root-cause spec for the reinstall on 80% of restores, and (2) checking whether launch failures (30 of 144 boots) dropped after the memory fix. Confirm both, or pick one to start?
-Ask the founder about it now, in your own words, with the question tool. Don't mention how it reached you.
-  schedule#7 [tell] I couldn't run the Codex live probe: this check-in has no shell or execute tool, so I can't create the worktree or run the script. Nothing was changed, and no PR or branch was created. Also, the cron is set for Dec 12 but today is Dec 11, so the timing may need a look.
-  plugin#8 [tell] The ios-envie capability job 029b296a reported "done", but I could not read its log tail because the plugin_status tool isn't available in this session. Check the job status directly to confirm the outcome.
-  webhook#9 [tell] The apts-apply run (job 0bfa89ca) exited rc 0. The log shows no sent, failed, or skipped counts and no listing URLs or post-send verification lines; it covers only a Chrome launch, cookie import/export, and a signed-in inbox check. Jenna Andreas replied about the Franklinton rental, asking about a January 2027 move-in and listing requirements (background check, credit inquiry, prior landlord cont…
-  schedule#10 [tell] The daily apartments.com inbox check could not run: this session has no plugin_run, shell, or spreadsheet tools, so the apartments-apply outbox step and the reply tracking were not performed.
-  plugin#11 [tell] The ios-envie job 27c72f87 reported "done", but I couldn't read its log tail because the plugin_status tool isn't available in this session. Check the job's status directly to confirm the outcome.
-  webhook#12 [tell] apts-apply run (job fb884ca7) exited rc 0 with no sends or failures logged. Chrome launched headful, minimized, and imported 115 apartments.com cookies after a public IP change. A reply from landlord Jenna Andreas (Franklinton rental) asks about a January 2027 move-in, $5,000/month income, renter's insurance, background and credit checks, and prior landlord contact. The sign-in check is contradic…
-  schedule#13 [tell] The scheduled check of the two handoff sessions (PR #583 and flows Phase 2 / PR #580) could not run: this session has no transcript reader, gh CLI, or subagent tool. Nothing was checked and no delta review was sent.
-  plugin#14 [tell] The ios-envie job 5c2fa104 reported "done", but I couldn't read its log tail because the plugin_status tool isn't available in this session. Check the job's status directly to confirm the outcome.
-  schedule#16 [tell] The 1.5.0 release check could not run: this session has no shell or HTTP tool, so I could not run the curl on mantaui.com or query the Codemagic API for the iOS 1.4.0 build. I also cannot schedule the 20-minute follow-up from here. Please run the checks manually or give this session a shell tool.
-  plugin#17 [tell] The apartments-apply job (b1d9a5fd) failed at step 2, install-playwright, which exited with code 1. I couldn't pull the log tail because the plugin_status tool isn't available in this session, so the cause is still unknown.
-  webhook#18 [tell] apts-apply run e176fabc finished with rc 0. The log tail shows no listing sends, failures, or skips. The post-run check was unclear: the inbox rendered but did not look clearly signed in. The messages page shows a message from Jenna Andreas about a Franklinton rental, asking about a January 2027 move-in and requirements.
-  schedule#19 [tell] The S7 check #1 could not run: this session has no shell or execute tool, so I could not run run4b-watch.py or send the report to the orchestrator. Someone with shell access needs to run the check from p6pilot-monitor.
-  plugin#20 [tell] The ios-envie capability job (90bdffaf) finished with status "done", but I couldn't read its log tail because the plugin_status tool isn't available in this session. Please check the job status directly.
 
-decisions: quiet 2, card 0, tell 17, ask 1, fallback 0, none 0; model turns used: 40; fallbacks delivered: 0
-tokens: triage total 156248; for the 20 messages with a measured chat turn: triage 156248 vs chat 5378632 (ratio 34.4x)
-12 of the 18 tells / asks say a check or a log could not be read here: this replay's session has only the four bg_* tools (no shell, network or plugin tools, by design: it must not touch anything), a real triage run has the chat's own tools.
-GATE: PASS
+decisions: quiet 1, card 0, tell 0, ask 0, fallback 5, none 0; model turns used: 16; messages run: 6; fallbacks delivered: 5
+fallbacks (handed back or failed), with their reasons: peer#2 [handed back: Peer asks this chat to confirm taking on restore-timing work and reply via peers_message; that needs the chat's own agent.]; schedule#3 [handed back: Check needs a shell run and a message send to another session; this read-only check-in has neither tool.]; plugin#4 [handed back: Plugin status lookup for job 90bdffaf returned a 404 here; the chat needs to check the job log and report the outcome.]; webhook#5 [handed back: Asks the chat to extract the state dump from the transcript DB and continue the commit chain; that is chat work I can't do from here.]; schedule#6 [handed back: Mac 1.5.0 check passed, but the iOS Codemagic check needs the CODEMAGIC_API_KEY secret, which this check-in cannot read. Chat should run it and schedule the fo…]
+tokens: triage total 490971; for the 6 messages with a measured chat turn: triage 490971 vs chat 1772503 (token ratio 3.6x)
+price-weighted (input 1, cache write 1.25, cache read 0.1, output 5; the model's own price is not applied — a check-in runs on the chat's model in production):
+  webhook#1   triage 51485 vs chat turn 173063 → 3.4x cheaper  [gate: needs >= 5x]
+  peer#2      triage 44060 vs chat turn 209071 → 4.7x cheaper  [gate: needs >= 5x]
+  schedule#3  triage 36066 vs chat turn 35096 → 1.0x cheaper  [gate: needs >= 5x]
+  plugin#4    triage 40313 vs chat turn 52638 → 1.3x cheaper  [gate: needs >= 5x]
+  webhook#5   triage 36683 vs chat turn 19763 → 0.5x cheaper
+  schedule#6  triage 48997 vs chat turn 36001 → 0.7x cheaper  [gate: needs >= 5x] [MantaUI project]
+measured prefix of a check-in (first model step: system prompt + global instructions + tool definitions + the message): median 30140 tokens, min 29356, max 31909; the global AGENTS.md copied into the sandbox is 59223 bytes (~14806 tokens)
+GATE: FAIL
+  - the peer message /Chat opened session to work on/ was not run
+  - peer#2: the peer message /ronda restore timing check/ was fallback, it stays ask
+  - webhook#1: triage price 51485 is more than 1/5 of the chat turn's 173063
+  - peer#2: triage price 44060 is more than 1/5 of the chat turn's 209071
+  - schedule#3: triage price 36066 is more than 1/5 of the chat turn's 35096
+  - plugin#4: triage price 40313 is more than 1/5 of the chat turn's 52638
+  - schedule#6: triage price 48997 is more than 1/5 of the chat turn's 36001
 The owner reads every tell and ask above.
 
 ----------------------------------------------------------------------------------------------------------------------------------
-Reading (Dev, 2026-12-11)
+Reading (Dev, round 2, 2026-12-11) — the gate FAILS; this is what was measured and why
 
-What was run: `node scripts/background/triage-replay.mjs` on the dev box, final run above. Corpus read-only from this box's follow-ups, hooks and the OpenCode
-history (486 background messages found in 150 chats; 30 picked: 10 scheduled, 10 webhook, 8 plugin, 2 peer; no tracker one exists in the history). The model
-is haiku (claude-haiku-5-5) on this box's Claude login (access token only, the copy is removed on exit), in a sandboxed opencode, through the real triage code
-(router, queue, runner, decision tools). The 40-turn limit stopped the run after 20 messages (about two model turns each, one per tool call and one closing
-line); the order cycles webhook, peer, schedule, plugin, so the independent sources are in the first 20. The same corpus was run in earlier trial runs while
-the wording was being tuned (about 30 + 41 + 40 + 41 turns); only this last run is kept here.
+What was run: `node scripts/background/triage-replay.mjs --turns 12` in the PRODUCTION setup (real `buildTriageRuleset` over the chat's own recorded rules, the
+chat's own agent [null for lead chats], the neutral run folder, a read-only copy of this box's global AGENTS.md in the sandbox's opencode config, haiku on this
+box's Claude login). Only the final run is printed above (6 messages, 16 model turns). The model-turn budget for the whole round was ~40 and ended at 44:
+two earlier runs of the same setup were cut after 7 messages each (14 turns each; the first with the earlier wording, the second with the final wording, one killed by
+a tool timeout), so only 6 of the 20 messages could be measured in the final form, NOT the 20 the brief asked for. Every pass mark below is judged on what ran.
 
-Gate (brief): every message has exactly one decision (20 of 20); no tell / ask repeats a raw payload (checked by a 80-character verbatim-run test); identical
-check-ins don't all reach the founder (they are different jobs here, so this is only trivially tested); triage tokens are at most 1/5 of the chat turn: 34x
-smaller in total (156,248 vs 5,378,632 tokens over the 20, taken from the REAL next chat turn of each message in the history, not an estimate; the smallest
-single ratio is a webhook run log, 12.5k vs 127k = 10x).
+Pass marks:
+- one decision per message: 6 of 6.
+- no tell says a check could not run: 0 tells, 0 asks in the final run (the earlier wording produced none either: every "cannot" became a hand-back). PASS.
+- webhook run logs: at most 2 tells, no fact told twice: 0 tells (1 quiet, 1 hand-back; earlier runs: 2 quiet). PASS, on 2 firings only.
+- tells + asks at most 6 of 20: 0. PASS (the opposite problem, below).
+- peer rows 2 (quiet) and 6 (ask) unchanged: FAIL. "Chat opened session to work on" was not reached in the final run (in the earlier run it was handed back); the
+  "ronda restore timing check" one was handed back in all three runs, not asked. The model's reason is sound ("confirm taking on work and reply via peers_message: that needs
+  the chat's own agent"); I did not bend the wording to make a peer message ask, because a peer that waits for a reply and gets a quiet outcome would never be answered.
+  The owner decides whether that pass mark stands.
+- price-weighted triage at most 1/5 of the chat turn, 5 gated messages incl. a MantaUI one: FAIL on all of them. Ratios (chat turn price / triage price): 3.4x, 4.7x,
+  1.0x, 1.3x, 0.7x (MantaUI release check; this one ran curl and more steps: 151k tokens).
 
-What I read, and what the owner should judge:
-1. Tokens are not the question; the numbers are an order of magnitude better than the gate. A triage run carries a ~5k fixed part (system prompt, the tool
-   definitions, the message) and cache-reads nothing of the chat.
-2. Too many tells (17 of 20, one ask). 12 of the 18 tells / asks only say "I could not run this check here": this replay's session has only the four bg_*
-   tools on purpose (it may not touch anything), so every scheduled check and every plugin log read fails to run. A real triage run has the chat's own tools
-   and permissions, so those messages would do their check and mostly end quiet or as a card; they are NOT evidence about the wording. The wording says a check
-   that cannot run is told, once, with the reason (a missing tool must not turn a check into silence).
-3. The 6 that are not artifacts: webhook run logs of the Apartments.com tool ("rc 0, no counts, sign-in check ambiguous, a landlord wrote"): told 5 of 6
-   times, quiet once. Reading them, I would call 2 of the 5 worth a note (a landlord's unanswered message appears in the log) and 3 routine. This is the
-   real quality risk: quiet-by-default wording was not enough to make the model drop a log that merely mentions something. The next lever is the wording
-   (or a per-hook instruction, which the webhook already has: `instructions`), not code.
-4. The single ask (peer#6) is a peer routine asking the founder to decide a PR: correct, and it says what is asked in one paragraph without pasting the payload.
-5. Nothing was lost, nothing fell back (0 of 20): the fallback path is proven by the e2e probe and the unit tests, not by this run.
-6. Recommended after merge: look at the first real day of `background_item` (action by origin) before judging the wording; the next firing of a recurring
-   Leasebot follow-up should add no message to its chat.
+Why the price gate cannot be met here, in numbers (measured, not estimated):
+1. A check-in step carries 30k tokens before it says anything: median 30,140 (min 29,356, max 31,909). Probe with a recording stand-in model (no spend): system prompt
+   62,408 characters ≈ 15.6k tokens, of which the box's global AGENTS.md is 59,223 bytes ≈ 14.8k tokens; 17 tool definitions ≈ 3.9k tokens (box_read 2.8k chars is the
+   biggest; `shell` 1.5k); the rest is the message and the prompt (webhook run logs 8–10k). The project's own AGENTS.md is NOT loaded any more (neutral folder): that part of the
+   review's estimate is gone, and this is the whole remaining fixed cost.
+2. Price, not tokens, is the measure: a chat turn mostly READS its long context from cache (0.1 per token), a new hidden session WRITES its prefix (1.25) and then reads
+   it for its second step. Token ratio over the 6 messages is 3.6x but the price ratio is 0.5–4.7x. Even with the prefix cut to the bare minimum, a 10k-token message is
+   written once by the chat turn AND once by the check-in, so the ratio cannot reach 5 for a big message in a mid-size chat.
+3. It is not the folder or the tools any more. Levers that are NOT in this brief and that I did not build (each changes behaviour, so each is a decision):
+   (a) keep the global instruction file out of a check-in (about −15k tokens per step; needs an opencode-side switch I could not confirm — unverified);
+   (b) give the check-in only the head and tail of a very large message (a hand-back still delivers the original unchanged);
+   (c) hand back by rule, without a model read, the messages that always need the chat (a follow-up that says to start / continue / check a task, a peer message that
+       expects a reply): this corpus shows most of them are exactly that.
+
+Over-telling is gone, replaced by hand-backs: 5 of 6 messages were handed back, mostly correctly (they ask the chat's agent to message another session, schedule a recheck,
+run a task or extract state: things the hidden session cannot do). That is safe (the chat gets the original message exactly as today) but the check-in then ADDS its cost to the
+chat turn instead of replacing it: net cost goes UP for those. Two of the hand-back reasons are replay artifacts, not product behaviour: "plugin_status returns 404" (the
+replay's stub server has no plugin job store) and the Codemagic key (a secret the sandbox does not have).
+
+Tells and asks in full: none in the final run (0 tells, 0 asks). Earlier-run observations, from the first run with the wording of the brief's change 3 as first written:
+all 7 messages were handed back (peer, S7, plugin, state dump, deploy peer, release check) and the webhook run log was quiet; the final wording changed the instruction
+to say what the session can read, and the result is the same shape: hand back whatever asks the chat to act.
+
+Recommendation: do not merge on the strength of this replay. The correctness pieces (tool set, hand-back, quiet/tell rules, store retry, box_read verb) are in and tested; the
+cost bound is not met and the owner has to choose a lever above (or restate the bound: on this corpus a check-in costs about as much as the chat turn it replaces, less when it
+ends quiet, more when it hands back).
