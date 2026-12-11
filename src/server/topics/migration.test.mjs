@@ -633,3 +633,152 @@ test("a message that launched work is not plain chat: it becomes a topic of its 
     w.done();
   }
 });
+
+// ---- the founder test and the done rules inside the planner (phase 2, round 2) ----
+
+test("who typed it: once the box records senders, only a `user` record or a command the person ran is the founder's; older messages are judged by their text", async () => {
+  const w = await makeWorld({
+    projects: PROJECTS,
+    coverageStart: T(5),
+    sessions: [sess("ses_a", ENVIE, { title: "Envie lead" }), sess("ses_prog", ENVIE, { title: "Only programs" })],
+    messages: [
+      user("ses_a", "old1", T(9), "the very first ask, before the record"),
+      user("ses_a", "old2", T(8), "Fix the login page"),
+      user("ses_a", "u1", T(4), "typed in the app"),
+      user("ses_a", "c1", T(3.9), "the expanded text of a slash command"),
+      user("ses_a", "unk1", T(3.8), "Retry this chat's refused @dev handoffs now"),
+      user("ses_a", "none1", T(3.7), "Hourly monitor report: wrapper timeout streak"),
+      user("ses_a", "trk1", T(3.6), "Item #3 now has the label ready"),
+      user("ses_prog", "p1", T(2), "Read-only live check of the monitor"),
+      user("ses_prog", "p2", T(1.9), "Read-only live check of the monitor, second"),
+    ],
+    origins: { u1: "user", unk1: "unknown", trk1: "tracker", p1: "unknown" },
+    commands: { c1: { name: "review", arguments: "" } },
+  });
+  try {
+    const id = (await w.run()).run.runId;
+    const a = w.unit(id, "ses_a");
+    assert.deepEqual(a.background.byReason, { "origin:unknown": 1, "no origin record": 1, "origin:tracker": 1 });
+    assert.equal(a.humanMessages, 4, "two from before the record, the typed one and the command");
+    const inTopics = new Set(a.topics.flatMap((t) => t.members.map((m) => m.messageId)));
+    for (const bg of ["unk1", "none1", "trk1"]) assert.equal(inTopics.has(bg), false, `${bg} is a program's`);
+    const prog = w.unit(id, "ses_prog");
+    assert.deepEqual([prog.disposition, prog.reason], ["nothing", "no message typed by a person"], "a conversation of programs only starts no topic");
+  } finally {
+    w.done();
+  }
+});
+
+/** A chat of `n` messages typed within the last day, so the three-day quiet rule never decides; the writer's answer is fixed. */
+const recentChat = (n) => Array.from({ length: n }, (_, i) => user("ses_a", `m${i + 1}`, T(1) + i * 60_000, `human message number ${i + 1}`));
+const rawReply = (topics, plainChat = []) => JSON.stringify({ topics, plainChat });
+const job = (id, child, over = {}) => ({ id, title: id, childSessionID: child, parentSessionID: "ses_a", status: "done", createdAt: T(1) + 10_000, finishedAt: T(1) + 20_000, ...over });
+
+test("a topic the model says has ended is Done at once when nothing runs, nothing waits on the person and no work failed; otherwise it stays as it is", async () => {
+  const ended = (title, ids) => ({ title, messageIds: ids, whereItStood: "stood", conclusionOrNull: `${title} is finished` });
+  const w = await makeWorld({
+    projects: PROJECTS,
+    sessions: [sess("ses_a", ENVIE, { title: "Envie lead" }), sess("ses_j1", ENVIE), sess("ses_j2", ENVIE)],
+    messages: recentChat(9),
+    requests: [request("r1", "ses_a", "m3", { title: "fix B", createdAt: T(1), childSessions: ["ses_j1"] }), request("r2", "ses_a", "m5", { title: "run C", createdAt: T(1), childSessions: ["ses_j2"] })],
+    jobs: [job("j1", "ses_j1", { status: "failed" }), job("j2", "ses_j2", { status: "running", finishedAt: null })],
+    live: { asks: { ses_a: 1 } },
+    writer: async () => rawReply([
+      ended("Clean", ["m1", "m2"]),
+      ended("Failed work", ["m3", "m4"]),
+      ended("Running work", ["m5", "m6"]),
+      { title: "Still going", messageIds: ["m7"], whereItStood: "stood", conclusionOrNull: null },
+      ended("Asked", ["m8", "m9"]),
+    ]),
+  });
+  try {
+    const report = await w.run();
+    const p = w.unit(report.run.runId, "ses_a");
+    const by = Object.fromEntries(p.topics.map((t) => [t.title, t]));
+    assert.deepEqual(report.plan.projects.find((x) => x.project === "envie").activeOnDayOne, { total: 4, waiting: 2, inProgress: 1, open: 1 }, "every topic but the done one would show as active on day one");
+    assert.match(w.calls.reports.at(-1), /Active on day one: 4 \(waiting 2, in progress 1, open 1\)\./);
+    assert.deepEqual([by.Clean.status, by.Clean.doneKind, by.Clean.conclusion], ["done", "done", "Clean is finished"]);
+    assert.equal(by.Clean.doneAt, T(1) + 60_000, "it ended with its last message");
+    assert.equal(by.Clean.outcomeSeenAt, null, "ended less than two days ago: not yet in Older");
+    assert.equal(by.Clean.outcome.conclusion, "Clean is finished");
+    assert.deepEqual([by["Failed work"].status, by["Failed work"].doneKind], ["waiting", null], "failed work: it waits on the person");
+    assert.deepEqual([by["Running work"].status, by["Running work"].doneKind], ["inProgress", null]);
+    assert.deepEqual([by["Still going"].status, by["Still going"].doneKind], ["open", null], "no conclusion from the model: the quiet rule still applies, and it is recent");
+    assert.deepEqual([by.Asked.status, by.Asked.doneKind], ["waiting", null], "an open question");
+  } finally {
+    w.done();
+  }
+});
+
+test("a topic that exists only because its message launched work is Done when all of that work finished well; failed or running work keeps it as it is; a long-ended one arrives in Older", async () => {
+  // three launching messages is the most a plain-chat remainder can hold before it becomes a topic of its own; a request-covered message keeps the chat above three people
+  const covered = [user("ses_a", "mE", T(0.5), "a covered ask"), user("ses_a", "mF", T(0.4), "another covered ask"), user("ses_a", "mG", T(0.3), "a third covered ask")];
+  const requests = [request("rE", "ses_a", "mE", { title: "covered one", createdAt: T(0.5) }), request("rF", "ses_a", "mF", { title: "covered two", createdAt: T(0.4) }), request("rG", "ses_a", "mG", { title: "covered three", createdAt: T(0.3) })];
+  const w = await makeWorld({
+    projects: PROJECTS,
+    sessions: [sess("ses_a", ENVIE, { title: "Envie lead" }), ...["ok", "bad", "bad2", "run"].map((k) => sess(`ses_${k}`, ENVIE))],
+    messages: [
+      user("ses_a", "mA", T(1.5), "please run the weekly cleanup of the old assets"), answer("ses_a", "aA", T(1.5) + 1000, "Cleanup started.\n\nSecond paragraph."),
+      user("ses_a", "mB", T(1.4), "rebuild the thumbnails"),
+      user("ses_a", "mC", T(1.3), "regenerate the sitemap"),
+      ...covered,
+    ],
+    requests,
+    jobs: [
+      job("jok", "ses_ok", { createdAt: T(1.5) + 5000, finishedAt: T(1.5) + 9000 }),
+      job("jbad", "ses_bad", { createdAt: T(1.4) + 5000, finishedAt: T(1.4) + 9000, status: "failed" }),
+      job("jbad2", "ses_bad2", { createdAt: T(1.4) + 10_000, finishedAt: T(1.4) + 19_000 }),
+      job("jrun", "ses_run", { createdAt: T(1.3) + 5000, finishedAt: null, status: "running" }),
+    ],
+  });
+  try {
+    const p = w.unit((await w.run()).run.runId, "ses_a");
+    const launch = p.topics.filter((t) => t.kind === "launch");
+    const of = (id) => launch.find((t) => t.work.some((x) => x.jobId === id));
+    assert.deepEqual([of("jok").status, of("jok").doneKind, of("jok").conclusion], ["done", "done", "Cleanup started."], "the first paragraph of the answer is its conclusion");
+    assert.equal(of("jok").doneAt, T(1.5) + 9000);
+    assert.equal(of("jok").outcomeSeenAt, null, "ended less than two days ago");
+    assert.deepEqual([of("jbad").status, of("jbad").doneKind], ["open", null], "one run failed and a later one went well: not all of it finished well, so it is not closed");
+    assert.equal(of("jrun").status, "inProgress");
+  } finally {
+    w.done();
+  }
+  const old = await makeWorld({
+    projects: PROJECTS,
+    sessions: [sess("ses_a", ENVIE, { title: "Envie lead" }), sess("ses_old", ENVIE)],
+    messages: [user("ses_a", "mD", T(30), "prune the stale branches"), ...covered],
+    requests,
+    jobs: [job("jold", "ses_old", { createdAt: T(30) + 5000, finishedAt: T(30) + 9000 })],
+  });
+  try {
+    const t = old.unit((await old.run()).run.runId, "ses_a").topics.find((x) => x.kind === "launch");
+    assert.deepEqual([t.status, t.doneKind, t.outcomeSeenAt], ["done", "done", t.doneAt], "ended long ago and fine: done by its work, not by the quiet rule, already in Older");
+  } finally {
+    old.done();
+  }
+});
+
+test("a long conversation is sorted window by window with the topics found so far: work that crosses the 60-message boundary is one topic, and its last word on having ended wins", async () => {
+  const seen = [];
+  const w = await makeWorld({
+    projects: PROJECTS,
+    sessions: [sess("ses_a", ENVIE, { title: "Envie lead" })],
+    messages: recentChat(70),
+    writer: async ({ instruction }) => {
+      seen.push(instruction);
+      if (seen.length === 1) return rawReply([{ title: "Login rework", messageIds: ["m1", "m2", "m60"], whereItStood: "half done", conclusionOrNull: "login shipped" }], []);
+      return rawReply([{ continues: "T1", messageIds: ["m1", "m2"], whereItStood: "polishing", conclusionOrNull: null }, { title: "Pricing", messageIds: ["m3"], whereItStood: "x", conclusionOrNull: null }]);
+    },
+  });
+  try {
+    const p = w.unit((await w.run()).run.runId, "ses_a");
+    assert.equal(seen.length, 2);
+    assert.match(seen[1], /T1: Login rework — half done/);
+    const login = p.topics.find((t) => t.title === "Login rework");
+    assert.equal(login.members.length, 5, "three from the first window, two from the second");
+    assert.equal(p.topics.filter((t) => t.title === "Login rework").length, 1, "one topic, not one per window");
+    assert.deepEqual([login.status, login.doneKind], ["open", null], "the second window said it was still going: not done");
+  } finally {
+    w.done();
+  }
+});

@@ -7,6 +7,11 @@ import { PLANNER_VERSION } from "./unitPlan.mjs";
 const cut = (s, n = 200) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, n);
 const sum = (xs) => xs.reduce((a, b) => a + b, 0);
 const countBy = (xs) => xs.reduce((o, x) => ((o[x] = (o[x] ?? 0) + 1), o), {});
+/** What the project's chips would show on the first day: every topic that is not done (waiting + in progress + open). */
+const activeCounts = (topics) => {
+  const n = (status) => topics.filter((t) => t.status === status).length;
+  return { total: n("waiting") + n("inProgress") + n("open"), waiting: n("waiting"), inProgress: n("inProgress"), open: n("open") };
+};
 const sortKeys = (o) => Object.fromEntries(Object.entries(o).sort((a, b) => (a[0] < b[0] ? -1 : 1)));
 
 /**
@@ -67,7 +72,7 @@ export function buildReport({ run, units, context, finishedAt, caps }) {
     if (p.windowed) b.hiddenRows++;
   }
   const projects = [...byProject.values()]
-    .map((b) => ({ ...b, topics: b.topics.sort((x, y) => x.startedAt - y.startedAt || (x.id < y.id ? -1 : 1)), sourceConversations: [...new Set(b.sourceConversations)].sort(), topicCount: b.topics.length }))
+    .map((b) => ({ ...b, topics: b.topics.sort((x, y) => x.startedAt - y.startedAt || (x.id < y.id ? -1 : 1)), sourceConversations: [...new Set(b.sourceConversations)].sort(), topicCount: b.topics.length, activeOnDayOne: activeCounts(b.topics) }))
     .sort((a, b) => (a.project < b.project ? -1 : 1));
 
   const topics = projects.flatMap((p) => p.topics);
@@ -144,6 +149,7 @@ export function reportMarkdown(report) {
   for (const proj of p.projects) {
     L.push(`## ${proj.project}`, "");
     L.push(proj.chat ? `Project chat: "${proj.chat.title}" — ${proj.chat.why} (${proj.chat.candidates} candidate(s), last message ${iso(proj.chat.lastHumanAt)}).${proj.chat.runnerUp ? ` Runner-up: "${proj.chat.runnerUp.title}" (${iso(proj.chat.runnerUp.lastHumanAt)}).` : ""}` : "Project chat: none yet (no conversation in the project's own folder; the first send would create it).");
+    L.push(`Active on day one: ${proj.activeOnDayOne.total} (waiting ${proj.activeOnDayOne.waiting}, in progress ${proj.activeOnDayOne.inProgress}, open ${proj.activeOnDayOne.open}).`);
     L.push(`Topics: ${proj.topicCount}. Agent work attached: ${proj.attachedWork}. Routine runs staying with their routine: ${proj.routineRuns}. Sidebar rows these hide (windowed agent work and routine runs): ${proj.hiddenRows}. Source conversations: ${proj.sourceConversations.length}.`, "");
     for (const tp of proj.topics) L.push(`- ${tp.title} — ${tp.status}${tp.doneKind ? ` (${tp.doneKind})` : ""}; ${tp.humanMessages} message(s) typed by a person, ${tp.backgroundMessages} background, ${tp.attachedWork} agent run(s), ${tp.requests} request(s). ${tp.whereItStood ? `Where it stood: ${tp.whereItStood}` : ""}`.trimEnd());
     L.push("");

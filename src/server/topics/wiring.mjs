@@ -30,7 +30,8 @@ export function writeReportFile(path, text) {
  * @param {() => Promise<string[]>} p.runSessionIds  the sessions routine runs name
  * @param {() => Promise<object[]>} p.loadScheduleJobs
  * @param {{ lookup: (directory: string) => Promise<{ slug: string }|null> }} p.registry  only `lookup` is ever called
- * @param {{ getRecord: (messageId: string) => { origin?: string, sourceRef?: string|null }|null }} p.promptOrigins
+ * @param {{ getRecord: (messageId: string) => { origin?: string, sourceRef?: string|null }|null, userSessions: () => { since: number|null } }} p.promptOrigins  `userSessions().since` = when the box began recording who sent each prompt; it THROWS when the record can't be read
+ * @param {(messageId: string) => object|null} p.commandOf  the slash command record of a message a person ran
  * @param {{ chainOf: (sid: string) => string[], successorOf: (sid: string) => string|null }} p.handoff
  * @param {() => Promise<{ roots: string[], leads: string[] }|null>} p.agentHomes
  * @param {() => Record<string, { running?: boolean, attention?: string|null, attentionBelow?: string|null }>} p.windowStatus
@@ -63,6 +64,8 @@ export function createTopicsEngine(p) {
     chainOf: (sid) => p.handoff.chainOf(sid),
     successorOf: (sid) => p.handoff.successorOf(sid),
     originOf: (id) => p.promptOrigins.getRecord(id),
+    commandOf: (id) => p.commandOf(id),
+    coverageStart: () => p.promptOrigins.userSessions().since,
     projectOf: async (directory) => (await p.registry.lookup(directory))?.slug ?? null,
     homes: async () => (await p.agentHomes()) ?? { roots: [], leads: [] },
     live: () => {

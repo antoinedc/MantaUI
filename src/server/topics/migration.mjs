@@ -47,6 +47,8 @@ function isLeadHomeDir(directory, where) {
  * @param {(sid: string) => string[]} d.chainOf  every session of a handoff chain (any order)
  * @param {(sid: string) => string|null} d.successorOf
  * @param {(messageId: string) => { origin?: string, sourceRef?: string|null } | null} d.originOf
+ * @param {(messageId: string) => object|null} [d.commandOf]  the slash command record of a message a person ran (command origins), else null
+ * @param {() => Promise<number|null>|number|null} [d.coverageStart]  when the box began recording who sent each prompt (the oldest origin record, ms); absent/null = no record, so every message is judged by its text alone. Throws when the record can't be read (the run fails: "nobody typed anywhere" would be wrong)
  * @param {(directory: string) => Promise<string|null>} d.projectOf  READ-ONLY registry lookup: the project's slug, or null
  * @param {() => Promise<{ roots: string[], leads: string[] }>} d.homes  where agents' homes are (`<root>/<slug>/home`) and who leads
  * @param {() => { running: Set<string>, asks: Map<string, number> }} d.live
@@ -92,7 +94,7 @@ export function createTopicPlanner(d) {
   async function gather(runId) {
     const t = now();
     const since = t - SCOPE_WINDOW_MS;
-    const [windows, allJobs, runs, sched, req, homes] = await Promise.all([d.windows(), d.jobs(), d.routineRuns(), d.scheduleJobs(), d.requestFacts(), d.homes()]);
+    const [windows, allJobs, runs, sched, req, homes, coverageStart] = await Promise.all([d.windows(), d.jobs(), d.routineRuns(), d.scheduleJobs(), d.requestFacts(), d.homes(), d.coverageStart ? d.coverageStart() : null]);
     const requests = req.requests;
     const jobs = allJobs.filter((j) => j && typeof j === "object");
     const jobByChild = new Map();
@@ -116,7 +118,7 @@ export function createTopicPlanner(d) {
     if (missing.length) Object.assign(facts.sessions, (await d.sessionFacts({ ids: missing, scanHomes: false })).sessions);
     const sessions = facts.sessions;
     const present = [...ids].filter((id) => sessions[id]);
-    const out = { runId, now: t, projectCache: new Map(), homes, windows, jobs, jobByChild, jobChildren, routineSessions, routineRuns: runs, requests, sessions, present, totals: facts.totals, scheduled: scheduledTexts(sched) };
+    const out = { runId, now: t, projectCache: new Map(), homes, windows, jobs, jobByChild, jobChildren, routineSessions, routineRuns: runs, requests, sessions, present, totals: facts.totals, scheduled: scheduledTexts(sched), coverageStart: Number.isFinite(coverageStart) ? coverageStart : null };
     out.units = await discover(out);
     out.unitKindOf = new Map(out.units.flatMap((u) => u.sessions.map((x) => [x, u.kind])));
     return out;
@@ -234,7 +236,7 @@ export function createTopicPlanner(d) {
     if (!read?.complete) return { state: "failed", plan: null, inputHash: null, error: readError };
     const messages = u.sessions.flatMap((sid) => (read.sessions[sid] ?? []).map((m) => ({ ...m, sessionId: sid })));
     messages.sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1));
-    const classify = createBackgroundClassifier({ originOf: d.originOf, scheduled: c.scheduled });
+    const classify = createBackgroundClassifier({ originOf: d.originOf, commandOf: d.commandOf, coverageStart: c.coverageStart, scheduled: c.scheduled });
     const why = classify(messages);
     const humans = messages.map((m) => ({ ...m, bg: why.get(m.id) ?? null, origin: d.originOf(m.id)?.origin }));
     const chain = new Set(u.sessions);

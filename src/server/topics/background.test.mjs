@@ -1,14 +1,51 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createBackgroundClassifier, normalizeText, scheduledTexts, TEXT_CUT } from "./background.mjs";
+import { createBackgroundClassifier, normalizeText, originVerdict, scheduledTexts, TEXT_CUT } from "./background.mjs";
 
 const msgs = (...pairs) => pairs.map(([id, text]) => ({ id, text }));
 
-test("a recorded sender that is not a person is background; a person's message and an unknown one are not", () => {
-  const origins = { m1: { origin: "schedule", sourceRef: "job1" }, m2: { origin: "user" }, m3: { origin: "unknown" }, m4: { origin: "webhook" }, m5: { origin: "tracker" } };
+test("a recorded sender that is not a person is background; a person's message is not", () => {
+  const origins = { m1: { origin: "schedule", sourceRef: "job1" }, m2: { origin: "user" }, m4: { origin: "webhook" }, m5: { origin: "tracker" } };
   const classify = createBackgroundClassifier({ originOf: (id) => origins[id] ?? null });
-  const r = classify(msgs(["m1", "check"], ["m2", "do it"], ["m3", "hello"], ["m4", "x"], ["m5", "y"], ["m6", "no record"]));
-  assert.deepEqual([...r], [["m1", "origin:schedule"], ["m2", null], ["m3", null], ["m4", "origin:webhook"], ["m5", "origin:tracker"], ["m6", null]]);
+  const r = classify(msgs(["m1", "check"], ["m2", "do it"], ["m4", "x"], ["m5", "y"], ["m6", "no record"]));
+  assert.deepEqual([...r], [["m1", "origin:schedule"], ["m2", null], ["m4", "origin:webhook"], ["m5", "origin:tracker"], ["m6", null]], "with no record start, an unrecorded message is judged by its text alone");
+});
+
+const COVER = Date.UTC(2026, 10, 17);
+const before = COVER - 3600_000;
+const after = COVER + 3600_000;
+
+test("founder test: once the box records who typed what, only a recorded `user` message or a command the person ran is the founder's", () => {
+  const origins = { u: { origin: "user" }, unk: { origin: "unknown" }, trk: { origin: "tracker" } };
+  const commands = { cmd: { name: "review" }, cmdUnknown: { name: "review" } };
+  origins.cmdUnknown = { origin: "unknown" };
+  const classify = createBackgroundClassifier({ originOf: (id) => origins[id] ?? null, commandOf: (id) => commands[id] ?? null, coverageStart: COVER });
+  const r = classify([
+    { id: "u", at: after, text: "please fix the login" },
+    { id: "unk", at: after, text: "Item #3 of the checklist now has the label ready" },
+    { id: "trk", at: after, text: "tracker notice" },
+    { id: "none", at: after, text: "Read-only live check of the monitor" },
+    { id: "cmd", at: after, text: "the expanded template of /review" },
+    { id: "cmdUnknown", at: after, text: "the expanded template of /review" },
+  ]);
+  assert.deepEqual([...r], [["u", null], ["unk", "origin:unknown"], ["trk", "origin:tracker"], ["none", "no origin record"], ["cmd", null], ["cmdUnknown", null]]);
+});
+
+test("founder test: a message from before the record began is the founder's unless its text gives it away", () => {
+  const long = "Please check the open pull requests and report anything that needs me today, in two lines.";
+  const scheduled = scheduledTexts([{ prompt: "run the nightly check" }]);
+  const classify = createBackgroundClassifier({ coverageStart: COVER, scheduled });
+  const r = classify([
+    { id: "old", at: before, text: "can you fix the login page" },
+    { id: "pfx", at: before, text: '[Inbound webhook "ci" — an EXTERNAL system sent this event.' },
+    { id: "sch", at: before, text: "run the nightly check" },
+    { id: "r1", at: before, text: long }, { id: "r2", at: before, text: long }, { id: "r3", at: before, text: long },
+    { id: "new", at: after, text: "can you fix the login page" },
+  ]);
+  assert.deepEqual([...r], [["old", null], ["pfx", "prefix"], ["sch", "scheduled"], ["r1", "repeated"], ["r2", "repeated"], ["r3", "repeated"], ["new", "no origin record"]]);
+  assert.deepEqual(originVerdict({ rec: null, at: COVER, coverageStart: COVER }), { person: false, why: "no origin record" }, "the first moment of the record is covered");
+  assert.deepEqual(originVerdict({ rec: null, at: before, coverageStart: null }), { person: "unless-flagged" }, "no record at all: text decides");
+  assert.deepEqual(originVerdict({ rec: null, at: undefined, coverageStart: COVER }), { person: false, why: "no origin record" }, "a message with no time cannot be shown to predate the record");
 });
 
 test("peer, webhook, plugin-job, old background-job and handoff-summary prefixes are recognised without a record", () => {

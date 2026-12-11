@@ -42,9 +42,12 @@ const validateAnswer = ajv.compile({
       items: {
         type: "object",
         additionalProperties: false,
-        required: ["title", "messageIds"],
+        required: ["messageIds"],
+        // a new topic names itself (`title`); a message of a later window may instead continue one found in an earlier window (`continues`: "T3")
+        oneOf: [{ required: ["title"], properties: { title: true } }, { required: ["continues"], properties: { continues: true } }],
         properties: {
           title: { type: "string", minLength: 1 },
+          continues: { type: "string", pattern: "^T[0-9]{1,3}$" },
           messageIds: { type: "array", minItems: 1, maxItems: MODEL_CAPS.messagesPerCall, items: { type: "string", maxLength: 12 } },
           whereItStood: { type: "string" },
           conclusionOrNull: { type: ["string", "null"] },
@@ -55,28 +58,43 @@ const validateAnswer = ajv.compile({
   },
 });
 
-/** The text of one call for one window of a conversation. `groups` are the candidate groups that touch the window. */
-export function buildPrompt({ title, window, groups, backgroundCount }) {
+/** Only this many of the topics found so far are listed to a later window (the most recently touched; their numbers never change). */
+export const TOPICS_SHOWN_MAX = 40;
+/** What the list of earlier topics may add to one prompt, in tokens (every line is cut): the unit's cap check keeps room for it. */
+export const TOPIC_LIST_TOKENS_MAX = TOPICS_SHOWN_MAX * 56 + 150;
+const LINE_TITLE_MAX = 80;
+const LINE_STOOD_MAX = 110;
+
+/** The earlier topics as the next window sees them: `T<n>: <title> — <where it stood>`, the most recently touched `TOPICS_SHOWN_MAX`, in number order. */
+export function topicListLines(found) {
+  const touched = found.map((t, i) => ({ t, n: i + 1 })).sort((a, b) => b.t.touchedAt - a.t.touchedAt || b.n - a.n).slice(0, TOPICS_SHOWN_MAX).sort((a, b) => a.n - b.n);
+  return touched.map(({ t, n }) => `T${n}: ${clipTitle(t.title, LINE_TITLE_MAX)}${t.whereItStood ? ` — ${clipTitle(t.whereItStood, LINE_STOOD_MAX)}` : ""}${t.conclusion ? " (had ended)" : ""}`);
+}
+
+/** The text of one call for one window of a conversation. `groups` are the candidate groups that touch the window; `found` the topics earlier windows made. */
+export function buildPrompt({ title, window, groups, backgroundCount, found = [] }) {
   const lines = window.map((m, i) => `[m${i + 1}${m.origin ? ` ${m.origin}` : ""}] ${m.text.replace(/\s+/g, " ").trim()}${m.answer ? `\n    answer: ${m.answer.replace(/\s+/g, " ").trim()}` : ""}`);
   const gl = groups.map((g, i) => `G${i + 1}: ${[g.requests?.length ? `requests: ${g.requests.join(" | ")}` : "", g.jobs?.length ? `jobs: ${g.jobs.join(" | ")}` : "", g.branches?.length ? `branches: ${g.branches.join(", ")}` : "", `messages: ${g.messageNumbers.map((n) => `m${n}`).join(",")}`].filter(Boolean).join("; ")}`);
   return [
     "You sort the messages of one conversation into topics. A topic is one whole piece of work or one subject, from the first ask to its end: it usually spans many messages and hours or days. Prefer few, large topics: roughly one per ten messages, never one per step.",
     "Follow-ups, fixes, retries, checks, status questions and \"keep going\" belong to the work they continue; so do the check-ins of one job and the messages about its results. A message that starts nothing worth tracking (a greeting, a one-off question) goes in plainChat.",
     `Conversation title: ${title || "(none)"}`,
+    found.length ? `Topics already found in the earlier messages of this conversation (T1, T2, …). A message that carries on one of them goes in it with "continues"; open a new topic only for work none of them covers:\n${topicListLines(found).join("\n")}` : "",
     `Messages typed by a person, oldest first (each cut; the first line of the answer follows it):`,
     ...lines,
     gl.length ? `Groups the records suggest (hints: merge or split them as the messages say):\n${gl.join("\n")}` : "No record groups these messages.",
     backgroundCount ? `${backgroundCount} other message(s) came from schedules or other programs; they are not listed and start no topic.` : "",
-    `Answer with JSON only, no other text: {"topics":[{"title":"<=${TITLE_MAX} characters, plain words describing the work","messageIds":["m1","m2"],"whereItStood":"one sentence on where it stood at the last message","conclusionOrNull":"one sentence if it ended, else null"}],"plainChat":["m9"]}`,
-    `At most ${MAX_TOPICS_PER_CALL} topics. Use only the ids shown (m1, m2, …). A message goes in one topic or in plainChat, never both. Never use a title like "New session".`,
+    `Answer with JSON only, no other text: {"topics":[{"title":"<=${TITLE_MAX} characters, plain words describing the work","messageIds":["m1","m2"],"whereItStood":"one sentence on where it stood at the last message","conclusionOrNull":"one sentence if it had ended by the last message shown, else null"}${found.length ? `,{"continues":"T2","messageIds":["m3"],"whereItStood":"…","conclusionOrNull":null}` : ""}],"plainChat":["m9"]}`,
+    `At most ${MAX_TOPICS_PER_CALL} entries.${found.length ? ' An entry has either a "title" (a new topic) or "continues" (one of the T numbers above), never both.' : ""} Use only the ids shown (m1, m2, …). A message goes in one entry or in plainChat, never both. Never use a title like "New session".`,
   ].filter(Boolean).join("\n");
 }
 
 /**
  * Parse the writer's reply: JSON, possibly fenced or with a sentence around it. Returns the validated object, or null when it is not one;
- * `why` (an object the caller passes) receives the reason, so a failed unit can say what was wrong with the answer.
+ * `why` (an object the caller passes) receives the reason, so a failed unit can say what was wrong with the answer. `knownTopics` is how many topics earlier
+ * windows found: a `continues` outside T1..T<knownTopics> is an invalid answer.
  */
-export function parseAnswer(raw, why = {}) {
+export function parseAnswer(raw, why = {}, knownTopics = 0) {
   let t = String(raw ?? "").trim();
   const fence = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(t);
   if (fence) t = fence[1];
@@ -92,7 +110,12 @@ export function parseAnswer(raw, why = {}) {
     why.reason = `not JSON (${String(e?.message ?? e).slice(0, 60)})`;
     return null;
   }
-  if (validateAnswer(obj)) return obj;
+  if (validateAnswer(obj)) {
+    const bad = obj.topics.find((t) => t.continues !== undefined && !(Number(t.continues.slice(1)) >= 1 && Number(t.continues.slice(1)) <= knownTopics));
+    if (!bad) return obj;
+    why.reason = `${bad.continues} is not one of the topics listed`;
+    return null;
+  }
   const err = validateAnswer.errors?.[0];
   why.reason = `${err?.instancePath || "answer"} ${err?.message ?? "invalid"}`.slice(0, 120);
   return null;
@@ -112,7 +135,10 @@ export function resolveAnswer(answer, window) {
         messageIds.push(id);
       }
     }
-    if (messageIds.length) topics.push({ title: clipTitle(t.title, TITLE_MAX), messageIds, whereItStood: clipTitle(t.whereItStood ?? "", FIELD_MAX), conclusion: t.conclusionOrNull ? clipTitle(t.conclusionOrNull, FIELD_MAX) : null });
+    if (messageIds.length) {
+      const body = { messageIds, whereItStood: clipTitle(t.whereItStood ?? "", FIELD_MAX), conclusion: t.conclusionOrNull ? clipTitle(t.conclusionOrNull, FIELD_MAX) : null };
+      topics.push(t.continues ? { continues: Number(t.continues.slice(1)) - 1, ...body } : { title: clipTitle(t.title, TITLE_MAX), ...body });
+    }
   }
   const plainChat = [];
   for (const n of answer.plainChat) {
@@ -157,7 +183,7 @@ export function createModelPass({ resolveWriter, generate, budget = null, ledger
   };
 
   /** One call (and its one retry on an invalid answer). Throws nothing; `{ok:false, reason}` instead. */
-  async function callWindow(prompt, window, model, signal) {
+  async function callWindow(prompt, window, model, signal, knownTopics) {
     let reason = "model failed";
     for (let attempt = 0; attempt <= caps.invalidRetries; attempt++) {
       if (signal?.aborted) return { ok: false, reason: "stopped" };
@@ -183,7 +209,7 @@ export function createModelPass({ resolveWriter, generate, budget = null, ledger
         continue;
       }
       const why = {};
-      const answer = parseAnswer(text, why);
+      const answer = parseAnswer(text, why, knownTopics);
       if (answer) return { ok: true, ...resolveAnswer(answer, window) };
       reason = `model failed: invalid answer (${why.reason})`;
     }
@@ -212,52 +238,51 @@ export function createModelPass({ resolveWriter, generate, budget = null, ledger
       const gate = budget ? await budget.check({ workType: TOPIC_WORK_TYPE, model }) : { ok: true };
       if (!gate?.ok) return fail("background budget");
       const { windows, earlier } = splitWindows(messages, caps);
-      const prompts = windows.map((w) => {
+      const promptOf = (i, found) => {
+        const w = windows[i];
         const ids = new Set(w.map((m) => m.id));
-        const nums = new Map(w.map((m, i) => [m.id, i + 1]));
+        const nums = new Map(w.map((m, k) => [m.id, k + 1]));
         const touching = groups
           .map((g) => ({ ...g, messageNumbers: g.messageIds.filter((id) => ids.has(id)).map((id) => nums.get(id)).sort((a, b) => a - b) }))
           .filter((g) => g.messageNumbers.length);
-        return buildPrompt({ title, window: w, groups: touching, backgroundCount });
-      });
-      // the whole unit must fit: nothing is called for a unit that would be cut off half way by a cap
-      const needIn = prompts.reduce((n, p) => n + estimateTokens(p), 0);
+        return buildPrompt({ title, window: w, groups: touching, backgroundCount, found });
+      };
+      // the whole unit must fit: nothing is called for a unit that would be cut off half way by a cap. A later window also carries the list of the topics
+      // found so far, which is not known yet: its largest size is reserved.
+      const needIn = windows.reduce((n, _w, i) => n + estimateTokens(promptOf(i, [])) + (i > 0 ? TOPIC_LIST_TOKENS_MAX : 0), 0);
       const day = ledger.usage(dayOf(now())).calls;
-      if (run.calls + prompts.length > caps.callsPerRun) return fail("cost cap: calls per run");
-      if (day + prompts.length > caps.callsPerDay) return fail("cost cap: calls per day");
+      if (run.calls + windows.length > caps.callsPerRun) return fail("cost cap: calls per run");
+      if (day + windows.length > caps.callsPerDay) return fail("cost cap: calls per day");
       if (run.inTokens + needIn > caps.inputTokensPerRun) return fail("cost cap: input tokens per run");
       if (run.outTokens >= caps.outputTokensPerRun) return fail("cost cap: output tokens per run");
-      const results = new Array(prompts.length);
-      let failed = null;
-      await Promise.all(
-        prompts.map(async (p, i) => {
-          await acquire();
-          try {
-            if (failed || signal?.aborted) return;
-            results[i] = await callWindow(p, windows[i], model, signal);
-            if (!results[i].ok) failed = results[i].reason;
-          } finally {
-            release();
-          }
-        }),
-      );
-      if (failed || signal?.aborted) return fail(failed ?? "stopped");
-      // the same title in two windows is one topic
-      const byTitle = new Map();
+      // The windows are read in order, oldest first: each one is shown the topics the earlier ones found and may carry them on (a piece of work that
+      // crosses a window boundary stays one topic). Numbers are positions in `found`, so they never change.
+      const found = [];
       const plainChat = [];
-      for (const r of results) {
+      let seq = 0; // recency of a topic's last touch, for the list a later window is shown
+      for (let i = 0; i < windows.length; i++) {
+        await acquire();
+        let r;
+        try {
+          if (signal?.aborted) return fail("stopped");
+          r = await callWindow(promptOf(i, found), windows[i], model, signal, found.length);
+        } finally {
+          release();
+        }
+        if (!r.ok) return fail(r.reason);
         plainChat.push(...r.plainChat);
         for (const t of r.topics) {
-          const key = t.title.toLowerCase();
-          const have = byTitle.get(key);
-          if (have) {
+          if (t.continues !== undefined) {
+            const have = found[t.continues];
             have.messageIds.push(...t.messageIds);
             have.whereItStood = t.whereItStood || have.whereItStood;
-            have.conclusion = t.conclusion ?? have.conclusion;
-          } else byTitle.set(key, { ...t, messageIds: [...t.messageIds] });
+            have.conclusion = t.conclusion; // the latest window's word on whether it had ended
+            have.touchedAt = ++seq;
+          } else found.push({ title: t.title, messageIds: [...t.messageIds], whereItStood: t.whereItStood, conclusion: t.conclusion, touchedAt: ++seq });
         }
       }
-      return { ok: true, topics: [...byTitle.values()], plainChat, earlier: earlier.map((m) => m.id), windows: windows.length, usage: spent() };
+      if (signal?.aborted) return fail("stopped");
+      return { ok: true, topics: found.map(({ touchedAt, ...t }) => t), plainChat, earlier: earlier.map((m) => m.id), windows: windows.length, usage: spent() };
     },
   };
 }

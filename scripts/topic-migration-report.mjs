@@ -116,7 +116,7 @@ function parseArgs(argv) {
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
-  const [sidebar, { TASKS }, { createTopicStore }, { createTopicPlanner }, { readRequestFacts }, { createPromptOrigins }, { resolveDbPath }] = await Promise.all([
+  const [sidebar, { TASKS }, { createTopicStore }, { createTopicPlanner }, { readRequestFacts }, { createPromptOrigins }, { resolveDbPath }, { createOriginStore }] = await Promise.all([
     import("./sidebar-roles-report.mjs"),
     import("../src/server/dbTasks.mjs"),
     import("../src/server/topics/store.mjs"),
@@ -124,6 +124,7 @@ async function main() {
     import("../src/server/topics/requestFacts.mjs"),
     import("../src/server/promptOrigins.mjs"),
     import("../src/server/opencodeDb.mjs"),
+    import("../src/server/commandOrigins.mjs"),
   ]);
   const dbPath = args.db ?? resolveDbPath();
   if (!dbPath || !existsSync(dbPath) || statSync(dbPath).size === 0) throw new Error(`no readable OpenCode database at ${dbPath}`);
@@ -140,7 +141,8 @@ async function main() {
     const registry = readJson(copyIntoScratch(join(state, "knowledge", "projects.json"), scratch, "projects.json"));
     const requestsCopy = sqliteCopyIntoScratch(join(state, "requests", "state.sqlite"), scratch, "requests-state.sqlite");
     const originsCopy = sqliteCopyIntoScratch(join(state, "knowledge", "state.sqlite"), scratch, "knowledge-state.sqlite");
-    const origins = originsCopy ? createPromptOrigins({ path: originsCopy, warn: () => {} }) : { getRecord: () => null };
+    const origins = originsCopy ? createPromptOrigins({ path: originsCopy, warn: () => {} }) : { getRecord: () => null, userSessions: () => ({ since: null }) };
+    const commandOrigins = createOriginStore({ load: () => readJson(copyIntoScratch(join(state, "command-origins.json"), scratch, "command-origins.json")) ?? {} });
     const windows = sidebar
       .parseTmuxWindows(execFileSync("tmux", ["list-windows", "-a", "-F", "#{session_name}\t#{window_index}\t#{window_name}\t#{pane_current_path}\t#{@manta-session-id}"], { encoding: "utf8" }))
       .map((w) => ({ workspace: w.workspace, sessionId: w.sessionId, name: w.name }));
@@ -182,6 +184,8 @@ async function main() {
       chainOf,
       successorOf,
       originOf: (id) => origins.getRecord(id),
+      commandOf: (id) => commandOrigins.get(id),
+      coverageStart: () => origins.userSessions().since,
       projectOf: async (directory) => lookup(directory),
       homes: async () => homes,
       live: () => ({ running: new Set(), asks: new Map() }),

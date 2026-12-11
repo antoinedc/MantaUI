@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createModelPass, estimateTokens, MODEL_CAPS, parseAnswer, resolveAnswer, splitWindows, TOPIC_WORK_TYPE } from "./modelPass.mjs";
+import { createModelPass, estimateTokens, MODEL_CAPS, parseAnswer, resolveAnswer, splitWindows, TOPIC_WORK_TYPE, topicListLines } from "./modelPass.mjs";
 
 const msgs = (n, from = 1) => Array.from({ length: n }, (_, i) => ({ id: `msg_${from + i}`, text: `message ${from + i}`, answer: "ok" }));
 const WRITER = { providerID: "p", modelID: "cheap" };
@@ -129,14 +129,52 @@ test("an answer longer than 2,000 estimated tokens is refused", async () => {
   assert.match(out.reason, /output limit/);
 });
 
-test("a long unit is read in windows of 60, two at a time at most, and the same title in two windows is one topic", async () => {
-  const r = rig({ replies: [ok([topic("Same", ["m1"])]), ok([topic("same", ["m1"]), topic("Other", ["m2"])]), ok([topic("Same", ["m1"])])] });
+test("a long unit is read in windows of 60, one after the other: each window is shown the topics found so far and a topic that crosses a boundary stays one", async () => {
+  const cont = (n, ids, extra = {}) => ({ continues: `T${n}`, messageIds: ids, whereItStood: "later", conclusionOrNull: null, ...extra });
+  const r = rig({ replies: [ok([topic("Login bug", ["m1", "m2"]), topic("Pricing", ["m3"])]), ok([cont(1, ["m1"]), topic("Other", ["m2"])]), ok([cont(1, ["m1"], { conclusionOrNull: "fixed and shipped" }), cont(3, ["m2"])])] });
   const out = await r.pass.runUnit({ title: "t", messages: msgs(150), groups: [] });
   assert.equal(out.ok, true);
   assert.equal(out.windows, 3);
   assert.equal(r.calls.length, 3);
-  assert.ok(r.maxInFlight() <= 2);
-  assert.deepEqual(out.topics.map((t) => [t.title, t.messageIds.length]).sort(), [["Other", 1], ["Same", 3]]);
+  assert.equal(r.maxInFlight(), 1, "the windows of one unit never run in parallel");
+  assert.doesNotMatch(r.calls[0].instruction, /already found/, "the first window has nothing to continue");
+  assert.match(r.calls[1].instruction, /already found[^\n]*\nT1: Login bug — stood\nT2: Pricing — stood\n/);
+  assert.match(r.calls[2].instruction, /T3: Other/, "a topic opened in window 2 is listed to window 3");
+  assert.deepEqual(out.topics.map((t) => [t.title, t.messageIds.length, t.conclusion]), [["Login bug", 4, "fixed and shipped"], ["Pricing", 1, null], ["Other", 2, null]]);
+  assert.deepEqual(out.topics[0].messageIds, ["msg_1", "msg_2", "msg_61", "msg_121"]);
+});
+
+test("a later window's word on whether a topic had ended replaces the earlier one; a topic it does not touch keeps its own", async () => {
+  const ended = { title: "Done thing", messageIds: ["m1"], whereItStood: "w", conclusionOrNull: "shipped" };
+  const r = rig({ replies: [ok([ended, topic("Open thing", ["m2"])]), ok([{ continues: "T2", messageIds: ["m1"], conclusionOrNull: null }])] });
+  const out = await r.pass.runUnit({ title: "t", messages: msgs(70), groups: [] });
+  assert.deepEqual(out.topics.map((t) => [t.title, t.conclusion]), [["Done thing", "shipped"], ["Open thing", null]]);
+});
+
+test("a topic number the window was not shown is an invalid answer (asked again once); the list shows the 40 most recently touched topics under their own numbers", async () => {
+  const bad = rig({ replies: [ok([topic("A", ["m1"])]), ok([{ continues: "T7", messageIds: ["m1"] }]), ok([{ continues: "T1", messageIds: ["m1"] }])] });
+  const out = await bad.pass.runUnit({ title: "t", messages: msgs(70), groups: [] });
+  assert.equal(out.ok, true);
+  assert.equal(bad.calls.length, 3, "the unknown T7 cost one retry");
+  assert.deepEqual(out.topics.map((t) => t.messageIds.length), [2]);
+
+  const many = Array.from({ length: 45 }, (_, i) => ({ title: `Topic ${i + 1}`, messageIds: [`m${(i % 12) + 1}`] }));
+  const lines = topicListLines(many.map((t, i) => ({ ...t, whereItStood: "", conclusion: null, touchedAt: i === 0 ? 100 : i })));
+  assert.equal(lines.length, 40);
+  assert.equal(lines[0], "T1: Topic 1", "the first topic was touched last, so it stays listed, under its own number");
+  assert.equal(lines.at(-1), "T45: Topic 45");
+  assert.ok(!lines.some((l) => l.startsWith("T2:")), "the least recently touched ones are left out");
+});
+
+test("an answer entry has a title (new topic) or `continues` (an earlier one), never both and never neither", () => {
+  assert.ok(parseAnswer(ok([{ continues: "T1", messageIds: ["m1"] }]), {}, 1));
+  const why = {};
+  assert.equal(parseAnswer(ok([{ title: "A", continues: "T1", messageIds: ["m1"] }]), why, 1), null);
+  assert.equal(parseAnswer(ok([{ messageIds: ["m1"] }])), null);
+  assert.equal(parseAnswer(ok([{ continues: "topic one", messageIds: ["m1"] }]), {}, 1), null);
+  assert.equal(parseAnswer(ok([{ continues: "T2", messageIds: ["m1"] }]), why, 1), null);
+  assert.match(why.reason, /T2 is not one of the topics listed/);
+  assert.equal(parseAnswer(ok([{ continues: "T1", messageIds: ["m1"] }]))?.topics.length, undefined, "with no earlier topic, nothing can be continued");
 });
 
 test("a unit beyond 6 windows sends the newest 360 messages and hands the older ones back as 'earlier'", async () => {

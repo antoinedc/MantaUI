@@ -2903,6 +2903,7 @@ const topicsEngine = createTopicsEngine({
   loadScheduleJobs: () => loadScheduleJobs(),
   registry: { lookup: async (directory) => { await knowledgeEngine.ready?.(); return knowledgeEngine.registry?.lookup(directory) ?? null; } },
   promptOrigins,
+  commandOf: (id) => commandCorrelator.originOf(id),
   handoff: { chainOf: (sid) => handoffEngine.chainOf(sid), successorOf: (sid) => handoffEngine.successorOf(sid) },
   agentHomes: async () => (agentsEngineRef.current ? agentsEngineRef.current.agentHomeRoots() : null),
   windowStatus: () => sessionStatus.windowStatusMap(),

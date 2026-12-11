@@ -24,7 +24,7 @@ export const request = (id, sourceSession, sourceMessageId, over = {}) => ({
 
 /**
  * @param {{ sessions: object[], messages: [string, string, number, string, string?][], jobs?: object[], routineRuns?: object[], schedule?: object[],
- *   requests?: object[], successors?: Record<string,string>, origins?: Record<string,string>, projects?: Record<string,string>, windows?: object[],
+ *   requests?: object[], commands?: Record<string, object>, coverageStart?: number|null, successors?: Record<string,string>, origins?: Record<string,string>, projects?: Record<string,string>, windows?: object[],
  *   live?: { running?: string[], asks?: Record<string,number> }, writer?: Function|null, budget?: object|null, caps?: object, readBudgetMs?: number,
  *   readFails?: string[], now?: number, delayMs?: number }} spec
  *   `messages`: [sessionId, messageId, time, "user"|"assistant", text]
@@ -72,6 +72,8 @@ export async function makeWorld(spec) {
     chainOf,
     successorOf: (sid) => successors[sid] ?? null,
     originOf: (id) => (spec.origins?.[id] ? { origin: spec.origins[id] } : null),
+    commandOf: (id) => spec.commands?.[id] ?? null,
+    coverageStart: async () => spec.coverageStart ?? null,
     projectOf: async (dirPath) => (calls.projectOf.push(dirPath), spec.projects?.[dirPath] ?? null),
     homes: async () => AGENT_ROOTS,
     live: () => ({ running: new Set(state.live.running ?? []), asks: new Map(Object.entries(state.live.asks ?? {})) }),

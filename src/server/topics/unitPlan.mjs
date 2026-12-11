@@ -244,14 +244,22 @@ export function assembleChatPlan({ unit, prep, model, fallback, perGroupProject 
     const base = topicStatus(facts, now);
     if (base === "open") {
       const quietSince = Math.max(t.lastMessageAt, ...t.work.map((w) => w.endedAt ?? 0));
-      if (now - quietSince >= QUIET_AFTER_MS) {
-        t.doneAt = quietSince + QUIET_AFTER_MS;
-        t.doneKind = "quiet";
+      const close = (kind, at) => {
+        t.doneAt = at;
+        t.doneKind = kind;
         t.status = "done";
         if (t.doneAt <= now - OLDER_AFTER_MS) t.outcomeSeenAt = t.doneAt; // ended long ago: it arrives already in Older
-        if (!t.conclusion) t.conclusion = null;
         t.outcome = { asked: clip(byId.get(t.firstMessageId)?.text, 200), conclusion: t.conclusion ?? (t.whereItStood || null), startedAt: t.startedAt, endedAt: t.doneAt };
-      } else t.status = "open";
+      };
+      // Nothing is running, nothing waits on the person and no work failed (that is what "open" means here). The model said the topic had ended, or it
+      // exists only because its message launched work and all of that finished well: it ended when its last message or work did. A later message
+      // reopens it, as for any done topic (spec §2).
+      const endedByModel = t.kind === "model" && !!t.conclusion;
+      const launchOnlyDone = t.kind === "launch" && t.work.length > 0 && t.work.every((w) => Number.isFinite(w.endedAt) && !WORKING.has(w.status) && workOutcome(w) === "ok");
+      if (launchOnlyDone && !t.conclusion) t.conclusion = t.whereItStood || null; // the first paragraph of the answer to the launching message
+      if (endedByModel || launchOnlyDone) close("done", quietSince);
+      else if (now - quietSince >= QUIET_AFTER_MS) close("quiet", quietSince + QUIET_AFTER_MS);
+      else t.status = "open";
     } else t.status = base;
   }
 
