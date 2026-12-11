@@ -4,7 +4,6 @@
 //
 // The floor is driven by facts the box already keeps, not by a hook inside the delegate engine: the sweep (and a debounced nudge on `delegate.updated`
 // / `schedule.updated`) lists jobs and schedules made in the last day, and a durable link row (`topic_job`, `topic_schedule`) says which ones are done.
-import { createBackgroundClassifier } from "./background.mjs";
 import { newTopicId } from "./liveStore.mjs";
 import { displayTitle } from "../jobTitle.mjs";
 import { sha } from "./unitPlan.mjs";
@@ -58,7 +57,7 @@ export function createFloor({ core, d }) {
     try {
       const r = await d.history?.({ op: "humansBefore", sessionId, at, limit: 8, maxChars: 600 });
       const rows = r?.rows ?? [];
-      const why = createBackgroundClassifier({ originOf: d.originOf ?? (() => null) })([...rows].reverse());
+      const why = (await core.personTest())([...rows].reverse());
       return rows.find((m) => !why.get(m.id))?.id ?? null;
     } catch (e) {
       core.warnOnce("floor:history", "[topics] the message a launch came from couldn't be read:", e?.message ?? e);

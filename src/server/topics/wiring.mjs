@@ -130,6 +130,8 @@ export function createTopicsEngine(p) {
     history,
     messagesOf: (sid) => p.runDbTask("topicUnitMessages", { sessionIds: [sid], maxChars: 200, answerChars: 0, answersFor: 0, budgetMs: 8_000 }, { timeoutMs: 12_000 }),
     originOf: (id) => p.promptOrigins.getRecord(id),
+    commandOf: (id) => p.commandOf(id),
+    coverageStart: () => p.promptOrigins.userSessions().since,
     postSynthetic: p.postSynthetic,
     forgePulls: p.forgePulls,
     sourceMessageOfChild: p.sourceMessageOfChild,

@@ -46,6 +46,8 @@ export class TopicsError extends Error {
  * @param {(args: object) => Promise<any>} [d.history]        the bounded `topicHistory` db task
  * @param {(sessionId: string) => Promise<{ complete: boolean, sessions: Record<string, object[]> }>} [d.messagesOf]
  * @param {(messageId: string) => { origin?: string }|null} [d.originOf]
+ * @param {(messageId: string) => object|null} [d.commandOf]  the slash command record of a message a person ran (the founder test's)
+ * @param {() => number|null|Promise<number|null>} [d.coverageStart]  when the box began recording who sent each prompt (the founder test's)
  * @param {(sessionId: string, body: object) => Promise<unknown>} [d.postSynthetic]
  * @param {(a: { cwd: string, branch: string }) => Promise<object>} [d.forgePulls]
  * @param {(childSessionId: string) => Promise<string|null>|string|null} [d.sourceMessageOfChild]
