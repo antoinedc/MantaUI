@@ -4,7 +4,7 @@ Rows: `topics-new`, `-two`, `-back`, `-focus`, `-move`, `-panel`, `-outcome`, `-
 `?demo&desktop&state=topics&variant=<moment>`, fixture `src/renderer/api/demoTopics.ts`). Compared with `npm run visual:compare -- <id>`
 (app left, `mockup-r4.html` right; the compare script follows the capture's colour scheme, `VISUAL_COLOR_SCHEME=dark` for the dark pairing).
 
-Last reviewed: 2026-12-11 (16a7cb0e69). Differences left on purpose or open:
+Last reviewed: 2026-12-11 (4f4b7e25aa). Differences left on purpose or open:
 
 ## Deliberate
 
@@ -26,8 +26,12 @@ Last reviewed: 2026-12-11 (16a7cb0e69). Differences left on purpose or open:
 - **Chip row: round 5 (`chips-r5.md` / `chips-r5.html`), not mockup-r4.** The row scrolls (no "+N"), up to two waiting chips are pinned, a widened chip
   stays wide until the pointer leaves the row, and the row is one tab stop with arrow keys. The bundled Chromium (126) has no `interpolate-size`, so
   the 200 ms ease is a `width` transition between measured pixel widths (checked in Chrome for Testing 126); under reduced motion a chip never
-  changes width and a label above it shows the whole title. The pixel baselines of the `topics-*` rows were drawn before round 5 and are not
-  regenerated here; the structure snapshots now read `toolbar "Topics"`.
+  changes width and a label above it shows the whole title. Regenerated for round 5: `topics-focus-visual-linux.png` (the only pixel
+  baseline the round changed: the selected chip's "Replying in" width and the row's scroll); the structure snapshots of all rows read
+  `toolbar "Topics"`. The other `topics-*` pixel baselines still match and were not touched. `topics-outcome` is not re-recorded: its structure
+  snapshot holds dates computed from "now" and fails on `main` too (filed separately). The capture harness sets `animation: none`, which also
+  switches off the scroll-driven edge fades, so the screenshots show a hard cut where the app shows a 24 px fade; the fades are checked by the
+  acceptance probe, not by these images. Compared with `chips-r5.html` (the pairing the compare script draws is still `mockup-r4.html`).
 - **The Move menu is placed by script on today's Electron.** CSS anchor positioning (`position-area`) is declared for browsers that have it; on
   Chromium 126 the menu is placed from the ⋯'s rectangle (same place, same flipping at the viewport edge). The declarative invoker
   (`commandfor`) is not available either, so the ⋯ opens the popover from its click.
