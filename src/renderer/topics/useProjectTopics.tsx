@@ -78,6 +78,17 @@ export function useProjectTopics({ sessionId, isActive, messages, enabled, scrol
   const [sentHere, setSentHere] = useState<ReadonlyMap<string, string>>(new Map());
   useEffect(() => setSentHere(new Map()), [sessionId]);
   const noteSent = useCallback((messageId: string, topicId: string) => setSentHere((prev) => new Map(prev).set(messageId, topicId)), []);
+  // once the box has an explicit row for a message sent from here, the box decides: forget it (a later move must show)
+  useEffect(() => {
+    if (!baseMembership) return;
+    setSentHere((prev) => {
+      let next: Map<string, string> | null = null;
+      for (const id of prev.keys()) {
+        if (baseMembership.messages[id] != null) (next ??= new Map(prev)).delete(id);
+      }
+      return next ?? prev;
+    });
+  }, [baseMembership]);
   const membership = useMemo<SupportedMembership | null>(() => {
     if (!baseMembership) return null;
     if (sentHere.size === 0) return baseMembership;
@@ -130,8 +141,8 @@ export function useProjectTopics({ sessionId, isActive, messages, enabled, scrol
   }, [active, messages]);
 
   const focusIds = useMemo(
-    () => (active && selectedId && membership && messages ? focusedMessageIds(selectedId, messages, membership, selectedTopic, new Set([...sentHere].filter(([, t]) => t === selectedId).map(([id]) => id))) : null),
-    [active, selectedId, membership, messages, selectedTopic, sentHere],
+    () => (active && selectedId && membership && messages ? focusedMessageIds(selectedId, messages, membership, selectedTopic, new Set([...sentHere].filter(([id, t]) => t === selectedId && baseMembership?.messages[id] == null).map(([id]) => id))) : null),
+    [active, selectedId, membership, baseMembership, messages, selectedTopic, sentHere],
   );
   const hiddenIds = useMemo(() => (active && !selectedId && thread && membership ? foldedResultIds(thread, membership, loadedIds) : NO_IDS), [active, selectedId, thread, membership, loadedIds]);
   const extras = useMemo(() => {

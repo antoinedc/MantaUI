@@ -601,14 +601,14 @@ const projectCreateScratch = (input: { root: string; name: string }): Promise<{ 
 //                       card. minClient stays 0.0.0 so it isn't ALSO a skew.
 // Every other state keeps the aligned default (same major, match, no skew).
 // The wire major is 1 (DEFAULT_COMPATIBILITY_MATRIX), so the 0.0.13 pair reads "incompatible" and
-// raises the blocking banner over the screen under review. The explorer rows are captured without it.
+// raises the blocking banner over the screen under review. The explorer and topics rows are captured without it.
 const EXPLORER_DEMO_VERSION = "1.0.0";
 const getClientVersion = (): Promise<{ version: string }> =>
-  Promise.resolve({ version: IS_EXPLORER ? EXPLORER_DEMO_VERSION : "0.0.13" });
+  Promise.resolve({ version: IS_EXPLORER || IS_TOPICS ? EXPLORER_DEMO_VERSION : "0.0.13" });
 
 const getServerVersion = (): Promise<{ version: string; minClient: string; opencodeVersion: string; capabilities?: string[] }> =>
   Promise.resolve({
-    version: IS_EXPLORER ? EXPLORER_DEMO_VERSION : DEMO_STATE === "incompatible" ? "1.0.0" : DEMO_STATE === "server-update" ? "0.0.10" : "0.0.13",
+    version: IS_EXPLORER || IS_TOPICS ? EXPLORER_DEMO_VERSION : DEMO_STATE === "incompatible" ? "1.0.0" : DEMO_STATE === "server-update" ? "0.0.10" : "0.0.13",
     minClient: DEMO_STATE === "version-skew" ? "0.1.0" : "0.0.0",
     opencodeVersion: "0.0.0",
     // The demo box groups tool calls into runs (viewed() above).

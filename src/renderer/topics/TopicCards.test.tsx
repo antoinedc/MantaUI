@@ -178,6 +178,15 @@ describe("topic cards", () => {
       expect(openExternal).toHaveBeenCalledWith("https://x.test");
       expect(useStore.getState().appToasts?.some((t: { message: unknown }) => t.message === "Couldn't open the link.")).toBe(true);
     });
+    it("a link that is not a web address (file:, javascript:) is never handed to the OS: the press says it couldn't open it", async () => {
+      const openExternal = vi.fn(() => Promise.resolve());
+      await seed([topic("T", { status: "done", doneKind: "done", outcome: o({ links: [{ kind: "url", url: "file:///etc/passwd", label: "Notes", source: "report" }, { kind: "url", url: "javascript:alert(1)", label: "Other", source: "report" }] }) })], { openExternal });
+      h = mount(<TopicOutcomeCard topicId="T" />);
+      await act(async () => qa(".manta-topic-link")[0].click());
+      await act(async () => qa(".manta-topic-link")[1].click());
+      expect(openExternal).not.toHaveBeenCalled();
+      expect(useStore.getState().appToasts?.filter((t: { message: unknown }) => t.message === "Couldn't open the link.")).toHaveLength(2);
+    });
     it("a topic that is not there is one plain line, never a crash", async () => {
       await seed([topic("T")]);
       h = mount(<TopicOutcomeCard topicId="GONE" />);
