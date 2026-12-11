@@ -25,6 +25,15 @@ test("isAgentHomeDir: the lead's home, a subfolder of a home, a project folder, 
   assert.equal(isAgentHomeDir("/home/u/.manta/agents/dev/home", null), false);
 });
 
+test("topicSource: a chat the migration turned into a project's topic history, below an agent conversation and above a plain chat; never a root", () => {
+  assert.equal(sessionRole({ sessionId: "s", topicSource: true }), "topicSource");
+  assert.equal(sessionRole({ sessionId: "s", topicSource: true, agentHome: true }), "agentConversation");
+  assert.equal(sessionRole({ sessionId: "s", topicSource: true, routineRun: true }), "routineRun");
+  assert.equal(sessionRole({ sessionId: "s", topicSource: true, jobRecord: true }), "job");
+  assert.equal(sessionRole({ sessionId: null, topicSource: true }), "terminal");
+  assert.equal(isRootRole("topicSource"), false, "phase-1 code gives it no row of its own (the open one keeps its row)");
+});
+
 test("isRootRole / isHiddenEmptyChat: chats and terminals (and a node of an older box) are roots; an old empty chat is hidden unless it is open", () => {
   for (const r of ["chat", "terminal", undefined, null]) assert.equal(isRootRole(r), true);
   for (const r of ["job", "subagent", "routineRun", "agentConversation"]) assert.equal(isRootRole(r), false);

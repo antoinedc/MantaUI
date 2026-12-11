@@ -441,8 +441,29 @@ These override the sections named; `phase-2-dev-brief.md` has the details.
    decided in the phase-3 brief.
 4. **§7.7:** `applyRun` / `undoRun` are built and tested in phase 2 but called only by tests and the corpus-gate script; the
    boot path plans only. Plans are re-run at most once a day or on a planner version change; the sweep only resumes.
-5. **Built in stage 2 (decisions the build settled; two-way doors):** (a) the background-work budget knows the work type `topic-sorting` (batch); (b) a message is
-   background when its recorded sender is not a person, or it opens with a peer / webhook / plugin-job / background-job / handoff-summary prefix, or equals a
-   scheduled prompt, or one text of 80+ characters is sent 3+ times in one conversation; (c) a conversation with more than 3 messages of a person is sent to the
-   model when the records don't already make it one group, in windows of 60 (newest 360 messages; older ones become one "Earlier in …" topic); (d) a failed
-   read is tried once more at once, then the unit is `failed: read budget` until the next run; (e) the model prompt asks for few, large topics.
+
+## 13. Amendments (Tech Lead, phase-3 and phase-4 briefs, 2026-12-10)
+
+These override the sections named; `phase-3-4-contract.md` and the briefs `phase-3a/3b/3c/4a/4b-dev-brief.md` have the details.
+
+1. **§3 RPC:** every `topics:*` channel takes a **session id**, not a project slug; the box resolves the project and its project
+   chat. Payloads are pinned in the contract. Two more parts (`topic-outcome`; in phase 4 `live-card`, `topic-note`) carry ids only
+   and draw from the channels. Bus hint `topics.updated {sessionIds}`.
+2. **§7.6 / §12.3, apply run and the background level:** the apply run makes no model call; it applies the latest finished plan.
+   The planner keeps the phase-2 rules (respects the level, hard caps, deterministic fallback). Nothing bypasses the founder's level.
+3. **§2 storage, phase 3:** new tables are additive in `topics/state.sqlite` with `CREATE TABLE IF NOT EXISTS` and **no**
+   `user_version` bump, so a box rolled back to phase 2 keeps working. Phase 4's tables (`background_item`, `live_card`, a durable
+   `triage_queue`) live in their own `background/state.sqlite`, so phase 4 can be built in parallel with phases 2–3.
+4. **§7.4, the project chat:** once chosen (first apply, or the first human send in a project with none) it is never re-chosen by a
+   re-plan; it follows only its own handoff chain. Replaces "never switched while the window is open".
+5. **§6 phase 4, the triage session:** a fresh hidden Manta session per background delivery, serialized per project (≤ 2 box-wide,
+   durable queue ≤ 50 per project), with the target chat's tools and folder. A long-lived session would grow one turn per check-in.
+   Routed origins: schedule (prompt), webhook, plugin, peer, tracker, aimed at a led chat in a project folder; a routine moved into a
+   chat, agent conversations, jobs and chats outside projects keep today's path. Every failure falls back to today's delivery — a
+   background message is never lost.
+6. **§6, a decision for the founder:** the triage session does not ask in its own hidden session; `bg_ask` sends one queued prompt
+   into the project chat (origin `background-ask`, with the topic) and Manta asks there with the existing question tool.
+7. **§5.3, controls:** the approved list is in the 3b brief. "Looks related to …" carries only **Move it there** (no "Keep here").
+8. **Release:** no release between the 3a and 3b merges (3a alone hides migrated conversations); 4a and 4b ship together.
+9. **§7.4, the migration is applied once** (owner review of 3a): after a plan run has been applied the box resumes that run's unapplied units and nothing else, and the planner starts no new run. Re-applying untouched units after a planner change is a follow-up.
+10. **§7.3, a workspace root is not a project:** a registered folder that holds other registered projects is outside any project; its chats stay ordinary rows and it never gets a project chat.

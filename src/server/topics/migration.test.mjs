@@ -782,3 +782,39 @@ test("a long conversation is sorted window by window with the topics found so fa
     w.done();
   }
 });
+
+test("a registered folder that holds other registered projects is a workspace root: its chats stay rows, a chat in a project inside it is still sorted", async () => {
+  const projects = { "/w/code": "code", "/w/code/app": "app" };
+  const build = (containers) => makeWorld({
+    projects,
+    containers,
+    sessions: [sess("ses_in_code", "/w/code", { title: "Root chat" }), sess("ses_in_app", "/w/code/app", { title: "App chat" }), sess("ses_manta", LEAD_HOME, { title: "Manta moving code" }), sess("ses_j", "/w/code/app")],
+    messages: [user("ses_in_code", "c1", T(2), "hello"), user("ses_in_app", "a1", T(2), "fix the app"), user("ses_manta", "h1", T(1), "do the thing"), user("ses_j", "j1", T(1), "job prompt")],
+    jobs: [{ id: "jh", childSessionID: "ses_j", parentSessionID: "ses_manta", status: "done", createdAt: T(1), finishedAt: T(1) + 5, project: { slug: "code" } }],
+  });
+  const w = await build(["code"]);
+  try {
+    const id = (await w.run()).run.runId;
+    const inCode = w.unit(id, "ses_in_code");
+    assert.equal(inCode.disposition, "leftAsIs");
+    assert.equal(inCode.project, null);
+    assert.deepEqual(inCode.topics ?? [], [], "no topics for a chat outside any project");
+    assert.equal(w.unit(id, "ses_in_app").disposition, "sorted");
+    assert.equal(w.unit(id, "ses_in_app").project, "app");
+    assert.equal(w.unit(id, "ses_manta").project, null, "work whose job names the workspace root has no project either");
+    assert.equal(w.unit(id, "ses_manta").disposition, "leftAsIs");
+    assert.equal(w.store.unitsOfRun(id).some((u) => u.unitKey === "thread:code"), false, "the workspace root gets no project chat");
+    assert.equal(w.store.unitsOfRun(id).some((u) => u.unitKey === "thread:app"), true);
+  } finally {
+    w.done();
+  }
+  // a project with no project inside it is unaffected: the same folders with nothing marked as a container sort as before
+  const plain = await build([]);
+  try {
+    const id = (await plain.run()).run.runId;
+    assert.equal(plain.unit(id, "ses_in_code").disposition, "sorted");
+    assert.equal(plain.unit(id, "ses_in_code").project, "code");
+  } finally {
+    plain.done();
+  }
+});

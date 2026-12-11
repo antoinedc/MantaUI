@@ -74,6 +74,20 @@ test("a background result starts a turn like a user message and is not part of t
   assert.equal(t.has("b1"), false);
 });
 
+test("a topic outcome card (info.background, no background-result part) posted two days after a reply leaves that reply's duration unchanged", () => {
+  const DAY = 86_400_000;
+  const card = { info: { role: "assistant", id: "card", time: { created: 2 * DAY, completed: 2 * DAY }, background: true }, parts: [{ type: "topic-outcome", id: "card-p", topicId: "t1" }] };
+  const m = [user("u1"), asst("a1", { created: 1000, completed: 30_000, output: 5 }), card];
+  assert.equal(isBackgroundResultMessage(card), true);
+  const t = computeTurns(m);
+  assert.deepEqual(t.get("a1"), { durationMs: 29_000, tokens: 5, verbSeedId: "a1" });
+  assert.equal(t.has("card"), false, "the card carries no turn footer");
+  // the same position with a background result behaves the same
+  const t2 = computeTurns([user("u1"), asst("a1", { created: 1000, completed: 30_000, output: 5 }), bg("b1", { created: 2 * DAY, completed: 2 * DAY })]);
+  assert.deepEqual(t2.get("a1"), { durationMs: 29_000, tokens: 5, verbSeedId: "a1" });
+  assert.equal(t2.has("b1"), false);
+});
+
 test("two turns: each user message starts its own", () => {
   const m = [user("u1"), asst("a1", { created: 0, completed: 1000, output: 1 }), user("u2"), asst("a2", { created: 2000, completed: 5000, output: 2 })];
   const t = computeTurns(m);

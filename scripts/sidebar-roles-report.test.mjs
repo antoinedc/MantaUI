@@ -1,6 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildReport, formatReport, isLiveJob, parseTmuxWindows } from "./sidebar-roles-report.mjs";
+import { DatabaseSync } from "node:sqlite";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { buildReport, formatReport, isLiveJob, parseTmuxWindows, readTopicRoles } from "./sidebar-roles-report.mjs";
 
 const NOW = 100 * 3_600_000;
 const w = (workspace, index, name, sessionId) => ({ workspace, index, name, path: "/x", sessionId });
@@ -122,4 +126,28 @@ test("work a hidden session started hangs under the project's most recently acti
   assert.deepEqual(b.agentWork, { "newer ronda chat": ["tracker job (hung there by the box: its starter is a hidden session)"] }, "the newest chat of the project, in ITS workspace");
   assert.deepEqual(a.noChatToSitUnder, ["atlas tracker job", "no-project tracker job"], "no drawn chat of the project / no project on the record: one combined line");
   assert.match(formatReport(r), /ONE "Agent work · 2" line/);
+});
+
+test("with a topic store, the chats the applied plan turned into topic history are not rows; the project chat and chats of other projects still are", () => {
+  const dir = mkdtempSync(join(tmpdir(), "roles-report-"));
+  try {
+    const path = join(dir, "state.sqlite");
+    const db = new DatabaseSync(path);
+    db.exec("CREATE TABLE project_thread (key TEXT PRIMARY KEY, project_slug TEXT, live_session_id TEXT); CREATE TABLE topic_role (session_id TEXT PRIMARY KEY, project_slug TEXT, run_id TEXT)");
+    db.exec("INSERT INTO project_thread VALUES ('ses_main','envie','ses_main2')");
+    db.exec("INSERT INTO topic_role VALUES ('ses_old','envie','r'),('ses_main','envie','r'),('ses_lonely','ronda','r')");
+    db.close();
+    const roles = readTopicRoles(path);
+    assert.deepEqual([...roles.topicSources], ["ses_old"], "the project chat's own lineage and a project with no project chat are excluded");
+    assert.deepEqual(roles.projectChats, [{ project: "envie", key: "ses_main", live: "ses_main2" }]);
+    const windows = [w("p", 0, "main", "ses_main2"), w("p", 1, "old", "ses_old"), w("p", 2, "lonely", "ses_lonely")];
+    const sessions = Object.fromEntries(["ses_main2", "ses_old", "ses_lonely"].map((id) => [id, { directory: "/w", createdAt: 1, empty: false }]));
+    const base = { windows, sessions, jobs: [], routineSessions: new Set(), isAgentHome: none, now: NOW };
+    assert.equal(buildReport(base).totals.after, 3, "without the store: every chat is a row");
+    const after = buildReport({ ...base, topicSources: roles.topicSources });
+    assert.equal(after.totals.after, 2);
+    assert.deepEqual(after.workspaces[0].left, { topicSource: 1 });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

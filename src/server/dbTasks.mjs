@@ -294,4 +294,77 @@ function topicUnitMessages(db, { sessionIds = [], maxChars = 600, answerChars = 
   return { sessions: out, complete: true };
 }
 
-export const TASKS = { sessionsInRange, windowedRows, endpointStats, sessionSearch, ledgerScan, ledgerLatestFor, sessionEmptiness, topicSessionFacts, topicUnitMessages };
+/**
+ * Small, indexed reads for the live topics engine (consolidated work, phase 3a). Each `op` is a handful of `LIMIT`ed seeks on the (session, type, seq) /
+ * (session, time) indexes — never a scan of a conversation:
+ * - `texts`: the text of the named user messages (cut to `maxChars`);
+ * - `humansBefore`: the newest `limit` user messages at or before `at`, newest first (the message a launch came from);
+ * - `firstAfter`: the first assistant / synthetic message after `at` in any of `sessionIds` (the "since you were here" divider);
+ * - `assistantAfter` / `userBefore`: the first assistant message after a user message / the last user message before an assistant one;
+ * - `lastExchanges`: the first lines of the newest `n` user messages, oldest first;
+ * - `lastAnswer`: the first text of the newest assistant message that has one (among the newest four).
+ * @returns {object}
+ */
+function topicHistory(db, args) {
+  const cut = intOr(args.maxChars, 600);
+  const seqOf = (sid, id) => db.prepare("SELECT seq FROM session_message WHERE session_id = ? AND id = ?").get(sid, id)?.seq;
+  switch (args.op) {
+    case "texts": {
+      const q = db.prepare("SELECT substr(json_extract(data, '$.text'), 1, ?) AS text FROM session_message WHERE session_id = ? AND id = ? AND type = 'user'");
+      const texts = {};
+      for (const id of (Array.isArray(args.ids) ? args.ids : []).slice(0, 50)) {
+        const r = q.get(cut, args.sessionId, id);
+        if (r && typeof r.text === "string") texts[id] = r.text;
+      }
+      return { texts };
+    }
+    case "humansBefore": {
+      const rows = db
+        .prepare("SELECT id, time_created, substr(json_extract(data, '$.text'), 1, ?) AS text FROM session_message WHERE session_id = ? AND type = 'user' AND time_created <= ? ORDER BY seq DESC LIMIT ?")
+        .all(cut, args.sessionId, intOr(args.at, 0), Math.min(20, intOr(args.limit, 8)));
+      return { rows: rows.map((r) => ({ id: String(r.id), at: r.time_created, text: typeof r.text === "string" ? r.text : "" })) };
+    }
+    case "firstAfter": {
+      const q = db.prepare("SELECT id, time_created FROM session_message WHERE session_id = ? AND type IN ('assistant', 'synthetic') AND time_created > ? ORDER BY time_created LIMIT 1");
+      let best = null;
+      for (const sid of (Array.isArray(args.sessionIds) ? args.sessionIds : []).slice(0, 12)) {
+        const r = q.get(sid, intOr(args.at, 0));
+        if (r && (!best || r.time_created < best.at)) best = { id: String(r.id), at: r.time_created };
+      }
+      return { first: best };
+    }
+    case "assistantAfter": {
+      const seq = seqOf(args.sessionId, args.messageId);
+      if (seq === undefined) return { id: null };
+      const r = db.prepare("SELECT id FROM session_message WHERE session_id = ? AND type = 'assistant' AND seq > ? ORDER BY seq LIMIT 1").get(args.sessionId, seq);
+      return { id: r ? String(r.id) : null };
+    }
+    case "userBefore": {
+      const seq = seqOf(args.sessionId, args.messageId);
+      if (seq === undefined) return { id: null };
+      const r = db.prepare("SELECT id FROM session_message WHERE session_id = ? AND type = 'user' AND seq < ? ORDER BY seq DESC LIMIT 1").get(args.sessionId, seq);
+      return { id: r ? String(r.id) : null };
+    }
+    case "lastAnswer": {
+      const r = db
+        .prepare(
+          `SELECT substr(json_extract(j.value, '$.text'), 1, ?) AS t FROM
+             (SELECT data FROM session_message WHERE session_id = ? AND type = 'assistant' ORDER BY seq DESC LIMIT 4) m,
+             json_each(m.data, '$.content') j
+           WHERE json_extract(j.value, '$.type') = 'text' LIMIT 1`,
+        )
+        .get(cut, args.sessionId);
+      return { text: typeof r?.t === "string" ? r.t : "" };
+    }
+    case "lastExchanges": {
+      const rows = db
+        .prepare("SELECT substr(json_extract(data, '$.text'), 1, ?) AS text FROM session_message WHERE session_id = ? AND type = 'user' ORDER BY seq DESC LIMIT ?")
+        .all(cut, args.sessionId, Math.min(6, intOr(args.n, 3)));
+      return { lines: rows.reverse().map((r) => String(r.text ?? "").split("\n")[0].trim()).filter(Boolean) };
+    }
+    default:
+      throw new Error(`unknown topicHistory op ${args.op}`);
+  }
+}
+
+export const TASKS = { sessionsInRange, windowedRows, endpointStats, sessionSearch, ledgerScan, ledgerLatestFor, sessionEmptiness, topicSessionFacts, topicUnitMessages, topicHistory };

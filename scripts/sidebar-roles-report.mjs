@@ -12,6 +12,10 @@
 // window is a row today) → after (chat and terminal rows only, an old empty chat gone), what left and why, and the live work that
 // shows under a chat as "Agent work · N".
 //
+// With `--topics <store>` (stage 3a) the same report is made AFTER the migration was applied: the chats the applied plan turned into the history of a
+// project's topics (role `topicSource`, read from a scratch topic store that `topic-migration-report.mjs --apply --keep` left, opened read-only) are not
+// roots any more, and each project's chat is named. Without it the report is the stage-1 one.
+//
 // The agents' hidden workspace ("manta-agents") is not a rail workspace: the rail never draws it. It is left out of the totals and printed
 // on a line of its own: Manta's chats in its home folder (still listed under the Manta row of the Agents section) and the specialists'
 // conversations (readable from their profiles only).
@@ -30,6 +34,7 @@ import { execFileSync } from "node:child_process";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { TASKS } from "../src/server/dbTasks.mjs";
 import { EMPTY_CHAT_GRACE_MS, isAgentHomeDir, isHiddenEmptyChat, isRootRole, sessionRole } from "../src/shared/sessionRail.mjs";
 
 const TERMINAL_JOB = new Set(["done", "failed", "stopped"]);
@@ -51,7 +56,7 @@ export function parseTmuxWindows(text) {
  * The pure core: windows + facts → the report. `facts.sessions[sid]` = { parentID, directory, createdAt, empty, routineId }; `jobs` = every delegate
  * record; `routineSessions` = session ids routine runs name; `isAgentHome(directory)`; `now`.
  */
-export function buildReport({ windows: allWindows, sessions, jobs, routineSessions, isAgentHome, now, hiddenWorkspace = "manta-agents", projectOfDirectory = () => null, homeConversations = null }) {
+export function buildReport({ windows: allWindows, sessions, jobs, routineSessions, isAgentHome, now, hiddenWorkspace = "manta-agents", projectOfDirectory = () => null, homeConversations = null, topicSources = null }) {
   const windows = allWindows.filter((w) => w.workspace !== hiddenWorkspace);
   const hiddenWindows = allWindows.filter((w) => w.workspace === hiddenWorkspace);
   const jobByChild = new Map();
@@ -71,6 +76,7 @@ export function buildReport({ windows: allWindows, sessions, jobs, routineSessio
       parentID: s?.parentID ?? null,
       routineRun: !!w.sessionId && (routineSessions.has(w.sessionId) || !!s?.routineId),
       agentHome: !!s?.directory && isAgentHome(s.directory),
+      topicSource: !!w.sessionId && !!topicSources?.has(w.sessionId),
     });
   };
   const liveOf = (w) => {
@@ -186,6 +192,9 @@ export function formatReport(report) {
     if (ws.noChatToSitUnder.length) lines.push(`${" ".repeat(w)}                 live work with no chat of its project to hang under: ONE "Agent work · ${ws.noChatToSitUnder.length}" line: ${ws.noChatToSitUnder.join("; ")}`);
   }
   lines.push("", `total (rail workspaces only): ${report.totals.before} rows → ${report.totals.after} rows over ${report.totals.workspaces} workspaces`);
+  if (report.topics) {
+    lines.push(`with the migration applied: ${report.topics.leavingTheSidebar} conversation(s) became the history of a project's topics and are not rows; project chats: ${report.topics.projectChats.map((c) => `${c.project} → ${c.live}`).join(", ") || "none"}`);
+  }
   const h = report.hidden;
   if (h) {
     const roles = Object.entries(h.byRole).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${n} ${k}`).join(", ");
@@ -230,24 +239,7 @@ function readSessionFacts(dbPath, ids) {
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
     db.exec("PRAGMA query_only = 1");
-    const session = db.prepare("SELECT parent_id, directory, metadata, agent, time_created, time_updated FROM session_v2 WHERE id = ?");
-    const anyMessage = db.prepare("SELECT 1 AS x FROM session_message WHERE session_id = ? LIMIT 1");
-    const out = {};
-    for (const id of ids) {
-      const s = session.get(id);
-      if (!s) continue;
-      let routineId = null;
-      let internal = ["title", "compaction", "summary"].includes(s.agent);
-      try {
-        const md = s.metadata ? JSON.parse(s.metadata) : null;
-        routineId = typeof md?.manta?.routineId === "string" && md.manta.routineId ? md.manta.routineId : null;
-        if (md?.manta?.internal === true) internal = true;
-      } catch {
-        routineId = null;
-      }
-      out[id] = { parentID: s.parent_id || null, directory: s.directory || "", createdAt: s.time_created ?? null, updatedAt: s.time_updated ?? null, empty: anyMessage.get(id) === undefined, routineId, internal };
-    }
-    return out;
+    return TASKS.topicSessionFacts(db, { ids }).sessions; // the one reader of a session's role facts, the box's own
   } finally {
     db.close();
   }
@@ -283,6 +275,22 @@ function countHomeConversations(dbPath, homes) {
   }
 }
 
+/** The chats an applied plan turned into topic history, and the project chats, from a topic store (read-only; the same rule as the box: roles minus each project chat's own lineage). */
+export function readTopicRoles(storePath) {
+  const db = new DatabaseSync(storePath, { readOnly: true });
+  try {
+    db.exec("PRAGMA query_only = 1");
+    const threads = db.prepare("SELECT key, project_slug, live_session_id FROM project_thread").all();
+    const lineage = new Set(threads.flatMap((t) => [t.key, t.live_session_id]));
+    const projects = new Set(threads.map((t) => t.project_slug));
+    const hasRoles = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='topic_role'").get();
+    const roles = hasRoles ? db.prepare("SELECT session_id, project_slug FROM topic_role").all() : [];
+    return { topicSources: new Set(roles.filter((r) => projects.has(r.project_slug) && !lineage.has(r.session_id)).map((r) => r.session_id)), projectChats: threads.map((t) => ({ project: t.project_slug, key: t.key, live: t.live_session_id })) };
+  } finally {
+    db.close();
+  }
+}
+
 /** The registered project (slug) a directory belongs to, by the longest registered path that contains it (the project registry, read-only). */
 export function projectLookup(registry) {
   const entries = Object.values(registry?.projects ?? {}).flatMap((p) => (p.paths ?? []).map((path) => ({ slug: p.slug, path: String(path).replace(/\/+$/, "") })));
@@ -312,7 +320,10 @@ async function main() {
     const ids = [...new Set([...windows.map((w) => w.sessionId), ...jobs.map((j) => j?.parentSessionID)].filter(Boolean))];
     const sessions = readSessionFacts(dbPath, ids);
     const registry = readJsonCopy(join(stateDir, "knowledge", "projects.json"), tmp);
-    const report = buildReport({ windows, sessions, jobs, routineSessions, isAgentHome: (d) => isAgentHomeDir(d, homes), now, projectOfDirectory: projectLookup(registry), homeConversations: countHomeConversations(dbPath, homes) });
+    const topicStore = arg("--topics");
+    const roles = topicStore ? readTopicRoles(topicStore) : null;
+    const report = buildReport({ windows, sessions, jobs, routineSessions, isAgentHome: (d) => isAgentHomeDir(d, homes), now, projectOfDirectory: projectLookup(registry), homeConversations: countHomeConversations(dbPath, homes), topicSources: roles?.topicSources ?? null });
+    if (roles) report.topics = { projectChats: roles.projectChats, leavingTheSidebar: roles.topicSources.size };
     console.log(argv.includes("--json") ? JSON.stringify(report, null, 2) : formatReport(report));
   } finally {
     rmSync(tmp, { recursive: true, force: true });

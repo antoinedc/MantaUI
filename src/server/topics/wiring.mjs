@@ -10,6 +10,8 @@ import { statePath } from "../../shared/paths.mjs";
 import { createTopicPlanner } from "./migration.mjs";
 import { readRequestFacts, requestStorePath } from "./requestFacts.mjs";
 import { createTopicStore } from "./store.mjs";
+import { createTopicsLive } from "./engine.mjs";
+import { estimateTokens, TOPIC_WORK_TYPE } from "./modelPass.mjs";
 
 /** Where the latest report is written as Markdown. */
 export const reportPath = () => statePath("topics", "migration-report.md");
@@ -39,6 +41,17 @@ export function writeReportFile(path, text) {
  * @param {{ resolveCheapWriter: (sid: string|null) => Promise<{ providerID: string, modelID: string }|null> }} p.summaryModel
  * @param {{ generateTextStrict: Function }} p.oc
  * @param {{ check: Function, record: Function }} p.backgroundBudget
+ * Stage 3a (all optional: without them the live engine still reads and records, it just places, posts and looks up nothing):
+ * @param {() => Promise<Set<string>>} [p.containers]  the slugs of registered folders that hold other registered projects (`container.mjs`): not projects
+ * @param {(sessionId: string) => Promise<{ slug: string }|null>} [p.projectOfSession]  a led chat of a registered project (the first-send rule)
+ * @param {(slug: string) => string|null} [p.projectName]
+ * @param {(sessionId: string) => string|null} [p.sessionTitle]
+ * @param {(sessionId: string, messageId: string) => Promise<boolean>} [p.isUserMessage]
+ * @param {(sessionId: string, body: object) => Promise<unknown>} [p.postSynthetic]  the outcome card's poster (`oc.postSynthetic`)
+ * @param {(a: { cwd: string, branch: string }) => Promise<object>} [p.forgePulls]
+ * @param {(childSessionId: string) => string|null} [p.sourceMessageOfChild]
+ * @param {(evt: object) => void} [p.publish]
+ * @param {{ running?: Function, ids?: Function }} [p.liveCards]  stage 4a
  * @param {{ store?: object, requestStorePath?: string, reportFile?: string, now?: () => number, delayMs?: number, log?: Function }} [p.options]
  */
 export function createTopicsEngine(p) {
@@ -67,6 +80,7 @@ export function createTopicsEngine(p) {
     commandOf: (id) => p.commandOf(id),
     coverageStart: () => p.promptOrigins.userSessions().since,
     projectOf: async (directory) => (await p.registry.lookup(directory))?.slug ?? null,
+    containers: p.containers,
     homes: async () => (await p.agentHomes()) ?? { roots: [], leads: [] },
     live: () => {
       const running = new Set();
@@ -81,12 +95,81 @@ export function createTopicsEngine(p) {
     writeReport: (markdown) => writeReportFile(options.reportFile ?? reportPath(), markdown),
   });
 
+  const liveFacts = () => {
+    const running = new Set();
+    const asks = new Map();
+    for (const [sid, st] of Object.entries(p.windowStatus() ?? {})) {
+      if (st?.running) running.add(sid);
+      if (st?.attention === "permission") asks.set(sid, "permission");
+      else if (st?.attention === "question" || st?.attentionBelow) asks.set(sid, "question");
+    }
+    return { running, asks };
+  };
+  /** The cheap writer's "where it stood" for a topic that went quiet: the Summary model, on a hidden session, inside the background budget. */
+  async function writer({ input, sessionId }) {
+    const model = await p.summaryModel.resolveCheapWriter(sessionId);
+    if (!model) throw new Error("no writer");
+    const gate = p.backgroundBudget ? await p.backgroundBudget.check({ workType: TOPIC_WORK_TYPE, model }) : { ok: true };
+    if (!gate?.ok) throw new Error("background budget");
+    const instruction = `Below is a conversation topic that went quiet. In at most three short plain sentences say what was settled and what was left open. No heading, no list, no advice.\n\n${input}`;
+    const text = await p.oc.generateTextStrict({ instruction, model: { providerID: model.providerID, modelID: model.modelID } });
+    await p.backgroundBudget?.record?.({ workType: TOPIC_WORK_TYPE, model, usage: { input: estimateTokens(instruction), output: estimateTokens(text) }, inLedger: false });
+    return text;
+  }
+  const history = (args) => p.runDbTask("topicHistory", args, { timeoutMs: 8_000 });
+  const liveEngine = createTopicsLive({
+    store,
+    now: options.now,
+    log: options.log,
+    handoff: p.handoff,
+    loadJobs: p.loadJobs,
+    loadScheduleJobs: p.loadScheduleJobs,
+    liveFacts,
+    projectOfSession: p.projectOfSession,
+    projectName: p.projectName,
+    sessionTitle: p.sessionTitle,
+    isUserMessage: p.isUserMessage,
+    history,
+    messagesOf: (sid) => p.runDbTask("topicUnitMessages", { sessionIds: [sid], maxChars: 200, answerChars: 0, answersFor: 0, budgetMs: 8_000 }, { timeoutMs: 12_000 }),
+    originOf: (id) => p.promptOrigins.getRecord(id),
+    commandOf: (id) => p.commandOf(id),
+    coverageStart: () => p.promptOrigins.userSessions().since,
+    postSynthetic: p.postSynthetic,
+    forgePulls: p.forgePulls,
+    sourceMessageOfChild: p.sourceMessageOfChild,
+    writer,
+    liveCards: p.liveCards,
+    publish: p.publish,
+  });
+
+  /**
+   * The migration is applied ONCE (spec §13): after a run has been applied the planner starts no new run, so there is no daily re-plan and no daily
+   * model spend. The apply itself keeps resuming that run's unapplied units. A store that can't be read counts as "not applied yet": the planner's own
+   * tick then meets the same error, logs it once and switches sorting off.
+   */
+  const planningIsOver = () => {
+    try {
+      return store.appliedRun() !== null;
+    } catch {
+      return false; // reported by the planner's tick, which opens the same store right after
+    }
+  };
+
   return {
     store,
     planner,
-    start: () => planner.start(),
-    sweep: () => planner.sweep(),
-    stop: () => planner.stop(),
+    live: liveEngine,
+    start: () => {
+      if (!planningIsOver()) planner.start();
+    },
+    /** The 60 s sweep: the planner (carries a run on, or starts the first one) until the migration has been applied, then everything the live engine keeps up. */
+    sweep: async () => {
+      await Promise.all([planningIsOver() ? null : planner.sweep(), liveEngine.sweep()]);
+    },
+    stop: () => {
+      planner.stop();
+      liveEngine.stop();
+    },
     /**
      * `topics:migration {runId?}` — the named run (else the newest that finished, else the newest) and its report. Reads the store only.
      * @returns {{ run: object|null, report: object|null }}

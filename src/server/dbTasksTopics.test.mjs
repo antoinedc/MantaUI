@@ -131,3 +131,27 @@ test("topicUnitMessages reads an answer excerpt only for the newest `answersFor`
     fx.close();
   }
 });
+
+test("topicHistory: the small indexed reads of the live topics engine, each bounded, on the synthetic V2 database", async () => {
+  const fx = await fixture();
+  try {
+    assertNoLiveDbFallback();
+    const db = new DatabaseSync(fx.dbPath);
+    const h = (args) => TASKS.topicHistory(db, args);
+    assert.deepEqual(h({ op: "texts", sessionId: "ses_chat", ids: ["m1", "m3", "m2", "gone"], maxChars: 10 }), { texts: { m1: "xxxxxxxxxx", m3: "second hum" } }, "user messages only, cut");
+    assert.deepEqual(h({ op: "humansBefore", sessionId: "ses_chat", at: 1300, limit: 8, maxChars: 600 }).rows.map((r) => [r.id, r.at, r.text.slice(0, 6)]), [["m3", 1200, "second"], ["m1", 1000, "xxxxxx"]], "newest first, nothing after `at`");
+    assert.equal(h({ op: "humansBefore", sessionId: "ses_chat", at: 1500, limit: 1 }).rows.length, 1);
+    assert.deepEqual(h({ op: "firstAfter", sessionIds: ["ses_chat", "ses_home"], at: 1150 }), { first: { id: "m4", at: 1300 } });
+    assert.deepEqual(h({ op: "firstAfter", sessionIds: ["ses_chat"], at: 1500 }), { first: null }, "only the person's message after it");
+    assert.deepEqual(h({ op: "assistantAfter", sessionId: "ses_chat", messageId: "m3" }), { id: "m4" });
+    assert.deepEqual(h({ op: "assistantAfter", sessionId: "ses_chat", messageId: "m6" }), { id: null });
+    assert.deepEqual(h({ op: "assistantAfter", sessionId: "ses_chat", messageId: "nope" }), { id: null });
+    assert.deepEqual(h({ op: "userBefore", sessionId: "ses_chat", messageId: "m4" }), { id: "m3" });
+    assert.deepEqual(h({ op: "lastExchanges", sessionId: "ses_chat", n: 2, maxChars: 40 }), { lines: ["second human message", "third, no answer yet"] });
+    assert.deepEqual(h({ op: "lastAnswer", sessionId: "ses_chat", maxChars: 14 }), { text: "The answer aft" });
+    assert.throws(() => h({ op: "nope" }), /unknown topicHistory op/);
+    db.close();
+  } finally {
+    fx.close();
+  }
+});
