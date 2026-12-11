@@ -28,7 +28,8 @@
   - button "Show file explorer"
   - button "Show artifacts"
   - button "Session actions"
-  - text: ✻ Welcome. Type a message below to start.
+  - heading "Tell Manta what you need in Envie" [level=2]
+  - paragraph: Ask a question, or describe a piece of work. Work, plans and brainstorms become topics you can follow above the box; quick questions stay chat.
   - status
   - textbox "Reply, or describe the next task…"
   - button "Opus 4.7"
