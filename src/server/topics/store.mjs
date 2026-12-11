@@ -165,6 +165,19 @@ export function createTopicStore({ path = statePath("topics", "state.sqlite"), n
       if (runId) return runRow(get("SELECT * FROM topic_migration WHERE run_id = ?", runId));
       return runRow(get(`SELECT * FROM topic_migration ${finishedOnly ? "WHERE finished_at IS NOT NULL AND mode <> 'undone'" : ""} ORDER BY started_at DESC, rowid DESC LIMIT 1`));
     },
+    /**
+     * The newest run that has begun to be applied and was not undone (mode `apply`, or at least one unit already `applied` — a crash can leave
+     * a run half applied). The migration is applied ONCE: from then on this is the only run that is ever applied, and the planner starts no other.
+     */
+    appliedRun() {
+      return runRow(
+        get(
+          `SELECT * FROM topic_migration m WHERE m.mode <> 'undone'
+             AND (m.mode = 'apply' OR EXISTS (SELECT 1 FROM topic_migration_unit u WHERE u.run_id = m.run_id AND u.state = 'applied'))
+           ORDER BY m.started_at DESC, m.rowid DESC LIMIT 1`,
+        ),
+      );
+    },
     finishRun(runId, report, finishedAt = now()) {
       requireRun(runId);
       run("UPDATE topic_migration SET finished_at = ?, report = ? WHERE run_id = ?", finishedAt, JSON.stringify(report ?? null), runId);

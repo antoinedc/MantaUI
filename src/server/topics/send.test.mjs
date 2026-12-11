@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { makeLive, NOW, HOUR } from "./liveKit.mjs";
 import { BAD_TOPIC_SENTENCE, TopicsError } from "./engine.mjs";
+import { createContainerCheck, projectForFirstSend } from "./container.mjs";
 
 const run = async (spec, fn) => {
   const w = makeLive(spec);
@@ -118,5 +119,19 @@ test("a chat that is not a project's first chat is looked up once a minute, not 
     w.clock.now += 61_000;
     await w.engine.beforeSend({ sessionId: "ses_loose", messageId: "m9", origin: "user" });
     assert.equal(asked, 2);
+  });
+});
+
+test("first send: a chat in a registered folder that holds other registered projects (~/code) makes no project chat; a chat in a project inside it still does", async () => {
+  const registry = [{ slug: "code", canonicalId: "path:/home/u/code", paths: [] }, { slug: "app", canonicalId: "github.com/x/app", paths: ["/home/u/code/app"] }];
+  const check = createContainerCheck({ list: async () => registry });
+  const folderOf = { ses_in_code: "code", ses_in_app: "app" };
+  await run({ thread: false }, async (w) => {
+    w.deps.projectOfSession = async (sid) => projectForFirstSend({ slug: folderOf[sid] }, check);
+    w.restart();
+    await w.engine.beforeSend({ sessionId: "ses_in_code", messageId: "m1", origin: "user" });
+    assert.equal(w.live.threads().length, 0, "no project chat for a workspace root");
+    await w.engine.beforeSend({ sessionId: "ses_in_app", messageId: "m2", origin: "user" });
+    assert.deepEqual(w.live.threads().map((t) => [t.project, t.key]), [["app", "ses_in_app"]]);
   });
 });

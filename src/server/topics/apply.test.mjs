@@ -77,7 +77,7 @@ test("each migrated project's old conversations leave the sidebar (topicSource);
   });
 });
 
-test("a later plan that prefers another chat never moves the project chat; its live session still follows the handoff chain", async () => {
+test("a later plan that prefers another chat is never applied (the migration is applied once); the project chat's live session still follows the handoff chain", async () => {
   await run({ successors: { ses_main: "ses_main2" } }, async (w) => {
     envie(w);
     await w.engine.applyLatest();
@@ -87,13 +87,15 @@ test("a later plan that prefers another chat never moves the project chat; its l
       other: chat("ses_other", "envie", [topic("t_other", "envie", { members: [{ sessionId: "ses_other", messageId: "x1", at: NOW }] })]),
       main: chat("ses_main", "envie", [topic("t_main", "envie", { members: [{ sessionId: "ses_main", messageId: "m1", at: NOW - 3 * DAY }] })]),
     }, { startedAt: NOW });
-    await w.engine.applyLatest();
+    const r = await w.engine.applyLatest();
+    assert.equal(r.runId, "run_1", "the run that was applied is the only one that is applied");
     assert.deepEqual(w.live.threads().map((t) => [t.project, t.key]), [["envie", "ses_main"]]);
-    assert.equal(w.engine.roleFacts().topicSources.has("ses_other"), true, "the other chat became a source instead");
+    assert.ok(!w.live.topic("t_other"), "the later plan wrote nothing");
+    assert.equal(w.engine.roleFacts().topicSources.has("ses_other"), false);
   });
 });
 
-test("the founder's rows win: a message moved by the person is not moved back by a re-apply", async () => {
+test("the founder's rows win: a message moved by the person stays where they put it (a later plan is not applied)", async () => {
   await run({}, async (w) => {
     envie(w);
     await w.engine.applyLatest();
@@ -162,5 +164,52 @@ test("migration never deletes, posts or edits anything outside the topic store: 
     assert.deepEqual(w.rec.posts, []);
     assert.ok(w.rec.history.every((h) => ["firstAfter", "texts", "humansBefore", "lastExchanges", "lastAnswer"].includes(h.op)), "only reads");
     assert.equal(w.live.post("t_main", "outcome"), null, "nothing queued to post for a migrated topic");
+  });
+});
+
+test("the migration is applied once: a later plan never undoes Manta's rename or Done, never touches a plain message in the project chat, adds no topic and posts nothing", async () => {
+  await run({}, async (w) => {
+    envie(w);
+    await w.engine.applyLatest();
+    // Manta renames a migrated topic and closes another; a person sends a plain message in the project chat
+    assert.deepEqual(w.engine.lead.title({ sessionId: "ses_main", topicId: "t_main", title: "Renamed by Manta" }), { ok: true });
+    assert.equal((await w.engine.lead.done({ sessionId: "ses_main", topicId: "t_old", conclusion: "Settled.", kind: "done" })).ok, true);
+    const doneAt = w.live.topic("t_old").doneAt;
+    const posts = w.rec.posts.length;
+    assert.equal(w.live.rowsOfSession("ses_main").some((r) => r.message_id === "m_plain"), false);
+    // a newer plan: other titles, both topics open, and a plan that would pull the plain message into a topic beside a brand-new migration topic
+    plan(w, "run_2", {
+      "thread:envie": threadUnit("envie", "ses_main"),
+      main: chat("ses_main", "envie", [
+        topic("t_main", "envie", { title: "Planner title", members: [{ sessionId: "ses_main", messageId: "m1", at: NOW - 3 * DAY }, { sessionId: "ses_main", messageId: "m_plain", at: NOW - HOUR }] }),
+        topic("t_fresh", "envie", { members: [{ sessionId: "ses_main", messageId: "m_other", at: NOW - HOUR }] }),
+      ]),
+      old: chat("ses_old", "envie", [topic("t_old", "envie", { title: "Planner old title", kind: "whole", sourceSessions: ["ses_old"], status: "open" })]),
+    }, { startedAt: NOW });
+    const counts = w.store.rowCounts();
+    for (let i = 0; i < 2; i++) await w.engine.sweep();
+    assert.equal(w.live.topic("t_main").title, "Renamed by Manta");
+    assert.equal(w.live.topic("t_old").doneAt, doneAt, "Manta's Done stands");
+    assert.equal(w.live.rowsOfSession("ses_main").some((r) => r.message_id === "m_plain"), false, "a plain message in the project chat has no topic");
+    assert.ok(!w.live.topic("t_fresh"), "no migration topic was added beside Manta's");
+    assert.deepEqual(w.store.rowCounts(), counts);
+    assert.equal(w.rec.posts.length, posts, "no card is posted twice");
+    assert.equal(w.store.appliedRun().runId, "run_1");
+  });
+});
+
+test("a crash in the middle of applying run A still resumes A's unapplied units — and nothing of the newer run B", async () => {
+  await run({}, async (w) => {
+    envie(w);
+    // as a crash leaves it: the thread unit applied, the others still planned
+    w.store.savePlanUnit({ runId: "run_1", unitKey: "thread:envie", state: "applied", plan: threadUnit("envie", "ses_main"), inputHash: "h" });
+    plan(w, "run_2", {
+      "thread:envie": threadUnit("envie", "ses_main"),
+      main: chat("ses_main", "envie", [topic("t_b", "envie", { members: [{ sessionId: "ses_main", messageId: "mb", at: NOW }] })]),
+    }, { startedAt: NOW });
+    const r = await w.engine.applyLatest();
+    assert.equal(r.runId, "run_1");
+    assert.deepEqual(w.live.topicsOfThread("ses_main").map((t) => t.id).sort(), ["t_main", "t_old"]);
+    assert.ok(!w.live.topic("t_b"));
   });
 });

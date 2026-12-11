@@ -11,8 +11,11 @@ export function createApply({ core, d }) {
   const store = d.store;
   let busy = null;
 
-  /** The newest finished run that was not undone. */
-  const runToApply = () => store.latestRun({ finishedOnly: true });
+  /**
+   * The migration is applied ONCE. A run that has begun to be applied (and was not undone) is the only one ever applied again — to resume its
+   * unapplied units after a crash; later plans are never written. Before any run was applied: the newest finished one that was not undone.
+   */
+  const runToApply = () => store.appliedRun() ?? store.latestRun({ finishedOnly: true });
 
   /** The facts derived from the units of an applied run: job links, notes, which chats leave the sidebar. */
   function derive(run) {

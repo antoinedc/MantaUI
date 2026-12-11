@@ -121,11 +121,12 @@ function parseArgs(argv) {
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
-  const [sidebar, { TASKS }, { createTopicStore }, { createTopicPlanner }, { readRequestFacts }, { createPromptOrigins }, { resolveDbPath }, { createOriginStore }] = await Promise.all([
+  const [sidebar, { TASKS }, { createTopicStore }, { createTopicPlanner }, { containerSlugs }, { readRequestFacts }, { createPromptOrigins }, { resolveDbPath }, { createOriginStore }] = await Promise.all([
     import("./sidebar-roles-report.mjs"),
     import("../src/server/dbTasks.mjs"),
     import("../src/server/topics/store.mjs"),
     import("../src/server/topics/migration.mjs"),
+    import("../src/server/topics/container.mjs"),
     import("../src/server/topics/requestFacts.mjs"),
     import("../src/server/promptOrigins.mjs"),
     import("../src/server/opencodeDb.mjs"),
@@ -193,6 +194,7 @@ async function main() {
       commandOf: (id) => commandOrigins.get(id),
       coverageStart: () => origins.userSessions().since,
       projectOf: async (directory) => lookup(directory),
+      containers: async () => containerSlugs(Object.values(registry?.projects ?? {})),
       homes: async () => homes,
       live: () => ({ running: new Set(), asks: new Map() }),
       model,

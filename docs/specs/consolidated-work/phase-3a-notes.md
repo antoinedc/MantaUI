@@ -22,14 +22,14 @@ Code: `src/server/topics/` (read its `AGENTS.md` first). Nothing here adds a con
   a live card runs. The card's message id is minted and stored first; the post carries it; retries back off 30 s → 8 min (12 tries, a 404 is final); a reopen + new Done begins a new
   post. Quiet close: 3 days, not waiting, not migrated; "Where it stood" from the Summary model (hidden session, inside the background budget), else the last answer's first paragraph; ≤ 10 per sweep, ≤ 50 per day.
 - **Links** (`links.mjs`): one `GET …/pulls?state=all&head=<branch>` per finished branch (through the repo's forge adapter), cached, re-asked ≤ every 10 minutes until Done and once at Done; a rate limit keeps the cache; report URLs are kept apart (`source "report"`).
-- **Migration applied on update** (`apply.mjs`): the newest finished, non-undone plan run is written with `store.applyRun` (no model call), then the job links, notes and the "leaves the sidebar" facts are
+- **Migration applied on update, ONCE** (`apply.mjs`): the newest finished, non-undone plan run is written with `store.applyRun` (no model call); once a run has begun to be applied it is the only run ever applied (a crash resumes its unapplied units), and the planner starts no new run (no daily re-plan, no daily model spend), then the job links, notes and the "leaves the sidebar" facts are
   derived; the project chat's live session follows its handoff chain. Idempotent (a second pass changes nothing, not even a revision).
 - **Tree facts**: role `topicSource` (never a root) and `projectChat: true` on the project chat's node (`sessionStatus.mjs`, `sessionRail.mjs`). **A project chat is always a row**: it is a candidate
   for a virtual row when it has no window, placed in the workspace that owns its folder.
 - **Tooling**: `scripts/topic-migration-report.mjs --apply` and `scripts/sidebar-roles-report.mjs --topics <store>`.
 
 ## Decisions (two-way doors)
-1. The apply makes no model call and is not gated by the background-work level (brief decision 1). The planner keeps its own budget rules.
+1. The apply makes no model call and is not gated by the background-work level (brief decision 1). The planner keeps its own budget rules until a run has been applied; after that **the migration is applied once** (owner review B2): `store.appliedRun()` is the only run applied again (to resume its `planned` units) and `wiring.mjs` no longer starts or sweeps the planner, so a later plan can never undo Manta's rename or Done, pull a plain message of the project chat into a topic, or add topics beside Manta's. Re-applying untouched units after a planner change is a follow-up (it needs a defined "touched").
 2. Live tables are additive in the same file, no `user_version` bump (brief decision 2; test: a stage-2 store opens the file and keeps planning / undoing).
 3. A project chat, once chosen, is never re-chosen: `project_thread` is insert-only; its live session only follows the handoff chain (brief decision 3; test with a later plan preferring another chat).
 4. **Which chats leave the sidebar** is recorded at apply time (`topic_role`): the sessions of a *sorted* chat unit with topics, whose project has a project chat, that is not that chat's own lineage and whose work does not span several projects
@@ -47,7 +47,8 @@ Code: `src/server/topics/` (read its `AGENTS.md` first). Nothing here adds a con
 - `src/shared/types.ts` (`SessionRole`, tree node `projectChat`, the `topic-outcome` part) is left to 3b, who owns it.
 
 ## Open doubts
-- A re-apply of a LATER plan can reset a migrated topic's title / done mark to the plan's (the stage-2 upsert is `WHERE created_by = 'migration'` and does not know Manta renamed or closed it). Rows the person moved are safe.
+- ~~A re-apply of a later plan can reset a migrated topic's title / done mark~~ — closed by "applied once" (decision 1). Follow-up: re-apply only the units nobody touched after a planner-version change.
+- **A workspace root is not a project** (owner review B3, `container.mjs`): a registered folder with another registered project strictly inside one of its paths (`/home/dev/projects`) is "outside any project": the planner places no chat, job or request in it and it never gets a project chat (first send included). The rule is read from the registry at most once a minute and shared by the planner (`containers` dep) and the first-send rule.
 - `projectOfSession` (first send) uses the sync snapshot's tree: only a root node with role `chat` in a registered project's folder qualifies. Manta's own home conversations never do (so the "mantaui" project, whose work happens in worktrees, has no project chat until a chat in its own folder sends a first message).
 - `apply` is one synchronous `store.applyRun` per run (1,235 small transactions on the corpus; plan from cache + apply took 21 s in all, the apply was not timed apart), once per plan run.
 - Turn / ask attribution (decision 6) is box memory: after a restart it falls back to the newest member message's topic.

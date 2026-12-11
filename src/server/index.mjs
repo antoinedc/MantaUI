@@ -223,6 +223,7 @@ import {
 } from "./modelCatalog.mjs";
 import { createSummaryModel } from "./summaryModel.mjs";
 import { createTopicsEngine } from "./topics/wiring.mjs";
+import { createContainerCheck, projectForFirstSend } from "./topics/container.mjs";
 import { createForgePulls } from "./topics/forgePulls.mjs";
 import { sourceMessageOfChild as topicSourceMessageOfChild } from "./topics/requestFacts.mjs";
 import { SUBSCRIPTION_PROVIDERS } from "./subscriptionProviders.mjs";
@@ -2900,9 +2901,12 @@ requestDeliveryRegistration = registerRequestDelivery({
 void requestDeliveryRegistration.maintain();
 const requestsRoute = createRequestsRoute({ service: requestsEngine, readJsonBody: (req) => readJsonBody(req), respondJson });
 // Consolidated work, phase 2: the topic planner. It reads (tmux, the stores, the history database in the db worker) and PLANS: it applies nothing,
-// posts nothing and writes only its own store (`topics/state.sqlite`) and report. First plan two minutes after boot; the 60 s sweep only carries an
-// unfinished run on, or starts the daily one.
+// posts nothing and writes only its own store (`topics/state.sqlite`) and report. First plan two minutes after boot; the 60 s sweep carries an
+// unfinished run on. The migration is applied ONCE: after that the planner starts no run (no daily re-plan, no model spend).
+// A registered folder that holds other registered projects (`/home/dev/projects`) is a workspace root, not a project: the planner and the first-send rule share this one answer.
+const topicContainers = createContainerCheck({ list: async () => { await knowledgeEngine.ready?.(); return (await knowledgeEngine.registry?.list?.()) ?? []; } });
 const topicsEngine = createTopicsEngine({
+  containers: () => topicContainers.slugs(),
   projects: () => syncState.snapshot().projects ?? [],
   loadJobs: async () => (await delegateEngine.loadRecordsStrict()) ?? [],
   runSessionIds: () => routinesEngine.runSessionIds(),
@@ -2927,7 +2931,7 @@ const topicsEngine = createTopicsEngine({
     if (!directory) return null;
     await knowledgeEngine.ready?.();
     const project = await knowledgeEngine.registry?.lookup(directory);
-    return project?.slug ? { slug: project.slug } : null;
+    return projectForFirstSend(project, topicContainers); // a workspace root never gets a project chat
   },
   projectName: async (slug) => {
     await knowledgeEngine.ready?.();
