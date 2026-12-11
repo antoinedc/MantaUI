@@ -223,6 +223,9 @@ import {
 } from "./modelCatalog.mjs";
 import { createSummaryModel } from "./summaryModel.mjs";
 import { createTopicsEngine } from "./topics/wiring.mjs";
+import { createContainerCheck, projectForFirstSend } from "./topics/container.mjs";
+import { createForgePulls } from "./topics/forgePulls.mjs";
+import { sourceMessageOfChild as topicSourceMessageOfChild } from "./topics/requestFacts.mjs";
 import { SUBSCRIPTION_PROVIDERS } from "./subscriptionProviders.mjs";
 import { endpointSummary as routingEndpointSummary, providerTokenTotals, ROUTING_LEDGER_WINDOW_MS, fetchLedgerRows, latestLedgerRowsBySession } from "./modelLedger.mjs";
 import * as appControl from "./appControl.mjs";
@@ -292,7 +295,7 @@ import {
 } from "./forge/poller.mjs";
 import { ensureCommentByTopic, pushSinkAction } from "./forge/sinks.mjs";
 import { parseRepoKey as forgeParseRepoKey } from "./forgeRules.mjs";
-import { getAdapter, forgeRepoAccess, forgeFindOpenPullRequest, forgeCreatePullRequest, forgeUpdatePullRequest } from "./forge/index.mjs";
+import { getAdapter, resolveRepoTarget as forgeResolveRepoTarget, forgeRepoAccess, forgeFindOpenPullRequest, forgeCreatePullRequest, forgeUpdatePullRequest } from "./forge/index.mjs";
 import { resolveToken as forgeResolveToken } from "./forge/auth.mjs";
 import { detectForgeWithHosts } from "./forge/selfhost.mjs";
 import { startForgeHealthCheck, healthCheckRepoHook } from "./forge/webhook.mjs";
@@ -466,6 +469,8 @@ const BUS_PUBLISH_DEPS = { publish: (evt) => bus.publish(evt) };
 const sessionStatusRef = { current: null };
 // The agents engine is built far below the session status; the role facts read it through this once it exists.
 const agentsEngineRef = { current: null };
+// The topics engine (consolidated work, phase 3a) is built far below too; the role facts and the handoff hook reach it through this.
+const topicsEngineRef = { current: null };
 const syncState = createSyncState({
   listProjects: async () => {
     const projects = await tmux.listProjects();
@@ -641,6 +646,7 @@ const handoffEngine = createProductionHandoff({
   onConversationReplaced: async (pred, succ) => {
     await requestsEngine?.successor(pred, succ);
     await agentsEngine.conversationReplaced(pred, succ);
+    topicsEngineRef.current?.live.onConversationReplaced(pred, succ); // the project chat's live session follows (never throws into the handoff)
   },
   constraints: { snapshot: () => optimizerConstraints.snapshot() },
   extractConstraints: (sid, opts) => extractAndStoreConstraints(sid, opts),
@@ -1545,6 +1551,7 @@ const sessionStatus = createSessionStatus({
   loadRoutineRunSessions: () => routinesEngine.runSessionIds(),
   loadAgentHomes: async () => (agentsEngineRef.current ? agentsEngineRef.current.agentHomeRoots() : null), // null = not built yet: asked again on the next pass
   loadLedChats: async (slugs) => (agentsEngineRef.current ? agentsEngineRef.current.ledChatsByProject(slugs) : null),
+  loadTopicRoles: async () => (topicsEngineRef.current ? topicsEngineRef.current.live.roleFacts() : null), // phase 3a; null = not built yet
   sessionEmptiness: async (ids) => (await knowledgeRunDbTask("sessionEmptiness", { ids }, { timeoutMs: 8_000 })).results,
 });
 sessionStatusRef.current = sessionStatus;
@@ -2894,9 +2901,12 @@ requestDeliveryRegistration = registerRequestDelivery({
 void requestDeliveryRegistration.maintain();
 const requestsRoute = createRequestsRoute({ service: requestsEngine, readJsonBody: (req) => readJsonBody(req), respondJson });
 // Consolidated work, phase 2: the topic planner. It reads (tmux, the stores, the history database in the db worker) and PLANS: it applies nothing,
-// posts nothing and writes only its own store (`topics/state.sqlite`) and report. First plan two minutes after boot; the 60 s sweep only carries an
-// unfinished run on, or starts the daily one.
+// posts nothing and writes only its own store (`topics/state.sqlite`) and report. First plan two minutes after boot; the 60 s sweep carries an
+// unfinished run on. The migration is applied ONCE: after that the planner starts no run (no daily re-plan, no model spend).
+// A registered folder that holds other registered projects (`/home/dev/projects`) is a workspace root, not a project: the planner and the first-send rule share this one answer.
+const topicContainers = createContainerCheck({ list: async () => { await knowledgeEngine.ready?.(); return (await knowledgeEngine.registry?.list?.()) ?? []; } });
 const topicsEngine = createTopicsEngine({
+  containers: () => topicContainers.slugs(),
   projects: () => syncState.snapshot().projects ?? [],
   loadJobs: async () => (await delegateEngine.loadRecordsStrict()) ?? [],
   runSessionIds: () => routinesEngine.runSessionIds(),
@@ -2911,7 +2921,42 @@ const topicsEngine = createTopicsEngine({
   summaryModel,
   oc,
   backgroundBudget,
+  // topics (phase 3a): the live engine's own readers and writers
+  projectOfSession: async (sid) => {
+    const roots = (syncState.snapshot().projects ?? []).flatMap((p) => p.tree ?? []);
+    const node = roots.find((n) => n.sessionId === sid);
+    if (!node || node.role !== "chat") return null; // only an ordinary chat of Manta's can become a project chat
+    const read = await oc.readSession(sid);
+    const directory = read.state === "found" ? read.session?.directory : null;
+    if (!directory) return null;
+    await knowledgeEngine.ready?.();
+    const project = await knowledgeEngine.registry?.lookup(directory);
+    return projectForFirstSend(project, topicContainers); // a workspace root never gets a project chat
+  },
+  projectName: async (slug) => {
+    await knowledgeEngine.ready?.();
+    const p = await knowledgeEngine.registry?.get?.(slug);
+    return p?.displayName || p?.name || null;
+  },
+  sessionTitle: (sid) => {
+    for (const p of syncState.snapshot().projects ?? []) for (const n of p.tree ?? []) if (n.sessionId === sid) return n.title || null;
+    return null;
+  },
+  isUserMessage: async (sid, mid) => {
+    const m = await oc.getMessage(sid, mid);
+    return m ? m.info?.role === "user" : true; // a message that can't be read is not refused here: the move only writes a membership row
+  },
+  // an outcome card goes through the handoff admission seam like a task's result: a replaced or fenced conversation is resolved, never written to raw
+  postSynthetic: (sid, body) => handoffEngine.admitSynthetic(sid, body),
+  forgePulls: createForgePulls({ resolveRepoTarget: forgeResolveRepoTarget, remoteOf: (cwd) => local.gitRemoteOrigin(cwd) }),
+  sourceMessageOfChild: (childSessionId) => topicSourceMessageOfChild(childSessionId),
+  publish: (evt) => bus.publish(evt),
 });
+// topics (phase 3a): `topicsEngine.live` is the engine the contract names (`lead`, `projectChatOf`, `topicOfMessage`, `topicBrief`, `ensureTopicForWork`, `addHold`, …):
+// phase 3c assigns it to `topicsLeadRef.current`, phase 4a takes its optional deps from it.
+topicsEngineRef.current = topicsEngine;
+oc.setTopicSendHook((fact) => topicsEngine.live.beforeSend(fact));
+bus.subscribe((evt) => topicsEngine.live.noteLiveChange(evt));
 topicsEngine.start();
 startPoller(() => topicsEngine.sweep(), { intervalMs: 60_000, label: "topics-sweep", immediate: false });
 process.once("exit", () => topicsEngine.stop());

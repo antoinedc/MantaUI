@@ -18,7 +18,7 @@ const forbidden = (name) => () => {
   throw new Error(`the sorting plan must never call ${name}`);
 };
 
-async function box() {
+async function box({ now } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "topics-wiring-"));
   const fx = await createFixtureDb({
     sessions: [{ id: "ses_a", directory: "/w/envie", title: "Envie chat", timeCreated: 1, timeUpdated: 2 }],
@@ -47,10 +47,34 @@ async function box() {
     summaryModel: { resolveCheapWriter: forbidden("the writer (nothing here needs the model)") },
     oc: { generateTextStrict: forbidden("oc.generateTextStrict") },
     backgroundBudget: { check: forbidden("backgroundBudget.check"), record: forbidden("backgroundBudget.record") },
-    options: { store: createTopicStore({ path: join(dir, "topics", "state.sqlite") }), requestStorePath: requestPath, reportFile: join(dir, "topics", "migration-report.md"), delayMs: 0, log: () => {} },
+    options: { store: createTopicStore({ path: join(dir, "topics", "state.sqlite") }), requestStorePath: requestPath, reportFile: join(dir, "topics", "migration-report.md"), delayMs: 0, log: () => {}, ...(now ? { now } : {}) },
   });
   return { dir, engine, requestPath, calls, done: () => { engine.stop(); engine.store.close(); db.close(); fx.close(); rmSync(dir, { recursive: true, force: true }); } };
 }
+
+test("once the migration is applied the planner starts no new run, however much time passes: no daily re-plan, no model call", async () => {
+  const clock = { now: Date.now() };
+  const b = await box({ now: () => clock.now });
+  try {
+    await b.engine.sweep(); // the first plan (carried to the end by one or more sweeps)
+    for (let i = 0; i < 20 && !b.engine.store.latestRun({ finishedOnly: true }); i++) await b.engine.sweep();
+    assert.ok(b.engine.store.latestRun({ finishedOnly: true }), "the first run finished");
+    await b.engine.live.applyLatest();
+    assert.ok(b.engine.store.appliedRun());
+    const runs = () => b.engine.store.rowCounts().topic_migration;
+    const before = runs();
+    b.engine.start();
+    for (const days of [2, 9]) {
+      clock.now += days * 24 * 3600_000;
+      await b.engine.sweep();
+      await b.engine.sweep();
+    }
+    assert.equal(runs(), before, "no new run");
+    assert.equal(b.engine.store.appliedRun().mode, "apply");
+  } finally {
+    b.done();
+  }
+});
 
 test("a plan run writes only the topic store and its report: the request store is byte-for-byte as it was, at version 4, and the registry is only ever asked", async () => {
   const b = await box();

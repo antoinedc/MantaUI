@@ -767,6 +767,10 @@ let promptOrigins = null;
 let requestObserver = null;
 /** Bookkeeping only: never changes delivery/model/permissions or owns a send. */
 export function setRequestObserver(observer) { requestObserver = observer; }
+// Topics (consolidated work, phase 3a): the one hook that records which topic a person's message belongs to, called at the chokepoint BEFORE the
+// message is posted. With a `topicId` its failure is the send's failure (nothing is posted); without one it is bookkeeping and only logged.
+let topicSendHook = null;
+export function setTopicSendHook(hook) { topicSendHook = hook ?? null; }
 async function observeRequest(method, fact) {
   try { await requestObserver?.[method]?.(fact); }
   catch (e) {
@@ -798,12 +802,20 @@ export function setPromptOrigins(store) {
  * @param {string} sessionId
  * @param {{ text: string, id?: string, files?: any[], agents?: any[], skills?: any[], delivery?: "steer"|"queue" }} body
  * `sourceRef` is the id of the sender of a background prompt (a schedule job, hook, cap job, session, routine, tracker item), recorded beside the origin.
- * @param {{ signal?: AbortSignal, origin?: string, sourceRef?: string, idCheck?: Promise<{ state: "found" | "missing" | "unknown" }> }} [opts]
+ * @param {{ signal?: AbortSignal, origin?: string, sourceRef?: string, topicId?: string, idCheck?: Promise<{ state: "found" | "missing" | "unknown" }> }} [opts]
  * @returns {Promise<import("./opencodeClient.mjs").HttpFailure|null>} null once accepted; the refusal (a non-2xx) otherwise
  */
-async function postPrompt(sessionId, body, { signal, origin = "unknown", sourceRef, idCheck } = {}) {
+async function postPrompt(sessionId, body, { signal, origin = "unknown", sourceRef, idCheck, topicId } = {}) {
   const callerChoseId = typeof body.id === "string" && body.id !== "";
   const id = callerChoseId ? body.id : mintPromptId();
+  if (topicSendHook && origin === "user") {
+    try {
+      await topicSendHook({ sessionId, messageId: id, topicId: topicId ?? null, origin });
+    } catch (e) {
+      if (topicId) throw e;
+      console.warn("[opencode] topic bookkeeping failed:", e?.message ?? e);
+    }
+  }
   // Only a `user` origin is evidence, so only it needs the check: can that id already exist? A minted id cannot; a
   // caller's might. Checked BEFORE the send (afterwards it always exists) — `idCheck` lets the caller start it
   // alongside other work (see sendPrompt); otherwise it runs here.
@@ -905,9 +917,11 @@ function fileInputs(attachments) {
  * `origin` (default "unknown", see promptOrigins.mjs) is who authored the
  * message; only the `opencode:prompt` RPC handler passes "user".
  *
- * @param {{ sessionId: string, text: string, model?: { providerID: string, modelID: string, variant?: string }, agent?: string, attachments?: Array<{ remotePath: string, mime: string, filename?: string }>, mentions?: Array<{ name: string, source: { value: string, start: number, end: number } }>, skills?: Array<{ id: string, value: string, start: number, end: number }>, messageID?: string, delivery?: "steer"|"queue", origin?: string, sourceRef?: string, signal?: AbortSignal }} opts
+ * `topicId` (a person's send into one of a project chat's topics) is recorded by the topic hook BEFORE the post (setTopicSendHook).
+ *
+ * @param {{ sessionId: string, text: string, model?: { providerID: string, modelID: string, variant?: string }, agent?: string, attachments?: Array<{ remotePath: string, mime: string, filename?: string }>, mentions?: Array<{ name: string, source: { value: string, start: number, end: number } }>, skills?: Array<{ id: string, value: string, start: number, end: number }>, messageID?: string, delivery?: "steer"|"queue", origin?: string, sourceRef?: string, topicId?: string, signal?: AbortSignal }} opts
  */
-export async function sendPrompt({ sessionId, text, model, agent, attachments, mentions, skills, messageID, delivery, origin, sourceRef, signal }) {
+export async function sendPrompt({ sessionId, text, model, agent, attachments, mentions, skills, messageID, delivery, origin, sourceRef, topicId, signal }) {
   // The user-origin id check (see postPrompt) runs alongside the session-controls sync, not after it.
   const idCheck = promptOrigins && messageID && origin === "user" ? readMessageStrict(sessionId, messageID, { signal }) : undefined;
   if (!delivery) await syncSessionControls(sessionId, { model, agent, signal });
@@ -926,7 +940,7 @@ export async function sendPrompt({ sessionId, text, model, agent, attachments, m
   if (messageID) body.id = messageID;
   if (delivery) body.delivery = delivery;
 
-  const refused = await postPrompt(sessionId, body, { signal, origin, sourceRef, idCheck });
+  const refused = await postPrompt(sessionId, body, { signal, origin, sourceRef, idCheck, topicId: typeof topicId === "string" && topicId ? topicId : undefined });
   if (refused) {
     const err = /** @type {Error & { status?: number, retryAfterMs?: number }} */ (new Error(`opencode sendPrompt ${refused.status}: ${refused.text}`));
     // Mirror the usage-meter HTTP error shape (usageAdapters/httpError.mjs):

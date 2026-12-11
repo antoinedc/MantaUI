@@ -14,6 +14,9 @@
 //                     `--model summary` takes the box's own Summary model (read from its configuration, nothing written)
 //   --cache <dir>     keep and reuse the model's answers there, one file per conversation content: a second run with the same cache makes no call
 //   --apply-undo      after planning, apply the run to the scratch store, print the row counts, undo it, print them again
+//   --apply           after planning, apply the run to the scratch store the way the box does on update (stage 3a: no model call, nothing posted) and print,
+//                     per project, the project chat chosen and the topics by status. The applied store stays in the scratch folder (use --keep, then
+//                     `node scripts/sidebar-roles-report.mjs --topics <scratch>/topics/state.sqlite`)
 //   --project <slug>  print only that project's section (plus the totals)
 //   --read-ms <n>     the time one conversation's messages may take to read (default 10000, the box's own budget). The box is shared and often
 //                     loaded: a larger value only changes whether a slow read is waited for, never what is read
@@ -100,27 +103,30 @@ export function fileAnswerCache(dir, stateDir) {
 }
 
 function parseArgs(argv) {
-  const a = { readMs: 10_000, model: null, noModel: false, cache: null, applyUndo: false, project: null, keep: false, state: join(homedir(), ".manta"), db: null };
+  const a = { readMs: 10_000, model: null, noModel: false, cache: null, applyUndo: false, apply: false, project: null, keep: false, state: join(homedir(), ".manta"), db: null };
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
     if (k === "--no-model") a.noModel = true;
     else if (k === "--apply-undo") a.applyUndo = true;
+    else if (k === "--apply") a.apply = true;
     else if (k === "--keep") a.keep = true;
     else if (["--model", "--cache", "--project", "--state", "--db"].includes(k)) a[k.slice(2)] = argv[++i];
     else if (k === "--read-ms") a.readMs = Number(argv[++i]);
     else throw new Error(`unknown argument ${k}`);
   }
   if (a.model && a.noModel) throw new Error("--model and --no-model together make no sense");
+  if (a.apply && a.applyUndo) throw new Error("--apply and --apply-undo together make no sense (one leaves the rows, the other takes them back)");
   return a;
 }
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
-  const [sidebar, { TASKS }, { createTopicStore }, { createTopicPlanner }, { readRequestFacts }, { createPromptOrigins }, { resolveDbPath }, { createOriginStore }] = await Promise.all([
+  const [sidebar, { TASKS }, { createTopicStore }, { createTopicPlanner }, { containerSlugs }, { readRequestFacts }, { createPromptOrigins }, { resolveDbPath }, { createOriginStore }] = await Promise.all([
     import("./sidebar-roles-report.mjs"),
     import("../src/server/dbTasks.mjs"),
     import("../src/server/topics/store.mjs"),
     import("../src/server/topics/migration.mjs"),
+    import("../src/server/topics/container.mjs"),
     import("../src/server/topics/requestFacts.mjs"),
     import("../src/server/promptOrigins.mjs"),
     import("../src/server/opencodeDb.mjs"),
@@ -154,6 +160,7 @@ async function main() {
     const store = createTopicStore({ path: here(join("topics", "state.sqlite")) });
     const markdown = [];
     let model;
+    const modelCalls = { n: 0 };
     if (args.model) {
       let spec = args.model;
       if (spec === "summary") {
@@ -167,7 +174,7 @@ async function main() {
       const modelID = rest.join("/");
       if (!providerID || !modelID) throw new Error("--model wants provider/model");
       const oc = await import("../src/server/opencode.mjs");
-      model = { resolveWriter: async () => ({ providerID, modelID }), generate: (a) => oc.generateTextStrict(a), budget: null };
+      model = { resolveWriter: async () => ({ providerID, modelID }), generate: (a) => (modelCalls.n++, oc.generateTextStrict(a)), budget: null };
     }
     const answerCache = args.cache ? fileAnswerCache(resolve(args.cache), state) : undefined;
     const planner = createTopicPlanner({
@@ -187,6 +194,7 @@ async function main() {
       commandOf: (id) => commandOrigins.get(id),
       coverageStart: () => origins.userSessions().since,
       projectOf: async (directory) => lookup(directory),
+      containers: async () => containerSlugs(Object.values(registry?.projects ?? {})),
       homes: async () => homes,
       live: () => ({ running: new Set(), asks: new Map() }),
       model,
@@ -217,6 +225,39 @@ async function main() {
       durationMs: Date.now() - t0,
       planHash,
     };
+    if (args.apply) {
+      const { createTopicsLive } = await import("../src/server/topics/engine.mjs");
+      const callsBefore = modelCalls.n;
+      let posts = 0;
+      const engine = createTopicsLive({
+        store,
+        log: (...a) => console.error("[apply]", ...a),
+        handoff: { chainOf, successorOf },
+        loadJobs: async () => jobs,
+        loadScheduleJobs: async () => schedule,
+        liveFacts: () => ({ running: new Set(), asks: new Map() }),
+        history: async (a) => TASKS.topicHistory(db, a),
+        messagesOf: async (sid) => TASKS.topicUnitMessages(db, { sessionIds: [sid], maxChars: 200, answerChars: 0, answersFor: 0, budgetMs: args.readMs }),
+        originOf: (id) => origins.getRecord(id),
+        postSynthetic: async () => { posts++; throw new Error("the report never posts"); },
+      });
+      const applied = await engine.applyLatest();
+      console.log(`\nApplied run ${applied.runId} to the scratch store: ${applied.applied} unit(s), ${applied.failed} failed; model calls during the apply: ${modelCalls.n - callsBefore}; posts attempted: ${posts}`);
+      const lines = [];
+      const byStatus = {};
+      for (const thread of engine.live.threads()) {
+        const { list } = await engine.core.summaries(thread);
+        const counts = list.reduce((o, t) => ((o[t.older ? "older" : t.status] = (o[t.older ? "older" : t.status] ?? 0) + 1), o), {});
+        for (const [k, n] of Object.entries(counts)) byStatus[k] = (byStatus[k] ?? 0) + n;
+        const unit = store.unitsOfRun(report.run.runId).find((u) => u.unitKey === `thread:${thread.project}`);
+        lines.push(`  ${thread.project.padEnd(24)} project chat ${thread.key}${thread.liveSessionId !== thread.key ? ` (live ${thread.liveSessionId})` : ""} "${unit?.plan?.chosen?.title ?? ""}" — ${list.length} topic(s): ${Object.entries(counts).map(([k, n]) => `${n} ${k}`).join(", ") || "none"}`);
+      }
+      console.log(`Project chats and topics:\n${lines.join("\n") || "  (none)"}\nTopics by status over the whole box: ${JSON.stringify(byStatus)}`);
+      const roles = engine.roleFacts();
+      console.log(`Conversations that leave the sidebar (topicSource): ${roles.topicSources.size}; project chats: ${roles.projectChats.size}`);
+      summary.apply = { runId: applied.runId, units: applied.applied, failed: applied.failed, modelCallsDuringApply: modelCalls.n - callsBefore, projectChats: engine.live.threads().length, topicsByStatus: byStatus, topicSources: roles.topicSources.size };
+      engine.stop();
+    }
     if (args.applyUndo) {
       const before = store.rowCounts();
       const applied = store.applyRun(report.run.runId);

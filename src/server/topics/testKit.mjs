@@ -15,6 +15,17 @@ export const AGENT_ROOTS = { roots: ["/home/u/.manta/agents"], leads: ["manta"] 
 export const LEAD_HOME = "/home/u/.manta/agents/manta/home";
 export const AGENT_HOME = "/home/u/.manta/agents/dev/home";
 
+/** `chainOf` for a map of session → successor (every session of the handoff chain, the session itself first). */
+export const chainOfSuccessors = (successors) => {
+  const predecessors = Object.fromEntries(Object.entries(successors).map(([a, b]) => [b, a]));
+  return (sid) => {
+    const out = [sid];
+    for (let s = predecessors[sid]; s; s = predecessors[s]) out.push(s);
+    for (let s = successors[sid]; s; s = successors[s]) out.push(s);
+    return out;
+  };
+};
+
 /** A request record the way requestFacts.mjs returns it. */
 let reqCount = 0;
 export const request = (id, sourceSession, sourceMessageId, over = {}) => ({
@@ -41,13 +52,7 @@ export async function makeWorld(spec) {
   const store = createTopicStore({ path: join(dir, "topics", "state.sqlite"), now: () => clock.now });
   const clock = { now: spec.now ?? NOW };
   const successors = spec.successors ?? {};
-  const predecessors = Object.fromEntries(Object.entries(successors).map(([a, b]) => [b, a]));
-  const chainOf = (sid) => {
-    const out = [sid];
-    for (let s = predecessors[sid]; s; s = predecessors[s]) out.push(s);
-    for (let s = successors[sid]; s; s = successors[s]) out.push(s);
-    return out;
-  };
+  const chainOf = chainOfSuccessors(successors);
   const calls = { writer: 0, messages: [], projectOf: [], reports: [] };
   const state = { readFails: new Set(spec.readFails ?? []), readFlaky: new Set(spec.readFlaky ?? []), jobs: spec.jobs ?? [], requests: spec.requests ?? [], writer: spec.writer ?? null, budget: spec.budget ?? null, live: spec.live ?? {} };
   const deps = {
@@ -75,6 +80,7 @@ export async function makeWorld(spec) {
     commandOf: (id) => spec.commands?.[id] ?? null,
     coverageStart: async () => spec.coverageStart ?? null,
     projectOf: async (dirPath) => (calls.projectOf.push(dirPath), spec.projects?.[dirPath] ?? null),
+    containers: async () => new Set(spec.containers ?? []),
     homes: async () => AGENT_ROOTS,
     live: () => ({ running: new Set(state.live.running ?? []), asks: new Map(Object.entries(state.live.asks ?? {})) }),
     model: state.writer === null ? undefined : { resolveWriter: async () => ({ providerID: "p", modelID: "cheap" }), generate: async (a) => (calls.writer++, state.writer(a)), budget: state.budget, caps: spec.caps },

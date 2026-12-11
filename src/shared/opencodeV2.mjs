@@ -449,6 +449,21 @@ function mapBackgroundResult(m, { sessionID }) {
 }
 
 /**
+ * A topic's outcome card (consolidated work, phase 3a): a synthetic the box posted when a topic was closed (`metadata.source "manta"`,
+ * `metadata.manta.kind "topic-outcome"`). The part carries the topic's id only; the card is drawn from `topics:thread`, so it can change without a new
+ * message. Like a background result it is stamped `completed`, so turn readers treat it as finished.
+ */
+function mapTopicOutcome(m, { sessionID }) {
+  const manta = m.metadata?.manta;
+  if (manta?.kind !== "topic-outcome" || typeof manta.topicId !== "string" || !manta.topicId) return null;
+  return {
+    // `background: true` like a background result: a card posted days later must not stretch the previous turn's span ("Reflected for …")
+    info: { id: m.id, sessionID, role: "assistant", time: { created: m.time?.created, completed: m.time?.created }, background: true },
+    parts: [{ id: `${m.id}:topic`, messageID: m.id, sessionID, type: "topic-outcome", topicId: manta.topicId }],
+  };
+}
+
+/**
  * V2 timeline records (CHRONOLOGICAL) → the `{info, parts}[]` shape every
  * client reads (src/shared/types.ts OpencodeMessage). Records that are not
  * conversation (idle, agent/model/location switches, system, skill, shell,
@@ -469,6 +484,9 @@ export function mapTimeline(items, { sessionID, directory } = {}) {
       out.push(mapAssistant(m, { sessionID, parentID: lastUser, directory }));
     } else if (m.type === "synthetic" && m.metadata?.source === "subagent") {
       const mapped = mapBackgroundResult(m, { sessionID });
+      if (mapped) out.push(mapped);
+    } else if (m.type === "synthetic" && m.metadata?.source === "manta") {
+      const mapped = mapTopicOutcome(m, { sessionID });
       if (mapped) out.push(mapped);
     } else if (m.type === "compaction" && m.status === "completed") {
       out.push({
