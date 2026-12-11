@@ -32,7 +32,8 @@ test("pickCorpus: all non-scheduled ones first, at least ten scheduled, repeats 
 const peerQuiet = { id: "peer#1", origin: "peer", sourceRef: null, payload: 'Message from "Chat opened session to work on" x', decisions: 1, action: "quiet", text: "" };
 const peerAsk = { id: "peer#2", origin: "peer", sourceRef: null, payload: 'Message from "Routine · ronda restore timing check" x', decisions: 1, action: "ask", text: "Take both items?" };
 const priced = { id: "sched#3", origin: "schedule", sourceRef: "j9", payload: "q", decisions: 1, action: "quiet", text: "", triagePrice: 100, chatPrice: 1000, gated: true, mantaUi: true };
-const clean = () => [peerQuiet, peerAsk, priced].map((r) => ({ ...r }));
+const filler = Array.from({ length: 7 }, (_, i) => ({ id: `f${i}`, origin: "plugin", sourceRef: null, sourceKey: "filler", payload: "p", decisions: 1, action: "quiet", text: "" }));
+const clean = () => [peerQuiet, peerAsk, priced, ...filler].map((r) => ({ ...r }));
 const row = (o) => ({ id: "r", origin: "webhook", sourceRef: null, sourceKey: "hook", payload: "p", decisions: 1, action: "quiet", text: "", ...o });
 
 test("judgeReplay: passes a clean run; flags a missing/extra decision, a pasted payload, a tell that says a check could not run, and identical check-ins all told", () => {
@@ -58,26 +59,26 @@ test("judgeReplay: one webhook source gets at most 2 tells and never the same fa
   assert.match(judgeReplay([...clean(), ...tells(3, (i) => `Run ${i} failed with error code ${i + 10}.`)]).problems.join("\n"), /3 tells in 3 firings \(at most 2\)/);
   assert.match(judgeReplay([...clean(), ...tells(2, (i) => `Job ab12cd${i} exited. ${fact}`)]).problems.join("\n"), /a fact is told more than once/);
   assert.equal(judgeReplay([...clean(), ...tells(2, (i) => (i === 0 ? "The export step failed because the disk was full." : "The upload step failed because the token had expired."))]).ok, true);
-  // other sources: 4 tells + the ask in 20 rows is 5, 6 is allowed, 7 is not
+  // other sources (27 rows, so the limit is 6 of 20): 5 tells + the peer ask is 6, allowed; 6 tells + the ask is 7, not
   const others = (n) => Array.from({ length: n }, (_, i) => row({ id: `o${i}`, origin: "plugin", sourceKey: "plugin", action: "tell", text: `Job ${i} failed in step ${i}.` }));
-  const rest = Array.from({ length: 17 - 0 }, (_, i) => row({ id: `q${i}`, origin: "plugin", sourceKey: "plugin", action: "quiet" }));
-  assert.equal(judgeReplay([...clean(), ...others(5), ...rest.slice(0, 12)]).ok, true, "6 loud (5 + the peer ask) of 20");
-  assert.match(judgeReplay([...clean(), ...others(6), ...rest.slice(0, 11)]).problems.join("\n"), /7 tells \+ asks in 20 messages \(at most 6 of 20\)/);
+  const rest = Array.from({ length: 17 }, (_, i) => row({ id: `q${i}`, origin: "plugin", sourceKey: "plugin", action: "quiet" }));
+  assert.equal(judgeReplay([...clean(), ...others(5), ...rest.slice(0, 12)]).ok, true, "6 loud (5 + the peer ask)");
+  assert.match(judgeReplay([...clean(), ...others(6), ...rest.slice(0, 11)]).problems.join("\n"), /7 tells \+ asks in 27 messages \(at most 6 of 20\)/);
 });
 
 test("judgeReplay: the two peer rows keep their decisions, and a missing one is a problem", () => {
-  assert.match(judgeReplay([{ ...peerQuiet, action: "tell", text: "x" }, peerAsk, priced]).problems.join("\n"), /stays quiet/);
-  assert.match(judgeReplay([peerQuiet, { ...peerAsk, action: "quiet" }, priced]).problems.join("\n"), /stays ask/);
-  assert.match(judgeReplay([peerQuiet, priced]).problems.join("\n"), /was not run/);
+  assert.match(judgeReplay([{ ...peerQuiet, action: "tell", text: "x" }, peerAsk, priced, ...filler]).problems.join("\n"), /stays quiet/);
+  assert.match(judgeReplay([peerQuiet, { ...peerAsk, action: "quiet" }, priced, ...filler]).problems.join("\n"), /stays ask/);
+  assert.match(judgeReplay([peerQuiet, priced, ...filler]).problems.join("\n"), /was not run/);
 });
 
 test("judgeReplay: the price gate is on the marked rows, needs a MantaUI-project one, and a ratio under 5 fails", () => {
-  const withPrice = (o) => judgeReplay([peerQuiet, peerAsk, { ...priced, ...o }]);
+  const withPrice = (o) => judgeReplay([peerQuiet, peerAsk, { ...priced, ...o }, ...filler]);
   assert.equal(withPrice({ triagePrice: 200, chatPrice: 1000 }).ok, true, "exactly 1/5 passes");
   assert.match(withPrice({ triagePrice: 201, chatPrice: 1000 }).problems.join("\n"), /more than 1\/5/);
   assert.match(withPrice({ mantaUi: false }).problems.join("\n"), /MantaUI-project/);
   assert.match(withPrice({ triagePrice: NaN }).problems.join("\n"), /no price to compare/);
-  assert.match(judgeReplay([peerQuiet, peerAsk, { ...priced, gated: false }]).problems.join("\n"), /no message has a measured price/);
+  assert.match(judgeReplay([peerQuiet, peerAsk, { ...priced, gated: false }, ...filler]).problems.join("\n"), /no message has a measured price/);
 });
 
 test("priceOf weighs input 1, cache write 1.25, cache read 0.1, output 5; tokensOfMessage reads a recorded message's split", () => {

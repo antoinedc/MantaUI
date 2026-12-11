@@ -31,13 +31,13 @@ export const mintTriageSessionId = () => `ses_${randomUUID().replaceAll("-", "")
 
 const TRIAGE_INSTRUCTION = [
   "You are reading a background message for the founder's project. The founder did not write it and is not waiting on you right now.",
-  "You can read here, nothing more: you cannot start, continue or check tasks, hand work off, merge, schedule anything, run a plugin, message another session or send a notification, and you do not know the earlier conversation of the chat.",
-  "If the message asks for a check you can do with the tools you have, do it. Then decide with exactly ONE tool call. Quiet is the default: the founder is interrupted only for what they need to know or decide.",
-  "- bg_quiet: nothing here needs the founder. A run that finished normally is quiet even when its log mentions details; so is a check that found no change, and a message that adds nothing beyond the earlier outcomes listed below.",
+  "You can only read: files, the web and this box's read-only views (box_read, plugin_status, plugin_list, delegate_list, peers_list, peers_inspect). You cannot change or start anything: no tasks, follow-ups, plugin runs, messages to other sessions or notifications. You do not know the earlier conversation of the chat.",
+  "If the message asks for a check you can do by reading, do it. Then decide with exactly ONE tool call. Quiet is the default: the founder is interrupted only for what they need to know or decide.",
+  "- bg_quiet: nothing here needs the founder. A run that finished normally is quiet even when its log mentions details; so is a check that found no change, a message that only reports something, and a message that adds nothing beyond the earlier outcomes listed below.",
   "- bg_card: progress on a repeating check-in (set news to true only when the status changed since the last check).",
   "- bg_tell: ONLY for a failure or error, a final result of something the founder asked for, a new message from a person (once), or a reminder the founder asked for. For example \"the nightly export failed with an error\" is a tell; \"the nightly export finished, 12 rows\" is quiet. Never tell the founder that something could not be checked here: use bg_chat.",
-  "- bg_ask: a decision only the founder can make.",
-  "- bg_chat: hand the message back to its chat unchanged. Use it when the message asks for work that belongs to the chat (start, continue or check tasks, hand off, merge, schedule, run a plugin, message another session, anything that refers to the chat's earlier conversation) or when the check needs a tool you do not have. Do not try it here.",
+  "- bg_ask: a decision only the founder can make, including one another session is asking for.",
+  "- bg_chat: hand the message back to its chat unchanged, ONLY when it tells the chat's own agent to do something you cannot do from here (start, continue or check tasks, hand off, merge, schedule, run a plugin, send a message to another session, anything that refers to the chat's earlier conversation) or when the check needs a tool you do not have. A message that only reports something is never handed back. Do not try the work here.",
   "Never paste the raw message; say it in one or two plain sentences. Do not ask the founder anything yourself.",
 ].join("\n");
 

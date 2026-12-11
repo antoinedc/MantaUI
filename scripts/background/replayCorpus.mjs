@@ -127,8 +127,10 @@ export function judgeReplay(rows, { ratio = 5, maxLoud = 0.3, peerQuiet = /Chat 
     if (fact) problems.push(`webhook source "${key}": a fact is told more than once ("${fact.slice(0, 80)}")`);
   }
   const loudCount = rows.filter((r) => r.action === "tell" || r.action === "ask").length;
-  const limit = Math.floor(maxLoud * Math.max(rows.length, 20) + 1e-9);
-  if (loudCount > limit) problems.push(`${loudCount} tells + asks in ${rows.length} messages (at most ${limit} of ${Math.max(rows.length, 20)})`);
+  // 6 of 20 at most; a run that stopped before 20 is held to the same share of what it ran
+  const basis = Math.min(rows.length, 20);
+  const limit = Math.floor(maxLoud * basis + 1e-9);
+  if (loudCount > limit) problems.push(`${loudCount} tells + asks in ${rows.length} messages (at most ${limit} of ${basis})`);
   for (const [re, want] of [[peerQuiet, "quiet"], [peerAsk, "ask"]]) {
     const row = rows.find((r) => r.origin === "peer" && re.test(r.payload ?? ""));
     if (!row) problems.push(`the peer message ${re} was not run`);
