@@ -11,7 +11,7 @@
 import { useSyncExternalStore } from "react";
 import type { TopicMembership, TopicSummary, TopicThread } from "../../shared/topicsWire";
 import { ship } from "../log";
-import { acceptAnswer } from "./model";
+import { acceptAnswer, selectionStillValid } from "./model";
 
 export type TopicsEntry = {
   thread: TopicThread | null;
@@ -149,7 +149,7 @@ export async function readTopics(sessionId: string): Promise<void> {
         // a changed thread makes a loaded "Older" list stale: read it again, quietly
         if (takeThread && held.older && nextThread.supported && held.thread?.supported && nextThread.revision !== held.thread.revision) void loadOlder(sessionId, { quiet: true });
         // a selected topic the thread no longer has (went older, removed) clears the selection
-        if (takeThread && nextThread.supported && held.focus && !nextThread.topics.some((t) => t.id === held.focus)) patch(sessionId, { focus: null });
+        if (takeThread && nextThread.supported && held.focus && !selectionStillValid(nextThread, held.focus, held.older)) patch(sessionId, { focus: null });
         if (takeThread && !nextThread.supported && held.focus) patch(sessionId, { focus: null });
       }
     } while (st.dirty);
@@ -183,6 +183,26 @@ export async function loadOlder(sessionId: string, opts: { quiet?: boolean } = {
 export function setTopicFocus(sessionId: string, topicId: string | null): void {
   if (getTopicsEntry(sessionId).focus === topicId) return;
   patch(sessionId, { focus: topicId });
+}
+
+/**
+ * The chat panel of a session registers its own select function (the chips' one: saves the scroll position, runs the view transition,
+ * restores on leave) so a pick from somewhere else — a row of the All topics panel — takes the very same path.
+ */
+const selectors = new Map<string, (topicId: string | null) => void>();
+
+export function registerTopicSelect(sessionId: string, fn: (topicId: string | null) => void): () => void {
+  selectors.set(sessionId, fn);
+  return () => {
+    if (selectors.get(sessionId) === fn) selectors.delete(sessionId);
+  };
+}
+
+/** Select a topic the way a chip does; with no chat panel mounted for the session there is no scroll to keep, so only the focus is set. */
+export function selectTopic(sessionId: string, topicId: string | null): void {
+  const fn = selectors.get(sessionId);
+  if (fn) fn(topicId);
+  else setTopicFocus(sessionId, topicId);
 }
 
 // ---------------------------------------------------------------------------
@@ -237,5 +257,6 @@ export function resetTopicsStore(): void {
   totalWatchers = 0;
   entries.clear();
   internals.clear();
+  selectors.clear();
   emit();
 }

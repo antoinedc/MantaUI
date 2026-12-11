@@ -24,6 +24,8 @@ export type TopicsTranscript = {
   since: { messageId: string; label: string } | null;
   /** The chat scrolls to the divider once when this token changes (once per open). null = nothing to do. */
   scrollToSinceToken: string | null;
+  /** An empty project chat: the first-use page ("Tell Manta what you need in {project}") replaces the Welcome line. null = the Welcome line. */
+  firstUse: { projectName: string } | null;
   /** The focus line, the "Earlier, in …" fold and (when its reply is not shown) the topic card — at the top of a focused topic. */
   header: ReactNode;
 };

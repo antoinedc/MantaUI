@@ -7,6 +7,7 @@ import {
   durationWords,
   movedMessage,
   outcomeMeta,
+  selectableTopic,
   selectionStillValid,
   showAllTopicsButton,
   sortByStatus,
@@ -64,6 +65,19 @@ describe("chips: order, cap and +N", () => {
     expect(selectionStillValid(thread([topic("a")]), "gone")).toBe(false);
     expect(selectionStillValid(thread([topic("a")]), "a")).toBe(true);
     expect(selectionStillValid(thread([topic("a")]), null)).toBe(true);
+  });
+
+  it("a topic is selectable when it is in the thread or in the loaded Older list — one lookup for the selection, its topic and its chip", () => {
+    const old = topic("old", { status: "done", older: true });
+    const th = thread([topic("a")]);
+    expect(selectableTopic(th, null, "old")).toBeNull();
+    expect(selectableTopic(th, [old], "old")).toBe(old);
+    expect(selectableTopic(th, [old], "a")?.id).toBe("a");
+    expect(selectableTopic(th, [old], null)).toBeNull();
+    expect(selectionStillValid(th, "old", null)).toBe(false);
+    expect(selectionStillValid(th, "old", [old])).toBe(true);
+    // a selected older topic keeps a chip, like any selected topic
+    expect(chipSet(th, "old", [old]).chips.map((t) => t.id)).toEqual(["a", "old"]);
   });
 });
 

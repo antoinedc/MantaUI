@@ -47,6 +47,7 @@ import { ErrorBoundary } from "./ErrorBoundary";
 import { PendingVoiceRow, type PendingVoiceNote } from "./VoiceNote";
 import { BackgroundRunCards } from "./BackgroundCards";
 import { MoveMenu } from "./topics/MoveMenu";
+import { FirstUse } from "./topics/FirstUse";
 import { SinceDivider } from "./topics/SinceDivider";
 import { scrollSettled } from "./topics/scrollSettled";
 import { TopicRowExtras } from "./topics/TopicRowExtras";
@@ -975,9 +976,11 @@ export function Transcript({
                 paddingInline: "var(--transcript-inset)",
               }}
             >
-              <div className="mt-auto flex flex-col" style={{ gap: "var(--block-gap)" }}>
+              <div className={topics?.firstUse && !topics.focusIds ? "my-auto flex flex-col" : "mt-auto flex flex-col"} style={{ gap: "var(--block-gap)" }}>
                 {topics?.focusIds ? (
                   topics.header && <ErrorBoundary>{topics.header}</ErrorBoundary>
+                ) : topics?.firstUse ? (
+                  <FirstUse projectName={topics.firstUse.projectName} />
                 ) : (
                   <div className="text-text-faint">
                     <span style={{ color: "var(--accent)" }}>✻</span>{" "}

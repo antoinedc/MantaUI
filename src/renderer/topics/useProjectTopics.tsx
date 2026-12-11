@@ -13,9 +13,9 @@ import { shownRightPanel, toggleTopicsPanel, useShownRightPanel } from "../explo
 import { TopicChips } from "./TopicChips";
 import { TopicFocusHeader } from "./TopicFocusHeader";
 import { cardAnchoredIn, extrasByMessage, focusedMessageIds, foldedResultIds, type TopicExtra } from "./focus";
-import { isSupportedMembership, isSupportedThread, selectionStillValid, showAllTopicsButton, whenLabel, type SupportedMembership } from "./model";
+import { isSupportedMembership, isSupportedThread, selectableTopic, selectionStillValid, showAllTopicsButton, whenLabel, type SupportedMembership } from "./model";
 import { reportLeft, setSeenTarget } from "./seenTracker";
-import { getTopicsEntry, setTopicFocus, useTopicsEntry, watchTopics } from "./topicsStore";
+import { getTopicsEntry, registerTopicSelect, setTopicFocus, useTopicsEntry, watchTopics } from "./topicsStore";
 import type { TopicsTranscript } from "./types";
 import { withViewTransition } from "./viewTransition";
 
@@ -86,10 +86,10 @@ export function useProjectTopics({ sessionId, isActive, messages, enabled, scrol
     return Object.keys(extra).length === 0 ? baseMembership : { ...baseMembership, messages: { ...baseMembership.messages, ...extra } };
   }, [baseMembership, sentHere]);
 
-  const selectedId = active && thread && selectionStillValid(thread, entry.focus) ? entry.focus : null;
+  const selectedId = active && thread && selectionStillValid(thread, entry.focus, entry.older) ? entry.focus : null;
   const replyTopicIdRef = useRef<string | null>(null);
   replyTopicIdRef.current = selectedId;
-  const selectedTopic = selectedId && thread ? (thread.topics.find((t) => t.id === selectedId) ?? null) : null;
+  const selectedTopic = selectedId && thread ? selectableTopic(thread, entry.older, selectedId) : null;
 
   // ---- selecting: a view transition, and the scroll position the focus leaves behind comes back
   const savedRef = useRef<{ messageId: string | null; following: boolean } | null>(null);
@@ -116,6 +116,9 @@ export function useProjectTopics({ sessionId, isActive, messages, enabled, scrol
     },
     [sessionId, scrollerElRef, followingRef, scrollToTail, scrollToMessage],
   );
+
+  // the All topics panel (a sibling of the chat) selects through this same function
+  useEffect(() => (enabled ? registerTopicSelect(sessionId, select) : undefined), [enabled, sessionId, select]);
 
   // ---- the transcript's inputs
   const loadedIds = useMemo(() => new Set((messages ?? []).map((m) => m.info.id)), [messages]);
@@ -165,6 +168,11 @@ export function useProjectTopics({ sessionId, isActive, messages, enabled, scrol
 
   const canMove = enabled && thread != null && baseMembership != null && (thread.isProjectChat || baseMembership.sessionTopic != null);
 
+  // an empty project chat (nothing said yet, no topic selected): the first-use page instead of the Welcome line
+  const projectName = thread?.project.name ?? null;
+  const emptyChat = messages != null && messages.length === 0;
+  const firstUse = useMemo(() => (active && !selectedId && projectName != null && emptyChat ? { projectName } : null), [active, selectedId, projectName, emptyChat]);
+
   const transcript = useMemo<TopicsTranscript | undefined>(() => {
     if (!active && !canMove) return undefined;
     return {
@@ -177,13 +185,14 @@ export function useProjectTopics({ sessionId, isActive, messages, enabled, scrol
       canMove,
       since: since ? { messageId: since.messageId, label: since.label } : null,
       scrollToSinceToken: since ? `${sessionId}:${since.messageId}:${since.at}` : null,
+      firstUse,
       header,
     };
-  }, [active, canMove, sessionId, focusIds, hiddenIds, extras, resultParts, selectedId, since, header]);
+  }, [active, canMove, sessionId, focusIds, hiddenIds, extras, resultParts, selectedId, since, firstUse, header]);
 
   const chips = useMemo(
-    () => (active && thread ? <TopicChips thread={thread} selectedId={selectedId} onSelect={select} onOpenAll={() => toggleTopicsPanel(sessionId)} /> : null),
-    [active, thread, selectedId, select, sessionId],
+    () => (active && thread ? <TopicChips thread={thread} older={entry.older} selectedId={selectedId} onSelect={select} onOpenAll={() => toggleTopicsPanel(sessionId)} /> : null),
+    [active, thread, entry.older, selectedId, select, sessionId],
   );
 
   const allTopicsButton = useMemo(

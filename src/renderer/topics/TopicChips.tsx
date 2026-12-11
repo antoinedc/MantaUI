@@ -14,16 +14,19 @@ const STATUS_WORDS: Record<TopicSummary["status"], string> = { waiting: "Waiting
 
 export function TopicChips({
   thread,
+  older,
   selectedId,
   onSelect,
   onOpenAll,
 }: {
   thread: SupportedThread;
+  /** The loaded Older list: a selected older topic keeps its chip. */
+  older?: ReadonlyArray<TopicSummary> | null;
   selectedId: string | null;
   onSelect: (topicId: string | null) => void;
   onOpenAll: () => void;
 }) {
-  const { chips, overflow } = chipSet(thread, selectedId);
+  const { chips, overflow } = chipSet(thread, selectedId, older);
   if (chips.length === 0 && overflow === 0) return null;
   return (
     <div

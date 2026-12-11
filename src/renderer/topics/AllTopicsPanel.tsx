@@ -13,7 +13,7 @@ import { IconButton } from "../IconButton";
 import { setRightPanel } from "../explorer/explorerStore";
 import { nowMs } from "../clock";
 import { TopicDot } from "./TopicDot";
-import { loadOlder, setTopicFocus, useTopicsEntry } from "./topicsStore";
+import { loadOlder, selectTopic, useTopicsEntry } from "./topicsStore";
 import { isSupportedThread, outcomeMeta, topicSections, whenLabel, workStateWords } from "./model";
 import "./topics.css";
 
@@ -48,7 +48,7 @@ export function AllTopicsPanel({ sessionId }: { sessionId: string }): JSX.Elemen
   const sections = topicSections(thread);
   const now = nowMs();
   const pick = (t: TopicSummary) => {
-    setTopicFocus(sessionId, t.id);
+    selectTopic(sessionId, t.id);
     if (typeof window !== "undefined" && window.innerWidth < TOPICS_NARROW_PX) setRightPanel(sessionId, "none");
   };
   const group = (id: string, label: string, list: TopicSummary[]) =>

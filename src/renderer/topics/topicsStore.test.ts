@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { act } from "react";
 import { installMockApi, resetStore, type MockEventBus } from "../testHarness";
-import { getTopicsEntry, lookupTopic, readTopics, resetTopicsStore, setTopicFocus, watchTopics } from "./topicsStore";
+import { getTopicsEntry, loadOlder, lookupTopic, readTopics, registerTopicSelect, resetTopicsStore, selectTopic, setTopicFocus, watchTopics } from "./topicsStore";
 import { membership, thread, topic } from "./fixtures";
 
 const flush = () => act(async () => { await new Promise((r) => setTimeout(r, 0)); await Promise.resolve(); });
@@ -138,6 +138,33 @@ describe("topicsStore: reads, hints, resync, stale answers, fallback", () => {
     setTopicFocus("a", "T");
     expect(getTopicsEntry("a").focus).toBe("T");
     expect(getTopicsEntry("b").focus).toBeNull();
+  });
+
+  it("a focused Older topic is kept when the thread is read again; one that is nowhere is cleared", async () => {
+    let rev = 0;
+    boot({
+      topicsThread: () => Promise.resolve(thread([topic("A")], { revision: ++rev, olderCount: 1 })),
+      topicsList: () => Promise.resolve({ supported: true, topics: [topic("X", { older: true, status: "done" })] }),
+    });
+    await readTopics("ses_chat");
+    await loadOlder("ses_chat");
+    setTopicFocus("ses_chat", "X");
+    await readTopics("ses_chat");
+    expect(getTopicsEntry("ses_chat").focus).toBe("X");
+  });
+
+  it("selectTopic goes through the panel's registered select; with none mounted it sets the focus", () => {
+    boot();
+    selectTopic("s", "T");
+    expect(getTopicsEntry("s").focus).toBe("T");
+    const picked: Array<string | null> = [];
+    const off = registerTopicSelect("s", (id) => picked.push(id));
+    selectTopic("s", "U");
+    expect(picked).toEqual(["U"]);
+    expect(getTopicsEntry("s").focus).toBe("T"); // the registered function decides what happens
+    off();
+    selectTopic("s", "U");
+    expect(getTopicsEntry("s").focus).toBe("U");
   });
 
   it("looks a topic up by id: found, still loading, or missing", async () => {

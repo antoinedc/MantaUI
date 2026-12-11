@@ -38,20 +38,29 @@ export type ChipSet = {
  * target) — even when it has just been finished — and takes the last slot when it would not have fit. Chips keep their order when one
  * is clicked: the order is a function of the topics, never of the selection.
  */
-export function chipSet(thread: SupportedThread, selectedId: string | null): ChipSet {
+export function chipSet(thread: SupportedThread, selectedId: string | null, older?: ReadonlyArray<TopicSummary> | null): ChipSet {
   const active = sortByStatus(activeTopics(thread));
   let chips = active.slice(0, MAX_CHIPS);
   if (selectedId && !chips.some((t) => t.id === selectedId)) {
-    const sel = thread.topics.find((t) => t.id === selectedId);
+    const sel = selectableTopic(thread, older, selectedId);
     if (sel) chips = chips.length >= MAX_CHIPS ? [...chips.slice(0, -1), sel] : [...chips, sel];
   }
   const shown = new Set(chips.map((t) => t.id));
   return { chips, overflow: active.filter((t) => !shown.has(t.id)).length };
 }
 
-/** Does the selection still point at a topic of this chat? A topic that went away (older, removed) clears it. */
-export function selectionStillValid(thread: SupportedThread, selectedId: string | null): boolean {
-  return selectedId == null || thread.topics.some((t) => t.id === selectedId);
+/**
+ * The ONE lookup for "can this topic be selected?": it is in the thread, or in the loaded Older list (the All topics panel's Older
+ * rows are real topics of this chat that the thread does not carry). Null when neither knows it.
+ */
+export function selectableTopic(thread: SupportedThread, older: ReadonlyArray<TopicSummary> | null | undefined, topicId: string | null): TopicSummary | null {
+  if (topicId == null) return null;
+  return thread.topics.find((t) => t.id === topicId) ?? older?.find((t) => t.id === topicId) ?? null;
+}
+
+/** Does the selection still point at a topic of this chat? A topic that went away (removed) clears it. */
+export function selectionStillValid(thread: SupportedThread, selectedId: string | null, older?: ReadonlyArray<TopicSummary> | null): boolean {
+  return selectedId == null || selectableTopic(thread, older, selectedId) != null;
 }
 
 /** The header's "All topics" button: only when something is not shown by the chips — a done or older topic, or more than four active. */

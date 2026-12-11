@@ -26,6 +26,7 @@ import { resetTopicsStore } from "./topics/topicsStore";
 import { resetSeenTracker } from "./topics/seenTracker";
 import { assistant, bgResult, membership, T0, thread, topic, user, work } from "./topics/fixtures";
 import { resetExplorerStore } from "./explorer/explorerStore";
+import { AllTopicsPanel } from "./topics/AllTopicsPanel";
 import type { OpencodeMessage } from "../shared/types";
 
 const SID = "ses_chat";
@@ -201,6 +202,75 @@ describe("ChatPanel — topics", () => {
       await act(async () => hint!({ sessionIds: [SID] }));
       await h!.flush();
       expect(chipsEl().map((c) => c.getAttribute("data-topic-id"))).toEqual(["C", "A", "B"]);
+    });
+  });
+
+  describe("an Older topic picked in All topics", () => {
+    const OLD = topic("X", { title: "Old pricing thread", status: "done", doneKind: "done", older: true });
+    it("focuses that topic in the chat: its messages, its header, a chip, and the reply target", async () => {
+      await open({
+        messages: [...chat(), user("u9", "what did we decide about pricing?", T0 - 3000), assistant("a9", "u9", T0 - 2900)],
+        memberOver: { messages: { u1: "A", u3: "B", u9: "X" } },
+        threadOver: { olderCount: 1 },
+        api: { topicsList: () => Promise.resolve({ supported: true, topics: [OLD] }) },
+      });
+      // the panel is a sibling of the chat (the right slot): mount it over the same session
+      const panel = mount(<AllTopicsPanel sessionId={SID} />);
+      try {
+        const fold = panel.container.querySelector<HTMLDetailsElement>('[data-testid="all-topics-older"]')!;
+        await act(async () => {
+          fold.open = true;
+          fold.dispatchEvent(new Event("toggle"));
+        });
+        await panel.flush();
+        await h!.flush();
+        await act(async () => panel.container.querySelector<HTMLElement>('[data-testid="all-topics-row"][data-topic-id="X"]')!.click());
+        await h!.flush();
+        expect(rowIds()).toEqual(["u9", "a9"]);
+        expect(q('[data-testid="topic-focus-line"]')!.textContent).toContain("Old pricing thread");
+        expect(chipsEl().find((c) => c.getAttribute("data-topic-id") === "X")?.getAttribute("aria-pressed")).toBe("true");
+        await send("one more thing");
+        expect(api.calls.opencodePrompt.at(-1)![6]).toMatchObject({ topicId: "X" });
+      } finally {
+        panel.unmount();
+      }
+    });
+  });
+
+  describe("first use: an empty project chat", () => {
+    const FIRST = '[data-testid="topics-first-use"]';
+    it("says 'Tell Manta what you need in {project}' with the approved paragraph, instead of the Welcome line", async () => {
+      await open({ messages: [], topics: [], memberOver: {} });
+      expect(q(FIRST)!.querySelector("h2")!.textContent).toBe("Tell Manta what you need in Envie");
+      expect(q(FIRST)!.querySelector("p")!.textContent).toBe(
+        "Ask a question, or describe a piece of work. Work, plans and brainstorms become topics you can follow above the box; quick questions stay chat.",
+      );
+      expect(h!.text()).not.toContain("Welcome. Type a message below to start.");
+      expect(q("textarea")).not.toBeNull(); // the composer stays where it was
+      expect(chipsEl()).toHaveLength(0);
+    });
+    it("goes away with the first message", async () => {
+      await open({ messages: chat(), topics: [], memberOver: {} });
+      expect(q(FIRST)).toBeNull();
+    });
+    it("a chat that is not the project chat keeps the Welcome line", async () => {
+      await open({ messages: [], topics: [], threadOver: { isProjectChat: false } });
+      expect(q(FIRST)).toBeNull();
+      expect(h!.text()).toContain("Welcome. Type a message below to start.");
+    });
+    it("an old box (no topics channel) keeps the Welcome line", async () => {
+      ({ api } = installMockApi({ opencodeMessages: () => Promise.resolve([]) }, { absent: ["topicsThread", "topicsMembership", "topicsMove", "topicsUndoMove", "topicsSeen", "topicsList", "onTopicsUpdated"] }));
+      resetStore();
+      h = mount(<ChatPanel {...PROPS} />);
+      await h.flush();
+      await h.flush();
+      expect(q(FIRST)).toBeNull();
+      expect(h.text()).toContain("Welcome. Type a message below to start.");
+    });
+    it("a box that answers 'not supported' keeps the Welcome line", async () => {
+      await open({ messages: [], api: { topicsThread: () => Promise.resolve({ supported: false }), topicsMembership: () => Promise.resolve({ supported: false }) } });
+      expect(q(FIRST)).toBeNull();
+      expect(h!.text()).toContain("Welcome. Type a message below to start.");
     });
   });
 
