@@ -155,3 +155,36 @@ test("topics:migration over /rpc: the report, a named run, none yet, an unwired 
     b.done();
   }
 });
+
+test("on a box whose applied run is an older planner's: the sweep makes the copy first, starts the re-sort run, applies it, and then the planner is over; nothing else changes", async () => {
+  const clock = { now: Date.now() };
+  const b = await box({ now: () => clock.now });
+  try {
+    // the first sorting, as an older release made it
+    await b.engine.planner.runToCompletion();
+    await b.engine.live.applyLatest();
+    b.engine.store.write(({ run }) => run("UPDATE topic_migration SET version = 1"));
+    assert.equal(b.engine.store.appliedRun().version, 1);
+    const copyOf = () => readdirSync(join(b.dir, "topics")).filter((f) => f.startsWith("state.sqlite.pre-resort-v"));
+    assert.deepEqual(copyOf(), [], "no copy yet");
+    clock.now += 60_000;
+    b.engine.start();
+    for (let i = 0; i < 10 && b.engine.store.appliedRun().version < PLANNER_VERSION; i++) await b.engine.sweep();
+    assert.equal(b.engine.store.appliedRun().version, PLANNER_VERSION, "the re-sort run is the applied one");
+    assert.equal(copyOf().length, 1, "the copy was made");
+    assert.match(copyOf()[0], /^state\.sqlite\.pre-resort-v2-\d{4}-\d\d-\d\d$/);
+    const run = b.engine.store.appliedRun();
+    assert.equal(b.engine.store.resortOf(run.runId).fromRunId !== run.runId, true);
+    assert.match(b.engine.store.resortOf(run.runId).backup, /pre-resort-v2/);
+    // once applied and nothing waits, the planner starts nothing more, however much time passes
+    const runs = b.engine.store.rowCounts().topic_migration;
+    for (const days of [2, 9]) {
+      clock.now += days * 24 * 3600_000;
+      await b.engine.sweep();
+    }
+    assert.equal(b.engine.store.rowCounts().topic_migration, runs);
+    assert.equal(copyOf().length, 1);
+  } finally {
+    b.done();
+  }
+});

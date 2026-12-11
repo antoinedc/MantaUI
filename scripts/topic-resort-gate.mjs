@@ -134,10 +134,11 @@ async function resort({ w, engine }) {
   const callsBeforeApply = w.modelCalls.n;
   const applied = await engine.applyLatest();
   const handoffAfterApply = handoffRows(store).hash; // what the re-apply itself did to the hand-off topics (the sweep below may rename a placeholder)
+  const postApply = sqliteCopyIntoScratch(store.path, w.scratch, "post-apply.sqlite"); // the store as the re-apply left it, before the box's own sweep
   // the box's own next sweep: it places new work and renames a hand-off topic that still carries a placeholder title (no model call, nothing posted)
   await engine.floorSweep();
   const after = await activeTopics(engine);
-  return { v1, input, inputRows, inputTopic, handoffAfterApply, before, report: planned.report, applied, after, preApply, planMs: Date.now() - t0, callsDuringApply: w.modelCalls.n - callsBeforeApply, posts: engine.counters.posts };
+  return { v1, input, inputRows, inputTopic, handoffAfterApply, postApply, before, report: planned.report, applied, after, preApply, planMs: Date.now() - t0, callsDuringApply: w.modelCalls.n - callsBeforeApply, posts: engine.counters.posts };
 }
 
 function handoffRows(store) {
@@ -381,6 +382,7 @@ async function runFour({ run1, args, gateDir, write }) {
   const session = chipT.members[0].sessionId;
   const chipMsg = "msg_gate_chip";
   engine.live.ensure();
+  const clockBefore = w.clock.now;
   w.clock.now += 1000;
   // the founder's deliberate acts and the box's own, on the copy before the re-apply
   if (engine.core.threadOfSession(session)) await engine.beforeSend({ sessionId: session, messageId: chipMsg, topicId: chipT.id, origin: "user" });
@@ -399,6 +401,7 @@ async function runFour({ run1, args, gateDir, write }) {
   engine.live.linkJob("job_gate_box_link", jobT.id, w.now()); // a job the box linked by its own rules
   engine.live.setDone({ id: quietT.id, at: w.now(), kind: "quiet" }); // the quiet close of the box
   const applied = await engine.applyLatest();
+  w.clock.now = clockBefore;
   marks.check(applied.failed === 0, "the re-apply of the touched copy applied every unit", `${applied.applied} units, ${applied.failed} failed`);
   for (const [name, t] of [["a chip-send into a sorted Envie topic", chipT], ["a move out of one (the topic it left)", moveFrom], ["a move into one", moveTo], ["a Manta Done", doneT]]) {
     const there = !!engine.live.topic(t.id);
@@ -408,11 +411,13 @@ async function runFour({ run1, args, gateDir, write }) {
   marks.check(engine.live.row(session, chipMsg)?.topic_id === chipT.id, "the chip-sent message is still in its topic");
   marks.check(!engine.live.topic(quietT.id), "the quiet-closed topic was replaced (a quiet close is the box's, not a deliberate act)", quietT.title);
   const jt = engine.live.jobTopic("job_gate_box_link");
-  marks.check(!!jt && jt !== jobT.id && !!engine.live.topic(jt), "the job link the box made was re-pointed to a topic that exists, not frozen on the replaced one", `to "${engine.live.topic(jt)?.title ?? "?"}"`);
+  const v2run = store.latestRun({ finishedOnly: true })?.runId;
+  const target = jt ? store.query("SELECT title, run_id FROM topic WHERE id = ?", jt)[0] : null;
+  marks.check(!!target && target.run_id === v2run, "the job link the box made points to a topic of the new run, not to the replaced one", target ? `to "${target.title}"` : "no topic");
   const replaced = store.query("SELECT count(*) AS n FROM topic_replaced")[0].n;
   marks.check(replaced > 0, "replaced topic ids redirect", `${replaced} id(s) recorded`);
   const redirected = engine.live.follow(quietT.id);
-  marks.check(redirected !== quietT.id && !!engine.live.topic(redirected), "the replaced quiet-closed topic's id leads to a topic that exists", `→ "${engine.live.topic(redirected)?.title}"`);
+  marks.check(!!engine.live.topic(redirected) && store.query("SELECT run_id FROM topic WHERE id = ?", redirected)[0]?.run_id === v2run, "the replaced quiet-closed topic's id leads to a topic of the new run", `→ "${engine.live.topic(redirected)?.title}"${redirected === quietT.id ? " (the new run's topic has the same id)" : ""}`);
   const stillRough = store.query("SELECT count(*) AS n FROM topic WHERE created_by = 'migration' AND title_source = 'request'")[0].n;
   marks.note(`the kept topics keep the titles they had (${stillRough} of them from a request record, from the first sorting); the new topics have none`);
   marks.note(moveNote);
@@ -434,6 +439,9 @@ async function runFive({ run1, write }) {
   const runId = r.report.run.runId;
   // a second pass makes no call and changes no row
   const afterFirst = contentHashes(store);
+  const { createTopicStore } = await import("../src/server/topics/store.mjs");
+  const reference = createTopicStore({ path: r.postApply, now: w.now });
+  const afterApplyOnly = contentHashes(reference); // the store as the re-apply left it, before the box's own sweep: what a resume and an undo are measured on
   const callsBefore = w.modelCalls.n;
   const again = await engine.applyLatest();
   const sweep = await w.planner.sweep();
@@ -441,7 +449,6 @@ async function runFive({ run1, write }) {
   marks.check(diffHashes(afterFirst, contentHashes(store)).length === 0, "a second pass changes 0 rows", diffHashes(afterFirst, contentHashes(store)).join(", "));
   marks.check(again.applied === 0 && store.latestRun().runId === runId, "no unit is applied again and no new run is made", `applied ${again.applied}; planner: ${JSON.stringify(sweep)}`);
   // a kill after 5 units, then the resume
-  const { createTopicStore } = await import("../src/server/topics/store.mjs");
   const copy = sqliteCopyIntoScratch(r.preApply, w.scratch, "crash.sqlite");
   const crashStore = createTopicStore({ path: copy, now: w.now });
   const realWrite = crashStore.write;
@@ -463,13 +470,14 @@ async function runFive({ run1, write }) {
   const resumed = await e2.applyLatest();
   marks.check(half >= 1 && half < r.applied.applied, "the kill left the re-sort half applied", `${half} of ${r.applied.applied} units were applied when it died`);
   marks.check(resumed.failed === 0 && w.modelCalls.n === callsAtResume, "the resume applied the rest with no model call", `${resumed.applied} more unit(s)`);
-  const d = diffHashes(afterFirst, contentHashes(resumeStore));
+  const d = diffHashes(afterApplyOnly, contentHashes(resumeStore));
   marks.check(d.length === 0, "after the resume every table equals the uninterrupted re-sort's", d.join(", "));
   e2.stop();
   resumeStore.close();
-  // the undo on run 1's store
-  const undone = store.undoRun(runId);
-  const inputNow = contentHashes(store);
+  // the undo, on the store as the re-apply left it
+  const undone = reference.undoRun(runId);
+  const inputNow = contentHashes(reference);
+  reference.close();
   const du = diffHashes(r.input, inputNow);
   marks.check(undone.undone === true, "undo of the re-sort ran", JSON.stringify(undone.removed));
   marks.check(du.length === 0, "after the undo every table has the input's row count and content hash (live rows included)", du.map((t) => `${t}: ${JSON.stringify(r.input[t])} → ${JSON.stringify(inputNow[t])}`).join("; "));
