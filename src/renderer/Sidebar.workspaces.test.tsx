@@ -374,10 +374,8 @@ describe("Sidebar — one row per workspace (live feedback, phase 3)", () => {
   });
 
   describe("⌘T", () => {
-    it("on a workspace with a conversation opens it and asks for the cursor in its message box; no new chat is made", async () => {
-      seed([envie()], { activeProjectName: "envie", activeWindowByProject: { envie: 1 } });
-      const { api } = installMockApi({ tmuxSelectWindow: () => Promise.resolve() });
-      await mountSidebar();
+    /** Press ⌘T and return the details of every "focus the composer" request it made. */
+    const pressNewSession = async (): Promise<unknown[]> => {
       const heard: unknown[] = [];
       const on = (e: Event) => heard.push((e as CustomEvent).detail);
       window.addEventListener(FOCUS_COMPOSER_EVENT, on);
@@ -389,6 +387,13 @@ describe("Sidebar — one row per workspace (live feedback, phase 3)", () => {
       } finally {
         window.removeEventListener(FOCUS_COMPOSER_EVENT, on);
       }
+      return heard;
+    };
+    it("on a workspace with a conversation opens it and asks for the cursor in its message box; no new chat is made", async () => {
+      seed([envie()], { activeProjectName: "envie", activeWindowByProject: { envie: 1 } });
+      const { api } = installMockApi({ tmuxSelectWindow: () => Promise.resolve() });
+      await mountSidebar();
+      const heard = await pressNewSession();
       expect(newSession).not.toHaveBeenCalled();
       expect(useStore.getState().drafts).toEqual([]);
       expect(useStore.getState().activeWindowByProject.envie).toBe(0);
@@ -400,17 +405,7 @@ describe("Sidebar — one row per workspace (live feedback, phase 3)", () => {
       installMockApi({ sessionsMaterialize: () => Promise.resolve({ ok: false, reason: "not-found", message: "That conversation is gone." }) });
       seed([vcto()], { activeProjectName: "vcto" });
       await mountSidebar();
-      const heard: unknown[] = [];
-      const on = (e: Event) => heard.push(e);
-      window.addEventListener(FOCUS_COMPOSER_EVENT, on);
-      try {
-        await act(async () => {
-          ref.current!.openNewSessionInActive();
-        });
-        await h!.flush();
-      } finally {
-        window.removeEventListener(FOCUS_COMPOSER_EVENT, on);
-      }
+      const heard = await pressNewSession();
       expect(heard).toEqual([]);
       expect(toasts()).toEqual(["That conversation is gone."]);
     });
