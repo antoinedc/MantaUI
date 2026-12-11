@@ -9,6 +9,7 @@ import { isAgentHomeDir, sessionRole } from "../../shared/sessionRail.mjs";
 import { createBackgroundClassifier, scheduledTexts } from "./background.mjs";
 import { createModelPass, estimateTokens } from "./modelPass.mjs";
 import { buildReport, reportMarkdown } from "./report.mjs";
+import { requestProjects } from "./requestProject.mjs";
 import { TopicStoreError } from "./store.mjs";
 import { clipTitle, isPlaceholderTitle } from "./titles.mjs";
 import { assembleChatPlan, contentHashOf, PLANNER_VERSION, prepareChatUnit, sha, unitKeyOf, WAITING_GIVE_UP_MS } from "./unitPlan.mjs";
@@ -35,6 +36,8 @@ const isPseudoProject = (slug) => typeof slug !== "string" || slug === "" || slu
 /** No project to place work in: not a slug, a pseudo project (a bare box folder), or a workspace root that only holds other projects. */
 const noProject = (slug, c) => isPseudoProject(slug) || c.containers.has(slug);
 const jobProjectOf = (j) => (typeof j?.project === "string" ? j.project : j?.project?.slug) || null;
+/** What a request counts as when it is evidence for a project: its jobs' projects, else its label (`requestProject.mjs`). */
+const projectsOfRequest = (r, c) => requestProjects(r, { projectOfChild: (sid) => jobProjectOf(c.jobByChild.get(sid)), usable: (p) => !noProject(p, c) });
 /** Is `directory` the home of the lead (Manta's own conversations): `<root>/<lead>/home`. */
 function isLeadHomeDir(directory, where) {
   const dir = String(directory ?? "").replace(/\/+$/, "");
@@ -188,7 +191,7 @@ export function createTopicPlanner(d) {
       const chain = new Set(u.sessions);
       const projects = new Set();
       for (const j of c.jobs) if (chain.has(j.parentSessionID) && !noProject(jobProjectOf(j), c)) projects.add(jobProjectOf(j));
-      for (const r of c.requests) if (chain.has(r.sourceSession) && !noProject(r.project, c)) projects.add(r.project);
+      for (const r of c.requests) if (chain.has(r.sourceSession)) for (const p of projectsOfRequest(r, c)) projects.add(p);
       const list = [...projects].sort();
       if (list.length === 0) return { ...u, project: null, projects: [], fromHome: true, key: unitKeyOf(null, u.root), leftReason: "a conversation of Manta's own with no project work" };
       return { ...u, project: list.length === 1 ? list[0] : null, projects: list, multi: list.length > 1, fromHome: true, key: unitKeyOf(list.length === 1 ? list[0] : null, u.root) };
@@ -320,17 +323,12 @@ export function createTopicPlanner(d) {
     return saved(out, inputHash);
   }
 
-  /** The project of each group of a conversation whose work spans projects: the one most of its requests carry, else most of its jobs. */
+  /** The project of each group of a conversation whose work spans projects: the one most of its requests count as (a request counts as where its jobs ran, else its label). */
   function groupProjects(prep, c) {
     return prep.groups.map((g) => {
       const votes = {};
       for (const id of g.requestIds) {
-        const r = prep.rById.get(id);
-        if (!noProject(r?.project, c)) votes[r.project] = (votes[r.project] ?? 0) + 1;
-        for (const sid of r?.childSessions ?? []) {
-          const p = jobProjectOf(c.jobByChild.get(sid));
-          if (!noProject(p, c)) votes[p] = (votes[p] ?? 0) + 1;
-        }
+        for (const p of projectsOfRequest(prep.rById.get(id), c)) votes[p] = (votes[p] ?? 0) + 1;
       }
       const best = Object.entries(votes).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))[0];
       return best ? best[0] : null;
