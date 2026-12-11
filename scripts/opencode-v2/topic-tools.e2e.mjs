@@ -10,8 +10,10 @@
 // Asserts: a scripted reply calls each tool and the engine receives the verified call's own session, message and reply; promotion moves exactly
 // the N most recent earlier human plain-chat messages (a background message and a message in a topic are skipped); the engine's refusal reaches
 // the model verbatim; the same tools called from a chat that is not a project's are refused and touch nothing; a forged session / message / call
-// id is refused; the topic rules and the topic line reach a project chat's system prompt and not a plain chat's, and the system text is
-// byte-identical across the requests of one reply.
+// id is refused; the topic rules reach a project chat's system prompt and not a plain chat's; the topic line is NOT in the system prompt but in a box
+// note on the message being answered (a plain chat has none), and what the model is sent is byte-identical across the requests of one reply up to and
+// including that message; the SYSTEM PROMPT is identical across two replies and the previous message carries no note (prompt cache, owner review
+// of 3c, finding 1).
 //
 // SAFETY: sandbox only (sandbox.mjs: own port, random password, own HOME/XDG). The live opencode (:4096) and manta-server (:8787) are never contacted.
 
@@ -37,9 +39,20 @@ const check = (name, ok, detail = "") => {
   console.log(`${ok ? "  ok " : "FAIL "} ${name}${!ok && detail ? `\n       ${String(detail).slice(0, 700)}` : ""}`);
 };
 const j = (v) => JSON.stringify(v);
+const NOTE_MARK = "Box note for this reply";
+/** The newest user message with text of a model request (the message the reply answers), and its index. */
+const answered = (body) => {
+  const msgs = body.messages ?? [];
+  for (let i = msgs.length - 1; i >= 0; i--) if (msgs[i].role === "user" && textOfMsg(msgs[i]).length > 0) return { i, text: textOfMsg(msgs[i]) };
+  return { i: -1, text: "" };
+};
 
 // ---- the scripted model: what it does is a function of the last user text and how many tool results followed it ----
-const textOf = (m) => (typeof m.content === "string" ? [m.content] : (m.content ?? []).filter((c) => c.type === "text").map((c) => c.text)).join("\n");
+const textOf = (m, { founderOnly = false } = {}) => {
+  const parts = typeof m.content === "string" ? [m.content] : (m.content ?? []).filter((c) => c.type === "text").map((c) => c.text);
+  return parts.filter((t) => !(founderOnly && t.startsWith("[Box note for this reply."))).join("\n");
+};
+const textOfMsg = (m) => (typeof m.content === "string" ? [m.content] : (m.content ?? []).filter((c) => c.type === "text").map((c) => c.text)).join("\n");
 const isResult = (m) => Array.isArray(m.content) && m.content.some((c) => c.type === "tool_result");
 const PLANS = {
   "E2E start-promotion": { tool: /topic_start$/, input: { title: "Switch iOS maps to Mapbox?", earlierMessages: 2 } },
@@ -52,7 +65,7 @@ const decideFn = (body) => {
   const msgs = body.messages ?? [];
   let last = -1;
   for (let i = msgs.length - 1; i >= 0; i--) if (msgs[i].role === "user" && !isResult(msgs[i])) { last = i; break; }
-  const text = last >= 0 ? textOf(msgs[last]) : "";
+  const text = last >= 0 ? textOf(msgs[last], { founderOnly: true }) : ""; // the box note (a part of its own, first) is not the founder's words
   const plan = Object.entries(PLANS).find(([k]) => text.startsWith(k))?.[1];
   const answered = msgs.slice(last + 1).filter(isResult).length;
   const name = plan ? (body.tools ?? []).map((t) => t.name).find((n) => plan.tool.test(n)) : null;
@@ -117,16 +130,24 @@ try {
   // the same reply's two requests carry byte-identical system text, and the rules + topic line are in it
   const sysOf = (r) => JSON.stringify(r.body.system);
   const replyReqs = mock.requests.slice(before);
+  const ans0 = answered(replyReqs[0].body);
   check("the reply made two model requests (the tool call, then the closing text)", replyReqs.length === 2, String(replyReqs.length));
   check("the system text is byte-identical across the requests of one reply", replyReqs.length === 2 && sysOf(replyReqs[0]) === sysOf(replyReqs[1]), "");
   check("a project chat's system prompt carries the topic rules", sysOf(replyReqs[0]).includes("## Topics in this chat") && sysOf(replyReqs[0]).includes("topic_start"), sysOf(replyReqs[0]).slice(0, 300));
-  check("…and the topic line (no topic yet, the active topics)", sysOf(replyReqs[0]).includes("This message has no topic yet.") && sysOf(replyReqs[0]).includes("t_menu"), "");
-
-  const line = sysOf(replyReqs[0]);
-  check("…which lists the founder's two latest earlier messages that are in no topic (not the background one)", line.includes("- chat two") && line.includes("- chat three") && !line.includes("scheduled check-in") && !line.includes("- chat one"), line.slice(-600));
+  check("the topic line is NOT in the system prompt", !sysOf(replyReqs[0]).includes("This message has no topic yet.") && !sysOf(replyReqs[0]).includes(NOTE_MARK), "");
+  check("…it is a box note on the message being answered (no topic yet, the active topics), marked as not the founder's words", ans0.text.startsWith("[Box note for this reply.") && ans0.text.includes("not the founder's words") && ans0.text.includes("This message has no topic yet.") && ans0.text.includes("t_menu") && ans0.text.includes("E2E start-promotion"), ans0.text.slice(0, 500));
+  check("…lists the founder's two latest earlier messages that are in no topic (not the background one)", ans0.text.includes("- chat two") && ans0.text.includes("- chat three") && !ans0.text.includes("scheduled check-in") && !ans0.text.includes("- chat one"), ans0.text.slice(-600));
+  const ans1 = answered(replyReqs[1].body);
+  // (the provider moves its own cache breakpoint, `cache_control`, to the newest message at each request: that marker is not ours and is left out)
+  const noMarker = (v) => j(v).replace(/,"cache_control":\{[^}]*\}/g, "");
+  check("the two requests of the reply carry byte-identical messages up to and including the answered one, and the note is on that one only", replyReqs.length === 2 && ans1.i === ans0.i && noMarker(replyReqs[0].body.messages.slice(0, ans0.i + 1)) === noMarker(replyReqs[1].body.messages.slice(0, ans0.i + 1)) && j(replyReqs[0].body.messages).split(NOTE_MARK).length === 2 && j(replyReqs[1].body.messages).split(NOTE_MARK).length === 2, j({ i0: ans0.i, i1: ans1.i }));
 
   // suggest, title, done (refused, then allowed)
+  const suggestBefore = mock.requests.length;
   const aSuggest = await say(world.chat, "E2E suggest");
+  const second = mock.requests[suggestBefore];
+  check("the next reply's system prompt is byte-identical to the previous reply's, although its topic line changed", sysOf(second) === sysOf(replyReqs[0]), "");
+  check("…and the previous user message is sent WITHOUT its note (only this reply's message carries one)", !j(second.body.messages.slice(0, answered(second.body).i)).includes(NOTE_MARK) && answered(second.body).text.includes(NOTE_MARK), j(second.body.messages.slice(-3)).slice(0, 500));
   const suggest = topics.suggests[0];
   const holder = aSuggest.find((m) => m.info.role === "assistant" && (m.parts ?? []).some((p) => p.type === "tool" && /topic_suggest$/.test(p.tool)));
   check("topic_suggest recorded under THIS reply (the assistant message holding the call)", suggest?.sessionId === world.chat && suggest?.topicId === "t_menu" && suggest?.assistantMessageId === holder?.info.id, j({ suggest, holder: holder?.info.id }));
@@ -147,7 +168,7 @@ try {
   await say(world.plain, "E2E start-promotion");
   check("from a chat that is not a project's the tool is refused with the one sentence, and the engine is untouched", topics.starts.length === startsBefore && mock.requests.slice(reqsBefore).some((r) => JSON.stringify(r.body.messages).includes(`No topic started: ${TOPICS_ONLY}`)), "");
   const plainReq = mock.requests[reqsBefore];
-  check("a plain chat's system prompt carries neither the topic rules nor a topic line", !sysOf(plainReq).includes("## Topics in this chat") && !sysOf(plainReq).includes("This message has no topic yet."), "");
+  check("a plain chat gets neither the topic rules nor a box note", !sysOf(plainReq).includes("## Topics in this chat") && !j(plainReq.body.messages).includes(NOTE_MARK), "");
 
   // forged ids, posted straight at the box
   const post = async (op, body) => (await fetch(`${boxUrl}/api/topics/lead/${op}`, { method: "POST", headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" }, body: JSON.stringify(body) })).json();
