@@ -8,7 +8,7 @@
 
 import { after, afterEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { IDENTITY, loadManta, pluginCtx, restoreFetchAfterEach, sleep } from "./manta-plugin-kit.mjs";
+import { IDENTITY, loadManta, pluginCtx, restoreFetchAfterEach, serveJson, sleep } from "./manta-plugin-kit.mjs";
 
 const TOKEN = "9a8b".repeat(8);
 const { tree, imp } = await loadManta(TOKEN);
@@ -828,17 +828,6 @@ describe("plugin entry: one composed context hook", () => {
     assert.equal(srv.calls.filter((c) => c.path === "/api/agents/lead-brief").length, 1);
   });
 });
-
-// a fake box: every fetch is recorded in the returned `calls` and answered with `status` and the JSON `body` ("throw" refuses the connection)
-function serveJson(status, body) {
-  const calls = [];
-  globalThis.fetch = async (url, init = {}) => {
-    calls.push({ method: init.method, path: new URL(String(url)).pathname, headers: { ...init.headers }, body: init.body ? JSON.parse(init.body) : undefined });
-    if (status === "throw") throw new Error("ECONNREFUSED");
-    return new Response(JSON.stringify(body), { status });
-  };
-  return calls;
-}
 
 describe("agent_handoff tool", () => {
   const tool = allTools.find((t) => t.name === "agent_handoff");
