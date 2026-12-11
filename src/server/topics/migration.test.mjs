@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { TopicStoreError } from "./store.mjs";
 import { createTopicPlanner } from "./migration.mjs";
 import { AGENT_HOME, DAY, LEAD_HOME, makeWorld, NOW, reply, request } from "./testKit.mjs";
+import { ANSWER_VERSION, contentHashOf, sha } from "./unitPlan.mjs";
 
 const T = (days) => NOW - days * DAY;
 const sess = (id, directory, over = {}) => ({ id, directory, title: id, createdAt: T(30), updatedAt: T(1), ...over });
@@ -928,6 +929,11 @@ test("a sorted topic is active only with a reason now: a message of the person w
 test("saved answers survive a change of planner version: the cache key is the answer's own version, so a later rule change asks for nothing again", async () => {
   const w = await modelWorld();
   try {
+    // the key's formula: the ANSWER version first, never the planner's (a later planner version must not change it)
+    const key = (unit, prep) => sha(ANSWER_VERSION, unit.project ?? "-", unit.root, unit.sessions, prep.people.map((h) => h.id), prep.background.map((h) => [h.id, h.bg]), prep.groups.map((g) => g.requestIds), [...prep.rById.values()].map((r) => [r.id, r.revision, r.title]));
+    const unit = { project: "envie", root: "ses_x", sessions: ["ses_x"] };
+    const prep = { people: [{ id: "a" }], background: [], groups: [], rById: new Map() };
+    assert.equal(contentHashOf(unit, prep), key(unit, prep));
     const first = await w.run();
     assert.equal(w.calls.writer, 1);
     // the saved plan was made by another planner version, and nothing it read has been looked at again: only its answer can be re-used
