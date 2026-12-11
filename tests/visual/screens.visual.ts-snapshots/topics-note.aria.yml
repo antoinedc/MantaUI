@@ -21,15 +21,14 @@
     - button "New session Ctrl+T"
   - button "Settings…"
 - main:
-  - text: /This server \(v0\.\d+\.\d+\) is not supported by this app \(v0\.\d+\.\d+\)\./
-  - button "Learn more"
-  - button "Dismiss update"
   - text: envie / Envie feat/orders-csv-export
   - button "Show file explorer"
   - button "All topics 7"
   - button "Show artifacts"
   - button "Session actions"
   - status
+  - text: addresses get cut off on quotes, put them on two lines
+  - button "More for this message"
   - text: /Done in a branch; Dev is finishing the PDF template\. I'll keep it as a topic\. Reflected for \d+[hmsp]+ Quote addresses on two lines Dev · working on it/
   - group: Agent work · 2
   - text: which map provider do we use on iOS right now?

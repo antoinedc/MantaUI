@@ -1064,7 +1064,7 @@ export const SCREENS = [
     mockupActions: topicsMockup(3),
     mockupRegion: ".conv",
     viewport: DESKTOP_VIEWPORT,
-    surfacesClosed: topicsSurfaces(4),
+    surfacesClosed: topicsSurfaces(5),
   },
   {
     id: "topics-livecard-focus",
