@@ -9,11 +9,12 @@
 import { after, afterEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { IDENTITY, loadManta, pluginCtx, restoreFetchAfterEach, sleep } from "./manta-plugin-kit.mjs";
+import { serveJson } from "./serve-json.mjs";
 
 const TOKEN = "9a8b".repeat(8);
 const { tree, imp } = await loadManta(TOKEN);
 after(() => tree.cleanup());
-const { createLead, AUTONOMY_FALLBACK } = await imp("lib/lead.mjs");
+const { createLead, AUTONOMY_FALLBACK, BOX_NOTE_START, BOX_NOTE_END, MAX_NOTES_PER_SESSION } = await imp("lib/lead.mjs");
 const { resolveToolContext } = await imp("lib/context.mjs");
 const { allTools } = await imp("tools/index.mjs");
 const pluginDef = (await imp("index.mjs")).default;
@@ -57,13 +58,23 @@ const reply = (sessionID, n) => ({
   messages: Array.from({ length: n }, (_, i) => [{ role: "user", content: [{ type: "text", text: `m${i}` }] }, ...(i < n - 1 ? [{ role: "assistant", content: [{ type: "text", text: "ok" }] }] : [])]).flat(),
 });
 const texts = (system) => system.map((b) => b.text);
+/** The box note on the message the reply answers (its newest user message with text): `null` when it carries none. It is the first text part. */
+function noteOf(e) {
+  const m = [...(e.messages ?? [])].reverse().find((x) => x.role === "user" && Array.isArray(x.content) && x.content.some((p) => p.type === "text" && !p.text.startsWith(BOX_NOTE_START)));
+  const first = m?.content?.[0]?.text;
+  return typeof first === "string" && first.startsWith(BOX_NOTE_START) ? first : null;
+}
+/** The blocks inside the note, in order ([] = no note). */
+const noteBlocks = (e) => (noteOf(e) === null ? [] : noteOf(e).split("\n\n").slice(1, -1));
+/** Everything a request carries from Manta: the system texts, then the blocks of the note on the message being answered. */
+const carried = (e) => [...texts(e.system), ...noteBlocks(e)];
 
-describe("the tracker's one-line notes ride after the brief, for one reply", () => {
+describe("the tracker's one-line notes ride on the message being answered, for one reply", () => {
   const notesRoutes = (answer) => ({ "GET /api/agents/lead-brief": () => ({ body: { text: LEAD } }), "GET /api/tracker/notes": answer });
   const user = (text) => ({ role: "user", content: [{ type: "text", text }] });
   const assistant = (...parts) => ({ role: "assistant", content: parts });
   const toolResult = { role: "user", content: [{ type: "tool-result", id: "t1", output: "ok" }] };
-  const evm = (sessionID, messages) => ({ sessionID, system: [IDENTITY], messages });
+  const evm = (sessionID, messages) => ({ sessionID, system: [IDENTITY], messages: structuredClone(messages) }); // the plugin edits what it is handed, never the test's own history
   const NOTE = "Tracker notes for this chat.\n- one";
   const notesAsks = (srv) => srv.calls.filter((c) => c.path === "/api/tracker/notes");
 
@@ -74,19 +85,19 @@ describe("the tracker's one-line notes ride after the brief, for one reply", () 
     const first = [user("hello")];
     const a = evm("ses_n", first);
     await lead.onContext(a);
-    assert.deepEqual(texts(a.system), [IDENTITY.text, LEAD, NOTE]);
+    assert.deepEqual(carried(a), [IDENTITY.text, LEAD, NOTE]);
     // the same reply goes on: a tool call and its result, then the next model request (several steps)
     const step2 = evm("ses_n", [...first, assistant({ type: "tool-call", id: "t1" }), toolResult]);
     await lead.onContext(step2);
     const step3 = evm("ses_n", [...step2.messages, assistant({ type: "text", text: "working" })]);
     await lead.onContext(step3);
-    for (const e of [step2, step3]) assert.deepEqual(texts(e.system), [IDENTITY.text, LEAD, NOTE], "the whole reply carries it");
+    for (const e of [step2, step3]) assert.deepEqual(carried(e), [IDENTITY.text, LEAD, NOTE], "the whole reply carries it");
     assert.equal(notesAsks(srv).length, 1, "one ask for the reply, not one per request");
     // the user answers 10 seconds later: a new reply, nothing to say any more
     t += 10_000;
     const second = evm("ses_n", [...step3.messages, assistant({ type: "text", text: "done" }), user("yes, the first one")]);
     await lead.onContext(second);
-    assert.deepEqual(texts(second.system), [IDENTITY.text, LEAD], "not repeated");
+    assert.deepEqual(carried(second), [IDENTITY.text, LEAD], "not repeated");
     assert.equal(notesAsks(srv).length, 2);
     // and its own steps stay quiet without asking again
     await lead.onContext(evm("ses_n", [...second.messages, assistant({ type: "tool-call", id: "t2" }), toolResult]));
@@ -101,17 +112,17 @@ describe("the tracker's one-line notes ride after the brief, for one reply", () 
     const r2 = [...r1, assistant({ type: "text", text: "a" }), user("two")];
     const e2 = evm("ses_l", r2);
     await lead.onContext(e2);
-    assert.deepEqual(texts(e2.system), [IDENTITY.text, LEAD, text]);
+    assert.deepEqual(carried(e2), [IDENTITY.text, LEAD, text]);
     text = "";
     const e3 = evm("ses_l", [...r2, assistant({ type: "text", text: "b" }), user("three")]);
     await lead.onContext(e3);
-    assert.deepEqual(texts(e3.system), [IDENTITY.text, LEAD]);
+    assert.deepEqual(carried(e3), [IDENTITY.text, LEAD]);
   });
   test("a chat with no brief is never asked; a failed ask adds nothing, breaks nothing and is NOT retried within the reply (a block never appears mid-reply); the next reply asks again", async () => {
     const none = leadWith({ "GET /api/agents/lead-brief": () => ({ body: { text: "" } }), "GET /api/tracker/notes": () => ({ body: { text: "x" } }) }, { notes: true });
     const quiet = evm("ses_q", [user("hi")]);
     await none.lead.onContext(quiet);
-    assert.deepEqual(texts(quiet.system), [IDENTITY.text]);
+    assert.deepEqual(carried(quiet), [IDENTITY.text]);
     assert.equal(notesAsks(none.srv).length, 0);
     let t = 5_000;
     let fail = true;
@@ -119,40 +130,38 @@ describe("the tracker's one-line notes ride after the brief, for one reply", () 
     const msgs = [user("hi")];
     const down = evm("ses_f", msgs);
     await lead.onContext(down);
-    assert.deepEqual(texts(down.system), [IDENTITY.text, LEAD], "the brief is still there");
+    assert.deepEqual(carried(down), [IDENTITY.text, LEAD], "the brief is still there");
     fail = false;
     t += 60_000; // however long the reply lasts, the note does not turn up in the middle of it
     const same = evm("ses_f", msgs);
     await lead.onContext(same);
-    assert.deepEqual(texts(same.system), [IDENTITY.text, LEAD]);
+    assert.deepEqual(carried(same), [IDENTITY.text, LEAD]);
     assert.equal(notesAsks(srv).length, 1);
     const back = evm("ses_f", [...msgs, assistant({ type: "text", text: "a" }), user("next")]);
     await lead.onContext(back);
-    assert.deepEqual(texts(back.system), [IDENTITY.text, LEAD, "later note"]);
+    assert.deepEqual(carried(back), [IDENTITY.text, LEAD, "later note"]);
   });
-  test("when the turns can't be counted each request asks and nothing is kept; the real plugin asks, a bare lead brief does not", async () => {
-    let n = 0;
-    const { srv, lead } = leadWith(notesRoutes(() => ({ body: { text: n++ === 0 ? NOTE : "" } })), { notes: true });
+  test("when the turns can't be counted each request asks and nothing is kept, and with no message to put a note on there is none; the real plugin asks, a bare lead brief does not", async () => {
+    const { srv, lead } = leadWith(notesRoutes(() => ({ body: { text: NOTE } })), { notes: true });
     const blind = (sid) => ({ sessionID: sid, system: [IDENTITY] }); // no messages in the event
     const a = blind("ses_u");
     await lead.onContext(a);
-    assert.deepEqual(texts(a.system), [IDENTITY.text, LEAD, NOTE]);
-    const b = blind("ses_u");
-    await lead.onContext(b);
-    assert.deepEqual(texts(b.system), [IDENTITY.text, LEAD]);
-    assert.equal(notesAsks(srv).length, 2);
+    assert.deepEqual(texts(a.system), [IDENTITY.text, LEAD], "the brief only: a note is never put into the system prompt");
+    await lead.onContext(blind("ses_u"));
+    assert.equal(notesAsks(srv).length, 2, "each request decides");
     const bare = leadWith(notesRoutes(() => ({ body: { text: "n" } })));
     const e = ev("ses_b");
     await bare.lead.onContext(e);
-    assert.deepEqual(texts(e.system), [IDENTITY.text, LEAD]);
+    assert.deepEqual(carried(e), [IDENTITY.text, LEAD]);
+    assert.equal(notesAsks(bare.srv).length, 0);
   });
 });
 
-describe("the work already going in the project rides after the brief, asked once per reply", () => {
+describe("the work already going in the project rides on the message being answered, asked once per reply", () => {
   const WORK = "Work already going in this project (read from Manta's records at the start of this turn).\n- Dev · \"Pin commits\" · started less than 15 min ago · from this chat";
   const workRoutes = (answer) => ({ "GET /api/agents/lead-brief": () => ({ body: { text: LEAD } }), "GET /api/agents/running-work": answer });
   const user = (text) => ({ role: "user", content: [{ type: "text", text }] });
-  const evm = (sessionID, messages) => ({ sessionID, system: [IDENTITY], messages });
+  const evm = (sessionID, messages) => ({ sessionID, system: [IDENTITY], messages: structuredClone(messages) }); // the plugin edits what it is handed, never the test's own history
   const asks = (srv) => srv.calls.filter((c) => c.path === "/api/agents/running-work");
 
   test("the first request of a reply asks, every request of the reply carries the same text, the next reply asks again and gets the box's new answer", async () => {
@@ -162,18 +171,18 @@ describe("the work already going in the project rides after the brief, asked onc
     const first = [user("hello")];
     const a = evm("ses_w", first);
     await lead.onContext(a);
-    assert.deepEqual(texts(a.system), [IDENTITY.text, LEAD, WORK]);
+    assert.deepEqual(carried(a), [IDENTITY.text, LEAD, WORK]);
     assert.deepEqual(asks(srv).map((c) => c.query), [{ sessionID: "ses_w" }]);
     const step = evm("ses_w", [...first, { role: "assistant", content: [{ type: "tool-call", id: "t1" }] }, { role: "user", content: [{ type: "tool-result", id: "t1", output: "ok" }] }]);
     await lead.onContext(step);
-    assert.deepEqual(texts(step.system), [IDENTITY.text, LEAD, WORK], "byte-identical within the reply");
+    assert.deepEqual(carried(step), [IDENTITY.text, LEAD, WORK], "byte-identical within the reply");
     assert.equal(asks(srv).length, 1);
     // a second reply: the task finished meanwhile, so the box says nothing and nothing is added
     text = "";
     t += 60_000;
     const second = evm("ses_w", [...first, { role: "assistant", content: [{ type: "text", text: "ok" }] }, user("and now?")]);
     await lead.onContext(second);
-    assert.deepEqual(texts(second.system), [IDENTITY.text, LEAD]);
+    assert.deepEqual(carried(second), [IDENTITY.text, LEAD]);
     assert.equal(asks(srv).length, 2);
   });
 
@@ -181,7 +190,7 @@ describe("the work already going in the project rides after the brief, asked onc
     const none = leadWith({ "GET /api/agents/lead-brief": () => ({ body: { text: "" } }), "GET /api/agents/running-work": () => ({ body: { text: WORK } }) }, { work: true });
     const quiet = evm("ses_q", [user("hi")]);
     await none.lead.onContext(quiet);
-    assert.deepEqual(texts(quiet.system), [IDENTITY.text]);
+    assert.deepEqual(carried(quiet), [IDENTITY.text]);
     assert.equal(asks(none.srv).length, 0);
     let t = 5_000;
     let fail = true;
@@ -189,22 +198,295 @@ describe("the work already going in the project rides after the brief, asked onc
     const msgs = [user("hi")];
     const down = evm("ses_f", msgs);
     await lead.onContext(down);
-    assert.deepEqual(texts(down.system), [IDENTITY.text, LEAD], "the brief is still there");
+    assert.deepEqual(carried(down), [IDENTITY.text, LEAD], "the brief is still there");
     fail = false;
     t += 11_000;
     const same = evm("ses_f", msgs);
     await lead.onContext(same);
-    assert.deepEqual(texts(same.system), [IDENTITY.text, LEAD], "not added in the middle of the reply");
+    assert.deepEqual(carried(same), [IDENTITY.text, LEAD], "not added in the middle of the reply");
     assert.equal(asks(srv).length, 1);
     const back = evm("ses_f", [...msgs, { role: "assistant", content: [{ type: "text", text: "a" }] }, user("next")]);
     await lead.onContext(back);
-    assert.deepEqual(texts(back.system), [IDENTITY.text, LEAD, WORK]);
+    assert.deepEqual(carried(back), [IDENTITY.text, LEAD, WORK]);
     assert.equal(asks(srv).length, 2);
     const bare = leadWith(workRoutes(() => ({ body: { text: WORK } })));
     const e = ev("ses_b");
     await bare.lead.onContext(e);
-    assert.deepEqual(texts(e.system), [IDENTITY.text, LEAD]);
+    assert.deepEqual(carried(e), [IDENTITY.text, LEAD]);
     assert.equal(asks(bare.srv).length, 0);
+  });
+});
+
+// Phase 3c owner review, finding 1: the per-reply state (tracker notes, running work, topic line) changes almost every reply. In the system
+// prompt (or in the first user message, where a Claude login puts the system text) it would make the provider write the whole conversation
+// into its cache again at every reply, so it rides on the message being answered instead: one text part, byte-identical for the whole reply,
+// nothing on earlier messages.
+describe("the per-reply note rides on the message being answered, never in the system prompt", () => {
+  const NOTE = "Tracker notes for this chat.\n- one";
+  const WORK = "Work already going in this project.\n- Dev";
+  const TOPIC = 'This message is in the topic "Read menus" (id t_7): in progress.';
+  const user = (text) => ({ role: "user", content: [{ type: "text", text }] });
+  const assistant = (text = "ok") => ({ role: "assistant", content: [{ type: "text", text }] });
+  const toolStep = (n) => [{ role: "assistant", content: [{ type: "tool-call", id: `t${n}` }] }, { role: "user", content: [{ type: "tool-result", id: `t${n}`, output: "ok" }] }];
+  /** A fresh request of a chat holding these messages (the plugin sees new objects at each request). */
+  const req = (sid, messages) => ({ sessionID: sid, system: [{ ...IDENTITY }], messages: structuredClone(messages) });
+  /** A box whose per-reply answers can change between replies. */
+  const box = (state) =>
+    leadWith(
+      {
+        "GET /api/agents/lead-brief": () => ({ body: { text: LEAD } }),
+        "GET /api/tracker/notes": () => ({ body: { text: state.notes } }),
+        "GET /api/agents/running-work": () => ({ body: { text: state.work } }),
+        "GET /api/topics/lead/turn-context": () => ({ body: { text: state.topic } }),
+      },
+      { notes: true, work: true, topics: true },
+    );
+
+  test("the system prompt is byte-identical across two replies although every per-reply answer changed", async () => {
+    const state = { notes: NOTE, work: WORK, topic: TOPIC };
+    const { lead } = box(state);
+    const r1 = [user("fix the addresses")];
+    const a = req("ses_c", r1);
+    await lead.onContext(a);
+    state.notes = "";
+    state.work = "Work already going in this project.\n- Dev · done";
+    state.topic = "This message has no topic yet.";
+    const r2 = [...r1, assistant(), user("and the quotes?")];
+    const b = req("ses_c", r2);
+    await lead.onContext(b);
+    assert.deepEqual(a.system, [IDENTITY, { type: "text", text: LEAD }]);
+    assert.equal(JSON.stringify(b.system), JSON.stringify(a.system), "same system prompt at both replies");
+    assert.deepEqual(noteBlocks(a), [NOTE, WORK, TOPIC]);
+    assert.deepEqual(noteBlocks(b), ["Work already going in this project.\n- Dev · done", "This message has no topic yet."], "the second reply carries its own, fresh note");
+  });
+
+  test("the note is ONE text part before the founder's words on the message being answered, marked as a box note and not the founder's, and ends with where the founder's message starts", async () => {
+    const { lead } = box({ notes: NOTE, work: WORK, topic: TOPIC });
+    const e = req("ses_p", [user("one"), assistant(), user("two")]);
+    await lead.onContext(e);
+    const last = e.messages.at(-1);
+    assert.equal(last.role, "user");
+    assert.equal(last.content.length, 2, "one extra part, the founder's own text untouched after it");
+    assert.deepEqual(last.content[1], { type: "text", text: "two" });
+    const note = last.content[0].text;
+    assert.ok(note.startsWith(BOX_NOTE_START) && note.endsWith(BOX_NOTE_END), note);
+    assert.match(BOX_NOTE_START, /not the founder's words/);
+    assert.equal(note, [BOX_NOTE_START, NOTE, WORK, TOPIC, BOX_NOTE_END].join("\n\n"));
+  });
+
+  test("two requests of one reply carry byte-identical messages up to and including the answered one, however the box's answers change", async () => {
+    const state = { notes: NOTE, work: WORK, topic: TOPIC };
+    const { srv, lead } = box(state);
+    const history = [user("one"), assistant("a"), user("two")];
+    const a = req("ses_i", history);
+    await lead.onContext(a);
+    state.notes = "changed"; state.work = ""; state.topic = "changed too";
+    const b = req("ses_i", [...history, ...toolStep(1)]);
+    await lead.onContext(b);
+    const c = req("ses_i", [...history, ...toolStep(1), assistant("working"), ...toolStep(2)]);
+    await lead.onContext(c);
+    const upToAnswered = (e) => JSON.stringify(e.messages.slice(0, history.length));
+    assert.equal(upToAnswered(b), upToAnswered(a));
+    assert.equal(upToAnswered(c), upToAnswered(a));
+    assert.equal(JSON.stringify(b.system), JSON.stringify(a.system));
+    assert.equal(srv.calls.filter((x) => x.path === "/api/topics/lead/turn-context").length, 1, "asked once for the reply");
+    // the tool steps after it carry nothing of the box's
+    assert.ok(!JSON.stringify(c.messages.slice(history.length)).includes(BOX_NOTE_START));
+  });
+
+  // The conversation as OpenCode stores it (it never carries a box note) and what the plugin sent for it: every request, in order.
+  function conversation(lead, sid) {
+    const raw = [];
+    const sent = [];
+    return {
+      raw,
+      sent,
+      /** One reply of the founder's `text`, with `steps` tool steps (each is one more model request). Returns this reply's requests. */
+      async reply(text, steps = 0) {
+        raw.push(user(text));
+        const mine = [];
+        for (let s = 0; s <= steps; s++) {
+          const e = req(sid, raw);
+          await lead.onContext(e);
+          sent.push(e);
+          mine.push(e);
+          if (s < steps) raw.push(...toolStep(s + 1));
+        }
+        raw.push(assistant(`answer to ${text}`));
+        return mine;
+      },
+    };
+  }
+  /** Prompt-cache property: everything a request shares with the one before it (all of the earlier request's messages) is byte-identical. */
+  function assertAppendOnly(sent) {
+    for (let i = 1; i < sent.length; i++) {
+      const prev = sent[i - 1].messages;
+      assert.equal(JSON.stringify(sent[i].messages.slice(0, prev.length)), JSON.stringify(prev), `request ${i + 1} changed a message request ${i} had already sent`);
+      assert.equal(JSON.stringify(sent[i].system), JSON.stringify(sent[0].system), `request ${i + 1}: the system prompt changed`);
+    }
+  }
+  const noteFor = (...blocks) => [BOX_NOTE_START, ...blocks, BOX_NOTE_END].join("\n\n");
+  const noteOn = (e, i) => (e.messages[i].content[0]?.text?.startsWith(BOX_NOTE_START) ? e.messages[i].content[0].text : null);
+
+  test("a project chat across three replies (one with tool steps, every box answer changing): no request changes a message an earlier request sent; each message keeps its own note", async () => {
+    const state = { notes: NOTE, work: WORK, topic: TOPIC };
+    const { lead } = box(state);
+    const c = conversation(lead, "ses_ao");
+    const [r1] = await c.reply("fix the addresses");
+    state.notes = ""; state.work = "Work already going in this project.\n- Dev · done"; state.topic = "This message has no topic yet.";
+    const r2 = await c.reply("and the quotes?", 2);
+    state.work = ""; state.topic = 'This message is in the topic "Quotes" (id t_8): in progress.';
+    const [r3] = await c.reply("ship it");
+    assertAppendOnly(c.sent);
+    assert.equal(noteOf(r1), noteFor(NOTE, WORK, TOPIC));
+    assert.equal(noteOf(r2[0]), noteFor("Work already going in this project.\n- Dev · done", "This message has no topic yet."));
+    assert.equal(noteOf(r3), noteFor('This message is in the topic "Quotes" (id t_8): in progress.'));
+    // the last request holds all three notes, each on its own message, exactly as it was first sent
+    assert.equal(noteOn(r3, 0), noteOf(r1));
+    assert.equal(noteOn(r3, 2), noteOf(r2[0]));
+    assert.equal(noteOn(r3, 8), noteOf(r3));
+    assert.equal(noteOf(r2[2]), noteOf(r2[0]), "the steps of a reply carry the same note");
+  });
+
+  test("a reply whose note is identical to the last note in the history adds none (and its own tool steps add none either); a changed state adds one again", async () => {
+    const state = { notes: "", work: WORK, topic: "" };
+    const { lead } = box(state);
+    const c = conversation(lead, "ses_id");
+    const [r1] = await c.reply("one");
+    const [r2, r2b] = await c.reply("two", 1);
+    assert.equal(noteOn(r2, 2), null, "same state as the note on message one: nothing repeated");
+    assert.equal(noteOn(r2b, 2), null);
+    assert.equal(noteOn(r2, 0), noteOf(r1), "the earlier note stays");
+    state.work = "Work already going in this project.\n- Dev · done";
+    const [r3] = await c.reply("three");
+    assert.equal(noteOn(r3, 6), noteFor(state.work), "a changed state is carried again");
+    state.work = WORK; // back to the first text: it differs from the LAST note in the history, so it is added
+    const [r4] = await c.reply("four");
+    assert.equal(noteOn(r4, 8), noteFor(WORK));
+    assertAppendOnly(c.sent);
+  });
+
+  test("an undo / edit that puts a different message at a position gets no stale note; the messages before it keep theirs", async () => {
+    const state = { notes: "", work: "", topic: TOPIC };
+    const { lead } = box(state);
+    const c = conversation(lead, "ses_undo");
+    const [r1] = await c.reply("one");
+    state.topic = "This message has no topic yet.";
+    await c.reply("two");
+    // the founder undoes message two and writes another one; the box has nothing to say now
+    state.topic = "";
+    c.raw.splice(2, c.raw.length - 2, user("two, edited"));
+    const e = req("ses_undo", c.raw);
+    await lead.onContext(e);
+    assert.equal(noteOn(e, 2), null, "the stale note of the old message two is not put on the new one");
+    assert.equal(noteOn(e, 0), noteOf(r1), "message one keeps its own note");
+    // and with something to say, the new message gets the CURRENT note, never the old one
+    c.raw.splice(2, 1, user("two, edited again"));
+    state.topic = 'This message is in the topic "Edits" (id t_9): new.';
+    const f = req("ses_undo", c.raw);
+    await lead.onContext(f);
+    assert.equal(noteOn(f, 2), noteFor(state.topic));
+  });
+
+  test("a compaction and a deletion forget the session's notes; another session keeps its own", async () => {
+    const state = { notes: "", work: "", topic: TOPIC };
+    const { lead } = box(state);
+    const a = conversation(lead, "ses_ca");
+    const b = conversation(lead, "ses_cb");
+    const [a1] = await a.reply("one");
+    const [b1] = await b.reply("one");
+    state.topic = "";
+    lead.onEvent({ type: "session.compacted", data: { sessionID: "ses_ca" } });
+    const afterCompaction = req("ses_ca", a.raw);
+    await lead.onContext(afterCompaction);
+    assert.equal(noteOn(afterCompaction, 0), null, "the compacted history carries none of the old notes");
+    const other = req("ses_cb", b.raw);
+    await lead.onContext(other);
+    assert.equal(noteOn(other, 0), noteOf(b1), "another session is untouched");
+    lead.onEvent({ type: "session.deleted", data: { sessionID: "ses_cb" } });
+    const afterDelete = req("ses_cb", b.raw);
+    await lead.onContext(afterDelete);
+    assert.equal(noteOn(afterDelete, 0), null);
+    assert.ok(a1);
+  });
+
+  test("the notes remembered for one chat are bounded: the oldest is dropped (one re-cache), the newest are kept", async () => {
+    const state = { notes: "", work: "", topic: "" };
+    const { lead } = leadWith(
+      { "GET /api/agents/lead-brief": () => ({ body: { text: LEAD } }), "GET /api/topics/lead/turn-context": () => ({ body: { text: state.topic } }) },
+      { topics: true },
+    );
+    const c = conversation(lead, "ses_cap");
+    let last;
+    for (let i = 0; i < MAX_NOTES_PER_SESSION + 5; i++) {
+      state.topic = `state ${i}`;
+      [last] = await c.reply(`m${i}`);
+    }
+    const carriers = last.messages.filter((m) => m.role === "user" && m.content[0]?.text?.startsWith?.(BOX_NOTE_START));
+    assert.equal(carriers.length, MAX_NOTES_PER_SESSION);
+    assert.equal(noteOn(last, 0), null, "the oldest note was dropped");
+    assert.equal(noteOn(last, last.messages.length - 1), noteFor(`state ${MAX_NOTES_PER_SESSION + 4}`), "the newest is there");
+  });
+
+  test("the marker says the note describes the state when that message arrived (it stays in later turns)", () => {
+    assert.match(BOX_NOTE_START, /when the founder's message below arrived/);
+    assert.match(BOX_NOTE_START, /not the founder's words/);
+    assert.doesNotMatch(BOX_NOTE_START, /for this reply/);
+  });
+
+  test("a led chat that is NOT a project's (tracker note + running work, no topic line) is append-only across replies too", async () => {
+    const state = { notes: NOTE, work: WORK };
+    let handed = false;
+    const { lead } = leadWith(
+      {
+        "GET /api/agents/lead-brief": () => ({ body: { text: LEAD } }),
+        "GET /api/tracker/notes": () => { const text = handed ? "" : state.notes; handed = true; return { body: { text } }; },
+        "GET /api/agents/running-work": () => ({ body: { text: state.work } }),
+        "GET /api/topics/lead/turn-context": () => ({ body: { text: "" } }), // outside a project chat the box says nothing
+      },
+      { notes: true, work: true, topics: true },
+    );
+    const c = conversation(lead, "ses_plain");
+    const [r1] = await c.reply("check the build");
+    const [r2, r2b] = await c.reply("and now?", 1);
+    const [r3] = await c.reply("thanks");
+    state.work = "Work already going in this project.\n- Dev · done";
+    const [r4] = await c.reply("one more");
+    assertAppendOnly(c.sent);
+    assert.equal(noteOf(r1), noteFor(NOTE, WORK));
+    assert.equal(noteOn(r2, 2), noteFor(WORK), "the tracker note was handed over once: this reply's state is the work alone, which differs from message one's note");
+    assert.equal(noteOn(r2b, 2), noteOn(r2, 2));
+    assert.equal(noteOn(r3, 6), null, "the same state as the note already in the history adds nothing");
+    assert.equal(noteOf(r4), noteFor(state.work));
+    assert.equal(noteOn(r4, 0), noteOf(r1));
+    assert.equal(noteOn(r4, 2), noteFor(WORK));
+    assert.equal(noteOn(r4, 6), null);
+    assert.ok(!JSON.stringify(r4.system).includes("Work already going"), "never in the system prompt");
+  });
+
+  test("a note is never added twice to a message, and a string message becomes the note part plus its own text", async () => {
+    const { lead } = box({ notes: NOTE, work: "", topic: "" });
+    const e = req("ses_s", [{ role: "user", content: "plain string" }]);
+    await lead.onContext(e);
+    await lead.onContext(e); // the very same request handled again (the reply's decision is reused)
+    assert.deepEqual(e.messages[0].content, [{ type: "text", text: [BOX_NOTE_START, NOTE, BOX_NOTE_END].join("\n\n") }, { type: "text", text: "plain string" }]);
+  });
+
+  test("nothing to say, nothing to put it on, or no brief: no part is added anywhere", async () => {
+    const empty = box({ notes: "", work: "", topic: "" });
+    const a = req("ses_e", [user("hi")]);
+    await empty.lead.onContext(a);
+    assert.deepEqual(a.messages, [user("hi")]);
+    const none = box({ notes: NOTE, work: WORK, topic: TOPIC });
+    const onlyResult = req("ses_o", [{ role: "user", content: [{ type: "tool-result", id: "t", output: "ok" }] }]); // no user message with text
+    await none.lead.onContext(onlyResult);
+    assert.ok(!JSON.stringify(onlyResult.messages).includes(BOX_NOTE_START));
+    // a chat the box says is not led: no brief, so no note and no ask
+    const unled = leadWith({ "GET /api/agents/lead-brief": () => ({ body: { text: "" } }), "GET /api/topics/lead/turn-context": () => ({ body: { text: TOPIC } }) }, { topics: true });
+    const u = req("ses_u", [user("hi")]);
+    await unled.lead.onContext(u);
+    assert.deepEqual(u.messages, [user("hi")]);
+    assert.equal(unled.srv.calls.filter((x) => x.path === "/api/topics/lead/turn-context").length, 0);
   });
 });
 
@@ -235,7 +517,7 @@ describe("R3: the blocks are decided once per reply", () => {
     ...routes,
   });
   const asks = (srv, path) => srv.calls.filter((c) => c.path === path).length;
-  const run = async (lead, e) => (await lead.onContext(e), texts(e.system));
+  const run = async (lead, e) => (await lead.onContext(e), carried(e));
 
   test("a brief fetch that fails at the first request is not added by a later request of the same reply; the next reply asks again", async () => {
     let up = false;
@@ -310,7 +592,7 @@ describe("R3: the blocks are decided once per reply", () => {
     assert.deepEqual(await run(lead, evr("ses_n", 2)), [IDENTITY.text, LEAD, NOTE, WORK], "a new reply asks again");
   });
 
-  test("a failed ask for notes / running work reuses the last text of the session byte-identical, for the whole reply", async () => {
+  test("a failed ask for notes / running work reuses the last text of the session byte-identical, for the whole reply (and, being identical to the note already in the history, adds nothing new)", async () => {
     let up = true;
     const { srv, lead } = leadWith(
       all({
@@ -322,8 +604,13 @@ describe("R3: the blocks are decided once per reply", () => {
     const first = await run(lead, evr("ses_k", 1));
     assert.deepEqual(first, [IDENTITY.text, LEAD, NOTE, WORK]);
     up = false;
-    assert.deepEqual(await run(lead, evr("ses_k", 2)), first);
-    assert.deepEqual(await run(lead, evr("ses_k", 2, 1)), first);
+    const second = evr("ses_k", 2);
+    const secondStep = evr("ses_k", 2, 1);
+    for (const e of [second, secondStep]) {
+      await lead.onContext(e);
+      assert.deepEqual(carried(e), [IDENTITY.text, LEAD], "the reused text is the one message 1 already carries: nothing is repeated, nothing is dropped");
+      assert.equal(e.messages[0].content[0].text, [BOX_NOTE_START, NOTE, WORK, BOX_NOTE_END].join("\n\n"), "message 1 keeps its note");
+    }
     assert.equal(asks(srv, "/api/tracker/notes"), 2);
     // a session that never had one gets none, and another session's text is never borrowed
     assert.deepEqual(await run(lead, evr("ses_other", 1)), [IDENTITY.text, LEAD]);
@@ -342,7 +629,7 @@ describe("R3: the blocks are decided once per reply", () => {
     const { srv, lead } = leadWith(all({ "GET /api/tracker/notes": () => sleep(10).then(() => ({ body: { text: NOTE } })) }), { notes: true, work: true });
     const [a, b] = [evr("ses_c", 1), evr("ses_c", 1)];
     await Promise.all([lead.onContext(a), lead.onContext(b)]);
-    assert.deepEqual(texts(a.system), texts(b.system));
+    assert.deepEqual(carried(a), carried(b));
     assert.equal(asks(srv, "/api/tracker/notes"), 1);
   });
 
@@ -362,8 +649,8 @@ describe("R3: the blocks are decided once per reply", () => {
     boom = false;
     const b = evr("ses_x", 1, 1);
     await lead.onContext(b);
-    assert.deepEqual(texts(a.system), [IDENTITY.text]);
-    assert.deepEqual(texts(b.system), texts(a.system));
+    assert.deepEqual(carried(a), [IDENTITY.text]);
+    assert.deepEqual(carried(b), carried(a));
     assert.deepEqual(await run(lead, evr("ses_x", 2)), [IDENTITY.text, LEAD, NOTE], "the next reply is decided afresh");
   });
 
@@ -703,17 +990,6 @@ describe("plugin entry: one composed context hook", () => {
     assert.equal(srv.calls.filter((c) => c.path === "/api/agents/lead-brief").length, 1);
   });
 });
-
-// a fake box: every fetch is recorded in the returned `calls` and answered with `status` and the JSON `body` ("throw" refuses the connection)
-function serveJson(status, body) {
-  const calls = [];
-  globalThis.fetch = async (url, init = {}) => {
-    calls.push({ method: init.method, path: new URL(String(url)).pathname, headers: { ...init.headers }, body: init.body ? JSON.parse(init.body) : undefined });
-    if (status === "throw") throw new Error("ECONNREFUSED");
-    return new Response(JSON.stringify(body), { status });
-  };
-  return calls;
-}
 
 describe("agent_handoff tool", () => {
   const tool = allTools.find((t) => t.name === "agent_handoff");

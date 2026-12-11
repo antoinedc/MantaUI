@@ -15,7 +15,7 @@ Spec and contract: `docs/specs/consolidated-work/` (`spec.md`, `phase-3-4-contra
   back-off. A guard written as `x = (async () => { … finally { x = null } })()` must start with `await null`, or a body that finishes synchronously leaves a stale promise.
 - **A card starts no model turn** (`CARD_POST_OPTIONS` in `outcome.mjs`: `resume: false` + `delivery: "steer"`; `queue` gives the card a reply of its own).
   **Manta's own Done** (`lead.done` → `finish({ callerSessionId })`, a tool call inside the chat's running turn) awaits the post before it returns, so the card lands in the
-  current turn: in the transcript before the turn ends and before Manta's closing text. Every other post (the quiet close, a retry after a failed in-turn post) is held while a turn
+  current turn: in the transcript before the turn ends and before Manta's closing text. It delivers only THIS topic's card and waits at most `IN_TURN_POST_LIMIT_MS` (8 s): on timeout Done still returns ok (the topic is already closed), the `inTurn` mark stays until the post really finishes (the sweep skips a card in flight), and a failed late post is retried by the sweep under the hold. Every other post (the quiet close, a retry after a failed in-turn post) is held while a turn
   runs (a card admitted into a running turn with no next step is answered when it ends) and OpenCode V2 shows it when the session next runs, just before the person's next message.
   Proof on the real binary: `scripts/opencode-v2/topic-outcome-card.e2e.mjs`.
 - **Membership is recorded BEFORE the post** (`beforeSend`, called from `opencode.mjs` `postPrompt`): with a `topicId` its failure is the send's failure.

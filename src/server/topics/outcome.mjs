@@ -29,12 +29,14 @@ const mintId = () => `msg_${randomUUID().replace(/-/g, "").slice(0, 26)}`;
  */
 export const CARD_POST_OPTIONS = Object.freeze({ delivery: "steer", resume: false });
 export const CARD_HOLD_MS = 30_000;
+export const IN_TURN_POST_LIMIT_MS = 8000; // how long Manta's Done waits for its card (opencode.mjs's own short calls use the same)
 const dayOf = (t) => new Date(t).toISOString().slice(0, 10);
 
 export function createOutcome({ core, d, links }) {
   const { live } = core;
   let pumping = null;
   const inTurn = new Set(); // `${topicId}:${kind}` of a post made from a tool call of the conversation's own running turn: it skips the hold
+  const flights = new Map(); // `${topicId}:${kind}` -> the delivery in progress
   let quietAt = -Infinity;
 
   async function askedOf(topic) {
@@ -86,18 +88,49 @@ export function createOutcome({ core, d, links }) {
     live.beginPost({ topicId: topic.id, kind: "outcome", messageId: mintId(), at });
     const thread = live.threads().find((t) => t.key === topic.threadKey);
     if (callerSessionId && thread && core.effectiveLive(thread) === callerSessionId) {
-      const key = `${topic.id}:outcome`;
-      inTurn.add(key);
-      try {
-        while (pumping) await pumping; // never two deliveries at once
-        await pump(); // a failure is logged by deliver and retried by the sweep (held while a turn runs): the topic is closed either way
-      } finally {
-        inTurn.delete(key);
-      }
+      await postInTurn(topic.id, d.inTurnPostLimitMs ?? IN_TURN_POST_LIMIT_MS);
     } else {
       void pump(); // one attempt now; a failure is retried by the sweep (nobody waits for the card)
     }
     return { ok: true };
+  }
+
+  /**
+   * Deliver THIS topic's card from the tool call, waiting at most `limitMs`: the topic is already closed in the store, so a slow or wedged answer from
+   * OpenCode must not hold the person's turn. The `inTurn` mark stays until the post has really finished (so a post past the hold check ends normally
+   * even after we stop waiting); a failed post is left pending and the sweep retries it under the hold. Other topics' cards are not touched.
+   */
+  async function postInTurn(topicId, limitMs) {
+    const key = `${topicId}:outcome`;
+    inTurn.add(key);
+    const delivery = (async () => {
+      await null; // the mark is set and the promise is returned before this body can finish
+      try {
+        for (let f; (f = flights.get(key)); ) await f; // the sweep is already delivering this card: let it end first
+        const p = live.post(topicId, "outcome");
+        if (p?.state === "pending") await flight(key, p); // a failure is logged by deliver and retried by the sweep: the topic is closed either way
+      } catch (e) {
+        core.warnOnce("outcome:in-turn", "[topics] the outcome card couldn't be delivered from the tool call:", e?.message ?? e);
+      } finally {
+        inTurn.delete(key);
+      }
+    })();
+    let timer;
+    const limit = new Promise((resolve) => {
+      timer = setTimeout(resolve, limitMs); // cleared below, so it never outlives the call
+    });
+    try {
+      await Promise.race([delivery, limit]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** One delivery per card at a time: the sweep and the tool call share this, so a card is never sent by both at once. */
+  function flight(key, p) {
+    const f = deliver(p).finally(() => flights.delete(key)); // deliver never returns synchronously, so the entry is set before this runs
+    flights.set(key, f);
+    return f;
   }
 
   async function deliver(p) {
@@ -140,7 +173,11 @@ export function createOutcome({ core, d, links }) {
     pumping = (async () => {
       await null; // the guard below is set before this body can finish
       try {
-        for (const p of live.duePosts(core.now(), 10)) await deliver(p);
+        for (const p of live.duePosts(core.now(), 10)) {
+          const key = `${p.topic_id}:${p.kind}`;
+          if (inTurn.has(key) || flights.has(key)) continue; // the tool call is delivering this card
+          await flight(key, p);
+        }
       } catch (e) {
         core.warnOnce(`outcome:pump:${e?.message}`, "[topics] outcome cards couldn't be delivered:", e?.message ?? e);
       } finally {

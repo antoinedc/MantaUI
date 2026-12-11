@@ -60,6 +60,7 @@ export function makeLive(spec = {}) {
     commandOf: (id) => spec.commands?.[id] ?? null,
     coverageStart: () => spec.coverageStart ?? null,
     postSynthetic: async (sid, body) => {
+      if (state.postGate) await state.postGate; // a test holds the answer
       if (state.postFails === "gone") throw Object.assign(new Error("gone"), { status: 404 });
       if (state.postFails > 0) {
         state.postFails--;
