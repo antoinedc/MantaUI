@@ -116,3 +116,11 @@ test("at most ten jobs are placed per pass (the rest wait for the next)", async 
     assert.equal(await w.engine.floorSweep(), 3);
   });
 });
+
+test("a pass made before any project chat exists finds nothing, and the next pass (after one exists) still runs", async () => {
+  await run({ thread: false, jobs: [job("j1")], history: humans(["m_ask", NOW - 2 * HOUR, "go"]) }, async (w) => {
+    assert.equal(await w.engine.floorSweep(), 0);
+    w.live.createThread({ project: "envie", key: "ses_chat", liveSessionId: "ses_chat", createdBy: "migration" });
+    assert.equal(await w.engine.floorSweep(), 1, "the earlier pass left no stale guard behind");
+  });
+});
