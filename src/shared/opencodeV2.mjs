@@ -457,7 +457,8 @@ function mapTopicOutcome(m, { sessionID }) {
   const manta = m.metadata?.manta;
   if (manta?.kind !== "topic-outcome" || typeof manta.topicId !== "string" || !manta.topicId) return null;
   return {
-    info: { id: m.id, sessionID, role: "assistant", time: { created: m.time?.created, completed: m.time?.created } },
+    // `background: true` like a background result: a card posted days later must not stretch the previous turn's span ("Reflected for …")
+    info: { id: m.id, sessionID, role: "assistant", time: { created: m.time?.created, completed: m.time?.created }, background: true },
     parts: [{ id: `${m.id}:topic`, messageID: m.id, sessionID, type: "topic-outcome", topicId: manta.topicId }],
   };
 }
