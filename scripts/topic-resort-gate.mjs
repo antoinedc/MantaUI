@@ -133,10 +133,11 @@ async function resort({ w, engine }) {
   const preApply = sqliteCopyIntoScratch(store.path, w.scratch, "pre-apply.sqlite");
   const callsBeforeApply = w.modelCalls.n;
   const applied = await engine.applyLatest();
+  const handoffAfterApply = handoffRows(store).hash; // what the re-apply itself did to the hand-off topics (the sweep below may rename a placeholder)
   // the box's own next sweep: it places new work and renames a hand-off topic that still carries a placeholder title (no model call, nothing posted)
   await engine.floorSweep();
   const after = await activeTopics(engine);
-  return { v1, input, inputRows, inputTopic, before, report: planned.report, applied, after, preApply, planMs: Date.now() - t0, callsDuringApply: w.modelCalls.n - callsBeforeApply, posts: engine.counters.posts };
+  return { v1, input, inputRows, inputTopic, handoffAfterApply, before, report: planned.report, applied, after, preApply, planMs: Date.now() - t0, callsDuringApply: w.modelCalls.n - callsBeforeApply, posts: engine.counters.posts };
 }
 
 function handoffRows(store) {
@@ -210,12 +211,13 @@ function liveMarks(r, w, marks, { expectOver }) {
   // mantaui
   for (const re of [/Simplifying agent interaction/i, /Manta help section/i]) {
     const p = plans.find((x) => re.test(x.title) && nameOf(x.project ?? "") === "mantaui");
-    marks.check(!!p && p.topics === 1 && p.kinds[0] === "whole", `mantaui: "${p?.title ?? re}" is one topic`, p ? `${p.topics} topic(s) ${p.kinds.join("/")}, ${p.people} messages` : "not found");
+    if (p && (p.people ?? 0) > 10) marks.check(p.modelUsed && p.topics >= 1, `mantaui: "${p.title}" has more than 10 founder messages today, so the AI sorts it (the brief counted 9)`, `${p.topics} topic(s), ${p.people} messages`);
+    else marks.check(!!p && p.topics === 1 && p.kinds[0] === "whole", `mantaui: "${p?.title ?? re}" is one topic`, p ? `${p.topics} topic(s) ${p.kinds.join("/")}, ${p.people} messages` : "not found");
   }
   const longer = plans.filter((p) => nameOf(p.project ?? "") === "mantaui" && (p.people ?? 0) > 10 && p.disposition === "sorted");
   marks.check(longer.length > 0 && longer.every((p) => p.modelUsed), "mantaui: the longer chats are AI-sorted", longer.map((p) => `${p.title} (${p.people}: ${p.modelUsed ? "AI" : "no AI"})`).join("; "));
   // box-wide
-  marks.check(handoffRows(store).hash === r.inputRows.handoff.hash, `box-wide: the ${r.inputRows.handoff.ids.length} hand-off topics, their membership rows and job links are unchanged`);
+  marks.check(r.handoffAfterApply === r.inputRows.handoff.hash, `box-wide: the ${r.inputRows.handoff.ids.length} hand-off topics, their membership rows and job links are unchanged`);
   marks.check(sha(store.query("SELECT * FROM project_thread ORDER BY key")) === r.inputRows.threads, `box-wide: all ${store.query("SELECT count(*) AS n FROM project_thread")[0].n} project_thread rows unchanged`);
   marks.check(w.store.path.startsWith(w.scratch), "no write outside the scratch folder: the store the run wrote is in it", w.store.path);
   return plans;

@@ -258,6 +258,7 @@ export async function buildCorpusWorld(args) {
     const store = createTopicStore({ path: storePath, now });
     // The box's project registry also knows a folder by its git remote (another checkout of the same repository); that is not on disk as a path. For a folder the
     // first sorting already placed, the answer the box recorded then is the registry's answer: used when the path lookup finds nothing.
+    const containerSet = containerSlugs(Object.values(registry?.projects ?? {}));
     const recorded = new Map();
     if (args.resort) for (const u of store.unitsOfRun(store.appliedRun()?.runId ?? "")) if (u.plan?.kind === "chat" && u.plan.project && u.plan.directory) recorded.set(u.plan.directory, u.plan.project);
     const modelCalls = { n: 0 };
@@ -308,8 +309,12 @@ export async function buildCorpusWorld(args) {
       originOf: (id) => origins.getRecord(id),
       commandOf: (id) => commandOrigins.get(id),
       coverageStart: () => origins.userSessions().since,
-      projectOf: async (directory) => lookup(directory) ?? recorded.get(directory) ?? null,
-      containers: async () => containerSlugs(Object.values(registry?.projects ?? {})),
+      // the path lookup answers a folder inside a workspace root with that ROOT (a container, which is no project): the recorded answer is better then
+      projectOf: async (directory) => {
+        const found = lookup(directory);
+        return found && !containerSet.has(found) ? found : recorded.get(directory) ?? found ?? null;
+      },
+      containers: async () => containerSet,
       homes: async () => homes,
       live: () => ({ running: new Set(), asks: new Map() }),
       model,
