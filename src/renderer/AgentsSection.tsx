@@ -31,10 +31,22 @@ import { ROW_SELECTED, SessionDot, SessionRow, type SessionStatus } from "./Sess
 import type { WindowStatusUI } from "./store";
 import { Tag } from "./Tag";
 
-const ROW_CLASS =
+export const ROW_CLASS =
   "group relative z-[1] flex w-full items-center gap-2 rounded-md min-h-[var(--row-h)] px-[var(--row-px)] py-[var(--row-py)] text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1";
 
-function AgentRow({ agent, selected, onOpen }: { agent: AgentInfo; selected: boolean; onOpen: () => void }) {
+/** Manta's one conversation (live feedback, phase 3), carried on the agents' workspace entry: the lead's row opens it, wears its dot, and lists no conversations. */
+export type MantaConversationRow = {
+  /** The conversation's own dot (the box decides it). */
+  dot: { variant: SessionStatus; title: string };
+  /** The conversation's window is the one on screen. */
+  selected: boolean;
+  /** The box is making its window: the row ignores presses until it answers. */
+  opening: boolean;
+  /** Open the conversation. Reports its own failure. */
+  onOpen: () => void;
+};
+
+function AgentRow({ agent, selected, onOpen, conversation }: { agent: AgentInfo; selected: boolean; onOpen: () => void; conversation?: MantaConversationRow }) {
   const invalid = !!agent.error;
   const isLead = agent.role === "lead" && !invalid;
   const isArchitect = agent.role === "architect" && !invalid;
@@ -42,7 +54,9 @@ function AgentRow({ agent, selected, onOpen }: { agent: AgentInfo; selected: boo
   const showNotice = !!agent.notice;
   const title = invalid
     ? `${agent.name || agent.slug}: ${agent.error}`
-    : isArchitect
+    : conversation
+      ? `${agent.description || agent.name} · opens the conversation`
+      : isArchitect
       ? `${agent.description || agent.name} Ask Manta to build or improve an agent; the Architect does it as a task.`
       : agent.description || agent.name;
   return (
@@ -53,6 +67,7 @@ function AgentRow({ agent, selected, onOpen }: { agent: AgentInfo; selected: boo
         data-testid="agent-row"
         data-slug={agent.slug}
         onClick={onOpen}
+        disabled={conversation?.opening}
         aria-current={selected ? "page" : undefined}
         aria-describedby={showNotice ? noticeId : undefined}
         title={title}
@@ -77,6 +92,7 @@ function AgentRow({ agent, selected, onOpen }: { agent: AgentInfo; selected: boo
           </Tag>
         )}
         {invalid && <span className="shrink-0 text-micro text-danger">invalid</span>}
+        {conversation && <SessionDot status={conversation.dot.variant} title={conversation.dot.title} />}
       </button>
       {showNotice && (
         <p id={noticeId} data-testid="agent-notice" className="m-0 px-[var(--row-px)] pb-1 text-micro text-text-faint">
@@ -325,6 +341,7 @@ export function AgentsSection({
   fleetCount,
   onOpenView,
   conversations,
+  mantaConversation,
 }: {
   /** The agent page showing now (selected-row state). */
   view: AgentsView;
@@ -335,6 +352,8 @@ export function AgentsSection({
   onOpenView: (v: AgentsView) => void;
   /** The lead's conversations (see SidebarConversations); absent (an older box that can't list them) → the lead's row opens its profile. */
   conversations?: SidebarConversations;
+  /** Manta's one conversation, when the box sent it: the lead's row opens it and no conversation list, "All N conversations" or "New conversation" is drawn for it. */
+  mantaConversation?: MantaConversationRow;
 }) {
   const { agents } = usePackageAgents();
   // Which agents' lists are open. The agent whose conversation is showing opens by itself (and stays open until the user closes it).
@@ -385,7 +404,15 @@ export function AgentsSection({
       </div>
       <div className="space-y-px">
         {ordered.map((a) =>
-          conversations && a === lead ? (
+          mantaConversation && a === lead ? (
+            <AgentRow
+              key={a.slug}
+              agent={a}
+              selected={mantaConversation.selected || (view?.page === "profile" && view.slug === a.slug)}
+              onOpen={mantaConversation.onOpen}
+              conversation={mantaConversation}
+            />
+          ) : conversations && a === lead ? (
             <AgentWithConversations
               key={a.slug}
               agent={a}

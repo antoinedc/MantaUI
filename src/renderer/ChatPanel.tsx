@@ -118,6 +118,7 @@ import { ConvertToRoutineModal, followupFromJob } from "./ConvertToRoutineModal"
 import { Modal } from "./Modal";
 import { ConnectGithubPanel } from "./ConnectGithub";
 import { buildVoiceNoteMap, concatUserMessageText, uncertainChatSendCopy } from "./chatUtils";
+import { FOCUS_COMPOSER_EVENT, type FocusComposerDetail } from "./composerFocus";
 import { useBoxCapability } from "./hooks/useBoxCapabilities";
 import { UPDATE_BOX_NOTE_TEXT } from "./components/UpdateBoxNote";
 import type { RowLocation } from "./toolActivity";
@@ -1509,6 +1510,23 @@ export function ChatPanel({
     window.addEventListener("manta-forge-comment", onForgeComment);
     return () => window.removeEventListener("manta-forge-comment", onForgeComment);
   }, [sessionId, setInput]);
+
+  // Sidebar → composer: ⌘T on a workspace that has one conversation opens it and asks for the cursor in its message box (live feedback, phase 3).
+  // The activation focus below does not fire for a panel that is already the active one; this does.
+  useEffect(() => {
+    let raf = 0;
+    const onFocusComposer = (e: Event) => {
+      if ((e as CustomEvent<FocusComposerDetail>).detail?.sessionId !== sessionId) return;
+      cancelAnimationFrame(raf);
+      // after the active-panel flip has committed (focusing a hidden element is a no-op)
+      raf = requestAnimationFrame(() => inputRef.current?.focus());
+    };
+    window.addEventListener(FOCUS_COMPOSER_EVENT, onFocusComposer);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener(FOCUS_COMPOSER_EVENT, onFocusComposer);
+    };
+  }, [sessionId]);
 
   // (manta-open-schedules / -secrets / -webhooks mobile bridges moved to
   // useSessionResources.)
