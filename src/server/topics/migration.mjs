@@ -18,7 +18,7 @@ export { PLANNER_VERSION };
 export const SCOPE_WINDOW_MS = 90 * 24 * 3600_000;
 /** A new full run at most this often, unless the planner version changed. */
 export const REPLAN_EVERY_MS = 24 * 3600_000;
-/** A conversation that is waiting for the model (or whose messages could not be read) is tried again at most this often, one per tick. */
+/** A conversation that is waiting for the model is tried again at most this often, one per tick. */
 export const WAITING_RETRY_MS = 30 * 60_000;
 /** After boot the first plan waits this long (not during startup). */
 export const FIRST_PLAN_DELAY_MS = 2 * 60_000;
