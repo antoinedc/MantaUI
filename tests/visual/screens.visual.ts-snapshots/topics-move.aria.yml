@@ -1,0 +1,73 @@
+- complementary:
+  - heading "Workspace" [level=2]
+  - button "Hide sidebar"
+  - button "Search sessions"
+  - tree "Sessions":
+    - button "Open Routines": Routines 1 3
+    - button "New workspace Ctrl+N"
+    - treeitem "envie Close project" [expanded]:
+      - text: ""
+      - button "Close project"
+    - treeitem "Envie Pin" [selected]:
+      - text: ""
+      - button "Pin"
+    - button "New session Ctrl+T"
+    - treeitem "ronda Close project" [expanded]:
+      - text: ""
+      - button "Close project"
+    - treeitem "ronda Pin":
+      - text: ""
+      - button "Pin"
+    - button "New session Ctrl+T"
+  - button "Settings…"
+- main:
+  - text: envie / Envie feat/orders-csv-export
+  - button "Show file explorer"
+  - button "All topics 7"
+  - button "Show artifacts"
+  - button "Session actions"
+  - text: put the restaurant menus into the app, read them from the PDFs
+  - button "More for this message" [expanded]
+  - menu "Move to topic":
+    - 'menuitem "Map filters: which provider should power the search?"'
+    - menuitem "App Store release for 2.4"
+    - menuitem "Quote addresses on two lines"
+    - menuitem "How Envie could earn money from restaurants"
+    - menuitem "No topic (plain chat)"
+  - text: "/Started a topic: Read menus from PDFs\\. Dev is building the reader; I'll report when it's done\\. Pondered for \\d+[hmsp]+ Read menus from PDFs Done · took 1 day Done 6 Nov/"
+  - group: Agent work · 1
+  - text: Read menus from PDFs Done · took 1 day
+  - paragraph: "Asked: “put the restaurant menus into the app, read them from the PDFs”"
+  - paragraph: /Menus are read when a PDF is uploaded; \d+ of \d+ sample menus read cleanly\. The odd one needs a manual fix\./
+  - paragraph: 5 Nov → 6 Nov
+  - 'button /PR #\d+/'
+  - button "From the report · docs/menu-reader.md"
+  - separator /Since you were here · Thu \d+:\d+/
+  - text: addresses get cut off on quotes, put them on two lines
+  - button "More for this message"
+  - text: /Done in a branch; Dev is finishing the PDF template\. I'll keep it as a topic\. Reflected for \d+[hmsp]+ Quote addresses on two lines Dev · working on it/
+  - group: Agent work · 2
+  - text: which map provider do we use on iOS right now?
+  - button "More for this message"
+  - text: /Apple Maps on iOS, Google on the web\. Considered for \d+[hmsp]+ Looks related to Quote addresses on two lines/
+  - button "Move it there"
+  - text: submit 2.4 to the App Store and keep an eye on the review
+  - button "More for this message"
+  - button "Jump to latest"
+  - group "Topics":
+    - 'button "Map filters: which provider should power the search?"'
+    - button "App Store release for 2.4"
+    - button "Quote addresses on two lines"
+    - button "How Envie could earn money from restaurants"
+  - status
+  - textbox "Reply, or describe the next task…"
+  - button "Opus 4.7"
+  - button "High"
+  - button "Fast mode" [disabled]
+  - button "Attach files"
+  - button "schedules"
+  - button "secrets"
+  - button "webhooks"
+  - button "Permissions on — click to bypass"
+  - 'button "Handoff: suggest"'
+- complementary "Artifacts"

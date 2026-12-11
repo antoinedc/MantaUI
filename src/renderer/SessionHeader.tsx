@@ -98,6 +98,7 @@ export function SessionHeader({
   availableLaunchers,
   artifactsOpen,
   onToggleArtifacts,
+  allTopics,
   hiddenStatusItems,
   pr,
   checks,
@@ -165,6 +166,8 @@ export function SessionHeader({
   // harnesses / non-desktop callers that don't own the panel omit them.
   artifactsOpen?: boolean;
   onToggleArtifacts?: () => void;
+  // The project chat's "All topics" button (consolidated work, phase 3): present only when something is not shown by the chips.
+  allTopics?: { count: number; open: boolean; onToggle: () => void };
   // BET-782: ids of registry items the user has permanently hidden (see
   // AppConfig.hiddenStatusItems). An id in this list is never rendered, in the
   // bar or the overflow. Optional so the prop doesn't break callers that
@@ -258,7 +261,7 @@ export function SessionHeader({
   // Explorer with no owning window is not rendered.
   const rightPanel = useShownRightPanel(sessionId ?? null);
   const panelOwnsRightEdge =
-    !!artifactsToggle && !routineChrome && (rightPanel === "artifacts" || (rightPanel === "explorer" && hasOwnerWindow));
+    !!artifactsToggle && !routineChrome && (rightPanel === "artifacts" || rightPanel === "topics" || (rightPanel === "explorer" && hasOwnerWindow));
   // The Explorer's Expanded mode folds this header away; its top bar then
   // carries the sidebar restore button instead, so exactly one copy shows.
   const explorerExpanded = useExplorerExpanded(sessionId ?? null) && hasOwnerWindow;
@@ -408,6 +411,24 @@ export function SessionHeader({
           hook="manta-explorer-toggle"
           onClick={() => toggleExplorer(sessionId)}
         />
+      ),
+    });
+  }
+  if (allTopics) {
+    registry.push({
+      id: "all-topics",
+      priority: 82,
+      render: () => (
+        <button
+          type="button"
+          data-testid="all-topics-button"
+          aria-expanded={allTopics.open}
+          onClick={allTopics.onToggle}
+          title={allTopics.open ? "Hide all topics" : "Show all topics"}
+          className="inline-flex h-7 items-center gap-2 rounded-sm border border-transparent bg-transparent px-2 text-label font-medium text-text-muted outline-none hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent aria-expanded:bg-bg-elev aria-expanded:text-text"
+        >
+          All topics<span className="ml-1 tabular-nums text-text-quiet">{allTopics.count}</span>
+        </button>
       ),
     });
   }
