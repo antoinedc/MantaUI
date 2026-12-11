@@ -78,7 +78,7 @@ const BASE_PROPS = {
 
 describe("Sidebar — one row per workspace (live feedback, phase 3)", () => {
   let h: Harness | null = null;
-  let newSession: ReturnType<typeof vi.fn>;
+  let newSession: ReturnType<typeof vi.fn<(projectName: string) => void>>;
   const ref = createRef<SidebarHandle>();
   afterEach(() => {
     h?.unmount();
@@ -108,7 +108,7 @@ describe("Sidebar — one row per workspace (live feedback, phase 3)", () => {
 
   beforeEach(() => {
     localStorage.clear();
-    newSession = vi.fn();
+    newSession = vi.fn<(projectName: string) => void>();
     installMockApi({ apiVersion: () => Promise.resolve({ capabilities: ["sessions-close-1"] } as never) });
   });
 

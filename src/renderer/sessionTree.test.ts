@@ -370,7 +370,7 @@ describe("workspace conversation (live feedback, phase 3)", () => {
   const none = () => false;
   const conv = (over: Partial<NonNullable<Project["conversation"]>> = {}): NonNullable<Project["conversation"]> => ({ sessionId: "ses_c", windowIndex: 0, kind: "project", dot: "idle", ...over });
   // 0: the conversation (chat), 1: an old chat that became a topic's history, 2: a terminal, 3: another plain chat; a job and a subagent beneath the conversation
-  const ws = (c: Project["conversation"] = conv()): Project => {
+  const ws = (c: Project["conversation"] | null = conv()): Project => {
     const tree = [
       node({ key: "ses_c", sessionId: "ses_c", windowIndex: 0, role: "chat", projectChat: true, children: [vn("ses_job", [node({ key: "ses_sub", sessionId: "ses_sub", kind: "virtual", role: "subagent", live: true })])] }),
       node({ key: "ses_old", sessionId: "ses_old", windowIndex: 1, role: "topicSource" }),
