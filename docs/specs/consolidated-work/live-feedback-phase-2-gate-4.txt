@@ -1,20 +1,20 @@
-Live feedback, one-time re-sort: gate run 4. Code at 6dc7e07f. Made by scripts/topic-resort-gate.mjs on copies of this box's stores.
+Live feedback, one-time re-sort: gate run 4. Code at 686c6984. Made by scripts/topic-resort-gate.mjs on copies of this box's stores.
 
 # Run 4 — touched topics survive the re-sort
 
 Conditions: run 1's plan, copied before its re-apply. In the Envie conversation "UI mockups for v1" (111 sorted topics): a chip-send into "Add Google Geocoding API tool for address-to-place matching", a move of one message from "Show UI mockups for v1" into "Research map-based interface design and deliver high-fidelity mockup proposals…", a Manta Done on "Evaluate typesafe.ai API for restaurant extraction", a job the box linked to "Reel deduplication and account tracking on share", a quiet close of "Create dedicated agent role for architectural spec review".
 
 ## Marks
-- PASS  the re-apply of the touched copy applied every unit — 1386 units, 0 failed
+- PASS  the re-apply of the touched copy applied every unit — 1396 units, 0 failed
 - PASS  a chip-send into a sorted Envie topic: the topic "Add Google Geocoding API tool for address-to-place matching" is kept with its messages — 3 message row(s)
 - PASS  a move out of one (the topic it left): the topic "Show UI mockups for v1" is kept with its messages — 7 message row(s)
 - PASS  a move into one: the topic "Research map-based interface design and deliver high-fidelity mockup proposals…" is kept with its messages — 6 message row(s)
 - PASS  a Manta Done: the topic "Evaluate typesafe.ai API for restaurant extraction" is kept with its messages — 3 message row(s)
 - PASS  the chip-sent message is still in its topic
-- PASS  the quiet-closed topic was replaced by the new run's (a quiet close is the box's, not a deliberate act) — its id is now a topic of the new run: "CTO-style architectural spec review agent role"
-- PASS  the job link the box made is in "Place deduplication and database schema: one restaurant per record" (new), the new topic holding its first message — it points to "Place deduplication and database schema: one restaurant per record" (new)
-- PASS  replaced topic ids redirect — 156 id(s) recorded
-- PASS  the replaced quiet-closed topic's id leads to "CTO-style architectural spec review agent role" (new), the new topic holding its first message — it leads to "CTO-style architectural spec review agent role" (new) (the new run's topic has the same id)
+- PASS  the quiet-closed topic was replaced by the new run's (a quiet close is the box's, not a deliberate act) — Create dedicated agent role for architectural spec review
+- PASS  the job link the box made is in "Place deduplication: one restaurant per pin, database enforcement" (new), the new topic holding its first message — it points to "Place deduplication: one restaurant per pin, database enforcement" (new)
+- PASS  replaced topic ids redirect — 154 id(s) recorded
+- PASS  the replaced quiet-closed topic's id leads to "Place deduplication: one restaurant per pin, database enforcement" (new), the latest-started topic before it — it leads to "Place deduplication: one restaurant per pin, database enforcement" (new)
 - note  the kept topics keep the titles they had (4 of them from a request record, from the first sorting); the new topics have none
 - note  moved msg_664b23b4405f4899b26dc4d54724ed88
 

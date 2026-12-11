@@ -1,4 +1,4 @@
-Live feedback, one-time re-sort: gate run 5. Code at 6dc7e07f. Made by scripts/topic-resort-gate.mjs on copies of this box's stores.
+Live feedback, one-time re-sort: gate run 5. Code at 686c6984. Made by scripts/topic-resort-gate.mjs on copies of this box's stores.
 
 # Run 5 — twice, a crash in the middle, and the undo
 
@@ -8,10 +8,10 @@ Conditions: run 1's store after its re-apply; a copy of its plan taken just befo
 - PASS  a second pass makes 0 model calls — 0
 - PASS  a second pass changes 0 rows
 - PASS  no unit is applied again and no new run is made — applied 0; planner: {"skipped":"not due"}
-- PASS  the kill left the re-sort half applied — 5 of 1386 units were applied when it died
-- PASS  the resume applied the rest with no model call — 1381 more unit(s)
+- PASS  the kill left the re-sort half applied — 5 of 1396 units were applied when it died
+- PASS  the resume applied the rest with no model call — 1391 more unit(s)
 - PASS  after the resume every table equals the uninterrupted re-sort's
-- PASS  undo of the re-sort ran — {"topic":266,"project_thread":0,"restored":5225}
+- PASS  undo of the re-sort ran — {"topic":262,"project_thread":0,"restored":5225}
 - PASS  after the undo every table has the input's row count and content hash (live rows included)
 
 Result: ALL MARKS PASS
