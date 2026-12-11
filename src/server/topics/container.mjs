@@ -1,4 +1,4 @@
-// container.mjs — a registered folder that holds other registered projects is a WORKSPACE ROOT, not a project (consolidated work, phase 3a).
+// container.mjs — a registered folder that holds other registered projects is a WORKSPACE ROOT, not a project (consolidated work, stage 3a).
 // `/home/dev/projects` may be registered as a project of its own (a plain folder, `path:` id) while every real project lives inside it. Its chats are
 // "outside any project": they stay ordinary rows, are never planned into topics and never get a project chat. One rule, used by the planner (a
 // folder's project, a job's or request's project) and by the first-send rule, so the two can never disagree.
