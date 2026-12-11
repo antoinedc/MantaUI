@@ -15,6 +15,18 @@ const WHERE_MAX = 600;
 const clip = (s, n) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, n);
 const firstParagraph = (t) => clip(String(t ?? "").split(/\n\s*\n/)[0], WHERE_MAX);
 const mintId = () => `msg_${randomUUID().replace(/-/g, "").slice(0, 26)}`;
+/**
+ * How a card is posted: `resume: false` (OpenCode V2's "no reply"; its prompt API has no `noReply`) admits the card to the conversation WITHOUT
+ * starting a model turn, and `delivery: "steer"` makes it part of the next run's own input. Without them the model gets "Topic done: …" as input of
+ * a turn of its own and writes an extra reply after the card. Measured on the pinned 2.0.30 (scripts/opencode-v2/topic-outcome-card.e2e.mjs):
+ *  - admitted with `resume: false` the card waits in the session's inbox and is delivered, before the model call, by the next run (the person's next
+ *    message): it shows in the transcript just before that message and costs no call of its own;
+ *  - `delivery: "queue"` is NOT that: the queued card is delivered after the run that follows and gets a reply of its own;
+ *  - a card admitted while a turn runs is delivered when that turn ends and starts another call whatever `resume` says, so `deliver` holds it
+ *    until the conversation is idle (`CARD_HOLD_MS`).
+ */
+export const CARD_POST_OPTIONS = Object.freeze({ delivery: "steer", resume: false });
+export const CARD_HOLD_MS = 30_000;
 const dayOf = (t) => new Date(t).toISOString().slice(0, 10);
 
 export function createOutcome({ core, d, links }) {
@@ -78,13 +90,18 @@ export function createOutcome({ core, d, links }) {
       return;
     }
     const target = core.effectiveLive(thread);
+    if (d.liveFacts?.().running?.has(target)) {
+      // a turn is running: held, not failed (no attempt used); the sweep tries again
+      live.settlePost({ topicId: p.topic_id, kind: p.kind, state: "pending", attempts: p.attempts, nextAt: core.now() + CARD_HOLD_MS });
+      return;
+    }
     try {
       await d.postSynthetic(target, {
         id: p.message_id,
         text: `Topic done: ${topic.title}`,
         description: topic.title,
         metadata: { source: "manta", manta: { kind: "topic-outcome", topicId: topic.id } },
-        delivery: "queue",
+        ...CARD_POST_OPTIONS,
       });
       live.settlePost({ topicId: p.topic_id, kind: p.kind, state: "posted", attempts: p.attempts + 1 });
     } catch (e) {

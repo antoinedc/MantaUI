@@ -13,5 +13,8 @@ Spec and contract: `docs/specs/consolidated-work/` (`spec.md`, `phase-3-4-contra
 - **Heavy reads go through `dbTasks.topicHistory`** (bounded, in the db worker). The migration's apply makes no model call and writes nothing outside this store.
 - **Exactly-once posts.** An outcome card's message id is minted and stored (`topic_post`) before anything is sent; the send carries it; the sweep retries with
   back-off. A guard written as `x = (async () => { … finally { x = null } })()` must start with `await null`, or a body that finishes synchronously leaves a stale promise.
+- **A card starts no model turn** (`CARD_POST_OPTIONS` in `outcome.mjs`: `resume: false` + `delivery: "steer"`; `queue` gives the card a reply of its own, and a card admitted while a turn runs
+  is answered when that turn ends, so `deliver` holds it until the conversation is idle). OpenCode V2 shows an admitted card in the transcript only when the session next runs, just before the
+  person's next message. Proof on the real binary: `scripts/opencode-v2/topic-outcome-card.e2e.mjs`.
 - **Membership is recorded BEFORE the post** (`beforeSend`, called from `opencode.mjs` `postPrompt`): with a `topicId` its failure is the send's failure.
 - Tests build a world with `liveKit.mjs` (scratch store, fixed clock, recorded side effects); the plan side uses `testKit.mjs`.

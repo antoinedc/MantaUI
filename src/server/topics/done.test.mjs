@@ -56,7 +56,8 @@ test("done writes the outcome (asked = the first human quote), sets the done mar
     assert.equal(w.rec.posts.length, 1);
     const { sid, body } = w.rec.posts[0];
     assert.equal(sid, "ses_next", "posted to the live session of the chat");
-    assert.equal(body.delivery, "queue");
+    assert.equal(body.resume, false, "the card starts no model turn");
+    assert.equal(body.delivery, "steer", "and is part of the next run's input, not a queued turn of its own");
     assert.deepEqual(body.metadata, { source: "manta", manta: { kind: "topic-outcome", topicId: "t_a" } });
     assert.match(body.id, /^msg_/);
     assert.equal(w.live.post("t_a", "outcome").state, "posted");
@@ -67,6 +68,30 @@ test("done writes the outcome (asked = the first human quote), sets the done mar
     assert.equal(s.status, "done");
     assert.equal(s.outcome.messageId, body.id);
     assert.deepEqual(s.outcome.links.map((l) => l.url), ["https://github.com/o/r/pull/9"]);
+  });
+});
+
+test("a card is held while the conversation's turn runs (a card admitted into a running turn starts another model call) and posted, once, with its minted id, when it is idle", async () => {
+  await run({ history: texts, running: ["ses_chat"] }, async (w) => {
+    w.topic("t_a", { messages: ["m1"] });
+    assert.equal((await done(w)).ok, true);
+    const minted = w.live.post("t_a", "outcome");
+    await w.engine.pumpPosts();
+    assert.equal(w.rec.posts.length, 0, "a turn is running: nothing posted");
+    const held = w.live.post("t_a", "outcome");
+    assert.deepEqual([held.state, held.attempts], ["pending", 0], "held, not failed, no attempt used");
+    assert.ok(held.next_at > NOW);
+    w.clock.now += 60_000;
+    await w.engine.pumpPosts();
+    assert.equal(w.rec.posts.length, 0, "still running");
+    w.state.running.clear();
+    w.clock.now += 60_000;
+    await w.engine.pumpPosts();
+    assert.equal(w.rec.posts.length, 1);
+    assert.equal(w.rec.posts[0].body.id, minted.message_id);
+    assert.equal(w.rec.posts[0].body.resume, false);
+    await w.engine.pumpPosts();
+    assert.equal(w.rec.posts.length, 1, "exactly once");
   });
 });
 
