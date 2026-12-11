@@ -27,7 +27,7 @@ import { READ_BUDGET_MS, WAITING_RETRY_MS } from "../src/server/topics/migration
 import { WHOLE_CONVERSATION_MAX } from "../src/server/topics/unitPlan.mjs";
 import { isPlaceholderTitle } from "../src/server/topics/titles.mjs";
 import { titleFromText } from "../src/server/topics/floor.mjs";
-import { requestTitleOfMessage } from "../src/server/topics/requestFacts.mjs";
+import { readRequestFacts, requestTitleOfMessage } from "../src/server/topics/requestFacts.mjs";
 import { TASKS } from "../src/server/dbTasks.mjs";
 import { DEFAULT_SCRATCH_ROOT, activeTopics, buildCorpusWorld, copyIntoScratch, sqliteCopyIntoScratch } from "./topic-migration-report.mjs";
 
@@ -306,6 +306,7 @@ function liveMarks(r, w, marks, { expectOver }) {
     const unsourced = ts.filter((t) => t.kind === "model" && t.titleSource !== "generated");
     marks.check(m.modelUsed && ts.length > 0 && fillers.length === 0 && unsourced.length === 0 && ts.every((t) => t.project), `"${m.title}": its topics are the AI's, model-titled, each in a project, none a filler title`, `${ts.length} topic(s): ${ts.map((t) => `${nameOf(t.project)}: ${t.title}`).join(" | ")}${fillers.length ? ` — FILLER: ${fillers.map((t) => t.title).join(" | ")}` : ""}`);
   }
+  multiProjectMarks(r, w, marks, multis);
   const bad = [];
   const live = [];
   const unreadable = (title) => /\b[0-9a-f]{7,}\b/i.test(title) || /#\d+/.test(title) || /round \d+/i.test(title) || /untitled/i.test(title);
@@ -351,6 +352,43 @@ function liveMarks(r, w, marks, { expectOver }) {
   marks.check(r.handoffAfterApply === r.inputRows.handoff.hash, `box-wide: the ${r.inputRows.handoff.ids.length} hand-off topics, their membership rows and job links are unchanged`);
   marks.check(sha(store.query("SELECT * FROM project_thread ORDER BY key")) === r.inputRows.threads, `box-wide: all ${store.query("SELECT count(*) AS n FROM project_thread")[0].n} project_thread rows unchanged`);
   marks.check(w.store.path.startsWith(w.scratch), "no write outside the scratch folder: the store the run wrote is in it", w.store.path);
+}
+
+/**
+ * A message in a conversation across projects points to a project only when it STARTED one of that project's requests (round 5). Pure: the topics of one plan,
+ * the request facts, and what the model answered. Returns the topics with no such message, the Ethernal-style placement report and the plain-chat count.
+ * @param {{ topics: object[], modelResult?: { topics?: object[] }, plainChat?: string[] }} plan
+ * @param {{ id: string, sourceMessageId: string, project: string|null }[]} requests
+ */
+export function multiProjectFacts(plan, requests) {
+  const sourceOf = new Map(requests.map((q) => [q.sourceMessageId, q]));
+  const topics = (plan?.topics ?? []).map((t) => {
+    const own = (t.members ?? []).filter((m) => sourceOf.get(m.messageId)?.project === t.project);
+    return { id: t.id, title: t.title, project: t.project, kind: t.kind, startedAt: t.startedAt, ownSources: own.map((m) => ({ messageId: m.messageId, at: m.at, request: sourceOf.get(m.messageId).id })) };
+  });
+  const answered = plan?.modelResult?.topics?.length ?? null;
+  const made = (plan?.topics ?? []).filter((t) => t.kind === "model").length;
+  return { topics, withoutOwn: topics.filter((t) => t.ownSources.length === 0), answered, made, plainTopics: answered == null ? null : answered - made, plainMessages: (plan?.plainChat ?? []).length };
+}
+
+/** The round-5 marks of the conversations across projects, and the counts the report asks for. */
+function multiProjectMarks(r, w, marks, multis) {
+  const requests = w.requestsCopy ? readRequestFacts({ path: w.requestsCopy, now: w.now() }).requests : [];
+  marks.check(requests.length > 0, "the request store copy was read (the multi-project marks need it)", `${requests.length} requests`);
+  let plain = 0;
+  for (const m of multis) {
+    const plan = r.report.run && w.store.unitsOfRun(r.report.run.runId).find((u) => u.unitKey === m.key)?.plan;
+    const f = multiProjectFacts(plan, requests);
+    plain += f.plainTopics ?? 0;
+    marks.check(f.withoutOwn.length === 0, `"${m.title}": every topic contains a request source message of its own project`, `${f.topics.length} topic(s): ${f.topics.map((t) => `${nameOf(t.project)}: ${t.title} [${t.ownSources.length} own request message(s)]`).join(" | ")}`);
+    marks.note(`"${m.title}": the model answered ${f.answered ?? "?"} topic(s), ${f.made} became topics, ${f.plainTopics ?? "?"} became plain chat (${f.plainMessages} plain-chat messages in all)`);
+    if (/Simplifying agent interaction/i.test(m.title)) {
+      const eth = f.topics.filter((t) => nameOf(t.project) === "ethernal");
+      const carried = eth.filter((t) => t.ownSources.length > 0);
+      marks.check(eth.length <= 1 && carried.length === eth.length, `the founder's main chat has nothing in ethernal except the topic carried by a request labelled ethernal (the 15:08 one, label from the request tracker)`, `${eth.length} ethernal topic(s)${eth.map((t) => `: "${t.title}" carried by request ${t.ownSources.map((s) => `${s.request} at ${iso(s.at)} UTC`).join(", ") || "none"}`).join("")}`);
+    }
+  }
+  marks.note(`multi-project topics that became plain chat, all conversations across projects: ${plain}`);
 }
 
 // ---------- the report text ----------

@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createTopicStore } from "../src/server/topics/store.mjs";
-import { BANDS, FILLER, OTHER_BAND, bandOf, contentHashes, expectedHome, nameOf, waitClass, wholeRule } from "./topic-resort-gate.mjs";
+import { BANDS, FILLER, OTHER_BAND, bandOf, contentHashes, expectedHome, multiProjectFacts, nameOf, waitClass, wholeRule } from "./topic-resort-gate.mjs";
 
 test("the pass marks are the brief's: Leasebot 1–2, Envie 10–17, ronda 3–6, mantaui 3–8, cantina 0–1, every other project 0–1; a project is named without its hash", () => {
   assert.deepEqual(BANDS, { leasebot: [1, 2], envie: [10, 17], ronda: [3, 6], mantaui: [3, 8], cantina: [0, 1] });
@@ -70,4 +70,22 @@ test("the home of a replaced topic's link and id is exact: the new topic holding
 test("the filler titles of the founder's main chat are recognised by their opening words, however punctuated", () => {
   for (const t of ["I agree with your recommendations.", "I think it's a mix…", "I think it’s a mix of both", "And for your question about the plan", "In the project's eternal main branch"]) assert.ok(FILLER.some((re) => re.test(t)), t);
   for (const t of ["Reel moments v3: build plan", "Pricing and the envie flow"]) assert.ok(!FILLER.some((re) => re.test(t)), t);
+});
+
+test("the multi-project mark: a topic holds a request source message of its own project, and the plain-chat count is what the model answered minus the topics made", () => {
+  const requests = [{ id: "rq1", sourceMessageId: "x1", project: "envie" }, { id: "rq2", sourceMessageId: "x2", project: "ronda" }];
+  const mem = (messageId, at) => ({ messageId, sessionId: "s", at });
+  const plan = {
+    topics: [
+      { id: "t1", title: "own", project: "envie", kind: "model", members: [mem("x1", 1), mem("x3", 3)] },
+      { id: "t2", title: "follow-ups only", project: "ronda", kind: "model", members: [mem("x3", 3), mem("x4", 4)] },
+      { id: "t3", title: "wrong project", project: "ronda", kind: "model", members: [mem("x1", 1)] },
+    ],
+    modelResult: { topics: [{}, {}, {}, {}] },
+    plainChat: ["x5", "x6"],
+  };
+  const f = multiProjectFacts(plan, requests);
+  assert.deepEqual(f.withoutOwn.map((t) => t.id), ["t2", "t3"]);
+  assert.deepEqual(f.topics[0].ownSources, [{ messageId: "x1", at: 1, request: "rq1" }]);
+  assert.deepEqual([f.answered, f.made, f.plainTopics, f.plainMessages], [4, 3, 1, 2]);
 });
