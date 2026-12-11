@@ -86,9 +86,8 @@ export function buildReport({ run, units, context, finishedAt, caps, overLimit =
     .map((u) => ({ title: cut(u.plan?.title, 120), reason: u.plan?.waiting?.reason ?? u.error ?? "", attempts: u.plan?.waiting?.attempts ?? 0, since: u.plan?.waiting?.firstWaitAt ?? null }))
     .sort((a, b) => (a.title < b.title ? -1 : 1));
   const gaveUp = chats.filter((p) => p.model?.gaveUp).map((p) => ({ title: cut(p.title, 120) })).sort((a, b) => (a.title < b.title ? -1 : 1));
-  // A topic made from a request's group by the records alone, not placed by a model: none may exist (the placement of a conversation of Manta's own
-  // that spans projects is by project, marked `byRecords`, and is not counted).
-  const perRequestTopics = chats.filter((p) => !p.byRecords).reduce((n, p) => n + (p.topics ?? []).filter((t) => t.kind === "group" || t.kind === "rest").length, 0);
+  // A topic made from a request's group by the records alone, not placed by a model: none may exist.
+  const perRequestTopics = chats.reduce((n, p) => n + (p.topics ?? []).filter((t) => t.kind === "group" || t.kind === "rest").length, 0);
   const background = chats.reduce((o, p) => {
     for (const [k, n] of Object.entries(p.background?.byReason ?? {})) o[k] = (o[k] ?? 0) + n;
     return o;

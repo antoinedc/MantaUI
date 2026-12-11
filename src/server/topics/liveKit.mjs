@@ -19,7 +19,7 @@ export const job = (id, over = {}) => ({
 
 /**
  * @param {{ successors?: Record<string,string>, jobs?: object[], schedule?: object[], running?: string[], asks?: Record<string,string>, history?: Function,
- *   projects?: Record<string,string>, thread?: false|object, postFails?: number|"gone", writer?: Function|null, forge?: Function, origins?: Record<string,string>, requestTitles?: Record<string,string>,
+ *   projects?: Record<string,string>, thread?: false|object, postFails?: number|"gone", writer?: Function|null, forge?: Function, origins?: Record<string,string>, requestTitles?: Record<string,string>, messageRequestTitles?: Record<string,string>,
  *   isUserMessage?: Function, now?: number }} [spec]
  */
 export function makeLive(spec = {}) {
@@ -74,6 +74,7 @@ export function makeLive(spec = {}) {
     },
     sourceMessageOfChild: (child) => spec.sourceMessages?.[child] ?? null,
     requestTitleOfChild: (child) => spec.requestTitles?.[child] ?? null,
+    requestTitleOfMessage: (messageId) => spec.messageRequestTitles?.[messageId] ?? null,
     writer: spec.writer === undefined ? null : spec.writer && (async (a) => (rec.writer.push(a), spec.writer(a))),
     liveCards: { running: (id) => state.liveCards.get(id)?.running === true, ids: (id) => state.liveCards.get(id)?.ids ?? [] },
     publish: (evt) => rec.hints.push(evt),

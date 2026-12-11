@@ -75,25 +75,36 @@ export function createFloor({ core, d }) {
   }
 
   /**
-   * The title a handoff's topic is given: the request the work ran for names it, else the job's own real title (never "Untitled task" or a slug), else the
-   * first sentence of the person's message that launched it. Null when none of them says anything yet (the topic then waits for the job's title: `renamePlaceholders`).
+   * The title a handoff's topic is given, in this order: the request the work ran for (found through the job's child session), the job's own real title (never
+   * "Untitled task" or a slug), the request whose source message is the one that launched the work (matched on the message id alone), then the first sentence of
+   * that message. Null when none of them says anything yet (the topic then waits for the job's title: `renamePlaceholders`).
    */
   async function realTitle(j, { sessionId = null, messageId = null } = {}) {
+    const pick = (candidate) => {
+      const t = titleFromText(candidate, "");
+      return t && !isPlaceholder(t) ? t : null;
+    };
     let fromRequest = null;
     try {
       fromRequest = j.childSessionID ? await d.requestTitleOfChild?.(j.childSessionID) : null;
     } catch (e) {
       core.warnOnce("floor:request-title", "[topics] the title of a request couldn't be read:", e?.message ?? e);
     }
-    for (const candidate of [fromRequest, displayTitle(j)]) {
-      const t = titleFromText(candidate, "");
-      if (t && !isPlaceholder(t)) return t;
+    const first = pick(fromRequest) ?? pick(displayTitle(j));
+    if (first) return first;
+    if (messageId) {
+      try {
+        const byMessage = pick(await d.requestTitleOfMessage?.(messageId));
+        if (byMessage) return byMessage;
+      } catch (e) {
+        core.warnOnce("floor:message-request-title", "[topics] the title of the request a launching message started couldn't be read:", e?.message ?? e);
+      }
     }
     if (sessionId && messageId) {
       try {
         const r = await d.history?.({ op: "texts", sessionId, ids: [messageId], maxChars: 300 });
-        const t = titleFromText(r?.texts?.[messageId], "");
-        if (t && !isPlaceholder(t)) return t;
+        const t = pick(r?.texts?.[messageId]);
+        if (t) return t;
       } catch (e) {
         core.warnOnce("floor:message-title", "[topics] the message a launch came from couldn't be read for a title:", e?.message ?? e);
       }

@@ -139,6 +139,7 @@ test("a job is attached to the topic of the message that launched it: the reques
 test("a conversation in Manta's own folder goes to the project of the work it started: one project, several (split), or none (left as it is)", async () => {
   const w = await makeWorld({
     projects: PROJECTS,
+    writer: async () => reply([["Move the Envie flow", ["m1"]], ["Ronda pricing page", ["m2", "m3"]]], ["m4"]),
     sessions: [sess("ses_one", LEAD_HOME, { title: "Moving Envie" }), sess("ses_many", LEAD_HOME, { title: "Many projects" }), sess("ses_none", LEAD_HOME, { title: "Just talking" }), sess("ses_j1", ENVIE), sess("ses_j2", "/w/ronda")],
     messages: [
       user("ses_one", "o1", T(5), "move envie"),
@@ -167,8 +168,10 @@ test("a conversation in Manta's own folder goes to the project of the work it st
     assert.equal(one.disposition, "sorted");
     assert.ok(one.topics.every((t) => t.project === "envie"));
     const many = w.unit(id, "ses_many");
-    assert.deepEqual(many.topics.map((t) => [t.title, t.project]).sort(), [["do the envie thing", "envie"], ["now ronda", "ronda"]], "split by the project of each topic's work, titled by the person's own message (never by the request record)");
-    assert.equal(many.byRecords, true, "placed by project from the work's records: not a sorting, and not counted as one");
+    assert.deepEqual(many.topics.map((t) => [t.title, t.titleSource, t.project]).sort(), [["Move the Envie flow", "generated", "envie"], ["Ronda pricing page", "generated", "ronda"]], "the model's topics, each in the project its messages point to, titled by the model (never by a request record)");
+    assert.deepEqual(many.plainChat, ["a4"]);
+    assert.equal(w.calls.writer, 1, "the one conversation of several projects asked the model; the single-project one of two messages did not");
+    assert.equal(many.byRecords, undefined, "no placement from the records alone any more");
     assert.equal(w.unit(id, "ses_none").disposition, "leftAsIs");
     assert.match(w.unit(id, "ses_none").reason, /no project work/);
     // a conversation of Manta's own is never the project's chat
@@ -455,6 +458,91 @@ test("a conversation that waited 7 days for the model becomes ONE closed \"Earli
     assert.equal(p.model.gaveUp, true);
     assert.equal(w.calls.writer, 0);
     assert.equal(p.modelResult, undefined, "a stand-in is not an answer: it is never saved as one");
+  } finally {
+    w.done();
+  }
+});
+
+// ---- a conversation of Manta's own whose work spans projects is sorted by the model, then placed by project ----
+
+const multiWorld = (over = {}) => makeWorld({
+  projects: PROJECTS,
+  sessions: [sess("ses_multi", LEAD_HOME, { title: "Everything at once" })],
+  messages: [
+    user("ses_multi", "x0", T(9), "I agree with your recommendations."),
+    user("ses_multi", "x1", T(8), "do the envie thing"),
+    user("ses_multi", "x2", T(7), "now ronda"),
+    user("ses_multi", "x3", T(6), "and the ronda pricing"),
+    user("ses_multi", "x4", T(5), "back to envie"),
+    user("ses_multi", "x5", T(4), "ronda again"),
+  ],
+  requests: [
+    request("rq1", "ses_multi", "x1", { title: "Envie one", project: "envie" }),
+    request("rq2", "ses_multi", "x2", { title: "Ronda one", project: "ronda" }),
+    request("rq3", "ses_multi", "x4", { title: "Envie two", project: "envie" }),
+    request("rq4", "ses_multi", "x5", { title: "Ronda two", project: "ronda" }),
+  ],
+  ...over,
+});
+
+test("a conversation across projects is sorted by the model: each topic goes to the project most of its messages point to, a tie to its first message's project, and a topic pointing nowhere stays plain chat", async () => {
+  const w = await multiWorld({ writer: async () => reply([["Agreeing", ["m1"]], ["Pricing and the envie flow", ["m2", "m3", "m4"]], ["Back and forth", ["m5", "m6"]]]) });
+  try {
+    const p = w.unit((await w.run()).run.runId, "ses_multi");
+    assert.equal(p.disposition, "sorted");
+    assert.equal(w.calls.writer, 1, "six messages is a whole conversation for one project, but across projects it needs the model");
+    assert.deepEqual(p.topics.map((t) => [t.title, t.titleSource, t.project, t.members.map((m) => m.messageId)]), [
+      ["Pricing and the envie flow", "generated", "ronda", ["x1", "x2", "x3"]], // envie 1, ronda 2
+      ["Back and forth", "generated", "envie", ["x4", "x5"]], // envie 1, ronda 1: the first message's project
+    ]);
+    assert.deepEqual(p.plainChat, ["x0"], "x0 points to no project: no topic, no filler title");
+    assert.equal(p.byRecords, undefined);
+  } finally {
+    w.done();
+  }
+});
+
+test("a conversation across projects waits for the model like any other: no writer or a failing one makes no topic, and nothing is placed from the records", async () => {
+  for (const over of [{ writer: null }, { writer: async () => { throw new Error("down"); } }]) {
+    const w = await multiWorld(over);
+    try {
+      const report = await w.run();
+      const u = w.store.unitsOfRun(report.run.runId).find((x) => x.plan?.root === "ses_multi");
+      assert.equal(u.state, "waiting");
+      assert.equal(u.plan.topics, undefined);
+      assert.deepEqual([report.plan.totals.topics, report.plan.totals.waiting], [0, 1]);
+    } finally {
+      w.done();
+    }
+  }
+});
+
+test("a conversation across projects that waited 7 days for the model becomes one closed \"Earlier in …\" topic, in the project most of its messages point to", async () => {
+  const w = await multiWorld({ writer: null });
+  try {
+    const runId = (await w.run()).run.runId;
+    w.clock.now += 7 * DAY + 60_000;
+    assert.equal((await w.planner.tick({ force: true })).state, "planned");
+    const p = w.store.unitsOfRun(runId).find((x) => x.plan?.root === "ses_multi").plan;
+    assert.deepEqual(p.topics.map((t) => [t.title, t.kind, t.project, t.humanMessages]), [["Earlier in Everything at once", "earlier", "ronda", 6]], "ronda 3 messages, envie 2");
+    assert.equal(w.calls.writer, 0);
+  } finally {
+    w.done();
+  }
+});
+
+test("in a conversation across projects, a message that launched work but points to no project and follows no topic is not given a topic of no project: it stays plain chat and the work is unattached", async () => {
+  const w = await multiWorld({
+    writer: async () => reply([["Pricing and the envie flow", ["m2", "m3", "m4"]], ["Back and forth", ["m5", "m6"]]]),
+    sessions: [sess("ses_multi", LEAD_HOME, { title: "Everything at once" }), sess("ses_job", ENVIE, { createdAt: T(8.9), updatedAt: T(8.8), parentId: "ses_multi" })],
+    jobs: [{ id: "jobX", childSessionID: "ses_job", parentSessionID: "ses_multi", status: "done", createdAt: T(8.9), finishedAt: T(8.8), project: { slug: "envie" } }],
+  });
+  try {
+    const p = w.unit((await w.run()).run.runId, "ses_multi");
+    assert.ok(p.topics.every((t) => typeof t.project === "string" && t.project), "every topic has a project");
+    assert.deepEqual(p.topics.map((t) => t.kind), ["model", "model"]);
+    assert.deepEqual(p.plainChat, ["x0"]);
+    assert.deepEqual(p.unattached.map((x) => x.sessionId), ["ses_job"]);
   } finally {
     w.done();
   }

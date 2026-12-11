@@ -98,6 +98,7 @@ export function createTopicModel({ summaryModel, oc, budget = null, caps }) {
  * @param {(a: { cwd: string, branch: string }) => Promise<object>} [p.forgePulls]
  * @param {(childSessionId: string) => string|null} [p.sourceMessageOfChild]
  * @param {(childSessionId: string) => string|null} [p.requestTitleOfChild]
+ * @param {(messageId: string) => string|null} [p.requestTitleOfMessage]
  * @param {(evt: object) => void} [p.publish]
  * @param {{ running?: Function, ids?: Function }} [p.liveCards]  stage 4a
  * @param {{ store?: object, requestStorePath?: string, reportFile?: string, now?: () => number, delayMs?: number, log?: Function }} [p.options]
@@ -187,6 +188,7 @@ export function createTopicsEngine(p) {
     forgePulls: p.forgePulls,
     sourceMessageOfChild: p.sourceMessageOfChild,
     requestTitleOfChild: p.requestTitleOfChild,
+    requestTitleOfMessage: p.requestTitleOfMessage,
     writer,
     liveCards: p.liveCards,
     publish: p.publish,

@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, statSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequestStore } from "../requests/store.mjs";
-import { readRequestFacts, requestTitleOfChild } from "./requestFacts.mjs";
+import { readRequestFacts, requestTitleOfChild, requestTitleOfMessage } from "./requestFacts.mjs";
 
 const NOW = Date.UTC(2026, 11, 10);
 const DAY = 24 * 3600_000;
@@ -80,6 +80,28 @@ test("the title of the request a child session ran for comes from its operation 
     assert.equal(requestTitleOfChild("ses_nobody", { path: s.path }), null);
     assert.equal(requestTitleOfChild("", { path: s.path }), null);
     assert.equal(requestTitleOfChild("ses_child1", { path: join(tmpdir(), "no-such-dir-topics", "state.sqlite") }), null);
+  } finally {
+    s.done();
+  }
+});
+
+test("the title of the request whose source message is this message: matched on the message id alone, the earliest request wins, nothing found gives null", () => {
+  const s = seed();
+  try {
+    assert.equal(requestTitleOfMessage("msg_a", { path: s.path }), "Fix login");
+    assert.equal(requestTitleOfMessage("msg_b", { path: s.path }), "Ship it");
+    // the same message started a second, later request whose source session is another session of the chain: the earliest still names it
+    const db = new DatabaseSync(s.path);
+    db.prepare("INSERT INTO request (id,enrollment_id,project_slug,revision,record_revision,title,objective,source_span,source_session,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
+      .run("req_c", "enr1", "envie", 1, 1, "A later one", "o", JSON.stringify({ start: 0, end: 3, quote: "abc", userMessageId: "msg_a" }), "ses_other_part", NOW, NOW);
+    db.prepare("INSERT INTO request (id,enrollment_id,project_slug,revision,record_revision,title,objective,source_span,source_session,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
+      .run("req_d", "enr1", "envie", 1, 1, "Other session", "o", JSON.stringify({ start: 0, end: 3, quote: "abc", userMessageId: "msg_d" }), "ses_another_part", NOW, NOW);
+    db.close();
+    assert.equal(requestTitleOfMessage("msg_a", { path: s.path }), "Fix login");
+    assert.equal(requestTitleOfMessage("msg_d", { path: s.path }), "Other session", "found although its source session is not the one the caller has");
+    assert.equal(requestTitleOfMessage("msg_nobody", { path: s.path }), null);
+    assert.equal(requestTitleOfMessage("", { path: s.path }), null);
+    assert.equal(requestTitleOfMessage("msg_a", { path: join(tmpdir(), "no-such-dir-topics", "state.sqlite") }), null);
   } finally {
     s.done();
   }

@@ -114,25 +114,40 @@ export function assembleChatPlan({ unit, prep, model, perGroupProject = null, ch
     return chooseTitle(modelTitle ? [{ text: modelTitle, source: "generated" }] : [], first?.text ?? firstText);
   };
 
-  if (perGroupProject) {
-    // a conversation of Manta's own whose work spans projects: it is not sorted into topics of one project; the pieces its work records place are
-    // placed, each in its own project, and the rest stays plain chat. This is a placement by project, not a sorting, and not a stand-in for the model.
-    groups.forEach((g, i) => {
-      const ids = people.filter((h) => assignment.get(h.id) === i).map((h) => h.id);
-      if (ids.length && perGroupProject[i]) draft.push({ ...titleFor(ids), ids, project: perGroupProject[i], kind: "group" });
-    });
-  } else if (whole) {
+  // A conversation of Manta's own whose work spans projects has no project of its own: each topic goes to the project most of its messages point to (a message
+  // points to the project of the request group it belongs to), a tie to the project of the topic's first message that has one. A topic none of whose
+  // messages point anywhere is not made: its messages stay plain chat, as unplaced messages do.
+  const projectOfMessage = (id) => {
+    const i = assignment.get(id);
+    return i == null ? null : perGroupProject?.[i] ?? null;
+  };
+  const projectOfTopic = (ids) => {
+    if (!perGroupProject) return unit.project;
+    const inOrder = ids.map((id) => byId.get(id)).sort((x, y) => x.at - y.at || (x.id < y.id ? -1 : 1));
+    const votes = new Map();
+    for (const m of inOrder) {
+      const p = projectOfMessage(m.id);
+      if (p) votes.set(p, (votes.get(p) ?? 0) + 1);
+    }
+    let best = null;
+    for (const [p, n] of votes) if (!best || n > best.n) best = { p, n }; // Map order is first-seen order: a tie keeps the project of the earliest message
+    return best?.p ?? null;
+  };
+
+  if (whole && !perGroupProject) {
     const ids = people.map((h) => h.id);
     if (ids.length) draft.push({ ...chooseTitle([{ text: convTitle, source: "migration" }], firstText), ids, project: unit.project, kind: "whole", sourceSessions: [...unit.sessions] });
   } else if (model?.ok) {
     for (const t of model.topics) {
       const ids = t.messageIds.filter((id) => byId.has(id));
-      if (ids.length) draft.push({ ...titleFor(ids, t.title), ids, project: unit.project, kind: "model", whereItStood: t.whereItStood, conclusion: t.conclusion });
+      const project = ids.length ? projectOfTopic(ids) : null;
+      if (project) draft.push({ ...titleFor(ids, t.title), ids, project, kind: "model", whereItStood: t.whereItStood, conclusion: t.conclusion });
     }
     if (model.earlier?.length) {
       const ids = model.earlier.filter((id) => byId.has(id));
       const t = chooseTitle([{ text: `Earlier in ${isPlaceholderTitle(convTitle) ? "this conversation" : convTitle}`, source: "migration" }], firstText);
-      if (ids.length) draft.push({ ...t, ids, project: unit.project, kind: "earlier" });
+      const project = ids.length ? projectOfTopic(ids) : null;
+      if (project) draft.push({ ...t, ids, project, kind: "earlier" });
     }
   } else {
     throw new Error("a conversation that needs the model was planned without its answer");
@@ -219,10 +234,12 @@ export function assembleChatPlan({ unit, prep, model, perGroupProject = null, ch
       topicObjOfMessage.set(messageId, into);
       continue;
     }
+    const project = unit.project ?? projectOfMessage(messageId);
+    if (!project) continue; // a conversation across projects: a message that points to no project stays plain chat (a topic needs a project)
     const t = chooseTitle([...works.map((w) => ({ text: w.title, source: "migration" })), { text: convTitle, source: "migration" }], m.text);
-    const id = topicIdOf(unit.project, unit.root, messageId);
+    const id = topicIdOf(project, unit.root, messageId);
     const obj = {
-      id, title: t.title, titleSource: t.source, project: unit.project, kind: "launch", firstMessageId: messageId, startedAt: m.at, lastMessageAt: m.at, humanMessages: 1, backgroundMessages: 0,
+      id, title: t.title, titleSource: t.source, project, kind: "launch", firstMessageId: messageId, startedAt: m.at, lastMessageAt: m.at, humanMessages: 1, backgroundMessages: 0,
       requestIds: requestsOf(new Set([messageId])).map((q) => q.id), members: [{ sessionId: m.sessionId, messageId, at: m.at }], whereItStood: clip(firstParagraph(m.answer), WHERE_MAX), conclusion: null,
       lastAnswer: clip(m.answer, 240), work: [], status: "open", doneKind: null, doneAt: null, outcomeSeenAt: null,
     };
@@ -292,7 +309,6 @@ export function assembleChatPlan({ unit, prep, model, perGroupProject = null, ch
     requests: rById.size,
     groups: groups.length,
     model: { used: model?.ok === true, windows: model?.windows ?? 0, earlierCollapsed: model?.earlier?.length ?? 0 },
-    ...(perGroupProject ? { byRecords: true } : {}),
   };
 }
 

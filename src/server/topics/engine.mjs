@@ -52,6 +52,7 @@ export class TopicsError extends Error {
  * @param {(a: { cwd: string, branch: string }) => Promise<object>} [d.forgePulls]
  * @param {(childSessionId: string) => Promise<string|null>|string|null} [d.sourceMessageOfChild]
  * @param {(childSessionId: string) => Promise<string|null>|string|null} [d.requestTitleOfChild]
+ * @param {(messageId: string) => Promise<string|null>|string|null} [d.requestTitleOfMessage]   the title of the request whose source message this is (by message id alone)
  * @param {(a: { title: string, input: string, sessionId: string|null }) => Promise<string>} [d.writer]
  * @param {{ running?: (topicId: string) => boolean, ids?: (topicId: string) => string[] }} [d.liveCards]
  * @param {(evt: object) => void} [d.publish]

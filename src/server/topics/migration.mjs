@@ -274,7 +274,7 @@ export function createTopicPlanner(d) {
     const zero = { calls: 0, inTokens: 0, outTokens: 0 };
     const before = existing?.model?.fresh ?? zero;
     let fresh = { ...zero };
-    const needs = prep.needModel && !isLeadMulti;
+    const needs = prep.needModel || isLeadMulti;
     const waitedSince = existing?.waiting?.firstWaitAt ?? null;
     if (needs) {
       if (Number.isFinite(waitedSince) && c.now >= waitedSince + WAITING_GIVE_UP_MS) {
