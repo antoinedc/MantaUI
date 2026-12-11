@@ -1,4 +1,4 @@
-// What the `manta` V2 plugin's unit tests share (lead-plugin.test.mjs, knowledge-plugin.test.mjs, topic-tools.test.mjs): the plugin transpiled under plain Node
+// What the `manta` V2 plugin's unit tests share (lead-plugin.test.mjs, knowledge-plugin.test.mjs): the plugin transpiled under plain Node
 // with the opencode package stubbed, and a minimal plugin context that records the hooks the plugin registers. Not a test file.
 
 import { dirname, join } from "node:path";
@@ -45,15 +45,4 @@ export function restoreFetchAfterEach(afterEach) {
   afterEach(() => {
     globalThis.fetch = realFetch;
   });
-}
-
-// a fake box: every fetch is recorded in the returned `calls` and answered with `status` and the JSON `body` ("throw" refuses the connection)
-export function serveJson(status, body) {
-  const calls = [];
-  globalThis.fetch = async (url, init = {}) => {
-    calls.push({ method: init.method, path: new URL(String(url)).pathname, headers: { ...init.headers }, body: init.body ? JSON.parse(init.body) : undefined });
-    if (status === "throw") throw new Error("ECONNREFUSED");
-    return new Response(JSON.stringify(body), { status });
-  };
-  return calls;
 }

@@ -7,7 +7,8 @@
 
 import { after, afterEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { IDENTITY, loadManta, restoreFetchAfterEach, serveJson } from "./manta-plugin-kit.mjs";
+import { IDENTITY, loadManta, restoreFetchAfterEach } from "./manta-plugin-kit.mjs";
+import { serveJson } from "./serve-json.mjs";
 
 const TOKEN = "7c6d".repeat(8);
 const { tree, imp } = await loadManta(TOKEN);
