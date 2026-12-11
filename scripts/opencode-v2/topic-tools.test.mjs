@@ -7,7 +7,7 @@
 
 import { after, afterEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { IDENTITY, loadManta, restoreFetchAfterEach } from "./manta-plugin-kit.mjs";
+import { IDENTITY, loadManta, restoreFetchAfterEach, serveJson } from "./manta-plugin-kit.mjs";
 
 const TOKEN = "7c6d".repeat(8);
 const { tree, imp } = await loadManta(TOKEN);
@@ -16,16 +16,6 @@ const { createLead, BOX_NOTE_START, BOX_NOTE_END } = await imp("lib/lead.mjs");
 const { allTools } = await imp("tools/index.mjs");
 
 restoreFetchAfterEach(afterEach);
-
-function serveJson(status, body) {
-  const calls = [];
-  globalThis.fetch = async (url, init = {}) => {
-    calls.push({ method: init.method, path: new URL(String(url)).pathname, headers: { ...init.headers }, body: init.body ? JSON.parse(init.body) : undefined });
-    if (status === "throw") throw new Error("ECONNREFUSED");
-    return new Response(JSON.stringify(body), { status });
-  };
-  return calls;
-}
 
 const CTX = { sessionID: "ses_t1", messageID: "msg_a1", callID: "call_3", directory: "/work/proj" };
 const tool = (name) => allTools.find((t) => t.name === name);
