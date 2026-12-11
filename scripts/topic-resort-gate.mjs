@@ -26,6 +26,9 @@ import { pathToFileURL } from "node:url";
 import { READ_BUDGET_MS, WAITING_RETRY_MS } from "../src/server/topics/migration.mjs";
 import { WHOLE_CONVERSATION_MAX } from "../src/server/topics/unitPlan.mjs";
 import { isPlaceholderTitle } from "../src/server/topics/titles.mjs";
+import { titleFromText } from "../src/server/topics/floor.mjs";
+import { requestTitleOfMessage } from "../src/server/topics/requestFacts.mjs";
+import { TASKS } from "../src/server/dbTasks.mjs";
 import { DEFAULT_SCRATCH_ROOT, activeTopics, buildCorpusWorld, copyIntoScratch, sqliteCopyIntoScratch } from "./topic-migration-report.mjs";
 
 const DAY = 24 * 3600_000;
@@ -35,6 +38,8 @@ export const BANDS = Object.freeze({ leasebot: [1, 2], envie: [10, 17], ronda: [
 export const OTHER_BAND = Object.freeze([0, 1]);
 /** The tables whose content a re-sort changes and an undo must bring back; run bookkeeping and the cache counters are not content. */
 const NOT_CONTENT = new Set(["topic_migration", "topic_migration_unit", "topic_applied", "topic_model_usage", "thread_revision", "topic_resort", "topic_resort_journal"]);
+/** The founder's own replies that the first sorting made into titles of his main chat's topics (the brief of round 4). */
+export const FILLER = Object.freeze([/^i agree with your recommendations/i, /^i think it['’]?s a mix/i, /^and for your question/i, /^in the project['’]?s e?ternal main/i]);
 export const nameOf = (slug) => String(slug).replace(/-[0-9a-f]{10}$/, "");
 export const bandOf = (slug) => BANDS[nameOf(slug)] ?? OTHER_BAND;
 const sha = (x) => createHash("sha256").update(JSON.stringify(x)).digest("hex").slice(0, 16);
@@ -123,7 +128,7 @@ function planSummary(store, runId) {
   for (const u of store.unitsOfRun(runId)) {
     const p = u.plan;
     if (!p || p.kind !== "chat") continue;
-    out.push({ key: u.unitKey, state: u.state, title: p.title ?? "", project: p.project ?? null, disposition: p.disposition, people: p.humanMessages ?? null, kinds: [...new Set((p.topics ?? []).map((t) => t.kind))], topics: (p.topics ?? []).length, modelUsed: p.model?.used === true, gaveUp: p.model?.gaveUp === true, byRecords: p.byRecords === true, waiting: p.waiting ?? null, root: p.root, sessions: p.sessions ?? [] });
+    out.push({ key: u.unitKey, state: u.state, title: p.title ?? "", project: p.project ?? null, projects: p.projects ?? [], disposition: p.disposition, people: p.humanMessages ?? null, kinds: [...new Set((p.topics ?? []).map((t) => t.kind))], topics: (p.topics ?? []).length, modelUsed: p.model?.used === true, gaveUp: p.model?.gaveUp === true, byRecords: p.byRecords === true, waiting: p.waiting ?? null, root: p.root, sessions: p.sessions ?? [] });
   }
   return out;
 }
@@ -192,6 +197,7 @@ async function resort({ w, engine }, { heal = false } = {}) {
   // placeholder-titled topics (e.g. "Untitled task") before and after the box's floor sweeps: a sweep renames at most 10, so it is run until nothing changes
   const placeholders = () => store.query("SELECT id, title, created_by, title_source, project_slug FROM topic").filter((t) => isPlaceholderTitle(t.title));
   const untitledBefore = placeholders();
+  const handoffBefore = await handoffTitles(w);
   await engine.floorSweep();
   for (let i = 0; i < 6; i++) {
     const n = placeholders().length;
@@ -200,8 +206,25 @@ async function resort({ w, engine }, { heal = false } = {}) {
     if (placeholders().length === n) break;
   }
   const untitledAfter = placeholders();
+  const handoffAfter = await handoffTitles(w);
   const after = await activeTopics(engine, planLastOf(store, runId));
-  return { v1, input, inputRows, inputTopic, handoffAfterApply, postApply, before, report, applied, after, preApply, planMs: Date.now() - t0, callsDuringApply: w.modelCalls.n - callsBeforeApply, posts: engine.counters.posts, waitingBefore, healing, untitled: { before: untitledBefore, after: untitledAfter }, droppedKeys: droppedKeysOf(w.plannerLog) };
+  return { v1, input, inputRows, inputTopic, handoffAfterApply, postApply, before, report, applied, after, preApply, planMs: Date.now() - t0, callsDuringApply: w.modelCalls.n - callsBeforeApply, posts: engine.counters.posts, waitingBefore, healing, untitled: { before: untitledBefore, after: untitledAfter }, handoff: { before: handoffBefore, after: handoffAfter }, droppedKeys: droppedKeysOf(w.plannerLog) };
+}
+
+/**
+ * Every hand-off topic with the facts its title is judged by: the message that launched the work, the first sentence of that message, and the title of the request
+ * that message started (read through the same lookup the box uses, over the copy of the request store).
+ */
+async function handoffTitles(w) {
+  const rows = w.store.query("SELECT t.id, t.title, t.title_source, t.project_slug, (SELECT m.session_id || char(31) || m.message_id FROM topic_message m WHERE m.topic_id = t.id AND m.reason = 'handoff' ORDER BY m.rowid LIMIT 1) AS launch FROM topic t WHERE t.created_by = 'handoff' ORDER BY t.project_slug, t.created_at, t.id");
+  const out = [];
+  for (const r of rows) {
+    const [sessionId, messageId] = r.launch ? r.launch.split("\u001f") : [null, null];
+    let first = null;
+    if (sessionId && messageId) first = titleFromText((TASKS.topicHistory(w.db, { op: "texts", sessionId, ids: [messageId], maxChars: 300 }).texts ?? {})[messageId], "") || null;
+    out.push({ id: r.id, project: nameOf(r.project_slug), title: r.title, source: r.title_source, messageId, first, request: messageId && w.requestsCopy ? requestTitleOfMessage(messageId, { path: w.requestsCopy }) : null });
+  }
+  return out;
 }
 
 /** The key names the model used outside the answer format (dropped from entries, named in the planner's log). */
@@ -269,6 +292,20 @@ function liveMarks(r, w, marks, { expectOver }) {
   const sorted = store.query("SELECT id, title, title_source, project_slug FROM topic WHERE created_by = 'migration'");
   marks.check(sorted.filter((t) => t.title_source === "request").length === 0, "box-wide: 0 sorted topics titled from a request record");
   marks.check(r.untitled.after.length === 0, `box-wide: 0 topics with a placeholder title ("Untitled task") after the floor sweeps (${r.untitled.before.length} before them)`, r.untitled.after.map((t) => `${nameOf(t.project_slug)}: ${t.title} [${t.created_by}/${t.title_source}]`).join(" | "));
+  // hand-off topics: a title that is the launching message's own first sentence where that message started a request, is the bug of round 3
+  const sentence = r.handoff.after.filter((t) => t.request && t.first && t.title === t.first && t.title !== t.request);
+  marks.check(sentence.length === 0, "box-wide: no hand-off topic is titled by its launching message's first sentence where a request exists", `${r.handoff.after.filter((t) => t.request).length} hand-off topics have a request; ${sentence.length} still carry the sentence${sentence.length ? `: ${sentence.map((t) => `${t.project}: ${t.title}`).join(" | ")}` : ""}`);
+  // the conversations of Manta's own that span projects: sorted by the AI, each topic in a project, titles named by the model (none of the founder's replies)
+  const multis = plans.filter((x) => x.project == null && x.disposition === "sorted" && (x.projects?.length ?? 0) > 1);
+  marks.note(`conversations across projects seen: ${multis.length}${multis.map((m) => ` | "${m.title}": ${m.people} founder messages, ${m.topics} topic(s), model used: ${m.modelUsed}`).join("")}`);
+  marks.check(multis.length > 0, "at least one conversation across projects was planned (the founder's main chat)", String(multis.length));
+  for (const m of multis) {
+    const unit = store.unitsOfRun(r.report.run.runId).find((u) => u.unitKey === m.key);
+    const ts = unit?.plan?.topics ?? [];
+    const fillers = ts.filter((t) => FILLER.some((re) => re.test(t.title)));
+    const unsourced = ts.filter((t) => t.kind === "model" && t.titleSource !== "generated");
+    marks.check(m.modelUsed && ts.length > 0 && fillers.length === 0 && unsourced.length === 0 && ts.every((t) => t.project), `"${m.title}": its topics are the AI's, model-titled, each in a project, none a filler title`, `${ts.length} topic(s): ${ts.map((t) => `${nameOf(t.project)}: ${t.title}`).join(" | ")}${fillers.length ? ` — FILLER: ${fillers.map((t) => t.title).join(" | ")}` : ""}`);
+  }
   const bad = [];
   const live = [];
   const unreadable = (title) => /\b[0-9a-f]{7,}\b/i.test(title) || /#\d+/.test(title) || /round \d+/i.test(title) || /untitled/i.test(title);
@@ -286,11 +323,11 @@ function liveMarks(r, w, marks, { expectOver }) {
   // mantaui
   for (const re of [/Simplifying agent interaction/i, /Manta help section/i]) {
     const p = plans.find((x) => re.test(x.title) && nameOf(x.project ?? "") === "mantaui");
-    // A conversation that has since touched more than one project is Manta's multi-project chat: its topics are placed per request group, in the project each group
-    // belongs to, and it has no single project any more (settled behaviour, not part of this re-sort's AI pass). It is reported, not marked.
+    // A conversation that has since touched more than one project is Manta's multi-project chat: it has no single project any more, the AI sorts it and each topic goes
+    // to the project most of its messages point to. The whole-topic / AI-sorted rule of one project's chat is not applied to it (its own marks are below).
     const multi = p ? null : plans.find((x) => re.test(x.title) && x.project == null && x.disposition === "sorted");
     if (multi) {
-      marks.note(`mantaui: "${multi.title}" is now a multi-project chat of Manta's (${multi.people} founder messages, ${multi.topics} topic(s) placed per request group): the whole-topic / AI-sorted rule is not applied to it`);
+      marks.note(`mantaui: "${multi.title}" is now a multi-project chat of Manta's (${multi.people} founder messages, ${multi.topics} topic(s), sorted by the AI): the whole-topic rule is not applied to it`);
       // ...but it is the SAME conversation the first sorting saw as a one-project chat: that sorting is replaced (through the journal), and the topics it made from
       // request records are gone unless the founder or Manta did something to them
       const old = store.unitsOfRun(r.v1.runId).find((u) => u.plan?.kind === "chat" && u.plan.root === multi.root);
@@ -336,6 +373,14 @@ function describeRun(title, conditions, r, w, marks) {
     }
     L.push("");
   }
+  const changed = r.handoff.after.filter((t, i) => t.title !== r.handoff.before[i]?.title);
+  L.push(`## Hand-off topic titles: before → after the floor sweeps (${r.handoff.after.length} hand-off topics, ${changed.length} renamed)`, "");
+  for (const t of r.handoff.after) {
+    const b = r.handoff.before.find((x) => x.id === t.id);
+    if (b && b.title !== t.title) L.push(`- ${t.project}: "${b.title}" → "${t.title}" (launching message: "${t.first ?? "—"}"; its request: ${t.request ? `"${t.request}"` : "none"})`);
+  }
+  const kept = r.handoff.after.filter((t) => t.title === r.handoff.before.find((x) => x.id === t.id)?.title);
+  L.push("", `Unchanged: ${kept.length}.${kept.some((t) => t.request && t.title !== t.request) ? ` Of them, with a request whose title differs: ${kept.filter((t) => t.request && t.title !== t.request).map((t) => `${t.project}: "${t.title}" (request "${t.request}")`).join(" | ")}` : ""}`, "");
   L.push("## Marks", ...marks.lines.map((m) => `- ${m}`), "", `Result: ${marks.failed === 0 ? "ALL MARKS PASS" : `${marks.failed} MARK(S) FAILED`}`, "");
   return L.join("\n");
 }

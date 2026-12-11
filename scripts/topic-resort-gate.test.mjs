@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createTopicStore } from "../src/server/topics/store.mjs";
-import { BANDS, OTHER_BAND, bandOf, contentHashes, expectedHome, nameOf, waitClass, wholeRule } from "./topic-resort-gate.mjs";
+import { BANDS, FILLER, OTHER_BAND, bandOf, contentHashes, expectedHome, nameOf, waitClass, wholeRule } from "./topic-resort-gate.mjs";
 
 test("the pass marks are the brief's: Leasebot 1–2, Envie 10–17, ronda 3–6, mantaui 3–8, cantina 0–1, every other project 0–1; a project is named without its hash", () => {
   assert.deepEqual(BANDS, { leasebot: [1, 2], envie: [10, 17], ronda: [3, 6], mantaui: [3, 8], cantina: [0, 1] });
@@ -65,4 +65,9 @@ test("the home of a replaced topic's link and id is exact: the new topic holding
   assert.equal(expectedHome({ holder: null, newTopics, keptTopics, old: { startedAt: 50 } }).id, "n1", "before every topic: the first one");
   assert.equal(expectedHome({ holder: "elsewhere", newTopics, keptTopics, old }).id, "k1", "a holder that is neither new nor kept is not a home");
   assert.equal(expectedHome({ holder: null, newTopics: [], keptTopics: [], old }), null);
+});
+
+test("the filler titles of the founder's main chat are recognised by their opening words, however punctuated", () => {
+  for (const t of ["I agree with your recommendations.", "I think it's a mix…", "I think it’s a mix of both", "And for your question about the plan", "In the project's eternal main branch"]) assert.ok(FILLER.some((re) => re.test(t)), t);
+  for (const t of ["Reel moments v3: build plan", "Pricing and the envie flow"]) assert.ok(!FILLER.some((re) => re.test(t)), t);
 });

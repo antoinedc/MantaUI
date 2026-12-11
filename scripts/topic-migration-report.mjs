@@ -331,6 +331,7 @@ export async function buildCorpusWorld(args) {
     /** The live engine over the same copies (what the box applies with): no model call, nothing posted. */
     const makeEngine = async ({ store: engineStore = store } = {}) => {
       const { createTopicsLive } = await import("../src/server/topics/engine.mjs");
+      const { sourceMessageOfChild, requestTitleOfChild, requestTitleOfMessage } = await import("../src/server/topics/requestFacts.mjs");
       const counters = { posts: 0 };
       const engine = createTopicsLive({
         store: engineStore,
@@ -345,13 +346,17 @@ export async function buildCorpusWorld(args) {
         originOf: (id) => origins.getRecord(id),
         commandOf: (id) => commandOrigins.get(id),
         coverageStart: () => origins.userSessions().since,
+        // the request lookups the box wires (index.mjs), over the copy of its request store
+        sourceMessageOfChild: (child) => (requestsCopy ? sourceMessageOfChild(child, { path: requestsCopy }) : null),
+        requestTitleOfChild: (child) => (requestsCopy ? requestTitleOfChild(child, { path: requestsCopy }) : null),
+        requestTitleOfMessage: (messageId) => (requestsCopy ? requestTitleOfMessage(messageId, { path: requestsCopy }) : null),
         postSynthetic: async () => { counters.posts++; throw new Error("the report never posts"); },
       });
       engineRef.current = engine;
       return Object.assign(engine, { counters });
     };
     return {
-      scratch, store, planner, makeEngine, modelCalls, db, clock, now, markdown, plannerLog,
+      scratch, store, planner, makeEngine, modelCalls, db, clock, now, markdown, plannerLog, requestsCopy,
       get evidence() { return budgetCopy?.evidence ?? []; },
       budgetSavedTo: budgetCopy?.savedTo ?? null,
       lastMarkdown: () => markdown.at(-1) ?? "",
