@@ -869,7 +869,8 @@ export function createSessionStatus(d) {
     const shown = new Map(nodes);
     const lingering = [];
     for (const [sid, until] of lingerUntil) if (until > t) lingering.push(sid);
-    const candidates = [...running, ...pendingAskIds(), ...lingering, ...graph.rec.liveChildren];
+    // a project chat (consolidated work, stage 3a) is always a row, window or not: it is where the project's topics live
+    const candidates = [...running, ...pendingAskIds(), ...lingering, ...graph.rec.liveChildren, ...topicRoles.chats];
     for (const sid of candidates) {
       const n = graph.canon(sid);
       if (shown.has(n) || gone(n)) continue;

@@ -1605,6 +1605,25 @@ test("tree: a chat the migration turned into a project's topic history is role t
   assert.ok(warns.some((m) => m.includes("became topics' history")));
 });
 
+test("tree: a project chat with no window is still a row (a virtual one) in the workspace that owns its folder", async () => {
+  const projects = [pj("p", [w(1, "other")])];
+  const h = treeHarness({
+    projects,
+    sessions: { other: { directory: "/work/p" }, C: { directory: "/work/p/sub", title: "Project chat" } },
+    deps: { loadTopicRoles: async () => ({ topicSources: new Set(), projectChats: new Set(["C"]) }) },
+  });
+  await h.boot();
+  const nodes = flatNodes(h.tree("p"));
+  const c = nodes.find((n) => n.key === "C");
+  assert.ok(c, "shown although nothing is running and no window is open");
+  assert.equal(c.kind, "virtual");
+  assert.equal(c.projectChat, true);
+  assert.equal(c.role, "chat");
+  const none = treeHarness({ projects, sessions: { other: { directory: "/work/p" }, C: { directory: "/work/p/sub" } } });
+  await none.boot();
+  assert.ok(!flatNodes(none.tree("p")).some((n) => n.key === "C"), "without the fact nothing changes");
+});
+
 test("tree: live = running, waiting on an answer, a live or paused job, or a result still being delivered; an ended job is not live", async () => {
   const projects = [pj("p", [w(0, "chat"), w(1, "running"), w(2, "asking"), w(3, "paused"), w(4, "pending"), w(5, "ended"), w(6, "idle")])];
   const h = treeHarness({
