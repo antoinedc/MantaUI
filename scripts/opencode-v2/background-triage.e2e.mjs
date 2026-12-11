@@ -9,7 +9,10 @@
 //   2. a webhook delivery → `bg_quiet` → nothing at all in the chat;
 //   3. fault injection, every route ends in exactly one recorded outcome: with the model replying with an error the message goes into
 //      the chat the old way (fallback);
-//   4. a user's own message and a message aimed at a chat outside any project are untouched.
+//   4. a user's own message and a message aimed at a chat outside any project are untouched;
+//   5. the hidden session's tools: a scripted check-in that calls `delegate` is refused and then hands the message back with `bg_chat` (the
+//      original text is in the chat with its origin stamp, the item is a fallback "handed back"); a webhook check-in that calls the shell
+//      is refused (no shell tool is offered to it) and ends quiet.
 //
 // Sandbox only (sandbox.mjs + session-churn-preload.mjs): own ports, own HOME / XDG / MANTA_STATE_HOME; never :4096 / :8787.
 // The model is a scripted stand-in (mock-anthropic.mjs). Needs `npm ci` and the pinned opencode binary; run it on a VM.
@@ -34,15 +37,38 @@ const check = (name, ok, detail = "") => {
 // ---- the scripted model ----
 // A triage session's first user text starts with the triage instruction. What it decides depends on the message it was given.
 let MODE = "card"; // card | quiet | error
+const seen = { handBack: null, shell: null }; // what the scripted check-ins were offered, and what a refused tool call answered
 const textsOf = (m) => (typeof m.content === "string" ? [m.content] : (m.content ?? []).filter((c) => c.type === "text").map((c) => c.text));
 function decideFn(body) {
   const msgs = body.messages ?? [];
   const first = msgs.map(textsOf).flat().find((t) => /You are reading a background message/.test(t));
   if (!first) return defaultDecide(body);
-  const answered = msgs.some((m) => Array.isArray(m.content) && m.content.some((c) => c.type === "tool_result"));
-  if (answered) return { kind: "text", text: "done" };
+  const results = msgs.filter((m) => Array.isArray(m.content)).flatMap((m) => m.content.filter((c) => c.type === "tool_result"));
   const tools = (body.tools ?? []).map((t) => t.name);
   const pick = (re) => tools.find((n) => re.test(n));
+  const resultText = (c) => (typeof c.content === "string" ? c.content : (c.content ?? []).map((x) => x.text ?? "").join(""));
+  if (/Relaunch the failed task/.test(first)) {
+    // a check that needs work only the chat can do: try `delegate` (not offered, so refused), then hand the message back
+    seen.handBack ??= { tools, refused: null };
+    if (results.length === 0) return { kind: "tool", name: "delegate", input: { prompt: "relaunch it" } };
+    if (results.length === 1) {
+      seen.handBack.refused = { isError: results[0].is_error === true, text: resultText(results[0]).slice(0, 300) };
+      const name = pick(/^bg_chat$/);
+      return name ? { kind: "tool", name, input: { why: "it asks to start a task" } } : { kind: "text", text: `no bg_chat among ${tools.join(",")}` };
+    }
+    return { kind: "text", text: "done" };
+  }
+  if (/please-run-shell/.test(first)) {
+    seen.shell ??= { tools, refused: null };
+    if (results.length === 0) return { kind: "tool", name: "shell", input: { command: "echo hi" } };
+    if (results.length === 1) {
+      seen.shell.refused = { isError: results[0].is_error === true, text: resultText(results[0]).slice(0, 300) };
+      const name = pick(/^bg_quiet$/);
+      return name ? { kind: "tool", name, input: { summary: "no shell was used" } } : { kind: "text", text: `no bg_quiet among ${tools.join(",")}` };
+    }
+    return { kind: "text", text: "done" };
+  }
+  if (results.length > 0) return { kind: "text", text: "done" };
   if (/Webhook delivery/.test(first)) {
     const name = pick(/^bg_quiet$/);
     return name ? { kind: "tool", name, input: { summary: "routine delivery, nothing to do" } } : { kind: "text", text: `no bg_quiet among ${tools.join(",")}` };
@@ -177,6 +203,38 @@ try {
   await sleep(1500);
   check("nothing of the webhook appears in the chat", (await chatMessages()).length === preQuiet, JSON.stringify(await chatMessages()));
 
+  // 5. the hidden session's tools
+  // 5a. a webhook whose text asks for the shell: no shell tool is offered to a webhook check-in; the call is refused; the run ends quiet
+  const preShell = (await chatMessages()).length;
+  await fetch(`${base}/hook/${token}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "please-run-shell" }) });
+  let shellItem = null;
+  for (let i = 0; i < 90; i++) {
+    shellItem = itemsOnBox().find((x) => x.summary === "no shell was used");
+    if (shellItem) break;
+    await sleep(1000);
+  }
+  check("a webhook check-in that calls the shell is refused (no shell tool offered) and ends quiet", !!shellItem && seen.shell && !seen.shell.tools.some((n) => /^(bash|shell)$/.test(n)) && (seen.shell.refused?.isError === true || /unavailable|not found|denied|unknown/i.test(seen.shell.refused?.text ?? "")), JSON.stringify({ seen: seen.shell, items: itemsOnBox() }));
+  check("the decision tools and no write or follow-up tool were offered to it", !!seen.shell && seen.shell.tools.includes("bg_chat") && !seen.shell.tools.some((n) => /^(edit|write|delegate|schedule_create|webhook_create|plugin_run|peers_message|notify|task|subagent)$/.test(n)), JSON.stringify(seen.shell?.tools));
+  await sleep(1000);
+  check("nothing of it appears in the chat", (await chatMessages()).length === preShell, JSON.stringify(await chatMessages()));
+  // 5b. a follow-up asking to start work: `delegate` is refused, `bg_chat` hands it back into the chat as it was written
+  await post("/api/schedule", { cron: "* * * * *", prompt: "Relaunch the failed task", recurring: false, sessionID: chat.id, directory: repo });
+  let handed = null;
+  for (let i = 0; i < 150; i++) {
+    handed = itemsOnBox().find((x) => x.action === "fallback" && /^handed back/.test(x.reason ?? ""));
+    if (handed) break;
+    await sleep(1000);
+  }
+  check("a check-in that calls delegate is refused, then hands the message back (a fallback 'handed back')", !!handed && !!seen.handBack && !seen.handBack.tools.includes("delegate") && (seen.handBack.refused?.isError === true || /unavailable|not found|denied|unknown/i.test(seen.handBack.refused?.text ?? "")), JSON.stringify({ seen: seen.handBack, items: itemsOnBox() }));
+  let backInChat = false;
+  for (let i = 0; i < 60 && !backInChat; i++) {
+    backInChat = (await chatMessages()).some((m) => m.role === "user" && /Relaunch the failed task/.test(m.text) && m.origin?.kind === "schedule");
+    if (!backInChat) await sleep(1000);
+  }
+  check("and the original message is in the chat, stamped with its origin", backInChat, JSON.stringify(await chatMessages()));
+  const jobs = await rpc("delegate:list").catch((e) => String(e.message));
+  check("no background task was started by the refused call", Array.isArray(jobs) ? jobs.length === 0 : !(jobs?.jobs ?? []).length, JSON.stringify(jobs).slice(0, 300));
+
   // 3. fault injection: the model errors → today's delivery into the chat, recorded as a fallback
   MODE = "error";
   const hook2 = await post("/api/webhook", { label: "Deploys", instructions: "", sessionID: chat.id, directory: repo, unsigned: true });
@@ -184,7 +242,7 @@ try {
   const sched2 = await post("/api/schedule", { cron: "* * * * *", prompt: "Check the deploy board", recurring: false, sessionID: chat.id, directory: repo });
   let fb = null;
   for (let i = 0; i < 200; i++) {
-    fb = itemsOnBox().find((x) => x.action === "fallback");
+    fb = itemsOnBox().find((x) => x.action === "fallback" && !/^handed back/.test(x.reason ?? ""));
     if (fb) break;
     await sleep(1000);
   }
