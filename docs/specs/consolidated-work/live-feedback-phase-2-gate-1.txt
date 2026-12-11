@@ -1,8 +1,8 @@
-Live feedback, one-time re-sort: gate run 1. Code at 03a77ef7. Made by scripts/topic-resort-gate.mjs on copies of this box's stores.
+Live feedback, one-time re-sort: gate run 1. Code at 63408533. Made by scripts/topic-resort-gate.mjs on copies of this box's stores.
 
 # Run 1 — live, background limit hit (level-cap forced to the 11 Dec 09:31 UTC state)
 
-Gate clock: 2026-12-11T12:13:52.563Z. Planner: 2. Scratch folder: /mnt/HC_Volume_105783934/dev-cache/opencode-tmp/p2gate/topic-migration-qf578o (removed afterwards).
+Gate clock: 2026-12-11T16:16:48.654Z. Planner: 2. Scratch folder: /mnt/HC_Volume_105783934/dev-cache/opencode-tmp/topic-migration-7HH0N4 (removed afterwards).
 
 ## Conditions
 - Inputs: a fresh copy of the live topic store, request store, delegate / schedule / routine stores, prompt-origin store and background-budget.json; the live OpenCode database read-only; tmux windows.
@@ -11,40 +11,43 @@ Gate clock: 2026-12-11T12:13:52.563Z. Planner: 2. Scratch folder: /mnt/HC_Volume
 - Active = waiting + in progress + open, as the chips count them.
 
 ## Counts
-- Run run_fd8ecb24-6a0; the run it replaced: run_21265d57-fff (planner 1); planned in 517 s.
-- Units: 1297; by disposition {"attached":768,"leftAsIs":33,"nothing":6,"sorted":43,"staysWithRoutine":435,"unattached":12}.
-- Model calls this run: 39 (162068 tokens in, 25763 out). Calls the real writer received: 39.
-- Calls over a background-limit refusal: 39 {"level-cap":39}.
-- Waiting for the model: 0; planned by the per-request split: 0; failures: 0.
-- Applied: 1308 unit(s), 0 failed.
+- Run run_49d1e480-da8; the run it replaced: run_21265d57-fff (planner 1); planned in 702 s.
+- Units: 1336; by disposition {"attached":760,"leftAsIs":33,"nothing":6,"sorted":44,"staysWithRoutine":444,"unattached":49}.
+- Model calls this run: 42 (177502 tokens in, 23555 out). Calls the real writer received: 42.
+- Calls over a background-limit refusal: 42 {"level-cap":42}.
+- Waiting for the model at the end: 0 (none); planned by the per-request split: 0; failures: 0.
+- Applied: 1347 unit(s), 0 failed.
 
 ## Active topics per project (before → after the re-sort)
 
 ### airtranscript — 0 → 0 active (0 done, 4 older)
 
 
-### cantina — 1 → 0 active (5 done, 43 older)
+### cantina — 1 → 0 active (4 done, 51 older)
 
 
 Active before, not active now (1):
 - "Stop all Claude seats except this session; finish worthy work, restart rest…" (founder message at 2026-12-08 09:39)
 
-### chevigne — 0 → 0 active (0 done, 9 older)
+### chevigne — 0 → 0 active (0 done, 14 older)
 
 
-### envie — 64 → 12 active (17 done, 14 older)
+### envie — 66 → 15 active (21 done, 11 older)
 
-- "Menu pipeline rethinking: AI-driven strategies vs. overfitting to individual…" — founder message at 2026-12-10 08:43
-- "Reel naming pipeline: immediate processing instead of nightly batch" — founder message at 2026-12-11 09:27
-- "Restaurant extraction: rules vs. AI agent vs. typesafe.ai" — founder message at 2026-12-09 09:28
-- "iOS UI: restaurant list bugs, map filters, place info, and logo redesign" — founder message at 2026-12-10 15:20
-- "Reel audio: language detection and two-pass transcription" — founder message at 2026-12-11 08:59
-- "Reel audio extraction: transcript analysis for restaurant/dish discovery" — founder message at 2026-12-11 07:59
-- "Google Geocoding API: global address validation and tech-lead review process" — founder message at 2026-12-08 14:58
-- "Photo gallery swipe-down close and menu troubleshooting" — founder message at 2026-12-08 14:12
-- "Duplicate restaurants in a reel: AI pair check + announced…" — running: Duplicate restaurants in a reel: AI pair check + announced…
+- "Reel moments: founder tweaks to creator chips and carousel display" — founder message at 2026-12-11 15:05
+- "Reel chain: accelerate naming and parallelize steps" — founder message at 2026-12-11 09:27
+- "Menu pipeline rethink: AI-first approach vs. rules, strategy stacking…" — founder message at 2026-12-10 08:08
+- "iOS restaurant list and place page: fix old views, add hours/phone section…" — founder message at 2026-12-10 12:28
+- "Reel audio: language detection, transcription, and name extraction" — founder message at 2026-12-11 08:59
+- "Model availability and resource constraints: manage GPT outage, Voska limits…" — founder message at 2026-12-10 17:13
+- "Menu data quality: repeated dishes by heading and source attribution" — founder message at 2026-12-09 15:06
+- "Reel audio extraction: unlock transcript, dish recommendations, creator excerpts" — founder message at 2026-12-11 07:59
+- "Share sheet: processing progress animation with branding, icons, and step states" — founder message at 2026-12-10 14:53
+- "Spike: can we drive Instagram's reel player (seek…" — running: Spike: can we drive Instagram's reel player (seek…
+- "Untitled task" — founder message at 2026-12-11 12:58
+- "Untitled task" — founder message at 2026-12-11 11:29
 - "Untitled task" — founder message at 2026-12-11 11:10
-- "Reel chain stage 2: the share's tail runs on the…" — running: Reel chain stage 2: the share's tail runs on the…
+- "Untitled task" — founder message at 2026-12-11 11:04
 - "Untitled task" — founder message at 2026-12-11 09:40
 
 Active before, not active now (60):
@@ -109,14 +112,19 @@ Active before, not active now (60):
 - "Owner review: fewer Google photo calls (35a797c)" (founder message at 2026-12-10 12:28)
 - "Model choice per menu step (check models.dev + our corpus)" (founder message at 2026-12-09 16:00)
 
-### ethernal — 0 → 0 active (0 done, 2 older)
+### ethernal — 0 → 2 active (0 done, 2 older)
 
+- "In the project's eternal main, there was a routine that's like a session that…" — founder message at 2026-12-11 15:08
+- "Ethernal GET /api/accounts/imported key disclosure" — founder message at 2026-12-11 14:30
 
-### leasebot — 6 → 1 active (3 done, 27 older)
+### leasebot — 8 → 3 active (4 done, 23 older)
 
-- "Bank provider abstraction layer (Stripe v1, Plaid-ready)" — founder message at 2026-12-10 14:51
+- "Build and deploy Stripe integration to prod by 10am CET" — founder message at 2026-12-11 10:04
+- "Review round 2: rent FIFO fixes (branch…" — running: Review round 2: rent FIFO fixes (branch…
+- "Rent: apply payments to the oldest unpaid month first" — founder message at 2026-12-11 13:42
 
-Active before, not active now (6):
+Active before, not active now (7):
+- "Untitled task" (running: Review round 2: rent FIFO fixes (branch…)
 - "Couldn't Place row: add optional validate-guess button, inline home selector…" (founder message at 2026-12-10 14:50)
 - "Build entire Stripe integration ready for prod testing by 10am CET tomorrow" (founder message at 2026-12-11 07:56)
 - "Link application text to proposal URL" (founder message at 2026-12-08 10:56)
@@ -124,21 +132,24 @@ Active before, not active now (6):
 - "Final mockup decisions into spec + consolidate docs" (founder message at 2026-12-10 22:43)
 - "Bank data provider interface (Stripe v1, Plaid-ready)" (founder message at 2026-12-10 14:51)
 
-### mantaui — 28 → 11 active (12 done, 14 older)
+### mantaui — 28 → 14 active (5 done, 20 older)
 
+- "And for your question, I agree with your decisions." — founder message at 2026-12-10 15:42
+- "Apply measured improvements: merge PRs autonomously to main" — founder message at 2026-12-10 08:20
 - "Prevent agent setup misconfiguration; make initialization deterministic" — founder message at 2026-12-09 09:32
-- "Per-conversation tool scoping (PR #1876)" — founder message at 2026-12-10 08:20
-- "Redesign agent interaction & conversation UX with topics" — founder message at 2026-12-10 15:42
-- "Token usage optimization across Manta" — founder message at 2026-12-10 08:14
-- "Show architect proposal and run supporting tests" — founder message at 2026-12-10 11:12
-- "Implement redesign autonomously through review cycles" — running: Live-feedback phase 2: one-time AI re-sort
-- "YouTube video search integration for agent research" — founder message at 2026-12-09 17:07
-- "Fleet mockup: improved work-item counts and 'next step' automation" — founder message at 2026-12-09 10:40
-- "Weekly disk audit and garbage-collection visibility" — founder message at 2026-12-08 13:02
-- "Manta help section outdated questions" — founder message at —
-- "Research upgrades: YouTube search, Reddit/X vote counts, Polymarket" — founder message at 2026-12-09 11:13
+- "I think it's a mix of a bit of everything." — founder message at 2026-12-10 14:10
+- "Architect proposal: show and test shortened instructions" — founder message at 2026-12-10 11:12
+- "The mock-up is really busy, it's hard to grasp it all, but I think overall…" — founder message at 2026-12-10 15:41
+- "Manta help section outdated questions" — founder message at 2026-12-10 12:00
+- "Research upgrades: YouTube transcripts, vote counts, Polymarket source" — founder message at 2026-12-09 15:05
+- "I agree with your recommendations." — running: Sidebar: a routine run the user replied in becomes a…; Phase 2 fix round (PR #1897): tolerant AI answers…
+- "Token optimization research: cold cache, background job handoffs, MCP…" — founder message at 2026-12-10 08:14
+- "Unhobbling audit: prompt/harness optimization before/after measurement" — founder message at 2026-12-09 20:34
+- "Execute the whole redesign autonomously to completion by tomorrow 10am CET" — founder message at 2026-12-10 22:45
+- "Autonomous execution: implement, review, and iterate through phases until merge" — founder message at 2026-12-10 22:19
+- "Build migration to categorize existing conversations into topics" — founder message at —
 
-Active before, not active now (28):
+Active before, not active now (25):
 - "Run weekly check-up as routine with suggestions, not user-facing prompts" (founder message at 2026-12-07 09:26)
 - "Handle ECONNRESET on message send with retry backoff and recovery to text box" (founder message at 2026-12-08 10:55)
 - "Remove routine limit on issue filing and monitor tracker health" (founder message at 2026-12-08 09:23)
@@ -149,11 +160,9 @@ Active before, not active now (28):
 - "Tracker spec addendum: requests as items, full box queues via the tracker" (founder message at 2026-12-08 10:53)
 - "Prevent agent setup misconfiguration; make agent initialization deterministic" (founder message at 2026-12-09 09:31)
 - "Review PR #1876 (per-conversation tool scoping)" (founder message at 2026-12-10 08:20)
-- "Execute the whole redesign autonomously to completion by tomorrow 10am CET" (founder message at 2026-12-10 22:45)
 - "Round 2: merge A + B topics (+ C's start box) into one project view" (founder message at 2026-12-10 14:10)
 - "Make job actions (start/stop/steer) synchronous with clear status" (founder message at 2026-12-08 10:44)
 - "Run requests/tests for architect proposal work" (founder message at 2026-12-10 11:12)
-- "Autonomous execution: implement, review, and iterate through phases until merge" (founder message at 2026-12-10 22:19)
 - "Review spec with OpenAI model first" (founder message at 2026-12-08 10:57)
 - "Research YouTube video search service for agent integration" (founder message at 2026-12-10 08:11)
 - "Remove "nothing running" label when paused by budget" (founder message at 2026-12-09 10:27)
@@ -162,7 +171,6 @@ Active before, not active now (28):
 - "Integrate improvements from blog post and research skills" (founder message at 2026-12-09 11:13)
 - "Merge MantaUI #11 tracker fix to main and release" (founder message at 2026-12-10 12:00)
 - "Request snapshots: pin commits with git refs, not full checkouts" (founder message at 2026-12-08 10:08)
-- "Build migration to categorize existing conversations into topics" (founder message at 2026-12-10 15:41)
 - "Optimize token usage across manta: background job handoffs, cache, cold start…" (founder message at 2026-12-10 08:14)
 - "Remove chat history trimming from pending work" (founder message at 2026-12-09 10:01)
 - "Deploy and self-update box when ready" (founder message at 2026-12-08 17:31)
@@ -171,32 +179,38 @@ Active before, not active now (28):
 ### misc — 0 → 0 active (0 done, 2 older)
 
 
-### parcel-otc — 0 → 0 active (0 done, 49 older)
+### parcel-otc — 0 → 0 active (0 done, 48 older)
 
 
 ### plugin-builder — 0 → 0 active (0 done, 2 older)
 
 
-### ronda — 17 → 10 active (1 done, 18 older)
+### ronda — 24 → 15 active (4 done, 17 older)
 
-- "Fix remaining MCP scan issues: resource privacy metadata and UI domain" — founder message at 2026-12-08 23:20
-- "MCP server validation issues & fixes" — founder message at 2026-12-09 10:15
-- "Ronda pricing model strategy" — founder message at 2026-12-11 12:06
-- "Deploy diagnostics fix & test crash-settle on live project" — founder message at 2026-12-09 16:18
-- "Generate & host ronda icon for plugin portals" — founder message at 2026-12-09 15:05
-- "MCP server metadata improvements: description, snake_case aliases, resource…" — founder message at 2026-12-08 13:45
+- "Ronda pricing model and monetization strategy" — founder message at 2026-12-10 16:05
+- "Test crash-settle fix (#621) on real project start" — founder message at 2026-12-09 16:18
+- "Ronda icon: generate 2048x2048 and explore hosting options" — founder message at 2026-12-09 15:05
+- "MCP server metadata improvements: description, snake_case aliases, and…" — founder message at 2026-12-08 23:20
+- "Analytics: roll Claude + Claude Code into one 'Claude' in…" — running: Analytics: roll Claude + Claude Code into one 'Claude' in…
+- "Pro card: yearly/monthly switch proposals (yearly default)" — founder message at 2026-12-11 15:02
+- "Untitled task" — founder message at 2026-12-11 14:25
+- "Untitled task" — founder message at 2026-12-11 14:15
+- "Untitled task" — founder message at 2026-12-11 14:07
+- "Untitled task" — founder message at 2026-12-11 13:45
+- "Claude plugin 2.0.4: remove dotted names that look like…" — founder message at 2026-12-11 12:29
 - "Untitled task" — founder message at 2026-12-11 11:19
 - "Claude plugin 2.0.2: clear 'download, web address, or…" — founder message at 2026-12-11 10:44
 - "Untitled task" — founder message at 2026-12-11 10:03
 - "Pro plan: link /app/upgrade from ChatGPT limit messages too" — founder message at 2026-12-11 09:39
 
-Active before, not active now (12):
+Active before, not active now (13):
 - "Build plugin, send artifact, then deploy" (founder message at 2026-12-08 22:56)
 - "Record ChatGPT plugin 1.2.0 published; reserve 1.2.1" (founder message at 2026-12-09 13:25)
 - "Notify when to upload new version" (founder message at 2026-12-08 23:01)
 - "Approve icon hosting and favicon update" (founder message at 2026-12-09 16:00)
 - "POSHOG MCP high error rates analysis" (founder message at 2026-11-29 11:18)
 - "MCP server validation issues for fix" (founder message at 2026-12-09 10:15)
+- "Ronda pricing model strategy" (founder message at 2026-12-11 08:33)
 - "Run live test of #621 crash-settle fix on a real project start" (founder message at 2026-12-09 16:18)
 - "Upload bundled ChatGPT plugin 1.1.2 and run Scan Tools" (founder message at 2026-12-08 23:20)
 - "Pin the MCP privacy and compatibility scan fixes" (founder message at 2026-12-08 16:45)
@@ -205,39 +219,43 @@ Active before, not active now (12):
 - "Find or host a higher-quality ronda icon on useronda.com" (founder message at 2026-12-09 15:05)
 
 ## Marks
+- note  waiting when the plan finished: 1 service error: Ronda pricing model strategy [service error: model failed: opencode sessionGenerate 503: {"_tag":"ServiceUnavailableError","message":"Manta could not reach its seat service to pic]
+- note  after the gate clock moved 30 minutes and 2 sweep tick(s) (1 conversation(s) tried again): none
+- note  keys the model used outside the answer format (dropped from entries): plainChat
+- PASS  0 conversations left waiting on an invalid answer — 0
 - PASS  every conversation that needs the model was answered (0 waiting) — 0 waiting
 - PASS  0 topics planned by the per-request split — 0
 - PASS  0 conversations failed to plan
 - PASS  the apply made no model call and posted nothing — 0 calls, 0 posts
 - PASS  every unit applied — 0 failed
-- PASS  model calls ≤ 49 and tokens ≤ 200 k (the 10 Dec measurement) — 39 calls, 162068 in + 25763 out = 187831 tokens
+- FAIL  model calls ≤ 49 and tokens ≤ 200 k (the 10 Dec measurement) — 42 calls, 177502 in + 23555 out = 201057 tokens
 - PASS  within the planner's caps (80 calls, 500 k in, 100 k out)
-- PASS  every call was booked on the budget copy — 39 spend rows for 39 calls
-- PASS  every call went ahead over a level-cap refusal — 39 over {"level-cap":39}
+- PASS  every call was booked on the budget copy — 42 spend rows for 42 calls
+- PASS  every call went ahead over a level-cap refusal — 42 over {"level-cap":42}
 - PASS  airtranscript: 0–1 active — 0 active (0 done, 4 older)
-- PASS  cantina: 0–1 active — 0 active (5 done, 43 older)
-- PASS  chevigne: 0–1 active — 0 active (0 done, 9 older)
-- PASS  envie: 10–17 active — 12 active (17 done, 14 older)
-- PASS  ethernal: 0–1 active — 0 active (0 done, 2 older)
-- PASS  leasebot: 1–2 active — 1 active (3 done, 27 older)
-- FAIL  mantaui: 3–8 active — 11 active (12 done, 14 older)
+- PASS  cantina: 0–1 active — 0 active (4 done, 51 older)
+- PASS  chevigne: 0–1 active — 0 active (0 done, 14 older)
+- PASS  envie: 10–17 active — 15 active (21 done, 11 older)
+- FAIL  ethernal: 0–1 active — 2 active (0 done, 2 older)
+- FAIL  leasebot: 1–2 active — 3 active (4 done, 23 older)
+- FAIL  mantaui: 3–8 active — 14 active (5 done, 20 older)
 - PASS  misc: 0–1 active — 0 active (0 done, 2 older)
-- PASS  parcel-otc: 0–1 active — 0 active (0 done, 49 older)
+- PASS  parcel-otc: 0–1 active — 0 active (0 done, 48 older)
 - PASS  plugin-builder: 0–1 active — 0 active (0 done, 2 older)
-- FAIL  ronda: 3–6 active — 10 active (1 done, 18 older)
-- PASS  leasebot: "Stripe bank account connection for rent reconciliation" has more than 10 founder messages today, so the AI sorts it (the brief counted 9) — 3 topic(s), kind model, 16 founder messages
-- note  the Stripe chat: 16 founder messages at gate time (the brief counted 9, the last on 11 Dec 07:56 UTC; the founder kept writing in it). Gate clock 2026-12-11 12:13
-- PASS  box-wide: 0 sorted topics titled from a request record
+- FAIL  ronda: 3–6 active — 15 active (4 done, 17 older)
+- PASS  leasebot: "Stripe bank account connection for rent reconciliation" has more than 10 founder messages today, so the AI sorts it — 4 topic(s), 19 founder messages, model used: true
+- note  the Stripe chat: 19 founder messages at gate time (the brief counted 9, the last on 11 Dec 07:56 UTC; the founder kept writing in it). Gate clock 2026-12-11 16:16
+- FAIL  box-wide: 0 sorted topics titled from a request record
 - PASS  envie: every active title the re-sort made names a subject (no hash, no #number, no 'round N', no 'Untitled')
-- note  envie: 2 active hand-off topic(s) the box made itself (live rows, never touched by the re-sort) still carry a placeholder title after the floor sweep: Untitled task | Untitled task
-- PASS  ronda: "MCP server validation issues" was planned by the AI — 4 topic(s), model used: true, 16 founder messages
-- PASS  ronda: "Ronda pricing model strategy" is one whole topic — 1 topic(s) whole, 9 messages
-- note  ronda hand-off topics: 4
-- PASS  mantaui: "Simplifying agent interaction & conversation management UX" has more than 10 founder messages today, so the AI sorts it (the brief counted 9) — 2 topic(s), 11 messages
-- PASS  mantaui: "Manta help section outdated questions" is one topic — 1 topic(s) whole, 6 messages
-- PASS  mantaui: the longer chats are AI-sorted — Simplifying agent interaction & conversation management UX (11: AI); Manta improvements discussion (16: AI); Agent intervention in multi-agent systems (57: AI); Recover Manta conversation history (11: AI); You don't. The Fleet card is (17: AI); Fleet tracking interference issue (31: AI)
-- PASS  box-wide: the 8 hand-off topics, their membership rows and job links are unchanged
+- note  envie: 5 active hand-off topic(s) the box made itself (live rows, never touched by the re-sort) still carry a placeholder title after the floor sweep: Untitled task | Untitled task | Untitled task | Untitled task | Untitled task
+- PASS  ronda: "MCP server validation issues" was planned by the AI — 3 topic(s), model used: true, 16 founder messages
+- PASS  ronda: "Ronda pricing model strategy" has more than 10 founder messages today, so the AI sorts it — 5 topic(s), 22 founder messages, model used: true
+- note  ronda hand-off topics: 11
+- note  mantaui: "Simplifying agent interaction & conversation management UX" is now a multi-project chat of Manta's (13 founder messages, 5 topic(s) placed per request group): the whole-topic / AI-sorted rule is not applied to it
+- PASS  mantaui: "Manta help section outdated questions" is ONE whole topic — 1 topic(s), kind whole, 6 founder messages
+- PASS  mantaui: the longer chats are AI-sorted — Recover Manta conversation history (11: AI); You don't. The Fleet card is (17: AI); Manta improvements discussion (16: AI); Agent intervention in multi-agent systems (57: AI); Fleet tracking interference issue (31: AI)
+- PASS  box-wide: the 19 hand-off topics, their membership rows and job links are unchanged
 - PASS  box-wide: all 11 project_thread rows unchanged
-- PASS  no write outside the scratch folder: the store the run wrote is in it — /mnt/HC_Volume_105783934/dev-cache/opencode-tmp/p2gate/topic-migration-qf578o/topics/state.sqlite
+- PASS  no write outside the scratch folder: the store the run wrote is in it — /mnt/HC_Volume_105783934/dev-cache/opencode-tmp/topic-migration-7HH0N4/topics/state.sqlite
 
-Result: 2 MARK(S) FAILED
+Result: 6 MARK(S) FAILED
