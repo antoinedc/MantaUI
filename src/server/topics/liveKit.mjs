@@ -57,6 +57,8 @@ export function makeLive(spec = {}) {
     },
     messagesOf: async () => ({ complete: true, sessions: {} }),
     originOf: (id) => (spec.origins?.[id] ? { origin: spec.origins[id] } : null),
+    commandOf: (id) => spec.commands?.[id] ?? null,
+    coverageStart: () => spec.coverageStart ?? null,
     postSynthetic: async (sid, body) => {
       if (state.postFails === "gone") throw Object.assign(new Error("gone"), { status: 404 });
       if (state.postFails > 0) {

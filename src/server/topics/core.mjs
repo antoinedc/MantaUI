@@ -7,6 +7,7 @@ import { jobModelOf } from "../jobModel.mjs";
 import { isOlder, topicStatus } from "./status.mjs";
 import { workOutcome } from "./unitPlan.mjs";
 import { PLAIN } from "./liveStore.mjs";
+import { createBackgroundClassifier, scheduledTexts } from "./background.mjs";
 
 const clip = (s, n) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, n);
 const CREATED_BY = new Set(["manta", "handoff", "promotion", "user", "migration"]);
@@ -37,6 +38,27 @@ export function createCore(d) {
   };
   /** What the box saw each session's person send last: the turn that follows answers that message, so the running turn / open question belongs to its topic. */
   const lastSend = new Map();
+
+  /**
+   * The founder test, THE one rule (`createBackgroundClassifier` over `originVerdict`, background.mjs), built with the same facts the migration reads: the origin
+   * records, the slash commands a person ran, when recording began, and the scheduled prompts. Used by the floor and the apply; never a second rule.
+   * @returns {Promise<(messages: { id: string, at?: number, text: string }[]) => Map<string, string|null>>}
+   */
+  async function personTest() {
+    let coverageStart = null;
+    let scheduled = new Set();
+    try {
+      coverageStart = (await d.coverageStart?.()) ?? null;
+    } catch (e) {
+      warnOnce("coverage", "[topics] when prompt origins began couldn't be read:", e?.message ?? e);
+    }
+    try {
+      scheduled = scheduledTexts((await d.loadScheduleJobs?.()) ?? []);
+    } catch (e) {
+      warnOnce("scheduled", "[topics] the scheduled prompts couldn't be read for the founder test:", e?.message ?? e);
+    }
+    return createBackgroundClassifier({ originOf: d.originOf ?? (() => null), commandOf: d.commandOf ?? (() => null), coverageStart, scheduled });
+  }
 
   // ---------- threads and lineages ----------
 
@@ -227,5 +249,5 @@ export function createCore(d) {
     return { facts: f, list: live.topicsOfThread(thread.key).map((t) => summarize(t, f)).sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? -1 : 1)) };
   }
 
-  return { now, live, chainOf, endOfChain, rootOfChain, effectiveLive, lineageOf, threadOfSession, noteSend, lastSend, topicOfMessage, jobIndex, threadFacts, summarize, summaries, warnOnce, isWorking };
+  return { now, live, personTest, chainOf, endOfChain, rootOfChain, effectiveLive, lineageOf, threadOfSession, noteSend, lastSend, topicOfMessage, jobIndex, threadFacts, summarize, summaries, warnOnce, isWorking };
 }

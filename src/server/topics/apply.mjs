@@ -5,7 +5,6 @@
 // Decisions (spec §13): the founder's rows win (a membership whose reason is not "migration" is never overwritten); a project chat, once chosen, is never
 // re-chosen by a later plan (`project_thread` is insert-only; its live session only follows the handoff chain); a unit that fell back to the deterministic
 // plan is applied as planned and improves at a later re-plan.
-import { createBackgroundClassifier } from "./background.mjs";
 
 export function createApply({ core, d }) {
   const { live } = core;
@@ -72,7 +71,7 @@ export function createApply({ core, d }) {
         }
         if (!read?.complete) continue;
         const list = read.sessions?.[sid] ?? [];
-        const why = createBackgroundClassifier({ originOf: d.originOf ?? (() => null) })(list);
+        const why = (await core.personTest())(list);
         for (const m of list) if (!why.get(m.id)) live.addMigrationRow({ sessionId: sid, messageId: m.id, topicId: src.topic_id, at: m.at, runId });
         live.deleteSource(sid);
         n++;

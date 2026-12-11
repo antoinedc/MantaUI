@@ -124,3 +124,18 @@ test("a pass made before any project chat exists finds nothing, and the next pas
     assert.equal(await w.engine.floorSweep(), 1, "the earlier pass left no stale guard behind");
   });
 });
+
+test("the floor uses the one founder test: after recording began a message with no origin record is a program's; a slash command a person ran is theirs; older ones are theirs unless flagged", async () => {
+  const COVER = NOW - 3 * HOUR;
+  const rows = humans(["m_prog", NOW - 70 * 60_000, "monitor report"], ["m_cmd", NOW - 100 * 60_000, "/plan it"], ["m_old", NOW - 4 * HOUR, "typed long ago"]);
+  const ask = async (spec) => {
+    let found;
+    await run({ jobs: [job("j1")], history: rows, coverageStart: COVER, ...spec }, async (w) => {
+      await w.engine.floorSweep();
+      found = w.live.membersOfTopic(w.engine.topicOfJob("j1")).map((m) => m.message_id);
+    });
+    return found;
+  };
+  assert.deepEqual(await ask({ commands: { m_cmd: { name: "plan" } } }), ["m_cmd"], "the command is the person's; the program's message is skipped");
+  assert.deepEqual(await ask({}), ["m_old"], "with no command record, only the message from before recording began is the person's");
+});
