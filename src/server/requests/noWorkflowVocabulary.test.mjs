@@ -13,7 +13,7 @@ const EXEMPT = new Set([
 ]);
 function sources() {
   const out = [];
-  for (const dir of ["src/server/requests", "src/renderer/requests", "docs/opencode-plugins-v2/manta/tools/requests.ts", "src/server/tracker", "docs/opencode-plugins-v2/manta/tools/tracker.ts"]) {
+  for (const dir of ["src/server/requests", "src/renderer/requests", "docs/opencode-plugins-v2/manta/tools/requests.ts", "src/server/tracker", "docs/opencode-plugins-v2/manta/tools/tracker.ts", "src/server/topics"]) {
     const walk = (rel) => {
       let entries;
       try { entries = readdirSync(join(root, rel), { withFileTypes: true }); } catch { out.push(rel); return; }
@@ -36,6 +36,7 @@ test("no code that tracks requests carries a workflow word or reads an agent's n
   const files = sources();
   assert.ok(files.length > 20, "the scan found the tracking code");
   assert.ok(files.some((f) => f.startsWith("src/server/tracker/") && f.endsWith("engine.mjs")), "the scan covers the work-item tracker (labels and links are a project's data, never product code)");
+  assert.ok(files.some((f) => f.startsWith("src/server/topics/") && f.endsWith("migration.mjs")), "the scan covers the topic planner (topics record facts, never a process)");
   const hits = [];
   for (const file of files) {
     readFileSync(join(root, file), "utf8").split("\n").forEach((line, i) => {
