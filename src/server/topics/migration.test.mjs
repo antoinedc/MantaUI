@@ -474,16 +474,18 @@ const MULTI_MESSAGES = [
   user("ses_multi", "x5", T(4), "ronda again"),
 ];
 
+const MULTI_REQUESTS = [
+  request("rq1", "ses_multi", "x1", { title: "Envie one", project: "envie" }),
+  request("rq2", "ses_multi", "x2", { title: "Ronda one", project: "ronda" }),
+  request("rq3", "ses_multi", "x4", { title: "Envie two", project: "envie" }),
+  request("rq4", "ses_multi", "x5", { title: "Ronda two", project: "ronda" }),
+];
+
 const multiWorld = (over = {}) => makeWorld({
   projects: PROJECTS,
   sessions: [sess("ses_multi", LEAD_HOME, { title: "Everything at once" })],
   messages: MULTI_MESSAGES,
-  requests: [
-    request("rq1", "ses_multi", "x1", { title: "Envie one", project: "envie" }),
-    request("rq2", "ses_multi", "x2", { title: "Ronda one", project: "ronda" }),
-    request("rq3", "ses_multi", "x4", { title: "Envie two", project: "envie" }),
-    request("rq4", "ses_multi", "x5", { title: "Ronda two", project: "ronda" }),
-  ],
+  requests: MULTI_REQUESTS,
   ...over,
 });
 
@@ -546,6 +548,43 @@ test("in a conversation across projects, a message that launched work but points
     assert.deepEqual(p.topics.map((t) => t.kind), ["model", "model"]);
     assert.deepEqual(p.plainChat, ["x0"]);
     assert.deepEqual(p.unattached.map((x) => x.sessionId), ["ses_job"]);
+  } finally {
+    w.done();
+  }
+});
+
+// A request's label is the project its message mentions; its jobs ran where the work is for. The jobs' project outweighs the label (issue #32).
+const RONDA = "/w/ronda";
+const labelledWorld = (over = {}) => multiWorld({
+  writer: async () => reply([["The envie-labelled ask", ["m2"]], ["The rest", ["m3", "m4", "m5", "m6"]]]),
+  sessions: [sess("ses_multi", LEAD_HOME, { title: "Everything at once" }), sess("ses_job", RONDA, { createdAt: T(7.9), updatedAt: T(7.8), parentId: "ses_multi" })],
+  jobs: [{ id: "jobX", childSessionID: "ses_job", parentSessionID: "ses_multi", status: "done", createdAt: T(7.9), finishedAt: T(7.8), project: { slug: "ronda" } }],
+  requests: [{ ...MULTI_REQUESTS[0], childSessions: ["ses_job"] }, ...MULTI_REQUESTS.slice(1)],
+  ...over,
+});
+
+test("across projects, a request labelled with one project whose job ran in another counts as the job's project; a request with no job keeps its label", async () => {
+  const w = await labelledWorld();
+  try {
+    const p = w.unit((await w.run()).run.runId, "ses_multi");
+    assert.deepEqual(p.topics.map((t) => [t.title, t.project]), [["The envie-labelled ask", "ronda"], ["The rest", "ronda"]], "x1 says envie, its job ran in ronda");
+  } finally {
+    w.done();
+  }
+  const noJob = await labelledWorld({ jobs: [], sessions: [sess("ses_multi", LEAD_HOME, { title: "Everything at once" })] });
+  try {
+    const p = noJob.unit((await noJob.run()).run.runId, "ses_multi");
+    assert.deepEqual(p.topics.map((t) => [t.title, t.project]), [["The envie-labelled ask", "envie"], ["The rest", "ronda"]], "no job record: the label is all there is");
+  } finally {
+    noJob.done();
+  }
+});
+
+test("a conversation whose only requests are labelled envie but whose jobs all ran in ronda is a ronda conversation, not a split one", async () => {
+  const w = await labelledWorld({ requests: [request("rq1", "ses_multi", "x1", { title: "Envie one", project: "envie", childSessions: ["ses_job"] })] });
+  try {
+    const p = w.unit((await w.run()).run.runId, "ses_multi");
+    assert.deepEqual(p.projects, ["ronda"]);
   } finally {
     w.done();
   }
