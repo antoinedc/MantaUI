@@ -1,4 +1,4 @@
-// core.mjs — what every part of the live topics engine shares (consolidated work, phase 3a): which thread a session belongs to, the facts a topic's
+// core.mjs — what every part of the live topics engine shares (consolidated work, stage 3a): which thread a session belongs to, the facts a topic's
 // status is computed from, and the `TopicSummary` of the contract (§2). Status is NEVER stored: it is computed on read from facts the box already holds
 // in memory or in shared snapshots (running set, pending asks, the jobs snapshot, holds, `done_at`, the newest member message). No OpenCode history
 // is read here.
@@ -79,7 +79,6 @@ export function createCore(d) {
     return null;
   }
 
-  const projectOf = (thread) => ({ slug: thread.project, name: d.projectName?.(thread.project) || thread.project });
   const noteSend = (sessionId, topicId, at = now()) => {
     lastSend.set(sessionId, { at, topicId: topicId || null });
     if (lastSend.size > 500) lastSend.delete(lastSend.keys().next().value);
@@ -228,5 +227,5 @@ export function createCore(d) {
     return { facts: f, list: live.topicsOfThread(thread.key).map((t) => summarize(t, f)).sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? -1 : 1)) };
   }
 
-  return { now, live, chainOf, endOfChain, rootOfChain, effectiveLive, lineageOf, threadOfSession, projectOf, noteSend, lastSend, topicOfMessage, jobIndex, threadFacts, summarize, summaries, warnOnce, isWorking };
+  return { now, live, chainOf, endOfChain, rootOfChain, effectiveLive, lineageOf, threadOfSession, noteSend, lastSend, topicOfMessage, jobIndex, threadFacts, summarize, summaries, warnOnce, isWorking };
 }

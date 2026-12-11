@@ -1,4 +1,4 @@
-// lead.mjs — `engine.lead.*` (contract §7a): what Manta's topic tools (phase 3c) call. Every call carries the BOUND chat's session id (it comes from the
+// lead.mjs — `engine.lead.*` (contract §7a): what Manta's topic tools (stage 3c) call. Every call carries the BOUND chat's session id (it comes from the
 // verified live call, never from the model); the engine resolves that chat's project thread and refuses any topic that is not in it, so a model in one
 // project's chat can never close, rename or point at another project's topic. Each call returns `{ ok: true, … }` or `{ ok: false, error }` with one plain
 // sentence the model can act on. The engine returns FACTS only (turnContext); 3c writes the words.
@@ -35,7 +35,7 @@ export function createLead({ core, d, outcome }) {
         core.warnOnce("lead:reply", "[topics] the reply to a message couldn't be found:", e?.message ?? e);
         return null;
       }
-      await new Promise((res) => setTimeout(res, (d.replyWaitMs ?? 250) * (attempt + 1)).unref?.());
+      await new Promise((res) => setTimeout(res, (d.replyWaitMs ?? 250) * (attempt + 1)));
     }
     return null;
   }

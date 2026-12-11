@@ -120,6 +120,7 @@ export function createFloor({ core, d }) {
   function sweep() {
     if (busy) return busy;
     busy = (async () => {
+      await null; // the guard is set before this body can finish
       try {
         if (!live.threads().length) return 0;
         return (await floorJobs()) + (await floorSchedules());

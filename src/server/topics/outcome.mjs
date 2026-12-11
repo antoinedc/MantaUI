@@ -103,6 +103,7 @@ export function createOutcome({ core, d, links }) {
   function pump() {
     if (pumping) return pumping;
     pumping = (async () => {
+      await null; // the guard below is set before this body can finish
       try {
         for (const p of live.duePosts(core.now(), 10)) await deliver(p);
       } catch (e) {
