@@ -2,7 +2,7 @@
 // Waiting on you, In progress (open topics included, rules §1), Done, and Older (loaded from the box only when that fold is opened).
 // A row is one press: it focuses that topic in the chat (and, on a narrow window, closes the panel so the chat is visible). There is
 // no filter, sort, pin or "mark done" here — the panel only shows and jumps. The header button that opens it lives in the session
-// header and exists only when something is not shown by the chips (model.showAllTopicsButton).
+// header and exists only when there is a Done or Older topic (model.showAllTopicsButton); every active topic has its own chip.
 //
 // The panel shares the right slot with the Explorer, Artifacts and task panel: `setRightPanel` is the only writer, so opening one
 // closes the other.
