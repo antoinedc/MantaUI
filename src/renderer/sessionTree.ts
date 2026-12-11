@@ -161,12 +161,65 @@ export function buildRailGroups(p: Project, isPinned: (windowIndex: number) => b
   return groups.filter((g) => g.root !== null || g.kids.length > 0 || g.agentWork.length > 0);
 }
 
+/** The workspace's one conversation (live feedback, phase 3; contract C1), or null when the box sent none — or one this client can't read
+ *  (no session id, an unknown dot): that workspace is then drawn as it always was. */
+export type WorkspaceConversation = NonNullable<Project["conversation"]>;
+const CONVERSATION_DOTS: ReadonlySet<string> = new Set(["waiting", "running", "idle"]);
+const CONVERSATION_KINDS: ReadonlySet<string> = new Set(["project", "workspace", "manta"]);
+export function workspaceConversation(p: Project): WorkspaceConversation | null {
+  const c = p.conversation;
+  if (!c || typeof c.sessionId !== "string" || c.sessionId === "") return null;
+  if (!CONVERSATION_DOTS.has(c.dot) || !CONVERSATION_KINDS.has(c.kind)) return null;
+  return c;
+}
+
+/** The conversation's window in this workspace, when the box named one that is still in the list (C4: otherwise it is opened with `sessions:materialize`). */
+export function conversationWindowIndex(p: Project, c: WorkspaceConversation): number | null {
+  return c.windowIndex != null && p.windows.some((w) => w.index === c.windowIndex) ? c.windowIndex : null;
+}
+
+/** Is the window on screen (`activeWindowIndex`, in this workspace) the conversation's? By its window, or by the session the window holds. */
+export function isConversationOpen(p: Project, c: WorkspaceConversation, activeWindowIndex: number | null | undefined): boolean {
+  if (activeWindowIndex == null) return false;
+  if (c.windowIndex != null && c.windowIndex === activeWindowIndex) return true;
+  return p.windows.some((w) => w.index === activeWindowIndex && w.opencodeSessionId === c.sessionId);
+}
+
+/** What sits under a workspace row that has a conversation: its terminal windows, and at most one transient row — the chat on screen when it
+ *  is not the conversation (opened from a topic's Open, an "Earlier, in …" fold, a pin, a job). Every other chat is a topic of the conversation
+ *  and has no row; the transient row goes as soon as the window on screen is another. */
+export type WorkspaceRows = { terminals: SessionTreeNode[]; transient: SessionTreeNode | null };
+
+export function buildWorkspaceRows(p: Project, c: WorkspaceConversation, isPinned: (windowIndex: number) => boolean, ctx: RailContext = {}): WorkspaceRows {
+  const terminals: SessionTreeNode[] = [];
+  let transient: SessionTreeNode | null = null;
+  const isConversation = (n: SessionTreeNode) => n.sessionId === c.sessionId || (n.windowIndex != null && n.windowIndex === c.windowIndex);
+  for (const g of buildRailGroups(p, isPinned, ctx)) {
+    for (const n of g.root ? [g.root, ...g.kids] : g.kids) {
+      if (n.kind !== "window" || n.windowIndex == null || isConversation(n)) continue;
+      if (n.role === "terminal") terminals.push(n);
+      else if (transient === null && n.windowIndex === ctx.openWindowIndex) transient = n;
+    }
+  }
+  return { terminals, transient };
+}
+
 /** Window rows in the order the sidebar shows them (tree order when the box sent one) — ⌘1..9 and ⌥⌘↑/↓ walk
  *  these; virtual rows have no window and are reached by click. Without `ctx` every window is listed; with it
  *  (the keyboard paths) only the rows the sidebar draws are, in the order it draws them, so a key never lands on a
  *  row nobody can see. */
 export function windowsInRailOrder(p: Project, ctx?: RailContext): TmuxWindow[] {
   const roots = projectTreeRoots(p);
+  const conv = ctx ? workspaceConversation(p) : null;
+  if (ctx && conv) {
+    // a workspace with a conversation: its row (the conversation's window, when open), then its terminals and the one transient row
+    const rows = buildWorkspaceRows(p, conv, () => false, ctx);
+    const idx = [conversationWindowIndex(p, conv), ...rows.terminals.map((n) => n.windowIndex), rows.transient?.windowIndex];
+    return idx.flatMap((i) => {
+      const w = i == null ? undefined : p.windows.find((x) => x.index === i);
+      return w ? [w] : [];
+    });
+  }
   if (!roots) return p.windows;
   const byIndex = new Map(p.windows.map((w) => [w.index, w]));
   const out: TmuxWindow[] = [];

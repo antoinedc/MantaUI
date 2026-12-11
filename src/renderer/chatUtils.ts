@@ -1886,6 +1886,7 @@ export function resolvePin(
 export function projectForNavKey(key: string | null): string | null {
   if (!key) return null;
   if (key.startsWith("group:")) return key.slice("group:".length);
+  if (key.startsWith("conv:")) return key.slice("conv:".length); // a workspace's row in the Projects list (live feedback, phase 3)
   if (key.startsWith("win:") || key.startsWith("job:")) {
     const rest = key.slice(4);
     const colon = rest.lastIndexOf(":");

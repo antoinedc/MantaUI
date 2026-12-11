@@ -392,6 +392,15 @@ export type Project = {
   // appears exactly once as a node (window rows), plus virtual rows (shown sessions with no window). Absent on an
   // older box: the client then renders `windows` + `job.parentWindowIndex` exactly as before.
   tree?: SessionTreeNode[];
+  // The workspace's one conversation (live feedback, phase 3; contract C1). Present for every workspace the box has a conversation for;
+  // absent on an older box, with topics switched off, or for a brand-new empty workspace — the sidebar then draws that workspace as it
+  // always did. The Manta conversation is carried on the agents' workspace entry (`manta-agents`) with `kind: "manta"`.
+  conversation?: {
+    sessionId: string;            // the live session of the workspace's conversation (follows its handoff chain)
+    windowIndex: number | null;   // its window in THIS workspace, when one is open; null → open it with `sessions:materialize`
+    kind: "project" | "workspace" | "manta";  // a registered project, a workspace with no project, Manta's own conversation
+    dot: "waiting" | "running" | "idle";      // waiting: an open question/permission or a waiting topic; running: its turn or active topic work; else idle
+  };
 };
 
 /** What a session row is (consolidated work, phase 1). */

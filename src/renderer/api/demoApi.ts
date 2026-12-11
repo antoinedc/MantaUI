@@ -60,6 +60,7 @@ import {
 import { demoBackgroundJobs } from "./demoBackground.js";
 import { createDemoTopicsApi, pickTopicsVariant, topicsProjects, topicsSessionList, topicsStatus, topicsTranscript } from "./demoTopics.js";
 import { demoAgentsApi } from "./demoAgents.js";
+import { createDemoWorkspacesApi, pickWorkspacesVariant, workspacesProjects, workspacesStatus } from "./demoWorkspaces.js";
 import { createDemoResearchApi } from "./demoResearch.js";
 import {
   ROUTINES_ACTIVE_SESSION,
@@ -105,6 +106,10 @@ const IS_RESEARCH = DEMO_STATE === "research";
 // The project chat with topics (docs/screens/consolidated-work): the Envie workspace and an in-memory topics box, `&variant=` picks the moment.
 const IS_TOPICS = DEMO_STATE === "topics";
 const TOPICS_VARIANT = pickTopicsVariant(typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("variant"));
+
+// The sidebar's Projects list (docs/screens/consolidated-work, live feedback phase 3): this box's workspaces, one row each; `&variant=` picks the moment.
+const IS_WORKSPACES = DEMO_STATE === "workspaces";
+const WORKSPACES_VARIANT = pickWorkspacesVariant(typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("variant"));
 
 // "reconnecting" — the real transport (httpApi) reports the events-WebSocket
 // connection state into the store via `setConnectionState`; demo mode has no
@@ -386,7 +391,7 @@ const syncSnapshot = (): Promise<{
     gen: "demo",
     seq: 1,
     changed: {
-      projects: DEMO_STATE === "empty" ? [] : IS_ROUTINES ? routinesProjects : IS_EXPLORER ? explorerProjects : IS_TOPICS ? topicsProjects : demoState.projects,
+      projects: DEMO_STATE === "empty" ? [] : IS_ROUTINES ? routinesProjects : IS_EXPLORER ? explorerProjects : IS_TOPICS ? topicsProjects : IS_WORKSPACES ? workspacesProjects(WORKSPACES_VARIANT) : demoState.projects,
       config: demoState.config,
       stale: false,
     },
@@ -399,7 +404,7 @@ const syncSnapshot = (): Promise<{
 const onStatusEvent = (
   cb: (batch: unknown[]) => void,
 ): (() => void) => {
-  const batch = Object.entries(IS_ROUTINES ? routinesStatus : IS_EXPLORER ? explorerStatus : IS_TOPICS ? topicsStatus : demoState.status).flatMap(([session, byWindow]) =>
+  const batch = Object.entries(IS_ROUTINES ? routinesStatus : IS_EXPLORER ? explorerStatus : IS_TOPICS ? topicsStatus : IS_WORKSPACES ? workspacesStatus(WORKSPACES_VARIANT) : demoState.status).flatMap(([session, byWindow]) =>
     Object.entries(byWindow).map(([windowIndex, s]) => ({
       session,
       windowIndex: Number(windowIndex),
@@ -756,6 +761,7 @@ export const explicitMethods = {
   ...(IS_BACKGROUND ? { delegateList: () => Promise.resolve(demoBackgroundJobs) } : {}),
   ...(IS_AGENTS ? demoAgentsApi : {}),
   ...(IS_TOPICS ? createDemoTopicsApi(TOPICS_VARIANT) : {}),
+  ...(IS_WORKSPACES ? createDemoWorkspacesApi() : {}),
   ...(IS_RESEARCH ? createDemoResearchApi(typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("variant")) : {}),
 } as const;
 

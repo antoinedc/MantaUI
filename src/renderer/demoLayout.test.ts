@@ -43,6 +43,7 @@ describe("pickDemoState — every member is a valid DemoState", () => {
       "agents",
       "research",
       "topics",
+      "workspaces",
     ]);
   });
 });

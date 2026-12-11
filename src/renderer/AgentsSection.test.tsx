@@ -5,7 +5,7 @@
 // visibly: a page opens, a draft opens.
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { act } from "react";
+import { act, type ComponentProps } from "react";
 import { AgentsSection, type SidebarConversations } from "./AgentsSection";
 import type { AgentsView } from "./agents/agentsView";
 import { resetPackageAgentsForTest } from "./packageAgents";
@@ -348,6 +348,58 @@ describe("AgentsSection", () => {
       await click2(h!.container.querySelector('[data-testid="agent-row"][data-slug="manta"]'));
       expect(onOpenView).toHaveBeenLastCalledWith({ page: "profile", slug: "manta" });
       expect(onOpen).not.toHaveBeenCalled();
+    });
+  });
+  describe("Manta's one conversation (live feedback, phase 3)", () => {
+    const onOpenConversation = vi.fn();
+    const mantaConversation = (over: Partial<NonNullable<ComponentProps<typeof AgentsSection>["mantaConversation"]>> = {}) => ({
+      dot: { variant: "run" as const, title: "Working" },
+      selected: false,
+      opening: false,
+      onOpen: onOpenConversation,
+      ...over,
+    });
+    async function setupManta(mc: ReturnType<typeof mantaConversation> | undefined, withList = true) {
+      installMockApi({ agentsList: () => Promise.resolve([MANTA, DEV]) });
+      resetPackageAgentsForTest();
+      onOpenConversation.mockClear();
+      const conversations: SidebarConversations = { list: [], statusOf: () => undefined, selectedId: null, busySlug: null, onOpen: vi.fn(), onNew: vi.fn() };
+      h = mount(<AgentsSection view={null} needs={{ decisions: 0, questionDot: false }} fleetCount={0} onOpenView={onOpenView} conversations={withList ? conversations : undefined} mantaConversation={mc} />);
+      await h.flush();
+      await h.flush();
+    }
+    const mantaRow = () => h!.container.querySelector<HTMLButtonElement>('[data-testid="agent-row"][data-slug="manta"]')!;
+
+    it("the row opens the conversation (not the profile), wears its dot, and no list, 'All N conversations' or 'New conversation' is drawn", async () => {
+      await setupManta(mantaConversation());
+      expect(mantaRow().querySelector('[data-testid="session-dot"]')?.getAttribute("data-status")).toBe("run");
+      expect(h!.container.querySelector('[data-testid="agent-chevron"]')).toBeNull();
+      expect(h!.container.querySelector('[data-testid="agent-new-conversation"]')).toBeNull();
+      expect(h!.container.querySelector('[data-testid="agent-conversations-toggle"]')).toBeNull();
+      await click(mantaRow());
+      expect(onOpenConversation).toHaveBeenCalledTimes(1);
+      expect(onOpenView).not.toHaveBeenCalled();
+    });
+
+    it("is selected while its conversation is on screen, and ignores presses while its window is being made", async () => {
+      await setupManta(mantaConversation({ selected: true }));
+      expect(mantaRow().getAttribute("aria-current")).toBe("page");
+      h!.unmount();
+      await setupManta(mantaConversation({ opening: true }));
+      expect(mantaRow().disabled).toBe(true);
+    });
+
+    it("the specialists' rows are the plain profile rows they were, with no dot", async () => {
+      await setupManta(mantaConversation());
+      const dev = h!.container.querySelector<HTMLElement>('[data-testid="agent-row"][data-slug="dev"]')!;
+      expect(dev.querySelector('[data-testid="session-dot"]')).toBeNull();
+      await click(dev);
+      expect(onOpenView).toHaveBeenLastCalledWith({ page: "profile", slug: "dev" });
+    });
+
+    it("without the field Manta keeps its disclosure row (chevron, list, New conversation)", async () => {
+      await setupManta(undefined);
+      expect(h!.container.querySelector('[data-testid="agent-chevron"]')).not.toBeNull();
     });
   });
 });
