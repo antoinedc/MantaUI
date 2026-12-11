@@ -1,0 +1,3 @@
+Live feedback, one-time re-sort: gate run tokens. Code at f1081e66. Made by scripts/topic-resort-gate.mjs on copies of this box's stores.
+
+AI use of runs 1 and 2 (fresh calls): 0 calls, 0 tokens in, 0 out, 0 in all.

@@ -971,3 +971,22 @@ test("no source builds topics from request groups: a conversation the model can'
     w.done();
   }
 });
+
+test("the \"Earlier in …\" topic a waiting conversation becomes is closed even when work of it is still running: it shows as in progress until that ends, then as done", async () => {
+  const w = await modelWorld({
+    writer: null,
+    sessions: [sess("ses_a", ENVIE, { title: "Envie lead dispatch" }), sess("ses_j", ENVIE)],
+    requests: [request("r1", "ses_a", "m3", { title: "work", createdAt: T(15), childSessions: ["ses_j"] })],
+    jobs: [{ id: "j", title: "work", childSessionID: "ses_j", parentSessionID: "ses_a", status: "running", createdAt: T(15) + 1000 }],
+  });
+  try {
+    const report = await w.run();
+    w.clock.now += 7 * DAY + 60_000;
+    await w.planner.tick({ force: true });
+    const t = w.store.unitsOfRun(report.run.runId).find((x) => x.plan?.root === "ses_a").plan.topics[0];
+    assert.deepEqual([t.title, t.kind, t.doneKind, Number.isFinite(t.doneAt)], ["Earlier in Envie lead dispatch", "earlier", "quiet", true], "closed");
+    assert.equal(t.status, "inProgress", "but its running work still shows");
+  } finally {
+    w.done();
+  }
+});

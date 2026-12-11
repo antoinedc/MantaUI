@@ -314,11 +314,11 @@ export async function buildCorpusWorld(args) {
     });
     const engineRef = { current: null };
     /** The live engine over the same copies (what the box applies with): no model call, nothing posted. */
-    const makeEngine = async () => {
+    const makeEngine = async ({ store: engineStore = store } = {}) => {
       const { createTopicsLive } = await import("../src/server/topics/engine.mjs");
       const counters = { posts: 0 };
       const engine = createTopicsLive({
-        store,
+        store: engineStore,
         now,
         log: (...a) => console.error("[apply]", ...a),
         handoff: { chainOf, successorOf },

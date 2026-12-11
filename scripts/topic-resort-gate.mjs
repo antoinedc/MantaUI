@@ -1,0 +1,474 @@
+#!/usr/bin/env node
+// topic-resort-gate.mjs — the corpus gate of the one-time re-sort (consolidated work, live feedback). Runs the REAL planner and the re-apply over COPIES of this
+// box's own stores, end to end, and writes what it saw into `docs/specs/consolidated-work/live-feedback-phase-2-gate-<n>.txt`. Exits non-zero when a mark fails.
+//
+//   node scripts/topic-resort-gate.mjs [--runs 1,2,3,4,5] [--out <dir>] [--state ~/.manta] [--model summary] [--clock <ISO>] [--keep]
+//
+// Everything it reads is copied first (see topic-migration-report.mjs); everything it writes is inside a scratch folder (`assertScratchPath`) and the gate files. Its
+// planner is built with the SAME model-and-budget wiring the box uses (`createTopicModel`, src/server/topics/wiring.mjs) over the REAL budget module on a copy of
+// `background-budget.json`. NO answer cache in runs 1 and 2: they make fresh model calls through the box's own Summary writer (a hidden one-shot session, deleted after).
+//
+//   1  live, the limit hit     the budget copy forced to the state the box logged at 09:31 UTC on 11 Dec (level-cap, weekly 5.97 % against a 5 % cap); fresh calls
+//   2  live, budget as it is   the unmodified budget copy; fresh calls
+//   3  the model unavailable   no writer / a failing model / an invalid answer / the caps at zero / the budget off / a dollar cap; then the clock moved 7 days
+//   4  touched                 on run 1's plan, before its re-apply: a chip-send, a move, a Manta Done, a box job link, a quiet close
+//   5  twice, crash, undo      run 1's output applied again; a kill after 5 units and the resume; the undo
+import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { DEFAULT_SCRATCH_ROOT, activeTopics, assertScratchPath, buildCorpusWorld, copyIntoScratch, sqliteCopyIntoScratch } from "./topic-migration-report.mjs";
+
+const DAY = 24 * 3600_000;
+const OUT_DEFAULT = "docs/specs/consolidated-work";
+/** The pass marks of the brief (active = waiting + in progress + open: the chips). A project not named here is 0–1. */
+export const BANDS = Object.freeze({ leasebot: [1, 2], envie: [10, 17], ronda: [3, 6], mantaui: [3, 8], cantina: [0, 1] });
+export const OTHER_BAND = Object.freeze([0, 1]);
+/** The tables whose content a re-sort changes and an undo must bring back; run bookkeeping and the cache counters are not content. */
+const NOT_CONTENT = new Set(["topic_migration", "topic_migration_unit", "topic_applied", "topic_model_usage", "thread_revision", "topic_resort", "topic_resort_journal"]);
+export const nameOf = (slug) => String(slug).replace(/-[0-9a-f]{10}$/, "");
+export const bandOf = (slug) => BANDS[nameOf(slug)] ?? OTHER_BAND;
+const sha = (x) => createHash("sha256").update(JSON.stringify(x)).digest("hex").slice(0, 16);
+const iso = (t) => (Number.isFinite(t) ? new Date(t).toISOString().slice(0, 16).replace("T", " ") : "—");
+
+function parseArgs(argv) {
+  const a = { runs: [1, 2, 3, 4, 5], out: OUT_DEFAULT, state: join(homedir(), ".manta"), model: "summary", clock: null, keep: false };
+  for (let i = 0; i < argv.length; i++) {
+    const k = argv[i];
+    if (k === "--runs") a.runs = argv[++i].split(",").map(Number);
+    else if (k === "--out") a.out = argv[++i];
+    else if (k === "--state") a.state = argv[++i];
+    else if (k === "--model") a.model = argv[++i];
+    else if (k === "--clock") a.clock = argv[++i];
+    else if (k === "--keep") a.keep = true;
+    else throw new Error(`unknown argument ${k}`);
+  }
+  return a;
+}
+
+// ---------- reading the scratch store ----------
+
+/** Every table's rows, in a fixed order, hashed: what "the same content" means. A table that is not there reads as empty. */
+export function contentHashes(store) {
+  const names = new Set(store.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").map((r) => r.name));
+  for (const extra of ["topic_replaced"]) names.add(extra);
+  const out = {};
+  for (const t of [...names].sort()) {
+    if (NOT_CONTENT.has(t)) continue;
+    let rows = [];
+    try {
+      rows = store.query(`SELECT * FROM "${t}"`);
+    } catch {
+      rows = []; // a table the file doesn't have yet
+    }
+    rows = rows.map((r) => JSON.stringify(r)).sort();
+    out[t] = [rows.length, sha(rows)];
+  }
+  return out;
+}
+const diffHashes = (a, b) => Object.keys({ ...a, ...b }).filter((t) => JSON.stringify(a[t] ?? [0, sha([])]) !== JSON.stringify(b[t] ?? [0, sha([])]));
+
+/** Every row that belongs to these topics, across the tables that hold topic-bound rows. */
+function rowsOfTopics(store, ids) {
+  const out = [];
+  for (const id of [...ids].sort()) {
+    out.push(["topic", store.query("SELECT * FROM topic WHERE id = ?", id)]);
+    for (const t of ["topic_message", "topic_source", "topic_outcome", "topic_note", "topic_link", "topic_job", "topic_hold", "topic_schedule", "topic_post"]) {
+      try {
+        out.push([t, store.query(`SELECT * FROM ${t} WHERE topic_id = ?`, id)]);
+      } catch {
+        out.push([t, []]);
+      }
+    }
+  }
+  return sha(out);
+}
+
+/** The state of the units of a run, by conversation title: what the plan said about each. */
+function planSummary(store, runId) {
+  const out = [];
+  for (const u of store.unitsOfRun(runId)) {
+    const p = u.plan;
+    if (!p || p.kind !== "chat") continue;
+    out.push({ key: u.unitKey, state: u.state, title: p.title ?? "", project: p.project ?? null, disposition: p.disposition, people: p.humanMessages ?? null, kinds: [...new Set((p.topics ?? []).map((t) => t.kind))], topics: (p.topics ?? []).length, modelUsed: p.model?.used === true, gaveUp: p.model?.gaveUp === true, byRecords: p.byRecords === true, waiting: p.waiting ?? null, root: p.root, sessions: p.sessions ?? [] });
+  }
+  return out;
+}
+
+// ---------- a run of the re-sort on a copy of the live stores ----------
+
+/**
+ * @param {{ label: string, args: object, gateDir: string, force?: string|null, failModel?: string|null, fresh?: boolean }} o
+ */
+async function startWorld({ args, gateDir, force = null, failModel = null, name }) {
+  const budgetCopy = copyIntoScratch(join(args.state, "background-budget.json"), gateDir, `${name}-budget.json`);
+  if (!budgetCopy) throw new Error("this box has no background-budget.json");
+  const w = await buildCorpusWorld({ state: args.state, db: null, readMs: 10_000, model: args.model, noModel: false, cache: join(gateDir, `${name}-cache`), apply: false, applyUndo: false, project: null, keep: args.keep, budgetState: budgetCopy, forceRefusal: force, failModel, clock: args.clock, resort: true });
+  const engine = await w.makeEngine();
+  return { w, engine };
+}
+
+/** Plan and apply one re-sort on a world; returns everything the marks and the report need. */
+async function resort({ w, engine }) {
+  const { store } = w;
+  const v1 = store.appliedRun();
+  if (!v1) throw new Error("the live store has no applied run: nothing to re-sort");
+  const input = contentHashes(store);
+  const inputRows = { handoff: handoffRows(store), threads: sha(store.query("SELECT * FROM project_thread ORDER BY key")) };
+  // the rows of every topic the applied run made, by id: what "byte-identical" is measured against
+  const inputTopic = new Map();
+  for (const u of store.unitsOfRun(v1.runId)) for (const t of u.plan?.topics ?? []) inputTopic.set(t.id, rowsOfTopics(store, [t.id]));
+  const before = await activeTopics(engine);
+  const t0 = Date.now();
+  const planned = await w.planner.runToCompletion();
+  if (!planned.finished) throw new Error(`the plan did not finish: ${JSON.stringify(planned)}`);
+  const preApply = sqliteCopyIntoScratch(store.path, w.scratch, "pre-apply.sqlite");
+  const callsBeforeApply = w.modelCalls.n;
+  const applied = await engine.applyLatest();
+  const after = await activeTopics(engine);
+  return { v1, input, inputRows, inputTopic, before, report: planned.report, applied, after, preApply, planMs: Date.now() - t0, callsDuringApply: w.modelCalls.n - callsBeforeApply, posts: engine.counters.posts };
+}
+
+function handoffRows(store) {
+  const ids = store.query("SELECT id FROM topic WHERE created_by = 'handoff'").map((r) => r.id);
+  return { ids, hash: rowsOfTopics(store, ids) };
+}
+
+// ---------- marks ----------
+
+class Marks {
+  constructor() { this.lines = []; this.failed = 0; }
+  check(ok, text, detail = "") { this.lines.push(`${ok ? "PASS" : "FAIL"}  ${text}${detail ? ` — ${detail}` : ""}`); if (!ok) this.failed++; return ok; }
+  note(text) { this.lines.push(`note  ${text}`); }
+}
+
+/** The marks of runs 1 and 2 (the brief's pass marks), over a finished re-sort. */
+function liveMarks(r, w, marks, { expectOver }) {
+  const { store } = w;
+  const totals = r.report.plan.totals;
+  const plans = planSummary(store, r.report.run.runId);
+  const waiting = plans.filter((p) => p.state === "waiting");
+  marks.check(waiting.length === 0 && totals.waiting === 0, "every conversation that needs the model was answered (0 waiting)", `${waiting.length} waiting${waiting.length ? `: ${waiting.map((p) => p.title).join("; ")}` : ""}`);
+  marks.check(totals.perRequestTopics === 0, "0 topics planned by the per-request split", String(totals.perRequestTopics));
+  marks.check(r.report.plan.failures.length === 0, "0 conversations failed to plan", r.report.plan.failures.map((f) => f.error).join("; "));
+  marks.check(r.callsDuringApply === 0 && r.posts === 0, "the apply made no model call and posted nothing", `${r.callsDuringApply} calls, ${r.posts} posts`);
+  marks.check(r.applied.failed === 0, "every unit applied", `${r.applied.failed} failed`);
+  const calls = r.report.run.modelCalls;
+  const tokens = r.report.run.modelTokensIn + r.report.run.modelTokensOut;
+  marks.check(calls <= 49 && tokens <= 200_000, "model calls ≤ 49 and tokens ≤ 200 k (the 10 Dec measurement)", `${calls} calls, ${r.report.run.modelTokensIn} in + ${r.report.run.modelTokensOut} out = ${tokens} tokens`);
+  marks.check(calls <= 80 && r.report.run.modelTokensIn <= 500_000 && r.report.run.modelTokensOut <= 100_000, "within the planner's caps (80 calls, 500 k in, 100 k out)");
+  const spends = w.evidence.filter((e) => e.type === "spend" && e.workType === "topic-sorting").length;
+  marks.check(spends === calls, "every call was booked on the budget copy", `${spends} spend rows for ${calls} calls`);
+  const over = r.report.run.overLimit;
+  if (expectOver) marks.check((over?.total ?? 0) === calls && calls > 0, "every call went ahead over a level-cap refusal", over ? `${over.total} over ${JSON.stringify(over.byReason)}` : "none");
+  else marks.note(`calls over a limit: ${over ? `${over.total} (${JSON.stringify(over.byReason)})` : "none (the budget as it is allowed them)"}`);
+
+  const perProject = {};
+  for (const [slug, v] of Object.entries(r.after)) perProject[slug] = v;
+  const bySlug = (name) => Object.entries(perProject).find(([slug]) => nameOf(slug) === name);
+  for (const [slug, v] of Object.entries(perProject)) {
+    const [lo, hi] = bandOf(slug);
+    marks.check(v.active.length >= lo && v.active.length <= hi, `${nameOf(slug)}: ${lo}–${hi} active`, `${v.active.length} active (${v.done} done, ${v.older} older)`);
+  }
+  // Leasebot's Stripe / rent reconciliation conversation: one whole topic, titled by the conversation
+  const stripe = plans.find((p) => /stripe/i.test(p.title) && nameOf(p.project ?? "") === "leasebot");
+  if (stripe) {
+    marks.check(stripe.topics === 1 && stripe.kinds[0] === "whole", `leasebot: "${stripe.title}" is ONE topic, titled by the conversation`, `${stripe.topics} topic(s), kind ${stripe.kinds.join("/")}, ${stripe.people} founder messages`);
+    const t = store.query("SELECT t.title, t.done_at FROM topic t JOIN topic_source s ON s.topic_id = t.id WHERE s.session_id = ?", stripe.sessions[0])[0];
+    marks.check(t?.title === stripe.title, "its topic's title is the conversation's title", t?.title ?? "(no topic)");
+    marks.note(`the Stripe chat's last founder message is 11 Dec 07:56 UTC: it stays active until 14 Dec 07:56. Gate clock ${iso(w.now())}; its topic ${t?.done_at ? `closed ${iso(t.done_at)}` : "is active"}`);
+  } else marks.check(false, "leasebot: the Stripe / rent reconciliation conversation was found");
+  // titles
+  const sorted = store.query("SELECT id, title, title_source, project_slug FROM topic WHERE created_by = 'migration'");
+  marks.check(sorted.filter((t) => t.title_source === "request").length === 0, "box-wide: 0 sorted topics titled from a request record");
+  const bad = [];
+  const unreadable = (title) => /\b[0-9a-f]{7,}\b/i.test(title) || /#\d+/.test(title) || /round \d+/i.test(title) || /untitled/i.test(title);
+  for (const [slug, v] of Object.entries(perProject)) if (nameOf(slug) === "envie") for (const t of v.active) if (unreadable(t.title)) bad.push(t.title);
+  marks.check(bad.length === 0, "envie: every active title names a subject (no hash, no #number, no 'round N', no 'Untitled')", bad.join(" | "));
+  // ronda
+  const ronda = bySlug("ronda");
+  const mcp = plans.find((p) => /MCP server validation issues/i.test(p.title) && nameOf(p.project ?? "") === "ronda");
+  marks.check(!!mcp && mcp.modelUsed === true && mcp.state === "applied", 'ronda: "MCP server validation issues" was planned by the AI', mcp ? `${mcp.topics} topic(s), model used: ${mcp.modelUsed}, ${mcp.people} founder messages` : "not found");
+  const pricing = plans.find((p) => /Ronda pricing model strategy/i.test(p.title));
+  marks.check(!!pricing && pricing.topics === 1 && pricing.kinds[0] === "whole", 'ronda: "Ronda pricing model strategy" is one whole topic', pricing ? `${pricing.topics} topic(s) ${pricing.kinds.join("/")}, ${pricing.people} messages` : "not found");
+  if (ronda) marks.note(`ronda hand-off topics: ${store.query("SELECT count(*) AS n FROM topic WHERE created_by = 'handoff' AND project_slug = ?", ronda[0])[0].n}`);
+  // mantaui
+  for (const re of [/Simplifying agent interaction/i, /Manta help section/i]) {
+    const p = plans.find((x) => re.test(x.title) && nameOf(x.project ?? "") === "mantaui");
+    marks.check(!!p && p.topics === 1 && p.kinds[0] === "whole", `mantaui: "${p?.title ?? re}" is one topic`, p ? `${p.topics} topic(s) ${p.kinds.join("/")}, ${p.people} messages` : "not found");
+  }
+  const longer = plans.filter((p) => nameOf(p.project ?? "") === "mantaui" && (p.people ?? 0) > 10 && p.disposition === "sorted");
+  marks.check(longer.length > 0 && longer.every((p) => p.modelUsed), "mantaui: the longer chats are AI-sorted", longer.map((p) => `${p.title} (${p.people}: ${p.modelUsed ? "AI" : "no AI"})`).join("; "));
+  // box-wide
+  marks.check(handoffRows(store).hash === r.inputRows.handoff.hash, `box-wide: the ${r.inputRows.handoff.ids.length} hand-off topics, their membership rows and job links are unchanged`);
+  marks.check(sha(store.query("SELECT * FROM project_thread ORDER BY key")) === r.inputRows.threads, `box-wide: all ${store.query("SELECT count(*) AS n FROM project_thread")[0].n} project_thread rows unchanged`);
+  marks.check(w.store.path.startsWith(w.scratch), "no write outside the scratch folder: the store the run wrote is in it", w.store.path);
+  return plans;
+}
+
+// ---------- the report text ----------
+
+function describeRun(title, conditions, r, w, marks, plans) {
+  const L = [];
+  L.push(`# ${title}`, "", `Gate clock: ${new Date(w.now()).toISOString()}. Planner: ${r.report.plan.plannerVersion}. Scratch folder: ${w.scratch} (removed afterwards).`, "", "## Conditions", ...conditions.map((c) => `- ${c}`), "");
+  L.push("## Counts", `- Run ${r.report.run.runId}; the run it replaced: ${r.v1.runId} (planner ${r.v1.version}); planned in ${Math.round(r.planMs / 1000)} s.`, `- Units: ${r.report.plan.totals.units}; by disposition ${JSON.stringify(r.report.plan.totals.byDisposition)}.`, `- Model calls this run: ${r.report.run.modelCalls} (${r.report.run.modelTokensIn} tokens in, ${r.report.run.modelTokensOut} out). Calls the real writer received: ${w.modelCalls.n}.`, `- Calls over a background-limit refusal: ${r.report.run.overLimit ? `${r.report.run.overLimit.total} ${JSON.stringify(r.report.run.overLimit.byReason)}` : "none"}.`, `- Waiting for the model: ${r.report.plan.totals.waiting}; planned by the per-request split: ${r.report.plan.totals.perRequestTopics}; failures: ${r.report.plan.failures.length}.`, `- Applied: ${r.applied.applied} unit(s), ${r.applied.failed} failed.`, "");
+  L.push("## Active topics per project (before → after the re-sort)", "");
+  for (const slug of Object.keys(r.after).sort()) {
+    const a = r.after[slug];
+    const b = r.before[slug];
+    L.push(`### ${nameOf(slug)} — ${b?.active.length ?? 0} → ${a.active.length} active (${a.done} done, ${a.older} older)`, "");
+    for (const t of a.active) L.push(`- "${t.title}" — ${t.why}`);
+    const kept = new Set(a.active.map((t) => t.title));
+    const closed = (b?.active ?? []).filter((t) => !kept.has(t.title));
+    if (closed.length) {
+      L.push("", `Active before, not active now (${closed.length}):`);
+      for (const t of closed) L.push(`- "${t.title}" (${t.why})`);
+    }
+    L.push("");
+  }
+  L.push("## Marks", ...marks.lines.map((m) => `- ${m}`), "", `Result: ${marks.failed === 0 ? "ALL MARKS PASS" : `${marks.failed} MARK(S) FAILED`}`, "");
+  void plans;
+  return L.join("\n");
+}
+
+// ---------- the gate ----------
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  const root = process.env.MANTA_REPORT_TMP ?? DEFAULT_SCRATCH_ROOT;
+  mkdirSync(root, { recursive: true });
+  const gateDir = mkdtempSync(join(root, "topic-resort-gate-"));
+  const outDir = resolve(args.out);
+  mkdirSync(outDir, { recursive: true });
+  const sha1 = execFileSync("git", ["rev-parse", "--short", "HEAD"], { encoding: "utf8" }).trim();
+  const header = (n) => `Live feedback, one-time re-sort: gate run ${n}. Code at ${sha1}. Made by scripts/topic-resort-gate.mjs on copies of this box's stores.\n`;
+  const write = (n, text) => writeFileSync(join(outDir, `live-feedback-phase-2-gate-${n}.txt`), `${header(n)}\n${text}`);
+  let failed = 0;
+  let run1 = null;
+  let tokens = { calls: 0, inTokens: 0, outTokens: 0 };
+  const want = new Set(args.runs);
+  try {
+    for (const [n, force, label] of [[1, "level-cap", "Run 1 — live, background limit hit (level-cap forced to the 11 Dec 09:31 UTC state)"], [2, null, "Run 2 — live, the budget as it is now (unmodified copy)"]]) {
+      if (!want.has(n) && !(n === 1 && (want.has(4) || want.has(5)))) continue;
+      const wr = await startWorld({ args, gateDir, force, name: `run${n}` });
+      const r = await resort(wr);
+      const marks = new Marks();
+      const plans = liveMarks(r, wr.w, marks, { expectOver: force === "level-cap" });
+      tokens = { calls: tokens.calls + r.report.run.modelCalls, inTokens: tokens.inTokens + r.report.run.modelTokensIn, outTokens: tokens.outTokens + r.report.run.modelTokensOut };
+      const conditions = [`Inputs: a fresh copy of the live topic store, request store, delegate / schedule / routine stores, prompt-origin store and background-budget.json; the live OpenCode database read-only; tmux windows.`, `Budget: the real budget module over the copy${force ? `, forced to "${force}" (weekly 5.97 % of a 5 % cap, the plan at 7 %)` : ", unmodified"}; evidence log kept in the scratch folder.`, "Answer cache: none (an empty folder); fresh calls through the box's Summary writer.", `Active = waiting + in progress + open, as the chips count them.`];
+      if (want.has(n)) {
+        write(n, describeRun(label, conditions, r, wr.w, marks, plans));
+        console.log(`run ${n}: ${marks.failed === 0 ? "all marks pass" : `${marks.failed} mark(s) failed`}; ${r.report.run.modelCalls} calls, ${r.report.run.modelTokensIn + r.report.run.modelTokensOut} tokens`);
+        failed += marks.failed;
+      }
+      if (n === 1) run1 = { ...wr, r };
+      else wr.w.close();
+    }
+
+    if (want.has(3)) failed += await runThree({ args, gateDir, write });
+    if (run1 && want.has(4)) failed += await runFour({ run1, args, gateDir, write });
+    if (run1 && want.has(5)) failed += await runFive({ run1, write });
+    console.log(`\nAI use across runs 1 and 2: ${tokens.calls} calls, ${tokens.inTokens} tokens in, ${tokens.outTokens} out (${tokens.inTokens + tokens.outTokens} in all)`);
+    write("tokens", `AI use of runs 1 and 2 (fresh calls): ${tokens.calls} calls, ${tokens.inTokens} tokens in, ${tokens.outTokens} out, ${tokens.inTokens + tokens.outTokens} in all.\n`);
+  } finally {
+    run1?.w.close();
+    if (!args.keep) rmSync(gateDir, { recursive: true, force: true });
+  }
+  if (failed > 0) {
+    console.error(`topic-resort-gate: ${failed} mark(s) failed`);
+    process.exit(1);
+  }
+}
+
+// ---------- run 3: the AI is unavailable ----------
+
+async function runThree({ args, gateDir, write }) {
+  const modes = [["no-writer", null, "no-writer"], ["throw", null, "throw"], ["invalid", null, "invalid"], ["cost-cap", null, "cost-cap"], ["off", "off", null], ["usd-cap", "usd-cap", null]];
+  const L = ["# Run 3 — the AI is unavailable: nothing may use the rough split", "", "Each condition is a fresh copy of the live stores; no answer cache. The planner runs, the re-apply runs, then the clock is moved 7 days and the waiting conversations are asked about again.", ""];
+  let failed = 0;
+  for (const [name, force, fail] of modes) {
+    const wr = await startWorld({ args, gateDir, force, failModel: fail, name: `run3-${name}` });
+    const marks = new Marks();
+    try {
+      const { w, engine } = wr;
+      const { store } = w;
+      const v1 = store.appliedRun();
+      const v1Plans = new Map(store.unitsOfRun(v1.runId).map((u) => [u.unitKey, u]));
+      const r = await resort(wr);
+      const plans = planSummary(store, r.report.run.runId);
+      const waiting = plans.filter((p) => p.state === "waiting");
+      marks.check(r.report.plan.totals.perRequestTopics === 0, "0 units planned by request groups", String(r.report.plan.totals.perRequestTopics));
+      const roughly = plans.filter((p) => p.state !== "waiting" && p.disposition === "sorted" && (p.people ?? 0) > 10 && !p.modelUsed && !p.byRecords && !p.gaveUp);
+      marks.check(roughly.length === 0, "no conversation that needs the AI was sorted without it", roughly.map((p) => p.title).join("; "));
+      marks.check(waiting.length > 0, "every conversation that needs the AI is waiting", `${waiting.length} waiting`);
+      marks.check(r.report.run.modelCalls === 0 || fail === "throw" || fail === "invalid", "no call was made that was not forced to fail", `${r.report.run.modelCalls} calls booked, ${w.modelCalls.n} reached the real writer`);
+      marks.check(w.modelCalls.n === 0, "the real writer received no call", String(w.modelCalls.n));
+      // v1 rows of every waiting unit are byte-identical
+      const same = [];
+      const diff = [];
+      for (const p of waiting) {
+        const ids = (v1Plans.get(p.key)?.plan?.topics ?? []).map((t) => t.id);
+        (ids.every((id) => rowsOfTopics(store, [id]) === r.inputTopic.get(id)) ? same : diff).push(p.title);
+      }
+      marks.check(diff.length === 0, "the old rows of every waiting conversation are byte-identical to the input", `${same.length} identical${diff.length ? `; CHANGED: ${diff.join("; ")}` : ""}`);
+      // 7 days later
+      w.clock.now += 7 * DAY + 60_000;
+      let ticks = 0;
+      while (store.retryableCount(r.report.run.runId) > 0 && ticks++ < 400) await w.planner.tick({ force: true });
+      const afterApply = await engine.applyLatest();
+      const after = planSummary(store, r.report.run.runId);
+      const gave = after.filter((p) => p.gaveUp);
+      marks.check(store.retryableCount(r.report.run.runId) === 0 && gave.length === waiting.length, "after 7 days every waiting conversation became one closed topic", `${gave.length} of ${waiting.length} (${ticks} ticks)`);
+      const earlier = [];
+      for (const p of gave) {
+        const rows = store.query("SELECT t.title, t.done_at, t.done_kind FROM topic t WHERE t.id IN (SELECT id FROM topic WHERE project_slug = ? AND title LIKE 'Earlier in %') AND t.run_id = ?", p.project, r.report.run.runId);
+        earlier.push(...rows);
+      }
+      marks.check(gave.every((p) => p.topics === 1 && p.kinds[0] === "earlier"), 'each is ONE "Earlier in …" topic', gave.slice(0, 3).map((p) => p.title).join("; ") + (gave.length > 3 ? " …" : ""));
+      const closedTopics = store.query("SELECT count(*) AS n FROM topic WHERE title LIKE 'Earlier in %' AND done_at IS NOT NULL AND run_id = ?", r.report.run.runId)[0].n;
+      marks.check(closedTopics >= gave.length, "and it is closed, with no card", `${closedTopics} closed; ${store.query("SELECT count(*) AS n FROM topic_post")[0].n} posts queued`);
+      marks.check(w.modelCalls.n === 0 && afterApply.failed === 0, "still no call reached the real writer; the apply after 7 days failed nothing", `${w.modelCalls.n} calls, ${afterApply.failed} failed`);
+      void earlier;
+      L.push(`## ${name}${force ? ` (budget forced to ${force})` : ""}${fail ? ` (writer: ${fail})` : ""}`, "", `Waiting units: ${waiting.length}; ticks after the clock moved 7 days: ${ticks}.`, ...marks.lines.map((m) => `- ${m}`), "");
+    } finally {
+      wr.w.close();
+    }
+    failed += marks.failed;
+    console.log(`run 3 / ${name}: ${marks.failed === 0 ? "all marks pass" : `${marks.failed} mark(s) failed`}`);
+  }
+  L.push(`Result: ${failed === 0 ? "ALL MARKS PASS" : `${failed} MARK(S) FAILED`}`, "");
+  write(3, L.join("\n"));
+  return failed;
+}
+
+// ---------- run 4: touched ----------
+
+async function runFour({ run1, args, gateDir, write }) {
+  const { w, r } = run1;
+  const marks = new Marks();
+  const { createTopicStore } = await import("../src/server/topics/store.mjs");
+  const copy = sqliteCopyIntoScratch(r.preApply, w.scratch, "touched.sqlite");
+  const store = createTopicStore({ path: copy, now: w.now });
+  const engine = await w.makeEngine({ store });
+  const v1 = store.appliedRun();
+  const v1Plan = store.unitsOfRun(v1.runId).filter((u) => u.plan?.kind === "chat" && nameOf(u.plan.project ?? "") === "envie" && (u.plan.topics?.length ?? 0) >= 6 && u.state === "applied");
+  if (!v1Plan.length) throw new Error("no Envie conversation with enough sorted topics to touch");
+  const chatKey = store.query("SELECT key FROM project_thread WHERE project_slug = ?", v1Plan[0].plan.project)[0]?.key;
+  const unit = v1Plan.find((u) => u.plan.root === chatKey) ?? v1Plan.sort((a, b) => b.plan.topics.length - a.plan.topics.length)[0];
+  const topics = unit.plan.topics.filter((t) => (t.members?.length ?? 0) >= 1);
+  const twoPlus = topics.filter((t) => t.members.length >= 2);
+  const moveFrom = twoPlus[0] ?? topics[0];
+  const rest = topics.filter((t) => t !== moveFrom);
+  const [chipT, moveTo, doneT, jobT, quietT] = rest;
+  if (!quietT) throw new Error("the Envie conversation has too few sorted topics to touch five of them");
+  const session = chipT.members[0].sessionId;
+  const chipMsg = "msg_gate_chip";
+  engine.live.ensure();
+  w.clock.now += 1000;
+  // the founder's deliberate acts and the box's own, on the copy before the re-apply
+  if (engine.core.threadOfSession(session)) await engine.beforeSend({ sessionId: session, messageId: chipMsg, topicId: chipT.id, origin: "user" });
+  else engine.live.setRow({ sessionId: session, messageId: chipMsg, topicId: chipT.id, reason: "chip", at: w.now() });
+  const movedMsg = moveFrom.members[0]?.messageId;
+  const mv = movedMsg ? await engine.move({ sessionId: moveFrom.members[0].sessionId, messageId: movedMsg, toTopicId: moveTo.id }) : { ok: false, error: "no message to move" };
+  const where = engine.core.threadOfSession(session);
+  let moveNote = mv.ok ? `moved ${movedMsg}` : `the move went through the live path and said: ${mv.error}`;
+  if (!mv.ok && movedMsg) {
+    // the conversation is not the project chat's own lineage: record the move the way the engine's own path does
+    engine.live.journalMove({ sessionId: moveFrom.members[0].sessionId, messageId: movedMsg, from: moveFrom.id, to: moveTo.id, prev: { row: engine.live.row(moveFrom.members[0].sessionId, movedMsg), outcomeSeen: null }, at: w.now(), by: "user" });
+    engine.live.setRow({ sessionId: moveFrom.members[0].sessionId, messageId: movedMsg, topicId: moveTo.id, reason: "moved", at: w.now() });
+    moveNote += " (recorded directly: " + (where ? "the conversation is a project chat" : "the conversation is not a project chat's lineage") + ")";
+  }
+  engine.live.setDone({ id: doneT.id, at: w.now(), kind: "done" }); // Manta's Done
+  engine.live.linkJob("job_gate_box_link", jobT.id, w.now()); // a job the box linked by its own rules
+  engine.live.setDone({ id: quietT.id, at: w.now(), kind: "quiet" }); // the quiet close of the box
+  const applied = await engine.applyLatest();
+  marks.check(applied.failed === 0, "the re-apply of the touched copy applied every unit", `${applied.applied} units, ${applied.failed} failed`);
+  for (const [name, t] of [["a chip-send into a sorted Envie topic", chipT], ["a move out of one (the topic it left)", moveFrom], ["a move into one", moveTo], ["a Manta Done", doneT]]) {
+    const there = !!engine.live.topic(t.id);
+    const memberRowsKept = store.query("SELECT count(*) AS n FROM topic_message WHERE topic_id = ?", t.id)[0].n;
+    marks.check(there && memberRowsKept > 0, `${name}: the topic "${t.title}" is kept with its messages`, `${memberRowsKept} message row(s)${there ? "" : "; GONE"}`);
+  }
+  marks.check(engine.live.row(session, chipMsg)?.topic_id === chipT.id, "the chip-sent message is still in its topic");
+  marks.check(!engine.live.topic(quietT.id), "the quiet-closed topic was replaced (a quiet close is the box's, not a deliberate act)", quietT.title);
+  const jt = engine.live.jobTopic("job_gate_box_link");
+  marks.check(!!jt && jt !== jobT.id && !!engine.live.topic(jt), "the job link the box made was re-pointed to a topic that exists, not frozen on the replaced one", `to "${engine.live.topic(jt)?.title ?? "?"}"`);
+  const replaced = store.query("SELECT count(*) AS n FROM topic_replaced")[0].n;
+  marks.check(replaced > 0, "replaced topic ids redirect", `${replaced} id(s) recorded`);
+  const redirected = engine.live.follow(quietT.id);
+  marks.check(redirected !== quietT.id && !!engine.live.topic(redirected), "the replaced quiet-closed topic's id leads to a topic that exists", `→ "${engine.live.topic(redirected)?.title}"`);
+  const stillRough = store.query("SELECT count(*) AS n FROM topic WHERE created_by = 'migration' AND title_source = 'request'")[0].n;
+  marks.note(`the kept topics keep the titles they had (${stillRough} of them from a request record, from the first sorting); the new topics have none`);
+  marks.note(moveNote);
+  const text = ["# Run 4 — touched topics survive the re-sort", "", `Conditions: run 1's plan, copied before its re-apply. In the Envie conversation "${unit.plan.title}" (${topics.length} sorted topics): a chip-send into "${chipT.title}", a move of one message from "${moveFrom.title}" into "${moveTo.title}", a Manta Done on "${doneT.title}", a job the box linked to "${jobT.title}", a quiet close of "${quietT.title}".`, "", "## Marks", ...marks.lines.map((m) => `- ${m}`), "", `Result: ${marks.failed === 0 ? "ALL MARKS PASS" : `${marks.failed} MARK(S) FAILED`}`, ""].join("\n");
+  write(4, text);
+  engine.stop();
+  store.close();
+  console.log(`run 4: ${marks.failed === 0 ? "all marks pass" : `${marks.failed} mark(s) failed`}`);
+  void args; void gateDir;
+  return marks.failed;
+}
+
+// ---------- run 5: twice, crash, undo ----------
+
+async function runFive({ run1, write }) {
+  const { w, r, engine } = run1;
+  const marks = new Marks();
+  const { store } = w;
+  const runId = r.report.run.runId;
+  // a second pass makes no call and changes no row
+  const afterFirst = contentHashes(store);
+  const callsBefore = w.modelCalls.n;
+  const again = await engine.applyLatest();
+  const sweep = await w.planner.sweep();
+  marks.check(w.modelCalls.n === callsBefore, "a second pass makes 0 model calls", `${w.modelCalls.n - callsBefore}`);
+  marks.check(diffHashes(afterFirst, contentHashes(store)).length === 0, "a second pass changes 0 rows", diffHashes(afterFirst, contentHashes(store)).join(", "));
+  marks.check(again.applied === 0 && store.latestRun().runId === runId, "no unit is applied again and no new run is made", `applied ${again.applied}; planner: ${JSON.stringify(sweep)}`);
+  // a kill after 5 units, then the resume
+  const { createTopicStore } = await import("../src/server/topics/store.mjs");
+  const copy = sqliteCopyIntoScratch(r.preApply, w.scratch, "crash.sqlite");
+  const crashStore = createTopicStore({ path: copy, now: w.now });
+  const realWrite = crashStore.write;
+  let writes = 0;
+  crashStore.write = (fn) => {
+    if (writes >= 6) throw new Error("killed"); // the schema write of the new engine and five units, then the process dies
+    writes++;
+    return realWrite(fn);
+  };
+  const e1 = await w.makeEngine({ store: crashStore });
+  await e1.applyLatest(); // dies after 5 transactions
+  const half = crashStore.unitsOfRun(runId).filter((u) => u.state === "applied").length;
+  crashStore.write = realWrite;
+  e1.stop();
+  crashStore.close();
+  const resumeStore = createTopicStore({ path: copy, now: w.now });
+  const e2 = await w.makeEngine({ store: resumeStore });
+  const callsAtResume = w.modelCalls.n;
+  const resumed = await e2.applyLatest();
+  marks.check(half >= 1 && half < r.applied.applied, "the kill left the re-sort half applied", `${half} of ${r.applied.applied} units were applied when it died`);
+  marks.check(resumed.failed === 0 && w.modelCalls.n === callsAtResume, "the resume applied the rest with no model call", `${resumed.applied} more unit(s)`);
+  const d = diffHashes(afterFirst, contentHashes(resumeStore));
+  marks.check(d.length === 0, "after the resume every table equals the uninterrupted re-sort's", d.join(", "));
+  e2.stop();
+  resumeStore.close();
+  // the undo on run 1's store
+  const undone = store.undoRun(runId);
+  const inputNow = contentHashes(store);
+  const du = diffHashes(r.input, inputNow);
+  marks.check(undone.undone === true, "undo of the re-sort ran", JSON.stringify(undone.removed));
+  marks.check(du.length === 0, "after the undo every table has the input's row count and content hash (live rows included)", du.map((t) => `${t}: ${JSON.stringify(r.input[t])} → ${JSON.stringify(inputNow[t])}`).join("; "));
+  write(5, ["# Run 5 — twice, a crash in the middle, and the undo", "", "Conditions: run 1's store after its re-apply; a copy of its plan taken just before the re-apply for the crash.", "", "## Marks", ...marks.lines.map((m) => `- ${m}`), "", `Result: ${marks.failed === 0 ? "ALL MARKS PASS" : `${marks.failed} MARK(S) FAILED`}`, ""].join("\n"));
+  console.log(`run 5: ${marks.failed === 0 ? "all marks pass" : `${marks.failed} mark(s) failed`}`);
+  return marks.failed;
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+  main().catch((e) => {
+    console.error(`topic-resort-gate: ${e?.stack ?? e}`);
+    process.exit(1);
+  });
+}
+// keep the helper imports that only some runs use
+void existsSync;
+void assertScratchPath;

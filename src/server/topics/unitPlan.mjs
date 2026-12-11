@@ -255,25 +255,28 @@ export function assembleChatPlan({ unit, prep, model, perGroupProject = null, ch
       turnRunning: holdsNewestOfLive && live.running.has(liveEnd),
     };
     const base = topicStatus(facts, now);
-    if (base === "open") {
+    const workEnd = Math.max(0, ...t.work.map((w) => w.endedAt ?? 0));
+    // `keepStatus`: the topic is closed (it has a `done_at`), but something running or waiting on the person still shows it as it is until that clears
+    const close = (kind, at, keepStatus = false) => {
+      t.doneAt = at;
+      t.doneKind = kind;
+      if (!keepStatus) t.status = "done";
+      if (t.doneAt <= now - OLDER_AFTER_MS) t.outcomeSeenAt = t.doneAt; // ended long ago: it arrives already in Older
+      t.outcome = { asked: clip(byId.get(t.firstMessageId)?.text, 200), conclusion: t.conclusion ?? (t.whereItStood || null), startedAt: t.startedAt, endedAt: t.doneAt };
+    };
+    if (t.kind === "earlier") {
+      // the part of a conversation the model never read, or the whole of one that waited too long for it: closed, with no card
+      close("quiet", t.lastMessageAt, base !== "open");
+      if (base !== "open") t.status = base;
+    } else if (base === "open") {
       // A sorted topic is active only with a reason now: running work or something waiting on the person (the status above), or a message the person
       // wrote in it within QUIET_AFTER_MS. Finished work does not hold it open.
-      const workEnd = Math.max(0, ...t.work.map((w) => w.endedAt ?? 0));
-      const close = (kind, at) => {
-        t.doneAt = at;
-        t.doneKind = kind;
-        t.status = "done";
-        if (t.doneAt <= now - OLDER_AFTER_MS) t.outcomeSeenAt = t.doneAt; // ended long ago: it arrives already in Older
-        t.outcome = { asked: clip(byId.get(t.firstMessageId)?.text, 200), conclusion: t.conclusion ?? (t.whereItStood || null), startedAt: t.startedAt, endedAt: t.doneAt };
-      };
       // The model said the topic had ended, or it exists only because its message launched work and all of that finished well: it ended when its last
-      // message or work did. A later message reopens it, as for any done topic (spec §2). The part of a conversation the model never read ("earlier")
-      // is closed.
+      // message or work did. A later message reopens it, as for any done topic (spec §2).
       const endedByModel = t.kind === "model" && !!t.conclusion;
       const launchOnlyDone = t.kind === "launch" && t.work.length > 0 && t.work.every((w) => Number.isFinite(w.endedAt) && !WORKING.has(w.status) && workOutcome(w) === "ok");
       if (launchOnlyDone && !t.conclusion) t.conclusion = t.whereItStood || null; // the first paragraph of the answer to the launching message
       if (endedByModel || launchOnlyDone) close("done", Math.max(t.lastMessageAt, workEnd));
-      else if (t.kind === "earlier") close("quiet", t.lastMessageAt);
       else if (now - t.lastMessageAt >= QUIET_AFTER_MS) close("quiet", t.lastMessageAt + QUIET_AFTER_MS);
       else t.status = "open";
     } else t.status = base;
