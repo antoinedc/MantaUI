@@ -59,12 +59,54 @@ export function pickCorpus(candidates, { max = 30, minScheduled = 10, capPerOrig
   return [...chosenNon, ...chosenSched];
 }
 
-/** The gate of the brief: one decision per message, no raw payload repeated, no-change check-ins stay quiet, tokens at most a fifth of the chat turn. */
-export function judgeReplay(rows, { ratio = 5 } = {}) {
+// Price weights of the plan, in units of one fresh input token: a cache write costs 1.25, a cache read 0.1, an output token 5.
+export const PRICE_WEIGHTS = Object.freeze({ input: 1, cacheWrite: 1.25, cacheRead: 0.1, output: 5 });
+export const priceOf = (t) => (t.input ?? 0) * PRICE_WEIGHTS.input + (t.cacheWrite ?? 0) * PRICE_WEIGHTS.cacheWrite + (t.cacheRead ?? 0) * PRICE_WEIGHTS.cacheRead + (t.output ?? 0) * PRICE_WEIGHTS.output;
+/** The token split of one recorded assistant message (`info.tokens`: input, output, cache.read, cache.write). */
+export const tokensOfMessage = (t) => ({ input: t?.input ?? 0, cacheRead: t?.cache?.read ?? 0, cacheWrite: t?.cache?.write ?? 0, output: t?.output ?? 0 });
+
+const SOURCE_ORDER = ["webhook", "peer", "tracker", "schedule", "plugin"];
+const interleave = (groups) => {
+  const gs = groups.map((g) => [...g]).filter((g) => g.length);
+  const out = [];
+  while (gs.some((g) => g.length)) for (const g of gs) if (g.length) out.push(g.shift());
+  return out;
+};
+/**
+ * The messages a replay runs, in the order it runs them: the first `count` of the sources interleaved (the independent sources first, so each is
+ * represented when the model-turn limit stops the run), then regrouped by source and put in TIME order within each, so the earlier outcomes of a
+ * source exist when its next message is read.
+ */
+export function orderForReplay(corpus, { count = 20 } = {}) {
+  const firstN = interleave(SOURCE_ORDER.map((o) => corpus.filter((c) => c.origin === o))).slice(0, count);
+  return interleave(SOURCE_ORDER.map((o) => firstN.filter((c) => c.origin === o).sort((a, b) => a.at - b.at)));
+}
+
+const COULD_NOT_RE = /could(n't| not)|can't|cannot|unable to|no (shell|tool)|isn't available|not available in this session/i;
+const sentences = (t) => String(t ?? "").split(/(?<=[.!?])\s+/).map((x) => x.replace(/[0-9a-f]{6,}|\d+/gi, "#").replace(/\s+/g, " ").trim().toLowerCase()).filter((x) => x.length >= 30);
+/** A sentence (ids and numbers aside) told twice by the same source. */
+export function repeatedFact(texts) {
+  const seen = new Set();
+  for (const t of texts) {
+    const mine = new Set(sentences(t));
+    for (const x of mine) if (seen.has(x)) return x;
+    for (const x of mine) seen.add(x);
+  }
+  return null;
+}
+
+/**
+ * The gate of round 2 of the owner review: one decision per message; no tell repeats a raw payload and none says a check could not run; one source's
+ * run logs: at most 2 tells and no fact told twice; tells + asks at most 30% (6 of 20); the two peer messages keep their decisions (the independent
+ * case); and the PRICE of a check-in at most 1/5 of the chat turn it replaces, on the rows marked `gated`.
+ */
+export function judgeReplay(rows, { ratio = 5, maxLoud = 0.3, peerQuiet = /Chat opened session to work on/, peerAsk = /ronda restore timing check/ } = {}) {
   const problems = [];
   for (const r of rows) {
     if (r.decisions !== 1) problems.push(`${r.id}: ${r.decisions} decisions (want exactly 1)`);
-    if ((r.action === "tell" || r.action === "ask") && r.text && r.payload && repeatsPayload(r.text, r.payload)) problems.push(`${r.id}: the ${r.action} repeats the raw payload`);
+    const loud = r.action === "tell" || r.action === "ask";
+    if (loud && r.text && r.payload && repeatsPayload(r.text, r.payload)) problems.push(`${r.id}: the ${r.action} repeats the raw payload`);
+    if (loud && COULD_NOT_RE.test(r.text ?? "")) problems.push(`${r.id}: the ${r.action} says a check could not run`);
   }
   const byJob = new Map();
   for (const r of rows) if (r.origin === "schedule" && r.sourceRef) byJob.set(r.sourceRef, [...(byJob.get(r.sourceRef) ?? []), r]);
@@ -76,9 +118,30 @@ export function judgeReplay(rows, { ratio = 5 } = {}) {
       if (loud.length === list.length) problems.push(`job ${job}: ${list.length} identical check-ins, every one reached the founder`);
     }
   }
-  const measured = rows.filter((r) => Number.isFinite(r.triageTokens) && Number.isFinite(r.chatTurnTokens) && r.chatTurnTokens > 0);
-  for (const r of measured) if (r.triageTokens * ratio > r.chatTurnTokens) problems.push(`${r.id}: triage ${r.triageTokens} tokens is more than 1/${ratio} of the chat turn ${r.chatTurnTokens}`);
-  return { ok: problems.length === 0, problems, measured: measured.length };
+  const bySource = new Map();
+  for (const r of rows) if (r.origin === "webhook") bySource.set(r.sourceKey ?? r.sourceRef ?? "webhook", [...(bySource.get(r.sourceKey ?? r.sourceRef ?? "webhook") ?? []), r]);
+  for (const [key, list] of bySource) {
+    const tells = list.filter((r) => r.action === "tell");
+    if (tells.length > 2) problems.push(`webhook source "${key}": ${tells.length} tells in ${list.length} firings (at most 2)`);
+    const fact = repeatedFact(tells.map((r) => r.text));
+    if (fact) problems.push(`webhook source "${key}": a fact is told more than once ("${fact.slice(0, 80)}")`);
+  }
+  const loudCount = rows.filter((r) => r.action === "tell" || r.action === "ask").length;
+  const limit = Math.floor(maxLoud * Math.max(rows.length, 20) + 1e-9);
+  if (loudCount > limit) problems.push(`${loudCount} tells + asks in ${rows.length} messages (at most ${limit} of ${Math.max(rows.length, 20)})`);
+  for (const [re, want] of [[peerQuiet, "quiet"], [peerAsk, "ask"]]) {
+    const row = rows.find((r) => r.origin === "peer" && re.test(r.payload ?? ""));
+    if (!row) problems.push(`the peer message ${re} was not run`);
+    else if (row.action !== want) problems.push(`${row.id}: the peer message ${re} was ${row.action}, it stays ${want}`);
+  }
+  const gated = rows.filter((r) => r.gated);
+  if (gated.length === 0) problems.push("no message has a measured price to gate on");
+  if (gated.length > 0 && !gated.some((r) => r.mantaUi)) problems.push("none of the price-gated messages is from a MantaUI-project chat");
+  for (const r of gated) {
+    if (!Number.isFinite(r.triagePrice) || !Number.isFinite(r.chatPrice) || !(r.chatPrice > 0)) problems.push(`${r.id}: no price to compare`);
+    else if (r.triagePrice * ratio > r.chatPrice) problems.push(`${r.id}: triage price ${Math.round(r.triagePrice)} is more than 1/${ratio} of the chat turn's ${Math.round(r.chatPrice)}`);
+  }
+  return { ok: problems.length === 0, problems, gated: gated.length };
 }
 
 /** Does `text` contain a long verbatim run of `payload`? (a note that pastes the message instead of saying it) */

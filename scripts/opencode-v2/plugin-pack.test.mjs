@@ -174,7 +174,7 @@ describe("retired CTO tools / box_read", () => {
     const listed = tool.input.properties.tool.description.replace(/^.*One of: /, "").replace(/\.$/, "").split(", ").sort();
     const served = createBoxRead({}).tools.map((t) => t.name).sort();
     assert.deepEqual(listed, served);
-    assert.equal(served.length, 23);
+    assert.equal(served.length, 24);
     assert.equal(tool.input.properties.approve, undefined, "reads need no confirmation argument");
   });
 

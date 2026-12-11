@@ -337,12 +337,7 @@ export function createTriageRunner({
         }
       }
       const card = row.origin === "schedule" && row.sourceRef ? store.getCardByJob(row.sourceRef) : null;
-      let earlier = [];
-      try {
-        earlier = store.recentOutcomes({ origin: row.origin, sourceRef: row.sourceRef, targetSessionId: row.targetSessionId, excludeQueueId: row.id, sinceMs: EARLIER_WINDOW_MS, limit: EARLIER_MAX });
-      } catch {
-        earlier = []; // memory of earlier outcomes is a help, not a requirement
-      }
+      const earlier = store.recentOutcomes({ origin: row.origin, sourceRef: row.sourceRef, targetSessionId: row.targetSessionId, excludeQueueId: row.id, sinceMs: EARLIER_WINDOW_MS, limit: EARLIER_MAX });
       const text = buildTriagePrompt({ row, scheduleJob: job, brief, card, projectDir: target.directory, earlier });
 
       const send = async (body, purpose) => {

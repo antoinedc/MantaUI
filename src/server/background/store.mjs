@@ -397,7 +397,8 @@ export function createBackgroundStore(deps = {}) {
     recentOutcomes({ origin, sourceRef = null, targetSessionId = null, excludeQueueId = null, sinceMs, limit = 3 }) {
       if (!origin) return [];
       return guarded((d) => {
-        const byRef = sourceRef != null && sourceRef !== "";
+        // a plugin completion's reference is its own job id (never the same twice): that source is told apart by its chat
+        const byRef = sourceRef != null && sourceRef !== "" && origin !== "plugin";
         const rows = d
           .prepare(
             `SELECT action, summary, at FROM background_item WHERE origin = ? AND ${byRef ? "source_ref = ?" : "target_session_id = ?"} AND action != 'fallback' AND at >= ? AND queue_id != ? ORDER BY at DESC LIMIT ?`,
