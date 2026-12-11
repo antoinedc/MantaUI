@@ -54,7 +54,7 @@
   - text: submit 2.4 to the App Store and keep an eye on the review
   - button "More for this message"
   - button "Jump to latest"
-  - group "Topics":
+  - toolbar "Topics":
     - 'button "Map filters: which provider should power the search?"'
     - button "App Store release for 2.4"
     - button "Quote addresses on two lines"

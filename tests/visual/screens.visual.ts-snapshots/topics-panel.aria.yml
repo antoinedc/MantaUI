@@ -51,7 +51,7 @@
   - button "More for this message"
   - text: "/Three directions: a listing fee, a booking commission, or a premium menu-publishing plan\\. The commission needs a payments partner\\. Mused for \\d+[hmsp]+ How Envie could earn money from restaurants Talking it through with you · nothing running/"
   - button "Jump to latest"
-  - group "Topics":
+  - toolbar "Topics":
     - 'button "Map filters: which provider should power the search?"'
     - button "App Store release for 2.4"
     - button "Quote addresses on two lines"
