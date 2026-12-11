@@ -8,6 +8,8 @@
 //    right grows the chip to the left while the row scrolls so the chip stays under the pointer;
 //  - keeps the selected chip, and the keyboard-focused one, clear of the edge fades (`scrollTo` on the row only: Chromium 126 has no
 //    `scrollIntoView({container})`, and without it the call can scroll the chat);
+//  - when the pointer leaves the row, goes back to where the row was when the pointer came in (a chip that widened to the left had scrolled
+//    it) — but never so far that the selected chip, or the one with keyboard focus, ends under a fade (`undoTarget`);
 //  - maps a vertical wheel over an overflowing row to a sideways scroll;
 //  - under reduced motion changes no chip's width: a label above the chip shows the whole title instead.
 //
@@ -24,6 +26,7 @@ import {
   capFor,
   growsLeft,
   labelLeft,
+  layoutSpans,
   leftGrowthScroll,
   leftGrowthTarget,
   nextIndex,
@@ -32,6 +35,7 @@ import {
   restWidth,
   revealDelta,
   scrollerRoom,
+  undoTarget,
   wheelScrollX,
   widenProgress,
 } from "./chipRow";
@@ -56,8 +60,12 @@ export type ChipRowRefs = {
  * @param signature changes whenever a chip's text, status, order or selection changes: the widths are measured again
  * @param selectedId the selected topic: kept in view
  * @param onFocusChip told which chip took the focus (the roving tab stop)
+ * @param nativeFocusgroup the browser's own `focusgroup` moves the focus between chips: the arrow-key fallback is then not installed
  */
-export function useChipRow(refs: ChipRowRefs, { present, signature, selectedId, onFocusChip }: { present: boolean; signature: string; selectedId: string | null; onFocusChip: (id: string) => void }) {
+export function useChipRow(
+  refs: ChipRowRefs,
+  { present, signature, selectedId, onFocusChip, nativeFocusgroup }: { present: boolean; signature: string; selectedId: string | null; onFocusChip: (id: string) => void; nativeFocusgroup: boolean },
+) {
   const state = useRef({
     wide: new Set<string>(), // chips the pointer or keyboard widened; kept across re-renders so a click never makes the row jump
     sizes: new Map<string, Sizes>(),
@@ -228,13 +236,24 @@ export function useChipRow(refs: ChipRowRefs, { present, signature, selectedId, 
         return;
       }
       leaveTimer = window.setTimeout(() => {
-        collapseAll(keyboardChip && document.activeElement === keyboardChip ? keyboardChip : null);
-        // undo a scroll made only by widening to the left; a scroll the founder made stays
-        if (hoverStartScroll != null && !userScrolled && Math.abs(scroller.scrollLeft - hoverStartScroll) > 1) {
-          scroller.scrollTo({ left: hoverStartScroll, behavior: reducedMotion() ? "auto" : "smooth" });
+        const focused = keyboardChip && document.activeElement === keyboardChip ? keyboardChip : null;
+        collapseAll(focused);
+        // Go back to where the row was when the pointer came in, unless the founder scrolled it; never so far that the selected chip or
+        // the focused one (at the width it has now that the others eased back) ends under a fade.
+        if (hoverStartScroll != null) {
+          const target = undoTarget(hoverStartScroll, scroller.clientWidth, keptSpans(focused), userScrolled);
+          if (target != null && Math.abs(target - scroller.scrollLeft) > 1) scroller.scrollTo({ left: target, behavior: reducedMotion() ? "auto" : "smooth" });
         }
         hoverStartScroll = null;
       }, LEAVE_DELAY_MS);
+    };
+    // The scrolling part's chips that must stay clear of the fades, with the place each will have once the widened ones are back
+    // (rest width, or wide for the keyboard chip): the selected one, then the focused one (which wins when both cannot be clear).
+    const keptSpans = (focused: HTMLElement | null) => {
+      const inRow = chips().filter((c) => scroller.contains(c));
+      const spans = layoutSpans(inRow.map((c) => { const s = state.sizes.get(idOf(c)); return !s ? c.getBoundingClientRect().width : c.dataset.wide === "1" ? s.wide : s.rest; }));
+      const at = (id: string | null | undefined) => inRow.findIndex((c) => id != null && idOf(c) === id);
+      return [at(selectedRef.current), focused ? at(idOf(focused)) : -1].filter((i) => i >= 0).map((i) => spans[i]);
     };
 
     // A vertical wheel over an overflowing row scrolls it sideways and never the chat; a sideways swipe (or Shift + wheel) is left to
@@ -248,7 +267,7 @@ export function useChipRow(refs: ChipRowRefs, { present, signature, selectedId, 
       scroller.scrollLeft += wheelScrollX(e, scroller.clientWidth);
     };
 
-    // Keyboard: one tab stop (the caller's roving tabindex), arrows between chips; only the focused chip is wide.
+    // Keyboard: arrows between chips (the browser's focusgroup, or `onKey` below where there is none); only the focused chip is wide.
     const onFocusIn = (e: FocusEvent) => {
       const c = chipOf(e.target);
       if (!c) return;
@@ -289,8 +308,8 @@ export function useChipRow(refs: ChipRowRefs, { present, signature, selectedId, 
       ["wheel", onWheel as EventListener, { passive: false }],
       ["focusin", onFocusIn as EventListener],
       ["focusout", onFocusOut as EventListener],
-      ["keydown", onKey as EventListener],
     ];
+    if (!nativeFocusgroup) rowListeners.push(["keydown", onKey as EventListener]);
     for (const [type, fn, opts] of rowListeners) row.addEventListener(type, fn, opts);
 
     // The row is measured again when its width changes (a window resize, the side panel) and when the fonts are in.

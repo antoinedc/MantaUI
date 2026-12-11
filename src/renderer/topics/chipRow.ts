@@ -90,6 +90,41 @@ export function revealDelta(chip: Span, row: Span, fade: number, width?: number)
   return 0;
 }
 
+/** A chip's place in the scrolling part, in the scroller's own scroll coordinates (0 = the scroller's left edge at scrollLeft 0). */
+export type ChipSpan = { start: number; width: number };
+
+/** Where chips of these widths sit in the scrolling part: after its start padding, one gap apart. */
+export function layoutSpans(widths: readonly number[]): ChipSpan[] {
+  let at = SCROLLER_PAD_START;
+  return widths.map((width) => {
+    const span = { start: at, width };
+    at += width + CHIP_GAP;
+    return span;
+  });
+}
+
+/**
+ * Where the row goes back to when the pointer leaves it: `hoverStart`, where it was when the pointer came in — but never so far that
+ * a chip in `keep` (the selected one, the one with keyboard focus; at the width it has once the widened chips ease back) ends under
+ * a fade. A scroll that only widening a chip to the left made is undone in full; a scroll that revealed a chip is undone only as far
+ * as the chip stays clear. `keep` is in priority order: when they cannot all be clear, the last one named wins. After a wheel or
+ * swipe (`wheeled`) the founder chose where the row is, so there is nothing to undo (null).
+ */
+export function undoTarget(hoverStart: number, clientWidth: number, keep: readonly ChipSpan[], wheeled: boolean, fade = FADE): number | null {
+  if (wheeled) return null;
+  let target = hoverStart;
+  for (const c of keep) {
+    target = Math.max(target, c.start + c.width + fade - clientWidth); // right edge clear of the right fade
+    target = Math.min(target, c.start - fade); // left edge clear of the left fade (wins over the right one for a chip too wide for both)
+  }
+  return Math.max(0, target);
+}
+
+/** True when the browser has native `focusgroup` (the toolbar's roving tab stop and arrow keys then come from the browser). */
+export function hasNativeFocusgroup(): boolean {
+  return typeof HTMLElement !== "undefined" && "focusGroup" in HTMLElement.prototype;
+}
+
 /** The chip an arrow key lands on, wrapping at the ends; null for any other key (the caller then leaves the event alone). */
 export function nextIndex(i: number, n: number, key: string): number | null {
   if (n <= 0 || i < 0) return null;

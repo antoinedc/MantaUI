@@ -4,6 +4,7 @@ import {
   capFor,
   growsLeft,
   labelLeft,
+  layoutSpans,
   leftGrowthScroll,
   leftGrowthTarget,
   nextIndex,
@@ -12,6 +13,7 @@ import {
   restWidth,
   revealDelta,
   scrollerRoom,
+  undoTarget,
   wheelScrollX,
   widenProgress,
 } from "./chipRow";
@@ -121,5 +123,51 @@ describe("wheel and label", () => {
     expect(labelLeft(100, 200, 1000)).toBe(100);
     expect(labelLeft(2, 200, 1000)).toBe(8);
     expect(labelLeft(900, 200, 1000)).toBe(792);
+  });
+});
+
+describe("scroll back when the pointer leaves the row (undoTarget)", () => {
+  // scroller 500 wide: the window between the fades is [scrollLeft + 24, scrollLeft + 476]
+  const CW = 500;
+
+  it("a kept chip right of the window: the row goes back only as far as keeps it clear of the right fade", () => {
+    // chip 600..800 (200 wide): its right edge must end at scrollLeft + 476, so scrollLeft ≥ 324 — not the 0 the visit started at
+    expect(undoTarget(0, CW, [{ start: 600, width: 200 }], false)).toBe(324);
+  });
+
+  it("a kept chip left of the window: the row stops where the chip is clear of the left fade", () => {
+    // chip 100..200: its left edge must end at scrollLeft + 24, so scrollLeft ≤ 76 — not the 400 the visit started at
+    expect(undoTarget(400, CW, [{ start: 100, width: 100 }], false)).toBe(76);
+  });
+
+  it("a kept chip already clear of both fades: the row goes all the way back to where the visit started", () => {
+    expect(undoTarget(100, CW, [{ start: 200, width: 100 }], false)).toBe(100);
+    expect(undoTarget(250, CW, [], false)).toBe(250);
+  });
+
+  it("after a wheel or swipe there is nothing to undo", () => {
+    expect(undoTarget(0, CW, [{ start: 600, width: 200 }], true)).toBeNull();
+  });
+
+  it("with two kept chips that cannot both be clear, the last one named (the keyboard focus) wins", () => {
+    const selected = { start: 100, width: 100 };
+    const focused = { start: 900, width: 100 };
+    expect(undoTarget(0, CW, [selected, focused], false)).toBe(900 + 100 + 24 - CW);
+  });
+
+  it("a chip wider than the window is lined up on its left edge; the row never goes before its start", () => {
+    expect(undoTarget(0, CW, [{ start: 600, width: 600 }], false)).toBe(576);
+    expect(undoTarget(0, CW, [{ start: 3, width: 100 }], false)).toBe(0);
+  });
+});
+
+describe("layoutSpans", () => {
+  it("places chips from the scroller's start padding, one gap apart", () => {
+    expect(layoutSpans([260, 260, 75])).toEqual([
+      { start: 3, width: 260 },
+      { start: 269, width: 260 },
+      { start: 535, width: 75 },
+    ]);
+    expect(layoutSpans([])).toEqual([]);
   });
 });

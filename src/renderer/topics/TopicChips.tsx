@@ -12,6 +12,7 @@ import { X } from "lucide-react";
 import type { TopicSummary } from "../../shared/topicsWire";
 import { TopicDot } from "./TopicDot";
 import { chipSet, type SupportedThread } from "./model";
+import { hasNativeFocusgroup } from "./chipRow";
 import { useChipRow } from "./useChipRow";
 import "./topics.css";
 
@@ -39,6 +40,8 @@ export function TopicChips({
   }, [selectedId]);
   const stopId = [focusedId, selectedId].find((id) => id != null && all.some((t) => t.id === id)) ?? all[0]?.id ?? null;
 
+  const [nativeFocusgroup] = useState(hasNativeFocusgroup);
+
   const rowRef = useRef<HTMLDivElement>(null);
   const scrollerRef = useRef<HTMLDivElement>(null);
   const labelRef = useRef<HTMLDivElement>(null);
@@ -50,6 +53,7 @@ export function TopicChips({
       signature: `${pinned.length}|${selectedId ?? ""}|${all.map((t) => `${t.id}\u0001${t.status}\u0001${t.title}`).join("\u0002")}`,
       selectedId,
       onFocusChip: setFocusedId,
+      nativeFocusgroup,
     },
   );
 
@@ -67,7 +71,7 @@ export function TopicChips({
         data-status={t.status}
         aria-pressed={selected}
         aria-description={STATUS_WORDS[t.status]}
-        tabIndex={t.id === stopId ? 0 : -1}
+        tabIndex={nativeFocusgroup ? undefined : t.id === stopId ? 0 : -1}
         onClick={() => onSelect(selected ? null : t.id)}
       >
         <TopicDot status={t.status} />
@@ -98,6 +102,7 @@ export function TopicChips({
       aria-label="Topics"
       data-testid="topic-chips"
       className="manta-topic-chips"
+      {...({ focusgroup: "toolbar wrap" } as object)}
       onKeyDown={(e) => {
         // Esc on a chip leaves the focus (back to the whole chat); the composer keeps its own Esc (interrupt).
         if (e.key === "Escape" && selectedId) {

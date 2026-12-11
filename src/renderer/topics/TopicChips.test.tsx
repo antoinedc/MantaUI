@@ -370,6 +370,71 @@ describe("TopicChips row behaviour (modelled layout)", () => {
     expect(scroller.scrollLeft).toBe(40);
   });
 
+  describe("leaving the row: the scroll back never hides the selected or the focused chip", () => {
+    // chips: a 3..263, b 269..529 (449 wide when widened), c 535..610; the scroller is 500 wide
+    const scrollerOf = (hh: Harness) => hh.container.querySelector<HTMLElement>(".manta-topic-scroller")!;
+    const enter = (hh: Harness) => act(() => void hh.container.querySelector('[data-testid="topic-chips"]')!.dispatchEvent(new Event("pointerenter")));
+    const lastScrollTo = (fn: ReturnType<typeof vi.fn>) => (fn.mock.calls.at(-1)?.[0] as { left: number } | undefined)?.left;
+    let scrollTo: ReturnType<typeof vi.fn>;
+    beforeEach(() => {
+      scrollTo = vi.fn();
+      Element.prototype.scrollTo = scrollTo as never;
+    });
+
+    it("a selected chip that was brought into view stays clear of the right fade: the row goes back only as far as that", () => {
+      h = mount(<TopicChips thread={thread(ts)} selectedId="c" onSelect={noop} />);
+      const sc = scrollerOf(h);
+      sc.scrollLeft = 0;
+      enter(h);
+      sc.scrollLeft = 300; // the row scrolled during the visit (a reveal, or a chip widening to the left)
+      scrollTo.mockClear();
+      leave(h);
+      wait(250);
+      // c ends at 610: clear of the fade means scrollLeft ≥ 610 + 24 − 500 = 134 — never the 0 the visit started at
+      expect(lastScrollTo(scrollTo)).toBe(134);
+    });
+
+    it("with nothing selected or focused the whole scroll of the visit is undone", () => {
+      h = mount(<TopicChips thread={thread(ts)} selectedId={null} onSelect={noop} />);
+      const sc = scrollerOf(h);
+      sc.scrollLeft = 0;
+      enter(h);
+      sc.scrollLeft = 300;
+      scrollTo.mockClear();
+      leave(h);
+      wait(250);
+      expect(lastScrollTo(scrollTo)).toBe(0);
+    });
+
+    it("a chip with keyboard focus that stays widened is kept clear too", () => {
+      h = mount(<TopicChips thread={thread(ts)} selectedId={null} onSelect={noop} />);
+      const sc = scrollerOf(h);
+      act(() => chips(h!)[1].focus()); // b widens to 449: 269..718
+      sc.scrollLeft = 0;
+      enter(h);
+      sc.scrollLeft = 400;
+      scrollTo.mockClear();
+      leave(h);
+      wait(250);
+      expect(chips(h)[1].dataset.wide).toBe("1");
+      // b's right edge must end at the fade: 269 + 449 + 24 − 500 = 242
+      expect(lastScrollTo(scrollTo)).toBe(242);
+    });
+
+    it("after a wheel the founder's own scroll position stays", () => {
+      h = mount(<TopicChips thread={thread(ts)} selectedId="c" onSelect={noop} />);
+      const sc = scrollerOf(h);
+      Object.defineProperty(sc, "scrollWidth", { configurable: true, value: 700 });
+      sc.scrollLeft = 0;
+      enter(h);
+      act(() => void sc.dispatchEvent(new WheelEvent("wheel", { deltaY: 40, bubbles: true, cancelable: true })));
+      scrollTo.mockClear();
+      leave(h);
+      wait(250);
+      expect(scrollTo).not.toHaveBeenCalled();
+    });
+  });
+
   describe("reduced motion", () => {
     beforeEach(() => {
       reduced = true;
@@ -405,5 +470,49 @@ describe("TopicChips row behaviour (modelled layout)", () => {
       wait(300);
       expect(popover.has(label(h))).toBe(false);
     });
+  });
+});
+
+describe("TopicChips focusgroup", () => {
+  let h: Harness | null = null;
+  const abc = [
+    topic("a", { title: "Alpha", status: "inProgress", updatedAt: 3 }),
+    topic("b", { title: "Bravo", status: "inProgress", updatedAt: 2 }),
+  ];
+  const row = (hh: Harness) => hh.container.querySelector('[data-testid="topic-chips"]')!;
+  beforeEach(() => {
+    Element.prototype.scrollTo = vi.fn() as never;
+  });
+  afterEach(() => {
+    h?.unmount();
+    h = null;
+    Reflect.deleteProperty(HTMLElement.prototype, "focusGroup");
+  });
+
+  it("the row always carries focusgroup=\"toolbar wrap\"", () => {
+    h = mount(<TopicChips thread={thread(abc)} selectedId={null} onSelect={noop} />);
+    expect(row(h).getAttribute("focusgroup")).toBe("toolbar wrap");
+  });
+
+  it("without native focusgroup the arrow keys and the roving tab stop are done here", () => {
+    h = mount(<TopicChips thread={thread(abc)} selectedId={null} onSelect={noop} />);
+    act(() => chips(h!)[0].focus());
+    const arrow = new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true });
+    act(() => void document.activeElement!.dispatchEvent(arrow));
+    expect(arrow.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(chips(h)[1]);
+    expect(chips(h).map((c) => c.tabIndex)).toEqual([-1, 0]);
+  });
+
+  it("with native focusgroup the browser owns the keys and the tab stop: no second system runs", () => {
+    Object.defineProperty(HTMLElement.prototype, "focusGroup", { configurable: true, value: "" });
+    h = mount(<TopicChips thread={thread(abc)} selectedId={null} onSelect={noop} />);
+    expect(row(h).getAttribute("focusgroup")).toBe("toolbar wrap");
+    expect(chips(h).every((c) => !c.hasAttribute("tabindex"))).toBe(true);
+    act(() => chips(h!)[0].focus());
+    const arrow = new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true });
+    act(() => void document.activeElement!.dispatchEvent(arrow));
+    expect(arrow.defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe(chips(h)[0]);
   });
 });
