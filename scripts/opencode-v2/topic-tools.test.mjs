@@ -150,11 +150,11 @@ describe("the topic line rides in the box note on the message being answered, de
     assert.equal(JSON.stringify(step.messages.slice(0, 1)), JSON.stringify(a.messages), "byte-identical messages up to and including the answered one");
     assert.equal(JSON.stringify(step.system), JSON.stringify(a.system));
     assert.equal(asks(box).length, 1);
-    // the next reply asks afresh: its own note, the earlier user message without one, the same system prompt
+    // the next reply asks afresh: its own note; the earlier message keeps the note it was sent with (history is never rewritten); same system prompt
     const second = ev("ses_p", [...first, asstMsg(), userMsg("and the quotes?")]);
     await lead.onContext(second);
     assert.equal(noteOf(second), noteFor("This message has no topic yet."));
-    assert.deepEqual(second.messages[0], first[0], "nothing is left on the earlier message");
+    assert.equal(JSON.stringify(second.messages[0]), JSON.stringify(a.messages[0]), "the earlier message is byte-identical to what was sent at the first reply");
     assert.equal(JSON.stringify(second.system), JSON.stringify(a.system), "the system prompt of a project chat is identical across two replies");
     assert.equal(asks(box).length, 2);
   });
@@ -188,11 +188,13 @@ describe("the topic line rides in the box note on the message being answered, de
     const secondRaw = [...first, asstMsg(), userMsg("two")];
     const second = ev("ses_f", secondRaw);
     await lead.onContext(second);
-    assert.equal(noteOf(second), noteFor(TOPIC), "the last text, byte-identical");
+    // the reused text is the note message one already carries: nothing is repeated, and message one keeps it
+    assert.equal(noteOf(second), null);
+    assert.equal(second.messages[0].content[0].text, noteFor(TOPIC), "the last text, byte-identical, on the message it was sent with");
     up = true;
     const step = ev("ses_f", [...secondRaw, { role: "assistant", content: [{ type: "tool-call", id: "t" }] }, { role: "user", content: [{ type: "tool-result", id: "t", output: "ok" }] }]);
     await lead.onContext(step);
-    assert.equal(noteOf(step), noteOf(second), "not changed in the middle of the reply");
+    assert.equal(noteOf(step), null, "not changed in the middle of the reply");
     assert.equal(asks(box).length, 2);
     // a chat that never had a text: nothing added
     const cold = leadWith({ "GET /api/agents/lead-brief": () => ({ body: { text: LEAD } }), [`GET ${TOPICS_PATH}`]: () => ({ status: 500, body: {} }) });
