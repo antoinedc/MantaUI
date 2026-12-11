@@ -97,6 +97,25 @@ export function createResort({ store, live, now = Date.now }) {
   }
 
 
+  /**
+   * The rows a plain `applyUnitRows` is about to overwrite (a topic, a membership or a source an earlier run made and that the upsert would change) go into the
+   * journal with their prior state first, so an undo restores them exactly. This is the backstop for a conversation no older unit could be matched to.
+   */
+  function journalOverwrites(h, j, plan) {
+    for (const t of plan?.topics ?? []) {
+      const prior = h.get("SELECT * FROM topic WHERE id = ? AND created_by = 'migration'", t.id);
+      if (prior) j("was", "topic", { key: { id: t.id }, prior: { ...prior } });
+      for (const m of t.members ?? []) {
+        const row = h.get("SELECT * FROM topic_message WHERE session_id = ? AND message_id = ? AND reason = 'migration'", m.sessionId, m.messageId);
+        if (row) j("was", "topic_message", { key: { session_id: m.sessionId, message_id: m.messageId }, prior: { ...row } });
+      }
+      for (const sid of t.sourceSessions ?? []) {
+        const row = h.get("SELECT * FROM topic_source WHERE session_id = ? AND run_id IS NOT NULL", sid);
+        if (row) j("was", "topic_source", { key: { session_id: sid }, prior: { ...row } });
+      }
+    }
+  }
+
   /** Is this topic one the founder or Manta did something to after the first apply? (decision 2) */
   function touched(h, topic, planned, firstApplyAt) {
     if (topic.title !== planned.title || (topic.title_source ?? "migration") !== (planned.titleSource ?? "migration")) return "renamed";
@@ -223,6 +242,7 @@ export function createResort({ store, live, now = Date.now }) {
       for (const t of ["topic_source", "topic_outcome", "topic_note", "topic_link", "topic_link_check", "topic"]) h.run(`DELETE FROM ${t} WHERE ${t === "topic" ? "id" : "topic_id"} = ?`, o.id);
     }
     // the new topics come in (a topic whose id the old plan also had is simply the new one now)
+    journalOverwrites(h, j, { ...plan, topics: adjusted });
     applyUnitRows(h, runId, { ...plan, topics: adjusted }, at);
     for (const o of doomedRows) {
       const to = target.get(o.id);
@@ -244,25 +264,38 @@ export function createResort({ store, live, now = Date.now }) {
     const at = now();
     const firstApplyAt = live.applied(from.runId)?.at ?? null;
     const oldUnits = new Map(store.unitsOfRun(from.runId).map((u) => [u.unitKey, u]));
+    const swappable = (o) => o?.state === "applied" && o.plan?.kind === "chat" && o.plan.disposition === "sorted" && (o.plan.topics?.length ?? 0) > 0;
     const units = store.unitsOfRun(run.runId, { state: "planned" }).sort((a, b) => (a.plan?.kind === "thread" ? 0 : 1) - (b.plan?.kind === "thread" ? 0 : 1));
     const out = { applied: 0, replaced: 0, kept: 0, failed: [], threadKeys: [] };
+    const swapped = new Set(); // older units already replaced in this pass (the map above is a snapshot)
+    // the older unit of a conversation: the one with the new unit's key, else (the conversation gained or lost a project, so its key changed) the one applied
+    // for the same conversation (the same root), when there is exactly one
+    const oldUnitOf = (u) => {
+      if (u.plan?.kind !== "chat" || !u.plan.root) return null;
+      const same = oldUnits.get(u.unitKey);
+      if (same) return swappable(same) && !swapped.has(u.unitKey) ? { unitKey: u.unitKey, ...same } : null;
+      const byRoot = [...oldUnits].filter(([k, o]) => o.plan?.kind === "chat" && o.plan.root === u.plan.root && !swapped.has(k));
+      return byRoot.length === 1 && swappable(byRoot[0][1]) ? { unitKey: byRoot[0][0], ...byRoot[0][1] } : null;
+    };
     for (const u of units) {
       try {
-        const old = oldUnits.get(u.unitKey);
-        const swap = old?.state === "applied" && old.plan?.kind === "chat" && old.plan.disposition === "sorted" && (old.plan.topics?.length ?? 0) > 0 && u.plan?.kind === "chat" && u.plan.disposition === "sorted" && (u.plan.topics?.length ?? 0) > 0;
+        const old = u.plan?.kind === "chat" && u.plan.disposition === "sorted" && (u.plan.topics?.length ?? 0) > 0 ? oldUnitOf(u) : null;
         const r = store.write((h) => {
           let res = { replaced: 0, kept: 0, plan: u.plan };
-          if (swap) {
+          if (old) {
             res = replaceUnit(h, { runId: run.runId, unitKey: u.unitKey, plan: u.plan, fromRunId: from.runId, fromPlan: old.plan, firstApplyAt, at });
-            journalWriter(h, run.runId, u.unitKey)("unit", "topic_migration_unit", { run_id: from.runId, unit_key: u.unitKey, state: "applied" });
-            h.run("UPDATE topic_migration_unit SET state = 'replaced' WHERE run_id = ? AND unit_key = ?", from.runId, u.unitKey);
+            journalWriter(h, run.runId, u.unitKey)("unit", "topic_migration_unit", { run_id: from.runId, unit_key: old.unitKey, state: "applied" });
+            h.run("UPDATE topic_migration_unit SET state = 'replaced' WHERE run_id = ? AND unit_key = ?", from.runId, old.unitKey);
           } else {
+            const j = journalWriter(h, run.runId, u.unitKey);
+            journalOverwrites(h, j, u.plan);
             applyUnitRows(h, run.runId, u.plan, at);
-            derive(h, journalWriter(h, run.runId, u.unitKey), { runId: run.runId, plan: u.plan, topics: u.plan?.topics ?? [], at });
+            derive(h, j, { runId: run.runId, plan: u.plan, topics: u.plan?.topics ?? [], at });
           }
           h.run("UPDATE topic_migration_unit SET state = 'applied', error = NULL, plan = ? WHERE run_id = ? AND unit_key = ?", JSON.stringify(res.plan), run.runId, u.unitKey);
           return res;
         });
+        if (old) swapped.add(old.unitKey);
         out.applied++;
         out.replaced += r.replaced;
         out.kept += r.kept;

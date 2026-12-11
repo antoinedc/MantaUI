@@ -458,3 +458,104 @@ test("nothing outside the store is touched: no post, no model call, no history r
   });
 });
 
+
+// ---- a conversation whose project set changed between the two sortings (single <-> multi-project): same conversation, other unit key ----
+
+const ronda = (id, members, over = {}) => topic(id, members, { project: "ronda", ...over });
+/** The multi-project plan of the same conversation: no project of its own, a topic per project, the key a multi-project conversation gets. */
+const multiChat = (topics) => chat("ses_chat", topics, { project: null, projects: ["envie", "ronda"], multi: true, contentHash: "c3" });
+const MULTI = () => ({
+  "thread:envie": thread,
+  multi: multiChat([
+    topic("n_1", [mem("m1", 100), mem("m2", 99), mem("m3", 98), mem("m4", 97)], { title: "New envie" }),
+    ronda("n_2", [mem("m5", 96), mem("m6", 95), mem("m7", 94), mem("m8", 93)], { title: "New ronda" }),
+  ]),
+});
+const unitStates = (w, runId) => w.store.unitsOfRun(runId).map((u) => [u.unitKey, u.state]).sort();
+const noRequestLeftovers = (w) => assert.deepEqual(w.store.query("SELECT id FROM topic WHERE id LIKE 't\\_%' ESCAPE '\\'").map((r) => r.id), [], "no topic of the older sorting is left behind");
+
+test("a conversation that became multi-project is re-sorted through the journaled path: old topics replaced with redirects, nothing left behind, undo exact", async () => {
+  await run({ thread: false }, async (w) => {
+    save(w, "run_1", 1, V1(), NOW - 2 * HOUR);
+    w.store.finishRun("run_1", { ok: true }, NOW - 2 * HOUR + 1000);
+    await w.engine.applyLatest();
+    const before = allHashes(w);
+    w.clock.now += HOUR;
+    save(w, "run_2", 2, MULTI(), w.clock.now);
+    w.store.markResort({ runId: "run_2", fromRunId: "run_1", at: w.clock.now });
+    w.store.finishRun("run_2", { ok: true }, w.clock.now + 1);
+    const r = await w.engine.applyLatest();
+    assert.equal(r.failed, 0);
+    noRequestLeftovers(w);
+    assert.deepEqual(w.store.query("SELECT id FROM topic ORDER BY id").map((x) => x.id), ["n_1", "n_2"]);
+    assert.ok(w.store.query("SELECT 1 FROM topic_replaced WHERE old_id = 't_a'").length, "an old id leads to its successor");
+    assert.deepEqual(unitStates(w, "run_1"), [["main", "replaced"], ["thread:envie", "applied"]], "the OLD unit is the one marked replaced");
+    assert.notDeepEqual(allHashes(w), before);
+    assert.equal(w.store.undoRun("run_2").undone, true);
+    assert.deepEqual(allHashes(w), before, "every table's count and content hash is what it was");
+    assert.deepEqual(unitStates(w, "run_1"), [["main", "applied"], ["thread:envie", "applied"]]);
+  });
+});
+
+test("the reverse: a multi-project conversation that became single-project is replaced and undone the same way", async () => {
+  await run({ thread: false }, async (w) => {
+    const v1 = { "thread:envie": thread, multi: multiChat([
+      topic("t_a", [mem("m1", 100), mem("m2", 99), mem("m3", 98)]),
+      ronda("t_b", [mem("m4", 97), mem("m5", 96), mem("m6", 95), mem("m7", 94), mem("m8", 93)]),
+    ]) };
+    save(w, "run_1", 1, v1, NOW - 2 * HOUR);
+    w.store.finishRun("run_1", { ok: true }, NOW - 2 * HOUR + 1000);
+    await w.engine.applyLatest();
+    const before = allHashes(w);
+    w.clock.now += HOUR;
+    save(w, "run_2", 2, V2(), w.clock.now);
+    w.store.markResort({ runId: "run_2", fromRunId: "run_1", at: w.clock.now });
+    w.store.finishRun("run_2", { ok: true }, w.clock.now + 1);
+    assert.equal((await w.engine.applyLatest()).failed, 0);
+    noRequestLeftovers(w);
+    assert.deepEqual(titles(w), ["New one", "New three", "New two"]);
+    assert.deepEqual(unitStates(w, "run_1"), [["multi", "replaced"], ["thread:envie", "applied"]]);
+    w.store.undoRun("run_2");
+    assert.deepEqual(allHashes(w), before);
+    assert.deepEqual(unitStates(w, "run_1"), [["multi", "applied"], ["thread:envie", "applied"]]);
+  });
+});
+
+test("a topic the founder renamed survives the re-sort of a conversation whose project set changed", async () => {
+  await run({ thread: false }, async (w) => {
+    save(w, "run_1", 1, V1(), NOW - 2 * HOUR);
+    w.store.finishRun("run_1", { ok: true }, NOW - 2 * HOUR + 1000);
+    await w.engine.applyLatest();
+    w.live.setTitle("t_b", "My own title", "user");
+    w.clock.now += HOUR;
+    save(w, "run_2", 2, MULTI(), w.clock.now);
+    w.store.markResort({ runId: "run_2", fromRunId: "run_1", at: w.clock.now });
+    w.store.finishRun("run_2", { ok: true }, w.clock.now + 1);
+    assert.equal((await w.engine.applyLatest()).failed, 0);
+    assert.equal(w.live.topic("t_b").title, "My own title");
+    assert.deepEqual(rowsOf(w, "t_b"), ["m3", "m4"]);
+    assert.ok(!w.live.topic("t_a") && !w.live.topic("t_c"), "the untouched ones are replaced");
+  });
+});
+
+test("backstop: a topic row an earlier run made is journaled before it is overwritten, so the undo is exact even with no unit to swap", async () => {
+  await run({ thread: false }, async (w) => {
+    // two units of the older run share the conversation, so the conversation cannot tell which one the new unit replaces
+    const v1 = { "thread:envie": thread, a: chat("ses_chat", [topic("t_a", [mem("m1", 100), mem("m2", 99)])]), b: chat("ses_chat", [topic("t_b", [mem("m3", 98)])]) };
+    save(w, "run_1", 1, v1, NOW - 2 * HOUR);
+    w.store.finishRun("run_1", { ok: true }, NOW - 2 * HOUR + 1000);
+    await w.engine.applyLatest();
+    const before = allHashes(w);
+    w.clock.now += HOUR;
+    // the new unit reuses t_a's id and takes m3 from t_b
+    save(w, "run_2", 2, { "thread:envie": thread, c: multiChat([topic("t_a", [mem("m1", 100), mem("m3", 98)], { title: "Overwritten" })]) }, w.clock.now);
+    w.store.markResort({ runId: "run_2", fromRunId: "run_1", at: w.clock.now });
+    w.store.finishRun("run_2", { ok: true }, w.clock.now + 1);
+    assert.equal((await w.engine.applyLatest()).failed, 0);
+    assert.equal(w.live.topic("t_a").title, "Overwritten");
+    w.store.undoRun("run_2");
+    assert.deepEqual(allHashes(w), before);
+    assert.equal(w.live.topic("t_a").title, "Topic t_a");
+    assert.deepEqual(rowsOf(w, "t_b"), ["m3"]);
+  });
+});
