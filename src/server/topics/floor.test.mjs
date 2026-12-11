@@ -239,3 +239,45 @@ test("the 'Untitled task' topic a box already has is renamed by the next sweep",
     assert.equal(w.live.topic("t_bad").title, "Pro plan upgrade link");
   });
 });
+
+// ---------- live feedback, phase 2 follow-up: a placeholder topic whose job record is gone ----------
+
+const LAUNCH_TEXT = "Please add the invoice export to the billing page. It should be a CSV.";
+const launchHistory = (a) => (a.op === "texts" ? { texts: { m_ask: LAUNCH_TEXT } } : { rows: [] });
+/** A handoff topic the way the floor made it: one member (the message that launched the work, reason "handoff") and the job it ran. */
+const handoffTopic = (w, id, { title = "Untitled task", source = "handoff", jobId = "j_gone" } = {}) => {
+  w.topic(id, { title, messages: [], createdBy: "handoff" });
+  w.live.setTitle(id, title, source);
+  w.live.setRow({ sessionId: "ses_chat", messageId: "m_ask", topicId: id, reason: "handoff", at: NOW - 3 * HOUR });
+  if (jobId) w.live.linkJob(jobId, id, NOW - 3 * HOUR);
+};
+
+test("a placeholder topic whose job the box has deleted is renamed from the message that launched it", async () => {
+  await run({ jobs: [], history: launchHistory }, async (w) => {
+    handoffTopic(w, "t_gone");
+    await w.engine.floorSweep();
+    assert.equal(w.live.topic("t_gone").title, "Please add the invoice export to the billing page.");
+    assert.equal(w.live.topic("t_gone").titleSource, "handoff", "still the box's own title");
+  });
+});
+
+test("a placeholder topic whose job is still there but has no real title is renamed from the launching message too", async () => {
+  await run({ jobs: [untitled("j1")], history: launchHistory }, async (w) => {
+    handoffTopic(w, "t_notitle", { jobId: "j1" });
+    await w.engine.floorSweep();
+    assert.equal(w.live.topic("t_notitle").title, "Please add the invoice export to the billing page.");
+  });
+});
+
+test("a title the person set on a topic whose job is gone is never touched; nor is a topic with no readable launching message", async () => {
+  await run({ jobs: [], history: launchHistory }, async (w) => {
+    handoffTopic(w, "t_mine", { title: "Untitled task", source: "user" });
+    await w.engine.floorSweep();
+    assert.equal(w.live.topic("t_mine").title, "Untitled task");
+  });
+  await run({ jobs: [], history: () => ({ texts: {}, rows: [] }) }, async (w) => {
+    handoffTopic(w, "t_blank");
+    await w.engine.floorSweep();
+    assert.equal(w.live.topic("t_blank").title, "Untitled task", "nothing to rename it to");
+  });
+});
