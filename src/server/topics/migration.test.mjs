@@ -465,17 +465,19 @@ test("a conversation that waited 7 days for the model becomes ONE closed \"Earli
 
 // ---- a conversation of Manta's own whose work spans projects is sorted by the model, then placed by project ----
 
+const MULTI_MESSAGES = [
+  user("ses_multi", "x0", T(9), "I agree with your recommendations."),
+  user("ses_multi", "x1", T(8), "do the envie thing"),
+  user("ses_multi", "x2", T(7), "now ronda"),
+  user("ses_multi", "x3", T(6), "and the ronda pricing"),
+  user("ses_multi", "x4", T(5), "back to envie"),
+  user("ses_multi", "x5", T(4), "ronda again"),
+];
+
 const multiWorld = (over = {}) => makeWorld({
   projects: PROJECTS,
   sessions: [sess("ses_multi", LEAD_HOME, { title: "Everything at once" })],
-  messages: [
-    user("ses_multi", "x0", T(9), "I agree with your recommendations."),
-    user("ses_multi", "x1", T(8), "do the envie thing"),
-    user("ses_multi", "x2", T(7), "now ronda"),
-    user("ses_multi", "x3", T(6), "and the ronda pricing"),
-    user("ses_multi", "x4", T(5), "back to envie"),
-    user("ses_multi", "x5", T(4), "ronda again"),
-  ],
+  messages: MULTI_MESSAGES,
   requests: [
     request("rq1", "ses_multi", "x1", { title: "Envie one", project: "envie" }),
     request("rq2", "ses_multi", "x2", { title: "Ronda one", project: "ronda" }),
@@ -552,13 +554,7 @@ test("in a conversation across projects, a message that launched work but points
 // A message points to a project only when it STARTED one of its group's requests; a message that merely follows a request points nowhere.
 const followUpWorld = (writer) => multiWorld({
   writer,
-  messages: [
-    user("ses_multi", "x0", T(9), "I agree with your recommendations."),
-    user("ses_multi", "x1", T(8), "do the envie thing"),
-    user("ses_multi", "x2", T(7), "now ronda"),
-    user("ses_multi", "x3", T(6), "and the ronda pricing"),
-    user("ses_multi", "x4", T(5), "and the ronda copy"),
-  ],
+  messages: MULTI_MESSAGES.slice(0, 5), // x3 and x4 start no request here: only rq1 (x1, envie) and rq2 (x2, ronda) exist, so both only follow rq2
   requests: [
     request("rq1", "ses_multi", "x1", { title: "Envie one", project: "envie" }),
     request("rq2", "ses_multi", "x2", { title: "Ronda one", project: "ronda" }),
