@@ -47,3 +47,25 @@ Last reviewed: 2026-12-11 (4f4b7e25aa). Differences left on purpose or open:
 - Baselines for the rows were recorded on a throwaway VM with the bundled Chromium; re-record on the maintainer's runner if fonts differ
   (`npm run visual:update`, review the diff).
 - `topics-focus` / `-move` / `-panel` reach their state by clicking real controls; the mockup's moment 3 is used for the pairing.
+
+# Sidebar, phase 3 — conformance notes (live feedback, desktop)
+
+Rows: `workspaces-running`, `-waiting`, `-terminal`, `-transient`, `-manta`, `-mixed`, `-oldbox` (`scripts/visual/screens.mjs`; demo state
+`?demo&desktop&state=workspaces&variant=<moment>`, fixture `src/renderer/api/demoWorkspaces.ts`, this box's real workspace names). The region is the
+sidebar, compared with the mockup's `#sb` (`renderSb` in `mockup-r4.html`): `npm run visual:compare -- workspaces-running` (`VISUAL_COLOR_SCHEME=dark` for
+the dark pairing). `-oldbox` has no mockup on purpose: it is today's sidebar, kept as the baseline the fallback is checked against.
+
+Differences left on purpose:
+
+- **The rest of the real sidebar is drawn around the list.** The mockup's sidebar is Needs you, Fleet, Projects. The app keeps Routines, the Agents
+  section (New agent, Manta and the specialists) and "New workspace" between Fleet and Projects, because the brief keeps those controls; so the "Projects"
+  heading comes below them and the rows sit lower than in the mockup. The Projects list itself (heading, one row per workspace in the box's order,
+  dot + name, the selected one solid with the accent bar) matches.
+- **Terminal windows and the one transient row are drawn under their workspace row, as the app's child rows** (26 px indent, the tree connector); the
+  mockup has none (its workspaces have no terminals and it draws no old chat on screen). `-terminal` and `-transient` have nothing to compare against there.
+- **The dots are the app's.** The mockup draws idle as a faded grey; the app's idle dot is the plain `--tx4` one every other row uses (`SessionDot`).
+  Waiting is red and pulsing, running blue and pulsing, as in the mockup; the state is also said in words (visually hidden) so colour is not the only signal.
+- **The ✕ (close workspace) appears on hover at the right of the row.** The mockup does not draw it; it is the workspace's existing close action,
+  moved from the old group header onto the row with the same confirmation (brief: rename and delete move onto the row).
+- **Manta's row** carries the conversation's dot at its right (the lead tag stays); the mockup has no Agents section.
+
