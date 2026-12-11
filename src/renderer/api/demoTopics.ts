@@ -268,7 +268,8 @@ export function createDemoTopicsApi(variant: TopicsVariant) {
           liveSessionId: SES_ENVIE,
           topics: topics.map((t) => ({ ...t })),
           olderCount: backLike ? 2 : 0,
-          sinceYouWereHere: backLike ? { at: sinceAt, firstMessageId: "m_u2" } : null,
+          // the live-card moments open at the end of the chat (where the card is), not scrolled up to the divider
+          sinceYouWereHere: backLike && !isLiveCardVariant(variant) ? { at: sinceAt, firstMessageId: "m_u2" } : null,
         }
       : { supported: false };
 
