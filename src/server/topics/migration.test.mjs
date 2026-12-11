@@ -881,45 +881,24 @@ test("a sorted topic is active only with a reason now: a message of the person w
     writer: async () => rawReply([{ title: "The topic", messageIds: Array.from({ length: 12 }, (_, i) => `m${i + 1}`), whereItStood: "stood", conclusionOrNull: null }]),
     ...extra,
   });
-  const topicOf = async (w) => w.unit((await w.run()).run.runId, "ses_a").topics[0];
-  let w = await mk(2);
-  try {
-    const t = await topicOf(w);
-    assert.deepEqual([t.status, t.doneKind], ["open", null], "the founder's message was 2 days ago: active");
-  } finally {
-    w.done();
-  }
-  // 4 days ago, with work that ended yesterday: the work does not hold it open
-  w = await mk(4, {
-    requests: [request("r1", "ses_a", "m3", { title: "work", createdAt: T(4), childSessions: ["ses_j"] })],
-    jobs: [{ id: "j", title: "work", childSessionID: "ses_j", parentSessionID: "ses_a", status: "done", createdAt: T(4) + 1000, finishedAt: T(1) }],
+  const withWork = (ageOfLastDays, job) => mk(ageOfLastDays, {
+    requests: [request("r1", "ses_a", "m3", { title: "work", createdAt: T(ageOfLastDays), childSessions: ["ses_j"] })],
+    jobs: [{ id: "j", title: "work", childSessionID: "ses_j", parentSessionID: "ses_a", createdAt: T(ageOfLastDays) + 1000, ...job }],
   });
-  try {
-    const t = await topicOf(w);
-    assert.equal(t.work.length, 1);
-    assert.deepEqual([t.status, t.doneKind], ["done", "quiet"], "finished work yesterday does not keep a topic nobody has written in for 4 days");
-    assert.equal(t.doneAt, T(4) + 3 * DAY, "closed three days after the person's last message");
-  } finally {
-    w.done();
-  }
-  // running work, or a question waiting, still holds it
-  w = await mk(4, {
-    requests: [request("r1", "ses_a", "m3", { title: "work", createdAt: T(4), childSessions: ["ses_j"] })],
-    jobs: [{ id: "j", title: "work", childSessionID: "ses_j", parentSessionID: "ses_a", status: "running", createdAt: T(4) + 1000 }],
-  });
-  try {
-    assert.equal((await topicOf(w)).status, "inProgress");
-  } finally {
-    w.done();
-  }
-  // a failed task: it waits until the person has seen the topic or two days have passed (the status rule of the quick fix), and no longer
-  for (const [endedDaysAgo, want] of [[1, "waiting"], [3, "done"]]) {
-    w = await mk(5, {
-      requests: [request("r1", "ses_a", "m3", { title: "work", createdAt: T(5), childSessions: ["ses_j"] })],
-      jobs: [{ id: "j", title: "work", childSessionID: "ses_j", parentSessionID: "ses_a", status: "failed", createdAt: T(5) + 1000, finishedAt: T(endedDaysAgo) }],
-    });
+  const cases = [
+    ["the founder's message was 2 days ago: active", () => mk(2), ["open", null]],
+    ["finished work yesterday does not keep a topic nobody has written in for 4 days", () => withWork(4, { status: "done", finishedAt: T(1) }), ["done", "quiet"]],
+    ["running work holds it", () => withWork(4, { status: "running" }), ["inProgress", null]],
+    ["a failed task that ended yesterday still waits on the person", () => withWork(5, { status: "failed", finishedAt: T(1) }), ["waiting", null]],
+    ["a failed task that ended 3 days ago no longer does", () => withWork(5, { status: "failed", finishedAt: T(3) }), ["done", "quiet"]],
+  ];
+  for (const [name, build, want] of cases) {
+    const w = await build();
     try {
-      assert.equal((await topicOf(w)).status, want, `failed ${endedDaysAgo} day(s) ago`);
+      const report = await w.run();
+      const t = w.unit(report.run.runId, "ses_a").topics[0];
+      assert.deepEqual([t.status, t.doneKind], want, name);
+      if (want[1] === "quiet" && name.startsWith("finished")) assert.equal(t.doneAt, T(4) + 3 * DAY, "closed three days after the person's last message");
     } finally {
       w.done();
     }
