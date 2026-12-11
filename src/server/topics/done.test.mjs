@@ -109,10 +109,65 @@ test("a Done whose in-turn post fails still succeeds; the retry is held while th
   });
 });
 
+const hold = () => {
+  let release;
+  const gate = new Promise((r) => (release = r));
+  return { gate, release };
+};
+
+test("a post that never answers does not hold Done: it returns ok within the limit; the card is posted exactly once when the post finally answers; the sweep does not send it meanwhile", async () => {
+  await run({ history: texts, running: ["ses_chat"] }, async (w) => {
+    w.deps.inTurnPostLimitMs = 40;
+    const { gate, release } = hold();
+    w.state.postGate = gate;
+    w.topic("t_a", { messages: ["m1"] });
+    const t0 = Date.now();
+    assert.deepEqual(await done(w), { ok: true });
+    assert.ok(Date.now() - t0 < 1000, "returned at the limit, not when the post answers");
+    assert.equal(w.live.topic("t_a").doneKind, "done", "closed either way");
+    assert.equal(w.live.post("t_a", "outcome").state, "pending", "not posted yet");
+    await w.engine.pumpPosts(); // the sweep, while the first send is still in flight: must not send a second copy
+    w.clock.now += 60_000;
+    await w.engine.pumpPosts();
+    assert.equal(w.rec.posts.length, 0);
+    release();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(w.rec.posts.length, 1, "the late post lands once");
+    assert.equal(w.live.post("t_a", "outcome").state, "posted");
+    await w.engine.pumpPosts();
+    assert.equal(w.rec.posts.length, 1, "exactly once");
+  });
+});
+
+test("a Done whose post answers late with a failure: Done had already succeeded; the sweep retries under the hold and posts once with the same id", async () => {
+  await run({ history: texts, running: ["ses_chat"] }, async (w) => {
+    w.deps.inTurnPostLimitMs = 30;
+    const { gate, release } = hold();
+    w.state.postGate = gate;
+    w.topic("t_a", { messages: ["m1"] });
+    assert.deepEqual(await done(w), { ok: true });
+    const minted = w.live.post("t_a", "outcome").message_id;
+    w.state.postGate = null;
+    w.state.postFails = 1; // the slow send, once it answers, fails
+    release();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual([w.live.post("t_a", "outcome").state, w.live.post("t_a", "outcome").attempts], ["pending", 1]);
+    w.clock.now += 60_000;
+    await w.engine.pumpPosts();
+    assert.equal(w.rec.posts.length, 0, "the retry is held while the turn runs");
+    w.state.running.clear();
+    w.clock.now += 60_000;
+    await w.engine.pumpPosts();
+    assert.equal(w.rec.posts.length, 1);
+    assert.equal(w.rec.posts[0].body.id, minted);
+  });
+});
+
 test("a Done whose conversation is not the one running the tool (it moved on to a successor) keeps the hold", async () => {
   await run({ history: texts, running: ["ses_next"], successors: { ses_chat: "ses_next" } }, async (w) => {
     w.topic("t_a", { messages: ["m1"] });
     assert.deepEqual(await done(w), { ok: true });
+    await w.engine.pumpPosts(); // let the attempt the close started end, so the next pump is a fresh one
     assert.equal(w.rec.posts.length, 0, "the running conversation is not the caller's: held");
     w.state.running.clear();
     w.clock.now += 60_000;
