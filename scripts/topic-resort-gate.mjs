@@ -25,6 +25,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { READ_BUDGET_MS, WAITING_RETRY_MS } from "../src/server/topics/migration.mjs";
 import { WHOLE_CONVERSATION_MAX } from "../src/server/topics/unitPlan.mjs";
+import { isPlaceholderTitle } from "../src/server/topics/titles.mjs";
 import { DEFAULT_SCRATCH_ROOT, activeTopics, buildCorpusWorld, copyIntoScratch, sqliteCopyIntoScratch } from "./topic-migration-report.mjs";
 
 const DAY = 24 * 3600_000;
@@ -188,9 +189,19 @@ async function resort({ w, engine }, { heal = false } = {}) {
   const handoffAfterApply = handoffRows(store).hash; // what the re-apply itself did to the hand-off topics (the sweep below may rename a placeholder)
   const postApply = sqliteCopyIntoScratch(store.path, w.scratch, "post-apply.sqlite"); // the store as the re-apply left it, before the box's own sweep
   // the box's own next sweep: it places new work and renames a hand-off topic that still carries a placeholder title (no model call, nothing posted)
+  // placeholder-titled topics (e.g. "Untitled task") before and after the box's floor sweeps: a sweep renames at most 10, so it is run until nothing changes
+  const placeholders = () => store.query("SELECT id, title, created_by, title_source, project_slug FROM topic").filter((t) => isPlaceholderTitle(t.title));
+  const untitledBefore = placeholders();
   await engine.floorSweep();
+  for (let i = 0; i < 6; i++) {
+    const n = placeholders().length;
+    if (n === 0) break;
+    await engine.floorSweep();
+    if (placeholders().length === n) break;
+  }
+  const untitledAfter = placeholders();
   const after = await activeTopics(engine, planLastOf(store, runId));
-  return { v1, input, inputRows, inputTopic, handoffAfterApply, postApply, before, report, applied, after, preApply, planMs: Date.now() - t0, callsDuringApply: w.modelCalls.n - callsBeforeApply, posts: engine.counters.posts, waitingBefore, healing, droppedKeys: droppedKeysOf(w.plannerLog) };
+  return { v1, input, inputRows, inputTopic, handoffAfterApply, postApply, before, report, applied, after, preApply, planMs: Date.now() - t0, callsDuringApply: w.modelCalls.n - callsBeforeApply, posts: engine.counters.posts, waitingBefore, healing, untitled: { before: untitledBefore, after: untitledAfter }, droppedKeys: droppedKeysOf(w.plannerLog) };
 }
 
 /** The key names the model used outside the answer format (dropped from entries, named in the planner's log). */
@@ -257,6 +268,7 @@ function liveMarks(r, w, marks, { expectOver }) {
   // titles
   const sorted = store.query("SELECT id, title, title_source, project_slug FROM topic WHERE created_by = 'migration'");
   marks.check(sorted.filter((t) => t.title_source === "request").length === 0, "box-wide: 0 sorted topics titled from a request record");
+  marks.check(r.untitled.after.length === 0, `box-wide: 0 topics with a placeholder title ("Untitled task") after the floor sweeps (${r.untitled.before.length} before them)`, r.untitled.after.map((t) => `${nameOf(t.project_slug)}: ${t.title} [${t.created_by}/${t.title_source}]`).join(" | "));
   const bad = [];
   const live = [];
   const unreadable = (title) => /\b[0-9a-f]{7,}\b/i.test(title) || /#\d+/.test(title) || /round \d+/i.test(title) || /untitled/i.test(title);
