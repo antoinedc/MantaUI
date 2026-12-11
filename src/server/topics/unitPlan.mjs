@@ -114,10 +114,13 @@ export function assembleChatPlan({ unit, prep, model, perGroupProject = null, ch
     return chooseTitle(modelTitle ? [{ text: modelTitle, source: "generated" }] : [], first?.text ?? firstText);
   };
 
-  // A conversation of Manta's own whose work spans projects has no project of its own: each topic goes to the project most of its messages point to (a message
-  // points to the project of the request group it belongs to), a tie to the project of the topic's first message that has one. A topic none of whose
-  // messages point anywhere is not made: its messages stay plain chat, as unplaced messages do.
+  // A conversation of Manta's own whose work spans projects has no project of its own: each topic goes to the project most of its messages point to, a tie to
+  // the project of the topic's first message that has one. A message points to a project ONLY when it started one of its group's requests (it is a request's
+  // source message): it then points to that group's project. A message that merely follows a request (`assignMessages` still groups it, as a hint to the model)
+  // is time proximity, not evidence, and points nowhere. A topic none of whose messages point anywhere is not made: its messages stay plain chat.
+  const sourceMessageIds = new Set([...rById.values()].map((r) => r.sourceMessageId));
   const projectOfMessage = (id) => {
+    if (!sourceMessageIds.has(id)) return null;
     const i = assignment.get(id);
     return i == null ? null : perGroupProject?.[i] ?? null;
   };

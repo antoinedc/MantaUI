@@ -492,8 +492,9 @@ test("a conversation across projects is sorted by the model: each topic goes to 
     assert.equal(p.disposition, "sorted");
     assert.equal(w.calls.writer, 1, "six messages is a whole conversation for one project, but across projects it needs the model");
     assert.deepEqual(p.topics.map((t) => [t.title, t.titleSource, t.project, t.members.map((m) => m.messageId)]), [
-      ["Pricing and the envie flow", "generated", "ronda", ["x1", "x2", "x3"]], // envie 1, ronda 2
-      ["Back and forth", "generated", "envie", ["x4", "x5"]], // envie 1, ronda 1: the first message's project
+      // x1 started an envie request, x2 a ronda one; x3 only follows the ronda request, so it points nowhere (it used to add a second ronda vote): envie 1, ronda 1, the first message's project
+      ["Pricing and the envie flow", "generated", "envie", ["x1", "x2", "x3"]],
+      ["Back and forth", "generated", "envie", ["x4", "x5"]], // x4 started an envie request, x5 a ronda one: envie 1, ronda 1, the first message's project
     ]);
     assert.deepEqual(p.plainChat, ["x0"], "x0 points to no project: no topic, no filler title");
     assert.equal(p.byRecords, undefined);
@@ -517,14 +518,14 @@ test("a conversation across projects waits for the model like any other: no writ
   }
 });
 
-test("a conversation across projects that waited 7 days for the model becomes one closed \"Earlier in …\" topic, in the project most of its messages point to", async () => {
+test("a conversation across projects that waited 7 days for the model becomes one closed \"Earlier in …\" topic, in the project most of its request messages point to (a tie: the first one's)", async () => {
   const w = await multiWorld({ writer: null });
   try {
     const runId = (await w.run()).run.runId;
     w.clock.now += 7 * DAY + 60_000;
     assert.equal((await w.planner.tick({ force: true })).state, "planned");
     const p = w.store.unitsOfRun(runId).find((x) => x.plan?.root === "ses_multi").plan;
-    assert.deepEqual(p.topics.map((t) => [t.title, t.kind, t.project, t.humanMessages]), [["Earlier in Everything at once", "earlier", "ronda", 6]], "ronda 3 messages, envie 2");
+    assert.deepEqual(p.topics.map((t) => [t.title, t.kind, t.project, t.humanMessages]), [["Earlier in Everything at once", "earlier", "envie", 6]], "the request messages: envie x1 and x4, ronda x2 and x5 (x3 only follows a ronda request): a tie, the first message's project");
     assert.equal(w.calls.writer, 0);
   } finally {
     w.done();
@@ -542,6 +543,62 @@ test("in a conversation across projects, a message that launched work but points
     assert.ok(p.topics.every((t) => typeof t.project === "string" && t.project), "every topic has a project");
     assert.deepEqual(p.topics.map((t) => t.kind), ["model", "model"]);
     assert.deepEqual(p.plainChat, ["x0"]);
+    assert.deepEqual(p.unattached.map((x) => x.sessionId), ["ses_job"]);
+  } finally {
+    w.done();
+  }
+});
+
+// A message points to a project only when it STARTED one of its group's requests; a message that merely follows a request points nowhere.
+const followUpWorld = (writer) => multiWorld({
+  writer,
+  messages: [
+    user("ses_multi", "x0", T(9), "I agree with your recommendations."),
+    user("ses_multi", "x1", T(8), "do the envie thing"),
+    user("ses_multi", "x2", T(7), "now ronda"),
+    user("ses_multi", "x3", T(6), "and the ronda pricing"),
+    user("ses_multi", "x4", T(5), "and the ronda copy"),
+  ],
+  requests: [
+    request("rq1", "ses_multi", "x1", { title: "Envie one", project: "envie" }),
+    request("rq2", "ses_multi", "x2", { title: "Ronda one", project: "ronda" }),
+  ],
+});
+
+test("across projects, a topic made only of follow-ups to a project's request is not placed in that project: it is not made, its messages stay plain chat", async () => {
+  const w = await followUpWorld(async () => reply([["Ronda start", ["m3"]], ["Only follow-ups", ["m4", "m5"]]]));
+  try {
+    const p = w.unit((await w.run()).run.runId, "ses_multi");
+    assert.deepEqual(p.topics.map((t) => [t.title, t.project, t.members.map((m) => m.messageId)]), [["Ronda start", "ronda", ["x2"]]], "x3 and x4 follow the ronda request that x2 started, which is in another topic");
+    assert.deepEqual(p.plainChat, ["x0", "x1", "x3", "x4"]);
+  } finally {
+    w.done();
+  }
+});
+
+test("across projects, a topic with one request message of project Y and follow-ups to a request of project X goes to Y", async () => {
+  const w = await followUpWorld(async () => reply([["Ronda start", ["m3"]], ["Envie ask, then ronda follow-ups", ["m2", "m4", "m5"]]]));
+  try {
+    const p = w.unit((await w.run()).run.runId, "ses_multi");
+    assert.deepEqual(p.topics.map((t) => [t.title, t.project, t.members.map((m) => m.messageId)]), [
+      ["Envie ask, then ronda follow-ups", "envie", ["x1", "x3", "x4"]], // envie 1 (x1), ronda 0: the follow-ups x3, x4 used to make it ronda 2 to 1
+      ["Ronda start", "ronda", ["x2"]],
+    ]);
+  } finally {
+    w.done();
+  }
+});
+
+test("across projects, a message that launched work and only follows a request is not given a topic of that request's project: it stays plain chat and the work is unattached", async () => {
+  const w = await multiWorld({
+    writer: async () => reply([["Back and forth", ["m5", "m6"]]]),
+    sessions: [sess("ses_multi", LEAD_HOME, { title: "Everything at once" }), sess("ses_job", ENVIE, { createdAt: T(5.5), updatedAt: T(5.4), parentId: "ses_multi" })],
+    jobs: [{ id: "jobX", childSessionID: "ses_job", parentSessionID: "ses_multi", status: "done", createdAt: T(5.5), finishedAt: T(5.4), project: { slug: "envie" } }],
+  });
+  try {
+    const p = w.unit((await w.run()).run.runId, "ses_multi");
+    assert.deepEqual(p.topics.map((t) => t.kind), ["model"], "no launch topic: x3 launched the job but only follows the ronda request x2 started");
+    assert.ok(p.plainChat.includes("x3"));
     assert.deepEqual(p.unattached.map((x) => x.sessionId), ["ses_job"]);
   } finally {
     w.done();
