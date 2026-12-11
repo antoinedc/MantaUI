@@ -147,7 +147,7 @@ export function useChipRow(refs: ChipRowRefs, { present, signature, selectedId, 
     // A chip is widened or narrowed by writing its pixel width; the CSS transition does the easing.
     const setWide = (c: HTMLElement, wide: boolean): boolean => {
       const s = state.sizes.get(idOf(c));
-      if (!s || !s.truncated || reducedMotion()) return false;
+      if (!s || !s.truncated) return false;
       if ((c.dataset.wide === "1") === wide) return false;
       c.dataset.wide = wide ? "1" : "0";
       if (wide) state.wide.add(idOf(c));
