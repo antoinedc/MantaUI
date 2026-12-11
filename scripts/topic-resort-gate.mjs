@@ -274,8 +274,14 @@ function liveMarks(r, w, marks, { expectOver }) {
   // mantaui
   for (const re of [/Simplifying agent interaction/i, /Manta help section/i]) {
     const p = plans.find((x) => re.test(x.title) && nameOf(x.project ?? "") === "mantaui");
-    const m = wholeRule(p, `mantaui: "${p?.title ?? re}"`);
-    marks.check(m.ok, m.text, m.detail);
+    // A conversation that has since touched more than one project is Manta's multi-project chat: its topics are placed per request group, in the project each group
+    // belongs to, and it has no single project any more (settled behaviour, not part of this re-sort's AI pass). It is reported, not marked.
+    const multi = p ? null : plans.find((x) => re.test(x.title) && x.project == null && x.disposition === "sorted");
+    if (multi) marks.note(`mantaui: "${multi.title}" is now a multi-project chat of Manta's (${multi.people} founder messages, ${multi.topics} topic(s) placed per request group): the whole-topic / AI-sorted rule is not applied to it`);
+    else {
+      const m = wholeRule(p, `mantaui: "${p?.title ?? re}"`);
+      marks.check(m.ok, m.text, m.detail);
+    }
   }
   const longer = plans.filter((p) => nameOf(p.project ?? "") === "mantaui" && (p.people ?? 0) > 10 && p.disposition === "sorted");
   marks.check(longer.length > 0 && longer.every((p) => p.modelUsed), "mantaui: the longer chats are AI-sorted", longer.map((p) => `${p.title} (${p.people}: ${p.modelUsed ? "AI" : "no AI"})`).join("; "));
