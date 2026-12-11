@@ -30,6 +30,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ensureBinary } from "./fetch-binary.mjs";
 import { startSandbox } from "./sandbox.mjs";
+import { createCheck, sandboxClient } from "./probe-kit.mjs";
 import { startMockAnthropic } from "./mock-anthropic.mjs";
 import { TOPICS_ONLY } from "../../src/server/topics/leadRoutes.mjs";
 import { createLeadHarness } from "../topics/lead-harness.mjs";
@@ -41,11 +42,7 @@ const ROOT = join(HERE, "..", "..");
 const PLUGIN_DIR = join(ROOT, "docs", "opencode-plugins-v2", "manta");
 const TOKEN = "ab34".repeat(8);
 
-const results = [];
-const check = (name, ok, detail = "") => {
-  results.push({ name, ok: !!ok });
-  console.log(`${ok ? "  ok " : "FAIL "} ${name}${!ok && detail ? `\n       ${String(detail).slice(0, 700)}` : ""}`);
-};
+const { results, check } = createCheck();
 const j = (v) => JSON.stringify(v);
 const NOTE_MARK = "[Box note.";
 /** The newest user message with text of a model request (the message the reply answers), and its index. */
@@ -98,13 +95,7 @@ try {
   process.env.MANTA_OPENCODE_PASSWORD = sb.password;
   oc._setApiBase(sb.url);
 
-  const api = async (method, path, body) => {
-    const res = await fetch(sb.url + path, { method, headers: { authorization: sb.auth, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
-    const text = await res.text();
-    if (!res.ok) throw new Error(`${method} ${path} → ${res.status} ${text.slice(0, 200)}`);
-    return text ? JSON.parse(text) : undefined;
-  };
-  const newSession = async () => (await api("POST", "/api/session", { location: { directory: sb.projectDir }, model: { providerID: "anthropic", id: "claude-haiku-4-5" } })).data.id;
+  const { api, newSession } = sandboxClient(sb);
   const say = async (sid, text, { human = true } = {}) => {
     if (!human) world.background.add(text);
     await api("POST", `/api/session/${sid}/prompt`, { text });

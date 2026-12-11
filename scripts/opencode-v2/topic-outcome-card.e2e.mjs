@@ -20,15 +20,12 @@
 
 import { ensureBinary } from "./fetch-binary.mjs";
 import { startSandbox } from "./sandbox.mjs";
+import { createCheck, sandboxClient } from "./probe-kit.mjs";
 import { startMockAnthropic } from "./mock-anthropic.mjs";
 import { CARD_POST_OPTIONS } from "../../src/server/topics/outcome.mjs";
 import { makeLive, HOUR } from "../../src/server/topics/liveKit.mjs";
 
-const results = [];
-const check = (name, ok, detail = "") => {
-  results.push({ name, ok: !!ok });
-  console.log(`${ok ? "  ok " : "FAIL "} ${name}${!ok && detail ? `\n       ${String(detail).slice(0, 700)}` : ""}`);
-};
+const { results, check } = createCheck();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const mock = await startMockAnthropic({});
 const oc = await import("../../src/server/opencode.mjs");
@@ -43,13 +40,7 @@ try {
   });
   process.env.MANTA_OPENCODE_PASSWORD = sb.password;
   oc._setApiBase(sb.url);
-  const api = async (method, path, body) => {
-    const res = await fetch(sb.url + path, { method, headers: { authorization: sb.auth, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
-    const text = await res.text();
-    if (!res.ok) throw new Error(`${method} ${path} → ${res.status} ${text.slice(0, 200)}`);
-    return text ? JSON.parse(text) : undefined;
-  };
-  const newSession = async () => (await api("POST", "/api/session", { location: { directory: sb.projectDir }, model: { providerID: "anthropic", id: "claude-haiku-4-5" } })).data.id;
+  const { api, newSession } = sandboxClient(sb);
   const wait = (sid) => Promise.race([api("POST", `/api/experimental/session/${sid}/wait`), sleep(60_000).then(() => { throw new Error("wait timed out"); })]);
   const send = (sid, text) => api("POST", `/api/session/${sid}/prompt`, { text });
   const records = async (sid) => (await api("GET", `/api/session/${sid}/message`)).data.slice().reverse(); // oldest first
