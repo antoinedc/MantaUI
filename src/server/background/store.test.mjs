@@ -197,15 +197,18 @@ test("a store that is off for good stays off: retry() does not reopen a corrupt 
   }
 });
 
+// enqueue a row and record its outcome one second later
+const putter = (s, clock) => (id, over, action, summary) => {
+  s.enqueue(row(id, over));
+  clock.advance(1000);
+  s.recordItem({ queueId: id, action, summary });
+};
+
 test("recentOutcomes: same origin + reference (or origin + chat when there is none), newest first, within the window, never a hand-back, never the item itself", () => {
   const t = tempStore();
   try {
     const { store: s, clock } = t;
-    const put = (id, over, action, summary) => {
-      s.enqueue(row(id, over));
-      clock.advance(1000);
-      s.recordItem({ queueId: id, action, summary });
-    };
+    const put = putter(s, clock);
     put("a", { sourceRef: "j1" }, "tell", "one");
     put("b", { sourceRef: "j2" }, "tell", "other job");
     put("c", { sourceRef: "j1" }, "fallback", null);
@@ -227,11 +230,7 @@ test("queryItems filters by project, origin, age and a piece of the summary, new
   const t = tempStore();
   try {
     const { store: s, clock } = t;
-    const put = (id, over, action, summary) => {
-      s.enqueue(row(id, over));
-      clock.advance(1000);
-      s.recordItem({ queueId: id, action, summary });
-    };
+    const put = putter(s, clock);
     put("a", { projectSlug: "p1" }, "quiet", "Rent unchanged");
     put("b", { projectSlug: "p2", origin: "webhook" }, "tell", "Build failed");
     put("c", { projectSlug: "p1", origin: "webhook" }, "quiet", "RENT went up");
