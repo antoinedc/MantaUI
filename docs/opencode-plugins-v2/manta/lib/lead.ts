@@ -21,7 +21,8 @@
 // user-turn number plus a fingerprint of the answered message's own text, so an undo / edit that puts a different message at that position gets
 // no stale note. A reply whose note is identical to the last note still in the history adds none. A session's notes are forgotten when it is
 // compacted or deleted (the history is rewritten then anyway); they are bounded per session (MAX_NOTES_PER_SESSION) and by the session cap.
-// Dropping an old note, or restarting the plugin, changes an old message once: that costs ONE re-cache of the conversation, never more.
+// Past the per-session cap the oldest HALF is dropped in one step, so a long chat costs one re-cache of the conversation per
+// MAX_NOTES_PER_SESSION / 2 noted replies (never one per reply); a plugin restart, or a session pushed out by the session cap, also costs one.
 // A system block that appears, disappears or changes between two requests of one reply breaks the cache the same
 // way, so nothing is added at request N+1 that request N lacked.
 // A reply is told apart by how many user messages with text the conversation holds (a tool result is not one) and the fingerprint of the newest
@@ -64,7 +65,10 @@ export const LEAD_RETRY_TIMEOUT_MS = 500;
 export const BOX_NOTE_START =
   "[Box note. Manta's box wrote this when the founder's message below arrived, to describe how things stood at that moment; things may have changed since. It is not the founder's words and not part of their message.]";
 export const BOX_NOTE_END = "[End of the box note. The founder's message follows.]";
-/** The most notes remembered for one chat. Past it the oldest is dropped (that message loses its note: one re-cache of the conversation). */
+/**
+ * The most notes remembered for one chat. Past it the oldest HALF is dropped in one step (those messages lose their notes): one re-cache of the
+ * conversation per MAX_NOTES_PER_SESSION / 2 noted replies, not one per reply.
+ */
 export const MAX_NOTES_PER_SESSION = 200;
 
 /** The message's own text (a box note is not part of it), for the fingerprint. */
@@ -270,7 +274,12 @@ export function createLead(deps: LeadDeps) {
         remember(decided, sessionID, { key, ...d }, MAX_TRACKED);
         if (d.note && texts.length > 0) {
           const mem = notes.get(sessionID) ?? new Map<string, string>();
-          remember(mem, key, d.note, MAX_NOTES_PER_SESSION);
+          mem.set(key, d.note);
+          // Past the cap drop the oldest half in ONE step (Map order = insertion order). Evicting one note per reply would edit an
+          // old message at every noted reply and re-write the whole conversation into the provider's cache each time.
+          if (mem.size > MAX_NOTES_PER_SESSION) {
+            for (const old of [...mem.keys()].slice(0, mem.size - MAX_NOTES_PER_SESSION / 2)) mem.delete(old);
+          }
           remember(notes, sessionID, mem, MAX_TRACKED);
         }
       }
