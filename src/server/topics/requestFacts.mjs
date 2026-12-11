@@ -130,3 +130,22 @@ export function requestTitleOfChild(childSessionId, { path = requestStorePath() 
     db.close();
   }
 }
+
+/**
+ * The title of the earliest request whose source message is this message. Matched on the message id alone: the request's source session can be another
+ * session of the same handoff chain than the one a topic remembers (1 of 18 live topics misses when the session is matched too). Read-only; null when there is none.
+ * @param {string} messageId
+ * @param {{ path?: string }} [o]
+ * @returns {string|null}
+ */
+export function requestTitleOfMessage(messageId, { path = requestStorePath() } = {}) {
+  if (!messageId || !existsSync(path)) return null;
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    db.exec("PRAGMA query_only = 1");
+    const row = db.prepare("SELECT title FROM request WHERE json_extract(source_span, '$.userMessageId') = ? ORDER BY created_at, id LIMIT 1").get(messageId);
+    return typeof row?.title === "string" && row.title.trim() ? row.title : null;
+  } finally {
+    db.close();
+  }
+}

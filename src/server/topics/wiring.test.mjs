@@ -13,12 +13,14 @@ import { buildHandlers, handleRpcRequest } from "../rpc.mjs";
 import { stubRpcDeps } from "../fixtures/rpcStubDeps.mjs";
 import { createTopicsEngine } from "./wiring.mjs";
 import { createTopicStore } from "./store.mjs";
+import { PLANNER_VERSION } from "./unitPlan.mjs";
+import { READ_BUDGET_MS } from "./migration.mjs";
 
 const forbidden = (name) => () => {
   throw new Error(`the sorting plan must never call ${name}`);
 };
 
-async function box({ now } = {}) {
+async function box({ now, onDbTask } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "topics-wiring-"));
   const fx = await createFixtureDb({
     sessions: [{ id: "ses_a", directory: "/w/envie", title: "Envie chat", timeCreated: 1, timeUpdated: 2 }],
@@ -43,7 +45,7 @@ async function box({ now } = {}) {
     handoff: { chainOf: (s) => [s], successorOf: () => null },
     agentHomes: async () => ({ roots: [join(dir, "agents")], leads: ["manta"] }),
     windowStatus: () => ({}),
-    runDbTask: async (task, args) => TASKS[task](db, args),
+    runDbTask: async (task, args, opts) => (onDbTask?.(task, args, opts), TASKS[task](db, args)),
     summaryModel: { resolveCheapWriter: forbidden("the writer (nothing here needs the model)") },
     oc: { generateTextStrict: forbidden("oc.generateTextStrict") },
     backgroundBudget: { check: forbidden("backgroundBudget.check"), record: forbidden("backgroundBudget.record") },
@@ -138,7 +140,7 @@ test("topics:migration over /rpc: the report, a named run, none yet, an unwired 
     const latest = await rpc(h, "topics:migration", JSON.stringify({ args: [{}] }));
     assert.equal(latest.status, 200);
     const runId = latest.body.result.run.runId;
-    assert.equal(latest.body.result.report.plan.plannerVersion, 1);
+    assert.equal(latest.body.result.report.plan.plannerVersion, PLANNER_VERSION);
     assert.equal((await rpc(h, "topics:migration", JSON.stringify({ args: [{ runId }] }))).body.result.run.runId, runId);
     assert.deepEqual((await rpc(h, "topics:migration", JSON.stringify({ args: [{ runId: "run_nope" }] }))).body.result, { run: null, report: null });
 
@@ -150,6 +152,52 @@ test("topics:migration over /rpc: the report, a named run, none yet, an unwired 
     assert.equal(r.status, 500);
     assert.deepEqual(r.body, { error: "Couldn't read the sorting report" });
     assert.ok(!JSON.stringify(r.body).includes("private"));
+  } finally {
+    b.done();
+  }
+});
+
+test("on a box whose applied run is an older planner's: the sweep makes the copy first, starts the re-sort run, applies it, and then the planner is over; nothing else changes", async () => {
+  const clock = { now: Date.now() };
+  const b = await box({ now: () => clock.now });
+  try {
+    // the first sorting, as an older release made it
+    await b.engine.planner.runToCompletion();
+    await b.engine.live.applyLatest();
+    b.engine.store.write(({ run }) => run("UPDATE topic_migration SET version = 1"));
+    assert.equal(b.engine.store.appliedRun().version, 1);
+    const copyOf = () => readdirSync(join(b.dir, "topics")).filter((f) => f.startsWith("state.sqlite.pre-resort-v"));
+    assert.deepEqual(copyOf(), [], "no copy yet");
+    clock.now += 60_000;
+    b.engine.start();
+    for (let i = 0; i < 10 && b.engine.store.appliedRun().version < PLANNER_VERSION; i++) await b.engine.sweep();
+    assert.equal(b.engine.store.appliedRun().version, PLANNER_VERSION, "the re-sort run is the applied one");
+    assert.equal(copyOf().length, 1, "the copy was made");
+    assert.match(copyOf()[0], /^state\.sqlite\.pre-resort-v2-\d{4}-\d\d-\d\d$/);
+    const run = b.engine.store.appliedRun();
+    assert.equal(b.engine.store.resortOf(run.runId).fromRunId !== run.runId, true);
+    assert.match(b.engine.store.resortOf(run.runId).backup, /pre-resort-v2/);
+    // once applied and nothing waits, the planner starts nothing more, however much time passes
+    const runs = b.engine.store.rowCounts().topic_migration;
+    for (const days of [2, 9]) {
+      clock.now += days * 24 * 3600_000;
+      await b.engine.sweep();
+    }
+    assert.equal(b.engine.store.rowCounts().topic_migration, runs);
+    assert.equal(copyOf().length, 1);
+  } finally {
+    b.done();
+  }
+});
+
+test("the planner reads a conversation's messages with a generous budget (a chat of 55 handoffs and 3,000 messages needs 15 s cold), and the worker is allowed longer than the read", async () => {
+  const seen = [];
+  const b = await box({ onDbTask: (task, args, opts) => task === "topicUnitMessages" && seen.push([args.budgetMs, opts.timeoutMs]) });
+  try {
+    await b.engine.planner.runToCompletion();
+    assert.ok(seen.length > 0);
+    for (const [budget, timeout] of seen) assert.deepEqual([budget >= 30_000, timeout > budget], [true, true]);
+    assert.deepEqual(seen[0], [READ_BUDGET_MS, READ_BUDGET_MS + 15_000]);
   } finally {
     b.done();
   }

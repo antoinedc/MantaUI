@@ -11,6 +11,7 @@ import { isPlaceholderTitle } from "./titles.mjs";
 
 const DAY_MS = 24 * 3600_000;
 const PER_SWEEP = 10;
+const RETITLE_RETRY_MS = 3600_000;
 const FALLBACK_TITLE = "New topic";
 const clip = (s, n) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, n);
 const looksLikeSlug = (s) => /^[a-z0-9]+(?:[-_][a-z0-9]+)+$/.test(String(s ?? "").trim());
@@ -27,6 +28,8 @@ export function createFloor({ core, d }) {
   const { live } = core;
   /** Jobs and schedules the floor looked at and could not place (not in a project chat): not asked again until the box restarts. */
   const skipped = new Set();
+  /** Placeholder topics whose launching message gave no title: when it was last tried (in memory; a restart tries again). */
+  const noTitleAt = new Map();
   let busy = null;
   let nudge = null;
 
@@ -72,25 +75,36 @@ export function createFloor({ core, d }) {
   }
 
   /**
-   * The title a handoff's topic is given: the request the work ran for names it, else the job's own real title (never "Untitled task" or a slug), else the
-   * first sentence of the person's message that launched it. Null when none of them says anything yet (the topic then waits for the job's title: `renamePlaceholders`).
+   * The title a handoff's topic is given, in this order: the request the work ran for (found through the job's child session), the job's own real title (never
+   * "Untitled task" or a slug), the request whose source message is the one that launched the work (matched on the message id alone), then the first sentence of
+   * that message. Null when none of them says anything yet (the topic then waits for the job's title: `renamePlaceholders`).
    */
   async function realTitle(j, { sessionId = null, messageId = null } = {}) {
+    const pick = (candidate) => {
+      const t = titleFromText(candidate, "");
+      return t && !isPlaceholder(t) ? t : null;
+    };
     let fromRequest = null;
     try {
       fromRequest = j.childSessionID ? await d.requestTitleOfChild?.(j.childSessionID) : null;
     } catch (e) {
       core.warnOnce("floor:request-title", "[topics] the title of a request couldn't be read:", e?.message ?? e);
     }
-    for (const candidate of [fromRequest, displayTitle(j)]) {
-      const t = titleFromText(candidate, "");
-      if (t && !isPlaceholder(t)) return t;
+    const first = pick(fromRequest) ?? pick(displayTitle(j));
+    if (first) return first;
+    if (messageId) {
+      try {
+        const byMessage = pick(await d.requestTitleOfMessage?.(messageId));
+        if (byMessage) return byMessage;
+      } catch (e) {
+        core.warnOnce("floor:message-request-title", "[topics] the title of the request a launching message started couldn't be read:", e?.message ?? e);
+      }
     }
     if (sessionId && messageId) {
       try {
         const r = await d.history?.({ op: "texts", sessionId, ids: [messageId], maxChars: 300 });
-        const t = titleFromText(r?.texts?.[messageId], "");
-        if (t && !isPlaceholder(t)) return t;
+        const t = pick(r?.texts?.[messageId]);
+        if (t) return t;
       } catch (e) {
         core.warnOnce("floor:message-title", "[topics] the message a launch came from couldn't be read for a title:", e?.message ?? e);
       }
@@ -125,7 +139,11 @@ export function createFloor({ core, d }) {
     return null;
   }
 
-  /** Topics a handoff made before its job had a real title: give them one as soon as a job of theirs has it. At most PER_SWEEP a pass. */
+  /**
+   * Topics a handoff made before its job had a real title: give them one as soon as a job of theirs has it. When no job of theirs has one (the box deletes a
+   * finished job's record after a while, so its title can never come), the request title and then the first sentence of the message that launched the work
+   * name it: the same chain a new handoff topic is titled by. A title a person set is never touched. At most PER_SWEEP a pass.
+   */
   async function renamePlaceholders() {
     let renamed = 0;
     const idx = await core.jobIndex();
@@ -133,14 +151,23 @@ export function createFloor({ core, d }) {
       for (const topic of live.topicsOfThread(thread.key)) {
         if (renamed >= PER_SWEEP) return renamed;
         if (topic.createdBy !== "handoff" || topic.titleSource !== "handoff" || !isPlaceholder(topic.title)) continue;
+        const launch = live.membersOfTopic(topic.id).find((m) => m.reason === "handoff");
+        const via = launch ? { sessionId: launch.session_id, messageId: launch.message_id } : {};
+        let title = null;
         for (const { job_id } of live.jobsOfTopic(topic.id)) {
           const j = idx.resolve(job_id);
-          const title = j ? await realTitle(j) : null;
-          if (!title) continue;
-          live.setTitle(topic.id, title, "handoff");
-          renamed++;
-          break;
+          title = j ? await realTitle(j, via) : null;
+          if (title) break;
         }
+        // nothing a job can say: the launching message (retried only now and then, so a topic with nothing to go on costs one history read an hour)
+        if (!title && launch && (core.now() - (noTitleAt.get(topic.id) ?? -Infinity) >= RETITLE_RETRY_MS)) {
+          title = await realTitle({}, via);
+          if (!title) noTitleAt.set(topic.id, core.now());
+        }
+        if (!title) continue;
+        live.setTitle(topic.id, title, "handoff");
+        noTitleAt.delete(topic.id);
+        renamed++;
       }
     }
     return renamed;

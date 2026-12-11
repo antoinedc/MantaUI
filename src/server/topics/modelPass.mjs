@@ -1,6 +1,6 @@
 // modelPass.mjs — the bounded model pass of the sorting plan (consolidated work, spec §7.6 and the stage-2 brief §D). It reads one conversation's
 // human messages and the candidate groups the records gave, and answers which messages belong together. Everything it may spend is capped HERE, in
-// code (a long title or sentence is cut to its limit rather than refused: a model counts characters badly; the shape and the number of topics are what is validated) (a change to the prompt below is a change to what a plan says: bump PLANNER_VERSION in unitPlan.mjs with it): the caps are exported constants, enforced before a call is made, and a unit that would not fit takes the deterministic result instead.
+// code (a long title or sentence is cut to its limit rather than refused: a model counts characters badly; the shape and the number of topics are what is validated) (a change to the prompt below, or to how its answer is read, changes what an answer means: bump ANSWER_VERSION in unitPlan.mjs with it): the caps are exported constants, enforced before a call is made, and a unit that would not fit waits (it is never planned from the records alone).
 //
 // The writer is the Summary model through the hidden-session one-shot (`generateTextStrict`); the box's background-work setting is asked first
 // (batch work). The writer has no output-length setting, so the 2,000-token output limit is checked on the answer: a longer one is refused and
@@ -25,6 +25,8 @@ export const TOPIC_WORK_TYPE = "topic-sorting";
 export const MAX_TOPICS_PER_CALL = 12;
 export const TITLE_MAX = 80;
 const FIELD_MAX = 400;
+/** The keys an answer entry may carry; any other key inside an entry is dropped before the answer is checked (`readEntries`). */
+const ENTRY_KEYS = new Set(["title", "continues", "messageIds", "whereItStood", "conclusionOrNull"]);
 
 /** A token is about four bytes; the same estimate everywhere so the report and the caps agree. */
 export const estimateTokens = (text) => Math.ceil(Buffer.byteLength(String(text ?? ""), "utf8") / 4);
@@ -71,12 +73,19 @@ export function topicListLines(found) {
   return touched.map(({ t, n }) => `T${n}: ${clipTitle(t.title, LINE_TITLE_MAX)}${t.whereItStood ? ` — ${clipTitle(t.whereItStood, LINE_STOOD_MAX)}` : ""}${t.conclusion ? " (had ended)" : ""}`);
 }
 
+/** How many topics a window of `n` messages should come to: about one per ten, at most one per six (the prompt says so; an answer is not refused for it). */
+export const targetTopics = (n) => {
+  const lo = Math.max(1, Math.round(n / 10));
+  return [lo, Math.max(lo, Math.ceil(n / 6))];
+};
+
 /** The text of one call for one window of a conversation. `groups` are the candidate groups that touch the window; `found` the topics earlier windows made. */
 export function buildPrompt({ title, window, groups, backgroundCount, found = [] }) {
   const lines = window.map((m, i) => `[m${i + 1}${m.origin ? ` ${m.origin}` : ""}] ${m.text.replace(/\s+/g, " ").trim()}${m.answer ? `\n    answer: ${m.answer.replace(/\s+/g, " ").trim()}` : ""}`);
   const gl = groups.map((g, i) => `G${i + 1}: ${[g.requests?.length ? `requests: ${g.requests.join(" | ")}` : "", g.jobs?.length ? `jobs: ${g.jobs.join(" | ")}` : "", g.branches?.length ? `branches: ${g.branches.join(", ")}` : "", `messages: ${g.messageNumbers.map((n) => `m${n}`).join(",")}`].filter(Boolean).join("; ")}`);
   return [
     "You sort the messages of one conversation into topics. A topic is one whole piece of work or one subject, from the first ask to its end: it usually spans many messages and hours or days. Prefer few, large topics: roughly one per ten messages, never one per step.",
+    `This window has ${window.length} messages: aim for about ${targetTopics(window.length).join("–")} ${found.length ? "new " : ""}topics for it, no more. A subject that comes back later in the window is still the same topic.`,
     "Follow-ups, fixes, retries, checks, status questions and \"keep going\" belong to the work they continue; so do the check-ins of one job and the messages about its results. A message that starts nothing worth tracking (a greeting, a one-off question) goes in plainChat.",
     `Conversation title: ${title || "(none)"}`,
     found.length ? `Topics already found in the earlier messages of this conversation (T1, T2, …). A message that carries on one of them goes in it with "continues"; open a new topic only for work none of them covers:\n${topicListLines(found).join("\n")}` : "",
@@ -90,8 +99,34 @@ export function buildPrompt({ title, window, groups, backgroundCount, found = []
 }
 
 /**
+ * Keep what an answer's entries mean and drop what they don't: a key inside an entry that is not one of `ENTRY_KEYS` is removed (its name goes to
+ * `dropped`), and an entry that names both a `title` and `continues` is read as `continues` when that T number is one of the `knownTopics` listed, else as
+ * `title`. Everything else is left for the strict check: ids, at least one message, the 12-topic limit, the `continues` range. Returns the answer unchanged
+ * when it has no `topics` array of objects (the check then refuses it for what it is).
+ */
+function readEntries(obj, knownTopics, dropped) {
+  if (!obj || typeof obj !== "object" || !Array.isArray(obj.topics)) return obj;
+  const topics = obj.topics.map((entry) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return entry;
+    const kept = {};
+    for (const [k, v] of Object.entries(entry)) {
+      if (ENTRY_KEYS.has(k)) kept[k] = v;
+      else dropped.push(k);
+    }
+    if (kept.title !== undefined && kept.continues !== undefined) {
+      const n = typeof kept.continues === "string" && /^T[0-9]{1,3}$/.test(kept.continues) ? Number(kept.continues.slice(1)) : 0;
+      if (n >= 1 && n <= knownTopics) delete kept.title;
+      else delete kept.continues;
+    }
+    return kept;
+  });
+  return { ...obj, topics };
+}
+
+/**
  * Parse the writer's reply: JSON, possibly fenced or with a sentence around it. Returns the validated object, or null when it is not one;
- * `why` (an object the caller passes) receives the reason, so a failed unit can say what was wrong with the answer. `knownTopics` is how many topics earlier
+ * `why` (an object the caller passes) receives the reason, so a failed unit can say what was wrong with the answer, and `dropped` (the names of the keys
+ * removed from entries). `knownTopics` is how many topics earlier
  * windows found: a `continues` outside T1..T<knownTopics> is an invalid answer.
  */
 export function parseAnswer(raw, why = {}, knownTopics = 0) {
@@ -110,6 +145,9 @@ export function parseAnswer(raw, why = {}, knownTopics = 0) {
     why.reason = `not JSON (${String(e?.message ?? e).slice(0, 60)})`;
     return null;
   }
+  const dropped = [];
+  obj = readEntries(obj, knownTopics, dropped);
+  why.dropped = dropped;
   if (validateAnswer(obj)) {
     const bad = obj.topics.find((t) => t.continues !== undefined && !(Number(t.continues.slice(1)) >= 1 && Number(t.continues.slice(1)) <= knownTopics));
     if (!bad) return obj;
@@ -117,9 +155,14 @@ export function parseAnswer(raw, why = {}, knownTopics = 0) {
     return null;
   }
   const err = validateAnswer.errors?.[0];
-  why.reason = `${err?.instancePath || "answer"} ${err?.message ?? "invalid"}`.slice(0, 120);
+  // name the exact offending key of a refused extra property: the retry tells the writer which one it was
+  const key = err?.keyword === "additionalProperties" && err.params?.additionalProperty !== undefined ? ` (the key "${String(err.params.additionalProperty).slice(0, 40)}")` : "";
+  why.reason = `${err?.instancePath || "answer"} ${err?.message ?? "invalid"}${key}`.slice(0, 160);
   return null;
 }
+
+/** The call's prompt again, with one line saying why the previous answer was refused (the retry within a call; the first call of a window is unchanged). */
+export const retryPrompt = (prompt, reason) => `${prompt}\nYour previous answer was refused: ${reason}. Answer again in exactly the format above, with at most ${MAX_TOPICS_PER_CALL} entries.`;
 
 /** An answer's ids mapped back to real message ids; unknown ids dropped; a message in two topics stays in the first. */
 export function resolveAnswer(answer, window) {
@@ -169,9 +212,10 @@ export function splitWindows(messages, caps = MODEL_CAPS) {
  *
  * @param {{ resolveWriter: () => Promise<{providerID: string, modelID: string}|null>, generate: Function,
  *   budget?: { check: Function, record: Function }|null, ledger: { usage: (day: string) => {calls: number}, add: (day: string, u: object) => void },
- *   caps?: typeof MODEL_CAPS, now?: () => number, initial?: { calls: number, inTokens: number, outTokens: number }, log?: (...a: any[]) => void }} deps
+ *   caps?: typeof MODEL_CAPS, now?: () => number, initial?: { calls: number, inTokens: number, outTokens: number }, log?: (...a: any[]) => void,
+ *   resort?: boolean }} deps  `resort`: this pass belongs to a re-sort run; the budget is told so (wiring.mjs `createTopicBudgetGate` decides what that changes)
  */
-export function createModelPass({ resolveWriter, generate, budget = null, ledger, caps = MODEL_CAPS, now = Date.now, initial, log = () => {} }) {
+export function createModelPass({ resolveWriter, generate, budget = null, ledger, caps = MODEL_CAPS, now = Date.now, initial, log = () => {}, resort = false }) {
   const run = { calls: initial?.calls ?? 0, inTokens: initial?.inTokens ?? 0, outTokens: initial?.outTokens ?? 0 };
   let active = 0;
   const waiting = [];
@@ -182,9 +226,19 @@ export function createModelPass({ resolveWriter, generate, budget = null, ledger
     else active--;
   };
 
+  const dropped = new Map();
+  /** The keys removed from answer entries, counted by name; each name is logged the first time this pass sees it. */
+  const noteDropped = (names = []) => {
+    for (const k of names) {
+      if (!dropped.has(k)) log(`[topics] an answer entry carried a key outside the format and it was dropped: "${k}"`);
+      dropped.set(k, (dropped.get(k) ?? 0) + 1);
+    }
+  };
+
   /** One call (and its one retry on an invalid answer). Throws nothing; `{ok:false, reason}` instead. */
-  async function callWindow(prompt, window, model, signal, knownTopics) {
+  async function callWindow(basePrompt, window, model, signal, knownTopics, over = null) {
     let reason = "model failed";
+    let prompt = basePrompt;
     for (let attempt = 0; attempt <= caps.invalidRetries; attempt++) {
       if (signal?.aborted) return { ok: false, reason: "stopped" };
       const inTokens = estimateTokens(prompt);
@@ -201,23 +255,28 @@ export function createModelPass({ resolveWriter, generate, budget = null, ledger
       }
       run.outTokens += outTokens;
       ledger.add(dayOf(now()), { calls: 1, inTokens, outTokens });
-      await budget?.record?.({ workType: TOPIC_WORK_TYPE, model, usage: { input: inTokens, output: outTokens }, inLedger: false });
+      await budget?.record?.({ workType: TOPIC_WORK_TYPE, model, usage: { input: inTokens, output: outTokens }, inLedger: false, ...(over ? { over } : {}) });
       if (signal?.aborted) return { ok: false, reason: "stopped" };
       if (!text) continue;
       if (outTokens > caps.outputTokensPerCall) {
         reason = "model failed: answer over the output limit";
+        prompt = retryPrompt(basePrompt, `it was longer than the output limit of ${caps.outputTokensPerCall} tokens`);
         continue;
       }
       const why = {};
       const answer = parseAnswer(text, why, knownTopics);
+      noteDropped(why.dropped);
       if (answer) return { ok: true, ...resolveAnswer(answer, window) };
       reason = `model failed: invalid answer (${why.reason})`;
+      prompt = retryPrompt(basePrompt, why.reason);
     }
     return { ok: false, reason };
   }
 
   return {
     usage: () => ({ ...run }),
+    /** `{ <key name>: count }` of the keys dropped from answer entries so far. */
+    droppedKeys: () => Object.fromEntries(dropped),
     /**
      * @param {{ title: string, messages: { id: string, text: string, answer?: string, origin?: string }[],
      *   groups: { requests?: string[], jobs?: string[], branches?: string[], messageIds: string[] }[], backgroundCount?: number, signal?: AbortSignal }} unit
@@ -235,8 +294,8 @@ export function createModelPass({ resolveWriter, generate, budget = null, ledger
         model = null;
       }
       if (!model) return fail("no writer");
-      const gate = budget ? await budget.check({ workType: TOPIC_WORK_TYPE, model }) : { ok: true };
-      if (!gate?.ok) return fail("background budget");
+      const gate = budget ? await budget.check({ workType: TOPIC_WORK_TYPE, model, resort }) : { ok: true };
+      if (!gate?.ok) return fail(`background budget${gate?.reason ? `: ${gate.reason}` : ""}`);
       const { windows, earlier } = splitWindows(messages, caps);
       const promptOf = (i, found) => {
         const w = windows[i];
@@ -265,7 +324,7 @@ export function createModelPass({ resolveWriter, generate, budget = null, ledger
         let r;
         try {
           if (signal?.aborted) return fail("stopped");
-          r = await callWindow(promptOf(i, found), windows[i], model, signal, found.length);
+          r = await callWindow(promptOf(i, found), windows[i], model, signal, found.length, gate.overridden ?? null);
         } finally {
           release();
         }

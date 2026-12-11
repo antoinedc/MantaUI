@@ -3,19 +3,29 @@
 // edits nothing outside the topic store: no session, message, window, request, job, routine, schedule or handoff record is touched, and nothing is posted.
 //
 // Decisions (spec §13): the founder's rows win (a membership whose reason is not "migration" is never overwritten); a project chat, once chosen, is never
-// re-chosen by a later plan (`project_thread` is insert-only; its live session only follows the handoff chain); a unit that fell back to the deterministic
-// plan is applied as planned and improves at a later re-plan.
+// re-chosen by a later plan (`project_thread` is insert-only; its live session only follows the handoff chain).
+//
+// A box that applied an OLDER planner's run is re-sorted once: the newer run is applied by resort.mjs, conversation by conversation, replacing only the
+// topics nobody has touched. A conversation of that run that is still waiting for the model writes nothing and its old rows stay as they are.
+import { createResort } from "./resort.mjs";
 
 export function createApply({ core, d }) {
   const { live } = core;
   const store = d.store;
+  const resort = d.resort ?? createResort({ store, live, now: core.now });
   let busy = null;
 
   /**
-   * The migration is applied ONCE. A run that has begun to be applied (and was not undone) is the only one ever applied again — to resume its
-   * unapplied units after a crash; later plans are never written. Before any run was applied: the newest finished one that was not undone.
+   * A run is applied ONCE. A run that has begun to be applied (and was not undone) is the one that is applied again, to resume its unapplied units after
+   * a crash (or the units of a re-sort that were still waiting for the model); a later plan of the SAME planner version is never written. A finished run
+   * of a NEWER planner version than the applied one is the re-sort. Before any run was applied: the newest finished one that was not undone.
    */
-  const runToApply = () => store.appliedRun() ?? store.latestRun({ finishedOnly: true });
+  function runToApply() {
+    const applied = store.appliedRun();
+    const finished = store.latestRun({ finishedOnly: true });
+    if (applied && finished && finished.version > applied.version) return finished;
+    return applied ?? finished;
+  }
 
   /** The facts derived from the units of an applied run: job links, notes, which chats leave the sidebar. */
   function derive(run) {
@@ -61,6 +71,9 @@ export function createApply({ core, d }) {
    */
   async function materializeLineage(runId) {
     let n = 0;
+    // only what the plan covered becomes a member: a message sent after the planning is plain chat in the project chat
+    const wholes = new Map();
+    for (const u of store.unitsOfRun(runId, { state: "applied" })) for (const t of u.plan?.topics ?? []) if (t.kind === "whole") wholes.set(t.id, t);
     for (const thread of live.threads()) {
       for (const sid of core.lineageOf(thread)) {
         const src = live.sourceOfSession(sid);
@@ -75,7 +88,13 @@ export function createApply({ core, d }) {
         if (!read?.complete) continue;
         const list = read.sessions?.[sid] ?? [];
         const why = (await core.personTest())(list);
-        for (const m of list) if (!why.get(m.id)) live.addMigrationRow({ sessionId: sid, messageId: m.id, topicId: src.topic_id, at: m.at, runId });
+        const plan = wholes.get(src.topic_id);
+        const covered = plan?.coveredMessageIds ? new Set(plan.coveredMessageIds) : null;
+        for (const m of list) {
+          if (why.get(m.id)) continue;
+          if (covered ? !covered.has(m.id) : Number.isFinite(plan?.lastMessageAt) && m.at > plan.lastMessageAt) continue;
+          live.addMigrationRow({ sessionId: sid, messageId: m.id, topicId: src.topic_id, at: m.at, runId });
+        }
         live.deleteSource(sid);
         n++;
       }
@@ -99,7 +118,13 @@ export function createApply({ core, d }) {
         const needed = store.unitsOfRun(run.runId, { state: "planned" }).length > 0 || !live.applied(run.runId);
         let res = { applied: 0, failed: [] };
         let touched = new Set();
-        if (needed) {
+        // a run that follows an applied run of an OLDER planner version is the re-sort
+        const before = store.resortOf(run.runId) ? store.latestRun({ runId: store.resortOf(run.runId).fromRunId }) : store.previousAppliedRun(run.runId);
+        if (needed && before && before.version < run.version) {
+          // the units are replaced topic by topic; the rows derived from them are written in the same transaction
+          res = resort.applyRun(run, before);
+          if (res.applied) for (const t of live.threads()) touched.add(t.key);
+        } else if (needed) {
           res = store.applyRun(run.runId, { at: core.now() });
           touched = derive(run);
         }
@@ -107,6 +132,8 @@ export function createApply({ core, d }) {
         await materializeLineage(run.runId);
         if (needed) live.markApplied(run.runId, core.now());
         if (touched.size) live.touchThreads([...touched]);
+        if (res.failed.length) core.warnOnce(`apply:failed:${run.runId}`, `[topics] ${res.failed.length} conversation(s) of the sorting couldn't be applied:`, res.failed[0].error);
+        if (needed) resort.pruneJournal();
         return { applied: res.applied, failed: res.failed.length, runId: run.runId };
       } catch (e) {
         core.warnOnce(`apply:${e?.message}`, "[topics] the sorting couldn't be applied:", e?.message ?? e);
@@ -127,5 +154,5 @@ export function createApply({ core, d }) {
     return { topicSources, projectChats: new Set(threads.map((t) => core.effectiveLive(t))) };
   }
 
-  return { applyLatest, roleFacts, followHandoffs };
+  return { applyLatest, roleFacts, followHandoffs, resort };
 }

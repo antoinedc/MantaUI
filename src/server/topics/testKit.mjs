@@ -83,7 +83,7 @@ export async function makeWorld(spec) {
     containers: async () => new Set(spec.containers ?? []),
     homes: async () => AGENT_ROOTS,
     live: () => ({ running: new Set(state.live.running ?? []), asks: new Map(Object.entries(state.live.asks ?? {})) }),
-    model: state.writer === null ? undefined : { resolveWriter: async () => ({ providerID: "p", modelID: "cheap" }), generate: async (a) => (calls.writer++, state.writer(a)), budget: state.budget, caps: spec.caps },
+    model: state.writer === null ? undefined : { resolveWriter: async () => ({ providerID: "p", modelID: "cheap" }), generate: async (a) => (calls.writer++, state.writer(a)), budget: state.budget, caps: spec.caps, ...(spec.summary ? { summary: spec.summary } : {}) },
     writeReport: async (md) => void calls.reports.push(md),
     delayMs: spec.delayMs ?? 0,
   };

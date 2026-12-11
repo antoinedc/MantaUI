@@ -7,11 +7,12 @@
 import { mkdirSync, renameSync, writeFileSync, chmodSync } from "node:fs";
 import { dirname } from "node:path";
 import { statePath } from "../../shared/paths.mjs";
-import { createTopicPlanner } from "./migration.mjs";
+import { createTopicPlanner, READ_BUDGET_MS } from "./migration.mjs";
 import { readRequestFacts, requestStorePath } from "./requestFacts.mjs";
 import { createTopicStore } from "./store.mjs";
 import { createTopicsLive } from "./engine.mjs";
 import { estimateTokens, TOPIC_WORK_TYPE } from "./modelPass.mjs";
+import { PLANNER_VERSION } from "./unitPlan.mjs";
 
 /** Where the latest report is written as Markdown. */
 export const reportPath = () => statePath("topics", "migration-report.md");
@@ -23,6 +24,52 @@ export function writeReportFile(path, text) {
   writeFileSync(tmp, text, { mode: 0o600 });
   chmodSync(tmp, 0o600);
   renameSync(tmp, path);
+}
+
+/**
+ * What the one-time re-sort may do over the background-work limit: the refusals that are about the plan's quota only. It still stops on `off` (the
+ * person's own setting), `exhausted`, `usd-cap` (money) and `unavailable`, and a call on a pay-per-token key is decided by the plain budget (its refusal
+ * is a dollar cap, which is never one of these).
+ */
+export const RESORT_OVERRIDES = Object.freeze(["level-cap", "window-busy", "projected-high"]);
+
+/**
+ * The ONE budget gate of topic sorting, for the box and for the corpus gate script alike. A call asks the box's background budget; a refusal in
+ * RESORT_OVERRIDES is let through only for a pass that belongs to a re-sort run (`resort: true`). Every call is still booked with the budget's own
+ * `record`; what went ahead over which refusal is counted for the log line and the report (`takeSummary`).
+ * @param {{ budget: { check: Function, record: Function } }} p
+ */
+export function createTopicBudgetGate({ budget }) {
+  const byReason = {};
+  return {
+    async check({ workType = TOPIC_WORK_TYPE, model, resort = false } = {}) {
+      const d = await budget.check({ workType, model, quiet: true });
+      if (d?.ok || resort !== true || !RESORT_OVERRIDES.includes(d?.reason)) return d;
+      return { ...d, ok: true, overridden: d.reason };
+    },
+    record({ over, ...a } = {}) {
+      if (over) byReason[over] = (byReason[over] ?? 0) + 1;
+      return budget.record(a);
+    },
+    /** The calls that went ahead over a refusal since the last time this was read. */
+    takeSummary() {
+      const total = Object.values(byReason).reduce((a, b) => a + b, 0);
+      const out = { total, byReason: { ...byReason } };
+      for (const k of Object.keys(byReason)) delete byReason[k];
+      return out;
+    },
+  };
+}
+
+/**
+ * The model side of the planner, built from the box's own parts: the Summary model's writer, the hidden-session one-shot, and the gate above over the
+ * background budget. The corpus gate script builds its planner with this same function.
+ * @param {{ summaryModel: { resolveCheapWriter: (sid: string|null) => Promise<{ providerID: string, modelID: string }|null> }, oc: { generateTextStrict: Function },
+ *   budget?: { check: Function, record: Function }|null, caps?: object }} p
+ */
+export function createTopicModel({ summaryModel, oc, budget = null, caps }) {
+  const gate = budget ? createTopicBudgetGate({ budget }) : null;
+  return { resolveWriter: () => summaryModel.resolveCheapWriter(null), generate: (a) => oc.generateTextStrict(a), budget: gate, summary: () => gate?.takeSummary() ?? null, ...(caps ? { caps } : {}) };
 }
 
 /**
@@ -51,6 +98,7 @@ export function writeReportFile(path, text) {
  * @param {(a: { cwd: string, branch: string }) => Promise<object>} [p.forgePulls]
  * @param {(childSessionId: string) => string|null} [p.sourceMessageOfChild]
  * @param {(childSessionId: string) => string|null} [p.requestTitleOfChild]
+ * @param {(messageId: string) => string|null} [p.requestTitleOfMessage]
  * @param {(evt: object) => void} [p.publish]
  * @param {{ running?: Function, ids?: Function }} [p.liveCards]  stage 4a
  * @param {{ store?: object, requestStorePath?: string, reportFile?: string, now?: () => number, delayMs?: number, log?: Function }} [p.options]
@@ -74,7 +122,7 @@ export function createTopicsEngine(p) {
     scheduleJobs: () => p.loadScheduleJobs(),
     requestFacts: async () => readRequests(),
     sessionFacts: (a) => p.runDbTask("topicSessionFacts", a, { timeoutMs: 20_000 }),
-    messages: (ids) => p.runDbTask("topicUnitMessages", { sessionIds: ids, maxChars: 600, answerChars: 240, answersFor: 400, budgetMs: 10_000 }, { timeoutMs: 20_000 }),
+    messages: (ids) => p.runDbTask("topicUnitMessages", { sessionIds: ids, maxChars: 600, answerChars: 240, answersFor: 400, budgetMs: READ_BUDGET_MS }, { timeoutMs: READ_BUDGET_MS + 15_000 }),
     chainOf: (sid) => p.handoff.chainOf(sid),
     successorOf: (sid) => p.handoff.successorOf(sid),
     originOf: (id) => p.promptOrigins.getRecord(id),
@@ -92,7 +140,8 @@ export function createTopicsEngine(p) {
       }
       return { running, asks };
     },
-    model: { resolveWriter: () => p.summaryModel.resolveCheapWriter(null), generate: (a) => p.oc.generateTextStrict(a), budget: p.backgroundBudget },
+    model: createTopicModel({ summaryModel: p.summaryModel, oc: p.oc, budget: p.backgroundBudget }),
+    backup: (a) => liveEngine.backup(a),
     writeReport: (markdown) => writeReportFile(options.reportFile ?? reportPath(), markdown),
   });
 
@@ -139,19 +188,22 @@ export function createTopicsEngine(p) {
     forgePulls: p.forgePulls,
     sourceMessageOfChild: p.sourceMessageOfChild,
     requestTitleOfChild: p.requestTitleOfChild,
+    requestTitleOfMessage: p.requestTitleOfMessage,
     writer,
     liveCards: p.liveCards,
     publish: p.publish,
   });
 
   /**
-   * The migration is applied ONCE (spec §13): after a run has been applied the planner starts no new run, so there is no daily re-plan and no daily
-   * model spend. The apply itself keeps resuming that run's unapplied units. A store that can't be read counts as "not applied yet": the planner's own
-   * tick then meets the same error, logs it once and switches sorting off.
+   * A planner version is applied ONCE (spec §13): after its run has been applied, and nothing of it is still waiting for the model (or for a read), the
+   * planner starts no new run, so there is no daily re-plan and no daily model spend. A box that applied an OLDER version is not done: it re-sorts. The
+   * apply itself keeps resuming the run's unapplied units. A store that can't be read counts as "not applied yet": the planner's own tick then meets the
+   * same error, logs it once and switches sorting off.
    */
   const planningIsOver = () => {
     try {
-      return store.appliedRun() !== null;
+      const applied = store.appliedRun();
+      return applied !== null && applied.version >= PLANNER_VERSION && store.retryableCount(applied.runId) === 0;
     } catch {
       return false; // reported by the planner's tick, which opens the same store right after
     }

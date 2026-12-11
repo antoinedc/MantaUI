@@ -227,7 +227,7 @@ import { createSummaryModel } from "./summaryModel.mjs";
 import { createTopicsEngine } from "./topics/wiring.mjs";
 import { createContainerCheck, projectForFirstSend } from "./topics/container.mjs";
 import { createForgePulls } from "./topics/forgePulls.mjs";
-import { requestTitleOfChild as topicRequestTitleOfChild, sourceMessageOfChild as topicSourceMessageOfChild } from "./topics/requestFacts.mjs";
+import { requestTitleOfChild as topicRequestTitleOfChild, requestTitleOfMessage as topicRequestTitleOfMessage, sourceMessageOfChild as topicSourceMessageOfChild } from "./topics/requestFacts.mjs";
 import { SUBSCRIPTION_PROVIDERS } from "./subscriptionProviders.mjs";
 import { endpointSummary as routingEndpointSummary, providerTokenTotals, ROUTING_LEDGER_WINDOW_MS, fetchLedgerRows, latestLedgerRowsBySession } from "./modelLedger.mjs";
 import * as appControl from "./appControl.mjs";
@@ -2970,6 +2970,7 @@ const topicsEngine = createTopicsEngine({
   forgePulls: createForgePulls({ resolveRepoTarget: forgeResolveRepoTarget, remoteOf: (cwd) => local.gitRemoteOrigin(cwd) }),
   sourceMessageOfChild: (childSessionId) => topicSourceMessageOfChild(childSessionId),
   requestTitleOfChild: (childSessionId) => topicRequestTitleOfChild(childSessionId),
+  requestTitleOfMessage: (messageId) => topicRequestTitleOfMessage(messageId),
   publish: (evt) => bus.publish(evt),
 });
 // topics (phase 3a): `topicsEngine.live` is the engine the contract names (`lead`, `projectChatOf`, `topicOfMessage`, `topicBrief`, `ensureTopicForWork`, `addHold`, …):

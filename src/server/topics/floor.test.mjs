@@ -239,3 +239,104 @@ test("the 'Untitled task' topic a box already has is renamed by the next sweep",
     assert.equal(w.live.topic("t_bad").title, "Pro plan upgrade link");
   });
 });
+
+// ---------- live feedback, phase 2 follow-up: a placeholder topic whose job record is gone ----------
+
+const LAUNCH_TEXT = "Please add the invoice export to the billing page. It should be a CSV.";
+const launchHistory = (a) => (a.op === "texts" ? { texts: { m_ask: LAUNCH_TEXT } } : { rows: [] });
+/** A handoff topic the way the floor made it: one member (the message that launched the work, reason "handoff") and the job it ran. */
+const handoffTopic = (w, id, { title = "Untitled task", source = "handoff", jobId = "j_gone" } = {}) => {
+  w.topic(id, { title, messages: [], createdBy: "handoff" });
+  w.live.setTitle(id, title, source);
+  w.live.setRow({ sessionId: "ses_chat", messageId: "m_ask", topicId: id, reason: "handoff", at: NOW - 3 * HOUR });
+  if (jobId) w.live.linkJob(jobId, id, NOW - 3 * HOUR);
+};
+
+test("a placeholder topic whose job the box has deleted is renamed from the message that launched it", async () => {
+  await run({ jobs: [], history: launchHistory }, async (w) => {
+    handoffTopic(w, "t_gone");
+    await w.engine.floorSweep();
+    assert.equal(w.live.topic("t_gone").title, "Please add the invoice export to the billing page.");
+    assert.equal(w.live.topic("t_gone").titleSource, "handoff", "still the box's own title");
+  });
+});
+
+test("a placeholder topic whose job is still there but has no real title is renamed from the launching message too", async () => {
+  await run({ jobs: [untitled("j1")], history: launchHistory }, async (w) => {
+    handoffTopic(w, "t_notitle", { jobId: "j1" });
+    await w.engine.floorSweep();
+    assert.equal(w.live.topic("t_notitle").title, "Please add the invoice export to the billing page.");
+  });
+});
+
+test("a title the person set on a topic whose job is gone is never touched; nor is a topic with no readable launching message", async () => {
+  await run({ jobs: [], history: launchHistory }, async (w) => {
+    handoffTopic(w, "t_mine", { title: "Untitled task", source: "user" });
+    await w.engine.floorSweep();
+    assert.equal(w.live.topic("t_mine").title, "Untitled task");
+  });
+  await run({ jobs: [], history: () => ({ texts: {}, rows: [] }) }, async (w) => {
+    handoffTopic(w, "t_blank");
+    await w.engine.floorSweep();
+    assert.equal(w.live.topic("t_blank").title, "Untitled task", "nothing to rename it to");
+  });
+});
+
+// ---------- live feedback, phase 2 round 4: the request the launching message started names the hand-off topic ----------
+
+const REQUEST_TITLE = "Billing: CSV invoice export";
+const reply = "sent";
+
+test("a placeholder topic whose job is gone is renamed to the title of the request its launching message started, not to the message's first sentence", async () => {
+  await run({ jobs: [], history: (a) => (a.op === "texts" ? { texts: { m_ask: reply } } : { rows: [] }), messageRequestTitles: { m_ask: REQUEST_TITLE } }, async (w) => {
+    handoffTopic(w, "t_gone");
+    await w.engine.floorSweep();
+    assert.equal(w.live.topic("t_gone").title, REQUEST_TITLE);
+    assert.equal(w.live.topic("t_gone").titleSource, "handoff", "still the box's own title");
+  });
+});
+
+test("a launching message with no request falls back to its first sentence, as before", async () => {
+  await run({ jobs: [], history: launchHistory, messageRequestTitles: { m_other: REQUEST_TITLE } }, async (w) => {
+    handoffTopic(w, "t_gone");
+    await w.engine.floorSweep();
+    assert.equal(w.live.topic("t_gone").title, "Please add the invoice export to the billing page.");
+  });
+});
+
+test("a request title that is itself a placeholder is not used: the message's first sentence is", async () => {
+  await run({ jobs: [], history: launchHistory, messageRequestTitles: { m_ask: "Untitled task" } }, async (w) => {
+    handoffTopic(w, "t_gone");
+    await w.engine.floorSweep();
+    assert.equal(w.live.topic("t_gone").title, "Please add the invoice export to the billing page.");
+  });
+});
+
+test("a new hand-off topic whose job has no title is titled by the request of the message that launched it", async () => {
+  const history = (a) => (a.op === "texts" ? { texts: { m_ask: reply } } : humans(["m_ask", NOW - 2 * HOUR, reply])(a));
+  await run({ jobs: [untitled("j1")], history, messageRequestTitles: { m_ask: REQUEST_TITLE } }, async (w) => {
+    await w.engine.floorSweep();
+    assert.equal(topicsOf(w)[0].title, REQUEST_TITLE);
+  });
+});
+
+test("the title order: the request through the child session, then the job's title, then the request through the launching message", async () => {
+  const history = humans(["m_ask", NOW - 2 * HOUR, reply]);
+  const messageRequestTitles = { m_ask: REQUEST_TITLE };
+  await run({ jobs: [job("j1", { title: "Fix the exports", childSessionID: "ses_c1" })], requestTitles: { ses_c1: "Exports lose addresses" }, history, messageRequestTitles }, async (w) => {
+    await w.engine.floorSweep();
+    assert.equal(topicsOf(w)[0].title, "Exports lose addresses", "the child session's request first");
+  });
+  await run({ jobs: [job("j1", { title: "Fix the exports" })], history, messageRequestTitles }, async (w) => {
+    await w.engine.floorSweep();
+    assert.equal(topicsOf(w)[0].title, "Fix the exports", "the job's own title before the launching message's request");
+  });
+});
+
+test("a title the person set is never replaced by the launching message's request", async () => {
+  await run({ jobs: [], history: launchHistory, messageRequestTitles: { m_ask: REQUEST_TITLE } }, async (w) => {
+    handoffTopic(w, "t_mine", { title: "Untitled task", source: "user" });
+    await w.engine.floorSweep();
+    assert.equal(w.live.topic("t_mine").title, "Untitled task");
+  });
+});
