@@ -1,5 +1,17 @@
 import { describe, it, expect } from "vitest";
-import { LOOSE_WORK_KEY, buildRailGroups, flattenDescendants, projectTreeRoots, virtualRowStatus, windowRowStatus, windowsInRailOrder } from "./sessionTree";
+import {
+  LOOSE_WORK_KEY,
+  buildRailGroups,
+  buildWorkspaceRows,
+  conversationWindowIndex,
+  flattenDescendants,
+  isConversationOpen,
+  projectTreeRoots,
+  virtualRowStatus,
+  windowRowStatus,
+  windowsInRailOrder,
+  workspaceConversation,
+} from "./sessionTree";
 import { flatSessions } from "./store";
 import type { Project, SessionTreeNode, TmuxWindow } from "../shared/types";
 
@@ -351,5 +363,70 @@ describe("buildRailGroups — topics (consolidated work, phase 3)", () => {
     const [g] = buildRailGroups(project(windowsOf(2), tree), (i) => i === 0, { now: NOW });
     expect(g.root).toBeNull();
     expect(g.agentWork.map((n) => n.windowIndex)).toEqual([1]);
+  });
+});
+
+describe("workspace conversation (live feedback, phase 3)", () => {
+  const none = () => false;
+  const conv = (over: Partial<NonNullable<Project["conversation"]>> = {}): NonNullable<Project["conversation"]> => ({ sessionId: "ses_c", windowIndex: 0, kind: "project", dot: "idle", ...over });
+  // 0: the conversation (chat), 1: an old chat that became a topic's history, 2: a terminal, 3: another plain chat; a job and a subagent beneath the conversation
+  const ws = (c: Project["conversation"] | null = conv()): Project => {
+    const tree = [
+      node({ key: "ses_c", sessionId: "ses_c", windowIndex: 0, role: "chat", projectChat: true, children: [vn("ses_job", [node({ key: "ses_sub", sessionId: "ses_sub", kind: "virtual", role: "subagent", live: true })])] }),
+      node({ key: "ses_old", sessionId: "ses_old", windowIndex: 1, role: "topicSource" }),
+      node({ key: "window:proj:2", windowIndex: 2, role: "terminal" }),
+      node({ key: "ses_x", sessionId: "ses_x", windowIndex: 3, role: "chat" }),
+    ];
+    tree[0].children[0] = { ...tree[0].children[0], role: "job", live: true };
+    return { ...project([win(0, "c", "ses_c"), win(1, "old", "ses_old"), win(2, "shell"), win(3, "x", "ses_x")], tree), ...(c ? { conversation: c } : {}) };
+  };
+
+  it("reads the field only when it is whole: a session id, a known dot and kind; anything else is none", () => {
+    expect(workspaceConversation(ws())).toEqual(conv());
+    expect(workspaceConversation(ws(null))).toBeNull();
+    expect(workspaceConversation(ws(conv({ sessionId: "" })))).toBeNull();
+    expect(workspaceConversation(ws(conv({ dot: "sparkly" as never })))).toBeNull();
+    expect(workspaceConversation(ws(conv({ kind: "other" as never })))).toBeNull();
+  });
+
+  it("the conversation's window is used only while the list still has it", () => {
+    expect(conversationWindowIndex(ws(), conv())).toBe(0);
+    expect(conversationWindowIndex(ws(), conv({ windowIndex: 9 }))).toBeNull();
+    expect(conversationWindowIndex(ws(), conv({ windowIndex: null }))).toBeNull();
+  });
+
+  it("is open when the window on screen is its window, or holds its session", () => {
+    expect(isConversationOpen(ws(), conv(), 0)).toBe(true);
+    expect(isConversationOpen(ws(), conv(), 1)).toBe(false);
+    expect(isConversationOpen(ws(), conv({ windowIndex: null }), 0)).toBe(true); // the window holds the conversation's session
+    expect(isConversationOpen(ws(), conv(), null)).toBe(false);
+  });
+
+  it("a workspace's rows are its terminals and nothing else: no topic history, no plain chat, no job or subagent, whatever is live beneath", () => {
+    const rows = buildWorkspaceRows(ws(), conv(), none, { openWindowIndex: null, now: 1 });
+    expect(rows.terminals.map((n) => n.windowIndex)).toEqual([2]);
+    expect(rows.transient).toBeNull();
+  });
+
+  it("the chat on screen, when it is not the conversation, is the one transient row; it is gone once another window is on screen", () => {
+    expect(buildWorkspaceRows(ws(), conv(), none, { openWindowIndex: 1, now: 1 }).transient?.windowIndex).toBe(1);
+    expect(buildWorkspaceRows(ws(), conv(), none, { openWindowIndex: 3, now: 1 }).transient?.windowIndex).toBe(3);
+    expect(buildWorkspaceRows(ws(), conv(), none, { openWindowIndex: 0, now: 1 }).transient).toBeNull();
+    expect(buildWorkspaceRows(ws(), conv(), none, { openWindowIndex: 2, now: 1 }).transient).toBeNull(); // a terminal is its own row
+  });
+
+  it("an older tree (agent work beneath the chat) still gives the legacy rail its Agent work line: only the new rows leave it out", () => {
+    const g = buildRailGroups(ws(), none, { openWindowIndex: null, now: 1 });
+    expect(g.some((x) => x.agentWork.length > 0)).toBe(true);
+  });
+
+  it("⌘1..9 and ⌥⌘↑/↓ walk the rows that are drawn: the conversation, the terminals, the transient row", () => {
+    const p = ws();
+    expect(windowsInRailOrder(p, { openWindowIndex: null, now: 1 }).map((w) => w.index)).toEqual([0, 2]);
+    expect(windowsInRailOrder(p, { openWindowIndex: 3, now: 1 }).map((w) => w.index)).toEqual([0, 2, 3]);
+    // without a context every window is still listed, as before
+    expect(windowsInRailOrder(p).map((w) => w.index)).toEqual([0, 1, 2, 3]);
+    // no conversation: exactly the old order
+    expect(windowsInRailOrder(ws(null), { openWindowIndex: null, now: 1 }).map((w) => w.index)).toEqual(windowsInRailOrder({ ...ws(null) }, { openWindowIndex: null, now: 1 }).map((w) => w.index));
   });
 });

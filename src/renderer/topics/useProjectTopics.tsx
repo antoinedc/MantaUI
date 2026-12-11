@@ -202,8 +202,8 @@ export function useProjectTopics({ sessionId, isActive, messages, enabled, scrol
   }, [active, canMove, sessionId, focusIds, hiddenIds, extras, resultParts, selectedId, since, firstUse, header]);
 
   const chips = useMemo(
-    () => (active && thread ? <TopicChips thread={thread} older={entry.older} selectedId={selectedId} onSelect={select} onOpenAll={() => toggleTopicsPanel(sessionId)} /> : null),
-    [active, thread, entry.older, selectedId, select, sessionId],
+    () => (active && thread ? <TopicChips thread={thread} older={entry.older} selectedId={selectedId} onSelect={select} /> : null),
+    [active, thread, entry.older, selectedId, select],
   );
 
   const allTopicsButton = useMemo(
