@@ -402,6 +402,8 @@ export function createTopicsLive(d) {
     onConversationReplaced, noteLiveChange, sweep, stop,
     roleFacts: () => apply.roleFacts(),
     applyLatest: () => apply.applyLatest(),
+    /** A verified copy of the store, made before a re-sort writes anything (resort.mjs). */
+    backup: (a) => apply.resort.backup(a),
     floorSweep: () => floor.sweep(),
     pumpPosts: () => outcome.pump(),
     quietSweep: () => outcome.quietSweep(),

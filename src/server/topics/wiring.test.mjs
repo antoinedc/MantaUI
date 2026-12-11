@@ -13,6 +13,7 @@ import { buildHandlers, handleRpcRequest } from "../rpc.mjs";
 import { stubRpcDeps } from "../fixtures/rpcStubDeps.mjs";
 import { createTopicsEngine } from "./wiring.mjs";
 import { createTopicStore } from "./store.mjs";
+import { PLANNER_VERSION } from "./unitPlan.mjs";
 
 const forbidden = (name) => () => {
   throw new Error(`the sorting plan must never call ${name}`);
@@ -138,7 +139,7 @@ test("topics:migration over /rpc: the report, a named run, none yet, an unwired 
     const latest = await rpc(h, "topics:migration", JSON.stringify({ args: [{}] }));
     assert.equal(latest.status, 200);
     const runId = latest.body.result.run.runId;
-    assert.equal(latest.body.result.report.plan.plannerVersion, 1);
+    assert.equal(latest.body.result.report.plan.plannerVersion, PLANNER_VERSION);
     assert.equal((await rpc(h, "topics:migration", JSON.stringify({ args: [{ runId }] }))).body.result.run.runId, runId);
     assert.deepEqual((await rpc(h, "topics:migration", JSON.stringify({ args: [{ runId: "run_nope" }] }))).body.result, { run: null, report: null });
 

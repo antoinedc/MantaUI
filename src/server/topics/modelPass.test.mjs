@@ -84,8 +84,8 @@ test("the background-work setting is asked first: a refusal means zero calls", a
   const asked = [];
   const r = rig({ budget: { check: async (a) => (asked.push(a), { ok: false, reason: "off" }), record: async () => {} } });
   const out = await r.pass.runUnit({ title: "t", messages: msgs(5), groups: [] });
-  assert.deepEqual([out.ok, out.reason, r.calls.length], [false, "background budget", 0]);
-  assert.deepEqual(asked, [{ workType: TOPIC_WORK_TYPE, model: WRITER }]);
+  assert.deepEqual([out.ok, out.reason, r.calls.length], [false, "background budget: off", 0]);
+  assert.deepEqual(asked, [{ workType: TOPIC_WORK_TYPE, model: WRITER, resort: false }]);
 });
 
 test("a good answer is returned, every call is booked on the budget and on the day ledger", async () => {

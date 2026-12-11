@@ -169,7 +169,7 @@ export function assembleChatPlan({ unit, prep, model, perGroupProject = null, ch
       backgroundMessages: 0,
       requestIds: requestsOf(ids).map((r) => r.id),
       members: d.kind === "whole" ? [] : members.map((m) => ({ sessionId: m.sessionId, messageId: m.id, at: m.at })),
-      ...(d.sourceSessions ? { sourceSessions: d.sourceSessions } : {}),
+      ...(d.sourceSessions ? { sourceSessions: d.sourceSessions, coveredMessageIds: members.map((m) => m.id) } : {}),
       whereItStood: clip(d.whereItStood || firstParagraph(last.answer) || "", WHERE_MAX),
       conclusion: d.conclusion ? clip(d.conclusion, WHERE_MAX) : null,
       lastAnswer: clip(last.answer, 240),
@@ -202,12 +202,13 @@ export function assembleChatPlan({ unit, prep, model, perGroupProject = null, ch
   // A message that launched work is not plain chat: the work is what makes it worth keeping (the same floor the live box applies when it hands a task over).
   // It joins the topic of the nearest earlier message of the person that is in one; only with none before it does it become a topic of its own, titled by
   // the work it launched (a real title, never a placeholder), else by the conversation, else by its own first sentence.
+  const sortedTopicOf = new Map(topicObjOfMessage); // the topics the sorting made: a launch topic of this fallback is never one to join
   const launchers = new Map();
   for (const { c, r } of placed) if (!r.topic && r.messageId && byId.has(r.messageId)) launchers.set(r.messageId, [...(launchers.get(r.messageId) ?? []), c]);
   for (const [messageId, works] of launchers) {
     const m = byId.get(messageId);
     let into = null;
-    for (let i = people.indexOf(m) - 1; i >= 0 && !into; i--) into = topicObjOfMessage.get(people[i].id) ?? null;
+    for (let i = people.indexOf(m) - 1; i >= 0 && !into; i--) into = sortedTopicOf.get(people[i].id) ?? null;
     if (into) {
       into.members.push({ sessionId: m.sessionId, messageId, at: m.at });
       into.members.sort((a, b) => a.at - b.at || (a.messageId < b.messageId ? -1 : 1));

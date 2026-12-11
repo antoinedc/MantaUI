@@ -267,6 +267,10 @@ export function createTopicStore({ path = statePath("topics", "state.sqlite"), n
       const rows = state ? all("SELECT * FROM topic_migration_unit WHERE run_id = ? AND state = ? ORDER BY rowid", runId, state) : all("SELECT * FROM topic_migration_unit WHERE run_id = ? ORDER BY rowid", runId);
       return rows.map((r) => ({ unitKey: r.unit_key, state: r.state, plan: parse(r.plan), inputHash: r.input_hash, error: r.error }));
     },
+    /** Units of a run that must be tried again: waiting for the model, or a read that failed (no plan saved). */
+    retryableCount(runId) {
+      return Number(get("SELECT count(*) AS n FROM topic_migration_unit WHERE run_id = ? AND (state = 'waiting' OR (state = 'failed' AND plan IS NULL))", runId).n);
+    },
     /** The newest saved plan of this unit from any OTHER run (the one a re-run reuses when nothing it read has changed). */
     previousUnit(unitKey, { exceptRunId } = {}) {
       const r = get(
