@@ -29,12 +29,15 @@ const mintId = () => `msg_${randomUUID().replace(/-/g, "").slice(0, 26)}`;
  */
 export const CARD_POST_OPTIONS = Object.freeze({ delivery: "steer", resume: false });
 export const CARD_HOLD_MS = 30_000;
+/** How long Manta's Done waits for its own card: the limit `opencode.mjs` puts on its short calls. The topic is already closed; a card that isn't confirmed by then is finished or retried in the background. */
+export const CARD_IN_TURN_LIMIT_MS = 8000;
 const dayOf = (t) => new Date(t).toISOString().slice(0, 10);
 
 export function createOutcome({ core, d, links }) {
   const { live } = core;
   let pumping = null;
-  const inTurn = new Set(); // `${topicId}:${kind}` of a post made from a tool call of the conversation's own running turn: it skips the hold
+  const inTurn = new Set(); // `${topicId}:${kind}` of a post made from a tool call of the conversation's own running turn: it skips the hold, until that post has finished
+  const delivering = new Set(); // posts being sent right now: nothing else (the sweep's pump) sends the same one
   let quietAt = -Infinity;
 
   async function askedOf(topic) {
@@ -86,13 +89,18 @@ export function createOutcome({ core, d, links }) {
     live.beginPost({ topicId: topic.id, kind: "outcome", messageId: mintId(), at });
     const thread = live.threads().find((t) => t.key === topic.threadKey);
     if (callerSessionId && thread && core.effectiveLive(thread) === callerSessionId) {
+      // Only THIS topic's card, never the other due ones (the person's turn must not wait on them), and never longer than the limit: past it Done still
+      // succeeds (the topic is closed either way). The in-turn mark stays until the post has really finished, so it is not held halfway; a failure is
+      // retried by the sweep under the hold.
       const key = `${topic.id}:outcome`;
       inTurn.add(key);
+      const sent = deliver(live.post(topic.id, "outcome")).finally(() => inTurn.delete(key));
+      let timer;
+      const limit = new Promise((res) => { timer = setTimeout(res, d.inTurnLimitMs ?? CARD_IN_TURN_LIMIT_MS); });
       try {
-        while (pumping) await pumping; // never two deliveries at once
-        await pump(); // a failure is logged by deliver and retried by the sweep (held while a turn runs): the topic is closed either way
+        await Promise.race([sent, limit]);
       } finally {
-        inTurn.delete(key);
+        clearTimeout(timer);
       }
     } else {
       void pump(); // one attempt now; a failure is retried by the sweep (nobody waits for the card)
@@ -101,6 +109,17 @@ export function createOutcome({ core, d, links }) {
   }
 
   async function deliver(p) {
+    const id = `${p.topic_id}:${p.kind}`;
+    if (delivering.has(id)) return; // already on its way (the in-turn post still waiting for OpenCode): not sent twice
+    delivering.add(id);
+    try {
+      await send(p);
+    } finally {
+      delivering.delete(id);
+    }
+  }
+
+  async function send(p) {
     const topic = live.topic(p.topic_id);
     const thread = topic && live.threads().find((t) => t.key === topic.threadKey);
     if (!topic || !thread) {

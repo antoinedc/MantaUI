@@ -14,7 +14,7 @@ Spec and contract: `docs/specs/consolidated-work/` (`spec.md`, `phase-3-4-contra
 - **Exactly-once posts.** An outcome card's message id is minted and stored (`topic_post`) before anything is sent; the send carries it; the sweep retries with
   back-off. A guard written as `x = (async () => { … finally { x = null } })()` must start with `await null`, or a body that finishes synchronously leaves a stale promise.
 - **A card starts no model turn** (`CARD_POST_OPTIONS` in `outcome.mjs`: `resume: false` + `delivery: "steer"`; `queue` gives the card a reply of its own).
-  **Manta's own Done** (`lead.done` → `finish({ callerSessionId })`, a tool call inside the chat's running turn) awaits the post before it returns, so the card lands in the
+  **Manta's own Done** (`lead.done` → `finish({ callerSessionId })`, a tool call inside the chat's running turn) awaits ITS OWN card (never other topics' due cards) before it returns, for at most `CARD_IN_TURN_LIMIT_MS` (8 s; past it Done still succeeds, the post goes on and a failure is retried by the sweep under the hold, never sent twice: `delivering`), so the card lands in the
   current turn: in the transcript before the turn ends and before Manta's closing text. Every other post (the quiet close, a retry after a failed in-turn post) is held while a turn
   runs (a card admitted into a running turn with no next step is answered when it ends) and OpenCode V2 shows it when the session next runs, just before the person's next message.
   Proof on the real binary: `scripts/opencode-v2/topic-outcome-card.e2e.mjs`.

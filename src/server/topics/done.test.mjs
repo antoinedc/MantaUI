@@ -109,11 +109,48 @@ test("a Done whose in-turn post fails still succeeds; the retry is held while th
   });
 });
 
+test("a card post that never answers: Done still succeeds within the limit; the same card is posted exactly once when OpenCode answers, and the sweep never sends it a second time", async () => {
+  await run({ history: texts, running: ["ses_chat"], postHangs: true, inTurnLimitMs: 40 }, async (w) => {
+    w.topic("t_a", { messages: ["m1"] });
+    const t0 = Date.now();
+    assert.deepEqual(await done(w), { ok: true });
+    assert.ok(Date.now() - t0 < 1000, "returned at the limit, not when OpenCode answered");
+    const minted = w.live.post("t_a", "outcome");
+    assert.equal(minted.state, "pending", "not confirmed yet");
+    assert.equal(w.rec.posts.length, 0);
+    w.clock.now += 60_000;
+    await w.engine.pumpPosts(); // the sweep: the post is already on its way, so it is not sent again (and the hold would not apply to it yet)
+    assert.equal(w.rec.posts.length, 0);
+    assert.equal(w.live.post("t_a", "outcome").state, "pending");
+    w.state.postHangs = false;
+    w.state.releasePost();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(w.rec.posts.length, 1);
+    assert.equal(w.rec.posts[0].body.id, minted.message_id);
+    assert.equal(w.live.post("t_a", "outcome").state, "posted");
+    await w.engine.pumpPosts();
+    assert.equal(w.rec.posts.length, 1, "exactly once");
+  });
+});
+
+test("Manta's Done delivers only its own card in the call, never the other topics' due cards", async () => {
+  await run({ history: texts, running: ["ses_chat"] }, async (w) => {
+    w.topic("t_a", { messages: ["m1"] });
+    w.topic("t_b", { messages: ["m2"] });
+    w.live.beginPost({ topicId: "t_b", kind: "outcome", messageId: "msg_other", at: NOW - HOUR }); // another topic's card, already due
+    assert.deepEqual(await done(w), { ok: true });
+    assert.deepEqual(w.rec.posts.map((p) => p.body.metadata.manta.topicId), ["t_a"], "only this topic's card went out in the call");
+    assert.equal(w.live.post("t_b", "outcome").state, "pending");
+  });
+});
+
 test("a Done whose conversation is not the one running the tool (it moved on to a successor) keeps the hold", async () => {
   await run({ history: texts, running: ["ses_next"], successors: { ses_chat: "ses_next" } }, async (w) => {
     w.topic("t_a", { messages: ["m1"] });
     assert.deepEqual(await done(w), { ok: true });
     assert.equal(w.rec.posts.length, 0, "the running conversation is not the caller's: held");
+    await w.engine.pumpPosts(); // let the attempt Done started (fire and forget) finish its hold
+    assert.equal(w.rec.posts.length, 0, "still held");
     w.state.running.clear();
     w.clock.now += 60_000;
     await w.engine.pumpPosts();

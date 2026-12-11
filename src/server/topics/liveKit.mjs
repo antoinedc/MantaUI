@@ -20,7 +20,7 @@ export const job = (id, over = {}) => ({
 /**
  * @param {{ successors?: Record<string,string>, jobs?: object[], schedule?: object[], running?: string[], asks?: Record<string,string>, history?: Function,
  *   projects?: Record<string,string>, thread?: false|object, postFails?: number|"gone", writer?: Function|null, forge?: Function, origins?: Record<string,string>,
- *   isUserMessage?: Function, now?: number }} [spec]
+ *   isUserMessage?: Function, now?: number, postHangs?: boolean, inTurnLimitMs?: number }} [spec]
  */
 export function makeLive(spec = {}) {
   const dir = mkdtempSync(join(tmpdir(), "topics-live-"));
@@ -34,6 +34,8 @@ export function makeLive(spec = {}) {
     running: new Set(spec.running ?? []),
     asks: new Map(Object.entries(spec.asks ?? {})),
     postFails: spec.postFails ?? 0,
+    postHangs: spec.postHangs ?? false, // a post that never answers until `releasePost()`; then it lands
+    releasePost: null,
     liveCards: new Map(),
   };
   const rec = { hints: [], posts: [], history: [], writer: [], forge: [], logs: [] };
@@ -59,7 +61,9 @@ export function makeLive(spec = {}) {
     originOf: (id) => (spec.origins?.[id] ? { origin: spec.origins[id] } : null),
     commandOf: (id) => spec.commands?.[id] ?? null,
     coverageStart: () => spec.coverageStart ?? null,
+    inTurnLimitMs: spec.inTurnLimitMs,
     postSynthetic: async (sid, body) => {
+      if (state.postHangs) await new Promise((res) => { state.releasePost = res; });
       if (state.postFails === "gone") throw Object.assign(new Error("gone"), { status: 404 });
       if (state.postFails > 0) {
         state.postFails--;
