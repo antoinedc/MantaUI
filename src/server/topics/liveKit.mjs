@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createTopicStore } from "./store.mjs";
 import { createTopicsLive } from "./engine.mjs";
+import { chainOfSuccessors } from "./testKit.mjs";
 
 export const NOW = Date.UTC(2026, 11, 11, 9, 0, 0);
 export const HOUR = 3600_000;
@@ -26,13 +27,7 @@ export function makeLive(spec = {}) {
   const clock = { now: spec.now ?? NOW };
   const store = createTopicStore({ path: join(dir, "topics", "state.sqlite"), now: () => clock.now });
   const successors = spec.successors ?? {};
-  const predecessors = Object.fromEntries(Object.entries(successors).map(([a, b]) => [b, a]));
-  const chainOf = (sid) => {
-    const out = [sid];
-    for (let s = predecessors[sid]; s; s = predecessors[s]) out.push(s);
-    for (let s = successors[sid]; s; s = successors[s]) out.push(s);
-    return out;
-  };
+  const chainOf = chainOfSuccessors(successors);
   const state = {
     jobs: spec.jobs ?? [],
     schedule: spec.schedule ?? [],

@@ -109,16 +109,21 @@ test("the founder's rows win: a message moved by the person is not moved back by
   });
 });
 
+/** The project chat's own conversation is one whole-conversation topic; `messagesOf` is what the bounded read answers. */
+async function applyWholeChat(w, messagesOf) {
+  w.deps.messagesOf = messagesOf;
+  w.restart();
+  plan(w, "run_1", {
+    "thread:envie": threadUnit("envie", "ses_main"),
+    main: chat("ses_main", "envie", [topic("t_whole", "envie", { kind: "whole", sourceSessions: ["ses_main"] })]),
+  });
+  await w.engine.applyLatest();
+}
+
 test("a whole-conversation topic in the project chat's own lineage becomes explicit messages (so the chat can go on with plain ones) and is no longer a source", async () => {
   const messagesOf = async (sid) => ({ complete: true, sessions: { [sid]: [{ id: "h1", at: NOW - 9 * DAY, text: "hello" }, { id: "h2", at: NOW - 8 * DAY, text: "world" }, { id: "bg", at: NOW - 7 * DAY, text: "tick" }] } });
   await run({ origins: { bg: "schedule" } }, async (w) => {
-    w.deps.messagesOf = messagesOf;
-    w.restart();
-    plan(w, "run_1", {
-      "thread:envie": threadUnit("envie", "ses_main"),
-      main: chat("ses_main", "envie", [topic("t_whole", "envie", { kind: "whole", sourceSessions: ["ses_main"] })]),
-    });
-    await w.engine.applyLatest();
+    await applyWholeChat(w, messagesOf);
     assert.equal(w.live.sourceOfSession("ses_main"), null);
     assert.deepEqual(w.live.rowsOfSession("ses_main").map((r) => [r.message_id, r.topic_id, r.reason]).sort(), [["h1", "t_whole", "migration"], ["h2", "t_whole", "migration"]], "a background message is not a person's");
     assert.equal((await w.engine.membership({ sessionId: "ses_main" })).sessionTopic, null);
@@ -127,13 +132,7 @@ test("a whole-conversation topic in the project chat's own lineage becomes expli
 
 test("a read that can't be completed leaves the source row for the next pass", async () => {
   await run({}, async (w) => {
-    w.deps.messagesOf = async () => ({ complete: false, sessions: {} });
-    w.restart();
-    plan(w, "run_1", {
-      "thread:envie": threadUnit("envie", "ses_main"),
-      main: chat("ses_main", "envie", [topic("t_whole", "envie", { kind: "whole", sourceSessions: ["ses_main"] })]),
-    });
-    await w.engine.applyLatest();
+    await applyWholeChat(w, async () => ({ complete: false, sessions: {} }));
     assert.equal(w.live.sourceOfSession("ses_main").topic_id, "t_whole");
     assert.equal((await w.engine.membership({ sessionId: "ses_main" })).sessionTopic, null, "never shown as a whole-session topic while it is the project chat");
   });
