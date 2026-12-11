@@ -97,26 +97,35 @@ export function createBackgroundStore(deps = {}) {
   let offReason = off ? "node:sqlite is not available on this runtime" : null;
   let loggedOff = false;
   let lastPruneAt = 0;
-  const stmts = {};
+  // A read or write that failed for a reason that may pass (a full disk, a busy file): routing pauses (`degraded`) and every delivery goes the old
+  // way until the next sweep calls `retry()`. A file that can't be opened, is corrupt or is newer than this code is `off` for good.
+  let degraded = false;
+  let degradedReason = null;
+  let stmts = {};
 
   function switchOff(reason) {
     off = true;
     offReason = reason;
-    if (db) {
-      try {
-        db.close();
-      } catch {
-        /* already closed */
-      }
-      db = null;
-    }
+    closeHandle();
     if (!loggedOff) {
       loggedOff = true;
       warn(`[background] routing is OFF: ${reason}. Every delivery goes straight into its chat.`);
     }
   }
 
+  function closeHandle() {
+    stmts = {};
+    if (!db) return;
+    try {
+      db.close();
+    } catch {
+      /* already closed */
+    }
+    db = null;
+  }
+
   function open() {
+    if (degraded) return null;
     if (db) return db;
     if (off) {
       if (!loggedOff && offReason) switchOff(offReason);
@@ -210,14 +219,27 @@ export function createBackgroundStore(deps = {}) {
     }
   }
 
-  /** Run `fn(db)`; any failure switches routing off (a corrupt file mid-run) and answers `fallback`. */
+  // sqlite's own "this file is damaged" answers (SQLITE_CORRUPT 11, SQLITE_NOTADB 26)
+  const isCorruption = (e) => e?.errcode === 11 || e?.errcode === 26 || /malformed|not a database|corrupt/i.test(String(e?.message ?? ""));
+
+  /**
+   * Run `fn(db)` and answer `fallback` when it fails. A damaged file switches routing off for good; any other failure (a full disk, a busy file)
+   * pauses routing until the next sweep retries it — the messages already queued are then read again, none is stranded for the life of the process.
+   */
   function guarded(fn, fallback = null) {
     const d = open();
     if (!d) return fallback;
     try {
       return fn(d);
     } catch (e) {
-      switchOff(`a read or write failed (${e?.message ?? e})`);
+      if (isCorruption(e)) {
+        switchOff(`a read or write failed (${e?.message ?? e})`);
+        return fallback;
+      }
+      closeHandle();
+      degraded = true;
+      degradedReason = String(e?.message ?? e);
+      warn(`[background] a store read or write failed (${degradedReason}); background messages go straight into their chats until the next check`);
       return fallback;
     }
   }
@@ -253,6 +275,34 @@ export function createBackgroundStore(deps = {}) {
       return off;
     },
     offReason: () => offReason,
+    /** Did a failed read or write pause routing? (cleared by `retry`) */
+    isDegraded: () => degraded,
+    /**
+     * The sweep's retry after a pause: reopen the file. True when the store is usable again (or never was paused); false when it is still
+     * failing or is off for good.
+     */
+    retry() {
+      if (!degraded) return !off;
+      degraded = false;
+      const d = open();
+      if (!d) {
+        degraded = true;
+        return false;
+      }
+      try {
+        // a real write and its undo: a file that opens and reads can still refuse writes (a full disk)
+        d.prepare("INSERT INTO session_rev (session_id, rev) VALUES ('__probe__', 0) ON CONFLICT(session_id) DO UPDATE SET rev = 0").run();
+        d.prepare("DELETE FROM session_rev WHERE session_id = '__probe__'").run();
+      } catch (e) {
+        closeHandle();
+        degraded = true;
+        degradedReason = String(e?.message ?? e);
+        return false;
+      }
+      warn(`[background] the store works again (it had paused: ${degradedReason}); routing is back on`);
+      degradedReason = null;
+      return true;
+    },
 
     // ---- queue --------------------------------------------------------------------------------------------------
     /** Add a routed delivery. Returns false when the store is off. */
@@ -338,6 +388,41 @@ export function createBackgroundStore(deps = {}) {
     /** Box-side reads only (the engine's own tests and the box-read notes). Never wired to a channel. */
     readItemsForBox({ limit = 50 } = {}) {
       return guarded((d) => d.prepare("SELECT * FROM background_item ORDER BY at DESC LIMIT ?").all(Math.max(1, Math.min(500, limit))), []);
+    },
+    /**
+     * What this source did before, for the prompt of its next check-in: the newest recorded outcomes of the same source within `sinceMs` (a
+     * message from a source with a stable reference matches on origin + reference; without one, on origin + chat). A hand-back is not an
+     * outcome about the content and is left out. Box-side only.
+     */
+    recentOutcomes({ origin, sourceRef = null, targetSessionId = null, excludeQueueId = null, sinceMs, limit = 3 }) {
+      if (!origin) return [];
+      return guarded((d) => {
+        const byRef = sourceRef != null && sourceRef !== "";
+        const rows = d
+          .prepare(
+            `SELECT action, summary, at FROM background_item WHERE origin = ? AND ${byRef ? "source_ref = ?" : "target_session_id = ?"} AND action != 'fallback' AND at >= ? AND queue_id != ? ORDER BY at DESC LIMIT ?`,
+          )
+          .all(origin, byRef ? sourceRef : targetSessionId, now() - sinceMs, excludeQueueId ?? "", Math.max(1, Math.min(10, limit)));
+        return rows.map((r) => ({ action: r.action, summary: r.summary ?? null, at: r.at }));
+      }, []);
+    },
+    /** Box-side read behind `box_read background_items`: filtered, newest first. Never wired to a channel the clients can call. */
+    queryItems({ project = null, origin = null, sinceMs = null, query = null, limit = 50 } = {}) {
+      return guarded((d) => {
+        const where = [];
+        const params = [];
+        if (project) (where.push("project_slug = ?"), params.push(project));
+        if (origin) (where.push("origin = ?"), params.push(origin));
+        if (sinceMs != null) (where.push("at >= ?"), params.push(now() - sinceMs));
+        if (query) (where.push("instr(lower(COALESCE(summary, '')), lower(?)) > 0"), params.push(query));
+        return d
+          .prepare(`SELECT * FROM background_item ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY at DESC LIMIT ?`)
+          .all(...params, Math.max(1, Math.min(100, limit)));
+      }, []);
+    },
+    /** Rows whose outcome is recorded but whose triage session has no delete time (a run that crashed between the two). */
+    undeletedDecidedSessions() {
+      return guarded((d) => d.prepare("SELECT * FROM triage_queue WHERE state IN ('done','fallback') AND triage_session_id IS NOT NULL AND session_deleted = 0 AND session_delete_after IS NULL").all().map(queueRowOf), []);
     },
     countItems() {
       return guarded((d) => Number(d.prepare("SELECT COUNT(*) AS n FROM background_item").get()?.n ?? 0), 0);
@@ -441,14 +526,7 @@ export function createBackgroundStore(deps = {}) {
     lastPruneAt: () => lastPruneAt,
 
     close() {
-      if (db) {
-        try {
-          db.close();
-        } catch {
-          /* already closed */
-        }
-        db = null;
-      }
+      closeHandle();
       off = true;
       loggedOff = true;
     },

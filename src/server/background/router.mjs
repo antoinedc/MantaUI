@@ -36,7 +36,7 @@ export function createBackgroundRouter({ store, classifyTarget, topicOfScheduleJ
   async function route({ sessionId, text, model, coalesceKey, origin, sourceRef }) {
     if (!ROUTED_ORIGINS.includes(origin)) return null;
     if (typeof sessionId !== "string" || !sessionId || typeof text !== "string") return null;
-    if (store.isOff()) return null;
+    if (store.isOff() || store.isDegraded?.()) return null;
     let target;
     try {
       target = await classifyTarget(sessionId);

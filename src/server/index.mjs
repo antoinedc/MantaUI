@@ -3186,6 +3186,8 @@ function getBoxRead() {
     usableModels: ({ candidates } = {}) => usableModelsNow({ candidates, configGet: () => local.configGet() }),
     listStopped,
     searchMessages,
+    // background routing's outcomes (phase 4a): box-side only, so Manta can answer "did anything come in about X?"
+    backgroundItems: (f) => backgroundStore.queryItems(f),
     configGet: () => local.configGet(),
   });
   return boxReadInstance;

@@ -1,5 +1,5 @@
 // background/engine.mjs — background-message routing, composed: the router (one decision at the delivery engine's entry), the durable queue
-// and its hidden-session triage runner, the four decision tools, live cards, and the sweep that keeps all of it tidy.
+// and its hidden-session triage runner, the five decision tools, live cards, and the sweep that keeps all of it tidy.
 //
 // Nothing here has a control, a setting or a count. Quiet items are recorded in the store (box side) and shown nowhere: no channel,
 // hint or message part exposes them. See docs/specs/consolidated-work/phase-4a-dev-brief.md.
@@ -46,6 +46,8 @@ export function createBackgroundEngine(deps) {
     topicDone = null,
     readUsage = null,
     isSessionActive = null,
+    runDir = null,
+    ensureDir,
     now = Date.now,
     setTimer = (fn, ms) => setTimeout(fn, ms),
     clearTimer = (h) => clearTimeout(h),
@@ -94,6 +96,8 @@ export function createBackgroundEngine(deps) {
     scheduleJob,
     readUsage,
     isSessionActive,
+    runDir,
+    ...(ensureDir ? { ensureDir } : {}),
     now,
     setTimer,
     clearTimer,
@@ -169,6 +173,8 @@ export function createBackgroundEngine(deps) {
   /** The 60 s sweep: finish what nothing is running, start what waits, end dead cards, delete old triage sessions, prune. Never throws. */
   async function sweep() {
     try {
+      // a read or write that failed (a full disk) paused routing: try again, and the queue is read again with it
+      if (store.isDegraded?.()) store.retry();
       if (!store.ready()) return;
       await runner.recover();
       await endCards();

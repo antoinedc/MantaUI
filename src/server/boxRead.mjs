@@ -15,6 +15,7 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { describeModel } from "../shared/modelGuide.mjs";
+import { sourceLabel } from "./background/liveCard.mjs";
 import {
   controlError,
   toControlError,
@@ -399,6 +400,7 @@ export function registerProjectSessionReadTools(register, ops) {
  * @param {(cwd: string) => Promise<string|null>} [deps.gitBranch]  current branch or null
  * @param {(cwd: string, opts: object) => Promise<string>} [deps.gitLog]
  * @param {(name: string|null) => boolean} [deps.isPlanAgent]  shared planMode isPlanAgent
+ * @param {(f: {project: string|null, origin: string|null, sinceMs: number, query: string|null, limit: number}) => Array<object>} [deps.backgroundItems]  the background-routing store's read (phase 4a)
  * @param {Function} [deps.contextProjects]  the historical-context services (default: boxReadContext.mjs)
  * @param {Function} [deps.contextSearch]
  * @param {Function} [deps.contextAround]
@@ -421,6 +423,7 @@ export function registerBoxReadCoreTools(register, deps = {}) {
     gitBranch = remoteGitBranch,
     gitLog = remoteGitLog,
     isPlanAgent = (name) => name === "plan" || name === "manta-plan",
+    backgroundItems = null,
     contextProjects = defaultContextProjects,
     contextSearch = defaultContextSearch,
     contextAround = defaultContextAround,
@@ -967,6 +970,50 @@ export function registerBoxReadCoreTools(register, deps = {}) {
     if (!path) return obj;
     return String(path).split(".").reduce((acc, key) => (acc && typeof acc === "object" ? acc[key] : undefined), obj);
   }
+
+  // -------------------------------------------------------------------------
+  // Background messages that never reached a chat — background_items
+  // -------------------------------------------------------------------------
+  // A routed background message (a follow-up, a webhook, a plugin job, a message from another session) that ended quiet is shown nowhere; this is
+  // how Manta answers "did anything come in about X?". It reads the box-side store only (src/server/background/store.mjs): no write, no channel.
+  register({
+    name: "background_items",
+    description:
+      "What the background check-ins decided about background messages (follow-ups, webhooks, plugin jobs, messages from other sessions), newest first: " +
+      "when, project, source, what was decided (quiet / card / tell / ask / fallback) and the one-line summary. Quiet ones are shown nowhere else, so use this to answer " +
+      "\"did anything come in about X?\". Read-only.",
+    params: {
+      project: { type: "string", description: "Optional project id (slug)." },
+      origin: { type: "string", description: "Optional source: schedule, webhook, plugin, peer or tracker." },
+      sinceHours: { type: "number", description: "How far back, in hours (default 168, max 720)." },
+      query: { type: "string", description: "Optional text the summary must contain (case-insensitive)." },
+      limit: { type: "number", description: "Most items to return (default 30, max 100)." },
+    },
+    run: async (_ctx, args) => {
+      if (typeof backgroundItems !== "function") return { ok: true, data: { available: false, items: [], note: "Background message routing is not running on this box." } };
+      const sinceHours = clampInt(args?.sinceHours, 168, 1, 720);
+      const limit = clampInt(args?.limit, 30, 1, 100);
+      const text = (v) => (typeof v === "string" && v.trim() ? v.trim() : null);
+      let rows;
+      try {
+        rows = await backgroundItems({ project: text(args?.project), origin: text(args?.origin), sinceMs: sinceHours * 3_600_000, query: text(args?.query), limit });
+      } catch (e) {
+        return { ok: false, error: `background items read failed: ${e?.message ?? e}` };
+      }
+      const items = (Array.isArray(rows) ? rows : []).map((r) => ({
+        at: new Date(r.at).toISOString(),
+        project: r.project_slug,
+        origin: r.origin,
+        source: sourceLabel(r.origin),
+        action: r.action,
+        summary: r.summary ?? null,
+        reason: r.reason ?? null,
+        tokens_in: r.tokens_in ?? null,
+        tokens_out: r.tokens_out ?? null,
+      }));
+      return { ok: true, data: { available: true, sinceHours, items } };
+    },
+  });
 
   register({
     name: "get_config",

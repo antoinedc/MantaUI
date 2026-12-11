@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { createBackgroundEngine } from "./engine.mjs";
 import { createBackgroundStore } from "./store.mjs";
 
+const nodeSqlite = await import("node:sqlite");
+
 export function manualClock(start = 1_700_000_000_000) {
   let t = start;
   const timers = new Set();
@@ -32,6 +34,34 @@ export function manualClock(start = 1_700_000_000_000) {
   };
 }
 
+/**
+ * node:sqlite with a switch: while `flaky.failWrites` is true every INSERT / UPDATE / DELETE fails the way a full disk does
+ * (SQLITE_FULL, errcode 13), reads and BEGIN / COMMIT still work.
+ */
+export function flakySqlite() {
+  const real = nodeSqlite;
+  const flaky = { failWrites: false, module: null };
+  class FlakyDb extends real.DatabaseSync {
+    prepare(sql) {
+      const st = super.prepare(sql);
+      if (!/^\s*(INSERT|UPDATE|DELETE)/i.test(sql)) return st;
+      return new Proxy(st, {
+        get(target, prop) {
+          if (prop === "run") {
+            return (...a) => {
+              if (flaky.failWrites) throw Object.assign(new Error("database or disk is full"), { code: "ERR_SQLITE_ERROR", errcode: 13 });
+              return target.run(...a);
+            };
+          }
+          const v = target[prop];
+          return typeof v === "function" ? v.bind(target) : v;
+        },
+      });
+    }
+  }
+  flaky.module = { DatabaseSync: FlakyDb };
+  return flaky;
+}
 export function tempStore(opts = {}) {
   const dir = mkdtempSync(join(tmpdir(), "manta-bg-"));
   const clock = opts.clock ?? manualClock();
@@ -44,9 +74,9 @@ export function tempStore(opts = {}) {
  * `script({ sessionId, text, n, engine })` is the "model": called once per prompt sent to a hidden session (after the send is accepted);
  * it may call `engine.decide(...)` and then ends the turn with `end(sessionId, outcome)`.
  */
-export function harness({ script = async () => {}, target = {}, scheduleJobs = {}, deps = {}, nowStart } = {}) {
+export function harness({ script = async () => {}, target = {}, scheduleJobs = {}, deps = {}, nowStart, store: storeOpts } = {}) {
   const clock = manualClock(nowStart);
-  const t = tempStore({ clock });
+  const t = tempStore({ clock, store: storeOpts });
   const calls = { createSession: [], sendPrompt: [], deleteSession: [], abort: [], fallback: [], synthetic: [], ask: [], hints: [], hold: [], clear: [], cardChanged: [] };
   const prompts = new Map(); // sessionId -> count
   const alive = new Set();
@@ -89,6 +119,7 @@ export function harness({ script = async () => {}, target = {}, scheduleJobs = {
     oc,
     classifyTarget: async (sid) => (typeof targetInfo.routable === "function" ? targetInfo.routable(sid) : targetInfo),
     deliverFallback: async (a) => {
+      if (deps.deliverFallback) await deps.deliverFallback(a);
       calls.fallback.push(a);
       return deps.fallbackResult ?? { delivered: true, queued: false };
     },
@@ -114,6 +145,8 @@ export function harness({ script = async () => {}, target = {}, scheduleJobs = {
     topicDone: deps.topicDone ?? null,
     readUsage: deps.readUsage ?? (async () => ({ input: 1000, output: 50 })),
     isSessionActive: deps.isSessionActive ?? null,
+    runDir: "/run/background-run",
+    ensureDir: (d) => d,
     now: clock.now,
     setTimer: clock.setTimer,
     clearTimer: clock.clearTimer,

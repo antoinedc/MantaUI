@@ -7,7 +7,7 @@
 
 import { applyCheck, cardIdOf, clip, liveCardSynthetic, NOTE_MAX, SUMMARY_MAX, sourceLabel, stableMessageId, STATUS_MAX, topicNoteSynthetic, WATCHED_MAX } from "./liveCard.mjs";
 
-export const OPS = Object.freeze(["quiet", "card", "tell", "ask"]);
+export const OPS = Object.freeze(["quiet", "card", "tell", "ask", "chat"]);
 
 const refuse = (error) => ({ ok: false, error });
 
@@ -23,7 +23,7 @@ export function askPromptText({ text, origin }) {
 /**
  * @param {object} deps
  * @param {ReturnType<import("./store.mjs").createBackgroundStore>} deps.store
- * @param {{ notifyDecided: (queueId: string) => void, noteEffectError: (queueId: string, message: string) => void }} deps.runner
+ * @param {{ notifyDecided: (queueId: string) => void, noteEffectError: (queueId: string, message: string) => void, handBack: (row: object, why: string) => Promise<void> }} deps.runner
  * @param {(sessionId: string, body: object) => Promise<any>} deps.postSynthetic
  * @param {(a: { sessionId: string, text: string, messageId: string, topicId: string|null, sourceRef: string|null }) => Promise<any>} deps.postAsk  one QUEUED prompt into the project chat
  * @param {(targetSessionId: string) => Promise<string>|string} deps.postTarget  the chat the notes go to (the project chat's live session, else the target)
@@ -67,6 +67,12 @@ export function createDecisions({ store, runner, postSynthetic, postAsk, postTar
       const summary = clip(args.summary, SUMMARY_MAX);
       store.recordItem({ queueId: row.id, action: "quiet", summary: summary || null });
       return { ok: true, text: "Recorded: nothing to bring to the founder." };
+    }
+    if (op === "chat") {
+      const why = clip(args.why, 160);
+      if (!why) return refuse("Say in a few words why this belongs to the chat (why).");
+      await runner.handBack(row, why);
+      return { ok: true, text: "The message goes to its chat unchanged." };
     }
     if (op === "tell") {
       const text = clip(args.text, NOTE_MAX);
@@ -124,7 +130,7 @@ export function createDecisions({ store, runner, postSynthetic, postAsk, postTar
   }
 
   /**
-   * @param {"quiet"|"card"|"tell"|"ask"} op
+   * @param {"quiet"|"card"|"tell"|"ask"|"chat"} op
    * @param {string} sessionID  the calling session (never trusted beyond "which queue row is running in it")
    * @param {object} args
    * @returns {Promise<{ ok: true, text: string } | { ok: false, error: string }>}

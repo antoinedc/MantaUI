@@ -153,3 +153,95 @@ test("no sqlite on the runtime: off, never a throw", () => {
   assert.equal(s.isOff(), true);
   assert.equal(s.enqueue(row("q")), false);
 });
+
+test("a write that fails for a reason that may pass pauses routing without switching it off; retry() brings it back", async () => {
+  const { flakySqlite } = await import("./fakes.mjs");
+  const flaky = flakySqlite();
+  const warnings = [];
+  const t = tempStore({ store: { sqliteModule: flaky.module, warn: (...a) => warnings.push(a.join(" ")) } });
+  try {
+    const s = t.store;
+    assert.equal(s.enqueue(row("q1")), true);
+    flaky.failWrites = true;
+    assert.equal(s.enqueue(row("q2")), false);
+    assert.equal(s.isDegraded(), true);
+    assert.equal(s.isOff(), false, "not off for good");
+    assert.equal(s.ready(), false, "but paused: every delivery goes the old way");
+    assert.equal(s.retry(), false, "still failing");
+    assert.equal(s.isDegraded(), true);
+    flaky.failWrites = false;
+    assert.equal(s.retry(), true);
+    assert.equal(s.isDegraded(), false);
+    assert.equal(s.getQueue("q1").id, "q1", "what was written before is there");
+    assert.equal(s.enqueue(row("q2")), true);
+    assert.equal(s.getQueue("q2").id, "q2");
+    assert.equal(warnings.filter((w) => /routing is OFF/.test(w)).length, 0);
+    assert.equal(s.retry(), true, "retrying a store that is fine changes nothing");
+  } finally {
+    t.cleanup();
+  }
+});
+
+test("a store that is off for good stays off: retry() does not reopen a corrupt file", () => {
+  const dir = mkdtempSync(join(tmpdir(), "manta-bg-"));
+  try {
+    mkdirSync(join(dir, "background"), { recursive: true });
+    const path = join(dir, "background", "state.sqlite");
+    writeFileSync(path, "this is not a sqlite database at all, just text ".repeat(50));
+    const s = createBackgroundStore({ path, warn: () => {} });
+    assert.equal(s.isOff(), true);
+    assert.equal(s.retry(), false);
+    assert.equal(s.isOff(), true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("recentOutcomes: same origin + reference (or origin + chat when there is none), newest first, within the window, never a hand-back, never the item itself", () => {
+  const t = tempStore();
+  try {
+    const { store: s, clock } = t;
+    const put = (id, over, action, summary) => {
+      s.enqueue(row(id, over));
+      clock.advance(1000);
+      s.recordItem({ queueId: id, action, summary });
+    };
+    put("a", { sourceRef: "j1" }, "tell", "one");
+    put("b", { sourceRef: "j2" }, "tell", "other job");
+    put("c", { sourceRef: "j1" }, "fallback", null);
+    put("d", { sourceRef: "j1" }, "quiet", "two");
+    put("e", { sourceRef: null, origin: "webhook" }, "quiet", "no ref, chat ses_a");
+    put("f", { sourceRef: null, origin: "webhook", targetSessionId: "ses_b" }, "quiet", "no ref, chat ses_b");
+    const q = { origin: "schedule", sourceRef: "j1", sinceMs: 60_000, limit: 3 };
+    assert.deepEqual(s.recentOutcomes(q).map((o) => o.summary), ["two", "one"]);
+    assert.deepEqual(s.recentOutcomes({ ...q, excludeQueueId: "d" }).map((o) => o.summary), ["one"]);
+    assert.deepEqual(s.recentOutcomes({ origin: "webhook", sourceRef: null, targetSessionId: "ses_a", sinceMs: 60_000 }).map((o) => o.summary), ["no ref, chat ses_a"]);
+    clock.advance(120_000);
+    assert.deepEqual(s.recentOutcomes(q), [], "outside the window");
+  } finally {
+    t.cleanup();
+  }
+});
+
+test("queryItems filters by project, origin, age and a piece of the summary, newest first, at most 100", () => {
+  const t = tempStore();
+  try {
+    const { store: s, clock } = t;
+    const put = (id, over, action, summary) => {
+      s.enqueue(row(id, over));
+      clock.advance(1000);
+      s.recordItem({ queueId: id, action, summary });
+    };
+    put("a", { projectSlug: "p1" }, "quiet", "Rent unchanged");
+    put("b", { projectSlug: "p2", origin: "webhook" }, "tell", "Build failed");
+    put("c", { projectSlug: "p1", origin: "webhook" }, "quiet", "RENT went up");
+    assert.deepEqual(s.queryItems({}).map((r) => r.queue_id), ["c", "b", "a"]);
+    assert.deepEqual(s.queryItems({ project: "p1" }).map((r) => r.queue_id), ["c", "a"]);
+    assert.deepEqual(s.queryItems({ origin: "webhook" }).map((r) => r.queue_id), ["c", "b"]);
+    assert.deepEqual(s.queryItems({ query: "rent" }).map((r) => r.queue_id), ["c", "a"]);
+    assert.deepEqual(s.queryItems({ sinceMs: 500 }).map((r) => r.queue_id), ["c"]);
+    assert.equal(s.queryItems({ limit: 1 }).length, 1);
+  } finally {
+    t.cleanup();
+  }
+});

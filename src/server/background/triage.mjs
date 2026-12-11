@@ -1,15 +1,19 @@
 // background/triage.mjs — the hidden-session reader of one background message, and the durable queue that feeds it.
 //
-// One queue row at a time per project, two box-wide. For each: a fresh hidden session in the project's folder (internal marker, the target
-// chat's agent / model / permission rules with `question` denied) is sent ONE prompt, and exactly one `bg_*` tool call decides the outcome
-// (decisions.mjs). The session is deleted afterwards (kept 24 h when the run ended in a fallback). Any failure of this path falls back to
-// today's delivery into the chat, recorded with the reason; a restart re-queues a run once, then falls back.
+// One queue row at a time per project, two box-wide. For each: a fresh hidden session (internal marker, the target chat's agent / model) in a
+// NEUTRAL folder — so the project's instruction files are not loaded and paid for — with a small read-only tool set (triageRules.mjs, never more
+// than the chat's own rights) is sent ONE prompt, and exactly one `bg_*` tool call decides the outcome (decisions.mjs). The session is deleted
+// afterwards (kept 24 h when the run ended in a fallback). Any failure of this path falls back to today's delivery into the chat, recorded with
+// the reason; a restart re-queues a run once, then falls back. `bg_chat` hands the message back the same way when the check needs something this
+// session can't do.
 
 import { randomUUID } from "node:crypto";
-import { permissionKeyToV2 } from "../../shared/opencodeV2.mjs";
+import { mkdirSync } from "node:fs";
+import { statePath } from "../../shared/paths.mjs";
 import { isPlanAgent } from "../../shared/planMode.mjs";
 import { withInternalMarker } from "../internalSessionMarker.mjs";
 import { clip, stableMessageId } from "./liveCard.mjs";
+import { buildTriageRuleset } from "./triageRules.mjs";
 
 export const MAX_PER_PROJECT = 1;
 export const MAX_BOX = 2;
@@ -18,17 +22,22 @@ export const TRIAGE_TIMEOUT_MS = 10 * 60 * 1000;
 export const DECIDED_GRACE_MS = 20_000;
 export const KEEP_FALLBACK_SESSION_MS = 24 * 60 * 60 * 1000;
 export const BRIEF_MAX_BYTES = 2048;
+export const EARLIER_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+export const EARLIER_MAX = 3;
+export const EARLIER_LINE_MAX = 200;
 const POLL_MS = 15_000;
 
 export const mintTriageSessionId = () => `ses_${randomUUID().replaceAll("-", "")}`;
 
 const TRIAGE_INSTRUCTION = [
   "You are reading a background message for the founder's project. The founder did not write it and is not waiting on you right now.",
-  "If the message asks for a check, do the check. Then decide with exactly ONE tool call. Quiet is the default: the founder is interrupted only for what they need to know or decide.",
-  "- bg_quiet: nothing here needs the founder. A routine run that finished normally, a check that found no change, and a log with nothing failed are all quiet.",
+  "You can read here, nothing more: you cannot start, continue or check tasks, hand work off, merge, schedule anything, run a plugin, message another session or send a notification, and you do not know the earlier conversation of the chat.",
+  "If the message asks for a check you can do with the tools you have, do it. Then decide with exactly ONE tool call. Quiet is the default: the founder is interrupted only for what they need to know or decide.",
+  "- bg_quiet: nothing here needs the founder. A run that finished normally is quiet even when its log mentions details; so is a check that found no change, and a message that adds nothing beyond the earlier outcomes listed below.",
   "- bg_card: progress on a repeating check-in (set news to true only when the status changed since the last check).",
-  "- bg_tell: something the founder would want to know: a finished outcome they asked for, a failure that changes their plans, a reminder they asked for, or a check that cannot run here because a tool is missing or denied (say which, in one sentence).",
+  "- bg_tell: ONLY for a failure or error, a final result of something the founder asked for, a new message from a person (once), or a reminder the founder asked for. For example \"the nightly export failed with an error\" is a tell; \"the nightly export finished, 12 rows\" is quiet. Never tell the founder that something could not be checked here: use bg_chat.",
   "- bg_ask: a decision only the founder can make.",
+  "- bg_chat: hand the message back to its chat unchanged. Use it when the message asks for work that belongs to the chat (start, continue or check tasks, hand off, merge, schedule, run a plugin, message another session, anything that refers to the chat's earlier conversation) or when the check needs a tool you do not have. Do not try it here.",
   "Never paste the raw message; say it in one or two plain sentences. Do not ask the founder anything yourself.",
 ].join("\n");
 
@@ -64,18 +73,36 @@ export function formatBrief(brief) {
   return text;
 }
 
+/** The earlier outcomes of the same source, as plain lines ("action — summary", each at most EARLIER_LINE_MAX characters). */
+export function formatEarlier(outcomes) {
+  if (!Array.isArray(outcomes) || outcomes.length === 0) return "";
+  const lines = outcomes.map((o) => `- ${clip(`${o.action} — ${o.summary || "(no note)"}`, EARLIER_LINE_MAX)}`);
+  return ["Earlier outcomes for this same source (newest first):", ...lines, "If this message adds nothing beyond these, choose bg_quiet."].join("\n");
+}
+
 /** The one prompt a triage session gets. */
-export function buildTriagePrompt({ row, scheduleJob, brief, card }) {
-  const parts = [TRIAGE_INSTRUCTION, "", `Source: ${describeSource({ origin: row.origin, sourceRef: row.sourceRef, scheduleJob })}`, "", "Message:", row.text];
+export function buildTriagePrompt({ row, scheduleJob, brief, card, projectDir = null, earlier = null }) {
+  const parts = [TRIAGE_INSTRUCTION, "", `Source: ${describeSource({ origin: row.origin, sourceRef: row.sourceRef, scheduleJob })}`];
+  if (projectDir) parts.push(`Project folder: ${projectDir} — run any check there (read files by their full path, start commands from that folder).`);
+  parts.push("", "Message:", row.text);
   const b = formatBrief(brief);
   if (b) parts.push("", b);
   if (card && card.endedAt == null) {
     parts.push("", `Live card: watching "${card.watched}". Last status: "${card.status}" (checked ${new Date(card.checkedAt).toISOString()}).`);
   }
+  const e = formatEarlier(earlier);
+  if (e) parts.push("", e);
   return parts.join("\n");
 }
 
-export const REPROMPT_TEXT = "Decide now with one of the four tools: bg_quiet, bg_card, bg_tell or bg_ask.";
+export const REPROMPT_TEXT = "Decide now with one of the five tools: bg_quiet, bg_card, bg_tell, bg_ask or bg_chat.";
+
+/** The folder every check-in runs in: empty on purpose, so no project instruction file is loaded for it. */
+export const defaultRunDir = () => statePath("background", "run");
+const ensureRunDir = (dir) => {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return dir;
+};
 
 /**
  * @param {object} deps
@@ -87,6 +114,8 @@ export const REPROMPT_TEXT = "Decide now with one of the four tools: bg_quiet, b
  * @param {(scheduleJobId: string) => Promise<{cron?:string, recurring?:boolean, disabled?:boolean}|null>|{cron?:string, recurring?:boolean}|null} [deps.scheduleJob]
  * @param {(sessionId: string) => Promise<{input:number, output:number}|null>} [deps.readUsage]
  * @param {(sessionId: string) => Promise<boolean>} [deps.isSessionActive]
+ * @param {string} [deps.runDir]  the neutral folder the hidden sessions run in
+ * @param {(dir: string) => string} [deps.ensureDir]  creates it (0700) and returns it
  */
 export function createTriageRunner({
   store,
@@ -97,6 +126,8 @@ export function createTriageRunner({
   scheduleJob = null,
   readUsage = null,
   isSessionActive = null,
+  runDir = null,
+  ensureDir = ensureRunDir,
   now = Date.now,
   setTimer = (fn, ms) => setTimeout(fn, ms),
   clearTimer = (h) => clearTimeout(h),
@@ -221,14 +252,13 @@ export function createTriageRunner({
     }
   }
 
-  /** Today's delivery, with the reason on record. Delivers first, records after: a crash in between repeats the delivery, never loses it. */
-  async function fallback(row, reason, sessionId = row.triageSessionId) {
+  /**
+   * Today's delivery of the original message, then its outcome on record as a `fallback` with the reason. Delivers first, records after: a
+   * crash in between repeats the delivery, never loses it. Returns false when a decision was recorded meanwhile (nothing was delivered).
+   */
+  async function deliverBack(row, reason, sessionId) {
     store.updateQueue(row.id, { fallbackReason: reason });
-    if (store.hasItem(row.id)) {
-      // a decision was recorded meanwhile: that is the outcome
-      await cleanupSession(row, sessionId);
-      return;
-    }
+    if (store.hasItem(row.id)) return false;
     let res = null;
     try {
       res = await deliverFallback({
@@ -247,9 +277,29 @@ export function createTriageRunner({
     }
     const why = res?.rejected ? `${reason}; the chat's own queue was full` : reason;
     store.recordItem({ queueId: row.id, action: "fallback", reason: clip(why, 300), triageSessionId: sessionId ?? null });
+    return true;
+  }
+
+  /** The run ended without a usable decision, or failed: today's delivery, with the reason; the session is kept 24 h to look at. */
+  async function fallback(row, reason, sessionId = row.triageSessionId) {
+    const delivered = await deliverBack(row, reason, sessionId);
+    if (!delivered) {
+      // a decision was recorded meanwhile: that is the outcome
+      await cleanupSession(row, sessionId);
+      return;
+    }
     await recordUsage(row, sessionId);
     await cleanupSession(row, sessionId, { keepMs: KEEP_FALLBACK_SESSION_MS });
     onSettled(row);
+  }
+
+  /**
+   * `bg_chat`: the check-in handed the message back (it asks for work that belongs to the chat, or needs a tool this session doesn't have).
+   * Same delivery as a fallback, recorded as a hand-back. Called from inside the model's own tool call, so the session is NOT touched here: the
+   * run deletes it once the turn ends.
+   */
+  async function handBack(row, why) {
+    await deliverBack(row, `handed back: ${clip(why, 160) || "needs the chat"}`, row.triageSessionId);
   }
 
   async function run(row) {
@@ -263,12 +313,13 @@ export function createTriageRunner({
       bySession.set(sessionId, row.id);
       store.updateQueue(row.id, { triageSessionId: sessionId });
 
-      const permissions = [...(Array.isArray(target.permissions) ? target.permissions : []), { action: permissionKeyToV2("question"), resource: "*", effect: "deny" }];
+      const permissions = buildTriageRuleset({ origin: row.origin, projectDir: target.directory, chatRules: target.permissions });
+      const folder = ensureDir(runDir ?? defaultRunDir());
       const model = target.model?.providerID && target.model?.id ? { providerID: target.model.providerID, modelID: target.model.id, ...(target.model.variant ? { variant: target.model.variant } : {}) } : undefined;
       const agent = typeof target.agent === "string" && target.agent && !isPlanAgent(target.agent) ? target.agent : undefined;
       await oc.createSession({
         id: sessionId,
-        directory: target.directory,
+        directory: folder,
         title: "Background check-in",
         ...(agent ? { agent } : {}),
         ...(target.model?.providerID && target.model?.id ? { model: { providerID: target.model.providerID, modelID: target.model.id, ...(target.model.variant ? { variant: target.model.variant } : {}) } } : {}),
@@ -286,7 +337,13 @@ export function createTriageRunner({
         }
       }
       const card = row.origin === "schedule" && row.sourceRef ? store.getCardByJob(row.sourceRef) : null;
-      const text = buildTriagePrompt({ row, scheduleJob: job, brief, card });
+      let earlier = [];
+      try {
+        earlier = store.recentOutcomes({ origin: row.origin, sourceRef: row.sourceRef, targetSessionId: row.targetSessionId, excludeQueueId: row.id, sinceMs: EARLIER_WINDOW_MS, limit: EARLIER_MAX });
+      } catch {
+        earlier = []; // memory of earlier outcomes is a help, not a requirement
+      }
+      const text = buildTriagePrompt({ row, scheduleJob: job, brief, card, projectDir: target.directory, earlier });
 
       const send = async (body, purpose) => {
         const waiting = startWait(entry);
@@ -345,7 +402,8 @@ export function createTriageRunner({
         for (const a of active.values()) perProject.set(a.projectSlug, (perProject.get(a.projectSlug) ?? 0) + 1);
         const row = store.listQueue(["queued"]).find((r) => (perProject.get(r.projectSlug) ?? 0) < maxPerProject);
         if (!row) return;
-        store.updateQueue(row.id, { state: "running", attempts: row.attempts + 1 });
+        // a row whose start can't be written is not started: it stays queued for the next pump (the store pauses itself, the sweep retries)
+        if (!store.updateQueue(row.id, { state: "running", attempts: row.attempts + 1 })) return;
         const entry = { projectSlug: row.projectSlug, sessionId: null, waiter: null, timer: null, poll: null, grace: null, effectError: null };
         active.set(row.id, entry);
         const p = run({ ...row, attempts: row.attempts + 1 })
@@ -370,6 +428,10 @@ export function createTriageRunner({
    */
   async function recover() {
     if (!store.ready()) return;
+    // a run that recorded its outcome and then died before it deleted its hidden session: that session is deleted by the next sweep
+    for (const row of store.undeletedDecidedSessions()) {
+      if (!active.has(row.id)) store.updateQueue(row.id, { sessionDeleteAfter: now() });
+    }
     for (const row of store.listQueue(["running"])) {
       if (active.has(row.id)) continue;
       try {
@@ -408,5 +470,5 @@ export function createTriageRunner({
     while (tracked.size > 0) await Promise.allSettled([...tracked]);
   }
 
-  return { pump, recover, sweepSessions, observeRaw, notifyDecided, noteEffectError, ownsSession, idle, activeCount: () => active.size };
+  return { pump, recover, sweepSessions, observeRaw, notifyDecided, noteEffectError, handBack, ownsSession, idle, activeCount: () => active.size };
 }

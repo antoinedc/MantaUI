@@ -1,4 +1,4 @@
-// POST /api/background/<quiet|card|tell|ask>: the four decision tools' HTTP entry. Class 2 (BET-1460): only the plugin's tool registrar calls it and
+// POST /api/background/<quiet|card|tell|ask|chat>: the five decision tools' HTTP entry. Class 2 (BET-1460): only the plugin's tool registrar calls it and
 // relays the message straight to the model. The caller is bound by `sessionID` to the one running triage session (decisions.mjs).
 import { OPS } from "./decisions.mjs";
 

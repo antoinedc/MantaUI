@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildTriagePrompt, formatBrief, BRIEF_MAX_BYTES, KEEP_FALLBACK_SESSION_MS, MAX_ATTEMPTS, REPROMPT_TEXT, TRIAGE_TIMEOUT_MS } from "./triage.mjs";
-import { harness, delivery, settle } from "./fakes.mjs";
+import { buildTriagePrompt, formatBrief, formatEarlier, BRIEF_MAX_BYTES, EARLIER_LINE_MAX, KEEP_FALLBACK_SESSION_MS, MAX_ATTEMPTS, REPROMPT_TEXT, TRIAGE_TIMEOUT_MS } from "./triage.mjs";
+import { buildTriageRuleset } from "./triageRules.mjs";
+import { harness, delivery, flakySqlite, settle } from "./fakes.mjs";
 
 const quiet = (summary = "nothing new") => async ({ sessionId, engine, end }) => {
   await engine.decide("quiet", sessionId, { summary });
@@ -34,7 +35,7 @@ test("a routed message is read by a hidden session; one quiet decision ends it, 
   }
 });
 
-test("the hidden session is internal, carries the triage metadata, the chat's agent / model / folder / rules and denies questions", async () => {
+test("the hidden session is internal, carries the triage metadata, the chat's agent / model, runs in the neutral folder with the read-only tool set", async () => {
   const h = harness({ script: quiet() });
   try {
     await route(h);
@@ -42,11 +43,13 @@ test("the hidden session is internal, carries the triage metadata, the chat's ag
     assert.equal(c.metadata.manta.internal, true);
     assert.deepEqual(Object.keys(c.metadata.manta.triage).sort(), ["origin", "project", "queueId", "sourceRef"]);
     assert.equal(c.metadata.manta.triage.project, "proj");
-    assert.equal(c.directory, "/work/proj");
+    assert.equal(c.directory, "/run/background-run", "the neutral folder, not the project's: its instruction files are not loaded");
     assert.equal(c.agent, "build");
     assert.deepEqual(c.model, { providerID: "anthropic", modelID: "claude-x" });
-    assert.deepEqual(c.permissions[0], { action: "shell", resource: "*", effect: "allow" }, "the chat's own rules come first");
-    assert.deepEqual(c.permissions.at(-1), { action: "question", resource: "*", effect: "deny" }, "and a question is denied last (last match wins)");
+    assert.deepEqual(c.permissions, buildTriageRuleset({ origin: "schedule", projectDir: "/work/proj", chatRules: h.targetInfo.permissions }));
+    assert.deepEqual(c.permissions[0], { action: "*", resource: "*", effect: "deny" });
+    assert.deepEqual(c.permissions.at(-1), { action: "question", resource: "*", effect: "deny" }, "a question is denied last (last match wins)");
+    assert.ok(c.permissions.some((r) => r.action === "external_directory" && r.resource === "/work/proj/**" && r.effect === "allow"));
     assert.match(c.id, /^ses_[0-9a-f]{32}$/);
     const sent = h.calls.sendPrompt[0];
     assert.equal(sent.sessionId, c.id);
@@ -67,7 +70,7 @@ test("a plan-mode chat does not make the reader plan: no agent is forced", async
   }
 });
 
-test("the prompt: the message, the source in plain words, the four choices; the topic brief ≤ 2 KB and the card's status when there are some", async () => {
+test("the prompt: the message, the source in plain words, the five choices; the topic brief ≤ 2 KB and the card's status when there are some", async () => {
   const h = harness({
     script: quiet(),
     scheduleJobs: { job1: { cron: "*/30 * * * *", recurring: true } },
@@ -79,8 +82,9 @@ test("the prompt: the message, the source in plain words, the four choices; the 
     const text = h.calls.sendPrompt[0].text;
     assert.match(text, /Scheduled check-in \(cron \*\/30 \* \* \* \*, repeating\)/);
     assert.match(text, /Check Apartments\.com for new listings/);
-    for (const tool of ["bg_quiet", "bg_card", "bg_tell", "bg_ask"]) assert.match(text, new RegExp(tool));
-    assert.match(text, /a reminder they asked for/);
+    for (const tool of ["bg_quiet", "bg_card", "bg_tell", "bg_ask", "bg_chat"]) assert.match(text, new RegExp(tool));
+    assert.match(text, /a reminder the founder asked for/);
+    assert.match(text, /Project folder: \/work\/proj/);
     assert.match(text, /Topic: Listings topic_7 \(open\)/);
     assert.match(text, /Last status: "3 listings"/);
     assert.match(text, /Never paste the raw message/);
@@ -423,6 +427,217 @@ test("a decided run that never closes its turn is stopped after a 20 s grace, an
     assert.equal(h.calls.deleteSession.length, 1);
     assert.equal(h.store.readItemsForBox()[0].tokens_in, 1000);
     assert.equal(h.calls.fallback.length, 0);
+  } finally {
+    h.cleanup();
+  }
+});
+
+// ---- round 2 of the owner review: cost, tools, hand-back, over-telling, resilience --------------------------------------------------------
+
+test("a webhook's hidden session gets no shell; the other sources do", async () => {
+  const h = harness({ script: quiet() });
+  try {
+    await route(h, { origin: "webhook", sourceRef: "hook1", coalesceKey: "hook:hook1", text: "an event" });
+    await route(h, { origin: "schedule", sourceRef: "job1", coalesceKey: "sched:job1" });
+    const [hook, sched] = h.calls.createSession.map((c) => c.permissions);
+    assert.equal(hook.some((r) => r.action === "shell" && r.effect === "allow"), false);
+    assert.equal(sched.some((r) => r.action === "shell" && r.effect === "allow"), true);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("bg_chat hands the original message back into its chat (as a fallback does), records 'handed back', and the session is deleted", async () => {
+  let out;
+  const h = harness({
+    script: async ({ sessionId, engine, end }) => {
+      out = await engine.decide("chat", sessionId, { why: "it asks to start a task" });
+      end(sessionId);
+    },
+  });
+  try {
+    await route(h, { text: "Relaunch the failed task" });
+    assert.equal(out.ok, true);
+    assert.equal(h.calls.fallback.length, 1);
+    const f = h.calls.fallback[0];
+    assert.deepEqual({ sessionId: f.sessionId, text: f.text, origin: f.origin, sourceRef: f.sourceRef, noRoute: f.noRoute }, { sessionId: "ses_chat", text: "Relaunch the failed task", origin: "schedule", sourceRef: "job1", noRoute: true });
+    const items = h.store.readItemsForBox();
+    assert.equal(items.length, 1);
+    assert.equal(items[0].action, "fallback");
+    assert.equal(items[0].reason, "handed back: it asks to start a task");
+    assert.equal(h.calls.synthetic.length, 0, "nothing was said to the founder on top of the delivery");
+    assert.deepEqual(h.calls.deleteSession.length, 1, "the hidden session is not kept (it was not a failure)");
+    assert.equal(h.calls.abort.length, 1, "and it was stopped only once the turn was over, not from inside its own tool call");
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("bg_chat needs a reason, and a second decision after it is refused", async () => {
+  const results = [];
+  const h = harness({
+    script: async ({ sessionId, engine, end }) => {
+      results.push(await engine.decide("chat", sessionId, { why: "" }));
+      results.push(await engine.decide("chat", sessionId, { why: "needs the chat" }));
+      results.push(await engine.decide("chat", sessionId, { why: "needs the chat" }));
+      results.push(await engine.decide("tell", sessionId, { text: "x" }));
+      end(sessionId);
+    },
+  });
+  try {
+    await route(h);
+    assert.equal(results[0].ok, false);
+    assert.match(results[0].error, /why/);
+    assert.deepEqual(results.slice(1).map((r) => r.ok), [true, false, false]);
+    assert.equal(h.calls.fallback.length, 1, "delivered once");
+    assert.equal(h.store.countItems(), 1);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("a hand-back whose delivery fails records nothing and tells the model; its retry delivers once", async () => {
+  const results = [];
+  let attempts = 0;
+  const h = harness({
+    script: async ({ sessionId, engine, end }) => {
+      results.push(await engine.decide("chat", sessionId, { why: "belongs to the chat" }));
+      assert.equal(h.store.countItems(), 0, "a failed hand-back is not an outcome");
+      results.push(await engine.decide("chat", sessionId, { why: "belongs to the chat" }));
+      end(sessionId);
+    },
+    deps: {
+      deliverFallback: async () => {
+        if (++attempts === 1) throw new Error("the chat's queue is unreachable");
+      },
+    },
+  });
+  try {
+    await route(h);
+    assert.equal(results[0].ok, false);
+    assert.match(results[0].error, /couldn't be carried out/);
+    assert.equal(results[1].ok, true);
+    assert.equal(h.calls.fallback.length, 1);
+    assert.equal(h.store.readItemsForBox()[0].reason, "handed back: belongs to the chat");
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("earlier outcomes of the same source: the last 3 within 7 days, newest first, each ≤ 200 characters; none from another source, none handed back", async () => {
+  const h = harness({ script: quiet("this run adds nothing") });
+  try {
+    const day = 24 * 60 * 60 * 1000;
+    const seed = (id, over, action, summary) => {
+      h.store.enqueue({ id, projectSlug: "proj", targetSessionId: "ses_chat", origin: "schedule", sourceRef: "job1", text: "t", enqueuedAt: h.clock.now(), ...over });
+      h.store.recordItem({ queueId: id, action, summary, reason: action === "fallback" ? "handed back: x" : null });
+    };
+    // oldest first
+    seed("o_old", {}, "tell", "too old to count");
+    h.clock.advance(8 * day);
+    seed("o_1", {}, "tell", "first");
+    h.clock.advance(1000);
+    seed("o_other", { sourceRef: "job2" }, "tell", "a different job");
+    seed("o_back", {}, "fallback", null);
+    h.clock.advance(1000);
+    seed("o_2", {}, "quiet", "second");
+    h.clock.advance(1000);
+    seed("o_3", {}, "card", "x".repeat(400));
+    h.clock.advance(1000);
+    seed("o_4", {}, "quiet", "fourth");
+    await route(h);
+    const text = h.calls.sendPrompt[0].text;
+    const block = text.slice(text.indexOf("Earlier outcomes"));
+    const lines = block.split("\n").filter((l) => l.startsWith("- "));
+    assert.equal(lines.length, 3);
+    assert.match(lines[0], /^- quiet — fourth$/);
+    assert.match(lines[1], /^- card — x+/);
+    assert.ok(lines[1].length - 2 <= EARLIER_LINE_MAX);
+    assert.match(lines[2], /^- quiet — second$/);
+    assert.doesNotMatch(block, /different job|too old|— first|handed back/);
+    assert.match(block, /If this message adds nothing beyond these, choose bg_quiet/);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("with no earlier outcome the prompt has no such block; a source with no reference is matched by chat", async () => {
+  const h = harness({ script: quiet("done") });
+  try {
+    await route(h, { origin: "webhook", sourceRef: undefined, coalesceKey: "hook:a", text: "event one" });
+    assert.doesNotMatch(h.calls.sendPrompt[0].text, /Earlier outcomes/);
+    await route(h, { origin: "webhook", sourceRef: undefined, coalesceKey: "hook:b", text: "event two" });
+    assert.match(h.calls.sendPrompt.at(-1).text, /Earlier outcomes for this same source[^]*- quiet — done/);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("formatEarlier clips each line and says nothing for no outcome", () => {
+  assert.equal(formatEarlier([]), "");
+  assert.ok(formatEarlier([{ action: "tell", summary: "y".repeat(900) }]).split("\n")[1].length <= EARLIER_LINE_MAX + 2);
+});
+
+test("the instruction tells only for failures, final results, a person's new message or a reminder; no 'cannot run here'; hands back what the session can't do", () => {
+  const text = buildTriagePrompt({ row: { origin: "schedule", text: "x" } });
+  assert.doesNotMatch(text, /cannot run here/i);
+  assert.match(text, /bg_tell: ONLY for a failure or error, a final result of something the founder asked for, a new message from a person \(once\), or a reminder the founder asked for/);
+  assert.match(text, /finished normally is quiet even when its log mentions details/);
+  assert.match(text, /bg_chat: hand the message back/);
+});
+
+test("a store write that fails (a full disk) sends the delivery the old way, and the next sweep reads the messages that were queued", async () => {
+  const flaky = flakySqlite();
+  const h = harness({ script: quiet("ok"), store: { sqliteModule: flaky.module } });
+  try {
+    // a message already waiting when the disk fills
+    h.store.enqueue({ id: "bq_wait", projectSlug: "proj", targetSessionId: "ses_chat", origin: "schedule", sourceRef: "job1", text: "waiting", enqueuedAt: h.clock.now() });
+    flaky.failWrites = true;
+    const out = await h.engine.route(delivery({ text: "arrives while the disk is full", coalesceKey: undefined, sourceRef: "job9" }));
+    assert.equal(out, null, "not taken over: the delivery engine sends it the old way");
+    assert.equal(h.store.isDegraded(), true);
+    // routing is paused, but not off for good
+    assert.equal(h.store.isOff(), false);
+    assert.equal(await h.engine.route(delivery({ text: "another" })), null);
+    await h.engine.sweep();
+    assert.equal(h.store.isDegraded(), true, "still failing: still paused");
+    assert.equal(h.calls.sendPrompt.length, 0, "the queued message waits");
+
+    flaky.failWrites = false;
+    await h.engine.sweep();
+    await settle(h);
+    assert.equal(h.store.isDegraded(), false);
+    assert.equal(h.store.getQueue("bq_wait").state, "done", "the queued message was read after the retry");
+    assert.equal(h.store.readItemsForBox()[0].queue_id, "bq_wait");
+    assert.deepEqual(await h.engine.route(delivery({ text: "routing is back" })), { delivered: false, queued: true, routed: true });
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("a damaged store file stays off for good: a sweep never turns it back on", async () => {
+  const h = harness();
+  try {
+    h.store.close();
+    await h.engine.sweep();
+    assert.equal(h.store.ready(), false);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("a run that recorded its outcome and crashed before deleting its hidden session: the next sweep deletes the session", async () => {
+  const h = harness();
+  try {
+    h.store.enqueue({ id: "bq_crash", projectSlug: "proj", targetSessionId: "ses_chat", origin: "schedule", sourceRef: "job1", text: "x", enqueuedAt: h.clock.now() });
+    h.store.updateQueue("bq_crash", { state: "running", attempts: 1, triageSessionId: "ses_leftover" });
+    h.store.recordItem({ queueId: "bq_crash", action: "quiet", summary: "done" });
+    assert.equal(h.store.getQueue("bq_crash").sessionDeleteAfter, null);
+    await h.engine.sweep();
+    assert.deepEqual(h.calls.deleteSession, ["ses_leftover"]);
+    assert.equal(h.store.getQueue("bq_crash").sessionDeleted, true);
+    await h.engine.sweep();
+    assert.deepEqual(h.calls.deleteSession, ["ses_leftover"], "once");
   } finally {
     h.cleanup();
   }

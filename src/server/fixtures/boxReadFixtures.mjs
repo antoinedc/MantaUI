@@ -167,5 +167,5 @@ export const D6_VERBS = [
   "context_search", "context_around", "context_projects", "context_state", "read_transcript", "search_messages",
   "list_sessions", "sessions_list", "sessions_inspect", "sessions_usage", "projects_list", "projects_inspect",
   "session_usage", "get_usage", "usable_models", "usage_stopped", "list_models", "get_config",
-  "git_status", "git_branch", "git_log", "session_plan_mode", "describe_tools",
+  "git_status", "git_branch", "git_log", "session_plan_mode", "background_items", "describe_tools",
 ];
