@@ -56,8 +56,10 @@ const a = (id: string, parent: string, text: string, at: number): OpencodeMessag
   info: { id, sessionID: SES_ENVIE, role: "assistant", parentID: parent, modelID: "claude-opus-4-7", providerID: "anthropic", time: { created: at, completed: at + 8_000 } },
   parts: [{ type: "text", id: `${id}_t`, messageID: id, text }],
 });
+// `background: true` keeps the box-posted outcome out of the turn before it (a turn's "Reflected for …" must not stretch to the day the topic ended);
+// the real box has to do the same for a `topic-outcome` message (see the report's doubts).
 const outcome = (id: string, topicId: string, at: number): OpencodeMessage => ({
-  info: { id, sessionID: SES_ENVIE, role: "assistant", time: { created: at, completed: at } },
+  info: { id, sessionID: SES_ENVIE, role: "assistant", background: true, time: { created: at, completed: at } },
   parts: [{ type: "topic-outcome", id: `${id}_p`, messageID: id, sessionID: SES_ENVIE, topicId }],
 });
 const result = (id: string, jobId: string, text: string, at: number): OpencodeMessage => ({
