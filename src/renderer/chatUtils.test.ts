@@ -2254,6 +2254,10 @@ describe("projectForNavKey", () => {
     expect(projectForNavKey("job:better-ui:4")).toBe("better-ui");
   });
 
+  it("resolves a workspace's row in the Projects list to its session", () => {
+    expect(projectForNavKey("conv:better-ui")).toBe("better-ui");
+  });
+
   it("returns null for pin keys (the caller resolves pins)", () => {
     expect(projectForNavKey("pin:anything")).toBeNull();
   });

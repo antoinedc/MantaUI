@@ -1,0 +1,126 @@
+- complementary:
+  - heading "Workspace" [level=2]
+  - button "Hide sidebar"
+  - button "Search sessions"
+  - tree "Sessions":
+    - button "Open Routines": Routines 1 3
+    - button "Needs you"
+    - button "Fleet"
+    - heading "Agents" [level=3]
+    - button "New agent"
+    - text: opens a chat with Manta to describe it
+    - button "Manta lead"
+    - button "Dev"
+    - button "SEO"
+    - button "Design"
+    - button "Sales"
+    - button "Architect via Manta"
+    - button "New workspace Ctrl+N"
+    - treeitem "envie Close project" [expanded]:
+      - text: ""
+      - button "Close project"
+    - treeitem "Quote addresses on two lines Pin" [selected]:
+      - text: ""
+      - button "Pin"
+    - treeitem "Which map provider do we use? Pin":
+      - text: ""
+      - button "Pin"
+    - treeitem "dev server Pin":
+      - text: ""
+      - button "Pin"
+    - button "New session Ctrl+T"
+    - treeitem "ronda Close project" [expanded]:
+      - text: ""
+      - button "Close project"
+    - treeitem "Tenant reminders weekly digest Pin":
+      - text: ""
+      - button "Pin"
+    - button "New session Ctrl+T"
+    - treeitem "Leasebot Close project" [expanded]:
+      - text: ""
+      - button "Close project"
+    - treeitem "Stripe / rent reconciliation Pin":
+      - text: ""
+      - button "Pin"
+    - treeitem "Late fee rules Pin":
+      - text: ""
+      - button "Pin"
+    - button "New session Ctrl+T"
+    - treeitem "Capo Close project" [expanded]:
+      - text: ""
+      - button "Close project"
+    - treeitem "Fix the intake form Pin":
+      - text: ""
+      - button "Pin"
+    - button "New session Ctrl+T"
+    - treeitem "azcat Close project" [expanded]:
+      - text: ""
+      - button "Close project"
+    - button "New session Ctrl+T"
+    - treeitem "cantina Close project" [expanded]:
+      - text: ""
+      - button "Close project"
+    - treeitem "Audit notes Pin":
+      - text: ""
+      - button "Pin"
+    - button "New session Ctrl+T"
+    - treeitem "chevigne Close project" [expanded]:
+      - text: ""
+      - button "Close project"
+    - treeitem "Orders export Pin":
+      - text: ""
+      - button "Pin"
+    - treeitem "shell Pin":
+      - text: ""
+      - button "Pin"
+    - button "New session Ctrl+T"
+    - treeitem "crypto-otc Close project" [expanded]:
+      - text: ""
+      - button "Close project"
+    - treeitem "Quote desk Pin":
+      - text: ""
+      - button "Pin"
+    - button "New session Ctrl+T"
+    - treeitem "manta Close project" [expanded]:
+      - text: ""
+      - button "Close project"
+    - treeitem "Sidebar redesign Pin":
+      - text: ""
+      - button "Pin"
+    - treeitem "Rename sessions Pin":
+      - text: ""
+      - button "Pin"
+    - button "New session Ctrl+T"
+    - treeitem "misc Close project" [expanded]:
+      - text: ""
+      - button "Close project"
+    - treeitem "Scratch Pin":
+      - text: ""
+      - button "Pin"
+    - button "New session Ctrl+T"
+    - treeitem "plugin-builder Close project" [expanded]:
+      - text: ""
+      - button "Close project"
+    - treeitem "Build the Figma plugin Pin":
+      - text: ""
+      - button "Pin"
+    - button "New session Ctrl+T"
+    - treeitem "projects_ethernal-main Close project" [expanded]:
+      - text: ""
+      - button "Close project"
+    - treeitem "Explorer indexing Pin":
+      - text: ""
+      - button "Pin"
+    - button "New session Ctrl+T"
+    - treeitem "vcto Close project" [expanded]:
+      - text: ""
+      - button "Close project"
+    - button "New session Ctrl+T"
+    - treeitem "bannerman-web-plugins Close project" [expanded]:
+      - text: ""
+      - button "Close project"
+    - treeitem "Plugin audit Pin":
+      - text: ""
+      - button "Pin"
+    - button "New session Ctrl+T"
+  - button "Settings…"

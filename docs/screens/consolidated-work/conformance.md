@@ -4,7 +4,7 @@ Rows: `topics-new`, `-two`, `-back`, `-focus`, `-move`, `-panel`, `-outcome`, `-
 `?demo&desktop&state=topics&variant=<moment>`, fixture `src/renderer/api/demoTopics.ts`). Compared with `npm run visual:compare -- <id>`
 (app left, `mockup-r4.html` right; the compare script follows the capture's colour scheme, `VISUAL_COLOR_SCHEME=dark` for the dark pairing).
 
-Last reviewed: 2026-12-11 (16a7cb0e69). Differences left on purpose or open:
+Last reviewed: 2026-12-11 (10ebfdeabe). Differences left on purpose or open:
 
 ## Deliberate
 
@@ -23,9 +23,15 @@ Last reviewed: 2026-12-11 (16a7cb0e69). Differences left on purpose or open:
 - **The ⋯ sits under the right edge of the user message, not to the left of the bubble.** The mockup puts it left of the bubble. The
   transcript rows are shared memoized components whose bubble width is not known to the layer that draws the ⋯, so the ⋯ is placed in the gap
   below the bubble (hover or focus shows it). Same menu, same choices.
-- **Chip widening has no animation on today's Electron.** The bundled Chromium (126) has no `interpolate-size`, so a chip jumps to its full
-  title on hover and keyboard focus instead of easing; the width, the shrinking of the other chips and the "+N" chip are as drawn. Newer
-  Chromium animates it (reduced motion: never).
+- **Chip row: round 5 (`chips-r5.md` / `chips-r5.html`), not mockup-r4.** The row scrolls (no "+N"), up to two waiting chips are pinned, a widened chip
+  stays wide until the pointer leaves the row, and the row is one tab stop with arrow keys. The bundled Chromium (126) has no `interpolate-size`, so
+  the 200 ms ease is a `width` transition between measured pixel widths (checked in Chrome for Testing 126); under reduced motion a chip never
+  changes width and a label above it shows the whole title. Regenerated for round 5: `topics-focus-visual-linux.png` (the only pixel
+  baseline the round changed: the selected chip's "Replying in" width and the row's scroll); the structure snapshots of all rows read
+  `toolbar "Topics"`. The other `topics-*` pixel baselines still match and were not touched. `topics-outcome` is not re-recorded: its structure
+  snapshot holds dates computed from "now" and fails on `main` too (filed separately). The capture harness sets `animation: none`, which also
+  switches off the scroll-driven edge fades, so the screenshots show a hard cut where the app shows a 24 px fade; the fades are checked by the
+  acceptance probe, not by these images. Compared with `chips-r5.html` (the pairing the compare script draws is still `mockup-r4.html`).
 - **The Move menu is placed by script on today's Electron.** CSS anchor positioning (`position-area`) is declared for browsers that have it; on
   Chromium 126 the menu is placed from the ⋯'s rectangle (same place, same flipping at the viewport edge). The declarative invoker
   (`commandfor`) is not available either, so the ⋯ opens the popover from its click.
@@ -41,3 +47,25 @@ Last reviewed: 2026-12-11 (16a7cb0e69). Differences left on purpose or open:
 - Baselines for the rows were recorded on a throwaway VM with the bundled Chromium; re-record on the maintainer's runner if fonts differ
   (`npm run visual:update`, review the diff).
 - `topics-focus` / `-move` / `-panel` reach their state by clicking real controls; the mockup's moment 3 is used for the pairing.
+
+# Sidebar, phase 3 — conformance notes (live feedback, desktop)
+
+Rows: `workspaces-running`, `-waiting`, `-terminal`, `-transient`, `-manta`, `-mixed`, `-oldbox` (`scripts/visual/screens.mjs`; demo state
+`?demo&desktop&state=workspaces&variant=<moment>`, fixture `src/renderer/api/demoWorkspaces.ts`, this box's real workspace names). The region is the
+sidebar, compared with the mockup's `#sb` (`renderSb` in `mockup-r4.html`): `npm run visual:compare -- workspaces-running` (`VISUAL_COLOR_SCHEME=dark` for
+the dark pairing). `-oldbox` has no mockup on purpose: it is today's sidebar, kept as the baseline the fallback is checked against.
+
+Differences left on purpose:
+
+- **The rest of the real sidebar is drawn around the list.** The mockup's sidebar is Needs you, Fleet, Projects. The app keeps Routines, the Agents
+  section (New agent, Manta and the specialists) and "New workspace" between Fleet and Projects, because the brief keeps those controls; so the "Projects"
+  heading comes below them and the rows sit lower than in the mockup. The Projects list itself (heading, one row per workspace in the box's order,
+  dot + name, the selected one solid with the accent bar) matches.
+- **Terminal windows and the one transient row are drawn under their workspace row, as the app's child rows** (26 px indent, the tree connector); the
+  mockup has none (its workspaces have no terminals and it draws no old chat on screen). `-terminal` and `-transient` have nothing to compare against there.
+- **The dots are the app's.** The mockup draws idle as a faded grey; the app's idle dot is the plain `--tx4` one every other row uses (`SessionDot`).
+  Waiting is red and pulsing, running blue and pulsing, as in the mockup; the state is also said in words (visually hidden) so colour is not the only signal.
+- **The ✕ (close workspace) appears on hover at the right of the row.** The mockup does not draw it; it is the workspace's existing close action,
+  moved from the old group header onto the row with the same confirmation (brief: rename and delete move onto the row).
+- **Manta's row** carries the conversation's dot at its right (the lead tag stays); the mockup has no Agents section.
+

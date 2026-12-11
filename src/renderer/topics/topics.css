@@ -1,27 +1,58 @@
-/* Topics in the project chat (consolidated work, phase 3). Looks follow docs/screens/consolidated-work/mockup-r4.html (the mockup wins);
-   the app's own tokens are the mockup's. Chip widening is `single-line-overflow` method 2 (expand the element): the full title is
-   always in the DOM, so it is also the accessible name; the motion is off under reduced motion. */
+/* Topics in the project chat (consolidated work). Looks and motion follow docs/screens/consolidated-work/chips-r5.html for the chip row
+   (the prototype wins over mockup-r4 there) and mockup-r4.html for everything else; the app's own tokens are the mockup's. The chip row
+   is a scrolling row: pinned Waiting chips, then a scroller with edge fades. A chip's width is a measured pixel value written by
+   useChipRow.ts (the full title is always in the DOM, so it is also the accessible name); the ease is a `width` transition between two
+   measured lengths because the desktop's Chromium 126 has no `interpolate-size`. No motion under reduced motion. */
 
 /* ---- chips above the composer ---- */
 .manta-topic-chips {
+  --fade: 24px;
   display: flex;
   align-items: center;
   gap: 6px;
   margin-bottom: 8px;
   min-height: 28px;
-  flex-wrap: nowrap;
-  /* room for the chip's own focus ring */
-  overflow: clip;
-  overflow-clip-margin: 4px;
 }
+/* up to two Waiting-on-you chips: they never scroll (padding + negative margin leave room for the focus ring) */
+.manta-topic-pinned { display: flex; gap: 6px; flex: none; padding: 4px 0 4px 3px; margin: -4px 0; }
+.manta-topic-scroller {
+  position: relative;
+  display: flex;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
+  /* room for the focus ring inside the clip; the end padding lets the last chip scroll clear of the fade. No scroll snapping: Chromium
+     re-snaps when a snapped chip changes size, which would move the row under the pointer as a chip widens. */
+  padding: 4px var(--fade) 4px 3px;
+  margin: -4px 0;
+  scroll-padding-inline: var(--fade);
+  /* a fade at an edge only where there is more to scroll to (modern-web-guidance `scrollability-affordance-hints`) */
+  --fade-dir: right;
+  mask:
+    linear-gradient(black, black) no-clip subtract,
+    linear-gradient(to var(--fade-dir), black, transparent) 0 0 / var(--fade-start) 100% no-repeat no-clip,
+    linear-gradient(to var(--fade-dir), transparent, black) 100% 0 / var(--fade-end) 100% no-repeat no-clip;
+  animation: manta-topic-reveal-fade-start linear both, manta-topic-hide-fade-end linear both;
+  animation-timeline: scroll(self inline);
+  animation-range: 0 var(--fade), calc(100% - var(--fade)) 100%;
+}
+.manta-topic-scroller::-webkit-scrollbar { display: none; }
+@property --fade-start { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --fade-end { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@keyframes manta-topic-reveal-fade-start { to { --fade-start: var(--fade); } }
+@keyframes manta-topic-hide-fade-end { from { --fade-end: var(--fade); } }
+
 .manta-topic-chip {
-  interpolate-size: allow-keywords;
   display: inline-flex;
   align-items: center;
   gap: 7px;
+  flex: none;
   height: 28px;
-  max-width: 260px;
-  min-width: 96px;
+  overflow: hidden;
   padding: 0 11px 0 10px;
   border-radius: var(--r-full);
   border: 1px solid var(--border);
@@ -29,39 +60,52 @@
   font-size: 12.5px;
   font-weight: 500;
   color: var(--tx2);
-  flex: 0 1 auto;
   box-shadow: var(--shadow-sm);
   cursor: pointer;
+  white-space: nowrap;
 }
-.manta-topic-chip > .l { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.manta-topic-chip > .l { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1 1 auto; }
 .manta-topic-chip:hover { border-color: var(--border-strong); color: var(--tx1); }
-.manta-topic-chip:is(:hover, :focus-visible) { max-width: max-content; flex-shrink: 0; z-index: 1; }
 .manta-topic-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-/* the chips that are not hovered shrink to make room for the one that widens */
-.manta-topic-chips:has(.manta-topic-chip:not(.ovf):is(:hover, :focus-visible)) .manta-topic-chip:not(.ovf):not(:hover):not(:focus-visible) { min-width: 44px; }
 .manta-topic-chip[data-status="waiting"] {
   border-color: color-mix(in srgb, var(--danger) 45%, transparent);
   background: var(--danger-bg);
   color: var(--tx1);
-  flex-shrink: 0;
-  max-width: 220px;
 }
-.manta-topic-chip[data-status="waiting"] > .q { font-weight: 700; color: var(--danger); margin-right: 2px; }
+.manta-topic-chip[data-status="waiting"] > .q { font-weight: 700; color: var(--danger); margin-right: -3px; }
 .manta-topic-chip[aria-pressed="true"] {
   background: var(--accent-solid);
   border-color: transparent;
   color: var(--on-accent);
-  max-width: 300px;
   padding-right: 4px;
-  flex: 0 0 auto;
 }
-.manta-topic-chip[aria-pressed="true"]:is(:hover, :focus-visible) { max-width: max-content; }
-.manta-topic-chip[aria-pressed="true"] > .pre { opacity: 0.8; font-weight: 400; white-space: nowrap; }
+.manta-topic-chip[aria-pressed="true"] > .pre { opacity: 0.8; font-weight: 400; flex: none; }
 .manta-topic-chip > .x { width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; flex: none; }
 .manta-topic-chip:hover > .x { background: rgb(255 255 255 / 0.18); }
-.manta-topic-chip.ovf { color: var(--tx3); padding: 0 10px; flex: none; min-width: 0; }
+/* motion: the width goes between two measured lengths (200 ms out, 160 ms back); off while useChipRow rewrites the widths */
 @media (prefers-reduced-motion: no-preference) {
-  .manta-topic-chip { transition: max-width 0.25s var(--ease-out); }
+  .manta-topic-chip { transition: width 200ms var(--ease-out), border-color 0.12s, color 0.12s; }
+  .manta-topic-chip[data-wide="0"] { transition-duration: 160ms, 0.12s, 0.12s; }
+  .manta-topic-chips[data-measuring] .manta-topic-chip { transition: none; }
+}
+/* reduced motion: chips never change width; a truncated chip's whole title shows in a label above it (a manual popover placed by
+   useChipRow from the chip's rectangle) */
+.manta-topic-chip-label {
+  position: fixed;
+  margin: 0;
+  inset: auto;
+  padding: 5px 9px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: var(--tx1);
+  color: var(--canvas);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.35;
+  max-width: 420px;
+  white-space: normal;
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.2);
+  pointer-events: none;
 }
 
 /* ---- topic dot: the sidebar's own SessionDot (blue ringed + pulse for in progress, red for waiting, plain for open). On the

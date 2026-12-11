@@ -10,7 +10,7 @@ Status: design rules from round 4 (2026-12-10), **not approved scope yet**. Mock
 - **Topic**: one piece of work or one subject inside the project chat. It is the box's existing *request* record (request
   tracking), with a title, a status and the messages that belong to it.
 - **Plain chat**: messages that belong to no topic.
-- **Chip**: a topic's button above the composer. Selecting it shows only that topic and sends your next message there.
+- **Chip**: a topic's button above the composer. Selecting it shows only that topic and sends your next message there. Every active topic has one; the row scrolls sideways, and up to two Waiting-on-you chips stay pinned at its start (round 5, `chips-r5.md`).
 - **Background message**: anything that reaches the project chat without the founder typing it: scheduled follow-ups, results
   of background tasks, plugin completions, webhook deliveries, tracker and forge events, messages from other agent sessions, the
   box's own notices.

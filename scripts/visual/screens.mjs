@@ -1028,6 +1028,28 @@ export const SCREENS = [
     viewport: DESKTOP_VIEWPORT,
     surfacesClosed: topicsSurfaces(3),
   },
+  // ---- The sidebar's Projects list (docs/screens/consolidated-work, live feedback phase 3) ----
+  // Every row boots the `workspaces` demo state; the region is the sidebar, compared with the mockup's `#sb` (`renderSb`). `oldbox` is today's sidebar (no
+  // `conversation` from the box), which the mockup does not draw.
+  ...[
+    ["running", "Projects list — one row per workspace: dots running / waiting / idle, the selected row solid"],
+    ["waiting", "Projects list — three workspaces waiting on you"],
+    ["terminal", "Projects list — a workspace with two terminal windows: ordinary rows under its row"],
+    ["transient", "Projects list — an old chat on screen: the one transient row under its workspace"],
+    ["manta", "Projects list — Manta's row opens the one Manta conversation (no list, no New conversation)"],
+    ["mixed", "Projects list — a workspace the box sent no conversation for keeps today's group"],
+    ["oldbox", "Projects list — an older box: today's sidebar, unchanged"],
+  ].map(([variant, title]) => ({
+    id: `workspaces-${variant}`,
+    title,
+    url: `/app/index.html?demo&desktop&state=workspaces&variant=${variant}`,
+    ready: '[data-screen="session"]',
+    region: '[data-testid="sidebar"]',
+    mockup: variant === "oldbox" ? null : TOPICS_MOCKUP,
+    ...(variant === "oldbox" ? {} : { mockupActions: topicsMockup(3), mockupReady: "#sb .srow", mockupRegion: "#sb" }),
+    viewport: DESKTOP_VIEWPORT,
+    surfacesClosed: TOPICS_SURFACES,
+  })),
   {
     id: "topics-unsupported",
     title: "Project chat — a box without topics: the phase-1 chat, nothing added",

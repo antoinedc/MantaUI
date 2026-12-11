@@ -36,7 +36,7 @@
   - button "Details"
   - button "Open session →"
   - text: "Quote address layout is done: addresses now wrap on two lines in the PDF."
-  - group "Topics":
+  - toolbar "Topics":
     - 'button "Map filters: which provider should power the search?"'
     - button "App Store release for 2.4"
     - button "Quote addresses on two lines" [pressed]

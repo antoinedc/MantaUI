@@ -14,7 +14,17 @@ import { nowMs, useAgeTick } from "./clock";
 import { PaletteShell, useSelectedIntoView } from "./PaletteShell";
 import { InboxPalette } from "./InboxPalette";
 import type { Project, SessionClosePreview, SessionCloseResult, SessionTreeNode, TmuxWindow } from "../shared/types";
-import { buildRailGroups, virtualRowStatus, windowRowStatus, type RailGroup } from "./sessionTree";
+import {
+  buildRailGroups,
+  buildWorkspaceRows,
+  conversationWindowIndex,
+  isConversationOpen,
+  virtualRowStatus,
+  windowRowStatus,
+  workspaceConversation,
+  type RailGroup,
+  type WorkspaceRows,
+} from "./sessionTree";
 import { UPDATE_BOX_NOTE_TEXT } from "./components/UpdateBoxNote";
 import { useBoxCapability } from "./hooks/useBoxCapabilities";
 import {
@@ -39,9 +49,11 @@ import { Modal } from "./Modal";
 import { Button } from "./Button";
 import { IconButton } from "./IconButton";
 import { Pill } from "./Pill";
-import { AgentsSection } from "./AgentsSection";
+import { AgentsSection, type MantaConversationRow } from "./AgentsSection";
 import type { AgentsView } from "./agents/agentsView";
-import { dotFor } from "./rowStatus";
+import { conversationDotFor, dotFor } from "./rowStatus";
+import { WorkspaceRow } from "./WorkspaceRow";
+import { FOCUS_COMPOSER_EVENT } from "./composerFocus";
 import { newConversation, openConversation } from "./agents/conversationActions";
 import { useAgentConversations } from "./agents/useAgentConversations";
 import { useConversationStatus } from "./agents/useConversationStatus";
@@ -61,6 +73,9 @@ const OUTSIDE_TITLE = "Driven from outside Manta (a script or another tool)";
 function virtualNavKey(project: string, node: SessionTreeNode): string {
   return `vrt:${project}:${node.key}`;
 }
+
+// Roving-focus key of a workspace's row in the Projects list (the one with a conversation). `projectForNavKey` reads its project the same way as a group's.
+const conversationNavKey = (project: string): string => `conv:${project}`;
 
 // The roving-focus key of a tree node, or null when it names nothing the rail can show (a window row whose window
 // is not in the project's list).
@@ -298,6 +313,12 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
       }
       target ??= activeProjectName;
       if (target) {
+        // A workspace with one conversation (live feedback, phase 3): ⌘T opens it and puts the cursor in its message box — no new chat is made.
+        const workspace = projects.find((p) => p.tmuxSession === target);
+        if (workspace && workspaceConversation(workspace)) {
+          void openWorkspaceConversation(workspace, true);
+          return;
+        }
         onNewSessionInProject(target);
         setCollapsed((prev) => {
           const next = new Set(prev);
@@ -320,7 +341,7 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
       return next;
     });
 
-  const activateWindow = async (proj: Project, idx: number) => {
+  const activateWindow = async (proj: Project, idx: number): Promise<boolean> => {
     // Preserve this site's existing guard: only tell the box to select the
     // window when the project is ALREADY active (its PTY is mounted). When
     // switching into a different project, setActive alone lands the store
@@ -330,10 +351,12 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
         await storeActivateWindow(proj.tmuxSession, idx);
       } catch (e) {
         showError(e);
+        return false;
       }
     } else {
       setActive(proj.tmuxSession, idx);
     }
+    return true;
   };
 
   // Run the close on the box and show what it reports: the kept-worktree notice and a toast per warning. A
@@ -430,17 +453,30 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
     [pinnedRows],
   );
 
+  // Workspaces the box sent a conversation for are drawn as one row each (the Projects list); the others — an older box, or a workspace with none yet —
+  // are drawn exactly as before. Both keep the box's order.
+  const conversationProjects = useMemo(() => workspaceProjects.filter((p) => workspaceConversation(p) !== null), [workspaceProjects]);
+  const legacyProjects = useMemo(() => workspaceProjects.filter((p) => workspaceConversation(p) === null), [workspaceProjects]);
+
   // Per-project rows, as the box decided them: its session tree when it sent one, else the windows nested by
   // `job.parentWindowIndex` (an older box). Keyed by tmuxSession. Also the nav-key → window-less node lookup.
   // The window open in the main pane keeps its row whatever it is; an empty chat leaves an hour after it was made (the clock ticks the memo).
   const ageTick = useAgeTick();
   const rail = useMemo(() => {
     const groups = new Map<string, RailGroup[]>();
+    const workspaces = new Map<string, WorkspaceRows>();
     const virtualTargets = new Map<string, { project: Project; node: SessionTreeNode }>();
     const now = nowMs();
     for (const p of projects) {
       const openWindowIndex = rowsSelectable && p.tmuxSession === activeProjectName ? activeWindowByProject[p.tmuxSession] : null;
-      const gs = buildRailGroups(p, (idx) => pinnedIds.has(windowPinId(p.tmuxSession, idx)), { openWindowIndex, now });
+      const isPinned = (idx: number) => pinnedIds.has(windowPinId(p.tmuxSession, idx));
+      const conv = workspaceConversation(p);
+      if (conv) {
+        // one row for the workspace (its conversation), its terminals, and at most one transient row; nothing else is drawn under it
+        workspaces.set(p.tmuxSession, buildWorkspaceRows(p, conv, isPinned, { openWindowIndex, now }));
+        continue;
+      }
+      const gs = buildRailGroups(p, isPinned, { openWindowIndex, now });
       groups.set(p.tmuxSession, gs);
       for (const g of gs) {
         for (const node of g.root ? [g.root, ...g.kids] : g.kids) {
@@ -448,7 +484,7 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
         }
       }
     }
-    return { groups, virtualTargets };
+    return { groups, workspaces, virtualTargets };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projects, pinnedIds, rowsSelectable, activeProjectName, activeWindowByProject, ageTick]);
 
@@ -456,7 +492,16 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
   const navKeys = useMemo(() => {
     const keys: string[] = [];
     for (const r of pinnedRows) keys.push(`pin:${r.pinId}`);
-    for (const p of workspaceProjects) {
+    // the Projects list (workspaces with a conversation) is drawn first, then the workspaces drawn as they always were
+    for (const p of conversationProjects) {
+      keys.push(conversationNavKey(p.tmuxSession));
+      const rows = rail.workspaces.get(p.tmuxSession);
+      for (const n of [...(rows?.terminals ?? []), ...(rows?.transient ? [rows.transient] : [])]) {
+        const k = nodeNavKey(p, n, false);
+        if (k) keys.push(k);
+      }
+    }
+    for (const p of legacyProjects) {
       keys.push(`group:${p.tmuxSession}`);
       if (collapsed.has(p.tmuxSession)) continue;
       for (const g of rail.groups.get(p.tmuxSession) ?? []) {
@@ -471,15 +516,13 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
       }
     }
     return keys;
-  }, [pinnedRows, workspaceProjects, collapsed, rail]);
+  }, [pinnedRows, conversationProjects, legacyProjects, collapsed, rail]);
 
   // Opening a window-less row: the box makes (or finds) its window, then we select it. One open per row at a time.
   const openingRef = useRef(new Set<string>());
   const [opening, setOpening] = useState<ReadonlySet<string>>(new Set());
-  const openVirtual = async (proj: Project, node: SessionTreeNode) => {
-    const sid = node.sessionId;
-    const id = virtualNavKey(proj.tmuxSession, node);
-    if (!sid || openingRef.current.has(id)) return;
+  const openBySession = async (id: string, sid: string | null | undefined): Promise<boolean> => {
+    if (!sid || openingRef.current.has(id)) return false;
     openingRef.current.add(id);
     setOpening(new Set(openingRef.current));
     try {
@@ -487,7 +530,7 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
       if (!res) throw new Error(OPEN_SESSION_FAILED);
       if (res.ok === false) {
         pushAppToast({ tone: "error", message: res.message });
-        return;
+        return false;
       }
       const find = () => {
         const p = useStore.getState().projects.find((x) => x.tmuxSession === res.project);
@@ -499,13 +542,27 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
         target = find();
       }
       if (!target) throw new Error(OPEN_SESSION_FAILED);
-      await activateWindow(target, res.windowIndex);
+      return await activateWindow(target, res.windowIndex);
     } catch {
       pushAppToast({ tone: "error", message: OPEN_SESSION_FAILED });
+      return false;
     } finally {
       openingRef.current.delete(id);
       setOpening(new Set(openingRef.current));
     }
+  };
+  const openVirtual = async (proj: Project, node: SessionTreeNode) => {
+    await openBySession(virtualNavKey(proj.tmuxSession, node), node.sessionId);
+  };
+
+  // A workspace row's press (contract C4): the conversation's window when the box named one, else the box makes (or finds) it. Both outcomes
+  // are reported — a window opens, or a toast says why not. `focusComposer` (⌘T) also puts the cursor in its message box.
+  const openWorkspaceConversation = async (p: Project, focusComposer = false): Promise<void> => {
+    const c = workspaceConversation(p);
+    if (!c) return;
+    const idx = conversationWindowIndex(p, c);
+    const opened = idx != null ? await activateWindow(p, idx) : await openBySession(conversationNavKey(p.tmuxSession), c.sessionId);
+    if (opened && focusComposer) window.dispatchEvent(new CustomEvent(FOCUS_COMPOSER_EVENT, { detail: { sessionId: c.sessionId } }));
   };
 
   // Reset focus if it falls off the list.
@@ -549,6 +606,11 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
       toggleCollapse(focusedKey.slice("group:".length));
       return;
     }
+    if (focusedKey.startsWith("conv:")) {
+      const w = projects.find((p) => p.tmuxSession === focusedKey.slice("conv:".length));
+      if (w) void openWorkspaceConversation(w);
+      return;
+    }
     const v = rail.virtualTargets.get(focusedKey);
     if (v) {
       void openVirtual(v.project, v.node);
@@ -567,8 +629,8 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
   // screen listening for it (BET-726 review cycle 1 nit).
   const renameFocused = () => {
     if (!focusedKey || focusedKey.startsWith("job:") || focusedKey.startsWith("vrt:")) return;
-    if (focusedKey.startsWith("group:")) {
-      const session = focusedKey.slice("group:".length);
+    if (focusedKey.startsWith("group:") || focusedKey.startsWith("conv:")) {
+      const session = focusedKey.slice(focusedKey.indexOf(":") + 1);
       startRename({ kind: "project", old: session }, session);
       return;
     }
@@ -587,8 +649,8 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
   // for the ContextMenu key either.
   const requestDeleteFocused = () => {
     if (!focusedKey) return;
-    if (focusedKey.startsWith("group:")) {
-      setConfirmDeleteFor({ kind: "project", project: focusedKey.slice("group:".length) });
+    if (focusedKey.startsWith("group:") || focusedKey.startsWith("conv:")) {
+      setConfirmDeleteFor({ kind: "project", project: focusedKey.slice(focusedKey.indexOf(":") + 1) });
       return;
     }
     if (rail.virtualTargets.has(focusedKey)) {
@@ -618,7 +680,10 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
     // bailing out for any button-descendant target leaves the row's own
     // arrow/Enter/F2/Delete handling untouched and lets the button run its
     // own click/keyboard behavior instead of having it hijacked.
-    if ((e.target as HTMLElement).closest("button")) return;
+    // A workspace row IS a native button on the rail's roving tab stop (`data-nav-row`): it takes the arrow / Home / End / F2 / ⌘⌫ keys like any
+    // other row, but Enter and Space are its own click, so they are left to the button.
+    const navRow = (e.target as HTMLElement).closest("[data-nav-row]") !== null;
+    if (!navRow && (e.target as HTMLElement).closest("button")) return;
     switch (e.key) {
       case "ArrowDown":
         e.preventDefault();
@@ -656,6 +721,7 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
       // <button>, so native Space-click doesn't happen for free).
       case "Enter":
       case " ":
+        if (navRow) break;
         e.preventDefault();
         activateFocused();
         break;
@@ -782,8 +848,83 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
   const jobChip = (sessionId: string | null | undefined): string | null =>
     sessionId && isJobRow(jobs, sessionId) ? stepsChip(jobs[sessionId].view) : null;
 
+  // Manta's one conversation (live feedback, phase 3): carried on the agents' workspace entry with `kind: "manta"`. Without it, Manta's row is today's.
+  const agentsWorkspace = projects.find((p) => p.tmuxSession === AGENTS_TMUX_SESSION);
+  const mantaConv = agentsWorkspace ? workspaceConversation(agentsWorkspace) : null;
+  const mantaConversationRow: MantaConversationRow | undefined =
+    agentsWorkspace && mantaConv?.kind === "manta"
+      ? {
+          dot: conversationDotFor(mantaConv.dot),
+          selected: activeProjectName === AGENTS_TMUX_SESSION && rowsSelectable && isConversationOpen(agentsWorkspace, mantaConv, activeWindowByProject[AGENTS_TMUX_SESSION]),
+          opening: opening.has(conversationNavKey(AGENTS_TMUX_SESSION)),
+          onOpen: () => void openWorkspaceConversation(agentsWorkspace),
+        }
+      : undefined;
+
+  const renderRootRow = (p: Project, node: SessionTreeNode) => {
+    const isProjectActive = activeProjectName === p.tmuxSession;
+    const activeWinIdx = activeWindowByProject[p.tmuxSession];
+    if (node.kind === "virtual") {
+      const navKey = virtualNavKey(p.tmuxSession, node);
+      return (
+        <VirtualRow
+          node={node}
+          child={false}
+          lastChild={false}
+          status={virtualRowStatus(node.sessionId ? windowStatusBySession[node.sessionId] : undefined)}
+          halted={isVirtualHalted(node)}
+          opening={opening.has(navKey)}
+          focused={focusedKey === navKey}
+          onOpen={() => void openVirtual(p, node)}
+        />
+      );
+    }
+    const w = node.windowIndex == null ? undefined : p.windows.find((x) => x.index === node.windowIndex);
+    if (!w) return null;
+    return (
+      <WindowRow
+        project={p}
+        window={w}
+        isActive={rowsSelectable && isProjectActive && activeWinIdx === w.index}
+        status={statusFor(p.tmuxSession, w.index)}
+        pinned={pinnedIds.has(windowPinId(p.tmuxSession, w.index))}
+        halted={w.opencodeSessionId ? stoppedConversations.has(w.opencodeSessionId) : false}
+        focused={focusedKey === `win:${p.tmuxSession}:${w.index}`}
+        onActivate={() => activateWindow(p, w.index)}
+        onTogglePin={() => void togglePin(windowPinId(p.tmuxSession, w.index))}
+        onClose={() =>
+          setConfirmDeleteFor({
+            kind: "session",
+            project: p.tmuxSession,
+            index: w.index,
+            name: w.name,
+          })
+        }
+        onRename={() =>
+          startRename(
+            {
+              kind: "window",
+              project: p.tmuxSession,
+              index: w.index,
+              old: w.name,
+            },
+            w.name,
+          )
+        }
+        renameTarget={renameTarget}
+        renameValue={renameValue}
+        setRenameValue={setRenameValue}
+        commitRename={commitRename}
+        cancelRename={() => setRenameTarget(null)}
+        title={rowTitle(w)}
+        chip={jobChip(w.opencodeSessionId)}
+      />
+    );
+  };
+
   return (
     <aside
+      data-testid="sidebar"
       className="w-64 shrink-0 border-r border-border bg-bg-elev flex flex-col transition-[margin] duration-[var(--motion-slow)] ease-[var(--ease-out)]"
       style={{ marginLeft: hidden ? -SIDEBAR_WIDTH_PX : 0 }}
       aria-hidden={hidden || undefined}
@@ -892,6 +1033,8 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
           needs={needsBadge}
           fleetCount={fleetCount}
           onOpenView={onOpenAgents}
+          // the box sent Manta's one conversation: its row opens it (no list, no "New conversation")
+          mantaConversation={mantaConversationRow}
           // an older box can't list conversations: Manta's row opens its profile, as every agent row does
           conversations={
             conversationsRead.unsupported
@@ -991,7 +1134,54 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
           </div>
         )}
 
-        {workspaceProjects.map((p) => {
+        {conversationProjects.length > 0 && (
+          <div data-testid="projects-list">
+            <h3 className="m-0 px-1 pb-1 pt-3 text-micro font-semibold uppercase tracking-wider text-text-quiet">Projects</h3>
+            {conversationProjects.map((p) => {
+              const conv = workspaceConversation(p)!;
+              const rows = rail.workspaces.get(p.tmuxSession);
+              const isActiveWorkspace = rowsSelectable && activeProjectName === p.tmuxSession;
+              const dot = conversationDotFor(conv.dot);
+              const navKey = conversationNavKey(p.tmuxSession);
+              const isRenaming = renameTarget?.kind === "project" && renameTarget.old === p.tmuxSession;
+              // A project-scoped draft (only "New agent" makes one now) stays reachable under the row it will open in.
+              const projectDrafts = drafts.filter((d) => d.mode !== "new-project" && d.mode.projectName === p.tmuxSession);
+              return (
+                <div key={p.tmuxSession} className="mb-1">
+                  <WorkspaceRow
+                    name={p.tmuxSession}
+                    dot={dot.variant}
+                    dotTitle={dot.title}
+                    selected={isActiveWorkspace && isConversationOpen(p, conv, activeWindowByProject[p.tmuxSession])}
+                    focused={focusedKey === navKey}
+                    opening={opening.has(navKey)}
+                    renameInput={
+                      isRenaming ? (
+                        <RenameInput value={renameValue} onChange={setRenameValue} onCommit={commitRename} onCancel={() => setRenameTarget(null)} size="window" />
+                      ) : null
+                    }
+                    onOpen={() => void openWorkspaceConversation(p)}
+                    onRename={() => startRename({ kind: "project", old: p.tmuxSession }, p.tmuxSession)}
+                    onClose={() => setConfirmDeleteFor({ kind: "project", project: p.tmuxSession })}
+                  />
+                  {((rows?.terminals.length ?? 0) > 0 || rows?.transient || projectDrafts.length > 0) && (
+                    <div className="pl-2 space-y-px mt-px">
+                      {rows?.terminals.map((n) => (
+                        <div key={n.key}>{renderRootRow(p, n)}</div>
+                      ))}
+                      {rows?.transient && <div key={rows.transient.key}>{renderRootRow(p, rows.transient)}</div>}
+                      {projectDrafts.map((d) => (
+                        <DraftRow key={d.id} draft={d} isActive={activeDraftId === d.id} onActivate={() => setActiveDraft(d.id)} onDismiss={() => dismissDraft(d.id)} />
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {legacyProjects.map((p) => {
           const isCollapsed = collapsed.has(p.tmuxSession);
           const activeWinIdx = activeWindowByProject[p.tmuxSession];
           const isProjectActive = activeProjectName === p.tmuxSession;
@@ -1048,64 +1238,7 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
               />
             );
           };
-          const renderRoot = (node: SessionTreeNode) => {
-            if (node.kind === "virtual") {
-              const navKey = virtualNavKey(p.tmuxSession, node);
-              return (
-                <VirtualRow
-                  node={node}
-                  child={false}
-                  lastChild={false}
-                  status={virtualRowStatus(node.sessionId ? windowStatusBySession[node.sessionId] : undefined)}
-                  halted={isVirtualHalted(node)}
-                  opening={opening.has(navKey)}
-                  focused={focusedKey === navKey}
-                  onOpen={() => void openVirtual(p, node)}
-                />
-              );
-            }
-            const w = node.windowIndex == null ? undefined : p.windows.find((x) => x.index === node.windowIndex);
-            if (!w) return null;
-            return (
-              <WindowRow
-                project={p}
-                window={w}
-                isActive={rowsSelectable && isProjectActive && activeWinIdx === w.index}
-                status={statusFor(p.tmuxSession, w.index)}
-                pinned={pinnedIds.has(windowPinId(p.tmuxSession, w.index))}
-                halted={w.opencodeSessionId ? stoppedConversations.has(w.opencodeSessionId) : false}
-                focused={focusedKey === `win:${p.tmuxSession}:${w.index}`}
-                onActivate={() => activateWindow(p, w.index)}
-                onTogglePin={() => void togglePin(windowPinId(p.tmuxSession, w.index))}
-                onClose={() =>
-                  setConfirmDeleteFor({
-                    kind: "session",
-                    project: p.tmuxSession,
-                    index: w.index,
-                    name: w.name,
-                  })
-                }
-                onRename={() =>
-                  startRename(
-                    {
-                      kind: "window",
-                      project: p.tmuxSession,
-                      index: w.index,
-                      old: w.name,
-                    },
-                    w.name,
-                  )
-                }
-                renameTarget={renameTarget}
-                renameValue={renameValue}
-                setRenameValue={setRenameValue}
-                commitRename={commitRename}
-                cancelRename={() => setRenameTarget(null)}
-                title={rowTitle(w)}
-                chip={jobChip(w.opencodeSessionId)}
-              />
-            );
-          };
+          const renderRoot = (node: SessionTreeNode) => renderRootRow(p, node);
           return (
             <div key={p.tmuxSession} className="mb-4">
               <GroupHeader

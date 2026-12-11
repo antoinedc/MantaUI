@@ -66,6 +66,9 @@
 // "research"      — Settings → Research sources (docs/screens/research/sources.html): Settings opens on the page, answered by
 //                  demoResearch.ts. `&variant=` picks the mockup's state: migrated (default), renamed, fresh, loading, error,
 //                  unsupported, missing, weboff, limit, savefail.
+// "workspaces"    — the sidebar's Projects list (live feedback, phase 3; docs/screens/consolidated-work/mockup-r4.html `renderSb`): this box's real
+//                  workspaces, one row each, answered by demoWorkspaces.ts. `&variant=` picks the moment: running (default), waiting,
+//                  terminal, transient, manta, oldbox, mixed.
 export const DEMO_STATES = [
   "full",
   "empty",
@@ -84,6 +87,7 @@ export const DEMO_STATES = [
   "agents",
   "research",
   "topics",
+  "workspaces",
 ] as const;
 export type DemoState = (typeof DEMO_STATES)[number];
 

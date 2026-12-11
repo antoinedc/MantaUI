@@ -7,8 +7,8 @@ import type { TopicMembership, TopicSummary, TopicThread, TopicStatus } from "..
 export type SupportedThread = Extract<TopicThread, { supported: true }>;
 export type SupportedMembership = Extract<TopicMembership, { supported: true }>;
 
-/** How many chips sit above the composer; the rest are counted in the "+N" chip. */
-export const MAX_CHIPS = 4;
+/** How many Waiting-on-you chips stay pinned at the start of the chip row (chips-r5.md): the rest scroll with the others. */
+export const MAX_PINNED = 2;
 
 export const isSupportedThread = (t: TopicThread | null | undefined): t is SupportedThread => t?.supported === true;
 export const isSupportedMembership = (m: TopicMembership | null | undefined): m is SupportedMembership => m?.supported === true;
@@ -27,26 +27,27 @@ export function activeTopics(thread: SupportedThread): TopicSummary[] {
 }
 
 export type ChipSet = {
-  /** At most MAX_CHIPS, in the order they are drawn. */
-  chips: TopicSummary[];
-  /** Active topics that have no chip of their own (the "+N" chip's number). */
-  overflow: number;
+  /** Up to MAX_PINNED Waiting-on-you topics: they never scroll. */
+  pinned: TopicSummary[];
+  /** Every other chip, in the order they are drawn in the scrolling part. */
+  rest: TopicSummary[];
 };
 
 /**
- * The chips above the composer. Up to four active topics in status order; the selected topic always has its chip (it is the reply
- * target) — even when it has just been finished — and takes the last slot when it would not have fit. Chips keep their order when one
- * is clicked: the order is a function of the topics, never of the selection.
+ * The chips above the composer (chips-r5.md): EVERY active topic has a chip, in status order. The first MAX_PINNED waiting ones are
+ * pinned at the start; the rest scroll (a third waiting one leads them). The selected topic always has its chip (it is the reply
+ * target) — even when it has just been finished, or is an Older one — added at the end of the scrolling part when it is not already
+ * there. Chips keep their order when one is clicked: the order is a function of the topics, never of the selection.
  */
 export function chipSet(thread: SupportedThread, selectedId: string | null, older?: ReadonlyArray<TopicSummary> | null): ChipSet {
   const active = sortByStatus(activeTopics(thread));
-  let chips = active.slice(0, MAX_CHIPS);
-  if (selectedId && !chips.some((t) => t.id === selectedId)) {
+  const pinned = active.filter((t) => t.status === "waiting").slice(0, MAX_PINNED);
+  const rest = active.filter((t) => !pinned.includes(t));
+  if (selectedId && !active.some((t) => t.id === selectedId)) {
     const sel = selectableTopic(thread, older, selectedId);
-    if (sel) chips = chips.length >= MAX_CHIPS ? [...chips.slice(0, -1), sel] : [...chips, sel];
+    if (sel) rest.push(sel);
   }
-  const shown = new Set(chips.map((t) => t.id));
-  return { chips, overflow: active.filter((t) => !shown.has(t.id)).length };
+  return { pinned, rest };
 }
 
 /**
@@ -63,9 +64,9 @@ export function selectionStillValid(thread: SupportedThread, selectedId: string 
   return selectedId == null || selectableTopic(thread, older, selectedId) != null;
 }
 
-/** The header's "All topics" button: only when something is not shown by the chips — a done or older topic, or more than four active. */
+/** The header's "All topics" button: only for a done or older topic (every active topic has a chip, however many there are). */
 export function showAllTopicsButton(thread: SupportedThread): boolean {
-  return thread.olderCount > 0 || thread.topics.some((t) => t.status === "done" || t.older) || activeTopics(thread).length > MAX_CHIPS;
+  return thread.olderCount > 0 || thread.topics.some((t) => t.status === "done" || t.older);
 }
 
 export type TopicSections = {

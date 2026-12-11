@@ -1,0 +1,57 @@
+- complementary:
+  - heading "Workspace" [level=2]
+  - button "Hide sidebar"
+  - button "Search sessions"
+  - tree "Sessions":
+    - button "Open Routines": Routines 1 3
+    - button "Needs you"
+    - button "Fleet"
+    - heading "Agents" [level=3]
+    - button "New agent"
+    - text: opens a chat with Manta to describe it
+    - button "Manta lead"
+    - button "Dev"
+    - button "SEO"
+    - button "Design"
+    - button "Sales"
+    - button "Architect via Manta"
+    - button "New workspace Ctrl+N"
+    - heading "Projects" [level=3]
+    - button "envie , working"
+    - button "Close envie"
+    - treeitem "dev server Pin":
+      - text: ""
+      - button "Pin"
+    - treeitem "logs Pin":
+      - text: ""
+      - button "Pin"
+    - button "ronda , working"
+    - button "Close ronda"
+    - button "Leasebot , waiting on you"
+    - button "Close Leasebot"
+    - button "Capo , idle"
+    - button "Close Capo"
+    - button "azcat , idle"
+    - button "Close azcat"
+    - button "cantina , idle"
+    - button "Close cantina"
+    - button "chevigne , idle"
+    - button "Close chevigne"
+    - treeitem "shell Pin":
+      - text: ""
+      - button "Pin"
+    - button "crypto-otc , idle"
+    - button "Close crypto-otc"
+    - button "manta , idle"
+    - button "Close manta"
+    - button "misc , idle"
+    - button "Close misc"
+    - button "plugin-builder , idle"
+    - button "Close plugin-builder"
+    - button "projects_ethernal-main , idle"
+    - button "Close projects_ethernal-main"
+    - button "vcto , waiting on you"
+    - button "Close vcto"
+    - button "bannerman-web-plugins , idle"
+    - button "Close bannerman-web-plugins"
+  - button "Settings…"

@@ -338,3 +338,15 @@ The Personal thread (rounds 1-3).
 - History lists, Agent work and Handled quietly: `<details>` (guide `accordion`).
 - Live card updates: one polite live-region announcement per change of status, none for “no change” (guide `accessibility`).
 - Move menu: `popover` + anchor positioning (guide `menu`, round 3).
+
+# Round 5 · chips — a scrolling row, a hover that doesn't move, eased widening (2026-12-11)
+
+Spec `chips-r5.md`, prototype `chips-r5.html` (the prototype wins over `mockup-r4.html` for the chip row only). The founder approved the design and
+all three recommendations:
+
+1. **A widened chip stays wide until the pointer leaves the row** (so the chip you aim for never moves under the pointer).
+2. **Up to two Waiting-on-you chips stay pinned at the start** (a red chip can't scroll out of sight).
+3. **Reduced motion: the whole title shows in a small label above the chip; the chip does not widen.**
+
+Also decided: no "+N" (every active topic has a chip, the row scrolls); the header's All topics button shows only for Done or Older topics;
+arrows, Home and End move between chips (one tab stop).
