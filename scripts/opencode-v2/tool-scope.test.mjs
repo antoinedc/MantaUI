@@ -80,9 +80,9 @@ describe("the table of scoped tools", () => {
     assert.deepEqual(sorted(Object.keys(TOOL_SCOPES)), sorted(TOOL_SCOPE_NAMES));
   });
 
-  test("the Architect's group is its six tools, the lead's is the two it alone can use, an agent's own conversation has agent_start_task", () => {
+  test("the Architect's group is its six tools, the lead's is the two it alone can use plus its four topic tools, an agent's own conversation has agent_start_task", () => {
     assert.deepEqual(sorted(TOOL_SCOPES.architect), ["agent_propose", "agent_read", "agent_trial", "agent_trial_read", "agent_trial_wait", "skills_installed"]);
-    assert.deepEqual(sorted(TOOL_SCOPES.lead), ["agent_change", "agent_handoff"]);
+    assert.deepEqual(sorted(TOOL_SCOPES.lead), ["agent_change", "agent_handoff", "topic_done", "topic_start", "topic_suggest", "topic_title"]);
     assert.deepEqual(TOOL_SCOPES.ownChat, ["agent_start_task"]);
   });
 

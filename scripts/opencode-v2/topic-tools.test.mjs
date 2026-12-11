@@ -1,7 +1,8 @@
 // Consolidated work, phase 3c — the plugin half of Manta's topic tools:
 //   - tools/topics.ts: the four tools' request shape, the optional promotion argument, a refusal / a failed call relayed as text, never thrown;
-//   - lib/lead.ts: the per-reply topic line — asked at the first request of a reply, byte-identical for the rest of it, a failed ask reuses the last
-//     text, an empty answer adds nothing, a chat with no brief is never asked.
+//   - lib/lead.ts: the per-reply topic line — asked at the first request of a reply and put on the message being answered (never in the system
+//     prompt: the system prompt is identical across replies, which keeps the chat's prompt cache), byte-identical for the rest of the reply, a
+//     failed ask reuses the last text, an empty answer adds nothing, a chat with no brief is never asked.
 // Pure — no network, no opencode binary (a fake box answers).
 
 import { after, afterEach, describe, test } from "node:test";
@@ -11,7 +12,7 @@ import { IDENTITY, loadManta, restoreFetchAfterEach } from "./manta-plugin-kit.m
 const TOKEN = "7c6d".repeat(8);
 const { tree, imp } = await loadManta(TOKEN);
 after(() => tree.cleanup());
-const { createLead } = await imp("lib/lead.mjs");
+const { createLead, BOX_NOTE_START, BOX_NOTE_END } = await imp("lib/lead.mjs");
 const { allTools } = await imp("tools/index.mjs");
 
 restoreFetchAfterEach(afterEach);
@@ -130,29 +131,40 @@ function leadWith(routes, extra = {}) {
 }
 const userMsg = (text) => ({ role: "user", content: [{ type: "text", text }] });
 const asstMsg = () => ({ role: "assistant", content: [{ type: "text", text: "ok" }] });
-const ev = (sessionID, messages) => ({ sessionID, system: [IDENTITY], messages });
+const ev = (sessionID, messages) => ({ sessionID, system: [{ ...IDENTITY }], messages: structuredClone(messages) });
 const texts = (system) => system.map((b) => b.text);
 const asks = (box) => box.calls.filter((c) => c.path === TOPICS_PATH);
+/** The note on the message being answered (the newest user message with text): its first part, when it is a box note; null when there is none. */
+const noteOf = (e) => {
+  const first = e.messages.findLast((m) => m.role === "user" && m.content.some((p) => p.type === "text"))?.content?.[0]?.text;
+  return typeof first === "string" && first.startsWith(BOX_NOTE_START) ? first : null;
+};
+const noteFor = (...blocks) => [BOX_NOTE_START, ...blocks, BOX_NOTE_END].join("\n\n");
 
-describe("the topic line rides after the brief, decided once per reply", () => {
-  test("the first request of a reply asks; every later request of the reply carries byte-identical text; the next reply asks again", async () => {
+describe("the topic line rides in the box note on the message being answered, decided once per reply", () => {
+  test("the first request of a reply asks; every later request of the reply carries byte-identical messages; the next reply asks again; the system prompt is the same at both replies", async () => {
     let text = TOPIC;
     const { box, lead } = leadWith({ "GET /api/agents/lead-brief": () => ({ body: { text: LEAD } }), [`GET ${TOPICS_PATH}`]: () => ({ body: { text } }) });
     const first = [userMsg("fix the addresses")];
     const a = ev("ses_p", first);
     await lead.onContext(a);
-    assert.deepEqual(texts(a.system), [IDENTITY.text, LEAD, TOPIC]);
+    assert.deepEqual(texts(a.system), [IDENTITY.text, LEAD], "the topic line is not in the system prompt");
+    assert.equal(noteOf(a), noteFor(TOPIC));
     assert.deepEqual(asks(box).map((c) => c.query), [{ sessionID: "ses_p" }]);
     // a tool step of the same reply, after the topic was started (the box's answer changed meanwhile): not asked, nothing changes
     text = "This message has no topic yet.";
-    const step = ev("ses_p", [...first, { role: "assistant", content: [{ type: "tool-call", id: "t1" }] }, { role: "user", content: [{ type: "tool-result", id: "t1", output: "ok" }] }]);
+    const stepMessages = [...first, { role: "assistant", content: [{ type: "tool-call", id: "t1" }] }, { role: "user", content: [{ type: "tool-result", id: "t1", output: "ok" }] }];
+    const step = ev("ses_p", stepMessages);
     await lead.onContext(step);
-    assert.deepEqual(texts(step.system), texts(a.system), "byte-identical system text within the reply");
+    assert.equal(JSON.stringify(step.messages.slice(0, 1)), JSON.stringify(a.messages), "byte-identical messages up to and including the answered one");
+    assert.equal(JSON.stringify(step.system), JSON.stringify(a.system));
     assert.equal(asks(box).length, 1);
-    // the next reply asks afresh
+    // the next reply asks afresh: its own note, the earlier user message without one, the same system prompt
     const second = ev("ses_p", [...first, asstMsg(), userMsg("and the quotes?")]);
     await lead.onContext(second);
-    assert.deepEqual(texts(second.system), [IDENTITY.text, LEAD, "This message has no topic yet."]);
+    assert.equal(noteOf(second), noteFor("This message has no topic yet."));
+    assert.deepEqual(second.messages[0], first[0], "nothing is left on the earlier message");
+    assert.equal(JSON.stringify(second.system), JSON.stringify(a.system), "the system prompt of a project chat is identical across two replies");
     assert.equal(asks(box).length, 2);
   });
 
@@ -160,16 +172,19 @@ describe("the topic line rides after the brief, decided once per reply", () => {
     const empty = leadWith({ "GET /api/agents/lead-brief": () => ({ body: { text: LEAD } }), [`GET ${TOPICS_PATH}`]: () => ({ body: { text: "" } }) });
     const e1 = ev("ses_e", [userMsg("what map provider?")]);
     await empty.lead.onContext(e1);
-    assert.deepEqual(texts(e1.system), [IDENTITY.text, LEAD], "outside a project chat the box says nothing and nothing is added");
+    assert.deepEqual(texts(e1.system), [IDENTITY.text, LEAD]);
+    assert.equal(noteOf(e1), null, "outside a project chat the box says nothing and nothing is added");
+    assert.deepEqual(e1.messages, [userMsg("what map provider?")]);
     const unled = leadWith({ "GET /api/agents/lead-brief": () => ({ body: { text: "" } }), [`GET ${TOPICS_PATH}`]: () => ({ body: { text: TOPIC } }) });
     const e2 = ev("ses_n", [userMsg("hi")]);
     await unled.lead.onContext(e2);
     assert.deepEqual(texts(e2.system), [IDENTITY.text]);
+    assert.equal(noteOf(e2), null);
     assert.equal(asks(unled.box).length, 0);
     const bare = leadWith({ "GET /api/agents/lead-brief": () => ({ body: { text: LEAD } }), [`GET ${TOPICS_PATH}`]: () => ({ body: { text: TOPIC } }) }, { topics: false });
     const e3 = ev("ses_b", [userMsg("hi")]);
     await bare.lead.onContext(e3);
-    assert.deepEqual(texts(e3.system), [IDENTITY.text, LEAD]);
+    assert.equal(noteOf(e3), null);
     assert.equal(asks(bare.box).length, 0);
   });
 
@@ -179,22 +194,23 @@ describe("the topic line rides after the brief, decided once per reply", () => {
     const first = [userMsg("one")];
     await lead.onContext(ev("ses_f", first));
     up = false;
-    const second = ev("ses_f", [...first, asstMsg(), userMsg("two")]);
+    const secondRaw = [...first, asstMsg(), userMsg("two")];
+    const second = ev("ses_f", secondRaw);
     await lead.onContext(second);
-    assert.deepEqual(texts(second.system), [IDENTITY.text, LEAD, TOPIC], "the last text, byte-identical");
+    assert.equal(noteOf(second), noteFor(TOPIC), "the last text, byte-identical");
     up = true;
-    const step = ev("ses_f", [...second.messages, { role: "assistant", content: [{ type: "tool-call", id: "t" }] }, { role: "user", content: [{ type: "tool-result", id: "t", output: "ok" }] }]);
+    const step = ev("ses_f", [...secondRaw, { role: "assistant", content: [{ type: "tool-call", id: "t" }] }, { role: "user", content: [{ type: "tool-result", id: "t", output: "ok" }] }]);
     await lead.onContext(step);
-    assert.deepEqual(texts(step.system), texts(second.system), "not changed in the middle of the reply");
+    assert.equal(noteOf(step), noteOf(second), "not changed in the middle of the reply");
     assert.equal(asks(box).length, 2);
     // a chat that never had a text: nothing added
     const cold = leadWith({ "GET /api/agents/lead-brief": () => ({ body: { text: LEAD } }), [`GET ${TOPICS_PATH}`]: () => ({ status: 500, body: {} }) });
     const c = ev("ses_c", [userMsg("hi")]);
     await cold.lead.onContext(c);
-    assert.deepEqual(texts(c.system), [IDENTITY.text, LEAD]);
+    assert.equal(noteOf(c), null);
   });
 
-  test("the topic line follows the running work in the system prompt", async () => {
+  test("the topic line follows the running work inside the same note, and neither is in the system prompt", async () => {
     const WORK = "Work already going in this project.";
     const { lead } = leadWith(
       { "GET /api/agents/lead-brief": () => ({ body: { text: LEAD } }), "GET /api/agents/running-work": () => ({ body: { text: WORK } }), [`GET ${TOPICS_PATH}`]: () => ({ body: { text: TOPIC } }) },
@@ -202,6 +218,7 @@ describe("the topic line rides after the brief, decided once per reply", () => {
     );
     const e = ev("ses_o", [userMsg("hi")]);
     await lead.onContext(e);
-    assert.deepEqual(texts(e.system), [IDENTITY.text, LEAD, WORK, TOPIC]);
+    assert.deepEqual(texts(e.system), [IDENTITY.text, LEAD]);
+    assert.equal(noteOf(e), noteFor(WORK, TOPIC));
   });
 });

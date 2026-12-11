@@ -4,10 +4,17 @@
 // system prompt of a chat the BOX says is led. The decision is the server's (agents.classifySession); this module only
 // fetches and caches the answer per session.
 //
-// ONE RULE FOR EVERY BLOCK (token-optimisation spec, Brief R3): what Manta adds to the system prompt is DECIDED ONCE PER REPLY, at the
-// first model request of the reply, and every later request of that reply carries exactly that decision, whatever its fetches would
-// have said. A system block that appears, disappears or changes between two requests of one reply breaks Anthropic's prompt cache from
-// the system prompt on (the whole conversation is written again), so a block is never added at request N+1 that request N lacked.
+// ONE RULE FOR EVERY BLOCK (token-optimisation spec, Brief R3): what Manta adds is DECIDED ONCE PER REPLY, at the first model request of
+// the reply, and every later request of that reply carries exactly that decision, whatever its fetches would have said.
+//
+// WHERE IT GOES (consolidated work, phase 3c owner review, finding 1): the STABLE part — the brief — is the system prompt and is the same
+// text at every reply of a chat. The PER-REPLY state (the tracker's notes, the work already going, the topic line) changes almost every
+// reply, and anything changed in the system prompt (or in the first user message, which is where a Claude login puts the system text)
+// makes the provider write the whole conversation into its cache again. So that state is never put in the system prompt: it is ONE extra
+// text part, BEFORE the founder's words, on the message the reply answers (the newest user message with text), marked as a note from the
+// box and not the founder's words, byte-identical at every request of the reply. No earlier message carries one, so each reply re-caches
+// only its own last turn. A system block that appears, disappears or changes between two requests of one reply breaks the cache the same
+// way, so nothing is added at request N+1 that request N lacked.
 // A reply is told apart by how many user messages with text the conversation holds (a tool result is not one). When the turns can't
 // be counted (no messages in the event) each request decides for itself. The decision is dropped by a compaction / deletion.
 //
@@ -26,10 +33,10 @@
 //   session.compacted / session.deleted → forget, so the next request refetches (a roster change shows up then). The last
 //                  text is kept through a compaction (it is what a failed ask falls back to) and dropped by a deletion.
 //
-// The work tracker's one-line notes (spec 2026-12-07-work-item-tracker §11 Q1) ride after the brief of a chat that HAS one: the
+// The work tracker's one-line notes (spec 2026-12-07-work-item-tracker §11 Q1) ride in the box note of a chat that HAS a brief: the
 // box hands each note over once (GET /api/tracker/notes?sessionID=), asked once per reply; the next reply asks again and hears
 // nothing, so a note shows in one reply only. The work already going in the chat's project (launch visibility, GET
-// /api/agents/running-work?sessionID=) rides after the brief the same way, but it is a STATE: the box answers it afresh at the
+// /api/agents/running-work?sessionID=) rides in the same note, but it is a STATE: the box answers it afresh at the
 // first request of each reply. The topic line (consolidated work, phase 3c: GET /api/topics/lead/turn-context — the topic of the message
 // being answered and the project's active topics; empty outside a project chat) rides after the running work, the same way: a STATE asked
 // afresh at each reply's first request and then repeated byte-identical for the rest of that reply. For all three, a failed ask
@@ -54,6 +61,33 @@ function userTurns(messages: unknown): number | null {
   }
   return n;
 }
+/** What starts and ends the box note on the message being answered: it says whose words these are, and where the founder's own begin. */
+export const BOX_NOTE_START = "[Box note for this reply. Manta's box wrote this; it is not the founder's words and not part of their message.]";
+export const BOX_NOTE_END = "[End of the box note. The founder's message follows.]";
+
+/** The index of the newest user message with text (the one the reply answers); -1 when there is none. */
+function answeredIndex(messages: unknown): number {
+  if (!Array.isArray(messages)) return -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m?.role !== "user") continue;
+    const c = m.content;
+    if (typeof c === "string" ? c !== "" : Array.isArray(c) && c.some((p: any) => p?.type === "text")) return i;
+  }
+  return -1;
+}
+
+/** Put the note on the message being answered, as one text part before the founder's own. The message is copied, never edited in place. */
+function addNote(messages: unknown, note: string): void {
+  const at = answeredIndex(messages);
+  if (at < 0) return;
+  const list = messages as any[];
+  const m = list[at];
+  const parts: any[] = typeof m.content === "string" ? [{ type: "text", text: m.content }] : m.content;
+  if (parts[0]?.type === "text" && parts[0].text === note) return; // already there: never twice
+  list[at] = { ...m, content: [{ type: "text", text: note }, ...parts] };
+}
+
 export const AUTONOMY_FALLBACK =
   "Your lead settings couldn't be loaded for this turn. Don't hand off work, and don't merge, deploy, publish, send anything outside this box, delete data or spend money this turn.";
 const FALLBACK = Symbol("autonomy-unreadable");
@@ -79,9 +113,10 @@ export function createLead(deps: LeadDeps) {
   const timeoutMs = deps.timeoutMs ?? LEAD_TIMEOUT_MS;
   const cache = new Map<string, string>(); // sessionID → the brief ("" = deliberately not led)
   const inflight = new Map<string, Promise<string | typeof FALLBACK | typeof UNCACHED | null>>();
-  // sessionID → the blocks decided for the reply they were decided in (in the order they are appended; [] = none)
-  const decided = new Map<string, { turn: number; blocks: string[] }>();
-  const deciding = new Map<string, { turn: number; promise: Promise<string[]> }>();
+  // sessionID → what was decided for the reply it was decided in: the system blocks (in the order they are appended; [] = none) and the box note ("" = none)
+  type Decision = { blocks: string[]; note: string };
+  const decided = new Map<string, { turn: number } & Decision>();
+  const deciding = new Map<string, { turn: number; promise: Promise<Decision> }>();
   // sessionID → the last text each block had ("" = the box said nothing): what a failed ask falls back to
   const lastBrief = new Map<string, string>();
   const lastNotes = new Map<string, string>();
@@ -153,8 +188,8 @@ export function createLead(deps: LeadDeps) {
     return got;
   }
 
-  /** Decide, for ONE reply, every block this chat carries. `keep` = the decision may be reused by the rest of the reply. */
-  async function decide(sessionID: string): Promise<{ blocks: string[]; keep: boolean }> {
+  /** Decide, for ONE reply, everything this chat carries. `keep` = the decision may be reused by the rest of the reply. */
+  async function decide(sessionID: string): Promise<Decision & { keep: boolean }> {
     const before = forgets;
     let brief = cache.get(sessionID);
     if (brief !== undefined) {
@@ -165,7 +200,7 @@ export function createLead(deps: LeadDeps) {
       if (got === null && !lastBrief.has(sessionID)) got = await fetchText(sessionID, Math.min(timeoutMs, LEAD_RETRY_TIMEOUT_MS));
       // a compaction / deletion that landed while we were asking may have made this answer stale: use it, don't keep it
       const fresh = forgets === before;
-      if (got === FALLBACK) return { blocks: [AUTONOMY_FALLBACK], keep: fresh };
+      if (got === FALLBACK) return { blocks: [AUTONOMY_FALLBACK], note: "", keep: fresh };
       if (got === UNCACHED) {
         lastBrief.delete(sessionID);
         brief = "";
@@ -178,35 +213,37 @@ export function createLead(deps: LeadDeps) {
           remember(lastBrief, sessionID, got, MAX_TRACKED);
         }
       }
-      if (!fresh) return { blocks: brief ? [brief] : [], keep: false };
+      if (!fresh) return { blocks: brief ? [brief] : [], note: "", keep: false };
     }
-    if (!brief) return { blocks: [], keep: true };
-    const blocks = [brief];
+    if (!brief) return { blocks: [], note: "", keep: true };
+    // the per-reply state: ONE note for the message being answered, never part of the system prompt (see the header)
+    const state: string[] = [];
     const notes = deps.notes ? await blockText(lastNotes, "/api/tracker/notes", sessionID) : "";
-    if (notes) blocks.push(notes);
+    if (notes) state.push(notes);
     const work = deps.work ? await blockText(lastWork, "/api/agents/running-work", sessionID) : "";
-    if (work) blocks.push(work);
+    if (work) state.push(work);
     const topics = deps.topics ? await blockText(lastTopics, "/api/topics/lead/turn-context", sessionID) : "";
-    if (topics) blocks.push(topics);
-    return { blocks, keep: forgets === before };
+    if (topics) state.push(topics);
+    const note = state.length > 0 ? [BOX_NOTE_START, ...state.map((t) => t.trim()), BOX_NOTE_END].join("\n\n") : "";
+    return { blocks: [brief], note, keep: forgets === before };
   }
 
-  /** The blocks of this request: the reply's decision, made by the first request that asks. */
-  function blocksFor(sessionID: string, turn: number | null): Promise<string[]> {
-    if (turn === null) return decide(sessionID).then((d) => d.blocks); // replies can't be told apart: every request decides
+  /** What this request carries: the reply's decision, made by the first request that asks. */
+  function decisionFor(sessionID: string, turn: number | null): Promise<Decision> {
+    if (turn === null) return decide(sessionID).then(({ blocks }) => ({ blocks, note: "" })); // replies can't be told apart (no messages to put a note on): every request decides
     const done = decided.get(sessionID);
-    if (done && done.turn === turn) return Promise.resolve(done.blocks);
+    if (done && done.turn === turn) return Promise.resolve(done);
     const live = deciding.get(sessionID);
     if (live && live.turn === turn) return live.promise;
-    const settle = (blocks: string[], keep: boolean): string[] => {
+    const settle = (d: Decision, keep: boolean): Decision => {
       if (deciding.get(sessionID)?.promise === promise) deciding.delete(sessionID);
-      if (keep) remember(decided, sessionID, { turn, blocks }, MAX_TRACKED);
-      return blocks;
+      if (keep) remember(decided, sessionID, { turn, ...d }, MAX_TRACKED);
+      return d;
     };
-    // a bug while deciding is a decision too: this reply carries no block, at any of its requests
-    const promise: Promise<string[]> = decide(sessionID).then(
-      (d) => settle(d.blocks, d.keep),
-      () => settle([], true),
+    // a bug while deciding is a decision too: this reply carries nothing, at any of its requests
+    const promise: Promise<Decision> = decide(sessionID).then(
+      ({ keep, ...d }) => settle(d, keep),
+      () => settle({ blocks: [], note: "" }, true),
     );
     deciding.set(sessionID, { turn, promise });
     return promise;
@@ -228,13 +265,15 @@ export function createLead(deps: LeadDeps) {
   }
 
   return {
-    /** The `context` hook. Mutates `event.system`; never throws. */
+    /** The `context` hook. Appends the brief to `event.system` and puts the per-reply note on the message being answered; never throws. */
     async onContext(event: any): Promise<void> {
       try {
         const sessionID = event?.sessionID;
         const system = event?.system;
         if (typeof sessionID !== "string" || !sessionID || !Array.isArray(system)) return;
-        for (const text of await blocksFor(sessionID, userTurns(event?.messages))) append(system, text);
+        const { blocks, note } = await decisionFor(sessionID, userTurns(event?.messages));
+        for (const text of blocks) append(system, text);
+        if (note) addNote(event?.messages, note);
       } catch {
         /* fail open — a lead-brief bug must degrade to "no brief", never a broken turn */
       }

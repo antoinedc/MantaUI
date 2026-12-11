@@ -3,7 +3,7 @@
 // agentsTopics.test.mjs). Pure: no opencode, no tmux, no store.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createTopicsLeadRoutes, pickEarlierPlainMessages, renderTurnContext, titleProblem, TOPICS_ONLY, TOPICS_UNAVAILABLE, TURN_CONTEXT_END, TURN_CONTEXT_MAX_BYTES } from "./leadRoutes.mjs";
+import { createTopicsLeadRoutes, pickEarlierPlainMessages, renderTurnContext, titleProblem, TOPICS_ONLY, TOPICS_UNAVAILABLE, TURN_CONTEXT_MAX_BYTES } from "./leadRoutes.mjs";
 
 const SES = "ses_chat";
 const TURN = "msg_u5";
@@ -176,16 +176,16 @@ test("turn context: a message with no topic lists the founder's two latest earli
   const r = await f.routes.turnContext(SES);
   assert.match(r.text, /^This message has no topic yet\.\nThe founder's latest earlier messages that are in no topic \(oldest first\):\n- text of msg_u1\n- text of msg_u2/);
   assert.ok(!r.text.includes("text of msg_u3") && !r.text.includes("text of msg_u4"), "msg_u3 was typed by nobody, msg_u4 is in a topic");
-  // a message that has a topic shows no such list; neither does a box that hands over a ready-made text
+  // a message that has a topic shows no such list
   const placed = fixture({ context: { ok: true, current: { id: "t_1", title: "Read menus", status: "open" }, active: [] } });
   assert.ok(!(await placed.routes.turnContext(SES)).text.includes("earlier messages"));
   // the messages can't be read: the line is still given, without them
   const unreadable = createTopicsLeadRoutes({ engine: () => fixture().engine, bind: async () => ({}), listMessages: async (_s, o) => { if (o?.limit === 30) return chat().messages; throw new Error("opencode down"); }, isUserAuthored: () => true, log: { warn: () => {} } });
-  assert.equal((await unreadable.turnContext(SES)).text, `This message has no topic yet.\n${TURN_CONTEXT_END}`);
+  assert.equal((await unreadable.turnContext(SES)).text, `This message has no topic yet.`);
 });
 
 test("turn context text: a message with no topic says so; a topic whose history is in an old conversation carries its outcome and the last 3 exchanges; always ≤ 2 KB", () => {
-  assert.equal(renderTurnContext({ ok: true, current: null, active: [] }), `This message has no topic yet.\n${TURN_CONTEXT_END}`);
+  assert.equal(renderTurnContext({ ok: true, current: null, active: [] }), "This message has no topic yet.");
   const resumed = renderTurnContext({
     ok: true,
     current: { id: "t_3", title: "Read menus", status: "done", openWork: [], waiting: "Pick the mockup", source: { sessionId: "ses_old", title: "Menu reader chat" }, resume: { outcome: "Shipped the reader.", exchanges: ["one", "two", "three", "four"] } },
@@ -197,11 +197,21 @@ test("turn context text: a message with no topic says so; a topic whose history 
   assert.ok(!resumed.includes("- one") && resumed.includes("- two") && resumed.includes("- four"), "the last three exchanges");
   const many = renderTurnContext({ ok: true, current: { id: "t_1", title: "T".repeat(300), status: "open", openWork: Array(30).fill("w".repeat(500)), waiting: "q".repeat(5000), source: { sessionId: "s", title: "x".repeat(900) }, resume: { whereItStood: "y".repeat(9000), exchanges: Array(9).fill("z".repeat(900)) } }, active: Array.from({ length: 200 }, (_, i) => ({ id: `t_${i}`, title: `Topic number ${i}`, status: "open" })) });
   assert.ok(Buffer.byteLength(many) <= TURN_CONTEXT_MAX_BYTES, `${Buffer.byteLength(many)} bytes`);
-  assert.match(many, /… and \d+ more\n/, "a list that doesn't fit says how many were left out");
-  assert.ok(Buffer.byteLength(renderTurnContext({ text: "é".repeat(5000) })) <= TURN_CONTEXT_MAX_BYTES, "a ready-made text is capped too, in bytes");
-  // the note always ends on its closing sentence, never on a list item (the system text can sit right before the founder's message)
-  for (const note of [renderTurnContext({ ok: true, current: null, active: [{ id: "t_1", title: "Pricing", status: "open" }] }), many, resumed, renderTurnContext({ text: "x".repeat(5000) })]) {
-    assert.ok(note.endsWith(`\n${TURN_CONTEXT_END}`), note.slice(-120));
+  assert.match(many, /… and \d+ more$/, "a list that doesn't fit says how many were left out");
+  // §7a: the engine returns facts, never ready-made text; `waiting` is one plain line (a string) and never prints as an object
+  assert.equal(renderTurnContext({ ok: true, text: "x".repeat(50), current: null, active: [] }), "This message has no topic yet.", "a `text` from the engine is not rendered");
+  const waiting = renderTurnContext({ ok: true, current: { id: "t_4", title: "Pricing", status: "waiting", waiting: { kind: "question", text: "Pick one" }, openWork: [] }, active: [] });
+  assert.ok(!waiting.includes("[object Object]") && !waiting.includes("Waiting on the founder"), waiting);
+  assert.match(renderTurnContext({ ok: true, current: { id: "t_4", title: "Pricing", status: "waiting", waiting: "Which plan name do you want?", openWork: [] }, active: [] }), /Waiting on the founder: Which plan name do you want\?\./);
+});
+
+test("§7a: close, rename and suggest carry the BOUND chat's session, and the engine's refusal for another project's topic is relayed", async () => {
+  const mine = new Set(["t_mine"]);
+  const f = fixture({ leadAnswer: (name, a) => (name !== "start" && !mine.has(a.topicId) ? { ok: false, error: "That topic isn't in this chat." } : { ok: true }) });
+  for (const [op, body] of [["suggest", {}], ["done", { conclusion: "Shipped.", kind: "done" }], ["title", { title: "Menu reader" }]]) {
+    assert.deepEqual(await f.routes.handle(op, { ...post, sessionID: "ses_other_project", topicId: "t_theirs", ...body }), { ok: false, error: "That topic isn't in this chat." }, op);
+    assert.equal((await f.routes.handle(op, { ...post, topicId: "t_mine", ...body })).ok, true, op);
   }
-  assert.equal(renderTurnContext({ text: "" }), "", "nothing to say, nothing added");
+  for (const [name, a] of f.calls.lead) assert.equal(a.sessionId, SES, `${name} carries the chat's own session`);
+  assert.equal(f.calls.lead.length, 6);
 });
