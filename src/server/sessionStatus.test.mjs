@@ -1576,6 +1576,35 @@ test("tree: every node carries its role and live; a superseded job record, a rec
   assert.ok(nodes.every((n) => typeof n.live === "boolean"), "live is on every node");
 });
 
+test("tree: a chat the migration turned into a project's topic history is role topicSource (not a root); the project chat's live node is flagged projectChat; a failed read leaves chats", async () => {
+  const projects = [pj("p", [w(0, "projectChat"), w(1, "oldChat"), w(2, "otherChat")])];
+  const h = treeHarness({
+    projects,
+    sessions: { projectChat: { directory: "/work/p" }, oldChat: { directory: "/work/p" }, otherChat: { directory: "/work/p" } },
+    deps: { loadTopicRoles: async () => ({ topicSources: new Set(["oldChat"]), projectChats: new Set(["projectChat"]) }) },
+  });
+  await h.boot();
+  const nodes = flatNodes(h.tree("p"));
+  const by = (key) => nodes.find((n) => n.key === key);
+  assert.equal(by("oldChat").role, "topicSource");
+  assert.equal(by("projectChat").role, "chat");
+  assert.equal(by("projectChat").projectChat, true);
+  assert.equal(by("otherChat").role, "chat");
+  assert.equal("projectChat" in by("otherChat"), false, "sent only when true (an older client ignores it either way)");
+
+  const failing = treeHarness({ projects, sessions: { projectChat: {}, oldChat: {}, otherChat: {} }, deps: { loadTopicRoles: async () => { throw new Error("topic store unreadable"); } } });
+  const warn = console.warn;
+  const warns = [];
+  console.warn = (...a) => warns.push(a.join(" "));
+  try {
+    await failing.boot();
+  } finally {
+    console.warn = warn;
+  }
+  assert.equal(flatNodes(failing.tree("p")).find((n) => n.key === "oldChat").role, "chat");
+  assert.ok(warns.some((m) => m.includes("became topics' history")));
+});
+
 test("tree: live = running, waiting on an answer, a live or paused job, or a result still being delivered; an ended job is not live", async () => {
   const projects = [pj("p", [w(0, "chat"), w(1, "running"), w(2, "asking"), w(3, "paused"), w(4, "pending"), w(5, "ended"), w(6, "idle")])];
   const h = treeHarness({

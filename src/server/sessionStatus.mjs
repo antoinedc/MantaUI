@@ -1149,7 +1149,13 @@ export function createSessionStatus(d) {
         const [runs, homes, roles] = await Promise.all([
           d.loadRoutineRunSessions ? d.loadRoutineRunSessions() : null,
           d.loadAgentHomes ? d.loadAgentHomes() : null,
-          d.loadTopicRoles ? d.loadTopicRoles() : null,
+          d.loadTopicRoles
+            ? d.loadTopicRoles().catch((e) => {
+                // without these a topic's old conversation just stays a row: more rows, never fewer
+                console.warn("[sessions] could not read which chats became topics' history:", e?.message ?? e);
+                return null;
+              })
+            : null,
         ]);
         if (roles?.topicSources && roles?.projectChats) {
           const same = (a, b) => a.size === b.size && [...a].every((x) => b.has(x));

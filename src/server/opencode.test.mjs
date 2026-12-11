@@ -14,6 +14,7 @@ import {
   sendPrompt,
   setPromptOrigins,
   setRequestObserver,
+  setTopicSendHook,
   getAndClearSessionRefusal,
   getSessionAgent,
   getSessionDirectory,
@@ -1028,6 +1029,37 @@ test("the live V2 prompt chokepoint reserves request proof before POST and disti
       assert.equal(facts.at(-1)[1].text, "ordinary ask");
     }
   } finally { setRequestObserver(null); setPromptOrigins(null); }
+});
+
+test("topics: the topic hook records a person's message BEFORE the post, and a failing record for a named topic means nothing is posted", async () => {
+  const order = [];
+  setTopicSendHook(async (f) => { order.push(["record", f]); });
+  try {
+    await withV2({
+      "GET /api/session/ses_a": { data: SESSION() },
+      "POST /api/session/ses_a/prompt": () => { order.push(["post"]); return new Response("{}", { status: 200 }); },
+    }, async () => {
+      await sendPrompt({ sessionId: "ses_a", text: "into a topic", messageID: "msg_t1", origin: "user", delivery: "steer", topicId: "top_1" });
+      await sendPrompt({ sessionId: "ses_a", text: "plain", messageID: "msg_t2", origin: "user", delivery: "steer" });
+      await sendPrompt({ sessionId: "ses_a", text: "background", messageID: "msg_t3", origin: "unknown", delivery: "steer", topicId: "top_1" });
+    });
+    assert.deepEqual(order.map((o) => o[0]), ["record", "post", "record", "post", "post"], "recorded first; a background message is not recorded");
+    assert.deepEqual(order[0][1], { sessionId: "ses_a", messageId: "msg_t1", topicId: "top_1", origin: "user" });
+    assert.equal(order[2][1].topicId, null);
+
+    order.length = 0;
+    setTopicSendHook(async () => { throw new Error("That topic isn't in this chat any more"); });
+    const calls = await withV2({
+      "GET /api/session/ses_a": { data: SESSION() },
+      "POST /api/session/ses_a/prompt": () => { order.push(["post"]); return new Response("{}", { status: 200 }); },
+    }, async () => {
+      await assert.rejects(sendPrompt({ sessionId: "ses_a", text: "x", messageID: "msg_t4", origin: "user", delivery: "steer", topicId: "top_bad" }), /isn't in this chat/);
+      // without a topic the same failure is only bookkeeping: the message still goes
+      await sendPrompt({ sessionId: "ses_a", text: "y", messageID: "msg_t5", origin: "user", delivery: "steer" });
+    });
+    assert.deepEqual(order, [["post"]], "only the message with no topic was posted");
+    assert.equal(only(calls, "POST", "/api/session/ses_a/prompt").length, 1);
+  } finally { setTopicSendHook(null); }
 });
 
 test("sendPrompt records the origin only AFTER opencode accepted the message; the default is unknown", async () => {
