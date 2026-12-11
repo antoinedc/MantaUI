@@ -1,6 +1,6 @@
-// liveStore.mjs — the live tables of the topic store (consolidated work, phase 3a): what the box records once topics are in use. They sit in the
-// SAME file as phase 2's tables and are created with `CREATE TABLE IF NOT EXISTS` on first use, WITHOUT bumping `user_version`: a box rolled back to
-// the phase-2 release opens the file normally and ignores them (decision 2, spec §13). Every write goes through the phase-2 store's one connection
+// liveStore.mjs — the live tables of the topic store (consolidated work, stage 3a): what the box records once topics are in use. They sit in the
+// SAME file as stage 2's tables and are created with `CREATE TABLE IF NOT EXISTS` on first use, WITHOUT bumping `user_version`: a box rolled back to
+// the stage-2 release opens the file normally and ignores them (decision 2, spec §13). Every write goes through the stage-2 store's one connection
 // (`store.write`), is short, and bumps the revision of the thread it touches and schedules one coalesced hint (`onChange`).
 //
 // Nothing here knows about OpenCode, delegate or the clock beyond `now`: the engine decides, this file only keeps facts.
@@ -256,7 +256,7 @@ export function createLiveStore({ store, now = Date.now, onChange = () => {} }) 
       });
     },
 
-    // ---------- holds (phase 4a) ----------
+    // ---------- holds (stage 4a) ----------
     holdsOfTopic: (id) => rd((h) => h.all("SELECT source_ref, kind, text, at FROM topic_hold WHERE topic_id = ? ORDER BY at", id)),
     addHold({ topicId, kind, text, sourceRef, at = now() }) {
       mutate((h) => {

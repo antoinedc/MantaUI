@@ -1,7 +1,7 @@
 // links.mjs — the pull-request links of a topic (consolidated work, spec §3, decided). For each finished piece of work of a topic that has a branch, ask the
 // forge ONCE for the pull requests whose head is that branch (`state=all`) and keep the answer (`topic_link`, source "forge"); ask again at most every ten
 // minutes while the topic is not Done, and once more at Done. A rate-limit answer keeps what is cached. URLs an agent put in its own report are kept
-// apart (source "report") and are never read as "deployed". No forge, no push → no link: nothing is invented.
+// apart (source "report") and are never read as "live". No forge, no push → no link: nothing is invented.
 const REFRESH_MS = 10 * 60_000;
 const PER_SWEEP = 5;
 const URL_RE = /https?:\/\/[^\s<>()"'`\]]+/g;
@@ -16,6 +16,17 @@ export function urlsIn(text) {
     if (!out.includes(u)) out.push(u);
   }
   return out;
+}
+
+/** `promise`, or a rejection after `ms` (the timer never outlives the answer). */
+function within(promise, ms) {
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error("the forge did not answer in time")), ms);
+    promise.then(
+      (v) => (clearTimeout(t), resolve(v)),
+      (e) => (clearTimeout(t), reject(e)),
+    );
+  });
 }
 
 export function createLinks({ core, d }) {
@@ -43,7 +54,7 @@ export function createLinks({ core, d }) {
     for (const h of heads) {
       let r;
       try {
-        r = await Promise.race([d.forgePulls({ cwd: h.cwd, branch: h.branch }), new Promise((_, rej) => setTimeout(() => rej(new Error("the forge did not answer in time")), budgetMs).unref?.())]);
+        r = await within(d.forgePulls({ cwd: h.cwd, branch: h.branch }), budgetMs);
       } catch (e) {
         core.warnOnce(`links:${h.branch}`, "[topics] a pull request couldn't be looked up:", e?.message ?? e);
         rateLimited = true; // an unanswered question keeps what is cached, like a rate limit

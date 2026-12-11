@@ -281,7 +281,7 @@ export function createTopicStore({ path = statePath("topics", "state.sqlite"), n
     },
 
     /**
-     * Phase 3a's accessor: run `fn` on this connection, so the live tables (liveStore.mjs) share the one writer and the one file.
+     * Stage 3a's accessor: run `fn` on this connection, so the live tables (liveStore.mjs) share the one writer and the one file.
      * `write` is one transaction (a throw rolls it back); `read` is not. `fn` gets `{ get, all, run, exec }`.
      */
     read: (fn) => fn({ get, all, run, exec: (sql) => open().exec(sql) }),

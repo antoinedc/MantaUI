@@ -1,5 +1,5 @@
 // apply.mjs — the migration, applied on update (consolidated work, spec §7 and §13). When a plan run has finished, its saved plan is written into the topic
-// tables (phase 2's `store.applyRun`) and the facts the rest of the box reads are derived from it. This makes NO model call and deletes, renames, moves or
+// tables (stage 2's `store.applyRun`) and the facts the rest of the box reads are derived from it. This makes NO model call and deletes, renames, moves or
 // edits nothing outside the topic store: no session, message, window, request, job, routine, schedule or handoff record is touched, and nothing is posted.
 //
 // Decisions (spec §13): the founder's rows win (a membership whose reason is not "migration" is never overwritten); a project chat, once chosen, is never
@@ -88,18 +88,22 @@ export function createApply({ core, d }) {
   function applyLatest() {
     if (busy) return busy;
     busy = (async () => {
+      await null; // the guard is set before this body can finish
       try {
         store.ensure();
         live.ensure();
         const run = runToApply();
         if (!run) return { applied: 0, failed: 0, runId: null };
-        const planned = store.unitsOfRun(run.runId, { state: "planned" }).length;
+        const needed = store.unitsOfRun(run.runId, { state: "planned" }).length > 0 || !live.applied(run.runId);
         let res = { applied: 0, failed: [] };
-        if (planned > 0 || !live.applied(run.runId)) res = store.applyRun(run.runId, { at: core.now() });
-        const touched = derive(run);
+        let touched = new Set();
+        if (needed) {
+          res = store.applyRun(run.runId, { at: core.now() });
+          touched = derive(run);
+        }
         for (const k of followHandoffs()) touched.add(k);
         await materializeLineage(run.runId);
-        live.markApplied(run.runId, core.now());
+        if (needed) live.markApplied(run.runId, core.now());
         if (touched.size) live.touchThreads([...touched]);
         return { applied: res.applied, failed: res.failed.length, runId: run.runId };
       } catch (e) {

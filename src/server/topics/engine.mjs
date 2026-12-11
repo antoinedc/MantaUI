@@ -1,6 +1,6 @@
-// engine.mjs — the live topics engine (consolidated work, phase 3a). Topics are live: the box records which topic each message belongs to, answers the
+// engine.mjs — the live topics engine (consolidated work, stage 3a). Topics are live: the box records which topic each message belongs to, answers the
 // `topics:*` channels, makes a topic when work starts with none (the floor), posts outcome cards, finds PR links, closes quiet topics and applies the
-// migration on update. The interface Manta's tools (3c) and background routing (4a) code against is `phase-3-4-contract.md` §7/§7a.
+// migration on update. The interface Manta's tools (3c) and background routing (4a) code against is `stage-3-4-contract.md` §7/§7a.
 //
 // Facts, not workflow: a topic's status is computed on read (core.mjs); nothing here stores a status word.
 //
@@ -12,7 +12,6 @@ import { createLinks } from "./links.mjs";
 import { createOutcome } from "./outcome.mjs";
 import { createApply } from "./apply.mjs";
 import { createLead } from "./lead.mjs";
-import { isOlder } from "./status.mjs";
 
 export const BAD_TOPIC_SENTENCE = "That topic isn't in this chat any more";
 export const NOT_UNDOABLE_SENTENCE = "This move can't be undone any more";
@@ -80,7 +79,7 @@ export function createTopicsLive(d) {
   function hint(keys) {
     for (const key of keys) {
       if (timers.has(key)) continue;
-      const wait = Math.max(0, (lastHint.get(key) ?? -Infinity) + HINT_EVERY_MS - now());
+      const wait = Math.max(0, (lastHint.get(key) ?? -Infinity) + (d.hintEveryMs ?? HINT_EVERY_MS) - now());
       const t = setTimeout(() => {
         timers.delete(key);
         sendHint(key);
@@ -131,6 +130,21 @@ export function createTopicsLive(d) {
     return value;
   }
 
+  const names = new Map();
+  /** A project's display name (cached for a minute: the registry is read from disk). */
+  async function projectName(slug) {
+    const hit = names.get(slug);
+    if (hit && now() - hit.at < 60_000) return hit.name;
+    let name = null;
+    try {
+      name = (await d.projectName?.(slug)) || null;
+    } catch (e) {
+      core.warnOnce("name", "[topics] a project's name couldn't be read:", e?.message ?? e);
+    }
+    names.set(slug, { at: now(), name });
+    return name;
+  }
+
   /** `topics:thread {sessionId}` */
   async function thread({ sessionId } = {}) {
     const where = core.threadOfSession(sessionId);
@@ -139,7 +153,7 @@ export function createTopicsLive(d) {
     return {
       supported: true,
       revision: base.revision,
-      project: core.projectOf(where.thread),
+      project: { slug: where.thread.project, name: (await projectName(where.thread.project)) || where.thread.project },
       isProjectChat: where.role === "lineage",
       liveSessionId: core.effectiveLive(where.thread),
       topics: base.topics,
@@ -277,7 +291,8 @@ export function createTopicsLive(d) {
   /** Bus events: only job, schedule and status ones can change a topic's facts; everything else returns at once. */
   function noteLiveChange(evt) {
     const kind = evt?.kind;
-    if (kind !== "delegate.updated" && kind !== "schedule.updated" && kind !== "status" && kind !== "stream") return;
+    const askOrRun = kind === "stream" && (evt.sub === "running" || evt.sub === "attention" || evt.sub === "questions" || evt.sub === "permissions");
+    if (kind !== "delegate.updated" && kind !== "schedule.updated" && kind !== "status" && !askOrRun) return;
     if (kind === "delegate.updated" || kind === "schedule.updated") floor.soon();
     if (liveTimer) return;
     liveTimer = setTimeout(() => {
@@ -292,6 +307,7 @@ export function createTopicsLive(d) {
   function sweep() {
     if (sweeping) return sweeping;
     sweeping = (async () => {
+      await null; // the guard is set before this body can finish
       try {
         await apply.applyLatest();
         await floor.sweep();
@@ -379,6 +395,5 @@ export function createTopicsLive(d) {
     checkLive,
     live,
     core,
-    isOlder,
   };
 }
