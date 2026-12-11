@@ -53,17 +53,21 @@ Code: `src/server/topics/` (read its `AGENTS.md` first). Nothing here adds a con
 - Turn / ask attribution (decision 6) is box memory: after a restart it falls back to the newest member message's topic.
 - The release rule stands: no `server-v*` / `mac-v*` tag between the 3a and 3b merges (3a alone collapses migrated conversations out of the sidebar).
 
-## Corpus gate (this box, 2026-12-11 ~01:00 CET; outputs `phase-3a-corpus-*.txt`)
-The phase-2 answer cache folder was empty, so run 2 rebuilt it with the box's Summary model (**51 calls**, 175,193 tokens in / 30,850 out, like phase 2's 51 / 174,845); run 3 then planned and applied
-with **0 calls**, and the apply itself made 0 calls in every run. Same plan as phase 2: 1,228 units, 368 topics, 7 project chats, 0 failures.
+## Corpus gate (this box, 2026-12-11 ~02:15 CET, on top of main with phase 2's round-2 planner; outputs `phase-3a-corpus-*.txt`)
+Run 1 `--no-model --apply` (the deterministic plan): 1,235 units, 240 topics, 7 project chats, 0 failures; **the apply made 0 model calls** and attempted 0 posts. Run 2 with phase 2's kept answer cache
+(`topic-cache-phase2`, 31 files) planned and applied with **0 calls** (48 calls sit behind the cached plans, one conversation that changed since the cache fell back to the deterministic plan): 1,235 units, 307 topics, 0 failures.
+Both applied 1,242 units to the scratch store, 0 failed.
 
-| Case | Expected | Found |
+| Case | Expected | Found (run 2) |
 |---|---|---|
-| Envie | 1 root row (the chat with the most recent person's message) + the open one; every job attached; the live job's topic In progress | 1 row (`envie` 24 → 1; project chat "UI mockups for v1"). 78 topics (36 done, 27 open, 7 waiting, 8 older). Jobs of the plan are linked (59 job links box-wide). **Difference:** nothing is running in Envie right now; the five running jobs on the box belong to the "mantaui" project (see below), so "the live job's topic In progress" is covered by the engine tests, not by this corpus. |
-| Leasebot | 1 root row; apartments.com's scheduled prompts are background; routine runs stay on the Routines page | 1 row (13 → 1: 6 routine runs, 3 topic histories, 3 jobs leave). Project chat = the Stripe chat. 49 topics (4 done, 6 open, 39 older). 419 routine runs box-wide stay with their routines. The apartments.com chat still yields many topics (a phase-2 finding, unchanged: no rule was tuned to one project). |
-| ronda | 1 root row; nothing worse | 1 row (3 → 1). 34 topics (14 open, 1 waiting, 19 older). |
-| Manta's own folder | work with one project leaves; the rest stay; specialists untouched | `manta-agents`: 44 windows → 4 become topic history (role `topicSource`), 20 chats stay rows, 7 specialist conversations untouched. |
-| Whole box | no phase-1 row of a chat outside a project disappears; rows ≤ 33 minus migrated | 87 windows → **15 rows** (phase 1: 33; 18 chats became topic history). Capo (4) and projects_ethernal-main (2) are unchanged. vcto and azcat go to 0 rows: all their chats became history of other projects' topics, so the project chats are rows in those projects' own workspaces. |
+| Envie | 1 root row (the chat with the most recent person's message) + the open one; every job attached; the live job's topic In progress | 1 row (`envie` 26 → 1; project chat "UI mockups for v1"). 72 topics: 35 done, 9 open, 8 waiting, 20 older. The plan's jobs are linked (59 job links box-wide). **Difference:** nothing is running in Envie right now; the five running jobs on the box belong to the "mantaui" project (below), so "the live job's topic In progress" is covered by the engine tests, not by this corpus. |
+| Leasebot | 1 root row; apartments.com's scheduled prompts are background; routine runs stay on the Routines page | 1 row (13 → 1: 6 routine runs, 3 topic histories, 3 jobs leave). Project chat = the Stripe chat. 33 topics (2 open, 2 done, 29 older). 419 routine runs box-wide stay with their routines. |
+| ronda | 1 root row; nothing worse | 1 row (3 → 1). 26 topics (7 open, 1 waiting, 3 done, 15 older). |
+| Manta's own folder | work with one project leaves; the rest stay; specialists untouched | `manta-agents`: 43 windows → 4 become topic history (`topicSource`), 20 chats stay rows, 7 specialist conversations untouched. |
+| Whole box | no phase-1 row of a chat outside a project disappears; rows ≤ 33 minus migrated | 89 windows → **15 rows** (stage 1: 33; 18 chats became topic history). Capo (4) and projects_ethernal-main (2) are unchanged. vcto and azcat go to 0 rows: every chat of theirs became history of another project's topics, whose project chats are rows in their own workspaces. |
 
-Other differences from the plan report: the plan's totals (284 done / 1 in progress / 73 open / 10 waiting) count the 44 topics of the "mantaui" project, which has no project chat (no conversation lives in its own folder), so they have no thread and are not served by `topics:thread`; the engine's
-numbers for the other 324 topics are 264 done (219 of them already Older), 49 open, 11 waiting (one more than the plan: it reads a stopped job as waiting, like the plan's own status function, from the live job records instead of the plan's snapshot).
+Other differences from the plan report: its totals (252 done / 1 in progress / 43 open / 11 waiting) count the 42 topics of the "mantaui" project, which has no project chat (no conversation lives in its own folder), so they have no thread
+and `topics:thread` doesn't serve them; for the other 265 topics the engine reads 189 older (done, outcome already seen), 44 done, 19 open, 13 waiting (the plan's snapshot had 11 waiting over all topics: the engine reads the live job records, where a stopped
+or blocked job leaves its topic waiting, like the plan's own status function). A project chat with no window is still a row (a virtual one): all seven have a window today.
+
+A note on tooling: two kept scratch folders of earlier report runs (`topic-migration-LQUWH2`, `topic-migration-N65DbA`) under `/mnt/HC_Volume_105783934/dev-cache/opencode-tmp/` were deleted by mistake while cleaning up this task's own scratch folders (they could not be told apart by name); they are regenerable output of `--keep` runs.

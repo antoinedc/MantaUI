@@ -1,9 +1,10 @@
-# node scripts/sidebar-roles-report.mjs               (phase 1: before the migration is applied)
-Sidebar rows before → after, per workspace (read-only report, 2026-12-11T00:55:18.601Z)
+# node scripts/sidebar-roles-report.mjs               (stage 1: before the migration is applied)
+Sidebar rows before → after, per workspace (read-only report, 2026-12-11T01:17:30.351Z)
 
 workspace               before  after  left the sidebar
 ----------------------  ------  -----  ----------------
-envie                       24      2  21 job, 1 subagent
+envie                       26      2  23 job, 1 subagent
+                                       Agent work · 2 under "Reel audio round 2 review pending": needs-build-reader-test-post-ima (hung there by the box: its starter is a hidden session); needs-build-menu-check-section-h (hung there by the box: its starter is a hidden session)
 Leasebot                    13      4  6 routineRun, 3 job
 manta                       10      4  6 job
 cantina                      9      2  6 job, 1 subagent
@@ -18,24 +19,24 @@ bannerman-web-plugins        2      0  1 empty chat, 1 routineRun
 misc                         2      2  
 projects_ethernal-main       2      2  
 
-total (rail workspaces only): 87 rows → 33 rows over 14 workspaces
+total (rail workspaces only): 89 rows → 33 rows over 14 workspaces
 
-manta-agents — the agents' workspace, never drawn in the rail, so not in the totals above: 44 windows (24 chat, 11 job, 7 agentConversation, 1 routineRun, 1 subagent).
+manta-agents — the agents' workspace, never drawn in the rail, so not in the totals above: 43 windows (24 chat, 10 job, 7 agentConversation, 1 routineRun, 1 subagent).
   Manta's chats outside any project, still listed under the Manta row of the Agents section: 38 (every top-level session in its home folder, windowed or not).
   Specialists' conversations, readable from their profiles only (no list in the sidebar, none can be started): 7 (dev 1, seo 1, product-designer 1, outbound 1, delivery-lead 1, tech-lead 1, data-analyst 1).
-  live work started from a Manta chat outside any project (no row anywhere draws it; Fleet lists it): 3b-fix-round-pr-1889-ci → "Understood. I'll title this session and"
-  live work started from a Manta chat outside any project (no row anywhere draws it; Fleet lists it): phase-2-fix-round-pr-1887 → "Understood. I'll title this session and"
-  live work started from a Manta chat outside any project (no row anywhere draws it; Fleet lists it): 3c-fix-round-2-pr-1886 → "Understood. I'll title this session and"
-  live work started from a Manta chat outside any project (no row anywhere draws it; Fleet lists it): 4a-fix-round-pr-1888-tools → "Understood. I'll title this session and"
+  live work started from a Manta chat outside any project (no row anywhere draws it; Fleet lists it): 3b-fix-round-2-pr-1889 → "Understood. I'll title this session and"
+  live work started from a Manta chat outside any project (no row anywhere draws it; Fleet lists it): owner-review-round-3-3c-pr → "Understood. I'll title this session and"
   live work started from a Manta chat outside any project (no row anywhere draws it; Fleet lists it): consolidated-work-3a-box-topic-e → "Understood. I'll title this session and"
+  live work started from a Manta chat outside any project (no row anywhere draws it; Fleet lists it): consolidated-work-4b-live-progre → "Understood. I'll title this session and"
 
 
-# node scripts/sidebar-roles-report.mjs --topics <scratch>/topics/state.sqlite     (the store run 3 left: after the apply)
-Sidebar rows before → after, per workspace (read-only report, 2026-12-11T00:55:19.087Z)
+# node scripts/sidebar-roles-report.mjs --topics <scratch>/topics/state.sqlite     (the store run 2 left: after the apply)
+Sidebar rows before → after, per workspace (read-only report, 2026-12-11T01:17:30.794Z)
 
 workspace               before  after  left the sidebar
 ----------------------  ------  -----  ----------------
-envie                       24      1  21 job, 1 topicSource, 1 subagent
+envie                       26      1  23 job, 1 topicSource, 1 subagent
+                                       Agent work · 2 under "Reel audio round 2 review pending": needs-build-reader-test-post-ima (hung there by the box: its starter is a hidden session); needs-build-menu-check-section-h (hung there by the box: its starter is a hidden session)
 Leasebot                    13      1  6 routineRun, 3 topicSource, 3 job
 manta                       10      1  6 job, 3 topicSource
 cantina                      9      1  6 job, 1 topicSource, 1 subagent
@@ -50,14 +51,13 @@ bannerman-web-plugins        2      0  1 empty chat, 1 routineRun
 misc                         2      1  1 topicSource
 projects_ethernal-main       2      2  
 
-total (rail workspaces only): 87 rows → 15 rows over 14 workspaces
+total (rail workspaces only): 89 rows → 15 rows over 14 workspaces
 with the migration applied: 82 conversation(s) became the history of a project's topics and are not rows; project chats: cantina-01a7ff7912 → ses_a8754074a3494fab9368a0e9f4ad2c0f, envie-e62e8dd2a3 → ses_8a07f962cdff4143ae96e6eb9caa9ae2, leasebot-1386489c9a → ses_d9fde0bf7ffenGG3iCEoaTmMgw, misc-b74f18e13a → ses_dccbe9a19ffe4kvbX8u1J6tOxi, plugin-builder-d874132f06 → ses_de6fd9675ffeNpUAeK33Pak1FK, projects-7ef393f80d → ses_dc39d017fffeWVZGyXqQKmBHV4, ronda-d1ab1bd8bd → ses_d9f4e1260ffeCWXXnwPlGhmBR6
 
-manta-agents — the agents' workspace, never drawn in the rail, so not in the totals above: 44 windows (20 chat, 11 job, 7 agentConversation, 4 topicSource, 1 routineRun, 1 subagent).
+manta-agents — the agents' workspace, never drawn in the rail, so not in the totals above: 43 windows (20 chat, 10 job, 7 agentConversation, 4 topicSource, 1 routineRun, 1 subagent).
   Manta's chats outside any project, still listed under the Manta row of the Agents section: 38 (every top-level session in its home folder, windowed or not).
   Specialists' conversations, readable from their profiles only (no list in the sidebar, none can be started): 7 (dev 1, seo 1, product-designer 1, outbound 1, delivery-lead 1, tech-lead 1, data-analyst 1).
-  live work started from a Manta chat outside any project (no row anywhere draws it; Fleet lists it): 3b-fix-round-pr-1889-ci → "Understood. I'll title this session and"
-  live work started from a Manta chat outside any project (no row anywhere draws it; Fleet lists it): phase-2-fix-round-pr-1887 → "Understood. I'll title this session and"
-  live work started from a Manta chat outside any project (no row anywhere draws it; Fleet lists it): 3c-fix-round-2-pr-1886 → "Understood. I'll title this session and"
-  live work started from a Manta chat outside any project (no row anywhere draws it; Fleet lists it): 4a-fix-round-pr-1888-tools → "Understood. I'll title this session and"
+  live work started from a Manta chat outside any project (no row anywhere draws it; Fleet lists it): 3b-fix-round-2-pr-1889 → "Understood. I'll title this session and"
+  live work started from a Manta chat outside any project (no row anywhere draws it; Fleet lists it): owner-review-round-3-3c-pr → "Understood. I'll title this session and"
   live work started from a Manta chat outside any project (no row anywhere draws it; Fleet lists it): consolidated-work-3a-box-topic-e → "Understood. I'll title this session and"
+  live work started from a Manta chat outside any project (no row anywhere draws it; Fleet lists it): consolidated-work-4b-live-progre → "Understood. I'll title this session and"
