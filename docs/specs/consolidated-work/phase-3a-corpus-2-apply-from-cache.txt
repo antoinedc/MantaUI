@@ -3,31 +3,29 @@
 
 # Sorting report
 
-Plan only: nothing was applied. Planner version 1. Run run_31bc80df-f31, 2026-12-11T01:15:14.169Z → 2026-12-11T01:16:13.205Z (59 s).
+Plan only: nothing was applied. Planner version 1. Run run_5333ddda-95c, 2026-12-11T01:42:48.708Z → 2026-12-11T01:43:46.726Z (58 s).
 
 ## Totals
 
-- Units: 1235 (719 attached, 34 leftAsIs, 5 nothing, 43 sorted, 419 staysWithRoutine, 15 unattached)
-- By kind: 7 agentConversation, 70 chat, 2 empty, 3 internal, 64 job, 379 routineRun, 710 subagent
-- Topics: 307 (252 done, 1 inProgress, 43 open, 11 waiting) over 7 project chat(s)
-- Messages typed by a person, in topics: 4513; background messages kept out: 5250 (208 no origin record, 2865 origin:unknown, 273 prefix, 1904 repeated)
-- Sessions left out of scope (counted only): 18820
-- Model calls behind these plans: 48 (about 166100 tokens in, 27129 out); made by this run: 0 (about 0 in, 0 out)
+- Units: 1237 (699 attached, 46 leftAsIs, 5 nothing, 31 sorted, 419 staysWithRoutine, 37 unattached)
+- By kind: 7 agentConversation, 70 chat, 2 empty, 3 internal, 61 job, 379 routineRun, 715 subagent
+- Topics: 225 (170 done, 1 inProgress, 43 open, 11 waiting) over 6 project chat(s)
+- Messages typed by a person, in topics: 3686; background messages kept out: 3950 (208 no origin record, 2750 origin:unknown, 131 prefix, 861 repeated)
+- Sessions left out of scope (counted only): 18822
+- Model calls behind these plans: 34 (about 114016 tokens in, 18597 out); made by this run: 0 (about 0 in, 0 out)
 - Failures: 0
 
 […]
 
-Applied run run_31bc80df-f31 to the scratch store: 1242 unit(s), 0 failed; model calls during the apply: 0; posts attempted: 0
+Applied run run_5333ddda-95c to the scratch store: 1243 unit(s), 0 failed; model calls during the apply: 0; posts attempted: 0
 Project chats and topics:
   cantina-01a7ff7912       project chat ses_e85ae240dffeGPSONnmj1YhIhA (live ses_a8754074a3494fab9368a0e9f4ad2c0f) "Audit-platform Phase 3 orchestration resume" — 47 topic(s): 38 older, 4 waiting, 4 done, 1 open
   envie-e62e8dd2a3         project chat ses_db75efc17ffeTkfXau6jBC6dKI (live ses_8a07f962cdff4143ae96e6eb9caa9ae2) "UI mockups for v1" — 72 topic(s): 35 done, 8 waiting, 9 open, 20 older
   leasebot-1386489c9a      project chat ses_d9fde0bf7ffenGG3iCEoaTmMgw "Stripe bank account connection for rent reconciliation" — 33 topic(s): 2 open, 29 older, 2 done
   misc-b74f18e13a          project chat ses_dccbe9a19ffe4kvbX8u1J6tOxi "Connecting to Shakers via llms.txt" — 3 topic(s): 3 older
   plugin-builder-d874132f06 project chat ses_de6fd9675ffeNpUAeK33Pak1FK "Landing page conversion review agent" — 2 topic(s): 2 older
-  projects-7ef393f80d      project chat ses_dc39d017fffeWVZGyXqQKmBHV4 "Manta repo audit: empirical text-to-value analysis" — 82 topic(s): 82 older
   ronda-d1ab1bd8bd         project chat ses_d9f4e1260ffeCWXXnwPlGhmBR6 "Ronda pricing model strategy" — 26 topic(s): 15 older, 3 done, 7 open, 1 waiting
-Topics by status over the whole box: {"older":189,"waiting":13,"done":44,"open":19}
-Conversations that leave the sidebar (topicSource): 82; project chats: 7
+Topics by status over the whole box: {"older":107,"waiting":13,"done":44,"open":19}
+Conversations that leave the sidebar (topicSource): 41; project chats: 6
 
-{"runId":"run_31bc80df-f31","mode":"none","units":1235,"byDisposition":{"attached":719,"leftAsIs":34,"nothing":5,"sorted":43,"staysWithRoutine":419,"unattached":15},"topics":307,"projectChats":7,"failures":0,"modelCallsThisRun":0,"modelTokensInThisRun":0,"modelTokensOutThisRun":0,"modelCallsBehindPlans":48,"fallbacks":1,"durationMs":59503,"planHash":"15995d6ab059c0c6","apply":{"runId":"run_31bc80df-f31","units":1242,"failed":0,"modelCallsDuringApply":0,"projectChats":7,"topicsByStatus":{"older":189,"waiting":13,"done":44,"open":19},"topicSources":82}}
-scratch folder kept: /mnt/HC_Volume_105783934/dev-cache/opencode-tmp/topic-migration-FN6uf2
+{"runId":"run_5333ddda-95c","mode":"none","units":1237,"byDisposition":{"attached":699,"leftAsIs":46,"nothing":5,"sorted":31,"staysWithRoutine":419,"unattached":37},"topics":225,"projectChats":6,"failures":0,"modelCallsThisRun":0,"modelTokensInThisRun":0,"modelTokensOutThisRun":0,"modelCallsBehindPlans":34,"fallbacks":1,"durationMs":58321,"planHash":"52dfa23d10282a53","apply":{"runId":"run_5333ddda-95c","units":1243,"failed":0,"modelCallsDuringApply":0,"projectChats":6,"topicsByStatus":{"older":107,"waiting":13,"done":44,"open":19},"topicSources":41}}

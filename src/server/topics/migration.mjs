@@ -26,6 +26,8 @@ export const TICK_BUDGET_MS = 40_000;
 export const READ_BUDGET_MS = 10_000;
 const TERMINAL = new Set(["done", "failed", "stopped"]);
 const isPseudoProject = (slug) => typeof slug !== "string" || slug === "" || slug.startsWith("box-");
+/** No project to place work in: not a slug, a pseudo project (a bare box folder), or a workspace root that only holds other projects. */
+const noProject = (slug, c) => isPseudoProject(slug) || c.containers.has(slug);
 const jobProjectOf = (j) => (typeof j?.project === "string" ? j.project : j?.project?.slug) || null;
 /** Is `directory` the home of the lead (Manta's own conversations): `<root>/<lead>/home`. */
 function isLeadHomeDir(directory, where) {
@@ -50,6 +52,7 @@ function isLeadHomeDir(directory, where) {
  * @param {(messageId: string) => object|null} [d.commandOf]  the slash command record of a message a person ran (command origins), else null
  * @param {() => Promise<number|null>|number|null} [d.coverageStart]  when the box began recording who sent each prompt (the oldest origin record, ms); absent/null = no record, so every message is judged by its text alone. Throws when the record can't be read (the run fails: "nobody typed anywhere" would be wrong)
  * @param {(directory: string) => Promise<string|null>} d.projectOf  READ-ONLY registry lookup: the project's slug, or null
+ * @param {() => Promise<Set<string>>} [d.containers]  the slugs of registered folders that hold other registered projects (workspace roots, `container.mjs`): never a project, so a chat, job or request that points at one has no project
  * @param {() => Promise<{ roots: string[], leads: string[] }>} d.homes  where agents' homes are (`<root>/<slug>/home`) and who leads
  * @param {() => { running: Set<string>, asks: Map<string, number> }} d.live
  * @param {{ resolveWriter: Function, generate: Function, budget?: object|null }} [d.model]  absent → every unit takes the deterministic result
@@ -87,6 +90,7 @@ export function createTopicPlanner(d) {
     } catch (e) {
       warnOnce(`project:${directory}`, "[topics] a folder's project couldn't be read:", e?.message ?? e);
     }
+    if (slug && c.containers.has(slug)) slug = null;
     c.projectCache.set(directory, slug);
     return slug;
   }
@@ -94,7 +98,7 @@ export function createTopicPlanner(d) {
   async function gather(runId) {
     const t = now();
     const since = t - SCOPE_WINDOW_MS;
-    const [windows, allJobs, runs, sched, req, homes, coverageStart] = await Promise.all([d.windows(), d.jobs(), d.routineRuns(), d.scheduleJobs(), d.requestFacts(), d.homes(), d.coverageStart ? d.coverageStart() : null]);
+    const [windows, allJobs, runs, sched, req, homes, coverageStart, containers] = await Promise.all([d.windows(), d.jobs(), d.routineRuns(), d.scheduleJobs(), d.requestFacts(), d.homes(), d.coverageStart ? d.coverageStart() : null, d.containers ? d.containers() : new Set()]);
     const requests = req.requests;
     const jobs = allJobs.filter((j) => j && typeof j === "object");
     const jobByChild = new Map();
@@ -118,7 +122,7 @@ export function createTopicPlanner(d) {
     if (missing.length) Object.assign(facts.sessions, (await d.sessionFacts({ ids: missing, scanHomes: false })).sessions);
     const sessions = facts.sessions;
     const present = [...ids].filter((id) => sessions[id]);
-    const out = { runId, now: t, projectCache: new Map(), homes, windows, jobs, jobByChild, jobChildren, routineSessions, routineRuns: runs, requests, sessions, present, totals: facts.totals, scheduled: scheduledTexts(sched), coverageStart: Number.isFinite(coverageStart) ? coverageStart : null };
+    const out = { runId, now: t, projectCache: new Map(), containers, homes, windows, jobs, jobByChild, jobChildren, routineSessions, routineRuns: runs, requests, sessions, present, totals: facts.totals, scheduled: scheduledTexts(sched), coverageStart: Number.isFinite(coverageStart) ? coverageStart : null };
     out.units = await discover(out);
     out.unitKindOf = new Map(out.units.flatMap((u) => u.sessions.map((x) => [x, u.kind])));
     return out;
@@ -176,8 +180,8 @@ export function createTopicPlanner(d) {
     if (isLeadHomeDir(u.directory, c.homes)) {
       const chain = new Set(u.sessions);
       const projects = new Set();
-      for (const j of c.jobs) if (chain.has(j.parentSessionID) && !isPseudoProject(jobProjectOf(j))) projects.add(jobProjectOf(j));
-      for (const r of c.requests) if (chain.has(r.sourceSession) && !isPseudoProject(r.project)) projects.add(r.project);
+      for (const j of c.jobs) if (chain.has(j.parentSessionID) && !noProject(jobProjectOf(j), c)) projects.add(jobProjectOf(j));
+      for (const r of c.requests) if (chain.has(r.sourceSession) && !noProject(r.project, c)) projects.add(r.project);
       const list = [...projects].sort();
       if (list.length === 0) return { ...u, project: null, projects: [], fromHome: true, key: unitKeyOf(null, u.root), leftReason: "a conversation of Manta's own with no project work" };
       return { ...u, project: list.length === 1 ? list[0] : null, projects: list, multi: list.length > 1, fromHome: true, key: unitKeyOf(list.length === 1 ? list[0] : null, u.root) };
@@ -306,10 +310,10 @@ export function createTopicPlanner(d) {
       const votes = {};
       for (const id of g.requestIds) {
         const r = prep.rById.get(id);
-        if (!isPseudoProject(r?.project)) votes[r.project] = (votes[r.project] ?? 0) + 1;
+        if (!noProject(r?.project, c)) votes[r.project] = (votes[r.project] ?? 0) + 1;
         for (const sid of r?.childSessions ?? []) {
           const p = jobProjectOf(c.jobByChild.get(sid));
-          if (!isPseudoProject(p)) votes[p] = (votes[p] ?? 0) + 1;
+          if (!noProject(p, c)) votes[p] = (votes[p] ?? 0) + 1;
         }
       }
       const best = Object.entries(votes).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))[0];

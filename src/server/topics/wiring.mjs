@@ -42,6 +42,7 @@ export function writeReportFile(path, text) {
  * @param {{ generateTextStrict: Function }} p.oc
  * @param {{ check: Function, record: Function }} p.backgroundBudget
  * Stage 3a (all optional: without them the live engine still reads and records, it just places, posts and looks up nothing):
+ * @param {() => Promise<Set<string>>} [p.containers]  the slugs of registered folders that hold other registered projects (`container.mjs`): not projects
  * @param {(sessionId: string) => Promise<{ slug: string }|null>} [p.projectOfSession]  a led chat of a registered project (the first-send rule)
  * @param {(slug: string) => string|null} [p.projectName]
  * @param {(sessionId: string) => string|null} [p.sessionTitle]
@@ -79,6 +80,7 @@ export function createTopicsEngine(p) {
     commandOf: (id) => p.commandOf(id),
     coverageStart: () => p.promptOrigins.userSessions().since,
     projectOf: async (directory) => (await p.registry.lookup(directory))?.slug ?? null,
+    containers: p.containers,
     homes: async () => (await p.agentHomes()) ?? { roots: [], leads: [] },
     live: () => {
       const running = new Set();
@@ -140,14 +142,29 @@ export function createTopicsEngine(p) {
     publish: p.publish,
   });
 
+  /**
+   * The migration is applied ONCE (spec §13): after a run has been applied the planner starts no new run, so there is no daily re-plan and no daily
+   * model spend. The apply itself keeps resuming that run's unapplied units. A store that can't be read counts as "not applied yet": the planner's own
+   * tick then meets the same error, logs it once and switches sorting off.
+   */
+  const planningIsOver = () => {
+    try {
+      return store.appliedRun() !== null;
+    } catch {
+      return false; // reported by the planner's tick, which opens the same store right after
+    }
+  };
+
   return {
     store,
     planner,
     live: liveEngine,
-    start: () => planner.start(),
-    /** The 60 s sweep: the planner (carries a run on, or starts the daily one), then everything the live engine keeps up. */
+    start: () => {
+      if (!planningIsOver()) planner.start();
+    },
+    /** The 60 s sweep: the planner (carries a run on, or starts the first one) until the migration has been applied, then everything the live engine keeps up. */
     sweep: async () => {
-      await Promise.all([planner.sweep(), liveEngine.sweep()]);
+      await Promise.all([planningIsOver() ? null : planner.sweep(), liveEngine.sweep()]);
     },
     stop: () => {
       planner.stop();

@@ -465,3 +465,5 @@ These override the sections named; `phase-3-4-contract.md` and the briefs `phase
    into the project chat (origin `background-ask`, with the topic) and Manta asks there with the existing question tool.
 7. **§5.3, controls:** the approved list is in the 3b brief. "Looks related to …" carries only **Move it there** (no "Keep here").
 8. **Release:** no release between the 3a and 3b merges (3a alone hides migrated conversations); 4a and 4b ship together.
+9. **§7.4, the migration is applied once** (owner review of 3a): after a plan run has been applied the box resumes that run's unapplied units and nothing else, and the planner starts no new run. Re-applying untouched units after a planner change is a follow-up.
+10. **§7.3, a workspace root is not a project:** a registered folder that holds other registered projects is outside any project; its chats stay ordinary rows and it never gets a project chat.
