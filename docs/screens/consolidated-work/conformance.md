@@ -18,7 +18,7 @@ Last reviewed: 2026-12-11 (e640fdccd3). Differences left on purpose or open:
   what you need in {project}" and the paragraph from `mockup-r4.html` (moment 1), word for word, in place of the Welcome line (owner review item 4;
   any other chat and every old box keep the Welcome line). The mockup draws the box in the middle of the page under the paragraph; here the
   composer stays where it is in every chat, at the bottom of the pane, so only the text is centred — moving the composer would be a layout
-  change of the chat pane. The heading uses the `title` type role (17 px) where the mockup draws 20 px: the type scale has no 20 px role.
+  change of the chat pane. The heading uses the `title` type role (17 px) where the mockup draws 20 px, and sits 4 px above the paragraph where the mockup has 6 px: the type and spacing scales have no 20 px / 6 px step.
   Chips and the All topics button correctly do not exist.
 - **The ⋯ sits under the right edge of the user message, not to the left of the bubble.** The mockup puts it left of the bubble. The
   transcript rows are shared memoized components whose bubble width is not known to the layer that draws the ⋯, so the ⋯ is placed in the gap
