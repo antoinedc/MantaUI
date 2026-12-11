@@ -25,6 +25,8 @@ export const TOPIC_WORK_TYPE = "topic-sorting";
 export const MAX_TOPICS_PER_CALL = 12;
 export const TITLE_MAX = 80;
 const FIELD_MAX = 400;
+/** The keys an answer entry may carry; any other key inside an entry is dropped before the answer is checked (`readEntries`). */
+const ENTRY_KEYS = new Set(["title", "continues", "messageIds", "whereItStood", "conclusionOrNull"]);
 
 /** A token is about four bytes; the same estimate everywhere so the report and the caps agree. */
 export const estimateTokens = (text) => Math.ceil(Buffer.byteLength(String(text ?? ""), "utf8") / 4);
@@ -97,8 +99,34 @@ export function buildPrompt({ title, window, groups, backgroundCount, found = []
 }
 
 /**
+ * Keep what an answer's entries mean and drop what they don't: a key inside an entry that is not one of `ENTRY_KEYS` is removed (its name goes to
+ * `dropped`), and an entry that names both a `title` and `continues` is read as `continues` when that T number is one of the `knownTopics` listed, else as
+ * `title`. Everything else is left for the strict check: ids, at least one message, the 12-topic limit, the `continues` range. Returns the answer unchanged
+ * when it has no `topics` array of objects (the check then refuses it for what it is).
+ */
+function readEntries(obj, knownTopics, dropped) {
+  if (!obj || typeof obj !== "object" || !Array.isArray(obj.topics)) return obj;
+  const topics = obj.topics.map((entry) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return entry;
+    const kept = {};
+    for (const [k, v] of Object.entries(entry)) {
+      if (ENTRY_KEYS.has(k)) kept[k] = v;
+      else dropped.push(k);
+    }
+    if (kept.title !== undefined && kept.continues !== undefined) {
+      const n = typeof kept.continues === "string" && /^T[0-9]{1,3}$/.test(kept.continues) ? Number(kept.continues.slice(1)) : 0;
+      if (n >= 1 && n <= knownTopics) delete kept.title;
+      else delete kept.continues;
+    }
+    return kept;
+  });
+  return { ...obj, topics };
+}
+
+/**
  * Parse the writer's reply: JSON, possibly fenced or with a sentence around it. Returns the validated object, or null when it is not one;
- * `why` (an object the caller passes) receives the reason, so a failed unit can say what was wrong with the answer. `knownTopics` is how many topics earlier
+ * `why` (an object the caller passes) receives the reason, so a failed unit can say what was wrong with the answer, and `dropped` (the names of the keys
+ * removed from entries). `knownTopics` is how many topics earlier
  * windows found: a `continues` outside T1..T<knownTopics> is an invalid answer.
  */
 export function parseAnswer(raw, why = {}, knownTopics = 0) {
@@ -117,6 +145,9 @@ export function parseAnswer(raw, why = {}, knownTopics = 0) {
     why.reason = `not JSON (${String(e?.message ?? e).slice(0, 60)})`;
     return null;
   }
+  const dropped = [];
+  obj = readEntries(obj, knownTopics, dropped);
+  why.dropped = dropped;
   if (validateAnswer(obj)) {
     const bad = obj.topics.find((t) => t.continues !== undefined && !(Number(t.continues.slice(1)) >= 1 && Number(t.continues.slice(1)) <= knownTopics));
     if (!bad) return obj;
@@ -124,9 +155,14 @@ export function parseAnswer(raw, why = {}, knownTopics = 0) {
     return null;
   }
   const err = validateAnswer.errors?.[0];
-  why.reason = `${err?.instancePath || "answer"} ${err?.message ?? "invalid"}`.slice(0, 120);
+  // name the exact offending key of a refused extra property: the retry tells the writer which one it was
+  const key = err?.keyword === "additionalProperties" && err.params?.additionalProperty !== undefined ? ` (the key "${String(err.params.additionalProperty).slice(0, 40)}")` : "";
+  why.reason = `${err?.instancePath || "answer"} ${err?.message ?? "invalid"}${key}`.slice(0, 160);
   return null;
 }
+
+/** The call's prompt again, with one line saying why the previous answer was refused (the retry within a call; the first call of a window is unchanged). */
+export const retryPrompt = (prompt, reason) => `${prompt}\nYour previous answer was refused: ${reason}. Answer again in exactly the format above, with at most ${MAX_TOPICS_PER_CALL} entries.`;
 
 /** An answer's ids mapped back to real message ids; unknown ids dropped; a message in two topics stays in the first. */
 export function resolveAnswer(answer, window) {
@@ -190,9 +226,19 @@ export function createModelPass({ resolveWriter, generate, budget = null, ledger
     else active--;
   };
 
+  const dropped = new Map();
+  /** The keys removed from answer entries, counted by name; each name is logged the first time this pass sees it. */
+  const noteDropped = (names = []) => {
+    for (const k of names) {
+      if (!dropped.has(k)) log(`[topics] an answer entry carried a key outside the format and it was dropped: "${k}"`);
+      dropped.set(k, (dropped.get(k) ?? 0) + 1);
+    }
+  };
+
   /** One call (and its one retry on an invalid answer). Throws nothing; `{ok:false, reason}` instead. */
-  async function callWindow(prompt, window, model, signal, knownTopics, over = null) {
+  async function callWindow(basePrompt, window, model, signal, knownTopics, over = null) {
     let reason = "model failed";
+    let prompt = basePrompt;
     for (let attempt = 0; attempt <= caps.invalidRetries; attempt++) {
       if (signal?.aborted) return { ok: false, reason: "stopped" };
       const inTokens = estimateTokens(prompt);
@@ -214,18 +260,23 @@ export function createModelPass({ resolveWriter, generate, budget = null, ledger
       if (!text) continue;
       if (outTokens > caps.outputTokensPerCall) {
         reason = "model failed: answer over the output limit";
+        prompt = retryPrompt(basePrompt, `it was longer than the output limit of ${caps.outputTokensPerCall} tokens`);
         continue;
       }
       const why = {};
       const answer = parseAnswer(text, why, knownTopics);
+      noteDropped(why.dropped);
       if (answer) return { ok: true, ...resolveAnswer(answer, window) };
       reason = `model failed: invalid answer (${why.reason})`;
+      prompt = retryPrompt(basePrompt, why.reason);
     }
     return { ok: false, reason };
   }
 
   return {
     usage: () => ({ ...run }),
+    /** `{ <key name>: count }` of the keys dropped from answer entries so far. */
+    droppedKeys: () => Object.fromEntries(dropped),
     /**
      * @param {{ title: string, messages: { id: string, text: string, answer?: string, origin?: string }[],
      *   groups: { requests?: string[], jobs?: string[], branches?: string[], messageIds: string[] }[], backgroundCount?: number, signal?: AbortSignal }} unit

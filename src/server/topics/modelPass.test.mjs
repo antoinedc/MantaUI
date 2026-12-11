@@ -40,7 +40,7 @@ test("the caps are exactly the ones the brief fixes", () => {
   assert.deepEqual({ ...MODEL_CAPS }, { messagesPerCall: 60, windowsPerUnit: 6, outputTokensPerCall: 2000, callsPerRun: 80, inputTokensPerRun: 500_000, outputTokensPerRun: 100_000, callsPerDay: 100, concurrency: 2, timeoutMs: 90_000, invalidRetries: 1 });
 });
 
-test("an answer is validated: fenced JSON passes; extra keys, too many topics, a bad shape or prose do not", () => {
+test("an answer is validated: fenced JSON passes; extra top-level keys, too many topics, a bad shape or prose do not; extra entry keys are dropped", () => {
   assert.ok(parseAnswer(ok([topic("A", ["m1"])])));
   assert.ok(parseAnswer(`\`\`\`json\n${ok([topic("A", ["m1"])])}\n\`\`\``));
   assert.equal(parseAnswer("Sure! Here you go"), null);
@@ -50,7 +50,9 @@ test("an answer is validated: fenced JSON passes; extra keys, too many topics, a
   assert.match(why.reason, /topics must NOT have more than 12 items/);
   const cut = resolveAnswer(parseAnswer(ok([{ title: "word ".repeat(40), messageIds: ["m1"], whereItStood: "y".repeat(900), conclusionOrNull: "z".repeat(900) }])), msgs(1));
   assert.ok(cut.topics[0].title.length <= 80 && cut.topics[0].whereItStood.length <= 400 && cut.topics[0].conclusion.length <= 400, "every field ends within its limit");
-  assert.equal(parseAnswer(JSON.stringify({ topics: [], plainChat: [], extra: 1 })), null);
+  const topExtra = {};
+  assert.equal(parseAnswer(JSON.stringify({ topics: [], plainChat: [], extra: 1 }), topExtra), null);
+  assert.match(topExtra.reason, /must NOT have additional properties \(the key "extra"\)/, "the refusal names the exact key");
   assert.equal(parseAnswer(ok(Array.from({ length: 13 }, (_, i) => topic(`T${i}`, ["m1"])))), null, "at most 12 topics");
   assert.ok(parseAnswer(ok([topic("x".repeat(81), ["m1"])])), "a long title is accepted here and cut to 80 when the answer is resolved");
   assert.equal(parseAnswer(ok([{ title: "A", messageIds: [] }])), null, "a topic needs a message");
@@ -120,6 +122,44 @@ test("an invalid answer is asked for once more; a second invalid answer fails th
   assert.match(o3.reason, /model failed: seat refused/);
 });
 
+test("the retry says what was wrong with the answer it refused; the first call's prompt is unchanged", async () => {
+  const r = rig({ replies: [JSON.stringify({ topics: [topic("A", ["m1"])], plainChat: [], summary: "x" }), ok([topic("A", ["m1"])])] });
+  const out = await r.pass.runUnit({ title: "t", messages: msgs(3), groups: [] });
+  assert.equal(out.ok, true);
+  assert.equal(r.calls.length, 2);
+  const [first, second] = r.calls.map((c) => c.instruction);
+  assert.doesNotMatch(first, /previous answer was refused/);
+  assert.equal(second, `${first}\nYour previous answer was refused: ${"answer must NOT have additional properties (the key \"summary\")"}. Answer again in exactly the format above, with at most 12 entries.`);
+
+  const thirteen = rig({ replies: [ok(Array.from({ length: 13 }, (_, i) => topic(`T${i}`, ["m1"]))), ok([topic("A", ["m1"])])] });
+  await thirteen.pass.runUnit({ title: "t", messages: msgs(3), groups: [] });
+  assert.match(thirteen.calls[1].instruction, /Your previous answer was refused: \/topics must NOT have more than 12 items\. Answer again/);
+
+  const notJson = rig({ replies: ["nope", ok([topic("A", ["m1"])])] });
+  await notJson.pass.runUnit({ title: "t", messages: msgs(3), groups: [] });
+  assert.match(notJson.calls[1].instruction, /previous answer was refused: not JSON/);
+
+  const thrown = rig({ replies: [new Error("seat 503"), ok([topic("A", ["m1"])])] });
+  await thrown.pass.runUnit({ title: "t", messages: msgs(3), groups: [] });
+  assert.equal(thrown.calls[1].instruction, thrown.calls[0].instruction, "a service error is not an answer: the same prompt again");
+});
+
+test("the keys dropped from entries are counted by name and logged once per name", async () => {
+  const logs = [];
+  const pass = createModelPass({
+    resolveWriter: async () => WRITER,
+    generate: async () => ok([{ ...topic("A", ["m1"]), confidence: 1 }]),
+    budget: null,
+    ledger: { usage: () => ({ calls: 0 }), add: () => {} },
+    log: (...a) => logs.push(a.join(" ")),
+    now: () => Date.UTC(2026, 11, 10, 12),
+  });
+  await pass.runUnit({ title: "t", messages: msgs(3), groups: [] });
+  await pass.runUnit({ title: "t", messages: msgs(3), groups: [] });
+  assert.deepEqual(pass.droppedKeys(), { confidence: 2 });
+  assert.equal(logs.filter((l) => /confidence/.test(l)).length, 1);
+});
+
 test("an answer longer than 2,000 estimated tokens is refused", async () => {
   const long = ok([{ title: "A", messageIds: ["m1"], whereItStood: "x".repeat(400) }], []) + " ".repeat(MODEL_CAPS.outputTokensPerCall * 4 + 10);
   assert.ok(estimateTokens(long) > MODEL_CAPS.outputTokensPerCall);
@@ -166,10 +206,36 @@ test("a topic number the window was not shown is an invalid answer (asked again 
   assert.ok(!lines.some((l) => l.startsWith("T2:")), "the least recently touched ones are left out");
 });
 
-test("an answer entry has a title (new topic) or `continues` (an earlier one), never both and never neither", () => {
+test("an unknown key inside an entry is dropped: the answer resolves the same as without it, and the key's name is reported", () => {
+  const clean = ok([topic("A", ["m1", "m2"]), topic("B", ["m3"])], ["m4"]);
+  const noisy = ok([{ ...topic("A", ["m1", "m2"]), confidence: 0.9 }, { ...topic("B", ["m3"]), notes: "x", confidence: 1 }], ["m4"]);
+  const why = {};
+  const a = parseAnswer(noisy, why);
+  assert.ok(a, "an extra key in an entry no longer refuses the answer");
+  assert.deepEqual(resolveAnswer(a, msgs(4)), resolveAnswer(parseAnswer(clean), msgs(4)));
+  assert.deepEqual(why.dropped, ["confidence", "notes", "confidence"]);
+  assert.deepEqual(parseAnswer(clean, {}).topics, JSON.parse(clean).topics, "a clean answer is passed through as it is");
+});
+
+test("everything else stays strict next to the tolerance: 13 topics, an entry with no message, an unknown id shape, a bad continues, a non-object entry", () => {
+  assert.equal(parseAnswer(ok(Array.from({ length: 13 }, (_, i) => ({ ...topic(`T${i}`, ["m1"]), extra: 1 })))), null, "13 topics are refused even when entries carry extra keys");
+  assert.equal(parseAnswer(ok([{ title: "A", messageIds: [], extra: 1 }])), null);
+  assert.equal(parseAnswer(ok([{ title: "A", messageIds: ["m".repeat(13)], extra: 1 }])), null);
+  assert.equal(parseAnswer(ok([{ continues: "T9", messageIds: ["m1"], extra: 1 }]), {}, 2), null);
+  assert.equal(parseAnswer(ok(["A"])), null);
+  assert.equal(parseAnswer(JSON.stringify({ topics: [{ ...topic("A", ["m1"]), extra: 1 }], plainChat: [], more: 1 })), null, "a top-level extra key still refuses");
+});
+
+test("an answer entry has a title (new topic) or `continues` (an earlier one), never neither; with both it is read as `continues` when that T is listed, else as `title`", () => {
   assert.ok(parseAnswer(ok([{ continues: "T1", messageIds: ["m1"] }]), {}, 1));
   const why = {};
-  assert.equal(parseAnswer(ok([{ title: "A", continues: "T1", messageIds: ["m1"] }]), why, 1), null);
+  const both = parseAnswer(ok([{ title: "A", continues: "T1", messageIds: ["m1"] }]), why, 1);
+  assert.deepEqual(both.topics, [{ continues: "T1", messageIds: ["m1"] }], "both, T1 listed: the entry continues T1");
+  assert.deepEqual(resolveAnswer(both, msgs(1)).topics.map((t) => [t.title, t.continues]), [[undefined, 0]]);
+  const bothBad = parseAnswer(ok([{ title: "A", continues: "T5", messageIds: ["m1"] }]), {}, 1);
+  assert.deepEqual(bothBad.topics, [{ title: "A", messageIds: ["m1"] }], "both, T5 not listed: the entry is a new topic");
+  assert.deepEqual(parseAnswer(ok([{ title: "A", continues: "later", messageIds: ["m1"] }]), {}, 1).topics, [{ title: "A", messageIds: ["m1"] }]);
+  assert.deepEqual(parseAnswer(ok([{ title: "A", continues: "T1", messageIds: ["m1"] }]), {}, 0).topics, [{ title: "A", messageIds: ["m1"] }], "nothing to continue yet: a new topic");
   assert.equal(parseAnswer(ok([{ messageIds: ["m1"] }])), null);
   assert.equal(parseAnswer(ok([{ continues: "topic one", messageIds: ["m1"] }]), {}, 1), null);
   assert.equal(parseAnswer(ok([{ continues: "T2", messageIds: ["m1"] }]), why, 1), null);
