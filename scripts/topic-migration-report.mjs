@@ -293,10 +293,14 @@ export async function buildCorpusWorld(args) {
     }
     const answerCache = args.cache ? fileAnswerCache(resolve(args.cache), state) : undefined;
     const markdown = [];
+    const plannerLog = []; // what the planner said, kept for the gate's report (the keys dropped from model answers are named here)
     const planner = createTopicPlanner({
       store,
       now,
-      log: (...a) => console.error("[planner]", ...a),
+      log: (...a) => {
+        plannerLog.push(a.join(" "));
+        console.error("[planner]", ...a);
+      },
       delayMs: 0,
       windows: async () => windows,
       jobs: async () => jobs,
@@ -347,7 +351,7 @@ export async function buildCorpusWorld(args) {
       return Object.assign(engine, { counters });
     };
     return {
-      scratch, store, planner, makeEngine, modelCalls, db, clock, now, markdown,
+      scratch, store, planner, makeEngine, modelCalls, db, clock, now, markdown, plannerLog,
       get evidence() { return budgetCopy?.evidence ?? []; },
       budgetSavedTo: budgetCopy?.savedTo ?? null,
       lastMarkdown: () => markdown.at(-1) ?? "",
@@ -365,8 +369,11 @@ export async function buildCorpusWorld(args) {
   }
 }
 
-/** The active topics (waiting, in progress, open) of every project chat, each with why it is active; and what the engine counts as closed. Read from the store the engine reads. */
-export async function activeTopics(engine) {
+/**
+ * The active topics (waiting, in progress, open) of every project chat, each with why it is active; and what the engine counts as closed. Read from the store the engine reads.
+ * `lastMessageAt(topicId)` (optional) answers for a whole-conversation topic, which has no message rows of its own: the plan's `lastMessageAt`.
+ */
+export async function activeTopics(engine, lastMessageAt = null) {
   const out = {};
   for (const thread of engine.live.threads()) {
     const { list, facts } = await engine.core.summaries(thread);
@@ -380,7 +387,7 @@ export async function activeTopics(engine) {
         title: t.title,
         status: t.status,
         createdBy: t.createdBy,
-        why: t.status === "waiting" ? `waiting: ${t.waiting?.text ?? ""}` : t.status === "inProgress" ? `running: ${t.work.filter((w) => ["running", "paused", "queued"].includes(w.state)).map((w) => w.title).join("; ") || "a turn"}` : `founder message at ${iso(newest.get(t.id))}`,
+        why: t.status === "waiting" ? `waiting: ${t.waiting?.text ?? ""}` : t.status === "inProgress" ? `running: ${t.work.filter((w) => ["running", "paused", "queued"].includes(w.state)).map((w) => w.title).join("; ") || "a turn"}` : `founder message at ${iso(newest.get(t.id) || lastMessageAt?.(t.id))}`,
       })),
       done: list.filter((t) => t.status === "done" && !t.older).length,
       older: list.filter((t) => t.older).length,

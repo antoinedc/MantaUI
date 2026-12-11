@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createTopicStore } from "../src/server/topics/store.mjs";
-import { BANDS, OTHER_BAND, bandOf, contentHashes, nameOf } from "./topic-resort-gate.mjs";
+import { BANDS, OTHER_BAND, bandOf, contentHashes, expectedHome, nameOf, waitClass, wholeRule } from "./topic-resort-gate.mjs";
 
 test("the pass marks are the brief's: Leasebot 1–2, Envie 10–17, ronda 3–6, mantaui 3–8, cantina 0–1, every other project 0–1; a project is named without its hash", () => {
   assert.deepEqual(BANDS, { leasebot: [1, 2], envie: [10, 17], ronda: [3, 6], mantaui: [3, 8], cantina: [0, 1] });
@@ -31,4 +31,38 @@ test("content hashes cover every table but the run bookkeeping, and change when 
     store.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("a waiting reason is classed: an answer the model gave that was refused, a service error, a cap or the setting, no writer", () => {
+  assert.equal(waitClass('model failed: invalid answer (/topics/8 must NOT have additional properties (the key "x"))'), "invalid answer");
+  assert.equal(waitClass("model failed: answer over the output limit"), "invalid answer");
+  assert.equal(waitClass("model failed: seat service 503"), "service error");
+  assert.equal(waitClass("cost cap: calls per run"), "cap or budget");
+  assert.equal(waitClass("background budget: off"), "cap or budget");
+  assert.equal(waitClass("no writer"), "no writer");
+});
+
+test("a conversation the brief counted as one whole topic is one while it has at most 10 founder messages; above that the AI sorts it (every such mark, not only two)", () => {
+  const whole = { title: "Ronda pricing", people: 9, state: "planned", topics: 1, kinds: ["whole"], modelUsed: false };
+  assert.equal(wholeRule(whole, "x").ok, true);
+  assert.equal(wholeRule({ ...whole, topics: 3, kinds: ["model"] }, "x").ok, false, "9 messages sorted into 3 topics is not one whole topic");
+  const grown = { ...whole, people: 18, topics: 3, kinds: ["model"], modelUsed: true };
+  const m = wholeRule(grown, "x");
+  assert.deepEqual([m.over, m.ok], [true, true]);
+  assert.match(m.text, /more than 10 founder messages/);
+  assert.equal(wholeRule({ ...grown, modelUsed: false }, "x").ok, false, "over 10 and not AI-sorted fails");
+  assert.equal(wholeRule({ ...grown, state: "waiting" }, "x").ok, false, "over 10 and still waiting fails");
+  assert.equal(wholeRule(undefined, "x").ok, false);
+});
+
+test("the home of a replaced topic's link and id is exact: the new topic holding its first message, else the kept one holding it, else the latest-started topic before it", () => {
+  const newTopics = [{ id: "n1", startedAt: 100 }, { id: "n2", startedAt: 300 }];
+  const keptTopics = [{ id: "k1", startedAt: 200 }];
+  const old = { startedAt: 250 };
+  assert.deepEqual(expectedHome({ holder: "n2", newTopics, keptTopics, old }), { id: "n2", how: "the new topic holding its first message" });
+  assert.deepEqual(expectedHome({ holder: "k1", newTopics, keptTopics, old }), { id: "k1", how: "the kept topic holding its first message" });
+  assert.deepEqual(expectedHome({ holder: null, newTopics, keptTopics, old }), { id: "k1", how: "the latest-started topic before it" }, "plain chat: the latest-started topic at or before 250 is the kept one at 200, not the new one at 100");
+  assert.equal(expectedHome({ holder: null, newTopics, keptTopics, old: { startedAt: 50 } }).id, "n1", "before every topic: the first one");
+  assert.equal(expectedHome({ holder: "elsewhere", newTopics, keptTopics, old }).id, "k1", "a holder that is neither new nor kept is not a home");
+  assert.equal(expectedHome({ holder: null, newTopics: [], keptTopics: [], old }), null);
 });

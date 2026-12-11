@@ -504,8 +504,11 @@ export function createTopicPlanner(d) {
     if (r.state === "stopped") return { finished: false };
     if (r.state === "failed") return { skipped: "waiting" }; // its messages couldn't be read this time: it keeps waiting, with its first-wait time
     d.store.savePlanUnit({ runId: runRow.runId, unitKey: due.unitKey, state: r.state, plan: r.plan, inputHash: r.inputHash, error: r.error ?? null });
-    overLimit();
-    const report = buildReport({ run: runRow, units: d.store.unitsOfRun(runRow.runId), context: c, finishedAt: runRow.finishedAt ?? now(), caps: d.model?.caps });
+    // the report is rebuilt: the calls that went ahead over a refusal stay counted (the run's own, plus this retry's)
+    const over = overLimit();
+    const was = runRow.report?.run?.overLimit ?? null;
+    const overAll = was || over ? { total: (was?.total ?? 0) + (over?.total ?? 0), byReason: Object.fromEntries([...Object.keys(was?.byReason ?? {}), ...Object.keys(over?.byReason ?? {})].map((k) => [k, (was?.byReason?.[k] ?? 0) + (over?.byReason?.[k] ?? 0)])) } : null;
+    const report = buildReport({ run: runRow, units: d.store.unitsOfRun(runRow.runId), context: c, finishedAt: runRow.finishedAt ?? now(), caps: d.model?.caps, overLimit: overAll });
     d.store.setRunReport?.(runRow.runId, report);
     await writeReport(report);
     return { retried: due.unitKey, state: r.state };

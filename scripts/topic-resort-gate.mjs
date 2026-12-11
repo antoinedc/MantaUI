@@ -10,10 +10,12 @@
 // planner is built with the SAME model-and-budget wiring the box uses (`createTopicModel`, src/server/topics/wiring.mjs) over the REAL budget module on a copy of
 // `background-budget.json`. NO answer cache in runs 1 and 2: they make fresh model calls through the box's own Summary writer (a hidden one-shot session, deleted after).
 //
-//   1  live, the limit hit     the budget copy forced to the state the box logged at 09:31 UTC on 11 Dec (level-cap, weekly 5.97 % against a 5 % cap); fresh calls
+//   1  live, the limit hit     the budget copy forced to the state the box logged at 09:31 UTC on 11 Dec (level-cap, weekly 5.97 % against a 5 % cap); fresh calls.
+//                              A conversation still waiting when the plan finishes is listed by reason class, then the gate clock moves 30 minutes and the planner is
+//                              ticked as the box's sweep would (until nothing is due, at most 6 ticks) before the re-apply.
 //   2  live, budget as it is   the unmodified budget copy; fresh calls
 //   3  the model unavailable   no writer / a failing model / an invalid answer / the caps at zero / the budget off / a dollar cap; then the clock moved 7 days
-//   4  touched                 on run 1's plan, before its re-apply: a chip-send, a move, a Manta Done, a box job link, a quiet close
+//   4  touched                 on run 1's plan, before its re-apply, in an Envie conversation the AI answered: a chip-send, a move, a Manta Done, a box job link, a quiet close
 //   5  twice, crash, undo      run 1's output applied again; a kill after 5 units and the resume; the undo
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -21,7 +23,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { READ_BUDGET_MS } from "../src/server/topics/migration.mjs";
+import { READ_BUDGET_MS, WAITING_RETRY_MS } from "../src/server/topics/migration.mjs";
+import { WHOLE_CONVERSATION_MAX } from "../src/server/topics/unitPlan.mjs";
 import { DEFAULT_SCRATCH_ROOT, activeTopics, buildCorpusWorld, copyIntoScratch, sqliteCopyIntoScratch } from "./topic-migration-report.mjs";
 
 const DAY = 24 * 3600_000;
@@ -34,6 +37,26 @@ const NOT_CONTENT = new Set(["topic_migration", "topic_migration_unit", "topic_a
 export const nameOf = (slug) => String(slug).replace(/-[0-9a-f]{10}$/, "");
 export const bandOf = (slug) => BANDS[nameOf(slug)] ?? OTHER_BAND;
 const sha = (x) => createHash("sha256").update(JSON.stringify(x)).digest("hex").slice(0, 16);
+/** Why a conversation waits, as one of four classes: an answer the model gave that was refused, a service error, a cap or the background setting, no writer. */
+export const waitClass = (reason) => (/invalid answer|output limit/.test(reason ?? "") ? "invalid answer" : /^cost cap|^background budget/.test(reason ?? "") ? "cap or budget" : /^no writer/.test(reason ?? "") ? "no writer" : "service error");
+/** The brief counted a conversation as ONE whole topic while it has at most 10 founder messages; above that the AI sorts it. `p` is a plan summary (`planSummary`). */
+export function wholeRule(p, label) {
+  const people = p?.people ?? 0;
+  if (!p) return { over: false, ok: false, text: `${label} was found`, detail: "not found" };
+  if (people > WHOLE_CONVERSATION_MAX) return { over: true, ok: p.state !== "waiting" && p.modelUsed === true && p.topics >= 1, text: `${label} has more than ${WHOLE_CONVERSATION_MAX} founder messages today, so the AI sorts it`, detail: `${p.topics} topic(s), ${people} founder messages, model used: ${p.modelUsed}` };
+  return { over: false, ok: p.topics === 1 && p.kinds[0] === "whole", text: `${label} is ONE whole topic`, detail: `${p.topics} topic(s), kind ${p.kinds.join("/")}, ${people} founder messages` };
+}
+/**
+ * Where a replaced topic's link and id lead, by the documented rule: the NEW topic holding its first message, else the KEPT topic holding it, else the
+ * latest-started topic (new or kept) at or before the replaced topic's start. `holder` = the topic that holds that message in the store after the re-apply.
+ */
+export function expectedHome({ holder, newTopics, keptTopics, old }) {
+  if (holder && newTopics.some((t) => t.id === holder)) return { id: holder, how: "the new topic holding its first message" };
+  if (holder && keptTopics.some((t) => t.id === holder)) return { id: holder, how: "the kept topic holding its first message" };
+  const cands = [...newTopics, ...keptTopics].map((t) => ({ id: t.id, startedAt: t.startedAt ?? 0 })).sort((a, b) => a.startedAt - b.startedAt || (a.id < b.id ? -1 : 1));
+  const pick = [...cands].reverse().find((c) => c.startedAt <= (old.startedAt ?? 0)) ?? cands[0];
+  return pick ? { id: pick.id, how: "the latest-started topic before it" } : null;
+}
 const iso = (t) => (Number.isFinite(t) ? new Date(t).toISOString().slice(0, 16).replace("T", " ") : "—");
 
 function parseArgs(argv) {
@@ -104,6 +127,16 @@ function planSummary(store, runId) {
   return out;
 }
 
+/** The conversations of a run that are waiting for the model, with the class of their reason. */
+const waitingOf = (store, runId) => planSummary(store, runId).filter((p) => p.state === "waiting").map((p) => ({ title: p.title, project: nameOf(p.project ?? "?"), reason: p.waiting?.reason ?? "", cls: waitClass(p.waiting?.reason), attempts: p.waiting?.attempts ?? 0 }));
+const byClass = (list) => Object.entries(list.reduce((m, x) => ({ ...m, [x.cls]: (m[x.cls] ?? 0) + 1 }), {})).map(([k, n]) => `${n} ${k}`).join(", ") || "none";
+/** `lastMessageAt` of every topic a run's plans hold: a whole-conversation topic has no message rows, so this is where its last founder message is read from. */
+const planLastOf = (store, runId) => {
+  const m = new Map();
+  for (const u of store.unitsOfRun(runId)) for (const t of u.plan?.topics ?? []) if (Number.isFinite(t.lastMessageAt)) m.set(t.id, t.lastMessageAt);
+  return (id) => m.get(id);
+};
+
 // ---------- a run of the re-sort on a copy of the live stores ----------
 
 /**
@@ -118,7 +151,7 @@ async function startWorld({ args, gateDir, force = null, failModel = null, name 
 }
 
 /** Plan and apply one re-sort on a world; returns everything the marks and the report need. */
-async function resort({ w, engine }) {
+async function resort({ w, engine }, { heal = false } = {}) {
   const { store } = w;
   const v1 = store.appliedRun();
   if (!v1) throw new Error("the live store has no applied run: nothing to re-sort");
@@ -127,10 +160,28 @@ async function resort({ w, engine }) {
   // the rows of every topic the applied run made, by id: what "byte-identical" is measured against
   const inputTopic = new Map();
   for (const u of store.unitsOfRun(v1.runId)) for (const t of u.plan?.topics ?? []) inputTopic.set(t.id, rowsOfTopics(store, [t.id]));
-  const before = await activeTopics(engine);
+  const before = await activeTopics(engine, planLastOf(store, v1.runId));
   const t0 = Date.now();
   const planned = await w.planner.runToCompletion();
   if (!planned.finished) throw new Error(`the plan did not finish: ${JSON.stringify(planned)}`);
+  const runId = planned.report.run.runId;
+  // A conversation still waiting when the plan finishes is listed by reason class. With `heal`, the gate clock then moves 30 minutes and the planner is ticked as
+  // the box's sweep would (one waiting conversation per tick), until nothing is due or 6 ticks have passed; what is still waiting afterwards is reported with its reason.
+  const waitingBefore = waitingOf(store, runId);
+  let healing = null;
+  if (heal && waitingBefore.length) {
+    w.clock.now += WAITING_RETRY_MS + 60_000;
+    let ticks = 0;
+    let retried = 0;
+    while (ticks < 6) {
+      const t = await w.planner.tick({ force: true });
+      ticks++;
+      if (!t.retried) break;
+      retried++;
+    }
+    healing = { ticks, retried, waitingAfter: waitingOf(store, runId) };
+  }
+  const report = healing ? store.latestRun({ runId })?.report ?? planned.report : planned.report;
   const preApply = sqliteCopyIntoScratch(store.path, w.scratch, "pre-apply.sqlite");
   const callsBeforeApply = w.modelCalls.n;
   const applied = await engine.applyLatest();
@@ -138,9 +189,12 @@ async function resort({ w, engine }) {
   const postApply = sqliteCopyIntoScratch(store.path, w.scratch, "post-apply.sqlite"); // the store as the re-apply left it, before the box's own sweep
   // the box's own next sweep: it places new work and renames a hand-off topic that still carries a placeholder title (no model call, nothing posted)
   await engine.floorSweep();
-  const after = await activeTopics(engine);
-  return { v1, input, inputRows, inputTopic, handoffAfterApply, postApply, before, report: planned.report, applied, after, preApply, planMs: Date.now() - t0, callsDuringApply: w.modelCalls.n - callsBeforeApply, posts: engine.counters.posts };
+  const after = await activeTopics(engine, planLastOf(store, runId));
+  return { v1, input, inputRows, inputTopic, handoffAfterApply, postApply, before, report, applied, after, preApply, planMs: Date.now() - t0, callsDuringApply: w.modelCalls.n - callsBeforeApply, posts: engine.counters.posts, waitingBefore, healing, droppedKeys: droppedKeysOf(w.plannerLog) };
 }
+
+/** The key names the model used outside the answer format (dropped from entries, named in the planner's log). */
+const droppedKeysOf = (lines = []) => [...new Set(lines.map((l) => /carried a key outside the format and it was dropped: "([^"]+)"/.exec(l)?.[1]).filter(Boolean))].sort();
 
 function handoffRows(store) {
   const ids = store.query("SELECT id FROM topic WHERE created_by = 'handoff'").map((r) => r.id);
@@ -160,8 +214,14 @@ function liveMarks(r, w, marks, { expectOver }) {
   const { store } = w;
   const totals = r.report.plan.totals;
   const plans = planSummary(store, r.report.run.runId);
-  const waiting = plans.filter((p) => p.state === "waiting");
-  marks.check(waiting.length === 0 && totals.waiting === 0, "every conversation that needs the model was answered (0 waiting)", `${waiting.length} waiting${waiting.length ? `: ${waiting.map((p) => p.title).join("; ")}` : ""}`);
+  const waiting = waitingOf(store, r.report.run.runId);
+  const list = (xs) => xs.map((x) => `${x.title} [${x.cls}: ${x.reason}]`).join("; ");
+  marks.note(`waiting when the plan finished: ${byClass(r.waitingBefore)}${r.waitingBefore.length ? `: ${list(r.waitingBefore)}` : ""}`);
+  if (r.healing) marks.note(`after the gate clock moved 30 minutes and ${r.healing.ticks} sweep tick(s) (${r.healing.retried} conversation(s) tried again): ${byClass(r.healing.waitingAfter)}${r.healing.waitingAfter.length ? `: ${list(r.healing.waitingAfter)}` : ""}`);
+  marks.note(`keys the model used outside the answer format (dropped from entries): ${r.droppedKeys.length ? r.droppedKeys.join(", ") : "none"}`);
+  const invalid = waiting.filter((x) => x.cls === "invalid answer");
+  marks.check(invalid.length === 0, "0 conversations left waiting on an invalid answer", `${invalid.length}${invalid.length ? `: ${list(invalid)}` : ""}`);
+  marks.check(waiting.length === 0 && totals.waiting === 0, "every conversation that needs the model was answered (0 waiting)", `${waiting.length} waiting${waiting.length ? ` (${byClass(waiting)}): ${list(waiting)}` : ""}`);
   marks.check(totals.perRequestTopics === 0, "0 topics planned by the per-request split", String(totals.perRequestTopics));
   marks.check(r.report.plan.failures.length === 0, "0 conversations failed to plan", r.report.plan.failures.map((f) => f.error).join("; "));
   marks.check(r.callsDuringApply === 0 && r.posts === 0, "the apply made no model call and posted nothing", `${r.callsDuringApply} calls, ${r.posts} posts`);
@@ -183,17 +243,17 @@ function liveMarks(r, w, marks, { expectOver }) {
     const [lo, hi] = bandOf(slug);
     marks.check(v.active.length >= lo && v.active.length <= hi, `${nameOf(slug)}: ${lo}–${hi} active`, `${v.active.length} active (${v.done} done, ${v.older} older)`);
   }
-  // Leasebot's Stripe / rent reconciliation conversation: one whole topic, titled by the conversation
+  // Leasebot's Stripe / rent reconciliation conversation: ONE whole topic titled by the conversation while it has at most 10 founder messages, else AI-sorted
   const stripe = plans.find((p) => /stripe/i.test(p.title) && nameOf(p.project ?? "") === "leasebot");
+  const stripeMark = wholeRule(stripe, `leasebot: "${stripe?.title ?? "the Stripe / rent reconciliation conversation"}"`);
+  marks.check(stripeMark.ok, stripeMark.text, stripeMark.detail);
   if (stripe) {
-    const whole = (stripe.people ?? 0) <= 10;
-    marks.check(whole ? stripe.topics === 1 && stripe.kinds[0] === "whole" : stripe.modelUsed && stripe.topics >= 1, whole ? `leasebot: "${stripe.title}" is ONE topic, titled by the conversation` : `leasebot: "${stripe.title}" has more than 10 founder messages today, so the AI sorts it (the brief counted 9)`, `${stripe.topics} topic(s), kind ${stripe.kinds.join("/")}, ${stripe.people} founder messages`);
-    if (whole) {
+    if (!stripeMark.over) {
       const t = store.query("SELECT t.title, t.done_at FROM topic t JOIN topic_source s ON s.topic_id = t.id WHERE s.session_id = ?", stripe.sessions[0])[0];
       marks.check(t?.title === stripe.title, "its topic's title is the conversation's title", t?.title ?? "(no topic)");
     }
     marks.note(`the Stripe chat: ${stripe.people} founder messages at gate time (the brief counted 9, the last on 11 Dec 07:56 UTC; the founder kept writing in it). Gate clock ${iso(w.now())}`);
-  } else marks.check(false, "leasebot: the Stripe / rent reconciliation conversation was found");
+  }
   // titles
   const sorted = store.query("SELECT id, title, title_source, project_slug FROM topic WHERE created_by = 'migration'");
   marks.check(sorted.filter((t) => t.title_source === "request").length === 0, "box-wide: 0 sorted topics titled from a request record");
@@ -207,14 +267,15 @@ function liveMarks(r, w, marks, { expectOver }) {
   const ronda = bySlug("ronda");
   const mcp = plans.find((p) => /MCP server validation issues/i.test(p.title) && nameOf(p.project ?? "") === "ronda");
   marks.check(!!mcp && mcp.modelUsed === true && mcp.state === "applied", 'ronda: "MCP server validation issues" was planned by the AI', mcp ? `${mcp.topics} topic(s), model used: ${mcp.modelUsed}, ${mcp.people} founder messages` : "not found");
-  const pricing = plans.find((p) => /Ronda pricing model strategy/i.test(p.title));
-  marks.check(!!pricing && pricing.topics === 1 && pricing.kinds[0] === "whole", 'ronda: "Ronda pricing model strategy" is one whole topic', pricing ? `${pricing.topics} topic(s) ${pricing.kinds.join("/")}, ${pricing.people} messages` : "not found");
+  const pricing = plans.find((p) => /Ronda pricing model strategy/i.test(p.title) && nameOf(p.project ?? "") === "ronda");
+  const pricingMark = wholeRule(pricing, `ronda: "${pricing?.title ?? "Ronda pricing model strategy"}"`);
+  marks.check(pricingMark.ok, pricingMark.text, pricingMark.detail);
   if (ronda) marks.note(`ronda hand-off topics: ${store.query("SELECT count(*) AS n FROM topic WHERE created_by = 'handoff' AND project_slug = ?", ronda[0])[0].n}`);
   // mantaui
   for (const re of [/Simplifying agent interaction/i, /Manta help section/i]) {
     const p = plans.find((x) => re.test(x.title) && nameOf(x.project ?? "") === "mantaui");
-    if (p && (p.people ?? 0) > 10) marks.check(p.modelUsed && p.topics >= 1, `mantaui: "${p.title}" has more than 10 founder messages today, so the AI sorts it (the brief counted 9)`, `${p.topics} topic(s), ${p.people} messages`);
-    else marks.check(!!p && p.topics === 1 && p.kinds[0] === "whole", `mantaui: "${p?.title ?? re}" is one topic`, p ? `${p.topics} topic(s) ${p.kinds.join("/")}, ${p.people} messages` : "not found");
+    const m = wholeRule(p, `mantaui: "${p?.title ?? re}"`);
+    marks.check(m.ok, m.text, m.detail);
   }
   const longer = plans.filter((p) => nameOf(p.project ?? "") === "mantaui" && (p.people ?? 0) > 10 && p.disposition === "sorted");
   marks.check(longer.length > 0 && longer.every((p) => p.modelUsed), "mantaui: the longer chats are AI-sorted", longer.map((p) => `${p.title} (${p.people}: ${p.modelUsed ? "AI" : "no AI"})`).join("; "));
@@ -229,7 +290,7 @@ function liveMarks(r, w, marks, { expectOver }) {
 function describeRun(title, conditions, r, w, marks) {
   const L = [];
   L.push(`# ${title}`, "", `Gate clock: ${new Date(w.now()).toISOString()}. Planner: ${r.report.plan.plannerVersion}. Scratch folder: ${w.scratch} (removed afterwards).`, "", "## Conditions", ...conditions.map((c) => `- ${c}`), "");
-  L.push("## Counts", `- Run ${r.report.run.runId}; the run it replaced: ${r.v1.runId} (planner ${r.v1.version}); planned in ${Math.round(r.planMs / 1000)} s.`, `- Units: ${r.report.plan.totals.units}; by disposition ${JSON.stringify(r.report.plan.totals.byDisposition)}.`, `- Model calls this run: ${r.report.run.modelCalls} (${r.report.run.modelTokensIn} tokens in, ${r.report.run.modelTokensOut} out). Calls the real writer received: ${w.modelCalls.n}.`, `- Calls over a background-limit refusal: ${r.report.run.overLimit ? `${r.report.run.overLimit.total} ${JSON.stringify(r.report.run.overLimit.byReason)}` : "none"}.`, `- Waiting for the model: ${r.report.plan.totals.waiting}; planned by the per-request split: ${r.report.plan.totals.perRequestTopics}; failures: ${r.report.plan.failures.length}.`, `- Applied: ${r.applied.applied} unit(s), ${r.applied.failed} failed.`, "");
+  L.push("## Counts", `- Run ${r.report.run.runId}; the run it replaced: ${r.v1.runId} (planner ${r.v1.version}); planned in ${Math.round(r.planMs / 1000)} s.`, `- Units: ${r.report.plan.totals.units}; by disposition ${JSON.stringify(r.report.plan.totals.byDisposition)}.`, `- Model calls this run: ${r.report.run.modelCalls} (${r.report.run.modelTokensIn} tokens in, ${r.report.run.modelTokensOut} out). Calls the real writer received: ${w.modelCalls.n}.`, `- Calls over a background-limit refusal: ${r.report.run.overLimit ? `${r.report.run.overLimit.total} ${JSON.stringify(r.report.run.overLimit.byReason)}` : "none"}.`, `- Waiting for the model at the end: ${r.report.plan.totals.waiting} (${byClass(waitingOf(w.store, r.report.run.runId))}); planned by the per-request split: ${r.report.plan.totals.perRequestTopics}; failures: ${r.report.plan.failures.length}.`, `- Applied: ${r.applied.applied} unit(s), ${r.applied.failed} failed.`, "");
   L.push("## Active topics per project (before → after the re-sort)", "");
   for (const slug of Object.keys(r.after).sort()) {
     const a = r.after[slug];
@@ -268,7 +329,7 @@ async function main() {
     for (const [n, force, label] of [[1, "level-cap", "Run 1 — live, background limit hit (level-cap forced to the 11 Dec 09:31 UTC state)"], [2, null, "Run 2 — live, the budget as it is now (unmodified copy)"]]) {
       if (!want.has(n) && !(n === 1 && (want.has(4) || want.has(5)))) continue;
       const wr = await startWorld({ args, gateDir, force, name: `run${n}` });
-      const r = await resort(wr);
+      const r = await resort(wr, { heal: true });
       const marks = new Marks();
       liveMarks(r, wr.w, marks, { expectOver: force === "level-cap" });
       tokens = { calls: tokens.calls + r.report.run.modelCalls, inTokens: tokens.inTokens + r.report.run.modelTokensIn, outTokens: tokens.outTokens + r.report.run.modelTokensOut };
@@ -362,8 +423,20 @@ async function runFour({ run1, args, gateDir, write }) {
   const store = createTopicStore({ path: copy, now: w.now });
   const engine = await w.makeEngine({ store });
   const v1 = store.appliedRun();
-  const v1Plan = store.unitsOfRun(v1.runId).filter((u) => u.plan?.kind === "chat" && nameOf(u.plan.project ?? "") === "envie" && (u.plan.topics?.length ?? 0) >= 6 && u.state === "applied");
-  if (!v1Plan.length) throw new Error("no Envie conversation with enough sorted topics to touch");
+  const v2run = r.report.run.runId;
+  // The conversation to touch: an Envie one with enough sorted topics whose NEW unit the AI answered (a waiting one replaces nothing, and a run on it would pass on nothing)
+  const v2Units = new Map(store.unitsOfRun(v2run).map((u) => [u.unitKey, u]));
+  const answered = (u) => { const n = v2Units.get(u.unitKey); return n?.state === "planned" && n.plan?.disposition === "sorted" && n.plan?.model?.used === true && (n.plan?.topics?.length ?? 0) > 0; };
+  const envieSorted = store.unitsOfRun(v1.runId).filter((u) => u.plan?.kind === "chat" && nameOf(u.plan.project ?? "") === "envie" && (u.plan.topics?.length ?? 0) >= 6 && u.state === "applied");
+  const v1Plan = envieSorted.filter(answered);
+  if (!v1Plan.length) {
+    marks.check(false, "run 4 can't run: no Envie conversation with at least 6 sorted topics was answered by the AI in run 1", `${envieSorted.length} Envie conversation(s) had enough topics; their new units: ${envieSorted.map((u) => `${u.plan.title}: ${v2Units.get(u.unitKey)?.state ?? "none"}${v2Units.get(u.unitKey)?.plan?.waiting?.reason ? ` (${v2Units.get(u.unitKey).plan.waiting.reason})` : ""}`).join("; ") || "none"}`);
+    write(4, ["# Run 4 — touched topics survive the re-sort", "", "## Marks", ...marks.lines.map((m) => `- ${m}`), "", `Result: ${marks.failed} MARK(S) FAILED`, ""].join("\n"));
+    engine.stop();
+    store.close();
+    console.log("run 4: can't run");
+    return marks.failed;
+  }
   const chatKey = store.query("SELECT key FROM project_thread WHERE project_slug = ?", v1Plan[0].plan.project)[0]?.key;
   const unit = v1Plan.find((u) => u.plan.root === chatKey) ?? v1Plan.sort((a, b) => b.plan.topics.length - a.plan.topics.length)[0];
   const topics = unit.plan.topics.filter((t) => (t.members?.length ?? 0) >= 1);
@@ -402,21 +475,28 @@ async function runFour({ run1, args, gateDir, write }) {
     marks.check(there && memberRowsKept > 0, `${name}: the topic "${t.title}" is kept with its messages`, `${memberRowsKept} message row(s)${there ? "" : "; GONE"}`);
   }
   marks.check(engine.live.row(session, chipMsg)?.topic_id === chipT.id, "the chip-sent message is still in its topic");
-  marks.check(!engine.live.topic(quietT.id), "the quiet-closed topic was replaced (a quiet close is the box's, not a deliberate act)", quietT.title);
-  const jt = engine.live.jobTopic("job_gate_box_link");
-  const v2run = store.latestRun({ finishedOnly: true })?.runId;
-  // a link goes to the topic that holds its message: a topic of the new run, or a kept (touched) one; when no topic holds the message (the new plan left it as plain
-  // chat) to the topic nearest before it in time, which may be a kept one too
-  const keptIds = new Set([chipT, moveFrom, moveTo, doneT].map((t) => t.id));
-  const homeOf = (id) => {
-    const row = id ? store.query("SELECT title, run_id FROM topic WHERE id = ?", id)[0] : null;
-    return row && (row.run_id === v2run || keptIds.has(id)) ? `"${row.title}" (${keptIds.has(id) ? "a kept topic" : "a topic of the new run"})` : null;
+  const topicRow = (id) => store.query("SELECT id, title, run_id FROM topic WHERE id = ?", id)[0] ?? null;
+  const quietRow = topicRow(quietT.id);
+  marks.check(!quietRow || quietRow.run_id === v2run, "the quiet-closed topic was replaced by the new run's (a quiet close is the box's, not a deliberate act)", quietRow ? `its id is now a topic of the new run: "${quietRow.title}"` : quietT.title);
+  // where the box's link and the replaced id must lead, by the documented rule, read from the store after the re-apply
+  const newUnit = store.unitsOfRun(v2run).find((u) => u.unitKey === unit.unitKey);
+  const keptIds = [chipT, moveFrom, moveTo, doneT].map((t) => t.id);
+  const newTopics = (newUnit?.plan?.topics ?? []).map((t) => ({ id: t.id, startedAt: t.startedAt }));
+  const keptTopics = [chipT, moveFrom, moveTo, doneT].map((t) => ({ id: t.id, startedAt: t.startedAt }));
+  const holderOf = (t) => {
+    const first = t.members.find((m) => m.messageId === t.firstMessageId) ?? t.members[0];
+    const row = store.query("SELECT topic_id FROM topic_message WHERE session_id = ? AND message_id = ?", first.sessionId, first.messageId)[0];
+    return row?.topic_id || null;
   };
-  marks.check(!!homeOf(jt), "the job link the box made points to a topic of the new run or a kept one, not to the replaced one", homeOf(jt) ?? "no such topic");
+  const label = (id) => { const t = topicRow(id); return t ? `"${t.title}"${keptIds.includes(id) ? " (kept)" : t.run_id === v2run ? " (new)" : ""}` : "no such topic"; };
+  const wantJob = expectedHome({ holder: holderOf(jobT), newTopics, keptTopics, old: jobT });
+  const jt = engine.live.jobTopic("job_gate_box_link");
+  marks.check(!!wantJob && jt === wantJob.id, `the job link the box made is in ${wantJob ? `${label(wantJob.id)}, ${wantJob.how}` : "(no candidate topic)"}`, `it points to ${jt ? label(jt) : "nothing"}`);
   const replaced = store.query("SELECT count(*) AS n FROM topic_replaced")[0].n;
   marks.check(replaced > 0, "replaced topic ids redirect", `${replaced} id(s) recorded`);
+  const wantQuiet = expectedHome({ holder: holderOf(quietT), newTopics, keptTopics, old: quietT });
   const redirected = engine.live.follow(quietT.id);
-  marks.check(!!homeOf(redirected), "the replaced quiet-closed topic's id leads to a topic of the new run or a kept one", `→ ${homeOf(redirected) ?? "no such topic"}${redirected === quietT.id ? " (the new run's topic has the same id)" : ""}`);
+  marks.check(!!wantQuiet && redirected === wantQuiet.id, `the replaced quiet-closed topic's id leads to ${wantQuiet ? `${label(wantQuiet.id)}, ${wantQuiet.how}` : "(no candidate topic)"}`, `it leads to ${redirected ? label(redirected) : "nothing"}${redirected === quietT.id ? " (the new run's topic has the same id)" : ""}`);
   const stillRough = store.query("SELECT count(*) AS n FROM topic WHERE created_by = 'migration' AND title_source = 'request'")[0].n;
   marks.note(`the kept topics keep the titles they had (${stillRough} of them from a request record, from the first sorting); the new topics have none`);
   marks.note(moveNote);

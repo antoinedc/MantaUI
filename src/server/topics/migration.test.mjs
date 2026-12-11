@@ -425,6 +425,22 @@ test("a waiting conversation is tried again by the sweep, one per tick and at mo
   }
 });
 
+test("a retry of a waiting conversation keeps the run's count of calls that went ahead over a refusal, and adds its own", async () => {
+  let fail = true;
+  const taken = [{ total: 2, byReason: { "level-cap": 2 } }, { total: 1, byReason: { "level-cap": 1, "window-busy": 0 } }];
+  const w = await modelWorld({ writer: async () => { if (fail) throw new Error("seat refused"); return reply([["Login work", ["m1", "m2"]]], ["m3"]); }, summary: () => taken.shift() ?? null });
+  try {
+    const report = await w.run();
+    assert.equal(report.run.overLimit.total, 2);
+    fail = false;
+    w.clock.now += 31 * 60_000;
+    assert.equal((await w.planner.tick({ force: true })).state, "planned");
+    assert.deepEqual(w.store.latestRun({ runId: report.run.runId }).report.run.overLimit, { total: 3, byReason: { "level-cap": 3, "window-busy": 0 } });
+  } finally {
+    w.done();
+  }
+});
+
 test("a conversation that waited 7 days for the model becomes ONE closed \"Earlier in …\" topic, with no model call", async () => {
   const w = await modelWorld({ writer: null });
   try {
