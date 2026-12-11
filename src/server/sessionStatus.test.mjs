@@ -1576,6 +1576,104 @@ test("tree: every node carries its role and live; a superseded job record, a rec
   assert.ok(nodes.every((n) => typeof n.live === "boolean"), "live is on every node");
 });
 
+test("tree: a routine run the person has written in is a chat; one with only the routine's own prompt stays a routine run (named by the run record or by metadata alike)", async () => {
+  const projects = [pj("p", [w(0, "byRunTyped"), w(1, "byRunOwn"), w(2, "byMetaTyped"), w(3, "byMetaOwn"), w(4, "plain")])];
+  const asked = [];
+  const typed = new Set(["byRunTyped", "byMetaTyped"]);
+  const h = treeHarness({
+    projects,
+    sessions: {
+      byRunTyped: { directory: "/work/p" },
+      byRunOwn: { directory: "/work/p" },
+      byMetaTyped: { directory: "/work/p", metadata: { manta: { routineId: "rt_1" } } },
+      byMetaOwn: { directory: "/work/p", metadata: { manta: { routineId: "rt_1" } } },
+      plain: { directory: "/work/p" },
+    },
+    deps: {
+      loadRoutineRunSessions: async () => ["byRunTyped", "byRunOwn"],
+      routineRunPerson: async (ids) => {
+        asked.push(ids);
+        return ids.filter((i) => typed.has(i));
+      },
+    },
+  });
+  await h.boot();
+  const role = (key) => flatNodes(h.tree("p")).find((n) => n.key === key).role;
+  assert.equal(role("byRunTyped"), "chat");
+  assert.equal(role("byRunOwn"), "routineRun");
+  assert.equal(role("byMetaTyped"), "chat");
+  assert.equal(role("byMetaOwn"), "routineRun");
+  assert.equal(role("plain"), "chat");
+  assert.ok(!asked.flat().includes("plain"), "only routine-run sessions are asked about");
+});
+
+test("tree: 'the person has written' is final once true and never re-read; 'has not' is re-read after a minute and flips the row when they write", async () => {
+  const projects = [pj("p", [w(0, "run")])];
+  let typed = false;
+  let reads = 0;
+  const h = treeHarness({
+    projects,
+    sessions: { run: { directory: "/work/p", metadata: { manta: { routineId: "rt_1" } } } },
+    deps: { routineRunPerson: async (ids) => { reads++; return typed ? ids : []; } },
+  });
+  await h.boot();
+  assert.equal(h.tree("p")[0].role, "routineRun");
+  const first = reads;
+  h.annotate();
+  await h.settle();
+  assert.equal(reads, first, "inside the minute the answer stands");
+  typed = true;
+  h.clock.t += 61_000;
+  h.annotate();
+  await h.settle();
+  assert.equal(h.tree("p")[0].role, "chat", "the person wrote: the row is a chat now");
+  const afterFlip = reads;
+  h.clock.t += 10 * 60_000;
+  h.annotate();
+  await h.settle();
+  h.annotate();
+  await h.settle();
+  assert.equal(reads, afterFlip, "once true it is not asked again");
+  assert.equal(h.tree("p")[0].role, "chat");
+});
+
+test("tree: a failed or not-ready read never turns a routine run into a chat; the failure is reported once", async () => {
+  const projects = [pj("p", [w(0, "run")])];
+  let mode = "fail";
+  let reads = 0;
+  const h = treeHarness({
+    projects,
+    sessions: { run: { directory: "/work/p", metadata: { manta: { routineId: "rt_1" } } } },
+    deps: {
+      routineRunPerson: async () => {
+        reads++;
+        if (mode === "fail") throw new Error("db busy");
+        return null; // not ready
+      },
+    },
+  });
+  const warn = console.warn;
+  const warns = [];
+  console.warn = (...a) => warns.push(a.join(" "));
+  try {
+    await h.boot();
+    await h.settle();
+    assert.equal(h.tree("p")[0].role, "routineRun");
+    assert.equal(warns.filter((m) => m.includes("routine runs the person")).length, 1);
+    const failed = reads;
+    h.annotate();
+    await h.settle();
+    assert.equal(reads, failed, "no retry loop inside the failure backoff");
+    mode = "notReady";
+    h.clock.t += 31_000;
+    h.annotate();
+    await h.settle();
+    assert.equal(h.tree("p")[0].role, "routineRun");
+  } finally {
+    console.warn = warn;
+  }
+});
+
 test("tree: a chat the migration turned into a project's topic history is role topicSource (not a root); the project chat's live node is flagged projectChat; a failed read leaves chats", async () => {
   const projects = [pj("p", [w(0, "projectChat"), w(1, "oldChat"), w(2, "otherChat")])];
   const h = treeHarness({
