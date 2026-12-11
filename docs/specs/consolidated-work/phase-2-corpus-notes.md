@@ -1,43 +1,66 @@
-# Phase 2 corpus gate — what the three reports show (2026-12-11, this box)
+# Phase 2 corpus gate, round 2 — what the three reports show (2026-12-11, this box)
 
-Commands (outputs committed beside this file; `--read-ms 60000` because the box was at load ~16 and the 10 s read budget the server itself uses made the
-3,400-message Cantina chat fail on two of five runs, see "Read budget"):
+Round 2 of the owner review (`phase-2-owner-review.md`): who typed a message, windows in order, Done at migration, day-one active counts. The round-1 reports
+(commit 9e392448) are replaced by these; their figures are quoted below as "before".
+
+Commands (outputs committed beside this file; `--read-ms 60000` because the box was at load ~11 and the 10 s read budget the server itself uses made the
+3,400-message Cantina chat fail on some runs):
 
 1. `node scripts/topic-migration-report.mjs --no-model --read-ms 60000` → `phase-2-corpus-report-1-no-model.txt`
-2. `node scripts/topic-migration-report.mjs --model summary --cache <empty dir> --read-ms 60000` → `…-2-model.txt` (the box's Summary model: anthropic/claude-haiku-4-5)
-3. `node scripts/topic-migration-report.mjs --cache <the same dir> --read-ms 60000 --apply-undo` → `…-3-cache-apply-undo.txt`
+2. `node scripts/topic-migration-report.mjs --model summary --cache /mnt/HC_Volume_105783934/dev-cache/opencode-tmp/topic-cache-phase2 --read-ms 60000` → `…-2-model.txt` (the box's Summary model: anthropic/claude-haiku-4-5)
+3. `node scripts/topic-migration-report.mjs --cache <the same folder> --read-ms 60000 --apply-undo` → `…-3-cache-apply-undo.txt`
+
+**The answer cache is kept** at `/mnt/HC_Volume_105783934/dev-cache/opencode-tmp/topic-cache-phase2/` (31 small JSON files, keyed by the content hash of each conversation).
+Run 3 with it makes 0 calls and gives the same plan hash as run 2 (`e434a45db2dacf6d`); the same command redoes the whole corpus without a model call. The cache is
+only valid for this planner and prompt: a rule or prompt change changes the hashes, so it is simply not hit.
 
 | | run 1 | run 2 | run 3 |
 |---|---|---|---|
-| model calls made / estimated tokens in / out | 0 | **51** / 174,845 / 30,362 (cap 80 / 500k / 100k) | **0** |
-| units, topics, failures, fallbacks | 1,216 · 241 · 0 · 32 (no writer) | 1,216 · 380 · 0 · 0 | 1,216 · 380 · 0 · 0 |
-| apply → undo on the scratch store | — | — | 1,223 units applied, 0 failed; topic 380, topic_message 4,820, topic_source 11, topic_outcome 296, project_thread 7; **after undo every count is back to 0** (`countsRestored: true`) |
+| model calls made / estimated tokens in / out | 0 | **49** / 167,818 / 27,300 (cap 80 / 500k / 100k; before: 51 / 174,845 / 30,362) | **0** |
+| units, topics, failures, fallbacks | 1,228 · 240 · 0 · 31 (no writer) | 1,228 · 303 · 0 · 0 | 1,228 · 303 · 0 · 0 |
+| duration | 69 s | 456 s (windows of one conversation now run one after the other; before 334 s) | 39 s |
+| apply → undo on the scratch store | — | — | 1,235 units applied, 0 failed; topic 303, topic_message 4,490, topic_source 12, topic_outcome 252, project_thread 7; **after undo every count is back to 0** |
 
-Run 3 against run 2: same 380 topics, same 4,842 messages in topics, same background count; the model made **0 calls**. The reports are not byte-identical
-only because the box kept moving between the runs (a job's record changed kind 63→62 / 692→693, one more agent run was added to an open topic, the out-of-scope
-count went 18,813 → 18,814). Same inputs give the same ids and plan (tested in `migration.test.mjs`, "two runs over unchanged inputs…").
+## Before / after, per project (run 2, the model run; "before" = report 2 at 9e392448)
 
-## Against the brief's expected shapes
+| Project | Topics | Active on day one (waiting + in progress + open) | Done on day one |
+|---|---|---|---|
+| cantina | 65 → **47** | 4 → **5** (waiting 4, open 1) | 61 → 42 |
+| envie | 86 → **72** | 36 → **17** (waiting 4, open 13) | 50 → 55 |
+| leasebot | 41 → **33** | 4 → **2** (open 2) | 37 → 31 |
+| mantaui | 46 → **38** | 25 → **19** (waiting 2, in progress 1, open 16) | 21 → 19 |
+| ronda (d1ab1bd8bd) | 36 → **26** | 15 → **8** (waiting 1, open 7) | 21 → 18 |
+| projects | 101 → **82** | 0 → 0 | 101 → 82 |
+| misc / plugin-builder | 3 → 3 / 2 → 2 | 0 / 0 | all done |
+| **all** | **380 → 303** | **84 → 51** | 296 → 252 |
 
-- **Whole box.** Every in-scope unit has exactly one disposition (1,216 units; 700 attached, 419 stay with a routine, 43 sorted, 34 left as they are, 5 nothing, 15
-  unattached). Out-of-scope sessions are only counted (18,813). 51 calls ≤ 80, 174,845 input tokens ≤ 500k. No failure in runs 1–3.
-- **Leasebot.** 70 routine runs stay with their routine; the apartments.com chat's scheduled / program messages are counted as background (686+ in the chat; 4,865
-  box-wide: 1,723 by prefix, 3,120 repeated text, 22 scheduled), project chat = the chat with the most recent message **typed by a person** (the Stripe chat; the
-  scheduled chat did not win). **Difference:** the apartments.com campaign chat yields about 18 topics, not "at most 3". It has about 110 typed messages next to ~1,100 background ones (weeks of work in one conversation: plugin build, daily batches, IP switching, filters, city expansion). The model split it by what the typed messages are about;
-  I did not add a rule that forces few topics onto one chat (never tune to one project). The lever is the prompt line "roughly one per ten messages".
-- **Envie.** Project chat = "UI mockups for v1" (last typed message today 22:46), runner-up "Location saver from social media reels" (the earlier chat, which becomes
-  topics of its own). Its 111 requests land in 86 topics, not 5–30; 407 agent runs (jobs and subagents) are attached to topics, 7 jobs are unattached, each with
-  its reason. **Differences:** (a) 86 topics: the two chats hold ~590 typed messages over ten days and 111 requests; 35 of the 86 topics hold one typed message; many of those are topics the planner made because a message launched agent work and was plain chat otherwise (a
-  message that launched work is not plain chat: without them about 20 jobs would have no home); (b) 7 tracker-started jobs have no message of a person behind them (their parent is the tracker's hidden conversation): unattached, reason says so.
-  More than 3 unattached is therefore a finding: the founder's call is whether tracker work belongs under the project chat (phase 1 hangs it there in the sidebar).
-- **Manta's own folder.** 18 conversations of Manta's own with no project work are left as they are (§11 Q2); 7 specialist-agent conversations are left as they are
-  (§11 Q3). Those with work go to the project of their jobs/requests: the "mantaui" project has 46 topics from 10 source conversations and **no project chat yet**
-  (no conversation lives in its own folder, so the first send would create it), as the spec says. A conversation whose work spans projects is split by project.
-- **Statuses.** 296 topics are done (quiet ≥ 3 days, `outcome_seen_at` set so they start in Older), 1 in progress (the running work), 10 waiting, 73 open.
+Run 1 (no model, deterministic fallback; every project's day-one active count is higher because nothing is closed by the model): cantina 2, envie 58, leasebot 6, mantaui 28, ronda 13.
+
+Background messages kept out (box-wide): **4,865 → 5,249** (before: 1,723 prefix, 3,120 repeated, 22 scheduled; now: 2,864 `origin:unknown`, 208 `no origin record`, 273 prefix, 1,904 repeated). The
+recorded-`unknown` and unrecorded messages are what moved; most of what the old rules called "repeated" or "prefix" is now named by its recorded origin first. Messages typed by a person, in topics: 4,842 → 4,513.
+
+## Against the round-2 brief's expected direction
+
+- **Envie and Cantina fall**: 86 → 72 and 65 → 47. Envie's day-one active count falls from 36 to 17. Not a target; what stays is read from the conversations: the 17 active Envie topics are the founder's
+  own subjects of the last three days (menu scraping, geocoding, iOS list bugs, logo, share-sheet animation …), most with agent runs attached. None of the topics left is made of "Retry this chat's refused @dev handoffs",
+  "Read-only live check" or tracker label notices (the only match for those words in the whole report is a topic title that quotes one).
+- **Cantina keeps 47 topics, and its active count rose by one (4 → 5)**: the chat has 3,311 messages typed by a person, now 3,026 after the program messages left; the model sees only the newest 360 (six windows), the other 2,736 are the single "Earlier in …"
+  topic (unchanged cap). The 46 topics in the last 360 messages come from six windows read in order. Four of the five active ones are *waiting*: the last agent run attached to each ended failed, blocked or stopped (the report has no live questions, so that is the only way to wait). One is open.
+  Where a later window did not recognise an earlier topic it opened a second one with the same words (e.g. "OpenCode restart coordination and job preservation" twice); the pass merges by the model's `continues`, not by title, as the brief says.
+- **The apartments.com chat (Leasebot) is not "a handful"**: 13 topics for about 100 messages typed by a person over weeks (plugin build, replies tracking, batch submissions, IP switching and rate limits, four rounds of filter work, landlord hunt). The model follows the prompt line "roughly one per ten messages"
+  and the subjects really are different pieces of work; no rule was added for it. Its day-one active count is 0 (all quiet 3+ days).
+- **Active on day one is mostly ≤ ~15**: cantina 5, leasebot 2, ronda 8, and zero in the small projects. **Two are above: envie 17 and mantaui 19**, both busy within the last three days (Envie's are described above; mantaui's are this project's own current work: the tracker, the agent/conversation UX, token optimisation, research tools). Nothing was tuned to get under 15.
+- **Unattached work stays 13**: tracker-started jobs with no message of a person behind them (the decision in the owner review: they stay unattached).
+
+## What changed in the rules (all tested)
+
+1. **Who typed it** (`background.mjs`, `originVerdict`, exported for 3a / 3c): a message is a person's when it has a `user` origin record, or a command record (a slash command the person ran), or it is older than the origin store's first record and no text rule flags it. Any other recorded origin (`unknown` included) and any unrecorded message from after the record began is background (`origin:<x>` / `no origin record`). The start of the record is the oldest origin row (`promptOrigins.userSessions().since`, read once per run; the run fails if it can't be read).
+2. **Windows in order** (`modelPass.mjs`): a conversation's windows are asked one after the other; every later prompt lists the topics so far as `T<n>: title — where it stood` (the 40 most recently touched, numbers never change) and an answer entry is either a new `title` or `continues: "T<n>"`. An unknown `T` is an invalid answer (one retry). Merged by `continues`. The per-unit cost pre-check reserves room for the list.
+3. **Done at migration** (`unitPlan.mjs`): a model topic with a conclusion, or a launch-only topic whose work all ended well, starts as Done (`done_kind: done`, outcome = the conclusion; for a launch topic the first paragraph of the answer to its message) when nothing runs, nothing waits on the person and the last work did not fail. 252 of 303 topics are done.
+4. `src/server/topics/AGENTS.md` (empty) deleted. The report has "Active on day one: N (waiting W, in progress I, open O)" per project.
+
+A new message reopens a Done topic through the existing rule of the status function (a newer message than `doneAt` is not done); nothing in this round changes that. A message that continues a topic in a later window clears the earlier conclusion (the latest window's word wins), tested.
 
 ## Read budget
 
-`topicUnitMessages` reads a conversation's typed messages in the db worker with a 10 s budget. On a box at load 16 the 3,446-message Cantina chat took 3–31 s
-(page cache cold or warm); earlier runs at the 10 s default failed it twice and then passed (`failed: read budget`, retried by the next run; the planner now
-retries a slow read once at once, and answer excerpts are read for the newest 400 messages only, which took the worst case from 31 s to 3 s). The committed runs use
-`--read-ms 60000` so the report is complete; the server keeps 10 s.
+`--read-ms 60000` for the committed runs, as before; the server keeps 10 s plus one retry. The three runs had no read failures.
