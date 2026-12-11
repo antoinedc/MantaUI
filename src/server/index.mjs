@@ -2678,8 +2678,8 @@ const readProjectBriefing = async (slug) => {
   const src = await knowledgeEngine.store?.read(`projects/${slug}/overview.md`);
   return src ? (getSection(src, "Briefing") ?? "") : "";
 };
-// topics lead (phase 3c): the topics engine (phase 3a) is assigned here by its own wiring block; null = this box has no topics yet, so the
-// lead brief carries no topic rules and the four topic tools say so.
+// topics lead (phase 3c): the topics engine (phase 3a) is assigned to it right after the engine is built (`topicsLeadRef.current = topicsEngine.live`);
+// null before that, so the lead brief carries no topic rules and the four topic tools say so.
 const topicsLeadRef = { current: null };
 const agentsEngine = createAgentsEngine({
   handoffClusters,
