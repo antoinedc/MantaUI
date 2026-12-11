@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  MAX_CHIPS,
+  MAX_PINNED,
   acceptAnswer,
   activeTopics,
   chipSet,
@@ -18,7 +18,7 @@ import {
 } from "./model";
 import { T0, thread, topic, work } from "./fixtures";
 
-describe("chips: order, cap and +N", () => {
+describe("chips: order and the pinned split", () => {
   it("waiting first, then in progress, then open; ties by updatedAt, newest first", () => {
     const ts = [
       topic("open1", { status: "open", updatedAt: 5 }),
@@ -30,35 +30,41 @@ describe("chips: order, cap and +N", () => {
     expect(sortByStatus(ts).map((t) => t.id)).toEqual(["wait", "run-new", "run-old", "open2", "open1"]);
   });
 
-  it("shows at most four chips and counts the rest in +N; done topics have no chip", () => {
+  it("every active topic has a chip (no cap, no +N); done topics have none", () => {
     const ts = [
-      ...Array.from({ length: 6 }, (_, i) => topic(`a${i}`, { status: "inProgress", updatedAt: 100 - i })),
+      ...Array.from({ length: 9 }, (_, i) => topic(`a${i}`, { status: "inProgress", updatedAt: 100 - i })),
       topic("d", { status: "done", updatedAt: 1000 }),
     ];
-    const { chips, overflow } = chipSet(thread(ts), null);
-    expect(chips).toHaveLength(MAX_CHIPS);
-    expect(chips.map((t) => t.id)).toEqual(["a0", "a1", "a2", "a3"]);
-    expect(overflow).toBe(2);
-    expect(activeTopics(thread(ts))).toHaveLength(6);
+    const { pinned, rest } = chipSet(thread(ts), null);
+    expect(pinned).toEqual([]);
+    expect(rest.map((t) => t.id)).toEqual(["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8"]);
+    expect(activeTopics(thread(ts))).toHaveLength(9);
   });
 
-  it("four or fewer active topics: no +N", () => {
-    expect(chipSet(thread([topic("a"), topic("b")]), null)).toMatchObject({ overflow: 0 });
+  it("the first two waiting topics are pinned; a third waiting one leads the scrolling part", () => {
+    const w = (n: number) => Array.from({ length: n }, (_, i) => topic(`w${i}`, { status: "waiting", updatedAt: 50 - i }));
+    const others = [topic("r", { status: "inProgress" }), topic("o", { status: "open" })];
+    const ids = (ts: { id: string }[]) => ts.map((t) => t.id);
+    expect(MAX_PINNED).toBe(2);
+    expect(ids(chipSet(thread([...others]), null).pinned)).toEqual([]);
+    const one = chipSet(thread([...w(1), ...others]), null);
+    expect([ids(one.pinned), ids(one.rest)]).toEqual([["w0"], ["r", "o"]]);
+    const two = chipSet(thread([...w(2), ...others]), null);
+    expect([ids(two.pinned), ids(two.rest)]).toEqual([["w0", "w1"], ["r", "o"]]);
+    const three = chipSet(thread([...w(3), ...others]), null);
+    expect([ids(three.pinned), ids(three.rest)]).toEqual([["w0", "w1"], ["w2", "r", "o"]]);
   });
 
   it("chips keep their order when one is selected", () => {
     const ts = [topic("w", { status: "waiting" }), topic("r", { status: "inProgress" }), topic("o", { status: "open" })];
-    const before = chipSet(thread(ts), null).chips.map((t) => t.id);
-    expect(chipSet(thread(ts), "o").chips.map((t) => t.id)).toEqual(before);
+    const before = chipSet(thread(ts), null);
+    expect(chipSet(thread(ts), "o")).toEqual(before);
   });
 
-  it("the selected topic always has its chip: it takes the last slot when it would not fit, and a finished one keeps its chip while selected", () => {
-    const ts = Array.from({ length: 6 }, (_, i) => topic(`a${i}`, { status: "inProgress", updatedAt: 100 - i }));
-    const sel = chipSet(thread(ts), "a5");
-    expect(sel.chips.map((t) => t.id)).toEqual(["a0", "a1", "a2", "a5"]);
-    expect(sel.overflow).toBe(2);
+  it("a finished topic that is selected keeps its chip, added at the end of the scrolling part", () => {
     const finished = chipSet(thread([topic("x", { status: "done" }), topic("y")]), "x");
-    expect(finished.chips.map((t) => t.id)).toEqual(["y", "x"]);
+    expect(finished.rest.map((t) => t.id)).toEqual(["y", "x"]);
+    expect(finished.pinned).toEqual([]);
   });
 
   it("a selection the thread no longer has is not valid", () => {
@@ -77,16 +83,16 @@ describe("chips: order, cap and +N", () => {
     expect(selectionStillValid(th, "old", null)).toBe(false);
     expect(selectionStillValid(th, "old", [old])).toBe(true);
     // a selected older topic keeps a chip, like any selected topic
-    expect(chipSet(th, "old", [old]).chips.map((t) => t.id)).toEqual(["a", "old"]);
+    expect(chipSet(th, "old", [old]).rest.map((t) => t.id)).toEqual(["a", "old"]);
   });
 });
 
 describe("the All topics header button", () => {
-  it("appears only when something is not shown by the chips", () => {
+  it("appears only for done or older topics, never because there are many active ones", () => {
     expect(showAllTopicsButton(thread([topic("a"), topic("b", { status: "waiting" })]))).toBe(false);
     expect(showAllTopicsButton(thread([topic("a"), topic("d", { status: "done" })]))).toBe(true);
     expect(showAllTopicsButton(thread([topic("a")], { olderCount: 2 }))).toBe(true);
-    expect(showAllTopicsButton(thread(Array.from({ length: 5 }, (_, i) => topic(`t${i}`))))).toBe(true);
+    expect(showAllTopicsButton(thread(Array.from({ length: 12 }, (_, i) => topic(`t${i}`))))).toBe(false);
     expect(showAllTopicsButton(thread([]))).toBe(false);
   });
 });
