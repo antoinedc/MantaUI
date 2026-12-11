@@ -1050,7 +1050,8 @@ export const SCREENS = [
     mockupActions: topicsMockup(3),
     mockupRegion: ".conv",
     viewport: DESKTOP_VIEWPORT,
-    surfacesClosed: topicsSurfaces(5),
+    // the chat opens at its end: the virtualised list has drawn the last four of the five user messages (each has a ⋯)
+    surfacesClosed: topicsSurfaces(4),
   })),
   {
     id: "topics-note",
@@ -1063,7 +1064,7 @@ export const SCREENS = [
     mockupActions: topicsMockup(3),
     mockupRegion: ".conv",
     viewport: DESKTOP_VIEWPORT,
-    surfacesClosed: topicsSurfaces(6),
+    surfacesClosed: topicsSurfaces(4),
   },
   {
     id: "topics-livecard-focus",
