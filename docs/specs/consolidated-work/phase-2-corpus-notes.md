@@ -23,14 +23,12 @@ count went 18,813 → 18,814). Same inputs give the same ids and plan (tested in
   unattached). Out-of-scope sessions are only counted (18,813). 51 calls ≤ 80, 174,845 input tokens ≤ 500k. No failure in runs 1–3.
 - **Leasebot.** 70 routine runs stay with their routine; the apartments.com chat's scheduled / program messages are counted as background (686+ in the chat; 4,865
   box-wide: 1,723 by prefix, 3,120 repeated text, 22 scheduled), project chat = the chat with the most recent message **typed by a person** (the Stripe chat; the
-  scheduled chat did not win). **Difference:** the apartments.com campaign chat yields about 18 topics, not "at most 3". It has 129 typed messages (several
-  months of work in one conversation: plugin build, daily batches, IP switching, filters, city expansion). The model split it by what the typed messages are about;
+  scheduled chat did not win). **Difference:** the apartments.com campaign chat yields about 18 topics, not "at most 3". It has about 110 typed messages next to ~1,100 background ones (weeks of work in one conversation: plugin build, daily batches, IP switching, filters, city expansion). The model split it by what the typed messages are about;
   I did not add a rule that forces few topics onto one chat (never tune to one project). The lever is the prompt line "roughly one per ten messages".
 - **Envie.** Project chat = "UI mockups for v1" (last typed message today 22:46), runner-up "Location saver from social media reels" (the earlier chat, which becomes
   topics of its own). Its 111 requests land in 86 topics, not 5–30; 407 agent runs (jobs and subagents) are attached to topics, 7 jobs are unattached, each with
-  its reason. **Differences:** (a) 86 topics: the two chats hold ~590 typed messages over ten days and 111 requests; about 35 of the 86 topics are one-message topics
-  the planner made because a message launched agent work and was plain chat otherwise (a message that launched work is not plain chat: without them 20+ jobs would
-  have no home); (b) 7 tracker-started jobs have no message of a person behind them (their parent is the tracker's hidden conversation): unattached, reason says so.
+  its reason. **Differences:** (a) 86 topics: the two chats hold ~590 typed messages over ten days and 111 requests; 35 of the 86 topics hold one typed message; many of those are topics the planner made because a message launched agent work and was plain chat otherwise (a
+  message that launched work is not plain chat: without them about 20 jobs would have no home); (b) 7 tracker-started jobs have no message of a person behind them (their parent is the tracker's hidden conversation): unattached, reason says so.
   More than 3 unattached is therefore a finding: the founder's call is whether tracker work belongs under the project chat (phase 1 hangs it there in the sidebar).
 - **Manta's own folder.** 18 conversations of Manta's own with no project work are left as they are (§11 Q2); 7 specialist-agent conversations are left as they are
   (§11 Q3). Those with work go to the project of their jobs/requests: the "mantaui" project has 46 topics from 10 source conversations and **no project chat yet**
