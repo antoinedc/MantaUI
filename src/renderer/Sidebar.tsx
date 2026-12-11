@@ -924,6 +924,7 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
 
   return (
     <aside
+      data-testid="sidebar"
       className="w-64 shrink-0 border-r border-border bg-bg-elev flex flex-col transition-[margin] duration-[var(--motion-slow)] ease-[var(--ease-out)]"
       style={{ marginLeft: hidden ? -SIDEBAR_WIDTH_PX : 0 }}
       aria-hidden={hidden || undefined}
