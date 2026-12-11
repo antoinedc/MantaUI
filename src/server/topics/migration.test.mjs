@@ -1,0 +1,784 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { TopicStoreError } from "./store.mjs";
+import { createTopicPlanner } from "./migration.mjs";
+import { AGENT_HOME, DAY, LEAD_HOME, makeWorld, NOW, reply, request } from "./testKit.mjs";
+
+const T = (days) => NOW - days * DAY;
+const sess = (id, directory, over = {}) => ({ id, directory, title: id, createdAt: T(30), updatedAt: T(1), ...over });
+const user = (session, id, at, text) => [session, id, at, "user", text];
+const answer = (session, id, at, text) => [session, id, at, "assistant", text];
+const ENVIE = "/w/envie";
+const PROJECTS = { [ENVIE]: "envie", "/w/ronda": "ronda", "/w/leasebot": "leasebot" };
+
+const sorted = (p) => p?.topics?.map((t) => t.title);
+
+test("every kind of conversation gets exactly one disposition, and a handoff chain is one unit", async () => {
+  const w = await makeWorld({
+    projects: PROJECTS,
+    sessions: [
+      sess("ses_chat", ENVIE, { title: "Envie chat" }),
+      sess("ses_c1", "/w/ronda", { title: "Ronda part one" }),
+      sess("ses_c2", "/w/ronda", { title: "Ronda part two" }),
+      sess("ses_job", ENVIE, { createdAt: T(3), updatedAt: T(3), parentId: "ses_chat" }),
+      sess("ses_job_old", ENVIE, { createdAt: T(8), updatedAt: T(8) }),
+      sess("ses_sub", ENVIE, { createdAt: T(2), updatedAt: T(2), parentId: "ses_chat", title: "explore" }),
+      sess("ses_routine", ENVIE, { title: "Daily pulse" }),
+      sess("ses_agent", AGENT_HOME, { title: "Dev conversation" }),
+      sess("ses_empty", ENVIE, { title: "Nothing here" }),
+      sess("ses_plain", "/some/plain/folder", { title: "Plain folder chat" }),
+      sess("ses_internal", ENVIE, { agent: "title" }),
+    ],
+    messages: [
+      user("ses_chat", "m1", T(5), "hello"),
+      user("ses_chat", "m2", T(4), "next ask"),
+      user("ses_c1", "c1m1", T(9), "start ronda work"),
+      user("ses_c2", "c2m1", T(8), "continue ronda work"),
+      user("ses_job", "j1", T(3), "job prompt"),
+      user("ses_job_old", "j2", T(8), "old job prompt"),
+      user("ses_sub", "s1", T(2), "sub prompt"),
+      user("ses_routine", "r1", T(1), "routine prompt"),
+      user("ses_agent", "a1", T(1), "agent chat"),
+      user("ses_plain", "p1", T(1), "plain"),
+      user("ses_internal", "i1", T(1), "title me"),
+    ],
+    successors: { ses_c1: "ses_c2" },
+    jobs: [
+      { id: "jobA", childSessionID: "ses_job", parentSessionID: "ses_chat", status: "done", createdAt: T(3), finishedAt: T(3) + 1000, project: { slug: "envie" } },
+      { id: "jobOld", childSessionID: "ses_job_old", parentSessionID: "ses_gone", status: "done", createdAt: T(8), finishedAt: T(8) + 1000 },
+    ],
+    routineRuns: [{ id: "run1", sessionID: "ses_routine", routineName: "Daily pulse", queuedAt: T(1), startedAt: T(1) }],
+  });
+  try {
+    const report = await w.run();
+    const runId = report.run.runId;
+    const byRoot = (root) => w.unit(runId, root);
+    assert.equal(byRoot("ses_chat").disposition, "sorted");
+    assert.deepEqual(byRoot("ses_c1").sessions, ["ses_c1", "ses_c2"], "a handoff chain is one unit");
+    assert.equal(byRoot("ses_c1").disposition, "sorted");
+    assert.equal(byRoot("ses_c2"), null, "the later part is not a unit of its own");
+    assert.equal(byRoot("ses_job").disposition, "attached");
+    assert.equal(byRoot("ses_job_old").disposition, "unattached", "a job whose starter is gone has nowhere to go, and says why");
+    assert.match(byRoot("ses_job_old").reason, /starter/);
+    assert.equal(byRoot("ses_sub").disposition, "attached", "a subagent found through its parent session and its start time");
+    assert.equal(byRoot("ses_routine").disposition, "staysWithRoutine");
+    assert.equal(byRoot("ses_agent").disposition, "leftAsIs");
+    assert.match(byRoot("ses_agent").reason, /specialist/);
+    assert.equal(byRoot("ses_empty").disposition, "nothing");
+    assert.equal(byRoot("ses_plain").disposition, "leftAsIs");
+    assert.equal(byRoot("ses_internal").disposition, "nothing");
+    // exactly one disposition per unit, and the totals add up
+    const units = w.store.unitsOfRun(runId).filter((u) => !u.unitKey.startsWith("thread:"));
+    assert.ok(units.every((u) => u.state === "planned" && typeof u.plan.disposition === "string"));
+    assert.equal(report.plan.totals.units, units.length);
+    assert.equal(Object.values(report.plan.totals.byDisposition).reduce((a, b) => a + b, 0), units.length);
+  } finally {
+    w.done();
+  }
+});
+
+test("work started from a routine run stays with its routine; work started by one of Manta's own conversations says so", async () => {
+  const w = await makeWorld({
+    projects: PROJECTS,
+    sessions: [sess("ses_routine", ENVIE, { title: "Daily pulse" }), sess("ses_sub", ENVIE, { parentId: "ses_routine" }), sess("ses_tracker", ENVIE, { title: "Tracker", agent: "title" }), sess("ses_tjob", ENVIE)],
+    messages: [user("ses_routine", "r1", T(1), "routine prompt"), user("ses_sub", "s1", T(1), "sub"), user("ses_tracker", "t1", T(1), "tracker"), user("ses_tjob", "j1", T(1), "job")],
+    routineRuns: [{ id: "run1", sessionID: "ses_routine", queuedAt: T(1), startedAt: T(1) }],
+    jobs: [{ id: "tj", childSessionID: "ses_tjob", parentSessionID: "ses_tracker", status: "done", createdAt: T(1), finishedAt: T(1) + 5, project: { slug: "envie" } }],
+  });
+  try {
+    const id = (await w.run()).run.runId;
+    assert.equal(w.unit(id, "ses_sub").disposition, "staysWithRoutine");
+    assert.match(w.unit(id, "ses_sub").reason, /routine/);
+    const j = w.unit(id, "ses_tjob");
+    assert.equal(j.disposition, "unattached");
+    assert.match(j.reason, /tracker/);
+  } finally {
+    w.done();
+  }
+});
+
+test("a job is attached to the topic of the message that launched it: the request record first, else its starter and start time", async () => {
+  const w = await makeWorld({
+    projects: PROJECTS,
+    sessions: [sess("ses_chat", ENVIE), sess("ses_j1", ENVIE, { createdAt: T(5) }), sess("ses_j2", ENVIE, { createdAt: T(2) }), sess("ses_j3", ENVIE, { createdAt: T(9) })],
+    messages: [
+      user("ses_chat", "m1", T(6), "Fix the login page"),
+      user("ses_chat", "m2", T(5.5), "and make the button blue"),
+      user("ses_chat", "m3", T(4), "second subject: pricing table is wrong"),
+      user("ses_chat", "m4", T(3.5), "also check the footer"),
+      user("ses_j1", "x1", T(5), "do it"),
+    ],
+    requests: [request("req1", "ses_chat", "m1", { title: "Fix login", commits: ["c1"], childSessions: ["ses_j1"] }), request("req3", "ses_chat", "m3", { title: "Fix pricing" })],
+    jobs: [
+      { id: "j1", childSessionID: "ses_j1", parentSessionID: "ses_chat", status: "done", createdAt: T(5), finishedAt: T(4.9) },
+      { id: "j2", childSessionID: "ses_j2", parentSessionID: "ses_chat", status: "running", createdAt: T(2) },
+      { id: "j3", childSessionID: "ses_j3", parentSessionID: "ses_chat", status: "done", createdAt: T(9), finishedAt: T(9) + 1 },
+    ],
+  });
+  try {
+    const report = await w.run();
+    const chat = w.unit(report.run.runId, "ses_chat");
+    const [login, pricing] = chat.topics;
+    assert.deepEqual([login.title, pricing.title], ["Fix login", "Fix pricing"]);
+    assert.deepEqual(login.work.map((x) => [x.sessionId, x.via]), [["ses_j1", "request"]]);
+    assert.deepEqual(pricing.work.map((x) => [x.sessionId, x.via]), [["ses_j2", "parent+time"]], "the running job started after message m4, which belongs to the pricing topic");
+    assert.equal(pricing.status, "inProgress");
+    assert.deepEqual(chat.unattached.map((x) => [x.sessionId, x.reason]), [["ses_j3", "no message of a person before it started"]]);
+    assert.equal(w.unit(report.run.runId, "ses_j1").topicId, login.id);
+    assert.equal(w.unit(report.run.runId, "ses_j2").topicId, pricing.id);
+    assert.equal(w.unit(report.run.runId, "ses_j3").disposition, "unattached");
+    assert.equal(w.unit(report.run.runId, "ses_j3").reason, "no message of a person before it started");
+  } finally {
+    w.done();
+  }
+});
+
+test("a conversation in Manta's own folder goes to the project of the work it started: one project, several (split), or none (left as it is)", async () => {
+  const w = await makeWorld({
+    projects: PROJECTS,
+    sessions: [sess("ses_one", LEAD_HOME, { title: "Moving Envie" }), sess("ses_many", LEAD_HOME, { title: "Many projects" }), sess("ses_none", LEAD_HOME, { title: "Just talking" }), sess("ses_j1", ENVIE), sess("ses_j2", "/w/ronda")],
+    messages: [
+      user("ses_one", "o1", T(5), "move envie"),
+      user("ses_one", "o2", T(4), "check the move"),
+      user("ses_many", "a1", T(9), "do the envie thing"),
+      user("ses_many", "a2", T(8), "now ronda"),
+      user("ses_many", "a3", T(7), "and some chat"),
+      user("ses_many", "a4", T(6), "more chat"),
+      user("ses_none", "n1", T(2), "hi"),
+    ],
+    jobs: [
+      { id: "j1", childSessionID: "ses_j1", parentSessionID: "ses_one", status: "done", createdAt: T(4.5), finishedAt: T(4.4), project: { slug: "envie" } },
+      { id: "j2", childSessionID: "ses_j2", parentSessionID: "ses_many", status: "done", createdAt: T(8.5), finishedAt: T(8.4), project: { slug: "ronda" } },
+    ],
+    requests: [
+      { ...request("rq1", "ses_many", "a1", { title: "Envie thing", project: "envie" }) },
+      { ...request("rq2", "ses_many", "a2", { title: "Ronda thing", project: "ronda", childSessions: ["ses_j2"] }) },
+      { ...request("rq0", "ses_none", "n1", { title: "Outside any project", project: "box-26f8567f25" }) },
+    ],
+  });
+  try {
+    const report = await w.run();
+    const id = report.run.runId;
+    const one = w.unit(id, "ses_one");
+    assert.equal(one.project, "envie");
+    assert.equal(one.disposition, "sorted");
+    assert.ok(one.topics.every((t) => t.project === "envie"));
+    const many = w.unit(id, "ses_many");
+    assert.deepEqual(many.topics.map((t) => [t.title, t.project]).sort(), [["Envie thing", "envie"], ["Ronda thing", "ronda"]], "split by the project of each topic's work");
+    assert.equal(w.unit(id, "ses_none").disposition, "leftAsIs");
+    assert.match(w.unit(id, "ses_none").reason, /no project work/);
+    // a conversation of Manta's own is never the project's chat
+    assert.equal(w.store.unitsOfRun(id).filter((u) => u.unitKey.startsWith("thread:")).length, 0);
+  } finally {
+    w.done();
+  }
+});
+
+test("a plain folder is left as it is; the project lookup is asked and nothing else", async () => {
+  const w = await makeWorld({ projects: PROJECTS, sessions: [sess("ses_a", "/plain/vcto")], messages: [user("ses_a", "m1", T(1), "hello")] });
+  try {
+    const report = await w.run();
+    assert.equal(w.unit(report.run.runId, "ses_a").disposition, "leftAsIs");
+    assert.match(w.unit(report.run.runId, "ses_a").reason, /not in a project/);
+    assert.deepEqual(w.calls.projectOf, ["/plain/vcto"]);
+  } finally {
+    w.done();
+  }
+});
+
+test("the project chat is the conversation with the most recent message typed by a person; a chat whose latest message is scheduled loses to one with an older human message", async () => {
+  const w = await makeWorld({
+    projects: PROJECTS,
+    sessions: [sess("ses_sched", "/w/leasebot", { title: "Apartments" }), sess("ses_human", "/w/leasebot", { title: "Leasebot work" }), sess("ses_older", "/w/leasebot", { title: "Older chat" })],
+    messages: [
+      user("ses_sched", "s1", T(20), "set this up"),
+      user("ses_sched", "s2", T(0.1), "Check the listings and report anything new today."),
+      user("ses_human", "h1", T(3), "what is the status"),
+      user("ses_older", "o1", T(30), "an old ask"),
+    ],
+    origins: { s2: "schedule" },
+  });
+  try {
+    const report = await w.run();
+    const thread = w.store.unitsOfRun(report.run.runId).find((u) => u.unitKey === "thread:leasebot").plan;
+    assert.equal(thread.key, "ses_human", "the scheduled chat's last HUMAN message (20 days ago) is older than this one's (3 days ago)");
+    assert.equal(thread.liveSessionId, "ses_human");
+    assert.equal(thread.runnerUp.root, "ses_sched", "the runner-up is recorded");
+    assert.equal(thread.candidates, 3);
+  } finally {
+    w.done();
+  }
+});
+
+test("background messages (by origin, by prefix, by scheduled text) never start a topic and are counted apart", async () => {
+  const sched = "Check the open pull requests and the deploy status and report anything that needs a person today.";
+  const w = await makeWorld({
+    projects: PROJECTS,
+    schedule: [{ id: "s1", prompt: sched }],
+    sessions: [sess("ses_a", ENVIE, { title: "Envie lead" })],
+    messages: [
+      user("ses_a", "m1", T(10), "Fix the login page please"),
+      user("ses_a", "m2", T(9.9), sched),
+      user("ses_a", "m3", T(9.8), '[Message from peer agent session "Dev" in workspace "x"]\nI changed the file'),
+      user("ses_a", "m4", T(9.7), "a webhook-ish thing"),
+      user("ses_a", "m5", T(9.6), "second human ask about pricing"),
+      user("ses_a", "m6", T(9.5), "third human ask about footer"),
+      user("ses_a", "m7", T(9.4), "fourth human ask about the logo"),
+    ],
+    origins: { m4: "webhook", m1: "user" },
+  });
+  try {
+    const report = await w.run();
+    const p = w.unit(report.run.runId, "ses_a");
+    assert.deepEqual(p.background.byReason, { "origin:webhook": 1, prefix: 1, scheduled: 1 });
+    assert.equal(p.background.count, 3);
+    const memberIds = new Set(p.topics.flatMap((t) => t.members.map((m) => m.messageId)));
+    for (const bg of ["m2", "m3", "m4"]) assert.equal(memberIds.has(bg), false, `${bg} is in no topic`);
+    assert.equal(p.humanMessages, 4);
+    assert.deepEqual(p.background.ids.sort(), ["m2", "m3", "m4"]);
+  } finally {
+    w.done();
+  }
+});
+
+test("a conversation of one project chat with a scheduled follow-up in the hundreds yields few topics, not hundreds", async () => {
+  const sched = "Search Apartments.com for new listings in the target area and message the matches that fit the saved criteria.";
+  const messages = [user("ses_a", "h1", T(30), "set up the apartment search"), user("ses_a", "h2", T(29), "also add a saved criteria file")];
+  for (let i = 0; i < 300; i++) messages.push(user("ses_a", `s${i}`, T(28) + i * 3600_000, sched));
+  const w = await makeWorld({ projects: PROJECTS, sessions: [sess("ses_a", "/w/leasebot", { title: "Apartments.com" })], messages, schedule: [{ id: "x", prompt: sched }] });
+  try {
+    const p = w.unit((await w.run()).run.runId, "ses_a");
+    assert.equal(p.background.count, 300);
+    assert.ok(p.topics.length <= 3, `got ${p.topics.length}`);
+    assert.equal(p.humanMessages, 2);
+  } finally {
+    w.done();
+  }
+});
+
+test("a conversation with three messages or fewer is wholly one topic: one source row, no per-message rows; its title never is a placeholder", async () => {
+  const w = await makeWorld({
+    projects: PROJECTS,
+    sessions: [sess("ses_a", ENVIE, { title: "New session - 2026-12-01T10:00:00.000Z" }), sess("ses_b", ENVIE, { title: "I'm ready to generate thread titles." }), sess("ses_c", ENVIE, { title: "Map filters" })],
+    messages: [
+      user("ses_a", "a1", T(2), "Add a dark mode toggle to the settings page. It should remember the choice."),
+      user("ses_b", "b1", T(2), "Why is the address autocomplete slow"),
+      user("ses_c", "c1", T(2), "x"),
+    ],
+    requests: [request("rq", "ses_b", "b1", { title: "Speed up address autocomplete" })],
+  });
+  try {
+    const id = (await w.run()).run.runId;
+    const a = w.unit(id, "ses_a");
+    assert.equal(a.topics.length, 1);
+    assert.deepEqual([a.topics[0].kind, a.topics[0].members, a.topics[0].sourceSessions], ["whole", [], ["ses_a"]]);
+    assert.equal(a.topics[0].title, "Add a dark mode toggle to the settings page.", "a placeholder conversation title falls back to the first message's first sentence");
+    assert.equal(w.unit(id, "ses_b").topics[0].title, "Speed up address autocomplete", "the request's title beats a placeholder");
+    assert.equal(w.unit(id, "ses_c").topics[0].title, "Map filters");
+    w.store.applyRun(id);
+    assert.equal(w.store.rowCounts().topic_source, 3);
+    assert.equal(w.store.rowCounts().topic_message, 0);
+    assert.ok(w.store.query("SELECT title FROM topic").every((t) => !/new session|ready to generate/i.test(t.title)));
+  } finally {
+    w.done();
+  }
+});
+
+test("requests are grouped by facts; messages between a group's start and the next group's belong to it; messages before any group are plain chat", async () => {
+  const msgs = [
+    user("ses_a", "m0", T(10), "early chatter"),
+    user("ses_a", "m1", T(9), "Fix the login redirect"),
+    user("ses_a", "m1b", T(8.9), "it also fails on mobile"),
+    user("ses_a", "m2", T(8), "Add the pricing table"),
+    user("ses_a", "m3", T(7), "ship the login fix"),
+    user("ses_a", "m3b", T(6.9), "thanks"),
+  ];
+  const w = await makeWorld({
+    projects: PROJECTS,
+    sessions: [sess("ses_a", ENVIE, { title: "Envie lead" })],
+    messages: msgs,
+    requests: [
+      request("r1", "ses_a", "m1", { title: "Fix login redirect", commits: ["abc"], createdAt: T(9) }),
+      request("r2", "ses_a", "m2", { title: "Add pricing table", createdAt: T(8) }),
+      request("r3", "ses_a", "m3", { title: "Ship the login fix", commits: ["abc"], createdAt: T(7) }),
+    ],
+  });
+  try {
+    const p = w.unit((await w.run()).run.runId, "ses_a");
+    const byTitle = Object.fromEntries(p.topics.map((t) => [t.title, t.members.map((m) => m.messageId)]));
+    assert.deepEqual(byTitle["Fix login redirect"].sort(), ["m1", "m1b", "m3", "m3b"].sort(), "r1 and r3 share a commit: one topic with the messages that follow each");
+    assert.deepEqual(byTitle["Add pricing table"], ["m2"]);
+    assert.deepEqual(p.plainChat, ["m0"]);
+    assert.equal(p.topics.find((t) => t.title === "Fix login redirect").requestIds.length, 2);
+    // no message in two topics, no topic without a member
+    const all = p.topics.flatMap((t) => t.members.map((m) => m.messageId));
+    assert.equal(new Set(all).size, all.length);
+    assert.ok(p.topics.every((t) => t.members.length > 0));
+  } finally {
+    w.done();
+  }
+});
+
+test("a topic quiet for three days or more is Done (quiet) with its outcome; one that ended long ago arrives already seen; recent ones stay Open", async () => {
+  const w = await makeWorld({
+    projects: PROJECTS,
+    sessions: [sess("ses_old", ENVIE, { title: "Old work" }), sess("ses_new", ENVIE, { title: "New work" }), sess("ses_wait", ENVIE, { title: "Waiting work" })],
+    messages: [
+      user("ses_old", "o1", T(12), "Fix the old bug"),
+      answer("ses_old", "oa1", T(12) + 1000, "Fixed it.\n\nMore detail in the second paragraph."),
+      user("ses_new", "n1", T(1), "Look at this today"),
+      user("ses_wait", "w1", T(20), "Which database should we use?"),
+    ],
+    live: { asks: { ses_wait: 1 } },
+  });
+  try {
+    const id = (await w.run()).run.runId;
+    const old = w.unit(id, "ses_old").topics[0];
+    assert.deepEqual([old.status, old.doneKind], ["done", "quiet"]);
+    assert.equal(old.doneAt, T(12) + 3 * DAY, "done three days after its last activity");
+    assert.equal(old.outcomeSeenAt, old.doneAt, "ended more than two days ago: it arrives in Older");
+    assert.equal(old.whereItStood, "Fixed it.", "the answer's first paragraph says where it stood");
+    assert.equal(old.outcome.asked, "Fix the old bug");
+    assert.equal(w.unit(id, "ses_new").topics[0].status, "open");
+    assert.equal(w.unit(id, "ses_new").topics[0].doneAt, null);
+    const waiting = w.unit(id, "ses_wait").topics[0];
+    assert.equal(waiting.status, "waiting", "never closed while it waits on the person, however old");
+    assert.equal(waiting.doneKind, null);
+  } finally {
+    w.done();
+  }
+});
+
+// ---- the model pass inside the planner ----
+
+const longChat = (session = "ses_a", n = 6) => Array.from({ length: n }, (_, i) => user(session, `m${i + 1}`, T(20 - i), `human message number ${i + 1}`));
+const modelWorld = (over = {}) => makeWorld({ projects: PROJECTS, sessions: [sess("ses_a", ENVIE, { title: "Envie lead dispatch" })], messages: longChat(), writer: async () => reply([["Login work", ["m1", "m2"]], ["Pricing work", ["m3", "m4", "m5"]]], ["m6"]), ...over });
+
+test("a long conversation the records do not cover is sorted by the model: its titles and groups are used, ids it invented are dropped", async () => {
+  const w = await modelWorld({ writer: async () => reply([["Login work", ["m1", "m2", "m99"]], ["Pricing work", ["m3", "m4", "m5"]]], ["m6"]) });
+  try {
+    const p = w.unit((await w.run()).run.runId, "ses_a");
+    assert.deepEqual(p.topics.map((t) => [t.title, t.titleSource, t.members.map((m) => m.messageId)]), [["Login work", "generated", ["m1", "m2"]], ["Pricing work", "generated", ["m3", "m4", "m5"]]]);
+    assert.deepEqual(p.plainChat, ["m6"]);
+    assert.equal(w.calls.writer, 1);
+    assert.equal(p.model.used, true);
+    assert.equal(p.model.calls, 1);
+  } finally {
+    w.done();
+  }
+});
+
+test("no writer, a refusing background setting, or a failing model: the deterministic plan stands and the reason is on the unit", async () => {
+  for (const [name, over, reason] of [
+    ["no writer", { writer: null }, "no writer"],
+    ["background off", { budget: { check: async () => ({ ok: false, reason: "off" }), record: async () => {} } }, "background budget"],
+    ["a failing model", { writer: async () => { throw new Error("seat refused"); } }, /model failed: seat refused/],
+  ]) {
+    const w = await modelWorld(over);
+    try {
+      const report = await w.run();
+      const p = w.unit(report.run.runId, "ses_a");
+      assert.deepEqual(p.topics.map((t) => t.title), ["Envie lead dispatch"], `${name}: the whole conversation as one topic titled by the conversation`);
+      assert.equal(p.topics[0].members.length, 6);
+      if (typeof reason === "string") assert.equal(p.model.fallback, reason, name);
+      else assert.match(p.model.fallback, reason, name);
+      assert.equal(p.model.transient, true, `${name}: it is tried again at the next run`);
+      assert.deepEqual(report.plan.fallbacks.map((f) => f.title), ["Envie lead dispatch"]);
+      if (name !== "a failing model") assert.equal(w.calls.writer, 0, `${name}: not one call`);
+    } finally {
+      w.done();
+    }
+  }
+});
+
+test("a cap that would not hold the unit makes the deterministic result stand, and the report says so", async () => {
+  const w = await modelWorld({ caps: { callsPerRun: 0 } });
+  try {
+    const report = await w.run();
+    assert.equal(w.calls.writer, 0);
+    assert.equal(w.unit(report.run.runId, "ses_a").model.fallback, "cost cap: calls per run");
+    assert.equal(report.plan.fallbacks[0].reason, "cost cap: calls per run");
+    assert.equal(report.plan.projects[0].topics.length, 1, "and the run still finished");
+  } finally {
+    w.done();
+  }
+});
+
+// ---- idempotency, resume, undo ----
+
+const stable = (report) => JSON.stringify(report.plan);
+
+test("two runs over unchanged inputs give the same ids and the same plan, and the second makes no model call", async () => {
+  const w = await modelWorld();
+  try {
+    const first = await w.run();
+    assert.equal(w.calls.writer, 1);
+    w.clock.now += 3 * 3600_000;
+    const key = w.store.unitsOfRun(first.run.runId).find((u) => u.plan?.root === "ses_a").unitKey;
+    // a second full run is only due after a day: force it by ageing the first one
+    w.clock.now += 25 * 3600_000;
+    const second = await w.run();
+    assert.notEqual(second.run.runId, first.run.runId);
+    assert.equal(w.calls.writer, 1, "zero new calls");
+    assert.equal(second.run.modelCalls, 0);
+    assert.equal(stable(second), stable(first), "same topic ids, same plan, same report apart from the run's own timestamps");
+    assert.equal(w.store.unitsOfRun(second.run.runId).find((u) => u.plan?.root === "ses_a").unitKey, key, "same unit key");
+    assert.deepEqual(w.unit(second.run.runId, "ses_a").topics.map((t) => t.id), w.unit(first.run.runId, "ses_a").topics.map((t) => t.id));
+  } finally {
+    w.done();
+  }
+});
+
+test("changing one conversation's messages plans only that conversation again; the model answer of the others is not asked for twice", async () => {
+  const w = await makeWorld({
+    projects: PROJECTS,
+    sessions: [sess("ses_a", ENVIE, { title: "Chat A" }), sess("ses_b", "/w/ronda", { title: "Chat B" })],
+    messages: [...longChat("ses_a"), ...longChat("ses_b").map(([s, id, ...r]) => [s, `b${id}`, ...r])],
+    writer: async () => reply([["Some work", ["m1", "m2", "m3"]]], ["m4", "m5", "m6"]),
+  });
+  try {
+    const first = await w.run();
+    assert.equal(w.calls.writer, 2);
+    w.addUser("ses_a", "m7", T(5), "a brand new ask in chat A");
+    w.clock.now += 25 * 3600_000;
+    const messagesReadBefore = w.calls.messages.length;
+    const second = await w.run();
+    assert.equal(w.calls.writer, 3, "only chat A was asked about again");
+    assert.equal(second.run.modelCalls, 1);
+    const reused = (root) => w.unit(second.run.runId, root).model.fresh.calls === 0;
+    assert.equal(reused("ses_b"), true, "chat B's plan came from the first run");
+    assert.equal(reused("ses_a"), false);
+    assert.equal(w.unit(second.run.runId, "ses_a").humanMessages, 7);
+    assert.ok(w.calls.messages.length > messagesReadBefore, "every unit's messages are read to know whether anything changed");
+    assert.equal(first.plan.totals.modelCallsBehindPlans, 2);
+    assert.equal(second.plan.totals.modelCallsBehindPlans, 2, "the plans of the second run still stand on two calls: the new one replaced chat A's");
+  } finally {
+    w.done();
+  }
+});
+
+test("a run killed after some units resumes on restart: the saved units are reused (no model call), the rest are planned, and the run finishes once", async () => {
+  const w = await makeWorld({
+    projects: PROJECTS,
+    sessions: [sess("ses_a", ENVIE), sess("ses_b", "/w/ronda"), sess("ses_c", "/w/leasebot")],
+    messages: [...longChat("ses_a"), ...longChat("ses_b").map(([s, id, ...r]) => [s, `b${id}`, ...r]), ...longChat("ses_c").map(([s, id, ...r]) => [s, `c${id}`, ...r])],
+    writer: async () => reply([["Some work", ["m1", "m2", "m3"]]], ["m4", "m5", "m6"]),
+  });
+  try {
+    // the process dies while saving the third unit
+    const realSave = w.store.savePlanUnit;
+    let saves = 0;
+    w.store.savePlanUnit = (a) => {
+      if (++saves === 3) throw new Error("killed");
+      return realSave(a);
+    };
+    const crashed = await w.planner.tick({ budgetMs: Infinity, force: true });
+    assert.match(crashed.error, /killed/);
+    const run = w.store.unfinishedRun();
+    assert.ok(run, "the run is left unfinished");
+    assert.equal(w.store.unitsOfRun(run.runId).length, 2);
+    const callsBefore = w.calls.writer;
+    assert.equal(callsBefore, 3, "the third unit's answer had been paid for before the kill");
+
+    // restart: a new planner on the same store
+    w.store.savePlanUnit = realSave;
+    const again = createTopicPlanner(w.deps);
+    const done = await again.runToCompletion();
+    assert.equal(done.finished, true);
+    assert.equal(done.report.run.runId, run.runId, "the same run finished");
+    assert.equal(w.store.query("SELECT count(*) AS n FROM topic_migration")[0].n, 1, "one run, finished once");
+    const units = w.store.unitsOfRun(run.runId);
+    assert.equal(units.filter((u) => !u.unitKey.startsWith("thread:")).length, 3);
+    assert.equal(w.calls.writer, 4, "the two saved units were not asked about again; the killed one was");
+    assert.equal(w.store.latestRun({ runId: run.runId }).finishedAt !== null, true);
+    assert.equal(w.calls.reports.length, 1, "the report was written once");
+  } finally {
+    w.done();
+  }
+});
+
+test("a unit whose messages can't be read in time is failed and never planned from a part; the next run tries it again", async () => {
+  const w = await makeWorld({ projects: PROJECTS, sessions: [sess("ses_a", ENVIE), sess("ses_b", "/w/ronda")], messages: [user("ses_a", "m1", T(2), "hello a"), user("ses_b", "m2", T(2), "hello b")], readFails: ["ses_a"] });
+  try {
+    const first = await w.run();
+    const a = w.store.unitsOfRun(first.run.runId).find((u) => u.state === "failed");
+    assert.equal(a.error, "read budget");
+    assert.equal(a.plan, null, "no partial plan");
+    assert.equal(w.unit(first.run.runId, "ses_b").disposition, "sorted", "the other unit is unaffected");
+    assert.deepEqual(first.plan.failures.map((f) => f.error), ["read budget"]);
+    w.state.readFails.clear();
+    w.clock.now += 25 * 3600_000;
+    const second = await w.run();
+    assert.equal(w.unit(second.run.runId, "ses_a").disposition, "sorted");
+    assert.equal(second.plan.failures.length, 0);
+  } finally {
+    w.done();
+  }
+});
+
+test("a read that runs out of time once is tried again at once; only a second miss fails the unit", async () => {
+  const w = await makeWorld({ projects: PROJECTS, sessions: [sess("ses_a", ENVIE)], messages: [user("ses_a", "m1", T(2), "hello a")], readFlaky: ["ses_a"] });
+  try {
+    const report = await w.run();
+    assert.equal(w.unit(report.run.runId, "ses_a").disposition, "sorted");
+    assert.equal(w.calls.messages.length, 2, "two reads of the same conversation");
+    assert.equal(report.plan.failures.length, 0);
+  } finally {
+    w.done();
+  }
+});
+
+test("apply then undo by run id: the founder's move stays, with its topic; everything else of the run goes; the run reads undone", async () => {
+  const w = await makeWorld({
+    projects: PROJECTS,
+    sessions: [sess("ses_a", ENVIE, { title: "Envie lead" })],
+    messages: longChat(),
+    writer: async () => reply([["Login work", ["m1", "m2"]], ["Pricing work", ["m3", "m4", "m5"]]], ["m6"]),
+  });
+  try {
+    const { runId } = (await w.run()).run;
+    const before = w.store.rowCounts();
+    const r = w.store.applyRun(runId);
+    assert.deepEqual(r.failed, []);
+    const rows = w.store.query("SELECT id, title, thread_key FROM topic ORDER BY created_at");
+    assert.deepEqual(rows.map((t) => [t.title, t.thread_key]), [["Login work", "ses_a"], ["Pricing work", "ses_a"]], "the topics name their project chat");
+    assert.equal(w.store.rowCounts().project_thread, 1);
+    assert.equal(w.store.rowCounts().topic_message, 5);
+    const { DatabaseSync } = await import("node:sqlite");
+    const raw = new DatabaseSync(w.store.query("PRAGMA database_list").find((x) => x.name === "main").file);
+    raw.prepare("INSERT INTO topic_move (session_id, message_id, from_topic, to_topic, at, by) VALUES ('ses_a','m1',?,?,1,'user')").run(rows[0].id, rows[1].id);
+    raw.prepare("UPDATE topic_message SET topic_id=?, reason='moved', run_id=NULL WHERE message_id='m1'").run(rows[1].id);
+    raw.close();
+    w.store.undoRun(runId);
+    assert.deepEqual(w.store.query("SELECT message_id, reason FROM topic_message"), [{ message_id: "m1", reason: "moved" }]);
+    assert.deepEqual(w.store.query("SELECT title FROM topic").map((t) => t.title), ["Pricing work"]);
+    assert.equal(w.store.latestRun({ runId }).mode, "undone");
+    assert.equal(w.store.undoRun(runId).undone, false);
+    assert.equal(w.store.rowCounts().topic_source, 0);
+    assert.equal(w.store.rowCounts().topic_outcome, 1, "only the kept topic keeps its outcome");
+    assert.equal(before.topic, 0, "nothing was in the store before the run was applied");
+  } finally {
+    w.done();
+  }
+});
+
+test("a first plan waits for the boot delay; a finished run is not repeated for a day, but a new planner version plans at once", async () => {
+  const w = await makeWorld({ projects: PROJECTS, sessions: [sess("ses_a", ENVIE)], messages: [user("ses_a", "m1", T(2), "hi")], delayMs: 120_000 });
+  try {
+    w.planner.start();
+    assert.deepEqual(await w.planner.sweep(), { skipped: "boot delay" });
+    assert.equal(w.store.latestRun(), null);
+    w.clock.now += 121_000;
+    const first = await w.planner.sweep();
+    assert.equal(first.finished, true);
+    assert.deepEqual(await w.planner.sweep(), { skipped: "not due" });
+    w.clock.now += 23 * 3600_000;
+    assert.deepEqual(await w.planner.sweep(), { skipped: "not due" });
+    w.clock.now += 2 * 3600_000;
+    assert.equal((await w.planner.sweep()).finished, true, "a day later");
+    // an older planner's run is not continued: the version it was made by is gone
+    w.store.startRun({ runId: "old", version: 0, startedAt: w.clock.now + 1 });
+    assert.equal((await w.planner.sweep()).finished, true);
+    assert.equal(w.store.latestRun({ runId: "old" }).report.superseded, true);
+  } finally {
+    w.done();
+  }
+});
+
+test("a topic store the planner can't use switches sorting off with one log line and leaves everything else alone", async () => {
+  const w = await makeWorld({ projects: PROJECTS, sessions: [sess("ses_a", ENVIE)], messages: [user("ses_a", "m1", T(2), "hi")] });
+  try {
+    const logs = [];
+    w.store.ensure = () => { throw new TopicStoreError("unsupported_version", "newer"); };
+    const planner = createTopicPlanner({ ...w.deps, log: (...a) => logs.push(a.join(" ")) });
+    assert.deepEqual(await planner.tick({ force: true }), { skipped: "store" });
+    assert.deepEqual(await planner.tick({ force: true }), { skipped: "disabled" });
+    assert.deepEqual(await planner.tick({ force: true }), { skipped: "disabled" });
+    assert.equal(logs.length, 1);
+    assert.match(logs[0], /unsupported_version/);
+    assert.equal(planner.isDisabled(), true);
+  } finally {
+    w.done();
+  }
+});
+
+test("a message that launched work is not plain chat: it becomes a topic of its own, titled by the work, and the work attaches to it", async () => {
+  const w = await makeWorld({
+    projects: PROJECTS,
+    sessions: [sess("ses_a", ENVIE, { title: "Envie lead" }), sess("ses_j1", ENVIE, { createdAt: T(9.5) }), sess("ses_j2", ENVIE, { createdAt: T(9.4) })],
+    messages: [
+      user("ses_a", "m0", T(10), "please run the weekly cleanup of the old assets"),
+      user("ses_a", "m1", T(9), "Fix the login redirect"),
+      user("ses_a", "m1b", T(8.9), "it also fails on mobile"),
+      user("ses_a", "m2", T(8), "Add the pricing table"),
+      user("ses_a", "m3", T(7), "ship the login fix"),
+    ],
+    requests: [request("r1", "ses_a", "m1", { title: "Fix login redirect", createdAt: T(9) }), request("r2", "ses_a", "m2", { title: "Add pricing table", createdAt: T(8) })],
+    jobs: [
+      { id: "j1", title: "Weekly asset cleanup", childSessionID: "ses_j1", parentSessionID: "ses_a", status: "done", createdAt: T(9.5), finishedAt: T(9.4) },
+      { id: "j2", title: "Weekly asset cleanup, second pass", childSessionID: "ses_j2", parentSessionID: "ses_a", status: "done", createdAt: T(9.4), finishedAt: T(9.3) },
+    ],
+  });
+  try {
+    const id = (await w.run()).run.runId;
+    const p = w.unit(id, "ses_a");
+    const launch = p.topics.find((t) => t.kind === "launch");
+    assert.equal(launch.title, "Weekly asset cleanup", "no request names it: the work's title does");
+    assert.deepEqual(launch.work.map((x) => x.sessionId).sort(), ["ses_j1", "ses_j2"], "both runs of one message sit under its one topic");
+    assert.deepEqual(launch.members.map((m) => m.messageId), ["m0"]);
+    assert.deepEqual(p.unattached, []);
+    assert.equal(p.plainChat.includes("m0"), false);
+    assert.equal(w.unit(id, "ses_j1").topicId, launch.id);
+  } finally {
+    w.done();
+  }
+});
+
+// ---- the founder test and the done rules inside the planner (phase 2, round 2) ----
+
+test("who typed it: once the box records senders, only a `user` record or a command the person ran is the founder's; older messages are judged by their text", async () => {
+  const w = await makeWorld({
+    projects: PROJECTS,
+    coverageStart: T(5),
+    sessions: [sess("ses_a", ENVIE, { title: "Envie lead" }), sess("ses_prog", ENVIE, { title: "Only programs" })],
+    messages: [
+      user("ses_a", "old1", T(9), "the very first ask, before the record"),
+      user("ses_a", "old2", T(8), "Fix the login page"),
+      user("ses_a", "u1", T(4), "typed in the app"),
+      user("ses_a", "c1", T(3.9), "the expanded text of a slash command"),
+      user("ses_a", "unk1", T(3.8), "Retry this chat's refused @dev handoffs now"),
+      user("ses_a", "none1", T(3.7), "Hourly monitor report: wrapper timeout streak"),
+      user("ses_a", "trk1", T(3.6), "Item #3 now has the label ready"),
+      user("ses_prog", "p1", T(2), "Read-only live check of the monitor"),
+      user("ses_prog", "p2", T(1.9), "Read-only live check of the monitor, second"),
+    ],
+    origins: { u1: "user", unk1: "unknown", trk1: "tracker", p1: "unknown" },
+    commands: { c1: { name: "review", arguments: "" } },
+  });
+  try {
+    const id = (await w.run()).run.runId;
+    const a = w.unit(id, "ses_a");
+    assert.deepEqual(a.background.byReason, { "origin:unknown": 1, "no origin record": 1, "origin:tracker": 1 });
+    assert.equal(a.humanMessages, 4, "two from before the record, the typed one and the command");
+    const inTopics = new Set(a.topics.flatMap((t) => t.members.map((m) => m.messageId)));
+    for (const bg of ["unk1", "none1", "trk1"]) assert.equal(inTopics.has(bg), false, `${bg} is a program's`);
+    const prog = w.unit(id, "ses_prog");
+    assert.deepEqual([prog.disposition, prog.reason], ["nothing", "no message typed by a person"], "a conversation of programs only starts no topic");
+  } finally {
+    w.done();
+  }
+});
+
+/** A chat of `n` messages typed within the last day, so the three-day quiet rule never decides; the writer's answer is fixed. */
+const recentChat = (n) => Array.from({ length: n }, (_, i) => user("ses_a", `m${i + 1}`, T(1) + i * 60_000, `human message number ${i + 1}`));
+const rawReply = (topics, plainChat = []) => JSON.stringify({ topics, plainChat });
+const job = (id, child, over = {}) => ({ id, title: id, childSessionID: child, parentSessionID: "ses_a", status: "done", createdAt: T(1) + 10_000, finishedAt: T(1) + 20_000, ...over });
+
+test("a topic the model says has ended is Done at once when nothing runs, nothing waits on the person and no work failed; otherwise it stays as it is", async () => {
+  const ended = (title, ids) => ({ title, messageIds: ids, whereItStood: "stood", conclusionOrNull: `${title} is finished` });
+  const w = await makeWorld({
+    projects: PROJECTS,
+    sessions: [sess("ses_a", ENVIE, { title: "Envie lead" }), sess("ses_j1", ENVIE), sess("ses_j2", ENVIE)],
+    messages: recentChat(9),
+    requests: [request("r1", "ses_a", "m3", { title: "fix B", createdAt: T(1), childSessions: ["ses_j1"] }), request("r2", "ses_a", "m5", { title: "run C", createdAt: T(1), childSessions: ["ses_j2"] })],
+    jobs: [job("j1", "ses_j1", { status: "failed" }), job("j2", "ses_j2", { status: "running", finishedAt: null })],
+    live: { asks: { ses_a: 1 } },
+    writer: async () => rawReply([
+      ended("Clean", ["m1", "m2"]),
+      ended("Failed work", ["m3", "m4"]),
+      ended("Running work", ["m5", "m6"]),
+      { title: "Still going", messageIds: ["m7"], whereItStood: "stood", conclusionOrNull: null },
+      ended("Asked", ["m8", "m9"]),
+    ]),
+  });
+  try {
+    const report = await w.run();
+    const p = w.unit(report.run.runId, "ses_a");
+    const by = Object.fromEntries(p.topics.map((t) => [t.title, t]));
+    assert.deepEqual(report.plan.projects.find((x) => x.project === "envie").activeOnDayOne, { total: 4, waiting: 2, inProgress: 1, open: 1 }, "every topic but the done one would show as active on day one");
+    assert.match(w.calls.reports.at(-1), /Active on day one: 4 \(waiting 2, in progress 1, open 1\)\./);
+    assert.deepEqual([by.Clean.status, by.Clean.doneKind, by.Clean.conclusion], ["done", "done", "Clean is finished"]);
+    assert.equal(by.Clean.doneAt, T(1) + 60_000, "it ended with its last message");
+    assert.equal(by.Clean.outcomeSeenAt, null, "ended less than two days ago: not yet in Older");
+    assert.equal(by.Clean.outcome.conclusion, "Clean is finished");
+    assert.deepEqual([by["Failed work"].status, by["Failed work"].doneKind], ["waiting", null], "failed work: it waits on the person");
+    assert.deepEqual([by["Running work"].status, by["Running work"].doneKind], ["inProgress", null]);
+    assert.deepEqual([by["Still going"].status, by["Still going"].doneKind], ["open", null], "no conclusion from the model: the quiet rule still applies, and it is recent");
+    assert.deepEqual([by.Asked.status, by.Asked.doneKind], ["waiting", null], "an open question");
+  } finally {
+    w.done();
+  }
+});
+
+test("a topic that exists only because its message launched work is Done when all of that work finished well; failed or running work keeps it as it is; a long-ended one arrives in Older", async () => {
+  // three launching messages is the most a plain-chat remainder can hold before it becomes a topic of its own; a request-covered message keeps the chat above three people
+  const covered = [user("ses_a", "mE", T(0.5), "a covered ask"), user("ses_a", "mF", T(0.4), "another covered ask"), user("ses_a", "mG", T(0.3), "a third covered ask")];
+  const requests = [request("rE", "ses_a", "mE", { title: "covered one", createdAt: T(0.5) }), request("rF", "ses_a", "mF", { title: "covered two", createdAt: T(0.4) }), request("rG", "ses_a", "mG", { title: "covered three", createdAt: T(0.3) })];
+  const w = await makeWorld({
+    projects: PROJECTS,
+    sessions: [sess("ses_a", ENVIE, { title: "Envie lead" }), ...["ok", "bad", "bad2", "run"].map((k) => sess(`ses_${k}`, ENVIE))],
+    messages: [
+      user("ses_a", "mA", T(1.5), "please run the weekly cleanup of the old assets"), answer("ses_a", "aA", T(1.5) + 1000, "Cleanup started.\n\nSecond paragraph."),
+      user("ses_a", "mB", T(1.4), "rebuild the thumbnails"),
+      user("ses_a", "mC", T(1.3), "regenerate the sitemap"),
+      ...covered,
+    ],
+    requests,
+    jobs: [
+      job("jok", "ses_ok", { createdAt: T(1.5) + 5000, finishedAt: T(1.5) + 9000 }),
+      job("jbad", "ses_bad", { createdAt: T(1.4) + 5000, finishedAt: T(1.4) + 9000, status: "failed" }),
+      job("jbad2", "ses_bad2", { createdAt: T(1.4) + 10_000, finishedAt: T(1.4) + 19_000 }),
+      job("jrun", "ses_run", { createdAt: T(1.3) + 5000, finishedAt: null, status: "running" }),
+    ],
+  });
+  try {
+    const p = w.unit((await w.run()).run.runId, "ses_a");
+    const launch = p.topics.filter((t) => t.kind === "launch");
+    const of = (id) => launch.find((t) => t.work.some((x) => x.jobId === id));
+    assert.deepEqual([of("jok").status, of("jok").doneKind, of("jok").conclusion], ["done", "done", "Cleanup started."], "the first paragraph of the answer is its conclusion");
+    assert.equal(of("jok").doneAt, T(1.5) + 9000);
+    assert.equal(of("jok").outcomeSeenAt, null, "ended less than two days ago");
+    assert.deepEqual([of("jbad").status, of("jbad").doneKind], ["open", null], "one run failed and a later one went well: not all of it finished well, so it is not closed");
+    assert.equal(of("jrun").status, "inProgress");
+  } finally {
+    w.done();
+  }
+  const old = await makeWorld({
+    projects: PROJECTS,
+    sessions: [sess("ses_a", ENVIE, { title: "Envie lead" }), sess("ses_old", ENVIE)],
+    messages: [user("ses_a", "mD", T(30), "prune the stale branches"), ...covered],
+    requests,
+    jobs: [job("jold", "ses_old", { createdAt: T(30) + 5000, finishedAt: T(30) + 9000 })],
+  });
+  try {
+    const t = old.unit((await old.run()).run.runId, "ses_a").topics.find((x) => x.kind === "launch");
+    assert.deepEqual([t.status, t.doneKind, t.outcomeSeenAt], ["done", "done", t.doneAt], "ended long ago and fine: done by its work, not by the quiet rule, already in Older");
+  } finally {
+    old.done();
+  }
+});
+
+test("a long conversation is sorted window by window with the topics found so far: work that crosses the 60-message boundary is one topic, and its last word on having ended wins", async () => {
+  const seen = [];
+  const w = await makeWorld({
+    projects: PROJECTS,
+    sessions: [sess("ses_a", ENVIE, { title: "Envie lead" })],
+    messages: recentChat(70),
+    writer: async ({ instruction }) => {
+      seen.push(instruction);
+      if (seen.length === 1) return rawReply([{ title: "Login rework", messageIds: ["m1", "m2", "m60"], whereItStood: "half done", conclusionOrNull: "login shipped" }], []);
+      return rawReply([{ continues: "T1", messageIds: ["m1", "m2"], whereItStood: "polishing", conclusionOrNull: null }, { title: "Pricing", messageIds: ["m3"], whereItStood: "x", conclusionOrNull: null }]);
+    },
+  });
+  try {
+    const p = w.unit((await w.run()).run.runId, "ses_a");
+    assert.equal(seen.length, 2);
+    assert.match(seen[1], /T1: Login rework — half done/);
+    const login = p.topics.find((t) => t.title === "Login rework");
+    assert.equal(login.members.length, 5, "three from the first window, two from the second");
+    assert.equal(p.topics.filter((t) => t.title === "Login rework").length, 1, "one topic, not one per window");
+    assert.deepEqual([login.status, login.doneKind], ["open", null], "the second window said it was still going: not done");
+  } finally {
+    w.done();
+  }
+});
