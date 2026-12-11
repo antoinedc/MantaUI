@@ -41,17 +41,16 @@
   - button "From the report · docs/menu-reader.md"
   - text: let's brainstorm the pricing page
   - button "More for this message"
-  - text: "/Started a topic: Pricing page\\. Pricing page Closed · went quiet Closed Sun \\d+:\\d+ Pricing page Closed · went quiet/"
+  - text: "/Started a topic: Pricing page\\. Reflected for \\d+[hmsp]+ Pricing page Closed · went quiet Closed Sun \\d+:\\d+ Pricing page Closed · went quiet/"
   - paragraph: "Asked: “let's brainstorm the pricing page”"
   - paragraph: "Where it stood. Settled on a flat plan per restaurant with a free trial month. Left open: whether to charge for extra menus."
   - paragraph: /Thu \d+:\d+ → Sun \d+:\d+/
-  - text: Reflected for 71h58m0s drop the map filters, we'll do them later
+  - text: drop the map filters, we'll do them later
   - button "More for this message"
-  - text: Dropped. I've closed that topic. Map filters Stopped · you dropped it
+  - text: /Dropped\. I've closed that topic\. Considered for \d+[hmsp]+ Map filters Stopped · you dropped it/
   - paragraph: "Asked: “which map filters do we need”"
   - paragraph: "You dropped it: filters will come later."
   - paragraph: /Fri \d+:\d+ → yesterday \d+:\d+/
-  - text: Considered for 1m0s
   - status
   - textbox "Reply, or describe the next task…"
   - button "Opus 4.7"

@@ -50,7 +50,6 @@
     - paragraph: Waiting for Apple’s review
     - paragraph: /checked \d+:\d+ · next \d+:\d+/
     - group: Earlier check-ins · 2
-  - text: Forged for 2m0s
   - group "Topics":
     - 'button "Map filters: which provider should power the search?"'
     - button "App Store release for 2.4"

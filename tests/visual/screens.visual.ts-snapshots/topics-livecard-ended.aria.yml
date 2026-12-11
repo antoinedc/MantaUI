@@ -48,13 +48,12 @@
   - button "More for this message"
   - text: /Submitted\. I'll check every \d+ minutes and keep one card up to date instead of posting each check\. Deliberated for \d+[hmsp]+ App Store release for 2\.4 Done · took 4 h \d+ min Done today \d+:\d+ Started from Scheduled check-in let's brainstorm how Envie could earn money from restaurants/
   - button "More for this message"
-  - text: "/Three directions: a listing fee, a booking commission, or a premium menu-publishing plan\\. The commission needs a payments partner\\. Mused for \\d+[hmsp]+ How Envie could earn money from restaurants Talking it through with you · nothing running Question for you: the map filters topic needs a decision\\. Map filters: which provider should power the search\\? Waiting on you · Which provider should power the search\\?/"
+  - text: "/Three directions: a listing fee, a booking commission, or a premium menu-publishing plan\\. The commission needs a payments partner\\. Mused for \\d+[hmsp]+ How Envie could earn money from restaurants Talking it through with you · nothing running Question for you: the map filters topic needs a decision\\. Contemplated for \\d+[hmsp]+ Map filters: which provider should power the search\\? Waiting on you · Which provider should power the search\\?/"
   - 'region "Check-ins: App Store review of 2.4"':
     - text: Check-ins · App Store review of 2.4
     - paragraph: "Approved: 2.4 is live on the App Store"
     - paragraph: /Check-ins stopped · last checked \d+:\d+/
     - group: Earlier check-ins · 3
-  - text: Contemplated for 5m0s
   - group "Topics":
     - 'button "Map filters: which provider should power the search?"'
     - button "Quote addresses on two lines"
