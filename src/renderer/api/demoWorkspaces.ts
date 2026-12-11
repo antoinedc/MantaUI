@@ -3,7 +3,7 @@
 //
 //   running    (default) Envie selected and running, ronda running, Leasebot waiting on you, the rest idle — the mockup's sidebar
 //   waiting    three workspaces waiting on you
-//   terminal   a workspace with its terminal window, the terminal on screen
+//   terminal   workspaces with terminal windows (Envie has two): each is an ordinary row under its workspace row
 //   transient  an old chat (a topic's history) on screen: the one transient row under Envie
 //   manta      the agents' workspace carries Manta's one conversation: its row opens it, no list, no "New conversation"
 //   oldbox     no `conversation` anywhere (and no tree): today's sidebar, exactly
@@ -37,10 +37,12 @@ type Spec = {
   oldChat?: string;
   job?: string;
   terminal?: string;
+  /** A second terminal window (the `terminal` variant only). */
+  terminal2?: string;
 };
 
 const SPECS: Spec[] = [
-  { name: "envie", chat: "Quote addresses on two lines", dot: "running", oldChat: "Which map provider do we use?", job: "Dev · Finish the PDF template", terminal: "dev server" },
+  { name: "envie", chat: "Quote addresses on two lines", dot: "running", oldChat: "Which map provider do we use?", job: "Dev · Finish the PDF template", terminal: "dev server", terminal2: "logs" },
   { name: "ronda", chat: "Tenant reminders weekly digest", dot: "running", job: "Dev · Weekly digest email" },
   { name: "Leasebot", chat: "Stripe / rent reconciliation", dot: "waiting", oldChat: "Late fee rules" },
   { name: "Capo", chat: "Fix the intake form", dot: "idle" },
@@ -69,7 +71,8 @@ function build(s: Spec, v: WorkspacesVariant): Project {
   const tree: SessionTreeNode[] = [];
   const convSid = sid(s.name, "conv");
   // which window is on screen: Envie's conversation, unless the variant puts something else there
-  const onScreen = s.name === "envie" ? (v === "transient" ? "old" : v === "terminal" ? "terminal" : "conv") : null;
+  // (a terminal on screen would replace the chat pane with xterm, which a demo has no pty for)
+  const onScreen = s.name === "envie" ? (v === "transient" ? "old" : "conv") : null;
   let next = 0;
   let convWindow: number | null = null;
   if (!s.noWindow) {
@@ -97,8 +100,13 @@ function build(s: Spec, v: WorkspacesVariant): Project {
   }
   if (s.terminal) {
     const i = next++;
-    windows.push(win(i, s.terminal, null, onScreen === "terminal"));
+    windows.push(win(i, s.terminal, null, false));
     tree.push(node({ key: `window:${s.name}:${i}`, windowIndex: i, title: s.terminal, role: "terminal" }));
+  }
+  if (s.terminal2 && v === "terminal") {
+    const i = next++;
+    windows.push(win(i, s.terminal2, null));
+    tree.push(node({ key: `window:${s.name}:${i}`, windowIndex: i, title: s.terminal2, role: "terminal" }));
   }
   const conv: Conv | null = withConv ? { sessionId: convSid, windowIndex: convWindow, kind: s.kind ?? "project", dot: dotFor(s, v) } : null;
   return {

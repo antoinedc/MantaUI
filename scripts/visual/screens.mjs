@@ -1034,7 +1034,7 @@ export const SCREENS = [
   ...[
     ["running", "Projects list — one row per workspace: dots running / waiting / idle, the selected row solid"],
     ["waiting", "Projects list — three workspaces waiting on you"],
-    ["terminal", "Projects list — a workspace with its terminal window, the terminal on screen"],
+    ["terminal", "Projects list — a workspace with two terminal windows: ordinary rows under its row"],
     ["transient", "Projects list — an old chat on screen: the one transient row under its workspace"],
     ["manta", "Projects list — Manta's row opens the one Manta conversation (no list, no New conversation)"],
     ["mixed", "Projects list — a workspace the box sent no conversation for keeps today's group"],
