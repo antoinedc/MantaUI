@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, statSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequestStore } from "../requests/store.mjs";
-import { readRequestFacts } from "./requestFacts.mjs";
+import { readRequestFacts, requestTitleOfChild } from "./requestFacts.mjs";
 
 const NOW = Date.UTC(2026, 11, 10);
 const DAY = 24 * 3600_000;
@@ -70,4 +70,17 @@ test("reading never writes: the file's bytes, its version and its revision are e
 
 test("a box that never tracked requests has no file and no requests", () => {
   assert.deepEqual(readRequestFacts({ path: join(tmpdir(), "no-such-dir-topics", "state.sqlite") }), { requests: [], schemaVersion: null });
+});
+
+test("the title of the request a child session ran for comes from its operation or attempt; unknown sessions and a missing file give null", () => {
+  const s = seed();
+  try {
+    assert.equal(requestTitleOfChild("ses_child1", { path: s.path }), "Fix login");
+    assert.equal(requestTitleOfChild("ses_child2", { path: s.path }), "Ship it");
+    assert.equal(requestTitleOfChild("ses_nobody", { path: s.path }), null);
+    assert.equal(requestTitleOfChild("", { path: s.path }), null);
+    assert.equal(requestTitleOfChild("ses_child1", { path: join(tmpdir(), "no-such-dir-topics", "state.sqlite") }), null);
+  } finally {
+    s.done();
+  }
 });

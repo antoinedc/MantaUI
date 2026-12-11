@@ -20,7 +20,7 @@ const plan = (w, runId, units, { startedAt = NOW - HOUR } = {}) => {
 };
 const envie = (w) => plan(w, "run_1", {
   "thread:envie": threadUnit("envie", "ses_main"),
-  main: chat("ses_main", "envie", [topic("t_main", "envie", { members: [{ sessionId: "ses_main", messageId: "m1", at: NOW - 3 * DAY }] })]),
+  main: chat("ses_main", "envie", [topic("t_main", "envie", { members: [{ sessionId: "ses_main", messageId: "m1", at: NOW - 2 * DAY }] })]),
   old: chat("ses_old", "envie", [topic("t_old", "envie", { kind: "whole", sourceSessions: ["ses_old"], work: [{ sessionId: "ses_job", jobId: "j_old", status: "done", endedAt: NOW - 8 * DAY }] })]),
 });
 

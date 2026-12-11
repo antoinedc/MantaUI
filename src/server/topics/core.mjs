@@ -192,7 +192,7 @@ export function createCore(d) {
     const newestMessageAt = Math.max(stat?.newest ?? 0, ...links.map((l) => l.at ?? 0), 0) || null;
     const liveCard = d.liveCards?.running?.(topic.id) === true;
     const status = topicStatus(
-      { openAsks: asking.length, holds: holds.length, lastWork, runningWork: working.length, turnRunning: f.attributed === topic.id && f.lf.running.has(f.liveSid), liveCard, doneAt: topic.doneAt, newestMessageAt },
+      { openAsks: asking.length, holds: holds.length, lastWork, seenAt: f.thread.lastSeenAt, runningWork: working.length, turnRunning: f.attributed === topic.id && f.lf.running.has(f.liveSid), liveCard, doneAt: topic.doneAt, newestMessageAt },
       now(),
     );
     let waiting = null;

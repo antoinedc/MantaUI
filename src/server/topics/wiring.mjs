@@ -50,6 +50,7 @@ export function writeReportFile(path, text) {
  * @param {(sessionId: string, body: object) => Promise<unknown>} [p.postSynthetic]  the outcome card's poster (`oc.postSynthetic`)
  * @param {(a: { cwd: string, branch: string }) => Promise<object>} [p.forgePulls]
  * @param {(childSessionId: string) => string|null} [p.sourceMessageOfChild]
+ * @param {(childSessionId: string) => string|null} [p.requestTitleOfChild]
  * @param {(evt: object) => void} [p.publish]
  * @param {{ running?: Function, ids?: Function }} [p.liveCards]  stage 4a
  * @param {{ store?: object, requestStorePath?: string, reportFile?: string, now?: () => number, delayMs?: number, log?: Function }} [p.options]
@@ -137,6 +138,7 @@ export function createTopicsEngine(p) {
     postSynthetic: p.postSynthetic,
     forgePulls: p.forgePulls,
     sourceMessageOfChild: p.sourceMessageOfChild,
+    requestTitleOfChild: p.requestTitleOfChild,
     writer,
     liveCards: p.liveCards,
     publish: p.publish,
