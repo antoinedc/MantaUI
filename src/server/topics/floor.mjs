@@ -7,9 +7,11 @@
 import { newTopicId } from "./liveStore.mjs";
 import { displayTitle } from "../jobTitle.mjs";
 import { sha } from "./unitPlan.mjs";
+import { isPlaceholderTitle } from "./titles.mjs";
 
 const DAY_MS = 24 * 3600_000;
 const PER_SWEEP = 10;
+const FALLBACK_TITLE = "New topic";
 const clip = (s, n) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, n);
 const looksLikeSlug = (s) => /^[a-z0-9]+(?:[-_][a-z0-9]+)+$/.test(String(s ?? "").trim());
 /** The first sentence of a text, as a topic title (≤ 80 characters, never a slug). */
@@ -17,6 +19,9 @@ export function titleFromText(text, fallback = "New topic") {
   const first = clip(String(text ?? "").split(/(?<=[.!?])\s|\n/)[0], 80);
   return first && !looksLikeSlug(first) ? first : fallback;
 }
+
+/** A title that says nothing about the work: OpenCode's / Manta's placeholders ("Untitled task"), a slug, or this file's own last-resort name. */
+const isPlaceholder = (t) => isPlaceholderTitle(t) || String(t ?? "").trim().toLowerCase() === FALLBACK_TITLE.toLowerCase();
 
 export function createFloor({ core, d }) {
   const { live } = core;
@@ -37,7 +42,8 @@ export function createFloor({ core, d }) {
     if (!topicId && where.role === "source") topicId = where.topicId;
     if (!topicId) {
       topicId = messageId ? `top_${sha("floor", thread.key, sessionId, messageId).slice(0, 24)}` : newTopicId();
-      const clean = title && !looksLikeSlug(title) ? titleFromText(title) : "New topic";
+      const first = titleFromText(title, "");
+      const clean = first && !isPlaceholder(first) ? first : FALLBACK_TITLE;
       if (!live.topic(topicId)) live.createTopic({ id: topicId, project: thread.project, threadKey: thread.key, title: clean, createdBy: "handoff", at });
       if (messageId) live.setRow({ sessionId, messageId, topicId, reason: "handoff", at });
     }
@@ -65,6 +71,81 @@ export function createFloor({ core, d }) {
     }
   }
 
+  /**
+   * The title a handoff's topic is given: the request the work ran for names it, else the job's own real title (never "Untitled task" or a slug), else the
+   * first sentence of the person's message that launched it. Null when none of them says anything yet (the topic then waits for the job's title: `renamePlaceholders`).
+   */
+  async function realTitle(j, { sessionId = null, messageId = null } = {}) {
+    let fromRequest = null;
+    try {
+      fromRequest = j.childSessionID ? await d.requestTitleOfChild?.(j.childSessionID) : null;
+    } catch (e) {
+      core.warnOnce("floor:request-title", "[topics] the title of a request couldn't be read:", e?.message ?? e);
+    }
+    for (const candidate of [fromRequest, displayTitle(j)]) {
+      const t = titleFromText(candidate, "");
+      if (t && !isPlaceholder(t)) return t;
+    }
+    if (sessionId && messageId) {
+      try {
+        const r = await d.history?.({ op: "texts", sessionId, ids: [messageId], maxChars: 300 });
+        const t = titleFromText(r?.texts?.[messageId], "");
+        if (t && !isPlaceholder(t)) return t;
+      } catch (e) {
+        core.warnOnce("floor:message-title", "[topics] the message a launch came from couldn't be read for a title:", e?.message ?? e);
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Earlier work of the same thread that this job belongs with, in this order: the job it continues (a follow-up round), a job on the same branch.
+   * (The third rule, the same request record, is the message lookup: a request has one source message and a message has one topic.)
+   * @returns {string|null} a topic id
+   */
+  function topicOfEarlierWork(j, thread, idx) {
+    const inThread = (topicId) => {
+      const t = topicId ? live.topic(topicId) : null;
+      return t && t.threadKey === thread.key ? t.id : null;
+    };
+    const seen = new Set();
+    for (let id = j.continues; id && !seen.has(id) && seen.size < 20; id = idx.byId.get(id)?.continues ?? null) {
+      seen.add(id);
+      const t = inThread(live.jobTopic(id));
+      if (t) return t;
+    }
+    if (typeof j.branch === "string" && j.branch) {
+      let best = null;
+      for (const l of live.jobLinksOfThread(thread.key)) {
+        if (idx.byId.get(l.job_id)?.branch !== j.branch) continue;
+        if (!best || (l.at ?? 0) > (best.at ?? 0)) best = l;
+      }
+      if (best) return best.topic_id;
+    }
+    return null;
+  }
+
+  /** Topics a handoff made before its job had a real title: give them one as soon as a job of theirs has it. At most PER_SWEEP a pass. */
+  async function renamePlaceholders() {
+    let renamed = 0;
+    const idx = await core.jobIndex();
+    for (const thread of live.threads()) {
+      for (const topic of live.topicsOfThread(thread.key)) {
+        if (renamed >= PER_SWEEP) return renamed;
+        if (topic.createdBy !== "handoff" || topic.titleSource !== "handoff" || !isPlaceholder(topic.title)) continue;
+        for (const { job_id } of live.jobsOfTopic(topic.id)) {
+          const j = idx.resolve(job_id);
+          const title = j ? await realTitle(j) : null;
+          if (!title) continue;
+          live.setTitle(topic.id, title, "handoff");
+          renamed++;
+          break;
+        }
+      }
+    }
+    return renamed;
+  }
+
   const kindOfJob = (j) => (j.startedFrom === "agent-chat" ? "task" : j.agentName || j.specialist === true ? "handoff" : "delegate");
 
   async function floorJobs() {
@@ -82,8 +163,16 @@ export function createFloor({ core, d }) {
         skipped.add(j.id);
         continue;
       }
-      const messageId = where.role === "source" ? null : await messageForLaunch({ sessionId: j.parentSessionID, childSessionId: j.childSessionID, at: j.createdAt ?? core.now() });
-      ensureTopicForWork({ sessionId: j.parentSessionID, messageId, kind: kindOfJob(j), title: displayTitle(j), jobId: j.id, at: j.createdAt ?? core.now() });
+      const at = j.createdAt ?? core.now();
+      const earlier = where.role === "source" ? null : topicOfEarlierWork(j, where.thread, idx);
+      if (earlier) {
+        live.linkJob(j.id, earlier, at);
+        done++;
+        continue;
+      }
+      const messageId = where.role === "source" ? null : await messageForLaunch({ sessionId: j.parentSessionID, childSessionId: j.childSessionID, at });
+      const title = await realTitle(j, { sessionId: j.parentSessionID, messageId });
+      ensureTopicForWork({ sessionId: j.parentSessionID, messageId, kind: kindOfJob(j), title, jobId: j.id, at });
       done++;
     }
     return done;
@@ -122,7 +211,9 @@ export function createFloor({ core, d }) {
       await null; // the guard is set before this body can finish
       try {
         if (!live.threads().length) return 0;
-        return (await floorJobs()) + (await floorSchedules());
+        const placed = (await floorJobs()) + (await floorSchedules());
+        await renamePlaceholders();
+        return placed;
       } catch (e) {
         core.warnOnce(`floor:${e?.message}`, "[topics] work couldn't be placed in topics:", e?.message ?? e);
         return 0;

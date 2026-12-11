@@ -110,3 +110,23 @@ export function sourceMessageOfChild(childSessionId, { path = requestStorePath()
     db.close();
   }
 }
+
+/**
+ * The title of the request the work in this child session ran for (the same lookup as `sourceMessageOfChild`). Read-only; null when there is none.
+ * @param {string} childSessionId
+ * @param {{ path?: string }} [o]
+ * @returns {string|null}
+ */
+export function requestTitleOfChild(childSessionId, { path = requestStorePath() } = {}) {
+  if (!childSessionId || !existsSync(path)) return null;
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    db.exec("PRAGMA query_only = 1");
+    const row =
+      db.prepare("SELECT r.title FROM operation o JOIN request r ON r.id = o.request_id WHERE o.child_session_id = ? ORDER BY r.created_at LIMIT 1").get(childSessionId) ??
+      db.prepare("SELECT r.title FROM attempt a JOIN request r ON r.id = a.request_id WHERE a.session_id = ? ORDER BY r.created_at LIMIT 1").get(childSessionId);
+    return typeof row?.title === "string" && row.title.trim() ? row.title : null;
+  } finally {
+    db.close();
+  }
+}
