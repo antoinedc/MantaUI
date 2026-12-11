@@ -425,7 +425,7 @@ export function SessionHeader({
           aria-expanded={allTopics.open}
           onClick={allTopics.onToggle}
           title={allTopics.open ? "Hide all topics" : "Show all topics"}
-          className="inline-flex h-7 items-center gap-1.5 rounded-sm border border-transparent bg-transparent px-2.5 text-label font-medium text-text-muted outline-none hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent aria-expanded:bg-bg-elev aria-expanded:text-text"
+          className="inline-flex h-7 items-center gap-2 rounded-sm border border-transparent bg-transparent px-2 text-label font-medium text-text-muted outline-none hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent aria-expanded:bg-bg-elev aria-expanded:text-text"
         >
           All topics <span className="tabular-nums text-text-quiet">{allTopics.count}</span>
         </button>

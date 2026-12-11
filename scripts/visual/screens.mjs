@@ -116,6 +116,8 @@ async function exMockupTheme(page) {
 const topicsUrl = (variant) => `/app/index.html?demo&desktop&state=topics&variant=${variant}`;
 const TOPICS_MOCKUP = "docs/screens/consolidated-work/mockup-r4.html";
 const TOPICS_SURFACES = ["manta-effort-picker-btn", "manta-model-picker-btn", "manta-session-menu-trigger"];
+/** The ⋯ of every user message is a popup trigger the row does not open (one entry per message shown). */
+const topicsSurfaces = (moreCount) => [...TOPICS_SURFACES, ...Array(moreCount).fill("manta-topic-more")];
 
 /** The mockup shows one of its three moments; follow the capture's colour scheme like the app does. */
 const topicsMockup = (moment) => async (page) => {
@@ -934,7 +936,7 @@ export const SCREENS = [
     mockupActions: topicsMockup(2),
     mockupRegion: ".conv",
     viewport: DESKTOP_VIEWPORT,
-    surfacesClosed: TOPICS_SURFACES,
+    surfacesClosed: topicsSurfaces(4),
   },
   {
     id: "topics-back",
@@ -950,7 +952,7 @@ export const SCREENS = [
     mockupActions: topicsMockup(3),
     mockupRegion: ".conv",
     viewport: DESKTOP_VIEWPORT,
-    surfacesClosed: TOPICS_SURFACES,
+    surfacesClosed: topicsSurfaces(5),
   },
   {
     id: "topics-focus",
@@ -970,7 +972,7 @@ export const SCREENS = [
     },
     mockupRegion: ".conv",
     viewport: DESKTOP_VIEWPORT,
-    surfacesClosed: TOPICS_SURFACES,
+    surfacesClosed: topicsSurfaces(1),
   },
   {
     id: "topics-move",
@@ -986,7 +988,7 @@ export const SCREENS = [
     },
     mockupRegion: ".conv",
     viewport: DESKTOP_VIEWPORT,
-    surfacesClosed: ["manta-effort-picker-btn", "manta-model-picker-btn", "manta-session-menu-trigger"],
+    surfacesClosed: topicsSurfaces(2),
   },
   {
     id: "topics-panel",
@@ -1006,7 +1008,7 @@ export const SCREENS = [
     },
     mockupRegion: "#main",
     viewport: DESKTOP_VIEWPORT,
-    surfacesClosed: TOPICS_SURFACES,
+    surfacesClosed: topicsSurfaces(5),
   },
   {
     id: "topics-outcome",
@@ -1024,7 +1026,7 @@ export const SCREENS = [
     },
     mockupRegion: ".conv",
     viewport: DESKTOP_VIEWPORT,
-    surfacesClosed: TOPICS_SURFACES,
+    surfacesClosed: topicsSurfaces(3),
   },
   {
     id: "topics-unsupported",

@@ -34,7 +34,7 @@ function WorkRow({ work, result }: { work: TopicWork; result: OpencodePart | nul
   const sessionId = work.sessionId;
   return (
     <li data-testid="topic-work-row" data-key={work.key} className="flex flex-col gap-1">
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <SessionDot status={WORK_DOT[work.state]} title={workStateWords(work, nowMs())} />
         <span className="min-w-0 flex-1 truncate font-medium text-text" title={work.title}>
           {work.title}

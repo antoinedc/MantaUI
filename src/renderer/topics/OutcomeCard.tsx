@@ -117,7 +117,7 @@ export function TopicOutcomeCard({ topicId }: { topicId: string }) {
             {whenLabel(o.startedAt, nowMs())} → {whenLabel(o.endedAt, nowMs())}
           </p>
           {o.links.length > 0 && (
-            <div className="manta-topic-links mt-1.5 pl-[15px]" data-testid="topic-outcome-links">
+            <div className="manta-topic-links mt-1 pl-[15px]" data-testid="topic-outcome-links">
               {o.links.map((l) => (
                 <LinkButton key={`${l.kind}:${l.url}`} link={l} />
               ))}

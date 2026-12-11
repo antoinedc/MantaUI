@@ -1,0 +1,66 @@
+- complementary:
+  - heading "Workspace" [level=2]
+  - button "Hide sidebar"
+  - button "Search sessions"
+  - tree "Sessions":
+    - button "Open Routines": Routines 1 3
+    - button "New workspace Ctrl+N"
+    - treeitem "envie Close project" [expanded]:
+      - text: ""
+      - button "Close project"
+    - treeitem "Envie Pin" [selected]:
+      - text: ""
+      - button "Pin"
+    - button "New session Ctrl+T"
+    - treeitem "ronda Close project" [expanded]:
+      - text: ""
+      - button "Close project"
+    - treeitem "ronda Pin":
+      - text: ""
+      - button "Pin"
+    - button "New session Ctrl+T"
+  - button "Settings…"
+- main:
+  - text: /This server \(v0\.\d+\.\d+\) is not supported by this app \(v0\.\d+\.\d+\)\./
+  - button "Learn more"
+  - button "Dismiss update"
+  - text: envie / Envie feat/orders-csv-export
+  - button "Show file explorer"
+  - button "All topics 3"
+  - button "Show artifacts"
+  - button "Session actions"
+  - text: read the menu PDFs into the app
+  - button "More for this message"
+  - text: "/Started a topic: Read menus from PDFs\\. Pondered for \\d+[hmsp]+ Read menus from PDFs Done · took 1 day Done 6 Nov/"
+  - group: Agent work · 1
+  - text: Read menus from PDFs Done · took 1 day
+  - paragraph: "Asked: “put the restaurant menus into the app, read them from the PDFs”"
+  - paragraph: /Menus are read when a PDF is uploaded; \d+ of \d+ sample menus read cleanly\. The odd one needs a manual fix\./
+  - paragraph: 5 Nov → 6 Nov
+  - 'button /PR #\d+/'
+  - button "From the report · docs/menu-reader.md"
+  - text: let's brainstorm the pricing page
+  - button "More for this message"
+  - text: "/Started a topic: Pricing page\\. Pricing page Closed · went quiet Closed Sun \\d+:\\d+ Pricing page Closed · went quiet/"
+  - paragraph: "Asked: “let's brainstorm the pricing page”"
+  - paragraph: "Where it stood. Settled on a flat plan per restaurant with a free trial month. Left open: whether to charge for extra menus."
+  - paragraph: /Thu \d+:\d+ → Sun \d+:\d+/
+  - text: Reflected for 71h58m0s drop the map filters, we'll do them later
+  - button "More for this message"
+  - text: Dropped. I've closed that topic. Map filters Stopped · you dropped it
+  - paragraph: "Asked: “which map filters do we need”"
+  - paragraph: "You dropped it: filters will come later."
+  - paragraph: /Fri \d+:\d+ → yesterday \d+:\d+/
+  - text: Considered for 1m0s
+  - status
+  - textbox "Reply, or describe the next task…"
+  - button "Opus 4.7"
+  - button "High"
+  - button "Fast mode" [disabled]
+  - button "Attach files"
+  - button "schedules"
+  - button "secrets"
+  - button "webhooks"
+  - button "Permissions on — click to bypass"
+  - 'button "Handoff: suggest"'
+- complementary "Artifacts"
