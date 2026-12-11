@@ -1,6 +1,6 @@
 // modelPass.mjs — the bounded model pass of the sorting plan (consolidated work, spec §7.6 and the stage-2 brief §D). It reads one conversation's
 // human messages and the candidate groups the records gave, and answers which messages belong together. Everything it may spend is capped HERE, in
-// code (a long title or sentence is cut to its limit rather than refused: a model counts characters badly; the shape and the number of topics are what is validated) (a change to the prompt below is a change to what a plan says: bump PLANNER_VERSION in unitPlan.mjs with it): the caps are exported constants, enforced before a call is made, and a unit that would not fit takes the deterministic result instead.
+// code (a long title or sentence is cut to its limit rather than refused: a model counts characters badly; the shape and the number of topics are what is validated) (a change to the prompt below, or to how its answer is read, changes what an answer means: bump ANSWER_VERSION in unitPlan.mjs with it): the caps are exported constants, enforced before a call is made, and a unit that would not fit waits (it is never planned from the records alone).
 //
 // The writer is the Summary model through the hidden-session one-shot (`generateTextStrict`); the box's background-work setting is asked first
 // (batch work). The writer has no output-length setting, so the 2,000-token output limit is checked on the answer: a longer one is refused and
@@ -169,9 +169,10 @@ export function splitWindows(messages, caps = MODEL_CAPS) {
  *
  * @param {{ resolveWriter: () => Promise<{providerID: string, modelID: string}|null>, generate: Function,
  *   budget?: { check: Function, record: Function }|null, ledger: { usage: (day: string) => {calls: number}, add: (day: string, u: object) => void },
- *   caps?: typeof MODEL_CAPS, now?: () => number, initial?: { calls: number, inTokens: number, outTokens: number }, log?: (...a: any[]) => void }} deps
+ *   caps?: typeof MODEL_CAPS, now?: () => number, initial?: { calls: number, inTokens: number, outTokens: number }, log?: (...a: any[]) => void,
+ *   resort?: boolean }} deps  `resort`: this pass belongs to a re-sort run; the budget is told so (wiring.mjs `createTopicBudgetGate` decides what that changes)
  */
-export function createModelPass({ resolveWriter, generate, budget = null, ledger, caps = MODEL_CAPS, now = Date.now, initial, log = () => {} }) {
+export function createModelPass({ resolveWriter, generate, budget = null, ledger, caps = MODEL_CAPS, now = Date.now, initial, log = () => {}, resort = false }) {
   const run = { calls: initial?.calls ?? 0, inTokens: initial?.inTokens ?? 0, outTokens: initial?.outTokens ?? 0 };
   let active = 0;
   const waiting = [];
@@ -183,7 +184,7 @@ export function createModelPass({ resolveWriter, generate, budget = null, ledger
   };
 
   /** One call (and its one retry on an invalid answer). Throws nothing; `{ok:false, reason}` instead. */
-  async function callWindow(prompt, window, model, signal, knownTopics) {
+  async function callWindow(prompt, window, model, signal, knownTopics, over = null) {
     let reason = "model failed";
     for (let attempt = 0; attempt <= caps.invalidRetries; attempt++) {
       if (signal?.aborted) return { ok: false, reason: "stopped" };
@@ -201,7 +202,7 @@ export function createModelPass({ resolveWriter, generate, budget = null, ledger
       }
       run.outTokens += outTokens;
       ledger.add(dayOf(now()), { calls: 1, inTokens, outTokens });
-      await budget?.record?.({ workType: TOPIC_WORK_TYPE, model, usage: { input: inTokens, output: outTokens }, inLedger: false });
+      await budget?.record?.({ workType: TOPIC_WORK_TYPE, model, usage: { input: inTokens, output: outTokens }, inLedger: false, ...(over ? { over } : {}) });
       if (signal?.aborted) return { ok: false, reason: "stopped" };
       if (!text) continue;
       if (outTokens > caps.outputTokensPerCall) {
@@ -235,8 +236,8 @@ export function createModelPass({ resolveWriter, generate, budget = null, ledger
         model = null;
       }
       if (!model) return fail("no writer");
-      const gate = budget ? await budget.check({ workType: TOPIC_WORK_TYPE, model }) : { ok: true };
-      if (!gate?.ok) return fail("background budget");
+      const gate = budget ? await budget.check({ workType: TOPIC_WORK_TYPE, model, resort }) : { ok: true };
+      if (!gate?.ok) return fail(`background budget${gate?.reason ? `: ${gate.reason}` : ""}`);
       const { windows, earlier } = splitWindows(messages, caps);
       const promptOf = (i, found) => {
         const w = windows[i];
@@ -265,7 +266,7 @@ export function createModelPass({ resolveWriter, generate, budget = null, ledger
         let r;
         try {
           if (signal?.aborted) return fail("stopped");
-          r = await callWindow(promptOf(i, found), windows[i], model, signal, found.length);
+          r = await callWindow(promptOf(i, found), windows[i], model, signal, found.length, gate.overridden ?? null);
         } finally {
           release();
         }

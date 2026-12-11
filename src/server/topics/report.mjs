@@ -16,9 +16,10 @@ const sortKeys = (o) => Object.fromEntries(Object.entries(o).sort((a, b) => (a[0
 
 /**
  * @param {{ run: { runId: string, version: number, startedAt: number }, units: { unitKey: string, state: string, plan: object|null, error: string|null }[],
- *   context: { totals?: { sessions: number }, present?: string[], now: number }, finishedAt: number, caps?: object }} a
+ *   context: { totals?: { sessions: number }, present?: string[], now: number }, finishedAt: number, caps?: object,
+ *   overLimit?: { total: number, byReason: Record<string, number> }|null }} a  `overLimit`: model calls a re-sort made over a background-limit refusal
  */
-export function buildReport({ run, units, context, finishedAt, caps }) {
+export function buildReport({ run, units, context, finishedAt, caps, overLimit = null }) {
   const plans = units.filter((u) => u.state === "planned" && u.plan);
   const failed = units.filter((u) => u.state === "failed");
   const chats = plans.map((u) => u.plan).filter((p) => p.kind === "chat");
@@ -78,7 +79,16 @@ export function buildReport({ run, units, context, finishedAt, caps }) {
   const topics = projects.flatMap((p) => p.topics);
   const leftAsIs = all.filter((p) => p.disposition === "leftAsIs").map((p) => ({ title: cut(p.title, 120), kind: p.kind, reason: p.reason })).sort((a, b) => (a.reason + a.title < b.reason + b.title ? -1 : 1));
   const unattached = others.filter((p) => p.disposition === "unattached").map((p) => ({ title: cut(p.title, 120), kind: p.kind, reason: p.reason })).sort((a, b) => (a.reason + a.title < b.reason + b.title ? -1 : 1));
-  const fallbacks = chats.filter((p) => p.model?.fallback).map((p) => ({ title: cut(p.title, 120), reason: p.model.fallback })).sort((a, b) => (a.title < b.title ? -1 : 1));
+  // A conversation that needs the model and has no answer yet waits (it has no plan, its old rows stay as they are). One that waited out
+  // WAITING_GIVE_UP_MS became one closed "Earlier in …" topic (`gaveUp`).
+  const waiting = units
+    .filter((u) => u.state === "waiting")
+    .map((u) => ({ title: cut(u.plan?.title, 120), reason: u.plan?.waiting?.reason ?? u.error ?? "", attempts: u.plan?.waiting?.attempts ?? 0, since: u.plan?.waiting?.firstWaitAt ?? null }))
+    .sort((a, b) => (a.title < b.title ? -1 : 1));
+  const gaveUp = chats.filter((p) => p.model?.gaveUp).map((p) => ({ title: cut(p.title, 120) })).sort((a, b) => (a.title < b.title ? -1 : 1));
+  // A topic made from a request's group by the records alone, not placed by a model: none may exist (the placement of a conversation of Manta's own
+  // that spans projects is by project, marked `byRecords`, and is not counted).
+  const perRequestTopics = chats.filter((p) => !p.byRecords).reduce((n, p) => n + (p.topics ?? []).filter((t) => t.kind === "group" || t.kind === "rest").length, 0);
   const background = chats.reduce((o, p) => {
     for (const [k, n] of Object.entries(p.background?.byReason ?? {})) o[k] = (o[k] ?? 0) + n;
     return o;
@@ -96,7 +106,9 @@ export function buildReport({ run, units, context, finishedAt, caps }) {
       projects,
       totals: {
         units: units.length - threads.length,
-        byDisposition: sortKeys(countBy(all.map((p) => p.disposition))),
+        waiting: waiting.length,
+        perRequestTopics,
+        byDisposition: sortKeys({ ...countBy(all.map((p) => p.disposition)), ...(waiting.length ? { waiting: waiting.length } : {}) }),
         byKind: sortKeys(countBy(all.map((p) => p.kind))),
         topics: topics.length,
         topicsByStatus: sortKeys(countBy(topics.map((t) => t.status))),
@@ -111,7 +123,8 @@ export function buildReport({ run, units, context, finishedAt, caps }) {
       },
       leftAsIs,
       unattached,
-      fallbacks,
+      waiting,
+      gaveUp,
       failures: failed.map((u) => ({ unit: u.unitKey.slice(0, 12), error: u.error })).sort((a, b) => (a.unit < b.unit ? -1 : 1)),
     },
     run: {
@@ -124,6 +137,7 @@ export function buildReport({ run, units, context, finishedAt, caps }) {
       modelTokensIn: fresh("inTokens"),
       modelTokensOut: fresh("outTokens"),
       caps: caps ?? null,
+      overLimit: overLimit ?? null,
     },
   };
 }
@@ -136,7 +150,7 @@ export function reportMarkdown(report) {
   if (!p) return "# Sorting report\n\nNo plan.\n";
   const r = report.run;
   const L = [];
-  L.push("# Sorting report", "", `Plan only: nothing was applied. Planner version ${p.plannerVersion}. Run ${r.runId}, ${iso(r.startedAt)} → ${iso(r.finishedAt)} (${Math.round(r.durationMs / 1000)} s).`, "");
+  L.push("# Sorting report", "", `The plan of one run (what it applies is in the topic store). Planner version ${p.plannerVersion}. Run ${r.runId}, ${iso(r.startedAt)} → ${iso(r.finishedAt)} (${Math.round(r.durationMs / 1000)} s).`, "");
   const t = p.totals;
   L.push("## Totals", "");
   L.push(`- Units: ${t.units} (${Object.entries(t.byDisposition).map(([k, n]) => `${n} ${k}`).join(", ") || "none"})`);
@@ -145,6 +159,8 @@ export function reportMarkdown(report) {
   L.push(`- Messages typed by a person, in topics: ${t.humanMessagesInTopics}; background messages kept out: ${t.backgroundMessages}${t.backgroundMessages ? ` (${Object.entries(t.backgroundByReason).map(([k, n]) => `${n} ${k}`).join(", ")})` : ""}`);
   L.push(`- Sessions left out of scope (counted only): ${t.outOfScopeSessions}`);
   L.push(`- Model calls behind these plans: ${t.modelCallsBehindPlans} (about ${t.modelTokensInBehindPlans} tokens in, ${t.modelTokensOutBehindPlans} out); made by this run: ${r.modelCalls} (about ${r.modelTokensIn} in, ${r.modelTokensOut} out)`);
+  L.push(`- Waiting for the model: ${t.waiting}; planned by the records alone: ${t.perRequestTopics}`);
+  if (r.overLimit) L.push(`- Model calls that went ahead over a background-limit refusal: ${r.overLimit.total} (${Object.entries(r.overLimit.byReason).map(([k, n]) => `${k}: ${n}`).join(", ")})`);
   L.push(`- Failures: ${p.failures.length}`, "");
   for (const proj of p.projects) {
     L.push(`## ${proj.project}`, "");
@@ -156,7 +172,8 @@ export function reportMarkdown(report) {
   }
   if (p.leftAsIs.length) L.push("## Left as they are", "", ...p.leftAsIs.map((x) => `- ${x.title || "(no title)"} — ${x.kind}: ${x.reason}`), "");
   if (p.unattached.length) L.push("## Agent work with no topic", "", ...p.unattached.map((x) => `- ${x.title || "(no title)"} — ${x.kind}: ${x.reason}`), "");
-  if (p.fallbacks.length) L.push("## Taken by the fallback instead of the model", "", ...p.fallbacks.map((x) => `- ${x.title || "(no title)"} — ${x.reason}`), "");
+  if (p.waiting.length) L.push("## Waiting for the model (their old rows stay as they are)", "", ...p.waiting.map((x) => `- ${x.title || "(no title)"} — ${x.reason}; tried ${x.attempts} time(s), waiting since ${iso(x.since)}`), "");
+  if (p.gaveUp.length) L.push("## One closed topic after waiting 7 days", "", ...p.gaveUp.map((x) => `- ${x.title || "(no title)"}`), "");
   if (p.failures.length) L.push("## Failures", "", ...p.failures.map((x) => `- unit ${x.unit}: ${x.error}`), "");
   return `${L.join("\n")}\n`;
 }

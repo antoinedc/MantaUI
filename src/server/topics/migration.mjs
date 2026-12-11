@@ -11,13 +11,15 @@ import { createModelPass, estimateTokens } from "./modelPass.mjs";
 import { buildReport, reportMarkdown } from "./report.mjs";
 import { TopicStoreError } from "./store.mjs";
 import { clipTitle, isPlaceholderTitle } from "./titles.mjs";
-import { assembleChatPlan, contentHashOf, PLANNER_VERSION, prepareChatUnit, sha, unitKeyOf } from "./unitPlan.mjs";
+import { assembleChatPlan, contentHashOf, PLANNER_VERSION, prepareChatUnit, sha, unitKeyOf, WAITING_GIVE_UP_MS } from "./unitPlan.mjs";
 
 export { PLANNER_VERSION };
 /** Work records and requests older than this are not units (spec §7.2). */
 export const SCOPE_WINDOW_MS = 90 * 24 * 3600_000;
 /** A new full run at most this often, unless the planner version changed. */
 export const REPLAN_EVERY_MS = 24 * 3600_000;
+/** A conversation that is waiting for the model (or whose messages could not be read) is tried again at most this often, one per tick. */
+export const WAITING_RETRY_MS = 30 * 60_000;
 /** After boot the first plan waits this long (not during startup). */
 export const FIRST_PLAN_DELAY_MS = 2 * 60_000;
 /** One tick of the 60 s sweep works at most this long before it hands over to the next. */
@@ -55,7 +57,8 @@ function isLeadHomeDir(directory, where) {
  * @param {() => Promise<Set<string>>} [d.containers]  the slugs of registered folders that hold other registered projects (workspace roots, `container.mjs`): never a project, so a chat, job or request that points at one has no project
  * @param {() => Promise<{ roots: string[], leads: string[] }>} d.homes  where agents' homes are (`<root>/<slug>/home`) and who leads
  * @param {() => { running: Set<string>, asks: Map<string, number> }} d.live
- * @param {{ resolveWriter: Function, generate: Function, budget?: object|null }} [d.model]  absent → every unit takes the deterministic result
+ * @param {{ resolveWriter: Function, generate: Function, budget?: object|null, summary?: () => { total: number, byReason: Record<string, number> }|null }} [d.model]  absent → every conversation that needs the model waits (it is never planned from the records)
+ * @param {(a: { toVersion: number }) => Promise<{ ok: boolean, path?: string, reason?: string }>} [d.backup]  a verified copy of the topic store, made before a re-sort writes anything; absent → no re-sort (no copy, no re-sort)
  * @param {{ get: (key: string) => Promise<object|null>|object|null, put: (key: string, value: object) => Promise<void>|void }} [d.answerCache]
  * @param {(markdown: string) => Promise<void>|void} [d.writeReport]
  * @param {(...a: any[]) => void} [d.log]
@@ -221,7 +224,7 @@ export function createTopicPlanner(d) {
   };
 
   /** Read, classify and plan one conversation. Returns `{ state, plan, inputHash, error }` for the store. */
-  async function planChat(u, c, run) {
+  async function planChat(u, c, run, existing = null) {
     const isLeadMulti = u.multi === true;
     if (u.leftReason) return saved({ ...stub(u, "leftAsIs", u.leftReason) });
     // One read, and one more if the first ran out of time: the first pass leaves what it read in the disk cache, so the second is usually quick.
@@ -256,48 +259,57 @@ export function createTopicPlanner(d) {
     const quietBucket = prep.people.length ? Math.floor((c.now - prep.people.at(-1).at) / 3_600_000 / 24) : 0;
     const inputHash = sha(contentHash, children.map((x) => [x.sessionId, x.status, x.endedAt]), [...live.asks].filter(([s]) => chain.has(s) || children.some((x) => x.sessionId === s)), [...live.running].filter((s) => chain.has(s) || children.some((x) => x.sessionId === s)), perGroupProject, Math.min(quietBucket, 3));
     const prev = d.store.previousUnit(u.key, { exceptRunId: run.runId });
-    if (prev && prev.version === PLANNER_VERSION && prev.inputHash === inputHash && prev.plan && !prev.plan.model?.transient) {
+    if (prev && prev.version === PLANNER_VERSION && prev.inputHash === inputHash && prev.plan) {
       return { state: "planned", plan: { ...prev.plan, model: { ...prev.plan.model, fresh: { calls: 0, inTokens: 0, outTokens: 0 } } }, inputHash };
     }
 
-    // the model's answer, from the cache or (within the caps) from a call
+    // The model's answer, from the saved answers or (within the caps) from a call. A conversation that needs it and has none WAITS: it is saved with no
+    // plan, its old rows stay as they are, and the sweep asks again. After WAITING_GIVE_UP_MS of waiting it becomes one closed "Earlier in …" topic.
     let model = null;
-    let fallback = null;
-    let transient = false;
-    let fresh = { calls: 0, inTokens: 0, outTokens: 0 };
-    if (prep.needModel && !isLeadMulti) {
-      const cached = (await d.answerCache?.get(contentHash)) ?? (prev?.plan?.contentHash === contentHash ? prev.plan.modelResult : null);
-      if (cached) model = cached;
-      else if (!d.model) {
-        fallback = "no writer";
-        transient = true;
+    let waitReason = null;
+    const zero = { calls: 0, inTokens: 0, outTokens: 0 };
+    const before = existing?.model?.fresh ?? zero;
+    let fresh = { ...zero };
+    const needs = prep.needModel && !isLeadMulti;
+    const waitedSince = existing?.waiting?.firstWaitAt ?? null;
+    if (needs) {
+      if (Number.isFinite(waitedSince) && c.now >= waitedSince + WAITING_GIVE_UP_MS) {
+        model = { ok: true, topics: [], plainChat: [], earlier: prep.people.map((h) => h.id), windows: 0, gaveUp: true };
       } else {
-        const r = await run.pass.runUnit({
-          title: u.title,
-          messages: prep.people.map((h) => ({ id: h.id, text: h.text, answer: h.answer, origin: h.origin })),
-          groups: prep.groupHints,
-          backgroundCount: prep.background.length,
-          signal: abort.signal,
-        });
-        fresh = r.usage;
-        if (r.ok) {
-          model = { ok: true, topics: r.topics, plainChat: r.plainChat, earlier: r.earlier, windows: r.windows, usage: r.usage };
-          await d.answerCache?.put(contentHash, model);
-        } else {
-          if (r.reason === "stopped") return { state: "stopped" };
-          fallback = r.reason;
-          transient = true; // a cap, the setting, a failed call: the next run tries again
+        const cached = (await d.answerCache?.get(contentHash)) ?? (prev?.plan?.contentHash === contentHash ? prev.plan.modelResult : null);
+        if (cached) model = cached;
+        else if (!d.model) waitReason = "no writer";
+        else {
+          const r = await run.pass.runUnit({
+            title: u.title,
+            messages: prep.people.map((h) => ({ id: h.id, text: h.text, answer: h.answer, origin: h.origin })),
+            groups: prep.groupHints,
+            backgroundCount: prep.background.length,
+            signal: abort.signal,
+          });
+          fresh = r.usage;
+          if (r.ok) {
+            model = { ok: true, topics: r.topics, plainChat: r.plainChat, earlier: r.earlier, windows: r.windows, usage: r.usage };
+            await d.answerCache?.put(contentHash, model);
+          } else if (r.reason === "stopped") return { state: "stopped" };
+          else waitReason = r.reason; // a cap, the setting, a failed call: the next try asks again
         }
       }
     }
-    const plan = assembleChatPlan({ unit, prep, model, fallback, perGroupProject, children, live, now: c.now });
-    plan.model = { ...plan.model, transient, fresh, calls: model?.usage?.calls ?? 0, inTokens: model?.usage?.inTokens ?? 0, outTokens: model?.usage?.outTokens ?? 0 };
+    const spent = { calls: before.calls + fresh.calls, inTokens: before.inTokens + fresh.inTokens, outTokens: before.outTokens + fresh.outTokens };
+    if (needs && !model) {
+      const at = c.now;
+      const waiting = { reason: waitReason, attempts: (existing?.waiting?.attempts ?? 0) + 1, firstWaitAt: waitedSince ?? at, lastTryAt: at };
+      return { state: "waiting", plan: { ...stub(u, "waiting", waitReason), waiting, contentHash, model: { fresh: spent } }, inputHash, error: waitReason };
+    }
+    const plan = assembleChatPlan({ unit, prep, model, perGroupProject, children, live, now: c.now });
+    plan.model = { ...plan.model, fresh: spent, calls: model?.usage?.calls ?? 0, inTokens: model?.usage?.inTokens ?? 0, outTokens: model?.usage?.outTokens ?? 0, ...(model?.gaveUp ? { gaveUp: true } : {}) };
     const out = {
       ...stub(u, "sorted", plan.topics.length ? null : "every message is plain chat"),
       ...plan,
       model: plan.model,
       contentHash,
-      modelResult: model?.ok ? model : undefined,
+      modelResult: model?.ok && !model.gaveUp ? model : undefined,
       lastHumanAt: prep.people.at(-1).at,
       projects: u.projects,
     };
@@ -395,6 +407,7 @@ export function createTopicPlanner(d) {
       resolveWriter: d.model.resolveWriter,
       generate: d.model.generate,
       budget: d.model.budget ?? null,
+      resort: d.store.resortOf?.(runId) != null,
       ledger: { usage: (day) => d.store.modelUsage(day), add: (day, u) => d.store.addModelUsage(day, u) },
       caps: d.model.caps,
       now,
@@ -428,16 +441,66 @@ export function createTopicPlanner(d) {
     // every unit has a row: choose the project chats, then close the run with its report
     for (const t of chooseThreads(runRow.runId)) d.store.savePlanUnit({ runId: runRow.runId, unitKey: `thread:${t.project}`, state: "planned", plan: t, inputHash: sha(t) });
     const finishedAt = now();
-    const report = buildReport({ run: runRow, units: d.store.unitsOfRun(runRow.runId), context: c, finishedAt, caps: d.model?.caps });
+    const report = buildReport({ run: runRow, units: d.store.unitsOfRun(runRow.runId), context: c, finishedAt, caps: d.model?.caps, overLimit: overLimit() });
     d.store.finishRun(runRow.runId, report, finishedAt);
     d.store.pruneRuns();
+    await writeReport(report);
+    ctx = null;
+    return { finished: true, report };
+  }
+
+  async function writeReport(report) {
     try {
       await d.writeReport?.(reportMarkdown(report));
     } catch (e) {
       log("[topics] the sorting report couldn't be written:", e?.message ?? e);
     }
-    ctx = null;
-    return { finished: true, report };
+  }
+
+  /** What the budget gate let through over the plan's limits in a re-sort, logged once per run and carried in the report. */
+  function overLimit() {
+    const s = d.model?.summary?.() ?? null;
+    if (s?.total > 0) log(`[topics] re-sort: ${s.total} model call(s) went ahead over a background-limit refusal (${Object.entries(s.byReason).map(([k, n]) => `${k}: ${n}`).join(", ")})`);
+    return s?.total > 0 ? s : null;
+  }
+
+  // ---------- conversations that are waiting ----------
+
+  const retryTried = new Map(); // unit key -> when a unit that could not be read was last tried (those carry no plan to keep it in)
+  /** A unit of a finished run that must be tried again: waiting for the model (its plan stub says since when), or one that could not be read at all. */
+  const retryable = (u) => u.state === "waiting" || (u.state === "failed" && u.plan === null);
+  const lastTried = (u) => u.plan?.waiting?.lastTryAt ?? retryTried.get(u.unitKey) ?? 0;
+
+  /**
+   * One tick's work on a finished run that still has units waiting: the one tried longest ago, at most every `WAITING_RETRY_MS`, inside the same run's
+   * caps. Returns null when nothing is waiting (the caller goes on to ask whether a new run is due).
+   */
+  async function retryWaiting(runRow) {
+    const open = d.store.unitsOfRun(runRow.runId).filter(retryable);
+    if (!open.length) return null;
+    const due = open.filter((u) => lastTried(u) + WAITING_RETRY_MS <= now()).sort((a, b) => lastTried(a) - lastTried(b))[0];
+    if (!due) return { skipped: "waiting" };
+    if (abort.signal.aborted) return { finished: false };
+    if (!ctx || ctx.runId !== runRow.runId || now() - ctx.now > 10 * 60_000) ctx = await gather(runRow.runId);
+    const c = ctx;
+    const u = c.units.find((x) => x.key === due.unitKey);
+    retryTried.set(due.unitKey, now());
+    if (!u || u.stage !== 0) return { skipped: "waiting" }; // the conversation is gone: its old rows stay as they are
+    let r;
+    try {
+      r = await planChat(u, c, { runId: runRow.runId, pass: newPass(runRow.runId) }, due.plan);
+    } catch (e) {
+      log("[topics] a waiting conversation couldn't be planned:", u.root, e?.message ?? e);
+      return { skipped: "waiting" };
+    }
+    if (r.state === "stopped") return { finished: false };
+    d.store.savePlanUnit({ runId: runRow.runId, unitKey: due.unitKey, state: r.state, plan: r.plan, inputHash: r.inputHash, error: r.error ?? null });
+    if (r.state === "planned") retryTried.delete(due.unitKey);
+    overLimit();
+    const report = buildReport({ run: runRow, units: d.store.unitsOfRun(runRow.runId), context: c, finishedAt: runRow.finishedAt ?? now(), caps: d.model?.caps });
+    d.store.setRunReport?.(runRow.runId, report);
+    await writeReport(report);
+    return { retried: due.unitKey, state: r.state };
   }
 
   const isDue = () => {
@@ -462,9 +525,26 @@ export function createTopicPlanner(d) {
       runRow = null;
     }
     if (!runRow) {
+      const last = d.store.latestRun();
+      if (last && last.version === PLANNER_VERSION && last.mode !== "undone" && last.finishedAt != null) {
+        const retried = await retryWaiting(last);
+        if (retried) return retried;
+      }
       if (!isDue()) return { skipped: "not due" };
+      // A box that applied an older planner's run re-sorts. Nothing is written, not even the run's own row, until a verified copy of the store exists.
+      const applied = d.store.appliedRun();
+      const resortFrom = applied && applied.version < PLANNER_VERSION ? applied : null;
+      let backup = null;
+      if (resortFrom) {
+        backup = d.backup ? await d.backup({ toVersion: PLANNER_VERSION }) : { ok: false, reason: "no way to make a copy" };
+        if (!backup.ok) {
+          warnOnce(`backup:${backup.reason}`, `[topics] the re-sort waits: a copy of the topic store couldn't be made (${backup.reason}); it is tried again at the next sweep`);
+          return { skipped: "no backup", reason: backup.reason };
+        }
+      }
       runRow = { runId: `run_${randomUUID().slice(0, 12)}`, version: PLANNER_VERSION, startedAt: now() };
       d.store.startRun(runRow);
+      if (resortFrom) d.store.markResort({ runId: runRow.runId, fromRunId: resortFrom.runId, backup: backup.path ?? null, at: runRow.startedAt });
       ctx = null;
     }
     return continueRun(runRow, budgetMs);

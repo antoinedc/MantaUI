@@ -200,7 +200,7 @@ export function createTopicsLive(d) {
     if (typeof messageId !== "string" || !messageId) return { ok: false, error: "Say which message to move." };
     let target = null;
     if (toTopicId !== null && toTopicId !== undefined) {
-      target = typeof toTopicId === "string" ? live.topic(toTopicId) : null;
+      target = typeof toTopicId === "string" ? live.topic(live.follow(toTopicId)) : null; // a topic the re-sort replaced follows to its successor
       if (!target || target.threadKey !== where.thread.key) return { ok: false, error: BAD_TOPIC_SENTENCE };
     }
     if ((await d.isUserMessage?.(sessionId, messageId)) === false) return { ok: false, error: "Only your own messages can be moved." };
@@ -232,7 +232,7 @@ export function createTopicsLive(d) {
   function validateSend({ sessionId, topicId } = {}) {
     if (!topicId) return;
     const where = core.threadOfSession(sessionId);
-    const topic = typeof topicId === "string" ? live.topic(topicId) : null;
+    const topic = typeof topicId === "string" ? live.topic(live.follow(topicId)) : null;
     if (!where || !topic || topic.threadKey !== where.thread.key) throw new TopicsError(BAD_TOPIC_SENTENCE);
   }
 
@@ -253,6 +253,7 @@ export function createTopicsLive(d) {
    */
   async function beforeSend({ sessionId, messageId, topicId = null, origin } = {}) {
     if (origin !== "user" || !sessionId) return;
+    if (topicId) topicId = live.follow(topicId); // a topic the re-sort replaced: the send lands in the topic that now holds its first message
     let where = core.threadOfSession(sessionId);
     if (!where && !topicId) {
       const cand = await projectCandidate(sessionId);

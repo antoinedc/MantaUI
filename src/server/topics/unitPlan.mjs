@@ -6,12 +6,17 @@ import { groupRequests, assignMessages } from "./grouping.mjs";
 import { topicStatus, QUIET_AFTER_MS, OLDER_AFTER_MS } from "./status.mjs";
 import { chooseTitle, isPlaceholderTitle } from "./titles.mjs";
 
-/** Bumped whenever a rule here changes what a plan says: every unit is then planned again. */
-export const PLANNER_VERSION = 1;
-/** A conversation with this few messages typed by a person is wholly one topic. */
-export const WHOLE_CONVERSATION_MAX = 3;
-/** Messages no request covers become a topic of their own only above this many; fewer stay plain chat. */
-export const REST_TOPIC_MIN = 4;
+/** Bumped whenever a rule here changes what a plan says: every unit is then planned again (and a box that applied an older one re-sorts, once: resort.mjs). */
+export const PLANNER_VERSION = 2;
+/**
+ * Bumped only when the model's prompt or the way its answer is read changes meaning. The answer cache is keyed by it, NOT by `PLANNER_VERSION`: a later
+ * rule change (a status rule, a title rule) re-uses the answers already paid for instead of asking again.
+ */
+export const ANSWER_VERSION = 1;
+/** A conversation with this few messages typed by a person is wholly one topic, titled by the conversation. */
+export const WHOLE_CONVERSATION_MAX = 10;
+/** A conversation that needs the model and has had no answer for this long becomes one closed "Earlier in …" topic. */
+export const WAITING_GIVE_UP_MS = 7 * 24 * 3600_000;
 const WHERE_MAX = 200;
 
 export const sha = (...parts) => createHash("sha256").update(parts.map((p) => (typeof p === "string" ? p : JSON.stringify(p))).join("\u0000")).digest("hex");
@@ -32,7 +37,8 @@ export function prepareChatUnit({ humans, requests, jobsByChild }) {
   const { assignment } = assignMessages(groups, rById, people);
   const uncovered = people.filter((h) => assignment.get(h.id) === null);
   const whole = people.length <= WHOLE_CONVERSATION_MAX;
-  const needModel = !whole && (groups.length !== 1 || uncovered.length >= REST_TOPIC_MIN);
+  // The records only hint at the model; they never make topics by themselves: a conversation above the whole-conversation size needs the model's answer.
+  const needModel = !whole;
   const memberIdsOf = (i) => people.filter((h) => assignment.get(h.id) === i).map((h) => h.id);
   const groupHints = groups.map((g, i) => {
     const jobs = g.requestIds.flatMap((id) => (rById.get(id)?.childSessions ?? []).map((c) => jobsByChild.get(c)).filter(Boolean));
@@ -49,7 +55,7 @@ export function prepareChatUnit({ humans, requests, jobsByChild }) {
 /** The content a plan was made from: the key of the model answer cache. Excludes everything about work and time. */
 export function contentHashOf(unit, prep) {
   return sha(
-    PLANNER_VERSION, unit.project ?? "-", unit.root, unit.sessions,
+    ANSWER_VERSION, unit.project ?? "-", unit.root, unit.sessions,
     prep.people.map((h) => h.id), prep.background.map((h) => [h.id, h.bg]),
     prep.groups.map((g) => g.requestIds), [...prep.rById.values()].map((r) => [r.id, r.revision, r.title]),
   );
@@ -84,15 +90,18 @@ export const workOutcome = (w) => (w.blocked ? "blocked" : OUTCOME_OF[w.status] 
 const WORKING = new Set(["running", "paused", "queued", "pending"]);
 
 /**
- * Turn the prepared conversation and the model's answer (or its absence) into the unit's plan.
+ * Turn the prepared conversation and the model's answer into the unit's plan. A conversation that needs the model (`prep.needModel`) is never planned
+ * without its answer: there is no rougher plan to fall back to (the caller keeps such a unit `waiting`, and after `WAITING_GIVE_UP_MS` hands in the
+ * answer "everything is earlier"). A topic's title comes from the model, else the conversation, else a job's real title, else the first sentence of the
+ * person's own message; never from a request record.
  *
  * @param {{ unit: { key: string, root: string, sessions: string[], liveEnd: string, title: string, project: string|null, fromHome?: boolean },
  *   prep: ReturnType<typeof prepareChatUnit>, model: { ok: true, topics: object[], plainChat: string[], earlier: string[], windows: number }|null,
- *   fallback: string|null, perGroupProject?: (string|null)[]|null, children: object[], requests: object[],
+ *   perGroupProject?: (string|null)[]|null, children: object[], requests: object[],
  *   live: { running: Set<string>, asks: Map<string, number> }, now: number }} a
  */
-export function assembleChatPlan({ unit, prep, model, fallback, perGroupProject = null, children, live, now }) {
-  const { people, background, rById, groups, assignment, uncovered, whole } = prep;
+export function assembleChatPlan({ unit, prep, model, perGroupProject = null, children, live, now }) {
+  const { people, background, rById, groups, assignment, whole } = prep;
   const byId = new Map(people.map((h) => [h.id, h]));
   const convTitle = unit.title;
   const draft = []; // { title, titleSource, ids, requestIds, sourceSessions?, project, kind }
@@ -101,23 +110,20 @@ export function assembleChatPlan({ unit, prep, model, fallback, perGroupProject 
   const requestsOf = (ids) => [...rById.values()].filter((r) => ids.has(r.sourceMessageId)).sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
   const titleFor = (ids, modelTitle) => {
     const set = new Set(ids);
-    const reqs = requestsOf(set);
     const first = people.find((h) => set.has(h.id));
-    return chooseTitle([...(modelTitle ? [{ text: modelTitle, source: "generated" }] : []), ...reqs.map((r) => ({ text: r.title, source: "request" }))], first?.text ?? firstText);
+    return chooseTitle(modelTitle ? [{ text: modelTitle, source: "generated" }] : [], first?.text ?? firstText);
   };
 
   if (perGroupProject) {
-    // a conversation of Manta's own whose work spans projects: only what the records place is placed, each piece in its own project
+    // a conversation of Manta's own whose work spans projects: it is not sorted into topics of one project; the pieces its work records place are
+    // placed, each in its own project, and the rest stays plain chat. This is a placement by project, not a sorting, and not a stand-in for the model.
     groups.forEach((g, i) => {
       const ids = people.filter((h) => assignment.get(h.id) === i).map((h) => h.id);
       if (ids.length && perGroupProject[i]) draft.push({ ...titleFor(ids), ids, project: perGroupProject[i], kind: "group" });
     });
   } else if (whole) {
     const ids = people.map((h) => h.id);
-    if (ids.length) {
-      const reqTitle = groups.length === 1 ? [{ text: rById.get(groups[0].requestIds[0])?.title, source: "request" }] : [];
-      draft.push({ ...chooseTitle([...reqTitle, { text: convTitle, source: "migration" }], firstText), ids, project: unit.project, kind: "whole", sourceSessions: [...unit.sessions] });
-    }
+    if (ids.length) draft.push({ ...chooseTitle([{ text: convTitle, source: "migration" }], firstText), ids, project: unit.project, kind: "whole", sourceSessions: [...unit.sessions] });
   } else if (model?.ok) {
     for (const t of model.topics) {
       const ids = t.messageIds.filter((id) => byId.has(id));
@@ -129,14 +135,7 @@ export function assembleChatPlan({ unit, prep, model, fallback, perGroupProject 
       if (ids.length) draft.push({ ...t, ids, project: unit.project, kind: "earlier" });
     }
   } else {
-    groups.forEach((g, i) => {
-      const ids = people.filter((h) => assignment.get(h.id) === i).map((h) => h.id);
-      if (ids.length) draft.push({ ...titleFor(ids), ids, project: unit.project, kind: "group" });
-    });
-    if (groups.length === 0 || uncovered.length >= REST_TOPIC_MIN) {
-      const ids = uncovered.map((h) => h.id);
-      if (ids.length) draft.push({ ...chooseTitle([{ text: convTitle, source: "migration" }], uncovered[0]?.text ?? firstText), ids, project: unit.project, kind: "rest" });
-    }
+    throw new Error("a conversation that needs the model was planned without its answer");
   }
 
   // one message, one topic: the first topic that holds it keeps it
@@ -201,12 +200,25 @@ export function assembleChatPlan({ unit, prep, model, fallback, perGroupProject 
   const ctx = { requests: [...rById.values()], people, topicOfMessage: topicObjOfMessage };
   const placed = children.map((c) => ({ c, r: attachChild(c, ctx) }));
   // A message that launched work is not plain chat: the work is what makes it worth keeping (the same floor the live box applies when it hands a task over).
-  // Each such message becomes a topic of its own, titled by its request, else by the work it launched, else by its own first sentence.
+  // It joins the topic of the nearest earlier message of the person that is in one; only with none before it does it become a topic of its own, titled by
+  // the work it launched (a real title, never a placeholder), else by the conversation, else by its own first sentence.
   const launchers = new Map();
   for (const { c, r } of placed) if (!r.topic && r.messageId && byId.has(r.messageId)) launchers.set(r.messageId, [...(launchers.get(r.messageId) ?? []), c]);
   for (const [messageId, works] of launchers) {
     const m = byId.get(messageId);
-    const t = chooseTitle([...requestsOf(new Set([messageId])).map((q) => ({ text: q.title, source: "request" })), ...works.map((w) => ({ text: w.title, source: "migration" }))], m.text);
+    let into = null;
+    for (let i = people.indexOf(m) - 1; i >= 0 && !into; i--) into = topicObjOfMessage.get(people[i].id) ?? null;
+    if (into) {
+      into.members.push({ sessionId: m.sessionId, messageId, at: m.at });
+      into.members.sort((a, b) => a.at - b.at || (a.messageId < b.messageId ? -1 : 1));
+      into.humanMessages++;
+      into.lastMessageAt = Math.max(into.lastMessageAt, m.at);
+      into.lastAnswer = clip(m.answer, 240) || into.lastAnswer;
+      topicOfMessage.set(messageId, into.id);
+      topicObjOfMessage.set(messageId, into);
+      continue;
+    }
+    const t = chooseTitle([...works.map((w) => ({ text: w.title, source: "migration" })), { text: convTitle, source: "migration" }], m.text);
     const id = topicIdOf(unit.project, unit.root, messageId);
     const obj = {
       id, title: t.title, titleSource: t.source, project: unit.project, kind: "launch", firstMessageId: messageId, startedAt: m.at, lastMessageAt: m.at, humanMessages: 1, backgroundMessages: 0,
@@ -243,7 +255,9 @@ export function assembleChatPlan({ unit, prep, model, fallback, perGroupProject 
     };
     const base = topicStatus(facts, now);
     if (base === "open") {
-      const quietSince = Math.max(t.lastMessageAt, ...t.work.map((w) => w.endedAt ?? 0));
+      // A sorted topic is active only with a reason now: running work or something waiting on the person (the status above), or a message the person
+      // wrote in it within QUIET_AFTER_MS. Finished work does not hold it open.
+      const workEnd = Math.max(0, ...t.work.map((w) => w.endedAt ?? 0));
       const close = (kind, at) => {
         t.doneAt = at;
         t.doneKind = kind;
@@ -251,14 +265,15 @@ export function assembleChatPlan({ unit, prep, model, fallback, perGroupProject 
         if (t.doneAt <= now - OLDER_AFTER_MS) t.outcomeSeenAt = t.doneAt; // ended long ago: it arrives already in Older
         t.outcome = { asked: clip(byId.get(t.firstMessageId)?.text, 200), conclusion: t.conclusion ?? (t.whereItStood || null), startedAt: t.startedAt, endedAt: t.doneAt };
       };
-      // Nothing is running, nothing waits on the person and no work failed (that is what "open" means here). The model said the topic had ended, or it
-      // exists only because its message launched work and all of that finished well: it ended when its last message or work did. A later message
-      // reopens it, as for any done topic (spec §2).
+      // The model said the topic had ended, or it exists only because its message launched work and all of that finished well: it ended when its last
+      // message or work did. A later message reopens it, as for any done topic (spec §2). The part of a conversation the model never read ("earlier")
+      // is closed.
       const endedByModel = t.kind === "model" && !!t.conclusion;
       const launchOnlyDone = t.kind === "launch" && t.work.length > 0 && t.work.every((w) => Number.isFinite(w.endedAt) && !WORKING.has(w.status) && workOutcome(w) === "ok");
       if (launchOnlyDone && !t.conclusion) t.conclusion = t.whereItStood || null; // the first paragraph of the answer to the launching message
-      if (endedByModel || launchOnlyDone) close("done", quietSince);
-      else if (now - quietSince >= QUIET_AFTER_MS) close("quiet", quietSince + QUIET_AFTER_MS);
+      if (endedByModel || launchOnlyDone) close("done", Math.max(t.lastMessageAt, workEnd));
+      else if (t.kind === "earlier") close("quiet", t.lastMessageAt);
+      else if (now - t.lastMessageAt >= QUIET_AFTER_MS) close("quiet", t.lastMessageAt + QUIET_AFTER_MS);
       else t.status = "open";
     } else t.status = base;
   }
@@ -272,7 +287,8 @@ export function assembleChatPlan({ unit, prep, model, fallback, perGroupProject 
     humanMessages: people.length,
     requests: rById.size,
     groups: groups.length,
-    model: { used: model?.ok === true, windows: model?.windows ?? 0, earlierCollapsed: model?.earlier?.length ?? 0, fallback: model?.ok ? null : fallback },
+    model: { used: model?.ok === true, windows: model?.windows ?? 0, earlierCollapsed: model?.earlier?.length ?? 0 },
+    ...(perGroupProject ? { byRecords: true } : {}),
   };
 }
 

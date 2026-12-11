@@ -22,9 +22,10 @@ const SCHEMA = `
   CREATE TABLE IF NOT EXISTS topic_link_check (topic_id TEXT PRIMARY KEY, checked_at INTEGER NOT NULL, final INTEGER NOT NULL DEFAULT 0);
   CREATE TABLE IF NOT EXISTS topic_quiet_day (day TEXT PRIMARY KEY, n INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS topic_applied (run_id TEXT PRIMARY KEY, at INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS topic_replaced (old_id TEXT PRIMARY KEY, new_id TEXT NOT NULL, run_id TEXT NOT NULL, at INTEGER NOT NULL);
 `;
 /** Tables this file adds (the rollback test and the corpus tooling list them). */
-export const LIVE_TABLES = Object.freeze(["thread_revision", "topic_suggestion", "topic_promotion", "topic_card", "topic_hold", "topic_post", "topic_undo", "topic_schedule", "topic_job", "topic_role", "topic_note", "topic_link_check", "topic_quiet_day", "topic_applied"]);
+export const LIVE_TABLES = Object.freeze(["thread_revision", "topic_suggestion", "topic_promotion", "topic_card", "topic_hold", "topic_post", "topic_undo", "topic_schedule", "topic_job", "topic_role", "topic_note", "topic_link_check", "topic_quiet_day", "topic_applied", "topic_replaced"]);
 
 /** A membership row with this topic id says "plain chat, whatever its session says" (a message moved out of a topic). */
 export const PLAIN = "";
@@ -111,6 +112,11 @@ export function createLiveStore({ store, now = Date.now, onChange = () => {} }) 
 
     // ---------- topics ----------
     topic: (id) => rd((h) => topicRow(h.get("SELECT * FROM topic WHERE id = ?", id))),
+    /**
+     * A topic id a re-sort replaced follows to the topic that now holds its first message (one hop), so a chip selected in a window before the re-sort still
+     * sends into the right place. An id that exists, or was never replaced, is returned as it is.
+     */
+    follow: (id) => rd((h) => (typeof id !== "string" || h.get("SELECT 1 AS x FROM topic WHERE id = ?", id) ? id : h.get("SELECT new_id FROM topic_replaced WHERE old_id = ?", id)?.new_id ?? id)),
     topicsOfThread: (key) => rd((h) => h.all("SELECT * FROM topic WHERE thread_key = ? ORDER BY updated_at DESC, id", key).map(topicRow)),
     createTopic({ id = newTopicId(), project, threadKey, title, createdBy, startedFrom = null, at = now(), asked = null }) {
       return mutate((h) => {
