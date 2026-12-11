@@ -47,10 +47,57 @@ test("a topic active within three days, with running work, or waiting on the fou
   });
 });
 
-test("a migrated topic never gets a quiet close from the box", async () => {
+test("a sorted (migration) topic closes after three quiet days like any other: no card, no model call, and no history read", async () => {
   await run({ history: hist, writer: async () => "x" }, async (w) => {
-    w.topic("t_m", { messages: ["m1"], at: NOW - 9 * DAY, createdBy: "migration" });
+    w.topic("t_m", { title: "Proposal page", messages: ["m1"], at: NOW - 3 * DAY - HOUR, createdBy: "migration" });
+    w.topic("t_fresh", { messages: ["m2"], at: NOW - 2 * DAY, createdBy: "migration" });
+    assert.equal(await w.engine.quietSweep(), 1);
+    const t = w.live.topic("t_m");
+    assert.equal(t.doneKind, "quiet");
+    assert.equal(t.doneAt, NOW - HOUR, "closed as of the moment it went quiet");
+    assert.equal(w.live.topic("t_fresh").doneAt, null, "a sorted topic touched within three days stays");
+    assert.equal(w.live.outcome("t_m").asked, "Proposal page");
+    await w.engine.pumpPosts();
+    assert.deepEqual([w.rec.posts.length, w.rec.writer.length, w.rec.history.length], [0, 0, 0]);
+    assert.equal(w.live.post("t_m", "outcome"), null, "no outcome card was begun");
+  });
+});
+
+test("a sorted topic that went quiet over two days ago arrives already seen (in Older); a recent one is unseen, as at the sorting", async () => {
+  await run({ history: hist }, async (w) => {
+    w.topic("t_old", { messages: ["m1"], at: NOW - 9 * DAY, createdBy: "migration" });
+    w.topic("t_new", { messages: ["m2"], at: NOW - 4 * DAY, createdBy: "migration" });
+    assert.equal(await w.engine.quietSweep(), 2);
+    assert.equal(w.live.topic("t_old").outcomeSeenAt, NOW - 6 * DAY);
+    assert.equal(w.live.topic("t_new").outcomeSeenAt, null);
+  });
+});
+
+test("a sorted topic with running work, or waiting on the founder, is not closed; the caps hold for sorted topics too", async () => {
+  await run({ history: hist, jobs: [job("j1", { createdAt: NOW - 5 * DAY })] }, async (w) => {
+    w.topic("t_work", { messages: ["m1"], at: NOW - 5 * DAY, createdBy: "migration" });
+    w.live.linkJob("j1", "t_work", NOW - 5 * DAY);
     assert.equal(await w.engine.quietSweep(), 0);
+  });
+  await run({ history: hist }, async (w) => {
+    for (let i = 0; i < 13; i++) w.topic(`t_${i}`, { messages: [`m${i}`], at: NOW - 5 * DAY, createdBy: "migration" });
+    assert.equal(await w.engine.quietSweep(), QUIET_PER_SWEEP);
+  });
+});
+
+test("a failed task stops holding a topic open: unseen it waits, once seen (or after two days) it can close quietly", async () => {
+  const failed = (id, at) => job(id, { status: "failed", finishedAt: at, createdAt: at - HOUR });
+  await run({ history: hist, writer: async () => "x", jobs: [failed("j1", NOW - 4 * DAY)] }, async (w) => {
+    w.topic("t_f", { messages: ["m1"], at: NOW - 5 * DAY, createdBy: "migration" });
+    w.live.linkJob("j1", "t_f", NOW - 4 * DAY);
+    assert.equal(await w.engine.quietSweep(), 1, "failed four days ago: no longer waiting, quiet for more than three days");
+  });
+  await run({ history: hist, jobs: [failed("j1", NOW - 5 * HOUR)] }, async (w) => {
+    w.topic("t_f", { messages: ["m1"], at: NOW - 6 * HOUR });
+    w.live.linkJob("j1", "t_f", NOW - 5 * HOUR);
+    assert.equal((await w.engine.thread({ sessionId: "ses_chat" })).topics.find((t) => t.id === "t_f").status, "waiting");
+    w.live.markSeen("ses_chat", NOW - 4 * HOUR);
+    assert.equal((await w.engine.thread({ sessionId: "ses_chat" })).topics.find((t) => t.id === "t_f").status, "open", "seen after the failure");
   });
 });
 

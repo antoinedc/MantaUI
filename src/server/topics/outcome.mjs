@@ -2,7 +2,7 @@
 // is minted and stored (`topic_post`) BEFORE anything is sent, the post carries that id (so a retry after an uncertain answer admits once), and the sweep
 // retries a pending row with back-off until it lands. A reopen followed by a new Done begins a NEW post (its own id), so each Done has one card.
 import { randomUUID } from "node:crypto";
-import { QUIET_AFTER_MS } from "./status.mjs";
+import { OLDER_AFTER_MS, QUIET_AFTER_MS } from "./status.mjs";
 
 export const QUIET_PER_SWEEP = 10;
 export const QUIET_PER_DAY = 50;
@@ -220,6 +220,18 @@ export function createOutcome({ core, d, links }) {
     return live.note(topic.id)?.where_it_stood || `Nothing more was said in “${topic.title}”.`;
   }
 
+  /**
+   * Close a topic the sorting made, with no card (spec: the sorting's own closes post nothing, so posting now would only add noise) and no model call.
+   * It is closed as of the moment it went quiet, the way the sorting closes: one that went quiet over two days ago is already in Older.
+   */
+  function closeSorted(topic, summary, lastActivity, thread) {
+    const at = lastActivity + QUIET_AFTER_MS;
+    const note = live.note(topic.id);
+    live.saveOutcome({ id: topic.id, asked: note?.asked || topic.title, conclusion: note?.where_it_stood || "", startedAt: topic.createdAt, endedAt: at, links: [], source: "box" });
+    live.setDone({ id: topic.id, at, kind: "quiet" });
+    if (at <= core.now() - OLDER_AFTER_MS) live.markSeen(thread.key, NaN, [topic.id], at);
+  }
+
   /** Close the topics that went quiet (3 days: no message, no work, nothing waiting). At most 10 a pass, 50 a day. */
   async function quietSweep() {
     const t = core.now();
@@ -233,9 +245,15 @@ export function createOutcome({ core, d, links }) {
       for (const s of list) {
         if (closed >= QUIET_PER_SWEEP || live.quietToday(day) >= QUIET_PER_DAY) break;
         const topic = live.topic(s.id);
-        if (!topic || topic.createdBy === "migration" || s.status !== "open") continue;
+        if (!topic || s.status !== "open") continue;
         const lastActivity = Math.max(s.updatedAt, s.createdAt, ...s.work.map((w) => w.endedAt ?? 0));
         if (t - lastActivity < QUIET_AFTER_MS) continue;
+        if (topic.createdBy === "migration") {
+          live.addQuiet(day);
+          closeSorted(topic, s, lastActivity, thread);
+          closed++;
+          continue;
+        }
         const sessions = [...new Set([...live.membersOfTopic(topic.id, 50).reverse().map((m) => m.session_id), ...live.sourcesOfTopic(topic.id)])];
         const conclusion = await whereItStood(topic, s, sessions.length ? sessions : [core.effectiveLive(thread)]);
         live.addQuiet(day);

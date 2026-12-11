@@ -100,7 +100,8 @@ export function createLiveStore({ store, now = Date.now, onChange = () => {} }) 
     /** `last_seen_at = max(stored, at)`; the named topics' outcomes are seen `seenAt` (only when unset). */
     markSeen(key, at, outcomeTopicIds = [], seenAt = now()) {
       mutate((h) => {
-        if (Number.isFinite(at)) h.run("UPDATE project_thread SET last_seen_at = ? WHERE key = ? AND (last_seen_at IS NULL OR last_seen_at < ?)", at, key, at);
+        // a later "last seen" can end a failed task's wait (status.mjs), so it is a change a cached read of the thread must not outlive
+        if (Number.isFinite(at) && Number(h.run("UPDATE project_thread SET last_seen_at = ? WHERE key = ? AND (last_seen_at IS NULL OR last_seen_at < ?)", at, key, at).changes) > 0) bump(h, key);
         for (const id of outcomeTopicIds) {
           const r = h.run("UPDATE topic SET outcome_seen_at = ? WHERE id = ? AND thread_key = ? AND done_at IS NOT NULL AND outcome_seen_at IS NULL", seenAt, id, key);
           if (Number(r.changes) > 0) bump(h, key);
