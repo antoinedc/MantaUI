@@ -9,17 +9,25 @@
 //   panel        the same data as `back`; the capture opens All topics
 //   outcome      the finished topics' outcome cards (done, went quiet, dropped, a report link) and the All topics button
 //   unsupported  the box can't place the session: the phase-1 chat, with no chips, no button and no ⋯
+//   livecard        (phase 4) `back` plus the App Store release's live progress card, one copy at the end of the chat
+//   livecard-news   (phase 4) the same card after a check-in with news: it moved to the end (the older anchor's message is still in the
+//                   transcript and draws nothing), the status changed and the history grew
+//   livecard-ended  (phase 4) the check-ins stopped: the card shows its final status and no next time
+//   note            (phase 4) a short note from Manta ("From the scheduled check-in"), a background-origin message as one line, and the card
 //
 // A move really changes the membership (and Undo puts it back), so the whole round trip is visible in the demo. Every time is relative
 // to DEMO_T0, the renderer's pinned clock. Served only in the `topics` state, so no other baseline moves.
 
 import type { OpencodeMessage, OpencodeSessionListItem, Project } from "../../shared/types.js";
-import type { TopicMembership, TopicMoveResult, TopicSummary, TopicThread } from "../../shared/topicsWire.js";
+import type { LiveCard, LiveCardsAnswer, TopicMembership, TopicMoveResult, TopicSummary, TopicThread } from "../../shared/topicsWire.js";
 import { DEMO_T0 } from "./demoFixture.js";
 
-export const TOPICS_VARIANTS = ["new", "two", "back", "focus", "move", "panel", "outcome", "unsupported"] as const;
+export const TOPICS_VARIANTS = ["new", "two", "back", "focus", "move", "panel", "outcome", "unsupported", "livecard", "livecard-news", "livecard-ended", "note"] as const;
 export type TopicsVariant = (typeof TOPICS_VARIANTS)[number];
 export const pickTopicsVariant = (raw: string | null): TopicsVariant => ((TOPICS_VARIANTS as readonly string[]).includes(raw ?? "") ? (raw as TopicsVariant) : "back");
+
+/** The moments that are the back-after-a-week chat plus phase 4's live card (one set of topics and one membership). */
+export const isLiveCardVariant = (v: TopicsVariant): boolean => v === "livecard" || v === "livecard-news" || v === "livecard-ended" || v === "note";
 
 export const SES_ENVIE = "ses_envie_chat";
 export const TOPICS_CWD = "/home/dev/projects/envie";
@@ -114,11 +122,56 @@ function outcomeMoment(): OpencodeMessage[] {
   ];
 }
 
+// ---- phase 4: the live progress card, Manta's note, and a message a background source sent ----
+
+const CARD_ID = "lc_release";
+/** The message a live-card part hangs on. The box posts a new one each time the card moves to the end of the chat. */
+const cardMessage = (id: string, at: number): OpencodeMessage => ({
+  info: { id, sessionID: SES_ENVIE, role: "assistant", background: true, time: { created: at, completed: at } },
+  parts: [{ type: "live-card", id: `${id}_p`, messageID: id, sessionID: SES_ENVIE, cardId: CARD_ID }],
+});
+const noteMessage = (id: string, text: string, source: string, at: number): OpencodeMessage => ({
+  info: { id, sessionID: SES_ENVIE, role: "assistant", background: true, time: { created: at, completed: at } },
+  parts: [{ type: "topic-note", id: `${id}_p`, messageID: id, sessionID: SES_ENVIE, topicId: "t_release", text, source }],
+});
+const originMessage = (id: string, text: string, at: number): OpencodeMessage => ({
+  info: { id, sessionID: SES_ENVIE, role: "user", origin: { kind: "schedule", label: "Scheduled check-in" }, time: { created: at } },
+  parts: [{ type: "text", id: `${id}_t`, messageID: id, text }],
+});
+
+function liveCardMoment(variant: "livecard" | "livecard-news" | "livecard-ended" | "note"): OpencodeMessage[] {
+  const base = backMoment();
+  if (variant === "livecard") return [...base, cardMessage("m_lc2", ago(15 * MIN))];
+  if (variant === "livecard-news") return [...base.slice(0, -1), cardMessage("m_lc1", ago(3 * HOUR)), ...base.slice(-1), cardMessage("m_lc2", ago(15 * MIN))];
+  if (variant === "livecard-ended") return [...base, cardMessage("m_lc2", ago(15 * MIN))];
+  return [
+    ...base,
+    originMessage("m_ubg", "Check the App Store review of 2.4 and tell me if anything changed.", ago(18 * MIN)),
+    noteMessage("m_n1", "Apple asked for a new screenshot of the menu screen. I attached the updated ones and re-submitted; the review clock restarted.", "Scheduled check-in", ago(17 * MIN)),
+    cardMessage("m_lc2", ago(15 * MIN)),
+  ];
+}
+
 export function topicsTranscript(variant: TopicsVariant): OpencodeMessage[] {
   if (variant === "new" || variant === "unsupported") return variant === "unsupported" ? twoMoment() : [];
   if (variant === "two") return twoMoment();
   if (variant === "outcome") return outcomeMoment();
+  if (isLiveCardVariant(variant)) return liveCardMoment(variant as "livecard" | "livecard-news" | "livecard-ended" | "note");
   return backMoment();
+}
+
+/** The live cards the box would answer with (`background:live-cards`); null = this moment has none (an older box / not placed). */
+function liveCardsFor(variant: TopicsVariant): LiveCard[] | null {
+  if (!isLiveCardVariant(variant)) return null;
+  const earlier = { from: ago(4 * HOUR + 30 * MIN), to: ago(45 * MIN), status: "Waiting for Apple’s review" };
+  const first = { from: ago(5 * HOUR), to: ago(4 * HOUR + 30 * MIN), status: "Submitted: in the queue" };
+  const base: LiveCard = {
+    id: CARD_ID, topicId: "t_release", watched: "App Store review of 2.4", status: "Waiting for Apple’s review", needsYou: false,
+    checkedAt: ago(15 * MIN), nextAt: DEMO_T0 + 15 * MIN, messageId: "m_lc2", history: [earlier, first], endedAt: null,
+  };
+  if (variant === "livecard-news") return [{ ...base, status: "In review: Apple started reviewing 2.4", history: [{ from: ago(45 * MIN), to: ago(30 * MIN), status: "Waiting for Apple’s review" }, earlier, first] }];
+  if (variant === "livecard-ended") return [{ ...base, status: "Approved: 2.4 is live on the App Store", nextAt: null, endedAt: ago(15 * MIN), history: [{ from: ago(45 * MIN), to: ago(30 * MIN), status: "In review: Apple started reviewing 2.4" }, earlier, first] }];
+  return [base];
 }
 
 // ---------------------------------------------------------------------------
@@ -131,6 +184,16 @@ const T = (id: string, over: Partial<TopicSummary>): TopicSummary => ({
 });
 
 function topicsFor(variant: TopicsVariant): TopicSummary[] {
+  if (isLiveCardVariant(variant)) {
+    return topicsFor("back").map((t) => {
+      if (t.id !== "t_release") return t;
+      if (variant === "livecard-ended") {
+        return { ...t, status: "done", doneKind: "done", doneAt: ago(15 * MIN), updatedAt: ago(15 * MIN), liveCardIds: [CARD_ID],
+          outcome: { asked: "submit 2.4 to the App Store and keep an eye on the review", conclusion: "Envie 2.4 is live on the App Store. Apple took 4 days to start its review and 1 hour to approve it.", startedAt: ago(5 * HOUR), endedAt: ago(15 * MIN), links: [], messageId: null } };
+      }
+      return { ...t, liveCardIds: [CARD_ID], messageCount: variant === "note" ? 2 : 1 };
+    });
+  }
   if (variant === "new" || variant === "unsupported") return [];
   if (variant === "two") {
     return [
@@ -167,6 +230,10 @@ function topicsFor(variant: TopicsVariant): TopicSummary[] {
 
 function membershipFor(variant: TopicsVariant): Extract<TopicMembership, { supported: true }> {
   const base = { supported: true as const, revision: 1, sessionTopic: null, suggestions: {}, promotions: {} };
+  if (isLiveCardVariant(variant)) {
+    const m = membershipFor("back");
+    return variant === "note" ? { ...m, messages: { ...m.messages, m_ubg: "t_release" } } : m;
+  }
   if (variant === "new" || variant === "unsupported") return { ...base, messages: {}, cards: {} };
   if (variant === "two") {
     return { ...base, messages: { m_u1: "t_quote", m_u3: "t_mapbox", m_u4: "t_mapbox" }, cards: { m_a1: "t_quote", m_a4: "t_mapbox" }, promotions: { m_a4: { topicId: "t_mapbox", movedCount: 1 } },
@@ -188,6 +255,8 @@ export function createDemoTopicsApi(variant: TopicsVariant) {
   let revision = 1;
   const supported = variant !== "unsupported";
   const sinceAt = ago(5 * DAY);
+  const backLike = variant === "back" || variant === "focus" || variant === "move" || variant === "panel" || isLiveCardVariant(variant);
+  const cards = liveCardsFor(variant);
 
   const thread = (): TopicThread =>
     supported
@@ -198,8 +267,8 @@ export function createDemoTopicsApi(variant: TopicsVariant) {
           isProjectChat: true,
           liveSessionId: SES_ENVIE,
           topics: topics.map((t) => ({ ...t })),
-          olderCount: variant === "back" || variant === "focus" || variant === "move" || variant === "panel" ? 2 : 0,
-          sinceYouWereHere: variant === "back" || variant === "focus" || variant === "move" || variant === "panel" ? { at: sinceAt, firstMessageId: "m_u2" } : null,
+          olderCount: backLike ? 2 : 0,
+          sinceYouWereHere: backLike ? { at: sinceAt, firstMessageId: "m_u2" } : null,
         }
       : { supported: false };
 
@@ -232,5 +301,7 @@ export function createDemoTopicsApi(variant: TopicsVariant) {
       return Promise.resolve({ ok: true as const });
     },
     topicsSeen: () => Promise.resolve({ ok: true as const }),
+    // phase 4: the live progress cards (a moment without any answers like an older box: nothing drawn)
+    backgroundLiveCards: (): Promise<LiveCardsAnswer> => Promise.resolve(cards ? { supported: true, revision: 1, cards: cards.map((c) => ({ ...c, history: [...c.history] })) } : { supported: false }),
   };
 }

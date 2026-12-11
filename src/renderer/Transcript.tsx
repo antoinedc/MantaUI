@@ -54,6 +54,9 @@ import { TopicRowExtras } from "./topics/TopicRowExtras";
 import type { TopicsTranscript } from "./topics/types";
 import type { TopicExtra } from "./topics/focus";
 import { applyTopicFilter } from "./topics/focus";
+import { LiveCardAnnouncer } from "./background/LiveCard";
+import { useLiveCardsEntry } from "./background/liveCardsStore";
+import { hideStaleLiveCardMessages } from "./background/model";
 import { anchorBackgroundCards, type BackgroundCard } from "./backgroundRun";
 import { TRANSCRIPT_TAIL_LIMIT } from "./hooks/useTranscriptState";
 import type { OpencodeMessage, ProgressRecord, QuestionRequest, TruncationView, VoiceNoteRecord } from "../shared/types";
@@ -659,9 +662,12 @@ export function Transcript({
   // not also a row. This filters Virtuoso's DATA; it never reaches a memoized row. Without topics this IS the list above.
   const topicFocusIds = topics?.focusIds ?? null;
   const topicHiddenIds = topics?.hiddenIds;
+  // A live progress card is drawn at ONE message, its current anchor: the rows of its older anchors (and of a card the box does not
+  // know) draw nothing, so they are not rows (phase 4). The same array comes back when none is hidden.
+  const liveCardsById = useLiveCardsEntry(sessionId).byId;
   const visibleMessages = useMemo(
-    () => applyTopicFilter(drawnMessages, topicFocusIds, topicHiddenIds),
-    [drawnMessages, topicFocusIds, topicHiddenIds],
+    () => hideStaleLiveCardMessages(applyTopicFilter(drawnMessages, topicFocusIds, topicHiddenIds), liveCardsById),
+    [drawnMessages, topicFocusIds, topicHiddenIds, liveCardsById],
   );
 
   const backgroundByRowRef = useRef<Map<string, BackgroundCard[]>>(new Map());
@@ -944,6 +950,7 @@ export function Transcript({
     // animation for users who prefer reduced motion — the library-native
     // replacement for the old `prefers-reduced-motion` CSS blocks.
     <MotionConfig reducedMotion="user">
+      <LiveCardAnnouncer sessionId={sessionId} active={isActive} />
       {/* BET-680 step 5: the "Welcome" empty state fades out (0.15s) when the
           first message arrives instead of being hard-replaced. It renders
           INSTEAD of the virtualized list; the populated list below stays OUT

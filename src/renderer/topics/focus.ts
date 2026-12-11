@@ -4,6 +4,7 @@
 import type { OpencodeMessage } from "../../shared/types";
 import type { TopicSummary } from "../../shared/topicsWire";
 import type { SupportedMembership, SupportedThread } from "./model";
+import { focusIncludesBackgroundMessage, isPinnedCardMessage, NO_CARDS, type CardsById } from "../background/model";
 
 /** A message the box posted (a background result, a topic outcome): never an answer to the user message before it. */
 export const isBoxPostedMessage = (m: OpencodeMessage): boolean =>
@@ -15,7 +16,8 @@ export const isTopicOutcomeMessage = (m: OpencodeMessage, topicId?: string): boo
 /**
  * The messages shown while one topic is focused: its user messages (explicit membership, or the whole session when the session is
  * itself that topic), the assistant messages that answer them (`parentID`), the outcome message of that topic and the
- * background-result messages of its work. Nothing else — the topic card is drawn by the caller.
+ * background-result messages of its work, and (phase 4) Manta's notes for it and its ENDED live cards. Nothing else — the topic card is
+ * drawn by the caller, and a RUNNING live card is pinned in the header (never also a row: one copy).
  */
 export function focusedMessageIds(
   topicId: string,
@@ -24,10 +26,12 @@ export function focusedMessageIds(
   topic: TopicSummary | null,
   /** User messages sent from this panel with the topic selected, before the box's list shows them (the optimistic row). */
   sentHere: ReadonlySet<string> = new Set(),
+  /** The session's live cards by id (phase 4). */
+  liveCards: CardsById = NO_CARDS,
 ): Set<string> {
   const out = new Set<string>();
   if (membership.sessionTopic === topicId) {
-    for (const m of messages) out.add(m.info.id);
+    for (const m of messages) if (!isPinnedCardMessage(m, topicId, liveCards)) out.add(m.info.id);
     return out;
   }
   const results = new Set((topic?.work ?? []).map((w) => w.resultMessageId).filter((x): x is string => !!x));
@@ -40,7 +44,7 @@ export function focusedMessageIds(
       if (membership.messages[id] === topicId || sentHere.has(id)) out.add(id);
       continue;
     }
-    if (results.has(id) || isTopicOutcomeMessage(m, topicId)) {
+    if (results.has(id) || isTopicOutcomeMessage(m, topicId) || focusIncludesBackgroundMessage(m, topicId, liveCards)) {
       out.add(id);
       continue;
     }

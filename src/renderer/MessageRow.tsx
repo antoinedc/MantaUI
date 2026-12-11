@@ -32,6 +32,7 @@ import { pastVerbFor } from "./chatShared";
 import { AssistantPart } from "./ToolCall";
 import { ToolGroupRow } from "./ToolGroup";
 import { isRenderableRow, layoutTranscript, type Block } from "./toolActivity";
+import { OriginNote } from "./background/OriginNote";
 import { MediaBody } from "./MediaBody";
 import { WidgetBody } from "./WidgetBody";
 import type { MediaEntry, WidgetEntry } from "./chatUtils";
@@ -428,6 +429,10 @@ export const MessageRow = memo(function MessageRow({
   // same flex justify-end flow so they right-align with it.
   if (isUser && routineRun && routineRun.firstUserMessageId === msg.info.id) {
     return stampedRow(<RoutinePromptBlock />);
+  }
+  // A user message a background source sent (the box stamps `info.origin`): one quiet line, not a founder bubble (consolidated work, phase 4).
+  if (isUser && msg.info.origin) {
+    return stampedRow(<OriginNote origin={msg.info.origin} />);
   }
   if (isUser) {
     const text = concatUserMessageText(msg);

@@ -8,18 +8,24 @@
 import { useState } from "react";
 import { ChevronRight } from "lucide-react";
 import type { OpencodePart } from "../../shared/types";
-import type { TopicSummary } from "../../shared/topicsWire";
+import type { LiveCard, TopicSummary } from "../../shared/topicsWire";
+import { LiveCardView } from "../background/LiveCard";
 import { TopicCard } from "./TopicCard";
 import "./topics.css";
 
+const NO_CARDS: ReadonlyArray<LiveCard> = [];
+
 export function TopicFocusHeader({
   topic,
+  pinnedCards = NO_CARDS,
   cardHere,
   resultParts,
   onLeave,
   onOpenSource,
 }: {
   topic: TopicSummary;
+  /** The running live cards of this topic (phase 4): pinned under the focus line, and not also rows of the list. */
+  pinnedCards?: ReadonlyArray<LiveCard>;
   /** The topic card is not drawn under any reply shown here: draw it at the top. */
   cardHere: boolean;
   resultParts: ReadonlyMap<string, OpencodePart>;
@@ -39,6 +45,9 @@ export function TopicFocusHeader({
           Show the whole chat
         </button>
       </div>
+      {pinnedCards.map((c) => (
+        <LiveCardView key={c.id} card={c} />
+      ))}
       {source && (
         <details
           className="manta-topic-work"

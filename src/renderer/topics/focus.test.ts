@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { applyTopicFilter, cardAnchoredIn, extrasByMessage, focusedMessageIds, foldedResultIds } from "./focus";
 import { assistant, bgResult, membership, outcomeMsg, thread, topic, user, work } from "./fixtures";
+import { card, cardMsg, noteMsg } from "../background/fixtures";
+import { indexCards } from "../background/model";
 
 describe("focus: what a selected topic shows", () => {
   const messages = [
@@ -88,5 +90,33 @@ describe("what hangs under a reply", () => {
     const m = membership({ cards: { a1: "T1" } });
     expect(cardAnchoredIn("T1", m, new Set(["a1"]))).toBe(true);
     expect(cardAnchoredIn("T1", m, new Set(["u1"]))).toBe(false);
+  });
+});
+
+describe("focus with live cards and notes (phase 4)", () => {
+  const msgs = [
+    user("u1"), assistant("a1", "u1"),
+    cardMsg("m_run", "c_run"), cardMsg("m_end", "c_end"), cardMsg("m_other", "c_other"),
+    noteMsg("n1", "T1"), noteMsg("n2", "T2"), noteMsg("n3", null),
+  ];
+  const cards = indexCards([
+    card("c_run", { topicId: "T1", messageId: "m_run" }),
+    card("c_end", { topicId: "T1", messageId: "m_end", endedAt: 1 }),
+    card("c_other", { topicId: "T2", messageId: "m_other" }),
+  ]);
+  const m = membership({ messages: { u1: "T1" } });
+
+  it("the topic's notes and its ended card are shown; its running card is pinned (not a row); another topic's card and notes are not", () => {
+    expect([...focusedMessageIds("T1", msgs, m, topic("T1"), new Set(), cards)].sort()).toEqual(["a1", "m_end", "n1", "u1"]);
+  });
+
+  it("without any cards (an older box) a card's message is no part of the focus; notes still are", () => {
+    expect([...focusedMessageIds("T1", msgs, m, topic("T1"))].sort()).toEqual(["a1", "n1", "u1"]);
+  });
+
+  it("a session that is the topic shows everything but the pinned card's message", () => {
+    const ids = focusedMessageIds("T1", msgs, membership({ sessionTopic: "T1" }), topic("T1"), new Set(), cards);
+    expect(ids.has("m_run")).toBe(false);
+    expect(ids.has("m_end") && ids.has("n3") && ids.has("a1")).toBe(true);
   });
 });

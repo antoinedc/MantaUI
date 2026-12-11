@@ -1,6 +1,6 @@
 import type { FsResolveInput, FsResolveResult, FsListInput, FsListResult, FsGitStatusResult } from "./fsTypes.js";
 import type { ArtifactsListResult } from "./artifactsTypes.js";
-import type { TopicMembership, TopicMoveResult, TopicSummary, TopicThread } from "./topicsWire.js";
+import type { LiveCardsAnswer, TopicMembership, TopicMoveResult, TopicSummary, TopicThread } from "./topicsWire.js";
 import type { RequestCapabilities, RequestFailure, RequestRead, RequestDetailRead, RequestRef, RequestPage, RequestAnswer, RequestEvidenceItem, RequestListInput, RequestConversationInput, RequestPageInput } from "./requests.js";
 import type {
   FollowupRow,
@@ -1327,6 +1327,12 @@ export interface Api {
   topicsSeen(input: { sessionId: string; at: number; outcomeTopicIds?: string[] }): Promise<{ ok: true }>;
   /** The box published a topics hint (`{kind:"topics.updated", payload:{sessionIds}}`); re-read the thread and membership if yours is listed. */
   onTopicsUpdated(cb: (p: { sessionIds: string[] }) => void): () => void;
+
+  // ---- Live progress cards (consolidated work, phase 4; shapes in topicsWire.ts). Takes a SESSION id. A session the box can't place, or an
+  // older box with no such channel, answers `{ supported: false }` (never throws for that): the transcript then draws no card.
+  backgroundLiveCards(input: { sessionId: string }): Promise<LiveCardsAnswer>;
+  /** The box published a live-card hint (`{kind:"background.updated", payload:{sessionIds}}`); re-read the cards if yours is listed. */
+  onBackgroundUpdated(cb: (p: { sessionIds: string[] }) => void): () => void;
 
   // Subscription plan usage (manta-server owned; BET-737). Read-only —
   // snapshots are produced by the box's usage poller (src/server/usage.mjs),

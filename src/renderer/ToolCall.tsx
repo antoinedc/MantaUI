@@ -39,6 +39,9 @@ import { OutputWell } from "./OutputWell";
 import { TaskCard } from "./TaskCard";
 import { BackgroundResultCard } from "./BackgroundCards";
 import { TopicOutcomeCard, isTopicOutcomePart } from "./topics/OutcomeCard";
+import { LiveCardAtPart } from "./background/LiveCard";
+import { TopicNote } from "./background/TopicNote";
+import { isLiveCardPart, isTopicNotePart } from "./background/model";
 import { isBackgroundResultPart } from "./backgroundRun";
 import { CardMount } from "./components/CardMount";
 import { HandoffToolCard } from "./HandoffParts";
@@ -166,6 +169,10 @@ function renderAssistantPart(
   if (isTopicOutcomePart(part)) {
     return <TopicOutcomeCard topicId={part.topicId} />;
   }
+
+  // The live progress card and Manta's short note (consolidated work, phase 4): the card draws only at its current anchor; a note is Manta's text.
+  if (isLiveCardPart(part)) return <LiveCardAtPart part={part} />;
+  if (isTopicNotePart(part)) return <TopicNote text={part.text} source={part.source} topicId={part.topicId} />;
 
   // Patch (savepoint after one or more file edits): show the files touched.
   //

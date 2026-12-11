@@ -15,7 +15,7 @@ const HEX32 = "0123456789abcdef0123456789abcdef";
 
 beforeEach(async () => {
   calls = [];
-  known = new Set(["topics:thread", "topics:membership", "topics:list", "topics:move", "topics:undo-move", "topics:seen", "opencode:prompt"]);
+  known = new Set(["background:live-cards", "topics:thread", "topics:membership", "topics:list", "topics:move", "topics:undo-move", "topics:seen", "opencode:prompt"]);
   server = createServer((req, res) => {
     let body = "";
     req.on("data", (c) => (body += c));
@@ -84,5 +84,20 @@ describe("prompt with a topic", () => {
     const [a, b] = calls.map((c) => c.args[0] as Record<string, unknown>);
     expect(a).toMatchObject({ topicId: "T", messageID: "msg_1" });
     expect(b).not.toHaveProperty("topicId");
+  });
+});
+
+describe("live progress cards (phase 4)", () => {
+  it("reads go to background:live-cards with the session id", async () => {
+    await httpApi.backgroundLiveCards({ sessionId: "s" });
+    expect(calls).toEqual([{ channel: "background:live-cards", args: [{ sessionId: "s" }] }]);
+  });
+
+  it("an older box says 'not supported' (no card is drawn); a real failure is not read as 'older box'", async () => {
+    known.clear();
+    await expect(httpApi.backgroundLiveCards({ sessionId: "s" })).resolves.toEqual({ supported: false });
+    server.removeAllListeners("request");
+    server.on("request", (_req, res) => void res.writeHead(500, { "content-type": "application/json" }).end(JSON.stringify({ error: "Couldn't read check-ins." })));
+    await expect(httpApi.backgroundLiveCards({ sessionId: "s" })).rejects.toThrow("Couldn't read check-ins.");
   });
 });

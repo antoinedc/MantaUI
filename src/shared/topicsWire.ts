@@ -88,3 +88,25 @@ export type TopicMoveResult = { ok: true; undoToken: string; fromTopicId: string
 // §5 — message parts (box-authored, posted as V2 synthetic messages; 3a maps `topic-outcome`).
 // mapped in src/shared/opencodeV2.mjs from a synthetic with metadata.source === "manta"
 export type OpencodeTopicOutcomePart = { id: string; messageID: string; sessionID: string; type: "topic-outcome"; topicId: string };
+
+// §5 (phase 4a box, 4b renderer) — the live card and Manta's short note. Same synthetic mechanism as the outcome part.
+export type OpencodeLiveCardPart = { id: string; messageID: string; sessionID: string; type: "live-card"; cardId: string };   // phase 4a
+export type OpencodeTopicNotePart = { id: string; messageID: string; sessionID: string; type: "topic-note"; topicId: string | null; text: string; source: string }; // phase 4a: bg_tell
+
+// background:live-cards {sessionId} → { supported: false } | { supported: true; revision: number; cards: LiveCard[] }
+export type LiveCard = {
+  id: string;
+  topicId: string | null;
+  watched: string;               // what is being watched, ≤ 80 chars ("App Store review of 2.4")
+  status: string;                // the latest status in one line, ≤ 160 chars
+  needsYou: boolean;             // the last check-in asked the founder (chip turns red via the topic's waiting)
+  checkedAt: number; nextAt: number | null;
+  messageId: string;             // the anchor's current message: only this copy is drawn
+  history: { from: number; to: number; status: string }[];   // newest first; identical consecutive results already collapsed; ≤ 50
+  endedAt: number | null;        // the check-ins stopped; the card shows its final status
+};
+export type LiveCardsAnswer = { supported: false } | { supported: true; revision: number; cards: LiveCard[] };
+// bus hint {kind: "background.updated", payload: {sessionIds: string[]}} — same rules as topics.updated
+
+// 4a stamps `info.origin` on a USER message whose recorded prompt origin is not `user` / `unknown` (the way `info.command` is stamped).
+export type MessageOrigin = { kind: "schedule" | "webhook" | "plugin" | "peer" | "tracker" | "background-ask"; label: string };

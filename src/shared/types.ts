@@ -1957,6 +1957,8 @@ export const IPC = {
   topicsMove: "topics:move", // ({ sessionId, messageId, toTopicId | null }) → TopicMoveResult
   topicsUndoMove: "topics:undo-move", // ({ undoToken }) → { ok: true } | { ok: false, error }
   topicsSeen: "topics:seen", // ({ sessionId, at, outcomeTopicIds? }) → { ok: true }
+  // ---- Live progress cards (consolidated work, phase 4; the box side is 4a). An older box rejects "unknown rpc channel" ----
+  backgroundLiveCards: "background:live-cards", // ({ sessionId }) → LiveCardsAnswer
   // ---- Agents, Phase 3 (spec docs/superpowers/specs/2026-11-23-agents-phase3-autonomy.md) ----
   agentsAutonomyGet: "agents:autonomy-get", // () → AutonomySettings; an older box rejects "unknown rpc channel"
   agentsAutonomySet: "agents:autonomy-set", // (AgentAutonomy) → AutonomySettings; throws with a human message
@@ -3397,6 +3399,9 @@ export type OpencodeMessageInfo = {
   // User messages produced by a slash command carry its origin (K6). Stamped
   // by the box from its durable command-origin record; absent when unknown.
   command?: { name: string; arguments: string };
+  // A USER message that came from a background source (a schedule, a webhook, a plugin, a peer, the tracker, Manta's own background ask), not
+  // from the person: stamped by the box like `command`. Drawn as a one-line note, not a founder bubble (consolidated work, phase 4).
+  origin?: WireMessageOrigin;
   // True on a background child's result message (a `background-result` part,
   // OpencodeBackgroundResultPart below) — not something the model said.
   background?: true;
@@ -3461,7 +3466,8 @@ export type OpencodeBackgroundResultPart = {
 };
 
 // A topic's outcome card (consolidated work, phase 3): box-authored, carries the topic id only; the card draws from `topics:thread`.
-export type { OpencodeTopicOutcomePart } from "./topicsWire";
+export type { OpencodeTopicOutcomePart, OpencodeLiveCardPart, OpencodeTopicNotePart, LiveCard, MessageOrigin } from "./topicsWire";
+import type { MessageOrigin as WireMessageOrigin } from "./topicsWire";
 
 /** A truncation as the BOX words it (canonical `view.truncation` and the live `truncation` frame carry the same). */
 export type TruncationView = { kind: "output-cap" | "context-wall" | "tool-cutoff"; label: string; hint?: string };

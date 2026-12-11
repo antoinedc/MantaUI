@@ -68,3 +68,41 @@ describe("the topics demo box", () => {
     expect(await api.topicsMove({ sessionId: "s", messageId: "m_u3", toTopicId: "nope" })).toEqual({ ok: false, error: "That topic isn't in this chat any more" });
   });
 });
+
+describe("the live card moments (phase 4)", () => {
+  const LIVE = ["livecard", "livecard-news", "livecard-ended", "note"] as const;
+  it("every card's anchor is a live-card message of the transcript, and exactly one anchor is current", async () => {
+    for (const v of LIVE) {
+      const answer = await createDemoTopicsApi(v).backgroundLiveCards();
+      if (!answer.supported) throw new Error(`${v}: no cards`);
+      const transcript = topicsTranscript(v);
+      const cardParts = transcript.flatMap((x) => x.parts.filter((p) => p.type === "live-card"));
+      for (const c of answer.cards) {
+        expect(cardParts.some((p) => p.messageID === c.messageId && p.cardId === c.id), `${v}: ${c.id} anchor`).toBe(true);
+        expect(cardParts.filter((p) => p.cardId === c.id).length, `${v}: at least the current anchor`).toBeGreaterThan(0);
+      }
+    }
+  });
+  it("the news moment has an older anchor that is no longer current; the ended moment has no next time", async () => {
+    const news = await createDemoTopicsApi("livecard-news").backgroundLiveCards();
+    if (!news.supported) throw new Error("no cards");
+    const parts = topicsTranscript("livecard-news").flatMap((x) => x.parts.filter((p) => p.type === "live-card"));
+    expect(parts.map((p) => p.messageID).sort()).toEqual(["m_lc1", "m_lc2"]);
+    expect(news.cards[0].messageId).toBe("m_lc2");
+    const ended = await createDemoTopicsApi("livecard-ended").backgroundLiveCards();
+    if (!ended.supported) throw new Error("no cards");
+    expect(ended.cards[0]).toMatchObject({ nextAt: null, endedAt: expect.any(Number) });
+  });
+  it("the note moment has a note of the release topic and a message a background source sent, placed in that topic", async () => {
+    const t = topicsTranscript("note");
+    expect(t.find((x) => x.parts.some((p) => p.type === "topic-note"))?.parts[0]).toMatchObject({ topicId: "t_release", source: "Scheduled check-in" });
+    expect(t.find((x) => x.info.origin)?.info.origin).toMatchObject({ kind: "schedule" });
+    const m = await createDemoTopicsApi("note").topicsMembership();
+    expect(isSupportedMembership(m) && m.messages.m_ubg).toBe("t_release");
+  });
+  it("every other moment answers like an older box: no cards", async () => {
+    for (const v of TOPICS_VARIANTS.filter((x) => !(LIVE as readonly string[]).includes(x))) {
+      expect(await createDemoTopicsApi(v).backgroundLiveCards()).toEqual({ supported: false });
+    }
+  });
+});

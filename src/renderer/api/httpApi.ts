@@ -52,7 +52,7 @@ import {
   type ClaimOutcome,
 } from "../../shared/claim.mjs";
 import type { RoutinesUpdatedPayload } from "../../shared/routines.js";
-import type { TopicMembership, TopicMoveResult, TopicThread } from "../../shared/topicsWire.js";
+import type { LiveCardsAnswer, TopicMembership, TopicMoveResult, TopicThread } from "../../shared/topicsWire.js";
 import { WsReconnectController, type WsLike } from "../net/wsTransport.js";
 import { getMantaPreload } from "../preloadAccess.js";
 import { useStore } from "../store.js";
@@ -446,6 +446,7 @@ type Kind =
   | "sync"
   | "routines.updated"
   | "topics.updated"
+  | "background.updated"
   | "agentChange"
   | "taskQuestion"
   | "agentFleet";
@@ -482,6 +483,7 @@ const listeners: Record<Kind, Set<(p: unknown) => void>> = {
   sync: new Set(),
   "routines.updated": new Set(),
   "topics.updated": new Set(),
+  "background.updated": new Set(),
   agentChange: new Set(),
   taskQuestion: new Set(),
   agentFleet: new Set(),
@@ -1297,6 +1299,10 @@ export const httpApi: Api = {
   topicsUndoMove: (input) => rpcOptional(IPC.topicsUndoMove, { ok: false as const, error: "This box can't sort messages into topics yet. Update the box to use topics." }, input),
   topicsSeen: (input) => rpcOptional(IPC.topicsSeen, { ok: true as const }, input),
   onTopicsUpdated: (cb) => on<{ sessionIds: string[] }>("topics.updated", cb),
+
+  // Live progress cards (phase 4). An older box has no `background:live-cards` channel: it reads as "not supported" and no card is drawn.
+  backgroundLiveCards: (input) => rpcOptional<LiveCardsAnswer>(IPC.backgroundLiveCards, { supported: false }, input),
+  onBackgroundUpdated: (cb) => on<{ sessionIds: string[] }>("background.updated", cb),
 
   // -- subscription plan usage (manta-server owned; in-process on mobile) --
   usageList: () => rpc(IPC.usageList),

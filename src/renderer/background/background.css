@@ -1,0 +1,15 @@
+/* The live progress card (consolidated work, phase 4b). Looks follow docs/screens/consolidated-work/mockup-r4.html `.live`; the tokens are
+   the mockup's. The fold reuses topics.css's `.manta-topic-work` summary and chevron. */
+.manta-live { border: 1px solid var(--border-subtle); border-left: 3px solid var(--accent); background: var(--card); border-radius: var(--r-md); padding: 10px 12px; }
+.manta-live[data-needs-you] { border-left-color: var(--danger); }
+.manta-live[data-ended] { border-left-color: var(--border); }
+.manta-live .lh { display: flex; align-items: center; gap: var(--sp-2); font-size: 12px; color: var(--tx3); min-width: 0; }
+.manta-live .lh b { color: var(--tx2); font-weight: 600; white-space: nowrap; }
+.manta-live .ls { margin: 5px 0 0 15px; font-size: 14px; line-height: 1.45; font-weight: 500; color: var(--tx1); overflow-wrap: anywhere; }
+.manta-live .ls .q { font-weight: 700; color: var(--danger); margin-right: 6px; }
+.manta-live .lt { margin: 2px 0 0 15px; font: 500 11.5px/1.4 var(--font-mono); color: var(--tx3); }
+.manta-live-hist { margin: 4px 0 0 15px; }
+.manta-live-hist .hl { list-style: none; margin: 4px 0 0; padding: 2px 10px; background: var(--fill); border-radius: var(--r-sm); }
+.manta-live-hist .hl li { display: flex; gap: var(--sp-3); padding: 6px 0; font-size: 12.5px; line-height: 1.4; color: var(--tx2); }
+.manta-live-hist .hl li + li { border-top: 1px solid var(--border-subtle); }
+.manta-live-hist .hl .tm { font: 500 11.5px/1.5 var(--font-mono); color: var(--tx3); white-space: nowrap; min-width: 5.2em; }

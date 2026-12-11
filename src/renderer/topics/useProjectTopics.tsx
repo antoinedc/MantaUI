@@ -7,11 +7,13 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject, type ReactNode } from "react";
 import type { OpencodeMessage, OpencodePart } from "../../shared/types";
-import type { TopicSummary } from "../../shared/topicsWire";
+import type { LiveCard, TopicSummary } from "../../shared/topicsWire";
 import { nowMs } from "../clock";
 import { shownRightPanel, toggleTopicsPanel, useShownRightPanel } from "../explorer/explorerStore";
 import { TopicChips } from "./TopicChips";
 import { TopicFocusHeader } from "./TopicFocusHeader";
+import { useLiveCardsEntry } from "../background/liveCardsStore";
+import { pinnedCardsOf } from "../background/model";
 import { cardAnchoredIn, extrasByMessage, focusedMessageIds, foldedResultIds, type TopicExtra } from "./focus";
 import { isSupportedMembership, isSupportedThread, selectableTopic, selectionStillValid, showAllTopicsButton, whenLabel, type SupportedMembership } from "./model";
 import { reportLeft, setSeenTarget } from "./seenTracker";
@@ -64,11 +66,14 @@ type Args = {
 const NO_EXTRAS: ReadonlyMap<string, ReadonlyArray<TopicExtra>> = new Map();
 const NO_IDS: ReadonlySet<string> = new Set();
 const NO_PARTS: ReadonlyMap<string, OpencodePart> = new Map();
+const NO_PINNED: ReadonlyArray<LiveCard> = [];
 
 export function useProjectTopics({ sessionId, isActive, messages, enabled, scrollerElRef, followingRef, scrollToMessage, scrollToTail, openSource }: Args): ProjectTopics {
   useEffect(() => (enabled ? watchTopics(sessionId) : undefined), [enabled, sessionId]);
   const entry = useTopicsEntry(enabled ? sessionId : null);
   const rightPanel = useShownRightPanel(sessionId);
+  // live progress cards (phase 4; read here, kept fresh by the chat panel): a running card of the focused topic is pinned in its header
+  const liveCards = useLiveCardsEntry(enabled ? sessionId : null).byId;
 
   const thread = isSupportedThread(entry.thread) ? entry.thread : null;
   const baseMembership = isSupportedMembership(entry.membership) ? entry.membership : null;
@@ -130,8 +135,8 @@ export function useProjectTopics({ sessionId, isActive, messages, enabled, scrol
   }, [active, messages]);
 
   const focusIds = useMemo(
-    () => (active && selectedId && membership && messages ? focusedMessageIds(selectedId, messages, membership, selectedTopic, new Set([...sentHere].filter(([, t]) => t === selectedId).map(([id]) => id))) : null),
-    [active, selectedId, membership, messages, selectedTopic, sentHere],
+    () => (active && selectedId && membership && messages ? focusedMessageIds(selectedId, messages, membership, selectedTopic, new Set([...sentHere].filter(([, t]) => t === selectedId).map(([id]) => id)), liveCards) : null),
+    [active, selectedId, membership, messages, selectedTopic, sentHere, liveCards],
   );
   const hiddenIds = useMemo(() => (active && !selectedId && thread && membership ? foldedResultIds(thread, membership, loadedIds) : NO_IDS), [active, selectedId, thread, membership, loadedIds]);
   const extras = useMemo(() => {
@@ -153,18 +158,20 @@ export function useProjectTopics({ sessionId, isActive, messages, enabled, scrol
     return { messageId: s.firstMessageId, label: `Since you were here · ${whenLabel(s.at, nowMs())}`, at: s.at };
   }, [active, selectedId, thread, loadedIds]);
 
+  const pinnedCards = useMemo(() => (selectedId ? pinnedCardsOf(selectedId, liveCards) : NO_PINNED), [selectedId, liveCards]);
   const header = useMemo(() => {
     if (!active || !selectedTopic || !membership) return null;
     return (
       <TopicFocusHeader
         topic={selectedTopic}
+        pinnedCards={pinnedCards}
         cardHere={!cardAnchoredIn(selectedTopic.id, membership, focusIds ?? NO_IDS)}
         resultParts={resultParts}
         onLeave={() => select(null)}
         onOpenSource={openSource}
       />
     );
-  }, [active, selectedTopic, membership, focusIds, resultParts, select, openSource]);
+  }, [active, selectedTopic, membership, focusIds, resultParts, select, openSource, pinnedCards]);
 
   const canMove = enabled && thread != null && baseMembership != null && (thread.isProjectChat || baseMembership.sessionTopic != null);
 

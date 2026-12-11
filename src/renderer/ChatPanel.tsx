@@ -134,6 +134,7 @@ import { PendingApprovalContext } from "./ChatTaskCards";
 import { useTaskQuestions } from "./hooks/useTaskQuestions";
 import { PendingMessagesCard, type PendingCardItem } from "./PendingMessagesCard";
 import { useProjectTopics } from "./topics/useProjectTopics";
+import { useWatchLiveCards } from "./background/liveCardsStore";
 import type { TopicSummary } from "../shared/topicsWire";
 import { useHandoffPanel } from "./hooks/useHandoffPanel";
 import { useAgentConversations } from "./agents/useAgentConversations";
@@ -953,6 +954,8 @@ export function ChatPanel({
       return "Couldn't open the earlier conversation — it may have been deleted.";
     }
   }, []);
+  // The live progress cards of this chat (phase 4): kept fresh here, drawn by the transcript (and pinned by a topic's focus).
+  useWatchLiveCards(sessionId, !routineRun && !agentChat && !jobOwnership);
   const topics = useProjectTopics({
     sessionId,
     isActive,
