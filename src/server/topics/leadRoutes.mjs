@@ -14,7 +14,9 @@
 // A refusal is a normal answer `{ ok:false, error }` (HTTP 200: the tool relays the sentence); only a bug throws. Nothing a model sends
 // names a session or a message: the session is the verified call's own, the message being answered is the user message that call's
 // assistant message answers, the reply a suggestion hangs under is that same assistant message, and the earlier messages of a promotion
-// are chosen here from the chat itself.
+// are chosen here from the chat itself, by the one founder rule the migration and the live floor share (`originVerdict`, via the background classifier).
+
+import { createBackgroundClassifier, scheduledTexts } from "./background.mjs";
 
 export const TOPICS_ONLY = "Topics exist only in a project's chat with Manta.";
 export const TOPICS_UNAVAILABLE = "Topics aren't available on this box yet.";
@@ -52,24 +54,44 @@ function textOf(message) {
 }
 
 /**
- * The ids of the `n` most recent EARLIER plain-chat human messages of a chat, oldest first.
- * Earlier = before the message being answered. Plain-chat = in no topic. Human = the prompt-origin record says a person typed it
- * (a scheduled prompt, a webhook, a plugin or tracker message, a result, or a message from before origins were recorded is not).
+ * The founder test for a promotion: `(messages: {id, at, text}[]) => Promise<Map<id, string|null>>`, null = a person's message, a string = why it is
+ * background. It is `createBackgroundClassifier` (which applies `originVerdict`: a recorded `user` origin or a command the person ran is theirs; after the
+ * origin record began, anything else is a program's; before it, the text decides) over the box's own records. Built per call, so the record's start and the
+ * scheduled prompts are read fresh; a record that can't be read throws, and the promotion fails loudly instead of guessing.
  *
- * @param {{ messages: any[], turnMessageId: string, n: number, topicOf: (id: string) => any, isUserAuthored: (id: string) => any }} a
+ * @param {{ originOf: (id: string) => any, commandOf: (id: string) => any, coverageStart: () => number|null, scheduledJobs: () => any[]|Promise<any[]> }} deps
+ */
+export function createFounderTest({ originOf, commandOf, coverageStart, scheduledJobs }) {
+  return async (messages) => {
+    const jobs = (await scheduledJobs()) ?? [];
+    return createBackgroundClassifier({ originOf, commandOf, coverageStart: coverageStart(), scheduled: scheduledTexts(jobs) })(messages);
+  };
+}
+
+/**
+ * The ids of the `n` most recent EARLIER plain-chat human messages of a chat, oldest first.
+ * Earlier = before the message being answered. Plain-chat = in no topic. Human = the founder test (`backgroundWhy`) says a person typed it
+ * (a scheduled prompt, a webhook, a plugin or tracker message, a result, or an unrecorded message from after origins began is not).
+ *
+ * @param {{ messages: any[], turnMessageId: string, n: number, topicOf: (id: string) => any, backgroundWhy: (messages: {id: string, at?: number, text: string}[]) => Map<string, string|null>|Promise<Map<string, string|null>> }} a
  * @returns {Promise<{ ids: string[], texts: string[], found: boolean }>} `texts` = the same messages' text, in the same order; `found`: the message being answered is in the messages read
  */
-export async function pickEarlierPlainMessages({ messages, turnMessageId, n, topicOf, isUserAuthored }) {
+export async function pickEarlierPlainMessages({ messages, turnMessageId, n, topicOf, backgroundWhy }) {
   const list = Array.isArray(messages) ? messages : [];
   const at = list.findIndex((m) => m?.info?.id === turnMessageId);
   if (at < 0) return { ids: [], texts: [], found: false };
+  // every user message with text goes to the founder test at once: its "repeated text" rule looks at the whole chat
+  const humans = list
+    .filter((m) => m?.info?.role === "user" && typeof m.info.id === "string" && textOf(m))
+    .map((m) => ({ id: m.info.id, at: m.info.time?.created, text: textOf(m) }));
+  const why = await backgroundWhy(humans);
   const ids = [];
   const texts = [];
   for (let i = at - 1; i >= 0 && ids.length < n; i--) {
     const m = list[i];
     const id = m?.info?.id;
     if (m?.info?.role !== "user" || typeof id !== "string" || !textOf(m)) continue;
-    if (!(await isUserAuthored(id))) continue;
+    if (why.get(id)) continue;
     if ((await topicOf(id)) != null) continue;
     ids.push(id);
     texts.push(textOf(m));
@@ -158,10 +180,10 @@ function renderBody(answer, max) {
  * @param {(body: any, tool: string) => Promise<{ error?: string, sessionId?: string, turnMessageId?: string, assistantMessageId?: string }>} deps.bind
  *        binds a tool call to the live running call and a project chat (agents.mjs `bindTopicCall`)
  * @param {(sessionId: string, opts?: any) => Promise<any[]>} deps.listMessages   opencode's message list, oldest first
- * @param {(messageId: string) => boolean | Promise<boolean>} deps.isUserAuthored  the prompt-origin record says a person typed it
+ * @param {(messages: {id: string, at?: number, text: string}[]) => Map<string, string|null> | Promise<Map<string, string|null>>} deps.backgroundWhy  the founder test (`createFounderTest`)
  * @param {{ warn?: Function }} [deps.log]
  */
-export function createTopicsLeadRoutes({ engine, bind, listMessages, isUserAuthored, log = console }) {
+export function createTopicsLeadRoutes({ engine, bind, listMessages, backgroundWhy, log = console }) {
   const asText = (v) => (typeof v === "string" ? v.trim() : "");
   const relay = (r) => (r && typeof r === "object" ? r : { ok: false, error: "The topics engine gave no answer; try again" });
 
@@ -189,7 +211,7 @@ export function createTopicsLeadRoutes({ engine, bind, listMessages, isUserAutho
       let found = true;
       if (n > 0) {
         const messages = await listMessages(b.sessionId, { limit: MESSAGES_READ });
-        const picked = await pickEarlierPlainMessages({ messages, turnMessageId: b.turnMessageId, n, topicOf: (id) => eng.topicOfMessage(b.sessionId, id), isUserAuthored });
+        const picked = await pickEarlierPlainMessages({ messages, turnMessageId: b.turnMessageId, n, topicOf: (id) => eng.topicOfMessage(b.sessionId, id), backgroundWhy });
         messageIds = picked.ids;
         found = picked.found;
       }
@@ -259,7 +281,7 @@ export function createTopicsLeadRoutes({ engine, bind, listMessages, isUserAutho
     if (!r?.current) {
       try {
         const messages = await listMessages(sessionId, { limit: MESSAGES_READ });
-        earlier = (await pickEarlierPlainMessages({ messages, turnMessageId: messageId, n: EARLIER_SHOWN, topicOf: (id) => eng.topicOfMessage(sessionId, id), isUserAuthored })).texts;
+        earlier = (await pickEarlierPlainMessages({ messages, turnMessageId: messageId, n: EARLIER_SHOWN, topicOf: (id) => eng.topicOfMessage(sessionId, id), backgroundWhy })).texts;
       } catch (e) {
         log.warn?.(`[topics] couldn't read the earlier messages for the topic line: ${e?.message ?? e}`); // the line is still useful without them
       }

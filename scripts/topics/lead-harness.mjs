@@ -77,7 +77,7 @@ export async function createLeadHarness({ oc, token }) {
     engine: () => engine,
     bind: (body, tool) => agents.bindTopicCall(body, tool),
     listMessages: (sid, opts) => oc.listMessages(sid, opts),
-    isUserAuthored: (id) => !world.background.has(world.textById.get(id) ?? ""),
+    backgroundWhy: (list) => new Map(list.map((m) => [m.id, world.background.has(m.text) ? "origin:plugin" : null])),
     log: { warn: () => {} },
   });
 

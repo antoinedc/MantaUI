@@ -143,7 +143,7 @@ import { runDbTask as knowledgeRunDbTask } from "./dbOffload.mjs";
 import { createListPrices as createKnowledgeListPrices } from "./knowledge/pricing.mjs";
 import { createMessageReader as createKnowledgeMessageReader } from "./knowledge/search.mjs";
 import { createPromptOrigins } from "./promptOrigins.mjs";
-import { createTopicsLeadRoutes } from "./topics/leadRoutes.mjs"; // topics lead (phase 3c)
+import { createTopicsLeadRoutes, createFounderTest } from "./topics/leadRoutes.mjs"; // topics lead (phase 3c)
 import { createTranscriptIndex } from "./transcriptIndex.mjs";
 import { describeModel } from "../shared/modelGuide.mjs";
 import { createRoutinesEngine, startRoutinesPoller, compactRoutinesStore, defaultStoreDeps as routinesStoreDeps, RoutineError } from "./routines.mjs";
@@ -2782,7 +2782,13 @@ const topicsLeadRoutes = createTopicsLeadRoutes({
   engine: () => topicsLeadRef.current,
   bind: (body, tool) => agentsEngine.bindTopicCall(body, tool),
   listMessages: (sid, opts) => oc.listMessages(sid, opts),
-  isUserAuthored: (id) => promptOrigins.isUserAuthored(id),
+  // who typed a message: the one founder rule the topic migration and floor use (`originVerdict`), over the box's origin record, command record and scheduled prompts
+  backgroundWhy: createFounderTest({
+    originOf: (id) => promptOrigins.getRecord(id),
+    commandOf: (id) => commandCorrelator.originOf(id),
+    coverageStart: () => promptOrigins.userSessions().since,
+    scheduledJobs: () => loadScheduleJobs(),
+  }),
 });
 // then, once the built-ins are installed, the Architect's own research sources move into the box-wide list (idempotent, never fatal)
 void agentsEngine
@@ -2961,8 +2967,9 @@ const topicsEngine = createTopicsEngine({
   publish: (evt) => bus.publish(evt),
 });
 // topics (phase 3a): `topicsEngine.live` is the engine the contract names (`lead`, `projectChatOf`, `topicOfMessage`, `topicBrief`, `ensureTopicForWork`, `addHold`, …):
-// phase 3c assigns it to `topicsLeadRef.current`, phase 4a takes its optional deps from it.
+// it is assigned to `topicsLeadRef.current` on the next line (phase 3c), phase 4a takes its optional deps from it.
 topicsEngineRef.current = topicsEngine;
+topicsLeadRef.current = topicsEngine.live; // topics lead (phase 3c): Manta's four topic tools and the per-reply topic line read and write through the real engine
 oc.setTopicSendHook((fact) => topicsEngine.live.beforeSend(fact));
 bus.subscribe((evt) => topicsEngine.live.noteLiveChange(evt));
 topicsEngine.start();

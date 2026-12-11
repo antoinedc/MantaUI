@@ -3,8 +3,9 @@
 // agentsTopics.test.mjs). Pure: no opencode, no tmux, no store.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createTopicsLeadRoutes, pickEarlierPlainMessages, renderTurnContext, titleProblem, TOPICS_ONLY, TOPICS_UNAVAILABLE, TURN_CONTEXT_MAX_BYTES } from "./leadRoutes.mjs";
+import { createFounderTest, createTopicsLeadRoutes, pickEarlierPlainMessages, renderTurnContext, titleProblem, TOPICS_ONLY, TOPICS_UNAVAILABLE, TURN_CONTEXT_MAX_BYTES } from "./leadRoutes.mjs";
 
+const allHuman = (list) => new Map(list.map((m) => [m.id, null]));
 const SES = "ses_chat";
 const TURN = "msg_u5";
 const ASSISTANT = "msg_a5";
@@ -37,7 +38,7 @@ function fixture(opts = {}) {
     engine: () => (opts.noEngine ? null : engine),
     bind: async (body, tool) => (calls.bind.push([tool, body]), opts.bindError ? { error: opts.bindError } : { sessionId: SES, turnMessageId: TURN, assistantMessageId: ASSISTANT }),
     listMessages: async () => (calls.listMessages++, c.messages),
-    isUserAuthored: async (id) => (c.humanOnly ? c.humanOnly.includes(id) : true),
+    backgroundWhy: async (list) => new Map(list.map((m) => [m.id, c.humanOnly && !c.humanOnly.includes(m.id) ? "origin:plugin" : null])),
     log: { warn: () => {} },
   });
   return { routes, calls, engine };
@@ -97,7 +98,7 @@ test("promotion skips messages already in a topic and messages no person typed; 
   const r = await f.routes.handle("start", { ...post, title: "Pricing the Pro plan", earlierMessages: 2 });
   assert.deepEqual(f.calls.lead[0][1].messageIds, ["msg_u1", "msg_u2"]);
   assert.equal(r.moved, 2);
-  const none = await pickEarlierPlainMessages({ messages: chat().messages, turnMessageId: "msg_u1", n: 3, topicOf: () => null, isUserAuthored: () => true });
+  const none = await pickEarlierPlainMessages({ messages: chat().messages, turnMessageId: "msg_u1", n: 3, topicOf: () => null, backgroundWhy: allHuman });
   assert.deepEqual(none, { ids: [], texts: [], found: true }, "nothing is earlier than the first message");
 });
 
@@ -115,7 +116,7 @@ test("fewer plain-chat messages than asked: it moves what exists and says how ma
 });
 
 test("a message being answered that is not in the part read moves nothing and says it could not be read", async () => {
-  const picked = await pickEarlierPlainMessages({ messages: [user("msg_x")], turnMessageId: "msg_gone", n: 2, topicOf: () => null, isUserAuthored: () => true });
+  const picked = await pickEarlierPlainMessages({ messages: [user("msg_x")], turnMessageId: "msg_gone", n: 2, topicOf: () => null, backgroundWhy: allHuman });
   assert.deepEqual(picked, { ids: [], texts: [], found: false });
 });
 
@@ -180,7 +181,7 @@ test("turn context: a message with no topic lists the founder's two latest earli
   const placed = fixture({ context: { ok: true, current: { id: "t_1", title: "Read menus", status: "open" }, active: [] } });
   assert.ok(!(await placed.routes.turnContext(SES)).text.includes("earlier messages"));
   // the messages can't be read: the line is still given, without them
-  const unreadable = createTopicsLeadRoutes({ engine: () => fixture().engine, bind: async () => ({}), listMessages: async (_s, o) => { if (o?.limit === 30) return chat().messages; throw new Error("opencode down"); }, isUserAuthored: () => true, log: { warn: () => {} } });
+  const unreadable = createTopicsLeadRoutes({ engine: () => fixture().engine, bind: async () => ({}), listMessages: async (_s, o) => { if (o?.limit === 30) return chat().messages; throw new Error("opencode down"); }, backgroundWhy: allHuman, log: { warn: () => {} } });
   assert.equal((await unreadable.turnContext(SES)).text, `This message has no topic yet.`);
 });
 
@@ -214,4 +215,46 @@ test("§7a: close, rename and suggest carry the BOUND chat's session, and the en
   }
   for (const [name, a] of f.calls.lead) assert.equal(a.sessionId, SES, `${name} carries the chat's own session`);
   assert.equal(f.calls.lead.length, 6);
+});
+
+// ---- the founder rule is the shared one (`originVerdict`, background.mjs), over the box's own records ----
+
+const T0 = 1_000_000;
+const stamped = (id, at, text = `text of ${id}`) => ({ info: { id, role: "user", time: { created: at } }, parts: [{ type: "text", text }] });
+const founderFixture = ({ records = {}, commands = {}, since = T0, scheduled = [] } = {}) =>
+  createFounderTest({ originOf: (id) => records[id] ?? null, commandOf: (id) => commands[id] ?? null, coverageStart: () => since, scheduledJobs: () => scheduled });
+
+test("promotion picks only the founder's messages by originVerdict: a recorded user message and a command the person ran count; other origins and unrecorded ones after the record began do not", async () => {
+  const messages = [
+    stamped("m_before", T0 - 500), // older than the origin record: the text decides
+    stamped("m_typed", T0 + 10),
+    stamped("m_plugin", T0 + 20),
+    stamped("m_unrecorded", T0 + 30),
+    stamped("m_command", T0 + 40, "/review the diff"),
+    stamped("m_turn", T0 + 50),
+  ];
+  const backgroundWhy = founderFixture({ records: { m_typed: { origin: "user" }, m_plugin: { origin: "plugin" } }, commands: { m_command: { name: "review" } } });
+  const picked = await pickEarlierPlainMessages({ messages, turnMessageId: "m_turn", n: 5, topicOf: () => null, backgroundWhy });
+  assert.deepEqual(picked.ids, ["m_before", "m_typed", "m_command"]);
+});
+
+test("promotion on a message from before the record skips a program's text (peer prefix, scheduled prompt, a long text repeated 3 times) and keeps a person's", async () => {
+  const repeated = "Check the deploy and report anything that looks off, then wait for the next run of this check. ".repeat(1);
+  const messages = [
+    stamped("m_peer", T0 - 900, '[Message from peer agent session "x" in workspace "w"] hi'),
+    stamped("m_sched", T0 - 800, "Every hour: summarize open pull requests"),
+    stamped("m_rep1", T0 - 700, repeated),
+    stamped("m_rep2", T0 - 600, repeated),
+    stamped("m_rep3", T0 - 500, repeated),
+    stamped("m_person", T0 - 400, "Can we switch the maps to Mapbox?"),
+    stamped("m_turn", T0 + 1),
+  ];
+  const backgroundWhy = founderFixture({ scheduled: [{ prompt: "Every hour: summarize open pull requests" }] });
+  const picked = await pickEarlierPlainMessages({ messages, turnMessageId: "m_turn", n: 8, topicOf: () => null, backgroundWhy });
+  assert.deepEqual(picked.ids, ["m_person"]);
+});
+
+test("a record of who typed that can't be read fails the promotion with its own sentence reaching the caller, never a guess", async () => {
+  const backgroundWhy = createFounderTest({ originOf: () => null, commandOf: () => null, coverageStart: () => { throw new Error("the record of what the user typed isn't available on this box"); }, scheduledJobs: () => [] });
+  await assert.rejects(pickEarlierPlainMessages({ messages: [stamped("a", 1), stamped("m_turn", 2)], turnMessageId: "m_turn", n: 1, topicOf: () => null, backgroundWhy }), /isn't available/);
 });
