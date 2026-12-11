@@ -14,12 +14,13 @@ import { stubRpcDeps } from "../fixtures/rpcStubDeps.mjs";
 import { createTopicsEngine } from "./wiring.mjs";
 import { createTopicStore } from "./store.mjs";
 import { PLANNER_VERSION } from "./unitPlan.mjs";
+import { READ_BUDGET_MS } from "./migration.mjs";
 
 const forbidden = (name) => () => {
   throw new Error(`the sorting plan must never call ${name}`);
 };
 
-async function box({ now } = {}) {
+async function box({ now, onDbTask } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "topics-wiring-"));
   const fx = await createFixtureDb({
     sessions: [{ id: "ses_a", directory: "/w/envie", title: "Envie chat", timeCreated: 1, timeUpdated: 2 }],
@@ -44,7 +45,7 @@ async function box({ now } = {}) {
     handoff: { chainOf: (s) => [s], successorOf: () => null },
     agentHomes: async () => ({ roots: [join(dir, "agents")], leads: ["manta"] }),
     windowStatus: () => ({}),
-    runDbTask: async (task, args) => TASKS[task](db, args),
+    runDbTask: async (task, args, opts) => (onDbTask?.(task, args, opts), TASKS[task](db, args)),
     summaryModel: { resolveCheapWriter: forbidden("the writer (nothing here needs the model)") },
     oc: { generateTextStrict: forbidden("oc.generateTextStrict") },
     backgroundBudget: { check: forbidden("backgroundBudget.check"), record: forbidden("backgroundBudget.record") },
@@ -184,6 +185,19 @@ test("on a box whose applied run is an older planner's: the sweep makes the copy
     }
     assert.equal(b.engine.store.rowCounts().topic_migration, runs);
     assert.equal(copyOf().length, 1);
+  } finally {
+    b.done();
+  }
+});
+
+test("the planner reads a conversation's messages with a generous budget (a chat of 55 handoffs and 3,000 messages needs 15 s cold), and the worker is allowed longer than the read", async () => {
+  const seen = [];
+  const b = await box({ onDbTask: (task, args, opts) => task === "topicUnitMessages" && seen.push([args.budgetMs, opts.timeoutMs]) });
+  try {
+    await b.engine.planner.runToCompletion();
+    assert.ok(seen.length > 0);
+    for (const [budget, timeout] of seen) assert.deepEqual([budget >= 30_000, timeout > budget], [true, true]);
+    assert.deepEqual(seen[0], [READ_BUDGET_MS, READ_BUDGET_MS + 15_000]);
   } finally {
     b.done();
   }

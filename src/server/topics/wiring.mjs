@@ -7,7 +7,7 @@
 import { mkdirSync, renameSync, writeFileSync, chmodSync } from "node:fs";
 import { dirname } from "node:path";
 import { statePath } from "../../shared/paths.mjs";
-import { createTopicPlanner } from "./migration.mjs";
+import { createTopicPlanner, READ_BUDGET_MS } from "./migration.mjs";
 import { readRequestFacts, requestStorePath } from "./requestFacts.mjs";
 import { createTopicStore } from "./store.mjs";
 import { createTopicsLive } from "./engine.mjs";
@@ -121,7 +121,7 @@ export function createTopicsEngine(p) {
     scheduleJobs: () => p.loadScheduleJobs(),
     requestFacts: async () => readRequests(),
     sessionFacts: (a) => p.runDbTask("topicSessionFacts", a, { timeoutMs: 20_000 }),
-    messages: (ids) => p.runDbTask("topicUnitMessages", { sessionIds: ids, maxChars: 600, answerChars: 240, answersFor: 400, budgetMs: 10_000 }, { timeoutMs: 20_000 }),
+    messages: (ids) => p.runDbTask("topicUnitMessages", { sessionIds: ids, maxChars: 600, answerChars: 240, answersFor: 400, budgetMs: READ_BUDGET_MS }, { timeoutMs: READ_BUDGET_MS + 15_000 }),
     chainOf: (sid) => p.handoff.chainOf(sid),
     successorOf: (sid) => p.handoff.successorOf(sid),
     originOf: (id) => p.promptOrigins.getRecord(id),

@@ -27,7 +27,7 @@
 //                     per project, the project chat chosen and the topics by status. The applied store stays in the scratch folder (use --keep, then
 //                     `node scripts/sidebar-roles-report.mjs --topics <scratch>/topics/state.sqlite`)
 //   --project <slug>  print only that project's section (plus the totals)
-//   --read-ms <n>     the time one conversation's messages may take to read (default 10000, the box's own budget). The box is shared and often
+//   --read-ms <n>     the time one conversation's messages may take to read (default: the box's own budget, `READ_BUDGET_MS`). The box is shared and often
 //                     loaded: a larger value only changes whether a slow read is waited for, never what is read
 //   --keep            leave the scratch folder in place (its path is printed)
 import { DatabaseSync } from "node:sqlite";
@@ -37,6 +37,7 @@ import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
+import { READ_BUDGET_MS } from "../src/server/topics/migration.mjs";
 
 export const DEFAULT_SCRATCH_ROOT = "/mnt/HC_Volume_105783934/dev-cache/opencode-tmp";
 
@@ -117,7 +118,7 @@ const WEEK_MS = 7 * 24 * 3600_000;
 const SESSION_MS = 5 * 3600_000;
 
 function parseArgs(argv) {
-  const a = { readMs: 10_000, model: null, noModel: false, cache: null, applyUndo: false, apply: false, project: null, keep: false, state: join(homedir(), ".manta"), db: null, budgetState: null, forceRefusal: null, failModel: null, clock: null, resort: false };
+  const a = { readMs: READ_BUDGET_MS, model: null, noModel: false, cache: null, applyUndo: false, apply: false, project: null, keep: false, state: join(homedir(), ".manta"), db: null, budgetState: null, forceRefusal: null, failModel: null, clock: null, resort: false };
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
     if (k === "--no-model") a.noModel = true;

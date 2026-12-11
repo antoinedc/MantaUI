@@ -24,8 +24,12 @@ export const WAITING_RETRY_MS = 30 * 60_000;
 export const FIRST_PLAN_DELAY_MS = 2 * 60_000;
 /** One tick of the 60 s sweep works at most this long before it hands over to the next. */
 export const TICK_BUDGET_MS = 40_000;
-/** Reading one unit's messages gives up after this (a unit is then `failed`, retried by the next run, never planned from a part). */
-export const READ_BUDGET_MS = 10_000;
+/**
+ * Reading one unit's messages gives up after this (a unit is then `failed`, never planned from a part). The planning is one-time background work in a worker, so
+ * the budget is generous: a project chat that is a chain of 55 handoffs and 3,000 messages needs 15 s cold, and a unit that always timed out would keep its
+ * first-sorting topics for good.
+ */
+export const READ_BUDGET_MS = 60_000;
 const TERMINAL = new Set(["done", "failed", "stopped"]);
 const isPseudoProject = (slug) => typeof slug !== "string" || slug === "" || slug.startsWith("box-");
 /** No project to place work in: not a slug, a pseudo project (a bare box folder), or a workspace root that only holds other projects. */

@@ -21,6 +21,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { READ_BUDGET_MS } from "../src/server/topics/migration.mjs";
 import { DEFAULT_SCRATCH_ROOT, activeTopics, assertScratchPath, buildCorpusWorld, copyIntoScratch, sqliteCopyIntoScratch } from "./topic-migration-report.mjs";
 
 const DAY = 24 * 3600_000;
@@ -111,7 +112,7 @@ function planSummary(store, runId) {
 async function startWorld({ args, gateDir, force = null, failModel = null, name }) {
   const budgetCopy = copyIntoScratch(join(args.state, "background-budget.json"), gateDir, `${name}-budget.json`);
   if (!budgetCopy) throw new Error("this box has no background-budget.json");
-  const w = await buildCorpusWorld({ state: args.state, db: null, readMs: 10_000, model: args.model, noModel: false, cache: join(gateDir, `${name}-cache`), apply: false, applyUndo: false, project: null, keep: args.keep, budgetState: budgetCopy, forceRefusal: force, failModel, clock: args.clock, resort: true, wrapGenerate: args.dry ? dryAnswers : undefined });
+  const w = await buildCorpusWorld({ state: args.state, db: null, readMs: READ_BUDGET_MS, model: args.model, noModel: false, cache: join(gateDir, `${name}-cache`), apply: false, applyUndo: false, project: null, keep: args.keep, budgetState: budgetCopy, forceRefusal: force, failModel, clock: args.clock, resort: true, wrapGenerate: args.dry ? dryAnswers : undefined });
   const engine = await w.makeEngine();
   return { w, engine };
 }
