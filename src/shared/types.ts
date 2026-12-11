@@ -395,7 +395,7 @@ export type Project = {
 };
 
 /** What a session row is (consolidated work, phase 1). */
-export type SessionRole = "chat" | "terminal" | "job" | "subagent" | "routineRun" | "agentConversation";
+export type SessionRole = "chat" | "terminal" | "job" | "subagent" | "routineRun" | "agentConversation" | "topicSource";
 
 /** One row of the session tree (spec §3 / §10). */
 export type SessionTreeNode = {
@@ -420,6 +420,9 @@ export type SessionTreeNode = {
   live?: boolean;
   /** True on a chat root that holds no message at all (sent only when true). */
   empty?: true;
+  /** True on the project chat's live session node (consolidated work, phase 3; sent only when true). The live work found under
+   *  `topicSource` roots of the workspace joins this chat's "Agent work · N" line. Absent on an older box. */
+  projectChat?: true;
   /** When the conversation was created (epoch ms); sent with `empty`, so the client can keep a brand-new empty chat. */
   createdAt?: number;
   /** Descendants, each node's children already in display order. Clients flatten them depth-first (pre-order)
@@ -1947,6 +1950,13 @@ export const IPC = {
   agentsDeleteConversation: "agents:delete-conversation", // ({ slug, sessionId, earlierParts }) → { deleted, failed, windowsClosed }: the whole conversation (every part of its handoff chain)
   agentsConversations: "agents:conversations", // ({ lines? }) → { conversations: AgentConversation[] }, newest first
   agentsApprovedModels: "agents:approved-models", // () → string[] ("provider/model" keys the Model select offers)
+  // ---- Topics in the project chat (consolidated work, phase 3; wire shapes in topicsWire.ts). Every channel takes a SESSION id; an older box rejects "unknown rpc channel" ----
+  topicsThread: "topics:thread", // ({ sessionId }) → TopicThread
+  topicsList: "topics:list", // ({ sessionId, include: "older" }) → { supported: true, topics } | { supported: false }
+  topicsMembership: "topics:membership", // ({ sessionId }) → TopicMembership
+  topicsMove: "topics:move", // ({ sessionId, messageId, toTopicId | null }) → TopicMoveResult
+  topicsUndoMove: "topics:undo-move", // ({ undoToken }) → { ok: true } | { ok: false, error }
+  topicsSeen: "topics:seen", // ({ sessionId, at, outcomeTopicIds? }) → { ok: true }
   // ---- Agents, Phase 3 (spec docs/superpowers/specs/2026-11-23-agents-phase3-autonomy.md) ----
   agentsAutonomyGet: "agents:autonomy-get", // () → AutonomySettings; an older box rejects "unknown rpc channel"
   agentsAutonomySet: "agents:autonomy-set", // (AgentAutonomy) → AutonomySettings; throws with a human message
@@ -3390,6 +3400,9 @@ export type OpencodeMessageInfo = {
   // True on a background child's result message (a `background-result` part,
   // OpencodeBackgroundResultPart below) — not something the model said.
   background?: true;
+  // The user message an assistant message answers (V2 timeline: the last user message before it). The topics focus derives
+  // an assistant reply's topic from this. Absent on a user message and on a message the box could not place.
+  parentID?: string;
   // Renderer-only: a user row the panel appended for a send the box has not
   // confirmed yet. Never sent by the box.
   optimistic?: true;
@@ -3446,6 +3459,9 @@ export type OpencodeBackgroundResultPart = {
   // Phase 3c: Ask/Never actions the task reported doing, or whose command matched in a completed call (absent = none).
   exceededActions?: AutonomyAction[];
 };
+
+// A topic's outcome card (consolidated work, phase 3): box-authored, carries the topic id only; the card draws from `topics:thread`.
+export type { OpencodeTopicOutcomePart } from "./topicsWire";
 
 /** A truncation as the BOX words it (canonical `view.truncation` and the live `truncation` frame carry the same). */
 export type TruncationView = { kind: "output-cap" | "context-wall" | "tool-cutoff"; label: string; hint?: string };

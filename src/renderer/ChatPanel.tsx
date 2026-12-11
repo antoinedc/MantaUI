@@ -133,6 +133,8 @@ import { OpenQuestionsByJobContext } from "./BackgroundCards";
 import { PendingApprovalContext } from "./ChatTaskCards";
 import { useTaskQuestions } from "./hooks/useTaskQuestions";
 import { PendingMessagesCard, type PendingCardItem } from "./PendingMessagesCard";
+import { useProjectTopics } from "./topics/useProjectTopics";
+import type { TopicSummary } from "../shared/topicsWire";
 import { useHandoffPanel } from "./hooks/useHandoffPanel";
 import { useAgentConversations } from "./agents/useAgentConversations";
 import {
@@ -938,6 +940,31 @@ export function ChatPanel({
     () => hideCardPendingRows(messages, new Set(cardItems.map((i) => i.id))),
     [messages, cardItems],
   );
+  // Topics in the project chat (consolidated work, phase 3). Inert — nothing drawn, nothing sent — on a box without topics and in any chat
+  // that is not a project chat. "Earlier, in …" opens that older conversation in the same read-only view as an earlier handoff part.
+  const [topicSourceView, setTopicSourceView] = useState<{ id: string; label: string } | null>(null);
+  useEffect(() => setTopicSourceView(null), [sessionId]);
+  const openTopicSource = useCallback(async (source: NonNullable<TopicSummary["source"]>): Promise<string | null> => {
+    try {
+      await window.api.opencodeMessages(source.sessionId, { limit: 1 });
+      setTopicSourceView({ id: source.sessionId, label: source.title });
+      return null;
+    } catch {
+      return "Couldn't open the earlier conversation — it may have been deleted.";
+    }
+  }, []);
+  const topics = useProjectTopics({
+    sessionId,
+    isActive,
+    messages: shownMessages ?? messages,
+    enabled: !routineRun && !agentChat && !jobOwnership,
+    scrollerElRef,
+    followingRef,
+    scrollToMessage,
+    scrollToTail,
+    openSource: openTopicSource,
+  });
+  const { replyTopicIdRef, noteSent: noteTopicSent } = topics;
   // One action in flight per row: cancel (×, ↑ edit last) and the delivery
   // change (Send now / Wait) share the busy set, so a row's controls are all
   // disabled while any of them is awaiting the box.
@@ -1680,6 +1707,9 @@ export function ChatPanel({
     // local id; a prompt carries the id it will have, so the box's own row
     // replaces it exactly.
     const rowId = plan.kind === "command" ? `local-${mintMessageId()}` : mintMessageId();
+    // the selected topic chip (consolidated work, phase 3): the message belongs to it from the moment it is sent
+    const busyTopicId = plan.kind === "command" ? null : replyTopicIdRef.current;
+    if (busyTopicId) noteTopicSent(rowId, busyTopicId);
     setLocalPending((prev) => [
       ...prev,
       { id: rowId, text, delivery, createdAt: Date.now(), attachmentCount: readyAttachments.length, sending: true },
@@ -1723,7 +1753,7 @@ export function ChatPanel({
             readyAttachments,
             resolvedMentions.length > 0 ? resolvedMentions : undefined,
             undefined,
-            { delivery, messageID: rowId },
+            { delivery, messageID: rowId, ...(busyTopicId ? { topicId: busyTopicId } : {}) },
           ));
         }
         // Accepted. The row stays (now settled) until the box's list shows the
@@ -1754,7 +1784,7 @@ export function ChatPanel({
     const run = busyChainRef.current.then(send);
     busyChainRef.current = run;
     await run;
-  }, [sessionId, tmuxSession, windowIndex, agentMentions, unsupportedAttachmentsMessage, rejectPendingQuestions, refreshInbox, setAttachments, setInput, setAgentMentions, setSendError, inputRef]);
+  }, [sessionId, tmuxSession, windowIndex, agentMentions, unsupportedAttachmentsMessage, rejectPendingQuestions, refreshInbox, setAttachments, setInput, setAgentMentions, setSendError, inputRef, replyTopicIdRef, noteTopicSent]);
 
   // A background run (v2-next B-behaviour 3). Its own path, like sendWhileBusy:
   // it never steers or touches the running turn (so NEVER a `delivery`), adds
@@ -1928,6 +1958,9 @@ export function ChatPanel({
       cmdName && commandsRef.current ? commandsRef.current.find((c) => c.name === cmdName) : null;
     const optimisticUserId =
       knownCommand && slashMatch ? `${OPTIMISTIC_COMMAND_PREFIX}${Date.now()}` : mintMessageId();
+    // the selected topic chip (consolidated work, phase 3): the message belongs to it from the moment it is sent
+    const idleTopicId = knownCommand && slashMatch ? null : replyTopicIdRef.current;
+    if (idleTopicId) noteTopicSent(optimisticUserId, idleTopicId);
     const optimisticRow = buildOptimisticUserMessage({
       id: optimisticUserId,
       sessionId,
@@ -2135,7 +2168,7 @@ export function ChatPanel({
           readyAttachments,
           resolvedMentions.length > 0 ? resolvedMentions : undefined,
           planAgent,
-          { messageID: optimisticUserId },
+          { messageID: optimisticUserId, ...(idleTopicId ? { topicId: idleTopicId } : {}) },
         ));
       }
       setAttachments([]);
@@ -2165,7 +2198,7 @@ export function ChatPanel({
     // (clear/fork/compact) are read via their ref mirror below (declared after
     // submit in this file — the established commandsRef pattern) so submit
     // always sees their current value without them re-rotating this callback.
-  }, [input, running, sessionId, cwd, modelOverride, attachments, agentMentions, tmuxSession, windowIndex, plan, autoActive, models, applyRouted, sendWhileBusy, sendBackgroundCommand, unsupportedAttachmentsMessage, canStartNew]);
+  }, [input, running, sessionId, cwd, modelOverride, attachments, agentMentions, tmuxSession, windowIndex, plan, autoActive, models, applyRouted, sendWhileBusy, sendBackgroundCommand, unsupportedAttachmentsMessage, canStartNew, replyTopicIdRef, noteTopicSent]);
 
   // Always-current ref to submit — lets the queued-message effect call the
   // latest version without adding submit to the effect's dependency array
@@ -3558,14 +3591,19 @@ export function ChatPanel({
   // Previous sessions (spec §9): the chosen older session shown read-only in THIS
   // pane. A deleted one keeps its id in the links, so say it is gone instead of
   // failing to load. Everything below is the live session, left mounted.
-  if (handoff.previousView) {
-    const pv = handoff.previousView;
+  const pvShown = handoff.previousView ?? (topicSourceView ? { ...topicSourceView, deleted: false } : null);
+  if (pvShown) {
+    const pv = pvShown;
+    const closePv = () => {
+      handoff.closePrevious();
+      setTopicSourceView(null);
+    };
     return (
       <div className="h-full w-full flex flex-col bg-bg font-sans text-prose relative">
         {pv.deleted ? (
           <>
             <DeletedSessionNotice />
-            <PreviousSessionBar label={pv.label} deleted onBack={handoff.closePrevious} />
+            <PreviousSessionBar label={pv.label} deleted onBack={closePv} />
           </>
         ) : (
           <ChatPanel
@@ -3576,7 +3614,7 @@ export function ChatPanel({
             isActive={isActive}
             projectName={projectName}
             winName={pv.label}
-            readOnlyView={{ label: pv.label, onBack: handoff.closePrevious }}
+            readOnlyView={{ label: pv.label, onBack: closePv }}
           />
         )}
       </div>
@@ -3695,6 +3733,7 @@ export function ChatPanel({
         artifactsOpen={artifactsOpen}
         // A routine run has no artifacts panel (it is mounted by the chat pane only), so no dead toggle.
         onToggleArtifacts={routineRun ? undefined : onToggleArtifacts}
+        allTopics={topics.allTopicsButton ?? undefined}
         hiddenStatusItems={hiddenStatusItems}
         pr={forge.pr}
         checks={forge.checks}
@@ -3729,7 +3768,7 @@ export function ChatPanel({
       {/* The transcript region owns its own positioning context so the
           jump-to-latest button floats at the BOTTOM OF THE TRANSCRIPT — above
           the card stack and the composer, both of which change height. */}
-      <div className="relative flex-1 min-h-0 flex flex-col">
+      <div className="relative flex-1 min-h-0 flex flex-col" onKeyDown={topics.onKeyDown}>
         <QuoteToolbar
           quote={quote}
           toolbarRef={quoteToolbarRef}
@@ -3772,6 +3811,7 @@ export function ChatPanel({
             backgroundCards={backgroundCards}
             handoffCards={handoffCardsNode}
             earlierPart={agentChat && handoff.earlier ? <EarlierPartFold earlier={handoff.earlier} onOpen={handoff.openPrevious} /> : undefined}
+            topics={topics.transcript}
             scrollerElRef={scrollerElRef}
             followingRef={followingRef}
             onFollowingChange={setFollowing}
@@ -3833,6 +3873,13 @@ export function ChatPanel({
           }}
         />
       ) : (
+      <>
+      {/* The topic chips (consolidated work, phase 3): one toggle per active topic; the selected one is the reply target. */}
+      {topics.chips && (
+        <div className="shrink-0">
+          <MeasureColumn>{topics.chips}</MeasureColumn>
+        </div>
+      )}
       <Composer
         {...composer.composerProps}
         showHandoffMode={!routineRun && !agentChat}
@@ -3853,6 +3900,7 @@ export function ChatPanel({
         abort={abort}
         running={running}
       />
+      </>
       )}
 
       {/* BET-943: "Connect GitHub" device-code modal, opened from the session

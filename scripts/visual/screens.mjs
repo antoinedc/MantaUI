@@ -111,6 +111,30 @@ async function exMockupTheme(page) {
   });
 }
 
+
+/** Topics rows (consolidated work, phase 3): the `topics` demo state, `&variant=` picks the moment of docs/screens/consolidated-work/mockup-r4.html. */
+const topicsUrl = (variant) => `/app/index.html?demo&desktop&state=topics&variant=${variant}`;
+const TOPICS_MOCKUP = "docs/screens/consolidated-work/mockup-r4.html";
+const TOPICS_SURFACES = ["manta-effort-picker-btn", "manta-model-picker-btn", "manta-session-menu-trigger"];
+/** The ⋯ of every user message is a popup trigger the row does not open (one entry per message shown). */
+const topicsSurfaces = (moreCount) => [...TOPICS_SURFACES, ...Array(moreCount).fill("manta-topic-more")];
+
+/** The mockup shows one of its three moments; follow the capture's colour scheme like the app does. */
+const topicsMockup = (moment) => async (page) => {
+  await page.evaluate(() => {
+    document.documentElement.dataset.theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  });
+  await page.locator(`#mSeg [data-m="${moment}"]`).click();
+};
+
+/** Hover the first user message of the chat, then press its ⋯ (a real pointer gesture). */
+async function topicsOpenMoveMenu(page) {
+  const row = page.locator(".manta-topic-row").filter({ has: page.locator('[data-testid="topic-move-trigger"]') }).first();
+  await row.hover();
+  await row.locator('[data-testid="topic-move-trigger"]').click();
+  await page.locator('[data-testid="topic-move-menu"]').waitFor({ state: "visible" });
+}
+
 /** Background-job card rows: the `background` demo state (six running jobs, one per card state). */
 const BACKGROUND_URL = "/app/index.html?demo&desktop&state=background";
 // Taller than the desktop default: six cards plus an open Details panel must sit in view without the
@@ -887,6 +911,131 @@ export const SCREENS = [
     mockupRegion: ".screen.on .modal",
     viewport: DESKTOP_VIEWPORT,
     surfacesClosed: ["manta-effort-picker-btn","manta-model-picker-btn","manta-session-menu-trigger"],
+  },
+
+  // ---- Topics in the project chat (docs/screens/consolidated-work, phase 3) ----
+  // Every row boots the `topics` demo state; a moment is a `variant`, a state inside a moment is reached with real gestures.
+  {
+    id: "topics-new",
+    title: "Project chat — a brand-new project (no topics yet: no chips, no All topics button)",
+    url: topicsUrl("new"),
+    ready: '[data-screen="session"]',
+    mockup: TOPICS_MOCKUP,
+    mockupActions: topicsMockup(1),
+    mockupRegion: ".conv",
+    viewport: DESKTOP_VIEWPORT,
+    surfacesClosed: TOPICS_SURFACES,
+  },
+  {
+    id: "topics-two",
+    title: "Project chat — two topics going, two plain-chat rounds, a 'This became a topic' line and a card",
+    url: topicsUrl("two"),
+    ready: '[data-screen="session"]',
+    final: '[data-testid="topic-chips"]',
+    mockup: TOPICS_MOCKUP,
+    mockupActions: topicsMockup(2),
+    mockupRegion: ".conv",
+    viewport: DESKTOP_VIEWPORT,
+    surfacesClosed: topicsSurfaces(4),
+  },
+  {
+    id: "topics-back",
+    title: "Project chat — back after a week (waiting topic first, chips, cards, Since you were here)",
+    url: topicsUrl("back"),
+    ready: '[data-screen="session"]',
+    final: '[data-testid="topic-chips"]',
+    actions: async (page) => {
+      await page.locator('[data-testid="topic-chips"]').waitFor();
+      await page.mouse.move(0, 0);
+    },
+    mockup: TOPICS_MOCKUP,
+    mockupActions: topicsMockup(3),
+    mockupRegion: ".conv",
+    viewport: DESKTOP_VIEWPORT,
+    surfacesClosed: topicsSurfaces(5),
+  },
+  {
+    id: "topics-focus",
+    title: "Project chat — one topic focused: its messages only, 'Replying in …' chip, the focus line",
+    url: topicsUrl("focus"),
+    ready: '[data-screen="session"]',
+    final: '[data-testid="topic-focus-line"]',
+    actions: async (page) => {
+      await page.locator('[data-testid="topic-chip"][data-topic-id="t_quote"]').click();
+      await page.locator('[data-testid="topic-focus-line"]').waitFor();
+      await page.mouse.move(0, 0);
+    },
+    mockup: TOPICS_MOCKUP,
+    mockupActions: async (page) => {
+      await topicsMockup(3)(page);
+      await page.locator("#chips .chip").nth(2).click();
+    },
+    mockupRegion: ".conv",
+    viewport: DESKTOP_VIEWPORT,
+    surfacesClosed: topicsSurfaces(1),
+  },
+  {
+    id: "topics-move",
+    title: "Project chat — ⋯ → Move to topic… open on a user message",
+    url: topicsUrl("move"),
+    ready: '[data-screen="session"]',
+    final: '[data-testid="topic-move-menu"]',
+    actions: topicsOpenMoveMenu,
+    mockup: TOPICS_MOCKUP,
+    mockupActions: async (page) => {
+      await topicsMockup(3)(page);
+      await page.locator('[data-act="menu"]').first().click();
+    },
+    mockupRegion: ".conv",
+    viewport: DESKTOP_VIEWPORT,
+    surfacesClosed: topicsSurfaces(3),
+  },
+  {
+    id: "topics-panel",
+    title: "Project chat — All topics open in the right slot",
+    url: topicsUrl("panel"),
+    ready: '[data-screen="session"]',
+    final: '[data-testid="all-topics-panel"]',
+    actions: async (page) => {
+      await page.locator('[data-testid="all-topics-button"]').click();
+      await page.locator('[data-testid="all-topics-panel"]').waitFor({ state: "visible" });
+      await page.mouse.move(0, 0);
+    },
+    mockup: TOPICS_MOCKUP,
+    mockupActions: async (page) => {
+      await topicsMockup(3)(page);
+      await page.locator("#hdrR button").first().click();
+    },
+    mockupRegion: "#main",
+    viewport: DESKTOP_VIEWPORT,
+    surfacesClosed: topicsSurfaces(5),
+  },
+  {
+    id: "topics-outcome",
+    title: "Project chat — outcome cards: done with links, went quiet, dropped",
+    url: topicsUrl("outcome"),
+    ready: '[data-screen="session"]',
+    final: '[data-testid="topic-outcome"]',
+    actions: async (page) => {
+      await page.locator('[data-testid="topic-outcome"]').first().waitFor();
+      await page.mouse.move(0, 0);
+    },
+    mockup: TOPICS_MOCKUP,
+    mockupActions: async (page) => {
+      await topicsMockup(3)(page);
+    },
+    mockupRegion: ".conv",
+    viewport: DESKTOP_VIEWPORT,
+    surfacesClosed: topicsSurfaces(3),
+  },
+  {
+    id: "topics-unsupported",
+    title: "Project chat — a box without topics: the phase-1 chat, nothing added",
+    url: topicsUrl("unsupported"),
+    ready: '[data-screen="session"]',
+    mockup: null,
+    viewport: DESKTOP_VIEWPORT,
+    surfacesClosed: TOPICS_SURFACES,
   },
 
   // ---- File explorer (docs/screens/explorer) -----------------------------
