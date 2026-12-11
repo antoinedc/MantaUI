@@ -1,11 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { makeLive, job, NOW, HOUR, DAY } from "./liveKit.mjs";
 import { createTopicPlanner } from "./migration.mjs";
-import { makeWorld, reply, NOW as PLAN_NOW, DAY as PLAN_DAY } from "./testKit.mjs";
+import { makeWorld, NOW as PLAN_NOW, DAY as PLAN_DAY } from "./testKit.mjs";
 import { topicIdOf } from "./unitPlan.mjs";
 import { TOPIC_TABLES } from "./store.mjs";
 import { LIVE_TABLES } from "./liveStore.mjs";
@@ -458,6 +458,3 @@ test("nothing outside the store is touched: no post, no model call, no history r
   });
 });
 
-// keep the unused import checked
-void writeFileSync;
-void reply;

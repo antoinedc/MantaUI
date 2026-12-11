@@ -17,12 +17,12 @@
 //   5  twice, crash, undo      run 1's output applied again; a kill after 5 units and the resume; the undo
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { READ_BUDGET_MS } from "../src/server/topics/migration.mjs";
-import { DEFAULT_SCRATCH_ROOT, activeTopics, assertScratchPath, buildCorpusWorld, copyIntoScratch, sqliteCopyIntoScratch } from "./topic-migration-report.mjs";
+import { DEFAULT_SCRATCH_ROOT, activeTopics, buildCorpusWorld, copyIntoScratch, sqliteCopyIntoScratch } from "./topic-migration-report.mjs";
 
 const DAY = 24 * 3600_000;
 const OUT_DEFAULT = "docs/specs/consolidated-work";
@@ -222,12 +222,11 @@ function liveMarks(r, w, marks, { expectOver }) {
   marks.check(r.handoffAfterApply === r.inputRows.handoff.hash, `box-wide: the ${r.inputRows.handoff.ids.length} hand-off topics, their membership rows and job links are unchanged`);
   marks.check(sha(store.query("SELECT * FROM project_thread ORDER BY key")) === r.inputRows.threads, `box-wide: all ${store.query("SELECT count(*) AS n FROM project_thread")[0].n} project_thread rows unchanged`);
   marks.check(w.store.path.startsWith(w.scratch), "no write outside the scratch folder: the store the run wrote is in it", w.store.path);
-  return plans;
 }
 
 // ---------- the report text ----------
 
-function describeRun(title, conditions, r, w, marks, plans) {
+function describeRun(title, conditions, r, w, marks) {
   const L = [];
   L.push(`# ${title}`, "", `Gate clock: ${new Date(w.now()).toISOString()}. Planner: ${r.report.plan.plannerVersion}. Scratch folder: ${w.scratch} (removed afterwards).`, "", "## Conditions", ...conditions.map((c) => `- ${c}`), "");
   L.push("## Counts", `- Run ${r.report.run.runId}; the run it replaced: ${r.v1.runId} (planner ${r.v1.version}); planned in ${Math.round(r.planMs / 1000)} s.`, `- Units: ${r.report.plan.totals.units}; by disposition ${JSON.stringify(r.report.plan.totals.byDisposition)}.`, `- Model calls this run: ${r.report.run.modelCalls} (${r.report.run.modelTokensIn} tokens in, ${r.report.run.modelTokensOut} out). Calls the real writer received: ${w.modelCalls.n}.`, `- Calls over a background-limit refusal: ${r.report.run.overLimit ? `${r.report.run.overLimit.total} ${JSON.stringify(r.report.run.overLimit.byReason)}` : "none"}.`, `- Waiting for the model: ${r.report.plan.totals.waiting}; planned by the per-request split: ${r.report.plan.totals.perRequestTopics}; failures: ${r.report.plan.failures.length}.`, `- Applied: ${r.applied.applied} unit(s), ${r.applied.failed} failed.`, "");
@@ -246,7 +245,6 @@ function describeRun(title, conditions, r, w, marks, plans) {
     L.push("");
   }
   L.push("## Marks", ...marks.lines.map((m) => `- ${m}`), "", `Result: ${marks.failed === 0 ? "ALL MARKS PASS" : `${marks.failed} MARK(S) FAILED`}`, "");
-  void plans;
   return L.join("\n");
 }
 
@@ -272,11 +270,11 @@ async function main() {
       const wr = await startWorld({ args, gateDir, force, name: `run${n}` });
       const r = await resort(wr);
       const marks = new Marks();
-      const plans = liveMarks(r, wr.w, marks, { expectOver: force === "level-cap" });
+      liveMarks(r, wr.w, marks, { expectOver: force === "level-cap" });
       tokens = { calls: tokens.calls + r.report.run.modelCalls, inTokens: tokens.inTokens + r.report.run.modelTokensIn, outTokens: tokens.outTokens + r.report.run.modelTokensOut };
       const conditions = [`Inputs: a fresh copy of the live topic store, request store, delegate / schedule / routine stores, prompt-origin store and background-budget.json; the live OpenCode database read-only; tmux windows.`, `Budget: the real budget module over the copy${force ? `, forced to "${force}" (weekly 5.97 % of a 5 % cap, the plan at 7 %)` : ", unmodified"}; evidence log kept in the scratch folder.`, "Answer cache: none (an empty folder); fresh calls through the box's Summary writer.", `Active = waiting + in progress + open, as the chips count them.`];
       if (want.has(n)) {
-        write(n, describeRun(label, conditions, r, wr.w, marks, plans));
+        write(n, describeRun(label, conditions, r, wr.w, marks));
         console.log(`run ${n}: ${marks.failed === 0 ? "all marks pass" : `${marks.failed} mark(s) failed`}; ${r.report.run.modelCalls} calls, ${r.report.run.modelTokensIn + r.report.run.modelTokensOut} tokens`);
         failed += marks.failed;
       }
@@ -338,16 +336,10 @@ async function runThree({ args, gateDir, write }) {
       const after = planSummary(store, r.report.run.runId);
       const gave = after.filter((p) => p.gaveUp);
       marks.check(store.retryableCount(r.report.run.runId) === 0 && gave.length === waiting.length, "after 7 days every waiting conversation became one closed topic", `${gave.length} of ${waiting.length} (${ticks} ticks)`);
-      const earlier = [];
-      for (const p of gave) {
-        const rows = store.query("SELECT t.title, t.done_at, t.done_kind FROM topic t WHERE t.id IN (SELECT id FROM topic WHERE project_slug = ? AND title LIKE 'Earlier in %') AND t.run_id = ?", p.project, r.report.run.runId);
-        earlier.push(...rows);
-      }
       marks.check(gave.every((p) => p.topics === 1 && p.kinds[0] === "earlier"), 'each is ONE "Earlier in …" topic', gave.slice(0, 3).map((p) => p.title).join("; ") + (gave.length > 3 ? " …" : ""));
       const closedTopics = store.query("SELECT count(*) AS n FROM topic WHERE title LIKE 'Earlier in %' AND done_at IS NOT NULL AND run_id = ?", r.report.run.runId)[0].n;
       marks.check(closedTopics >= gave.length, "and it is closed, with no card", `${closedTopics} closed; ${store.query("SELECT count(*) AS n FROM topic_post")[0].n} posts queued`);
       marks.check(w.modelCalls.n === 0 && afterApply.failed === 0, "still no call reached the real writer; the apply after 7 days failed nothing", `${w.modelCalls.n} calls, ${afterApply.failed} failed`);
-      void earlier;
       L.push(`## ${name}${force ? ` (budget forced to ${force})` : ""}${fail ? ` (writer: ${fail})` : ""}`, "", `Waiting units: ${waiting.length}; ticks after the clock moved 7 days: ${ticks}.`, ...marks.lines.map((m) => `- ${m}`), "");
     } finally {
       wr.w.close();
@@ -433,7 +425,6 @@ async function runFour({ run1, args, gateDir, write }) {
   engine.stop();
   store.close();
   console.log(`run 4: ${marks.failed === 0 ? "all marks pass" : `${marks.failed} mark(s) failed`}`);
-  void args; void gateDir;
   return marks.failed;
 }
 
@@ -499,6 +490,3 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     process.exit(1);
   });
 }
-// keep the helper imports that only some runs use
-void existsSync;
-void assertScratchPath;
