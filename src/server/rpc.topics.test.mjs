@@ -19,15 +19,15 @@ async function rpc(handlers, channel, args) {
 
 test("a box with no topics engine answers every topics channel as 'not supported', so the client draws the plain chat", async () => {
   const h = buildHandlers(stubRpcDeps({ oc: {} }));
-  assert.deepEqual((await rpc(h, "topics:thread", [{ sessionId: "s" }])).body, { supported: false });
-  assert.deepEqual((await rpc(h, "topics:membership", [{ sessionId: "s" }])).body, { supported: false });
+  assert.deepEqual((await rpc(h, "topics:thread", [{ sessionId: "s" }])).body.result, { supported: false });
+  assert.deepEqual((await rpc(h, "topics:membership", [{ sessionId: "s" }])).body.result, { supported: false });
 });
 
 test("the topics channels are served from the engine, over the real /rpc dispatcher", async () => {
   const live = { thread: async ({ sessionId }) => ({ supported: true, sessionId }), list: async () => ({ supported: true, topics: [] }), membership: () => ({ supported: false }), move: async () => ({ ok: true }), undoMove: () => ({ ok: true }), seen: () => ({ ok: true }) };
   const h = buildHandlers(stubRpcDeps({ oc: {}, topics: { live } }));
-  assert.deepEqual((await rpc(h, "topics:thread", [{ sessionId: "ses_1" }])).body, { supported: true, sessionId: "ses_1" });
-  assert.deepEqual((await rpc(h, "topics:seen", [{ sessionId: "ses_1", at: 1 }])).body, { ok: true });
+  assert.deepEqual((await rpc(h, "topics:thread", [{ sessionId: "ses_1" }])).body.result, { supported: true, sessionId: "ses_1" });
+  assert.deepEqual((await rpc(h, "topics:seen", [{ sessionId: "ses_1", at: 1 }])).body.result, { ok: true });
 });
 
 test("a send naming a topic that isn't in the chat is refused BEFORE anything is posted, with the contract's sentence", async () => {
