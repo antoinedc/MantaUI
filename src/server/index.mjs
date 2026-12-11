@@ -143,6 +143,7 @@ import { runDbTask as knowledgeRunDbTask } from "./dbOffload.mjs";
 import { createListPrices as createKnowledgeListPrices } from "./knowledge/pricing.mjs";
 import { createMessageReader as createKnowledgeMessageReader } from "./knowledge/search.mjs";
 import { createPromptOrigins } from "./promptOrigins.mjs";
+import { createRoutineRunPersonReader } from "./routineRunPerson.mjs";
 import { createTopicsLeadRoutes } from "./topics/leadRoutes.mjs"; // topics lead (phase 3c)
 import { createTranscriptIndex } from "./transcriptIndex.mjs";
 import { describeModel } from "../shared/modelGuide.mjs";
@@ -1554,6 +1555,11 @@ const sessionStatus = createSessionStatus({
   loadLedChats: async (slugs) => (agentsEngineRef.current ? agentsEngineRef.current.ledChatsByProject(slugs) : null),
   loadTopicRoles: async () => (topicsEngineRef.current ? topicsEngineRef.current.live.roleFacts() : null), // phase 3a; null = not built yet
   sessionEmptiness: async (ids) => (await knowledgeRunDbTask("sessionEmptiness", { ids }, { timeoutMs: 8_000 })).results,
+  // A routine run the person has written in is a regular chat: the engine's own founder test over the run's messages, read in the db worker.
+  routineRunPerson: createRoutineRunPersonReader({
+    personTest: async () => (topicsEngineRef.current ? topicsEngineRef.current.live.core.personTest() : null), // null = not built yet
+    readMessages: (ids) => knowledgeRunDbTask("topicUnitMessages", { sessionIds: ids, maxChars: 600, answerChars: 0, answersFor: 0, budgetMs: 6_000 }, { timeoutMs: 10_000 }),
+  }),
 });
 sessionStatusRef.current = sessionStatus;
 const sessionLinkAction = createSessionLinkActions({ store: sessionLinks, readSession: (sid) => oc.readSession(sid), sessionStatus });

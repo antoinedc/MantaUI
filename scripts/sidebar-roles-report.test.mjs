@@ -151,3 +151,47 @@ test("with a topic store, the chats the applied plan turned into topic history a
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+import { readPersonRuns } from "./sidebar-roles-report.mjs";
+import { createFixtureDb, sqliteAvailable } from "../src/server/fixtures/opencodeV2DbFixture.mjs";
+
+test("buildReport: a routine run the person wrote in is a chat row; one with only the routine's own prompt still leaves the sidebar", () => {
+  const windows = [w("p", 0, "typed", "ses_typed"), w("p", 1, "own", "ses_own"), w("p", 2, "typed by meta", "ses_meta")];
+  const sessions = { ses_typed: { directory: "/w", empty: false }, ses_own: { directory: "/w", empty: false }, ses_meta: { directory: "/w", empty: false, routineId: "rt" } };
+  const base = { windows, sessions, jobs: [], routineSessions: new Set(["ses_typed", "ses_own"]), isAgentHome: none, now: NOW };
+  assert.deepEqual(buildReport(base).workspaces[0].left, { routineRun: 3 }, "without the fact every routine run leaves");
+  const r = buildReport({ ...base, personRuns: new Set(["ses_typed", "ses_meta"]) });
+  assert.equal(r.workspaces[0].after, 2);
+  assert.deepEqual(r.workspaces[0].left, { routineRun: 1 });
+});
+
+test("readPersonRuns: the founder test over copies of the origin store and the messages in the database", { skip: !(await sqliteAvailable()) }, async () => {
+  const T = 10_000;
+  const fx = await createFixtureDb({
+    sessions: [{ id: "ses_talked", timeCreated: T }, { id: "ses_quiet", timeCreated: T }, { id: "ses_cmd", timeCreated: T }],
+    messages: [
+      { id: "msg_a1", sessionId: "ses_talked", timeCreated: T + 1, data: { role: "user", text: "Ethernal signup funnel by channel" } },
+      { id: "msg_a2", sessionId: "ses_talked", timeCreated: T + 2, data: { role: "user", text: "now split by country" } },
+      { id: "msg_b1", sessionId: "ses_quiet", timeCreated: T + 1, data: { role: "user", text: "Ethernal signup funnel by channel" } },
+      { id: "msg_c1", sessionId: "ses_cmd", timeCreated: T + 1, data: { role: "user", text: "expanded template" } },
+    ],
+  });
+  const dir = mkdtempSync(join(tmpdir(), "roles-report-"));
+  try {
+    const originsPath = join(dir, "state.sqlite");
+    const db = new DatabaseSync(originsPath);
+    db.exec("CREATE TABLE prompt_origin (message_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, origin TEXT NOT NULL, at INTEGER NOT NULL, source_ref TEXT)");
+    const ins = db.prepare("INSERT INTO prompt_origin (message_id, session_id, origin, at) VALUES (?, ?, ?, ?)");
+    ins.run("msg_a1", "ses_talked", "routine", T + 1);
+    ins.run("msg_a2", "ses_talked", "user", T + 2);
+    ins.run("msg_b1", "ses_quiet", "routine", T + 1);
+    ins.run("msg_c1", "ses_cmd", "unknown", T + 1);
+    db.close();
+    const typed = await readPersonRuns({ dbPath: fx.dbPath, ids: ["ses_talked", "ses_quiet", "ses_cmd"], originsCopy: originsPath, commands: { msg_c1: { name: "review", at: T } }, scheduleJobs: [] });
+    assert.deepEqual([...typed].sort(), ["ses_cmd", "ses_talked"]);
+    assert.deepEqual([...(await readPersonRuns({ dbPath: fx.dbPath, ids: [], originsCopy: originsPath }))], []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    fx.close();
+  }
+});

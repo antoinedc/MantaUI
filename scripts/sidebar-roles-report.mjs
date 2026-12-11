@@ -7,6 +7,9 @@
 // folder and removed again); the OpenCode database opened read-only (`resolveDbPath`, `PRAGMA query_only`, one primary-key read and
 // one `LIMIT 1` per window); the agents' folders (a directory listing and the first lines of each agent.md, to tell the lead).
 //
+// A routine run in which the person typed a message of their own is a regular chat, not a routine run (the box's founder test over the recorded
+// prompt origins, `routineRunPerson.mjs`): the origin store, the slash-command record and the schedule are read from COPIES, the messages from the database.
+//
 // Each window's role is decided by the SAME pure rules the box uses (`sessionRole`, src/shared/sessionRail.mjs) and the rows the
 // sidebar draws by the same predicates the desktop uses (`isRootRole`, `isHiddenEmptyChat`). Printed per workspace: rows before (every
 // window is a row today) → after (chat and terminal rows only, an old empty chat gone), what left and why, and the live work that
@@ -35,6 +38,8 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { TASKS } from "../src/server/dbTasks.mjs";
+import { createRoutineRunPersonReader } from "../src/server/routineRunPerson.mjs";
+import { createBackgroundClassifier, scheduledTexts } from "../src/server/topics/background.mjs";
 import { EMPTY_CHAT_GRACE_MS, isAgentHomeDir, isHiddenEmptyChat, isRootRole, sessionRole } from "../src/shared/sessionRail.mjs";
 
 const TERMINAL_JOB = new Set(["done", "failed", "stopped"]);
@@ -54,9 +59,10 @@ export function parseTmuxWindows(text) {
 
 /**
  * The pure core: windows + facts → the report. `facts.sessions[sid]` = { parentID, directory, createdAt, empty, routineId }; `jobs` = every delegate
- * record; `routineSessions` = session ids routine runs name; `isAgentHome(directory)`; `now`.
+ * record; `routineSessions` = session ids routine runs name; `personRuns` = the routine-run sessions that hold a message the person typed (a
+ * regular chat, not a routine run); `isAgentHome(directory)`; `now`.
  */
-export function buildReport({ windows: allWindows, sessions, jobs, routineSessions, isAgentHome, now, hiddenWorkspace = "manta-agents", projectOfDirectory = () => null, homeConversations = null, topicSources = null }) {
+export function buildReport({ windows: allWindows, sessions, jobs, routineSessions, personRuns = new Set(), isAgentHome, now, hiddenWorkspace = "manta-agents", projectOfDirectory = () => null, homeConversations = null, topicSources = null }) {
   const windows = allWindows.filter((w) => w.workspace !== hiddenWorkspace);
   const hiddenWindows = allWindows.filter((w) => w.workspace === hiddenWorkspace);
   const jobByChild = new Map();
@@ -74,7 +80,7 @@ export function buildReport({ windows: allWindows, sessions, jobs, routineSessio
       sessionId: w.sessionId,
       jobRecord: !!w.sessionId && jobChildren.has(w.sessionId),
       parentID: s?.parentID ?? null,
-      routineRun: !!w.sessionId && (routineSessions.has(w.sessionId) || !!s?.routineId),
+      routineRun: !!w.sessionId && (routineSessions.has(w.sessionId) || !!s?.routineId) && !personRuns.has(w.sessionId),
       agentHome: !!s?.directory && isAgentHome(s.directory),
       topicSource: !!w.sessionId && !!topicSources?.has(w.sessionId),
     });
@@ -235,21 +241,51 @@ export function agentHomeRoots(stateDir) {
   return { roots, leads };
 }
 
-function readSessionFacts(dbPath, ids) {
+/** Run `fn` on a database opened read-only (a query-only handle), and close it. */
+function withReadOnlyDb(dbPath, fn) {
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
     db.exec("PRAGMA query_only = 1");
-    return TASKS.topicSessionFacts(db, { ids }).sessions; // the one reader of a session's role facts, the box's own
+    return fn(db);
   } finally {
     db.close();
   }
 }
 
+const readSessionFacts = (dbPath, ids) => withReadOnlyDb(dbPath, (db) => TASKS.topicSessionFacts(db, { ids }).sessions); // the one reader of a session's role facts, the box's own
+
+/** A sqlite file and its WAL side files, copied into `tmp` (a copy never has the live file's open handles); returns the copy's path, or null when there is no such file. */
+function copySqlite(path, tmp) {
+  if (!existsSync(path)) return null;
+  const copy = join(tmp, path.split("/").pop());
+  for (const suffix of ["", "-wal", "-shm"]) if (existsSync(path + suffix)) copyFileSync(path + suffix, copy + suffix);
+  return copy;
+}
+
+/**
+ * The routine-run sessions (of `ids`) in which the person typed a message: the box's own founder test (`routineRunPerson.mjs` over
+ * `createBackgroundClassifier`), fed from copies of the prompt-origin store, the slash-command record and the schedule, and the messages of the database.
+ */
+export async function readPersonRuns({ dbPath, ids, originsCopy, commands, scheduleJobs }) {
+  if (ids.length === 0) return new Set();
+  const origins = originsCopy ? new DatabaseSync(originsCopy) : null;
+  try {
+    const originStmt = origins?.prepare("SELECT origin, session_id AS sessionID FROM prompt_origin WHERE message_id = ?");
+    const coverageStart = origins?.prepare("SELECT MIN(at) AS first FROM prompt_origin").get()?.first ?? null;
+    const classify = createBackgroundClassifier({ originOf: (id) => originStmt?.get(id) ?? null, commandOf: (id) => commands?.[id] ?? null, coverageStart, scheduled: scheduledTexts(scheduleJobs ?? []) });
+    const reader = createRoutineRunPersonReader({
+      personTest: async () => classify,
+      readMessages: async (list) => withReadOnlyDb(dbPath, (db) => TASKS.topicUnitMessages(db, { sessionIds: list, maxChars: 600, answerChars: 0, answersFor: 0, budgetMs: 20_000 })),
+    });
+    return await reader(ids);
+  } finally {
+    origins?.close();
+  }
+}
+
 /** Top-level sessions in each agent's home folder, counted: the lead's (still listed in the sidebar) and each specialist's (profiles only). */
 function countHomeConversations(dbPath, homes) {
-  const db = new DatabaseSync(dbPath, { readOnly: true });
-  try {
-    db.exec("PRAGMA query_only = 1");
+  return withReadOnlyDb(dbPath, (db) => {
     const rows = db.prepare("SELECT directory, metadata, agent FROM session_v2 WHERE parent_id IS NULL AND directory LIKE ?").all("%/home");
     const out = { lead: 0, specialists: {} };
     for (const r of rows) {
@@ -270,25 +306,19 @@ function countHomeConversations(dbPath, homes) {
       }
     }
     return out;
-  } finally {
-    db.close();
-  }
+  });
 }
 
 /** The chats an applied plan turned into topic history, and the project chats, from a topic store (read-only; the same rule as the box: roles minus each project chat's own lineage). */
 export function readTopicRoles(storePath) {
-  const db = new DatabaseSync(storePath, { readOnly: true });
-  try {
-    db.exec("PRAGMA query_only = 1");
+  return withReadOnlyDb(storePath, (db) => {
     const threads = db.prepare("SELECT key, project_slug, live_session_id FROM project_thread").all();
     const lineage = new Set(threads.flatMap((t) => [t.key, t.live_session_id]));
     const projects = new Set(threads.map((t) => t.project_slug));
     const hasRoles = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='topic_role'").get();
     const roles = hasRoles ? db.prepare("SELECT session_id, project_slug FROM topic_role").all() : [];
     return { topicSources: new Set(roles.filter((r) => projects.has(r.project_slug) && !lineage.has(r.session_id)).map((r) => r.session_id)), projectChats: threads.map((t) => ({ project: t.project_slug, key: t.key, live: t.live_session_id })) };
-  } finally {
-    db.close();
-  }
+  });
 }
 
 /** The registered project (slug) a directory belongs to, by the longest registered path that contains it (the project registry, read-only). */
@@ -322,7 +352,16 @@ async function main() {
     const registry = readJsonCopy(join(stateDir, "knowledge", "projects.json"), tmp);
     const topicStore = arg("--topics");
     const roles = topicStore ? readTopicRoles(topicStore) : null;
-    const report = buildReport({ windows, sessions, jobs, routineSessions, isAgentHome: (d) => isAgentHomeDir(d, homes), now, projectOfDirectory: projectLookup(registry), homeConversations: countHomeConversations(dbPath, homes), topicSources: roles?.topicSources ?? null });
+    // the routine runs among the windows, and which of them the person has written in
+    const runIds = windows.map((w) => w.sessionId).filter((sid) => sid && (routineSessions.has(sid) || sessions[sid]?.routineId));
+    const personRuns = await readPersonRuns({
+      dbPath,
+      ids: [...new Set(runIds)],
+      originsCopy: copySqlite(join(stateDir, "knowledge", "state.sqlite"), tmp),
+      commands: readJsonCopy(join(stateDir, "command-origins.json"), tmp),
+      scheduleJobs: readJsonCopy(join(stateDir, "schedule.json"), tmp)?.jobs,
+    });
+    const report = buildReport({ windows, sessions, jobs, routineSessions, personRuns, isAgentHome: (d) => isAgentHomeDir(d, homes), now, projectOfDirectory: projectLookup(registry), homeConversations: countHomeConversations(dbPath, homes), topicSources: roles?.topicSources ?? null });
     if (roles) report.topics = { projectChats: roles.projectChats, leavingTheSidebar: roles.topicSources.size };
     console.log(argv.includes("--json") ? JSON.stringify(report, null, 2) : formatReport(report));
   } finally {
