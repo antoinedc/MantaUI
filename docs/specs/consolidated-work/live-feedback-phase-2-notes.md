@@ -38,6 +38,8 @@ Brief: `live-feedback-phase-2-dev-brief.md` (on branch `write-dev-briefs-for-liv
 - **Per-box cap:** the planner's per-run caps (80 calls, 500 k in, 100 k out) count across retries (each waiting stub keeps what it spent), plus the 100-calls-a-day
   ledger. The one-off goes over the plan-quota refusals only (`level-cap`, `window-busy`, `projected-high`); it still stops on `off`, `exhausted`, `usd-cap`,
   `unavailable` and on a pay-per-token key.
+- **The read budget for the planning is 60 s (was 10 s)** and its worker timeout 75 s. The first gate found a project chat that is a chain of 55 handoffs and 3,096
+  founder messages: it needs 15 s cold, always timed out at 10 s, and so kept nine rough request-titled topics for good. Planning is one-time background work in a worker.
 - **The gate tooling** reads copies and writes only into a scratch folder. Fidelity choices: a folder the path lookup answers with a workspace root (a container) takes the
   answer the box recorded in its first sorting (the live registry also knows a checkout by its git remote); the gate runs the box's floor sweep after the apply (it renames a
   hand-off topic that still has a placeholder title); its "before" numbers are the store as copied (the quiet-close sweep of the quick fix is not run, so a topic that
@@ -57,3 +59,40 @@ existing table changes (a test pins both). The release before this one opens the
 See the brief's "After merge" list. One addition: `topics:migration` now carries `plan.totals.waiting`, `plan.totals.perRequestTopics`, `plan.waiting[]` and
 `run.overLimit` (the count of model calls that went ahead over a limit refusal). The sweep logs one line per run: `[topics] re-sort: N model call(s) went ahead over a
 background-limit refusal (level-cap: N)`.
+
+## Gate results (code at 03a77ef7; outputs in `live-feedback-phase-2-gate-1..5.txt`)
+
+Run on copies of the live stores at 11 Dec 12:0x–12:5x UTC, the Summary model `anthropic/claude-haiku-4-5`, no answer cache.
+
+| Run | Result |
+|---|---|
+| 1. live, limit hit (level-cap forced to the 09:31 state) | 39 calls, 187,831 tokens (162,068 in, 25,763 out), all 39 over a level-cap refusal and all booked on the budget copy; 0 waiting, 0 per-request topics, 0 failed. Leasebot **1**, Envie **12**, cantina 0, every other project 0, ronda **10 ✗**, mantaui **11 ✗** |
+| 2. live, budget as it is now | 40 calls, 192,145 tokens; Leasebot **2**, Envie **17**, cantina 0, others 0, ronda **9 ✗**, mantaui **10 ✗**. The live budget is at level-cap today too (the week's share was used up by agent trials), so these calls also went over a refusal |
+| 3. AI unavailable (no writer, throwing, invalid answer, caps 0, background off, dollar cap 0) | every condition: 19 conversations waiting, 0 planned from requests, 0 calls reached the writer, the old rows of every waiting conversation byte-identical, and after the clock moved 7 days each became one closed "Earlier in …" topic. All marks pass |
+| 4. touched (chip-send, move, Manta Done, a box job link, a quiet close) | the four touched topics kept with their messages, the quiet-closed one replaced, replaced ids redirect. Two marks FAIL, see below |
+| 5. twice, crash after 5 units, undo | second pass 0 calls and 0 rows; the resume ends equal to the uninterrupted re-sort; the undo restores every table's row count and content hash. All marks pass |
+
+**Out-of-band numbers (the brief wants them explained from the source messages):**
+
+- **mantaui 11 / 10 (band 3–8).** Not explained by the source messages alone. Five conversations had founder messages inside the 3-day window, and the model split them into 10–11
+  topics that are each a distinct subject (agent-setup determinism, per-conversation tool scoping, the topics redesign, token optimisation, the architect proposal run, YouTube search,
+  Fleet counts, the disk audit, research upgrades, the Manta help section, the autonomous implementation job). A free one-topic-per-conversation answer gives 4. So the band is reachable
+  only with coarser sorting by the model; the lever is the prompt (`ANSWER_VERSION` + a new run of about 190 k tokens). I did not tune it to the marks.
+- **ronda 10 / 9 (band 3–6).** Four of the active topics are hand-off topics the box made itself in the last hours (live rows, never touched by the re-sort; the brief counted two). Three
+  conversations have founder messages in the window, so even one topic each gives 3 + 4 = 7 (a free run shows 7). The band cannot be met whatever the model does.
+- **Leasebot / mantaui "9 messages" premise.** The Stripe chat had 16 founder messages at gate time (the brief counted 9; the founder kept writing, last at 10:38 UTC today), and
+  "Simplifying agent interaction…" has 11 (the brief 9). Both are over the whole-conversation limit of 10, so the model sorts them (Stripe into 3 topics, Simplifying into 2). The marks "one
+  topic titled by the conversation" are therefore checked as "AI-sorted" for them; "Ronda pricing model strategy" (9) and "Manta help section" (6) are still whole.
+- **Envie 17 in run 2** is the top of the band: 4 of its 17 are live hand-off topics (2 with running work, 2 titled "Untitled task" that the floor cannot rename yet).
+- Placeholder titles: the box's own hand-off topics show "Untitled task" (and one title with a commit hash) in Envie and ronda. They are live rows the re-sort never touches (decision of
+  the brief); the quick fix's floor renames them once the job has a real title. The gate marks only the titles the re-sort made.
+
+**Run 4's two failing marks are a too-strict mark, not a bug.** The mark wanted the box-made job link (and the replaced quiet-closed topic's id) to lead to a topic of the NEW run. With real
+answers the old topic's first message was left as plain chat by the model, so no new topic holds it, and the link went to the topic nearest before it in time, which is one of the
+kept (touched) topics ("Evaluate typesafe.ai API…"): a topic that exists, not the replaced one. The mark now accepts a new-run topic or a kept one. I could not re-run run 4 on run 1's real
+plan without spending run 1's tokens again; `live-feedback-phase-2-gate-4-dry.txt` is the corrected run 4 on a free one-topic-per-window plan (`--dry-model`): all marks pass.
+
+**AI tokens.** The final two runs: 79 calls, 379,976 tokens (328,792 in, 51,184 out). Earlier runs that had to be redone, because the gate found two defects (a read budget that a
+3,000-message chat exceeded; a gate lookup that left one conversation unplaced) and I changed the prompt once: about 130 k + 85 k (killed) + 130 k + about 60 k (killed) in gate runs and
+about 55 k in 13 real calls of a prompt experiment, so roughly 840 k in all, against the brief's ≤ 600 k for two dev runs and one owner run. At this box's 5.7 M tokens per 1 % of the
+week that is about 0.15 % of a week. Plan quota, no money.

@@ -413,12 +413,18 @@ async function runFour({ run1, args, gateDir, write }) {
   marks.check(!engine.live.topic(quietT.id), "the quiet-closed topic was replaced (a quiet close is the box's, not a deliberate act)", quietT.title);
   const jt = engine.live.jobTopic("job_gate_box_link");
   const v2run = store.latestRun({ finishedOnly: true })?.runId;
-  const target = jt ? store.query("SELECT title, run_id FROM topic WHERE id = ?", jt)[0] : null;
-  marks.check(!!target && target.run_id === v2run, "the job link the box made points to a topic of the new run, not to the replaced one", target ? `to "${target.title}"` : "no topic");
+  // a link goes to the topic that holds its message: a topic of the new run, or a kept (touched) one; when no topic holds the message (the new plan left it as plain
+  // chat) to the topic nearest before it in time, which may be a kept one too
+  const keptIds = new Set([chipT, moveFrom, moveTo, doneT].map((t) => t.id));
+  const homeOf = (id) => {
+    const row = id ? store.query("SELECT title, run_id FROM topic WHERE id = ?", id)[0] : null;
+    return row && (row.run_id === v2run || keptIds.has(id)) ? `"${row.title}" (${keptIds.has(id) ? "a kept topic" : "a topic of the new run"})` : null;
+  };
+  marks.check(!!homeOf(jt), "the job link the box made points to a topic of the new run or a kept one, not to the replaced one", homeOf(jt) ?? "no such topic");
   const replaced = store.query("SELECT count(*) AS n FROM topic_replaced")[0].n;
   marks.check(replaced > 0, "replaced topic ids redirect", `${replaced} id(s) recorded`);
   const redirected = engine.live.follow(quietT.id);
-  marks.check(!!engine.live.topic(redirected) && store.query("SELECT run_id FROM topic WHERE id = ?", redirected)[0]?.run_id === v2run, "the replaced quiet-closed topic's id leads to a topic of the new run", `→ "${engine.live.topic(redirected)?.title}"${redirected === quietT.id ? " (the new run's topic has the same id)" : ""}`);
+  marks.check(!!homeOf(redirected), "the replaced quiet-closed topic's id leads to a topic of the new run or a kept one", `→ ${homeOf(redirected) ?? "no such topic"}${redirected === quietT.id ? " (the new run's topic has the same id)" : ""}`);
   const stillRough = store.query("SELECT count(*) AS n FROM topic WHERE created_by = 'migration' AND title_source = 'request'")[0].n;
   marks.note(`the kept topics keep the titles they had (${stillRough} of them from a request record, from the first sorting); the new topics have none`);
   marks.note(moveNote);
