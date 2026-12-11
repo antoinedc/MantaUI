@@ -39,6 +39,9 @@ export async function createLeadHarness({ oc, token }) {
   };
   const requests = [];
 
+  // contract §7a: a topic that is not in the bound chat's project is refused, whoever asks
+  const NOT_HERE = { ok: false, error: "That topic isn't in this chat." };
+  const hasTopic = (sid, topicId) => topics.rows.has(topicId) || (world.active.get(sid) ?? DEFAULT_ACTIVE).some((t) => t.id === topicId);
   const engine = {
     projectChatOf: async (sid) => (world.projectChats.has(sid) ? { slug: "envie-1", liveSessionId: sid } : null),
     topicOfMessage: async (_sid, id) => topics.placed.get(id) ?? null,
@@ -50,9 +53,9 @@ export async function createLeadHarness({ oc, token }) {
         for (const id of [a.messageId, ...(a.messageIds ?? [])]) topics.placed.set(id, "t_new");
         return { ok: true, topicId: "t_new" };
       },
-      suggest: async (a) => (topics.suggests.push(a), { ok: true }),
-      done: async (a) => (topics.dones.push(a), topics.workRunning ? { ok: false, error: "Dev's task is still running" } : { ok: true }),
-      title: async (a) => (topics.titles.push(a), { ok: true }),
+      suggest: async (a) => (topics.suggests.push(a), hasTopic(a.sessionId, a.topicId) ? { ok: true } : NOT_HERE),
+      done: async (a) => (topics.dones.push(a), !hasTopic(a.sessionId, a.topicId) ? NOT_HERE : topics.workRunning ? { ok: false, error: "Dev's task is still running" } : { ok: true }),
+      title: async (a) => (topics.titles.push(a), hasTopic(a.sessionId, a.topicId) ? { ok: true } : NOT_HERE),
       turnContext: async ({ sessionId, messageId }) => ({
         ok: true,
         current: topics.placed.has(messageId) ? topics.rows.get(topics.placed.get(messageId)) : null,
