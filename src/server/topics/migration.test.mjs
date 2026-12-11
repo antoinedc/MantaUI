@@ -868,3 +868,106 @@ test("a registered folder that holds other registered projects is a workspace ro
     plain.done();
   }
 });
+
+// ---- version 2 rules: the active rule, the saved answers, the box-wide one-off ----
+
+test("a sorted topic is active only with a reason now: a message of the person within 3 days, running work, or something waiting; finished work does not hold it open", async () => {
+  // twelve messages in the topic under test, then the time of the last one is moved: the model's topics are all open (no conclusion)
+  const mk = (ageOfLastDays, extra = {}) => makeWorld({
+    projects: PROJECTS,
+    sessions: [sess("ses_a", ENVIE, { title: "Envie lead" }), sess("ses_j", ENVIE)],
+    messages: Array.from({ length: 12 }, (_, i) => user("ses_a", `m${i + 1}`, T(ageOfLastDays) - (11 - i) * 60_000, `message ${i + 1} about the topic`)),
+    writer: async () => rawReply([{ title: "The topic", messageIds: Array.from({ length: 12 }, (_, i) => `m${i + 1}`), whereItStood: "stood", conclusionOrNull: null }]),
+    ...extra,
+  });
+  const topicOf = async (w) => w.unit((await w.run()).run.runId, "ses_a").topics[0];
+  let w = await mk(2);
+  try {
+    const t = await topicOf(w);
+    assert.deepEqual([t.status, t.doneKind], ["open", null], "the founder's message was 2 days ago: active");
+  } finally {
+    w.done();
+  }
+  // 4 days ago, with work that ended yesterday: the work does not hold it open
+  w = await mk(4, {
+    requests: [request("r1", "ses_a", "m3", { title: "work", createdAt: T(4), childSessions: ["ses_j"] })],
+    jobs: [{ id: "j", title: "work", childSessionID: "ses_j", parentSessionID: "ses_a", status: "done", createdAt: T(4) + 1000, finishedAt: T(1) }],
+  });
+  try {
+    const t = await topicOf(w);
+    assert.equal(t.work.length, 1);
+    assert.deepEqual([t.status, t.doneKind], ["done", "quiet"], "finished work yesterday does not keep a topic nobody has written in for 4 days");
+    assert.equal(t.doneAt, T(4) + 3 * DAY, "closed three days after the person's last message");
+  } finally {
+    w.done();
+  }
+  // running work, or a question waiting, still holds it
+  w = await mk(4, {
+    requests: [request("r1", "ses_a", "m3", { title: "work", createdAt: T(4), childSessions: ["ses_j"] })],
+    jobs: [{ id: "j", title: "work", childSessionID: "ses_j", parentSessionID: "ses_a", status: "running", createdAt: T(4) + 1000 }],
+  });
+  try {
+    assert.equal((await topicOf(w)).status, "inProgress");
+  } finally {
+    w.done();
+  }
+  // a failed task: it waits until the person has seen the topic or two days have passed (the status rule of the quick fix), and no longer
+  for (const [endedDaysAgo, want] of [[1, "waiting"], [3, "done"]]) {
+    w = await mk(5, {
+      requests: [request("r1", "ses_a", "m3", { title: "work", createdAt: T(5), childSessions: ["ses_j"] })],
+      jobs: [{ id: "j", title: "work", childSessionID: "ses_j", parentSessionID: "ses_a", status: "failed", createdAt: T(5) + 1000, finishedAt: T(endedDaysAgo) }],
+    });
+    try {
+      assert.equal((await topicOf(w)).status, want, `failed ${endedDaysAgo} day(s) ago`);
+    } finally {
+      w.done();
+    }
+  }
+});
+
+test("saved answers survive a change of planner version: the cache key is the answer's own version, so a later rule change asks for nothing again", async () => {
+  const w = await modelWorld();
+  try {
+    const first = await w.run();
+    assert.equal(w.calls.writer, 1);
+    // the saved plan was made by another planner version, and nothing it read has been looked at again: only its answer can be re-used
+    w.store.write(({ run }) => run("UPDATE topic_migration SET version = 1 WHERE run_id = ?", first.run.runId));
+    w.clock.now += 25 * 3600_000;
+    const second = await w.run();
+    assert.notEqual(second.run.runId, first.run.runId);
+    assert.equal(w.calls.writer, 1, "no new call");
+    assert.deepEqual(w.unit(second.run.runId, "ses_a").topics.map((t) => t.title), ["Login work", "Pricing work"]);
+    assert.equal(second.run.modelCalls, 0);
+  } finally {
+    w.done();
+  }
+});
+
+test("a restart (a new planner over the same store) and a second pass make no model call", async () => {
+  const w = await modelWorld();
+  try {
+    await w.run();
+    assert.equal(w.calls.writer, 1);
+    const again = createTopicPlanner(w.deps);
+    w.clock.now += 25 * 3600_000;
+    const r = await again.runToCompletion();
+    assert.equal(r.finished, true);
+    assert.equal(w.calls.writer, 1);
+  } finally {
+    w.done();
+  }
+});
+
+test("no source builds topics from request groups: a conversation the model can't answer has no topic, whatever the requests say", async () => {
+  const w = await modelWorld({
+    writer: async () => { throw new Error("down"); },
+    requests: [request("r1", "ses_a", "m1", { title: "Fix login", commits: ["c"] }), request("r2", "ses_a", "m5", { title: "Pricing" })],
+  });
+  try {
+    const report = await w.run();
+    assert.deepEqual([report.plan.totals.topics, report.plan.totals.perRequestTopics, report.plan.totals.waiting], [0, 0, 1]);
+    assert.equal(JSON.stringify(w.store.unitsOfRun(report.run.runId)).includes("Fix login"), false, "no request title in any plan");
+  } finally {
+    w.done();
+  }
+});

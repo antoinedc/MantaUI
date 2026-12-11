@@ -3,15 +3,24 @@
 // box's own data and prints its report. Read-only on everything live:
 //
 //   node scripts/topic-migration-report.mjs [--no-model | --model <provider/model>] [--cache <dir>] [--apply-undo] [--project <slug>] [--state ~/.manta] [--db <opencode.db>] [--keep]
+//     [--budget-state <background-budget.json>] [--force-refusal <reason>] [--fail-model <no-writer|throw|invalid|cost-cap>] [--clock <ISO>] [--resort]
 //
 // Inputs, none written: `tmux list-windows -a`; COPIES (taken into a scratch folder) of the delegate, routines, schedule and handoff stores, of the
 // project registry, of the request store and of the prompt-origin store (SQLite files are copied with `VACUUM INTO` from a read-only connection); the
 // OpenCode database opened read-only. The topic store is a SCRATCH one inside that folder, never `~/.manta/topics`: every path this script writes goes
 // through `assertScratchPath`, which refuses anything outside the scratch folder.
 //
-//   --no-model        deterministic plan only (no writer is consulted)
-//   --model p/m       the writer for the one-time model pass (the cost caps of the planner apply; the founder's background-work setting is NOT consulted).
+//   --no-model        no writer: every conversation that needs the model WAITS (there is no rougher plan to fall back to)
+//   --model p/m       the writer for the model pass. It is built by the SAME function the box uses (`createTopicModel`, src/server/topics/wiring.mjs), over
+//                     the box's own budget module, so the background-work setting IS consulted (and a re-sort goes over its plan-quota refusals, as on the box).
 //                     `--model summary` takes the box's own Summary model (read from its configuration, nothing written)
+//   --budget-state f  a COPY of background-budget.json: the real budget module runs over it in the scratch folder, its evidence log redirected there
+//   --force-refusal r the budget copy is set so that `check` answers r (level-cap, off, exhausted, usd-cap, window-busy, projected-high, unavailable);
+//                     level-cap is the state the box logged at 09:31 UTC on 11 Dec: weekly 5.97 % of a 5 % cap, the plan at 7 %
+//   --fail-model m    the writer fails: no-writer, throw, invalid (an answer that is not JSON) or cost-cap (the planner's caps set to zero)
+//   --clock <ISO>     the planner's, the budget's and the engine's clock (default: now)
+//   --resort          copy the live topic store into the scratch folder, run the planner on it (a store whose applied run is older than the planner re-sorts:
+//                     a verified copy is made first), apply the re-sort the way the box does, and print per project the active topics before and after
 //   --cache <dir>     keep and reuse the model's answers there, one file per conversation content: a second run with the same cache makes no call
 //   --apply-undo      after planning, apply the run to the scratch store, print the row counts, undo it, print them again
 //   --apply           after planning, apply the run to the scratch store the way the box does on update (stage 3a: no model call, nothing posted) and print,
@@ -102,26 +111,109 @@ export function fileAnswerCache(dir, stateDir) {
   };
 }
 
+export const FORCE_REFUSALS = Object.freeze(["level-cap", "off", "exhausted", "usd-cap", "window-busy", "projected-high", "unavailable"]);
+export const FAIL_MODELS = Object.freeze(["no-writer", "throw", "invalid", "cost-cap"]);
+const WEEK_MS = 7 * 24 * 3600_000;
+const SESSION_MS = 5 * 3600_000;
+
 function parseArgs(argv) {
-  const a = { readMs: 10_000, model: null, noModel: false, cache: null, applyUndo: false, apply: false, project: null, keep: false, state: join(homedir(), ".manta"), db: null };
+  const a = { readMs: 10_000, model: null, noModel: false, cache: null, applyUndo: false, apply: false, project: null, keep: false, state: join(homedir(), ".manta"), db: null, budgetState: null, forceRefusal: null, failModel: null, clock: null, resort: false };
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
     if (k === "--no-model") a.noModel = true;
     else if (k === "--apply-undo") a.applyUndo = true;
     else if (k === "--apply") a.apply = true;
+    else if (k === "--resort") a.resort = true;
     else if (k === "--keep") a.keep = true;
     else if (["--model", "--cache", "--project", "--state", "--db"].includes(k)) a[k.slice(2)] = argv[++i];
+    else if (k === "--budget-state") a.budgetState = argv[++i];
+    else if (k === "--force-refusal") a.forceRefusal = argv[++i];
+    else if (k === "--fail-model") a.failModel = argv[++i];
+    else if (k === "--clock") a.clock = argv[++i];
     else if (k === "--read-ms") a.readMs = Number(argv[++i]);
     else throw new Error(`unknown argument ${k}`);
   }
+  return validateArgs(a);
+}
+
+export function validateArgs(a) {
   if (a.model && a.noModel) throw new Error("--model and --no-model together make no sense");
   if (a.apply && a.applyUndo) throw new Error("--apply and --apply-undo together make no sense (one leaves the rows, the other takes them back)");
+  if (a.forceRefusal && !FORCE_REFUSALS.includes(a.forceRefusal)) throw new Error(`--force-refusal wants one of ${FORCE_REFUSALS.join(", ")}`);
+  if (a.failModel && !FAIL_MODELS.includes(a.failModel)) throw new Error(`--fail-model wants one of ${FAIL_MODELS.join(", ")}`);
+  if (a.forceRefusal && !a.budgetState) throw new Error("--force-refusal needs --budget-state (the copy of the budget it is applied to)");
+  if (a.clock && !Number.isFinite(Date.parse(a.clock))) throw new Error("--clock wants an ISO date");
+  if ((a.budgetState || a.failModel) && !a.model) throw new Error("--budget-state and --fail-model need --model (they are about the writer)");
   return a;
 }
 
-async function main() {
-  const args = parseArgs(process.argv.slice(2));
-  const [sidebar, { TASKS }, { createTopicStore }, { createTopicPlanner }, { containerSlugs }, { readRequestFacts }, { createPromptOrigins }, { resolveDbPath }, { createOriginStore }] = await Promise.all([
+/**
+ * The box's background budget, as a module over a COPY of its state file (the real `createBackgroundBudget`; the copy and its evidence log live in the
+ * scratch folder). The box's plan readings are not on disk, so the usage snapshot is rebuilt from the copy's own windows (the plan's last reported
+ * percentage and reset). `forceRefusal` sets the copy so that `check` answers that reason.
+ * @returns {{ budget: ReturnType<typeof import("../src/server/backgroundBudget.mjs").createBackgroundBudget>, evidence: object[], savedTo: string }}
+ */
+export async function buildBudgetCopy({ stateFile, scratch, configFile, forceRefusal = null, now }) {
+  const { createBackgroundBudget } = await import("../src/server/backgroundBudget.mjs");
+  const { adapterForProviderID } = await import("../src/server/usage.mjs");
+  const stored = JSON.parse(readFileSync(stateFile, "utf8"));
+  const savedTo = assertScratchPath(join(scratch, "background-budget.json"), scratch);
+  const evidence = [];
+  const cfg = JSON.parse(readFileSync(configFile, "utf8"))?.backgroundWork ?? {};
+  const config = { level: cfg.level ?? "normal", dailyCapUsd: cfg.dailyCapUsd ?? 5, runWhenBusy: cfg.runWhenBusy === true };
+  const windows = {};
+  for (const [key, w] of Object.entries(stored.windows ?? {})) {
+    if (!key.startsWith("claude:")) continue;
+    const kind = key.slice("claude:".length);
+    windows[kind] = { kind, pct: w.lastTick?.pct ?? 0, resetsAt: w.resetsAt, spanMs: kind === "weekly" ? WEEK_MS : SESSION_MS, active: true };
+  }
+  if (!windows.weekly) windows.weekly = { kind: "weekly", pct: 10, resetsAt: now + 3 * 24 * 3600_000, spanMs: WEEK_MS, active: true };
+  const state = JSON.parse(JSON.stringify(stored));
+  state.windows ??= {};
+  let exhausted = false;
+  let payg = false;
+  let breaks = false;
+  const wk = () => (state.windows["claude:weekly"] ??= { resetsAt: windows.weekly.resetsAt, windowStart: windows.weekly.resetsAt - WEEK_MS, bgPct: 0, batchPct: 0, bgTokensSinceTick: 0, batchTokensSinceTick: 0, bgNotInLedgerSinceTick: 0, lastTick: { at: now, pct: windows.weekly.pct }, tokensPerPct: null, hit100At: null, seenAt: now });
+  if (forceRefusal === "level-cap") {
+    // the state the box logged at 09:31 UTC on 11 Dec: weekly 5.97 % of a 5 % cap, the plan at 7 %
+    Object.assign(wk(), { bgPct: 5.97, batchPct: 0, bgTokensSinceTick: 0, batchTokensSinceTick: 0 });
+    windows.weekly.pct = 7;
+  } else if (forceRefusal === "off") config.level = "off";
+  else if (forceRefusal === "exhausted") exhausted = true;
+  else if (forceRefusal === "usd-cap") { payg = true; config.dailyCapUsd = 0; }
+  else if (forceRefusal === "window-busy") { config.runWhenBusy = false; if (windows.session) windows.session.pct = 95; else windows.session = { kind: "session", pct: 95, resetsAt: now + 3600_000, spanMs: SESSION_MS, active: true }; }
+  else if (forceRefusal === "projected-high") { config.runWhenBusy = false; windows.weekly.pct = 96; windows.weekly.resetsAt = now + 12 * 3600_000; wk().resetsAt = windows.weekly.resetsAt; }
+  else if (forceRefusal === "unavailable") breaks = true;
+  const snapshot = { provider: "claude", kind: "subscription", exhausted, windows: Object.values(windows) };
+  const budget = createBackgroundBudget({
+    store: { load: async () => JSON.parse(JSON.stringify(state)), save: async (data) => void writeFileSync(savedTo, JSON.stringify(data)) },
+    log: { append: (row) => void evidence.push(row) },
+    configGet: async () => { if (breaks) throw new Error("the configuration can't be read"); return { backgroundWork: config }; },
+    listSnapshots: () => [snapshot],
+    adapterForProviderID: (providerID) => (payg ? null : adapterForProviderID(providerID)),
+    resolveDefaultModel: async () => null,
+    userAway: () => true,
+    now: () => now,
+  });
+  return { budget, evidence, savedTo };
+}
+
+/** The writer's failure modes (`--fail-model`), over the same model object the box builds. */
+function failing(model, mode, caps) {
+  if (mode === "no-writer") return { ...model, resolveWriter: async () => null };
+  if (mode === "throw") return { ...model, generate: async () => { throw new Error("the model failed (forced)"); } };
+  if (mode === "invalid") return { ...model, generate: async () => "this is not JSON" };
+  if (mode === "cost-cap") return { ...model, caps: { ...(caps ?? {}), callsPerRun: 0, callsPerDay: 0, inputTokensPerRun: 0, outputTokensPerRun: 0 } };
+  return model;
+}
+
+/**
+ * Everything the planner and the live engine read, copied into a scratch folder, and a planner built over it with the box's own model wiring.
+ * @param {object} args  parsed CLI arguments (see the header)
+ * @returns {Promise<object>} the world: `{ scratch, store, planner, makeEngine, modelCalls, evidence, budget, summary, now, clock, close }`
+ */
+export async function buildCorpusWorld(args) {
+  const [sidebar, { TASKS }, { createTopicStore }, { createTopicPlanner }, { containerSlugs }, { readRequestFacts }, { createPromptOrigins }, { resolveDbPath }, { createOriginStore }, { createTopicModel }] = await Promise.all([
     import("./sidebar-roles-report.mjs"),
     import("../src/server/dbTasks.mjs"),
     import("../src/server/topics/store.mjs"),
@@ -131,6 +223,7 @@ async function main() {
     import("../src/server/promptOrigins.mjs"),
     import("../src/server/opencodeDb.mjs"),
     import("../src/server/commandOrigins.mjs"),
+    import("../src/server/topics/wiring.mjs"),
   ]);
   const dbPath = args.db ?? resolveDbPath();
   if (!dbPath || !existsSync(dbPath) || statSync(dbPath).size === 0) throw new Error(`no readable OpenCode database at ${dbPath}`);
@@ -138,6 +231,8 @@ async function main() {
   mkdirSync(root, { recursive: true });
   const scratch = mkdtempSync(join(root, "topic-migration-"));
   const here = (name) => assertScratchPath(join(scratch, name), scratch, args.state);
+  const clock = { now: args.clock ? Date.parse(args.clock) : Date.now() };
+  const now = () => clock.now;
   try {
     const state = args.state;
     const jobs = readJson(copyIntoScratch(join(state, "delegate-jobs.json"), scratch, "delegate-jobs.json"))?.jobs ?? [];
@@ -157,10 +252,13 @@ async function main() {
     const { chainOf, successorOf } = chainFunctions(handoffs?.links);
     const db = new DatabaseSync(dbPath, { readOnly: true });
     db.exec("PRAGMA query_only = 1");
-    const store = createTopicStore({ path: here(join("topics", "state.sqlite")) });
-    const markdown = [];
-    let model;
+    // the scratch topic store: empty, or (--resort) a copy of the live one
+    const storePath = args.resort ? sqliteCopyIntoScratch(join(state, "topics", "state.sqlite"), scratch, join("topics", "state.sqlite")) : here(join("topics", "state.sqlite"));
+    if (!storePath) throw new Error("--resort needs the box's topic store (~/.manta/topics/state.sqlite): none found");
+    const store = createTopicStore({ path: storePath, now });
     const modelCalls = { n: 0 };
+    let model;
+    let budgetCopy = null;
     if (args.model) {
       let spec = args.model;
       if (spec === "summary") {
@@ -174,18 +272,30 @@ async function main() {
       const modelID = rest.join("/");
       if (!providerID || !modelID) throw new Error("--model wants provider/model");
       const oc = await import("../src/server/opencode.mjs");
-      model = { resolveWriter: async () => ({ providerID, modelID }), generate: (a) => (modelCalls.n++, oc.generateTextStrict(a)), budget: null };
+      if (args.budgetState) {
+        const configFile = join(state, "config.json");
+        budgetCopy = await buildBudgetCopy({ stateFile: args.budgetState, scratch, configFile, forceRefusal: args.forceRefusal, now: now() });
+      }
+      // the box's own model wiring: the same function builds it in wiring.mjs
+      model = createTopicModel({
+        summaryModel: { resolveCheapWriter: async () => ({ providerID, modelID }) },
+        oc: { generateTextStrict: (a) => (modelCalls.n++, oc.generateTextStrict(a)) },
+        budget: budgetCopy?.budget ?? null,
+      });
+      if (args.failModel) model = failing(model, args.failModel, model.caps);
     }
     const answerCache = args.cache ? fileAnswerCache(resolve(args.cache), state) : undefined;
+    const markdown = [];
     const planner = createTopicPlanner({
       store,
+      now,
       log: (...a) => console.error("[planner]", ...a),
       delayMs: 0,
       windows: async () => windows,
       jobs: async () => jobs,
       routineRuns: async () => routines?.runs ?? [],
       scheduleJobs: async () => schedule,
-      requestFacts: async () => (requestsCopy ? readRequestFacts({ path: requestsCopy }) : { requests: [] }),
+      requestFacts: async () => (requestsCopy ? readRequestFacts({ path: requestsCopy, now: now() }) : { requests: [] }),
       sessionFacts: async (a) => TASKS.topicSessionFacts(db, a),
       messages: async (ids) => TASKS.topicUnitMessages(db, { sessionIds: ids, maxChars: 600, answerChars: 240, answersFor: 400, budgetMs: args.readMs }),
       chainOf,
@@ -199,13 +309,90 @@ async function main() {
       live: () => ({ running: new Set(), asks: new Map() }),
       model,
       answerCache,
+      backup: (a) => engineRef.current?.backup(a) ?? Promise.resolve({ ok: false, reason: "no engine" }),
       writeReport: (md) => void markdown.push(md),
     });
+    const engineRef = { current: null };
+    /** The live engine over the same copies (what the box applies with): no model call, nothing posted. */
+    const makeEngine = async () => {
+      const { createTopicsLive } = await import("../src/server/topics/engine.mjs");
+      const counters = { posts: 0 };
+      const engine = createTopicsLive({
+        store,
+        now,
+        log: (...a) => console.error("[apply]", ...a),
+        handoff: { chainOf, successorOf },
+        loadJobs: async () => jobs,
+        loadScheduleJobs: async () => schedule,
+        liveFacts: () => ({ running: new Set(), asks: new Map() }),
+        history: async (a) => TASKS.topicHistory(db, a),
+        messagesOf: async (sid) => TASKS.topicUnitMessages(db, { sessionIds: [sid], maxChars: 200, answerChars: 0, answersFor: 0, budgetMs: args.readMs }),
+        originOf: (id) => origins.getRecord(id),
+        commandOf: (id) => commandOrigins.get(id),
+        coverageStart: () => origins.userSessions().since,
+        postSynthetic: async () => { counters.posts++; throw new Error("the report never posts"); },
+      });
+      engineRef.current = engine;
+      return Object.assign(engine, { counters });
+    };
+    return {
+      scratch, store, planner, makeEngine, modelCalls, db, clock, now, markdown,
+      get evidence() { return budgetCopy?.evidence ?? []; },
+      budgetSavedTo: budgetCopy?.savedTo ?? null,
+      lastMarkdown: () => markdown.at(-1) ?? "",
+      close() {
+        planner.stop();
+        engineRef.current?.stop?.();
+        try { store.close(); } catch { /* already closed */ }
+        try { db.close(); } catch { /* already closed */ }
+        if (!args.keep) rmSync(scratch, { recursive: true, force: true });
+      },
+    };
+  } catch (e) {
+    if (!args.keep) rmSync(scratch, { recursive: true, force: true });
+    throw e;
+  }
+}
+
+/** The active topics (waiting, in progress, open) of every project chat, each with why it is active; and what the engine counts as closed. Read from the store the engine reads. */
+export async function activeTopics(engine) {
+  const out = {};
+  for (const thread of engine.live.threads()) {
+    const { list, facts } = await engine.core.summaries(thread);
+    const newest = new Map([...facts.stats].map(([id, s]) => [id, s.newest]));
+    const iso = (t) => (Number.isFinite(t) && t > 0 ? new Date(t).toISOString().slice(0, 16).replace("T", " ") : "—");
+    const active = list.filter((t) => !t.older && ["waiting", "inProgress", "open"].includes(t.status));
+    out[thread.project] = {
+      total: list.length,
+      active: active.map((t) => ({
+        id: t.id,
+        title: t.title,
+        status: t.status,
+        why: t.status === "waiting" ? `waiting: ${t.waiting?.text ?? ""}` : t.status === "inProgress" ? `running: ${t.work.filter((w) => ["running", "paused", "queued"].includes(w.state)).map((w) => w.title).join("; ") || "a turn"}` : `founder message at ${iso(newest.get(t.id))}`,
+      })),
+      done: list.filter((t) => t.status === "done" && !t.older).length,
+      older: list.filter((t) => t.older).length,
+    };
+  }
+  return out;
+}
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  const w = await buildCorpusWorld(args);
+  const { store, planner, modelCalls } = w;
+  try {
     const t0 = Date.now();
+    let engine = null;
+    let before = null;
+    if (args.resort) {
+      engine = await w.makeEngine();
+      before = await activeTopics(engine);
+    }
     const result = await planner.runToCompletion();
     if (!result.finished) throw new Error(`the plan did not finish: ${JSON.stringify(result)}`);
     const report = result.report;
-    let md = markdown.at(-1) ?? "";
+    let md = w.lastMarkdown();
     if (args.project) md = onlyProject(md, args.project);
     console.log(md);
     const planHash = createHash("sha256").update(JSON.stringify(report.plan)).digest("hex").slice(0, 16);
@@ -217,32 +404,22 @@ async function main() {
       topics: report.plan.totals.topics,
       projectChats: report.plan.totals.projectChats,
       failures: report.plan.failures.length,
+      waiting: report.plan.totals.waiting,
+      perRequestTopics: report.plan.totals.perRequestTopics,
       modelCallsThisRun: report.run.modelCalls,
       modelTokensInThisRun: report.run.modelTokensIn,
       modelTokensOutThisRun: report.run.modelTokensOut,
       modelCallsBehindPlans: report.plan.totals.modelCallsBehindPlans,
-      fallbacks: report.plan.fallbacks.length,
+      overLimit: report.run.overLimit,
       durationMs: Date.now() - t0,
       planHash,
     };
-    if (args.apply) {
-      const { createTopicsLive } = await import("../src/server/topics/engine.mjs");
+    if (args.apply || args.resort) {
+      engine ??= await w.makeEngine();
       const callsBefore = modelCalls.n;
-      let posts = 0;
-      const engine = createTopicsLive({
-        store,
-        log: (...a) => console.error("[apply]", ...a),
-        handoff: { chainOf, successorOf },
-        loadJobs: async () => jobs,
-        loadScheduleJobs: async () => schedule,
-        liveFacts: () => ({ running: new Set(), asks: new Map() }),
-        history: async (a) => TASKS.topicHistory(db, a),
-        messagesOf: async (sid) => TASKS.topicUnitMessages(db, { sessionIds: [sid], maxChars: 200, answerChars: 0, answersFor: 0, budgetMs: args.readMs }),
-        originOf: (id) => origins.getRecord(id),
-        postSynthetic: async () => { posts++; throw new Error("the report never posts"); },
-      });
       const applied = await engine.applyLatest();
-      console.log(`\nApplied run ${applied.runId} to the scratch store: ${applied.applied} unit(s), ${applied.failed} failed; model calls during the apply: ${modelCalls.n - callsBefore}; posts attempted: ${posts}`);
+      console.log(`\nApplied run ${applied.runId} to the scratch store: ${applied.applied} unit(s), ${applied.failed} failed; model calls during the apply: ${modelCalls.n - callsBefore}; posts attempted: ${engine.counters.posts}`);
+      const after = await activeTopics(engine);
       const lines = [];
       const byStatus = {};
       for (const thread of engine.live.threads()) {
@@ -250,30 +427,28 @@ async function main() {
         const counts = list.reduce((o, t) => ((o[t.older ? "older" : t.status] = (o[t.older ? "older" : t.status] ?? 0) + 1), o), {});
         for (const [k, n] of Object.entries(counts)) byStatus[k] = (byStatus[k] ?? 0) + n;
         const unit = store.unitsOfRun(report.run.runId).find((u) => u.unitKey === `thread:${thread.project}`);
-        lines.push(`  ${thread.project.padEnd(24)} project chat ${thread.key}${thread.liveSessionId !== thread.key ? ` (live ${thread.liveSessionId})` : ""} "${unit?.plan?.chosen?.title ?? ""}" — ${list.length} topic(s): ${Object.entries(counts).map(([k, n]) => `${n} ${k}`).join(", ") || "none"}`);
+        lines.push(`  ${thread.project.padEnd(24)} project chat ${thread.key}${thread.liveSessionId !== thread.key ? ` (live ${thread.liveSessionId})` : ""} "${unit?.plan?.chosen?.title ?? ""}" — ${list.length} topic(s): ${Object.entries(counts).map(([k, n]) => `${n} ${k}`).join(", ") || "none"}${before ? `; active ${before[thread.project]?.active.length ?? 0} → ${after[thread.project]?.active.length ?? 0}` : ""}`);
       }
       console.log(`Project chats and topics:\n${lines.join("\n") || "  (none)"}\nTopics by status over the whole box: ${JSON.stringify(byStatus)}`);
       const roles = engine.roleFacts();
       console.log(`Conversations that leave the sidebar (topicSource): ${roles.topicSources.size}; project chats: ${roles.projectChats.size}`);
-      summary.apply = { runId: applied.runId, units: applied.applied, failed: applied.failed, modelCallsDuringApply: modelCalls.n - callsBefore, projectChats: engine.live.threads().length, topicsByStatus: byStatus, topicSources: roles.topicSources.size };
+      summary.apply = { runId: applied.runId, units: applied.applied, failed: applied.failed, modelCallsDuringApply: modelCalls.n - callsBefore, projectChats: engine.live.threads().length, topicsByStatus: byStatus, topicSources: roles.topicSources.size, activeBefore: before ? Object.fromEntries(Object.entries(before).map(([k, v]) => [k, v.active.length])) : null, activeAfter: Object.fromEntries(Object.entries(after).map(([k, v]) => [k, v.active.length])) };
       engine.stop();
     }
     if (args.applyUndo) {
-      const before = store.rowCounts();
+      const counts = store.rowCounts();
       const applied = store.applyRun(report.run.runId);
       const afterApply = store.rowCounts();
       const undone = store.undoRun(report.run.runId);
       const afterUndo = store.rowCounts();
-      const same = JSON.stringify(strip(before)) === JSON.stringify(strip(afterUndo));
-      console.log(`\nApply and undo on the scratch store (run ${report.run.runId}):\n  before:      ${JSON.stringify(strip(before))}\n  after apply: ${JSON.stringify(strip(afterApply))} (${applied.applied} unit(s) applied, ${applied.failed.length} failed)\n  after undo:  ${JSON.stringify(strip(afterUndo))}\n  ${same ? "OK: the counts after undo equal the counts before apply" : "MISMATCH: undo left rows behind"} (undone: ${undone.undone})`);
+      const same = JSON.stringify(strip(counts)) === JSON.stringify(strip(afterUndo));
+      console.log(`\nApply and undo on the scratch store (run ${report.run.runId}):\n  before:      ${JSON.stringify(strip(counts))}\n  after apply: ${JSON.stringify(strip(afterApply))} (${applied.applied} unit(s) applied, ${applied.failed.length} failed)\n  after undo:  ${JSON.stringify(strip(afterUndo))}\n  ${same ? "OK: the counts after undo equal the counts before apply" : "MISMATCH: undo left rows behind"} (undone: ${undone.undone})`);
       summary.applyUndo = { applied: applied.applied, failed: applied.failed.length, rowsAfterApply: strip(afterApply), countsRestored: same };
     }
     console.log(`\n${JSON.stringify(summary)}`);
-    if (args.keep) console.log(`scratch folder kept: ${scratch}`);
-    store.close();
-    db.close();
+    if (args.keep) console.log(`scratch folder kept: ${w.scratch}`);
   } finally {
-    if (!args.keep) rmSync(scratch, { recursive: true, force: true });
+    w.close();
   }
 }
 

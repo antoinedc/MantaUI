@@ -234,6 +234,19 @@ export function createTopicStore({ path = statePath("topics", "state.sqlite"), n
         ),
       );
     },
+    /** The newest run other than `runId` that was applied (or begun to be) and not undone, started before it: the run a re-sort replaces. */
+    previousAppliedRun(runId) {
+      const at = get("SELECT started_at, rowid AS rid FROM topic_migration WHERE run_id = ?", runId);
+      if (!at) return null;
+      return runRow(
+        get(
+          `SELECT * FROM topic_migration m WHERE m.run_id <> ? AND m.mode <> 'undone' AND (m.started_at < ? OR (m.started_at = ? AND m.rowid < ?))
+             AND (m.mode = 'apply' OR EXISTS (SELECT 1 FROM topic_migration_unit u WHERE u.run_id = m.run_id AND u.state IN ('applied','replaced')))
+           ORDER BY m.started_at DESC, m.rowid DESC LIMIT 1`,
+          runId, at.started_at, at.started_at, at.rid,
+        ),
+      );
+    },
     finishRun(runId, report, finishedAt = now()) {
       requireRun(runId);
       run("UPDATE topic_migration SET finished_at = ?, report = ? WHERE run_id = ?", finishedAt, JSON.stringify(report ?? null), runId);
@@ -267,9 +280,9 @@ export function createTopicStore({ path = statePath("topics", "state.sqlite"), n
       const rows = state ? all("SELECT * FROM topic_migration_unit WHERE run_id = ? AND state = ? ORDER BY rowid", runId, state) : all("SELECT * FROM topic_migration_unit WHERE run_id = ? ORDER BY rowid", runId);
       return rows.map((r) => ({ unitKey: r.unit_key, state: r.state, plan: parse(r.plan), inputHash: r.input_hash, error: r.error }));
     },
-    /** Units of a run that must be tried again: waiting for the model, or a read that failed (no plan saved). */
+    /** Units of a run that are waiting for the model's answer. */
     retryableCount(runId) {
-      return Number(get("SELECT count(*) AS n FROM topic_migration_unit WHERE run_id = ? AND (state = 'waiting' OR (state = 'failed' AND plan IS NULL))", runId).n);
+      return Number(get("SELECT count(*) AS n FROM topic_migration_unit WHERE run_id = ? AND state = 'waiting'", runId).n);
     },
     /** The newest saved plan of this unit from any OTHER run (the one a re-run reuses when nothing it read has changed). */
     previousUnit(unitKey, { exceptRunId } = {}) {

@@ -1,4 +1,4 @@
-// resort.mjs — the one-time re-sort of a box that applied an older planner's run (consolidated work, live feedback phase 2). The planner (migration.mjs)
+// resort.mjs — the one-time re-sort of a box that applied an older planner's run (consolidated work, the live-feedback re-sort). The planner (migration.mjs)
 // makes the new run; this file makes a verified copy of the topic store before anything is written, and then applies the run onto the live store:
 // topic by topic, in one transaction per conversation, replacing only the topics nobody has touched.
 //
@@ -71,6 +71,32 @@ export function createResort({ store, live, now = Date.now }) {
 
   // ---------- one conversation ----------
 
+  /** What is derived from a unit's plan: the job links, the notes, and which of the conversation's sessions leave the sidebar (the same facts `apply.mjs` derives for a first apply). */
+  function derive(h, j, { runId, plan, topics, at }) {
+    for (const t of topics) {
+      for (const w of t.work ?? []) {
+        if (!w.jobId || h.get("SELECT 1 AS x FROM topic_job WHERE job_id = ?", w.jobId)) continue;
+        j("was", "topic_job", { key: { job_id: w.jobId }, prior: null });
+        h.run("INSERT INTO topic_job (job_id, topic_id, at) VALUES (?,?,?)", w.jobId, t.id, w.endedAt ?? t.startedAt ?? at);
+      }
+      const asked = t.outcome?.asked ? String(t.outcome.asked).replace(/\s+/g, " ").trim().slice(0, 240) : null;
+      const where = t.conclusion || t.whereItStood ? String(t.conclusion || t.whereItStood).replace(/\s+/g, " ").trim().slice(0, 600) : null;
+      if (!h.get("SELECT 1 AS x FROM topic_note WHERE topic_id = ?", t.id)) {
+        j("was", "topic_note", { key: { topic_id: t.id }, prior: null });
+        h.run("INSERT INTO topic_note (topic_id, asked, where_it_stood) VALUES (?,?,?)", t.id, asked, where);
+      }
+    }
+    const thread = plan.project ? h.get("SELECT key FROM project_thread WHERE project_slug = ?", plan.project) : null;
+    if (thread && plan.disposition === "sorted" && topics.length > 0 && (plan.projects?.length ?? 1) <= 1 && plan.root !== thread.key) {
+      for (const sid of plan.sessions ?? []) {
+        const prior = h.get("SELECT * FROM topic_role WHERE session_id = ?", sid);
+        j("was", "topic_role", { key: { session_id: sid }, prior: prior ? { ...prior } : null });
+        h.run("INSERT INTO topic_role (session_id, project_slug, run_id) VALUES (?,?,?) ON CONFLICT(session_id) DO UPDATE SET project_slug=excluded.project_slug, run_id=excluded.run_id", sid, plan.project, runId);
+      }
+    }
+  }
+
+
   /** Is this topic one the founder or Manta did something to after the first apply? (decision 2) */
   function touched(h, topic, planned, firstApplyAt) {
     if (topic.title !== planned.title || (topic.title_source ?? "migration") !== (planned.titleSource ?? "migration")) return "renamed";
@@ -106,6 +132,7 @@ export function createResort({ store, live, now = Date.now }) {
 
     // the new run's topics, without what the kept ones hold; a topic's id is recomputed from its remaining first message
     const adjusted = [];
+    const idMap = new Map(); // the new plan's topic id -> the id it got after the kept topics' messages were taken out
     let dropped = 0;
     const idOfMessage = new Map(); // key(session, message) -> the new topic holding it
     for (const t of plan.topics ?? []) {
@@ -115,6 +142,7 @@ export function createResort({ store, live, now = Date.now }) {
         if (sameWhole) continue;
         const id = keptIds.has(t.id) ? topicIdOf(t.project, plan.root, `${t.firstMessageId}:whole`) : t.id;
         adjusted.push({ ...t, id });
+        idMap.set(t.id, id);
         continue;
       }
       const members = (t.members ?? []).filter((m) => !taken.has(key(m.sessionId, m.messageId)) && !heldByKeptWhole(m) && !heldElsewhere(m));
@@ -125,6 +153,7 @@ export function createResort({ store, live, now = Date.now }) {
       const first = members[0];
       const id = first.messageId === t.firstMessageId ? t.id : topicIdOf(t.project, plan.root, first.messageId);
       adjusted.push({ ...t, id, members, firstMessageId: first.messageId, startedAt: first.at ?? t.startedAt, humanMessages: members.length, lastMessageAt: members.at(-1).at ?? t.lastMessageAt });
+      idMap.set(t.id, id);
       for (const m of members) idOfMessage.set(key(m.sessionId, m.messageId), id);
     }
     const wholeId = adjusted.find((t) => t.kind === "whole")?.id ?? null;
@@ -153,8 +182,17 @@ export function createResort({ store, live, now = Date.now }) {
     for (const o of [...doomedRows]) if (!target.get(o.id)) { keptIds.add(o.id); doomedRows.splice(doomedRows.indexOf(o), 1); }
 
     // links the box made move to the topic holding the message they came from
+    // The new plan already says where each piece of work belongs (the planner's rule: the request that names its message, else the message before it
+    // started). A new topic that lost its messages to a kept one hands its work to the topic that now holds the message the work came from.
     const jobTopic = new Map();
-    for (const t of adjusted) for (const w of t.work ?? []) if (w.jobId && !jobTopic.has(w.jobId)) jobTopic.set(w.jobId, t.id);
+    for (const t of plan.topics ?? []) {
+      for (const w of t.work ?? []) {
+        if (!w.jobId || jobTopic.has(w.jobId)) continue;
+        const kept = w.messageId ? h.get("SELECT topic_id FROM topic_message WHERE message_id = ? AND topic_id <> ''", w.messageId)?.topic_id : null;
+        const to = idMap.get(t.id) ?? (kept && keptIds.has(kept) ? kept : null);
+        if (to) jobTopic.set(w.jobId, to);
+      }
+    }
     const move = (tbl, keyCol, r, to) => {
       j("was", tbl, { key: { [keyCol]: r[keyCol] }, prior: { ...r } });
       h.run(`UPDATE ${tbl} SET topic_id = ? WHERE ${keyCol} = ?`, to, r[keyCol]);
@@ -191,23 +229,7 @@ export function createResort({ store, live, now = Date.now }) {
       if (to && to !== o.id) h.run("INSERT INTO topic_replaced (old_id, new_id, run_id, at) VALUES (?,?,?,?) ON CONFLICT(old_id) DO UPDATE SET new_id=excluded.new_id, run_id=excluded.run_id, at=excluded.at", o.id, to, runId, at);
     }
 
-    // what is derived from the plan: job links, notes, which of the conversation's sessions leave the sidebar
-    for (const t of adjusted) {
-      for (const w of t.work ?? []) {
-        if (!w.jobId || h.get("SELECT 1 AS x FROM topic_job WHERE job_id = ?", w.jobId)) continue;
-        j("was", "topic_job", { key: { job_id: w.jobId }, prior: null });
-        h.run("INSERT INTO topic_job (job_id, topic_id, at) VALUES (?,?,?)", w.jobId, t.id, w.endedAt ?? t.startedAt ?? at);
-      }
-      h.run("INSERT INTO topic_note (topic_id, asked, where_it_stood) VALUES (?,?,?) ON CONFLICT(topic_id) DO NOTHING", t.id, t.outcome?.asked ? String(t.outcome.asked).replace(/\s+/g, " ").trim().slice(0, 240) : null, (t.conclusion || t.whereItStood) ? String(t.conclusion || t.whereItStood).replace(/\s+/g, " ").trim().slice(0, 600) : null);
-    }
-    const thread = plan.project ? h.get("SELECT key FROM project_thread WHERE project_slug = ?", plan.project) : null;
-    if (thread && plan.disposition === "sorted" && adjusted.length > 0 && (plan.projects?.length ?? 1) <= 1 && plan.root !== thread.key) {
-      for (const sid of plan.sessions ?? []) {
-        const prior = h.get("SELECT * FROM topic_role WHERE session_id = ?", sid);
-        j("was", "topic_role", { key: { session_id: sid }, prior: prior ? { ...prior } : null });
-        h.run("INSERT INTO topic_role (session_id, project_slug, run_id) VALUES (?,?,?) ON CONFLICT(session_id) DO UPDATE SET project_slug=excluded.project_slug, run_id=excluded.run_id", sid, plan.project, runId);
-      }
-    }
+    derive(h, j, { runId, plan, topics: adjusted, at });
     return { replaced: doomedRows.length, kept: keptIds.size, dropped, plan: { ...plan, topics: adjusted } };
   }
 
@@ -234,7 +256,10 @@ export function createResort({ store, live, now = Date.now }) {
             res = replaceUnit(h, { runId: run.runId, unitKey: u.unitKey, plan: u.plan, fromRunId: from.runId, fromPlan: old.plan, firstApplyAt, at });
             journalWriter(h, run.runId, u.unitKey)("unit", "topic_migration_unit", { run_id: from.runId, unit_key: u.unitKey, state: "applied" });
             h.run("UPDATE topic_migration_unit SET state = 'replaced' WHERE run_id = ? AND unit_key = ?", from.runId, u.unitKey);
-          } else applyUnitRows(h, run.runId, u.plan, at);
+          } else {
+            applyUnitRows(h, run.runId, u.plan, at);
+            derive(h, journalWriter(h, run.runId, u.unitKey), { runId: run.runId, plan: u.plan, topics: u.plan?.topics ?? [], at });
+          }
           h.run("UPDATE topic_migration_unit SET state = 'applied', error = NULL, plan = ? WHERE run_id = ? AND unit_key = ?", JSON.stringify(res.plan), run.runId, u.unitKey);
           return res;
         });

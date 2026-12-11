@@ -466,10 +466,10 @@ export function createTopicPlanner(d) {
 
   // ---------- conversations that are waiting ----------
 
-  const retryTried = new Map(); // unit key -> when a unit that could not be read was last tried (those carry no plan to keep it in)
-  /** A unit of a finished run that must be tried again: waiting for the model (its plan stub says since when), or one that could not be read at all. */
-  const retryable = (u) => u.state === "waiting" || (u.state === "failed" && u.plan === null);
-  const lastTried = (u) => u.plan?.waiting?.lastTryAt ?? retryTried.get(u.unitKey) ?? 0;
+  /** A unit of a finished run that must be tried again: one waiting for the model (its plan stub says since when and how often it was tried). */
+  const retryable = (u) => u.state === "waiting";
+  const attempted = new Map(); // unit key -> when it was last tried in this process (a try that threw or could not read leaves nothing in the plan)
+  const lastTried = (u) => Math.max(u.plan?.waiting?.lastTryAt ?? 0, attempted.get(u.unitKey) ?? 0);
 
   /**
    * One tick's work on a finished run that still has units waiting: the one tried longest ago, at most every `WAITING_RETRY_MS`, inside the same run's
@@ -484,8 +484,12 @@ export function createTopicPlanner(d) {
     if (!ctx || ctx.runId !== runRow.runId || now() - ctx.now > 10 * 60_000) ctx = await gather(runRow.runId);
     const c = ctx;
     const u = c.units.find((x) => x.key === due.unitKey);
-    retryTried.set(due.unitKey, now());
-    if (!u || u.stage !== 0) return { skipped: "waiting" }; // the conversation is gone: its old rows stay as they are
+    if (!u || u.stage !== 0) {
+      // the conversation is gone or is not a chat any more: its old rows stay as they are, and it is not asked about again
+      d.store.savePlanUnit({ runId: runRow.runId, unitKey: due.unitKey, state: "failed", plan: null, inputHash: null, error: "the conversation is no longer there" });
+      return { skipped: "waiting" };
+    }
+    attempted.set(due.unitKey, now());
     let r;
     try {
       r = await planChat(u, c, { runId: runRow.runId, pass: newPass(runRow.runId) }, due.plan);
@@ -494,8 +498,8 @@ export function createTopicPlanner(d) {
       return { skipped: "waiting" };
     }
     if (r.state === "stopped") return { finished: false };
+    if (r.state === "failed") return { skipped: "waiting" }; // its messages couldn't be read this time: it keeps waiting, with its first-wait time
     d.store.savePlanUnit({ runId: runRow.runId, unitKey: due.unitKey, state: r.state, plan: r.plan, inputHash: r.inputHash, error: r.error ?? null });
-    if (r.state === "planned") retryTried.delete(due.unitKey);
     overLimit();
     const report = buildReport({ run: runRow, units: d.store.unitsOfRun(runRow.runId), context: c, finishedAt: runRow.finishedAt ?? now(), caps: d.model?.caps });
     d.store.setRunReport?.(runRow.runId, report);

@@ -118,11 +118,11 @@ export function createApply({ core, d }) {
         const needed = store.unitsOfRun(run.runId, { state: "planned" }).length > 0 || !live.applied(run.runId);
         let res = { applied: 0, failed: [] };
         let touched = new Set();
-        const from = store.resortOf(run.runId) ?? (store.appliedRun() && store.appliedRun().runId !== run.runId ? { fromRunId: store.appliedRun().runId } : null);
-        if (needed && from) {
-          // the re-sort: the units are replaced topic by topic, the rows derived from them are written in the same transaction
-          const before = store.latestRun({ runId: from.fromRunId });
-          res = before ? resort.applyRun(run, before) : { applied: 0, failed: [{ unitKey: "-", error: "the run being replaced is gone" }] };
+        // a run that follows an applied run of an OLDER planner version is the re-sort
+        const before = store.resortOf(run.runId) ? store.latestRun({ runId: store.resortOf(run.runId).fromRunId }) : store.previousAppliedRun(run.runId);
+        if (needed && before && before.version < run.version) {
+          // the units are replaced topic by topic; the rows derived from them are written in the same transaction
+          res = resort.applyRun(run, before);
           if (res.applied) for (const t of live.threads()) touched.add(t.key);
         } else if (needed) {
           res = store.applyRun(run.runId, { at: core.now() });
