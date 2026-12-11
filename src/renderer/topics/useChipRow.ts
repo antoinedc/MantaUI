@@ -20,6 +20,7 @@ import {
   HOVER_DELAY_MS,
   LABEL_DELAY_MS,
   LEAVE_DELAY_MS,
+  WIDEN_MS,
   capFor,
   growsLeft,
   labelLeft,
@@ -135,6 +136,7 @@ export function useChipRow(refs: ChipRowRefs, { present, signature, selectedId, 
     let enterTimer = 0;
     let leaveTimer = 0;
     let labelTimer = 0;
+    let revealTimer = 0;
     let disposed = false;
     let hoverStartScroll: number | null = null;
     let userScrolled = false;
@@ -260,7 +262,11 @@ export function useChipRow(refs: ChipRowRefs, { present, signature, selectedId, 
       }
       collapseAll(c);
       setWide(c, true);
-      reveal(scroller, c, true, c.dataset.wide === "1" ? state.sizes.get(idOf(c))?.wide : undefined);
+      const widened = c.dataset.wide === "1";
+      reveal(scroller, c, true, widened ? state.sizes.get(idOf(c))?.wide : undefined);
+      // The row has not grown yet while the chip starts to widen, so the first glide may stop short of the end of the chip: top it up.
+      window.clearTimeout(revealTimer);
+      if (widened) revealTimer = window.setTimeout(() => { if (document.activeElement === c) reveal(scroller, c, true); }, WIDEN_MS + 40);
     };
     const onFocusOut = (e: FocusEvent) => {
       if (e.relatedTarget instanceof Node && row.contains(e.relatedTarget)) return;
@@ -305,6 +311,7 @@ export function useChipRow(refs: ChipRowRefs, { present, signature, selectedId, 
       window.clearTimeout(enterTimer);
       window.clearTimeout(leaveTimer);
       window.clearTimeout(labelTimer);
+      window.clearTimeout(revealTimer);
       for (const [type, fn, opts] of rowListeners) row.removeEventListener(type, fn, opts);
       ro?.disconnect();
       mq?.removeEventListener("change", onMotionChange);
@@ -315,7 +322,7 @@ export function useChipRow(refs: ChipRowRefs, { present, signature, selectedId, 
 
 /** Scroll the row (only the row) so the chip sits clear of both fades. `width` is the chip's width once its widening ends. */
 function reveal(scroller: HTMLElement, chip: HTMLElement, smooth: boolean, width?: number) {
-  if (scroller.clientWidth === 0) return; // not on screen
+  if (scroller.clientWidth === 0 || !scroller.contains(chip)) return; // not on screen, or a pinned chip (those never scroll)
   const dx = revealDelta(chip.getBoundingClientRect(), scroller.getBoundingClientRect(), FADE, width);
   if (dx === 0) return;
   scroller.scrollTo({ left: scroller.scrollLeft + dx, behavior: smooth && !reducedMotion() ? "smooth" : "auto" });

@@ -38,7 +38,7 @@
   - text: /Mapbox would give us styled maps and offline tiles; it costs per active user\. Apple Maps is free but we can't restyle it\. Considered for \d+[hmsp]+ how much would it cost\?/
   - button "More for this message"
   - text: /At your current volume about \d+ USD a month on the first plan, rising with usage\. Deliberated for \d+[hmsp]+ This became a topic · Switch iOS maps to Mapbox\? · with the 1 earlier message about it Switch iOS maps to Mapbox\? Talking it through with you · nothing running/
-  - group "Topics":
+  - toolbar "Topics":
     - button "Quote addresses on two lines"
     - button "Switch iOS maps to Mapbox?"
   - status

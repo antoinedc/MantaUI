@@ -23,9 +23,11 @@ Last reviewed: 2026-12-11 (16a7cb0e69). Differences left on purpose or open:
 - **The ⋯ sits under the right edge of the user message, not to the left of the bubble.** The mockup puts it left of the bubble. The
   transcript rows are shared memoized components whose bubble width is not known to the layer that draws the ⋯, so the ⋯ is placed in the gap
   below the bubble (hover or focus shows it). Same menu, same choices.
-- **Chip widening has no animation on today's Electron.** The bundled Chromium (126) has no `interpolate-size`, so a chip jumps to its full
-  title on hover and keyboard focus instead of easing; the width, the shrinking of the other chips and the "+N" chip are as drawn. Newer
-  Chromium animates it (reduced motion: never).
+- **Chip row: round 5 (`chips-r5.md` / `chips-r5.html`), not mockup-r4.** The row scrolls (no "+N"), up to two waiting chips are pinned, a widened chip
+  stays wide until the pointer leaves the row, and the row is one tab stop with arrow keys. The bundled Chromium (126) has no `interpolate-size`, so
+  the 200 ms ease is a `width` transition between measured pixel widths (checked in Chrome for Testing 126); under reduced motion a chip never
+  changes width and a label above it shows the whole title. The pixel baselines of the `topics-*` rows were drawn before round 5 and are not
+  regenerated here; the structure snapshots now read `toolbar "Topics"`.
 - **The Move menu is placed by script on today's Electron.** CSS anchor positioning (`position-area`) is declared for browsers that have it; on
   Chromium 126 the menu is placed from the ⋯'s rectangle (same place, same flipping at the viewport edge). The declarative invoker
   (`commandfor`) is not available either, so the ⋯ opens the popover from its click.

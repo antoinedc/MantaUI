@@ -14,6 +14,7 @@ export const CAP_NORMAL = 260;
 export const CAP_WAITING = 220;
 export const CAP_SELECTED = 300;
 
+export const WIDEN_MS = 200; // the width transition (topics.css)
 export const HOVER_DELAY_MS = 120; // pointer must rest this long before a chip widens
 export const LEAVE_DELAY_MS = 250; // pointer must be off the row this long before widened chips ease back
 export const LABEL_DELAY_MS = 300; // reduced motion: the title label shows after this (0 while one is showing)
