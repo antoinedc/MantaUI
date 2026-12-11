@@ -14,9 +14,8 @@
 // A refusal is a normal answer `{ ok:false, error }` (HTTP 200: the tool relays the sentence); only a bug throws. Nothing a model sends
 // names a session or a message: the session is the verified call's own, the message being answered is the user message that call's
 // assistant message answers, the reply a suggestion hangs under is that same assistant message, and the earlier messages of a promotion
-// are chosen here from the chat itself, by the one founder rule the migration and the live floor share (`originVerdict`, via the background classifier).
-
-import { createBackgroundClassifier, scheduledTexts } from "./background.mjs";
+// are chosen here from the chat itself, by the engine's own founder test (`core.personTest`: `originVerdict` through the background classifier, the one rule
+// the migration, the floor and the apply share; never a second one here).
 
 export const TOPICS_ONLY = "Topics exist only in a project's chat with Manta.";
 export const TOPICS_UNAVAILABLE = "Topics aren't available on this box yet.";
@@ -54,23 +53,8 @@ function textOf(message) {
 }
 
 /**
- * The founder test for a promotion: `(messages: {id, at, text}[]) => Promise<Map<id, string|null>>`, null = a person's message, a string = why it is
- * background. It is `createBackgroundClassifier` (which applies `originVerdict`: a recorded `user` origin or a command the person ran is theirs; after the
- * origin record began, anything else is a program's; before it, the text decides) over the box's own records. Built per call, so the record's start and the
- * scheduled prompts are read fresh; a record that can't be read throws, and the promotion fails loudly instead of guessing.
- *
- * @param {{ originOf: (id: string) => any, commandOf: (id: string) => any, coverageStart: () => number|null, scheduledJobs: () => any[]|Promise<any[]> }} deps
- */
-export function createFounderTest({ originOf, commandOf, coverageStart, scheduledJobs }) {
-  return async (messages) => {
-    const jobs = (await scheduledJobs()) ?? [];
-    return createBackgroundClassifier({ originOf, commandOf, coverageStart: coverageStart(), scheduled: scheduledTexts(jobs) })(messages);
-  };
-}
-
-/**
  * The ids of the `n` most recent EARLIER plain-chat human messages of a chat, oldest first.
- * Earlier = before the message being answered. Plain-chat = in no topic. Human = the founder test (`backgroundWhy`) says a person typed it
+ * Earlier = before the message being answered. Plain-chat = in no topic. Human = the engine's founder test (`backgroundWhy`) says a person typed it
  * (a scheduled prompt, a webhook, a plugin or tracker message, a result, or an unrecorded message from after origins began is not).
  *
  * @param {{ messages: any[], turnMessageId: string, n: number, topicOf: (id: string) => any, backgroundWhy: (messages: {id: string, at?: number, text: string}[]) => Map<string, string|null>|Promise<Map<string, string|null>> }} a
@@ -180,7 +164,7 @@ function renderBody(answer, max) {
  * @param {(body: any, tool: string) => Promise<{ error?: string, sessionId?: string, turnMessageId?: string, assistantMessageId?: string }>} deps.bind
  *        binds a tool call to the live running call and a project chat (agents.mjs `bindTopicCall`)
  * @param {(sessionId: string, opts?: any) => Promise<any[]>} deps.listMessages   opencode's message list, oldest first
- * @param {(messages: {id: string, at?: number, text: string}[]) => Map<string, string|null> | Promise<Map<string, string|null>>} deps.backgroundWhy  the founder test (`createFounderTest`)
+ * @param {(messages: {id: string, at?: number, text: string}[]) => Map<string, string|null> | Promise<Map<string, string|null>>} deps.backgroundWhy  the engine's founder test (`core.personTest()` applied to the messages)
  * @param {{ warn?: Function }} [deps.log]
  */
 export function createTopicsLeadRoutes({ engine, bind, listMessages, backgroundWhy, log = console }) {

@@ -143,7 +143,7 @@ import { runDbTask as knowledgeRunDbTask } from "./dbOffload.mjs";
 import { createListPrices as createKnowledgeListPrices } from "./knowledge/pricing.mjs";
 import { createMessageReader as createKnowledgeMessageReader } from "./knowledge/search.mjs";
 import { createPromptOrigins } from "./promptOrigins.mjs";
-import { createTopicsLeadRoutes, createFounderTest } from "./topics/leadRoutes.mjs"; // topics lead (phase 3c)
+import { createTopicsLeadRoutes } from "./topics/leadRoutes.mjs"; // topics lead (phase 3c)
 import { createTranscriptIndex } from "./transcriptIndex.mjs";
 import { describeModel } from "../shared/modelGuide.mjs";
 import { createRoutinesEngine, startRoutinesPoller, compactRoutinesStore, defaultStoreDeps as routinesStoreDeps, RoutineError } from "./routines.mjs";
@@ -2782,13 +2782,8 @@ const topicsLeadRoutes = createTopicsLeadRoutes({
   engine: () => topicsLeadRef.current,
   bind: (body, tool) => agentsEngine.bindTopicCall(body, tool),
   listMessages: (sid, opts) => oc.listMessages(sid, opts),
-  // who typed a message: the one founder rule the topic migration and floor use (`originVerdict`), over the box's origin record, command record and scheduled prompts
-  backgroundWhy: createFounderTest({
-    originOf: (id) => promptOrigins.getRecord(id),
-    commandOf: (id) => commandCorrelator.originOf(id),
-    coverageStart: () => promptOrigins.userSessions().since,
-    scheduledJobs: () => loadScheduleJobs(),
-  }),
+  // who typed a message: the engine's own founder test (`core.personTest`, the one rule the migration and the floor use), built fresh for each call
+  backgroundWhy: async (messages) => (await topicsLeadRef.current.core.personTest())(messages),
 });
 // then, once the built-ins are installed, the Architect's own research sources move into the box-wide list (idempotent, never fatal)
 void agentsEngine

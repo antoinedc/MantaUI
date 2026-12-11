@@ -2,8 +2,8 @@
 // Only the binding to the verified live call (agents.mjs `bindTopicCall`, tested in agentsTopics.test.mjs) and opencode's message list are stand-ins.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { makeLive, job, HOUR } from "./liveKit.mjs";
-import { createFounderTest, createTopicsLeadRoutes } from "./leadRoutes.mjs";
+import { makeLive, job, HOUR, NOW } from "./liveKit.mjs";
+import { createTopicsLeadRoutes, pickEarlierPlainMessages } from "./leadRoutes.mjs";
 
 const S = "ses_chat";
 const TURN = "msg_turn";
@@ -12,20 +12,22 @@ const forged = { sessionID: "ses_forged", messageID: "msg_forged", callID: "call
 
 const userMsg = (id, at, text = `text of ${id}`) => ({ info: { id, role: "user", time: { created: at } }, parts: [{ type: "text", text }] });
 
+const BASE = NOW - 10 * HOUR; // when the box began recording who sent each prompt
+const ORIGINS = { msg_h1: "user", msg_bg: "schedule", msg_h2: "user", [TURN]: "user" };
+
 async function withRoutes(spec, fn) {
-  const w = makeLive({ history: (a) => (a.op === "assistantAfter" ? { id: REPLY } : a.op === "userBefore" ? { id: TURN } : a.op === "lastExchanges" ? { lines: ["asked about maps", "answered"] } : {}), ...spec });
+  const w = makeLive({ origins: ORIGINS, coverageStart: BASE, history: (a) => (a.op === "assistantAfter" ? { id: REPLY } : a.op === "userBefore" ? { id: TURN } : a.op === "lastExchanges" ? { lines: ["asked about maps", "answered"] } : {}), ...spec });
   w.deps.replyWaitMs = 1;
-  const base = w.clock.now - 10 * HOUR;
+  const base = BASE;
   const chat = {
     sessionId: S,
     messages: [userMsg("msg_h1", base + 1), userMsg("msg_bg", base + 2, "check the deploy"), userMsg("msg_h2", base + 3), userMsg(TURN, base + 4)],
-    records: { msg_h1: { origin: "user" }, msg_bg: { origin: "schedule" }, msg_h2: { origin: "user" }, [TURN]: { origin: "user" } },
   };
   const routes = createTopicsLeadRoutes({
     engine: () => w.engine,
     bind: async () => ({ sessionId: chat.sessionId, turnMessageId: TURN, assistantMessageId: REPLY }),
     listMessages: async () => chat.messages,
-    backgroundWhy: createFounderTest({ originOf: (id) => chat.records[id] ?? null, commandOf: () => null, coverageStart: () => base, scheduledJobs: () => [] }),
+    backgroundWhy: async (messages) => (await w.engine.core.personTest())(messages),
     log: { warn: () => {} },
   });
   try {
@@ -104,4 +106,45 @@ test("the line changes when the state does: a topic that gains a message in a to
     w.topic("t_a", { title: "Fix addresses", messages: [TURN] });
     assert.match((await routes.turnContext(S)).text, /This message is in the topic "Fix addresses" \(id t_a\)/);
   });
+});
+
+// ---- the founder rule is the engine's own (`core.personTest`, `originVerdict`), over the engine's records ----
+
+const stamped = (id, at, text = `text of ${id}`) => userMsg(id, at, text);
+const pick = async (w, messages, n = 8) => (await pickEarlierPlainMessages({ messages, turnMessageId: "m_turn", n, topicOf: () => null, backgroundWhy: async (list) => (await w.engine.core.personTest())(list) })).ids;
+
+test("promotion picks only the founder's messages by originVerdict: a recorded user message and a command the person ran count; other origins and unrecorded ones after the record began do not", async () => {
+  const w = makeLive({ origins: { m_typed: "user", m_plugin: "plugin" }, commands: { m_command: { name: "review" } }, coverageStart: BASE });
+  try {
+    const messages = [
+      stamped("m_before", BASE - 500), // older than the origin record: the text decides
+      stamped("m_typed", BASE + 10),
+      stamped("m_plugin", BASE + 20),
+      stamped("m_unrecorded", BASE + 30),
+      stamped("m_command", BASE + 40, "/review the diff"),
+      stamped("m_turn", BASE + 50),
+    ];
+    assert.deepEqual(await pick(w, messages), ["m_before", "m_typed", "m_command"]);
+  } finally {
+    w.close();
+  }
+});
+
+test("promotion on a message from before the record skips a program's text (peer prefix, scheduled prompt, a long text sent 3 times) and keeps a person's", async () => {
+  const repeated = "Check the deploy and report anything that looks off, then wait for the next run of this check.";
+  const w = makeLive({ coverageStart: BASE, schedule: [{ id: "s1", prompt: "Every hour: summarize open pull requests", sessionID: S, recurring: true, createdAt: NOW - 20 * HOUR }] });
+  try {
+    const messages = [
+      stamped("m_peer", BASE - 900, '[Message from peer agent session "x" in workspace "w"] hi'),
+      stamped("m_sched", BASE - 800, "Every hour: summarize open pull requests"),
+      stamped("m_rep1", BASE - 700, repeated),
+      stamped("m_rep2", BASE - 600, repeated),
+      stamped("m_rep3", BASE - 500, repeated),
+      stamped("m_person", BASE - 400, "Can we switch the maps to Mapbox?"),
+      stamped("m_turn", BASE + 1),
+    ];
+    assert.deepEqual(await pick(w, messages), ["m_person"]);
+  } finally {
+    w.close();
+  }
 });
