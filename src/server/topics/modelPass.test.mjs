@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createModelPass, estimateTokens, MODEL_CAPS, parseAnswer, resolveAnswer, splitWindows, TOPIC_WORK_TYPE, topicListLines } from "./modelPass.mjs";
+import { createModelPass, estimateTokens, MODEL_CAPS, parseAnswer, resolveAnswer, splitWindows, TOPIC_WORK_TYPE, topicListLines, targetTopics, buildPrompt } from "./modelPass.mjs";
 
 const msgs = (n, from = 1) => Array.from({ length: n }, (_, i) => ({ id: `msg_${from + i}`, text: `message ${from + i}`, answer: "ok" }));
 const WRITER = { providerID: "p", modelID: "cheap" };
@@ -216,4 +216,11 @@ test("a stop request ends the unit without a partial answer", async () => {
   const r = rig({ replies: [() => (ctl.abort(), ok([topic("A", ["m1"])]))] });
   const out = await r.pass.runUnit({ title: "t", messages: msgs(3), groups: [], signal: ctl.signal });
   assert.deepEqual([out.ok, out.reason], [false, "stopped"]);
+});
+
+test("the prompt says how many topics a window should come to: about one per ten messages, at most one per six, and a later window's are new ones", () => {
+  assert.deepEqual([1, 6, 10, 11, 16, 21, 57, 60].map(targetTopics), [[1, 1], [1, 1], [1, 2], [1, 2], [2, 3], [2, 4], [6, 10], [6, 10]]);
+  const w = (n) => Array.from({ length: n }, (_, i) => ({ id: `msg_${i}`, text: `message ${i}`, answer: "" }));
+  assert.match(buildPrompt({ title: "t", window: w(16), groups: [], backgroundCount: 0 }), /This window has 16 messages: aim for about 2–3 topics for it, no more\./);
+  assert.match(buildPrompt({ title: "t", window: w(16), groups: [], backgroundCount: 0, found: [{ title: "Earlier", whereItStood: "", conclusion: null, touchedAt: 1 }] }), /aim for about 2–3 new topics for it/);
 });

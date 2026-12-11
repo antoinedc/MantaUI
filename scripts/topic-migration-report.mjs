@@ -256,6 +256,10 @@ export async function buildCorpusWorld(args) {
     const storePath = args.resort ? sqliteCopyIntoScratch(join(state, "topics", "state.sqlite"), scratch, join("topics", "state.sqlite")) : here(join("topics", "state.sqlite"));
     if (!storePath) throw new Error("--resort needs the box's topic store (~/.manta/topics/state.sqlite): none found");
     const store = createTopicStore({ path: storePath, now });
+    // The box's project registry also knows a folder by its git remote (another checkout of the same repository); that is not on disk as a path. For a folder the
+    // first sorting already placed, the answer the box recorded then is the registry's answer: used when the path lookup finds nothing.
+    const recorded = new Map();
+    if (args.resort) for (const u of store.unitsOfRun(store.appliedRun()?.runId ?? "")) if (u.plan?.kind === "chat" && u.plan.project && u.plan.directory) recorded.set(u.plan.directory, u.plan.project);
     const modelCalls = { n: 0 };
     let model;
     let budgetCopy = null;
@@ -277,9 +281,10 @@ export async function buildCorpusWorld(args) {
         budgetCopy = await buildBudgetCopy({ stateFile: args.budgetState, scratch, configFile, forceRefusal: args.forceRefusal, now: now() });
       }
       // the box's own model wiring: the same function builds it in wiring.mjs
+      const generate = (a) => (modelCalls.n++, oc.generateTextStrict(a));
       model = createTopicModel({
         summaryModel: { resolveCheapWriter: async () => ({ providerID, modelID }) },
-        oc: { generateTextStrict: (a) => (modelCalls.n++, oc.generateTextStrict(a)) },
+        oc: { generateTextStrict: args.wrapGenerate ? args.wrapGenerate(generate) : generate }, // `wrapGenerate`: a programmatic seam for experiments, not a flag
         budget: budgetCopy?.budget ?? null,
       });
       if (args.failModel) model = failing(model, args.failModel, model.caps);
@@ -303,7 +308,7 @@ export async function buildCorpusWorld(args) {
       originOf: (id) => origins.getRecord(id),
       commandOf: (id) => commandOrigins.get(id),
       coverageStart: () => origins.userSessions().since,
-      projectOf: async (directory) => lookup(directory),
+      projectOf: async (directory) => lookup(directory) ?? recorded.get(directory) ?? null,
       containers: async () => containerSlugs(Object.values(registry?.projects ?? {})),
       homes: async () => homes,
       live: () => ({ running: new Set(), asks: new Map() }),
@@ -368,6 +373,7 @@ export async function activeTopics(engine) {
         id: t.id,
         title: t.title,
         status: t.status,
+        createdBy: t.createdBy,
         why: t.status === "waiting" ? `waiting: ${t.waiting?.text ?? ""}` : t.status === "inProgress" ? `running: ${t.work.filter((w) => ["running", "paused", "queued"].includes(w.state)).map((w) => w.title).join("; ") || "a turn"}` : `founder message at ${iso(newest.get(t.id))}`,
       })),
       done: list.filter((t) => t.status === "done" && !t.older).length,

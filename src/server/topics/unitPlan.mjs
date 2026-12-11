@@ -12,7 +12,7 @@ export const PLANNER_VERSION = 2;
  * Bumped only when the model's prompt or the way its answer is read changes meaning. The answer cache is keyed by it, NOT by `PLANNER_VERSION`: a later
  * rule change (a status rule, a title rule) re-uses the answers already paid for instead of asking again.
  */
-export const ANSWER_VERSION = 1;
+export const ANSWER_VERSION = 2;
 /** A conversation with this few messages typed by a person is wholly one topic, titled by the conversation. */
 export const WHOLE_CONVERSATION_MAX = 10;
 /** A conversation that needs the model and has had no answer for this long becomes one closed "Earlier in …" topic. */

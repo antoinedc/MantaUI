@@ -71,12 +71,19 @@ export function topicListLines(found) {
   return touched.map(({ t, n }) => `T${n}: ${clipTitle(t.title, LINE_TITLE_MAX)}${t.whereItStood ? ` — ${clipTitle(t.whereItStood, LINE_STOOD_MAX)}` : ""}${t.conclusion ? " (had ended)" : ""}`);
 }
 
+/** How many topics a window of `n` messages should come to: about one per ten, at most one per six (the prompt says so; an answer is not refused for it). */
+export const targetTopics = (n) => {
+  const lo = Math.max(1, Math.round(n / 10));
+  return [lo, Math.max(lo, Math.ceil(n / 6))];
+};
+
 /** The text of one call for one window of a conversation. `groups` are the candidate groups that touch the window; `found` the topics earlier windows made. */
 export function buildPrompt({ title, window, groups, backgroundCount, found = [] }) {
   const lines = window.map((m, i) => `[m${i + 1}${m.origin ? ` ${m.origin}` : ""}] ${m.text.replace(/\s+/g, " ").trim()}${m.answer ? `\n    answer: ${m.answer.replace(/\s+/g, " ").trim()}` : ""}`);
   const gl = groups.map((g, i) => `G${i + 1}: ${[g.requests?.length ? `requests: ${g.requests.join(" | ")}` : "", g.jobs?.length ? `jobs: ${g.jobs.join(" | ")}` : "", g.branches?.length ? `branches: ${g.branches.join(", ")}` : "", `messages: ${g.messageNumbers.map((n) => `m${n}`).join(",")}`].filter(Boolean).join("; ")}`);
   return [
     "You sort the messages of one conversation into topics. A topic is one whole piece of work or one subject, from the first ask to its end: it usually spans many messages and hours or days. Prefer few, large topics: roughly one per ten messages, never one per step.",
+    `This window has ${window.length} messages: aim for about ${targetTopics(window.length).join("–")} ${found.length ? "new " : ""}topics for it, no more. A subject that comes back later in the window is still the same topic.`,
     "Follow-ups, fixes, retries, checks, status questions and \"keep going\" belong to the work they continue; so do the check-ins of one job and the messages about its results. A message that starts nothing worth tracking (a greeting, a one-off question) goes in plainChat.",
     `Conversation title: ${title || "(none)"}`,
     found.length ? `Topics already found in the earlier messages of this conversation (T1, T2, …). A message that carries on one of them goes in it with "continues"; open a new topic only for work none of them covers:\n${topicListLines(found).join("\n")}` : "",

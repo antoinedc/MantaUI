@@ -2,7 +2,9 @@
 // topic-resort-gate.mjs — the corpus gate of the one-time re-sort (consolidated work, live feedback). Runs the REAL planner and the re-apply over COPIES of this
 // box's own stores, end to end, and writes what it saw into `docs/specs/consolidated-work/live-feedback-phase-2-gate-<n>.txt`. Exits non-zero when a mark fails.
 //
-//   node scripts/topic-resort-gate.mjs [--runs 1,2,3,4,5] [--out <dir>] [--state ~/.manta] [--model summary] [--clock <ISO>] [--keep]
+//   node scripts/topic-resort-gate.mjs [--runs 1,2,3,4,5] [--out <dir>] [--state ~/.manta] [--model summary] [--clock <ISO>] [--keep] [--dry-model]
+//
+// `--dry-model` answers every model call for free with ONE topic holding every message: it checks the tooling (copies, apply, marks, undo) without spending tokens. Its counts mean nothing.
 //
 // Everything it reads is copied first (see topic-migration-report.mjs); everything it writes is inside a scratch folder (`assertScratchPath`) and the gate files. Its
 // planner is built with the SAME model-and-budget wiring the box uses (`createTopicModel`, src/server/topics/wiring.mjs) over the REAL budget module on a copy of
@@ -34,7 +36,7 @@ const sha = (x) => createHash("sha256").update(JSON.stringify(x)).digest("hex").
 const iso = (t) => (Number.isFinite(t) ? new Date(t).toISOString().slice(0, 16).replace("T", " ") : "—");
 
 function parseArgs(argv) {
-  const a = { runs: [1, 2, 3, 4, 5], out: OUT_DEFAULT, state: join(homedir(), ".manta"), model: "summary", clock: null, keep: false };
+  const a = { runs: [1, 2, 3, 4, 5], out: OUT_DEFAULT, state: join(homedir(), ".manta"), model: "summary", clock: null, keep: false, dry: false };
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
     if (k === "--runs") a.runs = argv[++i].split(",").map(Number);
@@ -43,10 +45,14 @@ function parseArgs(argv) {
     else if (k === "--model") a.model = argv[++i];
     else if (k === "--clock") a.clock = argv[++i];
     else if (k === "--keep") a.keep = true;
+    else if (k === "--dry-model") a.dry = true;
     else throw new Error(`unknown argument ${k}`);
   }
   return a;
 }
+
+/** A free answer for every call: one topic with every message of the window (`--dry-model`). */
+const dryAnswers = () => async (a) => JSON.stringify({ topics: [{ title: "dry run topic", messageIds: [...a.instruction.matchAll(/^\[m(\d+)[ \]]/gm)].map((m) => `m${m[1]}`) }], plainChat: [] });
 
 // ---------- reading the scratch store ----------
 
@@ -105,7 +111,7 @@ function planSummary(store, runId) {
 async function startWorld({ args, gateDir, force = null, failModel = null, name }) {
   const budgetCopy = copyIntoScratch(join(args.state, "background-budget.json"), gateDir, `${name}-budget.json`);
   if (!budgetCopy) throw new Error("this box has no background-budget.json");
-  const w = await buildCorpusWorld({ state: args.state, db: null, readMs: 10_000, model: args.model, noModel: false, cache: join(gateDir, `${name}-cache`), apply: false, applyUndo: false, project: null, keep: args.keep, budgetState: budgetCopy, forceRefusal: force, failModel, clock: args.clock, resort: true });
+  const w = await buildCorpusWorld({ state: args.state, db: null, readMs: 10_000, model: args.model, noModel: false, cache: join(gateDir, `${name}-cache`), apply: false, applyUndo: false, project: null, keep: args.keep, budgetState: budgetCopy, forceRefusal: force, failModel, clock: args.clock, resort: true, wrapGenerate: args.dry ? dryAnswers : undefined });
   const engine = await w.makeEngine();
   return { w, engine };
 }
@@ -127,6 +133,8 @@ async function resort({ w, engine }) {
   const preApply = sqliteCopyIntoScratch(store.path, w.scratch, "pre-apply.sqlite");
   const callsBeforeApply = w.modelCalls.n;
   const applied = await engine.applyLatest();
+  // the box's own next sweep: it places new work and renames a hand-off topic that still carries a placeholder title (no model call, nothing posted)
+  await engine.floorSweep();
   const after = await activeTopics(engine);
   return { v1, input, inputRows, inputTopic, before, report: planned.report, applied, after, preApply, planMs: Date.now() - t0, callsDuringApply: w.modelCalls.n - callsBeforeApply, posts: engine.counters.posts };
 }
@@ -175,18 +183,23 @@ function liveMarks(r, w, marks, { expectOver }) {
   // Leasebot's Stripe / rent reconciliation conversation: one whole topic, titled by the conversation
   const stripe = plans.find((p) => /stripe/i.test(p.title) && nameOf(p.project ?? "") === "leasebot");
   if (stripe) {
-    marks.check(stripe.topics === 1 && stripe.kinds[0] === "whole", `leasebot: "${stripe.title}" is ONE topic, titled by the conversation`, `${stripe.topics} topic(s), kind ${stripe.kinds.join("/")}, ${stripe.people} founder messages`);
-    const t = store.query("SELECT t.title, t.done_at FROM topic t JOIN topic_source s ON s.topic_id = t.id WHERE s.session_id = ?", stripe.sessions[0])[0];
-    marks.check(t?.title === stripe.title, "its topic's title is the conversation's title", t?.title ?? "(no topic)");
-    marks.note(`the Stripe chat's last founder message is 11 Dec 07:56 UTC: it stays active until 14 Dec 07:56. Gate clock ${iso(w.now())}; its topic ${t?.done_at ? `closed ${iso(t.done_at)}` : "is active"}`);
+    const whole = (stripe.people ?? 0) <= 10;
+    marks.check(whole ? stripe.topics === 1 && stripe.kinds[0] === "whole" : stripe.modelUsed && stripe.topics >= 1, whole ? `leasebot: "${stripe.title}" is ONE topic, titled by the conversation` : `leasebot: "${stripe.title}" has more than 10 founder messages today, so the AI sorts it (the brief counted 9)`, `${stripe.topics} topic(s), kind ${stripe.kinds.join("/")}, ${stripe.people} founder messages`);
+    if (whole) {
+      const t = store.query("SELECT t.title, t.done_at FROM topic t JOIN topic_source s ON s.topic_id = t.id WHERE s.session_id = ?", stripe.sessions[0])[0];
+      marks.check(t?.title === stripe.title, "its topic's title is the conversation's title", t?.title ?? "(no topic)");
+    }
+    marks.note(`the Stripe chat: ${stripe.people} founder messages at gate time (the brief counted 9, the last on 11 Dec 07:56 UTC; the founder kept writing in it). Gate clock ${iso(w.now())}`);
   } else marks.check(false, "leasebot: the Stripe / rent reconciliation conversation was found");
   // titles
   const sorted = store.query("SELECT id, title, title_source, project_slug FROM topic WHERE created_by = 'migration'");
   marks.check(sorted.filter((t) => t.title_source === "request").length === 0, "box-wide: 0 sorted topics titled from a request record");
   const bad = [];
+  const live = [];
   const unreadable = (title) => /\b[0-9a-f]{7,}\b/i.test(title) || /#\d+/.test(title) || /round \d+/i.test(title) || /untitled/i.test(title);
-  for (const [slug, v] of Object.entries(perProject)) if (nameOf(slug) === "envie") for (const t of v.active) if (unreadable(t.title)) bad.push(t.title);
-  marks.check(bad.length === 0, "envie: every active title names a subject (no hash, no #number, no 'round N', no 'Untitled')", bad.join(" | "));
+  for (const [slug, v] of Object.entries(perProject)) if (nameOf(slug) === "envie") for (const t of v.active) if (unreadable(t.title)) (t.createdBy === "migration" ? bad : live).push(t.title);
+  marks.check(bad.length === 0, "envie: every active title the re-sort made names a subject (no hash, no #number, no 'round N', no 'Untitled')", bad.join(" | "));
+  if (live.length) marks.note(`envie: ${live.length} active hand-off topic(s) the box made itself (live rows, never touched by the re-sort) still carry a placeholder title after the floor sweep: ${live.join(" | ")}`);
   // ronda
   const ronda = bySlug("ronda");
   const mcp = plans.find((p) => /MCP server validation issues/i.test(p.title) && nameOf(p.project ?? "") === "ronda");

@@ -1,0 +1,255 @@
+Live feedback, one-time re-sort: gate run 1. Code at 39dadc99. Made by scripts/topic-resort-gate.mjs on copies of this box's stores.
+
+# Run 1 — live, background limit hit (level-cap forced to the 11 Dec 09:31 UTC state)
+
+Gate clock: 2026-12-11T11:41:00.325Z. Planner: 2. Scratch folder: /mnt/HC_Volume_105783934/dev-cache/opencode-tmp/p2gate/topic-migration-PjB0Qq (removed afterwards).
+
+## Conditions
+- Inputs: a fresh copy of the live topic store, request store, delegate / schedule / routine stores, prompt-origin store and background-budget.json; the live OpenCode database read-only; tmux windows.
+- Budget: the real budget module over the copy, forced to "level-cap" (weekly 5.97 % of a 5 % cap, the plan at 7 %); evidence log kept in the scratch folder.
+- Answer cache: none (an empty folder); fresh calls through the box's Summary writer.
+- Active = waiting + in progress + open, as the chips count them.
+
+## Counts
+- Run run_fbe385fd-2e6; the run it replaced: run_21265d57-fff (planner 1); planned in 359 s.
+- Units: 1295; by disposition {"attached":739,"leftAsIs":46,"nothing":5,"sorted":31,"staysWithRoutine":436,"unattached":38}.
+- Model calls this run: 29 (110983 tokens in, 18665 out). Calls the real writer received: 29.
+- Calls over a background-limit refusal: 29 {"level-cap":29}.
+- Waiting for the model: 0; planned by the per-request split: 0; failures: 0.
+- Applied: 1301 unit(s), 0 failed.
+
+## Active topics per project (before → after the re-sort)
+
+### airtranscript — 0 → 0 active (0 done, 4 older)
+
+
+### cantina — 1 → 0 active (5 done, 27 older)
+
+
+Active before, not active now (1):
+- "Stop all Claude seats except this session; finish worthy work, restart rest…" (founder message at 2026-12-08 09:39)
+
+### chevigne — 0 → 0 active (0 done, 2 older)
+
+
+### envie — 64 → 20 active (23 done, 16 older)
+
+- "Reel moments: creator chips, carousel layout, flag/dish icons with animations" — founder message at 2026-12-10 16:41
+- "Instagram audio download: NordVPN French proxy and licensed music muting by…" — founder message at 2026-12-10 16:24
+- "Restaurant info section: hours, phone, rating, price range on place page" — founder message at 2026-12-10 12:03
+- "Reel chain: immediate naming when restaurants found" — founder message at 2026-12-11 09:04
+- "Restaurant extraction: fixed rules vs AI agent with tool chaining" — founder message at 2026-12-11 09:27
+- "Image menu reading: model selection, pricing extraction, repeated dishes" — founder message at 2026-12-08 11:42
+- "Menu pipeline rethink: simple stacked strategies instead of complex rules" — founder message at 2026-12-10 08:08
+- "iOS map UI: filters row in top bar, logo pinned right, horizontal scroll" — founder message at 2026-12-10 13:56
+- "Reel audio: two-pass language detection and transcription" — founder message at 2026-12-11 08:59
+- "Model usage and capacity: GPT outage, Voska limits, OpenCode Go API availability" — founder message at 2026-12-10 17:13
+- "Reel audio transcript: feasibility and what data it unlocks" — founder message at 2026-12-11 07:59
+- "Share sheet progress animation: served-and-eaten spaghetti plate loader" — founder message at 2026-12-10 15:20
+- "iOS app installation and testing: simulator and phone setup" — founder message at 2026-12-08 13:02
+- "Google Geocoding API: global address validation and project setup" — founder message at 2026-12-09 10:28
+- "Menu sourcing v2: failure reasons tracking, capped web search, aggressive site…" — founder message at 2026-12-08 13:45
+- "Menu sourcing limits and aggressive strategy stacking" — founder message at 2026-12-09 20:36
+- "Untitled task" — running: Duplicate restaurants in a reel: AI pair check + announced…
+- "Untitled task" — founder message at 2026-12-11 11:10
+- "Untitled task" — running: Reel chain stage 2: the share's tail runs on the…
+- "Untitled task" — founder message at 2026-12-11 09:40
+
+Active before, not active now (60):
+- "Name restaurants as soon as they exist (envie-name queue)" (founder message at 2026-12-11 09:27)
+- "Independent re-review of Google address fix (#11)" (founder message at 2026-12-08 22:55)
+- "Share sheet B: round 3 of founder notes" (founder message at 2026-12-10 13:55)
+- "Consult: tech-lead as design pass on every technical fix" (founder message at 2026-12-08 16:10)
+- "Live regression: Google address check rejects known-good menus" (founder message at 2026-12-09 09:53)
+- "Reel moments: founder tweaks (creator chips, carousel)" (founder message at 2026-12-10 16:41)
+- "Sunday menu reader module (standalone)" (founder message at 2026-12-08 09:30)
+- "Triage remaining menu failures after full live run (Dec 9)" (founder message at 2026-12-09 15:13)
+- "Logo D: replace the app's logo assets + loader view" (founder message at 2026-12-10 15:51)
+- "Review menu sourcing v2 steps 1+2 (5db8d4b)" (founder message at 2026-12-08 14:14)
+- "Improve the overall menu sourcing process" (founder message at 2026-12-08 10:34)
+- "Integrate 3 approved iOS branches onto main + install-ready build" (founder message at 2026-12-10 17:13)
+- "iOS: hours & phone section on the restaurant page (approved mockup)" (founder message at 2026-12-10 12:03)
+- "Name restaurants as soon as they're found, not at the nightly run" (founder message at 2026-12-11 09:01)
+- "Owner review #35 round 2 (34190b7)" (founder message at 2026-12-10 11:29)
+- "Map filters A: revise for 40+ flags/dishes, drop unknown-hours count" (founder message at 2026-12-10 11:39)
+- "Reel audio: two-pass transcription (language + place names)" (founder message at 2026-12-11 08:59)
+- "Review: image menus confirmed by two model reads" (founder message at 2026-12-08 10:38)
+- "Review El Comal/Michi readers on Google address check (521f879)" (founder message at 2026-12-09 09:43)
+- "AI-led menu discovery: multi-page, multi-menu, languages" (founder message at 2026-12-08 09:21)
+- "Rethink the menu pipeline: are we overcomplicating it? (Firecrawl etc.)" (founder message at 2026-12-09 15:29)
+- "Share sheet: revise option B, livelier and more on-brand" (founder message at 2026-12-10 13:06)
+- "Menu pipeline root-cause review (anti-overfitting)" (founder message at 2026-12-09 10:41)
+- "Share sheet B: pin the progress contract + two @dev briefs" (founder message at 2026-12-10 14:53)
+- "Closed restaurants: send status + stamp (design B)" (founder message at 2026-12-08 09:40)
+- "Revise third-party design: no exclusions for terms; solve tech limits" (founder message at 2026-12-09 16:15)
+- "Rework: tech-lead owns menu scraping end to end" (founder message at 2026-12-09 12:57)
+- "Logo E: mac and cheese, same style and served/eaten loop as D" (founder message at 2026-12-10 14:46)
+- "iOS list bugs: old restaurant page, grouped restaurants, lost photos" (founder message at 2026-12-10 09:52)
+- "Model-choice brief step 0: capture test pages (retry)" (founder message at 2026-12-09 20:36)
+- "Owner review: cascade step 2 runner (bdd9ed7)" (founder message at 2026-12-09 21:52)
+- "Reel audio: detect language, then re-transcribe with language + clean names" (founder message at 2026-12-11 08:16)
+- "Verify restaurant menus build d255913 (step V)" (founder message at 2026-12-07 13:14)
+- "Research + plan: menu sourcing as a stack of simple strategies" (founder message at 2026-12-09 20:42)
+- "Owner review: reel-audio-switch-transcription + gate (b)/(c) ruling" (founder message at 2026-12-11 07:59)
+- "iOS: map filters, direction A (approved)" (founder message at 2026-12-10 12:18)
+- "Logo D: replace the app's logo assets + loader view" (founder message at 2026-12-10 15:20)
+- "Cross-family review: Taco Mesa prices #10 + #19 (bc01e83)" (founder message at 2026-12-09 10:28)
+- "Aoi Thai Spicy: Google → Facebook → QR → Canva menu" (founder message at 2026-12-08 09:34)
+- "Cross-family check #49 (GLM): stored menu kept on no-menu endings" (founder message at 2026-12-10 08:43)
+- "Image menus: keep same dish name under different headings" (founder message at 2026-12-08 11:42)
+- "Add to the rethink: caption already gives the address" (waiting: The last piece of work didn't finish)
+- "Build: read restaurant menus from images (Vision + Haiku)" (founder message at 2026-12-07 19:48)
+- "Feasibility: reel audio → transcript, what data it unlocks" (founder message at 2026-12-10 14:58)
+- "Image menus: keep same dish name under different headings" (founder message at 2026-12-08 13:02)
+- "Mockup: "closed" stamp on map card and place screen" (founder message at 2026-12-08 09:16)
+- "Proposals: share-sheet progress while a reel is processed" (founder message at 2026-12-10 12:35)
+- "Root cause: map card-row snapping + top bar re-blurring (iOS)" (founder message at 2026-12-07 12:47)
+- "Final review: Google address check fixes (6fb68b7)" (founder message at 2026-12-08 22:59)
+- "Logo D: new served-and-eaten loader animation" (founder message at 2026-12-10 14:22)
+- "Third-party design recovers only 2–5: reconcile with the 21–22 experiment" (founder message at 2026-12-09 17:00)
+- "Logo proposals: new Envie mark that animates as a loader" (founder message at 2026-12-10 13:56)
+- "Independent review of Envie test follow-ups" (founder message at 2026-12-08 16:12)
+- "Menu sourcing v2 steps 1+2: failure reasons + one capped search" (founder message at 2026-12-08 13:11)
+- "#49: a no-menu ending never deletes a stored menu" (founder message at 2026-12-10 08:08)
+- "Raise menu daily caps (search 50, geocode 200/day, 3000/month)" (founder message at 2026-12-09 15:24)
+- "Sign-off: #63 stranded Maps searches sweep (c37f005)" (founder message at 2026-12-10 16:24)
+- "Design: street-only line = same address as full footer address" (founder message at 2026-12-09 15:12)
+- "Owner review: fewer Google photo calls (35a797c)" (founder message at 2026-12-10 12:28)
+- "Model choice per menu step (check models.dev + our corpus)" (founder message at 2026-12-09 16:00)
+
+### ethernal — 0 → 0 active (0 done, 2 older)
+
+
+### leasebot — 6 → 2 active (2 done, 25 older)
+
+- "Stripe bank account connection for rent reconciliation" — founder message at 2026-12-10 15:14
+- "Improve empty Payments page and review Avena Homes operations docs" — founder message at 2026-12-11 10:38
+
+Active before, not active now (6):
+- "Couldn't Place row: add optional validate-guess button, inline home selector…" (founder message at 2026-12-10 14:50)
+- "Build entire Stripe integration ready for prod testing by 10am CET tomorrow" (founder message at 2026-12-11 07:56)
+- "Link application text to proposal URL" (founder message at 2026-12-08 10:56)
+- "Host proposal page on proposal.tenanture.com with password protection" (founder message at 2026-12-08 11:48)
+- "Final mockup decisions into spec + consolidate docs" (founder message at 2026-12-10 22:43)
+- "Bank data provider interface (Stripe v1, Plaid-ready)" (founder message at 2026-12-10 14:51)
+
+### mantaui — 28 → 13 active (7 done, 18 older)
+
+- "Agent setup determinism: prevent misconfiguration by other users" — founder message at 2026-12-08 22:55
+- "Simplify agent interaction & conversation management UX" — founder message at 2026-12-10 15:42
+- "Show architect proposal and run supporting requests/tests" — founder message at 2026-12-10 11:12
+- "Implement redesign phases autonomously through merge" — running: Chips r5 fix round (PR #1895): scroll-back, focusgroup…; Live-feedback phase 2: one-time AI re-sort; Live-feedback phase 3 sidebar: one row per workspace
+- "YouTube video search integration for agents" — founder message at 2026-12-09 15:05
+- "Manta 'needs you' stacking and fleet item counts accuracy" — founder message at 2026-12-09 09:44
+- "Fleet project counts mockup and auto-sort next-step picker" — founder message at 2026-12-09 10:40
+- "Apply measured improvements to default Manta instructions and ship" — founder message at 2026-12-10 08:20
+- "Disk audit for GC cadence instead of weekly cleanup" — founder message at 2026-12-08 13:02
+- "Manta help section outdated questions" — founder message at —
+- "Research capability upgrade: Reddit, X, Polymarket, YouTube, error notices" — founder message at 2026-12-09 11:13
+- "Token optimization across Manta: background handoffs, cache, cold start" — founder message at 2026-12-10 08:14
+- "Unhobbling agent harnesses: prompt/harness audit and optimization" — founder message at 2026-12-09 15:58
+
+Active before, not active now (28):
+- "Run weekly check-up as routine with suggestions, not user-facing prompts" (founder message at 2026-12-07 09:26)
+- "Handle ECONNRESET on message send with retry backoff and recovery to text box" (founder message at 2026-12-08 10:55)
+- "Remove routine limit on issue filing and monitor tracker health" (founder message at 2026-12-08 09:23)
+- "Apply prompt-audit and harness-audit checks, measure cost/quality, merge…" (founder message at 2026-12-10 08:12)
+- "Hide handled quietly messages; exclude 'keep as chats'; convert to topic instead" (founder message at 2026-12-10 15:42)
+- "Proceed with mockup and build" (founder message at 2026-12-09 10:40)
+- "improve session visibility into dispatched jobs and active agents" (founder message at 2026-12-08 10:32)
+- "Tracker spec addendum: requests as items, full box queues via the tracker" (founder message at 2026-12-08 10:53)
+- "Prevent agent setup misconfiguration; make agent initialization deterministic" (founder message at 2026-12-09 09:31)
+- "Review PR #1876 (per-conversation tool scoping)" (founder message at 2026-12-10 08:20)
+- "Execute the whole redesign autonomously to completion by tomorrow 10am CET" (founder message at 2026-12-10 22:45)
+- "Round 2: merge A + B topics (+ C's start box) into one project view" (founder message at 2026-12-10 14:10)
+- "Make job actions (start/stop/steer) synchronous with clear status" (founder message at 2026-12-08 10:44)
+- "Run requests/tests for architect proposal work" (founder message at 2026-12-10 11:12)
+- "Autonomous execution: implement, review, and iterate through phases until merge" (founder message at 2026-12-10 22:19)
+- "Review spec with OpenAI model first" (founder message at 2026-12-08 10:57)
+- "Research YouTube video search service for agent integration" (founder message at 2026-12-10 08:11)
+- "Remove "nothing running" label when paused by budget" (founder message at 2026-12-09 10:27)
+- "Round 3: simpler single design, topic chips, deterministic topics" (founder message at 2026-12-10 15:06)
+- "Session startup confirmation failures" (founder message at 2026-12-08 10:34)
+- "Integrate improvements from blog post and research skills" (founder message at 2026-12-09 11:13)
+- "Merge MantaUI #11 tracker fix to main and release" (founder message at 2026-12-10 12:00)
+- "Request snapshots: pin commits with git refs, not full checkouts" (founder message at 2026-12-08 10:08)
+- "Build migration to categorize existing conversations into topics" (founder message at 2026-12-10 15:41)
+- "Optimize token usage across manta: background job handoffs, cache, cold start…" (founder message at 2026-12-10 08:14)
+- "Remove chat history trimming from pending work" (founder message at 2026-12-09 10:01)
+- "Deploy and self-update box when ready" (founder message at 2026-12-08 17:31)
+- "Close/clear the three outdated Needs You items" (founder message at 2026-12-10 11:46)
+
+### misc — 0 → 0 active (0 done, 2 older)
+
+
+### parcel-otc — 0 → 0 active (0 done, 1 older)
+
+
+### plugin-builder — 0 → 0 active (0 done, 2 older)
+
+
+### ronda — 17 → 11 active (3 done, 18 older)
+
+- "Build, test, and deploy ChatGPT plugin 1.1.1 and 1.1.2 bundles" — founder message at 2026-12-08 23:10
+- "Verify MCP resource metadata and remaining scan issues post-deployment" — founder message at 2026-12-08 23:20
+- "MCP server validation issues for manufact scan" — founder message at 2026-12-09 10:13
+- "Ronda pricing model strategy" — founder message at 2026-12-11 10:15
+- "Run live test of crash-settle fix #621" — founder message at 2026-12-09 16:18
+- "Generate 2048x2048 ronda icon for plugin portals" — founder message at 2026-12-09 13:34
+- "MCP server metadata improvements and compatibility scan fixes" — founder message at 2026-12-08 13:45
+- "Untitled task" — running: Claude plugin 2.0.3: drop 'address', URL/link field and…
+- "Claude plugin 2.0.2: clear 'download, web address, or…" — running: Pro plan: fix flaky plan_limit_hit test (carry-over restart)
+- "Untitled task" — founder message at 2026-12-11 10:03
+- "Pro plan: link /app/upgrade from ChatGPT limit messages too" — founder message at 2026-12-11 09:39
+
+Active before, not active now (12):
+- "Build plugin, send artifact, then deploy" (founder message at 2026-12-08 22:56)
+- "Record ChatGPT plugin 1.2.0 published; reserve 1.2.1" (founder message at 2026-12-09 13:25)
+- "Notify when to upload new version" (founder message at 2026-12-08 23:01)
+- "Approve icon hosting and favicon update" (founder message at 2026-12-09 16:00)
+- "POSHOG MCP high error rates analysis" (founder message at 2026-11-29 11:18)
+- "MCP server validation issues for fix" (founder message at 2026-12-09 10:15)
+- "Run live test of #621 crash-settle fix on a real project start" (founder message at 2026-12-09 16:18)
+- "Upload bundled ChatGPT plugin 1.1.2 and run Scan Tools" (founder message at 2026-12-08 23:20)
+- "Pin the MCP privacy and compatibility scan fixes" (founder message at 2026-12-08 16:45)
+- "MCP compatibility-scan fixes + snake_case input aliases" (founder message at 2026-12-08 13:45)
+- "Generate 2048x2048 icon for ronda" (founder message at 2026-12-09 13:34)
+- "Find or host a higher-quality ronda icon on useronda.com" (founder message at 2026-12-09 15:05)
+
+## Marks
+- PASS  every conversation that needs the model was answered (0 waiting) — 0 waiting
+- PASS  0 topics planned by the per-request split — 0
+- PASS  0 conversations failed to plan
+- PASS  the apply made no model call and posted nothing — 0 calls, 0 posts
+- PASS  every unit applied — 0 failed
+- PASS  model calls ≤ 49 and tokens ≤ 200 k (the 10 Dec measurement) — 29 calls, 110983 in + 18665 out = 129648 tokens
+- PASS  within the planner's caps (80 calls, 500 k in, 100 k out)
+- PASS  every call was booked on the budget copy — 29 spend rows for 29 calls
+- PASS  every call went ahead over a level-cap refusal — 29 over {"level-cap":29}
+- PASS  airtranscript: 0–1 active — 0 active (0 done, 4 older)
+- PASS  cantina: 0–1 active — 0 active (5 done, 27 older)
+- PASS  chevigne: 0–1 active — 0 active (0 done, 2 older)
+- FAIL  envie: 10–17 active — 20 active (23 done, 16 older)
+- PASS  ethernal: 0–1 active — 0 active (0 done, 2 older)
+- PASS  leasebot: 1–2 active — 2 active (2 done, 25 older)
+- FAIL  mantaui: 3–8 active — 13 active (7 done, 18 older)
+- PASS  misc: 0–1 active — 0 active (0 done, 2 older)
+- PASS  parcel-otc: 0–1 active — 0 active (0 done, 1 older)
+- PASS  plugin-builder: 0–1 active — 0 active (0 done, 2 older)
+- FAIL  ronda: 3–6 active — 11 active (3 done, 18 older)
+- FAIL  leasebot: "Stripe bank account connection for rent reconciliation" is ONE topic, titled by the conversation — 3 topic(s), kind model, 16 founder messages
+- FAIL  its topic's title is the conversation's title — (no topic)
+- note  the Stripe chat's last founder message is 11 Dec 07:56 UTC: it stays active until 14 Dec 07:56. Gate clock 2026-12-11 11:41; its topic is active
+- FAIL  box-wide: 0 sorted topics titled from a request record
+- FAIL  envie: every active title names a subject (no hash, no #number, no 'round N', no 'Untitled') — Untitled task | Untitled task | Untitled task | Untitled task
+- PASS  ronda: "MCP server validation issues" was planned by the AI — 6 topic(s), model used: true, 16 founder messages
+- PASS  ronda: "Ronda pricing model strategy" is one whole topic — 1 topic(s) whole, 8 messages
+- note  ronda hand-off topics: 4
+- FAIL  mantaui: "Simplifying agent interaction & conversation management UX" is one topic — 2 topic(s) model, 11 messages
+- PASS  mantaui: "Manta help section outdated questions" is one topic — 1 topic(s) whole, 6 messages
+- PASS  mantaui: the longer chats are AI-sorted — Simplifying agent interaction & conversation management UX (11: AI); Manta improvements discussion (16: AI); Agent intervention in multi-agent systems (57: AI); Recover Manta conversation history (11: AI); You don't. The Fleet card is (17: AI); Fleet tracking interference issue (31: AI)
+- PASS  box-wide: the 8 hand-off topics, their membership rows and job links are unchanged
+- PASS  box-wide: all 11 project_thread rows unchanged
+- PASS  no write outside the scratch folder: the store the run wrote is in it — /mnt/HC_Volume_105783934/dev-cache/opencode-tmp/p2gate/topic-migration-PjB0Qq/topics/state.sqlite
+
+Result: 8 MARK(S) FAILED
