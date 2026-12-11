@@ -544,3 +544,20 @@ test("mapTimeline: a task an agent started from its conversation carries its pro
   const bad = part({ jobId: "j1", startedFrom: "mention", project: { slug: 3 }, branch: 7, isolation: "weird" });
   for (const k of ["startedFrom", "project", "branch", "isolation"]) assert.equal(k in bad, false, k);
 });
+
+test("mapTimeline: a topic's outcome card (a manta synthetic) becomes a finished assistant message with one topic-outcome part carrying the topic id only", () => {
+  const msgs = mapTimeline(
+    [
+      { id: "msg_u", type: "user", time: { created: 1 }, text: "go" },
+      { id: "msg_card", type: "synthetic", time: { created: 5 }, text: "Topic done: Fix", description: "Fix", metadata: { source: "manta", manta: { kind: "topic-outcome", topicId: "top_1" } } },
+      { id: "msg_other", type: "synthetic", time: { created: 6 }, text: "x", metadata: { source: "manta", manta: { kind: "something-else" } } },
+      { id: "msg_bad", type: "synthetic", time: { created: 7 }, text: "x", metadata: { source: "manta", manta: { kind: "topic-outcome" } } },
+    ],
+    { sessionID: "ses_p" },
+  );
+  assert.deepEqual(msgs.map((m) => m.info.id), ["msg_u", "msg_card"], "an unknown kind and a card with no topic are dropped");
+  assert.deepEqual(msgs[1], {
+    info: { id: "msg_card", sessionID: "ses_p", role: "assistant", time: { created: 5, completed: 5 } },
+    parts: [{ id: "msg_card:topic", messageID: "msg_card", sessionID: "ses_p", type: "topic-outcome", topicId: "top_1" }],
+  });
+});
