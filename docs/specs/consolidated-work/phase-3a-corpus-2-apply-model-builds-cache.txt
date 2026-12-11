@@ -1,0 +1,33 @@
+# Run 2: node scripts/topic-migration-report.mjs --model summary --cache <new dir> --read-ms 60000 --apply --keep  (the box's Summary model, anthropic/claude-haiku-4-5; the phase-2 cache folder was empty, so this run rebuilds it: 51 calls)
+# (the plan's own report is as in phase-2-corpus-report-*.txt; this file keeps its totals and everything the apply added)
+
+# Sorting report
+
+Plan only: nothing was applied. Planner version 1. Run run_a8723b67-f29, 2026-12-11T00:46:56.091Z → 2026-12-11T00:52:37.242Z (341 s).
+
+## Totals
+
+- Units: 1228 (714 attached, 34 leftAsIs, 5 nothing, 43 sorted, 419 staysWithRoutine, 13 unattached)
+- By kind: 7 agentConversation, 70 chat, 2 empty, 3 internal, 62 job, 379 routineRun, 705 subagent
+- Topics: 368 (284 done, 1 inProgress, 73 open, 10 waiting) over 7 project chat(s)
+- Messages typed by a person, in topics: 4874; background messages kept out: 4864 (1723 prefix, 3120 repeated, 21 scheduled)
+- Sessions left out of scope (counted only): 18820
+- Model calls behind these plans: 51 (about 175193 tokens in, 30850 out); made by this run: 51 (about 175193 in, 30850 out)
+- Failures: 0
+
+[…]
+
+Applied run run_a8723b67-f29 to the scratch store: 1235 unit(s), 0 failed; model calls during the apply: 0; posts attempted: 0
+Project chats and topics:
+  cantina-01a7ff7912       project chat ses_e85ae240dffeGPSONnmj1YhIhA (live ses_a8754074a3494fab9368a0e9f4ad2c0f) "Audit-platform Phase 3 orchestration resume" — 57 topic(s): 47 older, 5 done, 3 waiting, 2 open
+  envie-e62e8dd2a3         project chat ses_db75efc17ffeTkfXau6jBC6dKI (live ses_8a07f962cdff4143ae96e6eb9caa9ae2) "UI mockups for v1" — 78 topic(s): 36 done, 8 older, 27 open, 7 waiting
+  leasebot-1386489c9a      project chat ses_d9fde0bf7ffenGG3iCEoaTmMgw "Stripe bank account connection for rent reconciliation" — 49 topic(s): 6 open, 39 older, 4 done
+  misc-b74f18e13a          project chat ses_dccbe9a19ffe4kvbX8u1J6tOxi "Connecting to Shakers via llms.txt" — 3 topic(s): 3 older
+  plugin-builder-d874132f06 project chat ses_de6fd9675ffeNpUAeK33Pak1FK "Landing page conversion review agent" — 2 topic(s): 2 older
+  projects-7ef393f80d      project chat ses_dc39d017fffeWVZGyXqQKmBHV4 "Manta repo audit: empirical text-to-value analysis" — 101 topic(s): 101 older
+  ronda-d1ab1bd8bd         project chat ses_d9f4e1260ffeCWXXnwPlGhmBR6 "Ronda pricing model strategy" — 34 topic(s): 19 older, 14 open, 1 waiting
+Topics by status over the whole box: {"older":219,"done":45,"waiting":11,"open":49}
+Conversations that leave the sidebar (topicSource): 82; project chats: 7
+
+{"runId":"run_a8723b67-f29","mode":"summary","units":1228,"byDisposition":{"attached":714,"leftAsIs":34,"nothing":5,"sorted":43,"staysWithRoutine":419,"unattached":13},"topics":368,"projectChats":7,"failures":0,"modelCallsThisRun":51,"modelTokensInThisRun":175193,"modelTokensOutThisRun":30850,"modelCallsBehindPlans":51,"fallbacks":0,"durationMs":341777,"planHash":"054671169105fd83","apply":{"runId":"run_a8723b67-f29","units":1235,"failed":0,"modelCallsDuringApply":0,"projectChats":7,"topicsByStatus":{"older":219,"done":45,"waiting":11,"open":49},"topicSources":82}}
+scratch folder kept: /mnt/HC_Volume_105783934/dev-cache/opencode-tmp/topic-migration-lmLqJx

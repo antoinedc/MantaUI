@@ -107,3 +107,16 @@ test("a failing record is the send's failure when it names a topic", async () =>
     w.live.setRow = real;
   });
 });
+
+test("a chat that is not a project's first chat is looked up once a minute, not on every message", async () => {
+  let asked = 0;
+  await run({ thread: false }, async (w) => {
+    w.deps.projectOfSession = async () => { asked++; return null; };
+    w.restart();
+    for (let i = 0; i < 5; i++) await w.engine.beforeSend({ sessionId: "ses_loose", messageId: `m${i}`, origin: "user" });
+    assert.equal(asked, 1);
+    w.clock.now += 61_000;
+    await w.engine.beforeSend({ sessionId: "ses_loose", messageId: "m9", origin: "user" });
+    assert.equal(asked, 2);
+  });
+});

@@ -26,8 +26,7 @@ const SCHEMA = `
 /** Tables this file adds (the rollback test and the corpus tooling list them). */
 export const LIVE_TABLES = Object.freeze(["thread_revision", "topic_suggestion", "topic_promotion", "topic_card", "topic_hold", "topic_post", "topic_undo", "topic_schedule", "topic_job", "topic_role", "topic_note", "topic_link_check", "topic_quiet_day", "topic_applied"]);
 
-/** The reasons a message belongs to a topic (contract §2). `moved` with an empty topic id means "plain chat, whatever its session says". */
-export const MEMBER_REASONS = Object.freeze(["chip", "answer", "manta", "promotion", "moved", "handoff", "source", "migration"]);
+/** A membership row with this topic id says "plain chat, whatever its session says" (a message moved out of a topic). */
 export const PLAIN = "";
 
 const clip = (s, n) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, n);
@@ -82,7 +81,6 @@ export function createLiveStore({ store, now = Date.now, onChange = () => {} }) 
     // ---------- threads ----------
     threads: () => rd((h) => h.all("SELECT * FROM project_thread ORDER BY project_slug").map(threadRow)),
     threadByKey: (key) => rd((h) => threadRow(h.get("SELECT * FROM project_thread WHERE key = ?", key))),
-    threadByProject: (project) => rd((h) => threadRow(h.get("SELECT * FROM project_thread WHERE project_slug = ?", project))),
     revisionOf: (key) => rd((h) => Number(h.get("SELECT n FROM thread_revision WHERE key = ?", key)?.n ?? 0)),
     /** Make `key` the project chat of `project`. Never replaces one that exists (decision 3). Returns the thread that stands. */
     createThread({ project, key, liveSessionId, createdBy }) {
@@ -143,13 +141,6 @@ export function createLiveStore({ store, now = Date.now, onChange = () => {} }) 
         bump(h, keyOfTopic(h, id));
       });
     },
-    /** A reopened topic (writing reopens, by fact): its outcome is unseen again, so it leaves Older. */
-    clearOutcomeSeen(id) {
-      mutate((h) => {
-        const r = h.run("UPDATE topic SET outcome_seen_at = NULL WHERE id = ? AND outcome_seen_at IS NOT NULL", id);
-        if (Number(r.changes) > 0) bump(h, keyOfTopic(h, id));
-      });
-    },
     outcome: (id) => rd((h) => h.get("SELECT * FROM topic_outcome WHERE topic_id = ?", id) ?? null),
     saveOutcome({ id, asked, conclusion, startedAt, endedAt, links = [], source = "box" }) {
       mutate((h) => {
@@ -196,16 +187,8 @@ export function createLiveStore({ store, now = Date.now, onChange = () => {} }) 
         return prev;
       });
     },
-    deleteRow(sessionId, messageId) {
-      mutate((h) => {
-        const prev = h.get("SELECT topic_id FROM topic_message WHERE session_id = ? AND message_id = ?", sessionId, messageId);
-        h.run("DELETE FROM topic_message WHERE session_id = ? AND message_id = ?", sessionId, messageId);
-        if (prev?.topic_id) bump(h, keyOfTopic(h, prev.topic_id));
-      });
-    },
     sourceOfSession: (sessionId) => rd((h) => h.get("SELECT topic_id, run_id FROM topic_source WHERE session_id = ?", sessionId) ?? null),
     sourcesOfTopic: (id) => rd((h) => h.all("SELECT session_id FROM topic_source WHERE topic_id = ? ORDER BY rowid", id).map((r) => r.session_id)),
-    allSources: () => rd((h) => h.all("SELECT session_id, topic_id FROM topic_source")),
     deleteSource(sessionId) {
       mutate((h) => {
         const prev = h.get("SELECT topic_id FROM topic_source WHERE session_id = ?", sessionId);
@@ -257,7 +240,6 @@ export function createLiveStore({ store, now = Date.now, onChange = () => {} }) 
     },
 
     // ---------- holds (stage 4a) ----------
-    holdsOfTopic: (id) => rd((h) => h.all("SELECT source_ref, kind, text, at FROM topic_hold WHERE topic_id = ? ORDER BY at", id)),
     addHold({ topicId, kind, text, sourceRef, at = now() }) {
       mutate((h) => {
         h.run("INSERT INTO topic_hold (topic_id, source_ref, kind, text, at) VALUES (?,?,?,?,?) ON CONFLICT(topic_id, source_ref) DO UPDATE SET kind=excluded.kind, text=excluded.text", topicId, sourceRef, kind, clip(text, 160), at);
@@ -359,7 +341,6 @@ export function createLiveStore({ store, now = Date.now, onChange = () => {} }) 
         for (const r of rows) h.run("INSERT INTO topic_role (session_id, project_slug, run_id) VALUES (?,?,?) ON CONFLICT(session_id) DO UPDATE SET project_slug=excluded.project_slug, run_id=excluded.run_id", r.sessionId, r.project, runId);
       });
     },
-    dropRoles: (sessionIds) => wr((h) => { for (const s of sessionIds) h.run("DELETE FROM topic_role WHERE session_id = ?", s); }),
     applied: (runId) => rd((h) => h.get("SELECT at FROM topic_applied WHERE run_id = ?", runId) ?? null),
     markApplied: (runId, at = now()) => wr((h) => h.run("INSERT INTO topic_applied (run_id, at) VALUES (?,?) ON CONFLICT(run_id) DO UPDATE SET at=excluded.at", runId, at)),
     /** Bump the named threads after an apply. */

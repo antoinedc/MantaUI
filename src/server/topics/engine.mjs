@@ -233,6 +233,17 @@ export function createTopicsLive(d) {
     if (!where || !topic || topic.threadKey !== where.thread.key) throw new TopicsError(BAD_TOPIC_SENTENCE);
   }
 
+  const candidates = new Map();
+  /** Is this chat the first chat of a registered project? Asked at most once a minute per session (it reads the session and the registry). */
+  async function projectCandidate(sessionId) {
+    const hit = candidates.get(sessionId);
+    if (hit && now() - hit.at < 60_000) return hit.value;
+    const value = (await d.projectOfSession?.(sessionId)) ?? null;
+    candidates.set(sessionId, { at: now(), value });
+    if (candidates.size > 200) candidates.delete(candidates.keys().next().value);
+    return value;
+  }
+
   /**
    * The chokepoint hook (`opencode.mjs` postPrompt, before the message is posted): record the message's topic. With a `topicId` a failure is the send's
    * failure (nothing posted); without one it is bookkeeping (the first send of a project chat, a message in a topic's old conversation).
@@ -241,7 +252,7 @@ export function createTopicsLive(d) {
     if (origin !== "user" || !sessionId) return;
     let where = core.threadOfSession(sessionId);
     if (!where && !topicId) {
-      const cand = await d.projectOfSession?.(sessionId);
+      const cand = await projectCandidate(sessionId);
       if (cand?.slug) {
         live.createThread({ project: cand.slug, key: core.rootOfChain(sessionId), liveSessionId: sessionId, createdBy: "first-send" });
         where = core.threadOfSession(sessionId);
