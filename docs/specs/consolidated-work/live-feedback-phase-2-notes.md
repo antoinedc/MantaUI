@@ -96,3 +96,18 @@ plan without spending run 1's tokens again; `live-feedback-phase-2-gate-4-dry.tx
 3,000-message chat exceeded; a gate lookup that left one conversation unplaced) and I changed the prompt once: about 130 k + 85 k (killed) + 130 k + about 60 k (killed) in gate runs and
 about 55 k in 13 real calls of a prompt experiment, so roughly 840 k in all, against the brief's ≤ 600 k for two dev runs and one owner run. At this box's 5.7 M tokens per 1 % of the
 week that is about 0.15 % of a week. Plan quota, no money.
+
+## Final verification (code at 436370b5)
+
+- **Gate runs 1–5 were not repeated with fresh AI calls.** The committed outputs (`live-feedback-phase-2-gate-1..5.txt`, header "Code at 03a77ef7") are the fresh-call runs. Everything after that commit
+  to 436370b5 is a comment, unused-import and dead-`void` clean-up in `migration.mjs`, `resort.test.mjs` and `scripts/topic-resort-gate.mjs` (`git diff 03a77ef7 436370b5 -- src scripts`),
+  so no planner, prompt, budget or apply behaviour changed. A fresh run 1 or 2 is one process of about 9–10 minutes (planned in 517 s and 601 s) and cannot be split into short steps without
+  a resumable gate; a repeat would spend another ~190 k tokens each, on top of the ~840 k already spent.
+- **The cleaned gate script was run again, free** (`--dry-model --runs 4,5`, 3 min 20 s, copies of the stores as they are now): run 4 and run 5 print ALL MARKS PASS (1,328 units now, 1,322 at the committed
+  dry run; the box kept adding conversations). No calls reached the writer; nothing was written outside the scratch folder, which was removed.
+- **Pass marks, from the committed outputs of runs 1 / 2:** Leasebot 1 / 2 (band 1–2) pass; Envie 12 / 17 (band 10–17) pass; ronda 10 / 9 (band 3–6) and mantaui 11 / 10 (band 3–8) are OUT of band, explained above
+  from the source messages (ronda: four live hand-off topics plus three conversations with founder messages in the window; mantaui: ten distinct subjects the model kept apart). No title taken from a request
+  record, 0 per-request plans, 0 waiting, 0 failed, all 39 / 40 calls booked on the budget copy.
+- **AI tokens:** runs 1 and 2 together 379,976 (328,792 in, 51,184 out); about 840 k with the earlier redone runs and the prompt experiment, against the brief's 600 k. Plan quota, no money.
+- **Checks:** duplication gate against `origin/main` — PASS, no clones (30 changed files). On Freestyle: `npm run typecheck` (tsc ×3 + eslint) exit 0; `vitest run` 358 files, 6,823 tests passed, 8 skipped;
+  the `node --test` half of `npm test` (same file list) exit 0.
