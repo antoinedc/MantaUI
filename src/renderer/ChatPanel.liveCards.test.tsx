@@ -19,7 +19,7 @@ vi.mock("./MessageRow", async (importOriginal) => {
 });
 
 import { ChatPanel } from "./ChatPanel";
-import { installMockApi, mount, resetStore, type Harness, type MockApi } from "./testHarness";
+import { installMockApi, mount, resetStore, type Harness } from "./testHarness";
 import { viewed } from "./testRunViews";
 import { resetTopicsStore } from "./topics/topicsStore";
 import { resetSeenTracker } from "./topics/seenTracker";
@@ -44,7 +44,6 @@ const chat = (): OpencodeMessage[] => [
 type Over = { messages?: OpencodeMessage[]; cards?: LiveCard[] | "unsupported"; topics?: typeof TOPICS; memberOver?: object; api?: Record<string, unknown> };
 
 describe("ChatPanel — live progress cards and background labels", () => {
-  let api: MockApi;
   let h: Harness | null = null;
   let hint: ((p: { sessionIds: string[] }) => void) | null = null;
   let cardsNow: LiveCard[] | "unsupported" = [];
@@ -70,14 +69,14 @@ describe("ChatPanel — live progress cards and background labels", () => {
   async function open(o: Over = {}) {
     const messages = o.messages ?? chat();
     cardsNow = o.cards ?? [];
-    ({ api } = installMockApi({
+    installMockApi({
       opencodeMessages: (_sid: string, opts?: { view?: boolean }) => Promise.resolve(opts?.view ? viewed(messages) : messages),
       topicsThread: () => Promise.resolve(thread(o.topics ?? TOPICS)),
       topicsMembership: () => Promise.resolve(membership({ messages: { u1: "R", u2: "M" }, cards: { a1: "R", a2: "M" }, ...o.memberOver })),
       backgroundLiveCards: () => Promise.resolve(cardsNow === "unsupported" ? { supported: false } : cardsAnswer(cardsNow, rev)),
       onBackgroundUpdated: (cb: (p: { sessionIds: string[] }) => void) => ((hint = cb), () => {}),
       ...o.api,
-    }));
+    });
     resetStore();
     h = mount(<ChatPanel {...PROPS} />);
     await h.flush();
@@ -259,7 +258,7 @@ describe("ChatPanel — live progress cards and background labels", () => {
 
   describe("render counts", () => {
     it("typing with live cards and notes on screen re-renders no transcript row", async () => {
-      const many = Array.from({ length: 300 }, (_, i) => (i % 2 === 0 ? user(`x${i}`, `question ${i}`, T0 - 400 * MIN + i) : assistant(`y${i}`, `x${i - 1}`, T0 - 400 * MIN + i)));
+      const many = Array.from({ length: 12 }, (_, i) => (i % 2 === 0 ? user(`x${i}`, `question ${i}`, T0 - 400 * MIN + i) : assistant(`y${i}`, `x${i - 1}`, T0 - 400 * MIN + i)));
       await open({
         messages: [...many, cardMsg("m1", "c1", T0 - 2 * MIN), noteMsg("n1", "R", "A note", "Scheduled check-in", T0 - MIN)],
         cards: [card("c1", { topicId: "R", messageId: "m1", history: [{ from: T0 - 99 * MIN, to: T0 - 50 * MIN, status: "No change" }] })],

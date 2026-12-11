@@ -127,6 +127,12 @@ const topicsMockup = (moment) => async (page) => {
   await page.locator(`#mSeg [data-m="${moment}"]`).click();
 };
 
+/** The live-card moments end with the card at the end of the chat: wait for it, then move the pointer off everything. */
+async function topicsShowLiveCard(page) {
+  await page.locator('[data-testid="live-card"]').first().waitFor();
+  await page.mouse.move(0, 0);
+}
+
 /** Hover the first user message of the chat, then press its ⋯ (a real pointer gesture). */
 async function topicsOpenMoveMenu(page) {
   const row = page.locator(".manta-topic-row").filter({ has: page.locator('[data-testid="topic-move-trigger"]') }).first();
@@ -1027,6 +1033,57 @@ export const SCREENS = [
     mockupRegion: ".conv",
     viewport: DESKTOP_VIEWPORT,
     surfacesClosed: topicsSurfaces(3),
+  },
+  // Live progress cards, Manta's notes and background-origin lines (phase 4b): the same chat, one moment each.
+  ...[
+    ["topics-livecard", "livecard", "Project chat — the App Store release's live progress card at the end of the chat: one copy, the fold closed"],
+    ["topics-livecard-news", "livecard-news", "Project chat — after a check-in with news: the card moved to the end, its old anchor draws nothing"],
+    ["topics-livecard-ended", "livecard-ended", "Project chat — the check-ins stopped: the card shows its final status and no next time"],
+  ].map(([id, variant, title]) => ({
+    id,
+    title,
+    url: topicsUrl(variant),
+    ready: '[data-screen="session"]',
+    final: '[data-testid="live-card"]',
+    actions: topicsShowLiveCard,
+    mockup: TOPICS_MOCKUP,
+    mockupActions: topicsMockup(3),
+    mockupRegion: ".conv",
+    viewport: DESKTOP_VIEWPORT,
+    surfacesClosed: topicsSurfaces(5),
+  })),
+  {
+    id: "topics-note",
+    title: "Project chat — Manta's note from a check-in, a message a background source sent as one line, and the card",
+    url: topicsUrl("note"),
+    ready: '[data-screen="session"]',
+    final: '[data-testid="topic-note"]',
+    actions: topicsShowLiveCard,
+    mockup: TOPICS_MOCKUP,
+    mockupActions: topicsMockup(3),
+    mockupRegion: ".conv",
+    viewport: DESKTOP_VIEWPORT,
+    surfacesClosed: topicsSurfaces(6),
+  },
+  {
+    id: "topics-livecard-focus",
+    title: "Project chat — the release topic focused: its running card pinned under the focus line",
+    url: topicsUrl("livecard"),
+    ready: '[data-screen="session"]',
+    final: '[data-testid="topic-focus-header"] [data-testid="live-card"]',
+    actions: async (page) => {
+      await page.locator('[data-testid="topic-chip"][data-topic-id="t_release"]').click();
+      await page.locator('[data-testid="topic-focus-header"] [data-testid="live-card"]').waitFor();
+      await page.mouse.move(0, 0);
+    },
+    mockup: TOPICS_MOCKUP,
+    mockupActions: async (page) => {
+      await topicsMockup(3)(page);
+      await page.locator('#chips .chip[data-id="release"]').click();
+    },
+    mockupRegion: ".conv",
+    viewport: DESKTOP_VIEWPORT,
+    surfacesClosed: topicsSurfaces(1),
   },
   {
     id: "topics-unsupported",
