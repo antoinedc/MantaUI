@@ -54,21 +54,24 @@ Code: `src/server/topics/` (read its `AGENTS.md` first). Nothing here adds a con
 - Turn / ask attribution (decision 6) is box memory: after a restart it falls back to the newest member message's topic.
 - The release rule stands: no `server-v*` / `mac-v*` tag between the 3a and 3b merges (3a alone collapses migrated conversations out of the sidebar).
 
-## Corpus gate (this box, 2026-12-11 ~02:15 CET, on top of main with phase 2's round-2 planner; outputs `phase-3a-corpus-*.txt`)
-Run 1 `--no-model --apply` (the deterministic plan): 1,235 units, 240 topics, 7 project chats, 0 failures; **the apply made 0 model calls** and attempted 0 posts. Run 2 with phase 2's kept answer cache
-(`topic-cache-phase2`, 31 files) planned and applied with **0 calls** (48 calls sit behind the cached plans, one conversation that changed since the cache fell back to the deterministic plan): 1,235 units, 307 topics, 0 failures.
-Both applied 1,242 units to the scratch store, 0 failed.
+## Corpus gate (this box, 2026-12-11 ~02:45 CET, on top of main with phase 2's round-2 planner and the owner-review round 2 changes; outputs `phase-3a-corpus-*.txt`)
+Run 1 `--no-model --apply` (the deterministic plan): 1,237 units, 226 topics, 6 project chats, 0 failures; **the apply made 0 model calls** and attempted 0 posts. Run 2 with phase 2's kept answer cache
+(`topic-cache-phase2`, 31 files) planned and applied with **0 calls** (34 calls sit behind the cached plans): 1,237 units, 225 topics, 0 failures.
+Both applied 1,243 units to the scratch store, 0 failed. `projects-7ef393f80d` (the folder `/home/dev/projects`, which holds the other registered projects) is a workspace root: no project chat, no topics (the first run had 82 topics there).
 
-| Case | Expected | Found (run 2) |
-|---|---|---|
-| Envie | 1 root row (the chat with the most recent person's message) + the open one; every job attached; the live job's topic In progress | 1 row (`envie` 26 → 1; project chat "UI mockups for v1"). 72 topics: 35 done, 9 open, 8 waiting, 20 older. The plan's jobs are linked (59 job links box-wide). **Difference:** nothing is running in Envie right now; the five running jobs on the box belong to the "mantaui" project (below), so "the live job's topic In progress" is covered by the engine tests, not by this corpus. |
-| Leasebot | 1 root row; apartments.com's scheduled prompts are background; routine runs stay on the Routines page | 1 row (13 → 1: 6 routine runs, 3 topic histories, 3 jobs leave). Project chat = the Stripe chat. 33 topics (2 open, 2 done, 29 older). 419 routine runs box-wide stay with their routines. |
-| ronda | 1 root row; nothing worse | 1 row (3 → 1). 26 topics (7 open, 1 waiting, 3 done, 15 older). |
-| Manta's own folder | work with one project leaves; the rest stay; specialists untouched | `manta-agents`: 43 windows → 4 become topic history (`topicSource`), 20 chats stay rows, 7 specialist conversations untouched. |
-| Whole box | no phase-1 row of a chat outside a project disappears; rows ≤ 33 minus migrated | 89 windows → **15 rows** (stage 1: 33; 18 chats became topic history). Capo (4) and projects_ethernal-main (2) are unchanged. vcto and azcat go to 0 rows: every chat of theirs became history of another project's topics, whose project chats are rows in their own workspaces. |
+Sidebar rows before → after, per workspace (`phase-3a-corpus-3-sidebar-roles.txt`; 87 rows → 26 over 14 workspaces):
 
-Other differences from the plan report: its totals (252 done / 1 in progress / 43 open / 11 waiting) count the 42 topics of the "mantaui" project, which has no project chat (no conversation lives in its own folder), so they have no thread
-and `topics:thread` doesn't serve them; for the other 265 topics the engine reads 189 older (done, outcome already seen), 44 done, 19 open, 13 waiting (the plan's snapshot had 11 waiting over all topics: the engine reads the live job records, where a stopped
-or blocked job leaves its topic waiting, like the plan's own status function). A project chat with no window is still a row (a virtual one): all seven have a window today.
+| Workspace | before | after | Workspace | before | after |
+|---|---|---|---|---|---|
+| envie | 24 | 1 | chevigne | 3 | 3 |
+| Leasebot | 13 | 1 | crypto-otc | 3 | 2 |
+| manta | 10 | 4 | plugin-builder | 3 | 1 |
+| cantina | 9 | 1 | ronda | 3 | 1 |
+| Capo | 6 | 4 | azcat | 2 | 2 |
+| vcto | 5 | 3 | bannerman-web-plugins | 2 | 0 |
+| misc | 2 | 1 | projects_ethernal-main | 2 | 2 |
+
+Checked against the brief: vcto 3 and azcat 2 (their phase-1 counts: their chats no longer count as belonging to `/home/dev/projects`); Envie, Leasebot and ronda 1 each; Capo (4) and projects_ethernal-main (2) unchanged; 0 model calls and 0 posts in both applies.
+Project chats: cantina, envie, leasebot, misc, plugin-builder, ronda (6); 41 conversations became topic history. Envie 72 topics (run 2: 35 done, 9 open, 8 waiting, 20 older), Leasebot 33, ronda 26, cantina 47. The "mantaui" project's topics in the plan report have no project chat (no conversation lives in its own folder), so `topics:thread` does not serve them until a first send there (follow-up).
 
 A note on tooling: two kept scratch folders of earlier report runs (`topic-migration-LQUWH2`, `topic-migration-N65DbA`) under `/mnt/HC_Volume_105783934/dev-cache/opencode-tmp/` were deleted by mistake while cleaning up this task's own scratch folders (they could not be told apart by name); they are regenerable output of `--keep` runs.
