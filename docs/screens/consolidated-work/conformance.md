@@ -4,7 +4,7 @@ Rows: `topics-new`, `-two`, `-back`, `-focus`, `-move`, `-panel`, `-outcome`, `-
 `?demo&desktop&state=topics&variant=<moment>`, fixture `src/renderer/api/demoTopics.ts`). Compared with `npm run visual:compare -- <id>`
 (app left, `mockup-r4.html` right; the compare script follows the capture's colour scheme, `VISUAL_COLOR_SCHEME=dark` for the dark pairing).
 
-Last reviewed: 2026-12-11 (16a7cb0e69). Differences left on purpose or open:
+Last reviewed: 2026-12-11 (6c1f56de). Differences left on purpose or open:
 
 ## Deliberate
 
@@ -26,8 +26,15 @@ Last reviewed: 2026-12-11 (16a7cb0e69). Differences left on purpose or open:
 - **Chip row: round 5 (`chips-r5.md` / `chips-r5.html`), not mockup-r4.** The row scrolls (no "+N"), up to two waiting chips are pinned, a widened chip
   stays wide until the pointer leaves the row, and the row is one tab stop with arrow keys. The bundled Chromium (126) has no `interpolate-size`, so
   the 200 ms ease is a `width` transition between measured pixel widths (checked in Chrome for Testing 126); under reduced motion a chip never
-  changes width and a label above it shows the whole title. The pixel baselines of the `topics-*` rows were drawn before round 5 and are not
-  regenerated here; the structure snapshots now read `toolbar "Topics"`.
+  changes width and a label above it shows the whole title. The structure snapshots read `toolbar "Topics"`. The row carries
+  `focusgroup="toolbar wrap"`; the arrow-key handler and roving tab stop are installed only where the browser has no native focusgroup. Leaving the
+  row scrolls it back only as far as keeps the selected chip, and a chip with keyboard focus, clear of the fades. Pixel baselines: the `topics-*` rows
+  were regenerated on a Freestyle VM (bundled Chromium); only `topics-focus` changed because of round 5 and was re-recorded (checked against the
+  chip look in `chips-r5.html`: same pill, dot, "Replying in" lead and ×). `topics-outcome` also differs on regeneration but only because it
+  holds dates computed from "now" (and a sidebar change), so it is not re-recorded here.
+- **Screenshots do not show the edge fades.** The capture harness sets `animation: none`, which also switches off the scroll-driven fades, so a
+  baseline shows a hard cut at the row's edges where the app shows a 24 px fade. The fades are checked by the acceptance probe (`--fade-start` /
+  `--fade-end` at the start, middle and end of the row), not by pixels.
 - **The Move menu is placed by script on today's Electron.** CSS anchor positioning (`position-area`) is declared for browsers that have it; on
   Chromium 126 the menu is placed from the ⋯'s rectangle (same place, same flipping at the viewport edge). The declarative invoker
   (`commandfor`) is not available either, so the ⋯ opens the popover from its click.
