@@ -996,3 +996,23 @@ test("the \"Earlier in …\" topic a waiting conversation becomes is closed even
     w.done();
   }
 });
+
+test("ten messages typed by the person is the largest conversation that is wholly one topic, titled by the conversation, with no model call; eleven needs the model", async () => {
+  const chatOf = (n) => Array.from({ length: n }, (_, i) => user("ses_a", `m${i + 1}`, T(5) + i * 60_000, `step ${i + 1} of the stripe work`));
+  for (const [n, whole] of [[10, true], [11, false]]) {
+    const w = await makeWorld({ projects: PROJECTS, sessions: [sess("ses_a", "/w/leasebot", { title: "Stripe bank account connection for rent reconciliation" })], messages: chatOf(n), writer: async () => reply([["Stripe work", chatOf(n).map((_, i) => `m${i + 1}`)]]) });
+    try {
+      const report = await w.run();
+      const p = w.unit(report.run.runId, "ses_a");
+      if (whole) {
+        assert.deepEqual([p.topics.length, p.topics[0].kind, p.topics[0].title, p.topics[0].members, p.topics[0].sourceSessions], [1, "whole", "Stripe bank account connection for rent reconciliation", [], ["ses_a"]]);
+        assert.equal(w.calls.writer, 0, "no call for a whole conversation");
+      } else {
+        assert.equal(w.calls.writer, 1, "eleven messages ask the model");
+        assert.deepEqual(p.topics.map((t) => [t.kind, t.title]), [["model", "Stripe work"]]);
+      }
+    } finally {
+      w.done();
+    }
+  }
+});
