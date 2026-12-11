@@ -280,6 +280,13 @@ export function createTopicStore({ path = statePath("topics", "state.sqlite"), n
       );
     },
 
+    /**
+     * Phase 3a's accessor: run `fn` on this connection, so the live tables (liveStore.mjs) share the one writer and the one file.
+     * `write` is one transaction (a throw rolls it back); `read` is not. `fn` gets `{ get, all, run, exec }`.
+     */
+    read: (fn) => fn({ get, all, run, exec: (sql) => open().exec(sql) }),
+    write: (fn) => tx(() => fn({ get, all, run, exec: (sql) => open().exec(sql) })),
+
     /** Row counts per table (tests, the corpus gate). */
     rowCounts() {
       return Object.fromEntries(TOPIC_TABLES.map((t) => [t, Number(get(`SELECT count(*) AS n FROM ${t}`).n)]));
