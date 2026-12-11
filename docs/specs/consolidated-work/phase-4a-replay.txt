@@ -72,8 +72,8 @@ chat turn instead of replacing it: net cost goes UP for those. Two of the hand-b
 replay's stub server has no plugin job store) and the Codemagic key (a secret the sandbox does not have).
 
 Tells and asks in full: none in the final run (0 tells, 0 asks). Earlier-run observations, from the first run with the wording of the brief's change 3 as first written:
-all 7 messages were handed back (peer, S7, plugin, state dump, deploy peer, release check) and the webhook run log was quiet; the final wording changed the instruction
-to say what the session can read, and the result is the same shape: hand back whatever asks the chat to act.
+6 of 7 messages were handed back (both peers, S7, plugin, state dump, release check) and the first webhook run log was quiet; the final wording says
+what the session can read and limits hand-backs to messages that tell the chat's agent to act, and the result is the same shape.
 
 Recommendation: do not merge on the strength of this replay. The correctness pieces (tool set, hand-back, quiet/tell rules, store retry, box_read verb) are in and tested; the
 cost bound is not met and the owner has to choose a lever above (or restate the bound: on this corpus a check-in costs about as much as the chat turn it replaces, less when it
