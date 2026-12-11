@@ -142,3 +142,29 @@ test("the sweep looks at quiet topics only every ten minutes", async () => {
     assert.equal(await w.engine.quietSweep(), 1);
   });
 });
+
+test("finished agent work does not keep a topic open: only the person's last message counts (sorted and live alike)", async () => {
+  const finished = (id, at) => job(id, { status: "done", finishedAt: at, createdAt: at - HOUR });
+  await run({ history: hist, writer: async () => "Where it stood.", jobs: [finished("j1", NOW - 1 * DAY), finished("j2", NOW - 1 * DAY)] }, async (w) => {
+    // the person last wrote 4 days ago; an agent finished a task in each topic yesterday
+    w.topic("t_live", { messages: ["m1"], at: NOW - 4 * DAY });
+    w.live.linkJob("j1", "t_live", NOW - 1 * DAY);
+    w.topic("t_sorted", { messages: ["m2"], at: NOW - 4 * DAY, createdBy: "migration" });
+    w.live.linkJob("j2", "t_sorted", NOW - 1 * DAY);
+    assert.equal(await w.engine.quietSweep(), 2);
+    assert.equal(w.live.topic("t_live").doneKind, "quiet");
+    const sorted = w.live.topic("t_sorted");
+    assert.equal(sorted.doneAt, NOW - 1 * DAY, "closed as of three days after the person's message, not after the agent's");
+  });
+});
+
+test("the person's own message within three days keeps a topic open even when the agent's work ended long ago", async () => {
+  const finished = (id, at) => job(id, { status: "done", finishedAt: at, createdAt: at - HOUR });
+  await run({ history: hist, writer: async () => "x", jobs: [finished("j1", NOW - 6 * DAY), finished("j2", NOW - 6 * DAY)] }, async (w) => {
+    w.topic("t_live", { messages: ["m1"], at: NOW - 2 * DAY });
+    w.live.linkJob("j1", "t_live", NOW - 6 * DAY);
+    w.topic("t_sorted", { messages: ["m2"], at: NOW - 2 * DAY, createdBy: "migration" });
+    w.live.linkJob("j2", "t_sorted", NOW - 6 * DAY);
+    assert.equal(await w.engine.quietSweep(), 0);
+  });
+});
