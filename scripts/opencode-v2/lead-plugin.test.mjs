@@ -14,7 +14,7 @@ import { serveJson } from "./serve-json.mjs";
 const TOKEN = "9a8b".repeat(8);
 const { tree, imp } = await loadManta(TOKEN);
 after(() => tree.cleanup());
-const { createLead, AUTONOMY_FALLBACK, BOX_NOTE_START, BOX_NOTE_END } = await imp("lib/lead.mjs");
+const { createLead, AUTONOMY_FALLBACK, BOX_NOTE_START, BOX_NOTE_END, MAX_NOTES_PER_SESSION } = await imp("lib/lead.mjs");
 const { resolveToolContext } = await imp("lib/context.mjs");
 const { allTools } = await imp("tools/index.mjs");
 const pluginDef = (await imp("index.mjs")).default;
@@ -294,18 +294,174 @@ describe("the per-reply note rides on the message being answered, never in the s
     assert.ok(!JSON.stringify(c.messages.slice(history.length)).includes(BOX_NOTE_START));
   });
 
-  test("the next reply's request has the previous user message WITHOUT the note (only the last turn is re-cached); only the answered message carries one", async () => {
+  // The conversation as OpenCode stores it (it never carries a box note) and what the plugin sent for it: every request, in order.
+  function conversation(lead, sid) {
+    const raw = [];
+    const sent = [];
+    return {
+      raw,
+      sent,
+      /** One reply of the founder's `text`, with `steps` tool steps (each is one more model request). Returns this reply's requests. */
+      async reply(text, steps = 0) {
+        raw.push(user(text));
+        const mine = [];
+        for (let s = 0; s <= steps; s++) {
+          const e = req(sid, raw);
+          await lead.onContext(e);
+          sent.push(e);
+          mine.push(e);
+          if (s < steps) raw.push(...toolStep(s + 1));
+        }
+        raw.push(assistant(`answer to ${text}`));
+        return mine;
+      },
+    };
+  }
+  /** Prompt-cache property: everything a request shares with the one before it (all of the earlier request's messages) is byte-identical. */
+  function assertAppendOnly(sent) {
+    for (let i = 1; i < sent.length; i++) {
+      const prev = sent[i - 1].messages;
+      assert.equal(JSON.stringify(sent[i].messages.slice(0, prev.length)), JSON.stringify(prev), `request ${i + 1} changed a message request ${i} had already sent`);
+      assert.equal(JSON.stringify(sent[i].system), JSON.stringify(sent[0].system), `request ${i + 1}: the system prompt changed`);
+    }
+  }
+  const noteFor = (...blocks) => [BOX_NOTE_START, ...blocks, BOX_NOTE_END].join("\n\n");
+  const noteOn = (e, i) => (e.messages[i].content[0]?.text?.startsWith(BOX_NOTE_START) ? e.messages[i].content[0].text : null);
+
+  test("a project chat across three replies (one with tool steps, every box answer changing): no request changes a message an earlier request sent; each message keeps its own note", async () => {
     const state = { notes: NOTE, work: WORK, topic: TOPIC };
     const { lead } = box(state);
-    const r1 = [user("one")];
-    await lead.onContext(req("ses_n", r1));
+    const c = conversation(lead, "ses_ao");
+    const [r1] = await c.reply("fix the addresses");
+    state.notes = ""; state.work = "Work already going in this project.\n- Dev · done"; state.topic = "This message has no topic yet.";
+    const r2 = await c.reply("and the quotes?", 2);
+    state.work = ""; state.topic = 'This message is in the topic "Quotes" (id t_8): in progress.';
+    const [r3] = await c.reply("ship it");
+    assertAppendOnly(c.sent);
+    assert.equal(noteOf(r1), noteFor(NOTE, WORK, TOPIC));
+    assert.equal(noteOf(r2[0]), noteFor("Work already going in this project.\n- Dev · done", "This message has no topic yet."));
+    assert.equal(noteOf(r3), noteFor('This message is in the topic "Quotes" (id t_8): in progress.'));
+    // the last request holds all three notes, each on its own message, exactly as it was first sent
+    assert.equal(noteOn(r3, 0), noteOf(r1));
+    assert.equal(noteOn(r3, 2), noteOf(r2[0]));
+    assert.equal(noteOn(r3, 8), noteOf(r3));
+    assert.equal(noteOf(r2[2]), noteOf(r2[0]), "the steps of a reply carry the same note");
+  });
+
+  test("a reply whose note is identical to the last note in the history adds none (and its own tool steps add none either); a changed state adds one again", async () => {
+    const state = { notes: "", work: WORK, topic: "" };
+    const { lead } = box(state);
+    const c = conversation(lead, "ses_id");
+    const [r1] = await c.reply("one");
+    const [r2, r2b] = await c.reply("two", 1);
+    assert.equal(noteOn(r2, 2), null, "same state as the note on message one: nothing repeated");
+    assert.equal(noteOn(r2b, 2), null);
+    assert.equal(noteOn(r2, 0), noteOf(r1), "the earlier note stays");
+    state.work = "Work already going in this project.\n- Dev · done";
+    const [r3] = await c.reply("three");
+    assert.equal(noteOn(r3, 6), noteFor(state.work), "a changed state is carried again");
+    state.work = WORK; // back to the first text: it differs from the LAST note in the history, so it is added
+    const [r4] = await c.reply("four");
+    assert.equal(noteOn(r4, 8), noteFor(WORK));
+    assertAppendOnly(c.sent);
+  });
+
+  test("an undo / edit that puts a different message at a position gets no stale note; the messages before it keep theirs", async () => {
+    const state = { notes: "", work: "", topic: TOPIC };
+    const { lead } = box(state);
+    const c = conversation(lead, "ses_undo");
+    const [r1] = await c.reply("one");
     state.topic = "This message has no topic yet.";
-    const r2 = [...r1, assistant(), user("two")];
-    const e = req("ses_n", r2); // the plugin is handed the conversation as stored: no note on "one"
+    await c.reply("two");
+    // the founder undoes message two and writes another one; the box has nothing to say now
+    state.topic = "";
+    c.raw.splice(2, c.raw.length - 2, user("two, edited"));
+    const e = req("ses_undo", c.raw);
     await lead.onContext(e);
-    assert.deepEqual(e.messages[0], user("one"), "the earlier message is exactly what it was");
-    assert.equal(e.messages.filter((m) => m.role === "user" && JSON.stringify(m).includes(BOX_NOTE_START)).length, 1, "one message carries a note");
-    assert.ok(JSON.stringify(e.messages.at(-1)).includes(BOX_NOTE_START));
+    assert.equal(noteOn(e, 2), null, "the stale note of the old message two is not put on the new one");
+    assert.equal(noteOn(e, 0), noteOf(r1), "message one keeps its own note");
+    // and with something to say, the new message gets the CURRENT note, never the old one
+    c.raw.splice(2, 1, user("two, edited again"));
+    state.topic = 'This message is in the topic "Edits" (id t_9): new.';
+    const f = req("ses_undo", c.raw);
+    await lead.onContext(f);
+    assert.equal(noteOn(f, 2), noteFor(state.topic));
+  });
+
+  test("a compaction and a deletion forget the session's notes; another session keeps its own", async () => {
+    const state = { notes: "", work: "", topic: TOPIC };
+    const { lead } = box(state);
+    const a = conversation(lead, "ses_ca");
+    const b = conversation(lead, "ses_cb");
+    const [a1] = await a.reply("one");
+    const [b1] = await b.reply("one");
+    state.topic = "";
+    lead.onEvent({ type: "session.compacted", data: { sessionID: "ses_ca" } });
+    const afterCompaction = req("ses_ca", a.raw);
+    await lead.onContext(afterCompaction);
+    assert.equal(noteOn(afterCompaction, 0), null, "the compacted history carries none of the old notes");
+    const other = req("ses_cb", b.raw);
+    await lead.onContext(other);
+    assert.equal(noteOn(other, 0), noteOf(b1), "another session is untouched");
+    lead.onEvent({ type: "session.deleted", data: { sessionID: "ses_cb" } });
+    const afterDelete = req("ses_cb", b.raw);
+    await lead.onContext(afterDelete);
+    assert.equal(noteOn(afterDelete, 0), null);
+    assert.ok(a1);
+  });
+
+  test("the notes remembered for one chat are bounded: the oldest is dropped (one re-cache), the newest are kept", async () => {
+    const state = { notes: "", work: "", topic: "" };
+    const { lead } = leadWith(
+      { "GET /api/agents/lead-brief": () => ({ body: { text: LEAD } }), "GET /api/topics/lead/turn-context": () => ({ body: { text: state.topic } }) },
+      { topics: true },
+    );
+    const c = conversation(lead, "ses_cap");
+    let last;
+    for (let i = 0; i < MAX_NOTES_PER_SESSION + 5; i++) {
+      state.topic = `state ${i}`;
+      [last] = await c.reply(`m${i}`);
+    }
+    const carriers = last.messages.filter((m) => m.role === "user" && m.content[0]?.text?.startsWith?.(BOX_NOTE_START));
+    assert.equal(carriers.length, MAX_NOTES_PER_SESSION);
+    assert.equal(noteOn(last, 0), null, "the oldest note was dropped");
+    assert.equal(noteOn(last, last.messages.length - 1), noteFor(`state ${MAX_NOTES_PER_SESSION + 4}`), "the newest is there");
+  });
+
+  test("the marker says the note describes the state when that message arrived (it stays in later turns)", () => {
+    assert.match(BOX_NOTE_START, /when the founder's message below arrived/);
+    assert.match(BOX_NOTE_START, /not the founder's words/);
+    assert.doesNotMatch(BOX_NOTE_START, /for this reply/);
+  });
+
+  test("a led chat that is NOT a project's (tracker note + running work, no topic line) is append-only across replies too", async () => {
+    const state = { notes: NOTE, work: WORK };
+    let handed = false;
+    const { lead } = leadWith(
+      {
+        "GET /api/agents/lead-brief": () => ({ body: { text: LEAD } }),
+        "GET /api/tracker/notes": () => { const text = handed ? "" : state.notes; handed = true; return { body: { text } }; },
+        "GET /api/agents/running-work": () => ({ body: { text: state.work } }),
+        "GET /api/topics/lead/turn-context": () => ({ body: { text: "" } }), // outside a project chat the box says nothing
+      },
+      { notes: true, work: true, topics: true },
+    );
+    const c = conversation(lead, "ses_plain");
+    const [r1] = await c.reply("check the build");
+    const [r2, r2b] = await c.reply("and now?", 1);
+    const [r3] = await c.reply("thanks");
+    state.work = "Work already going in this project.\n- Dev · done";
+    const [r4] = await c.reply("one more");
+    assertAppendOnly(c.sent);
+    assert.equal(noteOf(r1), noteFor(NOTE, WORK));
+    assert.equal(noteOn(r2, 2), noteFor(WORK), "the tracker note was handed over once: this reply's state is the work alone, which differs from message one's note");
+    assert.equal(noteOn(r2b, 2), noteOn(r2, 2));
+    assert.equal(noteOn(r3, 6), null, "the same state as the note already in the history adds nothing");
+    assert.equal(noteOf(r4), noteFor(state.work));
+    assert.equal(noteOn(r4, 0), noteOf(r1));
+    assert.equal(noteOn(r4, 2), noteFor(WORK));
+    assert.equal(noteOn(r4, 6), null);
+    assert.ok(!JSON.stringify(r4.system).includes("Work already going"), "never in the system prompt");
   });
 
   test("a note is never added twice to a message, and a string message becomes the note part plus its own text", async () => {
@@ -436,7 +592,7 @@ describe("R3: the blocks are decided once per reply", () => {
     assert.deepEqual(await run(lead, evr("ses_n", 2)), [IDENTITY.text, LEAD, NOTE, WORK], "a new reply asks again");
   });
 
-  test("a failed ask for notes / running work reuses the last text of the session byte-identical, for the whole reply", async () => {
+  test("a failed ask for notes / running work reuses the last text of the session byte-identical, for the whole reply (and, being identical to the note already in the history, adds nothing new)", async () => {
     let up = true;
     const { srv, lead } = leadWith(
       all({
@@ -448,8 +604,13 @@ describe("R3: the blocks are decided once per reply", () => {
     const first = await run(lead, evr("ses_k", 1));
     assert.deepEqual(first, [IDENTITY.text, LEAD, NOTE, WORK]);
     up = false;
-    assert.deepEqual(await run(lead, evr("ses_k", 2)), first);
-    assert.deepEqual(await run(lead, evr("ses_k", 2, 1)), first);
+    const second = evr("ses_k", 2);
+    const secondStep = evr("ses_k", 2, 1);
+    for (const e of [second, secondStep]) {
+      await lead.onContext(e);
+      assert.deepEqual(carried(e), [IDENTITY.text, LEAD], "the reused text is the one message 1 already carries: nothing is repeated, nothing is dropped");
+      assert.equal(e.messages[0].content[0].text, [BOX_NOTE_START, NOTE, WORK, BOX_NOTE_END].join("\n\n"), "message 1 keeps its note");
+    }
     assert.equal(asks(srv, "/api/tracker/notes"), 2);
     // a session that never had one gets none, and another session's text is never borrowed
     assert.deepEqual(await run(lead, evr("ses_other", 1)), [IDENTITY.text, LEAD]);
