@@ -307,6 +307,8 @@ test("pruneRuns keeps a run that was applied and a run whose units a later run r
   await run({ thread: false }, async (w) => {
     await resorted(w);
     await w.engine.applyLatest();
+    // a kill before the run's mode was written leaves it `plan` with units applied: it is still not to be pruned
+    w.store.write(({ run }) => run("UPDATE topic_migration SET mode = 'plan' WHERE run_id IN ('run_1','run_2')"));
     for (let i = 0; i < 8; i++) {
       w.store.startRun({ runId: `later_${i}`, version: 2, startedAt: w.clock.now + 10 + i });
       w.store.finishRun(`later_${i}`, {}, w.clock.now + 20 + i);
