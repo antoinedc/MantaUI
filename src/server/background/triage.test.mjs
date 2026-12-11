@@ -642,3 +642,23 @@ test("a run that recorded its outcome and crashed before deleting its hidden ses
     h.cleanup();
   }
 });
+
+test("a queued row whose start can't be written is not started: no hidden session is made, and it runs once the write works", async () => {
+  const h = harness({ script: quiet("ok") });
+  try {
+    const realUpdate = h.store.updateQueue;
+    let failStart = true;
+    h.store.updateQueue = (id, patch) => (failStart && patch.state === "running" ? false : realUpdate(id, patch));
+    h.store.enqueue({ id: "bq_s", projectSlug: "proj", targetSessionId: "ses_chat", origin: "schedule", sourceRef: "job1", text: "x", enqueuedAt: h.clock.now() });
+    await h.engine.pump();
+    await settle(h);
+    assert.equal(h.calls.createSession.length, 0, "nothing was started");
+    assert.equal(h.store.getQueue("bq_s").state, "queued");
+    failStart = false;
+    await h.engine.pump();
+    await settle(h);
+    assert.equal(h.store.getQueue("bq_s").state, "done");
+  } finally {
+    h.cleanup();
+  }
+});

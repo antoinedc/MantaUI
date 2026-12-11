@@ -252,7 +252,13 @@ void engine.start();
 const order = orderForReplay(corpus, { count: Number(opt("count", 20)) });
 // the messages whose price is gated: the MantaUI-project one(s) first, then one per source, up to 5 (every other row's ratio is printed too)
 const gateKeys = new Set();
-const reachable = order.slice(0, Math.ceil(MAX_TURNS / 2)); // about two model turns a message: only these will be run
+const window = Math.ceil(MAX_TURNS / 2); // about two model turns a message: only the first `window` will be run
+{
+  // a short run still includes one message of a MantaUI-project chat (the brief's price gate needs one): bring the first such one into the window
+  const at = order.findIndex((x) => x.chat && isMantaUiDir(x.dir));
+  if (at >= window) order.splice(window - 1, 0, ...order.splice(at, 1));
+}
+const reachable = order.slice(0, window);
 for (const c of reachable.filter((x) => x.chat && isMantaUiDir(x.dir)).slice(0, 1)) gateKeys.add(c);
 for (const o of ["webhook", "schedule", "plugin", "peer", "tracker"]) {
   const pick = reachable.find((x) => x.origin === o && x.chat && !gateKeys.has(x));
