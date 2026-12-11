@@ -38,9 +38,11 @@ any screen depends on it is cheap now and expensive after the UI ships. It also 
 **Ships:** project chat row per project; chips, focus, topic cards with Agent work, outcome cards with PR / report links,
 "Since you were here", All topics (Done / Older), Move to topic with Undo (the only correction), "Looks related"; Manta's topic tools, the handoff floor, Done rules, quiet close; the migration applies automatically on update (§11 Q1; no approval step, no undo button).
 **Founder sees:** the approved design, with all existing conversations sorted.
-**Split if large:** 3a box (tools, floor, Done, outcome, PR lookup, apply) behind the existing project-chat UI; 3b renderer.
-3a alone is shippable: topics exist and Fleet / Needs you can already read them.
-**Size:** XL.
+**Split (decided):** 3a box engine (membership, channels, floor, Done + outcome, PR lookup, quiet close, apply, sidebar roles),
+3b renderer (chips, focus, cards, All topics, Since you were here, Move with Undo), 3c Manta's topic tools + lead rules. Contract:
+`phase-3-4-contract.md`. 3b and 3c start now on the phase-1 base against the contract; 3a starts on phase 2's store. No release
+between the 3a and 3b merges (3a alone hides migrated conversations).
+**Size:** XL (3a L, 3b L, 3c M). Briefs: `phase-3a-dev-brief.md`, `phase-3b-dev-brief.md`, `phase-3c-dev-brief.md`.
 
 ## Phase 4 — Background messages to Manta, live cards
 
@@ -48,7 +50,9 @@ any screen depends on it is cheap now and expensive after the UI ships. It also 
 live progress card for recurring check-ins, topic brief appended to check-ins.
 **Founder sees:** the chat holds only what they need; repeating check-ins update one card.
 **Why last:** it needs topics to attach cards and quiet items to, and phase 1's origin data to test routing on.
-**Size:** L.
+**Parallel (decided):** 4a (box routing, own store file) starts now on the phase-1 base, with the topic pieces as optional deps
+wired after 3a merges; 4b (renderer) starts after 3b merges. 4a and 4b ship in the same release.
+**Size:** L (4a L, 4b S). Briefs: `phase-4a-dev-brief.md`, `phase-4b-dev-brief.md`.
 
 ## Not in any phase (follow-ups to file when phase 3 lands)
 - iOS: the same project chat and topics (desktop only for now).

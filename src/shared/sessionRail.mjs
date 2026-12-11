@@ -11,9 +11,11 @@ export const EMPTY_CHAT_GRACE_MS = 60 * 60 * 1000;
  * - `jobRecord`: a delegate record (any status, superseded included) names the session as its child;
  * - `parentID`: opencode says the session has a parent (a subagent, or a job whose record was pruned);
  * - `routineRun`: a routine run names the session, or its metadata carries `manta.routineId`;
- * - `agentHome`: its folder is a specialist agent's home (or a retired agent's home folder).
- * @param {{ sessionId?: string|null, jobRecord?: boolean, parentID?: string|null, routineRun?: boolean, agentHome?: boolean }} f
- * @returns {"job"|"subagent"|"routineRun"|"agentConversation"|"terminal"|"chat"}
+ * - `agentHome`: its folder is a specialist agent's home (or a retired agent's home folder);
+ * - `topicSource` (phase 3a): the applied migration turned the conversation into the history of a project's topics, and that project has a project chat
+ *   (it is not that chat's own lineage). It is not a root: the open one keeps its row, like any other work somebody else started.
+ * @param {{ sessionId?: string|null, jobRecord?: boolean, parentID?: string|null, routineRun?: boolean, agentHome?: boolean, topicSource?: boolean }} f
+ * @returns {"job"|"subagent"|"routineRun"|"agentConversation"|"topicSource"|"terminal"|"chat"}
  */
 export function sessionRole(f) {
   if (!f?.sessionId) return "terminal";
@@ -21,6 +23,7 @@ export function sessionRole(f) {
   if (f.parentID) return "subagent";
   if (f.routineRun) return "routineRun";
   if (f.agentHome) return "agentConversation";
+  if (f.topicSource) return "topicSource";
   return "chat";
 }
 
@@ -44,7 +47,7 @@ export function isAgentHomeDir(directory, where) {
   return false;
 }
 
-/** Rows of these roles can be roots in the sidebar. A node with no role (an older box) is drawn as before. */
+/** Rows of these roles can be roots in the sidebar (`topicSource`, `job`, `subagent`, … are not). A node with no role (an older box) is drawn as before. */
 export function isRootRole(role) {
   return role === undefined || role === null || role === "chat" || role === "terminal";
 }

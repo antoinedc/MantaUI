@@ -308,6 +308,8 @@ const boundMap = (m, cap) => {
  *   closes one viewer window (`@manta-owner=view`) whose session has been finished for LINGER_MS; it re-checks the window and
  *   the session under the session's resource lock. Absent → viewer windows are never closed by the box.
  * @param {() => Promise<Iterable<string>>} [d.loadRoutineRunSessions]  the session ids routine runs name (a session's role)
+ * @param {() => Promise<{topicSources: Set<string>, projectChats: Set<string>}|null>} [d.loadTopicRoles]  phase 3a: sessions that became the history of a
+ *   project's topics (role `topicSource`, not a root) and the live sessions of the project chats (`projectChat: true`). `null` = not ready yet
  * @param {() => Promise<{roots: string[], leads: string[]}|null>} [d.loadAgentHomes]  the folders that hold agents' homes (`<root>/<slug>/home`:
  *   the agents folder and the retired ones) and the lead's slug(s): a session in a non-lead home is an agent conversation, never a chat row.
  *   `null` = not ready yet (asked again on the next pass)
@@ -357,6 +359,8 @@ export function createSessionStatus(d) {
   // ---- the facts a session's role is decided from, besides the job records (loaded in the background) ----
   let routineSessions = new Set();
   let agentHomes = { roots: [], leads: [] };
+  // consolidated work, phase 3a: chats the applied migration turned into the history of a project's topics, and the project chats' live sessions
+  let topicRoles = { sources: new Set(), chats: new Set() };
   let roleFactsAt = -Infinity;
   let roleFactsLoading = false;
   const ledChats = new Map(); // registry project slug -> the led chat's session id (the tracker's posting rule), or null for none
@@ -1111,7 +1115,9 @@ export function createSessionStatus(d) {
         parentID,
         routineRun,
         agentHome: isAgentHomeDir(directory, agentHomes),
+        topicSource: members.some((m) => topicRoles.sources.has(m)),
       });
+      if (members.some((m) => topicRoles.chats.has(m))) n.projectChat = true;
       n.live =
         members.some((m) => running.has(m) || asks.has(m)) ||
         members.some((m) => {
@@ -1134,16 +1140,22 @@ export function createSessionStatus(d) {
 
   /** Re-read the routine-run sessions and agent homes in the background when they are older than a minute. */
   function touchRoleFacts() {
-    if (roleFactsLoading || (!d.loadRoutineRunSessions && !d.loadAgentHomes) || now() - roleFactsAt < ROLE_FACTS_TTL_MS) return;
+    if (roleFactsLoading || (!d.loadRoutineRunSessions && !d.loadAgentHomes && !d.loadTopicRoles) || now() - roleFactsAt < ROLE_FACTS_TTL_MS) return;
     roleFactsLoading = true;
     roleFactsAt = now(); // a failed read is not retried in a loop: the last facts stand until the next minute
     void queueBackground(async () => {
       let changed = false;
       try {
-        const [runs, homes] = await Promise.all([
+        const [runs, homes, roles] = await Promise.all([
           d.loadRoutineRunSessions ? d.loadRoutineRunSessions() : null,
           d.loadAgentHomes ? d.loadAgentHomes() : null,
+          d.loadTopicRoles ? d.loadTopicRoles() : null,
         ]);
+        if (roles?.topicSources && roles?.projectChats) {
+          const same = (a, b) => a.size === b.size && [...a].every((x) => b.has(x));
+          if (!same(roles.topicSources, topicRoles.sources) || !same(roles.projectChats, topicRoles.chats)) changed = true;
+          topicRoles = { sources: new Set(roles.topicSources), chats: new Set(roles.projectChats) };
+        }
         if (runs) {
           const next = new Set(runs);
           if (next.size !== routineSessions.size || [...next].some((x) => !routineSessions.has(x))) changed = true;

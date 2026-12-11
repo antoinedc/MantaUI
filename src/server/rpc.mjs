@@ -4,6 +4,7 @@
 import { BOX_CAPABILITIES } from "./boxCapabilities.mjs";
 import { buildRequestHandlers } from "./requests/routes.mjs";
 import { RequestError } from "./requests/errors.mjs";
+import { buildTopicChannels } from "./topics/channels.mjs";
 import { respondSafe500 } from "./safeApiError.mjs";
 import { buildKnowledgeChannels } from "./knowledge/routes.mjs";
 import { describeInboxCancel, describeInboxSetDelivery } from "./inboxCopy.mjs";
@@ -1719,6 +1720,8 @@ export function buildHandlers({
       // The flag itself never travels on.
       const { appGenerated, ...clientInput } = input ?? {};
       const userInput = input && { ...clientInput, origin: appGenerated === true ? "unknown" : "user" };
+      // A send into a topic names one of THIS chat's topics, or nothing is posted (consolidated work, phase 3a).
+      if (userInput?.topicId) topics?.live?.validateSend(userInput);
       if (userInput && requests) Object.assign(userInput, requests.reserveSend(userInput));
       // Auto-handoff §6.1: the admission resolver runs before anything else — a
       // replaced conversation's message goes to its successor, a fenced one is
@@ -2785,6 +2788,9 @@ export function buildHandlers({
     // ---- shared knowledge (src/server/knowledge/; spec docs/superpowers/specs/2026-11-16-shared-knowledge.md §11.6) ----
     ...buildKnowledgeChannels(knowledge),
     ...buildRequestHandlers(requests),
+
+    // ---- topics (consolidated work, phase 3a): the project chat's topics, a message's membership, moving a message, what was seen ----
+    ...buildTopicChannels(topics?.live ?? null),
 
     // ---- sorting of old conversations into topics (consolidated work, phase 2): the latest plan and its report. Nothing here changes anything. ----
     "topics:migration": async (input) => {
