@@ -34,6 +34,7 @@ import { execFileSync } from "node:child_process";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { TASKS } from "../src/server/dbTasks.mjs";
 import { EMPTY_CHAT_GRACE_MS, isAgentHomeDir, isHiddenEmptyChat, isRootRole, sessionRole } from "../src/shared/sessionRail.mjs";
 
 const TERMINAL_JOB = new Set(["done", "failed", "stopped"]);
@@ -238,24 +239,7 @@ function readSessionFacts(dbPath, ids) {
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
     db.exec("PRAGMA query_only = 1");
-    const session = db.prepare("SELECT parent_id, directory, metadata, agent, time_created, time_updated FROM session_v2 WHERE id = ?");
-    const anyMessage = db.prepare("SELECT 1 AS x FROM session_message WHERE session_id = ? LIMIT 1");
-    const out = {};
-    for (const id of ids) {
-      const s = session.get(id);
-      if (!s) continue;
-      let routineId = null;
-      let internal = ["title", "compaction", "summary"].includes(s.agent);
-      try {
-        const md = s.metadata ? JSON.parse(s.metadata) : null;
-        routineId = typeof md?.manta?.routineId === "string" && md.manta.routineId ? md.manta.routineId : null;
-        if (md?.manta?.internal === true) internal = true;
-      } catch {
-        routineId = null;
-      }
-      out[id] = { parentID: s.parent_id || null, directory: s.directory || "", createdAt: s.time_created ?? null, updatedAt: s.time_updated ?? null, empty: anyMessage.get(id) === undefined, routineId, internal };
-    }
-    return out;
+    return TASKS.topicSessionFacts(db, { ids }).sessions; // the one reader of a session's role facts, the box's own
   } finally {
     db.close();
   }

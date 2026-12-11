@@ -12,6 +12,15 @@ function scratch() {
   return { path: join(dir, "topics", "state.sqlite"), done: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
+/** A store with one project chat and one topic in it. */
+function seeded(path, extra = {}) {
+  const store = createTopicStore({ path });
+  const live = createLiveStore({ store, ...extra });
+  live.createThread({ project: "envie", key: "ses_a", liveSessionId: "ses_a", createdBy: "migration" });
+  live.createTopic({ id: "t1", project: "envie", threadKey: "ses_a", title: "T", createdBy: "manta" });
+  return { store, live };
+}
+
 test("the live tables are added to an existing stage-2 file without bumping its version", () => {
   const s = scratch();
   try {
@@ -36,10 +45,7 @@ test("the live tables are added to an existing stage-2 file without bumping its 
 test("a box rolled back to the stage-2 release opens the file with the stage-2 store code and keeps planning: nothing refuses it", () => {
   const s = scratch();
   try {
-    const store = createTopicStore({ path: s.path });
-    const live = createLiveStore({ store });
-    live.createThread({ project: "envie", key: "ses_a", liveSessionId: "ses_a", createdBy: "migration" });
-    live.createTopic({ id: "t1", project: "envie", threadKey: "ses_a", title: "T", createdBy: "manta" });
+    const { store, live } = seeded(s.path);
     live.setRow({ sessionId: "ses_a", messageId: "m1", topicId: "t1", reason: "chip" });
     store.close();
     // the stage-2 code path: a plain store over the same file, never aware of the live tables
@@ -94,10 +100,7 @@ test("the writer is one transaction: a throw inside it leaves nothing behind", (
 test("a membership row written by a person is not replaced by the migration's insert, and a move journal restores exactly", () => {
   const s = scratch();
   try {
-    const store = createTopicStore({ path: s.path });
-    const live = createLiveStore({ store });
-    live.createThread({ project: "envie", key: "ses_a", liveSessionId: "ses_a", createdBy: "migration" });
-    live.createTopic({ id: "t1", project: "envie", threadKey: "ses_a", title: "T", createdBy: "manta" });
+    const { store, live } = seeded(s.path);
     live.setRow({ sessionId: "ses_a", messageId: "m1", topicId: "t1", reason: "chip", at: 10 });
     live.addMigrationRow({ sessionId: "ses_a", messageId: "m1", topicId: "t9", at: 20, runId: "r" });
     assert.equal(live.row("ses_a", "m1").topic_id, "t1");
