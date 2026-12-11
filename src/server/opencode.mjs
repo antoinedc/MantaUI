@@ -802,7 +802,7 @@ export function setPromptOrigins(store) {
  * @param {string} sessionId
  * @param {{ text: string, id?: string, files?: any[], agents?: any[], skills?: any[], delivery?: "steer"|"queue" }} body
  * `sourceRef` is the id of the sender of a background prompt (a schedule job, hook, cap job, session, routine, tracker item), recorded beside the origin.
- * @param {{ signal?: AbortSignal, origin?: string, sourceRef?: string, idCheck?: Promise<{ state: "found" | "missing" | "unknown" }> }} [opts]
+ * @param {{ signal?: AbortSignal, origin?: string, sourceRef?: string, topicId?: string, idCheck?: Promise<{ state: "found" | "missing" | "unknown" }> }} [opts]
  * @returns {Promise<import("./opencodeClient.mjs").HttpFailure|null>} null once accepted; the refusal (a non-2xx) otherwise
  */
 async function postPrompt(sessionId, body, { signal, origin = "unknown", sourceRef, idCheck, topicId } = {}) {

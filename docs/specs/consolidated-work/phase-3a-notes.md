@@ -4,6 +4,10 @@ Branch `consolidated-work-3a-box-topic-e`, on phase 2 (`consolidated-work-phase-
 Code: `src/server/topics/` (read its `AGENTS.md` first). Nothing here adds a control, a setting, a page, a toast or a confirmation; there is no "undo the sorting" control
 (`undoRun` is still a box-side function).
 
+## For 3c and 4a
+`topicsEngine.live` (in `index.mjs`, the block marked `// topics (phase 3a)`) is the contract's engine: `lead.*`, `projectChatOf`, `topicOfMessage`, `topicOfJob`, `topicOfScheduleJob`, `topicBrief`,
+`ensureTopicForWork`, `addHold`, `clearHold`, `onLiveCardChange`. 3c assigns it to `topicsLeadRef.current` in its own block; 3a does not mention `topicsLeadRef`.
+
 ## What is live now
 - **Channels** `topics:thread | list | membership | move | undo-move | seen` with the contract's payloads (class-1 errors: one safe sentence, the cause in the box's log).
   An unplaced session answers `{ supported: false }`; with no engine wired every read answers that.

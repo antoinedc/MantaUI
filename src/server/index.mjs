@@ -2941,11 +2941,14 @@ const topicsEngine = createTopicsEngine({
     const m = await oc.getMessage(sid, mid);
     return m ? m.info?.role === "user" : true; // a message that can't be read is not refused here: the move only writes a membership row
   },
-  postSynthetic: (sid, body) => oc.postSynthetic(sid, body),
+  // an outcome card goes through the handoff admission seam like a task's result: a replaced or fenced conversation is resolved, never written to raw
+  postSynthetic: (sid, body) => handoffEngine.admitSynthetic(sid, body),
   forgePulls: createForgePulls({ resolveRepoTarget: forgeResolveRepoTarget, remoteOf: (cwd) => local.gitRemoteOrigin(cwd) }),
   sourceMessageOfChild: (childSessionId) => topicSourceMessageOfChild(childSessionId),
   publish: (evt) => bus.publish(evt),
 });
+// topics (phase 3a): `topicsEngine.live` is the engine the contract names (`lead`, `projectChatOf`, `topicOfMessage`, `topicBrief`, `ensureTopicForWork`, `addHold`, …):
+// phase 3c assigns it to `topicsLeadRef.current`, phase 4a takes its optional deps from it.
 topicsEngineRef.current = topicsEngine;
 oc.setTopicSendHook((fact) => topicsEngine.live.beforeSend(fact));
 bus.subscribe((evt) => topicsEngine.live.noteLiveChange(evt));
