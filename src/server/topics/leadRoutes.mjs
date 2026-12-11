@@ -1,7 +1,7 @@
-// leadRoutes.mjs — Manta's four topic tools and the per-reply topic line (consolidated work, phase 3c).
+// leadRoutes.mjs — Manta's four topic tools and the per-reply topic line (consolidated work, stage 3c).
 //
-// Spec docs/specs/consolidated-work/spec.md §4, contract phase-3-4-contract.md §7 (`engine.lead.*`). This module is the thin layer
-// between the `manta` plugin's tools and the topics engine (phase 3a): it binds each call to the live running call and to a project
+// Spec docs/specs/consolidated-work/spec.md §4, the 3/4 contract §7 (`engine.lead.*`). This module is the thin layer
+// between the `manta` plugin's tools and the topics engine (stage 3a): it binds each call to the live running call and to a project
 // chat, validates what the model sent, picks the earlier messages of a promotion, and renders the box's turn context as plain words.
 // It decides nothing about topics itself: starting, suggesting, closing and renaming are the engine's (`engine.lead.*`).
 //
@@ -176,7 +176,7 @@ function renderBody(answer, max) {
 
 /**
  * @param {object} deps
- * @param {() => any} deps.engine          the topics engine (phase 3a) or null when this box has none: `{ lead, topicOfMessage, projectChatOf }`
+ * @param {() => any} deps.engine          the topics engine (stage 3a) or null when this box has none: `{ lead, topicOfMessage, projectChatOf }`
  * @param {(body: any, tool: string) => Promise<{ error?: string, sessionId?: string, turnMessageId?: string, assistantMessageId?: string }>} deps.bind
  *        binds a tool call to the live running call and a project chat (agents.mjs `bindTopicCall`)
  * @param {(sessionId: string, opts?: any) => Promise<any[]>} deps.listMessages   opencode's message list, oldest first
