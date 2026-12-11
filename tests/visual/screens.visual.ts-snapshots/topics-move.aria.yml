@@ -21,9 +21,6 @@
     - button "New session Ctrl+T"
   - button "Settings…"
 - main:
-  - text: /This server \(v0\.\d+\.\d+\) is not supported by this app \(v0\.\d+\.\d+\)\./
-  - button "Learn more"
-  - button "Dismiss update"
   - text: envie / Envie feat/orders-csv-export
   - button "Show file explorer"
   - button "All topics 7"
@@ -54,6 +51,8 @@
   - button "More for this message"
   - text: /Apple Maps on iOS, Google on the web\. Considered for \d+[hmsp]+ Looks related to Quote addresses on two lines/
   - button "Move it there"
+  - text: submit 2.4 to the App Store and keep an eye on the review
+  - button "More for this message"
   - button "Jump to latest"
   - group "Topics":
     - 'button "Map filters: which provider should power the search?"'

@@ -34,6 +34,8 @@ Last reviewed: 2026-12-11 (1f552d7cdc). Differences left on purpose or open:
 - **Agent work rows show the model by its catalogue name** (`Claude Sonnet 4`), as every other card does, not as `anthropic/claude-sonnet-4`.
 - **The live progress card and "Handled quietly" are not here** (phase 4 and the founder's override).
 
+- **The demo shows no "server not supported" banner.** The topics state uses the Explorer demo's version override (`1.0.0`), so the rows capture the screen, not the skew banner.
+
 ## Open
 
 - Baselines for the rows were recorded on a throwaway VM with the bundled Chromium; re-record on the maintainer's runner if fonts differ

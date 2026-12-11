@@ -988,7 +988,7 @@ export const SCREENS = [
     },
     mockupRegion: ".conv",
     viewport: DESKTOP_VIEWPORT,
-    surfacesClosed: topicsSurfaces(2),
+    surfacesClosed: topicsSurfaces(3),
   },
   {
     id: "topics-panel",
