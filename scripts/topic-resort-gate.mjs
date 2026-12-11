@@ -277,7 +277,20 @@ function liveMarks(r, w, marks, { expectOver }) {
     // A conversation that has since touched more than one project is Manta's multi-project chat: its topics are placed per request group, in the project each group
     // belongs to, and it has no single project any more (settled behaviour, not part of this re-sort's AI pass). It is reported, not marked.
     const multi = p ? null : plans.find((x) => re.test(x.title) && x.project == null && x.disposition === "sorted");
-    if (multi) marks.note(`mantaui: "${multi.title}" is now a multi-project chat of Manta's (${multi.people} founder messages, ${multi.topics} topic(s) placed per request group): the whole-topic / AI-sorted rule is not applied to it`);
+    if (multi) {
+      marks.note(`mantaui: "${multi.title}" is now a multi-project chat of Manta's (${multi.people} founder messages, ${multi.topics} topic(s) placed per request group): the whole-topic / AI-sorted rule is not applied to it`);
+      // ...but it is the SAME conversation the first sorting saw as a one-project chat: that sorting is replaced (through the journal), and the topics it made from
+      // request records are gone unless the founder or Manta did something to them
+      const old = store.unitsOfRun(r.v1.runId).find((u) => u.plan?.kind === "chat" && u.plan.root === multi.root);
+      const ids = (old?.plan?.topics ?? []).map((t) => t.id);
+      const acted = (id) => [
+        ["SELECT 1 AS x FROM topic_move WHERE from_topic = ? OR to_topic = ? LIMIT 1", id, id],
+        ["SELECT 1 AS x FROM topic_message WHERE topic_id = ? AND reason <> 'migration' LIMIT 1", id],
+        ...["topic_promotion", "topic_suggestion", "topic_card", "topic_post"].map((t) => [`SELECT 1 AS x FROM ${t} WHERE topic_id = ? LIMIT 1`, id]),
+      ].some(([q, ...a]) => store.query(q, ...a).length > 0);
+      const left = ids.length ? store.query(`SELECT id, title FROM topic WHERE title_source = 'request' AND id IN (${ids.map(() => "?").join(",")})`, ...ids).filter((t) => !acted(t.id)) : [];
+      marks.check(!!old && old.state === "replaced" && left.length === 0, `mantaui: "${multi.title}" — its first sorting is replaced and none of its request-titled topics is left behind (untouched ones)`, !old ? "the first sorting's unit for this conversation was not found" : `older unit ${old.state}; ${left.length} left${left.length ? `: ${left.map((t) => t.title).join(" | ")}` : ""}`);
+    }
     else {
       const m = wholeRule(p, `mantaui: "${p?.title ?? re}"`);
       marks.check(m.ok, m.text, m.detail);
