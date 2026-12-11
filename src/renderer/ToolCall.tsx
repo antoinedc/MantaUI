@@ -38,6 +38,7 @@ import { MediaBody } from "./MediaBody";
 import { OutputWell } from "./OutputWell";
 import { TaskCard } from "./TaskCard";
 import { BackgroundResultCard } from "./BackgroundCards";
+import { TopicOutcomeCard, isTopicOutcomePart } from "./topics/OutcomeCard";
 import { isBackgroundResultPart } from "./backgroundRun";
 import { CardMount } from "./components/CardMount";
 import { HandoffToolCard } from "./HandoffParts";
@@ -159,6 +160,11 @@ function renderAssistantPart(
   // subagent that ran in its own session and posted its result back here.
   if (isBackgroundResultPart(part)) {
     return <BackgroundResultCard part={part} />;
+  }
+
+  // A topic's outcome (consolidated work, phase 3): the box posts the part with the topic id only; the card draws from the thread.
+  if (isTopicOutcomePart(part)) {
+    return <TopicOutcomeCard topicId={part.topicId} />;
   }
 
   // Patch (savepoint after one or more file edits): show the files touched.

@@ -1,0 +1,41 @@
+- complementary:
+  - heading "Workspace" [level=2]
+  - button "Hide sidebar"
+  - button "Search sessions"
+  - tree "Sessions":
+    - button "Open Routines": Routines 1 3
+    - button "New workspace Ctrl+N"
+    - treeitem "envie Close project" [expanded]:
+      - text: ""
+      - button "Close project"
+    - treeitem "Envie Pin" [selected]:
+      - text: ""
+      - button "Pin"
+    - button "New session Ctrl+T"
+    - treeitem "ronda Close project" [expanded]:
+      - text: ""
+      - button "Close project"
+    - treeitem "ronda Pin":
+      - text: ""
+      - button "Pin"
+    - button "New session Ctrl+T"
+  - button "Settings…"
+- main:
+  - text: envie / Envie feat/orders-csv-export
+  - button "Show file explorer"
+  - button "Show artifacts"
+  - button "Session actions"
+  - heading "Tell Manta what you need in Envie" [level=2]
+  - paragraph: Ask a question, or describe a piece of work. Work, plans and brainstorms become topics you can follow above the box; quick questions stay chat.
+  - status
+  - textbox "Reply, or describe the next task…"
+  - button "Opus 4.7"
+  - button "High"
+  - button "Fast mode" [disabled]
+  - button "Attach files"
+  - button "schedules"
+  - button "secrets"
+  - button "webhooks"
+  - button "Permissions on — click to bypass"
+  - 'button "Handoff: suggest"'
+- complementary "Artifacts"

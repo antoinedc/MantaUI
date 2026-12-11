@@ -1,0 +1,357 @@
+// @vitest-environment jsdom
+//
+// Topics in the project chat (consolidated work, phase 3), through the real ChatPanel: the chips above the composer, the focus filter,
+// the reply target on a send, ⋯ → Move to topic… on user messages only, the zero-added-elements fallback, "Since you were here",
+// "seen", and the transcript-row render count (typing re-renders no transcript row, and a focus only changes the data).
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act } from "react";
+
+// Count how many times a transcript row renders: the memo wrapper only re-renders when a prop changed, which is what we want to see.
+const rowRenders = vi.hoisted(() => ({ n: 0 }));
+vi.mock("./MessageRow", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./MessageRow")>();
+  const { memo, createElement } = await import("react");
+  const Counted = memo(function CountedRow(props: React.ComponentProps<typeof actual.MessageRow>) {
+    rowRenders.n++;
+    return createElement(actual.MessageRow, props);
+  });
+  return { ...actual, MessageRow: Counted };
+});
+
+import { ChatPanel } from "./ChatPanel";
+import { installMockApi, mount, resetStore, type Harness, type MockApi } from "./testHarness";
+import { viewed } from "./testRunViews";
+import { resetTopicsStore } from "./topics/topicsStore";
+import { resetSeenTracker } from "./topics/seenTracker";
+import { assistant, bgResult, membership, T0, thread, topic, user, work } from "./topics/fixtures";
+import { resetExplorerStore } from "./explorer/explorerStore";
+import { AllTopicsPanel } from "./topics/AllTopicsPanel";
+import type { OpencodeMessage } from "../shared/types";
+
+const SID = "ses_chat";
+const PROPS = { sessionId: SID, tmuxSession: "envie", windowIndex: 0, cwd: "/home/dev/projects/envie", isActive: true };
+
+const TOPICS = [
+  topic("A", { title: "Fix the quote PDF", status: "inProgress", updatedAt: 3, work: [work("jobA", { resultMessageId: "r1", state: "done", endedAt: T0 })] }),
+  topic("B", { title: "Brainstorm pricing", status: "open", updatedAt: 2 }),
+];
+
+const chat = (): OpencodeMessage[] => [
+  user("u1", "addresses get cut off on quotes", T0 - 9000), assistant("a1", "u1", T0 - 8000),
+  user("u2", "how many restaurants do we have?", T0 - 7000), assistant("a2", "u2", T0 - 6000),
+  user("u3", "let's brainstorm pricing", T0 - 5000), assistant("a3", "u3", T0 - 4000),
+  bgResult("r1", "jobA"),
+];
+
+type Over = { messages?: OpencodeMessage[]; topics?: typeof TOPICS; threadOver?: object; memberOver?: object; api?: Record<string, unknown> };
+
+describe("ChatPanel — topics", () => {
+  let api: MockApi;
+  let h: Harness | null = null;
+  beforeEach(() => {
+    localStorage.clear();
+    resetTopicsStore();
+    resetSeenTracker();
+    resetExplorerStore();
+    rowRenders.n = 0;
+  });
+  afterEach(() => {
+    h?.unmount();
+    h = null;
+    resetTopicsStore();
+    resetSeenTracker();
+  });
+
+  async function open(o: Over = {}) {
+    const messages = o.messages ?? chat();
+    ({ api } = installMockApi({
+      opencodeMessages: (_sid: string, opts?: { view?: boolean }) => Promise.resolve(opts?.view ? viewed(messages) : messages),
+      topicsThread: () => Promise.resolve(thread(o.topics ?? TOPICS, o.threadOver)),
+      topicsMembership: () =>
+        Promise.resolve(membership({ messages: { u1: "A", u3: "B" }, cards: { a1: "A", a3: "B" }, ...o.memberOver })),
+      ...o.api,
+    }));
+    resetStore();
+    h = mount(<ChatPanel {...PROPS} />);
+    await h.flush();
+    await h.flush();
+    return h;
+  }
+  const q = (sel: string) => h!.container.querySelector<HTMLElement>(sel);
+  const qa = (sel: string) => [...h!.container.querySelectorAll<HTMLElement>(sel)];
+  const rowIds = () => qa("[data-message-id]").map((e) => e.getAttribute("data-message-id"));
+  const chipsEl = () => qa('[data-testid="topic-chip"]');
+  const typeInto = (el: HTMLTextAreaElement, value: string) => {
+    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")?.set?.call(el, value);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  const send = async (text: string) => {
+    const ta = q("textarea") as HTMLTextAreaElement;
+    await act(async () => typeInto(ta, text));
+    await act(async () => void ta.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    await h!.flush();
+  };
+
+  describe("a project chat on a box with topics", () => {
+    it("draws the chips above the composer, in status order, and the topic cards under the replies", async () => {
+      await open();
+      expect(chipsEl().map((c) => c.getAttribute("data-topic-id"))).toEqual(["A", "B"]);
+      // chips sit before the composer in the DOM
+      const chips = q('[data-testid="topic-chips"]')!;
+      const composer = q(".manta-composer")!;
+      expect(chips.compareDocumentPosition(composer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(qa('[data-testid="topic-card"]').map((c) => c.getAttribute("data-topic-id"))).toEqual(["A", "B"]);
+    });
+
+    it("a background result of a topic's work is drawn inside that topic's card, not as its own row; one with no topic keeps today's card", async () => {
+      await open();
+      expect(rowIds()).not.toContain("r1");
+      h!.unmount();
+      resetTopicsStore();
+      await open({ topics: [topic("A", { title: "Fix the quote PDF", status: "inProgress" })], memberOver: { cards: { a1: "A" } } });
+      expect(rowIds()).toContain("r1"); // the job has no topic: the standalone result card
+    });
+
+    it("selecting a chip shows only that topic; the chip reads 'Replying in …'; pressing it again returns to the whole chat", async () => {
+      await open();
+      await act(async () => chipsEl()[0].click());
+      await h!.flush();
+      expect(rowIds()).toEqual(["u1", "a1", "r1"]);
+      expect(chipsEl()[0].getAttribute("aria-pressed")).toBe("true");
+      expect(chipsEl()[0].textContent).toContain("Replying in");
+      expect(q('[data-testid="topic-focus-line"]')!.textContent).toContain("Fix the quote PDF");
+      // chips keep their order
+      expect(chipsEl().map((c) => c.getAttribute("data-topic-id"))).toEqual(["A", "B"]);
+      await act(async () => chipsEl()[0].click());
+      await h!.flush();
+      expect(rowIds()).toEqual(["u1", "a1", "u2", "a2", "u3", "a3"]);
+      expect(q('[data-testid="topic-focus-line"]')).toBeNull();
+    });
+
+    it("'Show the whole chat' in the focus line and Esc both leave the focus", async () => {
+      await open();
+      await act(async () => chipsEl()[1].click());
+      await h!.flush();
+      expect(rowIds()).toEqual(["u3", "a3"]);
+      await act(async () => q(".manta-focus-line .manta-linkbtn")!.click());
+      await h!.flush();
+      expect(rowIds()).toHaveLength(6);
+      await act(async () => chipsEl()[1].click());
+      await h!.flush();
+      expect(rowIds()).toEqual(["u3", "a3"]);
+      await act(async () => void q('[data-testid="topic-chips"]')!.querySelector("button")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+      await h!.flush();
+      expect(rowIds()).toHaveLength(6);
+    });
+
+    it("the send carries the selected chip's topic id; with no chip it carries none", async () => {
+      await open();
+      await send("no chip");
+      const first = api.calls.opencodePrompt.at(-1)!;
+      expect(first[0]).toBe(SID);
+      expect(first[6]).toEqual(expect.not.objectContaining({ topicId: expect.anything() }));
+      await act(async () => chipsEl()[1].click());
+      await h!.flush();
+      await send("into B");
+      const second = api.calls.opencodePrompt.at(-1)!;
+      expect(second[1]).toBe("into B");
+      expect(second[6]).toMatchObject({ topicId: "B" });
+    });
+
+    it("an idle send (no turn running) carries the topic id too, and no delivery", async () => {
+      await open({ messages: chat().slice(0, 6) });
+      await act(async () => chipsEl()[1].click());
+      await h!.flush();
+      await send("into B while idle");
+      const call = api.calls.opencodePrompt.at(-1)!;
+      expect(call[1]).toBe("into B while idle");
+      expect(call[6]).toMatchObject({ topicId: "B" });
+      expect(call[6]).not.toHaveProperty("delivery");
+    });
+
+    it("a message sent into a topic is in that topic's focus at once (before the box lists it)", async () => {
+      await open();
+      await act(async () => chipsEl()[1].click());
+      await h!.flush();
+      await send("more about pricing");
+      expect(h!.text()).toContain("more about pricing");
+    });
+
+    it("the ⋯ → Move to topic… is on user messages only, never on assistant messages", async () => {
+      await open();
+      const owners = qa('[data-testid="topic-move-trigger"]').map((b) => b.closest(".manta-topic-row")!.querySelector("[data-message-id]")!.getAttribute("data-message-id"));
+      expect(owners).toEqual(["u1", "u2", "u3"]);
+    });
+
+    it("the All topics button appears only when the chips don't show something (a done topic, older ones, or more than four)", async () => {
+      await open();
+      expect(q('[data-testid="all-topics-button"]')).toBeNull();
+      h!.unmount();
+      resetTopicsStore();
+      await open({ topics: [...TOPICS, topic("D", { title: "Menu reader", status: "done", doneKind: "done" })] });
+      expect(q('[data-testid="all-topics-button"]')).not.toBeNull();
+    });
+
+    it("a hint naming this session re-reads the thread; a stale answer for a session the panel left is not applied", async () => {
+      let hint: ((p: { sessionIds: string[] }) => void) | null = null;
+      let rev = 1;
+      await open({ api: { onTopicsUpdated: (cb: (p: { sessionIds: string[] }) => void) => ((hint = cb), () => {}), topicsThread: () => Promise.resolve(thread(rev === 1 ? TOPICS : [...TOPICS, topic("C", { title: "A new one", status: "waiting" })], { revision: rev })) } });
+      expect(chipsEl()).toHaveLength(2);
+      rev = 2;
+      await act(async () => hint!({ sessionIds: [SID] }));
+      await h!.flush();
+      expect(chipsEl().map((c) => c.getAttribute("data-topic-id"))).toEqual(["C", "A", "B"]);
+    });
+  });
+
+  describe("an Older topic picked in All topics", () => {
+    const OLD = topic("X", { title: "Old pricing thread", status: "done", doneKind: "done", older: true });
+    it("focuses that topic in the chat: its messages, its header, a chip, and the reply target", async () => {
+      await open({
+        messages: [...chat(), user("u9", "what did we decide about pricing?", T0 - 3000), assistant("a9", "u9", T0 - 2900)],
+        memberOver: { messages: { u1: "A", u3: "B", u9: "X" } },
+        threadOver: { olderCount: 1 },
+        api: { topicsList: () => Promise.resolve({ supported: true, topics: [OLD] }) },
+      });
+      // the panel is a sibling of the chat (the right slot): mount it over the same session
+      const panel = mount(<AllTopicsPanel sessionId={SID} />);
+      try {
+        const fold = panel.container.querySelector<HTMLDetailsElement>('[data-testid="all-topics-older"]')!;
+        await act(async () => {
+          fold.open = true;
+          fold.dispatchEvent(new Event("toggle"));
+        });
+        await panel.flush();
+        await h!.flush();
+        await act(async () => panel.container.querySelector<HTMLElement>('[data-testid="all-topics-row"][data-topic-id="X"]')!.click());
+        await h!.flush();
+        expect(rowIds()).toEqual(["u9", "a9"]);
+        expect(q('[data-testid="topic-focus-line"]')!.textContent).toContain("Old pricing thread");
+        expect(chipsEl().find((c) => c.getAttribute("data-topic-id") === "X")?.getAttribute("aria-pressed")).toBe("true");
+        await send("one more thing");
+        expect(api.calls.opencodePrompt.at(-1)![6]).toMatchObject({ topicId: "X" });
+      } finally {
+        panel.unmount();
+      }
+    });
+  });
+
+  describe("first use: an empty project chat", () => {
+    const FIRST = '[data-testid="topics-first-use"]';
+    it("says 'Tell Manta what you need in {project}' with the approved paragraph, instead of the Welcome line", async () => {
+      await open({ messages: [], topics: [], memberOver: {} });
+      expect(q(FIRST)!.querySelector("h2")!.textContent).toBe("Tell Manta what you need in Envie");
+      expect(q(FIRST)!.querySelector("p")!.textContent).toBe(
+        "Ask a question, or describe a piece of work. Work, plans and brainstorms become topics you can follow above the box; quick questions stay chat.",
+      );
+      expect(h!.text()).not.toContain("Welcome. Type a message below to start.");
+      expect(q("textarea")).not.toBeNull(); // the composer stays where it was
+      expect(chipsEl()).toHaveLength(0);
+    });
+    it("goes away with the first message", async () => {
+      await open({ messages: chat(), topics: [], memberOver: {} });
+      expect(q(FIRST)).toBeNull();
+    });
+    it("a chat that is not the project chat keeps the Welcome line", async () => {
+      await open({ messages: [], topics: [], threadOver: { isProjectChat: false } });
+      expect(q(FIRST)).toBeNull();
+      expect(h!.text()).toContain("Welcome. Type a message below to start.");
+    });
+    it("an old box (no topics channel) keeps the Welcome line", async () => {
+      ({ api } = installMockApi({ opencodeMessages: () => Promise.resolve([]) }, { absent: ["topicsThread", "topicsMembership", "topicsMove", "topicsUndoMove", "topicsSeen", "topicsList", "onTopicsUpdated"] }));
+      resetStore();
+      h = mount(<ChatPanel {...PROPS} />);
+      await h.flush();
+      await h.flush();
+      expect(q(FIRST)).toBeNull();
+      expect(h.text()).toContain("Welcome. Type a message below to start.");
+    });
+    it("a box that answers 'not supported' keeps the Welcome line", async () => {
+      await open({ messages: [], api: { topicsThread: () => Promise.resolve({ supported: false }), topicsMembership: () => Promise.resolve({ supported: false }) } });
+      expect(q(FIRST)).toBeNull();
+      expect(h!.text()).toContain("Welcome. Type a message below to start.");
+    });
+  });
+
+  describe("degrade: the phase-1 chat, with nothing added", () => {
+    const ADDED = '[data-testid="topic-chips"], [data-testid="all-topics-button"], [data-testid="topic-move-trigger"], [data-testid="topic-card"], [data-testid="topic-extras"], .manta-topic-row';
+    it("{supported:false} → no chips, no button, no ⋯, no cards", async () => {
+      await open({ api: { topicsThread: () => Promise.resolve({ supported: false }), topicsMembership: () => Promise.resolve({ supported: false }) } });
+      expect(qa(ADDED)).toHaveLength(0);
+      expect(rowIds()).toHaveLength(7); // every message, the result card included, exactly as before
+    });
+    it("an older box (no topics channel at all) draws the very same chat", async () => {
+      await open({ api: { topicsThread: () => Promise.resolve({ supported: false }), topicsMembership: () => Promise.resolve({ supported: false }) } });
+      const unsupported = h!.html();
+      h!.unmount();
+      resetTopicsStore();
+      ({ api } = installMockApi(
+        { opencodeMessages: (_s: string, opts?: { view?: boolean }) => Promise.resolve(opts?.view ? viewed(chat()) : chat()) },
+        { absent: ["topicsThread", "topicsMembership", "topicsMove", "topicsUndoMove", "topicsSeen", "topicsList", "onTopicsUpdated"] },
+      ));
+      resetStore();
+      h = mount(<ChatPanel {...PROPS} />);
+      await h.flush();
+      await h.flush();
+      expect(qa(ADDED)).toHaveLength(0);
+      expect(h.html()).toBe(unsupported);
+    });
+    it("a chat that is not the project chat (isProjectChat false) draws no chips or cards", async () => {
+      await open({ threadOver: { isProjectChat: false } });
+      expect(qa('[data-testid="topic-chips"], [data-testid="topic-card"]')).toHaveLength(0);
+    });
+  });
+
+  describe("render counts", () => {
+    const big = (n: number): OpencodeMessage[] => Array.from({ length: n }, (_, i) => (i % 2 === 0 ? user(`u${i}`, `question ${i}`, T0 + i) : assistant(`a${i}`, `u${i - 1}`, T0 + i)));
+    it("typing in the composer re-renders no transcript row (500 messages, a focus selected)", async () => {
+      const msgs = big(500);
+      await open({ messages: msgs, memberOver: { messages: Object.fromEntries(msgs.filter((m) => m.info.role === "user").map((m) => [m.info.id, "A"])), cards: {} } });
+      await act(async () => chipsEl()[0].click());
+      await h!.flush();
+      expect(rowIds().length).toBeGreaterThan(0);
+      const before = rowRenders.n;
+      expect(before).toBeGreaterThan(0); // the counter is live
+      const ta = q("textarea") as HTMLTextAreaElement;
+      for (const text of ["h", "he", "hel", "hell", "hello"]) await act(async () => typeInto(ta, text));
+      expect(rowRenders.n).toBe(before);
+    });
+
+    it("selecting a topic only changes the data: the rows that stay are not re-rendered", async () => {
+      await open({ messages: [user("u1", "a", T0), assistant("a1", "u1", T0 + 1), user("u2", "b", T0 + 2), assistant("a2", "u2", T0 + 3)], memberOver: { messages: { u1: "A", u2: "B" }, cards: {}, promotions: {}, suggestions: {} } });
+      expect(rowIds()).toEqual(["u1", "a1", "u2", "a2"]);
+      const before = rowRenders.n;
+      await act(async () => chipsEl()[0].click());
+      await h!.flush();
+      expect(rowIds()).toEqual(["u1", "a1"]);
+      expect(rowRenders.n).toBe(before);
+    });
+  });
+
+  describe("Since you were here, and seen", () => {
+    it("the divider sits before the first new message and names when", async () => {
+      await open({ threadOver: { sinceYouWereHere: { at: T0 - 5500, firstMessageId: "u3" } } });
+      const div = q('[data-testid="since-divider"]')!;
+      expect(div.textContent).toMatch(/^Since you were here · /);
+      const row = div.closest(".manta-topic-row")!;
+      expect(row.querySelector("[data-message-id]")!.getAttribute("data-message-id")).toBe("u3");
+    });
+    it("no divider when nothing is new, and none while a topic is focused", async () => {
+      await open();
+      expect(q('[data-testid="since-divider"]')).toBeNull();
+      h!.unmount();
+      resetTopicsStore();
+      await open({ threadOver: { sinceYouWereHere: { at: T0 - 5500, firstMessageId: "u3" } } });
+      await act(async () => chipsEl()[1].click());
+      await h!.flush();
+      expect(q('[data-testid="since-divider"]')).toBeNull();
+    });
+    it("leaving the project chat reports the newest message it showed", async () => {
+      await open();
+      h!.rerender(<ChatPanel {...PROPS} isActive={false} />);
+      await h!.flush();
+      expect(api.calls.topicsSeen.at(-1)![0]).toMatchObject({ sessionId: SID, at: T0 });
+    });
+  });
+});

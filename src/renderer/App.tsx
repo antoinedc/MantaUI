@@ -39,6 +39,7 @@ import type { AgentsView } from "./agents/agentsView";
 import { inProgressCount, sidebarNeeds } from "./agents/fleetView";
 import { useAgentsRead } from "./agents/useAgentsRead";
 import { TaskSidePanel } from "./TaskSidePanel";
+import { AllTopicsPanel } from "./topics/AllTopicsPanel";
 import { useRoutinesSummary } from "./routinesData";
 import { SearchPalette } from "./SearchPalette";
 import { SETTING_SECTIONS, type SettingSectionId } from "../shared/settingsSchema";
@@ -2413,6 +2414,10 @@ function Shell() {
       {/* An agent task's details (agent screens spec §2.5): the same right slot, so opening it closes Explorer / Artifacts. */}
       {isChatPaneActive && !routinesView && !agentsView && shownRight === "task" && (
         <TaskSidePanel sessionId={activeChatSessionId} />
+      )}
+      {/* The project chat's "All topics" (consolidated work, phase 3): the same right slot, so opening it closes Explorer / Artifacts / the task panel. */}
+      {isChatPaneActive && !routinesView && !agentsView && shownRight === "topics" && activeChatSessionId && (
+        <AllTopicsPanel sessionId={activeChatSessionId} />
       )}
       {settingsOpen && (
         <Settings

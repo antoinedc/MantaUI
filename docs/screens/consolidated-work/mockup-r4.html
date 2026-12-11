@@ -1,0 +1,1059 @@
+<!doctype html>
+<!-- DESIGN EXPLORATION, ROUND 4: round 3 + chip hover, when a topic starts (and promotion), when it is done, background messages kept
+     out of the chat, and the live progress card. Rules: rules.md. Decisions: decisions.md (round 4 section at the end).
+     Round 3: mockup-r3.html. Mock behaviour: nothing reaches a box. Sending, answering, moving and the "Mock:" buttons only change this
+     page; timers fake an agent.
+     URL: ?tab=design|changes&m=1|2|3&theme=light|dark&notes=1 -->
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Topics: when they start, finish and stay quiet: round 4 (mockup)</title>
+<style>
+/* tokens: same as rounds 1 and 2 (the app's own) */
+/* shared with round 1 (mockup.html) */
+:root{
+  --sp-1:4px;--sp-2:8px;--sp-3:12px;--sp-4:16px;--sp-5:20px;--sp-6:24px;--sp-8:32px;--sp-10:40px;
+  --r-xs:4px;--r-sm:6px;--r-md:8px;--r-lg:12px;--r-full:999px;
+  --font-sans:"Inter Variable",Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --font-mono:"JetBrains Mono Variable","JetBrains Mono","SF Mono",Menlo,Consolas,monospace;
+  --motion-fast:120ms;--ease-out:cubic-bezier(0.22,1,0.36,1);
+  --row-h:26px;--row-px:8px;--row-py:4px;
+}
+[data-theme="dark"]{
+  color-scheme:dark;
+  --canvas:#0B1020;--panel:#0F1526;--card:#151C33;--raised:#1C2440;
+  --border-subtle:#222C49;--border:#33406B;--border-strong:#5E6C9B;
+  --tx1:#E3E8F2;--tx2:#BDC7DB;--tx3:#939FB8;--tx4:#6B7690;
+  --accent:#5A88FF;--accent-tx:#7BA0FF;--accent-solid:#5A88FF;--on-accent:#0B1020;
+  --ok:#3DD9A4;--warn:#FACC15;--danger:#FF6B7A;--danger-bg:#FF6B7A1f;--ok-bg:#3DD9A41f;--warn-bg:#FACC151f;--accent-bg:#5A88FF1f;
+  --fill:rgba(255,255,255,.04);--fill-hover:rgba(255,255,255,.07);--fill-active:rgba(255,255,255,.10);
+  --shadow-sm:0 1px 2px rgb(0 0 0 / .4);
+  --anno:#C4B5FD;--anno-bg:#C4B5FD1f;--gone:#FF9AA5;
+}
+[data-theme="light"]{
+  color-scheme:light;
+  --canvas:#FAF9F7;--panel:#F2F0EC;--card:#FFFFFF;--raised:#EAE7E1;
+  --border-subtle:#E8E4DD;--border:#DAD5CC;--border-strong:#857C6E;
+  --tx1:#33302B;--tx2:#48433C;--tx3:#665F55;--tx4:#8A8275;
+  --accent:#2E6BFF;--accent-tx:#1F55D6;--accent-solid:#1F55D6;--on-accent:#FFFFFF;
+  --ok:#0A7A53;--warn:#6E6200;--danger:#BE2F3C;--danger-bg:#BE2F3C14;--ok-bg:#0A7A5314;--warn-bg:#6E620014;--accent-bg:#2E6BFF14;
+  --fill:rgba(26,24,21,.035);--fill-hover:rgba(26,24,21,.06);--fill-active:rgba(26,24,21,.09);
+  --shadow-sm:0 1px 2px rgb(26 24 21 / .06);
+  --anno:#6D28D9;--anno-bg:#6D28D914;--gone:#A3303C;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--canvas);color:var(--tx1);font-family:var(--font-sans);-webkit-font-smoothing:antialiased}
+button,input,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:var(--r-xs)}
+svg.i{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+svg.i.s14{width:14px;height:14px}svg.i.s12{width:12px;height:12px}
+.tx3{color:var(--tx3)}
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+
+/* ---------- page chrome (outside the app frame, not product UI) ---------- */
+.demo{position:sticky;top:0;z-index:30;display:flex;flex-wrap:wrap;gap:var(--sp-2) var(--sp-5);align-items:center;padding:var(--sp-2) var(--sp-4);background:var(--raised);border-bottom:1px solid var(--border);font-size:12px;color:var(--tx3)}
+.demo b{font-weight:600;color:var(--tx1);font-size:13px}
+.demo .grp{display:flex;align-items:center;gap:var(--sp-2)}
+.seg{display:inline-flex;background:var(--fill-active);border-radius:var(--r-sm);padding:2px;font-size:12px}
+.seg button{border:0;background:none;border-radius:var(--r-xs);padding:3px var(--sp-3);color:var(--tx3);white-space:nowrap;min-height:24px}
+.seg button[aria-pressed="true"]{background:var(--card);color:var(--tx1);font-weight:500;box-shadow:var(--shadow-sm)}
+.seg.big{font-size:13px}.seg.big button{padding:5px var(--sp-3)}
+.wrap{max-width:1312px;margin:0 auto;padding:var(--sp-4) var(--sp-4) var(--sp-10)}
+.ptabs{display:flex;gap:var(--sp-5);border-bottom:1px solid var(--border);margin-bottom:var(--sp-4)}
+.ptab{position:relative;border:0;background:none;padding:var(--sp-2) 0 10px;font-size:14px;color:var(--tx3)}
+.ptab:hover{color:var(--tx1)}
+.ptab[aria-selected="true"]{color:var(--tx1)}
+.ptab[aria-selected="true"]::after{content:"";position:absolute;inset:auto 0 0 0;border-bottom:3px solid var(--accent)}
+.stepbar{display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-3);margin:0 0 var(--sp-3)}
+.stepbar .lbl{font-size:12px;color:var(--tx3)}
+.stepbar .cap{font-size:13.5px;color:var(--tx2);flex:1;min-width:20rem}
+.stage{display:flex;justify-content:center}
+.app{width:1280px;max-width:100%;height:780px;display:grid;grid-template-columns:232px minmax(0,1fr);background:var(--canvas);border:1px solid var(--border);border-radius:var(--r-lg);overflow:hidden;box-shadow:0 10px 30px rgb(0 0 0 / .08)}
+.mockbtn:disabled{opacity:.45;cursor:not-allowed}
+.mockbtn{border:1px dashed var(--anno);background:var(--anno-bg);color:var(--anno);border-radius:var(--r-sm);padding:3px 10px;font-size:12px;font-weight:600;min-height:26px}
+.link{border:0;background:none;padding:0;font-size:12.5px;font-weight:500;color:var(--accent-tx);display:inline-flex;align-items:center;gap:4px;min-height:24px;text-decoration:none}
+.link:hover{text-decoration:underline;text-underline-offset:2px}
+
+/* design notes: NOT product UI; hidden unless "Design notes" is on */
+.newb{display:none;align-items:center;font:700 10px/16px var(--font-sans);letter-spacing:.04em;padding:0 6px;border-radius:var(--r-full);background:var(--anno-bg);color:var(--anno);box-shadow:inset 0 0 0 1px var(--anno);white-space:nowrap;text-transform:uppercase;vertical-align:1px;margin-left:4px}
+.anno{display:none;border:1px dashed var(--anno);background:var(--anno-bg);color:var(--anno);border-radius:var(--r-md);padding:5px 9px;font-size:12px;line-height:1.45}
+body.notes .newb{display:inline-flex}
+body.notes .anno{display:block}
+.okp{display:inline-flex;font:600 10.5px/16px var(--font-sans);padding:0 6px;border-radius:var(--r-full);color:var(--anno);box-shadow:inset 0 0 0 1px var(--anno);white-space:nowrap}
+
+/* ---------- sidebar (unchanged vocabulary) ---------- */
+.sb{border-right:1px solid var(--border);background:var(--panel);padding:var(--sp-3) var(--sp-2) var(--sp-3) var(--sp-3);font-size:13px;overflow-y:auto}
+.sb-h{padding:var(--sp-4) 4px 4px;font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--tx4)}
+.srow{position:relative;display:flex;align-items:center;gap:var(--sp-2);width:100%;min-height:26px;padding:4px 8px;margin-bottom:2px;border:0;background:none;border-radius:var(--r-md);text-align:left}
+.srow:hover{background:var(--fill-hover)}
+.srow.on{background:var(--raised)}
+.srow.on::before{content:"";position:absolute;left:-8px;top:50%;transform:translateY(-50%);height:16px;width:3px;border-radius:0 3px 3px 0;background:var(--accent)}
+.srow .t{flex:1;min-width:0;font:500 13px/1.4 var(--font-sans);color:var(--tx2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.srow.on .t{color:var(--tx1);font-weight:600}
+.srow .ic{color:var(--tx4);display:flex}
+.badge{border-radius:var(--r-full);background:var(--danger);color:#fff;padding:0 6px;font:600 11px/18px var(--font-sans)}
+.st{width:7px;height:7px;border-radius:50%;flex-shrink:0;background:var(--tx4)}
+.st.run{background:var(--accent);box-shadow:0 0 0 3px var(--accent-bg);animation:pulse 1.6s ease-in-out infinite}
+.st.att{background:var(--danger);box-shadow:0 0 0 3px var(--danger-bg);animation:pulse 1.2s ease-in-out infinite}
+.st.ok{background:var(--ok)}
+.st.idle{opacity:.6}
+.st.none{visibility:hidden}
+@keyframes pulse{50%{opacity:.45}}
+@media (prefers-reduced-motion:reduce){.st{animation:none !important}}
+
+/* ---------- main pane ---------- */
+.main{display:grid;grid-template-columns:minmax(0,1fr) 0;min-width:0;min-height:0;transition:grid-template-columns 200ms var(--ease-out)}
+.main.panel-open{grid-template-columns:minmax(0,1fr) 320px}
+@media (prefers-reduced-motion:reduce){.main{transition:none}}
+.conv{display:flex;flex-direction:column;min-width:0;min-height:0;position:relative}
+.shead{height:44px;flex:none;display:flex;align-items:center;gap:var(--sp-2);padding:0 var(--sp-3) 0 var(--sp-4);border-bottom:1px solid var(--border)}
+.crumb{font:600 13.5px/1 var(--font-sans)}
+.shead .sp{margin-left:auto;display:flex;align-items:center;gap:var(--sp-2)}
+.hbtn{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:var(--r-sm);border:1px solid transparent;background:none;font-size:12.5px;font-weight:500;color:var(--tx2)}
+.hbtn:hover{background:var(--fill-hover)}
+.hbtn[aria-expanded="true"]{background:var(--raised);color:var(--tx1)}
+.hbtn .n{color:var(--tx4);font-variant-numeric:tabular-nums}
+.scroll{flex:1;min-height:0;overflow-y:auto;scroll-behavior:smooth}
+@media (prefers-reduced-motion:reduce){.scroll{scroll-behavior:auto}}
+.msgs{max-width:720px;margin:0 auto;padding:var(--sp-5);display:flex;flex-direction:column;gap:var(--sp-4)}
+
+/* messages */
+.uwrap{display:flex;justify-content:flex-end;align-items:flex-start;gap:6px;position:relative}
+.umsg{background:var(--fill);border:1px solid var(--border-subtle);border-radius:var(--r-lg);padding:9px 14px;font:400 14.5px/1.55 var(--font-sans);max-width:min(86%,60ch)}
+.amsg{font:400 14.5px/1.6 var(--font-sans);position:relative}
+.amsg p{margin:0}
+.more{opacity:0;width:24px;height:24px;border:0;background:none;border-radius:var(--r-xs);color:var(--tx3);display:grid;place-items:center;margin-top:6px}
+.uwrap:hover .more,.uwrap:focus-within .more,.more[aria-expanded="true"]{opacity:1}
+.more:hover{background:var(--fill-hover);color:var(--tx1)}
+.infull{opacity:0;font-size:12px;position:absolute;right:0;bottom:-22px}
+.mwrap.left .infull{right:auto;left:0}
+.mwrap:hover .infull,.mwrap:focus-within .infull{opacity:1}
+.mwrap{display:flex;flex-direction:column;position:relative}
+.mwrap .infull{align-self:flex-end}
+.mwrap.left .infull{align-self:flex-start}
+.fold{display:flex;align-items:center;gap:var(--sp-3);font-size:12px;color:var(--tx3)}
+.fold .line{flex:1;height:1px;background:var(--border-subtle)}
+.fold button{border:0;background:none;color:var(--tx3);font-size:12px;padding:0;min-height:24px}
+.fold button:hover{color:var(--tx1);text-decoration:underline}
+.since{display:flex;align-items:center;gap:var(--sp-3);font-size:12px;font-weight:600;color:var(--accent-tx)}
+.since .line{flex:1;height:1px;background:var(--accent);opacity:.45}
+.hint{font-size:12.5px;color:var(--tx3);display:flex;flex-wrap:wrap;align-items:center;gap:4px var(--sp-3);margin-top:6px}
+.hint b{color:var(--tx2);font-weight:600}
+.minibtn{height:24px;padding:0 8px;border-radius:var(--r-sm);border:1px solid var(--border);background:var(--card);font-size:12px;font-weight:500}
+.minibtn:hover{background:var(--fill-hover)}
+
+/* topic card (where work started) and outcome card (when it finished) */
+.card{border:1px solid var(--border-subtle);background:var(--card);border-radius:var(--r-md);padding:10px 12px;margin-top:8px}
+.card.flash{animation:flash 1.6s var(--ease-out) 1}
+@keyframes flash{0%,40%{box-shadow:0 0 0 3px var(--accent)}100%{box-shadow:0 0 0 0 transparent}}
+@media (prefers-reduced-motion:reduce){.card.flash{animation:none;outline:2px solid var(--accent)}}
+.ctop{display:flex;align-items:center;gap:var(--sp-2)}
+.ctitle{flex:1;min-width:0;border:0;background:none;padding:0;text-align:left;font-size:14px;font-weight:600;line-height:1.4}
+.ctitle:hover{text-decoration:underline;text-underline-offset:2px;text-decoration-color:var(--border-strong)}
+.cmeta{font-size:12px;color:var(--tx3);white-space:nowrap}
+.cline{display:flex;align-items:center;gap:var(--sp-2);margin:5px 0 0 15px;font-size:13px;line-height:1.45;color:var(--tx2)}
+.cline .who{font-weight:600;color:var(--tx1)}
+.cline .dur{margin-left:auto;font:500 11.5px/1 var(--font-mono);color:var(--tx3);white-space:nowrap}
+.cconc{margin:4px 0 0 15px;font-size:13.5px;line-height:1.5;color:var(--tx2);text-wrap:pretty}
+.cfoot{display:flex;flex-wrap:wrap;align-items:center;gap:6px var(--sp-3);margin:6px 0 0 15px}
+.lk{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 8px;border-radius:var(--r-full);background:var(--fill-active);font-size:12px;color:var(--tx2);border:0;white-space:nowrap}
+.lk:hover{background:var(--accent-bg);color:var(--accent-tx)}
+details.jobs{margin:4px 0 0 15px}
+details.jobs>summary{list-style:none;display:inline-flex;align-items:center;gap:4px;cursor:pointer;font-size:12.5px;color:var(--tx3);min-height:24px}
+details.jobs>summary::-webkit-details-marker{display:none}
+details.jobs>summary:hover{color:var(--tx1)}
+details.jobs>summary svg{transition:transform var(--motion-fast) var(--ease-out)}
+details.jobs[open]>summary svg{transform:rotate(90deg)}
+@media (prefers-reduced-motion:reduce){details.jobs>summary svg{transition:none}}
+.jl{list-style:none;margin:4px 0 0;padding:2px 10px;background:var(--fill);border-radius:var(--r-sm)}
+.jl li{display:flex;flex-wrap:wrap;align-items:center;gap:2px var(--sp-2);padding:7px 0;font-size:12.5px;line-height:1.4}
+.jl li+li{border-top:1px solid var(--border-subtle)}
+.jl .jm{color:var(--tx3);font-size:12px;white-space:nowrap}
+.av{display:inline-grid;place-items:center;flex:none;font-weight:600;color:#fff;width:16px;height:16px;font-size:8.5px;border-radius:3px}
+/* question card: the existing one */
+.qcard{border:1px solid var(--border);border-left:3px solid var(--danger);background:var(--card);border-radius:var(--r-md);padding:10px 12px;margin-top:8px}
+.qcard .qh{font-size:12px;color:var(--tx3)}
+.qcard .qt{margin-top:3px;font-size:14px;line-height:1.5}
+.qopts{display:flex;flex-wrap:wrap;gap:var(--sp-2);margin-top:10px}
+.qopt{border:1px solid var(--border);background:var(--card);border-radius:var(--r-sm);padding:6px 10px;font-size:13px}
+.qopt:hover{border-color:var(--accent);background:var(--accent-bg)}
+.qdone{margin-top:6px;font-size:12.5px;color:var(--tx3)}
+
+/* focus line at the top of a filtered chat */
+.focusline{display:flex;align-items:center;gap:var(--sp-2);font-size:12.5px;color:var(--tx3);padding-bottom:var(--sp-2);border-bottom:1px solid var(--border-subtle)}
+.focusline b{color:var(--tx1);font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* ---------- composer + topic chips ---------- */
+.composer{padding:0 0 var(--sp-3);flex:none}
+.comp-in{max-width:720px;margin:0 auto;padding:0 var(--sp-5)}
+.chips{display:flex;align-items:center;gap:6px;margin-bottom:8px;min-height:28px;flex-wrap:nowrap;overflow:hidden}
+.chip{display:inline-flex;align-items:center;gap:7px;height:28px;max-width:260px;min-width:96px;padding:0 11px 0 10px;border-radius:var(--r-full);border:1px solid var(--border);background:var(--card);font-size:12.5px;font-weight:500;color:var(--tx2);flex:0 1 auto;box-shadow:var(--shadow-sm)}
+.chip span.l{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chip:hover{border-color:var(--border-strong);color:var(--tx1)}
+.chip.att{border-color:color-mix(in srgb,var(--danger) 45%,transparent);background:var(--danger-bg);color:var(--tx1)}
+.chip.att .q{font-weight:700;color:var(--danger);margin-right:2px}
+.chip[aria-pressed="true"]{background:var(--accent-solid);border-color:transparent;color:var(--on-accent);max-width:300px;padding-right:4px}
+.chip[aria-pressed="true"] .st{background:var(--on-accent);box-shadow:none}
+.chip[aria-pressed="true"] .pre{opacity:.8;font-weight:400}
+.chip .x{width:20px;height:20px;border-radius:50%;display:grid;place-items:center}
+.chip:hover .x{background:rgb(255 255 255 / .18)}
+.chip.ovf{color:var(--tx3);padding:0 10px;flex:none;min-width:0}
+/* round 4: a chip shows its whole title on hover or keyboard focus (guide single-line-overflow, method 2: expand the element).
+   The full title is always in the DOM, so it is also the accessible name. */
+.chip{interpolate-size:allow-keywords}
+.chip:is(:hover,:focus-visible){max-width:max-content;flex-shrink:0;z-index:1}
+@media (prefers-reduced-motion:no-preference){.chip{transition:max-width .25s var(--ease-out)}}
+.chip.open .st{background:var(--tx4);opacity:.7}
+.chips:has(.chip:not(.ovf):is(:hover,:focus-visible)) .chip:not(.ovf):not(:hover):not(:focus-visible){min-width:44px}
+.chip.att{flex-shrink:0;max-width:220px}
+.chip.att[aria-pressed="true"]{max-width:300px}
+.chip[aria-pressed="true"]{flex:0 0 auto}
+.chips{overflow:clip;overflow-clip-margin:4px}
+.chip.enter{animation:chipin 260ms var(--ease-out)}
+@keyframes chipin{from{opacity:0;transform:translateY(6px)}}
+@media (prefers-reduced-motion:reduce){.chip.enter{animation:none}}
+.cbox{border:1px solid var(--border-subtle);border-radius:var(--r-lg);background:var(--card);padding:var(--sp-3) var(--sp-4);display:flex;align-items:flex-end;gap:var(--sp-2);box-shadow:var(--shadow-sm)}
+.cbox:focus-within{border-color:var(--accent)}
+.cbox textarea{flex:1;border:0;background:none;resize:none;font:400 14.5px/1.55 var(--font-sans);min-height:24px;max-height:120px;outline:none;padding:0;field-sizing:content}
+.cbox textarea::placeholder{color:var(--tx3)}
+.send{width:28px;height:28px;border-radius:var(--r-sm);border:0;display:grid;place-items:center;flex-shrink:0;background:var(--accent);color:var(--on-accent)}
+.send:disabled{background:var(--fill-active);color:var(--tx4);cursor:not-allowed}
+.metarow{display:flex;align-items:center;gap:var(--sp-2);margin-top:4px;font-size:12px;color:var(--tx3)}
+.mbtn{display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 8px;border-radius:var(--r-sm);border:0;background:transparent;color:var(--tx3);font-size:12px}
+.mbtn:hover{background:var(--fill-hover);color:var(--tx1)}
+
+/* first-use (brand-new project) */
+.first{flex:1;display:flex;flex-direction:column;justify-content:center;padding-bottom:var(--sp-10)}
+.first h2{margin:0 0 6px;text-align:center;font-size:20px;letter-spacing:-.01em}
+.first p{margin:0 auto var(--sp-5);text-align:center;color:var(--tx3);font-size:14px;max-width:46ch;line-height:1.5}
+
+/* ---------- round 4: started line, live card, handled quietly ---------- */
+.started{font-size:12.5px;color:var(--tx3);display:flex;flex-wrap:wrap;align-items:center;gap:4px var(--sp-3);margin-top:8px}
+.started b{color:var(--tx2);font-weight:600}
+.live{border:1px solid var(--border-subtle);border-left:3px solid var(--accent);background:var(--card);border-radius:var(--r-md);padding:10px 12px;margin-top:8px}
+.live.flash{animation:flash 1.6s var(--ease-out) 1}
+.live .lh{display:flex;align-items:center;gap:var(--sp-2);font-size:12px;color:var(--tx3)}
+.live .lh b{color:var(--tx2);font-weight:600}
+.live .ls{margin:5px 0 0 15px;font-size:14px;line-height:1.45;font-weight:500}
+.live .lt{margin:2px 0 0 15px;font:500 11.5px/1.4 var(--font-mono);color:var(--tx3)}
+.live .lt .upd{color:var(--accent-tx)}
+.pinned{position:sticky;top:0;z-index:2;background:var(--canvas);padding-bottom:4px}
+details.quiet>summary svg,details.hist>summary svg{transition:transform var(--motion-fast) var(--ease-out)}
+details.hist{margin:4px 0 0 15px}
+details.hist>summary{list-style:none;display:inline-flex;align-items:center;gap:4px;cursor:pointer;font-size:12.5px;color:var(--tx3);min-height:24px}
+details.hist>summary::-webkit-details-marker{display:none}
+details.hist[open]>summary svg{transform:rotate(90deg)}
+.hl{list-style:none;margin:4px 0 0;padding:2px 10px;background:var(--fill);border-radius:var(--r-sm)}
+.hl li{display:flex;gap:var(--sp-3);padding:6px 0;font-size:12.5px;line-height:1.4;color:var(--tx2)}
+.hl li+li{border-top:1px solid var(--border-subtle)}
+.hl .tm{font:500 11.5px/1.5 var(--font-mono);color:var(--tx3);white-space:nowrap;min-width:5.2em}
+.hl .src{color:var(--tx3)}
+.hl .did{display:block;color:var(--tx3);font-size:12px}
+.qrow{display:flex;gap:var(--sp-2);padding:7px 6px;font-size:12.5px;line-height:1.4;color:var(--tx2)}
+.qrow .tm{font:500 11.5px/1.5 var(--font-mono);color:var(--tx3);white-space:nowrap}
+@media (prefers-reduced-motion:reduce){.live.flash{animation:none;outline:2px solid var(--accent)}}
+
+/* ---------- All topics panel ---------- */
+.panel{overflow:hidden;border-left:1px solid var(--border);background:var(--canvas);display:flex;flex-direction:column;min-width:0}
+.panel[hidden]{display:none}
+.panel .ph{height:44px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 var(--sp-2) 0 var(--sp-4);border-bottom:1px solid var(--border);font-size:13px;font-weight:600;white-space:nowrap}
+.iconbtn{width:28px;height:28px;border:0;background:none;border-radius:var(--r-sm);display:grid;place-items:center;color:var(--tx3)}
+.iconbtn:hover{background:var(--fill-hover);color:var(--tx1)}
+.pbody{overflow-y:auto;padding:var(--sp-2) var(--sp-4) var(--sp-6);width:320px}
+.pg{margin-top:var(--sp-4);font-size:12px;font-weight:600;color:var(--tx3);display:flex;gap:6px}
+.pg .n{font-weight:500;color:var(--tx4)}
+.prow{width:100%;display:flex;align-items:flex-start;gap:var(--sp-2);padding:8px 6px;border:0;background:none;border-radius:var(--r-sm);text-align:left;font-size:13.5px;line-height:1.4}
+.prow:hover{background:var(--fill-hover)}
+.prow[aria-current="true"]{background:var(--accent-bg)}
+.prow .st{margin-top:6px}
+.prow .t{flex:1;min-width:0;font-weight:500}
+.prow .s{display:block;font-size:12px;color:var(--tx3);font-weight:400}
+.pnote{font-size:12px;color:var(--tx4);margin:2px 6px 0;line-height:1.45}
+.older{margin-top:var(--sp-4);padding-top:var(--sp-3);border-top:1px solid var(--border-subtle);font-size:12.5px;color:var(--tx3);display:flex;align-items:center;gap:var(--sp-2)}
+
+/* menu (Move to topic) — popover */
+.menu{margin:0;inset:auto;position:fixed;min-width:260px;background:var(--card);color:var(--tx1);border:1px solid var(--border);border-radius:var(--r-md);box-shadow:0 8px 24px rgb(0 0 0 / .16);padding:4px}
+.menu .mh{padding:6px 8px 4px;font-size:11.5px;font-weight:600;color:var(--tx4)}
+.menu button{display:flex;align-items:center;gap:8px;width:100%;border:0;background:none;padding:6px 8px;border-radius:var(--r-xs);font-size:13px;text-align:left;min-height:28px}
+.menu button:hover,.menu button:focus-visible{background:var(--fill-hover)}
+.menu button[aria-disabled="true"]{color:var(--tx4);cursor:default}
+.toast{position:absolute;left:50%;bottom:132px;transform:translateX(-50%);width:max-content;max-width:min(92%,620px);white-space:normal;line-height:1.45;background:var(--tx1);color:var(--canvas);border-radius:var(--r-md);padding:8px 14px;font-size:13px;box-shadow:0 8px 24px rgb(0 0 0 / .2);z-index:5;display:flex;gap:var(--sp-3);align-items:center}
+.toast button{border:0;background:none;color:inherit;font-weight:600;text-decoration:underline;padding:0}
+
+/* notes under the frame */
+.notes{margin-top:var(--sp-4);display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--sp-4)}
+.note{background:var(--panel);border-radius:var(--r-lg);padding:var(--sp-4)}
+.note h3{margin:0 0 var(--sp-2);font-size:13px;font-weight:600;color:var(--tx2)}
+.note p,.note li{margin:0;font-size:13.5px;line-height:1.5;color:var(--tx2)}
+.note ul,.note ol{margin:0;padding-left:18px}.note li+li{margin-top:5px}
+@media (max-width:1100px){.notes{grid-template-columns:1fr}}
+.doc{max-width:960px}
+.doc h2{font-size:20px;margin:0 0 var(--sp-2);letter-spacing:-.01em}
+.doc h3{font-size:15px;margin:var(--sp-6) 0 var(--sp-2)}
+.doc p,.doc li{font-size:14.5px;line-height:1.6;color:var(--tx2)}
+.doc p{margin:0 0 var(--sp-3)}
+.doc ul,.doc ol{margin:0 0 var(--sp-3);padding-left:20px}
+.doc li+li{margin-top:4px}
+.doc b{color:var(--tx1)}
+.doc table{width:100%;border-collapse:collapse;font-size:13px;line-height:1.45;margin:0 0 var(--sp-4)}
+.doc th,.doc td{text-align:left;vertical-align:top;padding:var(--sp-2) var(--sp-3);border-bottom:1px solid var(--border-subtle);color:var(--tx2)}
+.doc thead th{font-size:12px;color:var(--tx3);font-weight:600;border-bottom:1px solid var(--border)}
+.doc tbody th{font-weight:600;color:var(--tx1)}
+.fb{background:var(--panel);border-radius:var(--r-lg);padding:var(--sp-4) var(--sp-5);margin:0 0 var(--sp-4);font-size:14.5px;line-height:1.6;color:var(--tx2)}
+.gone{color:var(--gone);text-decoration:line-through;text-decoration-thickness:1px}
+.rule{counter-increment:r;display:grid;grid-template-columns:28px minmax(0,1fr);gap:var(--sp-2);margin:0 0 var(--sp-3)}
+.rule::before{content:counter(r);width:22px;height:22px;border-radius:50%;background:var(--accent-bg);color:var(--accent-tx);font:600 12px/22px var(--font-sans);text-align:center}
+.rules{counter-reset:r}
+.rule p{margin:0}
+</style>
+</head>
+<body>
+<div class="demo" role="region" aria-label="Mockup controls">
+  <b>Topics: when they start, finish and stay quiet · round 4</b>
+  <span>Desktop · mockup, nothing here reaches a box</span>
+  <a class="link" href="https://3655737043030f5927b6c531f05ea650.boxes.mantaui.com/pages/consolidated-work-r3" title="Round 3 (also mockup-r3.html in this folder)">← Round 3</a>
+  <span class="grp" style="margin-left:auto">
+    <label style="display:inline-flex;align-items:center;gap:6px;color:var(--anno);font-weight:600"><input type="checkbox" id="notesT"> Design notes (what’s new)</label>
+  </span>
+  <span class="grp">Theme <span class="seg" id="themeSeg"><button type="button" data-theme-set="light" aria-pressed="true">Light</button><button type="button" data-theme-set="dark" aria-pressed="false">Dark</button></span></span>
+</div>
+
+<div class="wrap">
+  <div class="ptabs" role="tablist" aria-label="Round 4">
+    <button type="button" class="ptab" role="tab" id="t-design" aria-selected="true" aria-controls="p-design" data-tab="design">The design</button>
+    <button type="button" class="ptab" role="tab" id="t-changes" aria-selected="false" aria-controls="p-changes" tabindex="-1" data-tab="changes">The rules &amp; your decisions</button>
+  </div>
+
+  <section role="tabpanel" id="p-design" aria-labelledby="t-design">
+    <div class="stepbar">
+      <span class="lbl">Same project, three moments:</span>
+      <span class="seg big" id="mSeg">
+        <button type="button" data-m="1" aria-pressed="false">1 · Brand-new project</button>
+        <button type="button" data-m="2" aria-pressed="false">2 · Two topics going</button>
+        <button type="button" data-m="3" aria-pressed="true">3 · Back after a week</button>
+      </span>
+    </div>
+    <div class="stepbar" id="mockbar" aria-label="Mock events">
+      <span class="lbl">Make something happen:</span>
+      <button type="button" class="mockbtn" id="promoteBtn" title="Sends a third message about Mapbox, with no chip selected">Mock: a 3rd message about Mapbox</button>
+      <button type="button" class="mockbtn" id="finishBtn">Mock: Dev finishes the refresh fix</button>
+      <button type="button" class="mockbtn" id="liveBtn">Mock: 30 minutes later</button>
+      <button type="button" class="mockbtn" id="bgBtn">Mock: a background message arrives</button>
+      <button type="button" class="mockbtn" id="laterBtn">Mock: three days later</button>
+    </div>
+    <p class="stepbar cap" id="mCap" style="margin-top:-4px"></p>
+    <div class="stage"><div class="app">
+      <nav class="sb" aria-label="Sidebar" id="sb"></nav>
+      <div class="main" id="main">
+        <div class="conv">
+          <header class="shead"><span class="crumb">Envie</span><span class="sp" id="hdrR"></span></header>
+          <div class="scroll" id="scroll"><div class="msgs" id="msgs"></div></div>
+          <div class="composer" id="composer"><div class="comp-in">
+            <div class="chips" role="group" aria-label="Topics in progress" id="chips"></div>
+            <div class="cbox"><label for="ta" class="vh">Message Manta</label><textarea id="ta" rows="1" placeholder="Message Manta"></textarea><button type="button" class="send" id="sendBtn" aria-label="Send" disabled title="Type a message first"><svg class="i s14" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button></div>
+            <div class="metarow"><button type="button" class="mbtn" data-toast="The existing model picker: Manta’s own model, which you can change.">Opus 5.5 <svg class="i s12" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button><span style="margin-left:auto" id="compHint"></span></div>
+          </div></div>
+          <div id="toastSlot"></div>
+        </div>
+        <aside class="panel" id="panel" aria-label="All topics" hidden></aside>
+      </div>
+    </div></div>
+    <p class="vh" aria-live="polite" id="live"></p>
+    <div class="notes" id="notes"></div>
+  </section>
+
+  <section role="tabpanel" id="p-changes" aria-labelledby="t-changes" hidden>
+    <div class="doc">
+      <h2>Round 4: when a topic starts, when it’s done, and keeping background messages out of the chat</h2>
+      <div class="fb">You agreed with round 3’s recommendations. New: hovering a chip should show its whole title. Manta should decide whether a message is plain chat or a new topic, favouring a topic: informational questions stay chat, brainstorms and delegated work become topics, and so can a chat that runs a few rounds. Work out who decides a topic is finished. Drop the Personal thread. And keep scheduled check-ins, plugin replies, tracker events and the like out of the chat: Manta should see them and surface only what’s worth it, and a repeating progress check should update one card instead of posting each time.</div>
+
+      <h3>Recommendation in one paragraph</h3>
+      <p>Round 3’s design stays. A chip widens to its full title on hover or keyboard focus. With no chip selected, Manta makes a topic when there is work, something to make, a brainstorm or plan, or a third round of chat on one subject; quick factual answers stay chat, and when unsure it makes a topic. <b>The agent reports, Manta decides, you can always undo by writing:</b> Manta marks a topic Done once nothing runs or waits on you and posts the outcome; you never have to confirm. A quiet topic closes after three days with “Where it stood”; a topic waiting on you never closes by itself. Background messages go to Manta, not to the chat: most are kept under “Handled quietly”, a repeating check-in owns one live card that updates in place, and only outcomes, problems that change your plans and decisions reach you.</p>
+
+      <h3>1 · Chip hover</h3>
+      <p>Hovering a chip, or reaching it with Tab, widens it to its whole title; the chips after it make room. The full title is always the chip’s text, so screen readers read it in full. A selected chip already shows “Replying in …” and widens the same way.</p>
+
+      <h3>2 · When a topic starts</h3>
+      <div class="rules">
+        <div class="rule"><p><b>A chip is selected → that topic.</b> Always (round 3). Answering a topic’s question → that topic.</p></div>
+        <div class="rule"><p><b>No chip selected → Manta decides, favouring a topic.</b> A topic when: Manta hands work to an agent or sets up a check-in; you ask for something to be made or changed, even if Manta does it itself; it’s a brainstorm, a plan or a choice you’ll come back to; or a plain-chat exchange reaches its <b>third round</b> on one subject. Plain chat when it’s answered in one reply and leaves nothing to follow.</p></div>
+        <div class="rule"><p><b>A chat can become a topic after the fact.</b> On the third round Manta says “This became a topic · … · with the 2 earlier messages about it”. Those messages stay where they are and now also show when you focus the topic.</p></div>
+        <div class="rule"><p><b>About an existing topic?</b> No new topic: Manta answers and suggests “Looks related to … · Move it there” (round 3).</p></div>
+        <div class="rule"><p><b>Correcting Manta’s call</b> <span class="okp">proposed, needs your OK</span>: “Keep as chat” on the “Started a topic” line, until your next message; ⋯ on a plain message → “Make this a topic”. Moving one message stays ⋯ → Move to topic… (round 3).</p></div>
+      </div>
+      <table>
+        <thead><tr><th>Message, no chip selected</th><th>Result</th></tr></thead>
+        <tbody>
+          <tr><td>“which map provider do we use on iOS right now?”</td><td>Plain chat: one factual answer</td></tr>
+          <tr><td>“how many restaurants have menus right now?”</td><td>Plain chat</td></tr>
+          <tr><td>“addresses get cut off on quotes, put them on two lines”</td><td>Topic: Dev builds it</td></tr>
+          <tr><td>“draft the App Store description for 2.4”</td><td>Topic: something to make, Manta writes it</td></tr>
+          <tr><td>“let’s brainstorm how Envie could earn money from restaurants”</td><td>Topic with no agent (grey dot: open, nothing running)</td></tr>
+          <tr><td>“should we switch iOS to Mapbox?” → “how much?” → “would it look the same?”</td><td>Chat for two rounds, then a topic on the third</td></tr>
+          <tr><td>“remind me what the reviewer said about the menu reader”</td><td>Plain chat, with “Looks related to Read menus… · Move it there”</td></tr>
+        </tbody>
+      </table>
+
+      <h3>3 · When a topic is done</h3>
+      <p>How others do it: support desks let the agent mark a ticket <i>Solved</i>; a reply from the customer reopens it, and a timer (3–5 days is the norm) moves it to Closed, which nobody sets by hand (Zendesk). Code trackers tie “done” to a fact: GitHub closes an issue when its pull request merges; Linear moves an issue to Done when the last linked pull request merges. Nobody asks the requester to confirm.</p>
+      <div class="rules">
+        <div class="rule"><p><b>The agent reports finished.</b> That’s the trigger for Manta to look, not the decision: a build is usually followed by a review and a fix.</p></div>
+        <div class="rule"><p><b>Manta marks it Done</b> when nothing runs or is queued for it, nothing waits on you, no check-in is running, and the ask is answered. It posts the outcome card; the chip leaves.</p></div>
+        <div class="rule"><p><b>You never have to confirm.</b> If the result needs you (pick a mockup, approve a merge), the topic is Waiting on you, not Done.</p></div>
+        <div class="rule"><p><b>Writing reopens it</b> (round 3), and so does moving a message into it. You can also close one in words: “that’s done”, “drop the map filters”.</p></div>
+      </div>
+      <table>
+        <thead><tr><th>Case</th><th>Rule</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Finished, you haven’t looked</th><td>Done anyway; the outcome waits under “Since you were here”.</td></tr>
+          <tr><th scope="row">No agent work (a brainstorm)</th><td>Done when Manta sees a conclusion; the outcome says what was decided.</td></tr>
+          <tr><th scope="row">Goes quiet without a conclusion</th><td>After 3 days with no message and no work, closed with a “Where it stood” card. Writing reopens it.</td></tr>
+          <tr><th scope="row">Waiting on you for days</th><td>Never closes by itself: it stays red in the chips and in Needs you until you answer or drop it.</td></tr>
+          <tr><th scope="row">An agent failed and Manta can’t go on</th><td>Waiting on you, with the reason and Manta’s suggestion.</td></tr>
+          <tr><th scope="row">Several pieces of work in one topic</th><td>Done only when the last one ends.</td></tr>
+        </tbody>
+      </table>
+      <p>After Done: the chip leaves at once, the outcome stays in the chat, and the topic stays in All topics → Done until 2 days after you first see it, then Older (round 3).</p>
+
+      <h3>4 · Background messages stay out of the chat</h3>
+      <p>Today a scheduled follow-up, a plugin result, a webhook or a finished background task arrives in the chat as a message, and Manta’s reply follows it. In this design they go to Manta. Manta reads each one and either keeps it quiet, updates a live card, tells you in one short message of its own, or asks you a question. Its reply is shown only in the last three cases.</p>
+      <table>
+        <thead><tr><th>Source (exists today)</th><th>Nothing in the chat (Handled quietly)</th><th>Live card updates</th><th>A short message from Manta</th><th>Needs you</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Repeating scheduled check-in</th><td>—</td><td>Every check</td><td>—</td><td>When a check finds a decision for you</td></tr>
+          <tr><th scope="row">One-off follow-up you asked for (“remind me at 5”)</th><td>—</td><td>—</td><td>Yes: you asked to be told</td><td>—</td></tr>
+          <tr><th scope="row">One-off follow-up Manta set itself</th><td>Usually</td><td>—</td><td>If what it finds is worth saying</td><td>If it needs a decision</td></tr>
+          <tr><th scope="row">Background task finished</th><td>Shown in the topic’s Agent work</td><td>—</td><td>The outcome card, when the topic is done</td><td>If the result needs you</td></tr>
+          <tr><th scope="row">Plugin result</th><td>Usually</td><td>—</td><td>If it fails in a way that blocks a topic, or you’re waiting for it</td><td>—</td></tr>
+          <tr><th scope="row">Webhook delivery</th><td>Usually</td><td>—</td><td>If its instructions say to tell you</td><td>If it needs a decision</td></tr>
+          <tr><th scope="row">Tracker or forge event</th><td>Usually</td><td>—</td><td>If it breaks something you’re waiting on</td><td>If it needs a decision</td></tr>
+          <tr><th scope="row">Message from another agent session</th><td>Usually</td><td>—</td><td>If it changes your plans</td><td>—</td></tr>
+          <tr><th scope="row">Box notices (usage limit, retry)</th><td>Yes; the topic card says “paused until 15:00”</td><td>—</td><td>—</td><td>—</td></tr>
+          <tr><th scope="row">Routine runs</th><td colspan="4">Unchanged from step 1: a card in the project, Needs you if a run needs you. Never in the project chat.</td></tr>
+        </tbody>
+      </table>
+      <p><b>Where the quiet ones go</b> <span class="okp">proposed, needs your OK</span>: “Handled quietly · N”, folded inside the topic they belong to (under Agent work), and at the bottom of All topics for the ones that belong to no topic. One line each: when, source, what it said, what Manta did. ⌘F finds them.</p>
+
+      <h3>5 · The live progress card</h3>
+      <ul>
+        <li><b>One card per repeating check-in</b>, belonging to its topic: what’s watched, the latest status, “checked 14:30 · next 15:00”, and “Earlier check-ins · N” folded. Identical results collapse into one line.</li>
+        <li><b>No news → it updates in place:</b> only the time changes; nothing is posted, nothing moves.</li>
+        <li><b>News → it moves to the end of the chat</b>, so the latest state is where you look. Never more than one copy.</li>
+        <li><b>In the topic’s focus</b> it is pinned at the top. <b>On the chip</b>: the usual blue dot; red with “?” if a check needs you.</li>
+        <li><b>When the watched thing ends</b>, the check-ins stop and the card becomes the outcome card.</li>
+      </ul>
+
+      <h3>6 · Removed</h3>
+      <p><span class="gone">The “Personal” thread</span> for chats outside any project.</p>
+
+      <h3>New concepts (round 4)</h3>
+      <table>
+        <thead><tr><th>#</th><th>Concept</th><th>Asked for, or my proposal</th><th>What it takes to build</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td>Promotion: a third round of chat becomes a topic and takes its earlier messages</td><td>Asked (“a new topic after a few rounds”)</td><td>Manta judges “same subject”; re-tag the earlier messages to the new request</td></tr>
+          <tr><td>2</td><td>“Keep as chat” and ⋯ → “Make this a topic”</td><td>Proposal <span class="okp">needs your OK</span></td><td>Remove / create a request from messages; Undo</td></tr>
+          <tr><td>3</td><td>Quiet close after 3 days, with “Where it stood”</td><td>Proposal (the rule for a topic with no agent)</td><td>A daily check of quiet open topics; one summary call</td></tr>
+          <tr><td>4</td><td>Live progress card, updated in place</td><td>Asked</td><td>Repeating follow-ups tied to a topic; their results update one card instead of posting</td></tr>
+          <tr><td>5</td><td>Handled quietly (in a topic, and in All topics)</td><td>Proposal <span class="okp">needs your OK</span> (you asked that they go to Manta)</td><td>Background messages marked with their source; Manta’s “show / keep quiet” choice stored with each</td></tr>
+          <tr><td>6</td><td>Chip widens to its full title on hover and focus</td><td>Asked</td><td>CSS only</td></tr>
+          <tr><td>7</td><td>“Open” topic status (grey dot): nothing running, not finished</td><td>Follows from brainstorm topics</td><td>Derived from facts; no stored field</td></tr>
+        </tbody>
+      </table>
+
+      <h3>Your decisions (my recommendation)</h3>
+      <ol>
+        <li><b>Promotion after how many rounds?</b> <i>The third</i> of your messages on one subject.</li>
+        <li><b>Correcting Manta’s call:</b> “Keep as chat” on the started line, and ⋯ → “Make this a topic”? <i>Yes, both.</i> <span class="okp">proposed, needs your OK</span></li>
+        <li><b>Who decides Done:</b> agent reports, Manta marks Done and posts the outcome, no confirmation from you, writing reopens? <i>Yes.</i></li>
+        <li><b>A quiet topic</b> closes itself after <i>3 days</i> with “Where it stood”; a topic waiting on you <i>never</i> closes by itself.</li>
+        <li><b>Handled quietly:</b> keep the quiet background messages inspectable inside their topic and at the bottom of All topics? <i>Yes.</i> <span class="okp">proposed, needs your OK</span> The alternative is no list at all (⌘F only).</li>
+        <li><b>Live card on news:</b> move to the end of the chat, or always stay where the check-in was set up? <i>Move on news, stay put when nothing changed.</i></li>
+        <li><b>A “Mark done” button:</b> <i>not drawn</i>; you can say it in words. <span class="okp">proposed, needs your OK</span> only if you want one.</li>
+      </ol>
+
+      <h3>Sources</h3>
+      <ul>
+        <li>Zendesk, solved vs closed: support.zendesk.com/hc/en-us/articles/4408887712154 (“The best practice is to close a ticket after three to five days.”)</li>
+        <li>GitHub, linking a pull request to an issue: docs.github.com (“its linked issue is automatically closed”)</li>
+        <li>Linear, GitHub integration: linear.app/docs/github (“Done” when PRs merge; waits for the final linked PR)</li>
+        <li>Apple HIG, Live Activities: one glanceable view per task with a beginning and end; “Update a Live Activity only when new content is available.”</li>
+      </ul>
+    </div>
+  </section>
+</div>
+
+<script>
+"use strict";
+const AG={manta:{n:"Manta",c:"#2E6BFF",i:"M"},dev:{n:"Dev",c:"#0A7A53",i:"D"},des:{n:"Designer",c:"#A63D86",i:"Pd"},rev:{n:"Reviewer",c:"#8A5A00",i:"R"}};
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const I={
+  chev:'<svg class="i s12" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>',
+  x:'<svg class="i s12" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>',
+  dots:'<svg class="i s14" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>',
+  list:'<svg class="i s14" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>',
+  bell:'<svg class="i s14" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>',
+  grid:'<svg class="i s14" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>',
+  pr:'<svg class="i s12" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="18" r="2"/><path d="M6 8v8M18 16V9a3 3 0 0 0-3-3h-4"/></svg>',
+  live:'<svg class="i s12" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>',
+  search:'<svg class="i s12" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>'
+};
+const av=k=>`<span class="av" style="background:${AG[k].c}" aria-hidden="true">${AG[k].i}</span>`;
+const NEW=n=>`<span class="newb" title="New concept ${n}: see the second tab">New ${n}</span>`;
+const clone=o=>JSON.parse(JSON.stringify(o));
+
+/* ---------------- Envie ---------------- */
+const TOPICS={
+  menus:{title:"Read menus from restaurants’ own sites",
+    now:{a:"dev",t:"Building the menu reader",d:"2 h 05 min"},
+    jobs:[{a:"dev",t:"Build the menu reader",s:"run",m:"Opus 5.5",d:"2 h 05 min"}],
+    done:{concl:"Menus are read for 41 of the 50 test restaurants. The 9 misses only publish PDF menus; a follow-up is suggested, not started.",took:"1 day 5 h",when:"Tuesday",links:[["pr","PR #212 · merged"],["live","Live on envie.app"]],
+      jobs:[{a:"dev",t:"Build the menu reader",s:"ok",m:"Opus 5.5",d:"3 h 10 min"},{a:"rev",t:"Review",s:"ok",m:"GPT-6.2",d:"18 min"},{a:"dev",t:"Fix round: 2 review findings",s:"ok",m:"Sonnet 5",d:"40 min"},{a:"dev",t:"Check the 50 test restaurants",s:"ok",m:"Sonnet 5",d:"1 h 5 min"}]}},
+  dish:{title:"Dish filter: show full dish names",
+    now:{a:"des",t:"Mocking up the dish list with names on two lines",d:"25 min"},
+    jobs:[{a:"des",t:"Mock up the dish list",s:"run",m:"Opus 5.5",d:"25 min"}]},
+  address:{title:"Two-line address on quotes",
+    done:{concl:"Every quote now shows the address on two lines; long street names no longer get cut.",took:"3 h 20 min",when:"Wednesday",links:[["pr","PR #208 · merged"]],
+      jobs:[{a:"dev",t:"Build",s:"ok",m:"Sonnet 5",d:"1 h 2 min"},{a:"rev",t:"Review",s:"ok",m:"GPT-6.2",d:"11 min"}]}},
+  map:{title:"iOS map filters",
+    q:{who:"Designer",text:"Filter chips above the map (direction A), or in a sheet under it (direction B)? Both mockups are in Agent work.",opts:["Chips above the map (A)","A sheet under the map (B)"]},
+    jobs:[{a:"des",t:"Mock up both directions",s:"ok",m:"Opus 5.5",d:"41 min"}]},
+  refresh:{title:"Keep menus when a restaurant’s site is down",
+    now:{a:"dev",t:"Building the fix: a failing site keeps its last good menu",d:"1 h 10 min"},
+    jobs:[{a:"dev",t:"Find why menus were deleted",s:"ok",m:"Opus 5.5",d:"12 min"},{a:"rev",t:"Check the plan",s:"ok",m:"GPT-6.2",d:"6 min"},{a:"dev",t:"Build the fix",s:"run",m:"Sonnet 5",d:"1 h 10 min"}],
+    quiet:[{at:"Wed 19:02",src:"Plugin",text:"Test-site crawler finished: 50 sites read",did:"Nothing needed; Dev already had it."},{at:"Thu 08:40",src:"Tracker",text:"Checks passed on the fix branch",did:"Nothing needed."}],
+    finish:{concl:"A restaurant whose site is down now keeps its last good menu. Chez Paul’s menu is back.",took:"1 day 2 h",when:"today",links:[["pr","PR #214 · merged"]],
+      jobs:[{a:"dev",t:"Find why menus were deleted",s:"ok",m:"Opus 5.5",d:"12 min"},{a:"rev",t:"Check the plan",s:"ok",m:"GPT-6.2",d:"6 min"},{a:"dev",t:"Build the fix",s:"ok",m:"Sonnet 5",d:"1 h 40 min"},{a:"rev",t:"Review",s:"ok",m:"GPT-6.2",d:"9 min"}]}},
+  photos:{title:"Restaurant photos from Google Places",
+    now:{a:"dev",t:"Adding photos to the restaurant page",d:"40 min"},jobs:[{a:"dev",t:"Add photos",s:"run",m:"Sonnet 5",d:"40 min"}]},
+  robots:{title:"Respect robots.txt when reading menus",
+    now:{a:"dev",t:"Checking each test site’s robots.txt",d:"15 min"},jobs:[{a:"dev",t:"Check robots.txt",s:"run",m:"Sonnet 5",d:"15 min"}]},
+  money:{title:"How Envie could earn money from restaurants",open:true,jobs:[]},
+  release:{title:"Release Envie 2.4 to the App Store",
+    now:{a:"manta",t:"Checking Apple’s review every 30 minutes",d:""},
+    jobs:[{a:"dev",t:"Build and submit 2.4",s:"ok",m:"Sonnet 5",d:"34 min"}],
+    live:{what:"Apple’s review of Envie 2.4",status:"Waiting for Apple’s review",at:"today 14:00",next:"14:30",count:141,step:0,note:"",
+      hist:[{at:"Thu 12:00 – today 13:30",tx:"Waiting for Apple’s review · no change (140 check-ins)"},{at:"Thu 11:40",tx:"Submitted to Apple"}]},
+    finish:{concl:"Envie 2.4 is live on the App Store. Apple took 4 days to start its review and 1 hour to approve it.",took:"4 days 5 h",when:"today",links:[["live","App Store page"]],
+      jobs:[{a:"dev",t:"Build and submit 2.4",s:"ok",m:"Sonnet 5",d:"34 min"}]}}
+};
+const LIVE_STEPS=[
+  {status:"Waiting for Apple’s review",at:"today 14:30",next:"15:00",note:"no change",move:false},
+  {status:"In review at Apple",at:"today 15:00",next:"15:30",note:"changed",move:true},
+  {status:"Approved. Releasing to the App Store",at:"today 15:30",next:"16:00",note:"changed",move:true},
+  {status:"Live on the App Store",at:"today 16:00",end:true}
+];
+const QUIET_EVENTS=[
+  {src:"Webhook",text:"Google Places usage report: 61% of this month’s quota used",did:"Nothing needed: well under the limit.",tid:null},
+  {src:"Plugin",text:"Image resizer finished: 212 restaurant photos",did:"Nothing needed; Dev uses them next.",tid:"photos"},
+  {src:"Tracker",text:"Checks failed on main after the photos change: 2 tests",surface:"The photos change broke 2 tests on main. Dev is fixing them; nothing needed from you.",tid:"photos"}
+];
+
+function moment(m){
+  const T=clone(TOPICS);
+  const tp=(id,st,extra={})=>Object.assign({id,st},T[id],extra);
+  if(m===1) return {topics:[],msgs:[],older:0,quiet:[]};
+  if(m===2) return {older:0,quiet:[],mapRounds:2,topics:[tp("menus","run"),tp("dish","run")],msgs:[
+    {k:"u",at:"Monday 10:02",text:"read menus from the restaurants’ own sites instead of Google, start with the 50 test ones",t:["menus"]},
+    {k:"m",text:"Dev will build it, and the reviewer checks it before it ships.",card:"menus",t:["menus"]},
+    {k:"u",at:"Monday 10:20",text:"should we switch iOS to Mapbox?",t:[],mapbox:true},
+    {k:"m",text:"Today iOS uses Apple Maps and the web uses Mapbox. Switching would make the two look the same.",t:[],mapbox:true},
+    {k:"u",at:"Monday 10:24",text:"how much would it cost us?",t:[],mapbox:true},
+    {k:"m",text:"About $50 a month at your current traffic, rising with map views.",t:[],mapbox:true},
+    {k:"u",at:"Monday 10:31",text:"the dish filter cuts names, show them in full",t:["dish"]},
+    {k:"m",text:"The Designer will mock up the dish list first, so you can pick before Dev builds it.",card:"dish",t:["dish"]}
+  ]};
+  return {older:6,quiet:[
+      {at:"Tue 03:00",src:"Box",text:"Usage limit reached; work paused until 05:00",did:"Resumed on its own at 05:00."},
+      {at:"Wed 16:12",src:"Agent session",text:"SEO agent: sitemap regenerated",did:"Nothing needed."},
+      {at:"Thu 09:30",src:"Webhook",text:"Uptime check: envie.app answered in 220 ms",did:"Nothing needed."}],
+    topics:[tp("map","att"),tp("refresh","run"),tp("dish","run",{now:{a:"des",t:"Second pass on the dish list after your note",d:"12 min"}}),tp("photos","run"),tp("robots","run"),tp("release","run"),tp("money","open"),
+      tp("menus","ok"),tp("address","ok")],
+  msgs:[
+    {k:"fold",n:11},
+    {k:"u",at:"Monday 10:02",text:"read menus from the restaurants’ own sites instead of Google, start with the 50 test ones",t:["menus"],early:true},
+    {k:"m",text:"Dev will build it, and the reviewer checks it before it ships.",card:"menus",t:["menus"],early:true},
+    {k:"u",at:"Monday 10:31",text:"the dish filter cuts names, show them in full",t:["dish"],early:true},
+    {k:"m",text:"The Designer will mock up the dish list first, so you can pick before Dev builds it.",card:"dish",t:["dish"],early:true},
+    {k:"u",at:"Tuesday 9:12",text:"addresses get cut off on quotes, put them on two lines",t:["address"]},
+    {k:"m",text:"Dev is on it.",card:"address",t:["address"]},
+    {k:"u",at:"Tuesday 18:05",text:"let’s brainstorm how Envie could earn money from restaurants",t:["money"]},
+    {k:"m",text:"Three to start from: featured listings, a paid tool that keeps a restaurant’s menu in sync everywhere, and a commission on bookings. Which feels right for Envie?",card:"money",t:["money"]},
+    {k:"u",at:"Tuesday 18:20",text:"featured listings feels pushy. what about the menu-sync tool?",t:["money"]},
+    {k:"m",text:"It fits: restaurants already ask why their menu is out of date. The open question is the price; similar tools charge $15–30 a month.",t:["money"]},
+    {k:"u",at:"Wednesday 17:20",text:"map filters for iOS: mock up two directions, I want to pick. Also add restaurant photos from Google Places",t:["map","photos"]},
+    {k:"m",text:"Two pieces of work: the Designer mocks up both map directions, and Dev adds the photos.",cards:["map","photos"],t:["map","photos"]},
+    {k:"u",at:"Wednesday 17:45",text:"the refresh deleted Chez Paul’s menu when their site was down, fix that and make sure we respect robots.txt",t:["refresh","robots"]},
+    {k:"m",text:"Two pieces of work, both for Dev: the refresh fix first, then a robots.txt check on every test site.",cards:["refresh","robots"],t:["refresh","robots"]},
+    {k:"u",at:"Thursday 11:20",text:"submit 2.4 to the App Store and keep an eye on the review, every 30 minutes until it’s live",t:["release"]},
+    {k:"m",text:"Submitted. I’ll check every 30 minutes and keep one card up to date instead of posting each check.",card:"release",t:["release"]},
+    {k:"live",tid:"release",t:["release"]},
+    {k:"since",t:[]},
+    {k:"upd",kind:"done",tid:"menus",t:["menus"]},
+    {k:"upd",kind:"done",tid:"address",t:["address"]},
+    {k:"upd",kind:"ask",tid:"map",t:["map"]}
+  ]};
+}
+const CAPS={
+  1:"A project you just added. Try a question (“how many restaurants do we have?”): it stays chat. Try a piece of work (“fix the quote PDF”) or a brainstorm (“let’s brainstorm pricing”): each starts a topic, and its chip appears.",
+  2:"Two pieces of work are moving, so two chips. Above them, two rounds of plain chat about Mapbox. Send a third message about Mapbox (or use the Mock button): the exchange becomes a topic and the earlier messages move into it.",
+  3:"Back after a week. Hover a chip to read its full title. The App Store release has one live card (scroll up) that updates in place: try “30 minutes later” a few times. “Dev finishes” shows a topic closing; “three days later” closes a quiet brainstorm. Background messages stay out of the chat."
+};
+
+/* ---------------- state ---------------- */
+let S;
+const tpc=id=>S.topics.find(t=>t.id===id);
+function reset(m){
+  S=Object.assign({m,focus:null,panel:false,toast:null,later:false,showEarly:false,uid:0,bgStep:0,finished:false},moment(m));
+  S.msgs.forEach(x=>x.id="m"+(S.uid++));
+}
+const isActive=t=>t.st==="att"||t.st==="run"||t.st==="open";
+const RANK={att:0,run:1,open:2};
+const active=()=>S.topics.filter(isActive).sort((a,b)=>RANK[a.st]-RANK[b.st]);
+const doneT=()=>S.topics.filter(t=>t.st==="ok"&&!t.cleared);
+const lastU=()=>{for(let i=S.msgs.length-1;i>=0;i--)if(S.msgs[i].k==="u")return S.msgs[i];return null;};
+
+/* ---------------- sidebar ---------------- */
+function renderSb(){
+  const envDot=S.topics.some(t=>t.st==="att")?"att":S.topics.some(t=>t.st==="run")?"run":"idle";
+  const att=S.topics.filter(t=>t.st==="att").length;
+  const proj=[["Envie",envDot,true],["ronda","run"],["Leasebot","att"],["Capo","idle"],["cantina","idle"],["MantaUI","idle"]];
+  document.getElementById("sb").innerHTML=`
+    <button type="button" class="srow" data-toast="Needs you: unchanged."><span class="ic">${I.bell}</span><span class="t">Needs you</span><span class="badge">${att+1}</span></button>
+    <button type="button" class="srow" data-toast="Fleet: unchanged (title, first paragraph, Working now)."><span class="ic">${I.grid}</span><span class="t">Fleet</span></button>
+    <div class="sb-h">Projects</div>
+    ${proj.map(([n,d,on])=>`<button type="button" class="srow${on?" on":""}" ${on?'aria-current="page"':`data-toast="${n}: opens its one chat."`}><span class="st ${d}"></span><span class="t">${n}</span></button>`).join("")}`;
+}
+
+/* ---------------- chat pieces ---------------- */
+function jobs(list,key){
+  if(!list||!list.length) return "";
+  return `<details class="jobs" data-k="${key}"><summary>${I.chev} Agent work · ${list.length}</summary><ul class="jl">${list.map(j=>`<li>${av(j.a)}<span>${esc(AG[j.a].n)} · ${esc(j.t)}</span><span class="jm"><span class="st ${j.s==="run"?"run":"ok"}" style="display:inline-block;vertical-align:1px;margin-right:4px"></span>${j.s==="run"?"running "+esc(j.d):"took "+esc(j.d)} · ${esc(j.m)}</span><button type="button" class="link" data-toast="Opens “${esc(AG[j.a].n+" · "+j.t)}” read-only, as Open session does today.">Open</button></li>`).join("")}</ul></details>`;
+}
+function quietList(list,key){
+  if(!list||!list.length) return "";
+  return `<details class="jobs quiet" data-k="${key}"><summary>${I.chev} Handled quietly · ${list.length}</summary>${NEW(5)}<ul class="hl">${list.slice().reverse().map(q=>`<li><span class="tm">${esc(q.at)}</span><span><span class="src">${esc(q.src)} ·</span> ${esc(q.text)}<span class="did">${esc(q.did)}</span></span></li>`).join("")}</ul></details>`;
+}
+function topicCard(id){
+  const t=tpc(id); if(!t) return "";
+  let line="";
+  if(t.starting) line=`<div class="cline"><span class="tx3">${esc(t.starting)}</span></div>`;
+  else if(t.st==="att") line=`<div class="cline"><span>Waiting on you · <button type="button" class="link" data-act="scrollq" data-id="${t.id}">see the question</button></span></div>`;
+  else if(t.st==="open") line=`<div class="cline">${av("manta")}<span><span class="who">Manta</span> · talking it through with you · nothing running</span></div>`;
+  else if(t.st==="run"&&t.live) line=`<div class="cline">${av("manta")}<span><span class="who">Manta</span> · checking every 30 minutes · <button type="button" class="link" data-act="scrolllive" data-id="${t.id}">latest check-in</button></span></div>`;
+  else if(t.st==="run"&&t.now) line=`<div class="cline">${av(t.now.a)}<span><span class="who">${esc(AG[t.now.a].n)}</span> · ${esc(t.now.t)}</span><span class="dur">${esc(t.now.d)}</span></div>`;
+  else if(t.st==="ok") line=`<div class="cline tx3">${t.done.quiet?"Closed":"Done"} ${esc(t.done.when)} · <button type="button" class="link" data-act="scrollo" data-id="${t.id}">see the outcome</button></div>`;
+  const dot=t.starting?"run":t.st==="open"?"idle":t.st;
+  return `<div class="card" data-card="${t.id}"><div class="ctop"><span class="st ${dot}"></span><button type="button" class="ctitle" data-act="focus" data-id="${t.id}" title="Show only this topic">${esc(t.title)}</button></div>${line}${t.st!=="ok"&&!t.starting?jobs(t.jobs,"c-"+t.id)+quietList(t.quiet,"q-"+t.id):""}</div>`;
+}
+function outcomeCard(id){
+  const t=tpc(id),d=t.done;
+  return `<div class="card" data-outcome="${t.id}"><div class="ctop"><span class="st ${d.quiet?"idle":"ok"}"></span><button type="button" class="ctitle" data-act="focus" data-id="${t.id}" title="Show only this topic">${esc(t.title)}</button><span class="cmeta">${d.quiet?"Closed · went quiet":"Done · took "+esc(d.took)}</span>${d.quiet?NEW(3):""}</div>
+    <p class="cconc">${d.quiet?"<b>Where it stood.</b> ":""}${esc(d.concl)}</p>
+    ${d.links&&d.links.length?`<div class="cfoot">${d.links.map(([k,l])=>`<button type="button" class="lk" data-toast="Opens ${esc(l)}.">${I[k]}${esc(l)}</button>`).join("")}</div>`:""}${jobs(d.jobs,"o-"+t.id)}${quietList(t.quiet,"oq-"+t.id)}</div>`;
+}
+function liveCard(id){
+  const t=tpc(id),L=t.live; if(!L) return "";
+  return `<div class="live" data-live="${t.id}"><div class="lh"><span class="st run"></span><b>Check-ins · every 30 min</b><span>· ${esc(L.what)}</span>${NEW(4)}</div>
+    <div class="ls">${esc(L.status)}</div>
+    <div class="lt">checked ${esc(L.at)} · next ${esc(L.next)}${L.note?` <span class="upd">· ${esc(L.note)}</span>`:""}</div>
+    <details class="hist" data-k="h-${t.id}"><summary>${I.chev} Earlier check-ins · ${L.count}</summary><ul class="hl">${L.hist.map(h=>`<li><span class="tm">${esc(h.at)}</span><span>${esc(h.tx)}</span></li>`).join("")}</ul></details></div>`;
+}
+function qCard(id){
+  const t=tpc(id);
+  if(!t.q) return "";
+  if(t.answered) return `<div class="qcard" style="border-left-color:var(--border)"><div class="qh">${esc(t.q.who)} asked</div><div class="qt">${esc(t.q.text)}</div><div class="qdone">You answered: ${esc(t.answered)}</div></div>`;
+  return `<div class="qcard" data-q="${t.id}"><div class="qh">${esc(t.q.who)} needs you · ${esc(t.title)}</div><div class="qt">${esc(t.q.text)}</div>
+    <div class="qopts">${t.q.opts.map(o=>`<button type="button" class="qopt" data-act="answer" data-id="${t.id}" data-v="${esc(o)}">${esc(o)}</button>`).join("")}</div>
+    <div class="hint" style="margin-top:8px">Or select its chip and write your own answer.</div></div>`;
+}
+function startedLine(x){
+  const st=x.started; if(!st) return "";
+  const t=tpc(st.id); if(!t) return "";
+  const keep=(lastU()&&lastU().id===st.after)?`<button type="button" class="link" data-act="keepchat" data-mid="${x.id}">Keep as chat</button>${NEW(2)}`:"";
+  const words=st.promo?`This became a topic · <b>${esc(t.title)}</b> · with the ${st.n} earlier messages about it`:`Started a topic`;
+  return `<div class="started"><span>${words}</span>${keep}${st.promo?NEW(1):""}</div>`;
+}
+function msgHtml(x){
+  const inFocus=!!S.focus;
+  const full=inFocus?`<button type="button" class="link infull" data-act="infull" data-mid="${x.id}">In full chat</button>`:"";
+  if(x.k==="fold") return S.showEarly?"":`<div class="fold"><span class="line"></span><button type="button" data-act="early">Earlier this week · ${x.n} messages</button><span class="line"></span></div>`;
+  if(x.early&&!S.showEarly&&!inFocus) return "";
+  if(x.k==="since") return `<div class="since" id="sinceLine"><span>Since you were here · last Thursday</span><span class="line"></span></div>`;
+  if(x.k==="u") return `<div class="mwrap" data-mid="${x.id}"><div class="uwrap"><button type="button" class="more" data-act="menu" data-mid="${x.id}" aria-label="More for this message" aria-haspopup="menu" aria-expanded="false">${I.dots}</button><div class="umsg">${esc(x.text)}</div></div>${full}</div>`;
+  if(x.k==="m"){
+    let s=`<div class="amsg"><p>${esc(x.text)}</p>`;
+    let cs=x.cards||(x.card?[x.card]:[]);
+    if(S.focus) cs=cs.filter(c=>c===S.focus&&tpc(c).st!=="ok");
+    s+=cs.map(topicCard).join("");
+    if(!S.focus||(x.started&&x.started.id===S.focus)) s+=startedLine(x);
+    if(x.sugg){
+      const t=tpc(x.sugg);
+      s+= x.suggState==="moved"?`<div class="hint"><span>Moved to <b>${esc(t.title)}</b>.</span></div>`
+        : x.suggState==="kept"?"":`<div class="hint"><span>Looks related to <b>${esc(t.title)}</b>.</span><button type="button" class="minibtn" data-act="suggmove" data-mid="${x.id}">Move it there</button><button type="button" class="link" data-act="suggkeep" data-mid="${x.id}">Keep here</button></div>`;
+    }
+    return `<div class="mwrap left" data-mid="${x.id}">${s}</div>${full}</div>`;
+  }
+  if(x.k==="live") return S.focus?"":`<div class="mwrap left" data-mid="${x.id}"><div class="amsg">${liveCard(x.tid)}</div></div>`;
+  if(x.k==="upd"){
+    if(x.kind==="done") return `<div class="mwrap left" data-mid="${x.id}"><div class="amsg">${x.lead?`<p style="margin-bottom:2px">${esc(x.lead)}</p>`:""}${outcomeCard(x.tid)}</div>${full}</div>`;
+    if(x.kind==="ask") return `<div class="mwrap left" data-mid="${x.id}"><div class="amsg">${qCard(x.tid)}</div>${full}</div>`;
+    if(x.kind==="bg") return `<div class="mwrap left" data-mid="${x.id}"><div class="amsg"><p>${esc(x.text)}</p><div class="hint"><span>From a ${esc(x.src.toLowerCase())} event · in <b>${esc(tpc(x.tid).title)}</b></span></div></div>${full}</div>`;
+  }
+  return "";
+}
+function visibleMsgs(){
+  if(!S.focus) return S.msgs;
+  return S.msgs.filter(x=>x.t&&x.t.includes(S.focus));
+}
+function renderChat(keepScroll){
+  const el=document.getElementById("msgs"),sc=document.getElementById("scroll");
+  const prev=sc.scrollTop;
+  const conv=document.querySelector(".conv");
+  const first=S.msgs.length===0;
+  conv.querySelector(".scroll").hidden=first;
+  let fe=conv.querySelector(".first");
+  if(first){
+    if(!fe){fe=document.createElement("div");fe.className="first";conv.insertBefore(fe,document.getElementById("composer"));}
+    fe.innerHTML=`<h2>Tell Manta what you need in Envie</h2><p>Ask a question, or describe a piece of work. Work, plans and brainstorms become topics you can follow above the box; quick questions stay chat.</p>`;
+    fe.appendChild(document.getElementById("composer"));
+    return;
+  }
+  if(fe){conv.insertBefore(document.getElementById("composer"),fe);fe.remove();}
+  let html="";
+  if(S.focus){
+    const t=tpc(S.focus);
+    html+=`<div class="${t.live&&t.st==="run"?"pinned":""}"><div class="focusline"><span>Only messages about</span><b>${esc(t.title)}</b><button type="button" class="link" data-act="unfocus" style="margin-left:auto">Show the whole chat</button></div>${t.live&&t.st==="run"?liveCard(t.id):""}</div>`;
+    if(t.st==="ok") html+=`<p class="hint" style="margin:0">This topic is ${t.done.quiet?"closed":"done"}. Writing here reopens it.</p>`;
+  }
+  html+=visibleMsgs().map(msgHtml).join("");
+  el.innerHTML=html;
+  el.querySelectorAll("details[data-k]").forEach(d=>{if(S.openJobs&&S.openJobs.has(d.dataset.k))d.open=true;d.addEventListener("toggle",()=>{S.openJobs=S.openJobs||new Set();d.open?S.openJobs.add(d.dataset.k):S.openJobs.delete(d.dataset.k);});});
+  if(keepScroll) sc.scrollTop=prev;
+}
+
+/* ---------------- chips ---------------- */
+const MAXCHIPS=4;
+function renderChips(){
+  const box=document.getElementById("chips");
+  let list=active();
+  const sel=S.focus?tpc(S.focus):null;
+  const max=sel?MAXCHIPS-1:MAXCHIPS;
+  if(sel&&list.indexOf(sel)<0) list=[sel,...list];
+  else if(sel&&list.indexOf(sel)>=max) list=[sel,...list.filter(t=>t!==sel)];
+  const shown=list.slice(0,max),rest=list.length-shown.length;
+  box.innerHTML=shown.map(t=>{
+    const on=S.focus===t.id;
+    const dot=t.starting?"run":t.st==="open"?"idle":t.st;
+    const lbl=t.st==="att"?`<span class="q" aria-hidden="true">?</span> ${esc(t.title)}<span class="vh"> (needs you)</span>`:esc(t.title);
+    return `<button type="button" class="chip ${t.st==="att"?"att":""} ${t.st==="open"?"open":""} ${S.enter===t.id?"enter":""}" aria-pressed="${on}" data-act="chip" data-id="${t.id}">`+
+      `<span class="st ${dot}"></span><span class="l">${on?`<span class="pre">Replying in </span>`:""}${on?esc(t.title):lbl}${t.st==="open"&&!on?'<span class="vh"> (open, nothing running)</span>':""}</span>${on?`<span class="x" aria-hidden="true">${I.x}</span>`:""}</button>`;
+  }).join("")+(rest>0?`<button type="button" class="chip ovf" data-act="panel" aria-label="${rest} more topics: show all topics">+${rest}</button>`:"")+(list.length?NEW(6):"");
+  box.hidden=list.length===0;
+  S.enter=null;
+  const ta=document.getElementById("ta");
+  ta.placeholder=sel?(sel.st==="ok"?"Write to reopen this topic":"Reply about this topic"):(S.msgs.length?"Message Manta":"e.g. read menus from the restaurants’ own sites");
+  document.getElementById("compHint").textContent=sel?"Esc · whole chat":"";
+}
+
+/* ---------------- header + panel ---------------- */
+function panelAvailable(){return doneT().length>0||S.older>0||active().length>MAXCHIPS;}
+function renderHdr(){
+  const r=document.getElementById("hdrR");
+  if(!panelAvailable()){r.innerHTML="";S.panel=false;}
+  else r.innerHTML=`<button type="button" class="hbtn" data-act="panel" aria-expanded="${S.panel}" aria-controls="panel">${I.list} All topics <span class="n">${active().length+doneT().length}</span></button>`;
+  const p=document.getElementById("panel"),main=document.getElementById("main");
+  main.classList.toggle("panel-open",S.panel);
+  p.hidden=!S.panel;
+  if(!S.panel) return;
+  const sub=t=>t.st==="att"?esc(t.q.who)+" asked you":t.st==="open"?"Open · nothing running":t.st==="run"&&t.live?"Checking every 30 min · "+esc(t.live.status):t.st==="run"&&t.now?esc(AG[t.now.a].n)+(t.now.d?" · "+esc(t.now.d):""):t.st==="ok"?(t.done.quiet?"Closed, went quiet":"Done "+esc(t.done.when)+" · took "+esc(t.done.took)):"Starting";
+  const row=t=>`<button type="button" class="prow" data-act="focus" data-id="${t.id}" ${S.focus===t.id?'aria-current="true"':""}><span class="st ${t.starting?"run":t.st==="open"?"idle":t.st}"></span><span class="t">${esc(t.title)}<span class="s">${sub(t)}</span></span></button>`;
+  const wt=active().filter(t=>t.st==="att"),ip=active().filter(t=>t.st!=="att"),dn=doneT();
+  p.innerHTML=`<div class="ph">All topics<button type="button" class="iconbtn" data-act="panel" aria-label="Close all topics">${I.x}</button></div><div class="pbody">
+    ${wt.length?`<div class="pg">Waiting on you <span class="n">${wt.length}</span></div>${wt.map(row).join("")}`:""}
+    ${ip.length?`<div class="pg">In progress <span class="n">${ip.length}</span></div>${ip.map(row).join("")}`:""}
+    <div class="pg">Done <span class="n">${dn.length}</span></div>${dn.length?dn.map(row).join(""):`<p class="pnote">Nothing finished recently.</p>`}
+    <p class="pnote">A finished topic stays here until 2 days after you first see it.</p>
+    ${S.older?`<div class="older">Older · ${S.older} <button type="button" class="link" data-toast="Lists older topics; ⌘F searches all of them.">${I.search} Show</button></div>`:""}
+    ${S.quiet.length?`<details class="jobs" data-k="pq" style="margin:var(--sp-4) 0 0"><summary>${I.chev} Handled quietly · ${S.quiet.length}</summary>${NEW(5)}<p class="pnote" style="margin:4px 0 0">Background messages Manta read that belong to no topic and didn’t need you.</p>${S.quiet.slice().reverse().map(q=>`<div class="qrow"><span class="tm">${esc(q.at)}</span><span><span class="tx3">${esc(q.src)} ·</span> ${esc(q.text)}<span class="s" style="display:block;color:var(--tx3);font-size:12px">${esc(q.did)}</span></span></div>`).join("")}</details>`:""}
+  </div>`;
+  p.querySelectorAll("details[data-k]").forEach(d=>{if(S.openJobs&&S.openJobs.has(d.dataset.k))d.open=true;d.addEventListener("toggle",()=>{S.openJobs=S.openJobs||new Set();d.open?S.openJobs.add(d.dataset.k):S.openJobs.delete(d.dataset.k);});});
+}
+
+/* ---------------- notes + mock buttons ---------------- */
+function setBtn(id,on,why){const b=document.getElementById(id);b.disabled=!on;b.title=on?b.dataset.tip||"":why;}
+function renderNotes(){
+  const n={
+    1:[["What you see","<ul><li>The chat and the box to type in. Nothing else.</li><li>No “Personal” thread in the sidebar any more.</li></ul>"],
+       ["Try it","<ul><li>“how many restaurants do we have?”: plain answer, no chip.</li><li>“fix the quote PDF”: a topic, Dev takes it.</li><li>“let’s brainstorm pricing”: a topic with no agent (grey dot).</li></ul>"],
+       ["When a topic starts","<ol><li>Work handed to an agent, or a check-in set up.</li><li>Something to make or change.</li><li>A brainstorm, plan or choice.</li><li>A third round of chat on one subject.</li></ol>When unsure, Manta makes a topic."]],
+    2:[["What you see","<ul><li>Two chips: two pieces of work.</li><li>Two rounds of plain chat about Mapbox, no chip yet.</li></ul>"],
+       ["Try it","<ul><li>Hover or Tab to a chip: it widens to its full title.</li><li>“Mock: a 3rd message about Mapbox”: the exchange becomes a topic; “Keep as chat” undoes it.</li><li>⋯ on a plain message → “Make this a topic”.</li></ul>"],
+       ["Where a message goes","<ol><li>Chip selected → that topic.</li><li>Answer a topic’s question → that topic.</li><li>No chip → Manta: chat, or a new topic (biased to topic).</li><li>About an existing topic → Manta suggests, you move.</li></ol>"]],
+    3:[["What you see","<ul><li>Red chip first, then blue, then the grey (open) brainstorm; “+3” opens All topics.</li><li>One live card for the App Store release, above “Since you were here”.</li><li>No check-in, webhook or plugin messages in the chat.</li></ul>"],
+       ["Try it","<ul><li>“30 minutes later”: first no change (only the time updates), then news moves the card to the end, then it finishes.</li><li>“Dev finishes”: Dev reports, Manta checks, posts the outcome, the chip leaves.</li><li>“A background message arrives” three times: quiet, quiet, worth telling you.</li><li>“Three days later”: the quiet brainstorm closes with “Where it stood”; the map question stays.</li></ul>"],
+       ["When a topic is done","<ol><li>The agent reports finished.</li><li>Manta checks nothing is running or waiting on you, then marks it Done and posts the outcome.</li><li>You never have to confirm; writing reopens it.</li><li>Quiet 3 days → closed with where it stood. Waiting on you → never closes by itself.</li></ol>"]]
+  }[S.m];
+  document.getElementById("notes").innerHTML=n.map(([h,b])=>`<div class="note"><h3>${h}</h3>${b}</div>`).join("");
+  document.getElementById("mCap").textContent=CAPS[S.m];
+  const m3="Switch to “3 · Back after a week” to try this";
+  setBtn("promoteBtn",S.m===2&&!tpc("mapbox"),S.m===2?"Already a topic. Switch moments to reset.":"Switch to “2 · Two topics going” to try this");
+  setBtn("finishBtn",S.m===3&&!S.finished,S.m===3?"Already finished. Switch moments to reset.":m3);
+  const r=S.m===3&&tpc("release");
+  setBtn("liveBtn",!!(r&&r.live&&r.st==="run"),S.m===3?"The release is live and its check-ins have stopped. Switch moments to reset.":m3);
+  setBtn("bgBtn",S.m===3&&S.bgStep<QUIET_EVENTS.length,S.m===3?"All three examples shown. Switch moments to reset.":m3);
+  setBtn("laterBtn",S.m===3&&!S.later,S.m===3?"Already moved three days on":m3);
+}
+function renderToast(){
+  const s=document.getElementById("toastSlot");
+  s.innerHTML=S.toast?`<div class="toast" role="status">${esc(S.toast.text)}${S.toast.undo?` <button type="button" data-act="undo">Undo</button>`:""}</div>`:"";
+}
+function render(o={}){renderSb();renderChat(o.keepScroll);renderChips();renderHdr();renderNotes();renderToast();}
+function announce(t){document.getElementById("live").textContent=t;}
+let toastTimer;
+function toast(text,undo){S.toast={text,undo};renderToast();clearTimeout(toastTimer);toastTimer=setTimeout(()=>{S.toast=null;renderToast();},undo?7000:4200);}
+function scrollBottom(){const sc=document.getElementById("scroll");sc.scrollTop=sc.scrollHeight;}
+function flashEl(c){c.classList.remove("flash");void c.offsetWidth;c.classList.add("flash");}
+function scrollToEl(sel){const e=document.querySelector(sel);if(!e)return;const sc=document.getElementById("scroll");sc.scrollTop+=e.getBoundingClientRect().top-sc.getBoundingClientRect().top-sc.clientHeight/3;const c=e.classList.contains("card")||e.classList.contains("qcard")||e.classList.contains("live")?e:e.querySelector(".card,.qcard,.live,.umsg")||e;flashEl(c);}
+
+/* ---------------- actions ---------------- */
+function setFocus(id){
+  const go=()=>{S.focus=id;render();scrollBottom();announce(id?`Showing only ${tpc(id).title}. Messages you send go there.`:"Showing the whole chat.");};
+  if(document.startViewTransition&&!matchMedia("(prefers-reduced-motion: reduce)").matches) document.startViewTransition(go); else go();
+}
+const THINK=/\b(brainstorm|ideas?|plan|think|should we|options|strategy|pricing|explore)\b/i;
+const WORK=/\b(fix|build|make|add|mock|change|redo|show|put|remove|move|update|create|design|write|draft|ship|check|start|submit|release)\b/i;
+function titleFrom(t){let s=t.trim().replace(/\s+/g," ").replace(/^(also|and|please|can you|could you|let’s|let's)\s+/i,"");s=s.split(/[.!?\n]/)[0];const w=s.split(" ");return (w.slice(0,7).join(" ").replace(/^./,c=>c.toUpperCase())+(w.length>7?"…":"")).replace(/,$/,"");}
+function newTopic(fields){const id="n"+S.uid++;S.topics.push(Object.assign({id,jobs:[]},fields));return id;}
+function pushM(o){const x=Object.assign({id:"m"+S.uid++},o);S.msgs.push(x);return x;}
+function send(textArg){
+  const ta=document.getElementById("ta"),text=(textArg??ta.value).trim();if(!text)return;
+  if(textArg==null){ta.value="";updSend();}
+  const focus=S.focus;
+  if(focus){
+    const t=tpc(focus);
+    const reopened=t.st==="ok";
+    pushM({k:"u",at:"now",text,t:[focus]});
+    let reply;
+    if(t.st==="att"){t.answered=text;t.st="run";t.now={a:t.q.who==="Designer"?"des":"dev",t:"Working from your answer",d:"just now"};reply=`Passed to ${AG[t.now.a].n}.`;}
+    else if(reopened&&(t.open||!t.done.jobs||!t.done.jobs.length)){t.st="open";delete t.cleared;reply="Reopened. Let’s pick it up from where it stood.";}
+    else if(reopened){t.st="run";t.now={a:"dev",t:"Picking it back up",d:"just now"};t.jobs=(t.done.jobs||[]).concat([{a:"dev",t:"Follow-up",s:"run",m:"Sonnet 5",d:"just now"}]);delete t.cleared;reply="Reopened. Dev is on it.";}
+    else if(t.st==="open") reply="Good point. Noted here; tell me when you want to decide.";
+    else reply=`Passed to ${AG[(t.now||{a:"dev"}).a].n}.`;
+    render();scrollBottom();
+    setTimeout(()=>{pushM({k:"m",text:reply,t:[focus]});render();scrollBottom();},600);
+    announce(`Sent to ${t.title}.`);
+    return;
+  }
+  const um=pushM({k:"u",at:"now",text,t:[]});
+  render();scrollBottom();
+  setTimeout(()=>{
+    /* rule 4: a third round about one subject becomes a topic, with the earlier messages */
+    if(S.m===2&&/mapbox|map provider|maps?\b/i.test(text)&&!tpc("mapbox")){
+      um.mapbox=true;
+      const id="mapbox";
+      S.topics.push({id,st:"open",title:"Switch iOS maps to Mapbox?",open:true,jobs:[]});
+      const rep=pushM({k:"m",text:"Mostly the same: the same map style and pins, with slightly different labels. The cost stays about $50 a month.",t:[]});
+      S.msgs.filter(x=>x.mapbox||x===rep).forEach(x=>x.t=[id]);
+      rep.card=id;rep.started={id,promo:true,n:2,after:um.id};
+      S.enter=id;render();scrollBottom();announce("This became a topic: Switch iOS maps to Mapbox?, with the 2 earlier messages about it.");
+      return;
+    }
+    const related=/menu/i.test(text)?S.topics.find(t=>(t.id==="refresh"||t.id==="menus")&&t.st!=="ok"&&!t.cleared):null;
+    if(related&&!THINK.test(text)){
+      const m=pushM({k:"m",t:[],text:"Yes, every night at 3:00. Nothing about it changes unless you ask."});
+      m.sugg=related.id;m.suggFor=um.id;render();scrollBottom();return;
+    }
+    if(THINK.test(text)){
+      const id=newTopic({st:"open",open:true,title:titleFrom(text)});um.t=[id];
+      pushM({k:"m",text:"Let’s think it through. A first take: start from what restaurants already pay for, then see what Envie can do better. What matters most to you here?",card:id,t:[id],started:{id,after:um.id}});
+      S.enter=id;render();scrollBottom();announce(`New topic: ${titleFrom(text)}.`);return;
+    }
+    if(WORK.test(text)){
+      const id=newTopic({st:"run",starting:"Manta is choosing who takes it…",title:titleFrom(text)});um.t=[id];
+      pushM({k:"m",text:"Dev will take it.",card:id,t:[id],started:{id,after:um.id}});
+      S.enter=id;render();scrollBottom();announce(`New topic: ${titleFrom(text)}.`);
+      setTimeout(()=>{const t=tpc(id);if(!t)return;t.starting=false;t.now={a:"dev",t:"Working on it",d:"just now"};t.jobs=[{a:"dev",t:"Build",s:"run",m:"Sonnet 5",d:"just now"}];render({keepScroll:true});},1600);
+      return;
+    }
+    pushM({k:"m",t:[],text:"Envie has 50 test restaurants today, 41 with menus read from their own sites."});
+    render();scrollBottom();
+  },650);
+}
+function keepAsChat(mid){
+  const x=S.msgs.find(m=>m.id===mid);if(!x||!x.started)return;
+  const id=x.started.id,t=tpc(id),snap={topic:t,tags:S.msgs.map(m=>m.t.slice()),started:x.started,card:x.card};
+  S.topics=S.topics.filter(q=>q!==t);
+  S.msgs.forEach(m=>{m.t=m.t.filter(v=>v!==id);});
+  delete x.started;if(x.card===id)delete x.card;
+  if(S.focus===id)S.focus=null;
+  render({keepScroll:true});
+  toast("Kept as chat. The topic is gone; its messages stay where they were.",()=>{S.topics.push(snap.topic);S.msgs.forEach((m,i)=>m.t=snap.tags[i]||[]);x.started=snap.started;x.card=snap.card;render({keepScroll:true});});
+}
+function moveMsg(mid,to){
+  const x=S.msgs.find(m=>m.id===mid);if(!x)return;
+  const before=x.t.slice();
+  x.t=to?[to]:[];
+  const i=S.msgs.indexOf(x),nx=S.msgs[i+1];let nb=null;
+  if(nx&&nx.k==="m"&&!nx.card&&!nx.cards){nb=nx.t.slice();nx.t=x.t.slice();}
+  const t=to&&tpc(to),wasDone=t&&t.st==="ok";
+  if(wasDone){t.st=t.open?"open":"run";if(!t.open)t.now={a:"dev",t:"Picking it back up",d:"just now"};delete t.cleared;}
+  render({keepScroll:true});
+  toast(to?`Moved to ${t.title}${wasDone?" · reopened":""}`:"Moved to plain chat",()=>{x.t=before;if(nb)nx.t=nb;if(wasDone){t.st="ok";}render({keepScroll:true});});
+}
+function makeTopic(mid){
+  const x=S.msgs.find(m=>m.id===mid);if(!x)return;
+  const id=newTopic({st:"open",open:true,title:titleFrom(x.text)});
+  x.t=[id];const i=S.msgs.indexOf(x),nx=S.msgs[i+1];if(nx&&nx.k==="m"&&!nx.t.length)nx.t=[id];
+  S.enter=id;render({keepScroll:true});
+  toast(`Made a topic: ${titleFrom(x.text)}`,()=>{S.topics=S.topics.filter(t=>t.id!==id);S.msgs.forEach(m=>m.t=m.t.filter(v=>v!==id));render({keepScroll:true});});
+}
+function openMenu(btn){
+  closeMenu();
+  const mid=btn.dataset.mid,x=S.msgs.find(m=>m.id===mid);
+  const opts=S.topics.filter(t=>!t.cleared);
+  const m=document.createElement("div");m.className="menu";m.popover="auto";m.id="moveMenu";m.setAttribute("aria-label","Message actions");
+  const here=t=>x.t.length===1&&x.t[0]===t.id;
+  m.innerHTML=`${x.t.length===0?`<div role="menu" aria-label="Topic"><button type="button" role="menuitem" data-mk="1"><span class="st idle"></span>Make this a topic ${NEW(2)}</button></div>`:""}<div class="mh">Move to topic</div><div role="menu">${opts.map(t=>`<button type="button" role="menuitem" data-mv="${t.id}" ${here(t)?'aria-disabled="true" title="Already here"':""}><span class="st ${t.starting?"run":t.st==="open"?"idle":t.st}"></span>${esc(t.title)}${here(t)?' <span class="tx3">· here</span>':t.st==="ok"?' <span class="tx3">· reopens it</span>':""}</button>`).join("")}<button type="button" role="menuitem" data-mv="" ${x.t.length===0?'aria-disabled="true" title="Already plain chat"':""}><span class="st idle"></span>No topic (plain chat)${x.t.length===0?' <span class="tx3">· here</span>':""}</button></div>`;
+  document.body.appendChild(m);
+  const r=btn.getBoundingClientRect();
+  m.style.left=Math.max(8,Math.min(r.left-200,innerWidth-280))+"px";
+  m.style.top=Math.max(8,Math.min(r.bottom+4,innerHeight-m.scrollHeight-8))+"px";
+  if(m.showPopover) m.showPopover(); else m.style.display="block";
+  btn.setAttribute("aria-expanded","true");
+  m.addEventListener("toggle",e=>{if(e.newState==="closed"){btn.setAttribute("aria-expanded","false");m.remove();}});
+  m.addEventListener("click",e=>{const b=e.target.closest("[data-mv],[data-mk]");if(!b||b.getAttribute("aria-disabled")==="true")return;m.hidePopover?m.hidePopover():m.remove();if(b.dataset.mk)makeTopic(mid);else moveMsg(mid,b.dataset.mv||null);});
+  m.addEventListener("keydown",e=>{const items=[...m.querySelectorAll("[data-mv],[data-mk]")];const i=items.indexOf(document.activeElement);if(e.key==="ArrowDown"){e.preventDefault();items[(i+1)%items.length].focus();}if(e.key==="ArrowUp"){e.preventDefault();items[(i-1+items.length)%items.length].focus();}});
+  m.querySelector("[data-mv],[data-mk]").focus();
+}
+function closeMenu(){const m=document.getElementById("moveMenu");if(m){m.hidePopover?m.hidePopover():m.remove();}}
+
+/* mock events */
+function finishRefresh(){
+  const t=tpc("refresh");if(!t||t.st!=="run")return;
+  S.finished=true;
+  t.jobs=t.finish.jobs;t.starting="Dev reported finished · Manta is checking nothing else is running or waiting on you…";
+  render({keepScroll:true});announce("Dev reported the refresh fix finished. Manta is checking.");
+  setTimeout(()=>{
+    t.starting=false;t.st="ok";t.done=t.finish;
+    pushM({k:"upd",kind:"done",tid:"refresh",t:["refresh"],lead:"Finished: the refresh fix is merged and the review passed."});
+    if(S.focus==="refresh"){}
+    render();scrollBottom();announce("Keep menus when a restaurant’s site is down is done. Its chip left; the outcome is at the end of the chat.");
+  },1500);
+}
+function liveTick(){
+  const t=tpc("release");if(!t||!t.live)return;
+  const L=t.live,st=LIVE_STEPS[L.step];if(!st)return;
+  L.step++;
+  if(st.end){
+    t.st="ok";t.done=t.finish;
+    const i=S.msgs.findIndex(x=>x.k==="live"&&x.tid==="release");
+    const rep={id:"m"+S.uid++,k:"upd",kind:"done",tid:"release",t:["release"],lead:"The check-ins stopped: the release is live."};
+    if(i>=0)S.msgs.splice(i,1);
+    S.msgs.push(rep);
+    render();scrollBottom();announce("Release Envie 2.4 is done. The live card became its outcome.");return;
+  }
+  const prevStatus=L.status;
+  /* identical results collapse into one line; a change adds a line */
+  if(prevStatus===LIVE_STEPS[0].status) L.hist[0]={at:"Thu 12:00 – "+L.at,tx:"Waiting for Apple’s review · no change ("+L.count+" check-ins)"};
+  else L.hist.unshift({at:L.at,tx:prevStatus});
+  L.count++;L.status=st.status;L.at=st.at;L.next=st.next;L.note=st.move?"new":"no change";
+  if(st.move){
+    S.toast=null;
+    const i=S.msgs.findIndex(x=>x.k==="live"&&x.tid==="release");
+    const x=S.msgs.splice(i,1)[0];S.msgs.push(x);
+    render();if(!S.focus)scrollBottom();
+    const c=document.querySelector('[data-live="release"]');if(c)flashEl(c);
+    announce(`Check-in: ${st.status}. The card moved to the end of the chat.`);
+  }else{
+    render({keepScroll:true});
+    const c=document.querySelector('[data-live="release"]');if(c){flashEl(c);}
+    toast("Checked at 14:30: no change. Only the time on the card changed; nothing was posted.");
+  }
+}
+function bgEvent(){
+  const ev=QUIET_EVENTS[S.bgStep];if(!ev)return;S.bgStep++;
+  const at="today "+["14:05","14:12","14:20"][S.bgStep-1];
+  if(ev.surface){
+    const t=tpc(ev.tid);t.now={a:"dev",t:"Fixing 2 failing tests on main",d:"just now"};
+    pushM({k:"upd",kind:"bg",text:ev.surface,src:ev.src,tid:ev.tid,t:[ev.tid]});
+    render();scrollBottom();announce("Manta posted one message: the photos change broke 2 tests; Dev is fixing them.");
+    return;
+  }
+  const q={at,src:ev.src,text:ev.text,did:ev.did};
+  if(ev.tid){const t=tpc(ev.tid);t.quiet=(t.quiet||[]).concat([q]);}else S.quiet.push(q);
+  render({keepScroll:true});
+  toast(ev.tid?`A plugin result arrived. Manta read it: nothing for you. It’s inside “${tpc(ev.tid).title}” under Handled quietly.`:"A webhook arrived. Manta read it: nothing for you. It’s under All topics → Handled quietly.");
+}
+function threeDays(){
+  S.later=true;
+  doneT().forEach(t=>{t.cleared=true;S.older++;});
+  const m=tpc("money");
+  if(m&&m.st==="open"){
+    m.st="ok";m.done={quiet:true,when:"Saturday",concl:"No featured listings. The menu-sync tool is the favourite; its price ($15–30 a month) wasn’t decided.",links:[],jobs:[]};
+    pushM({k:"upd",kind:"done",tid:"money",t:["money"]});
+  }
+  if(S.focus&&tpc(S.focus)&&tpc(S.focus).cleared)S.focus=null;
+  render();scrollBottom();
+  toast("Three days later: the quiet brainstorm closed with where it stood; finished topics moved from Done to Older. The map question still waits on you: a topic never closes while it waits on you.");
+}
+
+document.addEventListener("click",e=>{
+  const b=e.target.closest("[data-act],[data-toast],[data-theme-set],[data-m],[data-tab]");if(!b)return;
+  if(b.dataset.tab){selTab(b.dataset.tab);return;}
+  if(b.dataset.themeSet){setTheme(b.dataset.themeSet);return;}
+  if(b.dataset.m){go(+b.dataset.m);return;}
+  if(b.dataset.toast&&!b.dataset.act){toast(b.dataset.toast);return;}
+  const a=b.dataset.act,id=b.dataset.id;
+  if(a==="chip") setFocus(S.focus===id?null:id);
+  else if(a==="focus") setFocus(id);
+  else if(a==="unfocus") setFocus(null);
+  else if(a==="panel"){S.panel=!S.panel;render({keepScroll:true});}
+  else if(a==="early"){S.showEarly=true;render({keepScroll:true});}
+  else if(a==="answer"){const t=tpc(id);t.answered=b.dataset.v;pushM({k:"u",at:"now",text:b.dataset.v,t:[id]});t.st="run";t.now={a:"des",t:"Finishing direction "+(b.dataset.v.includes("(A)")?"A":"B"),d:"just now"};render();scrollBottom();announce(`Answered. ${t.title} is back in progress.`);setTimeout(()=>{pushM({k:"m",text:"Thanks. The Designer is finishing that direction.",t:[id]});render();scrollBottom();},600);}
+  else if(a==="scrollq") scrollToEl(`[data-q="${id}"]`);
+  else if(a==="scrolllive") scrollToEl(`[data-live="${id}"]`);
+  else if(a==="scrollo"){S.showEarly=true;render({keepScroll:true});scrollToEl(`[data-outcome="${id}"]`);}
+  else if(a==="infull"){const mid=b.dataset.mid;S.focus=null;S.showEarly=true;render();scrollToEl(`[data-mid="${mid}"]`);announce("Showing the whole chat at that message.");}
+  else if(a==="menu") openMenu(b);
+  else if(a==="keepchat") keepAsChat(b.dataset.mid);
+  else if(a==="suggmove"){const x=S.msgs.find(m=>m.id===b.dataset.mid);x.suggState="moved";const u=S.msgs.find(m=>m.id===x.suggFor);u.t=[x.sugg];x.t=[x.sugg];render({keepScroll:true});toast(`Moved to ${tpc(x.sugg).title}`,()=>{x.suggState=null;u.t=[];x.t=[];render({keepScroll:true});});}
+  else if(a==="suggkeep"){const x=S.msgs.find(m=>m.id===b.dataset.mid);x.suggState="kept";render({keepScroll:true});}
+  else if(a==="undo"){const u=S.toast&&S.toast.undo;S.toast=null;if(u)u();renderToast();}
+});
+document.addEventListener("keydown",e=>{if(e.key==="Escape"&&S.focus&&!document.getElementById("moveMenu")){setFocus(null);}});
+const ta=document.getElementById("ta");
+function updSend(){const s=document.getElementById("sendBtn");s.disabled=!ta.value.trim();s.title=s.disabled?"Type a message first":"Send";}
+ta.addEventListener("input",updSend);
+ta.addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();send();}});
+document.getElementById("sendBtn").addEventListener("click",()=>send());
+document.getElementById("promoteBtn").addEventListener("click",()=>{if(S.focus)S.focus=null;send("and would Mapbox look the same as the web? I’m leaning towards switching");});
+document.getElementById("finishBtn").addEventListener("click",finishRefresh);
+document.getElementById("liveBtn").addEventListener("click",liveTick);
+document.getElementById("bgBtn").addEventListener("click",bgEvent);
+document.getElementById("laterBtn").addEventListener("click",threeDays);
+document.getElementById("notesT").addEventListener("change",e=>{document.body.classList.toggle("notes",e.target.checked);syncUrl();});
+
+function go(m){
+  reset(m);
+  document.querySelectorAll("#mSeg button").forEach(b=>b.setAttribute("aria-pressed",String(+b.dataset.m===m)));
+  render();
+  if(m===3){const s=document.getElementById("sinceLine");if(s){const sc=document.getElementById("scroll");sc.scrollTop=s.offsetTop-12;}}
+  else scrollBottom();
+  syncUrl();
+}
+function setTheme(t){document.documentElement.dataset.theme=t;document.querySelectorAll("[data-theme-set]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.themeSet===t)));syncUrl();}
+function selTab(t){document.querySelectorAll(".ptab").forEach(b=>{const on=b.dataset.tab===t;b.setAttribute("aria-selected",on);b.tabIndex=on?0:-1;});document.getElementById("p-design").hidden=t!=="design";document.getElementById("p-changes").hidden=t!=="changes";syncUrl();}
+document.querySelector(".ptabs").addEventListener("keydown",e=>{if(e.key!=="ArrowRight"&&e.key!=="ArrowLeft")return;const tabs=[...document.querySelectorAll(".ptab")];const i=tabs.findIndex(b=>b.getAttribute("aria-selected")==="true");const n=tabs[(i+1)%tabs.length];selTab(n.dataset.tab);n.focus();});
+function syncUrl(){const u=new URL(location.href);u.searchParams.set("m",S?S.m:3);u.searchParams.set("tab",document.getElementById("p-changes").hidden?"design":"changes");u.searchParams.set("theme",document.documentElement.dataset.theme);document.body.classList.contains("notes")?u.searchParams.set("notes","1"):u.searchParams.delete("notes");history.replaceState(null,"",u);}
+(function init(){
+  const q=new URLSearchParams(location.search);
+  if(q.get("theme")==="dark") setTheme("dark");
+  if(q.get("notes")==="1"){document.body.classList.add("notes");document.getElementById("notesT").checked=true;}
+  if(q.get("tab")==="changes") selTab("changes");
+  go(+(q.get("m")||3));
+})();
+</script>
+</body>
+</html>
