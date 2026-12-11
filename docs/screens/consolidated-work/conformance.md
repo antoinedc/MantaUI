@@ -4,7 +4,7 @@ Rows: `topics-new`, `-two`, `-back`, `-focus`, `-move`, `-panel`, `-outcome`, `-
 `?demo&desktop&state=topics&variant=<moment>`, fixture `src/renderer/api/demoTopics.ts`). Compared with `npm run visual:compare -- <id>`
 (app left, `mockup-r4.html` right; the compare script follows the capture's colour scheme, `VISUAL_COLOR_SCHEME=dark` for the dark pairing).
 
-Last reviewed: 2026-12-11 (PLACEHOLDER). Differences left on purpose or open:
+Last reviewed: 2026-12-11 (9f5c7dfd11bb47f5c8d59c30c3d741bbc65989e9). Differences left on purpose or open:
 
 ## Deliberate
 
