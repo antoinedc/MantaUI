@@ -256,23 +256,26 @@ describe("Sidebar — one row per workspace (live feedback, phase 3)", () => {
   });
 
   describe("without the field, or with one this client can't read, the workspace is drawn as it always was", () => {
-    it("an old box: no Projects heading, a fold-out header, the chat rows and New session", async () => {
+    /** The legacy group of "newbie": a fold-out header, its chat row and New session. */
+    const expectLegacyGroup = () => {
+      expect(h!.container.querySelector('[role="treeitem"][aria-expanded]')?.textContent).toContain("newbie");
+      expect(treeItems().some((r) => r.textContent?.includes("chat one"))).toBe(true);
+      expect(h!.container.textContent).toContain("New session");
+    };
+
+    it("an old box: no Projects heading and no workspace row; the group is as before", async () => {
       seed([legacy()]);
       await mountSidebar();
       expect(h!.container.querySelector('[data-testid="projects-list"]')).toBeNull();
       expect(wsRows()).toEqual([]);
-      expect(h!.container.querySelector('[role="treeitem"][aria-expanded]')?.textContent).toContain("newbie");
-      expect(treeItems().some((r) => r.textContent?.includes("chat one"))).toBe(true);
-      expect(h!.container.textContent).toContain("New session");
+      expectLegacyGroup();
     });
 
-    it("a mixed box: the conversation workspaces are rows, the others keep their group (header, chats, New session)", async () => {
+    it("a mixed box: the conversation workspaces are rows, the others keep their group", async () => {
       seed([legacy(), envie()]);
       await mountSidebar();
       expect(wsRows().map((r) => r.dataset.workspace)).toEqual(["envie"]);
-      expect(h!.container.querySelector('[role="treeitem"][aria-expanded]')?.textContent).toContain("newbie");
-      expect(treeItems().some((r) => r.textContent?.includes("chat one"))).toBe(true);
-      expect(h!.container.textContent).toContain("New session");
+      expectLegacyGroup();
     });
 
     it("an unreadable conversation (an unknown dot) counts as none", async () => {
