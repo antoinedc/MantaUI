@@ -272,6 +272,9 @@ const isLiveJob = (j) => !isTerminalStatus(j) || j?.completionDelivery === "pend
 const ROLE_FACTS_TTL_MS = 60_000; // how long the routine-run / agent-home lists are trusted before a background re-read
 const EMPTY_RECHECK_MS = 60_000; // an "empty" answer is re-read after this (a first message may have arrived); "not empty" is final
 const EMPTY_FAIL_BACKOFF_MS = 30_000;
+const PERSON_RECHECK_MS = 60_000; // "the person has typed nothing in this routine run" is re-read after this; "has typed" is final
+const PERSON_FAIL_BACKOFF_MS = 30_000;
+const PERSON_BATCH = 50;
 const EMPTY_BATCH = 100;
 const LED_CHAT_TTL_MS = 60_000; // a project's led chat is re-read at most this often
 
@@ -318,6 +321,8 @@ const boundMap = (m, cap) => {
  *   started by a hidden session (the tracker's) hangs under that chat. Read in the background, never per pass; `null` = not ready yet
  * @param {(ids: string[]) => Promise<Record<string, {empty: boolean, createdAt: number|null}>>} [d.sessionEmptiness]  which of these
  *   sessions hold no message at all, read in the db worker (never on the main thread)
+ * @param {(ids: string[]) => Promise<Iterable<string>|null>} [d.routineRunPerson]  which of these routine-run sessions hold a message the person
+ *   typed (the box's founder test), read in the db worker. Such a run is a regular `chat`, not a `routineRun`. `null` = not ready yet
  * @param {() => number} [d.now]
  */
 export function createSessionStatus(d) {
@@ -367,6 +372,11 @@ export function createSessionStatus(d) {
   const ledAt = new Map(); // slug -> when it was last read
   let ledLoading = false;
   const emptyInfo = new Map(); // sid -> { empty, createdAt, at }
+  const personRuns = new Set(); // routine-run sessions in which the person has typed a message: final once true
+  const personChecked = new Map(); // routine-run session -> when "no message of the person's" was last read (re-read after a minute)
+  let needPerson = new Set(); // the routine-run sessions the last tree pass could not decide
+  let personLoading = false;
+  let personFailedAt = -Infinity;
   let emptyLoading = false;
   let emptyFailedAt = -Infinity;
   const lastEmitted = new Map(); // sid -> JSON of the last payload sent
@@ -1098,17 +1108,33 @@ export function createSessionStatus(d) {
     const t = now();
     const asks = pendingAskIds();
     const needEmpty = new Set();
+    needPerson = new Set();
     const visit = (n, isRoot) => {
       const sid = n.sessionId;
       const members = sid ? graph.chainInfo(sid).members : [];
       let parentID = null;
       let routineRun = false;
+      let personTyped = false;
       let directory = null;
+      const routineMembers = [];
       for (const m of members) {
         parentID ??= parentOf.get(m) ?? null;
         const inf = info.get(m);
-        if (routineSessions.has(m) || inf?.routineId) routineRun = true;
+        if (routineSessions.has(m) || inf?.routineId) {
+          routineRun = true;
+          routineMembers.push(m);
+          if (personRuns.has(m)) personTyped = true;
+        }
         directory ??= inf?.directory ?? null;
+      }
+      // A routine run in which the person sent a message of their own is a conversation now: a regular chat. The routine's record and the
+      // session's metadata are untouched (the Routines page still links the run to it); only the row's role changes.
+      if (routineRun && personTyped) routineRun = false;
+      else if (routineRun && d.routineRunPerson) {
+        for (const m of routineMembers) {
+          const c = personChecked.get(m);
+          if (!c || t - c >= PERSON_RECHECK_MS) needPerson.add(m);
+        }
       }
       n.role = sessionRole({
         sessionId: sid,
@@ -1246,6 +1272,42 @@ export function createSessionStatus(d) {
     });
   }
 
+  /**
+   * Which routine-run sessions hold a message the person typed (the box's own founder test, read in the db worker): one batched read per pass,
+   * throttled after a failure. Unknown never reads as "typed": the run keeps its role. `null` = the reader is not up yet (asked again on the next pass).
+   */
+  function loadPersons() {
+    if (!d.routineRunPerson || personLoading || needPerson.size === 0 || now() - personFailedAt < PERSON_FAIL_BACKOFF_MS) return;
+    personLoading = true;
+    const batch = [...needPerson].slice(0, PERSON_BATCH);
+    void queueBackground(async () => {
+      let changed = false;
+      try {
+        const typed = await d.routineRunPerson(batch);
+        if (typed) {
+          const found = new Set(typed);
+          for (const sid of batch) {
+            if (found.has(sid)) {
+              if (!personRuns.has(sid)) changed = true;
+              personRuns.add(sid);
+              personChecked.delete(sid);
+            } else {
+              personChecked.set(sid, now());
+            }
+          }
+          boundMap(personRuns, MAX_TREE_STATE);
+          boundMap(personChecked, MAX_TREE_STATE);
+        }
+      } catch (e) {
+        personFailedAt = now();
+        console.warn("[sessions] could not read which routine runs the person has written in:", e?.message ?? e);
+      } finally {
+        personLoading = false;
+      }
+      if (changed) recompute();
+    });
+  }
+
   /** The session list with each job window's `parentWindowIndex` taken from the graph (today's output until hydrated), and `tree`. */
   function computeAnnotated(projects) {
     const base = annotateJobs(projects, jobs);
@@ -1300,6 +1362,7 @@ export function createSessionStatus(d) {
         }
         touchRoleFacts();
         loadEmptiness(res.emptyNeed);
+        loadPersons();
         loadLedChatsFor(res.ledNeed);
         return d.onJobsChanged && treeSignature(res.out) !== nestingSig ? d.onJobsChanged() : undefined;
       })
@@ -1870,6 +1933,7 @@ export function createSessionStatus(d) {
       }
       touchRoleFacts();
       loadEmptiness(res.emptyNeed);
+      loadPersons();
       loadLedChatsFor(res.ledNeed);
       return res.out;
     },
