@@ -94,7 +94,7 @@ export function createLead({ core, d, outcome }) {
       const { list } = await core.summaries(g.where.thread);
       const summary = list.find((s) => s.id === topicId);
       if (!summary) return fail(NOT_IN_CHAT);
-      return await outcome.finish({ topic: g.topic, summary, conclusion: clip(conclusion, 600), kind });
+      return await outcome.finish({ topic: g.topic, summary, conclusion: clip(conclusion, 600), kind, callerSessionId: sessionId });
     } catch (e) {
       (d.log ?? console.warn)("[topics] lead.done failed:", e?.message ?? e);
       return fail("Couldn't close the topic just now.");

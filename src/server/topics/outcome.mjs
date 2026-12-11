@@ -15,11 +15,26 @@ const WHERE_MAX = 600;
 const clip = (s, n) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, n);
 const firstParagraph = (t) => clip(String(t ?? "").split(/\n\s*\n/)[0], WHERE_MAX);
 const mintId = () => `msg_${randomUUID().replace(/-/g, "").slice(0, 26)}`;
+/**
+ * How a card is posted: `resume: false` (OpenCode V2's "no reply"; its prompt API has no `noReply`) admits the card WITHOUT starting a model turn, and
+ * `delivery: "steer"` makes it part of the run's own input. Without them the model gets "Topic done: …" as input of a turn of its own and writes an
+ * extra reply after the card. Measured on the pinned 2.0.30 (scripts/opencode-v2/topic-outcome-card.e2e.mjs):
+ *  - posted from Manta's own Done, a tool call inside the running turn (`finish` with `callerSessionId`, awaited): the card is delivered at the turn's next
+ *    step, so it is in the transcript before the turn ends, before Manta's closing text, with no model call of its own;
+ *  - posted with no running turn of the lead's (the quiet close, a retry after a failed in-turn post): the card waits in the session's inbox and the next
+ *    run (the person's next message) delivers it, just before that message, with no call of its own;
+ *  - `delivery: "queue"` is NOT that: the queued card is delivered after the run that follows and gets a reply of its own;
+ *  - a card admitted while a turn runs that has no next step is delivered when that turn ends and starts another call whatever `resume` says, so
+ *    `deliver` holds every post that is not from the tool call until the conversation is idle (`CARD_HOLD_MS`).
+ */
+export const CARD_POST_OPTIONS = Object.freeze({ delivery: "steer", resume: false });
+export const CARD_HOLD_MS = 30_000;
 const dayOf = (t) => new Date(t).toISOString().slice(0, 10);
 
 export function createOutcome({ core, d, links }) {
   const { live } = core;
   let pumping = null;
+  const inTurn = new Set(); // `${topicId}:${kind}` of a post made from a tool call of the conversation's own running turn: it skips the hold
   let quietAt = -Infinity;
 
   async function askedOf(topic) {
@@ -46,10 +61,13 @@ export function createOutcome({ core, d, links }) {
   }
 
   /**
-   * Close a topic with an outcome card. `by` "quiet" skips the refusals (they are already known to hold).
+   * Close a topic with an outcome card. `kind` "quiet" skips the refusals (they are already known to hold).
+   * `callerSessionId` is set only by Manta's own Done (a tool call inside that chat's running turn): when the card's conversation is that chat, the card is
+   * posted before this returns, so it lands in the current turn (`steer`, `resume: false`: no model call of its own). Any other close leaves the post to the
+   * sweep, which holds it while a turn runs.
    * @returns {Promise<{ ok: true } | { ok: false, error: string }>}
    */
-  async function finish({ topic, summary, conclusion, kind }) {
+  async function finish({ topic, summary, conclusion, kind, callerSessionId = null }) {
     if (summary.status === "done") return { ok: false, error: "This topic is already done." };
     if (kind !== "quiet") {
       const why = refusal(summary);
@@ -66,7 +84,19 @@ export function createOutcome({ core, d, links }) {
     live.saveOutcome({ id: topic.id, asked, conclusion, startedAt: topic.createdAt, endedAt: at, links: linkRows, source: "box" });
     live.setDone({ id: topic.id, at, kind });
     live.beginPost({ topicId: topic.id, kind: "outcome", messageId: mintId(), at });
-    void pump(); // one attempt now; a failure is retried by the sweep (nobody waits for the card)
+    const thread = live.threads().find((t) => t.key === topic.threadKey);
+    if (callerSessionId && thread && core.effectiveLive(thread) === callerSessionId) {
+      const key = `${topic.id}:outcome`;
+      inTurn.add(key);
+      try {
+        while (pumping) await pumping; // never two deliveries at once
+        await pump(); // a failure is logged by deliver and retried by the sweep (held while a turn runs): the topic is closed either way
+      } finally {
+        inTurn.delete(key);
+      }
+    } else {
+      void pump(); // one attempt now; a failure is retried by the sweep (nobody waits for the card)
+    }
     return { ok: true };
   }
 
@@ -78,13 +108,18 @@ export function createOutcome({ core, d, links }) {
       return;
     }
     const target = core.effectiveLive(thread);
+    if (!inTurn.has(`${p.topic_id}:${p.kind}`) && d.liveFacts?.().running?.has(target)) {
+      // a turn is running: held, not failed (no attempt used); the sweep tries again
+      live.settlePost({ topicId: p.topic_id, kind: p.kind, state: "pending", attempts: p.attempts, nextAt: core.now() + CARD_HOLD_MS });
+      return;
+    }
     try {
       await d.postSynthetic(target, {
         id: p.message_id,
         text: `Topic done: ${topic.title}`,
         description: topic.title,
         metadata: { source: "manta", manta: { kind: "topic-outcome", topicId: topic.id } },
-        delivery: "queue",
+        ...CARD_POST_OPTIONS,
       });
       live.settlePost({ topicId: p.topic_id, kind: p.kind, state: "posted", attempts: p.attempts + 1 });
     } catch (e) {

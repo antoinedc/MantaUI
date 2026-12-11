@@ -56,7 +56,8 @@ test("done writes the outcome (asked = the first human quote), sets the done mar
     assert.equal(w.rec.posts.length, 1);
     const { sid, body } = w.rec.posts[0];
     assert.equal(sid, "ses_next", "posted to the live session of the chat");
-    assert.equal(body.delivery, "queue");
+    assert.equal(body.resume, false, "the card starts no model turn");
+    assert.equal(body.delivery, "steer", "and is part of the next run's input, not a queued turn of its own");
     assert.deepEqual(body.metadata, { source: "manta", manta: { kind: "topic-outcome", topicId: "t_a" } });
     assert.match(body.id, /^msg_/);
     assert.equal(w.live.post("t_a", "outcome").state, "posted");
@@ -67,6 +68,57 @@ test("done writes the outcome (asked = the first human quote), sets the done mar
     assert.equal(s.status, "done");
     assert.equal(s.outcome.messageId, body.id);
     assert.deepEqual(s.outcome.links.map((l) => l.url), ["https://github.com/o/r/pull/9"]);
+  });
+});
+
+test("Manta's Done inside its own running turn posts the card from the tool call: awaited, once, steer + resume:false, no pump needed", async () => {
+  await run({ history: texts, running: ["ses_chat"] }, async (w) => {
+    w.topic("t_a", { messages: ["m1"] });
+    const r = await done(w);
+    assert.deepEqual(r, { ok: true });
+    assert.equal(w.rec.posts.length, 1, "posted before the tool call returned, though the turn is running");
+    const { sid, body } = w.rec.posts[0];
+    assert.equal(sid, "ses_chat");
+    assert.equal(body.delivery, "steer");
+    assert.equal(body.resume, false);
+    assert.equal(w.live.post("t_a", "outcome").message_id, body.id, "the id minted before the send");
+    assert.equal(w.live.post("t_a", "outcome").state, "posted");
+    await w.engine.pumpPosts();
+    assert.equal(w.rec.posts.length, 1, "exactly once");
+  });
+});
+
+test("a Done whose in-turn post fails still succeeds; the retry is held while the turn runs, then posted once with the same id", async () => {
+  await run({ history: texts, running: ["ses_chat"], postFails: 1 }, async (w) => {
+    w.topic("t_a", { messages: ["m1"] });
+    assert.deepEqual(await done(w), { ok: true });
+    assert.equal(w.rec.posts.length, 0, "the in-turn attempt failed");
+    const minted = w.live.post("t_a", "outcome");
+    assert.deepEqual([minted.state, minted.attempts], ["pending", 1]);
+    w.clock.now += 60_000;
+    await w.engine.pumpPosts();
+    assert.equal(w.rec.posts.length, 0, "the retry is not in a tool call: held while a turn runs");
+    assert.deepEqual([w.live.post("t_a", "outcome").state, w.live.post("t_a", "outcome").attempts], ["pending", 1], "held, no attempt used");
+    w.state.running.clear();
+    w.clock.now += 60_000;
+    await w.engine.pumpPosts();
+    assert.equal(w.rec.posts.length, 1);
+    assert.equal(w.rec.posts[0].body.id, minted.message_id);
+    await w.engine.pumpPosts();
+    assert.equal(w.rec.posts.length, 1, "exactly once");
+  });
+});
+
+test("a Done whose conversation is not the one running the tool (it moved on to a successor) keeps the hold", async () => {
+  await run({ history: texts, running: ["ses_next"], successors: { ses_chat: "ses_next" } }, async (w) => {
+    w.topic("t_a", { messages: ["m1"] });
+    assert.deepEqual(await done(w), { ok: true });
+    assert.equal(w.rec.posts.length, 0, "the running conversation is not the caller's: held");
+    w.state.running.clear();
+    w.clock.now += 60_000;
+    await w.engine.pumpPosts();
+    assert.equal(w.rec.posts.length, 1);
+    assert.equal(w.rec.posts[0].sid, "ses_next");
   });
 });
 
