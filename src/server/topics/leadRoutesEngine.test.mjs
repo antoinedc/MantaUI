@@ -54,6 +54,32 @@ test("start/suggest/done/title act on the verified call's chat, message and repl
   });
 });
 
+const historyWithTexts = (a) => (a.op === "texts" ? { texts: Object.fromEntries((a.ids ?? []).map((id) => [id, `Please fix the cut-off addresses (${id})`])) } : a.op === "assistantAfter" ? { id: REPLY } : a.op === "userBefore" ? { id: TURN } : {});
+const doneBody = { ...forged, topicId: "t_a", conclusion: "Fixed and shipped.", kind: "done" };
+
+test("topic_done inside the chat's running turn posts the outcome card from the call: the caller is the verified call's session, never an id in the body", async () => {
+  await withRoutes({ history: historyWithTexts, running: [S] }, async ({ w, routes }) => {
+    w.topic("t_a", { messages: ["msg_h1"] });
+    const r = await routes.handle("done", { ...doneBody, callerSessionId: "ses_forged" });
+    assert.deepEqual(r, { ok: true });
+    assert.equal(w.rec.posts.length, 1, "posted before the route returned, though the turn is still running");
+    assert.equal(w.rec.posts[0].sid, S);
+    assert.equal(w.rec.posts[0].body.delivery, "steer");
+    assert.equal(w.rec.posts[0].body.resume, false, "no model call of its own");
+    await w.engine.pumpPosts();
+    assert.equal(w.rec.posts.length, 1, "exactly once");
+  });
+});
+
+test("topic_done: a body that names the running conversation as caller does not make the post in-turn (the bound session is not that conversation)", async () => {
+  await withRoutes({ history: historyWithTexts, running: ["ses_next"], successors: { [S]: "ses_next" } }, async ({ w, routes }) => {
+    w.topic("t_a", { messages: ["msg_h1"] });
+    const r = await routes.handle("done", { ...doneBody, sessionID: "ses_next", sessionId: "ses_next", callerSessionId: "ses_next" });
+    assert.deepEqual(r, { ok: true });
+    assert.equal(w.rec.posts.length, 0, "held: the call's own session is not the running one");
+  });
+});
+
 test("the engine's refusals reach the model word for word", async () => {
   await withRoutes({}, async ({ w, routes }) => {
     w.live.createThread({ project: "other", key: "ses_other", liveSessionId: "ses_other", createdBy: "migration" });
