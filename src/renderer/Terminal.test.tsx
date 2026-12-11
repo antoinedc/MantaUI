@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi } from "vitest";
-import { handleOsc52 } from "./Terminal";
+import { handleOsc52, openTerminalHyperlink } from "./Terminal";
 
 // Encode text to base64 for OSC 52. `atob` (used by handleOsc52) decodes
 // base64 to a Latin-1 string where each character is a byte, so we need to
@@ -71,5 +71,32 @@ describe("handleOsc52", () => {
     const result = handleOsc52(`c;${b64(text)}`, write);
     expect(result).toBe(true);
     expect(write).toHaveBeenCalledWith(text);
+  });
+});
+
+describe("openTerminalHyperlink", () => {
+  it("opens an https OSC 8 link through the given opener", () => {
+    const open = vi.fn(async (_url: string) => {});
+    const uri = "https://claude.ai/oauth/authorize?z-abc123";
+    expect(openTerminalHyperlink(uri, open)).toBe(true);
+    expect(open).toHaveBeenCalledWith(uri);
+  });
+
+  it("refuses non-http schemes", () => {
+    const open = vi.fn(async (_url: string) => {});
+    for (const uri of ["file:///etc/passwd", "javascript:alert(1)", "smb://host/share", ""]) {
+      expect(openTerminalHyperlink(uri, open)).toBe(false);
+    }
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("swallows an opener failure", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const open = vi.fn(() => Promise.reject(new Error("no browser")));
+    expect(openTerminalHyperlink("https://example.com", open)).toBe(true);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
   });
 });

@@ -41,6 +41,19 @@ export function handleOsc52(
   }
 }
 
+/**
+ * Open a link the terminal output carries as an OSC 8 hyperlink (`claude auth
+ * login` prints its sign-in link that way). Without this, xterm's default
+ * handler asks for confirmation and then calls `window.open()` with NO url,
+ * which the Electron main process denies (`about:blank` is not http/https):
+ * the click silently does nothing. Only http/https links are opened.
+ */
+export function openTerminalHyperlink(uri: string, open: (url: string) => Promise<void>): boolean {
+  if (!/^https?:\/\//i.test(uri)) return false;
+  open(uri).catch((e) => console.warn("openExternal failed:", e));
+  return true;
+}
+
 type Props = {
   sessionKey: string; // stable per-session-mode id (`${opencodeSessionId}:${modeId}`)
   cwd: string;        // working dir for the shell/CLI
@@ -123,6 +136,11 @@ export function Terminal({ sessionKey, cwd, active, launcher, tmuxTarget }: Prop
       allowProposedApi: true,
       macOptionIsMeta: true,
       theme: THEME,
+      linkHandler: {
+        activate: (_event, uri) => {
+          openTerminalHyperlink(uri, (url) => window.api.openExternal(url));
+        },
+      },
     });
     const fit = new FitAddon();
     const search = new SearchAddon();
