@@ -201,15 +201,11 @@ engine = createBackgroundEngine({
 });
 void engine.start();
 
-// the --turns limit may stop the run early: alternate scheduled and other sources so both are represented
+// the --turns limit stops the run early (about two model turns a message): cycle through the sources, the independent ones first, so each is represented
 const order = (() => {
-  const a = corpus.filter((c) => c.origin === "schedule");
-  const b = corpus.filter((c) => c.origin !== "schedule");
+  const groups = ["webhook", "peer", "tracker", "schedule", "plugin"].map((o) => corpus.filter((c) => c.origin === o)).filter((g) => g.length);
   const out = [];
-  while (a.length || b.length) {
-    if (a.length) out.push(a.shift());
-    if (b.length) out.push(b.shift());
-  }
+  while (groups.some((g) => g.length)) for (const g of groups) if (g.length) out.push(g.shift());
   return out;
 })();
 const rows = [];
