@@ -1,10 +1,10 @@
-# Topics in the project chat — conformance notes (phase 3b, desktop)
+# Topics in the project chat — conformance notes (phase 3b and 4b, desktop)
 
-Rows: `topics-new`, `-two`, `-back`, `-focus`, `-move`, `-panel`, `-outcome`, `-unsupported` (`scripts/visual/screens.mjs`; demo state
+Rows: `topics-new`, `-two`, `-back`, `-focus`, `-move`, `-panel`, `-outcome`, `-unsupported`, and (4b) `-livecard`, `-livecard-news`, `-livecard-ended`, `-note`, `-livecard-focus` (`scripts/visual/screens.mjs`; demo state
 `?demo&desktop&state=topics&variant=<moment>`, fixture `src/renderer/api/demoTopics.ts`). Compared with `npm run visual:compare -- <id>`
 (app left, `mockup-r4.html` right; the compare script follows the capture's colour scheme, `VISUAL_COLOR_SCHEME=dark` for the dark pairing).
 
-Last reviewed: 2026-12-11 (1f552d7cdc). Differences left on purpose or open:
+Last reviewed: 2026-12-11 (cff099d80a0cc047398bacffbfdb1758dff3ba3a). Differences left on purpose or open:
 
 ## Deliberate
 
@@ -32,7 +32,34 @@ Last reviewed: 2026-12-11 (1f552d7cdc). Differences left on purpose or open:
 - **Motion is not pixel-verified.** Entering and leaving a focus (a view transition), the chip widening, the menu's open and the divider's
   arrival flash are transitions; every row captures the settled state. They are covered by unit tests and are off under reduced motion.
 - **Agent work rows show the model by its catalogue name** (`Claude Sonnet 4`), as every other card does, not as `anthropic/claude-sonnet-4`.
-- **The live progress card and "Handled quietly" are not here** (phase 4 and the founder's override).
+- **"Handled quietly" is not here** (the founder's override). The live progress card is: see "Live progress card (4b)" below.
+
+## Live progress card, notes and background labels (4b)
+
+Rows `topics-livecard` (the release's card at the end of the chat), `-livecard-news` (the card moved: the older anchor's message is still in the
+transcript and draws nothing), `-livecard-ended`, `-note` (Manta's note, a message a background source sent as one line, and the card) and
+`-livecard-focus` (the release topic focused). Same demo state, `&variant=livecard|livecard-news|livecard-ended|note`.
+
+- **The card's header says "Check-ins · {what is watched}", not "Check-ins · every 30 min".** The wire card (`LiveCard`) carries no cadence, and the app does not
+  derive one from two timestamps.
+- **"Earlier check-ins · N" counts the history lines** (identical consecutive results are already one line, at most 50), not every check made
+  (the mockup's 141).
+- **Times are clock times, re-read once a minute.** "checked 14:30 · next 15:00" today; another day says "yesterday 14:30" / "Tue 14:30".
+  An ended card says "Check-ins stopped · last checked 14:30" with no next time and keeps its final status; the mockup turns it into the outcome card
+  (the topic's own outcome card is a separate message, drawn as for any topic).
+- **Pinned = the first thing under the focus line, not sticky.** The mockup's pinned block sticks while the chat scrolls. Here the focus line, the pinned card and
+  the "Earlier, in …" fold are the transcript's header (3b), which scrolls with the transcript; sticking one card would mean taking the focus line out of
+  the scroller (a 3b layout change).
+- **No flash on an update, no "new" markers.** The mockup flashes the card when a check-in changes it; the app changes it in place and says it once to a screen
+  reader (one polite live region per chat, only when the status text changed).
+- **The live-card moments open at the end of the chat, with no "Since you were here" divider.** The divider would scroll the chat up to it and the card, which sits
+  at the end, would be off screen.
+- **A note and a one-line origin note are not in the mockup** (it posts only outcome cards and the live card). A note is Manta's own text as an assistant
+  reply is drawn, with "From the scheduled check-in" in the 12.5 px meta tone under it; a message a background source sent is that same meta line,
+  "Manta was asked to check this with you · from the scheduled check-in" (its prompt text is not shown).
+- **A box-posted message is not part of the turn before it.** The turn footer ("Reflected for …") used to hang on a topic outcome, a live card or a note
+  that followed a reply, stretching the reply's time to the moment the box posted it (`topics-outcome` read "Reflected for 71h58m0s"); the footer stays on the reply now
+  (`transcriptView.mjs`). The `topics-outcome` baseline was re-recorded for that.
 
 ## Open
 
