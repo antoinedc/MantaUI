@@ -473,19 +473,25 @@ const MULTI = () => ({
 });
 const unitStates = (w, runId) => w.store.unitsOfRun(runId).map((u) => [u.unitKey, u.state]).sort();
 const noRequestLeftovers = (w) => assert.deepEqual(w.store.query("SELECT id FROM topic WHERE id LIKE 't\\_%' ESCAPE '\\'").map((r) => r.id), [], "no topic of the older sorting is left behind");
+/** Apply `v1` as the first sorting, let `between` act on the live store, then re-sort with `v2`. Returns every table's hash from just before the re-sort, and the apply's outcome. */
+async function sortThenResort(w, v1, v2, between = () => {}) {
+  save(w, "run_1", 1, v1, NOW - 2 * HOUR);
+  w.store.finishRun("run_1", { ok: true }, NOW - 2 * HOUR + 1000);
+  await w.engine.applyLatest();
+  between();
+  const before = allHashes(w);
+  w.clock.now += HOUR;
+  save(w, "run_2", 2, v2, w.clock.now);
+  w.store.markResort({ runId: "run_2", fromRunId: "run_1", at: w.clock.now });
+  w.store.finishRun("run_2", { ok: true }, w.clock.now + 1);
+  const applied = await w.engine.applyLatest();
+  assert.equal(applied.failed, 0);
+  return { before, applied };
+}
 
 test("a conversation that became multi-project is re-sorted through the journaled path: old topics replaced with redirects, nothing left behind, undo exact", async () => {
   await run({ thread: false }, async (w) => {
-    save(w, "run_1", 1, V1(), NOW - 2 * HOUR);
-    w.store.finishRun("run_1", { ok: true }, NOW - 2 * HOUR + 1000);
-    await w.engine.applyLatest();
-    const before = allHashes(w);
-    w.clock.now += HOUR;
-    save(w, "run_2", 2, MULTI(), w.clock.now);
-    w.store.markResort({ runId: "run_2", fromRunId: "run_1", at: w.clock.now });
-    w.store.finishRun("run_2", { ok: true }, w.clock.now + 1);
-    const r = await w.engine.applyLatest();
-    assert.equal(r.failed, 0);
+    const { before } = await sortThenResort(w, V1(), MULTI());
     noRequestLeftovers(w);
     assert.deepEqual(w.store.query("SELECT id FROM topic ORDER BY id").map((x) => x.id), ["n_1", "n_2"]);
     assert.ok(w.store.query("SELECT 1 FROM topic_replaced WHERE old_id = 't_a'").length, "an old id leads to its successor");
@@ -503,15 +509,7 @@ test("the reverse: a multi-project conversation that became single-project is re
       topic("t_a", [mem("m1", 100), mem("m2", 99), mem("m3", 98)]),
       ronda("t_b", [mem("m4", 97), mem("m5", 96), mem("m6", 95), mem("m7", 94), mem("m8", 93)]),
     ]) };
-    save(w, "run_1", 1, v1, NOW - 2 * HOUR);
-    w.store.finishRun("run_1", { ok: true }, NOW - 2 * HOUR + 1000);
-    await w.engine.applyLatest();
-    const before = allHashes(w);
-    w.clock.now += HOUR;
-    save(w, "run_2", 2, V2(), w.clock.now);
-    w.store.markResort({ runId: "run_2", fromRunId: "run_1", at: w.clock.now });
-    w.store.finishRun("run_2", { ok: true }, w.clock.now + 1);
-    assert.equal((await w.engine.applyLatest()).failed, 0);
+    const { before } = await sortThenResort(w, v1, V2());
     noRequestLeftovers(w);
     assert.deepEqual(titles(w), ["New one", "New three", "New two"]);
     assert.deepEqual(unitStates(w, "run_1"), [["multi", "replaced"], ["thread:envie", "applied"]]);
@@ -523,15 +521,7 @@ test("the reverse: a multi-project conversation that became single-project is re
 
 test("a topic the founder renamed survives the re-sort of a conversation whose project set changed", async () => {
   await run({ thread: false }, async (w) => {
-    save(w, "run_1", 1, V1(), NOW - 2 * HOUR);
-    w.store.finishRun("run_1", { ok: true }, NOW - 2 * HOUR + 1000);
-    await w.engine.applyLatest();
-    w.live.setTitle("t_b", "My own title", "user");
-    w.clock.now += HOUR;
-    save(w, "run_2", 2, MULTI(), w.clock.now);
-    w.store.markResort({ runId: "run_2", fromRunId: "run_1", at: w.clock.now });
-    w.store.finishRun("run_2", { ok: true }, w.clock.now + 1);
-    assert.equal((await w.engine.applyLatest()).failed, 0);
+    await sortThenResort(w, V1(), MULTI(), () => w.live.setTitle("t_b", "My own title", "user"));
     assert.equal(w.live.topic("t_b").title, "My own title");
     assert.deepEqual(rowsOf(w, "t_b"), ["m3", "m4"]);
     assert.ok(!w.live.topic("t_a") && !w.live.topic("t_c"), "the untouched ones are replaced");
@@ -542,16 +532,9 @@ test("backstop: a topic row an earlier run made is journaled before it is overwr
   await run({ thread: false }, async (w) => {
     // two units of the older run share the conversation, so the conversation cannot tell which one the new unit replaces
     const v1 = { "thread:envie": thread, a: chat("ses_chat", [topic("t_a", [mem("m1", 100), mem("m2", 99)])]), b: chat("ses_chat", [topic("t_b", [mem("m3", 98)])]) };
-    save(w, "run_1", 1, v1, NOW - 2 * HOUR);
-    w.store.finishRun("run_1", { ok: true }, NOW - 2 * HOUR + 1000);
-    await w.engine.applyLatest();
-    const before = allHashes(w);
-    w.clock.now += HOUR;
     // the new unit reuses t_a's id and takes m3 from t_b
-    save(w, "run_2", 2, { "thread:envie": thread, c: multiChat([topic("t_a", [mem("m1", 100), mem("m3", 98)], { title: "Overwritten" })]) }, w.clock.now);
-    w.store.markResort({ runId: "run_2", fromRunId: "run_1", at: w.clock.now });
-    w.store.finishRun("run_2", { ok: true }, w.clock.now + 1);
-    assert.equal((await w.engine.applyLatest()).failed, 0);
+    const v2 = { "thread:envie": thread, c: multiChat([topic("t_a", [mem("m1", 100), mem("m3", 98)], { title: "Overwritten" })]) };
+    const { before } = await sortThenResort(w, v1, v2);
     assert.equal(w.live.topic("t_a").title, "Overwritten");
     w.store.undoRun("run_2");
     assert.deepEqual(allHashes(w), before);
