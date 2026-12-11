@@ -41,7 +41,9 @@ export function focusedMessageIds(
     const id = m.info.id;
     if (m.info.role === "user") {
       lastUser = id;
-      if (membership.messages[id] === topicId || sentHere.has(id)) out.add(id);
+      // the box's explicit row wins: a message it has moved elsewhere is no longer "sent here" for this topic
+      const explicit = membership.messages[id];
+      if (explicit === topicId || (explicit == null && sentHere.has(id))) out.add(id);
       continue;
     }
     if (results.has(id) || isTopicOutcomeMessage(m, topicId) || focusIncludesBackgroundMessage(m, topicId, liveCards)) {

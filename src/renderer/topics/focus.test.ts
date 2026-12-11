@@ -28,6 +28,14 @@ describe("focus: what a selected topic shows", () => {
     expect(ids2.has("u9") || ids2.has("a9")).toBe(false);
   });
 
+  it("a message sent from here stays in that topic until the box has a row for it; once the box names another topic (or plain chat) it is gone", () => {
+    const ms = [...messages, user("sent")];
+    expect(focusedMessageIds("T1", ms, m, t1, new Set(["sent"])).has("sent")).toBe(true); // no explicit row yet
+    const moved = membership({ messages: { u1: "T1", u3: "T1", u2: "T2", sent: "T2" } });
+    expect(focusedMessageIds("T1", ms, moved, t1, new Set(["sent"])).has("sent")).toBe(false);
+    expect(focusedMessageIds("T2", ms, moved, topic("T2"), new Set(["sent"])).has("sent")).toBe(true);
+  });
+
   it("an assistant reply without parentID follows the last user message before it", () => {
     const ms = [user("u1"), assistant("a1"), user("u2"), assistant("a2")];
     expect([...focusedMessageIds("T1", ms, membership({ messages: { u2: "T1" } }), null)].sort()).toEqual(["a2", "u2"]);

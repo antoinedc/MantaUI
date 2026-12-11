@@ -21,9 +21,6 @@
     - button "New session Ctrl+T"
   - button "Settings…"
 - main:
-  - text: /This server \(v0\.\d+\.\d+\) is not supported by this app \(v0\.\d+\.\d+\)\./
-  - button "Learn more"
-  - button "Dismiss update"
   - text: envie / Envie feat/orders-csv-export
   - button "Show file explorer"
   - button "All topics 3"

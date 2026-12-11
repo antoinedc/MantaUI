@@ -4,7 +4,7 @@ Rows: `topics-new`, `-two`, `-back`, `-focus`, `-move`, `-panel`, `-outcome`, `-
 `?demo&desktop&state=topics&variant=<moment>`, fixture `src/renderer/api/demoTopics.ts`). Compared with `npm run visual:compare -- <id>`
 (app left, `mockup-r4.html` right; the compare script follows the capture's colour scheme, `VISUAL_COLOR_SCHEME=dark` for the dark pairing).
 
-Last reviewed: 2026-12-11 (cff099d80a0cc047398bacffbfdb1758dff3ba3a). Differences left on purpose or open:
+Last reviewed: 2026-12-11 (PLACEHOLDER). Differences left on purpose or open:
 
 ## Deliberate
 
@@ -60,6 +60,8 @@ transcript and draws nothing), `-livecard-ended`, `-note` (Manta's note, a messa
 - **A box-posted message is not part of the turn before it.** The turn footer ("Reflected for …") used to hang on a topic outcome, a live card or a note
   that followed a reply, stretching the reply's time to the moment the box posted it (`topics-outcome` read "Reflected for 71h58m0s"); the footer stays on the reply now
   (`transcriptView.mjs`). The `topics-outcome` baseline was re-recorded for that.
+
+- **The demo shows no "server not supported" banner.** The topics state uses the Explorer demo's version override (`1.0.0`), so the rows capture the screen, not the skew banner.
 
 ## Open
 

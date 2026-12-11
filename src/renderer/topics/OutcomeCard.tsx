@@ -12,6 +12,7 @@ import type { OpencodePart } from "../../shared/types";
 import type { TopicLink } from "../../shared/topicsWire";
 import { dispatchOpenFile } from "../explorer/types";
 import { useExplorerOwner } from "../explorer/ownerContext";
+import { httpsUrl } from "../agentSkills";
 import { useStore } from "../store";
 import { nowMs } from "../clock";
 import { TopicDot } from "./TopicDot";
@@ -44,8 +45,14 @@ function LinkButton({ link }: { link: TopicLink }) {
           dispatchOpenFile({ owner, abs: link.url });
           return;
         }
+        // only an https address is opened (a `file:` or `javascript:` link from a report is never handed to the OS)
+        const safe = httpsUrl(link.url);
+        if (!safe) {
+          pushAppToast({ tone: "error", message: "Couldn't open the link." });
+          return;
+        }
         try {
-          await window.api.openExternal(link.url);
+          await window.api.openExternal(safe);
         } catch {
           pushAppToast({ tone: "error", message: "Couldn't open the link." });
         }

@@ -376,6 +376,15 @@ test("learning from corrections (agent-learning) is a known work type: batch wor
   assert.deepEqual([row.workType, row.reason, row.class], ["agent-learning", "off", "batch"], "refused for the setting, not as an unknown type");
 });
 
+test("sorting conversations into topics (topic-sorting) is batch work priced as the fast band, and the Off level refuses it as a setting", async () => {
+  assert.equal(WORK_CLASS["topic-sorting"], "batch");
+  assert.equal(WORK_BANDS["topic-sorting"], "fast");
+  const r = rig({ bw: { level: "off" } });
+  const d = await r.b.check({ workType: "topic-sorting", model: OPUS });
+  assert.equal(d.ok, false);
+  assert.equal(d.reason, "off");
+});
+
 test("an Architect's trial run (agent-trial) is a known work type: continuous (a person asked for it), priced as balanced, and booked like any other", async () => {
   assert.equal(WORK_CLASS["agent-trial"], "continuous");
   assert.equal(WORK_BANDS["agent-trial"], "balanced");
