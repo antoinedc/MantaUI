@@ -3,7 +3,8 @@
 //
 // It serves what the `manta` plugin asks of a box — the lead brief, the topic line and the four topic routes — with the REAL code behind them:
 // the agents engine (`leadBrief`, `bindTopicCall`, reading the sandbox's own transcript through src/server/opencode.mjs) and the real topic routes
-// (src/server/topics/leadRoutes.mjs). Only the topics engine of phase 3a is a stand-in: an in-memory one with the signatures of contract §7.
+// (src/server/topics/leadRoutes.mjs). The topics engine of phase 3a is a stand-in unless a probe swaps in the real one with `useEngine(engine)`: an
+// in-memory stand-in with the signatures of contract §7 by default.
 // Everything the plugin posts is recorded in `requests`.
 
 import { createServer } from "node:http";
@@ -42,7 +43,7 @@ export async function createLeadHarness({ oc, token }) {
   // contract §7a: a topic that is not in the bound chat's project is refused, whoever asks
   const NOT_HERE = { ok: false, error: "That topic isn't in this chat." };
   const hasTopic = (sid, topicId) => topics.rows.has(topicId) || (world.active.get(sid) ?? DEFAULT_ACTIVE).some((t) => t.id === topicId);
-  const engine = {
+  const standIn = {
     projectChatOf: async (sid) => (world.projectChats.has(sid) ? { slug: "envie-1", liveSessionId: sid } : null),
     topicOfMessage: async (_sid, id) => topics.placed.get(id) ?? null,
     lead: {
@@ -64,6 +65,7 @@ export async function createLeadHarness({ oc, token }) {
     },
   };
 
+  let engine = standIn; // what the routes and the agents engine ask; `useEngine` swaps it
   const scratch = await mkdtemp(join(tmpdir(), "topic-lead-harness-"));
   const home = join(scratch, "home");
   const templatesDir = join(scratch, "templates");
@@ -124,6 +126,10 @@ export async function createLeadHarness({ oc, token }) {
     topics,
     agents,
     requests,
+    /** Answer the topic routes from this engine (the real one, `createTopicsEngine`'s) instead of the stand-in; `useEngine(null)` goes back. */
+    useEngine(next) {
+      engine = next ?? standIn;
+    },
     /** Teach the harness the text of each message of a chat (it tells background messages from the founder's by text). */
     noteMessages(messages) {
       for (const m of messages) if (m.info.role === "user") world.textById.set(m.info.id, (m.parts ?? []).filter((p) => p.type === "text").map((p) => p.text).join("").trim());

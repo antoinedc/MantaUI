@@ -16,6 +16,11 @@
 // messages, and the prompt-cache simulation (cache-sim.mjs) over all the chat's requests finds each one reading back to the end of the one before
 // (prompt cache, owner review of 3c, findings 1 and round 2).
 //
+// Then the REAL topics engine (src/server/topics/liveKit.mjs over a scratch store, the production `oc.postSynthetic`) takes the stand-in's place and the real
+// `topic_done` plugin tool is called inside a running turn (consolidated work, 3a's outcome card): the tool's call goes plugin → route → bound call → `lead.done`
+// with the VERIFIED call's session as the in-turn caller, and the card is posted from inside the call. Asserts: exactly one card, in the transcript before the
+// turn ends and before Manta's closing text, and the turn made exactly its two model calls (the tool step and the closing text): the card added none.
+//
 // SAFETY: sandbox only (sandbox.mjs: own port, random password, own HOME/XDG). The live opencode (:4096) and manta-server (:8787) are never contacted.
 
 import { createServer } from "node:http";
@@ -29,6 +34,7 @@ import { startMockAnthropic } from "./mock-anthropic.mjs";
 import { TOPICS_ONLY } from "../../src/server/topics/leadRoutes.mjs";
 import { createLeadHarness } from "../topics/lead-harness.mjs";
 import { simulate } from "./cache-sim.mjs";
+import { makeLive, HOUR } from "../../src/server/topics/liveKit.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, "..", "..");
@@ -61,6 +67,7 @@ const PLANS = {
   "E2E suggest": { tool: /topic_suggest$/, input: { topicId: "t_menu" } },
   "E2E title": { tool: /topic_title$/, input: { topicId: "t_menu", title: "Read menus into the app" } },
   "E2E done-refused": { tool: /topic_done$/, input: { topicId: "t_menu", conclusion: "Menus are read.", kind: "done" } },
+  "E2E real done": { tool: /topic_done$/, input: { topicId: "t_real", conclusion: "Menus are read.", kind: "done" } },
   "E2E done": { tool: /topic_done$/, input: { topicId: "t_menu", conclusion: "Menus are read.", kind: "done" } },
 };
 const decideFn = (body) => {
@@ -203,6 +210,47 @@ try {
     check(`forged: ${name} is refused`, r.ok === false && typeof r.error === "string", j(r));
   }
   check("…and none reached the engine", topics.dones.length === donesBefore, j(topics.dones));
+  // ---- the real topic_done, inside a running turn, against the REAL topics engine ----
+  const realChat = await newSession();
+  world.projectChats.add(realChat);
+  await say(realChat, "Reply with exactly: hello");
+  const live = makeLive({ thread: false, projects: { [realChat]: "envie" }, history: (a) => (a.op === "texts" ? { texts: Object.fromEntries((a.ids ?? []).map((id) => [id, "Read the menus"])) } : {}) });
+  live.live.createThread({ project: "envie", key: realChat, liveSessionId: realChat, createdBy: "migration" });
+  live.live.createTopic({ id: "t_real", project: "envie", threadKey: realChat, title: "Read menus", createdBy: "manta", at: live.clock.now - 5 * HOUR });
+  live.live.setRow({ sessionId: realChat, messageId: "msg_first", topicId: "t_real", reason: "manta", at: live.clock.now - 5 * HOUR });
+  const posted = []; // every card post the engine made, with the production poster doing the real thing
+  live.deps.postSynthetic = (s2, body) => (posted.push({ sid: s2, body }), oc.postSynthetic(s2, body));
+  live.deps.log = (...a) => console.log("[topics]", ...a);
+  live.restart();
+  live.state.running.add(realChat); // the chat's turn is running while the tool is called
+  harness.useEngine(live.engine);
+  try {
+    const reqBefore = mock.requests.length;
+    const withCard = () => mock.requests.filter((r) => JSON.stringify(r.body.messages).includes("Topic done")).length;
+    const cardsBefore = withCard();
+    const done0 = harness.requests.filter((r) => r.tool === "topic_done").length;
+    await say(realChat, "E2E real done");
+    const callsOfTurn = mock.requests.length - reqBefore;
+    const card = live.live.post("t_real", "outcome");
+    const doneRequests = harness.requests.filter((r) => r.tool === "topic_done").slice(done0);
+    check("real topic_done: the plugin tool reached the box once", doneRequests.length === 1, j(doneRequests.map((r) => r.input?.topicId)));
+    check("real topic_done: the topic is closed and the card was posted (state posted, one post)", live.live.topic("t_real").doneAt !== null && card?.state === "posted" && posted.length === 1, j({ card, posts: posted.length }));
+    check("real topic_done: the card went to the verified call's own session, as a steered post that starts no model turn", posted[0]?.sid === realChat && posted[0]?.body.delivery === "steer" && posted[0]?.body.resume === false, j(posted[0] && { sid: posted[0].sid, delivery: posted[0].body.delivery, resume: posted[0].body.resume }));
+    const recs = (await api("GET", `/api/session/${realChat}/message`)).data.slice().reverse().filter((m) => m.type !== "idle");
+    const turnStart = recs.map((m) => m.type).lastIndexOf("user");
+    const inTurn = recs.slice(turnStart);
+    const cardAt = inTurn.findIndex((m) => m.id === card?.message_id);
+    const lastAssistant = inTurn.map((m) => m.type).lastIndexOf("assistant");
+    check("real topic_done: exactly one outcome card in the chat", recs.filter((m) => m.id === card?.message_id).length === 1 && recs.filter((m) => JSON.stringify(m).includes("Topic done: Read menus")).length === 1, recs.map((m) => m.type).join());
+    check("real topic_done: the card is in the transcript BEFORE Manta's closing text, which is the last message of the turn", cardAt >= 0 && cardAt < lastAssistant && lastAssistant === inTurn.length - 1 && JSON.stringify(inTurn[lastAssistant]).includes("Noted."), inTurn.map((m) => m.type).join());
+    check("real topic_done: the turn made exactly two model calls (the tool step, the closing text): the card added none", callsOfTurn === 2, `${callsOfTurn} request(s)`);
+    check("real topic_done: the model saw the card inside that turn's own second call", withCard() - cardsBefore === 1, String(withCard() - cardsBefore));
+    await live.engine.pumpPosts();
+    check("real topic_done: a later pump posts nothing more (exactly once)", posted.length === 1, String(posted.length));
+  } finally {
+    harness.useEngine(null);
+    live.close();
+  }
 } catch (e) {
   check("probe ran to completion", false, e?.stack ?? String(e));
 } finally {
