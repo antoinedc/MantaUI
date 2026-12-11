@@ -11,7 +11,7 @@ Spec: `spec.md` (§13 lists what this contract changes in the spec). Design sour
 |---|---|---|---|
 | **3a** box engine | `phase-3a-dev-brief.md` | when phase 2 merges (or from the phase-2 branch tip once its store + status modules are committed, rebasing as it lands) | `src/server/topics/**` (new files; in phase-2 files only the additions listed in 3a), `src/server/rpc.mjs` (the `topics:*` channels), `src/server/opencode.mjs` (the `topicId` on a prompt, the outcome-part posting helper if it lives there), `src/shared/opencodeV2.mjs` (mapping of the two new parts), `src/shared/sessionRail.mjs` + `.d.mts` (the new role), `src/server/sessionStatus.mjs` (role facts), `src/server/index.mjs` (one wiring block marked `// topics (phase 3a)`), `scripts/topic-migration-report.mjs` + `scripts/sidebar-roles-report.mjs` (flags) |
 | **3b** renderer | `phase-3b-dev-brief.md` | **now**, from `write-phase-2-dev-brief-topic` (= main with phase 1); rebased on main when phase 2 / 3a merge | `src/renderer/topics/**` (new), `src/renderer/ChatPanel.tsx`, `Transcript*.tsx`, `InputArea.tsx`, `Sidebar.tsx`, `sessionTree.ts`, `App.tsx` (right-slot union), `src/shared/topicsWire.ts` (new, from §2 and §5 verbatim), `src/renderer/api/httpApi.ts` + `src/shared/api.ts` + `src/shared/types.ts` (part union, tree-node fields), `src/renderer/api/demo*.ts` (fixtures), `tests/visual/**` rows |
-| **3c** Manta's topic tools | `phase-3c-dev-brief.md` | **now**, same base, engine faked; rebased onto 3a before its PR is marked ready | `docs/opencode-plugins-v2/manta/tools/topics.ts` (new), `docs/opencode-plugins-v2/manta/tools/index.ts`, `docs/opencode-plugins-v2/manta/lib/lead.ts`, `src/server/agents.mjs` (lead brief text, the binding of the four tools), `src/server/topics/leadRoutes.mjs` (new; the `/api/topics/lead/*` routes), `scripts/opencode-v2/plugin-pack.test.mjs` (`V2_ONLY`), one wiring block in `index.mjs` marked `// topics lead (phase 3c)` |
+| **3c** Manta's topic tools | `phase-3c-dev-brief.md` | **now**, same base, engine faked; rebased onto 3a before its PR is marked ready | `docs/opencode-plugins-v2/manta/tools/topics.ts` (new), `docs/opencode-plugins-v2/manta/tools/index.ts`, `docs/opencode-plugins-v2/manta/lib/lead.ts`, `docs/opencode-plugins-v2/manta/tools/scopes.ts` (the four tools in the `lead` group; added 2026-12-11), `src/server/agents.mjs` (lead brief text, the binding of the four tools), `src/server/topics/leadRoutes.mjs` (new; the `/api/topics/lead/*` routes), `scripts/opencode-v2/plugin-pack.test.mjs` (`V2_ONLY`), one wiring block in `index.mjs` marked `// topics lead (phase 3c)` |
 | **4a** background routing (box) | `phase-4a-dev-brief.md` | **now**, same base (needs nothing of phases 2–3; reads a topic through the injected `topicBrief`) | `src/server/background/**` (new), `src/server/promptDelivery.mjs`, `src/server/schedule.mjs` (fire-time fields only), `docs/opencode-plugins-v2/manta/tools/background.ts` (new) + `tools/index.ts` (one registration line), `src/shared/opencodeV2.mjs` (live-card and topic-note mapping only), `src/server/rpc.mjs` (one `background:*` block), one call beside the `info.command` stamping (§5), one wiring block in `index.mjs` marked `// background (phase 4a)` |
 | **4b** live card + background labels (renderer) | `phase-4b-dev-brief.md` | when **3b** merges | `src/renderer/background/**` (new), the one transcript part switch line, 3b's focus (pin), `src/shared/types.ts` (4b types) |
 
@@ -205,6 +205,37 @@ engine.lead.start({ sessionId, messageId, title, messageIds }) / .suggest({ sess
 engine.addHold({ topicId, kind: "ask", text, sourceRef }) / engine.clearHold({ topicId, sourceRef })   // used by 4a
 engine.onLiveCardChange({ topicId })                                    // 4a → 3a: status "inProgress" while a live card runs
 ```
+
+### 7a. `engine.lead.*` pinned in detail (Tech Lead, 2026-12-11, from the 3c owner review; binding on 3a, wins over the 3a brief's shorter lines)
+
+Every `lead.*` call carries the BOUND chat's `sessionId` (3c passes it; it comes from the verified live call, never from the model).
+The engine resolves `projectChatOf(sessionId)` and refuses any `topicId` that is not a topic of that project's thread with
+`"That topic isn't in this chat."` — a model in one project's chat can never close, rename or point at another project's topic.
+
+```js
+engine.lead.start({ sessionId, messageId, title, messageIds })
+  // messageId = the user message being answered; messageIds = the promotion's earlier plain-chat human messages, oldest first (3c picks them; [] = no promotion)
+  // → { ok: true, topicId }  — created_by "promotion" when messageIds is non-empty (and the promotion line recorded under the current reply), else "manta"
+  // → { ok: false, error: "This message is already in <title>." } when messageId already has a topic (explicit or derived)
+engine.lead.suggest({ sessionId, assistantMessageId, topicId }) → { ok: true } | { ok: false, error }
+engine.lead.done({ sessionId, topicId, conclusion, kind: "done" | "stopped" }) → { ok: true } | { ok: false, error }   // refusals as in the 3a brief
+engine.lead.title({ sessionId, topicId, title }) → { ok: true } | { ok: false, error }
+engine.lead.turnContext({ sessionId, messageId }) →
+  | { ok: false, error }                                   // couldn't read: 3c reuses its last text
+  | { ok: true,
+      current: null | {                                    // the topic of messageId (topicOfMessage), null = plain chat
+        id, title, status,                                 // status: TopicStatus
+        openWork: string[],                                // ≤ 5 one-line labels of running / paused / queued work ("Dev: Fix cut-off addresses")
+        waiting: string | null,                            // ONE plain line (TopicWaiting.text, else a short phrase for its kind) — a string, not the object
+        source: { sessionId, title } | null,               // history lives in an old conversation
+        resume: null | { outcome: string | null, whereItStood: string | null, exchanges: string[] },  // only when source is set; exchanges = first lines of the last 3, oldest first
+      },
+      active: { id, title, status }[],                     // the project's topics that are not done, newest updatedAt first, ≤ 30
+    }
+```
+The engine returns facts only; 3c renders them (plain words, ≤ 2 KB, the "earlier messages" list it reads itself). The engine
+never returns a ready-made `text`. Engine object shape in `index.mjs`: `{ lead, projectChatOf, topicOfMessage, … }` at top level;
+3c's rebase assigns it in its own block (`topicsLeadRef.current = <3a's engine>`), 3a does not reference `topicsLeadRef`.
 
 4a receives `topicBrief`, `topicOfMessage`, `topicOfScheduleJob`, `projectChatOf`, `addHold`, `clearHold`, `onLiveCardChange` as **optional** deps:
 absent (3a not merged) → no brief appended, no topic attached, holds skipped, routing decided by the project folder alone (4a §2).
