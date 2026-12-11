@@ -51,6 +51,9 @@ test("a sorted (migration) topic closes after three quiet days like any other: n
   await run({ history: hist, writer: async () => "x" }, async (w) => {
     w.topic("t_m", { title: "Proposal page", messages: ["m1"], at: NOW - 3 * DAY - HOUR, createdBy: "migration" });
     w.topic("t_fresh", { messages: ["m2"], at: NOW - 2 * DAY, createdBy: "migration" });
+    // the sorting stamped every topic it made with the moment it was applied (live: 09:35 the same morning): that must not count as activity
+    w.live.touch("t_m", NOW - 2 * HOUR);
+    w.live.touch("t_fresh", NOW - 2 * HOUR);
     assert.equal(await w.engine.quietSweep(), 1);
     const t = w.live.topic("t_m");
     assert.equal(t.doneKind, "quiet");
