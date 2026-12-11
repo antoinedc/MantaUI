@@ -25,12 +25,6 @@ export const EARLIER_MAX = 8;
 export const TURN_CONTEXT_MAX_BYTES = 2048;
 /** How many earlier plain-chat messages the topic line shows (a promotion moves two). */
 export const EARLIER_SHOWN = 2;
-/**
- * The last line of the topic note. The note rides in the system prompt, and on some paths (a Claude login) the system text is put into the same turn
- * as the founder's message, right before it: a note that ends in a list reads as if the message were another item of it (measured: Manta took the
- * message for "text stuck on the end" of a topic's status). A closing sentence ends the note unmistakably.
- */
-export const TURN_CONTEXT_END = "That is the end of the topic note; the founder's message follows.";
 /** How many of the chat's newest messages are read to find the message being answered and the earlier ones of a promotion. */
 const MESSAGES_READ = 200;
 
@@ -101,17 +95,15 @@ function clipBytes(text, max) {
 
 /**
  * The topic block Manta reads at the first request of a reply, in plain words, at most `TURN_CONTEXT_MAX_BYTES` bytes. The engine's
- * answer is `{ ok:true, current, active }` (see the contract note in the phase-3c report) or a ready-made `{ ok:true, text }`.
- * Pieces are added in order of importance and the rest dropped, never cut mid-sentence except the last kept line.
+ * answer is FACTS only, `{ ok:true, current, active }` (contract §7a: `current.waiting` is one plain line, a string; the engine never returns
+ * ready-made text) and this renders them. Pieces are added in order of importance and the rest dropped, never cut mid-sentence except the last
+ * kept line. The plugin puts the text into the box note of the message being answered (it frames the note, so this has no closing line).
  */
 export function renderTurnContext(answer) {
-  const room = TURN_CONTEXT_MAX_BYTES - byteLength(`\n${TURN_CONTEXT_END}`);
-  const body = renderBody(answer, room);
-  return body ? `${body}\n${TURN_CONTEXT_END}` : "";
+  return renderBody(answer, TURN_CONTEXT_MAX_BYTES);
 }
 
 function renderBody(answer, max) {
-  if (typeof answer?.text === "string") return clipBytes(answer.text.trim(), max);
   const cur = answer?.current ?? null;
   const lines = [];
   if (!cur) {
@@ -122,7 +114,7 @@ function renderBody(answer, max) {
   } else {
     const head = [`This message is in the topic "${oneLine(cur.title, TITLE_MAX)}" (id ${cur.id}): ${statusWord(cur.status)}.`];
     if (Array.isArray(cur.openWork) && cur.openWork.length > 0) head.push(`Open work: ${cur.openWork.slice(0, 5).map((w) => oneLine(w, 100)).join("; ")}.`);
-    if (cur.waiting) head.push(`Waiting on the founder: ${oneLine(cur.waiting)}.`);
+    if (typeof cur.waiting === "string" && cur.waiting.trim()) head.push(`Waiting on the founder: ${oneLine(cur.waiting)}.`);
     lines.push(head.join(" "));
     const r = cur.resume ?? null;
     if (cur.source || r) {
@@ -264,7 +256,7 @@ export function createTopicsLeadRoutes({ engine, bind, listMessages, isUserAutho
     }
     // a message with no topic: show the founder's latest earlier messages that are in no topic, so a third round on one subject can be told
     let earlier = [];
-    if (!r?.current && typeof r?.text !== "string") {
+    if (!r?.current) {
       try {
         const messages = await listMessages(sessionId, { limit: MESSAGES_READ });
         earlier = (await pickEarlierPlainMessages({ messages, turnMessageId: messageId, n: EARLIER_SHOWN, topicOf: (id) => eng.topicOfMessage(sessionId, id), isUserAuthored })).texts;

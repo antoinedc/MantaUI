@@ -23,7 +23,7 @@ const PLUGIN_DIR = join(HERE, "..", "..", "docs", "opencode-plugins-v2", "manta"
 const TOKEN = "cd34".repeat(8);
 const SCOPES = {
   architect: ["agent_propose", "agent_trial", "agent_trial_wait", "agent_trial_read", "agent_read", "skills_installed"],
-  lead: ["agent_handoff", "agent_change"],
+  lead: ["agent_handoff", "agent_change", "topic_start", "topic_suggest", "topic_done", "topic_title"],
   ownChat: ["agent_start_task"],
 };
 const ALL_SCOPED = Object.values(SCOPES).flat();
