@@ -805,6 +805,30 @@ test("listMessages / getMessage stamp info.command on user messages with a recor
   }
 });
 
+test("listMessages / getMessage stamp info.origin on a user message recorded with a background origin, and only on those", async () => {
+  const records = { msg_s: { origin: "schedule" }, msg_u: { origin: "user" } };
+  setPromptOrigins({ getRecord: (id) => records[id] ?? null });
+  try {
+    const bg = { id: "msg_s", type: "user", text: "Check the listings", time: { created: 1 } };
+    const typed = { id: "msg_u", type: "user", text: "hello", time: { created: 2 } };
+    const timeline = {
+      "GET /api/session/ses_a": { data: SESSION() },
+      "GET /api/session/ses_a/message": { data: [bg, typed] },
+      "GET /api/session/ses_a/message/msg_s": { data: bg },
+    };
+    await withV2(timeline, async () => {
+      const list = await listMessages("ses_a");
+      const byId = Object.fromEntries(list.map((m) => [m.info.id, m.info]));
+      assert.deepEqual(byId.msg_s.origin, { kind: "schedule", label: "Scheduled check-in" });
+      assert.equal("origin" in byId.msg_u, false, "a person's own message carries no stamp");
+      const one = await getMessage("ses_a", "msg_s");
+      assert.deepEqual(one.info.origin, { kind: "schedule", label: "Scheduled check-in" });
+    });
+  } finally {
+    setPromptOrigins(null);
+  }
+});
+
 test("runCommand non-2xx carries err.status (admission: definitive 4xx vs unknown)", async () => {
   await withV2(
     { "GET /api/session/ses_a": { data: SESSION() }, "POST /api/session/ses_a/command": () => new Response("bad", { status: 400 }) },

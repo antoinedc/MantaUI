@@ -15,6 +15,7 @@ import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:f
 import { tmpdir } from "node:os";
 import { installV2Plugins } from "../../src/server/upgradeV2Prepare.mjs";
 import { createBoxRead } from "../../src/server/boxRead.mjs";
+import { buildTriageRuleset, chatEffectFor, TRIAGE_ALLOWED_TOOLS } from "../../src/server/background/triageRules.mjs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { z } from "zod";
@@ -72,7 +73,7 @@ after(async () => {
 });
 
 // Tools that never had a V1 file: V2 introduced them (routines: spec 2026-10-30; knowledge: spec 2026-11-16; agent_handoff: agents phase 2; agent_change: agents phase 4; agent_propose and research_*: agents phase 5A; agent_trial*: Architect v2; research_library_*: the research library).
-const V2_ONLY = ["agent_change", "agent_handoff", "agent_projects", "agent_propose", "agent_read", "agent_start_task", "agent_trial", "agent_trial_read", "agent_trial_wait", "handoff", "knowledge_note", "knowledge_read", "knowledge_search", "request_context", "request_report", "research_fetch", "research_library_find", "research_library_save", "research_read", "research_search", "routine_create", "routine_delete", "routine_list", "routine_report", "routine_run", "routine_update", "session_link", "session_unlink", "skills_installed", "todo_write", "tracker_comment", "tracker_duty", "tracker_file", "tracker_label", "tracker_read", "tracker_set", "tracker_suggest"];
+const V2_ONLY = ["agent_change", "agent_handoff", "agent_projects", "agent_propose", "agent_read", "agent_start_task", "agent_trial", "agent_trial_read", "agent_trial_wait", "bg_ask", "bg_card", "bg_chat", "bg_quiet", "bg_tell", "handoff", "knowledge_note", "knowledge_read", "knowledge_search", "request_context", "request_report", "research_fetch", "research_library_find", "research_library_save", "research_read", "research_search", "routine_create", "routine_delete", "routine_list", "routine_report", "routine_run", "routine_update", "session_link", "session_unlink", "skills_installed", "todo_write", "tracker_comment", "tracker_duty", "tracker_file", "tracker_label", "tracker_read", "tracker_set", "tracker_suggest"];
 
 describe("tool inventory", () => {
   test("V1 inventory is the 43 tools the spec names", async () => {
@@ -116,6 +117,36 @@ describe("tool inventory", () => {
 });
 
 // ---------------------------------------------------------------------------
+// The hidden background check-in's tool set (consolidated work 4a): read tools and the bg_* decisions only
+// ---------------------------------------------------------------------------
+
+describe("background check-in tool set", () => {
+  // opencode's own tools (not in this pack) the allow list names
+  const OPENCODE_BUILTINS = ["bash", "read", "glob", "grep", "list", "webfetch", "websearch"];
+
+  test("every tool this pack exports is either on the check-in's allow list or denied, for every source; a webhook has no shell", () => {
+    for (const origin of ["schedule", "webhook", "plugin", "peer", "tracker"]) {
+      const rules = buildTriageRuleset({ origin, projectDir: "/work/p" });
+      for (const t of v2.allTools) {
+        const want = TRIAGE_ALLOWED_TOOLS.includes(t.name) ? "allow" : "deny";
+        assert.equal(chatEffectFor(rules, t.name), want, `${origin}: ${t.name}`);
+      }
+      assert.equal(chatEffectFor(rules, "shell"), origin === "webhook" ? "deny" : "allow", `${origin}: shell`);
+    }
+  });
+
+  test("a name on the allow list is a real tool of this pack or of opencode: a rename can't leave a hole or a dead entry", () => {
+    const pack = new Set(v2.allTools.map((t) => t.name));
+    for (const name of TRIAGE_ALLOWED_TOOLS) assert.ok(pack.has(name) || OPENCODE_BUILTINS.includes(name), `${name} is not a tool anywhere`);
+  });
+
+  test("nothing that starts work that outlives the session is allowed", () => {
+    const outlives = ["delegate", "delegate_send", "delegate_stop", "delegate_extend", "task", "schedule_create", "schedule_cancel", "webhook_create", "webhook_remove", "plugin_run", "plugin_save", "peers_message", "notify", "send_file", "agent_handoff", "agent_start_task", "routine_create", "routine_run", "handoff"];
+    for (const name of outlives) assert.ok(!TRIAGE_ALLOWED_TOOLS.includes(name), name);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // The CTO tools are gone; box_read replaces the old `cto` read tool
 // ---------------------------------------------------------------------------
 
@@ -143,7 +174,7 @@ describe("retired CTO tools / box_read", () => {
     const listed = tool.input.properties.tool.description.replace(/^.*One of: /, "").replace(/\.$/, "").split(", ").sort();
     const served = createBoxRead({}).tools.map((t) => t.name).sort();
     assert.deepEqual(listed, served);
-    assert.equal(served.length, 23);
+    assert.equal(served.length, 24);
     assert.equal(tool.input.properties.approve, undefined, "reads need no confirmation argument");
   });
 

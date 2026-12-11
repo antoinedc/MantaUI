@@ -30,6 +30,7 @@ import { withInternalMarker } from "./internalSessionMarker.mjs";
 import { assistantCompletion, classifyModelErrorCode } from "./runOutcome.mjs";
 import { endpointKey } from "../shared/endpointKey.mjs";
 import { createCommandCorrelator, createOriginStore, mintPromptId, stampCommandOrigins } from "./commandOrigins.mjs";
+import { stampPromptOrigins } from "./background/originStamp.mjs";
 import { endpointAttempts, newAttemptId } from "./endpointAttempts.mjs";
 import { parseRetryAfterMs } from "./usageAdapters/httpError.mjs";
 import { readCodexExpiry, refreshCodexSeat, shouldRefreshCodexAhead } from "./codexRefresh.mjs";
@@ -599,7 +600,7 @@ export async function listMessages(sessionId, opts = {}) {
   let mapped = limit != null && all.length > limit ? all.slice(all.length - limit) : all;
   const context = wantView && mapped.length < all.length ? all : null;
   await hydrateRunningShells(mapped, sessionId);
-  mapped = stampCommandOrigins(mapped, commandCorrelator.originOf);
+  mapped = stampPromptOrigins(stampCommandOrigins(mapped, commandCorrelator.originOf), promptOriginRecord);
   const stripped = mapped.map(stripDuplicateToolOutput);
   // The view is computed over the FULL parts (a truncation reads the step-finish part), then slim may drop parts.
   const viewed = wantView
@@ -685,7 +686,7 @@ export async function getMessage(sessionId, messageId, opts = {}) {
   try {
     const record = await ocCall("getMessage", (c, o) => c.session.message.get({ sessionID: sessionId, messageID: messageId }, o), { onHttpError: () => null });
     if (record === null) return null;
-    const [mapped] = stampCommandOrigins(await hydrateRunningShells(mapTimeline(record ? [record] : [], { sessionID: sessionId, directory: await directoryForTitles(sessionId) }), sessionId), commandCorrelator.originOf);
+    const [mapped] = stampPromptOrigins(stampCommandOrigins(await hydrateRunningShells(mapTimeline(record ? [record] : [], { sessionID: sessionId, directory: await directoryForTitles(sessionId) }), sessionId), commandCorrelator.originOf), promptOriginRecord);
     if (!mapped) return null;
     const stripped = stripDuplicateToolOutput(mapped);
     return opts?.view === true ? annotateSingle(stripped, { ledger: opts.ledger ?? null }) : stripped;
@@ -764,6 +765,8 @@ export function getCommandCorrelator() {
 // index.mjs installs the durable store, so a bare import never touches state;
 // with no store nothing is recorded, which reads as "not user-authored".
 let promptOrigins = null;
+/** The recorded origin of a prompt message id (for the `info.origin` stamp), or null — no store, no record, a failed read. */
+const promptOriginRecord = (messageId) => promptOrigins?.getRecord?.(messageId) ?? null;
 let requestObserver = null;
 /** Bookkeeping only: never changes delivery/model/permissions or owns a send. */
 export function setRequestObserver(observer) { requestObserver = observer; }

@@ -133,7 +133,10 @@ import { createOpencodeService } from "./upgradeV2Service.mjs";
 // outer catch recorded the catch-all `surfaces-unavailable` and the scan never
 // completed — the failure looked like an unavailable config surface rather
 // than a missing import.
-import { startSchedulePoller, createJob, listJobs, deleteJob } from "./schedule.mjs";
+import { startSchedulePoller, createJob, listJobs, deleteJob, loadJobs as loadScheduleJobs } from "./schedule.mjs";
+import { createBackgroundStore } from "./background/store.mjs";
+import { createBackgroundEngine } from "./background/engine.mjs";
+import { createBackgroundRoute } from "./background/route.mjs";
 import { createKnowledgeEngine } from "./knowledge/engine.mjs";
 import { handleKnowledgeRoute } from "./knowledge/routes.mjs";
 import { createBandOf as createKnowledgeBandOf, createForgeAdapters as createKnowledgeForgeAdapters, createIsUserAuthored as createKnowledgeIsUserAuthored, createIsUserAuthoredRef as createKnowledgeIsUserAuthoredRef, createIsManagedSession as createKnowledgeIsManagedSession, forwardListMessages as forwardKnowledgeListMessages, createKnowledgeRunner, knowledgePaths } from "./knowledge/integration.mjs";
@@ -694,8 +697,13 @@ oc.setPromptOrigins({
     }
     return promptOrigins.record(a);
   },
+  getRecord: (messageID) => promptOrigins.getRecord(messageID), // the `info.origin` stamp on messages read back (background routing, phase 4a)
 });
+// background (phase 4a): the routing engine is built further down (it needs the agents and knowledge engines); until then, and whenever
+// it answers nothing, every delivery goes the usual way.
+let backgroundEngine = null;
 const promptDelivery = createPromptDelivery({
+  route: (args) => backgroundEngine?.route(args) ?? null,
   // The admission seam: resolves to the live session, parks behind a fence.
   sendPrompt: (args) => handoffEngine.admitPrompt(args),
   resolveTarget: (sid) => handoffEngine.resolveAdmissionTarget(sid),
@@ -2946,7 +2954,47 @@ startPoller(() => requestArtifacts.sweep(), { intervalMs: 5 * 60_000, label: "re
 process.once("exit", () => requestArtifacts.dispose());
 push.setRequestAttachmentReader((sid) => requestDeliveryRegistration.delivery.isDurablyAttached(sid));
 startPoller(() => requestsEngine.reconnect(), { intervalMs: 60_000, label: "requests-reconcile", immediate: false });
+// background (phase 4a): background messages (a follow-up, a webhook, a plugin job, a peer message) are read by a small hidden session of
+// the project first; only what deserves it reaches the founder. Any failure delivers the message into its chat exactly as before.
+// Spec: docs/specs/consolidated-work/phase-4a-dev-brief.md. Topic pieces (brief, holds) come with phase 3a and are absent until then.
+const backgroundStore = createBackgroundStore();
+backgroundEngine = createBackgroundEngine({
+  store: backgroundStore,
+  oc: { createSession: (a) => oc.createSession(a), sendPrompt: (a) => oc.sendPrompt(a), deleteSessionRaw: (sid) => oc.deleteSessionRaw(sid), abortSession: (sid) => oc.abortSession(sid) },
+  // A chat the lead leads, not a job / subagent / agent conversation, in a folder of a registered project.
+  classifyTarget: async (sid) => {
+    if ((await agentsEngine.classifySession(sid)) !== "led") return { routable: false, reason: "not a chat Manta leads" };
+    const rs = await oc.readSession(sid);
+    const session = rs?.state === "found" ? rs.session : null;
+    if (!session || session.parentID || typeof session.directory !== "string" || !session.directory) return { routable: false, reason: "not a top-level chat in a folder" };
+    const project = await knowledgeEngine.registry.lookup(session.directory);
+    if (!project) return { routable: false, reason: "not in a registered project" };
+    return { routable: true, project: { slug: project.slug, name: project.displayName }, directory: session.directory, agent: session.agent ?? null, model: session.model ?? null, permissions: Array.isArray(session.permissions) ? session.permissions : [] };
+  },
+  deliverFallback: (args) => promptDelivery.deliver(args),
+  postSynthetic: (sid, body) => handoffEngine.admitSynthetic(sid, body),
+  postAsk: ({ sessionId, text, messageId, topicId, sourceRef }) =>
+    handoffEngine.admitPrompt({ sessionId, text, messageID: messageId, delivery: "queue", origin: "background-ask", ...(sourceRef ? { sourceRef } : {}), ...(topicId ? { topicId } : {}) }),
+  messageAdmitted: async (sid, messageId) => (await oc.readMessageStrict(sid, messageId)).state === "found",
+  scheduleJob: async (id) => {
+    const job = (await loadScheduleJobs()).find((j) => j.id === id);
+    return job ? { id: job.id, cron: job.cron, recurring: job.recurring !== false, disabled: job.disabled === true } : null;
+  },
+  lineageOf: (sid) => handoffEngine.chainOf(sid),
+  readUsage: async (sid) => {
+    const u = oc.sessionUsage(await oc.listMessages(sid));
+    return u ? { input: u.input + u.cacheRead + u.cacheWrite, output: u.output } : null;
+  },
+  isSessionActive: async (sid) => (await oc.listActiveSessionIds()).includes(sid),
+  publish: (evt) => bus.publish(evt),
+});
+const backgroundRoute = createBackgroundRoute({ engine: backgroundEngine, readJsonBody: (req) => readJsonBody(req), respondJson });
+void backgroundEngine.start();
+startPoller(() => backgroundEngine.sweep(), { intervalMs: 60_000, label: "background-sweep", immediate: false });
+process.once("exit", () => backgroundStore.close());
+
 rpcHandlers = buildHandlers({
+  backgroundRouting: backgroundEngine,
   usageCalibration,
   agents: agentsEngine,
   requests: requestsEngine,
@@ -3138,6 +3186,8 @@ function getBoxRead() {
     usableModels: ({ candidates } = {}) => usableModelsNow({ candidates, configGet: () => local.configGet() }),
     listStopped,
     searchMessages,
+    // background routing's outcomes (phase 4a): box-side only, so Manta can answer "did anything come in about X?"
+    backgroundItems: (f) => backgroundStore.queryItems(f),
     configGet: () => local.configGet(),
   });
   return boxReadInstance;
@@ -3316,7 +3366,7 @@ function observeLifecycleEvent(evt, raw) {
       reply: (a) => oc.replyPermission(a),
       // A background job cannot wait on a person: an ask in one of its sessions is rejected before trust mode sees it.
       // (a trial run of a drafted agent has no user either: the ask is rejected and the refusal shows in its record)
-      ownsSession: (sid) => delegateEngine.ownsSession(sid) || agentTrials.ownsSession(sid),
+      ownsSession: (sid) => delegateEngine.ownsSession(sid) || agentTrials.ownsSession(sid) || (backgroundEngine?.ownsSession(sid) ?? false),
       onRejectFailed: (a) => delegateEngine.queueRejection(a),
       interpret: () => interpretEvent(raw),
       publish: () => bus.publish({ kind: "opencode", payload: raw }),
@@ -3342,7 +3392,7 @@ const statusReconciler = createStatusReconciler({
   listQuestions: (sid, o) => oc.listQuestions(sid, o),
   interp: streamInterp,
   autoAllow: async () => !!(await local.configGet())?.chatAutoAllow,
-  ownsSession: (sid) => delegateEngine.ownsSession(sid) || agentTrials.ownsSession(sid),
+  ownsSession: (sid) => delegateEngine.ownsSession(sid) || agentTrials.ownsSession(sid) || (backgroundEngine?.ownsSession(sid) ?? false),
   isAutoAnswered: (id) => autoAnsweredAsks.has(id),
   log: (...a) => console.log(...a),
   warn: (...a) => console.warn(...a),
@@ -3415,6 +3465,8 @@ const stopOpencodePump = oc.subscribeEvents((raw) => {
   delegateEngine.observeRaw(raw).catch((e) => console.warn("[delegate] observeRaw failed:", e?.message ?? e));
   // Routines: forms / permissions / execution outcomes of a routine run's session.
   routinesEngine.observeRaw(raw).catch((e) => console.warn("[routines] observeRaw failed:", e?.message ?? e));
+  // Background routing (phase 4a): how a hidden check-in's turn ended, and the end of a turn that held an ask
+  backgroundEngine?.observeRaw(raw);
   // Shared knowledge: pins a session to its project at its first prompt; a subagent child inherits its parent's.
   knowledgeEngine.observeRaw(raw);
   // Architect trials: how a test run's session ended
@@ -4060,6 +4112,7 @@ const handleRequest = async (req, res) => {
   }
   if (await requestsRoute(req, res, url)) return;
   if (await trackerRoute(req, res, url)) return;
+  if (await backgroundRoute(req, res, url)) return; // background (phase 4a): the bg_* tools
   if (await requestArtifacts.tools(req, res, url)) return;
 
   if (req.method === "POST" && path === "/api/upload") {

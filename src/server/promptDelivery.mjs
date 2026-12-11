@@ -68,6 +68,10 @@ function sameModel(a, b) {
  *        live session. SYNCHRONOUS; queues, busy tracking and receipts are keyed
  *        by the id it returns. The injected `sendPrompt` owns holding a message
  *        while a transition fence is up and answers `{held:true}` for it.
+ * @param {((args:{sessionId:string, text:string, model?:object, coalesceKey?:string, origin?:string, sourceRef?:string})=>Promise<object|null>)|null} [deps.route]
+ *        Background-message routing (consolidated work, phase 4a): asked ONCE per delivery, before anything is queued. An object answer
+ *        means the message was taken over (read by a hidden session first) and is returned to the sender as is; `null` — or a throw — means
+ *        "not routed": the delivery goes on exactly as before. A delivery sent with `noRoute: true` (the routing's own fallback) never asks.
  * @param {((sessionId:string)=>Promise<"busy"|"retry"|"idle">)|null} [deps.getSessionStatus]
  *        Asks opencode for a session's real status (stale-busy re-check).
  * @param {() => number} [deps.now] Injectable clock (ms).
@@ -81,6 +85,7 @@ function sameModel(a, b) {
 export function createPromptDelivery({
   sendPrompt,
   resolveTarget = null,
+  route = null,
   getSessionStatus = null,
   now = Date.now,
   timers = {
@@ -302,11 +307,21 @@ export function createPromptDelivery({
     return busy.has(sessionId);
   }
 
-  async function deliver({ sessionId: requestedId, text, model, coalesceKey, origin, sourceRef }) {
+  async function deliver({ sessionId: requestedId, text, model, coalesceKey, origin, sourceRef, noRoute }) {
     // Auto-handoff §6.1: the resolver runs FIRST (before the
     // busy check), so everything below is keyed by the live session id.
     const sessionId = resolveTarget ? resolveTarget(requestedId).target : requestedId;
     const redirected = sessionId !== requestedId ? { deliveredTo: sessionId } : {};
+    // Phase 4a: the one routing decision. Anything but an object answer leaves the delivery exactly as it was.
+    if (route && noRoute !== true) {
+      let routed = null;
+      try {
+        routed = await route({ sessionId, text, ...(model ? { model } : {}), ...(coalesceKey ? { coalesceKey } : {}), ...(origin ? { origin } : {}), ...(sourceRef ? { sourceRef } : {}) });
+      } catch (e) {
+        console.warn("[promptDelivery] background routing failed; delivering the usual way:", e?.message ?? e);
+      }
+      if (routed && typeof routed === "object") return { ...routed, ...redirected };
+    }
     // Idle and busy sessions share ONE path: enqueue (coalesce / cap rules),
     // then drain. drain claims the session (busy + awaiting-start) before its
     // first await, so a second delivery a few ms later sees busy and queues or

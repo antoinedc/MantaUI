@@ -681,6 +681,8 @@ export function buildHandlers({
   // The background work budget (src/server/backgroundBudget.mjs). Null when not wired (tests) →
   // `background:status` answers 503.
   backgroundBudget = null,
+  // Background-message routing (src/server/background/engine.mjs, phase 4a): serves `background:live-cards`. Null when not wired → `{supported:false}`.
+  backgroundRouting = null,
   // Multi-account phase 3: the `accounts:list` / `accounts:set-mode` / … surface
   // (src/server/accountsManager.mjs). Null when not wired (tests that do not
   // exercise it) → those channels are simply absent.
@@ -2881,6 +2883,10 @@ export function buildHandlers({
       if (!backgroundBudget) throw Object.assign(new Error("Background work isn't available on this box yet."), { rpcStatus: 503 });
       return backgroundBudget.status();
     },
+
+    // ---- background live cards (phase 4a) ----
+    // The cards whose anchor or target is in the session's lineage. The ONLY channel of the routing: what it read quietly is never returned.
+    "background:live-cards": async (a) => (backgroundRouting ? backgroundRouting.liveCards({ sessionId: a?.sessionId }) : { supported: false }),
 
     // ---- subscription plan usage (manta-server owned; BET-737) ----
     // Read-only: returns the current UsageSnapshot[] cache maintained by the

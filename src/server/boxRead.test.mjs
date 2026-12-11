@@ -19,9 +19,9 @@ test("the golden file covers exactly the calls of the fixtures", () => {
   assert.deepEqual(golden.map((g) => [g.tool, g.args, g.ctx]), GOLDEN_CALLS.map((c) => [c.tool, c.args, c.ctx]));
 });
 
-test("every kept read verb (except describe_tools, which lists the verbs) has a golden call", () => {
+test("every kept read verb (except describe_tools, which lists the verbs, and background_items, which has its own tests below) has a golden call", () => {
   const covered = new Set(golden.map((g) => g.tool));
-  for (const verb of D6_VERBS.filter((v) => v !== "describe_tools")) assert.ok(covered.has(verb), `no golden call for ${verb}`);
+  for (const verb of D6_VERBS.filter((v) => v !== "describe_tools" && v !== "background_items")) assert.ok(covered.has(verb), `no golden call for ${verb}`);
 });
 
 for (const g of golden) {
@@ -98,4 +98,22 @@ test("the box-read route is wired: dispatch only, no gate, no confirmation; the 
   assert.doesNotMatch(route, /gate|approve|trustedActions/);
   assert.doesNotMatch(index, /"\/api\/cto/, "no /api/cto route is left");
   assert.match(index, /createBoxRead\(\{[\s\S]*?usableModels:[\s\S]*?configGet: \(\) => local\.configGet\(\),\s*\}\)/, "wired to the box's real engines");
+});
+
+test("background_items: filters reach the store's read, rows come back as plain facts, the clamps hold", async () => {
+  const seen = [];
+  const rows = [{ at: 1_700_000_000_000, project_slug: "p1", origin: "webhook", action: "quiet", summary: "Run finished", reason: null, tokens_in: 900, tokens_out: 30, queue_id: "hidden", target_session_id: "hidden" }];
+  const box = createBoxRead({ ...fakeBoxDeps(), backgroundItems: (f) => (seen.push(f), rows) });
+  const out = await box.dispatch("background_items", { project: " p1 ", origin: "webhook", sinceHours: 99999, query: "run", limit: 9999 });
+  assert.deepEqual(seen[0], { project: "p1", origin: "webhook", sinceMs: 720 * 3_600_000, query: "run", limit: 100 });
+  assert.deepEqual(out, { ok: true, data: { available: true, sinceHours: 720, items: [{ at: "2023-11-14T22:13:20.000Z", project: "p1", origin: "webhook", source: "Webhook", action: "quiet", summary: "Run finished", reason: null, tokens_in: 900, tokens_out: 30 }] } });
+  await box.dispatch("background_items", {});
+  assert.deepEqual(seen[1], { project: null, origin: null, sinceMs: 168 * 3_600_000, query: null, limit: 30 });
+});
+
+test("background_items: no routing on the box answers plainly, and a failing read is a structured error", async () => {
+  const none = await createBoxRead(fakeBoxDeps()).dispatch("background_items", {});
+  assert.deepEqual(none, { ok: true, data: { available: false, items: [], note: "Background message routing is not running on this box." } });
+  const bad = await createBoxRead({ ...fakeBoxDeps(), backgroundItems: () => { throw new Error("disk gone"); } }).dispatch("background_items", {});
+  assert.deepEqual(bad, { ok: false, error: "background items read failed: disk gone" });
 });

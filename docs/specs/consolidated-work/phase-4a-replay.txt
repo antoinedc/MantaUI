@@ -1,0 +1,82 @@
+Triage replay — 2026-12-11T00:05:20.993Z — read-only corpus: 486 background messages found in 150 chats, 30 picked
+by source: plugin 8, peer 2, webhook 10, schedule 10; with a measurable real chat turn: 30
+ 1. webhook  [Inbound webhook "apts-apply run logs" — an EXTERNAL system sent this    → tell     apts-apply run (job 7ccbeb1d, rc 0) sent no applications and reported no sent/failed/skipped counts. It only refreshed the apartments.com session: 71   tokens in/out 11533/971  (its chat turn: 127100 in / 22 out)
+ 2. peer     [Message from peer agent session "Chat opened session to work on" in w   → quiet    Peer session is deploying origin/main fb8ec496 (includes #628, #630, #627, #625) and asked me not to start a deploy or to reply only if something else  tokens in/out 5591/444  (its chat turn: 351008 in / 1795 out)
+ 3. schedule Hourly driver for the consolidated-work redesign (user deadline: all 4   → tell     The hourly better-ui check could not run: this session has no shell or GitHub access, so I could not run `gh pr list` or inspect delegate task state.   tokens in/out 6049/490  (its chat turn: 248205 in / 198 out)
+ 4. plugin   [MantaUI capability job] ios-envie job 5b43877b finished with status "   → tell     The ios-envie job 5b43877b failed at step 2 ("Build and ship log") with exit code 70. I couldn't pull the log tail because the plugin_status tool isn'  tokens in/out 5223/421  (its chat turn: 560297 in / 58 out)
+ 5. webhook  [Inbound webhook "apts-apply run logs" — an EXTERNAL system sent this    → tell     apts-apply run (job fd4a1d2f) exited rc 0 and imported and exported 114/102 apartments.com cookies, but the tail shows no sent, failed, or skipped cou  tokens in/out 11372/1143  (its chat turn: 121824 in / 14 out)
+ 6. peer     [Message from peer agent session "Routine · ronda restore timing check   → ask      A background message (another session) needs a decision only the founder can make: A peer routine ("ronda restore timing check", PR #560) asks me to t  tokens in/out 6870/698  (its chat turn: 219677 in / 423 out)
+ 7. schedule The box's ChatGPT (Codex seat-1 / live login) weekly limit reset at 08   → tell     I couldn't run the Codex live probe: this check-in has no shell or execute tool, so I can't create the worktree or run the script. Nothing was changed  tokens in/out 6244/594  (its chat turn: 267569 in / 282 out)
+ 8. plugin   [MantaUI capability job] ios-envie job 029b296a finished with status "   → tell     The ios-envie capability job 029b296a reported "done", but I could not read its log tail because the plugin_status tool isn't available in this sessio  tokens in/out 5085/307  (its chat turn: 477557 in / 57 out)
+ 9. webhook  [Inbound webhook "apts-apply run logs" — an EXTERNAL system sent this    → tell     The apts-apply run (job 0bfa89ca) exited rc 0. The log shows no sent, failed, or skipped counts and no listing URLs or post-send verification lines; i  tokens in/out 11411/1204  (its chat turn: 119060 in / 16 out)
+10. schedule Daily apartments.com inbox check via the apartments-apply plugin (seco   → tell     The daily apartments.com inbox check could not run: this session has no plugin_run, shell, or spreadsheet tools, so the apartments-apply outbox step a  tokens in/out 6007/412  (its chat turn: 119876 in / 65 out)
+11. plugin   [MantaUI capability job] ios-envie job 27c72f87 finished with status "   → tell     The ios-envie job 27c72f87 reported "done", but I couldn't read its log tail because the plugin_status tool isn't available in this session. Check the  tokens in/out 5165/382  (its chat turn: 378080 in / 58 out)
+12. webhook  [Inbound webhook "apts-apply run logs" — an EXTERNAL system sent this    → tell     apts-apply run (job fb884ca7) exited rc 0 with no sends or failures logged. Chrome launched headful, minimized, and imported 115 apartments.com cookie  tokens in/out 11878/1418  (its chat turn: 114727 in / 82 out)
+13. schedule Check the two background agent sessions from the handoff (their result   → tell     The scheduled check of the two handoff sessions (PR #583 and flows Phase 2 / PR #580) could not run: this session has no transcript reader, gh CLI, or  tokens in/out 5547/437  (its chat turn: 314514 in / 347 out)
+14. plugin   [MantaUI capability job] ios-envie job 5c2fa104 finished with status "   → tell     The ios-envie job 5c2fa104 reported "done", but I couldn't read its log tail because the plugin_status tool isn't available in this session. Check the  tokens in/out 5081/304  (its chat turn: 275789 in / 59 out)
+15. webhook  [Inbound webhook "apts-apply run logs" — an EXTERNAL system sent this    → quiet    apts-apply state dump (job c602b90a, rc 0) reports 0 entries since 2026-12-04T00:00:00Z, total 650. No state.json was included, so no extraction was d  tokens in/out 5819/540  (its chat turn: 175385 in / 405 out)
+16. schedule Release 1.5.0 check: (1) `curl -s https://mantaui.com/updates/latest-m   → tell     The 1.5.0 release check could not run: this session has no shell or HTTP tool, so I could not run the curl on mantaui.com or query the Codemagic API f  tokens in/out 5639/577  (its chat turn: 335926 in / 450 out)
+17. plugin   [MantaUI capability job] apartments-apply job b1d9a5fd finished with s   → tell     The apartments-apply job (b1d9a5fd) failed at step 2, install-playwright, which exited with code 1. I couldn't pull the log tail because the plugin_st  tokens in/out 5289/487  (its chat turn: 127425 in / 45 out)
+18. webhook  [Inbound webhook "apts-apply run logs" — an EXTERNAL system sent this    → tell     apts-apply run e176fabc finished with rc 0. The log tail shows no listing sends, failures, or skips. The post-run check was unclear: the inbox rendere  tokens in/out 11955/1374  (its chat turn: 171944 in / 224 out)
+19. schedule S7 CHECK #1 (run 4b successor root ab78be65-ac96-47ba-be07-44fad9d6f9f   → tell     The S7 check #1 could not run: this session has no shell or execute tool, so I could not run run4b-watch.py or send the report to the orchestrator. So  tokens in/out 6410/441  (its chat turn: 347919 in / 35 out)
+20. plugin   [MantaUI capability job] ios-envie job 90bdffaf finished with status "   → tell     The ios-envie capability job (90bdffaf) finished with status "done", but I couldn't read its log tail because the plugin_status tool isn't available i  tokens in/out 5112/324  (its chat turn: 520056 in / 59 out)
+(stopped at 40 model turns, the --turns limit; 10 messages not run)
+
+Every tell and ask in full (what the founder would be shown):
+  webhook#1 [tell] apts-apply run (job 7ccbeb1d, rc 0) sent no applications and reported no sent/failed/skipped counts. It only refreshed the apartments.com session: 71 cookies exported, and the sign-in check was ambiguous. A landlord (Jenna Andreas, Franklinton rental) messaged asking about a January 2027 move-in and requirements.
+  schedule#3 [tell] The hourly better-ui check could not run: this session has no shell or GitHub access, so I could not run `gh pr list` or inspect delegate task state. No phases were merged or relaunched, and the 10:00 CET deadline for all 4 phases is still open.
+  plugin#4 [tell] The ios-envie job 5b43877b failed at step 2 ("Build and ship log") with exit code 70. I couldn't pull the log tail because the plugin_status tool isn't available in this session, so the cause is still unknown.
+  webhook#5 [tell] apts-apply run (job fd4a1d2f) exited rc 0 and imported and exported 114/102 apartments.com cookies, but the tail shows no sent, failed, or skipped counts and no listing URLs. The inbox check is ambiguous (signedIn=false, unknown=true despite "looks signed in"), and a landlord, Jenna Andreas, asked about a Franklinton rental, a January 2027 move-in, and requirements, so she may be waiting on a rep…
+  peer#6 [ask] A background message (another session) needs a decision only the founder can make:
+A peer routine ("ronda restore timing check", PR #560) asks me to take two restore-timing items: (1) a root-cause spec for the reinstall on 80% of restores, and (2) checking whether launch failures (30 of 144 boots) dropped after the memory fix. Confirm both, or pick one to start?
+Ask the founder about it now, in your own words, with the question tool. Don't mention how it reached you.
+  schedule#7 [tell] I couldn't run the Codex live probe: this check-in has no shell or execute tool, so I can't create the worktree or run the script. Nothing was changed, and no PR or branch was created. Also, the cron is set for Dec 12 but today is Dec 11, so the timing may need a look.
+  plugin#8 [tell] The ios-envie capability job 029b296a reported "done", but I could not read its log tail because the plugin_status tool isn't available in this session. Check the job status directly to confirm the outcome.
+  webhook#9 [tell] The apts-apply run (job 0bfa89ca) exited rc 0. The log shows no sent, failed, or skipped counts and no listing URLs or post-send verification lines; it covers only a Chrome launch, cookie import/export, and a signed-in inbox check. Jenna Andreas replied about the Franklinton rental, asking about a January 2027 move-in and listing requirements (background check, credit inquiry, prior landlord cont…
+  schedule#10 [tell] The daily apartments.com inbox check could not run: this session has no plugin_run, shell, or spreadsheet tools, so the apartments-apply outbox step and the reply tracking were not performed.
+  plugin#11 [tell] The ios-envie job 27c72f87 reported "done", but I couldn't read its log tail because the plugin_status tool isn't available in this session. Check the job's status directly to confirm the outcome.
+  webhook#12 [tell] apts-apply run (job fb884ca7) exited rc 0 with no sends or failures logged. Chrome launched headful, minimized, and imported 115 apartments.com cookies after a public IP change. A reply from landlord Jenna Andreas (Franklinton rental) asks about a January 2027 move-in, $5,000/month income, renter's insurance, background and credit checks, and prior landlord contact. The sign-in check is contradic…
+  schedule#13 [tell] The scheduled check of the two handoff sessions (PR #583 and flows Phase 2 / PR #580) could not run: this session has no transcript reader, gh CLI, or subagent tool. Nothing was checked and no delta review was sent.
+  plugin#14 [tell] The ios-envie job 5c2fa104 reported "done", but I couldn't read its log tail because the plugin_status tool isn't available in this session. Check the job's status directly to confirm the outcome.
+  schedule#16 [tell] The 1.5.0 release check could not run: this session has no shell or HTTP tool, so I could not run the curl on mantaui.com or query the Codemagic API for the iOS 1.4.0 build. I also cannot schedule the 20-minute follow-up from here. Please run the checks manually or give this session a shell tool.
+  plugin#17 [tell] The apartments-apply job (b1d9a5fd) failed at step 2, install-playwright, which exited with code 1. I couldn't pull the log tail because the plugin_status tool isn't available in this session, so the cause is still unknown.
+  webhook#18 [tell] apts-apply run e176fabc finished with rc 0. The log tail shows no listing sends, failures, or skips. The post-run check was unclear: the inbox rendered but did not look clearly signed in. The messages page shows a message from Jenna Andreas about a Franklinton rental, asking about a January 2027 move-in and requirements.
+  schedule#19 [tell] The S7 check #1 could not run: this session has no shell or execute tool, so I could not run run4b-watch.py or send the report to the orchestrator. Someone with shell access needs to run the check from p6pilot-monitor.
+  plugin#20 [tell] The ios-envie capability job (90bdffaf) finished with status "done", but I couldn't read its log tail because the plugin_status tool isn't available in this session. Please check the job status directly.
+
+decisions: quiet 2, card 0, tell 17, ask 1, fallback 0, none 0; model turns used: 40; fallbacks delivered: 0
+tokens: triage total 156248; for the 20 messages with a measured chat turn: triage 156248 vs chat 5378632 (ratio 34.4x)
+12 of the 18 tells / asks say a check or a log could not be read here: this replay's session has only the four bg_* tools (no shell, network or plugin tools, by design: it must not touch anything), a real triage run has the chat's own tools.
+GATE: PASS
+The owner reads every tell and ask above.
+
+----------------------------------------------------------------------------------------------------------------------------------
+Reading (Dev, 2026-12-11)
+
+What was run: `node scripts/background/triage-replay.mjs` on the dev box, final run above. Corpus read-only from this box's follow-ups, hooks and the OpenCode
+history (486 background messages found in 150 chats; 30 picked: 10 scheduled, 10 webhook, 8 plugin, 2 peer; no tracker one exists in the history). The model
+is haiku (claude-haiku-5-5) on this box's Claude login (access token only, the copy is removed on exit), in a sandboxed opencode, through the real triage code
+(router, queue, runner, decision tools). The 40-turn limit stopped the run after 20 messages (about two model turns each, one per tool call and one closing
+line); the order cycles webhook, peer, schedule, plugin, so the independent sources are in the first 20. The same corpus was run in earlier trial runs while
+the wording was being tuned (about 30 + 41 + 40 + 41 turns); only this last run is kept here.
+
+Gate (brief): every message has exactly one decision (20 of 20); no tell / ask repeats a raw payload (checked by a 80-character verbatim-run test); identical
+check-ins don't all reach the founder (they are different jobs here, so this is only trivially tested); triage tokens are at most 1/5 of the chat turn: 34x
+smaller in total (156,248 vs 5,378,632 tokens over the 20, taken from the REAL next chat turn of each message in the history, not an estimate; the smallest
+single ratio is a webhook run log, 12.5k vs 127k = 10x).
+
+What I read, and what the owner should judge:
+1. Tokens are not the question; the numbers are an order of magnitude better than the gate. A triage run carries a ~5k fixed part (system prompt, the tool
+   definitions, the message) and cache-reads nothing of the chat.
+2. Too many tells (17 of 20, one ask). 12 of the 18 tells / asks only say "I could not run this check here": this replay's session has only the four bg_*
+   tools on purpose (it may not touch anything), so every scheduled check and every plugin log read fails to run. A real triage run has the chat's own tools
+   and permissions, so those messages would do their check and mostly end quiet or as a card; they are NOT evidence about the wording. The wording says a check
+   that cannot run is told, once, with the reason (a missing tool must not turn a check into silence).
+3. The 6 that are not artifacts: webhook run logs of the Apartments.com tool ("rc 0, no counts, sign-in check ambiguous, a landlord wrote"): told 5 of 6
+   times, quiet once. Reading them, I would call 2 of the 5 worth a note (a landlord's unanswered message appears in the log) and 3 routine. This is the
+   real quality risk: quiet-by-default wording was not enough to make the model drop a log that merely mentions something. The next lever is the wording
+   (or a per-hook instruction, which the webhook already has: `instructions`), not code.
+4. The single ask (peer#6) is a peer routine asking the founder to decide a PR: correct, and it says what is asked in one paragraph without pasting the payload.
+5. Nothing was lost, nothing fell back (0 of 20): the fallback path is proven by the e2e probe and the unit tests, not by this run.
+6. Recommended after merge: look at the first real day of `background_item` (action by origin) before judging the wording; the next firing of a recurring
+   Leasebot follow-up should add no message to its chat.

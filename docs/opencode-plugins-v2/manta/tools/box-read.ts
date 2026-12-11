@@ -14,7 +14,7 @@ const BOX_READ_TOOLS =
   "list_sessions, sessions_list, sessions_inspect, sessions_usage, projects_list, projects_inspect, " +
   "read_transcript, search_messages, context_projects, context_search, context_around, context_state, " +
   "session_usage, get_usage, usable_models, usage_stopped, list_models, get_config, git_status, " +
-  "git_branch, git_log, session_plan_mode, describe_tools";
+  "git_branch, git_log, session_plan_mode, background_items, describe_tools";
 
 export const tools: ToolDef[] = [
   {
@@ -24,6 +24,7 @@ export const tools: ToolDef[] = [
       "list_sessions, sessions_list, sessions_inspect, sessions_usage, projects_list and projects_inspect show what is running (per project and per session: placement, title, cost and token totals);",
       "read_transcript and search_messages read and search chat transcripts;",
       "git_status, git_branch and git_log show a directory's git state;",
+      "background_items shows what the background check-ins decided about follow-ups, webhooks, plugin jobs and messages from other sessions, quiet ones included (\"did anything come in about X?\");",
       "list_models, usable_models, get_usage, usage_stopped, session_usage, context_state, session_plan_mode and get_config cover models, plan usage, stopped conversations, per-session cost/context/plan-mode and config.",
       "The passive project-context verbs read opencode's OWN store:",
       "context_projects lists ALL historical sessions (closed/archived/child",
