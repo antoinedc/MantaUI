@@ -1,0 +1,74 @@
+- complementary:
+  - heading "Workspace" [level=2]
+  - button "Hide sidebar"
+  - button "Search sessions"
+  - tree "Sessions":
+    - button "Open Routines": Routines 1 3
+    - button "New workspace Ctrl+N"
+    - treeitem "envie Close project" [expanded]:
+      - text: ""
+      - button "Close project"
+    - treeitem "Envie Pin" [selected]:
+      - text: ""
+      - button "Pin"
+    - button "New session Ctrl+T"
+    - treeitem "ronda Close project" [expanded]:
+      - text: ""
+      - button "Close project"
+    - treeitem "ronda Pin":
+      - text: ""
+      - button "Pin"
+    - button "New session Ctrl+T"
+  - button "Settings…"
+- main:
+  - text: /This server \(v0\.\d+\.\d+\) is not supported by this app \(v0\.\d+\.\d+\)\./
+  - button "Learn more"
+  - button "Dismiss update"
+  - text: envie / Envie feat/orders-csv-export
+  - button "Show file explorer"
+  - button "All topics 7"
+  - button "Show artifacts"
+  - button "Session actions"
+  - status
+  - text: Read menus from PDFs Done · took 1 day
+  - paragraph: "Asked: “put the restaurant menus into the app, read them from the PDFs”"
+  - paragraph: /Menus are read when a PDF is uploaded; \d+ of \d+ sample menus read cleanly\. The odd one needs a manual fix\./
+  - paragraph: 5 Nov → 6 Nov
+  - 'button /PR #\d+/'
+  - button "From the report · docs/menu-reader.md"
+  - text: addresses get cut off on quotes, put them on two lines
+  - button "More for this message"
+  - text: /Done in a branch; Dev is finishing the PDF template\. I'll keep it as a topic\. Reflected for \d+[hmsp]+ Quote addresses on two lines Dev · working on it/
+  - group: Agent work · 2
+  - text: which map provider do we use on iOS right now?
+  - button "More for this message"
+  - text: /Apple Maps on iOS, Google on the web\. Considered for \d+[hmsp]+ Looks related to Quote addresses on two lines/
+  - button "Move it there"
+  - text: submit 2.4 to the App Store and keep an eye on the review
+  - button "More for this message"
+  - text: /Submitted\. I'll check every \d+ minutes and keep one card up to date instead of posting each check\. Deliberated for \d+[hmsp]+ App Store release for 2\.4 In progress Started from Scheduled check-in let's brainstorm how Envie could earn money from restaurants/
+  - button "More for this message"
+  - text: "/Three directions: a listing fee, a booking commission, or a premium menu-publishing plan\\. The commission needs a payments partner\\. Mused for \\d+[hmsp]+ How Envie could earn money from restaurants Talking it through with you · nothing running Question for you: the map filters topic needs a decision\\. Map filters: which provider should power the search\\? Waiting on you · Which provider should power the search\\?/"
+  - 'region "Check-ins: App Store review of 2.4"':
+    - text: Check-ins · App Store review of 2.4
+    - paragraph: Waiting for Apple’s review
+    - paragraph: /checked \d+:\d+ · next \d+:\d+/
+    - group: Earlier check-ins · 2
+  - text: Contemplated for 5m0s
+  - group "Topics":
+    - 'button "Map filters: which provider should power the search?"'
+    - button "App Store release for 2.4"
+    - button "Quote addresses on two lines"
+    - button "How Envie could earn money from restaurants"
+  - status
+  - textbox "Reply, or describe the next task…"
+  - button "Opus 4.7"
+  - button "High"
+  - button "Fast mode" [disabled]
+  - button "Attach files"
+  - button "schedules"
+  - button "secrets"
+  - button "webhooks"
+  - button "Permissions on — click to bypass"
+  - 'button "Handoff: suggest"'
+- complementary "Artifacts"

@@ -1,0 +1,59 @@
+- complementary:
+  - heading "Workspace" [level=2]
+  - button "Hide sidebar"
+  - button "Search sessions"
+  - tree "Sessions":
+    - button "Open Routines": Routines 1 3
+    - button "New workspace Ctrl+N"
+    - treeitem "envie Close project" [expanded]:
+      - text: ""
+      - button "Close project"
+    - treeitem "Envie Pin" [selected]:
+      - text: ""
+      - button "Pin"
+    - button "New session Ctrl+T"
+    - treeitem "ronda Close project" [expanded]:
+      - text: ""
+      - button "Close project"
+    - treeitem "ronda Pin":
+      - text: ""
+      - button "Pin"
+    - button "New session Ctrl+T"
+  - button "Settings…"
+- main:
+  - text: /This server \(v0\.\d+\.\d+\) is not supported by this app \(v0\.\d+\.\d+\)\./
+  - button "Learn more"
+  - button "Dismiss update"
+  - text: envie / Envie feat/orders-csv-export
+  - button "Show file explorer"
+  - button "All topics 7"
+  - button "Show artifacts"
+  - button "Session actions"
+  - status
+  - text: App Store release for 2.4
+  - button "Show the whole chat"
+  - 'region "Check-ins: App Store review of 2.4"':
+    - text: Check-ins · App Store review of 2.4
+    - paragraph: Waiting for Apple’s review
+    - paragraph: /checked \d+:\d+ · next \d+:\d+/
+    - group: Earlier check-ins · 2
+  - text: submit 2.4 to the App Store and keep an eye on the review
+  - button "More for this message"
+  - text: /Submitted\. I'll check every \d+ minutes and keep one card up to date instead of posting each check\. Deliberated for \d+[hmsp]+ App Store release for 2\.4 In progress Started from Scheduled check-in/
+  - group "Topics":
+    - 'button "Map filters: which provider should power the search?"'
+    - button "App Store release for 2.4" [pressed]
+    - button "Quote addresses on two lines"
+    - button "How Envie could earn money from restaurants"
+  - status
+  - textbox "Reply, or describe the next task…"
+  - button "Opus 4.7"
+  - button "High"
+  - button "Fast mode" [disabled]
+  - button "Attach files"
+  - button "schedules"
+  - button "secrets"
+  - button "webhooks"
+  - button "Permissions on — click to bypass"
+  - 'button "Handoff: suggest"'
+- complementary "Artifacts"

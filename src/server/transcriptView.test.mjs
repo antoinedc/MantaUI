@@ -321,3 +321,17 @@ test("transcript-view.golden.json equals what annotateView produces (UPDATE_GOLD
   if (process.env.UPDATE_GOLDEN === "1") writeFileSync(GOLDEN_PATH, `${JSON.stringify(built, null, 2)}\n`);
   assert.deepEqual(JSON.parse(readFileSync(GOLDEN_PATH, "utf8")), built);
 });
+
+test("a message the box posted (live card, note, topic outcome, any info.background) is not part of the turn before it and takes no footer", () => {
+  const reply = asst("a1", { created: 1000, completed: 5000, output: 7 });
+  const boxed = (id, type) => ({ info: { role: "assistant", id, background: true, time: { created: 9_000_000, completed: 9_000_000 } }, parts: [{ type, id: `${id}-p` }] });
+  for (const type of ["live-card", "topic-note", "topic-outcome"]) {
+    const m = [user("u1"), reply, boxed("x1", type)];
+    assert.deepEqual([...computeTurns(m).keys()], ["a1"], `${type}: the reply keeps its footer, the box's message has none`);
+    assert.deepEqual(computeTurns(m).get("a1"), { durationMs: 4000, tokens: 7, verbSeedId: "a1" });
+    assert.equal(isBackgroundResultMessage(boxed("x", type)), true);
+  }
+  // by the part alone (a box that does not stamp info.background)
+  assert.equal(isBackgroundResultMessage(asst("n", { parts: [{ type: "topic-note", id: "p" }] })), true);
+  assert.equal(isBackgroundResultMessage(asst("n", { parts: [{ type: "text", id: "p" }] })), false);
+});

@@ -14,9 +14,16 @@ import { classifyFinish, describeTruncation } from "../shared/streamInterpretati
 import { MIME_BY_EXT } from "../shared/mediaMime.mjs";
 import { activityView, computeRuns, runView } from "./transcriptRuns.mjs";
 
-/** A finished background run (v2-next N4) carries a `background-result` part. */
+// Parts only the box posts (a background run's result, a topic's outcome, a live progress card, Manta's note — consolidated work, phases 3-4).
+const BOX_POSTED_PARTS = new Set(["background-result", "topic-outcome", "live-card", "topic-note"]);
+
+/**
+ * A message the box posted rather than the model said: a finished background run (v2-next N4) carries a `background-result` part,
+ * and the phase 3-4 parts (topic outcome, live card, note) and `info.background` mark the same kind. Such a message is never the
+ * reply to the user message before it, so it neither extends that turn nor takes its footer.
+ */
 export function isBackgroundResultMessage(message) {
-  return Array.isArray(message?.parts) && message.parts.some((p) => p?.type === "background-result");
+  return message?.info?.background === true || (Array.isArray(message?.parts) && message.parts.some((p) => BOX_POSTED_PARTS.has(p?.type)));
 }
 
 /**
