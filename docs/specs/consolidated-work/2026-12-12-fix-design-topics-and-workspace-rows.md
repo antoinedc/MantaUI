@@ -88,7 +88,10 @@ Tests (targeted while iterating; full `ronda-verify`-style check once on Freesty
   materializes the live end.
 - Corpus check: run the decision over a copy of today's live state (tmux list + topics store copy + handoffs copy, scratch folder only) and commit the table
   "workspace → kind, sessionId, windowIndex, dot" in `docs/specs/consolidated-work/live-feedback-phase-3-box-notes.md`. Expected at least: `manta` → mantaui window 1,
-  `envie` → window 2, `Leasebot` → window 2, `manta-agents` → kind manta.
+  `envie` → window 2, `Leasebot` → window 2, `ronda` → window 1, `chevigne` → window 1, `projects_ethernal-main` → window 2, `manta-agents` → kind manta.
+  Neighbour case the table must get right: airtranscript's project chat is window 5 of the **`Capo`** workspace (not named after the project). Rule: the workspace's
+  own folder project wins when it has a thread; else the project whose project-chat window sits there. Never two conversation rows in one workspace; write down
+  what `Capo` gets and why.
 
 Done when: the tests pass; the corpus table matches the expectations above; `npm run typecheck` and the full check are green on Freestyle; draft PR on your branch,
 never merge. On return, send the branch to @tech-lead for review.
