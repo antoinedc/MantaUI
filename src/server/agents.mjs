@@ -8534,6 +8534,30 @@ export function createAgentsEngine({
     return { roots: [...roots], leads };
   }
 
+  /**
+   * Manta's one conversation, for the sidebar's single Manta row: the one the lead's chat record names (the conversation last created, opened or
+   * continued), else the lead's newest conversation, followed to the live end of its handoff chain. `{ sessionId, lineage }` with every session of
+   * that chain, or `{ sessionId: null, lineage: [] }` when the lead has none yet; null when there is no lead (or the agents are not read yet).
+   */
+  async function leadConversation() {
+    const lead = await leadEntry();
+    if (!lead) return null;
+    const a = (await conversationAgents()).find((x) => x.slug === lead.slug);
+    if (!a) return null;
+    const recorded = (await readJsonOptional(fs, join(a.entry.dir, CHAT_FILE)))?.sessionId;
+    let end = typeof recorded === "string" && recorded ? recorded : null;
+    if (end) {
+      for (let i = 0; i < 50; i++) {
+        const next = successorOf(end);
+        if (typeof next !== "string" || !next || next === end) break;
+        end = next;
+      }
+    } else {
+      end = (await conversationsOfAgent(a, []))[0]?.id ?? null; // already the live end of its chain
+    }
+    return end ? { sessionId: end, lineage: [...new Set([end, ...chainOf(end)])] } : { sessionId: null, lineage: [] };
+  }
+
   /** The agents that have conversations (valid, not the Architect), with every spelling of their home folder. */
   async function conversationAgents() {
     const entries = (await scan()).entries.filter((e) => !e.info.error && !isArchitect(e));
@@ -9279,6 +9303,7 @@ export function createAgentsEngine({
     factSheet,
     homeOwnerOf,
     agentHomeRoots,
+    leadConversation,
     ledChatsByProject,
     checkup,
     checkupHighlights,

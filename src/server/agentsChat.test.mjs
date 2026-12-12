@@ -583,6 +583,31 @@ test("chats: each non-Architect agent's stored conversation, by slug; an agent t
   }
 });
 
+test("leadConversation (Manta's one sidebar row): the recorded conversation's live end and its whole handoff chain; else the lead's newest conversation; none yet; never another agent's", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    assert.deepEqual(await f.engine.leadConversation(), { sessionId: null, lineage: [] }, "the lead has no conversation yet");
+    conv(f, "manta", "m_old", "Old", 10, 400);
+    conv(f, "manta", "m_new", "New", 400, 800);
+    conv(f, "dev", "d1", "Dev's", 900, 990);
+    f.world.successors = { m_old: "m_new" };
+    // no record: the lead's newest conversation (the live end of its chain), never the agent's newer one
+    const newest = await f.engine.leadConversation();
+    assert.equal(newest.sessionId, "m_new");
+    assert.deepEqual([...newest.lineage].sort(), ["m_new", "m_old"]);
+    // a record that names an earlier part follows the chain to the live end
+    await writeFile(chatFile(f, "manta"), JSON.stringify({ sessionId: "m_old" }));
+    assert.equal((await f.engine.leadConversation()).sessionId, "m_new");
+    // the recorded conversation wins over a newer one
+    conv(f, "manta", "m_other", "Other", 1000, 1200);
+    await writeFile(chatFile(f, "manta"), JSON.stringify({ sessionId: "m_other" }));
+    assert.deepEqual(await f.engine.leadConversation(), { sessionId: "m_other", lineage: ["m_other"] });
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("profile: the instructions (the agent file's body) and the refresh day (read-only) are sent", async () => {
   const f = await fixture();
   try {

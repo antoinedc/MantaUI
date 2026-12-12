@@ -1553,7 +1553,14 @@ const sessionStatus = createSessionStatus({
   loadRoutineRunSessions: () => routinesEngine.runSessionIds(),
   loadAgentHomes: async () => (agentsEngineRef.current ? agentsEngineRef.current.agentHomeRoots() : null), // null = not built yet: asked again on the next pass
   loadLedChats: async (slugs) => (agentsEngineRef.current ? agentsEngineRef.current.ledChatsByProject(slugs) : null),
-  loadTopicRoles: async () => (topicsEngineRef.current ? topicsEngineRef.current.live.roleFacts() : null), // phase 3a; null = not built yet
+  loadTopicRoles: async () => (topicsEngineRef.current ? topicsEngineRef.current.live.roleFactsNow() : null), // phase 3a; null = not built yet
+  // The workspace's one conversation (live feedback, phase 3; contract C1): Manta's, and the registry project of a workspace's folder (read-only lookup).
+  loadMantaConversation: async () => (agentsEngineRef.current ? agentsEngineRef.current.leadConversation() : null), // null = not built yet
+  projectOfFolder: async (folder) => {
+    // the topics engine is assigned after the knowledge layer and the container check it reads exist: undefined = not up yet
+    if (!topicsEngineRef.current || !knowledgeEngine.registry) return undefined;
+    return (await projectForFirstSend(await knowledgeEngine.registry.lookup(folder), topicContainers))?.slug ?? null; // a workspace root is no project
+  },
   sessionEmptiness: async (ids) => (await knowledgeRunDbTask("sessionEmptiness", { ids }, { timeoutMs: 8_000 })).results,
   // A routine run the person has written in is a regular chat: the engine's own founder test over the run's messages, read in the db worker.
   routineRunPerson: createRoutineRunPersonReader({
