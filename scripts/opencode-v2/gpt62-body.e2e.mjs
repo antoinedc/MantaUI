@@ -2,7 +2,7 @@
 // Sandbox proof for Brief R2 (docs/specs/token-optimisation.md F3): what the pinned OpenCode V2 sends for a
 // GPT-6.2 model, and (with --plugin) what `manta-claude-max` makes of it.
 //
-//   node scripts/opencode-v2/gpt62-body.e2e.mjs [--plugin [--enable gpt-6.2]] [--model gpt-6.2-sol] [--out <dir>] [--fixture <file>]
+//   node scripts/opencode-v2/gpt62-body.e2e.mjs [--plugin [--enable gpt-6.2|off]] [--model gpt-6.2-sol] [--out <dir>] [--fixture <file>]
 //
 // Two sandboxes, each a real pinned OpenCode V2 server with a local recording server standing in for OpenAI:
 //   (a) the ChatGPT Codex endpoint: an OAuth credential for `openai` (FAKE tokens). The request goes to
@@ -32,7 +32,9 @@ const arg = (name, dflt) => {
   return i < 0 ? dflt : process.argv[i + 1];
 };
 const WITH_PLUGIN = process.argv.includes("--plugin");
-const ENABLE = arg("enable", null); // the plugin's allow-list (its default is empty)
+const ENABLE = arg("enable", null); // the plugin's allow-list override; absent = the plugin's own default (`gpt-6.2`, on); `off` = switched off
+const ALLOW_LIST_ON = ENABLE !== "off";
+const at62 = (m) => { const v = /^gpt-(\d+)(?:\.(\d+))?(?=$|-)/.exec(m); return !!v && (Number(v[1]) > 6 || (Number(v[1]) === 6 && Number(v[2] ?? 0) >= 2)); };
 const MODEL = arg("model", "gpt-6.2-sol");
 // The sandbox's ChatGPT login lists no 6.2 model (that list comes from chatgpt.com, which a sandbox never reaches), so the Codex run uses this one.
 const CODEX_MODEL = arg("codex-model", "gpt-6.1-sol");
@@ -183,15 +185,16 @@ try {
     if (WITH_PLUGIN) {
       const primary = requests.filter((r) => r.body?.tools?.length);
       const moved = (r) => r.body.input?.[0]?.role === "developer" && (r.body.input[0].content?.[0]?.text ?? "").length > 5_000;
-      if (ENABLE && label === "apikey") {
+      const labelModel = oauth ? CODEX_MODEL : MODEL;
+      if (ALLOW_LIST_ON && label === "apikey") {
         // a custom baseURL (a proxy, not api.openai.com): out of scope on purpose
         check(`${label}: a custom host is left alone even with the allow-list on`, primary.length >= 1 && primary.every((r) => r.body.input?.[0]?.role === "user" && r.body.instructions?.length > 5_000));
-      } else if (ENABLE) {
+      } else if (ALLOW_LIST_ON && at62(labelModel)) {
         check(`${label}: with the allow-list on, every model request carries the system text as the first developer message`, primary.length >= 1 && primary.every(moved), primary.map((r) => JSON.stringify(shape(r.body))).join("\n"));
         check(`${label}: the turn still completed (the provider answered 200)`, responses.length >= 1 && responses.every((r) => r.status === 200), responses.map((r) => r.status).join(","));
         if (primary.length > 1) check(`${label}: the developer message is byte-identical across the session's requests`, new Set(primary.map((r) => JSON.stringify(r.body.input[0]))).size === 1);
       } else {
-        check(`${label}: with the default (empty) allow-list nothing moves`, primary.length >= 1 && primary.every((r) => r.body.input?.[0]?.role === "user" && r.body.instructions?.length > 5_000));
+        check(`${label}: with the allow-list off, or a model below 6.2, nothing moves`, primary.length >= 1 && primary.every((r) => r.body.input?.[0]?.role === "user" && r.body.instructions?.length > 5_000));
       }
     }
     console.log(`[${label}] response statuses: ${responses.map((r) => r.status).join(",")}`);

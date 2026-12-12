@@ -4,6 +4,12 @@
 // CODEX_INSTRUCTIONS_STUB and whether DEFAULT_SYSTEM_AS_DEVELOPER may be switched on
 // (docs/opencode-plugins-v2/manta-claude-max/lib/codex.ts).
 //
+// RESULT, 2026-12-12 (box ChatGPT login, gpt-6.2-sol, Codex endpoint, run twice, one new session per run):
+//   control  HTTP 200, input 2184, cached 0 (both runs: `instructions` are never cached)
+//   stub     HTTP 200, input 2193, cached 0 (first request of a session)
+//   none     HTTP 200, input 2184, cached 1920 (sent right after `stub`: the developer-message prefix is cached)
+// So Codex accepts CODEX_INSTRUCTIONS_STUB and the moved prompt caches: DEFAULT_SYSTEM_AS_DEVELOPER is now ["gpt-6.2"].
+//
 //   node scripts/opencode-v2/live-codex-instructions.probe.mjs --use-live-login [--model gpt-6.2-sol]
 //
 // Needs a person's go-ahead: it signs THREE tiny requests (≈ one short reply each, normal plan usage, no paid

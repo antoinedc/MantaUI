@@ -51,14 +51,15 @@ export function codexHeaders(headers: Headers, seat: { accessToken: string; acco
 export const SYSTEM_AS_DEVELOPER_ENV = "MANTA_OPENAI_SYSTEM_AS_DEVELOPER";
 
 /**
- * Models whose requests are rewritten when the env override is absent. EMPTY ON PURPOSE: whether the
- * ChatGPT Codex endpoint accepts a short `instructions` next to a developer message has not been proven
- * on a live login yet (see scripts/opencode-v2/live-codex-instructions.probe.mjs). Once it has, the
- * entry is `"gpt-6.2"`. Each rule is a MINIMUM version: `gpt-6.2` means gpt-6.2 and every later gpt-N.M.
+ * Models whose requests are rewritten when the env override is absent. ON by default since the live probe of
+ * 2026-12-12 (scripts/opencode-v2/live-codex-instructions.probe.mjs, box ChatGPT login, gpt-6.2-sol): the Codex
+ * endpoint accepts the short `instructions` stub next to the developer message (HTTP 200) and caches the
+ * developer-message prefix. Each rule is a MINIMUM version: `gpt-6.2` means gpt-6.2 and every later gpt-N.M.
+ * Turn it off with `MANTA_OPENAI_SYSTEM_AS_DEVELOPER=off` (or an empty value) in opencode's environment.
  */
-export const DEFAULT_SYSTEM_AS_DEVELOPER: readonly string[] = [];
+export const DEFAULT_SYSTEM_AS_DEVELOPER: readonly string[] = ["gpt-6.2"];
 
-/** What stays in `instructions` for the Codex endpoint, which expects the field. Unverified live: see above. */
+/** What stays in `instructions` for the Codex endpoint, which expects the field. Proven live 2026-12-12: see above. */
 export const CODEX_INSTRUCTIONS_STUB = "Follow the developer message.";
 
 const MODEL_VERSION = /^gpt-(\d+)(?:\.(\d+))?(?=$|-)/;

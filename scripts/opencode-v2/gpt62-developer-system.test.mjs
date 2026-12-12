@@ -109,10 +109,19 @@ describe("rewriteResponsesBody", () => {
 });
 
 describe("the allow-list", () => {
-  test("is EMPTY by default", () => {
-    assert.deepEqual(codex.DEFAULT_SYSTEM_AS_DEVELOPER, []);
-    assert.deepEqual(codex.systemAsDeveloperRules({}), []);
-    assert.equal(codex.systemAsDeveloperApplies("gpt-6.2-sol", codex.systemAsDeveloperRules({})), false);
+  test("is `gpt-6.2` by default (live probe 2026-12-12): 6.2 and later on, 6.1 and others off", () => {
+    assert.deepEqual(codex.DEFAULT_SYSTEM_AS_DEVELOPER, ["gpt-6.2"]);
+    const rules = codex.systemAsDeveloperRules({});
+    assert.deepEqual(rules, ["gpt-6.2"]);
+    for (const m of ["gpt-6.2-sol", "gpt-6.3-sol", "gpt-7"]) assert.equal(codex.systemAsDeveloperApplies(m, rules), true, m);
+    for (const m of ["gpt-6.1-sol", "gpt-5.5", "claude-opus-5-5"]) assert.equal(codex.systemAsDeveloperApplies(m, rules), false, m);
+  });
+
+  test("the env override turns it off: `off` and an empty value both leave no rule", () => {
+    for (const v of ["off", "", "  ", "OFF"]) {
+      assert.deepEqual(codex.systemAsDeveloperRules({ [codex.SYSTEM_AS_DEVELOPER_ENV]: v }), [], JSON.stringify(v));
+      assert.equal(codex.systemAsDeveloperApplies("gpt-6.2-sol", codex.systemAsDeveloperRules({ [codex.SYSTEM_AS_DEVELOPER_ENV]: v })), false);
+    }
   });
 
   test("`gpt-6.2` means 6.2 and later; older, unknown and other families never match", () => {
@@ -154,6 +163,7 @@ describe("the request hook", () => {
       ...extra,
     });
   const ON = { [codex.SYSTEM_AS_DEVELOPER_ENV]: "gpt-6.2" };
+  const OFF = { [codex.SYSTEM_AS_DEVELOPER_ENV]: "off" };
   const zstd = (text) => new Uint8Array(zlib.zstdCompressSync(Buffer.from(text)));
   const unzstd = (bytes) => Buffer.from(zlib.zstdDecompressSync(bytes)).toString("utf8");
   const codexRequest = (body, { encoding = "zstd", headers = {} } = {}) => {
@@ -189,14 +199,14 @@ describe("the request hook", () => {
     assert.equal(e.request.headers.get("content-length"), null, "the length changed");
   });
 
-  test("API key: GPT-6.1, another host, another path, no session and the default (empty) allow-list are untouched", async () => {
+  test("API key: GPT-6.1, another host, another path, no session and the switched-off allow-list are untouched", async () => {
     const ok = make(null, ON);
     const cases = [
       [ok, apiRequest({ ...clone(API_BODY), model: "gpt-6.1-sol" }), { model: { id: "gpt-6.1-sol" } }],
       [ok, apiRequest(API_BODY, "https://openai-proxy.example/v1/responses"), {}],
       [ok, apiRequest(API_BODY, "https://api.openai.com/v1/chat/completions"), {}],
       [ok, apiRequest(API_BODY), { sessionID: undefined }],
-      [make(null, {}), apiRequest(API_BODY), {}],
+      [make(null, OFF), apiRequest(API_BODY), {}],
     ];
     for (const [ex, request, extra] of cases) {
       const e = await run(ex, request, extra);
@@ -224,15 +234,25 @@ describe("the request hook", () => {
     assert.equal(e.request.headers.get("content-encoding"), null);
   });
 
-  test("Codex, GPT-6.1 or the default allow-list: the request is not touched at all", { skip: !HAS_ZSTD }, async () => {
+  test("Codex, GPT-6.1 or the allow-list switched off: the request is not touched at all", { skip: !HAS_ZSTD }, async () => {
     for (const [ex, body, model] of [
       [make(null, ON), { ...clone(CODEX_BODY), model: "gpt-6.1-sol" }, "gpt-6.1-sol"],
-      [make(null, {}), CODEX_BODY, "gpt-6.2-sol"],
+      [make(null, OFF), CODEX_BODY, "gpt-6.2-sol"],
     ]) {
       const request = codexRequest(body);
       const e = await run(ex, request, { model: { id: model } });
       assert.equal(e.request, request);
     }
+  });
+
+  test("with no env at all (the default), a GPT-6.2 request is rewritten and a GPT-6.1 one is not", { skip: !HAS_ZSTD }, async () => {
+    const e = await run(make(null, {}), codexRequest(CODEX_BODY));
+    assert.equal(developerText(await bodyOf(e.request)), CODEX_BODY.instructions);
+    const api = await run(make(null, {}), apiRequest(API_BODY));
+    assert.equal(developerText(JSON.parse(await api.request.text())), API_BODY.instructions);
+    const old = codexRequest({ ...clone(CODEX_BODY), model: "gpt-6.1-sol" });
+    const e2 = await run(make(null, {}), old, { model: { id: "gpt-6.1-sol" } });
+    assert.equal(e2.request, old);
   });
 
   test("Codex, a body that cannot be read (unknown encoding) is left alone", async () => {
@@ -250,7 +270,7 @@ describe("the request hook", () => {
     // not on the allow-list: the original bytes, unchanged (a text round trip would corrupt them)
     const plain = codexRequest(CODEX_BODY);
     const original = new Uint8Array(await plain.clone().arrayBuffer());
-    const e1 = await run(make(answer, {}), plain);
+    const e1 = await run(make(answer, OFF), plain);
     assert.equal(e1.request.headers.get("authorization"), "Bearer CODEX-TOKEN");
     assert.deepEqual(new Uint8Array(await e1.request.arrayBuffer()), original);
 
@@ -294,7 +314,7 @@ describe("the request hook", () => {
       return { seen, logs, extra: { fingerprint: (r) => seen.push(r), log: (tag, f) => logs.push([tag, f]) } };
     };
     const cases = [
-      ["list empty", {}],
+      ["list off", OFF],
       ["list on", ON],
     ];
     for (const [name, env] of cases) {
@@ -332,14 +352,14 @@ describe("the request hook", () => {
       const modelsSeen = [];
       const spy = (answer) => ({ ...resolver(answer), seatFor: async (_provider, ids) => (modelsSeen.push(ids.model), { ok: true, result: answer }) });
       const go = (env, extra) => run(make(null, env, { resolver: spy(seatAnswer()), ...extra }), codexRequest(CODEX_BODY), { model: { id: "event-model-id" } });
-      await go({}, {}); // list empty, no fingerprint dep: not decoded
-      await go({}, { fingerprint() {} }); // fingerprint wired: decoded
+      await go(OFF, {}); // list off, no fingerprint dep: not decoded
+      await go(OFF, { fingerprint() {} }); // fingerprint wired: decoded
       await go(ON, {}); // list on: decoded
       assert.deepEqual(modelsSeen, ["event-model-id", "gpt-6.2-sol", "gpt-6.2-sol"]);
     });
   });
 
-  describe("default path (empty allow-list): the bytes OpenCode built are the bytes sent", () => {
+  describe("allow-list switched off: the bytes OpenCode built are the bytes sent", () => {
     const text = JSON.stringify(CODEX_BODY);
     const bodies = [
       ["plain UTF-8 JSON", () => new TextEncoder().encode(text), {}],
@@ -353,7 +373,7 @@ describe("the request hook", () => {
         test(`seat, ${name}${withFingerprint ? ", fingerprint wired" : ""}: forwarded byte for byte, content-length and content-encoding unchanged`, async () => {
           const bytes = make_();
           const request = wireRequest(bytes, headers);
-          const e = await run(make(seatAnswer(), {}, withFingerprint ? { fingerprint() {} } : {}), request);
+          const e = await run(make(seatAnswer(), OFF, withFingerprint ? { fingerprint() {} } : {}), request);
           assert.equal(e.request.headers.get("authorization"), "Bearer CODEX-TOKEN", "signed with the seat");
           assert.deepEqual(await wireBytes(e.request), bytes);
           assert.equal(e.request.headers.get("content-length"), String(bytes.length));
@@ -362,7 +382,7 @@ describe("the request hook", () => {
       }
       test(`live login, ${name}: the very same Request object`, async () => {
         const request = wireRequest(make_(), headers);
-        const e = await run(make(null, {}), request);
+        const e = await run(make(null, OFF), request);
         assert.equal(e.request, request);
       });
     }
