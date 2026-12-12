@@ -120,7 +120,7 @@ test("turnContext's waiting is ONE plain line, a string", async () => {
     w.topic("t_a", { messages: ["m1"] });
     w.live.linkJob("j1", "t_a", NOW);
     const r = await w.engine.lead.turnContext({ sessionId: S, messageId: "m1" });
-    assert.equal(r.current.waiting, "A question is waiting on you");
+    assert.equal(r.current.waiting, '"Task j1" is asking you something', "a task's own session asks: the line names the task");
   });
 });
 

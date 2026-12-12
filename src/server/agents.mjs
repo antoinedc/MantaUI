@@ -52,6 +52,7 @@ import { bytesOf } from "./contextReport.mjs";
 import { DECISION_MARKER } from "./taskDecision.mjs";
 import { SPECIALIST_RESEARCH_TOOLS } from "../shared/researchTools.mjs";
 import * as autonomy from "./autonomy.mjs";
+import { decisionQuestionsOf, isFinishedTask, isOpenDecision } from "./openDecision.mjs";
 import { loadSecretsStrict } from "./secrets.mjs";
 import { createSecretScanner, MIN_SECRET_LENGTH } from "./knowledge/secretScan.mjs";
 
@@ -6843,7 +6844,7 @@ export function createAgentsEngine({
   // ended "needs a decision" (changes or not). It leaves when the user marks it done or opens the task's session (`reviewed`). A finished
   // branch nobody merged is NOT an item: it is only a sentence in Fleet's Ended today and a line in the recap.
   const hasBranchWork = (job) => job.isolation === "worktree" && typeof job.branch === "string" && job.branch !== "" && Number(job.filesChanged) > 0 && slugOfJob(job) !== ARCHITECT_SLUG;
-  const isFinished = (job) => job.specialist === true && job.status === "done";
+  const isFinished = isFinishedTask;
 
   // Is a task's branch still waiting to land? Asked of git in the BACKGROUND and remembered: a page or an rpc is never held up by git
   // (every check is several processes, and Needs you / Fleet ask about every ended branch on every refresh). `branchVerdict` answers at
@@ -6915,15 +6916,15 @@ export function createAgentsEngine({
     return Promise.race([branchChecksIdle(), timeout]).finally(() => clearTimeout(timer));
   };
 
-  /** The questions a task ended on (the stored decision), or `[]`: only these are something for the user to decide. */
-  const decisionQuestionsOf = (job) => (Array.isArray(job?.decision?.questions) ? job.decision.questions.filter((q) => q && typeof q.question === "string" && q.question.trim() !== "") : []);
   /**
-   * Is this finished task a real, open decision for the user? It ended "needs a decision" WITH the question it put (a task that only
-   * reported "blocked" — a refused action, a verdict its parent already received — asks nothing), and no later round superseded it:
-   * the latest round speaks for the task, and a superseded one was handled by whoever continued it (its successor's record may even
-   * be pruned, so `newestRounds` alone can't be trusted to drop it).
+   * "Is this task an open decision for the user?", already bound to the tasks the user marked Done — read the way Needs you reads them (a loose read:
+   * an unreadable counters file reads as none marked). The topics' status asks this, so a topic waits on a task only when Needs you does.
+   * @returns {Promise<(job: object) => boolean>}
    */
-  const isOpenDecision = (job, reviewed) => isFinished(job) && !reviewed.has(job.id) && !job.supersededBy && job.endedBlocked === true && decisionQuestionsOf(job).length > 0;
+  async function openDecisionTest() {
+    const reviewed = new Set((await readFleet()).reviewed);
+    return (job) => isOpenDecision(job, reviewed);
+  }
 
   /** `null` (nothing is waiting on the user) or `{ reason, endedBlocked }` for a finished task. */
   async function attentionOf(job, reviewed) { // async: kept for its callers; it no longer asks git
@@ -9303,6 +9304,7 @@ export function createAgentsEngine({
     factSheet,
     homeOwnerOf,
     agentHomeRoots,
+    openDecisionTest,
     leadConversation,
     ledChatsByProject,
     checkup,
