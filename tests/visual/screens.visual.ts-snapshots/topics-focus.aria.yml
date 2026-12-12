@@ -36,11 +36,11 @@
   - button "Details"
   - button "Open session →"
   - text: "Quote address layout is done: addresses now wrap on two lines in the PDF."
-  - toolbar "Topics":
-    - 'button "Map filters: which provider should power the search?"'
-    - button "App Store release for 2.4"
+  - toolbar "Topics by status":
+    - button "1 waiting on you"
+    - button "2 in progress"
+    - button "1 open"
     - button "Quote addresses on two lines" [pressed]
-    - button "How Envie could earn money from restaurants"
   - status
   - textbox "Reply, or describe the next task…"
   - button "Opus 4.7"
