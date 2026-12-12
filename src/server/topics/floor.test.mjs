@@ -261,6 +261,15 @@ test("a placeholder topic whose job the box has deleted is renamed from the mess
   });
 });
 
+test("a placeholder topic whose launching message the join check marked handoff-new is renamed from that message like any other", async () => {
+  await run({ jobs: [], history: launchHistory }, async (w) => {
+    handoffTopic(w, "t_new");
+    w.live.setRow({ sessionId: "ses_chat", messageId: "m_ask", topicId: "t_new", reason: "handoff-new", at: NOW - 3 * HOUR });
+    await w.engine.floorSweep();
+    assert.equal(w.live.topic("t_new").title, "Please add the invoice export to the billing page.");
+  });
+});
+
 test("a placeholder topic whose job is still there but has no real title is renamed from the launching message too", async () => {
   await run({ jobs: [untitled("j1")], history: launchHistory }, async (w) => {
     handoffTopic(w, "t_notitle", { jobId: "j1" });
@@ -338,5 +347,175 @@ test("a title the person set is never replaced by the launching message's reques
     handoffTopic(w, "t_mine", { title: "Untitled task", source: "user" });
     await w.engine.floorSweep();
     assert.equal(w.live.topic("t_mine").title, "Untitled task");
+  });
+});
+
+// ---------- the hand-off join check ----------
+
+const settle = () => new Promise((r) => setTimeout(r, 30));
+/** History for the join tests: the launching message's text is readable, and `humansBefore` finds one message. */
+const joinHistory = (messages) => (a) => {
+  if (a.op === "humansBefore") return { rows: Object.entries(messages).map(([id, text], i) => ({ id, at: NOW - (3 + i) * HOUR, text })).slice(0, 1) };
+  if (a.op === "texts") return { texts: Object.fromEntries(a.ids.map((id) => [id, messages[id] ?? ""])) };
+  return {};
+};
+/** A check that waits until the test lets it answer. */
+const heldCheck = () => {
+  const gate = { release: null, calls: 0 };
+  const p = new Promise((r) => (gate.release = r));
+  gate.fn = async () => {
+    gate.calls++;
+    return p;
+  };
+  return gate;
+};
+
+test("join check: unplaced hand-off work joins the open topic the model names — in the next pass, not inside the sweep — and nothing new is made", async () => {
+  await run({ jobs: [job("j1", { title: "Drop the URL field" })], history: joinHistory({ m_ask: "the review flagged the URL field too, drop it" }), joinCheck: async () => "t_plugin" }, async (w) => {
+    w.topic("t_plugin", { title: "Claude plugin 2.0.2 review flags", messages: ["m_old"] });
+    assert.equal(await w.engine.floorSweep(), 0, "the sweep starts the check and moves on");
+    assert.equal(w.engine.topicOfJob("j1"), null);
+    await settle();
+    assert.equal(await w.engine.floorSweep(), 1);
+    assert.equal(w.engine.topicOfJob("j1"), "t_plugin");
+    assert.deepEqual(w.live.row("ses_chat", "m_ask").topic_id, "t_plugin");
+    assert.equal(w.live.row("ses_chat", "m_ask").reason, "handoff-joined");
+    assert.deepEqual({ ...w.live.jobSource("j1") }, { session_id: "ses_chat", message_id: "m_ask" });
+    assert.deepEqual(w.live.topicsOfThread("ses_chat").map((t) => t.id), ["t_plugin"]);
+    assert.equal(w.live.topic("t_plugin").title, "Claude plugin 2.0.2 review flags", "title untouched");
+    assert.equal(w.rec.join.length, 1);
+    assert.match(w.rec.join[0].instruction, /t_plugin \| Claude plugin 2\.0\.2 review flags/);
+    assert.match(w.rec.join[0].instruction, /drop it/);
+  });
+});
+
+test("join check: a held check does not hold the sweep back (other work is placed in the same pass)", async () => {
+  const gate = heldCheck();
+  const jobs = [job("j_wait", { childSessionID: "ses_c1" }), job("j_known", { childSessionID: "ses_c2" })];
+  await run({ jobs, sourceMessages: { ses_c1: "m_new", ses_c2: "m_in" }, history: joinHistory({ m_new: "something", m_in: "other" }), joinCheck: gate.fn }, async (w) => {
+    w.topic("t_a", { title: "Open one", messages: ["m_in"] });
+    const t0 = Date.now();
+    assert.equal(await w.engine.floorSweep(), 1, "the job whose message is already in a topic is placed at once");
+    assert.ok(Date.now() - t0 < 1000);
+    await settle();
+    assert.equal(gate.calls, 1);
+    assert.equal(w.engine.topicOfJob("j_known"), "t_a");
+    assert.equal(w.engine.topicOfJob("j_wait"), null);
+    gate.release("new");
+  });
+});
+
+test("join check: one check per launching message, however many jobs it started; they land together", async () => {
+  const jobs = [job("j1"), job("j2", { createdAt: NOW - 30 * 60_000 })];
+  await run({ jobs, history: joinHistory({ m_ask: "keep going on the review" }), joinCheck: async () => "t_a" }, async (w) => {
+    w.topic("t_a", { title: "Review", messages: ["m_old"] });
+    await w.engine.floorSweep();
+    await settle();
+    await w.engine.floorSweep();
+    assert.equal(w.rec.join.length, 1);
+    assert.equal(w.engine.topicOfJob("j1"), "t_a");
+    assert.equal(w.engine.topicOfJob("j2"), "t_a");
+    assert.equal(w.live.topicsOfThread("ses_chat").length, 1);
+  });
+});
+
+test("join check: at most two checks run at once; the others wait for a free place", async () => {
+  const gate = heldCheck();
+  const jobs = ["a", "b", "c"].map((x) => job(`j_${x}`, { childSessionID: `ses_${x}` }));
+  const sourceMessages = { ses_a: "m_a", ses_b: "m_b", ses_c: "m_c" };
+  await run({ jobs, sourceMessages, history: joinHistory({ m_a: "a", m_b: "b", m_c: "c" }), joinCheck: gate.fn }, async (w) => {
+    w.topic("t_a", { messages: ["m_old"] });
+    await w.engine.floorSweep();
+    await settle();
+    assert.equal(gate.calls, 2);
+    gate.release("new");
+    await settle();
+    await w.engine.floorSweep();
+    await settle();
+    assert.equal(gate.calls, 3, "the third starts once a place is free");
+    await w.engine.floorSweep();
+    assert.equal(w.live.topicsOfThread("ses_chat").filter((t) => t.createdBy === "handoff").length, 3);
+  });
+});
+
+test("join check: 'new' makes a topic as today, marked handoff-new; a check that fails, times out, or answers something unreadable makes one marked handoff and logs why", async () => {
+  const cases = [
+    ["new", "handoff-new", null],
+    ["t_not_listed", "handoff", /couldn't be read/],
+    ["t_a and t_b", "handoff", /couldn't be read/],
+    [async () => { throw new Error("background budget"); }, "handoff", /background budget/],
+    [() => new Promise(() => {}), "handoff", /no answer within/],
+  ];
+  for (const [answer, reason, log] of cases) {
+    await run({ jobs: [job("j1", { title: "Add yearly billing" })], history: joinHistory({ m_ask: "add a yearly billing option" }), joinCheck: typeof answer === "function" ? answer : async () => answer, joinTimeoutMs: 50 }, async (w) => {
+      w.topic("t_a", { title: "Plugin review", messages: ["m_old"] });
+      await w.engine.floorSweep();
+      await new Promise((r) => setTimeout(r, 100));
+      await w.engine.floorSweep();
+      const t = w.live.topicsOfThread("ses_chat").find((x) => x.createdBy === "handoff");
+      assert.ok(t, `a new topic for ${String(answer)}`);
+      assert.equal(w.live.row("ses_chat", "m_ask").reason, reason);
+      assert.equal(w.engine.topicOfJob("j1"), t.id);
+      if (log) assert.ok(w.rec.logs.some((l) => log.test(l)), `logged: ${w.rec.logs.join(" / ")}`);
+    });
+  }
+});
+
+test("join check: with no open topic no call is made; a done topic is not offered, and one that is done by the time the answer lands is refused", async () => {
+  await run({ jobs: [job("j1")], history: joinHistory({ m_ask: "go" }), joinCheck: async () => "t_done" }, async (w) => {
+    w.topic("t_done", { title: "Finished earlier", messages: ["m_old"], doneAt: NOW - HOUR });
+    await w.engine.floorSweep();
+    await settle();
+    await w.engine.floorSweep();
+    assert.equal(w.rec.join.length, 0, "nothing open: no model call");
+    assert.equal(w.live.topicsOfThread("ses_chat").filter((t) => t.createdBy === "handoff").length, 1);
+  });
+  const gate = heldCheck();
+  await run({ jobs: [job("j1")], history: joinHistory({ m_ask: "go" }), joinCheck: gate.fn }, async (w) => {
+    w.topic("t_a", { title: "Open when asked", messages: ["m_old"] });
+    await w.engine.floorSweep();
+    await settle();
+    assert.match(w.rec.join[0].instruction, /t_a/);
+    w.live.setDone({ id: "t_a", at: NOW, kind: "done" });
+    gate.release("t_a");
+    await settle();
+    await w.engine.floorSweep();
+    assert.notEqual(w.engine.topicOfJob("j1"), "t_a", "never joins a topic that closed while the model thought");
+    assert.equal(w.live.row("ses_chat", "m_ask").reason, "handoff");
+  });
+});
+
+test("join check: if the message got a row while the model thought (the person moved it), the answer is not applied", async () => {
+  const gate = heldCheck();
+  await run({ jobs: [job("j1")], history: joinHistory({ m_ask: "go" }), joinCheck: gate.fn }, async (w) => {
+    w.topic("t_a", { title: "A", messages: ["m_old"] });
+    w.topic("t_b", { title: "B", messages: ["m_old2"] });
+    await w.engine.floorSweep();
+    await settle();
+    w.live.setRow({ sessionId: "ses_chat", messageId: "m_ask", topicId: "t_b", reason: "moved" });
+    gate.release("t_a");
+    await settle();
+    await w.engine.floorSweep();
+    assert.equal(w.engine.topicOfJob("j1"), "t_b");
+    assert.equal(w.live.row("ses_chat", "m_ask").reason, "moved");
+  });
+});
+
+test("join check: the existing rules come first — a message already in a topic, a continued job, a source conversation — and none of them asks the model", async () => {
+  await run({ jobs: [job("j1", { childSessionID: "ses_c1" })], sourceMessages: { ses_c1: "m_in" }, history: joinHistory({ m_in: "x" }), joinCheck: async () => "t_b" }, async (w) => {
+    w.topic("t_a", { messages: ["m_in"] });
+    w.topic("t_b", { messages: ["m_other"] });
+    await w.engine.floorSweep();
+    assert.equal(w.engine.topicOfJob("j1"), "t_a");
+    assert.equal(w.rec.join.length, 0);
+    assert.deepEqual({ ...w.live.jobSource("j1") }, { session_id: "ses_chat", message_id: "m_in" }, "the placement records its launching message");
+  });
+});
+
+test("join check: a box with no check dependency places work exactly as before", async () => {
+  await run({ jobs: [job("j1")], history: joinHistory({ m_ask: "go" }) }, async (w) => {
+    w.topic("t_a", { messages: ["m_old"] });
+    assert.equal(await w.engine.floorSweep(), 1);
+    assert.equal(w.live.row("ses_chat", "m_ask").reason, "handoff");
   });
 });

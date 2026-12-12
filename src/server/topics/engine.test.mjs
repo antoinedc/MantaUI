@@ -346,3 +346,62 @@ test("topicBrief is facts in at most 2 KB; a missing topic is null", async () =>
     assert.equal(await w.engine.topicBrief("t_missing"), null);
   });
 });
+
+// ---------- moving a launching message carries the work it started ----------
+
+/** A launching message in topic t_a with two jobs placed from it, one job placed from another message, and a target topic. */
+async function withLaunch(spec, fn) {
+  await run({ jobs: [job("j1"), job("j2"), job("j_other")], ...spec }, async (w) => {
+    w.topic("t_a", { messages: ["m_launch", "m_else"], at: NOW - 5 * HOUR });
+    w.topic("t_b", { messages: ["m_b"], at: NOW - 4 * HOUR });
+    w.live.linkJob("j1", "t_a", NOW - HOUR, { sessionId: "ses_chat", messageId: "m_launch" });
+    w.live.linkJob("j2", "t_a", NOW - HOUR, { sessionId: "ses_chat", messageId: "m_launch" });
+    w.live.linkJob("j_other", "t_a", NOW - HOUR, { sessionId: "ses_chat", messageId: "m_else" });
+    await fn(w);
+  });
+}
+
+test("move: the launching message takes the jobs it started to the other topic, the other jobs stay, and one undo puts it all back", async () => {
+  await withLaunch({}, async (w) => {
+    const r = await w.engine.move({ sessionId: "ses_chat", messageId: "m_launch", toTopicId: "t_b" });
+    assert.equal(r.ok, true);
+    assert.deepEqual([w.engine.topicOfJob("j1"), w.engine.topicOfJob("j2"), w.engine.topicOfJob("j_other")], ["t_b", "t_b", "t_a"]);
+    assert.equal(w.engine.undoMove({ undoToken: r.undoToken }).ok, true);
+    assert.deepEqual([w.engine.topicOfJob("j1"), w.engine.topicOfJob("j2"), w.engine.topicOfJob("j_other")], ["t_a", "t_a", "t_a"]);
+    assert.equal(w.live.row("ses_chat", "m_launch").topic_id, "t_a");
+  });
+});
+
+test("move to plain chat leaves the jobs where they are (so the floor never re-places them over the person's move)", async () => {
+  await withLaunch({}, async (w) => {
+    const r = await w.engine.move({ sessionId: "ses_chat", messageId: "m_launch", toTopicId: null });
+    assert.equal(r.ok, true);
+    assert.deepEqual([w.engine.topicOfJob("j1"), w.engine.topicOfJob("j2")], ["t_a", "t_a"]);
+    assert.equal(await w.engine.floorSweep(), 0);
+    assert.equal(w.live.row("ses_chat", "m_launch").topic_id, "", "still plain chat after a sweep");
+  });
+});
+
+test("move: a job that was placed elsewhere since (or has no recorded message) does not move, and undo doesn't pull back a job that moved again", async () => {
+  await withLaunch({}, async (w) => {
+    w.live.linkJob("j_old", "t_a", NOW - HOUR); // a link made before the box recorded launching messages
+    w.store.write((h) => h.run("UPDATE topic_job SET topic_id = 't_b' WHERE job_id = 'j2'")); // j2 was placed elsewhere
+    w.topic("t_c", { messages: ["m_c"], at: NOW - 3 * HOUR });
+    const r = await w.engine.move({ sessionId: "ses_chat", messageId: "m_launch", toTopicId: "t_c" });
+    assert.deepEqual([w.engine.topicOfJob("j1"), w.engine.topicOfJob("j2"), w.engine.topicOfJob("j_old")], ["t_c", "t_b", "t_a"]);
+    w.store.write((h) => h.run("UPDATE topic_job SET topic_id = 't_b' WHERE job_id = 'j1'")); // j1 moved again after the move
+    assert.equal(w.engine.undoMove({ undoToken: r.undoToken }).ok, true);
+    assert.equal(w.engine.topicOfJob("j1"), "t_b", "not pulled back");
+  });
+});
+
+test("move: the message, its journal entry and its jobs change in one write (a failing job update leaves nothing moved)", async () => {
+  await withLaunch({}, async (w) => {
+    w.store.write((h) => h.exec("CREATE TRIGGER no_job_move BEFORE UPDATE ON topic_job BEGIN SELECT RAISE(ABORT, 'boom'); END"));
+    await assert.rejects(w.engine.move({ sessionId: "ses_chat", messageId: "m_launch", toTopicId: "t_b" }), /boom/);
+    assert.equal(w.live.row("ses_chat", "m_launch").topic_id, "t_a");
+    assert.equal(w.engine.topicOfJob("j1"), "t_a");
+    assert.equal(w.store.read((h) => h.get("SELECT count(*) AS n FROM topic_move").n), 0);
+    assert.equal(w.store.read((h) => h.get("SELECT count(*) AS n FROM topic_undo").n), 0);
+  });
+});
