@@ -4829,6 +4829,8 @@ export interface NeedsYouItemWait {
   duty?: "sort" | "chase";
   /** When the item last moved (`stuck`). */
   progressAt?: number;
+  /** The box's own bookkeeping question that Manta had a day to settle and didn't: said as "Manta couldn't settle this on its own". */
+  afterManta?: boolean;
 }
 export interface NeedsYou {
   /** Questions the work tracker holds for the user. Absent on an older box. */
