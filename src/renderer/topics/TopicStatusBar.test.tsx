@@ -12,19 +12,19 @@ const installShim = () => installPopoverShim(() => anchorPositioning);
 const noop = () => {};
 const key = (el: Element, k: string) => el.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
 
-describe("TopicStatusBar (B · By status)", () => {
-  let h: Harness | null = null;
-  let restore: () => void;
-  beforeEach(() => {
-    anchorPositioning = true;
-    restore = installShim();
-  });
-  afterEach(() => {
-    h?.unmount();
-    h = null;
-    restore();
-  });
+let h: Harness | null = null;
+let restore: () => void;
+beforeEach(() => {
+  anchorPositioning = true;
+  restore = installShim();
+});
+afterEach(() => {
+  h?.unmount();
+  h = null;
+  restore();
+});
 
+describe("TopicStatusBar (B · By status)", () => {
   const ts = [
     topic("open1", { title: "Brainstorm pricing", status: "open", updatedAt: 5 }),
     topic("open2", { title: "Landing page copy", status: "open", updatedAt: 6 }),
@@ -165,18 +165,6 @@ describe("TopicStatusBar (B · By status)", () => {
 });
 
 describe("TopicStatusBar keyboard", () => {
-  let h: Harness | null = null;
-  let restore: () => void;
-  beforeEach(() => {
-    anchorPositioning = true;
-    restore = installShim();
-  });
-  afterEach(() => {
-    h?.unmount();
-    h = null;
-    restore();
-  });
-
   const ts = [
     topic("w", { title: "Waits", status: "waiting", waiting: { kind: "question" }, updatedAt: 9 }),
     topic("a", { title: "Alpha", status: "inProgress", updatedAt: 3 }),
