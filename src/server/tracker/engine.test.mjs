@@ -1868,14 +1868,20 @@ async function afterADay(w) {
   await w.engine.tick();
 }
 
-test("a stuck item's wait carries when it last moved; the screen words the box's own reasons, so their text isn't sent", async (t) => {
-  const w = world(t);
+/** An item with a task running that stops moving: chased twice, then held `stuck` in the third pass (the clock is left where that pass was). */
+async function itemHeldStuck(w) {
   const id = await idOf(w, "Gone quiet");
   await w.engine.label(you, { item: id, add: ["L1"], note: "n" });
   await w.engine.dispatchDue();
   const progressAt = w.now;
   w.now += UNSORTED_MS + 1;
-  for (let k = 0; k < 3; k++) { w.askResult = () => ({ ok: true, text: "[]" }); await w.engine.tick(); w.now += ACTIVE_MS + 1; }
+  for (let k = 0; k < 3; k++) { w.askResult = () => ({ ok: true, text: "[]" }); await w.engine.tick(); if (k < 2) w.now += ACTIVE_MS + 1; }
+  return { id, progressAt };
+}
+
+test("a stuck item's wait carries when it last moved; the screen words the box's own reasons, so their text isn't sent", async (t) => {
+  const w = world(t);
+  const { id, progressAt } = await itemHeldStuck(w);
   assert.equal(w.engine.item(id).held.reason, "stuck");
   assert.equal(w.engine.fleetView().waits.find((x) => x.itemId === id), undefined, "the sorter has it first");
   await afterADay(w);
@@ -2349,11 +2355,7 @@ test("a handler that ends without naming what comes next is held for the sorter,
 test("a stuck item the sorter drops is never in the user's list; a label that comes back after the sorter re-added it goes straight to the user", async (t) => {
   // drop
   const w = world(t);
-  const id = await idOf(w, "Gone quiet");
-  await w.engine.label(you, { item: id, add: ["L1"], note: "n" });
-  await w.engine.dispatchDue();
-  w.now += UNSORTED_MS + 1;
-  for (let k = 0; k < 3; k++) { w.askResult = () => ({ ok: true, text: "[]" }); await w.engine.tick(); if (k < 2) w.now += ACTIVE_MS + 1; }
+  const { id } = await itemHeldStuck(w);
   assert.equal(w.engine.item(id).held.reason, "stuck");
   assert.deepEqual(waitsOf(w), []);
   await sortWith(w, [{ item: 1, drop: { reason: "nobody needs it" } }]);
