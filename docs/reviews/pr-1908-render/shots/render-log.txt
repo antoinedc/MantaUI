@@ -1,0 +1,132 @@
+native-1280-light: waiting list x=417 y=181 w=520 h=440 | button x=417 y=627 bottom-gap=6; in viewport=true
+native-1280-light: waiting focus after open = topic-status-row
+native-1280-light: inProgress list x=557 y=441 w=520 h=180 | button x=557 y=627 bottom-gap=6; in viewport=true
+native-1280-light: inProgress focus after open = topic-status-row
+native-1280-light: open list x=678 y=181 w=520 h=440 | button x=678 y=627 bottom-gap=6; in viewport=true
+native-1280-light: open focus after open = topic-status-row
+native-1280-light: after clicking 'waiting' while 'open' list was open -> open popovers=1, heading=Waiting on you
+native-1280-light: Esc -> popovers=0, focus=waiting
+native-1280-light: Esc in list with a topic selected -> chip still there=true
+native-1280-light: press current row -> still selected=true
+native-1280-light: Answer -> chip=t_filters, activeElement=manta-status-btn|
+native-1280-dark: waiting list x=417 y=181 w=520 h=440 | button x=417 y=627 bottom-gap=6; in viewport=true
+native-1280-dark: waiting focus after open = topic-status-row
+native-1280-dark: inProgress list x=557 y=441 w=520 h=180 | button x=557 y=627 bottom-gap=6; in viewport=true
+native-1280-dark: inProgress focus after open = topic-status-row
+native-1280-dark: open list x=678 y=181 w=520 h=440 | button x=678 y=627 bottom-gap=6; in viewport=true
+native-1280-dark: open focus after open = topic-status-row
+native-1280-dark: after clicking 'waiting' while 'open' list was open -> open popovers=1, heading=Waiting on you
+native-1280-dark: Esc -> popovers=0, focus=waiting
+native-1280-dark: Esc in list with a topic selected -> chip still there=true
+native-1280-dark: press current row -> still selected=true
+native-1280-dark: Answer -> chip=t_filters, activeElement=manta-status-btn|
+native-1600-light: waiting list x=577 y=281 w=520 h=440 | button x=577 y=727 bottom-gap=6; in viewport=true
+native-1600-light: waiting focus after open = topic-status-row
+native-1600-light: inProgress list x=717 y=541 w=520 h=180 | button x=717 y=727 bottom-gap=6; in viewport=true
+native-1600-light: inProgress focus after open = topic-status-row
+native-1600-light: open list x=838 y=281 w=520 h=440 | button x=838 y=727 bottom-gap=6; in viewport=true
+native-1600-light: open focus after open = topic-status-row
+native-1600-light: after clicking 'waiting' while 'open' list was open -> open popovers=1, heading=Waiting on you
+native-1600-light: Esc -> popovers=0, focus=waiting
+native-1600-light: Esc in list with a topic selected -> chip still there=true
+native-1600-light: press current row -> still selected=true
+native-1600-light: Answer -> chip=t_filters, activeElement=manta-status-btn|
+native-1600-dark: waiting list x=577 y=281 w=520 h=440 | button x=577 y=727 bottom-gap=6; in viewport=true
+native-1600-dark: waiting focus after open = topic-status-row
+native-1600-dark: inProgress list x=717 y=541 w=520 h=180 | button x=717 y=727 bottom-gap=6; in viewport=true
+native-1600-dark: inProgress focus after open = topic-status-row
+native-1600-dark: open list x=838 y=281 w=520 h=440 | button x=838 y=727 bottom-gap=6; in viewport=true
+native-1600-dark: open focus after open = topic-status-row
+native-1600-dark: after clicking 'waiting' while 'open' list was open -> open popovers=1, heading=Waiting on you
+native-1600-dark: Esc -> popovers=0, focus=waiting
+native-1600-dark: Esc in list with a topic selected -> chip still there=true
+native-1600-dark: press current row -> still selected=true
+native-1600-dark: Answer -> chip=t_filters, activeElement=manta-status-btn|
+native-1000-light: waiting list x=284 y=141 w=520 h=440 | button x=284 y=587 bottom-gap=6; in viewport=true
+native-1000-light: waiting focus after open = topic-status-row
+native-1000-light: inProgress list x=424 y=401 w=520 h=180 | button x=424 y=587 bottom-gap=6; in viewport=true
+native-1000-light: inProgress focus after open = topic-status-row
+native-1000-light: open list x=111 y=141 w=520 h=440 | button x=545 y=587 bottom-gap=6; in viewport=true
+native-1000-light: open focus after open = topic-status-row
+native-1000-light: after clicking 'waiting' while 'open' list was open -> open popovers=1, heading=Waiting on you
+native-1000-light: Esc -> popovers=0, focus=waiting
+native-1000-light: Esc in list with a topic selected -> chip still there=true
+native-1000-light: press current row -> still selected=true
+native-1000-light: Answer -> chip=t_filters, activeElement=manta-status-btn|
+native-1000-dark: waiting list x=284 y=141 w=520 h=440 | button x=284 y=587 bottom-gap=6; in viewport=true
+native-1000-dark: waiting focus after open = topic-status-row
+native-1000-dark: inProgress list x=424 y=401 w=520 h=180 | button x=424 y=587 bottom-gap=6; in viewport=true
+native-1000-dark: inProgress focus after open = topic-status-row
+native-1000-dark: open list x=111 y=141 w=520 h=440 | button x=545 y=587 bottom-gap=6; in viewport=true
+native-1000-dark: open focus after open = topic-status-row
+native-1000-dark: after clicking 'waiting' while 'open' list was open -> open popovers=1, heading=Waiting on you
+native-1000-dark: Esc -> popovers=0, focus=waiting
+native-1000-dark: Esc in list with a topic selected -> chip still there=true
+native-1000-dark: press current row -> still selected=true
+native-1000-dark: Answer -> chip=t_filters, activeElement=manta-status-btn|
+fallback-1280-light: waiting list x=417 y=181 w=520 h=440 | button x=417 y=627 bottom-gap=6; in viewport=true
+fallback-1280-light: waiting focus after open = topic-status-row
+fallback-1280-light: inProgress list x=557 y=441 w=520 h=180 | button x=557 y=627 bottom-gap=6; in viewport=true
+fallback-1280-light: inProgress focus after open = topic-status-row
+fallback-1280-light: open list x=678 y=181 w=520 h=440 | button x=678 y=627 bottom-gap=6; in viewport=true
+fallback-1280-light: open focus after open = topic-status-row
+fallback-1280-light: after clicking 'waiting' while 'open' list was open -> open popovers=1, heading=Waiting on you
+fallback-1280-light: Esc -> popovers=0, focus=waiting
+fallback-1280-light: Esc in list with a topic selected -> chip still there=true
+fallback-1280-light: press current row -> still selected=true
+fallback-1280-light: Answer -> chip=t_filters, activeElement=manta-status-btn|
+fallback-1280-dark: waiting list x=417 y=181 w=520 h=440 | button x=417 y=627 bottom-gap=6; in viewport=true
+fallback-1280-dark: waiting focus after open = topic-status-row
+fallback-1280-dark: inProgress list x=557 y=441 w=520 h=180 | button x=557 y=627 bottom-gap=6; in viewport=true
+fallback-1280-dark: inProgress focus after open = topic-status-row
+fallback-1280-dark: open list x=678 y=181 w=520 h=440 | button x=678 y=627 bottom-gap=6; in viewport=true
+fallback-1280-dark: open focus after open = topic-status-row
+fallback-1280-dark: after clicking 'waiting' while 'open' list was open -> open popovers=1, heading=Waiting on you
+fallback-1280-dark: Esc -> popovers=0, focus=waiting
+fallback-1280-dark: Esc in list with a topic selected -> chip still there=true
+fallback-1280-dark: press current row -> still selected=true
+fallback-1280-dark: Answer -> chip=t_filters, activeElement=manta-status-btn|
+fallback-1600-light: waiting list x=577 y=281 w=520 h=440 | button x=577 y=727 bottom-gap=6; in viewport=true
+fallback-1600-light: waiting focus after open = topic-status-row
+fallback-1600-light: inProgress list x=717 y=541 w=520 h=180 | button x=717 y=727 bottom-gap=6; in viewport=true
+fallback-1600-light: inProgress focus after open = topic-status-row
+fallback-1600-light: open list x=838 y=281 w=520 h=440 | button x=838 y=727 bottom-gap=6; in viewport=true
+fallback-1600-light: open focus after open = topic-status-row
+fallback-1600-light: after clicking 'waiting' while 'open' list was open -> open popovers=1, heading=Waiting on you
+fallback-1600-light: Esc -> popovers=0, focus=waiting
+fallback-1600-light: Esc in list with a topic selected -> chip still there=true
+fallback-1600-light: press current row -> still selected=true
+fallback-1600-light: Answer -> chip=t_filters, activeElement=manta-status-btn|
+fallback-1600-dark: waiting list x=577 y=281 w=520 h=440 | button x=577 y=727 bottom-gap=6; in viewport=true
+fallback-1600-dark: waiting focus after open = topic-status-row
+fallback-1600-dark: inProgress list x=717 y=541 w=520 h=180 | button x=717 y=727 bottom-gap=6; in viewport=true
+fallback-1600-dark: inProgress focus after open = topic-status-row
+fallback-1600-dark: open list x=838 y=281 w=520 h=440 | button x=838 y=727 bottom-gap=6; in viewport=true
+fallback-1600-dark: open focus after open = topic-status-row
+fallback-1600-dark: after clicking 'waiting' while 'open' list was open -> open popovers=1, heading=Waiting on you
+fallback-1600-dark: Esc -> popovers=0, focus=waiting
+fallback-1600-dark: Esc in list with a topic selected -> chip still there=true
+fallback-1600-dark: press current row -> still selected=true
+fallback-1600-dark: Answer -> chip=t_filters, activeElement=manta-status-btn|
+fallback-1000-light: waiting list x=284 y=141 w=520 h=440 | button x=284 y=587 bottom-gap=6; in viewport=true
+fallback-1000-light: waiting focus after open = topic-status-row
+fallback-1000-light: inProgress list x=424 y=401 w=520 h=180 | button x=424 y=587 bottom-gap=6; in viewport=true
+fallback-1000-light: inProgress focus after open = topic-status-row
+fallback-1000-light: open list x=472 y=141 w=520 h=440 | button x=545 y=587 bottom-gap=6; in viewport=true
+fallback-1000-light: open focus after open = topic-status-row
+fallback-1000-light: after clicking 'waiting' while 'open' list was open -> open popovers=1, heading=Waiting on you
+fallback-1000-light: Esc -> popovers=0, focus=waiting
+fallback-1000-light: Esc in list with a topic selected -> chip still there=true
+fallback-1000-light: press current row -> still selected=true
+fallback-1000-light: Answer -> chip=t_filters, activeElement=manta-status-btn|
+fallback-1000-dark: waiting list x=284 y=141 w=520 h=440 | button x=284 y=587 bottom-gap=6; in viewport=true
+fallback-1000-dark: waiting focus after open = topic-status-row
+fallback-1000-dark: inProgress list x=424 y=401 w=520 h=180 | button x=424 y=587 bottom-gap=6; in viewport=true
+fallback-1000-dark: inProgress focus after open = topic-status-row
+fallback-1000-dark: open list x=472 y=141 w=520 h=440 | button x=545 y=587 bottom-gap=6; in viewport=true
+fallback-1000-dark: open focus after open = topic-status-row
+fallback-1000-dark: after clicking 'waiting' while 'open' list was open -> open popovers=1, heading=Waiting on you
+fallback-1000-dark: Esc -> popovers=0, focus=waiting
+fallback-1000-dark: Esc in list with a topic selected -> chip still there=true
+fallback-1000-dark: press current row -> still selected=true
+fallback-1000-dark: Answer -> chip=t_filters, activeElement=manta-status-btn|
