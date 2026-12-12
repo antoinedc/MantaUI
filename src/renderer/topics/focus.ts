@@ -73,6 +73,24 @@ export function foldedResultIds(
   return out;
 }
 
+/**
+ * The background jobs a selected topic owns, by job id and by the session each runs in (a topic's work is keyed by the job id, else the
+ * session id), so the job cards of the chat can follow the focus like its messages do. null = no filtering: the chat is itself that
+ * topic (every card of the session is its own). A job in no topic is in none of these sets — hidden, as a message in no topic is.
+ */
+export function focusedJobKeys(topicId: string, membership: SupportedMembership, topic: TopicSummary | null): Set<string> | null {
+  if (membership.sessionTopic === topicId) return null;
+  const out = new Set<string>();
+  for (const w of topic?.work ?? []) {
+    out.add(w.key);
+    if (w.sessionId) out.add(w.sessionId);
+  }
+  return out;
+}
+
+export const jobInFocus = (job: { id: string; childSessionID?: string | null }, keys: ReadonlySet<string>): boolean =>
+  keys.has(job.id) || (!!job.childSessionID && keys.has(job.childSessionID));
+
 // ---------------------------------------------------------------------------
 // Cards under a reply
 // ---------------------------------------------------------------------------

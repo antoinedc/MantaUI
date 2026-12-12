@@ -22,6 +22,8 @@ vi.mock("./MessageRow", async (importOriginal) => {
 import { ChatPanel } from "./ChatPanel";
 import { installMockApi, mount, resetStore, type Harness, type MockApi } from "./testHarness";
 import { viewed } from "./testRunViews";
+import { backgroundJob } from "./backgroundJob.test-support";
+import { useStore } from "./store";
 import { resetTopicsStore } from "./topics/topicsStore";
 import { resetSeenTracker } from "./topics/seenTracker";
 import { assistant, bgResult, membership, T0, thread, topic, user, work } from "./topics/fixtures";
@@ -202,6 +204,70 @@ describe("ChatPanel — topics", () => {
       await act(async () => hint!({ sessionIds: [SID] }));
       await h!.flush();
       expect(chipsEl().map((c) => c.getAttribute("data-topic-id"))).toEqual(["C", "A", "B"]);
+    });
+  });
+
+  describe("background job cards follow the selected topic", () => {
+    const jobFor = (id: string) => backgroundJob(SID, { id, name: `job ${id}`, childSessionID: `ses_${id}`, createdAt: T0 - 1000 });
+    const JOBS = { ses_jobA: jobFor("jobA"), ses_jobB: jobFor("jobB"), ses_jobZ: jobFor("jobZ") };
+    // A owns jobA, B owns jobB; jobZ is in no topic
+    const WITH_WORK = [
+      topic("A", { title: "Fix the quote PDF", status: "inProgress", updatedAt: 3, work: [work("jobA")] }),
+      topic("B", { title: "Brainstorm pricing", status: "open", updatedAt: 2, work: [work("jobB")] }),
+    ];
+    const openWithJobs = async (o: Over = {}) => {
+      await open({ topics: WITH_WORK, ...o, messages: o.messages ?? chat().slice(0, 6) });
+    };
+    const cardJobs = () => qa('[data-testid="background-card"]').map((c) => c.getAttribute("data-job-id"));
+    // `open` resets the store without jobs: put them in after, as the sidebar's job list would
+    const putJobs = async (jobs: Record<string, unknown>) => {
+      await act(async () => useStore.getState().setJobs(Object.values(jobs) as never));
+      await h!.flush();
+    };
+
+    it("with no topic selected every job card of the chat shows, as before", async () => {
+      await openWithJobs();
+      await putJobs(JOBS);
+      expect(cardJobs().sort()).toEqual(["jobA", "jobB", "jobZ"]);
+    });
+
+    it("a selected topic shows only the cards of its own jobs; pressing it again brings them all back", async () => {
+      await openWithJobs();
+      await putJobs(JOBS);
+      await act(async () => chipsEl()[0].click());
+      await h!.flush();
+      expect(cardJobs()).toEqual(["jobA"]);
+      await act(async () => chipsEl()[1].click());
+      await h!.flush();
+      expect(cardJobs()).toEqual(["jobB"]);
+      await act(async () => chipsEl()[1].click());
+      await h!.flush();
+      expect(cardJobs().sort()).toEqual(["jobA", "jobB", "jobZ"]);
+    });
+
+    it("a job that belongs to no topic is hidden while a topic is selected, like a message in no topic", async () => {
+      await openWithJobs();
+      await putJobs({ ses_jobZ: jobFor("jobZ") });
+      expect(cardJobs()).toEqual(["jobZ"]);
+      await act(async () => chipsEl()[0].click());
+      await h!.flush();
+      expect(cardJobs()).toEqual([]);
+    });
+
+    it("a topic's job is recognised by the session it runs in as well as by its id", async () => {
+      await openWithJobs({ topics: [topic("A", { title: "Fix the quote PDF", status: "inProgress", work: [work("ses_jobA", { sessionId: "ses_jobA" })] }), topic("B", { status: "open" })] });
+      await putJobs({ ses_jobA: jobFor("jobA"), ses_jobB: jobFor("jobB") });
+      await act(async () => chipsEl()[0].click());
+      await h!.flush();
+      expect(cardJobs()).toEqual(["jobA"]);
+    });
+
+    it("a chat that is itself the topic keeps all its cards", async () => {
+      await openWithJobs({ memberOver: { sessionTopic: "A", messages: {}, cards: {} } });
+      await putJobs(JOBS);
+      await act(async () => chipsEl()[0].click());
+      await h!.flush();
+      expect(cardJobs().sort()).toEqual(["jobA", "jobB", "jobZ"]);
     });
   });
 
