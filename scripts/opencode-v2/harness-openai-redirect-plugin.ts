@@ -11,6 +11,25 @@ export default Plugin.define({
   async setup(ctx: any) {
     const to = process.env.MANTA_OPENAI_REDIRECT
     if (!to) return
+    // The response hook is handed the FINAL request (this plugin's replacement), not the one an earlier plugin registered its
+    // state under. The companion `aa-harness-restore.ts` (loaded FIRST, so its response hook runs first) puts the original back
+    // from this map when MANTA_OPENAI_REDIRECT_RESTORE=1, so that plugin's response hook finds it.
+    const originals: WeakMap<Request, Request> = ((globalThis as any).__mantaRedirectOriginals ??= new WeakMap())
+    if (process.env.MANTA_OPENAI_REDIRECT_RESTORE === "1") {
+      // A plugin's own resend (manta-claude-max's fallback after a 400) is a plain `fetch` of the original URL, which no http.request
+      // hook sees: re-point it at the recorder too, so it never leaves the machine. OpenCode's own sends do not use this global.
+      const realFetch = globalThis.fetch.bind(globalThis)
+      ;(globalThis as any).fetch = async (input: any, init?: any) => {
+        const req = new Request(input, init)
+        const u = new URL(req.url)
+        if (u.hostname !== "chatgpt.com" && u.hostname !== "api.openai.com") return realFetch(req)
+        const headers = new Headers(req.headers)
+        headers.delete("authorization")
+        headers.delete("content-length")
+        const hasBody = req.method !== "GET" && req.method !== "HEAD"
+        return realFetch(`${to}${u.pathname}${u.search}`, { method: req.method, headers, body: hasBody ? new Uint8Array(await req.arrayBuffer()) : undefined, signal: req.signal })
+      }
+    }
     await ctx.session.hook(
       "http.request",
       async (event: any) => {
@@ -39,12 +58,14 @@ export default Plugin.define({
         const headers = new Headers(req.headers)
         headers.delete("authorization")
         headers.delete("content-length")
-        event.request = new Request(`${to}${u.pathname}${u.search}`, {
+        const redirected = new Request(`${to}${u.pathname}${u.search}`, {
           method: req.method,
           headers,
-          body: req.method === "GET" || req.method === "HEAD" ? undefined : await req.clone().text(),
+          body: req.method === "GET" || req.method === "HEAD" ? undefined : new Uint8Array(await req.clone().arrayBuffer()), // bytes, not text: a compressed body must reach the recorder intact
           signal: req.signal,
         })
+        originals.set(redirected, req)
+        event.request = redirected
       },
       { providerID: "openai" },
     )

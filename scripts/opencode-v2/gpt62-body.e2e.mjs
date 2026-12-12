@@ -2,7 +2,14 @@
 // Sandbox proof for Brief R2 (docs/specs/token-optimisation.md F3): what the pinned OpenCode V2 sends for a
 // GPT-6.2 model, and (with --plugin) what `manta-claude-max` makes of it.
 //
-//   node scripts/opencode-v2/gpt62-body.e2e.mjs [--plugin [--enable gpt-6.2|off]] [--model gpt-6.2-sol] [--out <dir>] [--fixture <file>]
+//   node scripts/opencode-v2/gpt62-body.e2e.mjs [--plugin [--enable gpt-6.2|off] [--reject-developer]] [--model gpt-6.2-sol] [--out <dir>] [--fixture <file>]
+//
+// --reject-developer (needs --plugin; Codex leg only): the recorder answers 400 to any body whose first input item is a developer message, the
+// way an endpoint that stopped accepting the R2 rewrite would. The plugin must resend the original body, the turn must complete, only the
+// FIRST model request may carry the developer message (the plugin then pauses the rewrite), and the pause line must show in OpenCode's log
+// without MANTA_CLAUDE_MAX_DEBUG. OpenCode hands a response hook the FINAL request, which here would be the redirect plugin's replacement,
+// so two extra harness pieces (harness-restore-plugin.ts, loaded first, and a fetch re-point in the redirect plugin for the plugin's own
+// resend) keep the plugin under test in the situation it has in production; both are on only with this flag.
 //
 // Two sandboxes, each a real pinned OpenCode V2 server with a local recording server standing in for OpenAI:
 //   (a) the ChatGPT Codex endpoint: an OAuth credential for `openai` (FAKE tokens). The request goes to
@@ -18,6 +25,7 @@
 
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import zlib from "node:zlib";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -34,6 +42,8 @@ const arg = (name, dflt) => {
   return i < 0 ? dflt : process.argv[i + 1];
 };
 const WITH_PLUGIN = process.argv.includes("--plugin");
+const REJECT_DEVELOPER = process.argv.includes("--reject-developer");
+if (REJECT_DEVELOPER && !WITH_PLUGIN) throw new Error("--reject-developer needs --plugin");
 const ENABLE = arg("enable", null); // the plugin's allow-list override; absent = the plugin's own defaults (Codex: `gpt-6.2`, on; API key: off); `off` = switched off
 const CODEX_ON = ENABLE !== "off"; // Codex path: on by default and with any explicit value other than `off`
 const API_ON = ENABLE !== null && ENABLE !== "off"; // API-key path: only an explicit value turns it on
@@ -65,8 +75,29 @@ const reply = (res) => {
     ]),
   );
 };
+/** What the recorder received, in order (--reject-developer): the first input role and the status it answered. */
+const recorderSeen = [];
+const decodeRequestBody = (buf, encoding) => {
+  const bytes = encoding === "zstd" ? zlib.zstdDecompressSync(buf) : buf;
+  return JSON.parse(Buffer.from(bytes).toString("utf8"));
+};
 const recorder = createServer(async (req, res) => {
-  for await (const _ of req) void _;
+  const chunks = [];
+  for await (const c of req) chunks.push(c);
+  if (!REJECT_DEVELOPER) return reply(res);
+  let body = null;
+  try {
+    body = decodeRequestBody(Buffer.concat(chunks), req.headers["content-encoding"]);
+  } catch (e) {
+    console.log(`[recorder] could not read a request body: ${e.message}`);
+  }
+  const firstRole = body?.input?.[0]?.role ?? null;
+  const rejected = firstRole === "developer";
+  recorderSeen.push({ firstRole, tools: Array.isArray(body?.tools) ? body.tools.length : 0, instructionsChars: typeof body?.instructions === "string" ? body.instructions.length : 0, status: rejected ? 400 : 200 });
+  if (rejected) {
+    res.writeHead(400, { "content-type": "application/json" });
+    return res.end(JSON.stringify({ detail: "Instructions are not valid" }));
+  }
   reply(res);
 });
 await new Promise((r) => recorder.listen(0, "127.0.0.1", r));
@@ -92,6 +123,7 @@ async function run(label, { oauth, model, defaultUrl = false }) {
       ? { provider: { openai: { models: { [model]: {} } } }, agent: {} } // the real api.openai.com URL (an env key): the redirect plugin re-points it at the recorder
       : { provider: { openai: { models: { [model]: {} }, options: { baseURL: `${recorderUrl}/v1`, apiKey: "sk-fake-sandbox-key" } } }, agent: {} };
   const plugins = [
+    ...(REJECT_DEVELOPER ? [{ src: join(HERE, "harness-restore-plugin.ts"), name: "aa-harness-restore.ts" }] : []),
     ...(WITH_PLUGIN ? [{ src: CLAUDE_MAX, name: "manta-claude-max" }] : []),
     { src: join(HERE, "harness-capture-plugin.ts"), name: "zz-harness-capture.ts" },
     { src: join(HERE, "harness-openai-redirect-plugin.ts"), name: "zzz-harness-openai-redirect.ts" },
@@ -109,6 +141,7 @@ async function run(label, { oauth, model, defaultUrl = false }) {
       no_proxy: "127.0.0.1,localhost",
       ...(defaultUrl ? { OPENAI_API_KEY: "sk-fake-sandbox-key" } : {}),
       MANTA_OPENAI_REDIRECT: recorderUrl,
+      ...(REJECT_DEVELOPER ? { MANTA_OPENAI_REDIRECT_RESTORE: "1" } : {}),
       MANTA_RAW_FILE: join(dir, "raw.jsonl"),
       ...(WITH_PLUGIN && ENABLE ? { MANTA_OPENAI_SYSTEM_AS_DEVELOPER: ENABLE } : {}),
       ...(fake ? { MANTA_SERVER_URL: fake.url, MANTA_BOX_TOKEN: TOKEN } : {}),
@@ -155,7 +188,8 @@ async function run(label, { oauth, model, defaultUrl = false }) {
     const rawLines = (await readFile(join(dir, "raw.jsonl"), "utf8").catch(() => "")).split("\n").filter(Boolean).map((l) => JSON.parse(l));
     const reqs = lines.filter((l) => l.t === "request").map((l, i) => ({ ...l, body: l.body ?? rawLines[i]?.decoded ?? null, wire: rawLines[i] ? { contentEncoding: rawLines[i].contentEncoding, headers: rawLines[i].headers, decodeVia: rawLines[i].decodeVia, canCompress: rawLines[i].canCompress, runtime: rawLines[i].runtime } : undefined }));
     captured[label] = reqs;
-    return { requests: reqs, responses: lines.filter((l) => l.t === "response") };
+    const serveLog = await readFile(sb.logPath, "utf8").catch(() => "");
+    return { requests: reqs, responses: lines.filter((l) => l.t === "response"), serveLog };
   } finally {
     await sb.stop();
     await rm(dir, { recursive: true, force: true });
@@ -178,10 +212,22 @@ export function shape(b) {
 
 try {
   for (const [label, oauth, defaultUrl] of [["codex", true, false], ["apikey", false, false], ["apikey-default-url", false, true]]) {
-    const { requests, responses } = await run(label, { oauth, defaultUrl, model: oauth ? CODEX_MODEL : MODEL }).catch((e) => {
+    if (REJECT_DEVELOPER && label !== "codex") continue;
+    const { requests, responses, serveLog = "" } = await run(label, { oauth, defaultUrl, model: oauth ? CODEX_MODEL : MODEL }).catch((e) => {
       check(`${label}: sandbox ran`, false, e.message);
       return { requests: [], responses: [] };
     });
+    if (REJECT_DEVELOPER) {
+      console.log(`[codex] recorder saw: ${JSON.stringify(recorderSeen)}`);
+      if (!recorderSeen.length) console.log(`[codex] the recorder saw nothing; OpenCode's log tail:\n${serveLog.split("\n").slice(-25).join("\n")}`);
+      const model = recorderSeen.filter((r) => r.tools > 0);
+      check("reject: the first model request reached the endpoint rewritten (developer message) and was refused with 400", model[0]?.firstRole === "developer" && model[0]?.status === 400, JSON.stringify(model));
+      check("reject: the very next request is the original body (user first, system text in `instructions`) and was accepted", model[1]?.firstRole === "user" && model[1].instructionsChars > 5_000 && model[1].status === 200, JSON.stringify(model));
+      check("reject: after that the rewrite is paused: no further developer message, however many model requests follow", model.filter((r) => r.firstRole === "developer").length === 1 && model.length >= 3, JSON.stringify(model));
+      check("reject: OpenCode only ever saw 200s (the turns completed)", responses.length >= 2 && responses.every((r) => r.status === 200), responses.map((r) => r.status).join(","));
+      check("reject: the fallback and the pause are logged without MANTA_CLAUDE_MAX_DEBUG", /\[manta-claude-max\] system_as_developer_fallback .*"via":"live".*"status":400,"fallbackStatus":200/.test(serveLog) && /\[manta-claude-max\] system_as_developer_paused \{"until":"/.test(serveLog), serveLog.split("\n").filter((l) => l.includes("manta-claude-max")).join("\n"));
+      continue;
+    }
     check(`${label}: OpenCode sent at least one request`, requests.length >= 1, `${requests.length}`);
     for (const [i, r] of requests.entries()) console.log(`[${label}] request ${i + 1}: ${r.url.replace(recorderUrl, "<recorder>")} ${JSON.stringify(shape(r.body))}`);
     if (requests[0]?.wire) console.log(`[${label}] wire: ${JSON.stringify(requests[0].wire)}`);

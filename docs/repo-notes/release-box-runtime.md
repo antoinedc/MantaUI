@@ -95,6 +95,18 @@ requests to `api.openai.com/v1/responses` lose the field. Other hosts (a proxy `
   Rules look like `gpt-6.2` (that version and every later `gpt-N.M`).
   **Env override `MANTA_OPENAI_SYSTEM_AS_DEVELOPER` in opencode's environment:** a comma-separated rule list replaces the default; **`off` or an empty value turns the rewrite off**
   (nothing is rewritten, no request is decoded for it). The env value applies to BOTH paths.
+- **Automatic fallback when the endpoint refuses the rewrite (tracker #35).** The Codex endpoint is undocumented, so a rewritten request that
+  comes back **400 or 422** is resent ONCE with the exact bytes OpenCode built (still compressed, `Base.original` in `lib/exchange.ts`), on every
+  path: a seat request as the first step of the recovery ladder (a later 429 retry or seat switch then sends the original too), a live-login
+  or API-key request through a separate `fallbacks` map so those paths gain no seat ladder. The status alone decides (no error text is read); an
+  aborted request or any other status is not resent; if the original is refused too, its answer is what OpenCode gets and nothing is paused.
+  When the original answers 2xx the plugin **stops rewriting for one hour** (`DEVELOPER_PAUSE_MS`, memory only: a restart starts with the
+  rewrite on), then tries again; a second refusal pauses it again. No setting, no restart; `MANTA_OPENAI_SYSTEM_AS_DEVELOPER=off` stays the
+  permanent off. **Where to look:** opencode's journal, printed without `MANTA_CLAUDE_MAX_DEBUG`:
+  `journalctl --user -u opencode-serve | grep system_as_developer_` (`system_as_developer_fallback` per resend with `via` seat/live/api,
+  `status` and `fallbackStatus`; `system_as_developer_paused` once with `until`). A fallback line means the endpoint is refusing the rewrite:
+  read its `status`, then decide whether to set the env switch to `off` for good. Not covered: a failure reported inside a 200 stream
+  (`response.failed`). Proof: `scripts/opencode-v2/gpt62-developer-system.test.mjs` and `gpt62-body.e2e.mjs --plugin --reject-developer`.
 - **The OpenAI API-key path (`api.openai.com/v1/responses`) is OFF by default** (`DEFAULT_SYSTEM_AS_DEVELOPER_API = []`, passed as the defaults of
   `systemAsDeveloperRules` in `systemAsDeveloperForApiKey`), so with no env set those requests are not even read; only an explicit
   `MANTA_OPENAI_SYSTEM_AS_DEVELOPER` turns it on. It was never probed live: the 2026-12-12 probe hit the Codex endpoint, and this path also drops
