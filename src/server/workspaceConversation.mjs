@@ -9,6 +9,8 @@
 //     when it has a thread; otherwise the project whose project-chat window sits in this workspace (the window is the stronger fact: it holds even when
 //     the folder lookup finds nothing, e.g. airtranscript's chat in the `Capo` workspace);
 //   - any other workspace (no project, or a project with no thread yet) → its newest chat (`kind: "workspace"`);
+//   - the dot also carries the chats of the workspace that the one-row rule leaves without a row: one of them asking is "waiting", one running is "running"
+//     (an ask nobody can see would stall an agent silently). It uses the statuses the pass already has; nothing more is read;
 //   - a fact that is not loaded yet → no conversation (the client then draws the workspace as it always did). A session is never guessed.
 
 /** The tmux session that holds Manta's own conversations (same name as `AGENTS_TMUX_SESSION` in agents.mjs; a test pins them together). */
@@ -38,6 +40,16 @@ function windowHolding(windows, ids) {
   return best;
 }
 
+/** The strongest dot among the chats of the workspace that are not the conversation shown (`shown` = every session id of it). Needs the chat roles to be known. */
+function hiddenChatsDot(i, shown, rowDot) {
+  if (i.chatsReady !== true) return "idle";
+  let dot = "idle";
+  for (const c of i.chats ?? []) {
+    if (c && typeof c.sessionId === "string" && c.sessionId && !shown.has(c.sessionId)) dot = strongestDot(dot, rowDot(c.sessionId));
+  }
+  return dot;
+}
+
 const sessionsOfThread = (t) => new Set([t.liveSessionId, ...(Array.isArray(t.lineage) ? t.lineage : [])].filter((x) => typeof x === "string" && x));
 
 /**
@@ -60,7 +72,7 @@ export function decideWorkspaceConversation(i) {
     const m = i.manta;
     if (!m || typeof m.sessionId !== "string" || !m.sessionId) return null;
     const ids = new Set([m.sessionId, ...(Array.isArray(m.lineage) ? m.lineage : [])]);
-    return { sessionId: m.sessionId, windowIndex: windowHolding(i.windows, ids), kind: "manta", dot: rowDot(m.sessionId) };
+    return { sessionId: m.sessionId, windowIndex: windowHolding(i.windows, ids), kind: "manta", dot: strongestDot(rowDot(m.sessionId), hiddenChatsDot(i, ids, rowDot)) };
   }
   if (!Array.isArray(i.threads) || i.folderProject === undefined) return null;
 
@@ -77,7 +89,7 @@ export function decideWorkspaceConversation(i) {
       }
     }
   }
-  if (thread) return { sessionId: thread.liveSessionId, windowIndex, kind: "project", dot: strongestDot(rowDot(thread.liveSessionId), threadDot(thread)) };
+  if (thread) return { sessionId: thread.liveSessionId, windowIndex, kind: "project", dot: strongestDot(rowDot(thread.liveSessionId), threadDot(thread), hiddenChatsDot(i, sessionsOfThread(thread), rowDot)) };
 
   // a workspace with no project chat: its newest chat. Needs the facts a chat row's role is decided from.
   if (i.chatsReady !== true) return null;
@@ -91,5 +103,5 @@ export function decideWorkspaceConversation(i) {
       (a.sessionId < b.sessionId ? -1 : 1),
   );
   const pick = chats[0];
-  return { sessionId: pick.sessionId, windowIndex: pick.windowIndex ?? null, kind: "workspace", dot: rowDot(pick.sessionId) };
+  return { sessionId: pick.sessionId, windowIndex: pick.windowIndex ?? null, kind: "workspace", dot: strongestDot(rowDot(pick.sessionId), hiddenChatsDot(i, new Set([pick.sessionId]), rowDot)) };
 }

@@ -1394,8 +1394,14 @@ export function createSessionStatus(d) {
     });
   }
 
-  /** The workspace folder the registry project of a workspace is looked up from: its first window's folder. `null` = it has none. */
-  const workspaceFolder = (p) => (typeof p.defaultCwd === "string" && p.defaultCwd && p.defaultCwd !== "~" ? p.defaultCwd : null);
+  /**
+   * The workspace folder the registry project of a workspace is looked up from: the directory the workspace started in (tmux's session path, which
+   * a `cd` in a terminal window cannot change); when none is recorded, the first window's live folder. `null` = it has none.
+   */
+  const workspaceFolder = (p) => {
+    for (const f of [p.startPath, p.defaultCwd]) if (typeof f === "string" && f && f !== "~") return f;
+    return null;
+  };
 
   /**
    * The workspace's one conversation (contract C1) for every workspace the facts allow, in place of nothing: a workspace whose facts are not loaded

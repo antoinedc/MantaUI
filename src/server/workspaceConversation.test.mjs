@@ -132,3 +132,24 @@ test("strongestDot / threadDot", () => {
   assert.equal(threadDot(null), "idle");
   assert.equal(threadDot({ waiting: false, inProgress: true }), "running");
 });
+
+test("dot: a chat of the workspace that has no row (hidden by the one-row rule) that asks makes the dot waiting; one that runs makes it running", () => {
+  const dots = { ask: "waiting", busy: "running" };
+  const rowDot = (sid) => dots[sid] ?? "idle";
+  const chat = (sessionId, windowIndex) => ({ sessionId, windowIndex });
+  const base = { windows: [win(0, "chat"), win(1, "ask")], threads: [thread("p", "chat")], folderProject: "p", chatsReady: true, rowDot };
+  assert.equal(decide({ ...base, chats: [chat("chat", 0), chat("ask", 1)] }).dot, "waiting", "project chat: a sibling asks");
+  assert.equal(decide({ ...base, chats: [chat("chat", 0), chat("busy", 1)] }).dot, "running", "a sibling runs");
+  assert.equal(decide({ ...base, chats: [chat("chat", 0), chat("quiet", 1)] }).dot, "idle", "a quiet sibling adds nothing");
+  assert.equal(decide({ ...base, chats: [chat("chat", 0), chat("busy", 1), chat("ask", 2)] }).dot, "waiting", "waiting beats running");
+  // an earlier part of the shown chat's own handoff chain is the same conversation, not a hidden sibling
+  const t = thread("p", "live", { lineage: ["old", "live"] });
+  assert.equal(decide({ ...base, windows: [win(0, "old")], threads: [t], chats: [chat("old", 0)], rowDot: (s) => (s === "old" ? "waiting" : "idle") }).dot, "idle");
+  // workspace conversation (no project chat): the other chats are hidden, the picked one is the row
+  const ws = { windows: [], threads: [], folderProject: null, chatsReady: true, rowDot };
+  assert.equal(decide({ ...ws, chats: [{ sessionId: "chat", windowIndex: 3, live: true }, chat("ask", 1)] }).dot, "waiting");
+  // Manta's workspace: the other conversations of that workspace are hidden too
+  assert.equal(decide({ isManta: true, windows: [], manta: { sessionId: "m", lineage: [] }, chatsReady: true, chats: [chat("m", 0), chat("ask", 1)], rowDot }).dot, "waiting");
+  // role facts not loaded: the chat list may still contain sessions that are not chats; they add nothing yet
+  assert.equal(decide({ ...base, chatsReady: false, chats: [chat("chat", 0), chat("ask", 1)] }).dot, "idle");
+});

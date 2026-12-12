@@ -2119,3 +2119,43 @@ test("conversation: a workspace for a folder with no project or a container, and
   }
   assert.equal("conversation" in failing.annotate()[0], false, "not looked up → the old drawing, never a guess");
 });
+
+test("conversation: the dot also reflects a sibling chat of the workspace that has no row (hidden by the one-row rule)", async () => {
+  const h = convHarness({
+    projects: [pj("p", [w(0, "chat"), w(1, "sib")]), pj("q", [w(0, "other")])],
+    sessions: { chat: { directory: "/work/p" }, sib: { directory: "/work/p" }, other: { directory: "/work/q" } },
+    threads: [thread("proj", "chat")],
+    folders: { "/work/p": "proj" },
+  });
+  await h.boot();
+  const dot = (name) => conversations(h.annotate())[name].dot;
+  assert.equal(dot("p"), "idle");
+  h.st.observe({ kind: "stream", sub: "running", sessionId: "sib", payload: { running: true, since: 1 } });
+  assert.equal(dot("p"), "running", "a hidden sibling is running");
+  h.st.observe({ kind: "stream", sub: "attention", sessionId: "sib", payload: { kind: "permission" } });
+  assert.equal(dot("p"), "waiting", "a hidden sibling waits on an ask");
+  assert.equal(dot("q"), "idle", "another workspace is not affected");
+  assert.equal(conversations(h.annotate()).p.sessionId, "chat", "the row is still the project chat");
+});
+
+test("conversation: the workspace's folder is the directory the workspace started in, not the first window's live directory (a terminal cd)", async () => {
+  const projects = [{ ...pj("p", [w(0, "nchat", { paneCurrentPath: "/work/neighbour" }), w(1, "chat")], "/work/neighbour"), startPath: "/work/p" }];
+  const h = convHarness({
+    projects,
+    sessions: { nchat: { directory: "/work/neighbour" }, chat: { directory: "/work/p" } },
+    threads: [thread("neighbour", "nchat"), thread("proj", "chat")],
+    folders: { "/work/p": "proj", "/work/neighbour": "neighbour" },
+  });
+  await h.boot();
+  assert.equal(conversations(h.annotate()).p.sessionId, "chat");
+  assert.deepEqual(h.loads.folder, ["/work/p"], "only the start directory is looked up");
+  // a workspace with no start directory recorded keeps the old rule (the first window's directory)
+  const old = convHarness({
+    projects: [pj("p", [w(0, "nchat"), w(1, "chat")], "/work/neighbour")],
+    sessions: { nchat: { directory: "/work/neighbour" }, chat: { directory: "/work/p" } },
+    threads: [thread("neighbour", "nchat"), thread("proj", "chat")],
+    folders: { "/work/p": "proj", "/work/neighbour": "neighbour" },
+  });
+  await old.boot();
+  assert.equal(conversations(old.annotate()).p.sessionId, "nchat");
+});
