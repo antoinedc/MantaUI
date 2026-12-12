@@ -2,12 +2,14 @@
 // Sandbox proof for Brief R2 (docs/specs/token-optimisation.md F3): what the pinned OpenCode V2 sends for a
 // GPT-6.2 model, and (with --plugin) what `manta-claude-max` makes of it.
 //
-//   node scripts/opencode-v2/gpt62-body.e2e.mjs [--plugin [--enable gpt-6.2]] [--model gpt-6.2-sol] [--out <dir>] [--fixture <file>]
+//   node scripts/opencode-v2/gpt62-body.e2e.mjs [--plugin [--enable gpt-6.2|off]] [--model gpt-6.2-sol] [--out <dir>] [--fixture <file>]
 //
 // Two sandboxes, each a real pinned OpenCode V2 server with a local recording server standing in for OpenAI:
 //   (a) the ChatGPT Codex endpoint: an OAuth credential for `openai` (FAKE tokens). The request goes to
 //       https://chatgpt.com/backend-api/codex/responses, which a harness plugin re-points at the recorder;
 //   (b) an API-key OpenAI provider: `provider.openai.options.baseURL` = the recorder.
+// Defaults with --plugin and no --enable: the Codex leg is rewritten (gpt-6.2+), the API-key legs are NOT (that path is off until an explicit
+// --enable; see docs/repo-notes/release-box-runtime.md).
 // The capture plugin (zz-harness-capture) sees the FINAL request each plugin produced. With --plugin the real
 // `manta-claude-max` is loaded too (a fake manta-server answers its seat lookups: no seat → the live login).
 //
@@ -32,10 +34,13 @@ const arg = (name, dflt) => {
   return i < 0 ? dflt : process.argv[i + 1];
 };
 const WITH_PLUGIN = process.argv.includes("--plugin");
-const ENABLE = arg("enable", null); // the plugin's allow-list (its default is empty)
+const ENABLE = arg("enable", null); // the plugin's allow-list override; absent = the plugin's own defaults (Codex: `gpt-6.2`, on; API key: off); `off` = switched off
+const CODEX_ON = ENABLE !== "off"; // Codex path: on by default and with any explicit value other than `off`
+const API_ON = ENABLE !== null && ENABLE !== "off"; // API-key path: only an explicit value turns it on
+const at62 = (m) => { const v = /^gpt-(\d+)(?:\.(\d+))?(?=$|-)/.exec(m); return !!v && (Number(v[1]) > 6 || (Number(v[1]) === 6 && Number(v[2] ?? 0) >= 2)); };
 const MODEL = arg("model", "gpt-6.2-sol");
-// The sandbox's ChatGPT login lists no 6.2 model (that list comes from chatgpt.com, which a sandbox never reaches), so the Codex run uses this one.
-const CODEX_MODEL = arg("codex-model", "gpt-6.1-sol");
+// The model id the Codex run asks for; it needs to be a 6.2+ id for the default-on check to run (pass an older one to see the nothing-moves branch).
+const CODEX_MODEL = arg("codex-model", "gpt-6.2-sol");
 const OUT = arg("out", null);
 const FIXTURE = arg("fixture", null);
 const TOKEN = "ab12".repeat(8);
@@ -183,15 +188,17 @@ try {
     if (WITH_PLUGIN) {
       const primary = requests.filter((r) => r.body?.tools?.length);
       const moved = (r) => r.body.input?.[0]?.role === "developer" && (r.body.input[0].content?.[0]?.text ?? "").length > 5_000;
-      if (ENABLE && label === "apikey") {
+      const labelModel = oauth ? CODEX_MODEL : MODEL;
+      const listOn = oauth ? CODEX_ON : API_ON;
+      if (label === "apikey" && listOn) {
         // a custom baseURL (a proxy, not api.openai.com): out of scope on purpose
         check(`${label}: a custom host is left alone even with the allow-list on`, primary.length >= 1 && primary.every((r) => r.body.input?.[0]?.role === "user" && r.body.instructions?.length > 5_000));
-      } else if (ENABLE) {
+      } else if (listOn && at62(labelModel)) {
         check(`${label}: with the allow-list on, every model request carries the system text as the first developer message`, primary.length >= 1 && primary.every(moved), primary.map((r) => JSON.stringify(shape(r.body))).join("\n"));
         check(`${label}: the turn still completed (the provider answered 200)`, responses.length >= 1 && responses.every((r) => r.status === 200), responses.map((r) => r.status).join(","));
         if (primary.length > 1) check(`${label}: the developer message is byte-identical across the session's requests`, new Set(primary.map((r) => JSON.stringify(r.body.input[0]))).size === 1);
       } else {
-        check(`${label}: with the default (empty) allow-list nothing moves`, primary.length >= 1 && primary.every((r) => r.body.input?.[0]?.role === "user" && r.body.instructions?.length > 5_000));
+        check(`${label}: with the allow-list off for this path (the API-key default), or a model below 6.2, nothing moves`, primary.length >= 1 && primary.every((r) => r.body.input?.[0]?.role === "user" && r.body.instructions?.length > 5_000));
       }
     }
     console.log(`[${label}] response statuses: ${responses.map((r) => r.status).join(",")}`);

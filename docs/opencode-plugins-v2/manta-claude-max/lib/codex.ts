@@ -51,14 +51,24 @@ export function codexHeaders(headers: Headers, seat: { accessToken: string; acco
 export const SYSTEM_AS_DEVELOPER_ENV = "MANTA_OPENAI_SYSTEM_AS_DEVELOPER";
 
 /**
- * Models whose requests are rewritten when the env override is absent. EMPTY ON PURPOSE: whether the
- * ChatGPT Codex endpoint accepts a short `instructions` next to a developer message has not been proven
- * on a live login yet (see scripts/opencode-v2/live-codex-instructions.probe.mjs). Once it has, the
- * entry is `"gpt-6.2"`. Each rule is a MINIMUM version: `gpt-6.2` means gpt-6.2 and every later gpt-N.M.
+ * Models whose requests are rewritten when the env override is absent. ON by default since the live probe of
+ * 2026-12-12 (scripts/opencode-v2/live-codex-instructions.probe.mjs, box ChatGPT login, gpt-6.2-sol): the Codex
+ * endpoint accepts the short `instructions` stub next to the developer message (HTTP 200) and caches the
+ * developer-message prefix. Each rule is a MINIMUM version: `gpt-6.2` means gpt-6.2 and every later gpt-N.M.
+ * Turn it off with `MANTA_OPENAI_SYSTEM_AS_DEVELOPER=off` (or an empty value) in opencode's environment.
  */
-export const DEFAULT_SYSTEM_AS_DEVELOPER: readonly string[] = [];
+export const DEFAULT_SYSTEM_AS_DEVELOPER: readonly string[] = ["gpt-6.2"];
 
-/** What stays in `instructions` for the Codex endpoint, which expects the field. Unverified live: see above. */
+/**
+ * The same default for the OpenAI API-key path (api.openai.com/v1/responses): EMPTY, so with no env set those requests are not even
+ * read. That endpoint was never probed live (it drops `instructions` entirely, and the one-shot sessions would pay a 1.25x cache write
+ * on the system text), so it stays off until a funded key shows two requests in one session with the developer message and no
+ * `instructions` returning 200, the second with `cached_tokens > 0`, and the one-shot cost is decided (docs/repo-notes/release-box-runtime.md).
+ * An explicit `MANTA_OPENAI_SYSTEM_AS_DEVELOPER` still applies to both paths.
+ */
+export const DEFAULT_SYSTEM_AS_DEVELOPER_API: readonly string[] = [];
+
+/** What stays in `instructions` for the Codex endpoint, which expects the field. Proven live 2026-12-12: see above. */
 export const CODEX_INSTRUCTIONS_STUB = "Follow the developer message.";
 
 const MODEL_VERSION = /^gpt-(\d+)(?:\.(\d+))?(?=$|-)/;
@@ -69,10 +79,13 @@ export function gptVersion(model: string): [number, number] | null {
   return m ? [Number(m[1]), Number(m[2] ?? 0)] : null;
 }
 
-/** The active rules: the env override (`off` / empty = none) or the built-in default. */
-export function systemAsDeveloperRules(env: Record<string, string | undefined>): string[] {
+/** The active rules: the env override (`off` / empty = none) or `defaults` (the Codex default unless a path passes its own). */
+export function systemAsDeveloperRules(
+  env: Record<string, string | undefined>,
+  defaults: readonly string[] = DEFAULT_SYSTEM_AS_DEVELOPER,
+): string[] {
   const raw = env[SYSTEM_AS_DEVELOPER_ENV];
-  if (raw === undefined) return [...DEFAULT_SYSTEM_AS_DEVELOPER];
+  if (raw === undefined) return [...defaults];
   return raw
     .split(",")
     .map((r) => r.trim().toLowerCase().replace(/[*+]+$/, "")) // `gpt-6.2*` / `gpt-6.2+` read as `gpt-6.2`

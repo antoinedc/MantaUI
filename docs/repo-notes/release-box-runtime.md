@@ -80,7 +80,7 @@ If a model starts failing this way again, check what the box actually claims
 anything else — and note the number in the error is the plugin's claim, never
 the CLI's real version.
 
-### GPT-6.2+ system prompt as a developer message (Brief R2) — built, OFF until a live check
+### GPT-6.2+ system prompt as a developer message (Brief R2) — ON by default for `gpt-6.2`+ on the ChatGPT-login (Codex) path only (live-checked 2026-12-12)
 
 OpenAI bills top-level `instructions` at the uncached rate on every request from GPT-6.2 on (prompt-caching guide), and OpenCode 2.0.30 puts
 the WHOLE system prompt there (recorded in `scripts/opencode-v2/fixtures/gpt62-bodies.json`). `manta-claude-max` can move that text, verbatim,
@@ -88,19 +88,32 @@ into a leading `developer` message of `input` (`rewriteResponsesBody` in `lib/co
 requests (`chatgpt.com/backend-api/codex/`, any identity: seat or live login) keep a short `instructions` (`CODEX_INSTRUCTIONS_STUB`); API-key
 requests to `api.openai.com/v1/responses` lose the field. Other hosts (a proxy `baseURL`), other models and Anthropic requests are never touched.
 
-- **Only models at or above a minimum version, and the list is EMPTY by default** (`DEFAULT_SYSTEM_AS_DEVELOPER`): with it empty an API-key request is
-  not even read, and a Codex request is only read as bytes: the plugin decodes its body to text only when the list is non-empty OR the R3
-  fingerprint log is wired (`deps.fingerprint`, always so in production, because the log needs the text), and then sends the original bytes
-  untouched. A seat request's model id therefore comes from the body when decoded, from OpenCode's event otherwise (same value in normal use).
-  Rules look like `gpt-6.2` (that version and every later `gpt-N.M`); an id it can't parse is untouched.
-  `MANTA_OPENAI_SYSTEM_AS_DEVELOPER=gpt-6.2` in opencode's environment switches it on for a test box. **Flip the default to `["gpt-6.2"]` only after
-  `scripts/opencode-v2/live-codex-instructions.probe.mjs` shows the Codex endpoint answering 200 to the `stub` body** (it needs a person's go-ahead:
-  it signs three small requests with the box's own ChatGPT login) and `CODEX_INSTRUCTIONS_STUB` is the smallest value it accepts.
+- **Only models at or above a minimum version; the Codex default list is `["gpt-6.2"]`** (`DEFAULT_SYSTEM_AS_DEVELOPER`, on since 2026-12-12). A model below it
+  (gpt-6.1, gpt-5.x, anything unparseable) is never rewritten, and its API-key request is not even read; a Codex request is read as bytes only, and the
+  plugin sends the original bytes untouched when it does not rewrite. The plugin decodes a Codex body to text when the list is non-empty OR the R3
+  fingerprint log is wired (`deps.fingerprint`, always so in production). A seat request's model id therefore comes from the body when decoded, from OpenCode's event otherwise (same value in normal use).
+  Rules look like `gpt-6.2` (that version and every later `gpt-N.M`).
+  **Env override `MANTA_OPENAI_SYSTEM_AS_DEVELOPER` in opencode's environment:** a comma-separated rule list replaces the default; **`off` or an empty value turns the rewrite off**
+  (nothing is rewritten, no request is decoded for it). The env value applies to BOTH paths.
+- **The OpenAI API-key path (`api.openai.com/v1/responses`) is OFF by default** (`DEFAULT_SYSTEM_AS_DEVELOPER_API = []`, passed as the defaults of
+  `systemAsDeveloperRules` in `systemAsDeveloperForApiKey`), so with no env set those requests are not even read; only an explicit
+  `MANTA_OPENAI_SYSTEM_AS_DEVELOPER` turns it on. It was never probed live: the 2026-12-12 probe hit the Codex endpoint, and this path also drops
+  `instructions` entirely, which was never sent anywhere. **To make it default-on, on a funded API key:** in ONE session send two requests with the
+  system prompt as the first developer message and no `instructions`; both must return 200 and the second must report `cached_tokens > 0`. And decide
+  the one-shot cost: per OpenAI's prompt-caching guide a cache write is billed at 1.25x on GPT-5.6+, so a hidden one-shot session (title, summary,
+  label: one request) pays 25% more on the system text and never reads it back; either skip sessions with no tools or accept the measured number.
+- **Live probe, 2026-12-12** (`scripts/opencode-v2/live-codex-instructions.probe.mjs --use-live-login`, box ChatGPT login, `gpt-6.2-sol`, Codex endpoint, run twice, each run one new session):
+  `control` (system prompt in `instructions`): HTTP 200, input 2184, cached 0 on both runs (the control was the first request of each session, so its 0 is expected; that `instructions` are not cached is OpenAI's prompt-caching guide for the public API, not something this probe shows). `stub` (`instructions` = `CODEX_INSTRUCTIONS_STUB`
+  + the system prompt as the first developer message): HTTP 200, input 2193, cached 0 (first request of a session). `none` (no `instructions`, developer message) sent right after `stub`
+  in the same session: HTTP 200, input 2184, cached 1920 — the developer-message prefix is cached. So Codex accepts the current stub and the moved prompt caches; that is why the default is on.
+  Codex seat 2 cannot use any 6.x model on its ChatGPT account, so only the seat-1 / live login was probed. Limits of the probe: the bodies had no `tools`,
+  `reasoning` or `prompt_cache_key` (real OpenCode bodies do); `stub` followed by `stub` (the production pattern) was not sent, only `stub` then `none`; one
+  account, one model id (`gpt-6.2-sol`), one day.
 - **Codex bodies are zstd-compressed by OpenCode** (`content-encoding: zstd`, OpenCode 2.0.30 sets it for the ChatGPT login); the plugin decodes and
   re-encodes with `node:zlib` (present in the Bun runtime, proven by `gpt62-body.e2e.mjs`) and sends the original bytes untouched when it does
   not rewrite. Before this the seat path re-sent that body as TEXT, which corrupts a compressed body (shown by a unit test with the old behaviour; not observed on a live seat).
 - Proof: `scripts/opencode-v2/gpt62-developer-system.test.mjs` (unit, recorded bodies) and `node scripts/opencode-v2/gpt62-body.e2e.mjs --plugin
-  [--enable gpt-6.2] --codex-model gpt-6.2-sol` (real pinned binary, local recording server; re-record the fixture with `--fixture`). Re-run the e2e on every OpenCode pin bump.
+  [--enable gpt-6.2|off] --codex-model gpt-6.2-sol` (real pinned binary, local recording server; re-record the fixture with `--fixture`). Re-run the e2e on every OpenCode pin bump.
 
 ### Out-of-memory heap snapshot (2026-11-30) — automatic, every box, only when the disk has room
 
