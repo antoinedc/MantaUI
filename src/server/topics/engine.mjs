@@ -98,7 +98,9 @@ export function createTopicsLive(d) {
   const links = createLinks({ core, d });
   const outcome = createOutcome({ core, d, links });
   const floor = createFloor({ core, d });
-  const apply = createApply({ core, d: { ...d, store: d.store } });
+  /** What each project chat's topics are doing, as the live check (`checkLive`) last read it: thread key → { waiting, inProgress }. The sidebar's dot reads it. */
+  const threadStatus = new Map();
+  const apply = createApply({ core, d: { ...d, store: d.store, threadStatus: (key) => threadStatus.get(key) ?? null } });
   const lead = createLead({ core, d, outcome });
 
   // ---------- reading ----------
@@ -291,6 +293,7 @@ export function createTopicsLive(d) {
       const keys = [];
       for (const t of live.threads()) {
         const { list: l } = await core.summaries(t);
+        threadStatus.set(t.key, { waiting: l.some((s) => s.status === "waiting"), inProgress: l.some((s) => s.status === "inProgress") });
         parts.push(`${t.key}:${l.map((s) => `${s.id}=${s.status}${s.work.map((w) => w.state[0]).join("")}`).join(",")}`);
         keys.push(t.key);
       }
@@ -402,6 +405,11 @@ export function createTopicsLive(d) {
     // the box's own use
     onConversationReplaced, noteLiveChange, sweep, stop,
     roleFacts: () => apply.roleFacts(),
+    /** `roleFacts()` once every project chat has a status: the first read runs the live check (the same pass the sweep runs), later reads are in memory. */
+    roleFactsNow: async () => {
+      if (live.threads().some((t) => !threadStatus.has(t.key))) await checkLive();
+      return apply.roleFacts();
+    },
     applyLatest: () => apply.applyLatest(),
     /** A verified copy of the store, made before a re-sort writes anything (resort.mjs). */
     backup: (a) => apply.resort.backup(a),

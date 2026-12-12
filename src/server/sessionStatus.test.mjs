@@ -1941,3 +1941,181 @@ test("tree: the tracker's work hangs under the project's led chat even when its 
   assert.equal(show(h.tree("q")), "w1");
   assert.equal(h.st.placementOf("J1").project, "p");
 });
+
+// ---- the workspace's one conversation (live feedback, phase 3; contract C1) ----
+
+const thread = (project, liveSessionId, extra = {}) => ({ project, key: liveSessionId, liveSessionId, lineage: [liveSessionId], waiting: false, inProgress: false, ...extra });
+const topicFacts = (threads, over = {}) => ({ topicSources: new Set(), projectChats: new Set(threads.map((t) => t.liveSessionId)), threads, ...over });
+/** The conversation each workspace was sent with, by name. */
+const conversations = (list) => Object.fromEntries(list.map((p) => [p.tmuxSession, p.conversation]));
+/** A harness with every fact the conversation decision reads, counting each loader. */
+function convHarness({ projects, sessions, threads = [], manta = { sessionId: null, lineage: [] }, folders = {}, deps = {}, ...rest }) {
+  const loads = { topics: 0, manta: 0, folder: [] };
+  const h = treeHarness({
+    projects,
+    sessions,
+    ...rest,
+    deps: {
+      loadTopicRoles: async () => (loads.topics++, topicFacts(threads)),
+      loadMantaConversation: async () => (loads.manta++, manta),
+      projectOfFolder: async (f) => (loads.folder.push(f), folders[f] ?? null),
+      ...deps,
+    },
+  });
+  h.loads = loads;
+  return h;
+}
+
+test("conversation: every workspace the facts allow carries its one conversation, in the cold pass and after hydration", async () => {
+  const projects = [pj("p", [w(0, "other"), w(1, "chat")]), pj("manta-agents", [w(0, "mantaChat")], "/home/x/.manta/agents/manta/home"), pj("plain", [w(0, "b"), w(1, "a")])];
+  const sessions = {
+    other: { directory: "/work/p" },
+    chat: { directory: "/work/p" },
+    mantaChat: { directory: "/home/x/.manta/agents/manta/home" },
+    a: { directory: "/work/plain", time: { updated: 10 } },
+    b: { directory: "/work/plain", time: { updated: 50 } },
+  };
+  const h = convHarness({ projects, sessions, threads: [thread("proj", "chat")], manta: { sessionId: "mantaChat", lineage: ["mantaChat"] }, folders: { "/work/p": "proj" } });
+  // before the facts are read: the list is exactly what it always was
+  assert.ok(h.annotate().every((p) => !("conversation" in p)), "no fact loaded yet → no field");
+  await h.settle();
+  // cold pass (not hydrated yet): the field is there
+  assert.equal(h.st._state.hydratedOnce, false);
+  let got = conversations(h.annotate());
+  assert.deepEqual(got.p, { sessionId: "chat", windowIndex: 1, kind: "project", dot: "idle" });
+  assert.deepEqual(got["manta-agents"], { sessionId: "mantaChat", windowIndex: 0, kind: "manta", dot: "idle" });
+  // hydrated pass: the same, and a workspace with no project gets its newest chat (by the sessions' own last update)
+  await h.boot();
+  got = conversations(h.annotate());
+  assert.deepEqual(got.p, { sessionId: "chat", windowIndex: 1, kind: "project", dot: "idle" });
+  assert.deepEqual(got["manta-agents"], { sessionId: "mantaChat", windowIndex: 0, kind: "manta", dot: "idle" });
+  assert.deepEqual(got.plain, { sessionId: "b", windowIndex: 0, kind: "workspace", dot: "idle" }, "the chat changed last, not the one in the later window");
+});
+
+test("conversation: a project chat's live session that has no window anywhere is the row (the press opens it); a handoff's earlier window counts", async () => {
+  const projects = [pj("e", [w(0, "x"), w(2, "oldPart")]), pj("r", [w(0, "y")])];
+  const sessions = { x: { directory: "/work/e" }, oldPart: { directory: "/work/e" }, y: { directory: "/work/r" }, live: { directory: "/work/r" } };
+  const h = convHarness({
+    projects,
+    sessions,
+    threads: [thread("envie", "newPart", { lineage: ["oldPart", "newPart"] }), thread("ronda", "live")],
+    folders: { "/work/e": "envie", "/work/r": "ronda" },
+    chains: { oldPart: ["oldPart", "newPart"], newPart: ["oldPart", "newPart"] },
+    succ: { oldPart: "newPart" },
+  });
+  await h.boot();
+  const got = conversations(h.annotate());
+  assert.deepEqual(got.e, { sessionId: "newPart", windowIndex: 2, kind: "project", dot: "idle" }, "the live end, the window that holds an earlier part");
+  assert.deepEqual(got.r, { sessionId: "live", windowIndex: null, kind: "project", dot: "idle" }, "live session, no window");
+});
+
+test("conversation: the dot follows the row's own status and the thread's waiting / in-progress topics", async () => {
+  const h = convHarness({
+    projects: [pj("p", [w(0, "chat")]), pj("q", [w(0, "chat2")])],
+    sessions: { chat: { directory: "/work/p" }, chat2: { directory: "/work/q" } },
+    threads: [thread("proj", "chat"), thread("proj2", "chat2", { inProgress: true })],
+    folders: { "/work/p": "proj", "/work/q": "proj2" },
+  });
+  await h.boot();
+  const dot = (name) => conversations(h.annotate())[name].dot;
+  assert.equal(dot("p"), "idle");
+  assert.equal(dot("q"), "running", "a topic with work in progress");
+  h.st.observe({ kind: "stream", sub: "running", sessionId: "chat", payload: { running: true, since: 1 } });
+  assert.equal(dot("p"), "running", "the row's own turn");
+  h.st.observe({ kind: "stream", sub: "attention", sessionId: "chat", payload: { kind: "question" } });
+  assert.equal(dot("p"), "waiting", "an open question");
+});
+
+test("conversation: a change republishes the list once (the usual nesting refresh, no new bus kind); an unchanged pass does not", async () => {
+  const h = convHarness({
+    projects: [pj("p", [w(0, "chat")])],
+    sessions: { chat: { directory: "/work/p" } },
+    threads: [thread("proj", "chat")],
+    folders: { "/work/p": "proj" },
+  });
+  await h.boot();
+  h.annotate();
+  const before = h.calls.changed;
+  h.annotate();
+  h.annotate();
+  assert.equal(h.calls.changed, before, "same facts → nothing to republish");
+  h.st.observe({ kind: "stream", sub: "running", sessionId: "chat", payload: { running: true, since: 1 } });
+  await h.settle();
+  assert.equal(h.calls.changed, before + 1, "the row's dot flipped → the list is refreshed");
+  assert.equal(conversations(h.annotate()).p.dot, "running");
+  assert.ok(h.published.every((e) => e.kind === "stream" || e.kind === "sessions.nesting"), "no new kind of event");
+});
+
+test("conversation: facts are read in the background once, never per pass — loaders are not asked again inside the minute; a stale answer is renewed after it", async () => {
+  const h = convHarness({
+    projects: [pj("p", [w(0, "chat")]), pj("manta-agents", [w(0, "m")], "/home/x/.manta/agents/manta/home")],
+    sessions: { chat: { directory: "/work/p" }, m: { directory: "/home/x/.manta/agents/manta/home" } },
+    threads: [thread("proj", "chat")],
+    manta: { sessionId: "m", lineage: ["m"] },
+    folders: { "/work/p": "proj" },
+  });
+  await h.boot();
+  const read = () => ({ topics: h.loads.topics, manta: h.loads.manta, folders: h.loads.folder.length, sessionReads: h.calls.read.length });
+  const first = read();
+  assert.deepEqual([first.topics, first.manta, first.folders], [1, 1, 1], "one read of each fact (the Manta workspace's folder is never looked up)");
+  for (let i = 0; i < 25; i++) {
+    h.annotate();
+    await h.settle(1);
+  }
+  assert.deepEqual(read(), first, "25 more passes read nothing");
+  h.clock.t += 61_000;
+  h.annotate();
+  await h.settle();
+  const later = read();
+  assert.deepEqual([later.topics, later.manta, later.folders], [2, 2, 2], "renewed once after the minute");
+  assert.equal(conversations(h.annotate()).p.sessionId, "chat", "the answer stood meanwhile");
+});
+
+test("conversation: nothing is guessed while a fact is missing — not-ready loaders leave the field off and are asked again on the next pass", async () => {
+  let ready = false;
+  const h = convHarness({
+    projects: [pj("p", [w(0, "chat")]), pj("manta-agents", [w(0, "m")], "/home/x/.manta/agents/manta/home")],
+    sessions: { chat: { directory: "/work/p" }, m: { directory: "/home/x/.manta/agents/manta/home" } },
+    threads: [thread("proj", "chat")],
+    folders: { "/work/p": "proj" },
+    deps: {
+      loadTopicRoles: async () => (ready ? topicFacts([thread("proj", "chat")]) : null),
+      loadMantaConversation: async () => (ready ? { sessionId: "m", lineage: ["m"] } : null),
+      projectOfFolder: async (f) => (ready ? (f === "/work/p" ? "proj" : null) : undefined),
+    },
+  });
+  await h.boot();
+  assert.ok(h.annotate().every((p) => !("conversation" in p)));
+  ready = true;
+  h.clock.t += 31_000; // the folder reader's own back-off
+  h.annotate();
+  await h.settle();
+  const got = conversations(h.annotate());
+  assert.equal(got.p?.sessionId, "chat");
+  assert.equal(got["manta-agents"]?.kind, "manta");
+});
+
+test("conversation: a workspace for a folder with no project or a container, and a folder that cannot be looked up, falls back (no field when nothing can be chosen)", async () => {
+  const h = convHarness({
+    projects: [pj("none", [w(0, "a")])],
+    sessions: { a: { directory: "/work/none", time: { updated: 5 } } },
+    threads: [],
+    folders: {},
+  });
+  await h.boot();
+  assert.deepEqual(conversations(h.annotate()).none, { sessionId: "a", windowIndex: 0, kind: "workspace", dot: "idle" });
+  const failing = convHarness({
+    projects: [pj("none", [w(0, "a")])],
+    sessions: { a: { directory: "/work/none" } },
+    threads: [],
+    deps: { projectOfFolder: async () => { throw new Error("registry unreadable"); } },
+  });
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    await failing.boot();
+  } finally {
+    console.warn = warn;
+  }
+  assert.equal("conversation" in failing.annotate()[0], false, "not looked up → the old drawing, never a guess");
+});

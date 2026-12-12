@@ -145,13 +145,24 @@ export function createApply({ core, d }) {
     return busy;
   }
 
-  /** What the session tree needs: chats that leave the sidebar, and the project chats themselves. */
+  /**
+   * What the session tree needs: chats that leave the sidebar, the project chats themselves (their live sessions) and, for the sidebar's one row per
+   * workspace, each project chat as a thread: its live session, every session of its lineage, and whether one of its topics waits on the person /
+   * has work in progress (`null` until the live check has read them).
+   */
   function roleFacts() {
     const threads = live.threads();
     const lineage = new Set(threads.flatMap((t) => [...core.lineageOf(t)]));
     const projects = new Set(threads.map((t) => t.project));
     const topicSources = new Set(live.roleSessions().filter((r) => projects.has(r.project_slug) && !lineage.has(r.session_id)).map((r) => r.session_id));
-    return { topicSources, projectChats: new Set(threads.map((t) => core.effectiveLive(t))) };
+    return {
+      topicSources,
+      projectChats: new Set(threads.map((t) => core.effectiveLive(t))),
+      threads: threads.map((t) => {
+        const status = d.threadStatus?.(t.key) ?? null;
+        return { project: t.project, key: t.key, liveSessionId: core.effectiveLive(t), lineage: [...core.lineageOf(t)], waiting: status ? status.waiting : null, inProgress: status ? status.inProgress : null };
+      }),
+    };
   }
 
   return { applyLatest, roleFacts, followHandoffs, resort };
