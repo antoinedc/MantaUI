@@ -20,7 +20,7 @@ import { useTaskModelLabel } from "../taskModel";
 import { TopicDot } from "./TopicDot";
 import { useTopicById } from "./topicsStore";
 import { openWorkSession } from "./openWork";
-import { outcomeMeta, workStateWords, workingAgents, whenLabel } from "./model";
+import { outcomeMeta, waitingWords, workStateWords, workingAgents, whenLabel } from "./model";
 import "./topics.css";
 
 const WORK_DOT = { running: "run", paused: "default", queued: "default", done: "ok", failed: "idle", stopped: "default" } as const;
@@ -86,7 +86,7 @@ function StatusLine({ topic, now }: { topic: TopicSummary; now: number }) {
   if (topic.status === "waiting") {
     return (
       <div className="cline" data-testid="topic-card-line">
-        <span>Waiting on you{topic.waiting?.text ? ` · ${topic.waiting.text}` : ""}</span>
+        <span>Waiting on you · {waitingWords(topic.waiting)}</span>
       </div>
     );
   }

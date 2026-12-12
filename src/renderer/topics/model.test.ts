@@ -1,24 +1,25 @@
 import { describe, expect, it } from "vitest";
 import {
-  MAX_PINNED,
   acceptAnswer,
   activeTopics,
-  chipSet,
   durationWords,
   movedMessage,
+  nextIndex,
   outcomeMeta,
   selectableTopic,
   selectionStillValid,
   showAllTopicsButton,
   sortByStatus,
+  statusGroups,
   topicSections,
+  waitingWords,
   whenLabel,
   workStateWords,
   workingAgents,
 } from "./model";
 import { T0, thread, topic, work } from "./fixtures";
 
-describe("chips: order and the pinned split", () => {
+describe("status groups: order and counts", () => {
   it("waiting first, then in progress, then open; ties by updatedAt, newest first", () => {
     const ts = [
       topic("open1", { status: "open", updatedAt: 5 }),
@@ -30,41 +31,23 @@ describe("chips: order and the pinned split", () => {
     expect(sortByStatus(ts).map((t) => t.id)).toEqual(["wait", "run-new", "run-old", "open2", "open1"]);
   });
 
-  it("every active topic has a chip (no cap, no +N); done topics have none", () => {
+  it("every active topic is in exactly one group, newest first (no cap); done topics are in none", () => {
     const ts = [
       ...Array.from({ length: 9 }, (_, i) => topic(`a${i}`, { status: "inProgress", updatedAt: 100 - i })),
+      topic("w1", { status: "waiting", updatedAt: 1 }),
+      topic("w2", { status: "waiting", updatedAt: 2 }),
+      topic("o", { status: "open" }),
       topic("d", { status: "done", updatedAt: 1000 }),
     ];
-    const { pinned, rest } = chipSet(thread(ts), null);
-    expect(pinned).toEqual([]);
-    expect(rest.map((t) => t.id)).toEqual(["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8"]);
-    expect(activeTopics(thread(ts))).toHaveLength(9);
+    const g = statusGroups(thread(ts));
+    expect(g.waiting.map((t) => t.id)).toEqual(["w2", "w1"]);
+    expect(g.inProgress.map((t) => t.id)).toEqual(["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8"]);
+    expect(g.open.map((t) => t.id)).toEqual(["o"]);
+    expect(activeTopics(thread(ts))).toHaveLength(12);
   });
 
-  it("the first two waiting topics are pinned; a third waiting one leads the scrolling part", () => {
-    const w = (n: number) => Array.from({ length: n }, (_, i) => topic(`w${i}`, { status: "waiting", updatedAt: 50 - i }));
-    const others = [topic("r", { status: "inProgress" }), topic("o", { status: "open" })];
-    const ids = (ts: { id: string }[]) => ts.map((t) => t.id);
-    expect(MAX_PINNED).toBe(2);
-    expect(ids(chipSet(thread([...others]), null).pinned)).toEqual([]);
-    const one = chipSet(thread([...w(1), ...others]), null);
-    expect([ids(one.pinned), ids(one.rest)]).toEqual([["w0"], ["r", "o"]]);
-    const two = chipSet(thread([...w(2), ...others]), null);
-    expect([ids(two.pinned), ids(two.rest)]).toEqual([["w0", "w1"], ["r", "o"]]);
-    const three = chipSet(thread([...w(3), ...others]), null);
-    expect([ids(three.pinned), ids(three.rest)]).toEqual([["w0", "w1"], ["w2", "r", "o"]]);
-  });
-
-  it("chips keep their order when one is selected", () => {
-    const ts = [topic("w", { status: "waiting" }), topic("r", { status: "inProgress" }), topic("o", { status: "open" })];
-    const before = chipSet(thread(ts), null);
-    expect(chipSet(thread(ts), "o")).toEqual(before);
-  });
-
-  it("a finished topic that is selected keeps its chip, added at the end of the scrolling part", () => {
-    const finished = chipSet(thread([topic("x", { status: "done" }), topic("y")]), "x");
-    expect(finished.rest.map((t) => t.id)).toEqual(["y", "x"]);
-    expect(finished.pinned).toEqual([]);
+  it("a project with no active topic has three empty groups", () => {
+    expect(statusGroups(thread([topic("d", { status: "done" })]))).toEqual({ waiting: [], inProgress: [], open: [] });
   });
 
   it("a selection the thread no longer has is not valid", () => {
@@ -73,7 +56,7 @@ describe("chips: order and the pinned split", () => {
     expect(selectionStillValid(thread([topic("a")]), null)).toBe(true);
   });
 
-  it("a topic is selectable when it is in the thread or in the loaded Older list — one lookup for the selection, its topic and its chip", () => {
+  it("a topic is selectable when it is in the thread or in the loaded Older list — one lookup for the selection and its topic", () => {
     const old = topic("old", { status: "done", older: true });
     const th = thread([topic("a")]);
     expect(selectableTopic(th, null, "old")).toBeNull();
@@ -82,8 +65,43 @@ describe("chips: order and the pinned split", () => {
     expect(selectableTopic(th, [old], null)).toBeNull();
     expect(selectionStillValid(th, "old", null)).toBe(false);
     expect(selectionStillValid(th, "old", [old])).toBe(true);
-    // a selected older topic keeps a chip, like any selected topic
-    expect(chipSet(th, "old", [old]).rest.map((t) => t.id)).toEqual(["a", "old"]);
+  });
+});
+
+describe("what a waiting topic waits on", () => {
+  it("the box's own line wins", () => {
+    expect(waitingWords({ kind: "failed", text: "The simulator did not start." })).toBe("The simulator did not start.");
+  });
+  it("without text the words come from the kind of item", () => {
+    expect(waitingWords({ kind: "question" })).toBe("A question for you");
+    expect(waitingWords({ kind: "permission" })).toBe("Permission to go on");
+    expect(waitingWords({ kind: "failed" })).toBe("Work stopped — decide what next");
+    expect(waitingWords({ kind: "tracker", text: "" })).toBe("An item for you in Needs you");
+    expect(waitingWords({ kind: "ask" })).toBe("A finding to review");
+  });
+  it("a waiting topic with no waiting item at all is never a bare nothing", () => {
+    expect(waitingWords(null)).toBe("Something for you");
+  });
+});
+
+describe("arrow keys in a row or a list", () => {
+  it("← → move along a row and wrap; Home and End go to the ends", () => {
+    expect(nextIndex(0, 3, "ArrowRight")).toBe(1);
+    expect(nextIndex(2, 3, "ArrowRight")).toBe(0);
+    expect(nextIndex(0, 3, "ArrowLeft")).toBe(2);
+    expect(nextIndex(1, 3, "Home")).toBe(0);
+    expect(nextIndex(0, 3, "End")).toBe(2);
+  });
+  it("↑ ↓ move along a list; the row's keys do not move a list and the list's keys do not move a row", () => {
+    expect(nextIndex(0, 3, "ArrowDown", "list")).toBe(1);
+    expect(nextIndex(0, 3, "ArrowUp", "list")).toBe(2);
+    expect(nextIndex(0, 3, "ArrowRight", "list")).toBeNull();
+    expect(nextIndex(0, 3, "ArrowDown")).toBeNull();
+  });
+  it("any other key, an unknown control or an empty row is left alone", () => {
+    expect(nextIndex(1, 3, "Enter")).toBeNull();
+    expect(nextIndex(-1, 3, "ArrowRight")).toBeNull();
+    expect(nextIndex(0, 0, "ArrowRight")).toBeNull();
   });
 });
 

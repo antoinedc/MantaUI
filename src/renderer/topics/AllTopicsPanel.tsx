@@ -2,7 +2,7 @@
 // Waiting on you, In progress (open topics included, rules §1), Done, and Older (loaded from the box only when that fold is opened).
 // A row is one press: it focuses that topic in the chat (and, on a narrow window, closes the panel so the chat is visible). There is
 // no filter, sort, pin or "mark done" here — the panel only shows and jumps. The header button that opens it lives in the session
-// header and exists only when there is a Done or Older topic (model.showAllTopicsButton); every active topic has its own chip.
+// header and exists only when there is a Done or Older topic (model.showAllTopicsButton); every active topic is in one of the status groups above the composer.
 //
 // The panel shares the right slot with the Explorer, Artifacts and task panel: `setRightPanel` is the only writer, so opening one
 // closes the other.
@@ -14,7 +14,7 @@ import { setRightPanel } from "../explorer/explorerStore";
 import { nowMs } from "../clock";
 import { TopicDot } from "./TopicDot";
 import { loadOlder, selectTopic, useTopicsEntry } from "./topicsStore";
-import { isSupportedThread, outcomeMeta, topicSections, whenLabel, workStateWords } from "./model";
+import { isSupportedThread, outcomeMeta, topicSections, waitingWords, whenLabel, workStateWords } from "./model";
 import "./topics.css";
 
 export const TOPICS_PANEL_WIDTH_PX = 320;
@@ -22,11 +22,11 @@ export const TOPICS_PANEL_WIDTH_PX = 320;
 export const TOPICS_NARROW_PX = 1100;
 
 function rowSub(t: TopicSummary, now: number): string {
-  if (t.status === "waiting") return t.waiting?.text ? `Waiting on you · ${t.waiting.text}` : "Waiting on you";
+  if (t.status === "waiting") return `Waiting on you · ${waitingWords(t.waiting)}`;
   if (t.status === "done") return `${outcomeMeta(t)}${t.doneAt != null ? ` · ${whenLabel(t.doneAt, now)}` : ""}`;
   const running = t.work.find((w) => w.state === "running" || w.state === "paused");
   if (running) return [running.agent, workStateWords(running, now)].filter(Boolean).join(" · ");
-  return t.status === "open" ? "Open · nothing running" : "In progress";
+  return t.status === "open" ? `Open · nothing running · ${whenLabel(t.updatedAt, now)}` : "In progress";
 }
 
 function Row({ topic, current, now, onPick }: { topic: TopicSummary; current: boolean; now: number; onPick: () => void }) {

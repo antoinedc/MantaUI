@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 //
-// A message sent with a chip selected is in that topic's focus at once; once the box has a row for it, the box decides — a later move
+// A message sent with a topic selected is in that topic's focus at once; once the box has a row for it, the box decides — a later move
 // (to another topic, or to plain chat) takes it out of the first topic's focus. (From the independent review of 705dec2a.)
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -12,6 +12,7 @@ import { resetTopicsStore } from "./topics/topicsStore";
 import { resetSeenTracker } from "./topics/seenTracker";
 import { assistant, membership, T0, thread, topic, user } from "./topics/fixtures";
 import { resetExplorerStore } from "./explorer/explorerStore";
+import { installPopoverShim, pickTopic } from "./topics/statusBarTestUtil";
 
 const SID = "ses_chat";
 const PROPS = { sessionId: SID, tmuxSession: "envie", windowIndex: 0, cwd: "/home/dev/projects/envie", isActive: true };
@@ -20,7 +21,9 @@ const chat = () => [user("u1", "pdf", T0 - 9000), assistant("a1", "u1", T0 - 800
 
 describe("a message sent into a topic and then moved", () => {
   let h: Harness | null = null;
+  let restorePopover: () => void;
   beforeEach(() => {
+    restorePopover = installPopoverShim();
     localStorage.clear();
     resetTopicsStore();
     resetSeenTracker();
@@ -30,6 +33,7 @@ describe("a message sent into a topic and then moved", () => {
     h?.unmount();
     h = null;
     resetTopicsStore();
+    restorePopover();
   });
 
   /** Opens the chat with topic A selected, sends a message, and returns what is needed to change the box's membership afterwards. */
@@ -47,7 +51,7 @@ describe("a message sent into a topic and then moved", () => {
     await h.flush();
     await h.flush();
     const root = h.container;
-    await act(async () => [...root.querySelectorAll<HTMLElement>('[data-testid="topic-chip"]')].find((c) => c.getAttribute("data-topic-id") === "A")!.click());
+    await pickTopic(root, "A");
     await h.flush();
     const ta = root.querySelector("textarea") as HTMLTextAreaElement;
     await act(async () => {

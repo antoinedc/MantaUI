@@ -1,5 +1,5 @@
 // Topics in the project chat (consolidated work, phase 3): the pure rules the renderer applies to the box's `topics:thread` and
-// `topics:membership` answers (wire shapes: src/shared/topicsWire.ts). No React, no I/O — every decision a chip, the focus
+// `topics:membership` answers (wire shapes: src/shared/topicsWire.ts). No React, no I/O — every decision a status button, the focus
 // filter, a card or the "All topics" panel makes is here and tested in model.test.ts.
 
 import type { TopicMembership, TopicSummary, TopicThread, TopicStatus } from "../../shared/topicsWire";
@@ -7,47 +7,72 @@ import type { TopicMembership, TopicSummary, TopicThread, TopicStatus } from "..
 export type SupportedThread = Extract<TopicThread, { supported: true }>;
 export type SupportedMembership = Extract<TopicMembership, { supported: true }>;
 
-/** How many Waiting-on-you chips stay pinned at the start of the chip row (chips-r5.md): the rest scroll with the others. */
-export const MAX_PINNED = 2;
-
 export const isSupportedThread = (t: TopicThread | null | undefined): t is SupportedThread => t?.supported === true;
 export const isSupportedMembership = (m: TopicMembership | null | undefined): m is SupportedMembership => m?.supported === true;
 
 /** Waiting first, then in progress, then open; a done topic (a selected one that just finished) sorts last. */
 const RANK: Record<TopicStatus, number> = { waiting: 0, inProgress: 1, open: 2, done: 3 };
 
-/** Chips: waiting → in progress → open, ties by `updatedAt`, newest first. */
+/** Waiting → in progress → open, ties by `updatedAt`, newest first. */
 export function sortByStatus(topics: ReadonlyArray<TopicSummary>): TopicSummary[] {
   return [...topics].sort((a, b) => RANK[a.status] - RANK[b.status] || b.updatedAt - a.updatedAt);
 }
 
-/** The topics that have a chip: every one that is not done. */
+/** The active topics: every one that is not done. */
 export function activeTopics(thread: SupportedThread): TopicSummary[] {
   return thread.topics.filter((t) => t.status !== "done");
 }
 
-export type ChipSet = {
-  /** Up to MAX_PINNED Waiting-on-you topics: they never scroll. */
-  pinned: TopicSummary[];
-  /** Every other chip, in the order they are drawn in the scrolling part. */
-  rest: TopicSummary[];
+export type StatusGroupKey = "waiting" | "inProgress" | "open";
+
+export type StatusGroups = Record<StatusGroupKey, TopicSummary[]>;
+
+/** The three groups above the composer (proposal B · By status): every active topic, newest first inside its group. Done topics are in none. */
+export function statusGroups(thread: SupportedThread): StatusGroups {
+  const active = sortByStatus(activeTopics(thread));
+  return {
+    waiting: active.filter((t) => t.status === "waiting"),
+    inProgress: active.filter((t) => t.status === "inProgress"),
+    open: active.filter((t) => t.status === "open"),
+  };
+}
+
+const WAITING_WORDS: Record<NonNullable<TopicSummary["waiting"]>["kind"], string> = {
+  question: "A question for you",
+  permission: "Permission to go on",
+  failed: "Work stopped — decide what next",
+  tracker: "An item for you in Needs you",
+  ask: "A finding to review",
 };
 
+/** What a waiting topic waits on, in words: the box's own line when it sent one, else words derived from the kind of item. Never empty. */
+export function waitingWords(waiting: TopicSummary["waiting"]): string {
+  return waiting?.text || (waiting ? WAITING_WORDS[waiting.kind] : undefined) || "Something for you";
+}
+
 /**
- * The chips above the composer (chips-r5.md): EVERY active topic has a chip, in status order. The first MAX_PINNED waiting ones are
- * pinned at the start; the rest scroll (a third waiting one leads them). The selected topic always has its chip (it is the reply
- * target) — even when it has just been finished, or is an Older one — added at the end of the scrolling part when it is not already
- * there. Chips keep their order when one is clicked: the order is a function of the topics, never of the selection.
+ * Does a waiting topic ask the person something they can answer in the chat? A question, a permission and a finding to review do; so does
+ * a task that ended on an open decision question (`decision`, set by the box). Every other waiting row (a task that failed, was stopped or
+ * never started; an item that lives in Needs you) has nothing to answer, so it has no Answer button. A box that predates `decision` sends
+ * none, so such a row simply has no button. Decided from the wire fields only, never from the line's words.
  */
-export function chipSet(thread: SupportedThread, selectedId: string | null, older?: ReadonlyArray<TopicSummary> | null): ChipSet {
-  const active = sortByStatus(activeTopics(thread));
-  const pinned = active.filter((t) => t.status === "waiting").slice(0, MAX_PINNED);
-  const rest = active.filter((t) => !pinned.includes(t));
-  if (selectedId && !active.some((t) => t.id === selectedId)) {
-    const sel = selectableTopic(thread, older, selectedId);
-    if (sel) rest.push(sel);
-  }
-  return { pinned, rest };
+export function canAnswer(waiting: TopicSummary["waiting"]): boolean {
+  if (!waiting) return false;
+  return waiting.kind === "question" || waiting.kind === "permission" || waiting.kind === "ask" || (waiting.kind === "failed" && waiting.decision === true);
+}
+
+/**
+ * The index a key lands on in a row (← →) or a list (↑ ↓) of `n` controls, wrapping at the ends, Home and End to the ends; null for any
+ * other key (the caller leaves the event alone).
+ */
+export function nextIndex(i: number, n: number, key: string, axis: "row" | "list" = "row"): number | null {
+  if (n <= 0 || i < 0) return null;
+  const [forward, back] = axis === "row" ? ["ArrowRight", "ArrowLeft"] : ["ArrowDown", "ArrowUp"];
+  if (key === forward) return (i + 1) % n;
+  if (key === back) return (i - 1 + n) % n;
+  if (key === "Home") return 0;
+  if (key === "End") return n - 1;
+  return null;
 }
 
 /**
@@ -64,7 +89,7 @@ export function selectionStillValid(thread: SupportedThread, selectedId: string 
   return selectedId == null || selectableTopic(thread, older, selectedId) != null;
 }
 
-/** The header's "All topics" button: only for a done or older topic (every active topic has a chip, however many there are). */
+/** The header's "All topics" button: only for a done or older topic (every active topic is in one of the three status groups, however many there are). */
 export function showAllTopicsButton(thread: SupportedThread): boolean {
   return thread.olderCount > 0 || thread.topics.some((t) => t.status === "done" || t.older);
 }

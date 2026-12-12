@@ -5,6 +5,8 @@ import { installMockApi, mount, resetStore, type Harness } from "../testHarness"
 import { AllTopicsPanel, TOPICS_NARROW_PX } from "./AllTopicsPanel";
 import { getTopicsEntry, readTopics, resetTopicsStore } from "./topicsStore";
 import { membership, thread, topic } from "./fixtures";
+import { waitingWords, whenLabel } from "./model";
+import { nowMs } from "../clock";
 import { resetExplorerStore, setRightPanel, shownRightPanel } from "../explorer/explorerStore";
 
 describe("AllTopicsPanel", () => {
@@ -42,6 +44,18 @@ describe("AllTopicsPanel", () => {
     expect([...h!.container.querySelectorAll("h3")].map((x) => x.textContent)).toEqual(["Waiting on you 1", "In progress 2", "Done 1"]);
     expect(rows().map((r) => r.getAttribute("data-topic-id"))).toEqual(["w", "r", "o", "d"]);
     expect(rows()[0].textContent).toContain("Waiting on you · Which provider?");
+  });
+
+  it("a waiting topic without words from the box reads words for its kind, never a bare 'Waiting on you'", async () => {
+    await open({ topicsThread: () => Promise.resolve(thread([topic("bare", { title: "Bare one", status: "waiting", updatedAt: 9, waiting: { kind: "tracker" } })])) });
+    const sub = rows()[0].querySelector(".s")!.textContent;
+    expect(sub).toBe(`Waiting on you · ${waitingWords({ kind: "tracker" })}`);
+    expect(sub!.length).toBeGreaterThan("Waiting on you · ".length);
+  });
+
+  it("an open topic's line says when it last moved", async () => {
+    await open({ topicsThread: () => Promise.resolve(thread([topic("o2", { title: "Open two", status: "open", updatedAt: 1_700_000_000_000 })])) });
+    expect(rows()[0].querySelector(".s")!.textContent).toContain(whenLabel(1_700_000_000_000, nowMs()));
   });
 
   it("has no filter, sort, pin or mark-done controls: its only buttons are Close, the rows and the Older fold", async () => {

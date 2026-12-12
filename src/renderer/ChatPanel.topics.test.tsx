@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 //
-// Topics in the project chat (consolidated work, phase 3), through the real ChatPanel: the chips above the composer, the focus filter,
+// Topics in the project chat (consolidated work, phase 3), through the real ChatPanel: the status buttons above the composer, the focus filter,
 // the reply target on a send, ⋯ → Move to topic… on user messages only, the zero-added-elements fallback, "Since you were here",
 // "seen", and the transcript-row render count (typing re-renders no transcript row, and a focus only changes the data).
 
@@ -30,6 +30,7 @@ import { resetSeenTracker } from "./topics/seenTracker";
 import { assistant, bgResult, membership, T0, thread, topic, user, work } from "./topics/fixtures";
 import { resetExplorerStore } from "./explorer/explorerStore";
 import { AllTopicsPanel } from "./topics/AllTopicsPanel";
+import { installPopoverShim, pickTopic } from "./topics/statusBarTestUtil";
 import type { OpencodeMessage } from "../shared/types";
 
 const SID = "ses_chat";
@@ -52,7 +53,9 @@ type Over = { messages?: OpencodeMessage[]; topics?: typeof TOPICS; threadOver?:
 describe("ChatPanel — topics", () => {
   let api: MockApi;
   let h: Harness | null = null;
+  let restorePopover: () => void;
   beforeEach(() => {
+    restorePopover = installPopoverShim();
     localStorage.clear();
     resetTopicsStore();
     resetSeenTracker();
@@ -64,6 +67,7 @@ describe("ChatPanel — topics", () => {
     h = null;
     resetTopicsStore();
     resetSeenTracker();
+    restorePopover();
   });
 
   async function open(o: Over = {}) {
@@ -84,7 +88,15 @@ describe("ChatPanel — topics", () => {
   const q = (sel: string) => h!.container.querySelector<HTMLElement>(sel);
   const qa = (sel: string) => [...h!.container.querySelectorAll<HTMLElement>(sel)];
   const rowIds = () => qa("[data-message-id]").map((e) => e.getAttribute("data-message-id"));
+  /** The "Replying in … ×" chip: there is one only while a topic is selected. */
   const chipsEl = () => qa('[data-testid="topic-chip"]');
+  const statusButtons = () => qa('[data-testid="topic-status-button"]').map((b) => b.textContent);
+  const pick = (id: string) => pickTopic(h!.container, id);
+  /** Leave the selection the way a person does: press the "Replying in … ×" chip. */
+  const leave = async () => {
+    await act(async () => chipsEl()[0].click());
+    await h!.flush();
+  };
   const typeInto = (el: HTMLTextAreaElement, value: string) => {
     Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")?.set?.call(el, value);
     el.dispatchEvent(new Event("input", { bubbles: true }));
@@ -97,13 +109,15 @@ describe("ChatPanel — topics", () => {
   };
 
   describe("a project chat on a box with topics", () => {
-    it("draws the chips above the composer, in status order, and the topic cards under the replies", async () => {
+    it("draws the status buttons above the composer instead of a chip per topic, and the topic cards under the replies", async () => {
       await open();
-      expect(chipsEl().map((c) => c.getAttribute("data-topic-id"))).toEqual(["A", "B"]);
-      // chips sit before the composer in the DOM
-      const chips = q('[data-testid="topic-chips"]')!;
+      expect(statusButtons()).toEqual(["1 in progress", "1 open"]);
+      expect(chipsEl()).toHaveLength(0);
+      expect(q('[data-testid="topic-chips"]')).toBeNull();
+      // the bar sits before the composer in the DOM
+      const bar = q('[data-testid="topic-status-bar"]')!;
       const composer = q(".manta-composer")!;
-      expect(chips.compareDocumentPosition(composer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(bar.compareDocumentPosition(composer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       expect(qa('[data-testid="topic-card"]').map((c) => c.getAttribute("data-topic-id"))).toEqual(["A", "B"]);
     });
 
@@ -116,45 +130,46 @@ describe("ChatPanel — topics", () => {
       expect(rowIds()).toContain("r1"); // the job has no topic: the standalone result card
     });
 
-    it("selecting a chip shows only that topic; the chip reads 'Replying in …'; pressing it again returns to the whole chat", async () => {
+    it("choosing a topic in a status list shows only that topic; the chip reads 'Replying in …'; pressing it returns to the whole chat", async () => {
       await open();
-      await act(async () => chipsEl()[0].click());
+      await pick("A");
       await h!.flush();
       expect(rowIds()).toEqual(["u1", "a1", "r1"]);
       expect(chipsEl()[0].getAttribute("aria-pressed")).toBe("true");
       expect(chipsEl()[0].textContent).toContain("Replying in");
       expect(q('[data-testid="topic-focus-line"]')!.textContent).toContain("Fix the quote PDF");
-      // chips keep their order
-      expect(chipsEl().map((c) => c.getAttribute("data-topic-id"))).toEqual(["A", "B"]);
+      // the groups still count every topic
+      expect(statusButtons()).toEqual(["1 in progress", "1 open"]);
       await act(async () => chipsEl()[0].click());
       await h!.flush();
       expect(rowIds()).toEqual(["u1", "a1", "u2", "a2", "u3", "a3"]);
       expect(q('[data-testid="topic-focus-line"]')).toBeNull();
+      expect(chipsEl()).toHaveLength(0);
     });
 
     it("'Show the whole chat' in the focus line and Esc both leave the focus", async () => {
       await open();
-      await act(async () => chipsEl()[1].click());
+      await pick("B");
       await h!.flush();
       expect(rowIds()).toEqual(["u3", "a3"]);
       await act(async () => q(".manta-focus-line .manta-linkbtn")!.click());
       await h!.flush();
       expect(rowIds()).toHaveLength(6);
-      await act(async () => chipsEl()[1].click());
+      await pick("B");
       await h!.flush();
       expect(rowIds()).toEqual(["u3", "a3"]);
-      await act(async () => void q('[data-testid="topic-chips"]')!.querySelector("button")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+      await act(async () => void q('[data-testid="topic-status-button"]')!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
       await h!.flush();
       expect(rowIds()).toHaveLength(6);
     });
 
-    it("the send carries the selected chip's topic id; with no chip it carries none", async () => {
+    it("the send carries the selected topic's id; with none selected it carries none", async () => {
       await open();
-      await send("no chip");
+      await send("no topic");
       const first = api.calls.opencodePrompt.at(-1)!;
       expect(first[0]).toBe(SID);
       expect(first[6]).toEqual(expect.not.objectContaining({ topicId: expect.anything() }));
-      await act(async () => chipsEl()[1].click());
+      await pick("B");
       await h!.flush();
       await send("into B");
       const second = api.calls.opencodePrompt.at(-1)!;
@@ -164,7 +179,7 @@ describe("ChatPanel — topics", () => {
 
     it("an idle send (no turn running) carries the topic id too, and no delivery", async () => {
       await open({ messages: chat().slice(0, 6) });
-      await act(async () => chipsEl()[1].click());
+      await pick("B");
       await h!.flush();
       await send("into B while idle");
       const call = api.calls.opencodePrompt.at(-1)!;
@@ -175,7 +190,7 @@ describe("ChatPanel — topics", () => {
 
     it("a message sent into a topic is in that topic's focus at once (before the box lists it)", async () => {
       await open();
-      await act(async () => chipsEl()[1].click());
+      await pick("B");
       await h!.flush();
       await send("more about pricing");
       expect(h!.text()).toContain("more about pricing");
@@ -187,7 +202,7 @@ describe("ChatPanel — topics", () => {
       expect(owners).toEqual(["u1", "u2", "u3"]);
     });
 
-    it("the All topics button appears only when the chips don't show something (a done topic, older ones, or more than four)", async () => {
+    it("the All topics button appears only for something the status groups don't hold (a done topic, older ones)", async () => {
       await open();
       expect(q('[data-testid="all-topics-button"]')).toBeNull();
       h!.unmount();
@@ -200,11 +215,11 @@ describe("ChatPanel — topics", () => {
       let hint: ((p: { sessionIds: string[] }) => void) | null = null;
       let rev = 1;
       await open({ api: { onTopicsUpdated: (cb: (p: { sessionIds: string[] }) => void) => ((hint = cb), () => {}), topicsThread: () => Promise.resolve(thread(rev === 1 ? TOPICS : [...TOPICS, topic("C", { title: "A new one", status: "waiting" })], { revision: rev })) } });
-      expect(chipsEl()).toHaveLength(2);
+      expect(statusButtons()).toEqual(["1 in progress", "1 open"]);
       rev = 2;
       await act(async () => hint!({ sessionIds: [SID] }));
       await h!.flush();
-      expect(chipsEl().map((c) => c.getAttribute("data-topic-id"))).toEqual(["C", "A", "B"]);
+      expect(statusButtons()).toEqual(["1 waiting on you", "1 in progress", "1 open"]);
     });
   });
 
@@ -232,17 +247,16 @@ describe("ChatPanel — topics", () => {
       expect(cardJobs().sort()).toEqual(["jobA", "jobB", "jobZ"]);
     });
 
-    it("a selected topic shows only the cards of its own jobs; pressing it again brings them all back", async () => {
+    it("a selected topic shows only the cards of its own jobs; leaving the selection brings them all back", async () => {
       await openWithJobs();
       await putJobs(JOBS);
-      await act(async () => chipsEl()[0].click());
+      await pick("A");
       await h!.flush();
       expect(cardJobs()).toEqual(["jobA"]);
-      await act(async () => chipsEl()[1].click());
+      await pick("B");
       await h!.flush();
       expect(cardJobs()).toEqual(["jobB"]);
-      await act(async () => chipsEl()[1].click());
-      await h!.flush();
+      await leave();
       expect(cardJobs().sort()).toEqual(["jobA", "jobB", "jobZ"]);
     });
 
@@ -250,7 +264,7 @@ describe("ChatPanel — topics", () => {
       await openWithJobs();
       await putJobs({ ses_jobZ: jobFor("jobZ") });
       expect(cardJobs()).toEqual(["jobZ"]);
-      await act(async () => chipsEl()[0].click());
+      await pick("A");
       await h!.flush();
       expect(cardJobs()).toEqual([]);
     });
@@ -258,7 +272,7 @@ describe("ChatPanel — topics", () => {
     it("a topic's job is recognised by the session it runs in as well as by its id", async () => {
       await openWithJobs({ topics: [topic("A", { title: "Fix the quote PDF", status: "inProgress", work: [work("ses_jobA", { sessionId: "ses_jobA" })] }), topic("B", { status: "open" })] });
       await putJobs({ ses_jobA: jobFor("jobA"), ses_jobB: jobFor("jobB") });
-      await act(async () => chipsEl()[0].click());
+      await pick("A");
       await h!.flush();
       expect(cardJobs()).toEqual(["jobA"]);
     });
@@ -266,7 +280,7 @@ describe("ChatPanel — topics", () => {
     it("a chat that is itself the topic keeps all its cards", async () => {
       await openWithJobs({ memberOver: { sessionTopic: "A", messages: {}, cards: {} } });
       await putJobs(JOBS);
-      await act(async () => chipsEl()[0].click());
+      await pick("A");
       await h!.flush();
       expect(cardJobs().sort()).toEqual(["jobA", "jobB", "jobZ"]);
     });
@@ -283,8 +297,8 @@ describe("ChatPanel — topics", () => {
       resetPackageAgentsForTest();
       await open({ api: { agentsList: () => Promise.resolve([DEV]), agentsDispatch: () => new Promise((r) => (answer = r)) } });
     };
-    const selectChip = async (i: number) => {
-      await act(async () => chipsEl()[i].click());
+    const selectTopic = async (id: string) => {
+      await pick(id);
       await h!.flush();
     };
     const putJobs = async (jobs: unknown[]) => {
@@ -294,7 +308,7 @@ describe("ChatPanel — topics", () => {
 
     it("topic A selected: the starting card, then the job listed before any topic names it, then the dispatch answer — a card shows at every step", async () => {
       await openForDispatch();
-      await selectChip(0);
+      await selectTopic("A");
       await send(REQUEST);
       expect(cards()).toEqual(["starting:"]);
       await putJobs([NEW_JOB]);
@@ -306,14 +320,14 @@ describe("ChatPanel — topics", () => {
 
     it("the same job is hidden once another topic is selected", async () => {
       await openForDispatch();
-      await selectChip(0);
+      await selectTopic("A");
       await send(REQUEST);
       await putJobs([NEW_JOB]);
       await act(async () => answer({ jobId: "jobNew" }));
       await h!.flush();
-      await selectChip(1);
+      await selectTopic("B");
       expect(cards()).toEqual([]);
-      await selectChip(1); // no topic selected: every card of the chat, as before
+      await leave(); // no topic selected: every card of the chat, as before
       expect(cards()).toEqual(["running:jobNew"]);
     });
 
@@ -369,7 +383,7 @@ describe("ChatPanel — topics", () => {
       );
       expect(h!.text()).not.toContain("Welcome. Type a message below to start.");
       expect(q("textarea")).not.toBeNull(); // the composer stays where it was
-      expect(chipsEl()).toHaveLength(0);
+      expect(qa('[data-testid="topic-status-bar"]')).toHaveLength(0);
     });
     it("goes away with the first message", async () => {
       await open({ messages: chat(), topics: [], memberOver: {} });
@@ -397,8 +411,8 @@ describe("ChatPanel — topics", () => {
   });
 
   describe("degrade: the phase-1 chat, with nothing added", () => {
-    const ADDED = '[data-testid="topic-chips"], [data-testid="all-topics-button"], [data-testid="topic-move-trigger"], [data-testid="topic-card"], [data-testid="topic-extras"], .manta-topic-row';
-    it("{supported:false} → no chips, no button, no ⋯, no cards", async () => {
+    const ADDED = '[data-testid="topic-status-bar"], [data-testid="all-topics-button"], [data-testid="topic-move-trigger"], [data-testid="topic-card"], [data-testid="topic-extras"], .manta-topic-row';
+    it("{supported:false} → no status bar, no button, no ⋯, no cards", async () => {
       await open({ api: { topicsThread: () => Promise.resolve({ supported: false }), topicsMembership: () => Promise.resolve({ supported: false }) } });
       expect(qa(ADDED)).toHaveLength(0);
       expect(rowIds()).toHaveLength(7); // every message, the result card included, exactly as before
@@ -419,9 +433,9 @@ describe("ChatPanel — topics", () => {
       expect(qa(ADDED)).toHaveLength(0);
       expect(h.html()).toBe(unsupported);
     });
-    it("a chat that is not the project chat (isProjectChat false) draws no chips or cards", async () => {
+    it("a chat that is not the project chat (isProjectChat false) draws no status bar or cards", async () => {
       await open({ threadOver: { isProjectChat: false } });
-      expect(qa('[data-testid="topic-chips"], [data-testid="topic-card"]')).toHaveLength(0);
+      expect(qa('[data-testid="topic-status-bar"], [data-testid="topic-card"]')).toHaveLength(0);
     });
   });
 
@@ -430,7 +444,7 @@ describe("ChatPanel — topics", () => {
     it("typing in the composer re-renders no transcript row (500 messages, a focus selected)", async () => {
       const msgs = big(500);
       await open({ messages: msgs, memberOver: { messages: Object.fromEntries(msgs.filter((m) => m.info.role === "user").map((m) => [m.info.id, "A"])), cards: {} } });
-      await act(async () => chipsEl()[0].click());
+      await pick("A");
       await h!.flush();
       expect(rowIds().length).toBeGreaterThan(0);
       const before = rowRenders.n;
@@ -444,7 +458,7 @@ describe("ChatPanel — topics", () => {
       await open({ messages: [user("u1", "a", T0), assistant("a1", "u1", T0 + 1), user("u2", "b", T0 + 2), assistant("a2", "u2", T0 + 3)], memberOver: { messages: { u1: "A", u2: "B" }, cards: {}, promotions: {}, suggestions: {} } });
       expect(rowIds()).toEqual(["u1", "a1", "u2", "a2"]);
       const before = rowRenders.n;
-      await act(async () => chipsEl()[0].click());
+      await pick("A");
       await h!.flush();
       expect(rowIds()).toEqual(["u1", "a1"]);
       expect(rowRenders.n).toBe(before);
@@ -465,7 +479,7 @@ describe("ChatPanel — topics", () => {
       h!.unmount();
       resetTopicsStore();
       await open({ threadOver: { sinceYouWereHere: { at: T0 - 5500, firstMessageId: "u3" } } });
-      await act(async () => chipsEl()[1].click());
+      await pick("B");
       await h!.flush();
       expect(q('[data-testid="since-divider"]')).toBeNull();
     });
