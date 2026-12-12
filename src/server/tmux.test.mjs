@@ -102,6 +102,16 @@ test("parseSessions builds project list from tmux -F output", () => {
   assert.equal(out[1].attached, false);
 });
 
+test("parseSessions records the directory a session started in (#{session_path}), apart from the first window's live directory", () => {
+  const sess = "alpha\t1\t/home/u/alpha\nbeta\t0\t\ngamma\t0";
+  const wins = "alpha\t1\tmain\t1\t/home/u/elsewhere";
+  const out = parseSessions(sess, wins);
+  assert.equal(out[0].startPath, "/home/u/alpha");
+  assert.equal(out[0].defaultCwd, "/home/u/elsewhere", "defaultCwd keeps meaning the first window's live directory");
+  assert.equal("startPath" in out[1], false, "an empty path records nothing");
+  assert.equal("startPath" in out[2], false, "a listing without the column records nothing");
+});
+
 test("parseSessions keeps a session that has no windows yet", () => {
   const sess = "alpha\t1\nbeta\t0";
   const wins = "alpha\t1\tmain\t1\t/home/u/alpha"; // beta has no windows

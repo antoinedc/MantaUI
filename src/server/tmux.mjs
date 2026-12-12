@@ -256,10 +256,13 @@ export function parseSessions(sessStdout, winStdout, owned = new Set()) {
   // Phase 1: build ordered session map from list-sessions output.
   const sessions = new Map();
   for (const line of sessStdout.split("\n").filter(Boolean)) {
-    const [name, att] = line.split(FS);
+    const [name, att, startPath] = line.split(FS);
     sessions.set(name, {
       tmuxSession: name,
       attached: att === "1",
+      // the directory the session was started in (`#{session_path}`): it never follows a `cd` in a terminal, unlike a window's live
+      // directory (`defaultCwd` below). Absent when tmux gave none.
+      ...(startPath ? { startPath } : {}),
       windows: [],
       // BET-348: stamp Manta-ownership on each session as we go. The
       // `owned` set is what was loaded from `~/.manta/tmux-sessions.json`
@@ -394,7 +397,7 @@ export class DuplicateSessionNameError extends Error {
 }
 
 export async function listProjects(installHome = INSTALL_HOME) {
-  const sessFmt = `#{session_name}${FS}#{?session_attached,1,0}`;
+  const sessFmt = `#{session_name}${FS}#{?session_attached,1,0}${FS}#{session_path}`;
   const winFmt = `#{session_name}${FS}#{window_index}${FS}#{window_name}${FS}#{?window_active,1,0}${FS}#{pane_current_path}${FS}#{@manta-session-id}${FS}#{@manta-worktree-path}${FS}#{@manta-owner}${FS}#{@manta-view-armed}`;
   const sess = await tmuxListOutput(["list-sessions", "-F", sessFmt]);
   const wins = await tmuxListOutput(["list-windows", "-a", "-F", winFmt]);
