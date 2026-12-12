@@ -5,6 +5,8 @@ import { mount, type Harness } from "../testHarness";
 import { TopicStatusBar } from "./TopicStatusBar";
 import { thread, topic, work } from "./fixtures";
 import { installPopoverShim } from "./statusBarTestUtil";
+import { waitingWords, whenLabel } from "./model";
+import { nowMs } from "../clock";
 
 let anchorPositioning = true;
 const installShim = () => installPopoverShim(() => anchorPositioning);
@@ -106,19 +108,41 @@ describe("TopicStatusBar (B · By status)", () => {
     expect(popover()).toBeNull();
   });
 
-  it("without the box's words the line comes from the kind of item; an item in Needs you has no Answer button", () => {
-    const waiting = (id: string, kind: "question" | "permission" | "failed" | "tracker" | "ask", at: number) => topic(id, { title: id, status: "waiting", updatedAt: at, waiting: { kind } });
-    mountBar([waiting("q", "question", 5), waiting("p", "permission", 4), waiting("f", "failed", 3), waiting("t", "tracker", 2), waiting("a", "ask", 1), topic("bare", { title: "bare", status: "waiting", updatedAt: 0, waiting: null })]);
+  it("without the box's words the line comes from the kind of item, never a bare 'Waiting on you'", () => {
+    const waiting = (id: string, w: NonNullable<ReturnType<typeof topic>["waiting"]>, at: number) => topic(id, { title: id, status: "waiting", updatedAt: at, waiting: w });
+    const list = [
+      waiting("q", { kind: "question" }, 6),
+      waiting("p", { kind: "permission" }, 5),
+      waiting("fd", { kind: "failed", decision: true }, 4),
+      waiting("f", { kind: "failed" }, 3),
+      waiting("t", { kind: "tracker" }, 2),
+      waiting("a", { kind: "ask" }, 1),
+      topic("bare", { title: "bare", status: "waiting", updatedAt: 0, waiting: null }),
+    ];
+    mountBar(list);
     press(button("waiting"));
-    expect(rows().map((r) => r.querySelector(".s")!.textContent)).toEqual([
-      "Waiting on you · A question for you",
-      "Waiting on you · Permission to go on",
-      "Waiting on you · Work stopped — decide what next",
-      "Waiting on you · An item for you in Needs you",
-      "Waiting on you · A finding to review",
-      "Waiting on you · Something for you",
+    const lines = rows().map((r) => r.querySelector(".s")!.textContent);
+    expect(lines).toEqual(list.map((t) => `Waiting on you · ${waitingWords(t.waiting)}`));
+    for (const line of lines) expect(line!.length).toBeGreaterThan("Waiting on you · ".length);
+    expect(new Set(lines.slice(0, 6)).size).toBe(5); // the two `failed` rows read the same; each other kind has its own words
+  });
+
+  it("Answer is offered on exactly the rows that ask something: question, permission, ask, and a failed task holding a decision", () => {
+    const waiting = (id: string, w: NonNullable<ReturnType<typeof topic>["waiting"]>, at: number) => topic(id, { title: id, status: "waiting", updatedAt: at, waiting: w });
+    mountBar([
+      waiting("question", { kind: "question", text: "Which one?" }, 7),
+      waiting("permission", { kind: "permission", text: "May I?" }, 6),
+      waiting("ask", { kind: "ask", text: "A finding" }, 5),
+      waiting("failed+decision", { kind: "failed", text: "needs a call", decision: true }, 4),
+      waiting("failed", { kind: "failed", text: "stopped" }, 3),
+      waiting("tracker", { kind: "tracker", text: "in Needs you" }, 2),
+      waiting("none", { kind: "failed", text: "x" }, 1),
     ]);
-    expect([...h!.container.querySelectorAll<HTMLElement>('[data-testid="topic-status-answer"]')].map((a) => a.dataset.topicId)).toEqual(["q", "p", "f", "a", "bare"]);
+    press(button("waiting"));
+    const withAnswer = [...h!.container.querySelectorAll<HTMLElement>('[data-testid="topic-status-answer"]')].map((a) => a.dataset.topicId);
+    expect(withAnswer).toEqual(["question", "permission", "ask", "failed+decision"]);
+    // every row is still one press to its topic
+    expect(rows()).toHaveLength(7);
   });
 
   it("an in-progress row says who is working; an open row says nothing runs; neither has Answer", () => {
@@ -129,7 +153,7 @@ describe("TopicStatusBar (B · By status)", () => {
     h!.unmount();
     mountBar();
     press(button("open"));
-    expect(rows()[0].querySelector(".s")!.textContent).toBe("Open · nothing running");
+    expect(rows()[0].querySelector(".s")!.textContent).toBe(`Open · nothing running · ${whenLabel(ts.find((t) => t.id === "open2")!.updatedAt, nowMs())}`);
   });
 
   it("the topic in focus is marked in its list", () => {

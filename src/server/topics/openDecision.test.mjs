@@ -51,6 +51,7 @@ test("a task that asked a real question keeps its topic waiting (the line names 
       kind: "failed",
       text: '"Simplify menu identity" needs your decision: Which provider should we publish the address evidence from?',
       workKey: "d1",
+      decision: true,
     });
     assert.ok(t.waiting.text.length <= 160);
     reviewed = new Set(["d1"]); // Needs you → Done
@@ -67,14 +68,17 @@ test("a task that never started says so; a failed one quotes the first line of i
     assert.equal(never.status, "waiting");
     assert.equal(never.waiting.text, '"Try it quotes" never started — nothing ran');
     assert.equal(never.waiting.workKey, "n1");
+    assert.equal("decision" in never.waiting, false, "nothing ran: nothing to answer");
   });
   await run({}, async (w) => {
     const failed = await one(w, job("f1", { title: "Verify the key", status: "failed", error: "git exited 128: fatal: not a repository\nmore detail", finishedAt: NOW - HOUR }));
     assert.equal(failed.waiting.text, '"Verify the key" didn\'t finish: git exited 128: fatal: not a repository');
+    assert.equal("decision" in failed.waiting, false, "it failed with an error: nothing to answer");
   });
   await run({}, async (w) => {
     const stopped = await one(w, job("s1", { title: "Rework the page", status: "stopped", finishedAt: NOW - HOUR }));
     assert.equal(stopped.waiting.text, '"Rework the page" was stopped');
+    assert.equal("decision" in stopped.waiting, false, "stopped by a person: nothing to answer");
   });
 });
 
@@ -95,5 +99,6 @@ test("a failed task whose record says 'blocked' but asked nothing is still a fai
   await run({}, async (w) => {
     const t = await one(w, job("x1", { title: "Build it", status: "failed", endedBlocked: true, error: "boom", finishedAt: NOW - HOUR }));
     assert.equal(t.waiting.text, '"Build it" didn\'t finish: boom');
+    assert.equal("decision" in t.waiting, false);
   });
 });

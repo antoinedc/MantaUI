@@ -7,6 +7,7 @@ import { TopicOutcomeCard } from "./OutcomeCard";
 import { TopicRowExtras } from "./TopicRowExtras";
 import { TopicFocusHeader } from "./TopicFocusHeader";
 import { readTopics, resetTopicsStore } from "./topicsStore";
+import { waitingWords } from "./model";
 import { membership, T0, thread, topic, work } from "./fixtures";
 import type { TopicSummary, TopicOutcome } from "../../shared/topicsWire";
 import { useStore } from "../store";
@@ -41,6 +42,13 @@ describe("topic cards", () => {
       expect(q('[data-testid="topic-card"]')!.getAttribute("data-status")).toBe("waiting");
       expect(q('[data-testid="session-dot"]')!.getAttribute("data-status")).toBe("att");
       expect(q('[data-testid="topic-card-line"]')!.textContent).toBe("Waiting on you · Which provider?");
+    });
+    it("waiting with no words from the box: the line is words for the kind of item, never a bare 'Waiting on you'", async () => {
+      await seed([topic("T", { status: "waiting", waiting: { kind: "permission" } })]);
+      h = mount(<TopicCard topicId="T" resultParts={NO_PARTS} embedResults />);
+      const line = q('[data-testid="topic-card-line"]')!.textContent;
+      expect(line).toBe(`Waiting on you · ${waitingWords({ kind: "permission" })}`);
+      expect(line!.length).toBeGreaterThan("Waiting on you · ".length);
     });
     it("waiting on a task: the line is the box's own words and only the work row it names is marked", async () => {
       const text = '"Simplify menu identity" needs your decision: Which provider?';

@@ -231,7 +231,10 @@ export function createCore(d) {
         const h = holds[0];
         const kind = h.kind === "ask" ? "ask" : "tracker";
         waiting = { kind, text: clip(h.text, 160) || WAITING_TEXT[kind] };
-      } else waiting = { kind: "failed", text: lastJob ? endedWorkText(lastJob, f.isDecision(lastJob)) : WAITING_TEXT.failed, ...(lastJob ? { workKey: lastJob.id } : {}) };
+      } else {
+        const decision = lastJob ? f.isDecision(lastJob) : false; // an open decision question: the only `failed` the person can answer
+        waiting = { kind: "failed", text: lastJob ? endedWorkText(lastJob, decision) : WAITING_TEXT.failed, ...(lastJob ? { workKey: lastJob.id } : {}), ...(decision ? { decision: true } : {}) };
+      }
     }
     const done = status === "done";
     const out = done ? f.outcomes.get(topic.id) : null;

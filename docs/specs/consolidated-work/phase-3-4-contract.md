@@ -41,6 +41,7 @@ export type TopicWaiting = {
   sessionId?: string;            // where the question / permission is (the project chat or a job session)
   text?: string;                 // one line, plain, ≤ 160 chars
   workKey?: string;              // the TopicWork.key (job id) this is about, when the topic waits on a task: that row is marked in the card
+  decision?: true;               // kind "failed" only: the task ended on an open decision question the person can answer (absent = nothing to answer: it failed, was stopped or never started)
 };
 
 export type TopicWork = {

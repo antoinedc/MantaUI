@@ -51,6 +51,17 @@ export function waitingWords(waiting: TopicSummary["waiting"]): string {
 }
 
 /**
+ * Does a waiting topic ask the person something they can answer in the chat? A question, a permission and a finding to review do; so does
+ * a task that ended on an open decision question (`decision`, set by the box). Every other waiting row (a task that failed, was stopped or
+ * never started; an item that lives in Needs you) has nothing to answer, so it has no Answer button. A box that predates `decision` sends
+ * none, so such a row simply has no button. Decided from the wire fields only, never from the line's words.
+ */
+export function canAnswer(waiting: TopicSummary["waiting"]): boolean {
+  if (!waiting) return false;
+  return waiting.kind === "question" || waiting.kind === "permission" || waiting.kind === "ask" || (waiting.kind === "failed" && waiting.decision === true);
+}
+
+/**
  * The index a key lands on in a row (← →) or a list (↑ ↓) of `n` controls, wrapping at the ends, Home and End to the ends; null for any
  * other key (the caller leaves the event alone).
  */

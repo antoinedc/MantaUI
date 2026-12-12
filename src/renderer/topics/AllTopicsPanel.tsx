@@ -14,7 +14,7 @@ import { setRightPanel } from "../explorer/explorerStore";
 import { nowMs } from "../clock";
 import { TopicDot } from "./TopicDot";
 import { loadOlder, selectTopic, useTopicsEntry } from "./topicsStore";
-import { isSupportedThread, outcomeMeta, topicSections, whenLabel, workStateWords } from "./model";
+import { isSupportedThread, outcomeMeta, topicSections, waitingWords, whenLabel, workStateWords } from "./model";
 import "./topics.css";
 
 export const TOPICS_PANEL_WIDTH_PX = 320;
@@ -22,11 +22,11 @@ export const TOPICS_PANEL_WIDTH_PX = 320;
 export const TOPICS_NARROW_PX = 1100;
 
 function rowSub(t: TopicSummary, now: number): string {
-  if (t.status === "waiting") return t.waiting?.text ? `Waiting on you · ${t.waiting.text}` : "Waiting on you";
+  if (t.status === "waiting") return `Waiting on you · ${waitingWords(t.waiting)}`;
   if (t.status === "done") return `${outcomeMeta(t)}${t.doneAt != null ? ` · ${whenLabel(t.doneAt, now)}` : ""}`;
   const running = t.work.find((w) => w.state === "running" || w.state === "paused");
   if (running) return [running.agent, workStateWords(running, now)].filter(Boolean).join(" · ");
-  return t.status === "open" ? "Open · nothing running" : "In progress";
+  return t.status === "open" ? `Open · nothing running · ${whenLabel(t.updatedAt, now)}` : "In progress";
 }
 
 function Row({ topic, current, now, onPick }: { topic: TopicSummary; current: boolean; now: number; onPick: () => void }) {

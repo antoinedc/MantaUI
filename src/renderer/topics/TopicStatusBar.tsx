@@ -16,7 +16,7 @@ import { X } from "lucide-react";
 import type { TopicSummary } from "../../shared/topicsWire";
 import { placeFloating } from "../Popover";
 import { TopicDot } from "./TopicDot";
-import { nextIndex, selectableTopic, statusGroups, waitingWords, workingAgents, workStateWords, type StatusGroupKey, type SupportedThread } from "./model";
+import { canAnswer, nextIndex, selectableTopic, statusGroups, waitingWords, whenLabel, workingAgents, workStateWords, type StatusGroupKey, type SupportedThread } from "./model";
 import { nowMs } from "../clock";
 import "./topics.css";
 
@@ -34,7 +34,7 @@ function subline(t: TopicSummary, now: number): string {
   if (t.status === "waiting") return `Waiting on you · ${waitingWords(t.waiting)}`;
   const running = t.work.find((w) => w.state === "running" || w.state === "paused");
   if (t.status === "inProgress") return running ? [running.agent ?? workingAgents(t)[0], workStateWords(running, now)].filter(Boolean).join(" · ") : "In progress";
-  return "Open · nothing running";
+  return `Open · nothing running · ${whenLabel(t.updatedAt, now)}`;
 }
 
 export function TopicStatusBar({
@@ -249,7 +249,7 @@ export function TopicStatusBar({
                   </span>
                 </button>
                 {/* an item that lives in Needs you has no card in this chat to answer: the row alone shows the topic */}
-                {t.status === "waiting" && t.waiting?.kind !== "tracker" && (
+                {t.status === "waiting" && canAnswer(t.waiting) && (
                   <button type="button" className="ans" data-testid="topic-status-answer" data-topic-id={t.id} aria-label={`Answer: ${t.title}`} onClick={() => pick(t.id)}>
                     Answer
                   </button>
