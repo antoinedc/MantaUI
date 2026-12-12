@@ -4473,7 +4473,7 @@ export type UsageRemindReply =
 // ---------------------------------------------------------------------------
 // Agent screens (docs/superpowers/specs/2026-11-26-agents-screens.md §6.1)
 // ---------------------------------------------------------------------------
-export type TaskQuestionState = "open" | "answered" | "dismissed" | "failed";
+export type TaskQuestionState = "open" | "answered" | "dismissed" | "failed" | "lapsed"; // lapsed: its task is gone, or 7 days passed unanswered
 export interface TaskQuestion {
   id: string; // "tq_<16 hex>"
   rootJobId: string; // the task (continuations share it)
@@ -4487,6 +4487,7 @@ export interface TaskQuestion {
   state: TaskQuestionState;
   askedAt: number;
   answeredAt: number | null;
+  lapsedAt?: number; // set when state is "lapsed"; `error` then says why
   answer: string[][] | null; // as the card sent it
   delivery: "steer" | "continue" | "continue-pending" | null;
   delivering: { messageID: string; at: number } | null; // claim of an answer in flight
