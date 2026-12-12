@@ -7,6 +7,13 @@ export const ASK_REASONS = Object.freeze(["scope", "priority", "user-visible", "
 /** The reasons a model's own choice may name (the rest are the box's). */
 export const MODEL_ASK_REASONS = Object.freeze(["scope", "priority", "user-visible"]);
 export const BATCH_MAX = 10;
+/**
+ * The holds that are the tracker's own bookkeeping: they can be settled by picking the item's next step, which the project's sorter may do, so
+ * they go to the sorter first. Every other reason is a question only the user's authority can settle.
+ */
+export const MANTA_HOLD_REASONS = Object.freeze(["label-repeat", "no-next-label", "stuck", "no-handler"]);
+/** Does this hold (the parsed `held` of an item) wait for the user: a real ask, or a bookkeeping hold the sorter had its day with. */
+export const holdIsForUser = (held) => !MANTA_HOLD_REASONS.includes(held?.reason) || !!held?.manta?.escalatedAt;
 
 const ask = { type: "object", additionalProperties: false, required: ["reason", "text"], properties: { reason: { enum: MODEL_ASK_REASONS }, text: { type: "string", minLength: 1, maxLength: 300 } } };
 const sortEntry = {
@@ -90,6 +97,7 @@ const oneLine = (text, max) => String(text ?? "").replace(/\s+/g, " ").trim().sl
 const itemBlock = (i) => ({
   item: i.number, title: oneLine(i.title, 120), why: oneLine(i.why, 300), filedBy: i.filerKind,
   suggested: i.suggested, labels: i.labels, owner: i.owner, priority: i.priority, notes: i.notes ?? [],
+  ...(i.stopped ? { stopped: oneLine(i.stopped, 900) } : {}),
 });
 
 /** The sorter's prompt: its instructions, the closed lists, the items. */
@@ -101,6 +109,8 @@ export function buildSortPrompt({ instructions, labels, owners, items }) {
     `Priorities: ${PRIORITIES.join(", ")}.`,
     `Labels (each means "waiting on something"): ${labels.length ? labels.map((l) => JSON.stringify(l)).join(", ") : "none"}.`,
     `Owners: ${owners.length ? owners.join(", ") : "none"}.`,
+    "",
+    "An item with a \"stopped\" field was paused by the box, and the field says why: pick its next step, drop it, merge it, or ask the user.",
     "",
     "For each item answer ONE of: a priority (with optionally an owner and labels to add), mergeInto (the number of an older item that is the same work), drop (with a one-line reason), or ask (reason scope, priority or user-visible, and a short text for the user).",
     "",

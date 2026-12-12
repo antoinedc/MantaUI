@@ -1862,6 +1862,12 @@ test("the Fleet read: counts per project, the item a running task is for, and wh
   assert.deepEqual(w.engine.fleetView().itemOfJob.job_handoff, { number: 3, title: "Needs a call" });
 });
 
+/** The sorter had its day and settled nothing: the pass hands its bookkeeping holds to the user. */
+async function afterADay(w) {
+  w.now += DAY + 5000;
+  await w.engine.tick();
+}
+
 test("a stuck item's wait carries when it last moved; the screen words the box's own reasons, so their text isn't sent", async (t) => {
   const w = world(t);
   const id = await idOf(w, "Gone quiet");
@@ -1870,6 +1876,9 @@ test("a stuck item's wait carries when it last moved; the screen words the box's
   const progressAt = w.now;
   w.now += UNSORTED_MS + 1;
   for (let k = 0; k < 3; k++) { w.askResult = () => ({ ok: true, text: "[]" }); await w.engine.tick(); w.now += ACTIVE_MS + 1; }
+  assert.equal(w.engine.item(id).held.reason, "stuck");
+  assert.equal(w.engine.fleetView().waits.find((x) => x.itemId === id), undefined, "the sorter has it first");
+  await afterADay(w);
   const wait = w.engine.fleetView().waits.find((x) => x.itemId === id);
   assert.equal(wait.reason, "stuck");
   assert.equal(wait.text, "");
@@ -1882,6 +1891,8 @@ test("a handler that finishes without naming what comes next, a label that came 
   await w.engine.label(you, { item: id, add: ["L1"], note: "n" });
   await w.engine.dispatchDue();
   await w.engine.jobEnded(endJob(w, w.launches[0]));
+  assert.equal(w.engine.fleetView().waits.find((x) => x.itemId === id), undefined, "the sorter has it first");
+  await afterADay(w);
   const done = w.engine.fleetView().waits.find((x) => x.itemId === id);
   assert.deepEqual({ reason: done.reason, agents: done.agents }, { reason: "no-next-label", agents: ["h1"] });
   await w.engine.set(you, { item: id, ask: null });
@@ -1889,6 +1900,8 @@ test("a handler that finishes without naming what comes next, a label that came 
   await w.engine.label(you, { item: id, add: ["L1"], note: "again" });
   await w.engine.label(you, { item: id, remove: ["L1"], note: "x" });
   await w.engine.label(you, { item: id, add: ["L1"], note: "third" });
+  assert.equal(w.engine.item(id).held.reason, "label-repeat");
+  await afterADay(w);
   const repeat = w.engine.fleetView().waits.find((x) => x.itemId === id);
   assert.deepEqual({ reason: repeat.reason, subject: repeat.subject }, { reason: "label-repeat", subject: "L1" });
 });
@@ -1955,6 +1968,8 @@ test("items nobody can take are each held, but the user is asked once per projec
   const other = await held("Four", "proj-2");
   for (const id of [a, b, c, other]) assert.equal(w.engine.item(id).held?.reason, "no-handler", "every item keeps its own hold");
   const asks = () => w.engine.fleetView().waits.filter((x) => x.reason === "no-handler");
+  assert.deepEqual(asks(), [], "the sorter has them first");
+  await afterADay(w);
   assert.deepEqual(asks().map((x) => [x.itemId, x.project, x.subject]), [[a, P, "L4"], [other, "proj-2", "L4"]], "one per project and marker, the oldest standing for the rest");
   // answered: the next of that project speaks (the others are still held)
   await w.engine.set(you, { item: a, ask: null });
@@ -2125,7 +2140,7 @@ test("an idle handler that named no next label is not sent to the sorter at its 
   state.working = false;
   await w.engine.tick();
   assert.equal(w.engine.item(id).held.reason, "no-next-label");
-  assert.equal(dueAt(w, id), null, "a held item is the user's question, not the sorter's");
+  assert.equal(dueAt(w, id), w.now, "the hold is the sorter's to settle: the item is due for it");
   await w.engine.label(lateOf(spec), { item: id, note: "approved, nothing follows" });
   assert.equal(w.engine.item(id).held, null, "the late label clears the round's hold");
   assert.equal(dueAt(w, id), w.now, "and the round is finally settled with no label: the item is due for the sorter");
@@ -2187,7 +2202,7 @@ test("a round that ends with a next label added, or that leaves the item held, m
   clearDue(w3, held);
   await w3.engine.jobEnded(endJob(w3, w3.launches[0]));
   assert.equal(w3.engine.item(held).held.reason, "no-next-label");
-  assert.equal(dueAt(w3, held), null);
+  assert.equal(dueAt(w3, held), w3.now, "the hold is the sorter's to settle: the item is due for it");
   // an item held for another question when its handler closes its round: the question comes first
   const w4 = world(t);
   const asked = await idOf(w4, "Asked while building");
@@ -2282,3 +2297,159 @@ test("work that landed after a held terminal step is closed out, not restarted b
   assert.equal(events(w, id, "shipped").length, 1);
 });
 
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// The tracker's own bookkeeping holds go to the project's sorter first; only real asks (and the ones sent back) reach the user
+// ---------------------------------------------------------------------------------------------------------------------------
+const waitsOf = (w) => w.engine.fleetView().waits;
+const sortWith = async (w, choices) => {
+  w.now += SORT_DEBOUNCE_MS + 1;
+  w.askResult = () => ({ ok: true, text: JSON.stringify(choices) });
+  await w.engine.tick();
+};
+/** An item whose L1 handler finished without naming what comes next (its last report in the hold). */
+async function itemHeldForNoNext(t, extra = {}) {
+  const w = world(t, { lastReport: async () => "Next: ready to ship", ...extra });
+  const id = await idOf(w);
+  await w.engine.label(you, { item: id, add: ["L1"], note: "n" });
+  await w.engine.dispatchDue();
+  await w.engine.jobEnded(endJob(w, w.launches[0]));
+  return { w, id };
+}
+/** L1 added a third time on item 1: held `label-repeat`. */
+async function itemHeldForRepeat(w, id) {
+  await w.engine.label(you, { item: id, add: ["L1"], note: "first" });
+  await w.engine.label(you, { item: id, remove: ["L1"], note: "x" });
+  await w.engine.label(you, { item: id, add: ["L1"], note: "again" });
+  await w.engine.label(you, { item: id, remove: ["L1"], note: "x" });
+  await w.engine.label(you, { item: id, add: ["L1"], note: "third" });
+}
+
+test("a handler that ends without naming what comes next is held for the sorter, not the user; the sorter's next step closes the step the hold was about, clears the hold and starts the new one", async (t) => {
+  const { w, id } = await itemHeldForNoNext(t);
+  assert.equal(w.engine.item(id).held.reason, "no-next-label");
+  assert.ok(w.engine.item(id).held.manta.since, "the hold is marked as Manta's");
+  assert.deepEqual(waitsOf(w), [], "not in the user's list");
+  assert.ok(dueAt(w, id), "the sorter is woken for it");
+  assert.equal(w.engine.fleetView().projects[P].work.you, 0);
+  await sortWith(w, [{ item: 1, priority: "normal", labels: ["L2"] }]);
+  assert.match(w.asks.at(-1), /"stopped":"The handler of \\"L1\\" finished #1 without saying what comes next\. Its last report: Next: ready to ship"/, "the prompt carries the hold's sentence and the handler's report");
+  assert.match(w.asks.at(-1), /was paused by the box/);
+  const item = w.engine.item(id);
+  assert.equal(item.held, null);
+  assert.deepEqual(item.labels.map((l) => l.name), ["L2"], "the old step is closed and the new one is open");
+  assert.equal(events(w, id, "answered").length, 1);
+  assert.equal(JSON.parse(events(w, id, "answered")[0].data).by, "sorter");
+  assert.equal(dueAt(w, id), null);
+  assert.deepEqual(waitsOf(w), []);
+  await w.engine.dispatchDue();
+  assert.equal(w.launches.at(-1).label.name, "L2", "work resumes");
+});
+
+test("a stuck item the sorter drops is never in the user's list; a label that comes back after the sorter re-added it goes straight to the user", async (t) => {
+  // drop
+  const w = world(t);
+  const id = await idOf(w, "Gone quiet");
+  await w.engine.label(you, { item: id, add: ["L1"], note: "n" });
+  await w.engine.dispatchDue();
+  w.now += UNSORTED_MS + 1;
+  for (let k = 0; k < 3; k++) { w.askResult = () => ({ ok: true, text: "[]" }); await w.engine.tick(); if (k < 2) w.now += ACTIVE_MS + 1; }
+  assert.equal(w.engine.item(id).held.reason, "stuck");
+  assert.deepEqual(waitsOf(w), []);
+  await sortWith(w, [{ item: 1, drop: { reason: "nobody needs it" } }]);
+  assert.equal(w.engine.item(id).state, "dropped");
+  assert.deepEqual(waitsOf(w), []);
+  // the same label a third time: the sorter picks it again; nothing happened in between, so the user hears of it at once
+  const r = world(t);
+  const item = await idOf(r, "Loops");
+  await itemHeldForRepeat(r, item);
+  assert.equal(r.engine.item(item).held.reason, "label-repeat");
+  assert.deepEqual(waitsOf(r), []);
+  await sortWith(r, [{ item: 1, priority: "normal", labels: ["L1"] }]);
+  const again = r.engine.item(item).held;
+  assert.equal(again.reason, "label-repeat");
+  assert.ok(again.manta.escalatedAt, "sent back to the user");
+  assert.equal(events(r, item, "held-escalated").length, 1);
+  assert.deepEqual(waitsOf(r).map((x) => [x.itemId, x.reason, x.afterManta]), [[item, "label-repeat", true]]);
+  assert.equal(dueAt(r, item), null, "nothing is due for the sorter any more");
+});
+
+test("when the sorter asks the user, that real ask is in the user's list in the sorter's words and is not marked as sent back", async (t) => {
+  const { w, id } = await itemHeldForNoNext(t);
+  await sortWith(w, [{ item: 1, ask: { reason: "scope", text: "Should this cover the mobile app too?" } }]);
+  assert.equal(w.engine.item(id).held.reason, "scope");
+  assert.equal(w.engine.item(id).held.manta, undefined);
+  const waits = waitsOf(w);
+  assert.deepEqual(waits.map((x) => [x.itemId, x.reason, x.text]), [[id, "scope", "Should this cover the mobile app too?"]]);
+  assert.equal(waits[0].afterManta, undefined);
+  assert.equal(dueAt(w, id), null);
+});
+
+test("a bookkeeping hold the sorter doesn't settle within a day (budget paused) goes to the user once, keeping its reason and its original time", async (t) => {
+  const { w, id } = await itemHeldForNoNext(t);
+  const since = w.engine.item(id).held.since;
+  w.now += SORT_DEBOUNCE_MS + 1;
+  await w.engine.tick(); // the budget says wait: nothing is decided
+  assert.ok(w.asks.length > 0);
+  assert.deepEqual(waitsOf(w), []);
+  w.now += DAY - SORT_DEBOUNCE_MS;
+  await w.engine.tick();
+  const [wait] = waitsOf(w);
+  assert.deepEqual({ itemId: wait.itemId, reason: wait.reason, afterManta: wait.afterManta, since: wait.since }, { itemId: id, reason: "no-next-label", afterManta: true, since });
+  assert.equal(w.engine.item(id).held.manta.escalatedAt, w.now);
+  await w.engine.tick();
+  assert.equal(events(w, id, "held-escalated").length, 1, "once");
+  assert.equal(dueAt(w, id), null);
+});
+
+test("holds that are real asks reach the user at once and are never shown to the sorter", async (t) => {
+  const w = world(t, { mantaDecision: async () => "never", postToManta: async () => ({ ok: true }) });
+  const [a, b, c] = [await idOf(w, "Priority question"), await idOf(w, "Scope question"), await idOf(w, "Needs a visible change")];
+  await w.engine.set(you, { item: a, ask: { reason: "priority", text: "How urgent?" } });
+  await w.engine.set(you, { item: b, ask: { reason: "scope", text: "Which part?" } });
+  await w.engine.label(you, { item: c, add: ["L5"], note: "ready" }); // merging is set to never: waits for the user
+  const [d, e] = [await idOf(w, "Declined launch"), await idOf(w, "Unplaced")];
+  w.launchResult = () => ({ ok: false, code: "DECLINED", error: "The user declined the task" });
+  await w.engine.label(you, { item: d, add: ["L1"], note: "n" });
+  await w.engine.dispatchDue();
+  const reasons = Object.fromEntries(waitsOf(w).map((x) => [x.itemId, x.reason]));
+  assert.deepEqual(reasons, { [a]: "priority", [b]: "scope", [c]: "user-visible", [d]: "scope" });
+  assert.ok(waitsOf(w).every((x) => x.afterManta === undefined));
+  for (const id of [a, b, c, d]) assert.equal(w.engine.item(id).held.manta, undefined);
+  w.now += SORT_DEBOUNCE_MS + 1;
+  w.asks.length = 0;
+  w.askResult = () => ({ ok: true, text: "[]" });
+  await w.engine.tick();
+  for (const title of ["Priority question", "Scope question", "Needs a visible change", "Declined launch"]) assert.ok(!w.asks.join("\n").includes(`"title":"${title}"`), `${title} was not offered to the sorter`);
+  assert.ok(e);
+});
+
+test("a bookkeeping hold written before this rule is handed to the sorter by the first pass, its day starting then; it is not in the user's list", async (t) => {
+  const { w, id } = await itemHeldForNoNext(t);
+  const raw = JSON.parse(sql(w, "SELECT held FROM item WHERE id=?", id).held);
+  delete raw.manta;
+  w.store.trackerHandle().run("UPDATE item SET held=?, sort_due_at=NULL WHERE id=?", JSON.stringify(raw), id); // as it was stored before
+  w.now += 3 * HOUR;
+  await w.engine.tick();
+  assert.equal(w.engine.item(id).held.manta.since, w.now);
+  assert.ok(w.engine.item(id).held.since < w.now, "the hold's own time is kept");
+  assert.equal(dueAt(w, id), w.now);
+  assert.deepEqual(waitsOf(w), []);
+});
+
+test("the work split counts an item held for the sorter as 'the sorter will pick its next step', not as waiting on the user", async (t) => {
+  const { w, id } = await itemHeldForNoNext(t);
+  assert.deepEqual(split(w, { runningJobIds: new Set() }), { ...ZERO, noNext: 1, noNextSorting: 1, noNextItems: [1] });
+  w.now += DAY + SORT_DEBOUNCE_MS;
+  await w.engine.tick();
+  assert.deepEqual(split(w, { runningJobIds: new Set() }), { ...ZERO, you: 1 }, "once it was sent back, it is the user's");
+  assert.ok(id);
+});
+
+test("answering a bookkeeping hold clears the sorter's wake for it", async (t) => {
+  const { w, id } = await itemHeldForNoNext(t);
+  assert.ok(dueAt(w, id));
+  await w.engine.set(you, { item: id, ask: null });
+  assert.equal(w.engine.item(id).held, null);
+  assert.equal(dueAt(w, id), null);
+});
