@@ -1902,10 +1902,7 @@ test("a handler that finishes without naming what comes next, a label that came 
   const done = w.engine.fleetView().waits.find((x) => x.itemId === id);
   assert.deepEqual({ reason: done.reason, agents: done.agents }, { reason: "no-next-label", agents: ["h1"] });
   await w.engine.set(you, { item: id, ask: null });
-  await w.engine.label(you, { item: id, remove: ["L1"], note: "x" });
-  await w.engine.label(you, { item: id, add: ["L1"], note: "again" });
-  await w.engine.label(you, { item: id, remove: ["L1"], note: "x" });
-  await w.engine.label(you, { item: id, add: ["L1"], note: "third" });
+  await cameBackTwice(w, id);
   assert.equal(w.engine.item(id).held.reason, "label-repeat");
   await afterADay(w);
   const repeat = w.engine.fleetView().waits.find((x) => x.itemId === id);
@@ -2322,9 +2319,8 @@ async function itemHeldForNoNext(t, extra = {}) {
   await w.engine.jobEnded(endJob(w, w.launches[0]));
   return { w, id };
 }
-/** L1 added a third time on item 1: held `label-repeat`. */
-async function itemHeldForRepeat(w, id) {
-  await w.engine.label(you, { item: id, add: ["L1"], note: "first" });
+/** L1 open on the item: closed and added again, twice more. The third add is the one the box holds (`label-repeat`). */
+async function cameBackTwice(w, id) {
   await w.engine.label(you, { item: id, remove: ["L1"], note: "x" });
   await w.engine.label(you, { item: id, add: ["L1"], note: "again" });
   await w.engine.label(you, { item: id, remove: ["L1"], note: "x" });
@@ -2364,7 +2360,8 @@ test("a stuck item the sorter drops is never in the user's list; a label that co
   // the same label a third time: the sorter picks it again; nothing happened in between, so the user hears of it at once
   const r = world(t);
   const item = await idOf(r, "Loops");
-  await itemHeldForRepeat(r, item);
+  await r.engine.label(you, { item, add: ["L1"], note: "first" });
+  await cameBackTwice(r, item);
   assert.equal(r.engine.item(item).held.reason, "label-repeat");
   assert.deepEqual(waitsOf(r), []);
   await sortWith(r, [{ item: 1, priority: "normal", labels: ["L1"] }]);
