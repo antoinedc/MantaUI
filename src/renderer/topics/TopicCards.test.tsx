@@ -42,6 +42,18 @@ describe("topic cards", () => {
       expect(q('[data-testid="session-dot"]')!.getAttribute("data-status")).toBe("att");
       expect(q('[data-testid="topic-card-line"]')!.textContent).toBe("Waiting on you · Which provider?");
     });
+    it("waiting on a task: the line is the box's own words and only the work row it names is marked", async () => {
+      const text = '"Simplify menu identity" needs your decision: Which provider?';
+      await seed([
+        topic("T", { status: "waiting", waiting: { kind: "failed", text, workKey: "w2" }, work: [work("w1", { state: "done" }), work("w2", { state: "done" })] }),
+      ]);
+      h = mount(<TopicCard topicId="T" resultParts={NO_PARTS} embedResults />);
+      expect(q('[data-testid="topic-card-line"]')!.textContent).toBe(`Waiting on you · ${text}`);
+      const rows = qa('[data-testid="topic-work-row"]');
+      expect(rows.map((r) => r.getAttribute("data-waiting"))).toEqual([null, "true"]);
+      expect(rows[1].querySelector('[data-testid="session-dot"]')!.getAttribute("data-status")).toBe("att");
+      expect(rows[0].querySelector('[data-testid="session-dot"]')!.getAttribute("data-status")).not.toBe("att");
+    });
     it("in progress with an agent: who is working", async () => {
       await seed([topic("T", { status: "inProgress", work: [work("a", { agent: "Dev" })] })]);
       h = mount(<TopicCard topicId="T" resultParts={NO_PARTS} embedResults />);

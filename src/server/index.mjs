@@ -225,6 +225,7 @@ import {
 } from "./modelCatalog.mjs";
 import { createSummaryModel } from "./summaryModel.mjs";
 import { createTopicsEngine } from "./topics/wiring.mjs";
+import { isOpenDecision } from "./openDecision.mjs";
 import { createContainerCheck, projectForFirstSend } from "./topics/container.mjs";
 import { createForgePulls } from "./topics/forgePulls.mjs";
 import { requestTitleOfChild as topicRequestTitleOfChild, requestTitleOfMessage as topicRequestTitleOfMessage, sourceMessageOfChild as topicSourceMessageOfChild } from "./topics/requestFacts.mjs";
@@ -2935,6 +2936,7 @@ const topicsEngine = createTopicsEngine({
   containers: () => topicContainers.slugs(),
   projects: () => syncState.snapshot().projects ?? [],
   loadJobs: async () => (await delegateEngine.loadRecordsStrict()) ?? [],
+  openDecision: async () => (agentsEngineRef.current ? agentsEngineRef.current.openDecisionTest() : (job) => isOpenDecision(job, new Set())),
   runSessionIds: () => routinesEngine.runSessionIds(),
   loadScheduleJobs: () => loadScheduleJobs(),
   registry: { lookup: async (directory) => { await knowledgeEngine.ready?.(); return knowledgeEngine.registry?.lookup(directory) ?? null; } },

@@ -18,7 +18,7 @@ export const job = (id, over = {}) => ({
 });
 
 /**
- * @param {{ successors?: Record<string,string>, jobs?: object[], schedule?: object[], running?: string[], asks?: Record<string,string>, history?: Function,
+ * @param {{ successors?: Record<string,string>, jobs?: object[], openDecision?: () => Promise<(job: object) => boolean>, schedule?: object[], running?: string[], asks?: Record<string,string>, history?: Function,
  *   projects?: Record<string,string>, thread?: false|object, postFails?: number|"gone", writer?: Function|null, forge?: Function, origins?: Record<string,string>, requestTitles?: Record<string,string>, messageRequestTitles?: Record<string,string>,
  *   isUserMessage?: Function, now?: number }} [spec]
  */
@@ -44,6 +44,7 @@ export function makeLive(spec = {}) {
     hintEveryMs: spec.hintEveryMs ?? 60,
     handoff: { chainOf, successorOf: (sid) => successors[sid] ?? null },
     loadJobs: async () => state.jobs,
+    ...(spec.openDecision ? { openDecision: spec.openDecision } : {}),
     loadScheduleJobs: async () => state.schedule,
     liveFacts: () => ({ running: state.running, asks: state.asks }),
     projectOfSession: async (sid) => (spec.projects?.[sid] ? { slug: spec.projects[sid] } : null),

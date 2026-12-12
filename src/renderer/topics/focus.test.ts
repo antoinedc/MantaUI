@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyTopicFilter, cardAnchoredIn, extrasByMessage, focusedMessageIds, foldedResultIds } from "./focus";
+import { applyTopicFilter, cardAnchoredIn, extrasByMessage, focusedJobKeys, focusedMessageIds, foldedResultIds, jobInFocus, pendingJobKeysFor } from "./focus";
 import { assistant, bgResult, membership, outcomeMsg, thread, topic, user, work } from "./fixtures";
 
 describe("focus: what a selected topic shows", () => {
@@ -96,5 +96,26 @@ describe("what hangs under a reply", () => {
     const m = membership({ cards: { a1: "T1" } });
     expect(cardAnchoredIn("T1", m, new Set(["a1"]))).toBe(true);
     expect(cardAnchoredIn("T1", m, new Set(["u1"]))).toBe(false);
+  });
+});
+
+describe("focus: which background jobs a selected topic shows", () => {
+  const t1 = topic("T1", { work: [work("jobA", { sessionId: "ses_a" }), work("ses_b", { sessionId: null })] });
+  it("the job ids and run sessions of the topic's work, and nothing of another topic's", () => {
+    const keys = focusedJobKeys("T1", membership(), t1)!;
+    expect(jobInFocus({ id: "jobA" }, keys)).toBe(true);
+    expect(jobInFocus({ id: "jobX", childSessionID: "ses_a" }, keys)).toBe(true);
+    expect(jobInFocus({ id: "jobX", childSessionID: "ses_b" }, keys)).toBe(true); // work keyed by its session
+    expect(jobInFocus({ id: "jobB", childSessionID: "ses_other" }, keys)).toBe(false);
+    expect(jobInFocus({ id: "jobZ" }, keys)).toBe(false); // in no topic
+  });
+  it("a topic the box does not list shows no job; a chat that is itself the topic filters nothing", () => {
+    expect(focusedJobKeys("T1", membership(), null)!.size).toBe(0);
+    expect(focusedJobKeys("T1", membership({ sessionTopic: "T1" }), t1)).toBeNull();
+  });
+  it("the jobs this panel just started under a topic, by that topic only", () => {
+    const pending = [{ jobId: "jobN", topicId: "T1" }, { jobId: "jobM", topicId: "T2" }, { jobId: "jobO", topicId: null }, { topicId: "T1" }, { jobId: "jobP" }];
+    expect([...pendingJobKeysFor(pending, "T1")]).toEqual(["jobN"]);
+    expect([...pendingJobKeysFor(pending, "T2")]).toEqual(["jobM"]);
   });
 });
