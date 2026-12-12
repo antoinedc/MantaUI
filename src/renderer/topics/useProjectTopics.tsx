@@ -1,5 +1,5 @@
 // Everything the chat panel needs to draw topics, in one hook (consolidated work, phase 3), so ChatPanel itself grows by a handful of
-// lines: the chips above the composer, the selection (focus + reply target), the object the transcript draws topics from, the
+// lines: the status buttons above the composer, the selection (focus + reply target), the object the transcript draws topics from, the
 // "All topics" header button, the "seen" reports, and the key that leaves a focus.
 //
 // It is inert — `active` false, nothing drawn — on a box without topics and in any chat that is not the project chat: the chat then
@@ -10,7 +10,7 @@ import type { OpencodeMessage, OpencodePart } from "../../shared/types";
 import type { TopicSummary } from "../../shared/topicsWire";
 import { nowMs } from "../clock";
 import { shownRightPanel, toggleTopicsPanel, useShownRightPanel } from "../explorer/explorerStore";
-import { TopicChips } from "./TopicChips";
+import { TopicStatusBar } from "./TopicStatusBar";
 import { TopicFocusHeader } from "./TopicFocusHeader";
 import { cardAnchoredIn, extrasByMessage, focusedMessageIds, foldedResultIds, type TopicExtra } from "./focus";
 import { isSupportedMembership, isSupportedThread, selectableTopic, selectionStillValid, showAllTopicsButton, whenLabel, type SupportedMembership } from "./model";
@@ -20,19 +20,19 @@ import type { TopicsTranscript } from "./types";
 import { withViewTransition } from "./viewTransition";
 
 export type ProjectTopics = {
-  /** This chat is the project chat of a box with topics: chips, focus and cards are drawn. */
+  /** This chat is the project chat of a box with topics: the status bar, focus and cards are drawn. */
   active: boolean;
-  /** The chips (a group of toggle buttons) for above the composer; null when there is nothing to show. */
+  /** The status bar (three group buttons and the "Replying in" chip) for above the composer; null when there is nothing to show. */
   chips: ReactNode;
-  /** The session header's "All topics" button; null unless something is not shown by the chips. */
+  /** The session header's "All topics" button; null unless a topic is not in the status groups (done, older). */
   allTopicsButton: { count: number; open: boolean; onToggle: () => void } | null;
   /** For the transcript; undefined = draw the chat exactly as without topics. */
   transcript: TopicsTranscript | undefined;
-  /** The topic the next send belongs to (the selected chip); null = none. Read at send time. */
+  /** The topic the next send belongs to (the selected topic); null = none. Read at send time. */
   replyTopicIdRef: MutableRefObject<string | null>;
   /** A message was sent from this panel with a topic selected: it is in that topic at once (before the box's list shows it). */
   noteSent: (messageId: string, topicId: string) => void;
-  /** Esc in the transcript region or on a chip leaves the focus. */
+  /** Esc in the transcript region or on the status bar leaves the focus. */
   onKeyDown: (e: ReactKeyboardEvent) => void;
 };
 
@@ -202,7 +202,7 @@ export function useProjectTopics({ sessionId, isActive, messages, enabled, scrol
   }, [active, canMove, sessionId, focusIds, hiddenIds, extras, resultParts, selectedId, since, firstUse, header]);
 
   const chips = useMemo(
-    () => (active && thread ? <TopicChips thread={thread} older={entry.older} selectedId={selectedId} onSelect={select} /> : null),
+    () => (active && thread ? <TopicStatusBar thread={thread} older={entry.older} selectedId={selectedId} onSelect={select} /> : null),
     [active, thread, entry.older, selectedId, select],
   );
 

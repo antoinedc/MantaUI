@@ -917,7 +917,7 @@ export const SCREENS = [
   // Every row boots the `topics` demo state; a moment is a `variant`, a state inside a moment is reached with real gestures.
   {
     id: "topics-new",
-    title: "Project chat — a brand-new project (no topics yet: no chips, no All topics button)",
+    title: "Project chat — a brand-new project (no topics yet: no status buttons, no All topics button)",
     url: topicsUrl("new"),
     ready: '[data-screen="session"]',
     mockup: TOPICS_MOCKUP,
@@ -931,7 +931,7 @@ export const SCREENS = [
     title: "Project chat — two topics going, two plain-chat rounds, a 'This became a topic' line and a card",
     url: topicsUrl("two"),
     ready: '[data-screen="session"]',
-    final: '[data-testid="topic-chips"]',
+    final: '[data-testid="topic-status-bar"]',
     mockup: TOPICS_MOCKUP,
     mockupActions: topicsMockup(2),
     mockupRegion: ".conv",
@@ -940,12 +940,12 @@ export const SCREENS = [
   },
   {
     id: "topics-back",
-    title: "Project chat — back after a week (waiting topic first, chips, cards, Since you were here)",
+    title: "Project chat — back after a week (waiting topic first, status buttons, cards, Since you were here)",
     url: topicsUrl("back"),
     ready: '[data-screen="session"]',
-    final: '[data-testid="topic-chips"]',
+    final: '[data-testid="topic-status-bar"]',
     actions: async (page) => {
-      await page.locator('[data-testid="topic-chips"]').waitFor();
+      await page.locator('[data-testid="topic-status-bar"]').waitFor();
       await page.mouse.move(0, 0);
     },
     mockup: TOPICS_MOCKUP,
@@ -961,7 +961,8 @@ export const SCREENS = [
     ready: '[data-screen="session"]',
     final: '[data-testid="topic-focus-line"]',
     actions: async (page) => {
-      await page.locator('[data-testid="topic-chip"][data-topic-id="t_quote"]').click();
+      await page.locator('[data-testid="topic-status-button"][data-group="inProgress"]').click();
+      await page.locator('[data-testid="topic-status-row"][data-topic-id="t_quote"]').click();
       await page.locator('[data-testid="topic-focus-line"]').waitFor();
       await page.mouse.move(0, 0);
     },
