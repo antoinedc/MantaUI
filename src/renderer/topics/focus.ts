@@ -88,6 +88,13 @@ export function focusedJobKeys(topicId: string, membership: SupportedMembership,
   return out;
 }
 
+/** Ids of the jobs this panel just started under `topicId` (answered, not yet linked to a topic by the box): in that topic's focus from the start. */
+export function pendingJobKeysFor(pending: ReadonlyArray<{ jobId?: string; topicId?: string | null }>, topicId: string): Set<string> {
+  const out = new Set<string>();
+  for (const p of pending) if (p.jobId && p.topicId === topicId) out.add(p.jobId);
+  return out;
+}
+
 export const jobInFocus = (job: { id: string; childSessionID?: string | null }, keys: ReadonlySet<string>): boolean =>
   keys.has(job.id) || (!!job.childSessionID && keys.has(job.childSessionID));
 

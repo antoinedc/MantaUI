@@ -135,7 +135,7 @@ import { PendingApprovalContext } from "./ChatTaskCards";
 import { useTaskQuestions } from "./hooks/useTaskQuestions";
 import { PendingMessagesCard, type PendingCardItem } from "./PendingMessagesCard";
 import { useProjectTopics } from "./topics/useProjectTopics";
-import { jobInFocus } from "./topics/focus";
+import { jobInFocus, pendingJobKeysFor } from "./topics/focus";
 import type { TopicSummary } from "../shared/topicsWire";
 import { useHandoffPanel } from "./hooks/useHandoffPanel";
 import { useAgentConversations } from "./agents/useAgentConversations";
@@ -966,7 +966,7 @@ export function ChatPanel({
     scrollToTail,
     openSource: openTopicSource,
   });
-  const { replyTopicIdRef, noteSent: noteTopicSent, focusJobKeys } = topics;
+  const { replyTopicIdRef, noteSent: noteTopicSent, focusJobKeys, selectedTopicId } = topics;
   // One action in flight per row: cancel (×, ↑ edit last) and the delivery
   // change (Send now / Wait) share the busy set, so a row's controls are all
   // disabled while any of them is awaiting the box.
@@ -1897,7 +1897,7 @@ export function ChatPanel({
         const mentionsAtSend = agentMentions;
         const clearDraft = textOverride === undefined;
         setSendError(null);
-        setPendingAgentTasks((list) => [...list, { key, agentName, request: text, createdAt: Date.now() }]);
+        setPendingAgentTasks((list) => [...list, { key, agentName, request: text, createdAt: Date.now(), topicId: replyTopicIdRef.current }]);
         if (clearDraft) {
           setInput("");
           setAgentMentions([]);
@@ -3422,13 +3422,16 @@ export function ChatPanel({
   const backgroundCardsRef = useRef<BackgroundCard[]>([]);
   const backgroundCards = useMemo<BackgroundCard[]>(() => {
     // A selected topic shows only the cards of its own jobs (a job in no topic is hidden, like a message in no topic).
-    const mine = jobOwnership ? [] : Object.values(jobs).filter((j) => isCardCandidate(j, sessionId) && (!focusJobKeys || jobInFocus(j, focusJobKeys)));
+    // A job this panel just started under the selected topic counts as in it at once: the box links jobs to topics later than it lists them.
+    const justStarted = focusJobKeys && selectedTopicId ? pendingJobKeysFor(pendingAgentTasks, selectedTopicId) : null;
+    const inFocus = (j: (typeof jobs)[string]) => !focusJobKeys || jobInFocus(j, focusJobKeys) || !!justStarted?.has(j.id);
+    const mine = jobOwnership ? [] : Object.values(jobs).filter((j) => isCardCandidate(j, sessionId) && inFocus(j));
     const derived = mine.length === 0 ? [] : deriveBackgroundCards(mine, sessionId, collectFinishedKeys(messages));
     const next = withPendingAgentCards(derived, pendingAgentTasks, new Set(Object.values(jobs).map((j) => j.id)));
     if (sameBackgroundCards(backgroundCardsRef.current, next)) return backgroundCardsRef.current;
     backgroundCardsRef.current = next;
     return next;
-  }, [jobs, sessionId, messages, jobOwnership, pendingAgentTasks, focusJobKeys]);
+  }, [jobs, sessionId, messages, jobOwnership, pendingAgentTasks, focusJobKeys, selectedTopicId]);
 
   // Server-path handoff cards live in the transcript tail (after the todos), not
   // the pinned stack; memoized on the records so streaming never re-renders them.

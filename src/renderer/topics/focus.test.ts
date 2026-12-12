@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyTopicFilter, cardAnchoredIn, extrasByMessage, focusedJobKeys, focusedMessageIds, foldedResultIds, jobInFocus } from "./focus";
+import { applyTopicFilter, cardAnchoredIn, extrasByMessage, focusedJobKeys, focusedMessageIds, foldedResultIds, jobInFocus, pendingJobKeysFor } from "./focus";
 import { assistant, bgResult, membership, outcomeMsg, thread, topic, user, work } from "./fixtures";
 
 describe("focus: what a selected topic shows", () => {
@@ -112,5 +112,10 @@ describe("focus: which background jobs a selected topic shows", () => {
   it("a topic the box does not list shows no job; a chat that is itself the topic filters nothing", () => {
     expect(focusedJobKeys("T1", membership(), null)!.size).toBe(0);
     expect(focusedJobKeys("T1", membership({ sessionTopic: "T1" }), t1)).toBeNull();
+  });
+  it("the jobs this panel just started under a topic, by that topic only", () => {
+    const pending = [{ jobId: "jobN", topicId: "T1" }, { jobId: "jobM", topicId: "T2" }, { jobId: "jobO", topicId: null }, { topicId: "T1" }, { jobId: "jobP" }];
+    expect([...pendingJobKeysFor(pending, "T1")]).toEqual(["jobN"]);
+    expect([...pendingJobKeysFor(pending, "T2")]).toEqual(["jobM"]);
   });
 });

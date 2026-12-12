@@ -28,6 +28,8 @@ export type ProjectTopics = {
   allTopicsButton: { count: number; open: boolean; onToggle: () => void } | null;
   /** For the transcript; undefined = draw the chat exactly as without topics. */
   transcript: TopicsTranscript | undefined;
+  /** The selected topic (the chip pressed, or the Older topic picked); null = the whole chat. A value, for memos: the ref below is for send time. */
+  selectedTopicId: string | null;
   /** While a topic is selected: the job ids / job sessions of ITS work, the only background-job cards shown. null = every card. */
   focusJobKeys: ReadonlySet<string> | null;
   /** The topic the next send belongs to (the selected chip); null = none. Read at send time. */
@@ -249,5 +251,5 @@ export function useProjectTopics({ sessionId, isActive, messages, enabled, scrol
     [sessionId, select],
   );
 
-  return { active, chips, allTopicsButton, transcript, focusJobKeys, replyTopicIdRef, noteSent, onKeyDown };
+  return { active, chips, allTopicsButton, transcript, selectedTopicId: selectedId, focusJobKeys, replyTopicIdRef, noteSent, onKeyDown };
 }

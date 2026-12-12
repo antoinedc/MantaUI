@@ -24,6 +24,7 @@ import { installMockApi, mount, resetStore, type Harness, type MockApi } from ".
 import { viewed } from "./testRunViews";
 import { backgroundJob } from "./backgroundJob.test-support";
 import { useStore } from "./store";
+import { resetPackageAgentsForTest } from "./packageAgents";
 import { resetTopicsStore } from "./topics/topicsStore";
 import { resetSeenTracker } from "./topics/seenTracker";
 import { assistant, bgResult, membership, T0, thread, topic, user, work } from "./topics/fixtures";
@@ -268,6 +269,61 @@ describe("ChatPanel — topics", () => {
       await act(async () => chipsEl()[0].click());
       await h!.flush();
       expect(cardJobs().sort()).toEqual(["jobA", "jobB", "jobZ"]);
+    });
+  });
+
+  describe("a task started from the selected topic keeps a card at every step", () => {
+    const DEV = { slug: "dev", name: "Dev", description: "Writes code", isolation: "worktree" as const, model: null, color: null, builtIn: true };
+    const REQUEST = "@dev fix the quote";
+    // The box lists the job before ANY topic names it (its link to a topic lags the job list), and a dispatch answer carrying its id comes later.
+    const NEW_JOB = backgroundJob(SID, { id: "jobNew", name: "job new", childSessionID: "ses_jobNew", createdAt: T0 - 1000, request: REQUEST, origin: "agent" });
+    const cards = () => qa('[data-testid="background-card"]').map((c) => `${c.getAttribute("data-kind")}:${c.getAttribute("data-job-id")}`);
+    let answer: (v: { jobId: string }) => void = () => {};
+    const openForDispatch = async () => {
+      resetPackageAgentsForTest();
+      await open({ api: { agentsList: () => Promise.resolve([DEV]), agentsDispatch: () => new Promise((r) => (answer = r)) } });
+    };
+    const selectChip = async (i: number) => {
+      await act(async () => chipsEl()[i].click());
+      await h!.flush();
+    };
+    const putJobs = async (jobs: unknown[]) => {
+      await act(async () => useStore.getState().setJobs(jobs as never));
+      await h!.flush();
+    };
+
+    it("topic A selected: the starting card, then the job listed before any topic names it, then the dispatch answer — a card shows at every step", async () => {
+      await openForDispatch();
+      await selectChip(0);
+      await send(REQUEST);
+      expect(cards()).toEqual(["starting:"]);
+      await putJobs([NEW_JOB]);
+      expect(cards()).toEqual(["starting:"]);
+      await act(async () => answer({ jobId: "jobNew" }));
+      await h!.flush();
+      expect(cards()).toEqual(["running:jobNew"]);
+    });
+
+    it("the same job is hidden once another topic is selected", async () => {
+      await openForDispatch();
+      await selectChip(0);
+      await send(REQUEST);
+      await putJobs([NEW_JOB]);
+      await act(async () => answer({ jobId: "jobNew" }));
+      await h!.flush();
+      await selectChip(1);
+      expect(cards()).toEqual([]);
+      await selectChip(1); // no topic selected: every card of the chat, as before
+      expect(cards()).toEqual(["running:jobNew"]);
+    });
+
+    it("with no topic selected nothing changes: the job shows as soon as the store lists it", async () => {
+      await openForDispatch();
+      await send(REQUEST);
+      await putJobs([NEW_JOB]);
+      await act(async () => answer({ jobId: "jobNew" }));
+      await h!.flush();
+      expect(cards()).toEqual(["running:jobNew"]);
     });
   });
 
