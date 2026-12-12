@@ -25,7 +25,7 @@ import { SYSTEM_IDENTITY } from "./lib/body.ts";
 import { cliVersion } from "./lib/config.ts";
 import { createCredentialReader, liveClaudeCredentialsFile, seatsRootDir } from "./lib/creds.ts";
 import { createCacheTtlPolicy, createSessionFactsLookup } from "./lib/cachePolicy.ts";
-import { createExchange, createParentLookup } from "./lib/exchange.ts";
+import { createExchange, createParentLookup, logsWithoutDebug } from "./lib/exchange.ts";
 import { createFingerprinter } from "./lib/fingerprint.ts";
 import { createSeatResolver, serverBase } from "./lib/seats.ts";
 
@@ -41,16 +41,13 @@ function haveClaudeCredentials(): boolean {
   }
 }
 
-/** Tags printed without MANTA_CLAUDE_MAX_DEBUG: the R2 rewrite was refused by the endpoint and undone / paused (never carry a body). */
-const ALWAYS_LOGGED = new Set(["system_as_developer_fallback", "system_as_developer_paused"]);
-
 export default Plugin.define({
   id: "manta.claude-max",
   async setup(ctx: any) {
     const debug = process.env.MANTA_CLAUDE_MAX_DEBUG === "1";
     // Never logs a token — the exchange only ever passes sha12 fingerprints.
     const log = (tag: string, fields: Record<string, unknown>) => {
-      if (debug || tag.endsWith("_error") || ALWAYS_LOGGED.has(tag)) console.log(`[manta-claude-max] ${tag} ${JSON.stringify(fields)}`);
+      if (debug || logsWithoutDebug(tag)) console.log(`[manta-claude-max] ${tag} ${JSON.stringify(fields)}`);
     };
     log("setup", { cliVersion: cliVersion() });
 

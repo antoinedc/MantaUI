@@ -619,6 +619,11 @@ describe("the request hook", () => {
       assert.equal(r.sends.length, 0);
     });
 
+    test("the two fallback tags print without MANTA_CLAUDE_MAX_DEBUG; ordinary tags still do not", () => {
+      for (const tag of ["system_as_developer_fallback", "system_as_developer_paused", "http_response_error"]) assert.equal(exchange.logsWithoutDebug(tag), true, tag);
+      for (const tag of ["system_as_developer", "signed", "unsigned", "system_as_developer_fallback_x"]) assert.equal(exchange.logsWithoutDebug(tag), false, tag);
+    });
+
     test("a resend that itself throws leaves the refusal in place and logs the error (never thrown into OpenCode)", async () => {
       const logs = [];
       const ex = make(null, ON, { send: async () => { throw new Error("network down"); }, log: (tag, f) => logs.push([tag, f]) });
