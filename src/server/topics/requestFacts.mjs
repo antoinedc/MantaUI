@@ -90,29 +90,31 @@ export function readRequestFacts({ path = requestStorePath(), now = Date.now(), 
 }
 
 /**
- * The human message a piece of work ran for: the source message of the request whose operation (or attempt) names this child session. Read-only (same rules as
- * above); null when the request store has nothing, never a guess.
+ * The human message a piece of work ran for: the source message of the request whose operation (or attempt) names this child session, and the session that
+ * message was typed in (the request's own source session: after a hand-off it is often an EARLIER part of the chain than the session the work was started from,
+ * and a message can only be read from the session it lives in). Read-only (same rules as above); null when the request store has nothing, never a guess.
  * @param {string} childSessionId
  * @param {{ path?: string }} [o]
- * @returns {string|null}
+ * @returns {{ messageId: string, sessionId: string|null }|null}
  */
-export function sourceMessageOfChild(childSessionId, { path = requestStorePath() } = {}) {
+export function sourceOfChild(childSessionId, { path = requestStorePath() } = {}) {
   if (!childSessionId || !existsSync(path)) return null;
   const db = new DatabaseSync(path, { readOnly: true });
   try {
     db.exec("PRAGMA query_only = 1");
     const row =
-      db.prepare("SELECT r.source_span FROM operation o JOIN request r ON r.id = o.request_id WHERE o.child_session_id = ? ORDER BY r.created_at LIMIT 1").get(childSessionId) ??
-      db.prepare("SELECT r.source_span FROM attempt a JOIN request r ON r.id = a.request_id WHERE a.session_id = ? ORDER BY r.created_at LIMIT 1").get(childSessionId);
+      db.prepare("SELECT r.source_span, r.source_session FROM operation o JOIN request r ON r.id = o.request_id WHERE o.child_session_id = ? ORDER BY r.created_at LIMIT 1").get(childSessionId) ??
+      db.prepare("SELECT r.source_span, r.source_session FROM attempt a JOIN request r ON r.id = a.request_id WHERE a.session_id = ? ORDER BY r.created_at LIMIT 1").get(childSessionId);
     const span = parseJson(row?.source_span, {});
-    return typeof span.userMessageId === "string" && span.userMessageId ? span.userMessageId : null;
+    if (typeof span.userMessageId !== "string" || !span.userMessageId) return null;
+    return { messageId: span.userMessageId, sessionId: typeof row.source_session === "string" && row.source_session ? row.source_session : null };
   } finally {
     db.close();
   }
 }
 
 /**
- * The title of the request the work in this child session ran for (the same lookup as `sourceMessageOfChild`). Read-only; null when there is none.
+ * The title of the request the work in this child session ran for (the same lookup as `sourceOfChild`). Read-only; null when there is none.
  * @param {string} childSessionId
  * @param {{ path?: string }} [o]
  * @returns {string|null}

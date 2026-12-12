@@ -72,7 +72,11 @@ export function makeLive(spec = {}) {
       rec.forge.push(a);
       return spec.forge ? spec.forge(a) : { ok: false, reason: "no_forge" };
     },
-    sourceMessageOfChild: (child) => spec.sourceMessages?.[child] ?? null,
+    // a string names the message only (the session it was typed in is not known); `{ messageId, sessionId }` names both, like the request store
+    sourceOfChild: (child) => {
+      const v = spec.sourceMessages?.[child];
+      return v ? (typeof v === "string" ? { messageId: v, sessionId: null } : v) : null;
+    },
     requestTitleOfChild: (child) => spec.requestTitles?.[child] ?? null,
     requestTitleOfMessage: (messageId) => spec.messageRequestTitles?.[messageId] ?? null,
     writer: spec.writer === undefined ? null : spec.writer && (async (a) => (rec.writer.push(a), spec.writer(a))),

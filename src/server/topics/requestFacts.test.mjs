@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, statSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequestStore } from "../requests/store.mjs";
-import { readRequestFacts, requestTitleOfChild, requestTitleOfMessage } from "./requestFacts.mjs";
+import { readRequestFacts, requestTitleOfChild, requestTitleOfMessage, sourceOfChild } from "./requestFacts.mjs";
 
 const NOW = Date.UTC(2026, 11, 10);
 const DAY = 24 * 3600_000;
@@ -70,6 +70,25 @@ test("reading never writes: the file's bytes, its version and its revision are e
 
 test("a box that never tracked requests has no file and no requests", () => {
   assert.deepEqual(readRequestFacts({ path: join(tmpdir(), "no-such-dir-topics", "state.sqlite") }), { requests: [], schemaVersion: null });
+});
+
+test("the message a child session's work ran for comes back WITH the session it was typed in (the request's own source session), null when nothing names it", () => {
+  const s = seed();
+  try {
+    assert.deepEqual(sourceOfChild("ses_child1", { path: s.path }), { messageId: "msg_a", sessionId: "ses_chat" });
+    // a request whose message sits in an earlier part of the hand-off chain: the session is that part, not the one the work was started from
+    const db = new DatabaseSync(s.path);
+    db.prepare("INSERT INTO request (id,enrollment_id,project_slug,revision,record_revision,title,objective,source_span,source_session,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
+      .run("req_e", "enr1", "envie", 1, 1, "Earlier part", "o", JSON.stringify({ start: 0, end: 3, quote: "abc", userMessageId: "msg_e" }), "ses_earlier_part", NOW, NOW);
+    db.exec("INSERT INTO operation (id,producer_key,input_hash,enrollment_id,request_id,source_span,intent,agent,status,child_session_id,job_id) VALUES ('op3','p3','h','enr1','req_e','{}','{}','dev','done','ses_child3','job_3')");
+    db.close();
+    assert.deepEqual(sourceOfChild("ses_child3", { path: s.path }), { messageId: "msg_e", sessionId: "ses_earlier_part" });
+    assert.equal(sourceOfChild("ses_nobody", { path: s.path }), null);
+    assert.equal(sourceOfChild("", { path: s.path }), null);
+    assert.equal(sourceOfChild("ses_child1", { path: join(tmpdir(), "no-such-dir-topics", "state.sqlite") }), null);
+  } finally {
+    s.done();
+  }
 });
 
 test("the title of the request a child session ran for comes from its operation or attempt; unknown sessions and a missing file give null", () => {

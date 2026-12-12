@@ -70,11 +70,21 @@ export function createFloor({ core, d }) {
     return { topicId };
   }
 
-  /** The human message a launch came from: the request the work ran for names it; else the newest message a person typed before the launch. */
+  /**
+   * The human message a launch came from, and the session it lives in: the request the work ran for names both (after a hand-off the message is often in an
+   * EARLIER part of the chain than `sessionId`, the session the work was started from; reading it there finds nothing); else the newest message a person typed
+   * in `sessionId` before the launch. The request's session is used only when it belongs to the same project chat as `sessionId` (a row can't be placed
+   * anywhere else); otherwise the message is paired with `sessionId`, as it was before the request named a session.
+   * @returns {Promise<{ messageId: string, sessionId: string }|null>}
+   */
   async function messageForLaunch({ sessionId, childSessionId, at }) {
     try {
-      const fromRequest = childSessionId ? await d.sourceMessageOfChild?.(childSessionId) : null;
-      if (fromRequest) return fromRequest;
+      const fromRequest = childSessionId ? await d.sourceOfChild?.(childSessionId) : null;
+      if (fromRequest?.messageId) {
+        const theirs = fromRequest.sessionId && fromRequest.sessionId !== sessionId ? core.threadOfSession(fromRequest.sessionId) : null;
+        const sameChat = theirs && theirs.thread.key === core.threadOfSession(sessionId)?.thread.key;
+        return { messageId: fromRequest.messageId, sessionId: sameChat ? fromRequest.sessionId : sessionId };
+      }
     } catch (e) {
       core.warnOnce("floor:request", "[topics] the request record of a launch couldn't be read:", e?.message ?? e);
     }
@@ -82,7 +92,8 @@ export function createFloor({ core, d }) {
       const r = await d.history?.({ op: "humansBefore", sessionId, at, limit: 8, maxChars: 600 });
       const rows = r?.rows ?? [];
       const why = (await core.personTest())([...rows].reverse());
-      return rows.find((m) => !why.get(m.id))?.id ?? null;
+      const id = rows.find((m) => !why.get(m.id))?.id ?? null;
+      return id ? { messageId: id, sessionId } : null;
     } catch (e) {
       core.warnOnce("floor:history", "[topics] the message a launch came from couldn't be read:", e?.message ?? e);
       return null;
@@ -207,7 +218,7 @@ export function createFloor({ core, d }) {
    * is kept for the next pass. The outcome is `join` (a candidate id), `new` (the model said so), `none` (no open topic: no call made) or `unchecked` (the
    * check couldn't run or its answer wasn't usable).
    */
-  async function startCheck(key, { sessionId, messageId, thread, j }) {
+  async function startCheck(key, { messageSessionId, messageId, thread, j }) {
     let outcome = { kind: "unchecked" };
     try {
       const candidates = await joinCandidates(thread);
@@ -215,7 +226,7 @@ export function createFloor({ core, d }) {
       else {
         let message = "";
         try {
-          const r = await d.history?.({ op: "texts", sessionId, ids: [messageId], maxChars: 600 });
+          const r = await d.history?.({ op: "texts", sessionId: messageSessionId, ids: [messageId], maxChars: 600 });
           message = String(r?.texts?.[messageId] ?? "");
         } catch (e) {
           warnJoin("the launching message couldn't be read", e);
@@ -232,7 +243,7 @@ export function createFloor({ core, d }) {
           let timer = null;
           try {
             const text = await Promise.race([
-              d.joinCheck({ instruction: prompt, sessionId, signal: controller.signal }),
+              d.joinCheck({ instruction: prompt, sessionId: j.parentSessionID, signal: controller.signal }),
               new Promise((_, reject) => {
                 timer = setTimeout(() => reject(new Error(`no answer within ${(d.joinTimeoutMs ?? JOIN_TIMEOUT_MS) / 1000} s`)), d.joinTimeoutMs ?? JOIN_TIMEOUT_MS);
                 timer.unref?.();
@@ -263,9 +274,8 @@ export function createFloor({ core, d }) {
    * placement). Starts a check when none exists and there is room; the job then waits for a later pass.
    * @returns {{ wait: true }|{ outcome: object }|null}
    */
-  function joinDecision(j, thread, messageId) {
+  function joinDecision(j, thread, { sessionId, messageId }) {
     if (typeof d.joinCheck !== "function") return null;
-    const sessionId = j.parentSessionID;
     if (live.row(sessionId, messageId)) return null; // the message is in a topic (or was moved out of one on purpose): the existing rules decide
     const key = checkKey(sessionId, messageId);
     const c = checks.get(key);
@@ -274,7 +284,7 @@ export function createFloor({ core, d }) {
     if (checksInFlight >= JOIN_MAX_IN_FLIGHT) return { wait: true };
     checksInFlight++;
     checks.set(key, { state: "running" });
-    void startCheck(key, { sessionId, messageId, thread, j }); // background on purpose: the sweep must not wait for a model
+    void startCheck(key, { messageSessionId: sessionId, messageId, thread, j }); // background on purpose: the sweep must not wait for a model
     return { wait: true };
   }
   const pruneChecks = () => {
@@ -308,28 +318,31 @@ export function createFloor({ core, d }) {
         done++;
         continue;
       }
-      let messageId = null;
+      /** The launching message and the session it lives in (not always the job's parent: see `messageForLaunch`). */
+      let launch = null;
       if (where.role !== "source") {
-        messageId = launchOf.has(j.id) ? launchOf.get(j.id) : await messageForLaunch({ sessionId: j.parentSessionID, childSessionId: j.childSessionID, at });
+        launch = launchOf.has(j.id) ? launchOf.get(j.id) : await messageForLaunch({ sessionId: j.parentSessionID, childSessionId: j.childSessionID, at });
       }
+      const messageId = launch?.messageId ?? null;
+      const messageSessionId = launch?.sessionId ?? j.parentSessionID;
       let reason = "handoff";
-      const decision = messageId ? joinDecision(j, where.thread, messageId) : null;
+      const decision = launch ? joinDecision(j, where.thread, launch) : null;
       if (decision?.wait) {
-        launchOf.set(j.id, messageId);
+        launchOf.set(j.id, launch);
         continue;
       }
       launchOf.delete(j.id);
       const outcome = decision?.outcome;
       if (outcome?.kind === "join") {
         // everything the check couldn't know is re-read in the one write: the message, the job, and whether the topic is still open in this thread
-        const r = live.joinWork({ sessionId: j.parentSessionID, messageId, jobId: j.id, topicId: outcome.topicId, threadKey: where.thread.key, at });
+        const r = live.joinWork({ sessionId: messageSessionId, messageId, jobId: j.id, topicId: outcome.topicId, threadKey: where.thread.key, at });
         if (r === "joined" || r === "job-placed") {
           if (r === "joined") done++;
           continue;
         }
       } else if (outcome?.kind === "new") reason = "handoff-new";
-      const title = await realTitle(j, { sessionId: j.parentSessionID, messageId });
-      ensureTopicForWork({ sessionId: j.parentSessionID, messageId, kind: kindOfJob(j), title, jobId: j.id, at, reason });
+      const title = await realTitle(j, { sessionId: messageSessionId, messageId });
+      ensureTopicForWork({ sessionId: messageSessionId, messageId, kind: kindOfJob(j), title, jobId: j.id, at, reason });
       done++;
     }
     return done;
@@ -354,7 +367,7 @@ export function createFloor({ core, d }) {
         skipped.add(`sch:${j.id}`);
         continue;
       }
-      const messageId = where.role === "source" ? null : await messageForLaunch({ sessionId: j.sessionID, childSessionId: null, at: j.createdAt });
+      const messageId = where.role === "source" ? null : (await messageForLaunch({ sessionId: j.sessionID, childSessionId: null, at: j.createdAt }))?.messageId ?? null;
       ensureTopicForWork({ sessionId: j.sessionID, messageId, kind: "schedule", title: titleFromText(j.label || j.prompt), scheduleJobId: j.id, at: j.createdAt });
       done++;
     }

@@ -512,6 +512,50 @@ test("join check: the existing rules come first — a message already in a topic
   });
 });
 
+test("join check: a launching message typed in an EARLIER part of the hand-off chain is read from that part, and the work is placed on it", async () => {
+  // the request names the message AND the session it lives in; the job's parent (the live chat) is a later part that has never seen it
+  const history = (a) => {
+    if (a.op === "texts") return { texts: a.sessionId === "ses_part1" ? { m_ask: "the review flagged the URL field too, drop it" } : {} };
+    return {};
+  };
+  await run({ successors: { ses_part1: "ses_chat" }, jobs: [job("j1", { childSessionID: "ses_c1", title: "Drop the URL field" })], sourceMessages: { ses_c1: { messageId: "m_ask", sessionId: "ses_part1" } }, history, joinCheck: async () => "t_plugin" }, async (w) => {
+    w.topic("t_plugin", { title: "Claude plugin 2.0.2 review flags", messages: ["m_old"] });
+    await w.engine.floorSweep();
+    await settle();
+    assert.equal(w.rec.join.length, 1, "the check ran: the message text was found");
+    assert.match(w.rec.join[0].instruction, /drop it/);
+    assert.equal(await w.engine.floorSweep(), 1);
+    assert.equal(w.engine.topicOfJob("j1"), "t_plugin");
+    assert.equal(w.live.row("ses_part1", "m_ask").topic_id, "t_plugin", "the row is where the message lives");
+    assert.equal(w.live.row("ses_chat", "m_ask"), null);
+    assert.deepEqual({ ...w.live.jobSource("j1") }, { session_id: "ses_part1", message_id: "m_ask" });
+  });
+});
+
+test("join check: a request session that is not part of this project chat is ignored — the message is paired with the job's parent, so the work is still placed", async () => {
+  await run({ jobs: [job("j1", { childSessionID: "ses_c1" })], sourceMessages: { ses_c1: { messageId: "m_ask", sessionId: "ses_elsewhere" } }, history: joinHistory({ m_ask: "keep going on the review" }), joinCheck: async () => "new" }, async (w) => {
+    w.topic("t_a", { messages: ["m_old"] });
+    await w.engine.floorSweep();
+    await settle();
+    await w.engine.floorSweep();
+    assert.equal(w.live.row("ses_chat", "m_ask").reason, "handoff-new");
+    assert.equal(w.live.row("ses_elsewhere", "m_ask"), null);
+    assert.ok(w.engine.topicOfJob("j1"));
+    assert.equal(await w.engine.floorSweep(), 0, "placed for good: not tried again");
+  });
+});
+
+test("join check: a message the request names with no session of its own is read from the job's parent, as before", async () => {
+  await run({ jobs: [job("j1", { childSessionID: "ses_c1" })], sourceMessages: { ses_c1: "m_ask" }, history: joinHistory({ m_ask: "keep going on the review" }), joinCheck: async () => "new" }, async (w) => {
+    w.topic("t_a", { messages: ["m_old"] });
+    await w.engine.floorSweep();
+    await settle();
+    assert.equal(w.rec.join.length, 1);
+    await w.engine.floorSweep();
+    assert.equal(w.live.row("ses_chat", "m_ask").reason, "handoff-new");
+  });
+});
+
 test("join check: a box with no check dependency places work exactly as before", async () => {
   await run({ jobs: [job("j1")], history: joinHistory({ m_ask: "go" }) }, async (w) => {
     w.topic("t_a", { messages: ["m_old"] });
