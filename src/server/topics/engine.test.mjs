@@ -64,7 +64,7 @@ test("status follows the spec order from live facts: waiting beats in progress b
     assert.equal(by.t_open.status, "open");
     assert.equal(by.t_run.status, "inProgress");
     assert.equal(by.t_ask.status, "waiting");
-    assert.deepEqual(by.t_ask.waiting, { kind: "permission", sessionId: "ses_ask", text: "A request is waiting on you" });
+    assert.deepEqual(by.t_ask.waiting, { kind: "permission", sessionId: "ses_ask", text: '"Task ask" needs your OK', workKey: "ask" }, "a task's own session asks: the line names the task");
     assert.equal(by.t_bad.status, "waiting", "the last piece of work failed and nothing has run since");
     assert.equal(by.t_bad.waiting.kind, "failed");
     assert.equal(by.t_done.status, "done");
