@@ -648,6 +648,7 @@ test("Needs you counts only the tracker's real asks and the bookkeeping holds se
       const asked = (await tracker.file(you, { title: "Which part?", why: "w" })).item.id;
       const looping = (await tracker.file(you, { title: "Goes round", why: "w" })).item.id;
       await tracker.set(you, { item: asked, ask: { reason: "scope", text: "Which part should it cover?" } });
+      clock.now += 60_000; // the waits list orders by `since`, then by a random id: keep the two holds' times apart so the order is fixed
       for (const step of [{ add: ["L1"] }, { remove: ["L1"] }, { add: ["L1"] }, { remove: ["L1"] }, { add: ["L1"] }]) await tracker.label(you, { item: looping, note: "n", ...step });
       assert.equal(tracker.item(looping).held.reason, "label-repeat");
       const before = await f.engine.needsYou();
