@@ -117,6 +117,14 @@ describe("the allow-list", () => {
     for (const m of ["gpt-6.1-sol", "gpt-5.5", "claude-opus-5-5"]) assert.equal(codex.systemAsDeveloperApplies(m, rules), false, m);
   });
 
+  test("the API-key default is empty: no rule without the env, the env still applies, `off` still turns off", () => {
+    assert.deepEqual(codex.DEFAULT_SYSTEM_AS_DEVELOPER_API, []);
+    assert.deepEqual(codex.systemAsDeveloperRules({}, codex.DEFAULT_SYSTEM_AS_DEVELOPER_API), []);
+    const env = (v) => ({ [codex.SYSTEM_AS_DEVELOPER_ENV]: v });
+    assert.deepEqual(codex.systemAsDeveloperRules(env("gpt-6.2"), codex.DEFAULT_SYSTEM_AS_DEVELOPER_API), ["gpt-6.2"]);
+    assert.deepEqual(codex.systemAsDeveloperRules(env("off"), codex.DEFAULT_SYSTEM_AS_DEVELOPER_API), []);
+  });
+
   test("the env override turns it off: `off` and an empty value both leave no rule", () => {
     for (const v of ["off", "", "  ", "OFF"]) {
       assert.deepEqual(codex.systemAsDeveloperRules({ [codex.SYSTEM_AS_DEVELOPER_ENV]: v }), [], JSON.stringify(v));
@@ -245,14 +253,31 @@ describe("the request hook", () => {
     }
   });
 
-  test("with no env at all (the default), a GPT-6.2 request is rewritten and a GPT-6.1 one is not", { skip: !HAS_ZSTD }, async () => {
+  test("with no env at all (the default): Codex GPT-6.2 is rewritten, Codex GPT-6.1 is not, the API-key request is untouched and unread", { skip: !HAS_ZSTD }, async () => {
     const e = await run(make(null, {}), codexRequest(CODEX_BODY));
     assert.equal(developerText(await bodyOf(e.request)), CODEX_BODY.instructions);
-    const api = await run(make(null, {}), apiRequest(API_BODY));
-    assert.equal(developerText(JSON.parse(await api.request.text())), API_BODY.instructions);
     const old = codexRequest({ ...clone(CODEX_BODY), model: "gpt-6.1-sol" });
     const e2 = await run(make(null, {}), old, { model: { id: "gpt-6.1-sol" } });
     assert.equal(e2.request, old);
+    const apiReq = apiRequest(API_BODY);
+    const api = await run(make(null, {}), apiReq);
+    assert.equal(api.request, apiReq);
+    assert.equal(apiReq.bodyUsed, false); // not even read
+    assert.deepEqual(JSON.parse(await apiReq.text()), API_BODY);
+  });
+
+  test("env `off` leaves the Codex and the API-key request both untouched", { skip: !HAS_ZSTD }, async () => {
+    const c = codexRequest(CODEX_BODY);
+    const a = apiRequest(API_BODY);
+    assert.equal((await run(make(null, OFF), c)).request, c);
+    assert.equal((await run(make(null, OFF), a)).request, a);
+  });
+
+  test("an explicit env value turns on both paths", { skip: !HAS_ZSTD }, async () => {
+    const c = await run(make(null, ON), codexRequest(CODEX_BODY));
+    assert.equal(developerText(await bodyOf(c.request)), CODEX_BODY.instructions);
+    const a = await run(make(null, ON), apiRequest(API_BODY));
+    assert.equal(developerText(JSON.parse(await a.request.text())), API_BODY.instructions);
   });
 
   test("Codex, a body that cannot be read (unknown encoding) is left alone", async () => {

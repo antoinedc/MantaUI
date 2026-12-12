@@ -30,6 +30,7 @@ import type { CacheTtl } from "./cachePolicy.ts";
 import { claudeHeaders, normalizeCacheControlBody, transformBody, withBetaParam } from "./body.ts";
 import {
   CODEX_INSTRUCTIONS_STUB,
+  DEFAULT_SYSTEM_AS_DEVELOPER_API,
   codexHeaders,
   decodeBody,
   encodeBody,
@@ -512,10 +513,10 @@ export function createExchange(deps: ExchangeDeps) {
   /**
    * R2 for the OpenAI API (an API key, api.openai.com): no seat, no identity — the system prompt moves
    * into a leading developer message and `instructions` is dropped (the field is optional there). With
-   * an empty allow-list (the default) the request is not even read.
+   * an empty allow-list (the default for this path) the request is not even read.
    */
   async function systemAsDeveloperForApiKey(event: any, req: Request): Promise<void> {
-    const rules = systemAsDeveloperRules(env);
+    const rules = systemAsDeveloperRules(env, DEFAULT_SYSTEM_AS_DEVELOPER_API);
     if (!rules.length || !isOpenAIResponses(req.url, req.method) || !req.body) return;
     if (typeof event.sessionID !== "string" || !event.sessionID) return;
     const text = await decodeBody(new Uint8Array(await req.clone().arrayBuffer()), req.headers.get("content-encoding"));
